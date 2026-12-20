@@ -101,8 +101,8 @@ async function expectFingerSized(target: Locator) {
 }
 
 /**
- * The composer's buttons on a phone (07.15-11): the paperclip, @ and Send are 44 × 44 targets, Send keeps its 32 px
- * filled square, and the row is no taller than the 32 px buttons it had (the extra height overlaps the padding).
+ * The phone action strip keeps its compact layout and 44 × 44 hit areas.
+ * The same flex container can now also hold the text field and the model controls on their own lines.
  */
 async function expectComposerTargets(scope: Page | Locator, sendTestId: string, withMention: boolean) {
   const clip = scope.getByTestId("attach-button");
@@ -112,10 +112,37 @@ async function expectComposerTargets(scope: Page | Locator, sendTestId: string, 
   const square = await send.locator("span").first().boundingBox();
   expect(Math.round(square?.width ?? 0)).toBe(32);
   expect(Math.round(square?.height ?? 0)).toBe(32);
-  if (withMention) await expectFingerSized(scope.getByRole("button", { name: "Mention someone" }));
-  // The row's height comes from the textarea and the 32 px layout box each button keeps (44 − 2 × 6 px overlap).
-  const row = await clip.locator("..").boundingBox();
-  expect(row?.height ?? 0).toBeLessThanOrEqual(36);
+  const buttons = [clip];
+  if (withMention) {
+    const mention = scope.getByRole("button", { name: "Mention someone" });
+    await expectFingerSized(mention);
+    buttons.push(mention);
+  }
+  buttons.push(send);
+  // Measure the actual button row including its negative margins. The text
+  // field has its own 44 px minimum even when it shares this line.
+  const boxes = await Promise.all(
+    buttons.map((button) =>
+      button.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const style = getComputedStyle(el);
+        return {
+          top: box.top - Number.parseFloat(style.marginTop),
+          bottom: box.bottom + Number.parseFloat(style.marginBottom),
+          left: box.left,
+          right: box.right,
+        };
+      }),
+    ),
+  );
+  for (const [index, box] of boxes.entries()) {
+    expect(Math.round(box.bottom - box.top)).toBe(32);
+    if (index > 0) expect(box.left).toBeGreaterThanOrEqual(boxes[index - 1]!.right);
+  }
+  const height = Math.max(...boxes.map((b) => b.bottom)) - Math.min(...boxes.map((b) => b.top));
+  expect(height).toBeLessThanOrEqual(36);
+  const field = scope.getByTestId(withMention ? "thread-composer" : "composer");
+  await expectFingerSized(field);
 }
 
 /** Adds files the way the device does: a drop on desktop, the paperclip's picker on a phone. */

@@ -66,6 +66,8 @@ export const AUTH_MODES: readonly AuthCard[] = AUTH_GROUPS.flatMap((g) => g.card
 /** The line under the cards: what the chosen mode means for `server` (the server's name, or "this server"). */
 export function modeExplanation(mode: ConnectorAuthMode, server: string): string {
   switch (mode) {
+    case "inventory_public":
+      return "Reads public inventory availability from an operator-verified server. No account or credentials are used.";
     case "per_member_oauth":
       return "Each member connects in Settings › Connections. Bots act with the account of whoever asks; results stay in that person's private chats unless they allow a conversation.";
     case "per_member_secret":

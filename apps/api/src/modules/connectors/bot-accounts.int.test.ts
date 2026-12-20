@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createFakeMcp } from "../../../../../infra/fake-model/fake-mcp.mjs";
-import { TestClient } from "../../testing";
+import { finishFixtureTurns, TestClient } from "../../testing";
 import {
   assertNoGlobalFetch,
   auditRows,
@@ -75,6 +75,7 @@ async function turnOf(
   agentId: string,
   text = "ping",
 ): Promise<Json> {
+  await finishFixtureTurns(s.stack, s.su, conversationId);
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, { body: text }),
   );

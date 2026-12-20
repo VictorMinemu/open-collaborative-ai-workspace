@@ -1,10 +1,10 @@
 // OCW desktop shell (Electron main process).
 //
 // - Single instance; dock + menu-bar (tray) app.
-// - First run: bundled onboarding page (server URL + pairing code → POST /devices/enroll).
-// - Device token encrypted with safeStorage; passed to the daemon via env at spawn time.
-// - Supervises apps/local-runtime (ADR-0005) and talks to it ONLY over the Unix control socket.
-// - Main window loads the web app; `window.ocwDesktop` is a narrow, validated bridge.
+// - Bundled onboarding starts a signed device request. A trusted owner approves it in Settings.
+// - Main holds protected enrollment records and passes identity only to the supervised daemon.
+// - Supervises apps/local-runtime (ADR-0005) and uses the control socket plus an inherited folder consent pipe.
+// - Every workspace window loads the installed renderer; `window.ocwDesktop` is a narrow, validated bridge.
 // - Full access opt-in (ADR-0012): switched ONLY from the Runtime menu / tray here, after a native confirmation;
 //   written to the daemon's runtime.json and applied with `reloadConfig`. Web content can only read it.
 // - Runtime CLI updates (07.11, D-02, D-09): the Runtime menu / tray shows each runtime's update status from the
@@ -25,14 +25,26 @@
 //   the id, builds the same-origin `/agent/c/<id>?window=1` URL itself and opens (or focuses) one window per chat. The
 //   global `window.open` deny stays as it is.
 
-import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, statSync, truncateSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, join } from "node:path";
+import { Duplex } from "node:stream";
+import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { LOCAL_CONTROL_PROOF_MS, type WorkspaceViewer } from "@ocw/contracts";
+import {
+  FolderChoose,
+  type FolderDesktopIdentity,
+  FolderExportProof,
+  FolderExportSelection,
+  FolderManage,
+} from "@ocw/contracts/folder-native";
 import {
   app,
   BrowserWindow,
   dialog,
+  globalShortcut,
   type IpcMainInvokeEvent,
   ipcMain,
   Menu,
@@ -41,21 +53,30 @@ import {
   nativeImage,
   powerMonitor,
   safeStorage,
+  screen,
   shell,
   Tray,
 } from "electron";
+import { DESKTOP_REVOKED_EXIT } from "../../../local-runtime/src/desktop-identity.js";
 import { Channels } from "../shared/channels";
 import {
   AddProjectArgs,
   type AddProjectResult,
+  ApplyFolderArgs,
+  AppUpdateHoldAnswer,
   ChatgptLoopbackAwaitArgs,
   ChatgptLoopbackCancelArgs,
   CheckServerArgs,
+  CompareFolderFileArgs,
+  CompareFolderResultArgs,
   DaemonStatusPayload,
   type DesktopRuntimeUpdatesLevel,
   type DesktopStatus,
   EnrollArgs,
+  EnrollResult,
   FinishArgs,
+  InterruptFolderArgs,
+  ListRecoveryArgs,
   LocalProject,
   NoArgs,
   type OnboardingStatus,
@@ -63,20 +84,18 @@ import {
   OpenFileWindowArgs,
   type PublicProject,
   parseArgs,
+  QuickChatOpenInAppArgs,
+  QuickChatSizeArgs,
+  SaveRecoveryArgs,
   SetBadgeCountArgs,
   toPublicProject,
   UpdateActionArgs,
 } from "../shared/ipc";
 import { ProjectPathError, validateProjectDir } from "../shared/project-path";
+import { pairingMenuItems, protectedRuntimeState } from "../shared/runtime-state";
 import { runtimeUpdateLines, runtimeUpdatesMenuModel } from "../shared/runtime-updates";
 import { type DaemonProcessState, deriveStatus, sameStatus } from "../shared/status";
-import {
-  deriveApiUrl,
-  isAllowedPreviewFrame,
-  isSafeExternalUrl,
-  normalizeServerUrl,
-  UrlError,
-} from "../shared/urls";
+import { deriveApiUrl, isSafeExternalUrl, normalizeServerUrl, UrlError } from "../shared/urls";
 import {
   AppUpdateController,
   type AppUpdateMenuAction,
@@ -96,16 +115,34 @@ import {
   prepareChatgptLoopback,
 } from "./chatgpt-loopback";
 import { ConfigStore } from "./config-store";
-import { ControlError, controlRequest, controlSocketPath } from "./control-client";
+import {
+  authenticatedControlRequest,
+  ControlError,
+  confirmDesktopPrompt,
+  controlSocketPath,
+} from "./control-client";
 import {
   buildDaemonEnv,
-  installRoot,
-  killTreeCommand,
+  folderRestoreState,
   ocwHomeDir,
+  prepareDesktopLaunch,
   resolveDaemonCommand,
+  restoreLocalFolders,
 } from "./daemon-launch";
-import { checkServer, EnrollError, enrollDevice } from "./enroll";
+import { checkServer, DesktopEnrollment } from "./enroll";
 import { createFileWindows, FILE_WINDOW_OPTIONS } from "./file-window";
+import {
+  applyFolderSelection,
+  compareFolderFile,
+  compareFolderResult,
+  confirmFolderConsent,
+  confirmFolderExport,
+  DesktopFolderPipe,
+  listFolderRecovery,
+  previewFolderExport,
+  saveFolderRecovery,
+  stopFolderSelection,
+} from "./local-folders";
 import {
   createAdhocMacUpdater,
   macInstallTarget,
@@ -113,9 +150,16 @@ import {
   recordInstallFailure,
   sweepLeftovers,
 } from "./mac-update";
-import { pidfilePath, reapStaleDaemon, removePidfile, removePidfileIfOwner, writePidfile } from "./pidfile";
+import { DesktopOwnership, type DesktopScope, hasLaunchReceipt } from "./pidfile";
 import { createPlatformUpdater, type UpdaterMode, updaterMode } from "./platform-updater";
-import { previewOrigin } from "./preview-origin";
+import { bindPower, PowerStatus } from "./power";
+import {
+  createQuickChatWindow,
+  isQuickSender,
+  mainChatUrl,
+  QUICK_CHAT_WINDOW_OPTIONS,
+} from "./quick-chat-window";
+import { createQuickShortcut, quickShortcutMenu } from "./quick-shortcut";
 import {
   checkProjectsFolder,
   readDaemonBrowser,
@@ -128,6 +172,7 @@ import {
   writeDaemonRuntimeUpdates,
 } from "./runtime-config";
 import { hardenedPreferences, installGlobalGuards, isTrustedSender, restrictNavigation } from "./security";
+import { createSessionEditor } from "./session-editor";
 import { acquireSingleInstanceLock } from "./single-instance";
 import { DaemonSupervisor } from "./supervisor";
 import {
@@ -137,6 +182,12 @@ import {
   UPDATE_CHECK_INTERVAL_MS,
   type UpdateCheckResult,
 } from "./update-check";
+
+import { createInstalledWindow, LOGIN, registerWorkspaceScheme } from "./workspace-origin";
+import type { WorkspacePromptSource } from "./workspace-transport";
+
+// Only the private installed partitions handle this scheme.
+registerWorkspaceScheme();
 
 const DEFAULT_WEB_URL = "http://localhost:3000";
 const STATUS_POLL_MS = 2500;
@@ -153,18 +204,33 @@ const DIST = join(__dirname, "..");
 const asset = (...p: string[]) => join(DIST, "assets", ...p);
 const ocwHome = ocwHomeDir();
 const socketPath = controlSocketPath(ocwHome);
-const pidfile = pidfilePath(ocwHome);
 
 let store: ConfigStore;
+const control = () => store.currentControlAuthority();
+async function controlRequest(...args: Parameters<ReturnType<typeof authenticatedControlRequest>>) {
+  const instanceId = supervisor.instanceId;
+  if (!instanceId || !storageGate().start) throw new ControlError("runtime control unavailable");
+  return authenticatedControlRequest({ control, instanceId })(...args);
+}
 let supervisor: DaemonSupervisor;
+let starting: Promise<void> | undefined;
+let resetting = false;
 let mainWindow: BrowserWindow | null = null;
 let onboardingWindow: BrowserWindow | null = null;
+let onboardingNavigation = 0;
+let enrollment: DesktopEnrollment | undefined;
 let tray: Tray | null = null;
 let paused = false;
+let stoppedByUser = false;
+let lifecycleAction: Promise<void> | undefined;
+type UpdateOwner = { instanceId: string; scope: DesktopScope };
+let updateHold: (UpdateOwner & { holdId: string }) | null = null;
+let holdOwner: UpdateOwner | undefined;
 let externalDaemon = false;
-/** Review WR-03: the adopted daemon runs from this app's install folder (an update would kill it). */
-let externalInInstall = false;
+let updateRequested = false;
+let installReady = false;
 let lastReport: DaemonStatusPayload | null = null;
+const powerStatus = new PowerStatus();
 /** runtime.json's Full access opt-in as last read here (shown while the daemon is unreachable). */
 let localFullAccess = false;
 /** runtime.json's browser opt-in as last read here (07.13, D-10); the menu shows it, web content never sees it. */
@@ -196,18 +262,6 @@ let recordedDaemonPid = 0;
 let polling = false;
 let quitting = false;
 let cleanedUp = false;
-let pidChain: Promise<void> = Promise.resolve();
-/**
- * 07.25 (D-34): the server's optional HTML preview origin, from its `/health`; `null` until read, when unset or when the
- * read fails (then only the web and API origins may serve the preview frame).
- */
-let filePreviewOrigin: string | null = null;
-/** Bumped on every refresh, so a slow answer about a server that has since changed is dropped. */
-let previewOriginRead = 0;
-
-function pidOp(fn: () => Promise<void>): void {
-  pidChain = pidChain.then(fn).catch(() => undefined);
-}
 
 function log(msg: string): void {
   if (!app.isPackaged) process.stdout.write(`[ocw-desktop] ${msg}\n`);
@@ -217,30 +271,12 @@ function webOrigin(): string | null {
   return store?.config.webUrl ?? null;
 }
 
-/**
- * 07.25 (D-34): re-read the preview origin from the configured API (at start and after the server changes). The old
- * value is dropped at once; until the answer arrives only the web and API origins are allowed. Not awaited by windows.
- */
-function refreshPreviewOrigin(): void {
-  const read = ++previewOriginRead;
-  filePreviewOrigin = null;
-  const apiUrl = store?.config.apiUrl;
-  if (!apiUrl) return;
-  void previewOrigin(apiUrl).then((origin) => {
-    if (read === previewOriginRead) filePreviewOrigin = origin;
-  });
-}
-
-/**
- * 07.25 (D-34): the one subframe an app window (main, chat and file windows; never onboarding) may load off the web
- * origin: the exact preview route on the web, API or preview origin. Read on every navigation.
- */
-function previewFrameOk(url: string): boolean {
-  return isAllowedPreviewFrame(url, {
-    webOrigin: webOrigin(),
-    apiOrigin: store?.config.apiUrl ?? null,
-    previewOrigin: filePreviewOrigin,
-  });
+function retireChangedServer(webUrl: string, apiUrl: string): void {
+  if (webUrl === webOrigin() && apiUrl === store?.config.apiUrl) return;
+  quickChat.close();
+  chatWindows.closeAll();
+  fileWindows.closeAll();
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy();
 }
 
 // ---- daemon ---------------------------------------------------------------------------------
@@ -261,8 +297,121 @@ function openDaemonLog(): number | "ignore" {
   }
 }
 
-function spawnDaemon(): ChildProcess {
+let folderPipe: DesktopFolderPipe | null = null;
+let releaseLaunch: (() => void) | undefined;
+let folderNavigation = 0;
+let folderIdentity: {
+  subject: FolderDesktopIdentity;
+  at: number;
+  navigation: number;
+  pipe: DesktopFolderPipe;
+} | null = null;
+function invalidateFolderContext() {
+  folderPipe?.invalidate();
+  folderNavigation++;
+  folderIdentity = null;
+}
+function runtimeStorageState() {
+  const state = store.storageState();
+  return store.config.version === 1 && protectedRuntimeState(state).start ? "locked" : state;
+}
+function storageGate() {
+  return protectedRuntimeState(runtimeStorageState());
+}
+
+/** Re-read the installation and pairing on every admission and proof. No
+ * decrypted credential is retained in the owner record or the supervisor. */
+function desktopScope(): DesktopScope | null {
+  const authority = store.currentControlAuthority();
+  const gate = storageGate();
+  if (!authority || !gate.start) return null;
+  const identity = store.launchIdentity();
+  if (!identity && !gate.pair) return null;
+  return {
+    installationId: authority.installationId,
+    generation: authority.generation,
+    appVersion: app.getVersion(),
+    deviceId: identity?.kind === "signed" ? identity.recovery.deviceId : (identity?.deviceId ?? null),
+    deviceGeneration: identity?.kind === "signed" ? identity.recovery.generation : null,
+  };
+}
+
+/** Select the device from the protected installation, independently of the execution host.
+ * Retain only this public projection while awaiting the API and the supervised daemon. */
+function supervisedOwner(api: string, viewer: WorkspaceViewer) {
+  if (!store.currentInstallation()) throw new ControlError("Prompt origin unavailable");
+  if (store.storageState() === "unpaired") return null;
+  const instanceId = supervisor.instanceId;
+  const authority = store.currentControlAuthority();
+  const identity = store.launchIdentity();
+  if (
+    quitting ||
+    paused ||
+    stoppedByUser ||
+    resetting ||
+    externalDaemon ||
+    lifecycleAction ||
+    !storageGate().start ||
+    !instanceId ||
+    supervisor.state !== "running" ||
+    authority?.kind !== "desktop-control-v1" ||
+    identity?.kind !== "signed" ||
+    identity.apiUrl !== api ||
+    identity.webUrl !== webOrigin() ||
+    identity.recovery.organizationId !== viewer.organizationId ||
+    identity.recovery.ownerUserId !== viewer.userId
+  )
+    throw new ControlError("Prompt origin unavailable");
+  const { organizationId, ownerUserId, deviceId, generation } = identity.recovery;
+  return {
+    instanceId,
+    installationId: authority.installationId,
+    installationGeneration: authority.generation,
+    pairingId: identity.pairingId,
+    owner: { organizationId, ownerUserId, deviceId, generation },
+  };
+}
+
+const promptOrigin: WorkspacePromptSource = (api, viewer) => {
+  const selected = supervisedOwner(api, viewer);
+  if (!selected) return null;
+  const current = () => isDeepStrictEqual(selected, supervisedOwner(api, viewer));
+  return {
+    deviceId: selected.owner.deviceId,
+    generation: selected.owner.generation,
+    current,
+    confirm: (challenge, signal) =>
+      confirmDesktopPrompt(
+        { control: () => (current() ? control() : null), instanceId: selected.instanceId },
+        socketPath,
+        api,
+        selected.owner,
+        challenge,
+        signal,
+      ),
+  };
+};
+
+function spawnDaemon(instanceId: string): ChildProcess {
+  const identity = store.launchIdentity();
+  const control = store.currentControlAuthority();
+  const gate = storageGate();
+  if (
+    quitting ||
+    paused ||
+    stoppedByUser ||
+    resetting ||
+    !control ||
+    !gate.start ||
+    (!gate.pair && !identity)
+  ) {
+    throw new Error("Protected runtime is unavailable");
+  }
+  // The unpaired daemon receives only the tagged management section.
+  const reject = identity ? store.rejectionHandler() : null;
+  const launch = prepareDesktopLaunch(identity, control);
   const cmd = resolveDaemonCommand({
+    protectedLaunch: true,
     isPackaged: app.isPackaged,
     appPath: app.getAppPath(),
     resourcesPath: process.resourcesPath,
@@ -270,81 +419,75 @@ function spawnDaemon(): ChildProcess {
     env: process.env,
   });
   const env = buildDaemonEnv(process.env, {
-    token: store.token(),
     apiUrl: store.config.apiUrl,
     electronAsNode: cmd.electronAsNode,
     appVersion: app.getVersion(),
   });
   const out = openDaemonLog();
   try {
-    // detached → own process group, so stop() can signal the daemon and everything it spawned.
+    // A detached process keeps serving its current turn across shell exits.
+    env.OCW_DESKTOP_INSTANCE = instanceId;
     // windowsHide: no console window for the daemon on Windows.
-    return spawn(cmd.command, cmd.args, {
+    const child = spawn(cmd.command, cmd.args, {
       cwd: cmd.cwd,
       env,
       detached: true,
       windowsHide: true,
-      stdio: ["ignore", out, out],
+      stdio: ["ignore", out, out, identity ? "pipe" : "ignore", "pipe"],
     });
+    folderPipe?.close();
+    invalidateFolderContext();
+    const pipe = child.stdio[3];
+    const handoff = child.stdio[4];
+    const channel: DesktopFolderPipe | null =
+      launch.folderSecret && pipe instanceof Duplex
+        ? new DesktopFolderPipe(instanceId, pipe, launch.folderSecret, () => {
+            if (folderPipe !== channel) return;
+            folderPipe = null;
+            invalidateFolderContext();
+            if (!quitting) publishStatus();
+          })
+        : null;
+    folderPipe = channel;
+    const failed = () => {
+      channel?.close();
+      handoff?.destroy();
+      // An incomplete descriptor is rejected by the daemon before startup.
+    };
+    // Wait for the synchronous receipt commit before transferring the private
+    // launch section. A cancelled launch can only close its own descriptors.
+    queueMicrotask(() => {
+      if (
+        !(handoff instanceof Duplex) ||
+        !child.pid ||
+        (identity && !channel) ||
+        quitting ||
+        !hasLaunchReceipt(ocwHome, instanceId, child.pid)
+      )
+        return failed();
+      void launch.transfer(handoff, child.pid).catch(failed);
+    });
+    const onExit = (code: number | null) => {
+      if (code === DESKTOP_REVOKED_EXIT && reject) {
+        lastReport = null;
+        // Fence a timer restart immediately, before the serialized durable write.
+        void reject()
+          .catch(() => log("Could not save device rejection"))
+          .finally(publishStatus);
+      }
+      release();
+    };
+    const release = () => {
+      child.off("exit", onExit);
+      if (releaseLaunch === release) releaseLaunch = undefined;
+      handoff?.destroy();
+      channel?.close();
+    };
+    releaseLaunch = release;
+    child.once("exit", onExit);
+    return child;
   } finally {
     if (typeof out === "number") closeSync(out);
-  }
-}
-
-function killGroup(pid: number, signal: NodeJS.Signals): void {
-  try {
-    process.kill(-pid, signal);
-  } catch {
-    process.kill(pid, signal);
-  }
-}
-
-/**
- * The supervisor's stop signal. Review WR-03: on Windows a signal is TerminateProcess of the daemon alone, so the
- * fallback (after the daemon's own `shutdown` did not finish in time) is `taskkill /T /F` over its process tree.
- */
-function killDaemonTree(pid: number, signal: NodeJS.Signals): void {
-  const tree = process.platform === "win32" ? killTreeCommand(pid, process.env) : null;
-  if (!tree) {
-    killGroup(pid, signal);
-    return;
-  }
-  execFile(tree.command, tree.args, { windowsHide: true, timeout: 10_000 }, (err) => {
-    if (!err) return;
-    try {
-      process.kill(pid, signal);
-    } catch {
-      // gone
-    }
-  });
-}
-
-/**
- * Review WR-03: whether a daemon this app did not start runs from the folder an update replaces. Asked once, when the
- * daemon is adopted; only a boolean comes back. A daemon that cannot answer is not this build's own bundled daemon,
- * so it does not run from this folder.
- */
-async function externalRunsFromInstall(): Promise<boolean> {
-  const root = installRoot({
-    isPackaged: app.isPackaged,
-    platform: process.platform,
-    execPath: process.execPath,
-    env: process.env,
-  });
-  if (!root) return false;
-  try {
-    const answer = await controlRequest(socketPath, { cmd: "runsFromFolder", folder: root }, 5000);
-    return (answer as { inside?: unknown } | null)?.inside === true;
-  } catch {
-    return false;
-  }
-}
-
-async function probeDaemon(): Promise<DaemonStatusPayload | null> {
-  try {
-    return DaemonStatusPayload.parse(await controlRequest(socketPath, { cmd: "status" }, 8000));
-  } catch {
-    return null;
   }
 }
 
@@ -353,42 +496,54 @@ function daemonState(): DaemonProcessState {
   return supervisor.state;
 }
 
-async function startDaemon(): Promise<void> {
-  mkdirSync(ocwHome, { recursive: true, mode: 0o700 });
-  const reaped = await reapStaleDaemon(pidfile);
-  if (reaped === "reaped") log("reaped a daemon left by a previous run");
-  // A daemon started by hand (`ocw-runtime run`) already owns the socket: adopt it.
-  const existing = await probeDaemon();
-  if (existing) {
-    externalDaemon = true;
-    lastReport = existing;
-    externalInInstall = await externalRunsFromInstall();
-    log(
-      externalInInstall
-        ? "using an already running daemon from this app's folder: updates wait until it stops"
-        : "using an already running daemon",
-    );
+function startDaemon(): Promise<void> {
+  starting ??= checkedStart().finally(() => {
+    starting = undefined;
+    publishStatus();
+  });
+  return starting;
+}
+
+async function checkedStart(): Promise<void> {
+  try {
+    await store.migrate();
+  } catch {
+    lastReport = null;
     return;
   }
-  externalDaemon = false;
-  supervisor.start();
+  if (quitting || resetting || paused || stoppedByUser || !storageGate().start) return;
+  await supervisor.start();
+  lastReport = supervisor.report;
 }
 
 // ---- status ---------------------------------------------------------------------------------
 
 function computeStatus(): DesktopStatus {
-  return deriveStatus({
+  const gate = storageGate();
+  const current = deriveStatus({
     paused,
     paired: store.paired,
-    daemon: daemonState(),
-    report: lastReport,
+    daemon: gate.start ? daemonState() : store.storageState() === "locked" ? "locked" : "unavailable",
+    report: gate.start ? lastReport : null,
     localFullAccess,
   });
+  if (gate.label) return { ...current, state: "offline", label: gate.label };
+  if (powerStatus.parkedOwner && supervisor.instanceId === powerStatus.parkedOwner && gate.start && !paused)
+    return { ...current, state: "offline", label: "Runtime offline" };
+  return current;
 }
 
 function publishStatus(): void {
+  // A fresh management proof may restore monitoring, never this launch's
+  // private channel. Status loss retires it even when the child is alive.
+  if (
+    folderPipe &&
+    ((supervisor.state !== "starting" && !folderPipe.matches(supervisor.instanceId)) || !storageGate().start)
+  )
+    folderPipe.close();
   const next = computeStatus();
   const updatesKey = JSON.stringify([
+    folderMenuState(),
     runtimeUpdateLines(lastReport),
     runtimeUpdatesMenuModel(lastReport, localUpdatesLevel),
   ]);
@@ -397,7 +552,7 @@ function publishStatus(): void {
   status = next;
   updatesChromeKey = updatesKey;
   if (statusChanged) {
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(Channels.statusChanged, next);
+    if (mainWindow && primary?.attach()) mainWindow.webContents.send(Channels.statusChanged, next);
     sendOnboardingStatus();
   }
   refreshChrome();
@@ -464,7 +619,10 @@ async function moveToApplications(): Promise<void> {
   await controller.holdThen(async () => {
     quitting = true;
     recordedDaemonPid = externalDaemon ? 0 : (supervisor.pid ?? 0);
-    await shutdown();
+    if (!(await shutdown())) {
+      quitting = false;
+      throw new Error("Runtime did not stop");
+    }
     cleanedUp = true;
     let moved = false;
     let failed = false;
@@ -552,9 +710,10 @@ function onAppUpdateChange(): void {
 }
 
 function appDaemonKind(): DaemonKind {
-  if (externalDaemon) return externalInInstall ? "external_install" : "external";
-  if (paused) return "paused";
-  return supervisor.state === "running" ? "ours" : "stopped";
+  if (lifecycleAction || resetting || enrollment?.busy || externalDaemon) return "external_install";
+  if (supervisor.state === "running" && storageGate().start) return "ours";
+  if (supervisor.state === "stopped" && storageGate().start) return paused ? "paused" : "stopped";
+  return "external_install";
 }
 
 /**
@@ -582,16 +741,77 @@ function setUpAppUpdate(mode: UpdaterMode): void {
     fallback: platform.fallback,
     installAllowed: mode.kind !== "test",
     currentVersion: app.getVersion(),
-    hold: async (drain) => {
-      recordedDaemonPid = externalDaemon ? 0 : (supervisor.pid ?? 0);
-      return controlRequest(socketPath, { cmd: "appUpdateHold", drain }, 15_000);
+    owner: () => {
+      const scope = desktopScope();
+      return scope ? JSON.stringify([scope, supervisor.instanceId]) : null;
     },
-    release: (holdId) => controlRequest(socketPath, { cmd: "appUpdateRelease", holdId }),
-    // Review CR-01: after a lost hold answer, the hold the daemon reports is released by its id.
-    holdState: async () =>
-      DaemonStatusPayload.parse(await controlRequest(socketPath, { cmd: "status" })).appUpdate,
+    hold: async (drain) => {
+      const scope = desktopScope();
+      const instanceId = supervisor.instanceId;
+      if (!scope || !instanceId || appDaemonKind() !== "ours" || (drain && quitting))
+        throw new ControlError("runtime control unavailable");
+      const owner = { scope, instanceId };
+      const request = authenticatedControlRequest({ control, instanceId });
+      // Only reconcile a lost response after proving there was no pre-existing
+      // hold. The folder restore command cannot run during this exchange.
+      holdOwner = owner;
+      let sent = false;
+      try {
+        const prior = DaemonStatusPayload.parse(await request(socketPath, { cmd: "status" })).appUpdate;
+        if (!prior || !matchesUpdateOwner(owner) || appDaemonKind() !== "ours" || (drain && quitting))
+          throw new ControlError("runtime control unavailable");
+        if (prior.state !== "idle") return { held: false, state: prior.state, running: prior.running };
+        sent = true;
+        const result = AppUpdateHoldAnswer.parse(
+          await request(socketPath, { cmd: "appUpdateHold", drain }, 15_000),
+        );
+        sent = false;
+        if (result.holdId) updateHold = { ...owner, holdId: result.holdId };
+        return result;
+      } finally {
+        if (!sent) holdOwner = undefined;
+      }
+    },
+    release: async (holdId) => {
+      const hold = updateHold;
+      if (!hold || hold.holdId !== holdId) return;
+      try {
+        if (!isDeepStrictEqual(hold.scope, desktopScope())) return;
+        return await authenticatedControlRequest({ control, instanceId: hold.instanceId })(socketPath, {
+          cmd: "appUpdateRelease",
+          holdId,
+        });
+      } finally {
+        if (updateHold === hold) updateHold = null;
+      }
+    },
+    holdState: async () => {
+      const owner = holdOwner;
+      try {
+        if (!owner || !matchesUpdateOwner(owner)) return;
+        const state = DaemonStatusPayload.parse(
+          await authenticatedControlRequest({ control, instanceId: owner.instanceId })(socketPath, {
+            cmd: "status",
+          }),
+        ).appUpdate;
+        if (!matchesUpdateOwner(owner) || !state?.holdId || state.state === "idle") return;
+        updateHold = { ...owner, holdId: state.holdId };
+        return state;
+      } finally {
+        holdOwner = undefined;
+      }
+    },
     daemon: appDaemonKind,
-    quit: () => app.quit(),
+    shutdown,
+    quit: () => {
+      updateRequested = true;
+      try {
+        app.quit();
+      } catch (error) {
+        updateRequested = false;
+        throw error;
+      }
+    },
     // Review WR-01: an install that did not start relaunches this version and is reported once at the next start.
     relaunch: () => app.relaunch(),
     recordFailure: (version) => recordInstallFailure(app.getPath("userData"), version),
@@ -647,14 +867,12 @@ async function afterUpdateNotices(mode: UpdaterMode): Promise<void> {
 async function pollStatus(): Promise<void> {
   if (polling) return;
   polling = true;
+  const accept = powerStatus.beginPoll();
   try {
-    const running = externalDaemon || supervisor.state === "running";
-    lastReport = running && !paused ? await probeDaemon() : null;
-    if (externalDaemon && !lastReport) {
-      // The adopted daemon went away; supervise our own from now on.
-      externalDaemon = false;
-      if (!paused) supervisor.start();
-    }
+    if (!quitting && !paused && !resetting && !stoppedByUser) await supervisor.poll();
+    const report = !quitting && !paused && !stoppedByUser && storageGate().start ? supervisor.report : null;
+    if (quitting || !accept(report?.connected)) return;
+    lastReport = report;
     // The org ∩ device level and the restart hold (07.13.1, D-07, D-08); no answer keeps the last known level.
     appUpdate?.onDaemonStatus({
       reported: lastReport !== null,
@@ -673,8 +891,8 @@ function notify(title: string, body: string): void {
   if (Notification.isSupported()) new Notification({ title, body, silent: true }).show();
 }
 
-async function addProjectFlow(name?: string): Promise<AddProjectResult> {
-  const parent = BrowserWindow.getFocusedWindow() ?? mainWindow ?? undefined;
+async function addProjectFlow(name?: string, active?: () => boolean): Promise<AddProjectResult> {
+  const parent = active ? mainWindow : (BrowserWindow.getFocusedWindow() ?? mainWindow ?? undefined);
   const options: Electron.OpenDialogOptions = {
     title: "Add project",
     buttonLabel: "Add project",
@@ -684,14 +902,16 @@ async function addProjectFlow(name?: string): Promise<AddProjectResult> {
   };
   const picked = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
   const chosen = picked.filePaths[0];
-  if (picked.canceled || !chosen) return { ok: false, canceled: true };
+  if (picked.canceled || !chosen || (active && !active())) return { ok: false, canceled: true };
   try {
     const { root, git } = await validateProjectDir(chosen, { forbidden: [ocwHome, app.getPath("userData")] });
+    if (active && !active()) return { ok: false, canceled: true };
     const raw = await controlRequest(
       socketPath,
       { cmd: "addProject", path: root, ...(name ? { name } : {}) },
       15_000,
     );
+    if (active && !active()) return { ok: false, canceled: true };
     const project = toPublicProject(LocalProject.parse(raw));
     // Folder name only: web content never sees a path (AGENTS principle 7).
     const notice = git
@@ -704,6 +924,7 @@ async function addProjectFlow(name?: string): Promise<AddProjectResult> {
     void pollStatus();
     return { ok: true, project, ...(notice ? { notice } : {}) };
   } catch (err) {
+    if (active && !active()) return { ok: false, canceled: true };
     const error =
       err instanceof ProjectPathError
         ? err.message
@@ -769,17 +990,7 @@ async function listProjects(): Promise<PublicProject[]> {
 // ---- windows --------------------------------------------------------------------------------
 
 function onboardingUrlOk(url: string): boolean {
-  return url.startsWith("file://") && url.includes("/renderer/onboarding/index.html");
-}
-
-function webUrlOk(url: string): boolean {
-  const origin = webOrigin();
-  if (!origin) return false;
-  try {
-    return new URL(url).origin === new URL(origin).origin;
-  } catch {
-    return false;
-  }
+  return url === pathToFileURL(join(DIST, "renderer", "onboarding", "index.html")).href;
 }
 
 /** Linux takes the window icon from here; macOS and Windows from the app bundle / executable. */
@@ -808,125 +1019,431 @@ function openOnboarding(): void {
     webPreferences: hardenedPreferences(join(DIST, "preload", "onboarding.cjs")),
   });
   onboardingWindow = win;
+  win.webContents.on("did-start-navigation", (event) => {
+    if (event.isMainFrame) onboardingNavigation++;
+  });
   restrictNavigation(win.webContents, () => null);
   win.once("ready-to-show", () => win.show());
   win.on("closed", () => {
-    if (onboardingWindow === win) onboardingWindow = null;
+    if (onboardingWindow === win) {
+      onboardingWindow = null;
+      const prior = enrollment;
+      prior?.handle({ action: "cancel" });
+      void prior?.settled().then(() => {
+        if (enrollment === prior) enrollment = undefined;
+      });
+    }
   });
   void win.loadFile(join(DIST, "renderer", "onboarding", "index.html"));
 }
 
-function offlinePage(win: BrowserWindow, url: string): void {
-  void win.loadFile(join(DIST, "renderer", "onboarding", "offline.html"), { query: { url } });
+type InstalledWindow = ReturnType<typeof createInstalledWindow>;
+let primary: InstalledWindow | undefined;
+let sessionEditor: ReturnType<typeof createSessionEditor> | undefined;
+const detached = new WeakMap<BrowserWindow, InstalledWindow>();
+
+function retireViewer() {
+  sessionEditor?.retire();
+  invalidateFolderContext();
+  cancelAllChatgptLoopbacks();
+  quickChat.close();
+  chatWindows.closeAll();
+  fileWindows.closeAll();
+  app.setBadgeCount(0);
+  if (!quitting) refreshChrome();
 }
 
-function openMain(): void {
-  const url = store.config.webUrl;
-  if (!url) {
+function openMain(target?: string): void {
+  if (quitting) return;
+  const server = webOrigin();
+  if (!server || !store.config.onboarded) {
     openOnboarding();
     return;
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
     if (mainWindow.isMinimized()) mainWindow.restore();
+    if (target) primary?.route(target);
     mainWindow.show();
     mainWindow.focus();
     return;
   }
-  const win = new BrowserWindow({
-    width: 1360,
-    height: 880,
-    minWidth: 900,
-    minHeight: 600,
-    title: "OCW",
-    ...windowIcon(),
-    backgroundColor: BG,
-    show: false,
-    webPreferences: hardenedPreferences(join(DIST, "preload", "main.cjs")),
-  });
-  mainWindow = win;
-  restrictNavigation(win.webContents, webOrigin, previewFrameOk);
-  win.once("ready-to-show", () => win.show());
-  win.webContents.on("did-fail-load", (_e, code, _desc, failedUrl, isMainFrame) => {
-    // -3 = aborted (a redirect or a newer navigation); not an outage.
-    if (isMainFrame && code !== -3 && webUrlOk(failedUrl)) offlinePage(win, url);
-  });
-  win.on("closed", () => {
-    if (mainWindow === win) mainWindow = null;
-    // The page waiting for a ChatGPT sign-in is gone: free the loopback port now, not in 5 minutes.
-    cancelAllChatgptLoopbacks();
-  });
-  void win.loadURL(url);
-}
-
-/**
- * 07.23 (D-06, D-18): one window per agent chat, on the web origin only. The URL is built in chat-window.ts from the
- * configured origin and a checked conversation id; the window is hardened and navigation-pinned like the main one, and
- * the global guard keeps its `window.open` denied. It reuses the main preload on purpose: every privileged call from
- * it fails closed, because `fromWeb` trusts only `mainWindow`'s top frame (no second badge, notification or project
- * writer).
- */
-const chatWindows = createChatWindows({
-  origin: webOrigin,
-  create: (url) => {
-    const win = new BrowserWindow({
-      ...CHAT_WINDOW_OPTIONS,
+  const api = store.config.apiUrl ?? deriveApiUrl(server);
+  const current = createInstalledWindow({
+    role: "main",
+    promptOrigin,
+    server,
+    api,
+    options: {
+      width: 1360,
+      height: 880,
+      // The installed layout reflows at the same narrow widths as a detached Files view.
+      minWidth: 360,
+      minHeight: 600,
       title: "OCW",
       ...windowIcon(),
       backgroundColor: BG,
-      show: false,
-      webPreferences: hardenedPreferences(join(DIST, "preload", "main.cjs")),
+    },
+    live: () =>
+      primary === current &&
+      !quitting &&
+      !resetting &&
+      webOrigin() === server &&
+      (store.config.apiUrl ?? deriveApiUrl(server)) === api,
+    invalidate: () => {
+      if (primary === current) retireViewer();
+    },
+    authenticated: () => refreshChrome(),
+  });
+  const { win } = current;
+  primary = current;
+  mainWindow = win;
+  sessionEditor = createSessionEditor(current, (api, viewer) => {
+    const selected = supervisedOwner(api, viewer);
+    if (!selected) return null;
+    const live = () => primary === current && isDeepStrictEqual(selected, supervisedOwner(api, viewer));
+    return {
+      contents: win.webContents,
+      source: { control: () => (live() ? control() : null), instanceId: selected.instanceId },
+      socketPath,
+      owner: selected.owner,
+      current: live,
+    };
+  });
+  win.once("ready-to-show", () => win.show());
+  win.once("closed", () => {
+    if (primary !== current) return;
+    primary = undefined;
+    mainWindow = null;
+    retireViewer();
+    sessionEditor = undefined;
+  });
+  void current.start().catch(() => log("Could not open the installed workspace"));
+}
+
+function openDetached(role: "chat" | "file" | "quick", path: string) {
+  const attachment = primary?.attach();
+  if (!attachment) throw new Error("No active workspace");
+  const options =
+    role === "quick"
+      ? QUICK_CHAT_WINDOW_OPTIONS
+      : role === "chat"
+        ? CHAT_WINDOW_OPTIONS
+        : FILE_WINDOW_OPTIONS;
+  const window = createInstalledWindow({
+    role,
+    path,
+    attachment,
+    server: attachment.server,
+    api: attachment.api,
+    options: { ...options, title: "OCW", ...windowIcon(), backgroundColor: BG },
+    live: () => !quitting && !resetting && detached.get(window.win) === window,
+  });
+  const { win } = window;
+  detached.set(win, window);
+  if (role !== "quick") win.once("ready-to-show", () => win.show());
+  win.once("closed", () => detached.delete(win));
+  void window.start().catch(() => log("Could not open this workspace window"));
+  return win;
+}
+
+function quickOrigin(): string | null {
+  return store?.config.onboarded && !quitting && primary?.attach() ? webOrigin() : null;
+}
+function openMainAt(conversationId: string) {
+  const url = mainChatUrl(quickOrigin(), conversationId);
+  if (!url) throw new Error("No workspace available");
+  openMain(url);
+  quickChat.hide();
+}
+const quickChat = createQuickChatWindow({
+  origin: quickOrigin,
+  workArea: () => screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea,
+  create: (path) => {
+    const win = openDetached("quick", path);
+    // The empty state links to the signed-in app without inventing a chat id.
+    win.webContents.on("will-navigate", (event, destination) => {
+      event.preventDefault();
+      if (
+        destination === new URL("/agent", LOGIN).href &&
+        quickChat.current() === win &&
+        event.initiator === win.webContents.mainFrame &&
+        win.webContents.getURL() === LOGIN &&
+        quickOrigin()
+      ) {
+        openMain("/agent");
+        win.hide();
+      }
     });
-    restrictNavigation(win.webContents, webOrigin, previewFrameOk);
-    win.once("ready-to-show", () => win.show());
-    void win.loadURL(url);
     return win;
   },
 });
 
-/**
- * 07.25 (D-24, D-48): one window per file, on the web origin only, exactly like the chat windows. The URL is built in
- * file-window.ts from the configured origin, checked ids and an encoded root-relative ref; the window is hardened,
- * navigation-pinned (the preview frame is its one subframe exception) and reuses the main preload, whose privileged
- * calls fail closed there because `fromWeb` trusts only `mainWindow`'s top frame.
- */
-const fileWindows = createFileWindows({
-  origin: webOrigin,
-  create: (url) => {
-    const win = new BrowserWindow({
-      ...FILE_WINDOW_OPTIONS,
-      title: "OCW",
-      ...windowIcon(),
-      backgroundColor: BG,
-      show: false,
-      webPreferences: hardenedPreferences(join(DIST, "preload", "main.cjs")),
-    });
-    restrictNavigation(win.webContents, webOrigin, previewFrameOk);
-    win.once("ready-to-show", () => win.show());
-    void win.loadURL(url);
-    return win;
+// Electron versions exposing a portal event can confirm a Wayland binding asynchronously.
+const shortcuts: Electron.GlobalShortcut & {
+  on?: (name: "registration-resolved", callback: (event: unknown, result?: unknown) => void) => void;
+} = globalShortcut;
+const quickShortcut = createQuickShortcut({
+  platform: process.platform,
+  hotkeys: shortcuts,
+  toggle: quickChat.toggle,
+  portal: process.platform === "linux" && !!process.env.WAYLAND_DISPLAY && typeof shortcuts.on === "function",
+  changed: (stored) => {
+    if (stored)
+      void store.update({ quickChatShortcut: stored }).catch(() => log("Could not save quick chat shortcut"));
+    refreshChrome();
   },
+});
+function startQuickShortcut() {
+  quickShortcut.start(store.config.onboarded && !quitting, store.config.quickChatShortcut);
+}
+function quickChatItems(): MenuItemConstructorOptions[] {
+  const enabled = !!quickOrigin();
+  const current = quickShortcut.current();
+  const submenu = quickShortcutMenu(process.platform, current, quickShortcut.state()).map(
+    (item): MenuItemConstructorOptions => {
+      const key = item.key;
+      if (!key) return { label: item.label, enabled: false };
+      return {
+        label: item.label,
+        type: "radio",
+        checked: !!item.checked,
+        click: () => quickShortcut.choose(key),
+      };
+    },
+  );
+  return [
+    {
+      label: "Quick chat",
+      enabled,
+      registerAccelerator: false,
+      ...(current === "Off" ? {} : { accelerator: current }),
+      click: quickChat.toggle,
+    },
+    { label: "Quick chat shortcut", enabled, submenu },
+  ];
+}
+
+// Detached views use only the workspace transport. Native calls stay in
+// the current main window, with a separate minimal bridge for quick chat.
+const chatWindows = createChatWindows({
+  origin: quickOrigin,
+  create: (path) => openDetached("chat", path),
+});
+const fileWindows = createFileWindows({
+  origin: quickOrigin,
+  create: (path) => openDetached("file", path),
 });
 
 // ---- IPC ------------------------------------------------------------------------------------
 
 function handle(
   channel: string,
-  trusted: (e: IpcMainInvokeEvent) => boolean,
-  fn: (arg: unknown, event: IpcMainInvokeEvent) => Promise<unknown> | unknown,
+  trusted: (e: IpcMainInvokeEvent) => (() => boolean) | null,
+  fn: (arg: unknown, event: IpcMainInvokeEvent, active: () => boolean) => Promise<unknown> | unknown,
 ): void {
   ipcMain.handle(channel, async (event, ...args: unknown[]) => {
-    if (!trusted(event)) throw new Error("forbidden");
+    const active = trusted(event);
+    if (!active?.()) throw new Error("forbidden");
     if (args.length > 1) throw new Error("invalid arguments");
-    return fn(args[0], event);
+    const result = await fn(args[0], event, active);
+    if (channel !== Channels.onboardingFinish && !active()) throw new Error("forbidden");
+    return result;
+  });
+}
+
+async function localFolderFlow(
+  e: IpcMainInvokeEvent,
+  raw: unknown,
+  operation?:
+    | "preview"
+    | "export"
+    | "compare"
+    | "compare-file"
+    | "apply"
+    | "apply-interrupt"
+    | "recovery-list"
+    | "recovery-copy",
+) {
+  const win = mainWindow;
+  const channel = folderPipe;
+  const workspace = primary;
+  const active = workspace?.authorize(e);
+  const { apiUrl, deviceId, organizationId } = store.config;
+  const permitted = () =>
+    !quitting &&
+    !resetting &&
+    !paused &&
+    !stoppedByUser &&
+    storageGate().start &&
+    (process.platform === "darwin" || process.platform === "linux") &&
+    !!channel &&
+    channel.matches(supervisor.instanceId);
+  if (!win || !channel || !apiUrl || !deviceId || !permitted() || !active || !workspace)
+    return { kind: "refused", code: "unavailable" };
+  return channel.run(async (current, signal) => {
+    const frame = e.senderFrame,
+      initial = frame?.url,
+      navigation = folderNavigation;
+    const trusted = () =>
+      !win.isDestroyed() &&
+      win === mainWindow &&
+      current() &&
+      permitted() &&
+      channel === folderPipe &&
+      navigation === folderNavigation &&
+      store.config.apiUrl === apiUrl &&
+      store.config.deviceId === deviceId &&
+      store.config.organizationId === organizationId &&
+      !!frame &&
+      frame === win.webContents.mainFrame &&
+      frame.url === initial &&
+      active();
+    let narrowOnly = false;
+    const identity = async () => {
+      if (!trusted()) throw Error();
+      const identity = await workspace.folderIdentity(e, deviceId, signal).catch(() => {
+        if (trusted()) folderIdentity = null;
+        throw Error("Folder access unavailable");
+      });
+      if (!trusted()) throw Error();
+      if (!identity) {
+        if (
+          !FolderManage.safeParse(raw).success ||
+          !trusted() ||
+          !folderIdentity ||
+          folderIdentity.navigation !== navigation ||
+          folderIdentity.pipe !== channel ||
+          Date.now() - folderIdentity.at > 15 * 60_000
+        )
+          throw Error();
+        narrowOnly = true;
+        return folderIdentity.subject;
+      }
+      folderIdentity = null;
+      if (identity.deviceId !== deviceId || (organizationId && identity.organizationId !== organizationId))
+        throw Error();
+      if (!trusted()) throw Error();
+      folderIdentity = { subject: identity, at: Date.now(), navigation, pipe: channel };
+      return identity;
+    };
+    if (raw === undefined) {
+      const subject = await identity();
+      const status = await channel.request({ step: "access", identity: subject }, trusted);
+      if (status.kind !== "access" || !trusted()) throw Error();
+      const { organizationId, deviceId, ownerId } = subject;
+      return { organizationId, deviceId, ownerId, local: status.local, connected: status.connected };
+    }
+    if (operation) {
+      const context = {
+        trusted,
+        identity,
+        narrowOnly: () => narrowOnly,
+        request: channel.request,
+        confirm: async (detail: string) => {
+          const result = await dialog.showMessageBox(win, {
+            type: "question",
+            title:
+              operation === "apply"
+                ? "Apply selected"
+                : operation === "recovery-copy"
+                  ? "Save a copy"
+                  : "Review transfer",
+            message:
+              operation === "apply"
+                ? "Apply the reviewed changes on this computer?"
+                : operation === "recovery-copy"
+                  ? "Save this recovery copy to a new file?"
+                  : "Send this snapshot to the server?",
+            detail,
+            buttons: [
+              "Cancel",
+              operation === "apply"
+                ? "Apply selected"
+                : operation === "recovery-copy"
+                  ? "Save a copy"
+                  : "Send and start",
+            ],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          });
+          return trusted() && result.response === 1;
+        },
+      };
+      if (operation === "apply") return applyFolderSelection(raw, context);
+      if (operation === "apply-interrupt") return stopFolderSelection(raw, context);
+      if (operation === "recovery-list") return listFolderRecovery(raw, context);
+      if (operation === "recovery-copy") return saveFolderRecovery(raw, context);
+      if (operation === "compare") return compareFolderResult(raw, context);
+      if (operation === "compare-file") return compareFolderFile(raw, context);
+      return operation === "preview" ? previewFolderExport(raw, context) : confirmFolderExport(raw, context);
+    }
+    return confirmFolderConsent(raw, {
+      trusted,
+      identity,
+      narrowOnly: () => narrowOnly,
+      choose: async () => {
+        const result = await dialog.showOpenDialog(win, {
+          title: "Add folder",
+          buttonLabel: "Review access",
+          properties: ["openDirectory"],
+        });
+        return result.canceled || !trusted() ? null : (result.filePaths[0] ?? null);
+      },
+      confirm: async (detail) => {
+        const result = await dialog.showMessageBox(win, {
+          type: "question",
+          title: "Review access",
+          message: "Confirm local folder access",
+          detail,
+          buttons: ["Cancel", "Confirm access"],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+        });
+        return trusted() && result.response === 1;
+      },
+      request: channel.request,
+    });
   });
 }
 
 function registerIpc(): void {
-  const fromWeb = (e: IpcMainInvokeEvent) => isTrustedSender(e, mainWindow?.webContents, webUrlOk);
-  const fromOnboarding = (e: IpcMainInvokeEvent) =>
-    isTrustedSender(e, onboardingWindow?.webContents, onboardingUrlOk);
+  const fromWeb = (e: IpcMainInvokeEvent) => primary?.authorize(e) ?? null;
+  const fromQuick = (e: IpcMainInvokeEvent) => {
+    const win = quickChat.current();
+    return win && isQuickSender(e, win.webContents, quickOrigin())
+      ? (detached.get(win)?.authorize(e) ?? null)
+      : null;
+  };
+  handle(Channels.quickChatOpenInApp, fromQuick, (arg) => openMainAt(parseArgs(QuickChatOpenInAppArgs, arg)));
+  handle(Channels.quickChatHide, fromQuick, (arg) => {
+    parseArgs(NoArgs, arg);
+    quickChat.hide();
+  });
+  handle(Channels.quickChatSize, fromQuick, (arg) => quickChat.setSize(parseArgs(QuickChatSizeArgs, arg)));
+
+  const fromOnboarding = (e: IpcMainInvokeEvent) => {
+    const win = onboardingWindow;
+    const frame = e.senderFrame;
+    const navigation = onboardingNavigation;
+    const valid = () =>
+      !!win &&
+      win === onboardingWindow &&
+      !win.isDestroyed() &&
+      !quitting &&
+      frame === e.senderFrame &&
+      navigation === onboardingNavigation &&
+      isTrustedSender(e, win.webContents, onboardingUrlOk);
+    return valid() ? valid : null;
+  };
 
   // window.ocwDesktop
+  handle(
+    Channels.sessionEditor,
+    fromWeb,
+    (arg, event, active) => sessionEditor?.run(arg, event, active) ?? { status: "unavailable" },
+  );
   handle(Channels.status, fromWeb, (arg) => {
     parseArgs(NoArgs, arg);
     return status ?? computeStatus();
@@ -935,7 +1452,36 @@ function registerIpc(): void {
     parseArgs(NoArgs, arg);
     return listProjects();
   });
-  handle(Channels.addProject, fromWeb, (arg) => addProjectFlow(parseArgs(AddProjectArgs, arg)?.name));
+  handle(Channels.applyFolderSelection, fromWeb, (arg, e) =>
+    localFolderFlow(e, parseArgs(ApplyFolderArgs, arg), "apply"),
+  );
+  handle(Channels.stopFolderSelection, fromWeb, (arg, e) =>
+    localFolderFlow(e, parseArgs(InterruptFolderArgs, arg), "apply-interrupt"),
+  );
+  handle(Channels.listFolderRecovery, fromWeb, (arg, e) =>
+    localFolderFlow(e, parseArgs(ListRecoveryArgs, arg), "recovery-list"),
+  );
+  handle(Channels.saveFolderRecovery, fromWeb, (arg, e) =>
+    localFolderFlow(e, parseArgs(SaveRecoveryArgs, arg), "recovery-copy"),
+  );
+  handle(Channels.compareFolderResult, fromWeb, (arg, e) =>
+    localFolderFlow(e, parseArgs(CompareFolderResultArgs, arg), "compare"),
+  );
+  handle(Channels.compareFolderFile, fromWeb, (arg, e) =>
+    localFolderFlow(e, parseArgs(CompareFolderFileArgs, arg), "compare-file"),
+  );
+  handle(Channels.previewFolderExport, fromWeb, (arg, e) =>
+    localFolderFlow(e, parseArgs(FolderExportSelection, arg), "preview"),
+  );
+  handle(Channels.confirmFolderExport, fromWeb, (arg, e) =>
+    localFolderFlow(e, parseArgs(FolderExportProof, arg), "export"),
+  );
+  handle(Channels.localFolderDevice, fromWeb, (arg, e) => localFolderFlow(e, parseArgs(NoArgs, arg)));
+  handle(Channels.chooseLocalFolder, fromWeb, (arg, e) => localFolderFlow(e, parseArgs(FolderChoose, arg)));
+  handle(Channels.manageLocalFolder, fromWeb, (arg, e) => localFolderFlow(e, parseArgs(FolderManage, arg)));
+  handle(Channels.addProject, fromWeb, (arg, _event, active) =>
+    addProjectFlow(parseArgs(AddProjectArgs, arg)?.name, active),
+  );
   // CHAT-10 (T-04-11-01): the web app's unread mention count on the dock/taskbar badge. Trusted web sender only,
   // a validated integer, and nothing else reachable through it.
   handle(Channels.setBadgeCount, fromWeb, (arg) => {
@@ -944,9 +1490,9 @@ function registerIpc(): void {
   // 05-07 "Sign in with ChatGPT" without pasting (T-05-07-03/04): trusted web sender only; the one-shot listener binds
   // 127.0.0.1, serves one callback and closes (chatgpt-loopback.ts). Dev builds may open the e2e fake's
   // http://127.0.0.1 authorize page; packaged builds open https only.
-  handle(Channels.chatgptLoopbackPrepare, fromWeb, (arg) => {
+  handle(Channels.chatgptLoopbackPrepare, fromWeb, (arg, _event, active) => {
     parseArgs(NoArgs, arg);
-    return prepareChatgptLoopback({ allowLoopbackAuthorize: !app.isPackaged });
+    return prepareChatgptLoopback({ allowLoopbackAuthorize: !app.isPackaged, active });
   });
   handle(Channels.chatgptLoopbackAwait, fromWeb, (arg) => {
     const { flowToken, authorizeUrl } = parseArgs(ChatgptLoopbackAwaitArgs, arg);
@@ -978,62 +1524,67 @@ function registerIpc(): void {
     parseArgs(NoArgs, arg);
     return onboardingStatus();
   });
-  handle(Channels.onboardingCheckServer, fromOnboarding, async (arg) => {
+  let checking = 0;
+  handle(Channels.onboardingCheckServer, fromOnboarding, async (arg, _event, active) => {
+    const request = ++checking;
     const input = parseArgs(CheckServerArgs, arg);
     try {
       const webUrl = normalizeServerUrl(input.webUrl);
       const apiUrl = input.apiUrl?.trim() ? normalizeServerUrl(input.apiUrl) : deriveApiUrl(webUrl);
+      if (enrollment?.busy) return { ok: false, message: "Finish or cancel the pairing request first." };
+      if (
+        (store.paired || store.config.encryptedPending) &&
+        (store.config.apiUrl !== apiUrl || store.config.webUrl !== webUrl)
+      )
+        return {
+          ok: false,
+          message: "This computer is linked to a different workspace. Unpair it before switching servers.",
+        };
       const res = await checkServer(webUrl, apiUrl);
-      if (res.web && res.api) {
+      if (!active() || request !== checking || resetting)
+        return { ok: false, message: "The selected workspace changed." };
+      if (res.api) {
+        if (enrollment?.busy) return { ok: false, message: "Finish or cancel the pairing request first." };
+        retireChangedServer(webUrl, apiUrl);
         await store.update({ webUrl, apiUrl });
-        refreshPreviewOrigin();
       }
-      return { ok: res.web && res.api, webUrl, apiUrl, message: res.message };
+      return { ok: res.api, webUrl, apiUrl, message: res.message };
     } catch (err) {
       return { ok: false, message: err instanceof UrlError ? err.message : "Could not check that server." };
     }
   });
-  handle(Channels.onboardingEnroll, fromOnboarding, async (arg) => {
-    const input = parseArgs(EnrollArgs, arg);
-    try {
-      const webUrl = normalizeServerUrl(input.webUrl);
-      const apiUrl = normalizeServerUrl(input.apiUrl);
-      const res = await enrollDevice({ apiUrl, code: input.code, deviceName: input.deviceName });
-      await store.update({ webUrl, apiUrl });
-      refreshPreviewOrigin();
-      await store.setDevice({
-        deviceId: res.deviceId,
-        organizationId: res.organizationId ?? null,
-        deviceName: input.deviceName,
-        token: res.deviceToken,
-      });
-      // Hand the new token to the daemon (env at spawn) and reconnect.
-      if (externalDaemon) {
-        externalDaemon = false;
-        await startDaemon();
-      } else if (!paused) {
-        await supervisor.restart();
+  handle(Channels.onboardingEnroll, fromOnboarding, async (arg, _event, active) => {
+    const args = parseArgs(EnrollArgs, arg);
+    if (resetting) return { state: "locked" };
+    if (store.config.version === 1) {
+      try {
+        await store.migrate();
+      } catch {
+        return { state: "locked" };
+      }
+    }
+    if (resetting || !active()) return { state: "locked" };
+    enrollment ??= new DesktopEnrollment(store, async () => {
+      if (!paused && !stoppedByUser && !quitting) {
+        await starting;
+        if (externalDaemon || !(await supervisor.reconnect()))
+          throw new ControlError("runtime control unavailable");
       }
       publishStatus();
-      return { ok: true, deviceName: input.deviceName };
-    } catch (err) {
-      const message =
-        err instanceof EnrollError || err instanceof UrlError
-          ? err.message
-          : err instanceof Error && /Secure storage/.test(err.message)
-            ? err.message
-            : "Pairing failed. Try again.";
-      return { ok: false, message };
-    }
+    });
+    return parseArgs(EnrollResult, enrollment.handle(args));
   });
   // 07.13.1 (D-09, T-07.13.1-06-01/02): the update panel's buttons run the menu's action, from a closed list and the
   // onboarding page only. Its release link stays an <a> the window-open guard checks, so it is not an action.
   handle(Channels.onboardingUpdateAction, fromOnboarding, (arg) => {
     runUpdateAction(parseArgs(UpdateActionArgs, arg));
   });
-  handle(Channels.onboardingFinish, fromOnboarding, async (arg) => {
-    parseArgs(FinishArgs, arg);
+  handle(Channels.onboardingFinish, fromOnboarding, async (arg, _event, active) => {
+    const { skipPairing } = parseArgs(FinishArgs, arg);
+    if (enrollment?.busy || (!skipPairing && store.identity().state !== "signed")) return { ok: false };
     await store.update({ onboarded: true });
+    if (!active()) return { ok: false };
+    startQuickShortcut();
     openMain();
     onboardingWindow?.close();
     return { ok: true };
@@ -1046,15 +1597,39 @@ function statusDot(s: DesktopStatus): string {
   return s.state === "online" ? "●" : s.state === "connecting" ? "◐" : "○";
 }
 
-async function togglePause(): Promise<void> {
-  if (externalDaemon) return;
-  paused = !paused;
-  if (paused) await supervisor.stop();
-  else supervisor.start();
-  void pollStatus();
+/** Only native menus can change the local execution lifecycle. */
+function changeRuntime(action: "pause" | "stop" | "start", instanceId: string | undefined) {
+  if (lifecycleAction || quitting || resetting || externalDaemon) return;
+  lifecycleAction = Promise.resolve()
+    .then(async () => {
+      if (action === "start") {
+        paused = false;
+        stoppedByUser = false;
+        await startDaemon();
+      } else {
+        await starting;
+        if (!(await supervisor.stopInstance(instanceId))) {
+          notify(
+            "Runtime unavailable",
+            "The runtime did not confirm shutdown. Check its status before retrying.",
+          );
+          return;
+        }
+        paused = action === "pause";
+        stoppedByUser = action === "stop";
+      }
+    })
+    .finally(() => {
+      lifecycleAction = undefined;
+      publishStatus();
+      refreshChrome();
+      void pollStatus();
+    });
+  refreshChrome();
 }
 
 async function unpair(): Promise<void> {
+  if (resetting) return;
   const { response } = await dialog.showMessageBox({
     type: "question",
     buttons: ["Unpair", "Cancel"],
@@ -1063,10 +1638,32 @@ async function unpair(): Promise<void> {
     message: "Unpair this computer?",
     detail: "The local runtime stops accepting Work Zone sessions until you pair it again.",
   });
-  if (response !== 0) return;
-  await store.unpair();
-  if (!externalDaemon && !paused) await supervisor.restart();
-  publishStatus();
+  if (response !== 0 || resetting) return;
+  resetting = true;
+  try {
+    enrollment?.handle({ action: "cancel" });
+    await enrollment?.settled();
+    enrollment = undefined;
+    await starting;
+    await store.migrate();
+    await store.unpair(async () => {
+      if (externalDaemon || quitting) return false;
+      const stopped =
+        store.storageState() === "revoked" ? await supervisor.retireExited() : await supervisor.stop();
+      if (!stopped) return false;
+      return !quitting && !externalDaemon && supervisor.state === "stopped" && supervisor.pid === undefined;
+    });
+    lastReport = null;
+    quickShortcut.dispose();
+    quickChat.close();
+  } catch {
+    notify("Unpairing did not finish", "Check secure storage and stop any external runtime before retrying.");
+    return;
+  } finally {
+    resetting = false;
+    publishStatus();
+  }
+  if (!paused) await startDaemon();
   openOnboarding();
 }
 
@@ -1271,19 +1868,100 @@ function fullAccessItem(s: DesktopStatus): MenuItemConstructorOptions {
   };
 }
 
+function folderMenuState() {
+  if (!store.paired || !supervisor.instanceId || folderPipe?.matches(supervisor.instanceId)) return null;
+  return folderRestoreState(process.platform, supervisor.report);
+}
+
+/** Only the native menu can request retirement of an adopted owner. A
+ * folder request, an ordinary relaunch or a wake never triggers this path. */
+function restoreFolders(instanceId: string) {
+  if (lifecycleAction || !folderMenuState()?.enabled || supervisor.instanceId !== instanceId) return;
+  const expected = desktopScope();
+  if (!expected?.deviceId) return;
+  const allowed = () =>
+    !quitting &&
+    !resetting &&
+    !enrollment?.busy &&
+    !paused &&
+    !stoppedByUser &&
+    !externalDaemon &&
+    !updateRequested &&
+    !updateHold &&
+    !holdOwner &&
+    !folderPipe &&
+    isDeepStrictEqual(expected, desktopScope());
+  const request = authenticatedControlRequest({ control, instanceId });
+  lifecycleAction = Promise.resolve()
+    .then(async () => {
+      await starting;
+      const started = await restoreLocalFolders({
+        instanceId,
+        supervisor,
+        allowed,
+        hold: (drain) => request(socketPath, { cmd: "appUpdateHold", drain }),
+        release: (holdId) => request(socketPath, { cmd: "appUpdateRelease", holdId }),
+        launch: startDaemon,
+      });
+      if (!started && !quitting)
+        notify("Local folders", "Local folders are unavailable. Try again when the runtime is idle.");
+    })
+    .finally(() => {
+      lifecycleAction = undefined;
+      publishStatus();
+      refreshChrome();
+      void pollStatus();
+    });
+  refreshChrome();
+}
+
 function runtimeItems(s: DesktopStatus): MenuItemConstructorOptions[] {
+  const instanceId = supervisor.instanceId;
+  const state = runtimeStorageState();
+  const blocked = !protectedRuntimeState(state).start;
+  const limited = folderMenuState();
   return [
     { label: `${statusDot(s)}  ${s.label}`, enabled: false },
     ...(s.deviceName ? [{ label: `This device: ${s.deviceName}`, enabled: false }] : []),
     { type: "separator" },
-    ...(s.state === "needs_pairing" ? [{ label: "Pair this computer…", click: () => openOnboarding() }] : []),
+    ...pairingMenuItems(state, s.state, {
+      onboard: openOnboarding,
+      unpair: () => void unpair(),
+      retry: () => void startDaemon(),
+    }),
     { label: "Open workspace", accelerator: "CmdOrCtrl+O", click: () => openMain() },
+    ...quickChatItems(),
     { label: "Add project…", click: () => void addProjectFlow() },
     { label: "Projects folder…", click: () => void chooseProjectsFolder() },
+    ...(limited && instanceId
+      ? [
+          { label: limited.message, enabled: false },
+          {
+            label: "Restore local folders",
+            enabled: limited.enabled && !blocked && !resetting && !lifecycleAction,
+            click: () => restoreFolders(instanceId),
+          },
+        ]
+      : []),
     {
-      label: paused ? "Resume runtime" : "Pause runtime",
-      enabled: !externalDaemon,
-      click: () => void togglePause(),
+      label: paused
+        ? "Resume runtime"
+        : stoppedByUser || s.daemon === "unavailable"
+          ? "Start runtime"
+          : "Pause runtime",
+      enabled:
+        !externalDaemon &&
+        !blocked &&
+        !resetting &&
+        !lifecycleAction &&
+        (paused || stoppedByUser || s.daemon === "running" || s.daemon === "unavailable"),
+      click: () =>
+        changeRuntime(paused || stoppedByUser || s.daemon === "unavailable" ? "start" : "pause", instanceId),
+    },
+    {
+      label: "Stop runtime",
+      enabled: s.daemon === "running" && !blocked && !resetting && !lifecycleAction,
+      click: () => changeRuntime("stop", instanceId),
     },
     { type: "separator" },
     fullAccessItem(s),
@@ -1378,10 +2056,42 @@ function refreshChrome(): void {
 
 // ---- lifecycle ------------------------------------------------------------------------------
 
-async function shutdown(): Promise<void> {
-  if (!externalDaemon) await supervisor.stop();
-  await pidChain;
-  if (!externalDaemon) await removePidfile(pidfile).catch(() => undefined);
+function matchesUpdateOwner(owner: UpdateOwner) {
+  return supervisor.instanceId === owner.instanceId && isDeepStrictEqual(owner.scope, desktopScope());
+}
+
+/** Both a requested restart and an idle install on ordinary quit require
+ * a fresh owner proof. An ordinary quit with no install still detaches. */
+async function shutdown(
+  holdId: string | null = updateHold?.holdId ?? null,
+  current: () => boolean = () => true,
+  automatic = false,
+): Promise<boolean> {
+  const scope = desktopScope();
+  const hold = updateHold;
+  const valid = () =>
+    current() &&
+    !externalDaemon &&
+    !resetting &&
+    !lifecycleAction &&
+    !enrollment?.busy &&
+    isDeepStrictEqual(scope, desktopScope()) &&
+    updateHold === hold;
+  if (!scope || holdId !== (hold?.holdId ?? null) || !valid()) return false;
+  await starting;
+  if (!valid() || (hold && !matchesUpdateOwner(hold))) return false;
+  recordedDaemonPid = supervisor.pid ?? 0;
+  if (!(await supervisor.stopForInstall(hold, valid, automatic)) || !valid()) return false;
+  updateHold = null;
+  return true;
+}
+function detach() {
+  releaseLaunch?.();
+  folderPipe?.close();
+  folderPipe = null;
+  invalidateFolderContext();
+  supervisor.detach();
+  lastReport = null;
 }
 
 async function main(): Promise<void> {
@@ -1403,33 +2113,54 @@ async function main(): Promise<void> {
 
   store = new ConfigStore(app.getPath("userData"), {
     isAvailable: () => safeStorage.isEncryptionAvailable(),
+    ...(process.platform === "linux" ? { backend: () => safeStorage.getSelectedStorageBackend() } : {}),
     encrypt: (s) => safeStorage.encryptString(s),
     decrypt: (b) => safeStorage.decryptString(b),
   });
   await store.load();
-  refreshPreviewOrigin();
+  await store.migrate().catch(() => log("Protected storage needs attention"));
   await readLocalFullAccess();
   await readLocalBrowser();
   await readLocalUpdatesLevel();
 
   supervisor = new DaemonSupervisor({
+    ownership: new DesktopOwnership({ home: ocwHome, scope: desktopScope, control }),
     spawn: spawnDaemon,
-    killGroup: killDaemonTree,
-    // Review WR-03: on Windows the daemon is asked to stop itself first (its CLIs and browser children with it).
-    ...(process.platform === "win32"
-      ? {
-          requestStop: async () => {
-            await controlRequest(socketPath, { cmd: "shutdown" }, 3000);
-          },
-        }
-      : {}),
-    // Serialised so a restart's "remove old" can never land after "write new".
-    onSpawned: (pid) => pidOp(() => writePidfile(pidfile, pid)),
-    onExited: (pid) => pidOp(() => removePidfileIfOwner(pidfile, pid)),
+    requestStop: async ({ instanceId }, holdId) => {
+      await authenticatedControlRequest({ control, instanceId })(
+        socketPath,
+        { cmd: "shutdown", ...(holdId ? { holdId } : {}) },
+        3000,
+      );
+    },
   });
-  supervisor.on("state", () => publishStatus());
+  supervisor.on("state", () => {
+    powerStatus.parkedOwner = undefined;
+    externalDaemon = supervisor.state === "external";
+    lastReport = supervisor.report;
+    publishStatus();
+  });
   supervisor.on("restart-scheduled", (ms: number) => log(`daemon exited; restarting in ${ms} ms`));
   supervisor.on("spawn-error", () => log("daemon failed to spawn"));
+  const closePower = bindPower(powerMonitor, supervisor, {
+    enabled: () =>
+      !quitting && !resetting && !paused && !stoppedByUser && !lifecycleAction && !externalDaemon,
+    request: (command, signal) =>
+      authenticatedControlRequest({
+        control: () =>
+          storageGate().start && supervisor.instanceId === command.instanceId ? control() : null,
+        instanceId: command.instanceId,
+      })(socketPath, command, LOCAL_CONTROL_PROOF_MS, signal),
+    refresh: (command, accepted) => {
+      powerStatus.received(command, accepted);
+      // A notification cannot establish online status. Wait for fresh proof
+      // and keep projection on the current viewer's existing status channel.
+      if (lastReport) lastReport = { ...lastReport, connected: false };
+      publishStatus();
+      void pollStatus();
+    },
+    recover: () => void startDaemon(),
+  });
 
   const updateMode = updaterMode({
     isPackaged: app.isPackaged,
@@ -1438,12 +2169,70 @@ async function main(): Promise<void> {
   });
   setUpAppUpdate(updateMode);
 
-  installGlobalGuards(app, webOrigin);
+  installGlobalGuards(app, () => null);
   registerIpc();
 
   if (process.platform === "darwin" && !app.isPackaged) app.dock?.setIcon(asset("icon.png"));
   tray = new Tray(trayImage(false));
+  if (process.platform === "linux")
+    shortcuts.on?.("registration-resolved", (event, result) => quickShortcut.resolved(result ?? event));
+  startQuickShortcut();
   refreshChrome();
+
+  app.on("activate", () => (store.config.onboarded ? openMain() : openOnboarding()));
+  // Window lifetime never decides whether the runtime or the tray should exit.
+  app.on("window-all-closed", () => {});
+  const interrupt = () => appUpdate?.interrupt();
+  powerMonitor.on("suspend", interrupt);
+  powerMonitor.on("resume", interrupt);
+  app.on("before-quit", (event) => {
+    if (cleanedUp) return;
+    event.preventDefault();
+    if (quitting) return;
+    quitting = true;
+    const requested = updateRequested;
+    const wasRunning = supervisor.state === "running";
+    const prepare = async () => {
+      if (!requested && lifecycleAction) {
+        appUpdate?.cancelWait();
+        await lifecycleAction;
+        return false;
+      }
+      return (await appUpdate?.prepareQuit(requested)) ?? false;
+    };
+    void prepare()
+      .catch(() => false)
+      .then(async (ready) => {
+        installReady = ready;
+        if (requested && !ready) {
+          updateRequested = false;
+          quitting = false;
+          appUpdate?.cancelWait();
+          if (wasRunning && supervisor.state === "stopped") await startDaemon();
+          publishStatus();
+          refreshChrome();
+          void pollStatus();
+          return;
+        }
+        // Keep windows, intents and power listeners intact until authorization.
+        powerMonitor.off("suspend", interrupt);
+        powerMonitor.off("resume", interrupt);
+        closePower();
+        quickShortcut.dispose();
+        quickChat.close();
+        cancelAllChatgptLoopbacks();
+        chatWindows.closeAll();
+        fileWindows.closeAll();
+        appUpdate?.stop();
+        detach();
+        cleanedUp = true;
+        app.quit();
+      });
+  });
+  // An ordinary quit, including a staged download, never interrupts a turn.
+  app.on("quit", () => {
+    if (installReady) appUpdate?.onQuit();
+  });
 
   if (store.config.onboarded && store.config.webUrl) openMain();
   else openOnboarding();
@@ -1451,47 +2240,14 @@ async function main(): Promise<void> {
   // Before the daemon starts: the first automatic check waits for its first status, so the leftover sweep is done
   // before any download can stage a new update beside the app.
   await afterUpdateNotices(updateMode);
+  if (quitting) return;
   await startDaemon();
+  if (quitting) return;
   publishStatus();
   setInterval(() => void pollStatus(), STATUS_POLL_MS).unref();
   void pollStatus();
   void runUpdateCheck();
   setInterval(() => void runUpdateCheck(), UPDATE_CHECK_INTERVAL_MS).unref();
-
-  app.on("activate", () => (store.config.onboarded ? openMain() : openOnboarding()));
-  // Keep running in the menu bar when windows close (macOS convention; the runtime keeps serving).
-  app.on("window-all-closed", () => {
-    if (process.platform !== "darwin") app.quit();
-  });
-  app.on("before-quit", (event) => {
-    cancelAllChatgptLoopbacks();
-    chatWindows.closeAll();
-    fileWindows.closeAll();
-    if (cleanedUp) return;
-    event.preventDefault();
-    if (quitting) return;
-    quitting = true;
-    // Before shutdown() clears the supervisor's child: the macOS swap helper waits for this pid (0: none ran).
-    recordedDaemonPid = externalDaemon ? 0 : (supervisor.pid ?? 0);
-    void shutdown().finally(() => {
-      cleanedUp = true;
-      app.quit();
-    });
-  });
-  // The only place an update installs (07.13.1, D-07, Pitfall 3): `quit` follows the `before-quit` above, which awaited
-  // shutdown(), so the daemon is already stopped. The unpackaged test mode never installs.
-  app.on("quit", () => appUpdate?.onQuit());
-  // Last resort if the app is torn down without before-quit: never orphan the daemon.
-  process.on("exit", () => {
-    const pid = supervisor.pid;
-    if (pid !== undefined && !externalDaemon) {
-      try {
-        killGroup(pid, "SIGTERM");
-      } catch {
-        // gone
-      }
-    }
-  });
 }
 
 if (process.env.APPIMAGE_EXIT_AFTER_INSTALL === "true") {

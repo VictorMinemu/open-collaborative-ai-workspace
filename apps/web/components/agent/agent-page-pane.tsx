@@ -23,6 +23,7 @@ export function AgentPagePane({
   page,
   icon: Icon,
   title,
+  agentName,
   count = 0,
   countWords,
   backHref,
@@ -35,7 +36,17 @@ export function AgentPagePane({
   band = true,
   children,
 }: {
-  page: "approvals" | "notices" | "scheduled" | "files" | "import";
+  page:
+    | "meetings"
+    | "usage"
+    | "approvals"
+    | "notices"
+    | "scheduled"
+    | "files"
+    | "import"
+    | "follow-ups"
+    | "missions";
+  agentName?: string;
   icon: LucideIcon;
   title: string;
   count?: number;
@@ -59,7 +70,7 @@ export function AgentPagePane({
   return (
     <section data-testid="agent-page" data-page={page} className="flex min-h-0 min-w-0 flex-1 flex-col">
       {band ? (
-        <header className="flex h-14 shrink-0 items-center gap-2 border-b px-2 sm:px-4">
+        <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-2 border-b px-2 pt-[env(safe-area-inset-top)] sm:px-4 max-md:py-1">
           {backHref ? (
             <Link
               href={backHref}
@@ -73,8 +84,16 @@ export function AgentPagePane({
           <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted">
             <Icon className="size-4 text-muted-foreground" />
           </span>
-          <h1 className="flex min-w-0 items-center gap-2 font-semibold text-[15px] tracking-tight">
-            <span className="min-w-0 truncate">{title}</span>
+          <h1
+            tabIndex={-1}
+            className="flex min-w-0 items-center gap-2 font-semibold text-[15px] tracking-tight"
+          >
+            <span className="grid min-w-0">
+              <span className="truncate">{title}</span>
+              {agentName ? (
+                <span className="truncate font-normal text-muted-foreground text-xs">{agentName}</span>
+              ) : null}
+            </span>
             {count > 0 ? (
               <>
                 <span className="sr-only">{countWords ? `, ${count} ${countWords}` : `, ${count}`}</span>
@@ -87,7 +106,9 @@ export function AgentPagePane({
           {actions ? <div className="ml-auto flex shrink-0 items-center gap-1">{actions}</div> : null}
         </header>
       ) : null}
-      {tabs ? <div className="flex h-11 shrink-0 items-center px-4 sm:px-6">{tabs}</div> : null}
+      {tabs ? (
+        <div className="flex min-h-11 min-w-0 shrink-0 items-center overflow-x-auto px-4 sm:px-6">{tabs}</div>
+      ) : null}
       <p role="status" aria-live="polite" data-testid="agent-page-status" className="sr-only">
         {status}
       </p>
@@ -96,7 +117,10 @@ export function AgentPagePane({
           {children}
         </div>
       ) : (
-        <div ref={scrollerRef} className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
+        <div
+          ref={scrollerRef}
+          className="scrollbar-thin min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain pb-[env(safe-area-inset-bottom)]"
+        >
           <div className="mx-auto w-full max-w-3xl px-4 py-4 sm:px-6">{children}</div>
         </div>
       )}

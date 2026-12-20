@@ -7,10 +7,11 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type * as ApiModule from "@/lib/api";
 import { ApiRequestError } from "@/lib/api";
 import { queryKeys } from "@/lib/queries";
 import { isEndedError, type ScheduledTab, scheduledKeys } from "@/lib/scheduled-queries";
-import { ScheduledPage, scheduledTabOf } from "./scheduled-page";
+import { ScheduledPage, scheduledTabOf, scheduledTaskOf } from "./scheduled-page";
 import {
   doneReason,
   reasonLine,
@@ -28,7 +29,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(nav.search),
 }));
 vi.mock("@/lib/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api")>();
+  const actual = await importOriginal<typeof ApiModule>();
   return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
 });
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
@@ -404,4 +405,11 @@ describe("Cancel's stale answer (T-0724-37-T)", () => {
     expect(isEndedError(new ApiRequestError(404, "not_found", "gone"))).toBe(false);
     expect(isEndedError(new Error("boom"))).toBe(false);
   });
+});
+
+it("a Files deep link opens only an item of the selected agent and tab", () => {
+  const id = "01a11635-d6e7-7c87-9f17-0000000000f1";
+  expect(scheduledTaskOf(id, [{ id }])).toBe(id);
+  expect(scheduledTaskOf(id, [])).toBeNull();
+  expect(scheduledTaskOf(null, [{ id }])).toBeNull();
 });

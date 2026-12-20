@@ -1,9 +1,10 @@
-import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
+import { type APIRequestContext, expect, type Locator, type Page } from "@playwright/test";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
 import { openPersonalAgentChat } from "../support/bot-tools";
 import { cellToken } from "../support/cell-token";
 import { FakeCellPlugin, fakeWebUrl } from "../support/fake-cell-plugin";
+import { test } from "../support/keys-test";
 import { memoryScopes, seedMemory } from "../support/memory";
 import { asSuperuser } from "../support/superuser";
 import { ADMIN, API_URL, shot } from "./env";
@@ -163,17 +164,17 @@ let admin: APIRequestContext;
 let plugin: FakeCellPlugin;
 let samId: string;
 
-test.beforeAll(async () => {
+test.beforeAll(async ({ privateOutput: _privateOutput }) => {
   const token = cellToken();
   expect(token, "OCW_CELL_TOKEN is configured").not.toBe("");
   admin = await apiAs(ADMIN);
   samId = await ensureMember(admin, SAM, "developer");
   await resetPolicy(admin);
-  plugin = new FakeCellPlugin({ apiUrl: API_URL, token, autoAck: true, autoReply: true });
+  plugin = new FakeCellPlugin({ apiUrl: API_URL, token, autoAck: true, autoReply: true, autoDone: true });
   await plugin.start();
 });
 
-test.afterAll(async () => {
+test.afterAll(async ({ privateOutput: _privateOutput }) => {
   await plugin?.stop();
   await admin?.dispose();
 });

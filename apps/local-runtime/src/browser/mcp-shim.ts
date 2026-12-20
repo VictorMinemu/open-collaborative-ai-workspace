@@ -10,7 +10,6 @@
 // - stdout carries MCP frames only; diagnostics go to stderr in fixed words (no path, no token, no page text).
 
 import { lstat, readFile } from "node:fs/promises";
-import { createConnection } from "node:net";
 import { isAbsolute, join, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -18,7 +17,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { WORK_BROWSER_MCP_SERVER, type WorkBrowserTool } from "@ocw/contracts";
 import { z } from "zod";
 import { ocwHome } from "../config.js";
-import { type ControlRequest, controlSocketPath } from "../control-socket.js";
+import { controlSocketPath, toolControlClient } from "../control-socket.js";
 import { RUNTIME_VERSION } from "../version.js";
 import { browsersRoot } from "./install.js";
 import { SHIM_TOKEN_FILE } from "./shim-token.js";
@@ -104,52 +103,8 @@ export async function readShimConfig(env: NodeJS.ProcessEnv): Promise<ShimConfig
   return { session, token, socket: controlSocketPath(ocwHome(env)) };
 }
 
-/**
- * One request on the control socket, one answer line; the call's abort ends the connection. Shared with the
- * `ocw_session` shim (session-tools/mcp-shim.ts), so both shims use one socket client.
- */
-export function controlCall(
-  path: string,
-  req: ControlRequest,
-  timeoutMs: number,
-  signal: AbortSignal | undefined,
-): Promise<{ ok: boolean; result?: unknown; error?: string }> {
-  return new Promise((resolveAnswer, reject) => {
-    const socket = createConnection(path);
-    let buffer = "";
-    let done = false;
-    const finish = (fn: () => void) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-      socket.destroy();
-      fn();
-    };
-    const onAbort = () => finish(() => reject(new Error("cancelled")));
-    const timer = setTimeout(() => finish(() => reject(new Error("timeout"))), timeoutMs);
-    if (signal?.aborted) return onAbort();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    socket.setEncoding("utf8");
-    socket.on("connect", () => socket.write(`${JSON.stringify(req)}\n`));
-    socket.on("data", (chunk: string) => {
-      buffer += chunk;
-      if (buffer.length > MAX_ANSWER_BYTES) return finish(() => reject(new Error("answer too large")));
-      const idx = buffer.indexOf("\n");
-      if (idx < 0) return;
-      const line = buffer.slice(0, idx);
-      finish(() => {
-        try {
-          resolveAnswer(JSON.parse(line) as { ok: boolean; result?: unknown; error?: string });
-        } catch {
-          reject(new Error("bad answer"));
-        }
-      });
-    });
-    socket.on("error", () => finish(() => reject(new Error("unreachable"))));
-    socket.on("close", () => finish(() => reject(new Error("closed"))));
-  });
-}
+/** The daemon checks the session's browser grant on each correlated call. */
+export const controlCall = toolControlClient("browser", MAX_ANSWER_BYTES);
 
 const asMcp = (r: WorkBrowserToolResult): { content: McpContent; isError: boolean } => ({
   content: r.content,

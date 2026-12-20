@@ -7,6 +7,7 @@ import {
   automationItemSentence,
   type BotWorkZoneProfileInput,
   BUILTIN_TOOLS,
+  WORK_SESSION_GRAINS as G,
   WORK_SESSION_TOOL_NAMES,
 } from "@ocw/contracts";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -21,6 +22,7 @@ import {
   type SandboxStack,
   startSandboxStack,
 } from "../../testing-sandbox";
+import { grantSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
@@ -313,6 +315,7 @@ async function setUpWorkZone(): Promise<void> {
   expect(billingId).toBeTruthy();
   await createBotProfile(s.victor, atlas.id, profile());
   await grantBotConsent(s.victor, serverId, atlas.id, { allowFullAccess: true });
+  await grantSessionActions(s.victor, { agentId: atlas.id }, [G.VIEW, G.PROMPT]);
 }
 
 beforeEach(async () => {

@@ -31,6 +31,7 @@ let deviceId = "";
 let projectId = "";
 let keeperId = "";
 let sales = "";
+let notesId = "";
 let orgRuleId = "";
 let unitRuleId = "";
 let toolCallId = "";
@@ -86,19 +87,21 @@ async function turnOf(
 }
 
 /** Everything of organization A that organization B must never change. */
-const snapshotA = async () =>
-  JSON.stringify(
-    await Promise.all(
-      [
-        "select id, mode, version from app.tool_approval_policies where organization_id = $1 order by id",
-        "select id, status, decided_by, consumed_at from app.approval_requests where organization_id = $1 order by id",
-        "select id from app.tool_call_approvals where organization_id = $1 order by id",
-        "select id, work_session_id from app.work_zone_proposals where organization_id = $1 order by id",
-        "select id from app.work_sessions where organization_id = $1 order by id",
-        "select count(*)::int as n from app.agent_tool_calls where organization_id = $1",
-      ].map(async (q) => (await su.query(q, [s.orgA])).rows),
-    ),
-  );
+async function snapshotA() {
+  const rows = [];
+  // One client for all six reads. Keep the same table and row order on each side of the probe.
+  for (const query of [
+    "select id, mode, version from app.tool_approval_policies where organization_id = $1 order by id",
+    "select id, status, decided_by, consumed_at from app.approval_requests where organization_id = $1 order by id",
+    "select id from app.tool_call_approvals where organization_id = $1 order by id",
+    "select id, work_session_id from app.work_zone_proposals where organization_id = $1 order by id",
+    "select id from app.work_sessions where organization_id = $1 order by id",
+    "select count(*)::int as n from app.agent_tool_calls where organization_id = $1",
+  ]) {
+    rows.push((await su.query(query, [s.orgA])).rows);
+  }
+  return JSON.stringify(rows);
+}
 
 beforeAll(async () => {
   s = await startConnectorsStack({ env: { OCW_CELL_TOKEN: CELL_TOKEN } });
@@ -120,7 +123,7 @@ beforeAll(async () => {
       }),
     )
   ).id as string;
-  const notesId = randomUUID();
+  notesId = randomUUID();
   await su.query(
     `insert into app.mcp_servers (id, organization_id, name, safe_name, transport, url, status, auth_mode)
      values ($1, $2, 'Notes', $3, 'streamable-http', 'https://notes.example.test/mcp', 'ready', 'org_secret')`,
@@ -261,6 +264,13 @@ describe("organization B never reaches what 07.5 added for organization A (C-02)
     };
     const aIds = [toolCallId, workZoneId];
     const eve = s.eve;
+    const hashes = (
+      await su.query<{ id: string; action_hash: string }>(
+        "select id, action_hash from app.approval_requests where id = any($1::uuid[])",
+        [aIds],
+      )
+    ).rows;
+    expect(hashes).toHaveLength(aIds.length);
 
     const cases: Record<string, () => Promise<void>> = {
       // ---- the policy routes (07.5-03)
@@ -300,6 +310,18 @@ describe("organization B never reaches what 07.5 added for organization A (C-02)
           await status(eve.request("DELETE", `/api/v1/tool-approval-policies/${id}?expectedVersion=1`), 404);
         }
       },
+      "POST /api/v1/tool-approval-policies/me/bulk": async () => {
+        clean(
+          await status(
+            eve.request("POST", "/api/v1/tool-approval-policies/me/bulk", {
+              serverId: notesId,
+              mode: "always",
+              filter: "changes_data",
+            }),
+            404,
+          ),
+        );
+      },
       "GET /api/v1/tool-approval-policies/history": async () => {
         const h = await status(eve.request("GET", "/api/v1/tool-approval-policies/history?scope=org"), 200);
         expect(h).toEqual({ items: [], nextCursor: null });
@@ -329,12 +351,20 @@ describe("organization B never reaches what 07.5 added for organization A (C-02)
         expect(list).toEqual({ items: [], total: 0, byConversation: {} });
         clean(list);
       },
+      "POST /api/v1/approvals/:p/feedback": async () => {
+        for (const { id, action_hash } of hashes) {
+          const r = await status(
+            eve.request("POST", `/api/v1/approvals/${id}/feedback`, {
+              kind: "edited",
+              actionHash: action_hash,
+            }),
+            404,
+          );
+          expect(codeOf(r)).toBe("approval_not_found");
+          clean(r);
+        }
+      },
       "POST /api/v1/approvals/:p/decision": async () => {
-        const hashes = (
-          await su.query("select id, action_hash from app.approval_requests where id = any($1::uuid[])", [
-            aIds,
-          ])
-        ).rows as Array<{ id: string; action_hash: string }>;
         for (const { id, action_hash } of hashes) {
           for (const outcome of ["approved", "denied"]) {
             clean(

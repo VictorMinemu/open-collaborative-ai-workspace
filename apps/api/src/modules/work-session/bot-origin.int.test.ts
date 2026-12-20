@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 import {
   AgentChannelWorkSessionStartResponse,
   type BotWorkZoneProfileInput,
+  WORK_SESSION_GRAINS as G,
   WorkSessionDetail,
 } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
+import { grantSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
@@ -286,7 +288,9 @@ beforeAll(async () => {
   for (const botId of [atlasId, echoId]) {
     await createBotProfile(victor, botId, profile());
     await grantBotConsent(victor, serverId, botId, { allowFullAccess: true });
+    await grantSessionActions(victor, { agentId: botId }, [G.VIEW, G.PROMPT]);
   }
+  await grantSessionActions(victor, anaId, [G.QUEUE], unitId);
   await moveToOrgB(eveId);
 }, 180_000);
 

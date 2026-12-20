@@ -5,6 +5,7 @@ import {
   Bookmark,
   BookmarkCheck,
   CircleDot,
+  Copy,
   Link2,
   MessageSquareReply,
   MoreHorizontal,
@@ -45,11 +46,14 @@ export const QUICK_REACTIONS = ["👍", "✅", "👀"] as const;
  * surfaces render them. Absent handlers mean "not offered": the caller decides what this viewer may do.
  */
 export interface MessageActionSet {
+  onQuote?: (() => void) | undefined;
   onReply?: (() => void) | undefined;
   onEdit?: (() => void) | undefined;
   /** Own messages, or anyone's when the channel's `viewerCan` has `message.delete_any` (never in DMs). */
   onDelete?: (() => void) | undefined;
   /** Copies the message's permalink (CHAT-13); every readable, non-deleted message offers it. */
+  onCopyText?: (() => void) | undefined;
+  onCopyMarkdown?: (() => void) | undefined;
   onCopyLink?: (() => void) | undefined;
   /** Toggles the viewer's reaction (CHAT-07): members who may post, on non-deleted messages. */
   onReact?: ((emoji: string) => void) | undefined;
@@ -68,10 +72,13 @@ export interface MessageActionSet {
 
 export const hasMessageActions = (a: MessageActionSet) =>
   !!(
+    a.onQuote ||
     a.onReply ||
     a.onEdit ||
     a.onDelete ||
     a.onCopyLink ||
+    a.onCopyText ||
+    a.onCopyMarkdown ||
     a.onReact ||
     a.onPin ||
     a.onUnpin ||
@@ -79,15 +86,35 @@ export const hasMessageActions = (a: MessageActionSet) =>
     a.onMarkUnread
   );
 
-const toolbarButton =
+function referenceOptions(actions: MessageActionSet) {
+  return [
+    ["quote-message", "Reply with quote", actions.onQuote],
+    ["copy-text", "Copy text", actions.onCopyText],
+    ["copy-markdown", "Copy Markdown", actions.onCopyMarkdown],
+  ] as const;
+}
+const toolbarBase =
   "inline-flex size-11 shrink-0 items-center justify-center rounded-md lg:size-7 text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 data-[popup-open]:bg-accent data-[popup-open]:text-foreground";
 
 /** Hover toolbar (top-right of a message row). Stays visible while its menu is open. */
-export function MessageActions({ actions }: { actions: MessageActionSet }) {
+export function MessageActions({ actions, quick = false }: { actions: MessageActionSet; quick?: boolean }) {
+  const toolbarButton = cn(toolbarBase, quick && "size-11 lg:size-11");
   const [menuOpen, setMenuOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const react = actions.onReact;
   const more: Array<{ key: string; node: ReactNode }> = [];
+  for (const [key, label, fn] of referenceOptions(actions)) {
+    if (fn)
+      more.push({
+        key,
+        node: (
+          <DropdownMenuItem key={key} data-testid={key} onClick={fn}>
+            {key === "quote-message" ? <MessageSquareReply /> : <Copy />}
+            {label}
+          </DropdownMenuItem>
+        ),
+      });
+  }
   if (actions.onCopyLink) {
     more.push({
       key: "copy-link",
@@ -294,7 +321,7 @@ export function MessageActionSheet({
         side="bottom"
         showClose={false}
         data-testid="message-sheet"
-        className="h-auto max-h-[85dvh] gap-1 px-3 pt-2 pb-[max(env(safe-area-inset-bottom),14px)]"
+        className="h-auto max-h-[85dvh] overflow-y-auto gap-1 px-3 pt-2 pb-[max(env(safe-area-inset-bottom),14px)]"
       >
         <div aria-hidden className="mx-auto mb-2 h-1 w-10 shrink-0 rounded-full bg-muted-foreground/25" />
         <div className="px-3.5 pb-2">
@@ -342,6 +369,20 @@ export function MessageActionSheet({
               onClick={run(actions.onReply)}
             />
           ) : null}
+          {referenceOptions(actions).map(([key, label, fn]) =>
+            fn ? (
+              <SheetRow
+                key={key}
+                icon={key === "quote-message" ? <MessageSquareReply /> : <Copy />}
+                label={label}
+                testId={key}
+                onClick={() => {
+                  fn();
+                  onOpenChange(false);
+                }}
+              />
+            ) : null,
+          )}
           {actions.onCopyLink ? (
             <SheetRow
               icon={<Link2 />}

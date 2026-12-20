@@ -1,6 +1,7 @@
 import { type Attachment, Attachment as AttachmentSchema, PresignUploadResponse } from "@ocw/contracts";
 import { contentTypeOf } from "@/components/chat/attachments/files";
 import { ApiRequestError, api } from "./api";
+import { installedTransfer, uploadIssuedObject } from "./workspace-transfer";
 
 /**
  * Chat attachment upload (CHAT-12, D-03): presign through the API, PUT the bytes straight to object storage with
@@ -24,6 +25,7 @@ function put(
   signal: AbortSignal,
   onProgress: (fraction: number) => void,
 ): Promise<void> {
+  if (installedTransfer()) return uploadIssuedObject(url, file, signal, onProgress);
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(abortError());
     const xhr = new XMLHttpRequest();

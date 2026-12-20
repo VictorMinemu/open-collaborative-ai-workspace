@@ -49,7 +49,7 @@ describe("automation.item queue", () => {
  */
 describe("bot task queues", () => {
   it("are in both catalogs (the keep-alive, HR and HR time queues follow them)", () => {
-    expect(JOB_QUEUE_NAMES.slice(-36, -34)).toEqual(["bot_task.continue", "bot_task.tick"]);
+    expect(JOB_QUEUE_NAMES.slice(18, 20)).toEqual(["bot_task.continue", "bot_task.tick"]);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(["bot_task.continue", "bot_task.tick"]));
   });
 
@@ -83,7 +83,7 @@ describe("keep-alive queues", () => {
   ];
 
   it("are in both catalogs (07.19 appended the HR queues after them, 07.20 the HR time queues after those)", () => {
-    expect(JOB_QUEUE_NAMES.slice(-34, -29)).toEqual(KEEPALIVE);
+    expect(JOB_QUEUE_NAMES.slice(20, 25)).toEqual(KEEPALIVE);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(KEEPALIVE));
   });
 
@@ -123,7 +123,7 @@ describe("keep-alive queues", () => {
  */
 describe("HR queues", () => {
   it("are in both catalogs, followed by the 07.20 HR time queues", () => {
-    expect(JOB_QUEUE_NAMES.slice(-29, -26)).toEqual(["hr.tick", "hr.month_build", "hr.notify"]);
+    expect(JOB_QUEUE_NAMES.slice(25, 28)).toEqual(["hr.tick", "hr.month_build", "hr.notify"]);
     expect(Object.keys(JOB_QUEUES)).toEqual(
       expect.arrayContaining(["hr.tick", "hr.month_build", "hr.notify"]),
     );
@@ -177,7 +177,7 @@ describe("HR time queues", () => {
   const TIME = ["hr.time_tick", "hr.time_notify", "hr.time_changed"];
 
   it("are in both catalogs, followed by the 07.21 onboarding queues", () => {
-    expect(JOB_QUEUE_NAMES.slice(-26, -23)).toEqual(TIME);
+    expect(JOB_QUEUE_NAMES.slice(28, 31)).toEqual(TIME);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(TIME));
   });
 
@@ -246,7 +246,7 @@ describe("HR onboarding queues", () => {
   const ONBOARDING = ["hr.onboarding_start", "hr.onboarding_notify", "hr.receipt_notify"];
 
   it("are in both catalogs, followed by 07.18.1's keep-alive and 07.22's creation expiry queues", () => {
-    expect(JOB_QUEUE_NAMES.slice(-23, -20)).toEqual(ONBOARDING);
+    expect(JOB_QUEUE_NAMES.slice(31, 34)).toEqual(ONBOARDING);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(ONBOARDING));
   });
 
@@ -341,7 +341,7 @@ describe("HR onboarding queues", () => {
 /** Phase 07.18.1 (D-03, ADR-0048): the server's own ChatGPT pool keep-alive, ids only, appended after the HR queues. */
 describe("server-held ChatGPT keep-alive queues", () => {
   it("are in both catalogs, followed by 07.22's creation expiry queue", () => {
-    expect(JOB_QUEUE_NAMES.slice(-20, -18)).toEqual([
+    expect(JOB_QUEUE_NAMES.slice(34, 36)).toEqual([
       "account_pool.server_chatgpt_keepalive_tick",
       "account_pool.server_chatgpt_keepalive",
     ]);
@@ -370,7 +370,7 @@ describe("server-held ChatGPT keep-alive queues", () => {
  */
 describe("work project creation expiry queue", () => {
   it("is in both catalogs, followed by 07.24's notice and question queues", () => {
-    expect(JOB_QUEUE_NAMES.at(-18)).toBe("work_project.creation_expire");
+    expect(JOB_QUEUE_NAMES.at(36)).toBe("work_project.creation_expire");
     expect(Object.keys(JOB_QUEUES)).toContain("work_project.creation_expire");
   });
 
@@ -395,7 +395,7 @@ describe("notice and question queues", () => {
   const QUEUES = ["notice.unsnooze", "notice.digest", "notice.purge", "question.expire"];
 
   it("are the four before 07.26's, in this order, in both catalogs", () => {
-    expect(JOB_QUEUE_NAMES.slice(-17, -13)).toEqual(QUEUES);
+    expect(JOB_QUEUE_NAMES.slice(37, 41)).toEqual(QUEUES);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(QUEUES));
   });
 
@@ -451,7 +451,7 @@ describe("bootstrap and connect queues (07.26)", () => {
   ];
 
   it("are the eight before 07.27's, in this order, in both catalogs", () => {
-    expect(JOB_QUEUE_NAMES.slice(-13, -5)).toEqual(QUEUES);
+    expect(JOB_QUEUE_NAMES.slice(41, 49)).toEqual(QUEUES);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining(QUEUES));
     expect(Object.keys(JOB_QUEUES).sort()).toEqual([...JOB_QUEUE_NAMES].sort());
   });
@@ -556,7 +556,7 @@ describe("skill queues (07.27)", () => {
   };
 
   it("skill_import.parse, skill_offer.fanout, skill_required.fanout, skill_object.sweep and skill_review.expire are in JOB_QUEUES and JOB_QUEUE_NAMES with id-only payload schemas", () => {
-    expect(JOB_QUEUE_NAMES.slice(-5)).toEqual(QUEUES);
+    expect(JOB_QUEUE_NAMES.slice(49, 54)).toEqual(QUEUES);
     expect(Object.keys(JOB_QUEUES)).toEqual(expect.arrayContaining([...QUEUES]));
     expect(Object.keys(JOB_QUEUES).sort()).toEqual([...JOB_QUEUE_NAMES].sort());
 
@@ -586,5 +586,110 @@ describe("skill queues (07.27)", () => {
       false,
     );
     expect(JOB_QUEUES["skill_review.expire"].safeParse({}).success).toBe(false);
+  });
+});
+
+describe("approval notification queues", () => {
+  it("keeps the migrator and API in order and accepts only the routing ids", () => {
+    expect(Object.keys(JOB_QUEUES)).toEqual([...JOB_QUEUE_NAMES]);
+    const organizationId = randomUUID();
+    const push = { organizationId, userId: randomUUID(), noticeId: randomUUID() };
+    const expiry = { organizationId, approvalId: randomUUID() };
+    expect(JOB_QUEUES["approval.push"].parse(push)).toEqual(push);
+    expect(JOB_QUEUES["approval.expire"].parse(expiry)).toEqual(expiry);
+    for (const unexpected of [
+      { title: "text" },
+      { waiting: true },
+      { endpoint: "https://example.test" },
+      { approvalId: "invalid" },
+    ]) {
+      expect(JOB_QUEUES["approval.push"].safeParse({ ...push, ...unexpected }).success).toBe(false);
+      expect(JOB_QUEUES["approval.expire"].safeParse({ ...expiry, ...unexpected }).success).toBe(false);
+    }
+  });
+});
+
+it("schedules device reconciliation by tenant, device and owner only", () => {
+  const ids = { organizationId: randomUUID(), deviceId: randomUUID(), ownerUserId: randomUUID() };
+  const queue = "device.reconcile_sessions";
+  expect(JOB_QUEUE_NAMES).toContain(queue);
+  expect(JOB_QUEUES[queue].parse(ids)).toEqual(ids);
+  for (const item of [
+    { ...ids, ownerUserId: undefined },
+    { ...ids, connectionId: randomUUID() },
+    { ...ids, status: "offline" },
+  ])
+    expect(JOB_QUEUES[queue].safeParse(item).success).toBe(false);
+});
+
+it("sweeps private bot queues with an empty global tick", () => {
+  const name: TickQueue = "bot_chat_queue.sweep";
+  expect(JOB_QUEUE_NAMES).toContain(name);
+  expect(JOB_QUEUES[name].parse({})).toEqual({});
+  expect(JOB_QUEUES[name].safeParse({ body: "private" }).success).toBe(false);
+});
+
+it("accepts only IDs for scratch expiration, empty payloads for global sweeps", () => {
+  for (const name of [
+    "file_rendition.sweep",
+    "work_session.scratch_scan",
+    "work_session.approval_scan",
+    "work_session.archive_scan",
+  ] as const) {
+    expect(JOB_QUEUE_NAMES).toContain(name);
+    expect(JOB_QUEUES[name].safeParse({ path: "unsafe" }).success).toBe(false);
+  }
+  const expiration = { organizationId: randomUUID(), projectId: randomUUID(), sessionId: randomUUID() };
+  expect(JOB_QUEUES["work_session.scratch_expire"].parse(expiration)).toEqual(expiration);
+  expect(
+    JOB_QUEUES["work_session.scratch_expire"].safeParse({ ...expiration, name: "private" }).success,
+  ).toBe(false);
+});
+
+it("appends strict memory review jobs and never trusts an owner supplied for a completion", () => {
+  const names = ["memory_growth.tick", "memory_growth.run", "memory_growth.completed"] as const;
+  expect(JOB_QUEUE_NAMES.slice(60, 63)).toEqual(names);
+  expect(Object.keys(JOB_QUEUES).slice(60, 63)).toEqual(names);
+  const [tick, run, done] = names.map((name) => JOB_QUEUES[name]);
+  const organizationId = randomUUID(),
+    ownerUserId = randomUUID();
+  const review = { organizationId, ownerUserId, agentId: randomUUID(), runId: randomUUID() };
+  const receipt = { organizationId, workSessionId: randomUUID(), receiptId: randomUUID() };
+  for (const [schema, fields] of [
+    [tick!, {}],
+    [run!, review],
+    [done!, receipt],
+  ] as const) {
+    expect(schema.parse(fields)).toEqual(fields);
+    for (const key of ["text", "prompt", "path", "name", "unknown"])
+      expect(schema.safeParse({ ...fields, [key]: "forbidden" }).success).toBe(false);
+  }
+  expect(done!.safeParse({ ...receipt, ownerUserId }).success).toBe(false);
+  expect(run!.safeParse({ ...review, runId: "unknown" }).success).toBe(false);
+  const scheduled: TickQueue = "memory_growth.tick";
+  expect(scheduled).toBe(names[0]);
+});
+
+describe("private messaging queues", () => {
+  it("keeps the API and database queues in the same order, with private delivery after background work", () => {
+    expect(Object.keys(JOB_QUEUES)).toEqual(JOB_QUEUE_NAMES);
+    expect(JOB_QUEUE_NAMES.slice(68, 71)).toEqual([
+      "messaging.tick",
+      "messaging.maintain",
+      "messaging.deliver",
+    ]);
+  });
+  it("accepts opaque ids and rejects payloads, peers and credentials", () => {
+    const id = "06f88ec5-32c5-45bf-b35f-b99a28ca973f";
+    for (const [queue, payload] of [
+      ["messaging.tick", {}],
+      ["messaging.maintain", { organizationId: id, linkId: id }],
+      ["messaging.deliver", { organizationId: id, outboxId: id }],
+    ] as const) {
+      expect(JOB_QUEUE_NAMES).toContain(queue);
+      expect(JOB_QUEUES[queue].parse(payload)).toEqual(payload);
+      for (const name of ["text", "peer", "token", "qr", "model", "url"])
+        expect(JOB_QUEUES[queue].safeParse({ ...payload, [name]: id }).success).toBe(false);
+    }
   });
 });

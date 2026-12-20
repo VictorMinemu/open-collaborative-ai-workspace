@@ -29,6 +29,7 @@ import { apiRequests, finishedBodies } from "../support/responses";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { opensOnAskFirst, restoreStartMode } from "../support/work-zone-preferences";
 import {
+  authorizeProjectLaunch,
   createTeamProject,
   linkRepo,
   removeTeamProject,
@@ -152,6 +153,7 @@ test("new session: grouped repositories, one 'Visible to' line, a draft choice a
     await linkRepo(f.api, portal.unitId, devA.projectId);
     await linkRepo(f.api, portal.unitId, devB.projectId);
     for (const d of [devA, devB, solo]) await shareDevice(f.api, d.deviceId, piaId);
+    await authorizeProjectLaunch(f.api, devA, "claude-code", "default");
 
     // D-14: Pia's own repository, linked by an admin to a project she is not in.
     const piaApi = await apiAs(PIA);

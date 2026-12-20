@@ -79,13 +79,15 @@ interface Harness {
   quit: ReturnType<typeof vi.fn>;
   notify: ReturnType<typeof vi.fn>;
   onChange: ReturnType<typeof vi.fn>;
-  daemon: { kind: DaemonKind };
+  daemon: { kind: DaemonKind; owner: string | null };
+  shutdown: ReturnType<typeof vi.fn>;
   idle: { seconds: number };
 }
 
 function harness(over: Partial<AppUpdateDeps> & { updater?: FakeUpdater | null } = {}): Harness {
   const updater = over.updater === undefined ? new FakeUpdater() : over.updater;
-  const daemon = { kind: "ours" as DaemonKind };
+  const daemon = { kind: "ours" as DaemonKind, owner: "installation-1:instance-1" as string | null };
+  const shutdown = vi.fn(async (_id: string | null, valid: () => boolean) => valid());
   const idle = { seconds: 0 };
   const hold = vi.fn(
     async (_drain: boolean): Promise<unknown> => ({ held: true, state: "held", running: 0, holdId: HOLD_A }),
@@ -106,6 +108,8 @@ function harness(over: Partial<AppUpdateDeps> & { updater?: FakeUpdater | null }
     release,
     holdState,
     daemon: () => daemon.kind,
+    owner: () => daemon.owner,
+    shutdown,
     quit,
     relaunch,
     recordFailure,
@@ -116,6 +120,7 @@ function harness(over: Partial<AppUpdateDeps> & { updater?: FakeUpdater | null }
   } as AppUpdateDeps);
   return {
     controller,
+    shutdown,
     updater: (updater ?? new FakeUpdater()) as FakeUpdater,
     hold: (over.hold as typeof hold) ?? hold,
     release: (over.release as typeof release) ?? release,
@@ -160,6 +165,7 @@ describe("click to restart (07.13.1 D-07, Pitfall 3)", () => {
     expect(h.hold.mock.invocationCallOrder[0]).toBeLessThan(h.quit.mock.invocationCallOrder[0] as number);
     expect(h.updater.install).not.toHaveBeenCalled();
 
+    await h.controller.prepareQuit();
     h.controller.onQuit();
     expect(h.updater.install).toHaveBeenCalledTimes(1);
     expect(h.updater.install).toHaveBeenCalledWith(true, true);
@@ -177,6 +183,7 @@ describe("click to restart (07.13.1 D-07, Pitfall 3)", () => {
       await flush();
       expect(h.hold).not.toHaveBeenCalled();
       expect(h.quit).toHaveBeenCalledTimes(1);
+      await h.controller.prepareQuit();
       h.controller.onQuit();
       expect(h.updater.install).toHaveBeenCalledWith(true, true);
     },
@@ -202,10 +209,12 @@ describe("click to restart (07.13.1 D-07, Pitfall 3)", () => {
     h.controller.onDaemonStatus(status("automatic"));
     await flush();
     h.daemon.kind = "external_install";
+    await h.controller.prepareQuit();
     h.controller.onQuit();
     expect(h.updater.install).not.toHaveBeenCalled();
     expect(h.recordFailure).not.toHaveBeenCalled();
     h.daemon.kind = "external";
+    await h.controller.prepareQuit();
     h.controller.onQuit();
     expect(h.updater.install).toHaveBeenCalledWith(true, false);
   });
@@ -239,6 +248,7 @@ describe("click to restart (07.13.1 D-07, Pitfall 3)", () => {
     await flush();
     await h.controller.restart();
     await flush();
+    await h.controller.prepareQuit();
     h.controller.onQuit();
     expect(h.updater.install).toHaveBeenCalledWith(true, true);
     expect(h.relaunch).toHaveBeenCalledTimes(1);
@@ -255,6 +265,7 @@ describe("click to restart (07.13.1 D-07, Pitfall 3)", () => {
     h.controller.onDaemonStatus(status("automatic"));
     await flush();
     expect(h.controller.view().phase).toBe("ready");
+    await h.controller.prepareQuit();
     h.controller.onQuit();
     expect(h.updater.install).toHaveBeenCalledWith(true, false);
     expect(h.relaunch).not.toHaveBeenCalled();
@@ -266,6 +277,7 @@ describe("click to restart (07.13.1 D-07, Pitfall 3)", () => {
     await flush();
     await h.controller.restart();
     await flush();
+    await h.controller.prepareQuit();
     h.controller.onQuit();
     expect(h.relaunch).not.toHaveBeenCalled();
     expect(h.recordFailure).not.toHaveBeenCalled();
@@ -277,6 +289,139 @@ describe("click to restart (07.13.1 D-07, Pitfall 3)", () => {
   });
 });
 
+describe("quit authorization", () => {
+  beforeEach(async () => {
+    h = harness();
+    h.controller.start();
+    await h.controller.check("click");
+    await flush();
+  });
+
+  it("requires a confirmed stop and consumes one quit authorization", async () => {
+    await h.controller.restart();
+    h.controller.onQuit();
+    expect(h.updater.install).not.toHaveBeenCalled();
+    expect(await h.controller.prepareQuit()).toBe(true);
+    expect(h.shutdown).toHaveBeenCalledWith(HOLD_A, expect.any(Function), false);
+    expect(await h.controller.prepareQuit()).toBe(false);
+    expect(h.updater.install).not.toHaveBeenCalled();
+    h.controller.stop();
+    h.controller.onQuit();
+    h.controller.onQuit();
+    expect(h.updater.install).toHaveBeenCalledExactlyOnceWith(true, true);
+  });
+  it.each(["declined", "timeout", "changed", "wake"] as const)(
+    "returns to working state and releases only its hold on %s",
+    async (reason) => {
+      await h.controller.restart();
+      if (reason === "declined") h.shutdown.mockResolvedValue(false);
+      if (reason === "timeout") h.shutdown.mockRejectedValue(new Error("timeout"));
+      if (reason === "changed") h.daemon.owner = "installation-2:instance-1";
+      if (reason === "wake")
+        h.shutdown.mockImplementationOnce(async (_id: string, valid: () => boolean) => {
+          h.controller.interrupt();
+          expect(valid()).toBe(false);
+          return true;
+        });
+      expect(await h.controller.prepareQuit()).toBe(false);
+      await flush();
+      expect(h.controller.view().phase).toBe("ready");
+      expect(h.release).toHaveBeenCalledExactlyOnceWith(HOLD_A);
+      if (reason === "changed") expect(h.shutdown).not.toHaveBeenCalled();
+      h.controller.onQuit();
+      expect(h.updater.install).not.toHaveBeenCalled();
+      expect(h.relaunch).not.toHaveBeenCalled();
+    },
+  );
+  it.each(["instance", "generation", "wake"] as const)(
+    "rejects a hold answer from before a change in %s",
+    async (change) => {
+      const pending = deferred<unknown>();
+      h.hold.mockReturnValueOnce(pending.promise);
+      const started = h.controller.restart();
+      await flush();
+      if (change === "wake") h.controller.interrupt();
+      else h.daemon.owner = change === "instance" ? "installation-1:instance-2" : "installation-2:instance-1";
+      pending.resolve({ held: true, state: "held", running: 0, holdId: HOLD_A });
+      await started;
+      await flush();
+      expect(h.quit).not.toHaveBeenCalled();
+      expect(h.release).toHaveBeenCalledExactlyOnceWith(HOLD_A);
+      expect(h.controller.view().phase).toBe("ready");
+    },
+  );
+  it.each([{ running: 1 }, { state: "draining" }, { blocked: "runtime_update" }])(
+    "never proceeds on a conflicting held response %o",
+    async (change) => {
+      h.hold.mockResolvedValue({ held: true, state: "held", running: 0, holdId: HOLD_A, ...change });
+      await h.controller.restart();
+      expect(h.quit).not.toHaveBeenCalled();
+      await flush();
+      expect(h.release).toHaveBeenCalledExactlyOnceWith(HOLD_A);
+    },
+  );
+  it("rejects a held status with active sessions and refuses a stale generation", async () => {
+    h.hold.mockResolvedValueOnce({ held: false, state: "draining", running: 1, holdId: HOLD_A });
+    await h.controller.restart();
+    h.controller.onDaemonStatus(status("notify", { state: "held", running: 1, holdId: HOLD_A }));
+    expect(h.quit).not.toHaveBeenCalled();
+    h.daemon.owner = "installation-2:instance-1";
+    h.controller.onDaemonStatus(status("notify", { state: "held", running: 0, holdId: HOLD_A }));
+    await flush();
+    expect(h.quit).not.toHaveBeenCalled();
+    expect(h.release).toHaveBeenCalledExactlyOnceWith(HOLD_A);
+  });
+  it("does not drain or cut a busy turn on ordinary automatic quit", async () => {
+    h.controller.onDaemonStatus(status("automatic"));
+    h.hold.mockResolvedValueOnce({ held: false, state: "idle", running: 1 });
+    expect(await h.controller.prepareQuit()).toBe(false);
+    expect(h.hold).toHaveBeenCalledExactlyOnceWith(false);
+    expect(h.shutdown).not.toHaveBeenCalled();
+    h.controller.onQuit();
+    expect(h.updater.install).not.toHaveBeenCalled();
+  });
+  it("requires fresh status after a missed poll for unattended installation", async () => {
+    h.controller.onDaemonStatus(status("automatic"));
+    h.controller.onDaemonStatus({ reported: false, level: null });
+    expect(await h.controller.prepareQuit()).toBe(false);
+    expect(h.shutdown).not.toHaveBeenCalled();
+  });
+  it("refuses a changed staged selection before stopping the runtime", async () => {
+    const selected = vi.fn(() => true);
+    Object.assign(h.updater, { readyForInstall: selected });
+    await h.controller.restart();
+    selected.mockReturnValue(false);
+    expect(await h.controller.prepareQuit()).toBe(false);
+    expect(h.shutdown).not.toHaveBeenCalled();
+    expect(h.release).toHaveBeenCalledExactlyOnceWith(HOLD_A);
+    expect(h.controller.view().phase).toBe("idle");
+    expect(h.updater.install).not.toHaveBeenCalled();
+  });
+
+  it("recovers the previous app if the installation becomes unavailable after a stop", async () => {
+    await h.controller.restart();
+    expect(await h.controller.prepareQuit()).toBe(true);
+    h.daemon.kind = "external_install";
+    h.controller.onQuit();
+    h.controller.onQuit();
+    expect(h.updater.install).not.toHaveBeenCalled();
+    expect(h.relaunch).toHaveBeenCalledTimes(1);
+    expect(h.recordFailure).toHaveBeenCalledExactlyOnceWith("0.5.1");
+  });
+
+  it("records an install failure even if relaunch also fails", async () => {
+    h.relaunch.mockImplementation(() => {
+      throw new Error("unavailable");
+    });
+    h.updater.install.mockReturnValue(false);
+    await h.controller.restart();
+    expect(await h.controller.prepareQuit()).toBe(true);
+    h.controller.onQuit();
+    h.controller.onQuit();
+    expect(h.relaunch).toHaveBeenCalledTimes(1);
+    expect(h.recordFailure).toHaveBeenCalledExactlyOnceWith("0.5.1");
+  });
+});
 describe("install allowed only outside the test feed", () => {
   it("with installAllowed false, onQuit never calls the installer", async () => {
     h = harness({ installAllowed: false });
@@ -288,6 +433,71 @@ describe("install allowed only outside the test feed", () => {
     expect(h.quit).toHaveBeenCalledTimes(1);
     h.controller.onQuit();
     expect(h.updater.install).not.toHaveBeenCalled();
+  });
+});
+
+describe("download ownership", () => {
+  it("drops a preparation that completes after a sleep boundary", async () => {
+    const mac = new FakeMacUpdater();
+    const pending = deferred<undefined>();
+    mac.prepareDownloaded.mockImplementationOnce(() => pending.promise);
+    h = harness({ updater: mac });
+    h.controller.start();
+    await h.controller.check("click");
+    h.controller.interrupt();
+    pending.resolve(undefined);
+    await flush();
+    expect(h.controller.view().phase).toBe("idle");
+    expect(await h.controller.prepareQuit()).toBe(false);
+    h.controller.onQuit();
+    expect(mac.install).not.toHaveBeenCalled();
+  });
+
+  it("ignores stale preparation across a failed download and retry of the same version", async () => {
+    const mac = new FakeMacUpdater();
+    const stale = deferred<undefined>();
+    mac.prepareDownloaded.mockImplementationOnce(() => stale.promise);
+    h = harness({ updater: mac });
+    h.controller.start();
+    await h.controller.check("click");
+    await flush();
+    mac.emit("error", new Error("incomplete"));
+    mac.emitOnDownload = false;
+    await h.controller.check("click");
+    stale.resolve(undefined);
+    await flush();
+    expect(h.controller.view().phase).not.toBe("ready");
+    await h.controller.restart();
+    expect(h.quit).not.toHaveBeenCalled();
+    expect(h.updater.install).not.toHaveBeenCalled();
+  });
+
+  it("rejects a completed notification when its downloader subsequently fails", async () => {
+    h = harness();
+    h.controller.start();
+    h.updater.downloadUpdate.mockImplementationOnce(async () => {
+      h.updater.emit("update-downloaded", { version: "0.5.1", downloadedFile: DOWNLOADED });
+      throw new Error("incomplete");
+    });
+    await h.controller.check("click");
+    await flush();
+    expect(h.controller.view().phase).toBe("idle");
+    await h.controller.restart();
+    expect(h.quit).not.toHaveBeenCalled();
+  });
+
+  it("rejects a different downloader result before staging", async () => {
+    const mac = new FakeMacUpdater();
+    h = harness({ updater: mac });
+    h.controller.start();
+    mac.downloadUpdate.mockImplementationOnce(async () => {
+      mac.emit("update-downloaded", { version: "0.5.1", downloadedFile: DOWNLOADED });
+      return [`${DOWNLOADED}.partial`];
+    });
+    await h.controller.check("click");
+    await flush();
+    expect(h.controller.view().phase).toBe("idle");
+    expect(mac.prepareDownloaded).not.toHaveBeenCalled();
   });
 });
 
@@ -491,9 +701,12 @@ describe("install on quit by level (D-08)", () => {
     await h.controller.check("click");
     await flush();
     expect(h.controller.view().phase).toBe("ready");
+    await h.controller.prepareQuit();
     h.controller.onQuit();
-    if (args) expect(h.updater.install).toHaveBeenCalledWith(...args);
-    else expect(h.updater.install).not.toHaveBeenCalled();
+    if (args) {
+      expect(h.shutdown).toHaveBeenCalledWith(HOLD_A, expect.any(Function), true);
+      expect(h.updater.install).toHaveBeenCalledWith(...args);
+    } else expect(h.updater.install).not.toHaveBeenCalled();
   });
 });
 
@@ -520,8 +733,23 @@ describe("the unattended restart (automatic only, D-08)", () => {
     expect(h.hold).toHaveBeenCalledTimes(1);
     expect(h.hold).toHaveBeenCalledWith(false);
     expect(h.quit).toHaveBeenCalledTimes(1);
+    await h.controller.prepareQuit();
     h.controller.onQuit();
     expect(h.updater.install).toHaveBeenCalledWith(true, true);
+  });
+
+  it("releases the unattended hold if the person returns before the reply", async () => {
+    await readyAt("automatic");
+    h.idle.seconds = 1800;
+    const waiting = deferred<unknown>();
+    h.hold.mockReturnValueOnce(waiting.promise);
+    await vi.advanceTimersByTimeAsync(MIN);
+    h.idle.seconds = 0;
+    waiting.resolve({ held: true, state: "held", running: 0, holdId: HOLD_A });
+    await flush();
+    expect(h.quit).not.toHaveBeenCalled();
+    expect(h.release).toHaveBeenCalledExactlyOnceWith(HOLD_A);
+    expect(h.controller.view().phase).toBe("ready");
   });
 
   it("a not-held answer changes nothing and retries a minute later, never with drain", async () => {
@@ -580,6 +808,7 @@ describe("waiting for the daemon (D-07, D-09)", () => {
     h.controller.onDaemonStatus(status("notify", { state: "held", running: 0, holdId: HOLD_A }));
     await flush();
     expect(h.quit).toHaveBeenCalledTimes(1);
+    await h.controller.prepareQuit();
     h.controller.onQuit();
     expect(h.updater.install).toHaveBeenCalledWith(true, true);
   });
@@ -706,6 +935,21 @@ describe("hold ownership and ordering (review CR-01)", () => {
     expect(h.quit).toHaveBeenCalledTimes(1);
   });
 
+  it("never sends a queued request to a replacement owner", async () => {
+    h.hold.mockResolvedValueOnce({ held: false, state: "draining", running: 1, holdId: HOLD_A });
+    await h.controller.restart();
+    const released = deferred<unknown>();
+    h.release.mockReturnValueOnce(released.promise);
+    h.controller.cancelWait();
+    const next = h.controller.restart();
+    h.daemon.owner = "installation-1:instance-2";
+    released.resolve({ released: true });
+    await next;
+    expect(h.hold).toHaveBeenCalledTimes(1);
+    expect(h.quit).not.toHaveBeenCalled();
+    expect(h.controller.view().phase).toBe("ready");
+  });
+
   it("the next hold is sent only once the previous release has settled", async () => {
     h.hold.mockResolvedValueOnce({ held: false, state: "draining", running: 1, holdId: HOLD_A });
     await h.controller.restart();
@@ -773,6 +1017,25 @@ describe("hold ownership and ordering (review CR-01)", () => {
 });
 
 describe("the fallback notice (no platform updater)", () => {
+  for (const fallback of ["deb", "unwritable"] as const) {
+    it.each(["automatic", "notify", "off"] as const)(
+      `keeps ${fallback} manual at %s even on explicit restart`,
+      async (level) => {
+        h = harness({ updater: null, fallback });
+        h.controller.start();
+        h.controller.onDaemonStatus(status(level));
+        h.controller.setFallbackNotice({ version: "0.5.1", url: RELEASE_URL });
+        await h.controller.check("click");
+        await h.controller.restart();
+        h.controller.onQuit();
+        expect(h.controller.view()).toMatchObject({ phase: "fallback", url: RELEASE_URL, fallback });
+        expect(h.hold).not.toHaveBeenCalled();
+        expect(h.quit).not.toHaveBeenCalled();
+        expect(h.relaunch).not.toHaveBeenCalled();
+        expect(h.recordFailure).not.toHaveBeenCalled();
+      },
+    );
+  }
   it("shows a checked release page only", () => {
     h = harness({ updater: null, fallback: "deb" });
     h.controller.start();

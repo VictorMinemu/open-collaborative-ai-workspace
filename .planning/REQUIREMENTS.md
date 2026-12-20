@@ -233,7 +233,7 @@ SLICE-06…18 were added on 2026-10-04 after the code audit of the widened demo 
 - [x] **RUNTIME-02**: `AgentRuntime` interface (start, prompt, steer, interrupt, approve, resume, stop, capabilities) is the only surface the rest of the system uses; runtime internals never leak (PRD §33)
 - [x] **RUNTIME-03**: `ClaudeCodeRuntime` drives Claude Code through the Claude Agent SDK in streaming-input mode with a `canUseTool` approval bridge, `disallowedTools` denies for secrets paths, `interrupt()` before termination, and reports `supportsSteer=false`
 - [x] **RUNTIME-04**: `CodexRuntime` drives Codex through `codex app-server` JSON-RPC over stdio with committed generated types, `turn/steer`, `turn/interrupt`, server-initiated approval requests and resume after idle close
-- [ ] **RUNTIME-05**: Adapters map Claude Code and Codex permission modes onto a common `permissionMode` enum; no adapter ever enables a bypass-permissions mode, and org policy can cap the mode (PITFALLS 5)
+- [ ] **RUNTIME-05**: Claude Code and Codex share `permissionMode` and apply the lowest authorized cap on every turn. Deny Full access by default. The audited ADR-0012 exception requires organization policy, device owner opt-in, the requester’s `device.full_access` permission and any sharing cap to allow it.
 - [x] **RUNTIME-06**: Every outbound field, including free text, passes device-side `contain()` (repo-relative paths only) and `redact()` (secrets patterns) before leaving the device; unknown runtime events are forwarded as `runtime.raw` without crashing
 - [x] **RUNTIME-07**: Recorded-fixture contract tests per pinned runtime version verify the mapping to the Unified Session Event Protocol and run without the real CLIs
 - [ ] **RUNTIME-08**: Git adapter reports repository, branch, base commit, current commit, dirty state, changed files and diff on demand, and can create a worktree/branch per session under the app's worktree directory (PRD §42, FEATURES gap)
@@ -1116,7 +1116,7 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | RUNTIME-02 | Phase 1 | Delivered | `apps/local-runtime/src/runtime.ts` `AgentRuntime`; `daemon.test.ts` drives sessions only through it |
 | RUNTIME-03 | Phase 1 | Delivered | `claude-runtime.test.ts` (streaming input, `canUseTool` approvals, secret-path denies, interrupt, `supportsSteer=false`) |
 | RUNTIME-04 | Phase 1 | Delivered | `codex-runtime.test.ts` (handshake, approvals, steer, interrupt, resume by thread id); generated types committed |
-| RUNTIME-05 | Phase 9 | Partial | Common enum, bypass rejected by both adapters; no org-policy cap |
+| RUNTIME-05 | Phase 9 | Partial | ADR-0012 gates and downgrades have offline coverage. Platform behavior and provider eligibility remain pending in [adapter-qualification.md](../docs/workzone/adapter-qualification.md). |
 | RUNTIME-06 | Phase 1 | Delivered | `sanitize.test.ts`; mapper tests "forwards unknown … as runtime.raw"; `daemon.test.ts` "all acked and sanitised" |
 | RUNTIME-07 | Phase 1 | Delivered | `claude/mapper.test.ts` (Claude Code 2.1.287 fixture), `codex/mapper.test.ts` (codex 0.160.0); run in CI |
 | RUNTIME-08 | Phase 9 | Partial | `git.test.ts` (branch, head, dirty, files, patch, per-session worktree); no base commit |

@@ -7,12 +7,13 @@ import type { PermissionService } from "../organization";
 import { automationOriginNames } from "./access";
 import type { AutomationSeamDeps } from "./actions";
 import { type AutomationProposals, registerAutomationApprovalKind } from "./approval-kind";
+import { recordBackgroundFailure } from "./automation-failure";
 import { type AutomationFanOut, createAutomationFanOut, registerFanOutWorker } from "./fan-out";
 import { registerInbound } from "./inbound";
 import { registerMailboxRoutes } from "./mailboxes";
 import { type AutomationReminders, createReminder, reminderAction } from "./reminder";
 import { registerAutomationRoutes } from "./routes";
-import { registerRunner } from "./runner";
+import { registerRunner, settleBlockedRun } from "./runner";
 import { type AutomationScheduled, createScheduled } from "./scheduled";
 import { type AutomationService, createAutomationService } from "./service";
 import { registerWebhookRoutes } from "./webhook-routes";
@@ -43,6 +44,9 @@ export {
   type ProposingTurn,
 } from "./approval-kind";
 export { type AutomationFanOut, externalKeyHash, type FanOutOpenInput, itemEventId } from "./fan-out";
+export { type FeedSource, followUpEvent, followUpFeed, followUpFeeds } from "./follow-up-source";
+export { checkAutomationModel } from "./model";
+export { automationRecovery } from "./recovery";
 export {
   type AutomationReminders,
   createReminder,
@@ -50,7 +54,15 @@ export {
   reminderAction,
   reminderDedupeKey,
 } from "./reminder";
-export { firstRunAt, missedPolicy, nextRunAfter, nextRuns, validateSchedule } from "./schedule";
+export {
+  firstRunAt,
+  localWallTime,
+  missedPolicy,
+  nextInstant,
+  nextRunAfter,
+  nextRuns,
+  validateSchedule,
+} from "./schedule";
 export {
   type AutomationScheduled,
   cancelAutomation,
@@ -64,7 +76,13 @@ export {
   DEFAULT_AUTOMATION_CAPS,
   targetOf,
 } from "./service";
+export { createSignInMail, type SignInMail } from "./signin-mail";
 export { refusalReason } from "./targets";
+export { recordBackgroundFailure };
+export type AutomationFailurePort = {
+  record: typeof recordBackgroundFailure;
+  settle: (tx: Parameters<typeof settleBlockedRun>[0], runId: string) => Promise<boolean>;
+};
 
 export type AutomationActionKind = "agent_turn" | "digest" | "reminder";
 
@@ -90,6 +108,10 @@ export function createAutomationModule(
   /** 07.24 (D-16, D-19): reminders created for a person (the reminder tools of plan 07.24-31). */
   reminders: AutomationReminders;
 } {
+  core.automationFailures = {
+    record: recordBackgroundFailure,
+    settle: (tx, id) => settleBlockedRun(tx, core, id),
+  };
   const service = createAutomationService(core, deps.perms, createConversationAccess(core), deps.approvals);
   const seams: AutomationSeamDeps = { ...deps, service };
   // Each seam is wired here once; its plan fills its own file (09 runner, 10 webhooks, 11 mailboxes, 12 the approval
@@ -128,3 +150,5 @@ export function createAutomationModule(
     },
   };
 }
+
+export { automationFiles } from "./files";

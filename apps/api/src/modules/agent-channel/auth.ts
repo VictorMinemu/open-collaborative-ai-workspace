@@ -10,6 +10,7 @@ export interface CellPrincipal {
   /** `agent_credentials.id`, or `env` for the operator bootstrap token. */
   credentialId: string;
   source: "db" | "env";
+  privateTurn?: { userId: string; eventId: string; laneId: string; connectionId: string };
 }
 
 declare module "fastify" {

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   MODULE_CATALOG,
   type ModuleAccessModuleState,
@@ -8,7 +9,15 @@ import {
   type OrgRole,
   SetModuleAccessRequest,
 } from "@ocw/contracts";
-import { agents, orgMembers, orgUnits, permissionRules, type Tx, unitMemberships } from "@ocw/db";
+import {
+  agents,
+  auditEvents,
+  orgMembers,
+  orgUnits,
+  permissionRules,
+  type Tx,
+  unitMemberships,
+} from "@ocw/db";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type App, authOf, type Core, tenant } from "../../core";
@@ -17,13 +26,21 @@ import { loadRules } from "./permissions/facts";
 import { moduleTargetResource, orgResource } from "./permissions/policy";
 import type { RuleFact } from "./permissions/resolve";
 import type { PermissionService } from "./permissions/service";
-import { assertSubjectExists, deleteRuleRow, insertRuleRow, type RuleRow, rulesChanged } from "./rules";
+import {
+  assertSubjectExists,
+  deleteRuleRow,
+  insertRuleRow,
+  protectedRule,
+  type RuleRow,
+  rulesChanged,
+  toRule,
+} from "./rules";
 import { requireUnit, uuidArray } from "./units";
 
 /**
  * Module access (ADR-0024, ACCESS-02): turning a module off for the organization, a unit or a person writes one
  * ordinary `effect: "deny"`, `tool: null` row per catalog pattern at exactly that scope and subject; turning it on
- * deletes exactly those rows (duplicates and hand-written catalog rows included), except that a caller without
+ * preserves individually issued delegation and per-person configuration restrictions. A caller without
  * `rule.manage` never deletes an admin-only grain's row another person wrote (CR-B-03). Nothing else is ever written or
  * deleted: no allow row, no tool row, no non-catalog permission, no row of another scope or subject (P-05). Rows go
  * through the same helpers as `/permission-rules` (per-row audit), and one `permission_rules.updated` per request that
@@ -37,7 +54,12 @@ type Subject = { kind: "everyone" } | { kind: "user"; userId: string };
  * Catalog patterns whose rules only admins edit (`rule.manage`), although a module toggle covers them: `agent.message`
  * joined the Bots catalog in 07.7 so Bots off also stops consults, but consult rules are admin-only (D-04).
  */
-const ADMIN_ONLY_PATTERNS: ReadonlySet<string> = new Set(["agent.message"]);
+const ADMIN_ONLY_PATTERNS: ReadonlySet<string> = new Set([
+  "agent.message",
+  "bot.delegate_propose",
+  "bot.delegate_create",
+  "bot.delegate_configure",
+]);
 
 /**
  * The state of one module's exact rows (deny, no tool, no folder, same scope, same subject, catalog patterns only). A
@@ -285,6 +307,62 @@ async function exactRows(
     );
 }
 
+/**
+ * A module switch can undo its own Bots restrictions. Individual delegation denies need the exact
+ * confirmed DELETE even when an administrator enables Bots. A missing, duplicate or contradictory
+ * creation record is never evidence of a switch. Resolve all candidates in one tenant-scoped read.
+ */
+async function switchDenies(tx: Tx, rows: RuleRow[]): Promise<ReadonlySet<string>> {
+  const candidates = new Map(rows.filter(protectedRule).map((r) => [r.id, r]));
+  const removable = new Set<string>();
+  if (candidates.size === 0) return removable;
+  const records = await tx
+    .select({
+      id: auditEvents.resourceId,
+      actorKind: auditEvents.actorKind,
+      actorId: auditEvents.actorId,
+      userId: auditEvents.userId,
+      metadata: auditEvents.metadata,
+    })
+    .from(auditEvents)
+    .where(
+      and(
+        eq(auditEvents.action, "permission_rule.created"),
+        eq(auditEvents.resourceType, "permission_rule"),
+        eq(auditEvents.result, "success"),
+        inArray(auditEvents.resourceId, [...candidates.keys()]),
+      ),
+    );
+  const seen = new Set<string>();
+  for (const record of records) {
+    const id = record.id;
+    if (!id) continue;
+    if (seen.has(id)) {
+      removable.delete(id);
+      continue;
+    }
+    seen.add(id);
+    const row = candidates.get(id);
+    const { metadata, actorId, actorKind, userId } = record;
+    if (!row || metadata.module !== "bots" || !isDeepStrictEqual(metadata.rule, toRule(row))) continue;
+    const fromSwitch =
+      row.createdBy !== null &&
+      actorKind === "user" &&
+      actorId === row.createdBy &&
+      userId === row.createdBy &&
+      metadata.via === "module_access";
+    const backfilled =
+      row.createdBy === null &&
+      actorKind === "system" &&
+      actorId === null &&
+      userId === null &&
+      metadata.via === "module_access_backfill" &&
+      row.permission.startsWith("bot.delegate_");
+    if (fromSwitch || backfilled) removable.add(id);
+  }
+  return removable;
+}
+
 async function targetRoleOf(tx: Tx, userId: string): Promise<OrgRole | undefined> {
   const [row] = await tx
     .select({ role: orgMembers.role })
@@ -327,14 +405,16 @@ export function registerModuleAccessRoutes(app: App, core: Core, perms: Permissi
         if (enabled) {
           // CR-B-03 (D-04, ADR-0027 §7): only admins edit consult rules. A caller without `rule.manage` (a lead) never
           // removes an admin-only grain's row someone else wrote (an admin's deny, whether hand-written or from an
-          // admin's own module toggle); the lead's own rows and the backfill's (no author) go as before. Strictness
-          // never decreases: the module then reads `custom` until an admin turns it on or deletes the rule.
+          // admin's own module toggle). Check protected rule provenance first, even for an admin. A lead
+          // can restore their own switch rows and attributable system backfills within the same scope.
           const callerId = authOf(req).userId;
           const admin = await perms.can(req, tx, "rule.manage", orgResource());
+          const removable = await switchDenies(tx, existing);
           for (const row of existing) {
+            if (protectedRule(row) && !removable.has(row.id)) continue;
             const kept =
               !admin &&
-              ADMIN_ONLY_PATTERNS.has(row.permission) &&
+              (ADMIN_ONLY_PATTERNS.has(row.permission) || protectedRule(row)) &&
               row.createdBy !== null &&
               row.createdBy !== callerId;
             if (kept) continue;

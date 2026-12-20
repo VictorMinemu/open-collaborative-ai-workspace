@@ -128,9 +128,10 @@ describe("WorkSignInCard (D-21)", () => {
     expect(html).not.toContain("<button");
   });
 
-  it("resolved: Signed in or Skipped (or Expired), no actions", () => {
+  it("resolved: Approved, Skipped (or Expired), no actions", () => {
     const signed = card(approval({ status: "approved", decision: "once", decidedByName: "Ana" }), true);
-    expect(text(signed)).toContain("Signed in");
+    expect(text(signed)).toContain("Request approved");
+    expect(text(signed)).not.toMatch(/signed in|continues/i);
     expect(signed).not.toContain("<button");
     const skipped = card(approval({ status: "denied", decision: "deny", decidedByName: "Ana" }), true);
     expect(text(skipped)).toContain("Skipped");
@@ -172,6 +173,38 @@ describe("ApprovalBanner browser approvals (D-11, D-21, D-26, D-34)", () => {
     expect(text(theirs)).toContain("Waiting for Ana to sign in");
     expect(theirs).not.toContain('data-testid="work-signin-open"');
     expect(theirs).not.toContain('data-testid="approve-once"');
+  });
+
+  it("explains the one-time decision to the asker before opening, separately from saving", () => {
+    const a = approval();
+    const open = 'data-testid="work-signin-open"';
+    const consent = "Approve this request once";
+    for (const tool of ["mcp__ocw_browser__signin", "ocw_browser_signin"]) {
+      const view = banner({ ...a, request: { ...a.request, tool } }, ANA);
+      expect(view).toContain(open);
+      expect(text(view)).toContain(consent);
+      expect(text(view)).toContain("Done, save my sign-in");
+      expect(view).toContain("aria-describedby");
+    }
+    expect(text(banner(a, SAM))).not.toContain(consent);
+    expect(text(banner(a, ANA, false))).not.toContain(consent);
+    expect(banner(a, ANA, false)).toContain(open);
+  });
+
+  it("never offers sign-in approval based only on a device hint or a different session", () => {
+    const a = approval();
+    const b = a.request.browser;
+    if (!b) throw new Error("missing browser fixture");
+    for (const other of [
+      { ...a, workSessionId: SAM },
+      { ...a, request: { ...a.request, tool: "Shell" } },
+      { ...a, request: { ...a.request, paths: ["notes.md"] } },
+      approval({ browser: { ...b, tool: "ocw_browser_act" } }),
+    ]) {
+      const rendered = banner(other, ANA);
+      expect(rendered).not.toContain('data-testid="work-signin-open"');
+      expect(text(rendered)).not.toContain("Approve this request once");
+    }
   });
 
   it("host: Open https://github.com:443 with Approve once, For this session and Deny", () => {

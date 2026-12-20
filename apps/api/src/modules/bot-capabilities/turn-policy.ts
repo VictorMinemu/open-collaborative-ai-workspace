@@ -5,6 +5,7 @@ import {
   ASK_NOTICE_REMINDER_TOOL_NAMES,
   ATTACHMENT_READ_FLAGS,
   ATTACHMENT_READ_LIMITS,
+  BACKGROUND_TOOLS,
   BOOTSTRAP_TOOL_NAMES,
   type BotCapabilities,
   type BotCapabilityView,
@@ -14,18 +15,24 @@ import {
   CHAT_OPEN_FLAGS,
   CONFINED_TOOL_FLAGS,
   CONNECTOR_FIND_FLAGS,
+  CONTEXT_READ_FLAGS,
+  CONTEXT_READ_TOOL_NAME,
   CONVERSATION_OPEN_FLAGS,
   type ConfinedToolName,
   type ConsultTarget,
   capabilityKindOf,
+  DELEGATE_FLAGS,
   FILE_SEND_FLAGS,
   HR_TOOL_FLAGS,
   HR_TOOL_NAMES,
   isConnectorLogicalTool,
   isPerMemberMode,
+  isPrivateBotChat,
+  LOCAL_FOLDER_FLAGS,
   MAX_SANDBOX_CALLS_PER_TURN,
   MAX_TOOL_CALLS_PER_TURN,
   MAX_WEB_CALLS_PER_TURN,
+  MINI_APP_TOOL_NAMES,
   modelAcceptsImages,
   NOTICE_FLAGS,
   OCW_WEB_TOOL_FLAGS,
@@ -55,6 +62,7 @@ import {
   type TurnImportReview,
   TurnInvokedSkill,
   type TurnMemoryFile,
+  type TurnMission,
   type TurnNow,
   type TurnOnboardingBlock,
   type TurnOriginKind,
@@ -64,6 +72,8 @@ import {
   type TurnWithheldResource,
   type TurnWorkZone,
   usesConnectorProxy,
+  WORK_PROJECT_TOOL_FLAGS,
+  WORK_PROJECT_TOOL_NAMES,
   WORK_SESSION_TOOL_FLAGS,
   WORK_SESSION_TOOL_NAMES,
 } from "@ocw/contracts";
@@ -74,8 +84,10 @@ import {
   connectorBotConnections,
   conversationMembers,
   conversations,
+  delegatedTurns,
   memberAccountShares,
   messages,
+  routineBindings,
   type Tx,
   tenantOf,
   watchedRecords,
@@ -85,6 +97,7 @@ import type { Env } from "../../config/env";
 import type { Core } from "../../core";
 import { type AttachmentRow, objectStorageConfigured } from "../artifact";
 import { channelFacts, createConversationAccess } from "../chat";
+import { connectorNotesFor } from "../connectors";
 // Types only: the memory service is injected by the caller (a value import would be a module cycle).
 import { type EffectiveVaultItem, effectiveVaultItems, unitAudienceAllows } from "../keychain";
 import type { MemoryAudience, MemoryService } from "../memory";
@@ -98,18 +111,22 @@ import {
   type PrincipalRef,
 } from "../organization";
 import { sandboxAvailable } from "../sandbox";
-import { approvalModesFor } from "../tool-approval";
+import { approvalModesFor, scheduledSelections, sharedConnectorGrant } from "../tool-approval";
+import { backgroundOffer } from "./background-offer";
 import {
   type CatalogSource,
+  directDelegationTurn,
   effectiveCapabilities,
   effectiveTools,
   readCapabilities,
   taskPolicyFor,
 } from "./capabilities";
 import { loadAllGrants, loadCatalog, loadGrants } from "./catalog";
+import { delegationOffer } from "./delegation-offer";
 import { HR_AGENT_TOOLS, isOrganizationHrAgent } from "./hr-lock";
 import { stickyMemberData } from "./member-data";
 import { loadTurnMemory } from "./memory";
+import { miniAppsAvailable, miniAppToolsForTurn } from "./mini-app-tools";
 import { internetConfigured, loadPolicy, type SearchEnv } from "./policy";
 import { findBot, loadBotFacts } from "./routes";
 import { buildTurnAttachments, withoutReadTool } from "./turn-attachments";
@@ -169,6 +186,8 @@ export interface TurnTaskOffer {
   offer: "start" | "control" | "view";
   task: TurnTask | null;
   taskId: string | null;
+  mission?: TurnMission;
+  helperScope?: string;
 }
 
 /** The task tools each offer carries (A-04: the start turn may continue in the same turn). */
@@ -204,18 +223,25 @@ const slotsOf = (t: { tools: readonly string[]; connectorTools: ReadonlySet<stri
  * bootstrap, search and research tools). An invoked skill's `allowed-tools` never narrows them away.
  */
 export const PLATFORM_RESERVE_TOOLS: ReadonlySet<string> = new Set<string>([
+  ...WORK_PROJECT_TOOL_NAMES,
   ...SANDBOX_TOOL_NAMES,
   ...BROWSER_TOOL_NAMES,
   ...WORK_SESSION_TOOL_NAMES,
   ...TASK_TOOL_NAMES,
+  ...BACKGROUND_TOOLS,
   ...SEARCH_TOOL_NAMES,
   ...RESEARCH_TOOL_NAMES,
   BUILTIN_TOOLS.attachmentRead,
   BUILTIN_TOOLS.consultAgent,
   BUILTIN_TOOLS.conversationOpen,
   ...ASK_NOTICE_REMINDER_TOOL_NAMES,
+  BUILTIN_TOOLS.react,
   BUILTIN_TOOLS.fileSend,
+  BUILTIN_TOOLS.contextRead,
+  BUILTIN_TOOLS.localFolder,
+  BUILTIN_TOOLS.delegateBot,
   ...BOOTSTRAP_TOOL_NAMES,
+  ...MINI_APP_TOOL_NAMES,
 ]);
 if (PLATFORM_RESERVE_TOOLS.size !== TURN_PLATFORM_RESERVE) {
   throw new Error("PLATFORM_RESERVE_TOOLS must be the set TURN_PLATFORM_RESERVE counts");
@@ -468,7 +494,7 @@ function assemble(
       }
     }
   }
-  if (keys) add(BUILTIN_TOOLS.httpRequest, HTTP_FLAGS);
+  if (keys || memberTools.length) add(BUILTIN_TOOLS.httpRequest, HTTP_FLAGS);
   if (memberTools.length > 0 || keys) {
     add(BUILTIN_TOOLS.connectorList, memberTools.length > 0 ? LIST_CONNECTORS_FLAGS : LIST_FLAGS);
   }
@@ -536,6 +562,7 @@ interface ComputedTurn extends AssembledTools {
   withheld: Withheld;
   /** The sandbox tools are offered (07.8-05): the turn carries `maxSandboxCalls`. */
   sandboxOffered: boolean;
+  defaultModelRef: string;
   /** The bot's model reads images (`modelAcceptsImages`): what a listed image's access depends on (07.15 PD-04). */
   imageModel: boolean;
   /**
@@ -561,13 +588,15 @@ interface ComputedTurn extends AssembledTools {
  * no unit or organization grant makes the readers unbounded AND `bot.tool.use` is allowed for EVERY listed reader, the
  * agent acting on behalf of each; anything dropped is listed in `withheld`.
  */
-async function computeTurn(
+export async function computeTurn(
   tx: Tx,
   perms: PermissionService,
   input: {
     agentId: string;
     humanUserId: string;
     conversationKind: string;
+    /** Delivery only. A decision in another human’s transaction is scoped to its triggering card. */
+    messageId?: string;
     /** The turn's conversation: needed for the member-account rule (07.4-11); without it that rule fails closed. */
     conversationId?: string | null;
     board?: boolean;
@@ -647,13 +676,25 @@ async function computeTurn(
         audience: audience ?? null,
       })
     : null;
+  const grant =
+    member && p.messageId && p.conversationId
+      ? await sharedConnectorGrant(tx, {
+          messageId: p.messageId,
+          conversationId: p.conversationId,
+          judgedId: member.judged.id,
+          agentId: p.agentId,
+          userId: p.humanUserId,
+        })
+      : null;
   /** Fails closed without a conversation (the rule cannot be decided). */
-  const memberMay = (kind: TurnWithheldResource["kind"], id: string) =>
+  const memberMay = (kind: TurnWithheldResource["kind"], id: string, tool?: string) =>
     member !== null &&
     memberAccountAllowed({
       scopeKind: member.scopeKind,
       aiChatShared: member.aiChatShared,
-      hasShare: member.shares.has(`${kind}:${id}`),
+      hasShare:
+        member.shares.has(`${kind}:${id}`) ||
+        (kind === "connector" && grant?.serverId === id && grant.tool === tool),
     });
   const sources = new Map(catalog.map((s) => [`${s.sourceKind}:${s.sourceId}`, s]));
   // Web is off for this asker only (their own permission), not for the bot: say so in a shared chat.
@@ -696,8 +737,16 @@ async function computeTurn(
         ).map((r) => r.serverId),
       )
     : new Set<string>();
+  const availableMcp = new Set(
+    (
+      await tx.execute(
+        sql`select id from app.mcp_servers where app.mcp_server_usable(id,${p.humanUserId}::uuid)`,
+      )
+    ).rows.map((r) => String(r.id)),
+  );
   const allowed = new Set<string>();
   for (const t of candidates) {
+    if (t.sourceKind === "mcp" && !availableMcp.has(t.sourceId)) continue;
     const d = await perms.decide(tx, as, "bot.tool.use", { ...resource, tool: t.tool });
     if (!d.allowed) {
       if (audience) withhold(t.tool, "denied_for_you");
@@ -711,7 +760,7 @@ async function computeTurn(
       // The member's own account: only where they alone read the result, or where they shared it (their explicit,
       // audited choice covers that audience, so the group checks below do not apply). The organization's account
       // (07.14) is not a member's: it falls through to the organization-resource checks below.
-      if (memberMay("connector", source.sourceId)) allowed.add(toolKey(t));
+      if (memberMay("connector", source.sourceId, t.tool)) allowed.add(toolKey(t));
       else {
         withhold(t.tool, "member_account", {
           kind: "connector",
@@ -844,6 +893,7 @@ async function computeTurn(
     withheld,
     keys: { usable, memberAccount, unitAudience },
     sandboxOffered,
+    defaultModelRef: `${row.modelProvider}/${row.modelId}`,
     imageModel: modelAcceptsImages(row.modelProvider, row.modelId),
     longTasks: taskPolicyFor({ scope: row.scope, caps, policy }).enabled,
     longTaskStarts: policy.tasks.maxRunning > 0,
@@ -1031,9 +1081,9 @@ export async function memberAccountFacts(
   tx: Tx,
   p: { conversationId: string; conversationKind: string; agentId: string; humanUserId: string },
   audience: TurnAudience | null,
-): Promise<{ scopeKind: string; aiChatShared: boolean | null }> {
+): Promise<{ scopeKind: string; aiChatShared: boolean | null; judgedId: string }> {
   const facts = await memberAccountContext(tx, { ...p, audience });
-  return { scopeKind: facts.scopeKind, aiChatShared: facts.aiChatShared };
+  return { scopeKind: facts.scopeKind, aiChatShared: facts.aiChatShared, judgedId: facts.judged.id };
 }
 
 /**
@@ -1114,10 +1164,20 @@ async function memberAccountContext(
         isNull(memberAccountShares.revokedAt),
       ),
     );
+  const connectorServers = rows.some((r) => r.kind === "connector")
+    ? (
+        await tx.execute(
+          sql`select server_id from app.shared_connector_servers(${p.humanUserId}::uuid,${judgedId}::uuid)`,
+        )
+      ).rows
+    : [];
   return {
     scopeKind,
     aiChatShared,
-    shares: new Set(rows.map((r) => `${r.kind}:${r.id}`)),
+    shares: new Set([
+      ...rows.filter((r) => r.kind !== "connector").map((r) => `${r.kind}:${r.id}`),
+      ...connectorServers.map((r) => `connector:${r.server_id}`),
+    ]),
     judged: { id: judgedId, kind: judgedKind },
   };
 }
@@ -1129,7 +1189,7 @@ const UNBOUNDED: TurnAudience = { userIds: [], unbounded: true };
  * DM, or a private channel → its human members; a public channel → anyone (unbounded); an AI chat → the readers the
  * caller passed (`audienceOf`), unbounded without them; anything else → unbounded (fail closed).
  */
-async function conversationReaders(
+export async function conversationReaders(
   tx: Tx,
   judged: { id: string; kind: string },
   audience: TurnAudience | null,
@@ -1179,6 +1239,8 @@ export async function turnPolicy(
     conversationId: string;
     conversationKind: string;
     messageId: string;
+    contextRefs?: number;
+    chatModel?: Pick<typeof agentTurns.$inferSelect, "modelRef" | "modelChoice" | "effort">;
     eventId: string;
     clientTimeZone?: string | null;
     /**
@@ -1216,6 +1278,7 @@ export async function turnPolicy(
      * (BWZ-06).
      */
     workZone?: TurnWorkZone | null;
+    localFolder?: TurnContext["localFolder"];
     /**
      * Phase 07.17 (D-02, PD-07): the run this turn may open conversations for, computed by the caller
      * (`deliverAutomationRun`, for runs of fan-out automations only; bot-capabilities never imports automation). Present
@@ -1307,6 +1370,7 @@ export async function turnPolicy(
       humanUserId: p.humanUserId,
       conversationId: p.conversationId,
       conversationKind: scopeKind,
+      messageId: p.messageId,
       board,
       sandbox: core.env.OCW_SANDBOX_URL !== null,
       unattended: p.unattended === true,
@@ -1517,6 +1581,19 @@ export async function turnPolicy(
     }
   }
 
+  // Only live human messages can be acknowledged. The route rechecks the author and both post rights.
+  if (!hrLocked && p.humanUserId && !p.unattended && !taintedAtStart && slotsOf(computed) < MAX_TURN_TOOLS) {
+    const [source] = await tx
+      .select({ author: messages.authorId })
+      .from(messages)
+      .where(and(eq(messages.id, p.messageId), eq(messages.authorKind, "user"), isNull(messages.deletedAt)))
+      .limit(1);
+    if (source?.author === p.humanUserId) {
+      computed.tools.push(BUILTIN_TOOLS.react);
+      computed.toolFlags[BUILTIN_TOOLS.react] = { untrustedOutput: false, sideEffecting: true };
+    }
+  }
+
   // Phase 07.24 (D-05, D-06, D-31): `ocw_notice` on every turn a personal agent runs for its owner (the notice is always
   // the owner's), a tainted turn included (a note to one's own owner is not acting on outside content), never on a team
   // bot's or the HR agent's. Plan 02 reserved its slot in `TURN_PLATFORM_RESERVE`, so on a full turn it keeps its place
@@ -1570,8 +1647,33 @@ export async function turnPolicy(
   // on every bot's turn in its own reserved slot, under the same eviction rule; a tainted turn keeps it (the route
   // allows the draft and flags it, and only the asker saves it after reading every line).
   if (!hrLocked) {
+    const audience =
+      !p.onboarding && miniAppsAvailable(core)
+        ? await conversationReaders(tx, { id: p.conversationId, kind: scopeKind }, opts.audience ?? null)
+        : UNBOUNDED;
+    const miniApps = await miniAppToolsForTurn(tx, core, perms, {
+      agentId: p.agentId,
+      humanUserId: p.humanUserId,
+      conversationKind: p.conversationKind,
+      origin: p.origin?.kind,
+      tainted: taintedAtStart,
+      unattended: p.unattended,
+      research: !!(task?.offer === "control" && task.task?.research),
+      unbounded: audience.unbounded || !audience.userIds.includes(p.humanUserId),
+    });
     const bootstrap: Array<readonly [string, TurnToolFlags]> = [
+      ...miniApps,
+      ...(!taintedAtStart &&
+      computed.personalOwner &&
+      scopeKind === "dm" &&
+      (await perms.decide(tx, { kind: "user", userId: p.humanUserId }, "work_session.create", orgResource()))
+        .allowed
+        ? WORK_PROJECT_TOOL_NAMES.map((name) => [name, WORK_PROJECT_TOOL_FLAGS[name]] as const)
+        : []),
       ...(computed.personalOwner ? [[BUILTIN_TOOLS.profilePropose, PROFILE_PROPOSE_FLAGS] as const] : []),
+      ...(computed.personalOwner && p.contextRefs
+        ? [[CONTEXT_READ_TOOL_NAME, CONTEXT_READ_FLAGS] as const]
+        : []),
       [BUILTIN_TOOLS.skillRead, SKILL_READ_FLAGS] as const,
       [BUILTIN_TOOLS.connectorFind, CONNECTOR_FIND_FLAGS] as const,
       [BUILTIN_TOOLS.skillDraft, SKILL_DRAFT_FLAGS] as const,
@@ -1662,6 +1764,22 @@ export async function turnPolicy(
     computed.toolFlags = narrowed.toolFlags;
   }
 
+  const sticky = await stickyMemberData(tx, { agentId: p.agentId, conversationId: p.conversationId });
+  const delegationSession =
+    !hrLocked &&
+    directDelegationTurn({
+      owner: computed.personalOwner,
+      privateChat: isPrivateBotChat(p.conversationKind),
+      tainted: taintedAtStart,
+      memberData: !!sticky,
+      origin: p.origin,
+      unattended: !!p.unattended,
+      task: !!task?.task,
+      chain: !!(p.chain?.chainId || p.chain?.answeringHopId || p.chain?.returningHopId || p.chain?.depth),
+      outside: !!(p.importReview || p.invoked || p.contextRefs),
+    })
+      ? await delegationOffer(tx, p)
+      : null;
   // 07.28: internal search is decided per hit and never grants the HR agent an extra channel.
   // Only a research task's own control turn carries its state or controls. A viewer cannot drive it.
   if (!hrLocked) {
@@ -1679,7 +1797,10 @@ export async function turnPolicy(
       computed.tools.push(name);
       computed.toolFlags[name] = flags;
     };
+    if (delegationSession) reserve(BUILTIN_TOOLS.delegateBot, DELEGATE_FLAGS);
     for (const name of SEARCH_TOOL_NAMES) reserve(name, SEARCH_TOOL_FLAGS);
+    if (p.localFolder?.rights.length && !p.unattended && !p.chain)
+      reserve(BUILTIN_TOOLS.localFolder, LOCAL_FOLDER_FLAGS);
     if (task?.offer === "control" && task.task?.research) {
       for (const name of RESEARCH_TURN_TOOL_NAMES) reserve(name, RESEARCH_TOOL_FLAGS);
     } else if (
@@ -1692,15 +1813,88 @@ export async function turnPolicy(
     }
   }
 
+  // An explicit selection can require the call arguments even without a standing organization rule.
+  // Never add tools to the delivered offer. The authority is checked again in the API's claim.
+  if (p.origin?.kind === "automation" && p.origin.ref) {
+    const selected = (await scheduledSelections(tx, [p.origin.ref])).get(p.origin.ref) ?? [];
+    for (const name of selected) {
+      const flags = computed.toolFlags[name];
+      if (flags) computed.toolFlags[name] = { ...flags, approval: "always" };
+    }
+  }
+
+  // Only the server's actual offer can add controls. No catalog entry
+  // already granted to this turn can be displaced by a background tool.
+  const background =
+    task && p.origin && !p.chain && !hrLocked && !p.invoked && !p.onboarding && !p.importReview
+      ? backgroundOffer({
+          origin: p.origin.kind,
+          offer: task.offer,
+          ordinary: !task.task?.research,
+          mission: !!task.mission,
+          helpers: !!task.helperScope,
+        })
+      : [];
+  if (slotsOf(computed) + background.length <= MAX_TURN_TOOLS)
+    for (const name of background) {
+      if (!computed.toolFlags[name]) computed.tools.push(name);
+      computed.toolFlags[name] = {
+        untrustedOutput: name === BUILTIN_TOOLS.subagentList,
+        sideEffecting: false,
+      };
+    }
+  // A template may suggest an action, never enroll the owner in another
+  // schedule. Ideas in particular run with a closed set of read tools.
+  let routineScope: "memory" | "workspace" | undefined;
+  if (p.origin?.kind === "automation" && p.origin.ref) {
+    const [binding] = await tx
+      .select({ scope: routineBindings.sourceScope })
+      .from(routineBindings)
+      .where(
+        and(
+          eq(routineBindings.automationId, p.origin.ref),
+          eq(routineBindings.userId, p.humanUserId),
+          eq(routineBindings.agentId, p.agentId),
+        ),
+      );
+    if (binding) {
+      routineScope = binding.scope;
+      const read = new Set<string>([
+        ...(routineScope === "workspace"
+          ? [
+              ...SEARCH_TOOL_NAMES,
+              BUILTIN_TOOLS.skillRead,
+              BUILTIN_TOOLS.attachmentRead,
+              BUILTIN_TOOLS.reminderList,
+            ]
+          : []),
+        BUILTIN_TOOLS.memorySearch,
+        BUILTIN_TOOLS.memoryList,
+        BUILTIN_TOOLS.memoryRead,
+      ]);
+      computed.tools = computed.tools.filter((name) => {
+        if (read.has(name)) return true;
+        delete computed.toolFlags[name];
+        return false;
+      });
+      computed.sandboxOffered = false;
+      computed.withheld = [];
+    }
+  }
+
   // 07.26 (D-22): the listing rides only with the tool that reads it.
   const skills =
     p.skills && p.skills.length > 0 && computed.toolFlags[BUILTIN_TOOLS.skillRead]
       ? TurnSkillSummary.array().max(TURN_SKILLS_LISTED_MAX).parse(p.skills)
       : null;
+  const connectorNotes = scopeKind === "dm" ? await connectorNotesFor(tx, p.humanUserId, computed.tools) : [];
   const turn: TurnContext = {
+    ...(delegationSession && computed.toolFlags[BUILTIN_TOOLS.delegateBot] ? { delegationVersion: 1 } : {}),
+    ...(scopeKind === "dm" ? { privateBotChat: true } : {}),
+    ...(connectorNotes.length ? { connectorNotes } : {}),
     tools: computed.tools,
     toolFlags: computed.toolFlags,
-    ...(consult
+    ...(consult && !routineScope
       ? {
           consult: {
             chainId: p.chain?.chainId ?? null,
@@ -1721,17 +1915,21 @@ export async function turnPolicy(
     // Member-account entries (07.4-11, R7) travel on every delivery, so the persona can offer the share link.
     ...(opts.audience || computed.withheld.length > 0 ? { withheld: computed.withheld } : {}),
     ...(memoryFiles.length > 0 ? { memoryFiles } : {}),
-    ...(files.attachments.length > 0 ? { attachments: files.attachments } : {}),
-    ...(files.more > 0 ? { attachmentsMore: files.more } : {}),
-    ...(files.offerRead
+    ...(routineScope !== "memory" && files.attachments.length > 0 ? { attachments: files.attachments } : {}),
+    ...(routineScope !== "memory" && files.more > 0 ? { attachmentsMore: files.more } : {}),
+    ...(routineScope !== "memory" && files.offerRead
       ? {
           maxAttachmentReads: ATTACHMENT_READ_LIMITS.readsPerTurn,
           maxAttachmentChars: ATTACHMENT_READ_LIMITS.charsPerTurn,
         }
       : {}),
-    ...(workZone ? { workZone } : {}),
+    ...(workZone && !routineScope ? { workZone } : {}),
+    ...(p.localFolder && computed.tools.includes(BUILTIN_TOOLS.localFolder)
+      ? { localFolder: p.localFolder }
+      : {}),
     // The task's facts on every turn of the bot in its thread (control and view); its notes travel here only (P4).
     ...(task?.task ? { task: task.task } : {}),
+    ...(task?.mission && computed.toolFlags[BUILTIN_TOOLS.missionProgress] ? { mission: task.mission } : {}),
     // 07.26 (D-03, D-18): the interview's blocks and an import's review, as the caller decided them (never the HR agent).
     ...(p.onboarding && !hrLocked ? { onboarding: p.onboarding } : {}),
     ...(p.importReview && !hrLocked ? { importReview: p.importReview } : {}),
@@ -1741,8 +1939,9 @@ export async function turnPolicy(
   };
   // 07.8-28 (WINDOWS #292, ADR-0029): a member's session loaded earlier by this bot in this conversation keeps its
   // member data for every later turn here (the bot's history may hold what it read signed in).
-  const sticky = await stickyMemberData(tx, { agentId: p.agentId, conversationId: p.conversationId });
   await tx.insert(agentTurns).values({
+    // Freeze the default for accounting as well. A later configuration change cannot reprice this turn.
+    ...(p.chatModel ?? { modelRef: computed.defaultModelRef }),
     eventId: p.eventId,
     organizationId: tenantOf(tx).organizationId,
     agentId: p.agentId,
@@ -1752,6 +1951,9 @@ export async function turnPolicy(
     messageId: p.messageId,
     tools: turn.tools,
     toolFlags: turn.toolFlags,
+    backgroundScopeHash: turn.tools.includes(BUILTIN_TOOLS.subagentLaunch)
+      ? (task?.helperScope ?? null)
+      : null,
     tainted: taintedAtStart,
     // Phase 07.23 (D-07): where the turn came from; a person's turn is `mention` (or `reply_mode`) with no ref.
     originKind: p.origin?.kind ?? "mention",
@@ -1769,6 +1971,17 @@ export async function turnPolicy(
         }
       : {}),
   });
+  if (delegationSession && turn.tools.includes(BUILTIN_TOOLS.delegateBot)) {
+    await tx.insert(delegatedTurns).values({
+      organizationId: tenantOf(tx).organizationId,
+      eventId: p.eventId,
+      requesterId: p.humanUserId,
+      agentId: p.agentId,
+      conversationId: p.conversationId,
+      messageId: p.messageId,
+      sessionId: delegationSession,
+    });
+  }
   return { deliver: true, turn };
 }
 

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { TestClient } from "../../testing";
+import { finishFixtureTurns, TestClient } from "../../testing";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 
 /**
@@ -21,6 +21,7 @@ const OPTIONS = ["Basic", "Pro", "Team"];
 
 /** Sam writes in his DM with Nova; Nova's one delivered turn for that message. */
 async function novaTurn(): Promise<Json> {
+  await finishFixtureTurns(s.stack, s.su, novaDm);
   await s.su.query("delete from app.agent_usage_daily");
   const msg = await ok(
     s.sam.request("POST", `/api/v1/conversations/${novaDm}/messages`, {

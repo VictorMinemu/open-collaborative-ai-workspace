@@ -199,6 +199,7 @@ describe("the Settings tab sections (UI-SPEC § 4.3)", () => {
     );
     const at = (s: string) => markup.indexOf(s);
     expect(at('data-testid="project-access"')).toBeGreaterThan(-1);
+    expect(markup).toMatch(/<h2\b[^>]*><span[^>]*>New sessions<\/span><\/h2>/u);
     const order = [
       'data-testid="project-access"',
       "New sessions",

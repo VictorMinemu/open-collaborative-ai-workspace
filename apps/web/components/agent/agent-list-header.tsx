@@ -29,7 +29,7 @@ export function AgentListHeader({ agent }: { agent: PersonalAgent | null }) {
     // biome-ignore lint/a11y/noStaticElementInteractions: `/` from the column's own controls (rows, buttons) opens search; the container itself does nothing
     <div
       data-testid="agent-list-header"
-      className="flex h-14 shrink-0 items-center gap-2 border-b px-2"
+      className="flex min-h-14 shrink-0 items-center gap-2 border-b px-2 pt-[env(safe-area-inset-top)] max-lg:gap-1"
       onKeyDown={agent ? onSearchShortcut(agent.id) : undefined}
     >
       {agent ? (

@@ -24,6 +24,7 @@ ignoredOptionalDependencies:
 
 # Lifecycle scripts are blocked by default; allow only what the stack needs.
 allowBuilds:
+  "@whiskeysockets/baileys": false
   esbuild: true
   sharp: true
   "@biomejs/biome": true

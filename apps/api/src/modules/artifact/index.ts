@@ -1,3 +1,18 @@
+export { ARTIFACT_CHUNK_BYTES, type ArtifactReadTarget, readSessionArtifactPart } from "./artifact-bytes";
+export { completeSessionArtifact } from "./artifact-completion";
+export { createSessionArtifactKeys } from "./artifact-keys";
+export {
+  type ArtifactStorageCheck,
+  decideArtifactStorage,
+  lockArtifactPolicy,
+  StoredArtifacts,
+} from "./artifact-lifetime";
+export { readSessionArtifactPreview } from "./artifact-preview";
+export { issueArtifactUpload, reserveArtifactUpload } from "./artifact-staging";
+export { selectedUploads } from "./mcp-uploads";
+export { reserveSessionArtifact, type SessionArtifactReservation } from "./reservation";
+export { createSessionArtifactStorage } from "./session-storage";
+
 import { createHash, randomUUID } from "node:crypto";
 import {
   type Attachment,
@@ -10,12 +25,28 @@ import { and, asc, count, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { ApiModule, App, Core } from "../../core";
 // Type-only: the chat module imports this module's helpers (Plan 04-12), so a runtime import would be a cycle.
 import type { ConversationAccess } from "../chat/access";
+import { createArtifactSweeper } from "./artifact-sweeper";
 import { type AttachmentScopes, presignPart, registerAttachmentRoutes } from "./attachments";
 import { type AttachmentRow, notLinkable, toAttachment } from "./model";
 import { type Renditions, renderRenditionsFromBytes } from "./renditions";
 import { SNIFF_BYTES, sniff } from "./sniff";
 import { type AttachmentPart, attachmentKey, createObjectStorage, type ObjectStorage } from "./storage";
 import { createAttachmentSweeper, purgeAttachmentRow } from "./sweeper";
+
+/** Activate only the verified candidate and audience of this receipt. The caller
+ * owns the live Work Zone decision, session events and audit in the same transaction. */
+export async function publishSessionArtifact(
+  tx: Tx,
+  transferId: string,
+  generation: number,
+  candidateId: string,
+  receiptId: string,
+) {
+  const result = await tx.execute<{ published: boolean }>(
+    sql`select app.publish_session_artifact(${transferId},${generation},${candidateId},${receiptId}) as published`,
+  );
+  return result.rows[0]?.published === true;
+}
 
 export type { AttachmentScope, AttachmentScopes, ScopedKind } from "./attachments";
 export {
@@ -38,6 +69,7 @@ export {
   type AgentRead,
   type AgentReadCaps,
   type ExtractRefusal,
+  inspectableText,
   readAttachmentForAgent,
 } from "./extract/read";
 export {
@@ -52,6 +84,7 @@ export {
 export { type AttachmentRow, notLinkable, toAttachment } from "./model";
 export { AttachmentTooLargeError, readAttachmentBytes } from "./read-bytes";
 export { fitImageWithin } from "./renditions";
+export { shareableAttachment } from "./shareable";
 export {
   type AttachmentPart,
   attachmentKey,
@@ -80,6 +113,7 @@ export function createArtifactModule(
 ): ApiModule & { storage: ObjectStorage | null } {
   const storage = createObjectStorage(core.env, core.secretStore);
   const sweeper = storage ? createAttachmentSweeper(core, storage) : null;
+  const artifacts = storage ? createArtifactSweeper(core, storage) : null;
   const origins = [core.env.OCW_PUBLIC_WEB_URL, ...core.env.OCW_TRUSTED_ORIGINS];
 
   // Bucket CORS is configured by the API itself (no init container): in the background, retried with backoff, so
@@ -128,11 +162,13 @@ export function createArtifactModule(
       });
       void configure();
       sweeper?.start();
+      artifacts?.start();
     },
     async close() {
       closed = true;
       if (retry) clearTimeout(retry);
       sweeper?.stop();
+      await artifacts?.close();
     },
   };
 }
@@ -544,3 +580,5 @@ export async function linkTurnAttachments(
     .returning({ id: attachments.id });
   return linked.length;
 }
+
+export { ownedUploadExport } from "./export-owned";

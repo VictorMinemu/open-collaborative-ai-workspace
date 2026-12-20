@@ -1,15 +1,21 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { type LiveStateFrame, WorkLiveClientFrame } from "@ocw/contracts";
+import { EventTypes, type LiveStateFrame, WorkLiveClientFrame } from "@ocw/contracts";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { api, errorMessage } from "./api";
+import { queryKeys } from "./queries";
 import {
   createWorkLive,
   workCanTake,
+  workCanViewChanges,
   workRefusalSentence,
   workShowsFrames,
   workUiStateOf,
 } from "./use-work-live";
 import { workLiveSocketUrl } from "./work-browser-queries";
+import { canSubmitSessionText } from "./work-session-rights";
+import { currentCheckoutViewer, onWorkRightsFrame, wzKeys } from "./workzone-queries";
 
 /**
  * The Work Zone live view's socket (07.13-16; D-15, PD-13): one socket per open Browser panel, on the API's
@@ -18,6 +24,197 @@ import { workLiveSocketUrl } from "./work-browser-queries";
  */
 
 const SID = "0199f1c2-7a4b-7c3d-9e8f-123456789abc";
+
+describe("private Work Session notices", () => {
+  const me = { organization: { id: "org" }, user: { id: "reader" }, sessionId: "login" };
+  const topic = "user:reader";
+  const changed = {
+    op: "eph",
+    topic,
+    type: EventTypes.workSessionAccessChanged,
+    data: { sessionId: SID },
+  } as const;
+  const denial = (denialId: string) => ({
+    op: "eph" as const,
+    topic,
+    type: EventTypes.permissionDenied,
+    data: { sessionId: SID, denialId, action: "work_session.prompt", reason: "not_allowed" },
+  });
+  const explanation = "You don’t have permission to do that in this session.";
+  function setup() {
+    const qc = new QueryClient();
+    qc.setQueryData(queryKeys.me, me);
+    const reader = currentCheckoutViewer(qc);
+    const announce = vi.fn();
+    return {
+      qc,
+      announce,
+      receive: (frame: Parameters<typeof onWorkRightsFrame>[2]) =>
+        onWorkRightsFrame(qc, reader, frame, announce),
+    };
+  }
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("only the requester sees permission denied once", async () => {
+    const { qc, receive, announce } = setup();
+    const event = denial(crypto.randomUUID());
+    await receive({ ...event, topic: "user:peer" });
+    await receive({ ...event, topic: `ws:${SID}` });
+    await receive({ ...event, data: { ...event.data, unexpected: true } });
+    await receive({ ...event, op: "ev", seq: 1 });
+    expect(announce).not.toHaveBeenCalled();
+    await Promise.all([receive(event), receive(event)]);
+    expect(announce.mock.calls).toEqual([[explanation]]);
+    qc.setQueryData(queryKeys.me, { ...me, sessionId: "new-login" });
+    await receive(denial(crypto.randomUUID()));
+    expect(announce).toHaveBeenCalledTimes(1);
+    qc.clear();
+  });
+
+  it.each(["frame first", "HTTP first"] as const)(
+    "joins the exact HTTP refusal and private frame, %s",
+    async (order) => {
+      const { qc, receive, announce } = setup();
+      const event = denial(crypto.randomUUID());
+      const { promise, resolve } = Promise.withResolvers<Response>();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() => promise),
+      );
+      const request = api
+        .post(`/api/v1/work-sessions/${SID}/prompts`, { body: {} })
+        .catch((error) => announce(errorMessage(error)));
+      const delivery = order === "frame first" ? receive(event) : undefined;
+      await Promise.resolve();
+      expect(announce).not.toHaveBeenCalled();
+      resolve(
+        Response.json(
+          { error: { code: "forbidden", message: "unused", denialId: event.data.denialId } },
+          { status: 403 },
+        ),
+      );
+      await request;
+      await delivery;
+      await receive(event);
+      expect(announce.mock.calls).toEqual([[explanation]]);
+      await receive(denial(crypto.randomUUID()));
+      expect(announce).toHaveBeenCalledTimes(2);
+      qc.clear();
+    },
+  );
+
+  it("does not announce a delayed refusal to another login or after losing the session", async () => {
+    for (const reset of ["account", "revoked"]) {
+      const { qc, receive, announce } = setup();
+      const { promise, resolve } = Promise.withResolvers<Response>();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() => promise),
+      );
+      const request = api.post(`/api/v1/work-sessions/${SID}/prompts`, { body: {} });
+      const delivery = receive(denial(crypto.randomUUID()));
+      if (reset === "account") qc.setQueryData(queryKeys.me, { ...me, user: { id: "peer" } });
+      else await receive({ ...changed, type: EventTypes.workSessionRemoved, data: { id: SID } });
+      resolve(Response.json({}));
+      await request;
+      await delivery;
+      expect(announce).not.toHaveBeenCalled();
+      qc.clear();
+    }
+  });
+
+  it("aborts stale detail and dependent reads for active and background views before refreshing", async () => {
+    const { qc, receive, announce } = setup();
+    const keys = [
+      wzKeys.session(SID),
+      [...wzKeys.session(SID), "assign"],
+      wzKeys.controls(SID),
+      [...wzKeys.diff(SID), "org", "reader", "login"],
+    ];
+    const { promise, resolve } = Promise.withResolvers<string>();
+    const signals: AbortSignal[] = [];
+    let activeReads = 0;
+    const active = new QueryObserver(qc, {
+      queryKey: keys[0]!,
+      staleTime: Infinity,
+      queryFn: async () => "fresh",
+    });
+    for (const key of keys) qc.setQueryData(key, "old");
+    qc.setQueryData(wzKeys.session("other"), "unchanged");
+    const off = active.subscribe(() => {});
+    try {
+      const stale = keys.map((key) =>
+        qc
+          .fetchQuery({
+            queryKey: key,
+            queryFn: ({ signal }) => {
+              if (key === keys[0] && ++activeReads === 2) return Promise.resolve("fresh");
+              signals.push(signal);
+              return promise;
+            },
+          })
+          .catch(() => null),
+      );
+      expect(signals).toHaveLength(keys.length);
+      const refresh = receive(changed);
+      expect(signals.every((s) => s.aborted)).toBe(true);
+      expect(keys.map((key) => qc.getQueryData(key))).toEqual(keys.map(() => undefined));
+      resolve("late");
+      await Promise.all([refresh, ...stale]);
+      await vi.waitFor(() => expect(active.getCurrentResult().data).toBe("fresh"));
+      expect(activeReads).toBe(2);
+      for (const key of keys.slice(1)) expect(qc.getQueryData(key)).toBeUndefined();
+      expect(qc.getQueryData(wzKeys.session("other"))).toBe("unchanged");
+      expect(announce).not.toHaveBeenCalled();
+    } finally {
+      off();
+      qc.clear();
+    }
+  });
+
+  it("requires a current diff decision for every viewer", () => {
+    expect(workCanViewChanges({})).toBe(false);
+    expect(workCanViewChanges({ viewerCan: [] })).toBe(false);
+    expect(workCanViewChanges({ viewerCan: ["work_session.diff_view"] })).toBe(true);
+  });
+
+  it.each(["empty", "missing"] as const)(
+    "keeps the draft mounted with no actions while refreshing a session with the prompt list %s",
+    async (prompts) => {
+      const { qc, receive } = setup();
+      const key = wzKeys.session(SID);
+      const { promise, resolve } = Promise.withResolvers<unknown>();
+      const active = new QueryObserver(qc, { queryKey: key, queryFn: () => promise, staleTime: Infinity });
+      qc.setQueryData(key, {
+        ...(prompts === "empty" ? { prompts: [] } : {}),
+        session: { id: SID, viewerCan: ["work_session.prompt"] },
+        viewerCan: ["work_session.prompt"],
+        assign: {},
+      });
+      const off = active.subscribe(() => {});
+      try {
+        await receive(changed);
+        expect(qc.getQueryData(key)).toMatchObject({ session: { id: SID, viewerCan: [] }, viewerCan: [] });
+        expect(qc.getQueryData(key)).not.toHaveProperty("assign");
+        expect(qc.getQueryData(key)).toMatchObject({ rightsPending: true, prompts: [], events: [] });
+        resolve({ session: { id: SID, viewerCan: ["work_session.read"] }, viewerCan: ["work_session.read"] });
+        await vi.waitFor(() =>
+          expect(qc.getQueryData(key)).toMatchObject({ viewerCan: ["work_session.read"] }),
+        );
+      } finally {
+        off();
+        qc.clear();
+      }
+    },
+  );
+
+  it("blocks a plain Send or Enter without prompt permission and leaves slash actions independent", () => {
+    expect(canSubmitSessionText(false, "example")).toBe(false);
+    expect(canSubmitSessionText(false, "  /status")).toBe(true);
+    expect(canSubmitSessionText(true, "example")).toBe(true);
+    expect(canSubmitSessionText(true, "  ")).toBe(false);
+  });
+});
 
 class FakeSocket {
   static all: FakeSocket[] = [];

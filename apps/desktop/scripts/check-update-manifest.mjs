@@ -11,28 +11,33 @@
 //   - the file the updater installs is listed (macOS zip, Windows setup, Linux AppImage), and the zip / setup
 //     blockmap exists;
 //   - the packaged `app-update.yml` names the GitHub provider, the canonical owner and repository, a plain
-//     `updaterCacheDirName` and no `publisherName` (unsigned until Phase 9);
-//   - with `--release-build` (the release workflow's tag builds, review WR-05): the packaged `app.asar` holds
+//     `updaterCacheDirName` and, on protected Windows only, the reviewed `publisherName`;
+//   - unsigned development inspection is diagnostic only and cannot issue or consume release proofs.
+//   - with `--release-build`: verify the independent proof and all final files before running a native check.
+//     The packaged `app.asar` holds
 //     `dist/main/build-flags.json` with `releaseBuild: true`, so the build that ships really turned its updater on.
+// Inspect the native runtime on the matching runner. The metadata-only
+// --no-seal option is limited to fixtures and cannot qualify a release.
 // On macOS (unless `--no-seal`) it also extracts the zip with `ditto` into a temporary folder, runs `codesign --verify
 // --deep --strict`, checks the bundle id `dev.ocw.desktop` and the version, and runs the extracted app's daemon the way
 // the app starts it. Every child process takes an argv array, never a shell string. Messages name files relative to
 // the release folder, never an absolute path. YAML is parsed with the js-yaml electron-updater itself loads.
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { createReadStream, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { pipeline } from "node:stream/promises";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { measureReleaseAsset, PRODUCTION_RELEASE_TRUST } from "../src/main/release-proof.ts";
+import { inspectPackagedRuntime } from "./check-package.mjs";
+import { checkTargetInventory, inspectRelease } from "./release-proof.mjs";
+import { checkWindowsPublisher, inspectWindowsPackage } from "./windows-release.mjs";
 
 const OWNER = "VictorMinemu";
 const REPO = "open-collaborative-ai-workspace";
 const BUNDLE_ID = "dev.ocw.desktop";
 const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
-const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 const here = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -60,6 +65,7 @@ const LAYOUTS = {
     manifest: "latest-mac.yml",
     resources: "mac-arm64/OCW.app/Contents/Resources",
     installs: `OCW-v${version}-macos-arm64.zip`,
+    manual: `OCW-v${version}-macos-arm64.dmg`,
     blockmap: true,
   },
   win32: {
@@ -72,6 +78,7 @@ const LAYOUTS = {
     manifest: "latest-linux.yml",
     resources: "linux-unpacked/resources",
     installs: `OCW-v${version}-linux-x86_64.AppImage`,
+    manual: `OCW-v${version}-linux-amd64.deb`,
     // AppImage blockmaps are embedded in the file.
     blockmap: false,
   },
@@ -94,93 +101,83 @@ function loadYaml(rel, base = release) {
     return null;
   }
   try {
-    const doc = yaml.load(readFileSync(file, "utf8"));
+    const entry = lstatSync(file);
+    if (!entry.isFile() || entry.nlink !== 1 || entry.size > 64 * 1024) throw new Error();
+    const doc = yaml.load(readFileSync(file, "utf8"), { schema: yaml.JSON_SCHEMA });
     if (doc === null || typeof doc !== "object" || Array.isArray(doc)) {
       fail(`${rel} is not a YAML mapping`);
       return null;
     }
     return doc;
-  } catch (err) {
-    fail(`${rel} does not parse: ${scrub(err?.reason ?? "invalid YAML", base)}`);
+  } catch {
+    fail(`${rel} does not parse safely`);
     return null;
   }
-}
-
-async function sha512Of(file) {
-  const hash = createHash("sha512");
-  await pipeline(createReadStream(file), hash);
-  return hash.digest("base64");
-}
-
-/** A release file name: plain (no folder, no `..`, no scheme) and carrying the expected version. */
-function isReleaseName(url) {
-  return (
-    typeof url === "string" &&
-    PLAIN_NAME.test(url) &&
-    !url.includes("..") &&
-    url.startsWith(`OCW-v${version}-`)
-  );
 }
 
 async function checkManifest(layout) {
   const doc = loadYaml(layout.manifest);
   if (!doc) return;
-  if (doc.version !== version) {
-    fail(
-      `${layout.manifest}: version is ${JSON.stringify(doc.version)}, expected ${JSON.stringify(version)}`,
-    );
-  }
+  if (doc.version !== version) fail(`${layout.manifest}: version does not match ${version}`);
   const files = Array.isArray(doc.files) ? doc.files : [];
-  if (files.length === 0) fail(`${layout.manifest}: no files listed`);
-  const hashes = new Map();
-  for (const [i, entry] of files.entries()) {
-    const url = entry?.url;
-    if (!isReleaseName(url)) {
-      fail(
-        `${layout.manifest}: files[${i}].url ${JSON.stringify(url)} is not a plain release file name (OCW-v${version}-…)`,
-      );
-      continue;
-    }
-    const file = join(release, url);
-    if (!existsSync(file) || !statSync(file).isFile()) {
-      fail(`${url}: listed in ${layout.manifest} but missing`);
-      continue;
-    }
-    const size = statSync(file).size;
-    if (entry.size !== size) fail(`${url}: size ${size} does not match ${layout.manifest} (${entry.size})`);
-    const digest = await sha512Of(file);
-    hashes.set(url, digest);
-    if (entry.sha512 !== digest) fail(`${url}: sha512 does not match ${layout.manifest}`);
-  }
-  if (!files.some((e) => e?.url === layout.installs)) {
-    fail(`${layout.manifest}: does not list ${layout.installs}`);
-  }
-  // The legacy top-level fields (electron-updater < 2.15); when present they must describe a listed file.
-  if (doc.path !== undefined) {
-    if (!hashes.has(doc.path))
-      fail(`${layout.manifest}: path ${JSON.stringify(doc.path)} is not a checked file`);
-    else if (doc.sha512 !== undefined && doc.sha512 !== hashes.get(doc.path)) {
-      fail(`${layout.manifest}: sha512 does not match ${doc.path}`);
-    }
-  }
+  if (
+    "publisherName" in doc ||
+    files.some((file) => file && typeof file === "object" && "publisherName" in file)
+  )
+    fail(`${layout.manifest}: publisherName is not a feed field`);
+  const payloads = [layout.installs, ...(layout.manual ? [layout.manual] : [])];
+  const expected = [layout.manifest, ...payloads];
   if (layout.blockmap) {
     const blockmap = `${layout.installs}.blockmap`;
+    expected.push(blockmap);
     if (!existsSync(join(release, blockmap))) fail(`${blockmap} is missing`);
+  }
+  if (
+    files.length !== payloads.length ||
+    !payloads.every((name) => files.some((entry) => entry?.url === name))
+  ) {
+    fail(`${layout.manifest}: expected exactly ${payloads.join(", ")}`);
+    return;
+  }
+  if (values["release-build"]) return; // The independent verifier reads all final bytes below.
+  if ("ocwReleaseProof" in doc)
+    fail(`${layout.manifest}: signed metadata requires protected release inspection`);
+  // Older unsigned PR fixtures may have only the ZIP blockmap. Require a
+  // complete, nonempty file if the builder also wrote a DMG blockmap.
+  const dmgMap = `${layout.manual}.blockmap`;
+  if (platform === "darwin" && existsSync(join(release, dmgMap))) expected.push(dmgMap);
+  try {
+    checkTargetInventory(release, expected);
+    for (const entry of files) {
+      const { asset } = await measureReleaseAsset(resolve(release, entry.url));
+      if (entry.size !== asset.size) fail(`${asset.name}: size does not match ${layout.manifest}`);
+      if (entry.sha512 !== asset.sha512) fail(`${asset.name}: sha512 does not match ${layout.manifest}`);
+    }
+  } catch {
+    fail(`${layout.manifest}: missing, extra or unsafe target file, expected ${expected.join(", ")}`);
+  }
+  if (doc.path !== undefined || doc.sha512 !== undefined) {
+    const listed = files.find((entry) => entry.url === doc.path);
+    if (!listed || (doc.sha512 !== undefined && doc.sha512 !== listed.sha512))
+      fail(`${layout.manifest}: invalid legacy path or sha512`);
   }
 }
 
-/** The packaged `app-update.yml`: the canonical GitHub source, a plain cache folder name, no publisher to verify. */
+/** The packaged `app-update.yml`: the canonical GitHub source, a plain cache folder name and target policy. */
 function checkAppUpdate(rel, base = release) {
   const doc = loadYaml(rel, base);
   if (!doc) return;
-  if (doc.provider !== "github")
-    fail(`${rel}: provider is ${JSON.stringify(doc.provider)}, expected "github"`);
-  if (doc.owner !== OWNER)
-    fail(`${rel}: owner is ${JSON.stringify(doc.owner)}, expected ${JSON.stringify(OWNER)}`);
-  if (doc.repo !== REPO)
-    fail(`${rel}: repo is ${JSON.stringify(doc.repo)}, expected ${JSON.stringify(REPO)}`);
-  if ("publisherName" in doc)
-    fail(`${rel}: has a publisherName (no build is Authenticode-signed until Phase 9)`);
+  if (doc.provider !== "github" || doc.owner !== OWNER || doc.repo !== REPO)
+    fail(`${rel}: expected canonical GitHub release feed`);
+  if (platform === "win32" && values["release-build"]) {
+    try {
+      checkWindowsPublisher(doc.publisherName);
+    } catch {
+      fail(`${rel}: expected the approved Windows publisherName`);
+    }
+  } else if ("publisherName" in doc) {
+    fail(`${rel}: unexpected publisherName`);
+  }
   const cache = doc.updaterCacheDirName;
   if (
     typeof cache !== "string" ||
@@ -190,7 +187,7 @@ function checkAppUpdate(rel, base = release) {
     /[/\\\0]/.test(cache) ||
     cache.includes("..")
   ) {
-    fail(`${rel}: updaterCacheDirName ${JSON.stringify(cache)} is not a plain folder name`);
+    fail(`${rel}: updaterCacheDirName is not a plain folder name`);
   }
 }
 
@@ -218,11 +215,11 @@ function checkReleaseBuild(resources) {
     fail(`${rel}: the packaged app was not built with OCW_RELEASE_BUILD=1, so its updater would be off`);
     return;
   }
-  console.log(`${rel}: release build (the updater is on)`);
+  console.log(`${rel}: release build flag present`);
 }
 
 /** macOS: the zip the updater installs keeps its seal, its identity and a daemon that runs. */
-function checkMacZip(zipName) {
+async function checkMacZip(zipName) {
   const zip = join(release, zipName);
   if (!existsSync(zip)) return; // already reported by the manifest check
   const tmp = mkdtempSync(join(tmpdir(), "ocw-update-check-"));
@@ -231,6 +228,7 @@ function checkMacZip(zipName) {
       encoding: "utf8",
       timeout: 120_000,
       stdio: ["ignore", "pipe", "pipe"],
+      env: { NODE_V8_COVERAGE: undefined },
       ...opts,
     });
   const said = (err) =>
@@ -272,46 +270,63 @@ function checkMacZip(zipName) {
     }
     checkAppUpdate("OCW.app/Contents/Resources/app-update.yml", tmp);
     const exe = join(app, "Contents", "MacOS", "OCW");
-    const entry = join(app, "Contents", "Resources", "daemon", "bin", "ocw-runtime");
+    const resources = join(app, "Contents", "Resources");
+    const entry = join(resources, "daemon", "ocw-runtime.mjs");
     if (!existsSync(exe) || !existsSync(entry)) {
       fail(`${zipName}: the extracted OCW.app has no app binary or bundled daemon`);
       return;
     }
-    try {
-      const out = run(exe, [entry, "version"], {
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-        timeout: 60_000,
-      }).trim();
-      if (!/^\d+\.\d+\.\d+/.test(out))
-        fail(`${zipName}: unexpected daemon version output ${JSON.stringify(scrub(out, tmp))}`);
-      else console.log(`${zipName}: the extracted app's daemon runs: ocw-runtime ${out}`);
-    } catch (err) {
-      fail(`${zipName}: the extracted app's daemon does not run: ${said(err)}`);
-    }
+    if (!problems.length) await inspectRuntime(resources);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
 }
 
-const layout = LAYOUTS[platform];
+async function inspectRuntime(resources) {
+  try {
+    await inspectPackagedRuntime(resources, platform, release);
+  } catch {
+    fail("Packaged standalone runtime inspection failed");
+  }
+}
+
+const layout = Object.hasOwn(LAYOUTS, platform) ? LAYOUTS[platform] : undefined;
 if (!layout) {
-  console.error(`check-update-manifest: no desktop build for ${JSON.stringify(platform)}`);
+  console.error("check-update-manifest: unsupported desktop platform");
   process.exit(1);
 }
 if (typeof version !== "string" || !VERSION.test(version)) {
-  console.error(`check-update-manifest: not a version: ${JSON.stringify(version)}`);
+  console.error("check-update-manifest: invalid version");
   process.exit(1);
 }
 
 await checkManifest(layout);
 checkAppUpdate(join(layout.resources, "app-update.yml"));
-if (values["release-build"]) checkReleaseBuild(layout.resources);
-if (platform === "darwin" && seal) checkMacZip(layout.installs);
+if (values["release-build"]) {
+  checkReleaseBuild(layout.resources);
+  try {
+    await inspectRelease({ release, version, platform, arch: process.arch, trust: PRODUCTION_RELEASE_TRUST });
+  } catch {
+    fail("independent release proof required before standalone runtime inspection");
+    if (platform === "linux")
+      fail("verified detached Linux package signatures required for AppImage and deb");
+  }
+}
+if (!seal && (values["release-build"] || existsSync(join(release, layout.resources, "app.asar"))))
+  fail("--no-seal cannot qualify a packaged app or release");
+if (platform === "win32" && values["release-build"] && !problems.length) {
+  try {
+    inspectWindowsPackage(resolve(release), version);
+  } catch {
+    fail("Windows Authenticode verification failed");
+  }
+}
+if (seal && !problems.length) await inspectRuntime(join(release, layout.resources));
+if (platform === "darwin" && seal && !problems.length) await checkMacZip(layout.installs);
 
 if (problems.length > 0) {
   for (const p of problems) console.error(`check-update-manifest: ${p}`);
   process.exit(1);
 }
-console.log(
-  `${layout.manifest}: v${version}, every file matches its sha512 and size; app-update.yml points at ${OWNER}/${REPO}`,
-);
+const scope = values["release-build"] ? "verified release metadata" : "unsigned development inspection";
+console.log(`${layout.manifest}: ${scope} v${version}, file checks passed for ${OWNER}/${REPO}`);

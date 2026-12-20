@@ -22,6 +22,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { AgentColorField } from "./agent-color-field";
 import { BotAvatar } from "./bot-bits";
+import { ChatModelsField } from "./chat-models-field";
 import { AVATAR_CHOICES } from "./presets";
 
 export interface BotFormValues {
@@ -32,6 +33,8 @@ export interface BotFormValues {
   instructions: string;
   /** `<provider>::<modelId>` */
   model: string;
+  /** Only team bots choose the models offered in private chats. */
+  chatModels?: string[];
   /** A personal agent's colour (07.23 D-08): present only for personal agents, which show the Colour field. */
   color?: AgentColor;
 }
@@ -79,6 +82,7 @@ export function BotForm({
   idPrefix,
   usernameTouched,
   onUsernameTouched,
+  canConfigureModels = true,
 }: {
   values: BotFormValues;
   errors: BotFormErrors;
@@ -87,6 +91,7 @@ export function BotForm({
   idPrefix: string;
   usernameTouched: boolean;
   onUsernameTouched: () => void;
+  canConfigureModels?: boolean;
 }) {
   const [customAvatar, setCustomAvatar] = useState(
     values.avatar && !(AVATAR_CHOICES as readonly string[]).includes(values.avatar) ? values.avatar : "",
@@ -234,6 +239,17 @@ export function BotForm({
           </SelectContent>
         </Select>
       </FormField>
+
+      {values.chatModels ? (
+        <ChatModelsField
+          name={values.name}
+          models={models}
+          defaultRef={values.model.replace("::", "/")}
+          value={values.chatModels}
+          readOnly={!canConfigureModels}
+          onChange={(chatModels) => onChange({ chatModels })}
+        />
+      ) : null}
 
       <FormField
         id={id("instructions")}

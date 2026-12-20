@@ -35,10 +35,11 @@ import {
   type SearchPage,
   searchErrorMessage,
   useDebounced,
+  useSearchHistoryOwner,
   useSearchKind,
 } from "@/lib/search-queries";
 import { formatDate, relativeTime } from "@/lib/utils";
-import { CardHitRow, FileHitRow, MemoryHitRow } from "./hit-rows";
+import { CardHitRow, FileHitRow, MemoryHitRow, SharedHitRow } from "./hit-rows";
 import { KindChips } from "./kind-chips";
 import { Empty, KindEmpty } from "./kind-empty";
 import { MeaningNote } from "./meaning-note";
@@ -109,9 +110,10 @@ export function SearchPageView() {
   };
   const label = `Search ${kind === "ai_chats" ? "AI chats" : kindWords[kind].label.toLowerCase()}`;
 
+  const historyOwner = useSearchHistoryOwner();
   useEffect(() => {
-    if (urlFilters.q) rememberSearch(urlFilters.q);
-  }, [urlFilters.q]);
+    if (urlFilters.q) rememberSearch(urlFilters.q, historyOwner);
+  }, [urlFilters.q, historyOwner]);
 
   return (
     <div className="flex min-w-0 flex-1 flex-col">
@@ -412,11 +414,18 @@ function PageRows({ page }: { page: SearchPage }) {
         </li>
       ));
     case "files":
-      return page.hits.slice(0, size).map((hit) => (
-        <li key={`${hit.source}:${hit.id}`}>
-          <FileHitRow size="page" hit={hit} />
-        </li>
-      ));
+      return [
+        ...page.hits.slice(0, size).map((hit) => (
+          <li key={`${hit.source}:${hit.id}`}>
+            <FileHitRow size="page" hit={hit} />
+          </li>
+        )),
+        ...(page.sharedFiles ?? []).map((hit) => (
+          <li key={`shared:${hit.ref.itemId}`}>
+            <SharedHitRow size="page" hit={hit} />
+          </li>
+        )),
+      ].slice(0, size);
     case "memory":
       return page.hits.slice(0, size).map((hit) => (
         <li key={`${hit.scopeId}/${hit.path}`}>
@@ -528,7 +537,15 @@ export function SearchResults({
       />
     );
   const { pages, pageParams } = res.data;
-  const count = pages.reduce((n, page) => n + Math.min(page.hits.length, INTERNAL_SEARCH_LIMITS.pageSize), 0);
+  const count = pages.reduce(
+    (n, page) =>
+      n +
+      Math.min(
+        page.hits.length + (page.kind === "files" ? (page.sharedFiles?.length ?? 0) : 0),
+        INTERNAL_SEARCH_LIMITS.pageSize,
+      ),
+    0,
+  );
   if (!count) return <KindEmpty kind={kind} filters={filters} onClear={onClear} />;
   return (
     <div data-testid="search-results">

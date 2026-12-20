@@ -1,17 +1,17 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { MODULE_CATALOG } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack, WEB_ORIGIN } from "../../testing";
-import { FakeDevice } from "../../testing-device";
+import { FakeDevice, registerTestDevice } from "../../testing-device";
+import { pairSignedDevice } from "../../testing-device-grant";
 import { errorCode, invite } from "../../testing-workzone";
 import { PAIRING_STARTS_CAP, PAIRING_STARTS_KEY } from "./pairing";
 
 /**
- * Phase 07.12-02 (HSR-03, D-03, PD-06..PD-08): terminal pairing by device code against real PostgreSQL and Redis. A
- * server starts a pairing without a session, a signed-in owner holding `device.pair` approves it by its user code, and
- * the server's poll gets today's `ocwd_` device token through the same enroll transaction as the typed code. The stack
- * trusts one proxy hop so each case can speak from its own client IP (the per-IP limits are per stack).
+ * Device pairing against real PostgreSQL and Redis. A signed-in owner reviews a candidate key. A form poll
+ * grants only the right to sign one challenge. Prior JSON requests can expire but can never issue an identity.
+ * The stack trusts one proxy hop so each case has a separate client IP.
  */
 
 const ADMIN = { name: "Víctor Ruiz", email: "victor@example.test", password: "correct-horse-battery" };
@@ -132,108 +132,132 @@ describe("start → approve → token (Task 1)", () => {
     expect(dump).not.toContain(body.userCode as string);
   });
 
-  it("the owner approves by the typed code; the next poll mints an ocwd_ device owned by the approver", async () => {
-    const { ip, deviceCode, userCode } = await started();
-    const approve = await victor.request("POST", "/api/v1/devices/pairings/approve", {
-      userCode: userCode.toLowerCase().replace("-", ""),
+  it("binds the reviewed public key to the approving owner and opens the signed link", async () => {
+    const paired = await pairSignedDevice(stack, victor, undefined, {
       name: "Build server",
-    });
-    expect(approve.status, JSON.stringify(approve.body)).toBe(200);
-
-    const token = await poll(ip, deviceCode);
-    expect(token.status, JSON.stringify(token.body)).toBe(200);
-    const body = token.body!;
-    expect(body.deviceToken).toMatch(/^ocwd_/);
-    expect(body).toMatchObject({
-      organizationId: orgA,
-      name: "Build server",
-      webUrl: WEB_ORIGIN,
-      organizationName: "Autofy Labs",
-      ownerName: ADMIN.name,
-    });
-
-    const { rows } = await su.query(
-      "select organization_id, owner_user_id, platform, name, token_hash from app.devices where id = $1",
-      [body.deviceId],
-    );
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
-      organization_id: orgA,
-      owner_user_id: victorId,
+      requestedName: "rack-1",
+      runtimeVersion: "0.1.0",
       platform: "linux",
-      name: "Build server",
-      token_hash: createHash("sha256")
-        .update(body.deviceToken as string)
-        .digest("hex"),
     });
-
-    const device = await FakeDevice.connect(stack.baseUrl, body.deviceToken as string);
+    const { deviceId, keyId } = paired.claims;
+    expect(paired.reviewed).toEqual({
+      machine: { name: "rack-1", platform: "linux", runtimeVersion: "0.1.0" },
+      address: new URL(stack.baseUrl).hostname,
+      origin: WEB_ORIGIN,
+      fingerprint: keyId,
+      owner: victorId,
+    });
+    expect(paired.claims).toMatchObject({ organizationId: orgA, generation: 1 });
+    const { rows } = await su.query(
+      `select organization_id, owner_user_id, platform, name, identity_state,
+              key_fingerprint, key_generation, token_hash is null as retired
+       from app.devices where id = $1`,
+      [deviceId],
+    );
+    expect(rows).toEqual([
+      {
+        organization_id: orgA,
+        owner_user_id: victorId,
+        platform: "linux",
+        name: "Build server",
+        identity_state: "bound",
+        key_fingerprint: keyId,
+        key_generation: 1,
+        retired: true,
+      },
+    ]);
+    const { token } = registerTestDevice(stack, paired);
+    const device = await FakeDevice.connect(stack.baseUrl, token);
     devices.push(device);
-
+    expect(device.closed).toBe(false);
     const approved = await auditRows("device.pairing_approved");
     expect(approved).toHaveLength(1);
     expect(approved[0]).toMatchObject({
       organization_id: orgA,
       actor_id: victorId,
       resource_type: "device_pairing",
-      metadata: {
-        name: "Build server",
-        requestedName: "rack-1",
-        platform: "linux",
-        requestIp: ip,
-        runtimeVersion: "0.1.0",
-      },
+      metadata: { intent: "new" },
     });
-    const enrolled = (await auditRows("device.enrolled")).filter((r) => r.device_id === body.deviceId);
-    expect(enrolled).toHaveLength(1);
-    expect(enrolled[0]).toMatchObject({
+    const bound = (await auditRows("device.identity_bound")).filter((r) => r.device_id === deviceId);
+    expect(bound).toHaveLength(1);
+    expect(bound[0]).toMatchObject({
       organization_id: orgA,
       actor_id: victorId,
-      metadata: { name: "Build server", platform: "linux", via: "device_code" },
+      resource_type: "device",
+      metadata: { intent: "new", generation: 1 },
     });
-    const all = JSON.stringify(await su.query("select metadata from app.audit_events"));
-    expect(all).not.toContain(deviceCode);
-    expect(all).not.toContain(userCode.replace("-", ""));
+    const all = JSON.stringify((await su.query("select metadata from app.audit_events")).rows);
+    expect(paired.containsPairingCode(all)).toBe(false);
+    expect(paired.containsPairingCode(logLines.join("\n"))).toBe(false);
   });
 
-  it("the typed-code flow answers as before plus name, webUrl, organizationName and ownerName (via: code)", async () => {
-    const code = (await victor.request("POST", "/api/v1/devices/enrollments")).body!.code as string;
-    const res = await anon().request("POST", "/api/v1/devices/enroll", {
-      code,
-      name: "Víctor's MacBook",
-      platform: "darwin",
-    });
-    expect(res.status, JSON.stringify(res.body)).toBe(200);
-    expect(res.body).toMatchObject({
-      organizationId: orgA,
-      name: "Víctor's MacBook",
-      webUrl: WEB_ORIGIN,
-      organizationName: "Autofy Labs",
-      ownerName: ADMIN.name,
-    });
-    expect(res.body!.deviceToken).toMatch(/^ocwd_/);
-    const enrolled = (await auditRows("device.enrolled")).filter((r) => r.device_id === res.body!.deviceId);
-    expect(enrolled[0]).toMatchObject({
-      metadata: { name: "Víctor's MacBook", platform: "darwin", via: "code" },
-    });
+  it("uses the typed code once, restricted to the issuing owner and a fresh review (via: code)", async () => {
+    const issued = await victor.request("POST", "/api/v1/devices/enrollments");
+    expect(issued.status).toBe(200);
+    const code = issued.body!.code as string;
+    const name = "Víctor's MacBook";
+    const old = { code, name, platform: "darwin" };
+    const res = await anon().request("POST", "/api/v1/devices/enroll", old);
+    expect(res.status).toBe(400);
+    expect(errorCode(res)).toBe("upgrade_required");
+    expect(res.body).not.toHaveProperty("deviceToken");
+    expect(res.headers.get("cache-control")).toBe("no-store");
 
-    const reuse = await anon().request("POST", "/api/v1/devices/enroll", {
-      code,
-      name: "y",
-      platform: "linux",
-    });
-    expect(reuse.status).toBe(410);
-    expect(errorCode(reuse)).toBe("code_used");
-    const bad = await anon().request("POST", "/api/v1/devices/enroll", {
-      code: "ZZZZ-ZZZZ",
-      name: "x",
+    const { client: other } = await freshAdmin();
+    const start = (value: string) =>
+      anon().request("POST", "/api/v1/devices/enroll", {
+        ...old,
+        code: value,
+        intent: "new",
+        client_id: "ocw-runtime",
+        public_key: generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x,
+      });
+    const paired = await pairSignedDevice(stack, victor, undefined, {
+      typedCode: code,
+      name,
       platform: "darwin",
+      async beforeReview(userCode) {
+        const reuse = await start(code);
+        expect(reuse.status).toBe(410);
+        expect(errorCode(reuse)).toBe("code_used");
+        const denied = await other.request("POST", "/api/v1/devices/pairings/lookup", { userCode });
+        expect(denied.status).toBe(404);
+        expect(
+          (await other.request("POST", "/api/v1/devices/pairings/approve", { userCode, name })).status,
+        ).toBe(404);
+        const pending = await su.query("select id from app.devices where name=$1", [name]);
+        expect(pending.rows).toHaveLength(0);
+      },
     });
+    expect(paired.claims).toMatchObject({ organizationId: orgA, generation: 1 });
+    expect(paired.claims).not.toHaveProperty("deviceToken");
+    expect(paired.reviewed).toMatchObject({
+      owner: victorId,
+      origin: WEB_ORIGIN,
+      machine: { name, platform: "darwin" },
+    });
+    const { deviceId } = paired.claims;
+    const { rows } = await su.query(
+      "select owner_user_id, organization_id, name, platform, token_hash is null as retired from app.devices where id=$1",
+      [deviceId],
+    );
+    expect(rows).toEqual([
+      { owner_user_id: victorId, organization_id: orgA, name, platform: "darwin", retired: true },
+    ]);
+    const enrolled = (await auditRows("device.enrolled")).filter((r) => r.device_id === deviceId);
+    expect(enrolled).toHaveLength(1);
+    expect(enrolled[0]).toMatchObject({
+      actor_id: victorId,
+      organization_id: orgA,
+      metadata: { name, platform: "darwin", via: "code" },
+    });
+    const bad = await start("ZZZZ-ZZZZ");
     expect(bad.status).toBe(400);
     expect(errorCode(bad)).toBe("invalid_code");
+    expect(logLines.some((line) => line.includes(code))).toBe(false);
   });
 
-  it("the token survives an organization name that cannot be read or does not fit: the field is left out (LO-01)", async () => {
+  it("signed completion works even if the organization display name is unavailable (LO-01)", async () => {
     const identity = stack.built.core.identity;
     const original = identity.organizationName.bind(identity);
     for (const broken of [
@@ -244,19 +268,15 @@ describe("start → approve → token (Task 1)", () => {
     ]) {
       identity.organizationName = broken;
       try {
-        const { ip, deviceCode, userCode } = await started();
         const { client: approver } = await freshAdmin();
-        const approve = await approver.request("POST", "/api/v1/devices/pairings/approve", {
-          userCode,
+        const paired = await pairSignedDevice(stack, approver, undefined, {
           name: "Name-less org",
+          platform: "linux",
         });
-        expect(approve.status, JSON.stringify(approve.body)).toBe(200);
-        const token = await poll(ip, deviceCode);
-        // The enrollment is consumed in the same request: a 500 here would lose the only copy of the token.
-        expect(token.status, JSON.stringify(token.body)).toBe(200);
-        expect(token.body!.deviceToken).toMatch(/^ocwd_/);
-        expect(token.body).not.toHaveProperty("organizationName");
-        expect(token.body).toMatchObject({ organizationId: orgA, name: "Name-less org" });
+        expect(paired.claims.organizationId).toBe(orgA);
+        expect(paired.claims).not.toHaveProperty("organizationName");
+        const { rows } = await su.query("select name from app.devices where id=$1", [paired.claims.deviceId]);
+        expect(rows).toEqual([{ name: "Name-less org" }]);
       } finally {
         identity.organizationName = original;
       }
@@ -364,15 +384,19 @@ describe("every RFC 8628 answer, lookup, deny and single use (Task 2)", () => {
     expect(await enrollmentRows(deviceCode)).toBe(0);
   });
 
-  it("single use: after the token a poll is expired_token, approving again is 404, one device only", async () => {
+  it("an approved legacy record expires without a token, signed completion creates one device only", async () => {
     const { ip, deviceCode, userCode } = await started(nextIp(), { name: "once-1", platform: "darwin" });
     const { client: approver } = await freshAdmin();
     expect(
       (await approver.request("POST", "/api/v1/devices/pairings/approve", { userCode, name: "Once" })).status,
     ).toBe(200);
     const token = await poll(ip, deviceCode);
-    expect(token.status, JSON.stringify(token.body)).toBe(200);
-    expect(token.body).toMatchObject({ name: "Once" });
+    expect(token.status).toBe(400);
+    expect(errorCode(token)).toBe("expired_token");
+    expect(token.body).not.toHaveProperty("deviceToken");
+    expect(token.body).not.toHaveProperty("access_token");
+    expect(token.headers.get("cache-control")).toBe("no-store");
+    expect(token.headers.get("pragma")).toBe("no-cache");
     const again = await poll(ip, deviceCode);
     expect(again.status).toBe(400);
     expect(errorCode(again)).toBe("expired_token");
@@ -381,10 +405,16 @@ describe("every RFC 8628 answer, lookup, deny and single use (Task 2)", () => {
       name: "Twice",
     });
     expect(reapprove.status).toBe(404);
+    const paired = await pairSignedDevice(stack, approver, undefined, {
+      name: "Once",
+      platform: "darwin",
+    });
     const { rows } = await su.query(
       "select count(*)::int as n from app.devices where name in ('Once', 'Twice')",
     );
     expect(rows[0].n).toBe(1);
+    expect(paired.claims.organizationId).toBe(orgA);
+    expect(paired.claims.generation).toBe(1);
     expect(await enrollmentRows(deviceCode)).toBe(1);
   });
 
@@ -476,8 +506,10 @@ describe("every RFC 8628 answer, lookup, deny and single use (Task 2)", () => {
       expect(retry.status, JSON.stringify(retry.body)).toBe(200);
       await agePoll(deviceCode, 10_000);
       const token = await poll(ip, deviceCode);
-      expect(token.status, JSON.stringify(token.body)).toBe(200);
-      expect(token.body!.deviceToken).toMatch(/^ocwd_/);
+      expect(token.status).toBe(400);
+      expect(errorCode(token)).toBe("expired_token");
+      expect(token.body).not.toHaveProperty("deviceToken");
+      expect(await enrollmentRows(deviceCode)).toBe(1);
     }
   });
 });
@@ -629,20 +661,10 @@ describe("abuse bounds and isolation (Task 3)", () => {
       "developer",
     );
     const orgB = await moveToOrgB(eveId, "Eve");
-    const { ip, deviceCode, userCode } = await started();
-    const approve = await eve.request("POST", "/api/v1/devices/pairings/approve", {
-      userCode,
-      name: "B server",
-    });
-    expect(approve.status, JSON.stringify(approve.body)).toBe(200);
-    const token = await poll(ip, deviceCode);
-    expect(token.status, JSON.stringify(token.body)).toBe(200);
-    expect(token.body).toMatchObject({
-      organizationId: orgB,
-      organizationName: "Other Co",
-      ownerName: "Eve",
-    });
-    const deviceId = token.body!.deviceId as string;
+    const paired = await pairSignedDevice(stack, eve, undefined, { name: "B server", platform: "linux" });
+    const { deviceId } = paired.claims;
+    expect(paired.claims.organizationId).toBe(orgB);
+    expect(paired.ownerUserId).toBe(eveId);
 
     const { rows } = await su.query("select organization_id, owner_user_id from app.devices where id = $1", [
       deviceId,
@@ -657,11 +679,12 @@ describe("abuse bounds and isolation (Task 3)", () => {
     expect((await victor.request("DELETE", `/api/v1/devices/${deviceId}`)).status).toBe(404);
     const listB = await eve.request("GET", "/api/v1/devices");
     expect(JSON.stringify(listB.body)).toContain(deviceId);
+    expect(JSON.stringify(listB.body)).toContain("Eve");
 
     const approved = (await auditRows("device.pairing_approved")).filter((r) => r.actor_id === eveId);
     expect(approved).toHaveLength(1);
     expect(approved[0]!.organization_id).toBe(orgB);
-    const enrolled = (await auditRows("device.enrolled")).filter((r) => r.device_id === deviceId);
+    const enrolled = (await auditRows("device.identity_bound")).filter((r) => r.device_id === deviceId);
     expect(enrolled).toHaveLength(1);
     expect(enrolled[0]!.organization_id).toBe(orgB);
   });
@@ -677,7 +700,9 @@ describe("abuse bounds and isolation (Task 3)", () => {
       (await approver.request("POST", "/api/v1/devices/pairings/approve", { userCode, name: "Logged" }))
         .status,
     ).toBe(200);
-    expect((await poll(ip, deviceCode)).status).toBe(200);
+    expect(errorCode(await poll(ip, deviceCode))).toBe("expired_token");
+    const paired = await pairSignedDevice(stack, approver, undefined, { name: "Logged", platform: "linux" });
+    expect(paired.containsPairingCode(logLines.join("\n"))).toBe(false);
 
     expect(logLines.length).toBeGreaterThan(0);
     expect(logLines.some((l) => l.includes("/api/v1/devices/pairings"))).toBe(true);

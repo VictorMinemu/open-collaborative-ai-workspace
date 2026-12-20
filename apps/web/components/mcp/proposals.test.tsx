@@ -10,6 +10,12 @@ import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { toast } from "sonner";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as ButtonModule from "@/components/ui/button";
+import type * as DialogModule from "@/components/ui/dialog";
+import type * as InputModule from "@/components/ui/input";
+import type * as SheetModule from "@/components/ui/sheet";
+import type * as TextareaModule from "@/components/ui/textarea";
+import type * as ApiModule from "@/lib/api";
 import { ApiRequestError, api } from "@/lib/api";
 import { mcpKeys } from "@/lib/mcp-queries";
 import { type ProposalTestRecord, proposalKeys, proposalQueries } from "@/lib/proposal-queries";
@@ -49,12 +55,12 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(""),
 }));
 vi.mock("@/lib/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api")>();
+  const actual = await importOriginal<typeof ApiModule>();
   return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
 });
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
 vi.mock("@/components/ui/button", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/components/ui/button")>();
+  const actual = await importOriginal<typeof ButtonModule>();
   const { createElement } = await import("react");
   return {
     ...actual,
@@ -65,7 +71,7 @@ vi.mock("@/components/ui/button", async (importOriginal) => {
   };
 });
 vi.mock("@/components/ui/input", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/components/ui/input")>();
+  const actual = await importOriginal<typeof InputModule>();
   const { createElement } = await import("react");
   return {
     ...actual,
@@ -76,7 +82,7 @@ vi.mock("@/components/ui/input", async (importOriginal) => {
   };
 });
 vi.mock("@/components/ui/textarea", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/components/ui/textarea")>();
+  const actual = await importOriginal<typeof TextareaModule>();
   const { createElement } = await import("react");
   return {
     ...actual,
@@ -88,7 +94,7 @@ vi.mock("@/components/ui/textarea", async (importOriginal) => {
 });
 // The dialog and the sheet in place (their portals render nothing on a server).
 vi.mock("@/components/ui/dialog", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/components/ui/dialog")>();
+  const actual = await importOriginal<typeof DialogModule>();
   const { createElement } = await import("react");
   return {
     ...actual,
@@ -103,13 +109,13 @@ vi.mock("@/components/ui/dialog", async (importOriginal) => {
 vi.mock("@/components/ui/sheet", async (importOriginal) => {
   const { createElement } = await import("react");
   return {
-    ...(await importOriginal<typeof import("@/components/ui/sheet")>()),
+    ...(await importOriginal<typeof SheetModule>()),
     Sheet: ({ open, children }: { open: boolean; children: ReactNode }) =>
       open ? createElement("div", { "data-sheet-open": "true" }, children) : null,
     SheetContent: ({ children, ...p }: Record<string, unknown> & { children: ReactNode }) =>
       createElement(
         "div",
-        { role: "dialog", "data-testid": p["data-testid"], class: p.className as string },
+        { role: "dialog", "data-testid": p["data-testid"], className: p.className as string },
         children,
       ),
     SheetTitle: ({ children }: { children: ReactNode }) => createElement("h2", null, children),
@@ -797,6 +803,7 @@ describe("ProposalReviewSheet: Test and Approve", () => {
     expect(api.post).toHaveBeenLastCalledWith(`/api/v1/connector-proposals/${holdedOpen.id}/approve`, {
       body: {
         testId: TEST_ID,
+        audience: { kind: "user", userId: ANA.id },
         name: "Holded",
         transport: "streamable-http",
         authMode: "org_secret",

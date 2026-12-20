@@ -32,6 +32,7 @@ const item = {
   allowedPathPrefix: "/v2/",
   tokenUrl: null,
   hasValue: true,
+  revision: 1,
   valueUpdatedAt: NOW,
   agentIds: [ID],
   createdAt: NOW,
@@ -279,4 +280,12 @@ describe("vault responses never carry a value (D-06, R3)", () => {
       }),
     ).toEqual({ handle: "k_abcdefgh23", name: "ERP", allowedHosts: ["erp.example.com"] });
   });
+});
+
+it("refuses an unrecognized top-level replacement instead of accepting a no-op edit", () => {
+  expect(UpdateVaultItemRequest.safeParse({ expectedRevision: 1, value: "fixture" }).success).toBe(false);
+  expect(
+    UpdateVaultItemRequest.safeParse({ expectedRevision: 1, secret: { kind: "api_key", value: "fixture" } })
+      .success,
+  ).toBe(true);
 });

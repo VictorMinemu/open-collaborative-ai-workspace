@@ -247,6 +247,8 @@ describe("the switch, the block and read_skill in a private chat (D-25, D-61)", 
       agent_id: null,
       conversation_id: chatId,
       work_session_id: null,
+      message_id: null,
+      work_prompt_id: null,
     });
     // Ids, the surface and the time only: the row has no other column (no name, path or text).
     expect(Object.keys(recorded[0] as Json).sort()).toEqual(
@@ -255,11 +257,13 @@ describe("the switch, the block and read_skill in a private chat (D-25, D-61)", 
         "at",
         "conversation_id",
         "id",
+        "message_id",
         "organization_id",
         "skill_id",
         "surface",
         "user_id",
         "version_id",
+        "work_prompt_id",
         "work_session_id",
       ].sort(),
     );

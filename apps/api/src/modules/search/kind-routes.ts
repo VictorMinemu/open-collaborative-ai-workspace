@@ -28,8 +28,13 @@ export function registerSearchKindRoutes(app: App, deps: SearchRouteDeps) {
     "/search/files",
     { ...user, schema: { ...schema, response: { 200: SearchFilesResult } } },
     async (req) => {
-      const { files: hits, nextCursor, meaning } = await searchContentPage(req, deps, "file", req.query);
-      return { hits, nextCursor, meaning };
+      const {
+        files: hits,
+        sharedFiles,
+        nextCursor,
+        meaning,
+      } = await searchContentPage(req, deps, "file", req.query);
+      return { hits, ...(sharedFiles.length ? { sharedFiles } : {}), nextCursor, meaning };
     },
   );
   app.get(

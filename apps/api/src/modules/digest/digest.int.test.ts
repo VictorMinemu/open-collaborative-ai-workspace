@@ -8,6 +8,7 @@ import { eventually, FakeDevice } from "../../testing-device";
 import {
   CLAUDE_CATALOG,
   createTeamProject,
+  grantWorkHost,
   invite,
   linkRepo,
   pairDevice,
@@ -728,6 +729,13 @@ describe("Work Zone sessions only through app.work_session_access via the resolv
           maxMode: "default",
         }),
       );
+      // Approve this repository and mode without adding the device owner to the project.
+      await grantWorkHost(stack, victor, {
+        deviceId: other.deviceId,
+        projectId: other.repo,
+        runtime: "claude-code",
+        maxMode: "default",
+      });
       const s3 = await startSession(sam, other.device, other.repo, { title: "Portal checkout" });
       await setStatus(s3, "completed");
       const p = await preview(settings({ sections: ["work_zone"] }));

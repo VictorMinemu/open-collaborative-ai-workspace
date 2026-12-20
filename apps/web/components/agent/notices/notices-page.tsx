@@ -122,9 +122,18 @@ export function NoticesPage({ backHref }: { backHref: string | null }) {
         router.replace(next === "open" ? noticesPath : `${noticesPath}?tab=${next}`, { scroll: false });
       }}
     >
-      <TabsList aria-label="Notices" data-testid="notices-tabs">
+      <TabsList
+        aria-label="Notices"
+        data-testid="notices-tabs"
+        className="h-auto max-w-full flex-wrap max-md:h-auto"
+      >
         {NoticeTab.options.map((t) => (
-          <TabsTrigger key={t} value={t} data-value={t} className="max-lg:px-4">
+          <TabsTrigger
+            key={t}
+            value={t}
+            data-value={t}
+            className="h-auto max-w-full flex-auto whitespace-normal py-1 [overflow-wrap:anywhere] max-lg:min-h-11 max-lg:px-4 max-md:h-auto max-md:after:inset-y-0"
+          >
             {TAB_LABEL[t]}
           </TabsTrigger>
         ))}
@@ -224,7 +233,12 @@ export function NoticesPage({ backHref }: { backHref: string | null }) {
           className="grid gap-px divide-y"
         >
           {items.map((n) => (
-            <NoticeRow key={n.id} notice={n} tab={tab} />
+            <NoticeRow
+              key={n.id}
+              notice={n}
+              tab={tab}
+              checking={list.isRefetching && !list.isFetchingNextPage}
+            />
           ))}
         </ul>
         {list.hasNextPage ? (

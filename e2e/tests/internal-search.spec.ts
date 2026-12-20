@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import {
   SearchCardsResult,
   SearchFilesResult,
@@ -9,6 +9,7 @@ import {
 import { BASE_URL, openAs } from "../support/actors";
 import { agentMessages, send } from "../support/agent-section";
 import { messageRow } from "../support/chat";
+import { test } from "../support/keys-test";
 import {
   bothSearchWidths,
   canary,
@@ -29,14 +30,14 @@ let world: SearchWorldE2E;
 const paletteRoot = '[data-testid="search-palette"]';
 const pageRoot = 'main:has([data-testid="search-kinds"])';
 
-test.beforeAll(async () => {
+test.beforeAll(async ({ privateOutput: _privateOutput }) => {
   test.setTimeout(240_000);
   session = await searchSession();
   world = await seedSearchWorldE2E(session);
   await waitForMeaningIndexed(session.ana, world);
 });
 
-test.afterAll(async () => {
+test.afterAll(async ({ privateOutput: _privateOutput }) => {
   try {
     if (world) await session.sam.delete(`/api/v1/agents/${world.scout.id}`);
   } finally {

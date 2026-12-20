@@ -1,20 +1,29 @@
 "use client";
 
 import {
+  ACTION_APPROVAL_KINDS,
   type ApprovalDecisionRequest,
   ApprovalDetail,
   ApprovalList,
   type ApprovalRequestStatus,
-  ApprovalRequestUpdatedEvent,
   ApprovalSummary,
   EventTypes,
   type MemoryProposalView,
   topic,
 } from "@ocw/contracts";
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { TopicFrame } from "@ocw/realtime-client";
+import { queryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { api, errorMessage, isApiError } from "./api";
-import { inboxKeys } from "./inbox-queries";
+import {
+  type ApprovalRole,
+  approvalKeys,
+  inboxKeys,
+  invalidateApprovalCards,
+  isProtectedReview,
+} from "./approval-cache";
+import { invalidateHelperDecision } from "./background-keys";
+import { currentBackgroundViewer, useBackgroundViewer } from "./background-viewer";
 import { useMe } from "./queries";
 import { useTopic } from "./realtime";
 
@@ -24,16 +33,16 @@ import { useTopic } from "./realtime";
  * (a personal proposal is visible only to its owner, never an admin); these hooks only render what it returns.
  *
  * Phase 07.5 (UI-SPEC R1, D-04): two disjoint inboxes. `/memory/proposals` lists only `memory.write`; `/approvals`
- * lists only actions (`tool.call`) and Work Zone proposals (`work_zone.start`). Every list and count names its kinds,
+ * lists actions, Work Zone proposals and reviewed Mini app changes. Every list and count names its kinds,
  * so no request is ever shown or counted in both.
  */
 
-export type ApprovalRole = "decider" | "requester";
+export { type ApprovalRole, approvalKeys };
 
 /** The memory inbox's kind (`/memory/proposals`, the Memory nav badge). */
 export const MEMORY_KINDS = "memory.write";
-/** The `/approvals` kinds (the Approvals nav badge): bot actions and Work Zone proposals. */
-export const ACTION_KINDS = "tool.call,work_zone.start";
+/** The `/approvals` kinds (the Approvals nav badge): bot actions, Work Zone proposals, delegated changes and mini apps. */
+export const ACTION_KINDS = ACTION_APPROVAL_KINDS.join(",");
 
 /** Which requests a list asks for: a status (null = every status) and a comma-separated kind filter. */
 export interface ApprovalListOptions {
@@ -45,16 +54,6 @@ export interface ApprovalListOptions {
 
 /** The inbox tabs (UI-SPEC "Proposals inbox"): what I may review now, what my bots asked for, what was decided. */
 export type ProposalBox = "review" | "requested" | "decided";
-
-export const approvalKeys = {
-  all: ["approvals"] as const,
-  list: (role: ApprovalRole, status: ApprovalRequestStatus | null, kinds: string | null = null) =>
-    ["approvals", "list", role, status ?? "any", kinds ?? "all"] as const,
-  detail: (id: string) => ["approvals", "detail", id] as const,
-  /** Prefix of every count (the live handler invalidates them all at once). */
-  count: ["approvals", "count"] as const,
-  countOf: (kinds: string) => ["approvals", "count", kinds] as const,
-};
 
 /** 4xx answers are decisions (404 = missing or not yours), never retried. */
 function noRetryOn4xx(failureCount: number, err: unknown): boolean {
@@ -137,8 +136,18 @@ export function useHasApprovals(enabled = true): boolean {
 }
 
 export function useApproval(id: string | null) {
-  return useQuery({
+  return useQuery(approvalDetailOptions(id));
+}
+
+/** A cached review is never a fresh decision or a current navigation grant. */
+export function approvalDetailOptions(id: string | null) {
+  return queryOptions<ApprovalDetail>({
     queryKey: approvalKeys.detail(id ?? ""),
+    // Sensitive proposals may include complete local file text. Forget the detail on close.
+    gcTime: 0,
+    refetchOnMount: (q) => (isProtectedReview(q.state.data) ? "always" : true),
+    refetchOnWindowFocus: (q) => (isProtectedReview(q.state.data) ? "always" : false),
+    refetchOnReconnect: (q) => (isProtectedReview(q.state.data) ? "always" : true),
     queryFn: ({ signal }) =>
       api.get(`/api/v1/approvals/${encodeURIComponent(id ?? "")}`, { schema: ApprovalDetail, signal }),
     enabled: !!id,
@@ -146,17 +155,48 @@ export function useApproval(id: string | null) {
   });
 }
 
+/** A unit bot's readers get changes on their own stream, an organization bot's readers on the shared one.
+ * Events only trigger a new permission-checked GET. They never supply review fields. */
+export function useReviewUpdates(detail: ApprovalDetail | undefined, refetch: () => unknown) {
+  const me = useMe({ enabled: false });
+  const who = isProtectedReview(detail) && !me.isError ? me.data : null;
+  const org = who?.organization?.id;
+  const user = who?.user?.id;
+  const refresh = () => void refetch();
+  const onFrame = (frame: TopicFrame) => {
+    if (!detail || frame.op !== "ev") return;
+    const { type, data } = frame;
+    if (
+      type === EventTypes.permissionRulesUpdated ||
+      type === EventTypes.unitsUpdated ||
+      type === EventTypes.memberUpdated
+    )
+      return refresh();
+    if (!data || typeof data !== "object" || !("id" in data)) return;
+    if (type !== EventTypes.agentDeleted && type !== EventTypes.agentUpdated) return;
+    if (
+      data.id === detail.requestedBy.agentId ||
+      (detail.view.type === "delegation" && data.id === detail.view.review.targetId)
+    )
+      refresh();
+  };
+  useTopic(org ? topic("org", org) : null, onFrame, undefined, refresh, { onRevoked: refresh });
+  useTopic(user ? topic("user", user) : null, onFrame, undefined, refresh, { onRevoked: refresh });
+}
+
 /**
  * Approve or deny with the hash of the view on screen (T-07.2-13-01): the server recomputes it and refuses a changed
  * action (409 `approval_action_changed`), so a reviewer never decides something they were not shown.
  */
 export function useDecideApproval() {
-  const qc = useQueryClient();
+  const qc = useQueryClient(),
+    viewer = useBackgroundViewer();
   return useMutation({
-    mutationFn: (v: { id: string; outcome: "approved" | "denied"; actionHash: string; note?: string }) => {
+    mutationFn: (v: ApprovalDecisionRequest & { id: string }) => {
       const body: ApprovalDecisionRequest = {
         outcome: v.outcome,
         actionHash: v.actionHash,
+        ...(v.scope ? { scope: v.scope } : {}),
         ...(v.note ? { note: v.note } : {}),
       };
       return api.post(`/api/v1/approvals/${encodeURIComponent(v.id)}/decision`, {
@@ -164,9 +204,25 @@ export function useDecideApproval() {
         schema: ApprovalSummary,
       });
     },
-    onSettled: (_r, _e, v) => {
+    onSuccess: (result, request) => {
+      // Show a confirmed decision while its complete detail reloads. A late response must never
+      // revive an older action or apply to a different revision of the review.
+      if (result.id !== request.id || result.actionHash !== request.actionHash || result.status === "pending")
+        return;
+      qc.setQueryData<ApprovalDetail>(approvalKeys.detail(request.id), (detail) =>
+        detail?.status === "pending" &&
+        detail.id === result.id &&
+        detail.kind === result.kind &&
+        detail.actionHash === result.actionHash
+          ? { ...detail, ...result }
+          : undefined,
+      );
+    },
+    onSettled: (_result, _error, v) => {
+      // This prefix includes the detail. A second invalidation would cancel its in-flight read.
       void qc.invalidateQueries({ queryKey: approvalKeys.all });
-      void qc.invalidateQueries({ queryKey: approvalKeys.detail(v.id) });
+      invalidateApprovalCards(qc, v.id);
+      if (viewer === currentBackgroundViewer(qc)) void invalidateHelperDecision(qc, viewer, v.id);
       // An applied proposal changed a file: its tree, open copy and history.
       void qc.invalidateQueries({ queryKey: ["memory"] });
       // A started Work Zone proposal created a session.
@@ -195,16 +251,14 @@ async function pendingCount(kinds: string, signal?: AbortSignal): Promise<number
 }
 
 function usePendingCount(kinds: string, enabled: boolean): number {
-  useApprovalLiveUpdates();
   const q = useQuery({
     queryKey: approvalKeys.countOf(kinds),
     queryFn: ({ signal }) => pendingCount(kinds, signal),
     enabled,
     retry: noRetryOn4xx,
     staleTime: 30_000,
-    // Live updates arrive only while a count is mounted: on a phone the nav drawer (the badge) unmounts when it closes,
-    // so a request created meanwhile would leave a cached count behind. Every surface that shows a count reads it
-    // fresh when it appears (07.5-13: the phone inbox said "To review 1" beside two rows).
+    // A phone drawer can unmount between events. Read the count on reopen
+    // even if the matching inbox has not been visited in this session.
     refetchOnMount: "always",
   });
   return q.data ?? 0;
@@ -236,24 +290,6 @@ export function pendingLabel(label: string, n: number): string {
 export function toReviewLabel(label: string, n: number): string {
   if (n <= 0) return label;
   return `${label}, ${countLabel(n)} to review`;
-}
-
-/**
- * `approval_request.updated {id, status}` on the viewer's own `user:` stream (ids and status only): refreshes the
- * count, every inbox list and that request's review without a reload.
- */
-export function useApprovalLiveUpdates() {
-  const qc = useQueryClient();
-  const me = useMe({ enabled: false });
-  const userId = me.data?.user.id ?? null;
-  useTopic(userId ? topic("user", userId) : null, (frame) => {
-    if (frame.op !== "ev" || frame.type !== EventTypes.approvalRequestUpdated) return;
-    const parsed = ApprovalRequestUpdatedEvent.safeParse(frame.data);
-    if (!parsed.success) return;
-    void qc.invalidateQueries({ queryKey: ["approvals", "list"] });
-    void qc.invalidateQueries({ queryKey: approvalKeys.count });
-    void qc.invalidateQueries({ queryKey: approvalKeys.detail(parsed.data.id) });
-  });
 }
 
 // ---------------------------------------------------------------- copy (UI-SPEC Copywriting › Proposals)

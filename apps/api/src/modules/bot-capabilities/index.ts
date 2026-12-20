@@ -1,4 +1,6 @@
-export { isOrganizationHrAgent } from "./hr-lock";
+export { backgroundOffer, backgroundScope } from "./background-offer";
+export { isOrganizationHrAgent, organizationHrAgentMatcher } from "./hr-lock";
+export { type PrivatePolicyInput, privateTurnPolicy } from "./private-policy";
 
 import type { ApiModule, Core } from "../../core";
 // Types only: the memory service (07.2-08) is injected; the legacy notes live in its private MEMORY.md (07.2-11).
@@ -42,7 +44,7 @@ export {
   savePolicy,
   type TaskPolicy,
 } from "./policy";
-export { findBot, governanceList, loadBotFacts, notifyCellConfig, usageToday } from "./routes";
+export { botFacts, findBot, governanceList, loadBotFacts, notifyCellConfig, usageToday } from "./routes";
 export {
   type CurrentTurnTools,
   cellAgentCapabilities,
@@ -62,11 +64,13 @@ export {
   turnPolicy,
 } from "./turn-policy";
 export {
+  checkExternalTurn,
   claimChannelNotice,
   consumeTurn,
   effectiveDailyLimit,
   limitNotice,
   nextResetAt,
+  releaseExternalTurn,
   turnsToday,
   usageOf,
   utcDay,
@@ -93,3 +97,5 @@ export function createBotCapabilitiesModule(
     },
   };
 }
+
+export { type MiniAppTurn, miniAppsAvailable, miniAppToolsForTurn } from "./mini-app-tools";

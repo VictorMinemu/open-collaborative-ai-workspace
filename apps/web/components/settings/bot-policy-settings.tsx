@@ -8,6 +8,7 @@ import {
   type BuiltinCapability,
   type CapabilityPolicyEntry,
   MAX_DAILY_LIMIT,
+  miniAppLimits,
   modelLabel,
   type UpdateBotPolicyRequest,
 } from "@ocw/contracts";
@@ -36,6 +37,7 @@ import { useModels } from "@/lib/bots-queries";
 import { useBotPolicy, useUpdateBotPolicy } from "@/lib/capability-queries";
 import { useCan, usePermissions } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
+import { DelegatedBots } from "./delegated-bots";
 import { NumberField, Section, SwitchRow } from "./settings-primitives";
 
 type Draft = Omit<BotPolicy, "updatedAt">;
@@ -204,7 +206,9 @@ export function toPolicyBody(draft: Draft, saved: Draft, restrictModels: boolean
 export function BotPolicySettings() {
   const permissions = usePermissions();
   const canManage = useCan("bot.manage");
+  const canReview = useCan("rule.manage");
   const policy = useBotPolicy(canManage);
+  if (!canManage && canReview) return <DelegatedBots />;
 
   if (!canManage) {
     return permissions.isPending ? (
@@ -231,7 +235,12 @@ export function BotPolicySettings() {
       </div>
     );
   }
-  return <PolicyForm policy={policy.data} />;
+  return (
+    <div className="grid min-w-0 gap-8">
+      {canReview && <DelegatedBots />}
+      <PolicyForm policy={policy.data} />
+    </div>
+  );
 }
 
 /** `initialTasks` and `initialConversations` seed typed values (tests render a typed value without a DOM). */
@@ -324,6 +333,30 @@ export function PolicyForm({
 
   return (
     <div className="grid gap-8" data-testid="bot-policy-settings">
+      {policy.miniAppsAvailable !== undefined && (
+        <Section
+          title="Mini apps"
+          description="App access follows organization rules and the permissions of everyone in the conversation."
+        >
+          <div className="grid gap-2 rounded-2xl border bg-card p-4 text-sm shadow-xs">
+            {!policy.miniAppsAvailable ? (
+              <p>Separate viewer and object storage required.</p>
+            ) : (
+              <>
+                <p>
+                  Each turn allows up to {miniAppLimits.botDrafts} draft, {miniAppLimits.botReads} reads and{" "}
+                  {miniAppLimits.botChanges} changes within the overall tool limit.
+                </p>
+                <p className="text-muted-foreground">
+                  Tool approvals apply to individual changes. Only people can publish an app or grant access.
+                  Each bot and person can draft up to {miniAppLimits.botDailyDrafts} apps a day through these
+                  tools.
+                </p>
+              </>
+            )}
+          </div>
+        </Section>
+      )}
       <Section
         title="Capabilities"
         description="What bots may do. Personal bots follow the stricter of both columns."

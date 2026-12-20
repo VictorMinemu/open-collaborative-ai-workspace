@@ -101,6 +101,17 @@ describe("AgentCardView", () => {
     expect(html.split("Deploying api v2.3 to production")).toHaveLength(2);
   });
 
+  it("keeps Connect and links only a checked connector id to the member page", () => {
+    for (const id of [MESSAGE_ID, "bad", "https://evil.example"]) {
+      const target = "/settings/connections?connector=" + encodeURIComponent(id);
+      const html = render(
+        deployment({ kind: "generic", actions: [{ kind: "open", label: "Connect", target }] }),
+      );
+      expect(hrefs(html).includes("/connectors/" + id)).toBe(id === MESSAGE_ID);
+      if (id === MESSAGE_ID) expect(hrefs(html)).toContain(target);
+    }
+  });
+
   it("an Open target that fails AgentCardRoute renders no link (and no Open control)", () => {
     for (const target of [
       "https://evil.example/login",
@@ -533,6 +544,18 @@ const renderTool = (card: AgentCard, me = ME) =>
     me,
     authorName: "Ledger",
   });
+
+it("names a connector account only for its requester in an exact card, never in a summary", () => {
+  const account = { name: "Work billing", isDefault: true };
+  const own = renderTool(toolCard({}, { account }));
+  expect(own).toContain('data-testid="tool-call-account"');
+  expect(own).toContain("Work billing (default)");
+  expect(renderTool(summaryCard({}, { account }))).not.toContain("Work billing");
+  expect(renderTool(toolCard({}, { account }), "other-viewer")).not.toContain("Work billing");
+  expect(renderTool(toolCard({}, { account: { removed: true } }))).toContain(
+    'data-testid="tool-call-account-gone"',
+  );
+});
 
 describe("AgentCardView: a linked tool.call card, exact view (07.5-14, D-02, UI-SPEC Surface 1)", () => {
   it("shows ACTION and WHAT LEDGER WILL SEND, the timer, Review, Approve and Deny for the requester who decides", () => {
@@ -1246,6 +1269,45 @@ const renderProposal = (card: AgentCard, me = ANA) =>
   });
 
 describe("AgentCardView: the automation proposal card (07.6-15, AUTO-03, UI-SPEC Surface 5)", () => {
+  it("only the pending owner sees the reviewed automation name and instructions, including after cache changes", () => {
+    const automationReview: NonNullable<AgentCard["automationReview"]> = {
+      type: "automation_draft",
+      title: "Create “Weekly reminder”",
+      fields: [{ label: "Instructions", value: "Short preview" }],
+      draft: {
+        name: "Weekly reminder",
+        agent: { id: OTHER, displayName: "Scout" },
+        runAs: { id: ANA, displayName: "Ana Pérez" },
+        instructions: "Check the kitchen rota.",
+        schedule: { cron: "0 9 * * 1", timeZone: "UTC" },
+        target: { kind: "dm", label: "Your chats with Scout" },
+        maxRunsPerDay: 24,
+        status: "pending",
+        automationId: null,
+        edited: false,
+      },
+    };
+    const stored = { title: "Automation suggestion", fields: [], automationReview };
+    const pending = proposalCard(stored);
+    const html = renderProposal(pending);
+    expect(html).toContain(">Create “Weekly reminder”</h3>");
+    expect(html).toContain("Check the kitchen rota.");
+    expect(html).not.toContain("Short preview");
+    for (const other of [
+      renderProposal(pending, OTHER),
+      renderProposal(proposalCard({ ...stored, viewerCan: [] })),
+      renderProposal(proposalCard({ ...stored, platformOwned: false })),
+      renderProposal(proposalCard(stored, { status: "denied" })),
+      renderProposal(proposalCard(stored, { status: "applied" })),
+      renderProposal(proposalCard({ ...stored, automationReview: null })),
+    ]) {
+      expect(other).toContain(">Automation suggestion</h3>");
+      expect(other).not.toContain("Weekly reminder");
+      expect(other).not.toContain("kitchen rota");
+      expect(other).not.toContain('data-testid="agent-card-create"');
+    }
+  });
+
   it("pending, for the person it runs as: Proposed, the fields, the line, Edit · Create automation · Discard", () => {
     const html = renderProposal(proposalCard());
     expect(html).toContain('aria-label="Status: Proposed"');
@@ -1552,7 +1614,7 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC § 2.1, �
     canSetUp: true,
   });
   /** The markup with React's text separators removed, so a sentence built from parts reads as one. */
-  const plain = (html: string) => html.replace(/<!-- -->/g, "");
+  const plain = (html: string) => html.replaceAll("<!-- -->", "");
 
   it("a platform profile card with its view renders ProfileCard inside the frame, with the owner's pill and no approval parts", () => {
     const html = render(profileCard(profileView()), "Your profile for Nova", { me: ANA, author: NOVA });
@@ -1673,10 +1735,12 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC § 2.1, �
   });
 
   describe("keepViewerView (live updates keep the viewer's view until GET /cards/:id answers)", () => {
-    it("the per-viewer kinds are profile, connector_offer and connector_setup (07.27-34 adds skill_draft)", () => {
+    it("includes the per-viewer Mini app kinds alongside the existing viewer cards", () => {
       expect([...PER_VIEWER_CARD_KINDS].sort()).toEqual([
         "connector_offer",
         "connector_setup",
+        "mini_app",
+        "mini_app_draft",
         "profile",
         "skill_draft",
       ]);
@@ -1881,4 +1945,91 @@ describe("Research task integration", () => {
       client.clear();
     }
   });
+});
+
+it("shows the owner the proposed project, literal prompt and the created session", () => {
+  const view = {
+    name: "Atlas",
+    team: { id: ME, name: "Sales" },
+    device: {
+      deviceId: ME,
+      name: "Autofy",
+      hostKind: "service" as const,
+      online: true,
+      mine: false,
+      clone: true,
+    },
+    extraTeams: [],
+    gitHost: null,
+    firstPrompt: "<b>Inspect invoices</b>",
+    creationId: null,
+    unitId: null,
+    folderId: null,
+    firstSessionId: null,
+    error: null,
+    partial: null,
+  };
+  const base = {
+    kind: "work_project" as const,
+    title: "New project",
+    fields: [],
+    actions: [{ kind: "approve" as const, label: "Create", denyLabel: "Cancel" }],
+  };
+  const pending = render(
+    memoryCard({ ...base, workProject: { ...view, state: "pending" } }, { kind: "work_project.create" }),
+    "",
+    { me: ME },
+  );
+  expect(pending).toContain("Who gets access");
+  expect(pending).toContain('data-testid="work-project-create"');
+  expect(pending).toContain('data-testid="work-project-cancel"');
+  expect(pending).not.toMatch(/<div class="col-span-full [^>]+><div/);
+  const creating = render(
+    memoryCard(
+      { ...base, workProject: { ...view, state: "creating", creationId: ME } },
+      { kind: "work_project.create", status: "applied" },
+    ),
+    "",
+    { me: ME },
+  );
+  expect(creating).toContain("Creating the folder on Autofy");
+  expect(creating).not.toContain('data-testid="work-project-create"');
+  expect(pending).toContain("Company server");
+  expect(pending).toContain("&lt;b&gt;Inspect invoices&lt;/b&gt;");
+  expect(pending).toContain("Create");
+  const done = render(
+    memoryCard(
+      { ...base, workProject: { ...view, state: "created", unitId: ME, firstSessionId: ME } },
+      { kind: "work_project.create", status: "applied" },
+    ),
+    "",
+    { me: ME },
+  );
+  expect(done).toContain("Open session");
+  expect(done).toContain("/work-zone/projects/" + ME);
+  expect(done).toContain('data-testid="work-project-open"');
+  expect(done).toContain('data-testid="work-project-session"');
+  expect(done).not.toContain('data-testid="work-project-create"');
+  expect(done).not.toContain("agent-card-approve");
+});
+
+describe("Mini app history", () => {
+  it.each(["mini_app", "mini_app_draft"] as const)(
+    "ignores a generic card title, body, action and stale viewer data for %s",
+    (kind) => {
+      const html = render(
+        deployment({
+          kind,
+          platformOwned: true,
+          miniApp: { appId: MESSAGE_ID, releaseId: MESSAGE_ID, state: "current", form: true },
+          miniAppDraft: { appId: MESSAGE_ID, versionId: MESSAGE_ID },
+        }),
+        "Private site",
+      );
+      expect(html).toContain(kind === "mini_app" ? "Open app" : "Review draft");
+      expect(html).not.toMatch(
+        /Private site|production|Deploy api|Approve|Follow|Open form|href=|iframe|https?:\/\/viewer/,
+      );
+    },
+  );
 });

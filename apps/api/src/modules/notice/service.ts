@@ -11,17 +11,26 @@ import {
   type NoticeList,
   type NoticePreferences,
   type NoticePreferencesUpdate,
+  type NoticeRecovery,
   type NoticeStateUpdate,
   type NoticesClearedEvent,
   type NoticeTab,
   type NoticeUpdatedEvent,
+  WorkAlertNotice,
+  WorkSessionFollowEvent,
 } from "@ocw/contracts";
-import { noticeMutes, notices, personPreferences, type Tx, tenantOf } from "@ocw/db";
+import { noticeMutes, notices, personPreferences, type Tx, tenantOf, workApprovals } from "@ocw/db";
 import { and, asc, count, desc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
 import { badRequest, conflict, notFound } from "../../lib/errors";
 import { personTimeZone } from "../identity";
+import { loadPrefs } from "../notification";
+import type { PermissionService } from "../organization";
+import { workApprovalRecipients } from "../work-session";
+import { approvalNoticeSource } from "./approval-alerts";
+import { noticeScope, projectDigestBodies } from "./digest";
+import { isFailure, projectRecovery, resolveRecovery } from "./recovery";
 
 /**
  * Phase 07.24 (D-05, D-07, D-09): a person's own notices. Every query here runs in the person's tenant transaction AND
@@ -46,11 +55,19 @@ function linkOf(row: NoticeRow): NoticeLink | null {
         : null;
     case "automation":
       return row.linkRefId ? { kind: "automation", automationId: row.linkRefId } : null;
+    case "follow_up":
+      return row.linkRefId && row.agentId
+        ? { kind: "follow_up", agentId: row.agentId, id: row.linkRefId }
+        : null;
     case "scheduled":
       // The agent is the notice's own; once that agent is deleted (`agent_id` set null) there is nowhere to go.
       return row.linkRefId && row.agentId
         ? { kind: "scheduled", automationId: row.linkRefId, agentId: row.agentId }
         : null;
+    case "usage":
+      return { kind: "usage" };
+    case "meeting":
+      return row.linkRefId ? { kind: "meeting", occurrenceId: row.linkRefId } : null;
     case "account_pool":
       return { kind: "account_pool" };
     case "connector_proposal":
@@ -60,6 +77,16 @@ function linkOf(row: NoticeRow): NoticeLink | null {
     // 07.27 (D-46): a skill or a skill review, by id only (`link_ref_id`).
     case "skill":
       return row.linkRefId ? { kind: "skill", skillId: row.linkRefId } : null;
+    case "approval":
+      return row.linkRefId ? { kind: "approval", approvalId: row.linkRefId } : null;
+    case "messaging_thread":
+      return row.linkRefId ? { kind: "messaging_thread", threadId: row.linkRefId } : null;
+    case "messaging_queue":
+      return { kind: "messaging_queue" };
+    case "work_approval":
+      return row.linkRefId ? { kind: "work_approval", sessionId: row.linkRefId } : null;
+    case "work_session":
+      return row.linkRefId ? { kind: "work_session", sessionId: row.linkRefId } : null;
     case "skill_review":
       return row.linkRefId ? { kind: "skill_review", reviewId: row.linkRefId } : null;
     default:
@@ -68,15 +95,20 @@ function linkOf(row: NoticeRow): NoticeLink | null {
 }
 
 /** A stored notice as its owner reads it. */
-export function toNotice(row: NoticeRow): Notice {
+export function toNotice(row: NoticeRow, recovery?: NoticeRecovery, digest?: string): Notice {
+  const link = linkOf(row);
   return {
     id: row.id,
     kind: row.kind,
     source: row.source,
-    agentId: row.agentId,
-    title: row.title,
-    body: row.body,
-    link: linkOf(row),
+    ...(isFailure(row.kind)
+      ? projectRecovery(row, recovery)
+      : {
+          agentId: row.agentId,
+          link,
+          title: row.title,
+          body: row.kind === "digest.daily" ? (digest ?? null) : row.body,
+        }),
     state: row.state,
     silent: row.silent,
     snoozedUntil: iso(row.snoozedUntil),
@@ -121,12 +153,63 @@ const TABS = {
   { states: readonly Notice["state"][]; column: unknown; direction: string }
 >;
 
+type FollowLinks = Pick<Core, "followUpLinks">;
+async function projectRows(
+  tx: Tx,
+  perms: PermissionService,
+  rows: NoticeRow[],
+  core: FollowLinks,
+  sources: SQL,
+) {
+  const links = await core.followUpLinks?.(
+    tx,
+    rows.flatMap((row) =>
+      row.kind === "follow_up.due" &&
+      row.linkRefId &&
+      row.sourceRefId === row.linkRefId &&
+      row.sourceRefType === "follow_up"
+        ? [row.linkRefId]
+        : [],
+    ),
+  );
+  const recovery = await resolveRecovery(tx, perms, rows);
+  const digest = await projectDigestBodies(
+    tx,
+    rows.filter((r) => r.kind === "digest.daily"),
+    sources,
+  );
+  return rows.map((r) => {
+    const summary = digest.get(r.id);
+    const item = toNotice(r, recovery.get(r.id), summary?.body);
+    if (summary) item.title = summary.title;
+    if (r.kind === "work_session.follow" && r.sourceRefId)
+      item.follow = {
+        recipientId: r.userId,
+        sourceId: r.sourceRefId,
+        event: WorkSessionFollowEvent.parse(r.dedupeKey?.split(":")[1]),
+      };
+    if (
+      item.kind === "follow_up.due" &&
+      !(item.link?.kind === "follow_up" && item.agentId && links?.get(item.link.id) === item.agentId)
+    )
+      return { ...item, agentId: null, link: null, body: null };
+    return item;
+  });
+}
+async function projectOne(tx: Tx, perms: PermissionService, row: NoticeRow, core: FollowLinks, sources: SQL) {
+  const [item] = await projectRows(tx, perms, [row], core, sources);
+  if (!item) throw notFound(NOT_FOUND);
+  return item;
+}
 /** One page (`NOTICE_LIMITS.pageSize`) of `userId`'s notices in `tab`, after `cursor` when given. */
 export async function listNotices(
   tx: Tx,
   userId: string,
   p: { tab: NoticeTab; cursor?: string | undefined },
+  perms: PermissionService,
+  core: FollowLinks,
 ): Promise<NoticeList> {
+  const { visible, sources } = await noticeScope(tx, perms);
   const tab = TABS[p.tab];
   const after = p.cursor ? decodeCursor(p.cursor, p.tab) : null;
   const key = sql<string>`to_char(${tab.column} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
@@ -142,13 +225,19 @@ export async function listNotices(
   const rows = await tx
     .select({ row: notices, key })
     .from(notices)
-    .where(and(eq(notices.userId, userId), inArray(notices.state, [...tab.states]), page))
+    .where(and(eq(notices.userId, userId), inArray(notices.state, [...tab.states]), visible, page))
     .orderBy(...order)
     .limit(NOTICE_LIMITS.pageSize + 1);
   const items = rows.slice(0, NOTICE_LIMITS.pageSize);
   const last = items.at(-1);
   return {
-    items: items.map((r) => toNotice(r.row)),
+    items: await projectRows(
+      tx,
+      perms,
+      items.map((r) => r.row),
+      core,
+      sources,
+    ),
     nextCursor:
       rows.length > NOTICE_LIMITS.pageSize && last
         ? encodeCursor({ k: p.tab, t: last.key, id: last.row.id })
@@ -157,7 +246,8 @@ export async function listNotices(
 }
 
 /** The badge: `userId`'s open notices not seen yet, without the ones that arrived silently under the digest (D-08). */
-export async function countUnseen(tx: Tx, userId: string): Promise<NoticeCount> {
+export async function countUnseen(tx: Tx, userId: string, perms: PermissionService): Promise<NoticeCount> {
+  const { visible } = await noticeScope(tx, perms);
   const [row] = await tx
     .select({ n: count() })
     .from(notices)
@@ -167,6 +257,7 @@ export async function countUnseen(tx: Tx, userId: string): Promise<NoticeCount> 
         eq(notices.state, "open"),
         isNull(notices.seenAt),
         eq(notices.silent, false),
+        visible,
       ),
     );
   return { unseen: Number(row?.n ?? 0) };
@@ -183,12 +274,13 @@ export async function countUnseen(tx: Tx, userId: string): Promise<NoticeCount> 
  */
 export async function updateState(
   tx: Tx,
-  deps: Pick<Core, "realtime" | "jobs">,
+  deps: Pick<Core, "realtime" | "jobs" | "followUpLinks">,
   userId: string,
   id: string,
   update: NoticeStateUpdate,
+  perms: PermissionService,
 ): Promise<Notice> {
-  if (update.state === "snoozed") return snooze(tx, deps, userId, id, new Date(update.snoozedUntil));
+  if (update.state === "snoozed") return snooze(tx, deps, userId, id, new Date(update.snoozedUntil), perms);
   const set =
     update.state === "seen"
       ? {
@@ -206,15 +298,16 @@ export async function updateState(
             doneAt: null,
             snoozedUntil: null,
           };
+  const { visible, sources } = await noticeScope(tx, perms);
   const [row] = await tx
     .update(notices)
     .set({ ...set, updatedAt: sql`now()` })
-    .where(and(eq(notices.id, id), eq(notices.userId, userId)))
+    .where(and(eq(notices.id, id), eq(notices.userId, userId), visible))
     .returning();
   if (!row) throw notFound(NOT_FOUND);
   const ev: NoticeUpdatedEvent = { noticeId: row.id, state: row.state };
   await deps.realtime.appendEvent(tx, `user:${userId}`, EventTypes.noticeUpdated, ev);
-  return toNotice(row);
+  return projectOne(tx, perms, row, deps, sources);
 }
 
 /**
@@ -225,11 +318,13 @@ export async function updateState(
  */
 async function snooze(
   tx: Tx,
-  deps: Pick<Core, "realtime" | "jobs">,
+  deps: Pick<Core, "realtime" | "jobs" | "followUpLinks">,
   userId: string,
   id: string,
   until: Date,
+  perms: PermissionService,
 ): Promise<Notice> {
+  const { visible, sources } = await noticeScope(tx, perms);
   const [row] = await tx
     .update(notices)
     .set({
@@ -238,7 +333,7 @@ async function snooze(
       doneAt: null,
       updatedAt: sql`now()`,
     })
-    .where(and(eq(notices.id, id), eq(notices.userId, userId)))
+    .where(and(eq(notices.id, id), eq(notices.userId, userId), visible))
     .returning();
   if (!row) throw notFound(NOT_FOUND);
   // Ids only (T-0724-22-I): the queue's strict schema refuses anything else.
@@ -253,18 +348,79 @@ async function snooze(
   );
   const ev: NoticeUpdatedEvent = { noticeId: row.id, state: row.state };
   await deps.realtime.appendEvent(tx, `user:${userId}`, EventTypes.noticeUpdated, ev);
-  return toNotice(row);
+  return projectOne(tx, perms, row, deps, sources);
+}
+
+/** Workers use the same owner visibility check and never need a title or link. */
+export async function canDeliverNotice(tx: Tx, perms: PermissionService, userId: string, id: string) {
+  const { visible } = await noticeScope(tx, perms);
+  const [row] = await tx
+    .select({ id: notices.id })
+    .from(notices)
+    .where(and(eq(notices.id, id), eq(notices.userId, userId), visible))
+    .limit(1);
+  return !!row;
 }
 
 /** One of `userId`'s notices; anyone else's id (or an unknown one) is 404. */
-export async function getNotice(tx: Tx, userId: string, id: string): Promise<Notice> {
+export async function getNotice(
+  tx: Tx,
+  userId: string,
+  id: string,
+  perms: PermissionService,
+  deps: FollowLinks,
+): Promise<Notice> {
+  const { visible, sources } = await noticeScope(tx, perms);
   const [row] = await tx
     .select()
     .from(notices)
-    .where(and(eq(notices.id, id), eq(notices.userId, userId)))
+    .where(and(eq(notices.id, id), eq(notices.userId, userId), visible))
     .limit(1);
   if (!row) throw notFound(NOT_FOUND);
-  return toNotice(row);
+  return projectOne(tx, perms, row, deps, sources);
+}
+
+/** Read the same owner-only notice with current delivery settings. The follow lookup already
+ * checks the membership, read grant, mute, subscription epoch and exact source in this transaction. */
+export async function getWorkAlertNotice(
+  tx: Tx,
+  userId: string,
+  id: string,
+  perms: PermissionService,
+  deps: FollowLinks,
+): Promise<WorkAlertNotice> {
+  const notice = await getNotice(tx, userId, id, perms, deps);
+  const prefs = await loadPrefs(tx, userId);
+  if (!prefs.desktopEnabled || (prefs.dndUntil && Date.parse(prefs.dndUntil) > Date.now()))
+    throw notFound(NOT_FOUND);
+  if (notice.kind === "work_session.follow" && (await digestSettings(tx, userId)).digestEnabled)
+    throw notFound(NOT_FOUND);
+  let workApproval: WorkAlertNotice["workApproval"];
+  if (notice.kind === "approval.waiting" && notice.link?.kind === "work_approval") {
+    const source = await approvalNoticeSource(tx, userId, id);
+    if (source?.kind !== "work_approval" || source.state !== "open" || source.ref !== notice.link.sessionId)
+      throw notFound(NOT_FOUND);
+    // An authorized request in a different session must never validate this link.
+    const [pending] = await tx
+      .select({ id: workApprovals.id })
+      .from(workApprovals)
+      .where(
+        and(
+          eq(workApprovals.organizationId, tenantOf(tx).organizationId),
+          eq(workApprovals.id, source.approvalId),
+          eq(workApprovals.workSessionId, source.ref),
+          eq(workApprovals.status, "pending"),
+          sql`${workApprovals.deadline} > now()`,
+        ),
+      )
+      .limit(1);
+    if (!pending || !(await workApprovalRecipients(tx, perms, pending.id, userId)).includes(userId))
+      throw notFound(NOT_FOUND);
+    workApproval = { recipientId: userId, approvalId: pending.id };
+  }
+  const result = WorkAlertNotice.safeParse({ notice, ...(workApproval && { workApproval }) });
+  if (!result.success) throw notFound(NOT_FOUND);
+  return result.data;
 }
 
 /**
@@ -277,11 +433,13 @@ export async function clearAll(
   tx: Tx,
   deps: Pick<Core, "realtime" | "audit">,
   userId: string,
+  perms: PermissionService,
 ): Promise<NoticeClearAllResult> {
+  const { visible } = await noticeScope(tx, perms);
   const cleared = await tx
     .update(notices)
     .set({ state: "done", doneAt: sql`now()`, snoozedUntil: null, updatedAt: sql`now()` })
-    .where(and(eq(notices.userId, userId), inArray(notices.state, ["open", "seen"])))
+    .where(and(eq(notices.userId, userId), inArray(notices.state, ["open", "seen"]), visible))
     .returning({ id: notices.id });
   const count = cleared.length;
   if (count === 0) return { count };

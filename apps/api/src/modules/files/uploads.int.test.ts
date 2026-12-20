@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { FILE_LIMITS, UploadsList } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type TestClient, WEB_ORIGIN } from "../../testing";
+import { finishFixtureTurns, type TestClient, WEB_ORIGIN } from "../../testing";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { startTestStorage, type TestStorage, uploadAttachment } from "../../testing-storage";
 
@@ -39,6 +39,8 @@ async function sendFile(who: TestClient, conversationId: string, name: string) {
       attachmentIds: [attachmentId],
     }) as Promise<Res>,
   );
+  // This suite reuses the same DM. End the simulated reply before a later file can enter its queue.
+  await finishFixtureTurns(s.stack, s.su, conversationId);
   return { attachmentId, messageId: msg.id as string };
 }
 
@@ -177,6 +179,7 @@ describe("Files › Uploads › In chats (07.25-28 Task 1)", () => {
 
   it("a deleted message's attachment never; an upload never completed or never sent never", async () => {
     const gone = await sendFile(s.sam, novaDm, "deleted-later.pdf");
+    expect((await allUploads(s.sam, novaId)).map((i) => i.attachmentId)).toContain(gone.attachmentId);
     await ok(s.sam.request("DELETE", `/api/v1/messages/${gone.messageId}`) as Promise<Res>);
     const pending = await uploadAttachment(
       s.sam,

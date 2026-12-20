@@ -18,6 +18,7 @@ export {
   startBotOAuth,
   testBotAccount,
 } from "./bot-accounts";
+export { recoveryConnections } from "./recovery";
 
 import { registerOrgConnectionRoutes } from "./org-routes";
 import { registerProposalRoutes } from "./proposal-routes";
@@ -35,6 +36,7 @@ export {
   connectionAad,
   connectionStatusFor,
   credentialKeyOf,
+  credentialReference,
   credentialStatusFor,
   disconnectBotConnection,
   disconnectOrg,
@@ -51,9 +53,16 @@ export {
   touchCredential,
 } from "./credentials";
 export { orgCredentialSentence } from "./flow";
-export { callTool, listTools, type McpAuth, McpUpstreamError, stripControl } from "./mcp-client";
+export {
+  callInventory,
+  callTool,
+  listTools,
+  type McpAuth,
+  McpUpstreamError,
+  stripControl,
+} from "./mcp-client";
 export * from "./proposals";
-export { activeShare, readersOf } from "./shares";
+export { accountAudience, activeShare, readersOf } from "./shares";
 
 /**
  * connectors module (Phase 07.4, D-01 … D-03, D-07 item 4; CONN-01 … CONN-03): the member side of per-member
@@ -98,3 +107,10 @@ export function createConnectorsModule(
     },
   };
 }
+
+export { memberAccounts } from "./credentials";
+export { connectorFiles } from "./files";
+export { refuseMeeting } from "./meeting-protocol";
+
+export { meetingSource } from "./meeting-source";
+export { connectorNotesFor } from "./sheet";

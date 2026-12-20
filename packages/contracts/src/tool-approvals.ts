@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { AgentCardRoute } from "./agent-card-route";
+import { ReusableScopes } from "./approval-consent";
 import { Id, IsoDateTime } from "./common";
+import { FolderWriteDetail } from "./local-folders";
+import { QuorumAmountDescriptor, QuorumPolicy, QuorumProgress } from "./quorum";
 
 /**
  * Per-tool approvals (Phase 07.5, D-01, D-02, D-04): an organization decides per tool which bot actions need a person
@@ -60,7 +63,11 @@ const WEB_TOOLS: ReadonlySet<string> = new Set(["web_search", "web_fetch", "ocw_
  * The built-ins whose calls a person may approve: a keychain HTTP request, and (07.6-14) a compare-and-set write to a
  * watched record (`ocw_record_update`, a change in an outside system).
  */
-const APPROVABLE_BUILTINS: ReadonlySet<string> = new Set(["ocw_http_request", "ocw_record_update"]);
+const APPROVABLE_BUILTINS: ReadonlySet<string> = new Set([
+  "ocw_http_request",
+  "ocw_record_update",
+  "ocw_app_change",
+]);
 /**
  * Phase 07.8 (SBX-04, D-12): the confined sandbox and browser tools, by name pattern (no import of 07.8-01's tool
  * tuples). Sign-in and close are never approvable: one asks a person already, the other only ends the page.
@@ -70,7 +77,7 @@ const NEVER_APPROVABLE_CONFINED: ReadonlySet<string> = new Set(["ocw_browser_sig
 
 /**
  * True for a tool a policy may name (P-04): MCP and per-member connector tools (`<safe>__<tool>`), approved plugin
- * tools, `ocw_http_request`, `ocw_record_update` (07.6-14) and the confined `ocw_sandbox_*` / `ocw_browser_*` tools
+ * tools, `ocw_http_request`, `ocw_record_update` (07.6-14), `ocw_app_change` (07.37) and the confined `ocw_sandbox_*` / `ocw_browser_*` tools
  * except sign-in and close
  * (Phase 07.8). The web tools and every other `ocw_` built-in are never approvable (they have their own gates, or a
  * flow of their own like `ocw_start_work_zone`). Case-insensitive on the `ocw_` prefix, so a look-alike never slips in.
@@ -87,11 +94,13 @@ export function isApprovableTool(name: string): boolean {
   return true;
 }
 
+/** This operation can require additional signers, never a reusable grant. */
+export const DELEGATE_TOOL = "ocw_delegate_bot" as const;
 /** An approvable exact tool name, or `<safe>__*` for every tool of one server. */
 export const ToolPattern = z
   .string()
   .max(128)
-  .refine((p) => SERVER_PATTERN.test(p) || isApprovableTool(p), {
+  .refine((p) => p === DELEGATE_TOOL || SERVER_PATTERN.test(p) || isApprovableTool(p), {
     message: "must be an approvable tool name or <server>__*",
   });
 export type ToolPattern = z.infer<typeof ToolPattern>;
@@ -232,7 +241,16 @@ const Person = z.object({ id: Id, displayName: z.string().max(200) });
  * Where the tool comes from: an MCP server, a per-member connector, an approved plugin or a keychain HTTP request; 07.8
  * (additive): the bot's own sandbox (`ocw_sandbox_*`) or browser (`ocw_browser_*`).
  */
-export const ApprovalToolSourceKind = z.enum(["mcp", "connector", "plugin", "http", "sandbox", "browser"]);
+export const ApprovalToolSourceKind = z.enum([
+  "mcp",
+  "connector",
+  "plugin",
+  "http",
+  "sandbox",
+  "browser",
+  "local_folder",
+  "mini_app",
+]);
 export type ApprovalToolSourceKind = z.infer<typeof ApprovalToolSourceKind>;
 
 /** Where the request was asked (the review's "Asked in"). */
@@ -282,7 +300,15 @@ export type ToolCallBrowserAction = z.infer<typeof ToolCallBrowserAction>;
  * `GET /api/v1/approvals/:id` view of a `tool.call` request (P-07, P-09, UI-SPEC Surface 2, R7): only the deciders and
  * the requester ever receive it. Every string that came from the model is plain text, revealed and masked by the server.
  */
+export const ToolCallAccountFact = z.union([
+  z.strictObject({ name: z.string().min(1).max(60), isDefault: z.boolean() }),
+  z.strictObject({ other: z.literal(true) }),
+  z.strictObject({ removed: z.literal(true) }),
+]);
+export type ToolCallAccountFact = z.infer<typeof ToolCallAccountFact>;
 export const ToolCallApprovalView = z.object({
+  account: ToolCallAccountFact.nullable().optional(),
+  quorum: QuorumProgress.optional(),
   type: z.literal("tool_call"),
   title: z.string().trim().min(1).max(200),
   tool: z.string().min(1).max(128),
@@ -335,6 +361,8 @@ export const ToolCallApprovalView = z.object({
   usedAt: IsoDateTime.nullable(),
   /** Phase 07.8: the browser action being approved; absent on every other tool's view. */
   browser: ToolCallBrowserAction.nullable().optional(),
+  /** Exact proposed bytes, available only to the consenting owner. */
+  folder: FolderWriteDetail.optional(),
 });
 export type ToolCallApprovalView = z.infer<typeof ToolCallApprovalView>;
 
@@ -351,6 +379,8 @@ export const ToolApprovalPolicy = z.object({
   mode: ToolApprovalMode,
   approverKind: ToolApproverKind,
   approverUserIds: ApproverUserIds,
+  quorum: QuorumPolicy.optional(),
+  reusableScopes: ReusableScopes.optional(),
   version: z.number().int().positive(),
   updatedAt: IsoDateTime,
   updatedBy: Actor.nullable(),
@@ -358,10 +388,13 @@ export const ToolApprovalPolicy = z.object({
 export type ToolApprovalPolicy = z.infer<typeof ToolApprovalPolicy>;
 
 type ApproverShape = {
+  toolPattern?: string;
   scopeUnitId?: string | null;
   mode?: ToolApprovalMode;
   approverKind?: ToolApproverKind;
   approverUserIds?: readonly string[];
+  quorum?: QuorumPolicy | null;
+  reusableScopes?: readonly string[];
 };
 
 /**
@@ -370,6 +403,33 @@ type ApproverShape = {
  * `never` ⇒ approver kind `requester` (nobody is asked).
  */
 function approverIssues(v: ApproverShape, ctx: z.RefinementCtx): void {
+  if (
+    v.toolPattern === DELEGATE_TOOL &&
+    (v.mode === "when_tainted" || v.reusableScopes?.length || v.quorum?.amount)
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["mode"],
+      message:
+        "A delegated change is always reviewed once by its requester. Additional signatures cannot be conditional or remembered.",
+    });
+  }
+  if (v.quorum && ((v.mode !== undefined && v.mode !== "always") || v.reusableScopes?.length))
+    ctx.addIssue({
+      code: "custom",
+      path: ["quorum"],
+      message: "Quorum requires a fresh review on every call.",
+    });
+  if (
+    v.reusableScopes?.length &&
+    ((v.mode && v.mode !== "always") || (v.approverKind && v.approverKind !== "requester"))
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["reusableScopes"],
+      message: "Only a rule that always asks the requester may allow longer consent",
+    });
+  }
   const ids = v.approverUserIds ?? [];
   if (new Set(ids).size !== ids.length) {
     ctx.addIssue({ code: "custom", path: ["approverUserIds"], message: "each person once" });
@@ -395,7 +455,9 @@ export const CreateToolApprovalPolicyRequest = z
     toolPattern: ToolPattern,
     mode: ToolApprovalMode,
     approverKind: ToolApproverKind,
+    quorum: QuorumPolicy.optional(),
     approverUserIds: ApproverUserIds.optional(),
+    reusableScopes: ReusableScopes.optional(),
   })
   .superRefine(approverIssues);
 export type CreateToolApprovalPolicyRequest = z.infer<typeof CreateToolApprovalPolicyRequest>;
@@ -404,13 +466,23 @@ export type CreateToolApprovalPolicyRequest = z.infer<typeof CreateToolApprovalP
 export const UpdateToolApprovalPolicyRequest = z
   .strictObject({
     expectedVersion: z.number().int().positive(),
+    quorum: QuorumPolicy.nullable().optional(),
     mode: ToolApprovalMode.optional(),
     approverKind: ToolApproverKind.optional(),
     approverUserIds: ApproverUserIds.optional(),
+    reusableScopes: ReusableScopes.optional(),
   })
-  .refine((v) => v.mode !== undefined || v.approverKind !== undefined || v.approverUserIds !== undefined, {
-    message: "nothing to update",
-  })
+  .refine(
+    (v) =>
+      v.mode !== undefined ||
+      v.approverKind !== undefined ||
+      v.approverUserIds !== undefined ||
+      v.quorum !== undefined ||
+      v.reusableScopes !== undefined,
+    {
+      message: "nothing to update",
+    },
+  )
   .superRefine(approverIssues);
 export type UpdateToolApprovalPolicyRequest = z.infer<typeof UpdateToolApprovalPolicyRequest>;
 
@@ -418,7 +490,25 @@ export type UpdateToolApprovalPolicyRequest = z.infer<typeof UpdateToolApprovalP
 export const ToolApprovalScope = z.union([z.literal("org"), Id]);
 export type ToolApprovalScope = z.infer<typeof ToolApprovalScope>;
 
-export const ToolApprovalScopeQuery = z.object({ scope: ToolApprovalScope });
+export const ApprovalPolicyScope = z.union([ToolApprovalScope, z.literal("me")]);
+export const PersonalRuleMode = z.enum(["always", "when_tainted"]);
+export type PersonalRuleMode = z.infer<typeof PersonalRuleMode>;
+export const PersonalRuleCreate = z.strictObject({
+  scope: z.literal("me"),
+  toolPattern: ToolPattern,
+  mode: PersonalRuleMode,
+  approverKind: z.literal("requester").optional(),
+});
+export const PersonalRuleBulk = z.strictObject({
+  serverId: Id,
+  mode: z.literal("always"),
+  filter: z.literal("changes_data"),
+});
+export type PersonalRuleBulk = z.infer<typeof PersonalRuleBulk>;
+export const PersonalRuleBulkAnswer = z.strictObject({ changed: z.number().int().nonnegative() });
+export const PersonalRuleCounts = z.record(z.string(), z.number().int().nonnegative());
+export type PersonalRuleCounts = z.infer<typeof PersonalRuleCounts>;
+export const ToolApprovalScopeQuery = z.object({ scope: ApprovalPolicyScope });
 export type ToolApprovalScopeQuery = z.infer<typeof ToolApprovalScopeQuery>;
 
 /** `DELETE /api/v1/tool-approval-policies/:id?expectedVersion=`. */
@@ -429,6 +519,8 @@ export type DeleteToolApprovalPolicyQuery = z.infer<typeof DeleteToolApprovalPol
 
 /** `GET /api/v1/tool-approval-policies/access`: where the caller may manage rules (R4). */
 export const ToolApprovalAccess = z.object({
+  /** Only an active administrator who manages the organization may open the aggregate. */
+  canViewStatistics: z.literal(true).optional(),
   manageable: z.object({ organization: z.boolean(), unitIds: z.array(Id).max(500) }),
 });
 export type ToolApprovalAccess = z.infer<typeof ToolApprovalAccess>;
@@ -439,7 +531,8 @@ export type ApprovableTool = z.infer<typeof ApprovableTool>;
 /** The tools a rule can name, grouped by where they come from (the rule dialog's catalog). */
 export const ApprovableGroup = z.object({
   source: z.object({
-    kind: ApprovalToolSourceKind,
+    // Each folder write needs its own approval. It cannot be a reusable policy target.
+    kind: ApprovalToolSourceKind.exclude(["local_folder"]).or(z.literal("delegation")),
     id: Id.nullable(),
     name: z.string().max(200),
     /** `m` + 8 hex for MCP servers and connectors (the `<safe>__*` pattern); null otherwise. */
@@ -454,8 +547,10 @@ export type ApprovableGroup = z.infer<typeof ApprovableGroup>;
 
 /** `GET /api/v1/tool-approval-policies?scope=`: the scope's rules, the stricter ones above it and the catalog. */
 export const ToolApprovalPolicyPage = z.object({
+  personalRuleCounts: PersonalRuleCounts.optional(),
   scope: z.object({ unitId: Id.nullable(), label: z.string().max(120) }),
   policies: z.array(ToolApprovalPolicy).max(500),
+  amountDescriptors: z.array(QuorumAmountDescriptor).max(100).optional(),
   inherited: z.array(ToolApprovalPolicy.extend({ scopeLabel: z.string().max(120) })).max(500),
   catalog: z.array(ApprovableGroup).max(100),
   /** Policy id → approver label ("Leads of Sales", "Marta Gil or 2 others"). */

@@ -12,6 +12,7 @@ import {
   isDirectKind,
   isPrivateBotChat,
   MAX_TOOL_CALLS_PER_TURN,
+  MEMORY_ROOT_FILE,
   type MemoryFileMeta,
   type MemoryScope,
   type MemoryToolRefusal,
@@ -39,6 +40,7 @@ import { AuthzDeniedError, type PermissionService } from "../organization";
 import { type CellPrincipal, cellOf } from "./auth";
 import { noTrigger } from "./cards";
 import { taintReturnTurns } from "./claim";
+import { chargeParent, lockToolTask, overSharedBudget } from "./private-budget";
 
 /**
  * The Agent Channel memory routes (07.2-11; MEM-04, MEM-07, D-02, D-08, C-01, ADR-0023): `POST
@@ -213,6 +215,7 @@ function refusalOf(err: unknown): MemoryToolRefusal | null {
     case "memory_version_conflict":
     case "memory_path_exists":
       return "version_conflict";
+    case "memory_index_changed":
     case "memory_not_found":
       return "not_found";
     case "memory_path_invalid":
@@ -281,6 +284,7 @@ export function registerMemoryFileRoutes(
     route: Route,
     body: { eventId: string; agentId: string },
   ): Promise<{ turn: MemoryTurn } | Refused | typeof NO_TRIGGER> {
+    await lockToolTask(tx, body.eventId);
     const [row] = await tx.select().from(agentTurns).where(eq(agentTurns.eventId, body.eventId));
     const turn: MemoryTurn | null =
       row && row.agentId === body.agentId
@@ -301,6 +305,8 @@ export function registerMemoryFileRoutes(
       await auditRefusal(tx, cell, { route, reason, eventId: body.eventId, turn });
       return { refused: reason };
     };
+    const parent = row.privateKind ? await core.guardPrivateTurn?.(tx, row, TOOL[route]) : null;
+    if (row.privateKind && (!parent || cell.privateTurn?.eventId !== turn.eventId)) return NO_TRIGGER;
     if (!row.tools.includes(TOOL[route])) return refuse("not_in_turn");
     const now = await currentTurnTools(
       tx,
@@ -311,6 +317,7 @@ export function registerMemoryFileRoutes(
     if (!now.tools.includes(TOOL[route])) return refuse("memory_off");
     if (route === "list" || route === "read") {
       // One call against the turn's cap, in one conditional statement (race-free like the gate's).
+      if (parent && overSharedBudget(parent, { ordinary: true })) return refuse("cap_reached");
       const counted = await tx
         .update(agentTurns)
         .set({ toolCalls: sql`${agentTurns.toolCalls} + 1` })
@@ -326,6 +333,7 @@ export function registerMemoryFileRoutes(
         if (await stoppedNow(tx, turn.eventId)) return stoppedTurn(tx, cell, route, body.eventId, turn);
         return refuse("cap_reached");
       }
+      if (parent) await chargeParent(tx, parent, { ordinary: true });
     }
     return { turn };
   }
@@ -355,7 +363,7 @@ export function registerMemoryFileRoutes(
     ) => Promise<T | Refused | typeof NO_TRIGGER>,
   ): Promise<T | Refused> {
     const out = await core.db.withTenant(
-      { organizationId: cell.organizationId, userId: null },
+      { organizationId: cell.organizationId, userId: cell.privateTurn?.userId ?? null },
       async (tx) => {
         const g = await gate(tx, cell, route, body);
         if (g === NO_TRIGGER || "refused" in g) return g;
@@ -497,18 +505,46 @@ export function registerMemoryFileRoutes(
         const lens = lensOf(tx, turn);
         const ref = await lens.resolve(body.scope);
         if (!ref) return refuse("not_found");
+        const indexPath = /(?:^|\/)index\.md$/iu.test(body.path);
         const no = await lens.readable(ref, body.path);
-        if (no) return refuse(no);
+        if (no) return refuse(indexPath ? "not_found" : no);
         const scopeId = await lens.ensure(ref);
+        const taint = async () => {
+          await tx.update(agentTurns).set({ tainted: true }).where(eq(agentTurns.eventId, turn.eventId));
+          await taintReturnTurns(tx, turn.eventId);
+        };
         try {
-          const file = await memory.readFile(tx, lens.actor, { scopeId, path: body.path });
-          const outsideContent = file.outsideContent === true;
-          if (outsideContent) {
-            // 07.26 (D-17): outside content read taints this turn and every return turn continuing it, in this
-            // transaction (the claim's rule, claim.ts): its later side-effecting calls are refused `tainted`.
-            await tx.update(agentTurns).set({ tainted: true }).where(eq(agentTurns.eventId, turn.eventId));
-            await taintReturnTurns(tx, turn.eventId);
+          // A physical file wins. Only a missing index or an explicit index request generates a page.
+          const file =
+            body.view === "index"
+              ? null
+              : await memory.readFile(tx, lens.actor, { scopeId, path: body.path }).catch((err: unknown) => {
+                  if (indexPath && refusalOf(err) === "not_found") return null;
+                  throw err;
+                });
+          if (!file) {
+            const folder = body.path.slice(0, body.path.lastIndexOf("/") + 1);
+            const { index, outsideContent } = await memory.projectMemoryIndex(
+              tx,
+              lens.actor,
+              scopeId,
+              { folder, cursor: body.cursor },
+              await lens.readers(),
+            );
+            if (outsideContent) await taint();
+            await auditOk(tx, cell, turn, "memory.agent_listed", {
+              scopeId,
+              count: index.entries.length,
+              outsideContent,
+            });
+            return { index, ...(outsideContent ? { outsideContent: true as const } : {}) };
           }
+          const outsideContent = file.outsideContent === true;
+          if (outsideContent) await taint();
+          const references =
+            memoryPathKey(file.path) === memoryPathKey(MEMORY_ROOT_FILE)
+              ? await memory.rootReferences(tx, lens.actor, scopeId, file.id, await lens.readers())
+              : [];
           await auditOk(tx, cell, turn, "memory.agent_read", {
             scopeId,
             scopeKind: ref.kind,
@@ -516,7 +552,16 @@ export function registerMemoryFileRoutes(
             version: file.version,
             outsideContent,
           });
-          return { file: { path: file.path, version: file.version, content: file.content, outsideContent } };
+          return {
+            file: {
+              path: file.path,
+              version: file.version,
+              content: file.content,
+              outsideContent,
+              ...(references.length ? { references } : {}),
+              ...(file.overflow ? { overflow: true } : {}),
+            },
+          };
         } catch (err) {
           const reason = refusalOf(err);
           if (reason) return refuse(reason === "denied" ? "not_found" : reason);

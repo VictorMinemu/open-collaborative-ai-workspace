@@ -3,6 +3,8 @@ import type {
   PermissionMode,
   PermissionModeControl,
   RuntimeId,
+  WorkSession,
+  WorkSessionLifecycle,
   WorkSessionStatus,
 } from "@ocw/contracts";
 import {
@@ -173,7 +175,7 @@ export const STATUS: Record<
     dot: "bg-warning",
   },
   host_offline: {
-    label: "Device offline",
+    label: "Host offline",
     icon: CloudOff,
     tone: "text-muted-foreground bg-muted",
     dot: "bg-muted-foreground/60",
@@ -198,6 +200,45 @@ export const STATUS: Record<
     dot: "bg-muted-foreground/40",
   },
 };
+
+type Presence = { status: WorkSessionLifecycle; offlineSince?: string | null };
+
+export function isParked({ status, offlineSince }: Presence) {
+  return status === "host_offline" || (status === "provisioning" && !!offlineSince);
+}
+
+/** A connected device is not proof that this session has returned. */
+export function hostAvailable(session: Pick<WorkSession, "deviceOnline" | "status" | "offlineSince">) {
+  return session.deviceOnline && !isParked(session);
+}
+
+/** A full row on both desktop and compact layouts leaves room for localized dates. */
+export function OfflineStatus({ status, offlineSince }: Presence) {
+  if (!isParked({ status, offlineSince })) return null;
+  const first = offlineSince ? new Date(offlineSince) : null;
+  return (
+    <div
+      role="status"
+      data-testid="session-status"
+      data-status={status}
+      className="mt-1 flex min-w-0 items-center gap-1.5 text-muted-foreground text-xs"
+    >
+      <CloudOff aria-hidden className="size-3.5 shrink-0" />
+      <span>
+        Host offline
+        {first && Number.isFinite(first.getTime()) ? (
+          <>
+            {" "}
+            since{" "}
+            <time dateTime={offlineSince ?? undefined} suppressHydrationWarning>
+              {first.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
+            </time>
+          </>
+        ) : null}
+      </span>
+    </div>
+  );
+}
 
 export function StatusChip({ status, className }: { status: WorkSessionStatus; className?: string }) {
   const s = STATUS[status] ?? { label: status, icon: CircleDashed, tone: "bg-muted", dot: "bg-muted" };

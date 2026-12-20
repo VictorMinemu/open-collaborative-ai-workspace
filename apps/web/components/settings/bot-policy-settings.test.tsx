@@ -277,3 +277,15 @@ it("does not send a stale Web search provider with a change to bot limits", () =
   const edited = { ...saved, searchProvider: "duckduckgo" as const, maxPersonalBotsPerUser: 17 };
   expect(toPolicyBody(edited, saved, false)).toEqual({ maxPersonalBotsPerUser: 17 });
 });
+
+it("describes mini app limits and live approval checks without granting a capability", () => {
+  const enabled = text(render(policy({ miniAppsAvailable: true })));
+  expect(enabled).toContain("Mini apps");
+  expect(enabled).toContain("1 draft");
+  expect(enabled).toContain("10 reads");
+  expect(enabled).toContain("3 changes");
+  expect(enabled).toContain("Tool approvals");
+  expect(text(render(policy({ miniAppsAvailable: false })))).toContain(
+    "Separate viewer and object storage required",
+  );
+});

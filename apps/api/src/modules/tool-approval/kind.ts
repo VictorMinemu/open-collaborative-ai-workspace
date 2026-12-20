@@ -9,8 +9,11 @@ import {
   isDirectKind,
   isPerMemberMode,
   isPrivateBotChat,
+  MiniAppChange,
+  MiniAppScope,
   TOOL_APPROVAL_LIMITS,
   TOOL_CALL_KIND,
+  type ToolCallAccountFact,
   type ToolCallApprovalView,
 } from "@ocw/contracts";
 import {
@@ -19,6 +22,7 @@ import {
   approvalRequests,
   cellPlugins,
   connectorBotConnections,
+  connectorConnections,
   conversationMembers,
   conversations,
   mcpServers,
@@ -43,9 +47,14 @@ import {
   type PrincipalFacts,
   unitResource,
 } from "../organization";
+import { adaptiveMarker, adaptiveReviewState, lockAdaptiveReview } from "./adaptive-review";
+import { governed, lockReviewSources } from "./binding";
 import { cardDisplayOf, composeToolCallCard } from "./card";
+import { remember, reusableScopes } from "./consents";
+import { type FolderApprovalPort, storedFolderAction } from "./folder";
 import { ORGANIZATION_LABEL, resolveFor } from "./policies";
 import type { ResolvedApproval } from "./resolve";
+import { reviewDecision, reviewState } from "./review";
 import {
   approverText,
   argumentsDisplay,
@@ -54,6 +63,8 @@ import {
   isBrowserActionTool,
   isSandboxExecAfterSignIn,
   orderPreview,
+  privateProgress,
+  reviewTitle,
   sandboxExecPreview,
   sandboxExecView,
   toolCallTitle,
@@ -77,9 +88,26 @@ import {
 
 export const TOOL_CALL_RESOURCE = "tool_call";
 
+/** Resolve the stable id again on each read. A deleted account must never be relabelled as the current default. */
+async function boundAccount(
+  tx: Tx,
+  t: ToolCallRow,
+  viewerId?: string | null,
+  exact = true,
+): Promise<ToolCallAccountFact | undefined> {
+  if (!t.connectionId || !viewerId) return;
+  if (!exact || viewerId !== t.requestedForUserId) return { other: true };
+  const [account] = await tx
+    .select({ name: connectorConnections.label, isDefault: connectorConnections.isDefault })
+    .from(connectorConnections)
+    .where(and(eq(connectorConnections.id, t.connectionId), eq(connectorConnections.userId, viewerId)));
+  return account ?? { removed: true };
+}
+
 export type ToolCallRow = typeof toolCallApprovals.$inferSelect;
 
 export interface ToolCallKindDeps {
+  folders?: FolderApprovalPort;
   core: Core;
   perms: PermissionService;
 }
@@ -103,6 +131,8 @@ export function toolCallHashTuple(t: {
   argumentsSha256: string;
   requesterDecides: boolean;
   botAccount: boolean;
+  consentBinding?: string | null;
+  connectionId?: string | null;
 }): string[] {
   return [
     t.agentId,
@@ -112,6 +142,17 @@ export function toolCallHashTuple(t: {
     t.argumentsSha256,
     ...(t.requesterDecides ? [REQUESTER_DECIDES_ATOM] : []),
     ...(t.botAccount ? [BOT_ACCOUNT_ATOM] : []),
+    ...(t.consentBinding
+      ? [
+          t.consentBinding.startsWith("review_v1.")
+            ? "review_v1"
+            : adaptiveMarker({ consentBinding: t.consentBinding })
+              ? "adaptive_v1"
+              : "consent_v1",
+          t.consentBinding,
+        ]
+      : []),
+    ...(t.connectionId ? ["account:" + t.connectionId] : []),
   ];
 }
 
@@ -211,7 +252,11 @@ export async function sourceOf(
   tx: Tx,
   t: Pick<ToolCallRow, "sourceKind" | "sourceId"> & Partial<Pick<ToolCallRow, "tool" | "agentId">>,
 ): Promise<SourceInfo> {
+  if (t.tool === "ocw_local_folder")
+    return { kind: "local_folder", name: "Local folder", account: "requester", keyName: null };
   // 07.8-14 (WINDOWS #234): the bot's own sandbox and browser are their own sources, never "Web request".
+  if (t.sourceKind === "builtin" && t.tool === BUILTIN_TOOLS.appChange)
+    return { kind: "mini_app", name: "Mini app", account: null, keyName: null };
   if (t.sourceKind === "builtin" && t.tool?.startsWith("ocw_sandbox_")) {
     return { kind: "sandbox", name: "Sandbox", account: null, keyName: null };
   }
@@ -281,9 +326,12 @@ export async function currentRule(
  */
 export async function decidingRule(
   tx: Tx,
-  t: Pick<ToolCallRow, "agentId" | "requestedForUserId" | "tool" | "requesterDecides">,
+  t: Pick<ToolCallRow, "agentId" | "requestedForUserId" | "tool" | "requesterDecides" | "tainted">,
 ): Promise<ResolvedApproval | null> {
-  return t.requesterDecides ? null : currentRule(tx, t);
+  if (t.requesterDecides) return null;
+  const rule = await currentRule(tx, t);
+  // A clean personal or scheduled request never gives a dormant policy access to the arguments.
+  return rule?.mode === "when_tainted" && !t.tainted ? null : rule;
 }
 
 interface RuleUnit {
@@ -322,6 +370,18 @@ function holdsRight(
     case "admins":
       return facts.orgRole === "admin";
   }
+}
+
+export async function canDecideStoredCall(tx: Tx, t: ToolCallRow, deciderUserId: string) {
+  const [turn] = await tx
+    .select({ kind: agentTurns.privateKind, stopped: agentTurns.stoppedAt })
+    .from(agentTurns)
+    .where(eq(agentTurns.eventId, t.eventId));
+  if (turn?.kind === "helper" && turn.stopped) return false;
+  const rule = await decidingRule(tx, t);
+  if (rule?.quorumRules?.length) return false;
+  const facts = await loadPrincipalFacts(tx, { kind: "user", userId: deciderUserId });
+  return holdsRight(facts, rule, await ruleUnit(tx, rule), t.requestedForUserId);
 }
 
 /** Everyone who may decide the call now (ids), by the same predicate as `canDecide`. */
@@ -399,6 +459,14 @@ export function parseArgs(t: Pick<ToolCallRow, "argumentsCanonical">): Record<st
   return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 }
 
+/** Internal commitment remains in the stored canonical hash. An app tool and
+ * its human review receive only the original, schema-checked operation. */
+function visibleAction(t: Pick<ToolCallRow, "tool">, args: Record<string, unknown>) {
+  return t.tool === BUILTIN_TOOLS.appChange
+    ? { scope: MiniAppScope.parse(args.scope), call: MiniAppChange.parse(args.call) }
+    : args;
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 /**
@@ -411,6 +479,7 @@ export async function previewArgsOf(
   t: Pick<ToolCallRow, "tool">,
   args: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
+  if (t.tool === BUILTIN_TOOLS.appChange) return visibleAction(t, args);
   if (t.tool !== BUILTIN_TOOLS.recordUpdate) return args;
   const id = typeof args.connector === "string" && UUID.test(args.connector) ? args.connector : null;
   const [server] = id
@@ -581,6 +650,8 @@ const SOURCE_ICON = {
   plugin: "package",
   sandbox: "package",
   browser: "globe",
+  local_folder: "package",
+  mini_app: "package",
 } as const satisfies Record<ApprovalToolSourceKind, string>;
 
 export function createToolCallKind(deps: ToolCallKindDeps): ApprovalKind {
@@ -603,6 +674,52 @@ export function createToolCallKind(deps: ToolCallKindDeps): ApprovalKind {
   const kind: ApprovalKind = {
     kind: TOOL_CALL_KIND,
     mode: "grant",
+    async reusableScopes(tx, row, viewer) {
+      const t = await loadToolCall(tx, row);
+      return !t || adaptiveMarker(t) || governed(t) ? [] : reusableScopes(tx, row, viewer);
+    },
+    remember,
+    async lockSources(tx, row) {
+      const t = await loadToolCall(tx, row);
+      if (t && adaptiveMarker(t)) await lockAdaptiveReview(deps.core, tx, row, t);
+      if (t && governed(t)) await lockReviewSources(tx, t.eventId, row.id);
+    },
+    async quorum(tx, row, viewer, status) {
+      const t = await loadToolCall(tx, row);
+      if (!t || !governed(t)) return null;
+      return privateProgress(await reviewState(tx, t, row), viewer, status, row.resultCode);
+    },
+    async reviewAccess(tx, row, id) {
+      const t = await loadToolCall(tx, row);
+      if (t && adaptiveMarker(t)) {
+        const review = await adaptiveReviewState(deps.core, tx, row, t);
+        return {
+          visible: id === t.requestedForUserId || !!review?.eligible.includes(id),
+          decided: row.decidedBy === id,
+        };
+      }
+      if (!t || !governed(t)) return null;
+      const review = await reviewState(tx, t, row);
+      return {
+        visible: id === t.requestedForUserId || !!review?.eligible.includes(id),
+        decided: !!review?.alreadyDecided(id),
+      };
+    },
+    async reviewDecision(tx, row, actor, outcome) {
+      const t = await loadToolCall(tx, row);
+      if (t && adaptiveMarker(t)) {
+        const state = await adaptiveReviewState(deps.core, tx, row, t);
+        return state?.canDecide(actor) ? { pending: false, personal: false } : null;
+      }
+      return t && governed(t) ? reviewDecision(tx, t, row, actor, outcome) : null;
+    },
+    async canConsume(tx, row) {
+      const t = await loadToolCall(tx, row);
+      if (!t) return false;
+      if (adaptiveMarker(t)) return !!(await adaptiveReviewState(deps.core, tx, row, t))?.approved;
+      if (!governed(t)) return !(await currentRule(tx, t))?.quorumRules?.length;
+      return !!(await reviewState(tx, t, row))?.complete;
+    },
     resourceType: TOOL_CALL_RESOURCE,
     ttlMs: TOOL_APPROVAL_LIMITS.pendingTtlMs,
 
@@ -618,17 +735,34 @@ export function createToolCallKind(deps: ToolCallKindDeps): ApprovalKind {
       });
     },
 
+    async readyToApprove(tx, row) {
+      const t = await loadToolCall(tx, row);
+      if (!t) return false;
+      if (t.tool !== "ocw_local_folder") return true;
+      const action = storedFolderAction(t);
+      return !!action && !!deps.folders && deps.folders.reviewed(tx, row, action);
+    },
+
     async canDecide(tx, deciderUserId, row) {
       const t = await loadToolCall(tx, row);
       if (!t) return false;
-      const rule = await decidingRule(tx, t);
-      const facts = await loadPrincipalFacts(tx, { kind: "user", userId: deciderUserId });
-      return holdsRight(facts, rule, await ruleUnit(tx, rule), t.requestedForUserId);
+      if (t.tool === "ocw_local_folder" && (!storedFolderAction(t) || deciderUserId !== t.requestedForUserId))
+        return false;
+      if (adaptiveMarker(t))
+        return !!(await adaptiveReviewState(deps.core, tx, row, t))?.canDecide(deciderUserId);
+      if (governed(t)) return !!(await reviewState(tx, t, row))?.canDecide(deciderUserId);
+      return canDecideStoredCall(tx, t, deciderUserId);
     },
 
     async audience(tx, row) {
       const t = await loadToolCall(tx, row);
       if (!t) return [];
+      if (adaptiveMarker(t))
+        return [
+          t.requestedForUserId,
+          ...((await adaptiveReviewState(deps.core, tx, row, t))?.eligible ?? []),
+        ];
+      if (governed(t)) return [t.requestedForUserId, ...((await reviewState(tx, t, row))?.eligible ?? [])];
       const rule = await decidingRule(tx, t);
       const deciders = await decidersOf(tx, t, rule, await ruleUnit(tx, rule));
       return [...new Set([t.requestedForUserId, ...deciders])];
@@ -638,6 +772,15 @@ export function createToolCallKind(deps: ToolCallKindDeps): ApprovalKind {
     async gone(tx, row) {
       const t = await loadToolCall(tx, row);
       if (!t) return "action_gone";
+      if (t.tool === "ocw_local_folder") {
+        const a = storedFolderAction(t);
+        if (!a || !(await deps.folders?.detail(tx, a))) return "action_gone";
+      }
+      const [source] = await tx
+        .select({ kind: agentTurns.privateKind, stopped: agentTurns.stoppedAt })
+        .from(agentTurns)
+        .where(eq(agentTurns.eventId, t.eventId));
+      if (source?.kind === "helper" && source.stopped) return "action_gone";
       const [bot] = await tx
         .select({ deletedAt: agents.deletedAt })
         .from(agents)
@@ -649,8 +792,20 @@ export function createToolCallKind(deps: ToolCallKindDeps): ApprovalKind {
     async view(tx, row, viewerUserId) {
       const t = await loadToolCall(tx, row);
       if (!t) return { type: "fields", title: "This action no longer exists.", fields: [] };
+      if (adaptiveMarker(t)) {
+        const state = await adaptiveReviewState(deps.core, tx, row, t);
+        return state
+          ? { type: "adaptive", review: state.review }
+          : { type: "fields", title: "Lookup unavailable", fields: [] };
+      }
+      if (governed(t)) return { type: "fields", title: reviewTitle(t.tool), fields: [] };
       const source = await sourceOf(tx, t);
-      const args = parseArgs(t);
+      const action = storedFolderAction(t);
+      const folder =
+        action && viewerUserId === t.requestedForUserId ? await deps.folders?.detail(tx, action) : null;
+      if (t.tool === "ocw_local_folder" && !folder)
+        return { type: "fields", title: "This folder is no longer available.", fields: [] };
+      const args = folder ? {} : visibleAction(t, parseArgs(t));
       const preview = isSandboxExecAfterSignIn(t.tool, args)
         ? sandboxExecPreview(args)
         : orderPreview(await previewArgsOf(tx, t, args));
@@ -673,8 +828,11 @@ export function createToolCallKind(deps: ToolCallKindDeps): ApprovalKind {
         : false;
       const readsCard =
         !!a && !!row.cardMessageId && (await access.isReadable(tx, viewerUserId, a.judgedId, ASKED_IN));
+      const account = await boundAccount(tx, t, viewerUserId);
       const view: ToolCallApprovalView = {
+        ...(account ? { account } : {}),
         type: "tool_call",
+        ...(folder ? { folder } : {}),
         title: await titleOf(tx, t, source),
         tool: t.tool,
         source,
@@ -682,7 +840,7 @@ export function createToolCallKind(deps: ToolCallKindDeps): ApprovalKind {
         preview: preview.fields,
         truncated: preview.truncated || all.cut,
         argumentsJson: all.json,
-        argumentsBytes: Buffer.byteLength(canonicalJson(args), "utf8"),
+        argumentsBytes: Buffer.byteLength(folder ? t.argumentsCanonical : canonicalJson(args), "utf8"),
         notices: {
           hiddenCharacters: preview.notices.hiddenCharacters || all.hidden,
           maskedSecret: preview.notices.maskedSecret || all.masked,
@@ -718,8 +876,17 @@ export function createToolCallKind(deps: ToolCallKindDeps): ApprovalKind {
       return view;
     },
 
-    async headline(tx, row): Promise<ApprovalHeadline> {
+    async headline(tx, row, viewerId): Promise<ApprovalHeadline> {
       const t = await loadToolCall(tx, row);
+      if (t && adaptiveMarker(t))
+        return { title: "Review lookup", context: null, requester: "Action request", tags: [] };
+      if (t && governed(t))
+        return {
+          title: reviewTitle(t.tool),
+          context: null,
+          requester: "Action request",
+          tags: t.tainted ? [{ label: "Outside content", tone: "warning" }] : [],
+        };
       const bot = t ? await agentName(tx, t.agentId) : "Deleted bot";
       const person = t ? ((await memberName(tx, t.requestedForUserId)) ?? "Former member") : "Former member";
       const requester = `${bot} for ${person}`.slice(0, 200);
@@ -727,9 +894,16 @@ export function createToolCallKind(deps: ToolCallKindDeps): ApprovalKind {
       const source = await sourceOf(tx, t);
       const origin = originOf(await askedIn(tx, t), t.threadRootMessageId !== null);
       const shown = await shownToolCall(tx, t);
+      const account = await boundAccount(tx, t, viewerId);
+      const suffix =
+        account && "name" in account
+          ? " · with «" + account.name + "»"
+          : account && "removed" in account
+            ? " · an account that was removed"
+            : "";
       return {
         title: await titleOf(tx, t, source),
-        context: originLabel(origin),
+        context: originLabel(origin).slice(0, 120 - suffix.length) + suffix,
         requester,
         tags: shown.tainted ? [{ label: "Outside content", tone: "warning" }] : [],
         agent: { id: t.agentId, displayName: bot.slice(0, 200) },
@@ -745,19 +919,42 @@ export function createToolCallKind(deps: ToolCallKindDeps): ApprovalKind {
     async card(tx, row) {
       const t = await loadToolCall(tx, row);
       if (!t) throw new Error("tool call approval without its stored action");
+      if (adaptiveMarker(t))
+        return {
+          card: {
+            kind: "generic",
+            title: "Review lookup",
+            summary: "Open the request to review this inventory lookup.",
+            status: "pending",
+            fields: [],
+            actions: [{ kind: "open", label: "Review lookup", target: `/approvals/${row.id}` }],
+          },
+          inlineDecision: false,
+        };
       return composeToolCallCard(
         tx,
         row,
         await shownToolCall(tx, t),
-        await waitingForOf(tx, t, await decidingRule(tx, t)),
+        governed(t) ? "Waiting for review" : await waitingForOf(tx, t, await decidingRule(tx, t)),
       );
     },
 
-    async link(tx, row) {
+    async link(tx, row, viewerId) {
       const t = await loadToolCall(tx, row);
       if (!t) return { display: "summary", useBy: useByOf(row), waitingFor: null, actionFields: 2 };
+      if (adaptiveMarker(t)) return { display: "review_only", privateReview: true };
+      if (governed(t))
+        return {
+          display: "summary",
+          privateReview: true,
+          useBy: useByOf(row),
+          waitingFor: "Waiting for review",
+          actionFields: 0,
+        };
       const d = await cardDisplayOf(tx, t);
+      const account = await boundAccount(tx, t, viewerId, d.display === "exact");
       return {
+        ...(account ? { account } : {}),
         display: d.display,
         useBy: useByOf(row),
         waitingFor: await waitingForOf(tx, t, await decidingRule(tx, t)),
@@ -780,7 +977,20 @@ export function createToolCallKind(deps: ToolCallKindDeps): ApprovalKind {
       const marks = await sourceTurnMarks(tx, t.eventId);
       return {
         ...(row.status === "approved" && useBy
-          ? { grant: { tool: t.tool, arguments: t.argumentsCanonical, useBy } }
+          ? {
+              grant: {
+                tool: t.tool,
+                // This card event is replayed. The cell resolves the exact approved
+                // arguments via the active turn, never from shared event storage.
+                arguments:
+                  t.tool === "ocw_local_folder"
+                    ? "{}"
+                    : t.tool === BUILTIN_TOOLS.appChange
+                      ? canonicalJson(visibleAction(t, parseArgs(t)))
+                      : t.argumentsCanonical,
+                useBy,
+              },
+            }
           : {}),
         // The request turn's taint, stored under its lock: the re-run starts tainted (D-04, APPROVE-04).
         sourceTainted: t.tainted,

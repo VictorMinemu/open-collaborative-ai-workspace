@@ -17,7 +17,7 @@ import type { CasRefusal, CasResult, RecordWrites } from "../watched";
 import { type CellPrincipal, cellOf } from "./auth";
 import { noTrigger } from "./cards";
 import { auditUnknownTurn, claimToolCall, finishToolCall, liveTurn } from "./claim";
-import { approvalVerdict, deliveredApproval, type ToolApprovalGate, turnAtCap } from "./tool-calls";
+import { approvalVerdict, type ToolApprovalGate, turnAtCap } from "./tool-calls";
 
 /**
  * `POST /agent-channel/v1/records/update` (`ocw_record_update`, 07.6-14; AUTO-04, D-04, D-07, P-13): a bot changes the
@@ -142,6 +142,7 @@ type Decided =
   | { kind: "answer"; answer: Answer }
   | {
       kind: "go";
+      connectionId: string | null;
       callId: string;
       watchedRecordId: string;
       /** The snapshot hash the call was decided (and any approval given) against. */
@@ -189,6 +190,9 @@ async function decide(
     };
 
     if (!turn.tools.includes(TOOL)) return refuse("not_in_turn");
+    // Lock the execution turn before the watched base and before any approval. The writer takes
+    // its separate compare-and-set lease after this claim commits.
+    if (await turnAtCap(tx, turn.eventId, false)) return refuse("cap_reached");
     const bound = await deps.records.watchedForTurn(tx, turn);
     if (!bound) return refuse("not_watched");
     const { w, server } = bound;
@@ -203,32 +207,29 @@ async function decide(
       agentId: turn.agentId,
       changes: body.changes,
     });
-    if (rule) return refuse(rule, watched);
+    if (rule.code) return refuse(rule.code, watched);
 
-    // 07.5 (D-04, APPROVE-01): with a rule, the caps first (a consumed grant is never given back), then the decision on
+    // 07.5 (D-04, APPROVE-01): with a rule, the caps first (a failed claim does not consume the grant), then the decision on
     // exactly this record and these changes (the watch and the record are part of the approved action, so a grant for
     // one card never serves another card's call), against the record as it was when asked (`base`, the snapshot hash:
     // HI-02). A change reported since moves the snapshot, so the same changes are a new action that needs a new
     // approval on the new values, and the compare-and-set refuses to write against any other base.
-    if (deliveredApproval(turn.toolFlags, TOOL) && (await turnAtCap(tx, turn.eventId, false))) {
-      return refuse("cap_reached", watched);
-    }
-    const verdict = approvalVerdict(
-      await deps.toolApproval.approvalForCall(tx, {
-        turn: { eventId: turn.eventId, agentId: turn.agentId },
-        tool: TOOL,
-        // The connector by its stable id (LO-01, principle 11): the approval review shows its name.
-        args: {
-          watch: w.id,
-          record: w.externalRef,
-          connector: server.id,
-          base: w.snapshotHash,
-          changes: body.changes,
-        },
-        toolCallId: null,
-        source: { kind: "builtin", id: null, target: server.safeName },
-      }),
-    );
+    const prepared = await deps.toolApproval.prepareApprovalForCall(tx, {
+      turn: { eventId: turn.eventId, agentId: turn.agentId },
+      tool: TOOL,
+      // The connector by its stable id (LO-01, principle 11): the approval review shows its name.
+      args: {
+        watch: w.id,
+        record: w.externalRef,
+        connector: server.id,
+        base: w.snapshotHash,
+        changes: body.changes,
+      },
+      toolCallId: null,
+      ...(rule.connectionId ? { connectionId: rule.connectionId } : {}),
+      source: { kind: "builtin", id: null, target: server.safeName },
+    });
+    const verdict = approvalVerdict(prepared.outcome);
     if (verdict.reason) return refuse(verdict.reason, { ...watched, ...verdict.metadata });
 
     const claim = await claimToolCall(tx, core, {
@@ -243,12 +244,20 @@ async function decide(
       reason: null,
       metadata: { ...metadata, ...watched },
       grantApprovalId: verdict.grantApprovalId,
+      prepared,
     });
     if (!claim.allowed) {
       const code: Code = claim.reason === "tainted" ? "tainted" : "cap_reached";
       return { kind: "answer", answer: answerOf(code, names) };
     }
-    return { kind: "go", callId: claim.callId, watchedRecordId: w.id, base: w.snapshotHash, names };
+    return {
+      kind: "go",
+      connectionId: rule.connectionId,
+      callId: claim.callId,
+      watchedRecordId: w.id,
+      base: w.snapshotHash,
+      names,
+    };
   });
 }
 
@@ -324,6 +333,7 @@ export function registerRecordRoutes(
           organizationId: cell.organizationId,
           watchedRecordId: decided.watchedRecordId,
           base: decided.base,
+          connectionId: decided.connectionId,
           requesterUserId: found.userId,
           requesterName: decided.names.person,
           agent: { id: body.agentId, displayName: decided.names.bot },

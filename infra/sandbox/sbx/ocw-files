@@ -237,12 +237,17 @@ case "$cmd" in
     stat -c '%s' -- "$R"
     ;;
 
-  mv)
-    [ "$#" -eq 2 ] || exit 2
+  mv|mv-if)
+    if [ "$cmd" = mv-if ]; then [ "$#" -eq 3 ] || exit 2; else [ "$#" -eq 2 ] || exit 2; fi
     split "$1"
     [ -d "$P" ] || exit 4
     FROM="$P/$B"
     if [ ! -e "$FROM" ] && [ ! -L "$FROM" ]; then exit 4; fi
+    if [ "$cmd" = mv-if ]; then
+      [ -f "$FROM" ] && [ ! -L "$FROM" ] || exit 9
+      H="$(sha256sum <"$FROM")" || exit 8
+      [ "${H%% *}" = "$3" ] || exit 9
+    fi
     split "$2"
     [ -e "$P" ] || exit 4
     [ -d "$P" ] || exit 6
@@ -264,8 +269,8 @@ case "$cmd" in
     printf '%s' "${rel#/}"
     ;;
 
-  rm)
-    [ "$#" -eq 2 ] || exit 2
+  rm|rm-if)
+    if [ "$cmd" = rm-if ]; then [ "$#" -eq 3 ] || exit 2; else [ "$#" -eq 2 ] || exit 2; fi
     # The parent is resolved; the last name is not, so a symlink is removed itself and never its target.
     case "$1" in
       */*)
@@ -280,6 +285,11 @@ case "$cmd" in
     [ -d "$R" ] || exit 4
     p="$R/$base"
     if [ ! -e "$p" ] && [ ! -L "$p" ]; then exit 4; fi
+    if [ "$cmd" = rm-if ]; then
+      [ -f "$p" ] && [ ! -L "$p" ] || exit 9
+      H="$(sha256sum <"$p")" || exit 8
+      [ "${H%% *}" = "$3" ] || exit 9
+    fi
     if [ -d "$p" ] && [ ! -L "$p" ]; then
       if [ "$2" != 1 ] && [ -n "$(find "$p" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]; then exit 7; fi
       n="$(find "$p" -printf . 2>/dev/null | wc -c)"

@@ -1,11 +1,11 @@
 // `ocw-runtime setup` (07.12-08, HSR-02, D-02, D-06, D-14, PD-13): one command turns an installed runtime into a paired,
 // running, checked Work Zone device. The order follows RESEARCH Pitfall 7 (an unpaired daemon never picks up a later
-// token): server URL → pairing → projects → service → doctor → the Settings › Devices link. Every step is idempotent, so
+// identity): server URL → pairing → projects → service → doctor → the Settings › Devices link. Every step is idempotent, so
 // re-running it on a paired device changes nothing and says so. Every dependency is injected (`SetupDeps`);
 // `defaultSetupDeps` composes the real ones from 03 (pairing), 04 (service manager) and 05 (doctor). Sharing the device
 // stays in the web (D-06): setup only prints where to do it.
 
-import { readFile, realpath } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import { homedir, hostname, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface, type Interface } from "node:readline/promises";
@@ -14,22 +14,24 @@ import {
   ensureOcwHome,
   type LocalProject,
   loadConfig,
-  loadDeviceToken,
   ProjectRegistry,
   resolveHostKind,
+  savedDeviceReference,
 } from "./config.js";
-import { controlRequest, controlSocketPath } from "./control-socket.js";
-import { toDeviceTokenUrl } from "./daemon.js";
+import { controlSocketPath, serviceControlClient } from "./control-socket.js";
 import {
   createDoctorDeps,
   type DoctorReport,
   type DoctorServiceProbes,
   formatDoctorText,
+  identityFinding,
+  probeServiceIdentity,
   runDoctor,
+  type ServiceIdentityState,
 } from "./doctor.js";
 import { type EnrollResult, normalizeServerUrl, proposedDeviceName } from "./enroll.js";
 import { type RuntimeInstallInfo, readInstallInfo } from "./install-info.js";
-import { errorMessage, silentLogger } from "./logger.js";
+import { silentLogger } from "./logger.js";
 import { PairingCancelledError, PairingError, pairByDeviceCode } from "./pair.js";
 import { assertProjectDirAllowed, noGitNotice } from "./project-dir.js";
 import {
@@ -40,6 +42,7 @@ import {
 } from "./projects-root.js";
 import { type DetectedManager, SUPERVISOR_FALLBACK } from "./service/detect.js";
 import { createServiceManager, defaultServiceDeps, type ServiceManager } from "./service/index.js";
+import { ServiceDaemonStatus } from "./service/owner.js";
 import { applyServiceEnv, readServiceEnv } from "./service-env.js";
 
 // ---------------------------------------------------------------- arguments
@@ -144,10 +147,10 @@ export function parseSetupArgs(argv: string[]): SetupArgs {
 // ---------------------------------------------------------------- dependencies
 
 /** The pairing as the server sees it: the token is accepted, refused (revoked or unknown), or nobody answered. */
-export type TokenState = "valid" | "revoked" | "unreachable";
-
 /** What runtime.json says about the current pairing (absent keys when never paired). */
 export interface PairedState {
+  deviceId?: string;
+  deviceKeyRef?: string;
   serverUrl?: string;
   deviceName?: string;
   webUrl?: string;
@@ -178,17 +181,19 @@ export interface SetupDeps {
   err: (line: string) => void;
   installInfo: () => Promise<RuntimeInstallInfo | null>;
   pairedState: () => Promise<PairedState>;
-  /** The device token, or null when not paired. Never printed. */
-  token: () => Promise<string | null>;
-  /** `POST <server>/api/v1/devices/token` with the token (the doctor's call); the answer body is never read. */
-  tokenCheck: (serverUrl: string, token: string) => Promise<TokenState>;
-  /** Terminal pairing by device code (03): prints the link and the code, waits, saves the token. */
+  /** Only the trusted service supervisor may supply identity. No token is read here. */
+  identity: (
+    serverUrl: string,
+    service?: SetupServiceChoice,
+    expected?: EnrollResult,
+  ) => Promise<ServiceIdentityState>;
+  /** Terminal owner approval for an entirely new identity. */
   pair: (opts: { serverUrl: string; name: string }) => Promise<EnrollResult>;
   /** Registers a repository; `added: false` when it already was (idempotent). */
   registry: { add: (path: string) => Promise<{ project: LocalProject; added: boolean }> };
   service: Pick<ServiceManager, "detect" | "install" | "restart">;
   doctor: () => Promise<DoctorReport>;
-  /** The running daemon's status, or null when none answers. */
+  /** Null only for an absent endpoint. An inconclusive probe stops setup. */
   daemonStatus: () => Promise<DaemonView | null>;
   /** 07.22 (D-04): this device's projects folder, local only (runtime.json; the path never leaves the device). */
   projectsRoot: {
@@ -217,7 +222,9 @@ class SetupStop extends Error {
 /** `~/…` under the OS home, else the path as is (this terminal only; nothing here leaves the device). */
 function tilde(path: string, userHome: string): string {
   if (path === userHome) return "~";
-  return userHome && path.startsWith(`${userHome}/`) ? `~/${path.slice(userHome.length + 1)}` : path;
+  return userHome && path.startsWith(`${userHome}/`)
+    ? `~/${path.slice(userHome.length + 1)}`
+    : "<outside home>";
 }
 
 function isCancel(err: unknown, signal: AbortSignal | undefined): boolean {
@@ -245,7 +252,7 @@ export async function runSetup(args: SetupArgs, deps: SetupDeps): Promise<number
       deps.err(err instanceof PairingCancelledError ? err.message : "Setup cancelled.");
       return 130;
     }
-    deps.err(`ocw-runtime setup: ${errorMessage(err)}`);
+    deps.err("Setup could not verify the service profile. Check the account and protected storage.");
     return 1;
   } finally {
     deps.close?.();
@@ -303,51 +310,27 @@ async function setupSteps(args: SetupArgs, deps: SetupDeps): Promise<number> {
   try {
     server = normalizeServerUrl(rawServer as string);
   } catch {
-    return stop(2, `ocw-runtime setup: not a URL: ${JSON.stringify(rawServer)}`);
+    return stop(2, "Invalid workspace URL. Check --server and retry.");
   }
   // Before pairing: a runtime already running unpaired never picks up the new token (RESEARCH Pitfall 7).
   const daemonBefore = await deps.daemonStatus();
 
-  // 2. Pairing: skipped when the server accepts this device's token; a revoked token is re-paired only after a
-  // confirmation (or --yes); a token valid on another server is never silently replaced (T-07.12-08-01).
-  const token = await deps.token();
+  // A failed verification never becomes implicit consent to replace an identity.
+  const rejectIdentity = (state: ServiceIdentityState): never => {
+    const finding = identityFinding(state);
+    return stop(1, [finding.summary, finding.fix].filter(Boolean).join(" "));
+  };
+  if (
+    (before.deviceId || before.deviceKeyRef) &&
+    (!before.serverUrl || normalizeServerUrl(before.serverUrl) !== server)
+  )
+    return rejectIdentity("wrong_origin");
+  const current = await deps.identity(server, args.service);
   let paired: PairedState = before;
-  let pairNow = !token;
-  if (token) {
-    const at = before.serverUrl ? normalizeServerUrl(before.serverUrl) : server;
-    const state = await deps.tokenCheck(at, token);
-    if (state === "valid" && at !== server) {
-      stop(
-        1,
-        `This device is paired with ${at}. Revoke it in Settings › Devices first, then run setup with --server ${server}.`,
-      );
-    } else if (state === "valid") {
-      const name = before.deviceName ?? deps.hostname();
-      const owner = before.pairedWith
-        ? ` (${before.pairedWith.organization}, owned by ${before.pairedWith.owner})`
-        : "";
-      deps.out(`Already paired as "${name}" with ${at}${owner}.`);
-    } else if (state === "unreachable") {
-      stop(
-        1,
-        at === server
-          ? `Could not reach ${at} to check this device's pairing: check the URL and the network, then re-run setup.`
-          : `This device is paired with ${at}, which did not answer. Revoke it in Settings › Devices first (or, if ` +
-              `that server is gone for good, delete ${tilde(deps.home, deps.userHome)}/device-token), then run setup with --server ${server}.`,
-      );
-    } else if (args.yes) {
-      deps.out("This device's pairing was revoked: pairing it again.");
-      pairNow = true;
-    } else if (!deps.isTTY) {
-      stop(2, "ocw-runtime setup: this device's pairing was revoked: pass --yes to pair it again.");
-    } else {
-      const answer = (await deps.prompt("This device's pairing was revoked. Pair it again? [Y/n] ")).trim();
-      if (answer !== "" && !/^y(es)?$/i.test(answer)) {
-        stop(1, "This device stays unpaired: run `ocw-runtime setup` again to pair it.");
-      }
-      pairNow = true;
-    }
-  }
+  const pairNow = current === "unpaired";
+  if (current === "valid") deps.out("Already paired with a protected device key.");
+  else if (!pairNow) return rejectIdentity(current);
+  if (pairNow && (before.deviceId || before.deviceKeyRef)) return rejectIdentity("mismatch");
   if (pairNow) {
     const proposed = proposedDeviceName(deps.hostname());
     const name = proposedDeviceName(
@@ -360,11 +343,11 @@ async function setupSteps(args: SetupArgs, deps: SetupDeps): Promise<number> {
       if (err instanceof PairingError) stop(1, err.message);
       throw err;
     }
-    deps.out(
-      result.pairedWith
-        ? `Paired "${result.name}" with ${result.pairedWith.organization} as ${result.pairedWith.owner}.`
-        : `Paired "${result.name}" with ${result.serverUrl}.`,
-    );
+    if (!result.deviceKeyRef || normalizeServerUrl(result.serverUrl) !== server)
+      return rejectIdentity("mismatch");
+    const confirmed = await deps.identity(server, args.service, result);
+    if (confirmed !== "valid") return rejectIdentity(confirmed);
+    deps.out("Paired with a protected device key.");
     paired = {
       serverUrl: result.serverUrl,
       deviceName: result.name,
@@ -385,8 +368,8 @@ async function setupSteps(args: SetupArgs, deps: SetupDeps): Promise<number> {
     let added: { project: LocalProject; added: boolean };
     try {
       added = await deps.registry.add(dir);
-    } catch (err) {
-      return stop(1, `Could not register ${dir}: ${errorMessage(err)}`);
+    } catch {
+      return stop(1, "Could not register the folder. Check that the path exists and is allowed.");
     }
     const where = tilde(added.project.path, deps.userHome);
     deps.out(
@@ -435,9 +418,8 @@ const NEXT_STEPS =
 
 /**
  * Installs the service after pairing and projects (PD-13). `--yes` without `--service` installs the user service when
- * a manager can take it, else prints the supervisor line and goes on. A runtime that was running before this run's
- * pairing (unpaired, or holding the revoked token: the daemon reads its token once, at start) is restarted once
- * paired, unless the daemon reports a running session (then the restart command is printed instead).
+ * a manager can take it. An existing runtime reads its protected identity at startup.
+ * A session in progress defers the restart until the operator can safely restart it.
  */
 async function serviceStep(
   args: SetupArgs,
@@ -504,7 +486,7 @@ async function serviceStep(
   // A fresh install starts the paired runtime, and "updated" was already restarted when idle.
   if (staleDaemon && (r.outcome === "unchanged" || r.outcome === "updated-restart-pending")) {
     const now = await deps.daemonStatus();
-    if (now !== null && now.sessions > 0) {
+    if (now?.sessions !== 0) {
       deps.out(
         "It started before the pairing: restart it with `ocw-runtime service restart` when no session runs, so it connects.",
       );
@@ -535,10 +517,8 @@ async function runDoctorStep(deps: SetupDeps): Promise<void> {
   let report: DoctorReport;
   try {
     report = await deps.doctor();
-  } catch (err) {
-    deps.err(
-      `The doctor could not run (${errorMessage(err)}); run \`ocw-runtime doctor\` to check this device.`,
-    );
+  } catch {
+    deps.err("The doctor could not run. Run `ocw-runtime doctor` to check this device.");
     return;
   }
   deps.out("");
@@ -571,18 +551,15 @@ export async function localDoctorReport(
 
 function daemonDown(err: unknown): boolean {
   const code = (err as NodeJS.ErrnoException).code;
-  return code === "ENOENT" || code === "ECONNREFUSED";
+  return code === "ENOENT";
 }
 
 async function readPairedState(home: string): Promise<PairedState> {
-  const config = await loadConfig(home, {}).catch(() => null);
-  if (!config) return {};
-  // loadConfig defaults the server URL; only a recorded one counts as the paired server.
-  const raw = await readFile(join(home, "runtime.json"), "utf8")
-    .then((t) => JSON.parse(t) as { serverUrl?: unknown } | null)
-    .catch(() => null);
+  const { config, recordedServer } = await savedDeviceReference(home);
   return {
-    ...(typeof raw?.serverUrl === "string" ? { serverUrl: config.serverUrl } : {}),
+    ...(recordedServer ? { serverUrl: recordedServer } : {}),
+    ...(config.deviceId ? { deviceId: config.deviceId } : {}),
+    ...(config.deviceKeyRef ? { deviceKeyRef: config.deviceKeyRef } : {}),
     ...(config.deviceName ? { deviceName: config.deviceName } : {}),
     ...(config.webUrl ? { webUrl: config.webUrl } : {}),
     ...(config.pairedWith
@@ -630,6 +607,7 @@ export function defaultSetupDeps(home: string): SetupDeps & { cancel: () => void
   const controller = new AbortController();
   const env = process.env;
   const socket = controlSocketPath(home);
+  const controlRequest = serviceControlClient(home);
   const terminal = terminalPrompter({
     input: process.stdin,
     output: process.stdout,
@@ -649,21 +627,23 @@ export function defaultSetupDeps(home: string): SetupDeps & { cancel: () => void
     err: (line) => process.stderr.write(`${line}\n`),
     installInfo: () => readInstallInfo(home),
     pairedState: () => readPairedState(home),
-    token: async () => loadDeviceToken(home, await loadConfig(home, {}), { ...env }),
-    tokenCheck: async (serverUrl, token) => {
-      try {
-        const res = await fetch(toDeviceTokenUrl(serverUrl), {
-          method: "POST",
-          headers: { authorization: `Bearer ${token}` },
-          signal: AbortSignal.timeout(5_000),
-        });
-        // The answer carries a device JWT: never read, never printed.
-        await res.body?.cancel();
-        if (res.status >= 200 && res.status < 300) return "valid";
-        return res.status === 401 || res.status === 403 ? "revoked" : "unreachable";
-      } catch {
-        return "unreachable";
-      }
+    identity: async (serverUrl, choice, expected) => {
+      const manager =
+        choice === "system"
+          ? "systemd-system"
+          : choice === "user"
+            ? (await createServiceManager(defaultServiceDeps(home)).detect()).kind
+            : undefined;
+      return probeServiceIdentity({
+        home,
+        serverUrl,
+        env,
+        account: userInfo().username,
+        uid: process.getuid?.() ?? -1,
+        manager,
+        signal: controller.signal,
+        expected,
+      });
     },
     pair: ({ serverUrl, name }) => pairByDeviceCode({ home, serverUrl, name, signal: controller.signal }),
     registry: {
@@ -694,11 +674,12 @@ export function defaultSetupDeps(home: string): SetupDeps & { cancel: () => void
     daemonStatus: async () => {
       try {
         const res = await controlRequest(socket, { cmd: "status" });
-        if (!res.ok) return null;
-        const r = res.result as { paired?: unknown; sessions?: unknown };
-        return { paired: r.paired === true, sessions: Array.isArray(r.sessions) ? r.sessions.length : 0 };
-      } catch {
-        return null;
+        const status = ServiceDaemonStatus.safeParse(res.result);
+        if (!res.ok || !status.success) throw new Error("Cannot verify the runtime owner");
+        return { paired: status.data.paired, sessions: status.data.sessions.length };
+      } catch (error) {
+        if (daemonDown(error)) return null;
+        throw error;
       }
     },
     projectsRoot: {

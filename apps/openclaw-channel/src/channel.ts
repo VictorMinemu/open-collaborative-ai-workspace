@@ -16,6 +16,7 @@ import { createOpenClawOAuthHealth } from "./oauth-health.js";
 import { createOpenClawAuthDriver } from "./openclaw-auth.js";
 import { createOpenClawPort, type PluginRuntimeLike } from "./openclaw-port.js";
 import { createPluginInstaller, reportPluginViaChild } from "./plugin-installer.js";
+import { verifiedPrivateTurns } from "./subagent-lane.js";
 import { createSubscriptionAuth } from "./subscription-auth.js";
 import { setToolGuardClient, toolGuard } from "./tool-guard.js";
 import { createTurnAuth } from "./turn-auth.js";
@@ -155,6 +156,7 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     busy: (sessionKey) => toolGuard.activeTurn(sessionKey) !== undefined,
     log,
   });
+  const privateTurns = verifiedPrivateTurns(runtime.version);
   const bridge = createBridge({
     client,
     port,
@@ -167,6 +169,7 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     turnAuth,
     heal,
     compactor,
+    ...(privateTurns ? { privateTurns } : {}),
   });
   bridgeRef = bridge;
   const cursorFile = path.join(resolveStateDir(runtime), "ocw-channel", `cursor-${account.accountId}.json`);
@@ -220,6 +223,7 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
       // 07.23 (D-17, Pitfall 3): a Stop reaches its running turn at once, never queued behind the 8 running turns.
       controlTypes: bridge.controlTypes,
       onControl: (frame) => bridge.handleControl(frame),
+      ...(bridge.privateTurns ? { privateTurns: bridge.privateTurns } : {}),
       signal,
       log,
       onStatus: (s) =>

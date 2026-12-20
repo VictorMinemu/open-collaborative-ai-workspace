@@ -1,14 +1,7 @@
-import { type ChildProcess, execFile, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { promisify } from "node:util";
 import { HR_IMPORT_LIMITS, HrImportWorkbook } from "@ocw/contracts";
 import type { FastifyBaseLogger } from "fastify";
 import { z } from "zod";
+import { createBoundedReader } from "../../lib/bounded-child";
 
 /**
  * Phase 07.21 (D-25, PD-01, PD-12, ASVS V12): the Excel import's reader. An uploaded workbook is untrusted: it is
@@ -81,138 +74,9 @@ const WorkerAnswer = z.discriminatedUnion("ok", [
 ]);
 
 const DEFAULT_WORKER = new URL("./import-worker.mjs", import.meta.url);
-const SEMI_SPACE_MB = 16;
-const MIB = 1024 * 1024;
-const RSS_POLL_MS = process.platform === "linux" ? 20 : 50;
 
-let inFlight = 0;
-
-/** Reader processes this process is running now (tests check every path gives its slot back). */
-export function hrParsesInFlight(): number {
-  return inFlight;
-}
-
-const PRLIMIT =
-  process.platform === "linux" ? ["/usr/bin/prlimit", "/bin/prlimit"].find((p) => existsSync(p)) : undefined;
-
-/** The `node_modules` folder holding a package directory (for a scoped package, two levels up). */
-function container(dir: string): string {
-  let at = dir;
-  while (basename(at) !== "node_modules") {
-    const up = dirname(at);
-    if (up === at) return dir;
-    at = up;
-  }
-  return at;
-}
-
-/** Node's lookup of `name` from `from`: the first `node_modules/<name>` up the tree, as a real path. */
-function findPackage(from: string, name: string): string | undefined {
-  let dir = from;
-  for (;;) {
-    const candidate = join(dir, "node_modules", name);
-    if (existsSync(join(candidate, "package.json"))) return realpathSync(candidate);
-    const up = dirname(dir);
-    if (up === dir) return undefined;
-    dir = up;
-  }
-}
-
-let excelLocation: { url: string; readable: string[] } | undefined;
-/**
- * Where exceljs is (resolved here: the child may read only its script and the folders of exceljs and its dependency
- * closure, so it cannot walk `node_modules` itself): its entry as a file URL and the `node_modules` folders that hold
- * every package it requires (with pnpm, each package's own folder of links).
- */
-function excel(): { url: string; readable: string[] } {
-  if (!excelLocation) {
-    const entry = realpathSync(createRequire(import.meta.url).resolve("exceljs"));
-    let root = dirname(entry);
-    while (!existsSync(join(root, "package.json"))) root = dirname(root);
-    const seen = new Set([root]);
-    const queue = [root];
-    for (let dir = queue.shift(); dir !== undefined; dir = queue.shift()) {
-      const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as {
-        dependencies?: Record<string, string>;
-        optionalDependencies?: Record<string, string>;
-      };
-      for (const name of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies })) {
-        const found = findPackage(dir, name);
-        if (found && !seen.has(found)) {
-          seen.add(found);
-          queue.push(found);
-        }
-      }
-    }
-    excelLocation = { url: pathToFileURL(entry).href, readable: [...new Set([...seen].map(container))] };
-  }
-  return excelLocation;
-}
-
-let scratch: string | undefined;
-/** An empty directory of this process's own, the child's working directory (it may not even read it). */
-function workDir(): string {
-  if (!scratch || !existsSync(scratch)) scratch = mkdtempSync(join(realpathSync(tmpdir()), "ocw-xlsx-"));
-  return scratch;
-}
-
-const execFileAsync = promisify(execFile);
-
-/** A process's resident memory in bytes (`/proc` on Linux, `ps` on macOS); null when unknown or gone. */
-async function residentBytes(pid: number): Promise<number | null> {
-  try {
-    if (process.platform === "linux") {
-      const kb = /^VmRSS:\s+(\d+)\s+kB/mu.exec(await readFile(`/proc/${pid}/status`, "utf8"))?.[1];
-      return kb ? Number(kb) * 1024 : null;
-    }
-    if (process.platform === "darwin") {
-      const { stdout } = await execFileAsync("/bin/ps", ["-o", "rss=", "-p", String(pid)], { env: {} });
-      const kb = Number.parseInt(stdout.trim(), 10);
-      return Number.isFinite(kb) ? kb * 1024 : null;
-    }
-  } catch {
-    // the process is gone, or `ps` failed: the deadline still holds
-  }
-  return null;
-}
-
-type Settled =
-  | { kind: "answer"; value: unknown }
-  | { kind: "aborted" }
-  | { kind: "failed" }
-  | { kind: "timeout" }
-  | { kind: "memory" };
-
-/** The child's command line: node with every bound, under `prlimit --as` where it exists. */
-function commandLine(script: string, caps: HrParseCaps): { command: string; args: string[] } {
-  const lib = excel();
-  const node = [
-    `--max-old-space-size=${caps.heapMb}`,
-    `--max-semi-space-size=${SEMI_SPACE_MB}`,
-    // The permission model: read only the script and exceljs's packages; no writes, child processes, workers, addons.
-    "--permission",
-    `--allow-fs-read=${script}`,
-    ...lib.readable.map((dir) => `--allow-fs-read=${dir}`),
-    "--disallow-code-generation-from-strings",
-    script,
-    lib.url,
-    JSON.stringify({
-      maxBytes: HR_IMPORT_LIMITS.maxBytes,
-      sheets: HR_IMPORT_LIMITS.sheets,
-      rows: HR_IMPORT_LIMITS.rowsPerSheet,
-      columns: HR_IMPORT_LIMITS.columns,
-      cellChars: HR_IMPORT_LIMITS.cellChars,
-      cells: HR_IMPORT_LIMITS.cells,
-      inflatedBytes: caps.inflatedBytes,
-      answerBytes: caps.answerBytes,
-    }),
-  ];
-  if (!PRLIMIT) return { command: process.execPath, args: node };
-  return {
-    command: PRLIMIT,
-    args: [`--as=${HR_PARSE_CAPS.addressSpaceMb * MIB}`, "--", process.execPath, ...node],
-  };
-}
+const reader = createBoundedReader({ ...HR_PARSE_CAPS, queue: 0 });
+export const hrParsesInFlight = reader.inFlight;
 
 /**
  * An uploaded workbook as strings (07.21 D-25, PD-01, PD-12, ASVS V12): every cell the text a person sees (dates
@@ -228,98 +92,31 @@ function commandLine(script: string, caps: HrParseCaps): { command: string; args
  */
 export async function parseWorkbook(bytes: Uint8Array, opts: HrParseOptions = {}): Promise<HrParseOutcome> {
   if (bytes.byteLength > HR_IMPORT_LIMITS.maxBytes) return { ok: false, code: "too_large" };
-  if (inFlight >= HR_PARSE_CAPS.concurrency) return { ok: false, code: "busy" };
-  inFlight++;
-  const caps: HrParseCaps = { ...HR_PARSE_CAPS, ...opts.caps };
-  let child: ChildProcess | undefined;
-  let gone: Promise<void> = Promise.resolve();
-  let timer: NodeJS.Timeout | undefined;
-  let poll: NodeJS.Timeout | undefined;
-  try {
-    const script = realpathSync(fileURLToPath(opts.workerUrl ?? DEFAULT_WORKER));
-    const { command, args } = commandLine(script, caps);
-    const c = spawn(command, args, {
-      cwd: workDir(),
-      env: {},
-      stdio: ["pipe", "pipe", "ignore"],
-      windowsHide: true,
-    });
-    child = c;
-    gone = new Promise<void>((resolve) => {
-      c.once("close", () => resolve());
-      c.once("error", () => {
-        if (c.pid === undefined) resolve();
-      });
-    });
-    if (c.pid !== undefined) opts.onSpawn?.(c.pid);
-    const settled = await new Promise<Settled>((resolve) => {
-      timer = setTimeout(() => resolve({ kind: "timeout" }), caps.ms);
-      const chunks: Buffer[] = [];
-      let size = 0;
-      c.stdout?.on("data", (chunk: Buffer) => {
-        size += chunk.length;
-        if (size > caps.answerBytes) {
-          c.kill("SIGKILL");
-          c.stdout?.destroy();
-          resolve({ kind: "failed" });
-          return;
-        }
-        chunks.push(chunk);
-      });
-      c.once("error", () => resolve({ kind: "failed" }));
-      c.once("close", (_code: number | null, signal: NodeJS.Signals | null) => {
-        // V8 aborts the process when the heap limit is reached: the workbook was too large to read.
-        if (signal === "SIGABRT" && size === 0) {
-          resolve({ kind: "aborted" });
-          return;
-        }
-        try {
-          resolve({ kind: "answer", value: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
-        } catch {
-          resolve({ kind: "failed" });
-        }
-      });
-      const pid = c.pid;
-      if (pid !== undefined) {
-        const cap = caps.rssMb * MIB;
-        let reading = false;
-        poll = setInterval(() => {
-          if (reading) return;
-          reading = true;
-          void residentBytes(pid).then((rss) => {
-            reading = false;
-            if (rss !== null && rss > cap) {
-              c.kill("SIGKILL");
-              resolve({ kind: "memory" });
-            }
-          });
-        }, RSS_POLL_MS);
-      }
-      c.stdin?.on("error", () => undefined);
-      c.stdin?.end(bytes);
-    });
-    const out = outcome(settled);
-    if (!out.ok && (out.code === "failed" || out.code === "timeout"))
+
+  const caps = { ...HR_PARSE_CAPS, ...opts.caps };
+  const out = await reader({
+    script: opts.workerUrl ?? DEFAULT_WORKER,
+    onSpawn: opts.onSpawn,
+    input: bytes,
+    caps,
+    answer: WorkerAnswer,
+    args: [
+      JSON.stringify({
+        maxBytes: HR_IMPORT_LIMITS.maxBytes,
+        sheets: HR_IMPORT_LIMITS.sheets,
+        rows: HR_IMPORT_LIMITS.rowsPerSheet,
+        columns: HR_IMPORT_LIMITS.columns,
+        cellChars: HR_IMPORT_LIMITS.cellChars,
+        cells: HR_IMPORT_LIMITS.cells,
+        inflatedBytes: caps.inflatedBytes,
+        answerBytes: caps.answerBytes,
+      }),
+    ],
+  });
+  if (!out.ok) {
+    if (out.code === "failed" || out.code === "timeout")
       opts.log?.warn({ code: out.code }, "hr workbook reader refused");
     return out;
-  } catch (err) {
-    opts.log?.warn({ code: "failed", err: { name: (err as Error)?.name } }, "hr workbook reader refused");
-    return { ok: false, code: "failed" };
-  } finally {
-    clearTimeout(timer);
-    clearInterval(poll);
-    if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    await gone;
-    inFlight--;
   }
-}
-
-function outcome(settled: Settled): HrParseOutcome {
-  if (settled.kind === "timeout") return { ok: false, code: "timeout" };
-  if (settled.kind === "memory" || settled.kind === "aborted") return { ok: false, code: "too_large" };
-  if (settled.kind === "failed") return { ok: false, code: "failed" };
-  const parsed = WorkerAnswer.safeParse(settled.value);
-  if (!parsed.success) return { ok: false, code: "failed" };
-  if (!parsed.data.ok) return { ok: false, code: parsed.data.error };
-  return { ok: true, workbook: parsed.data.workbook };
+  return out.value.ok ? out.value : { ok: false, code: out.value.error };
 }

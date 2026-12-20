@@ -463,6 +463,12 @@ describe("sandboxd protocol (D-11, Pattern 1)", () => {
     "filesImport",
     "filesSha",
     "filesMove",
+    "filesChunk",
+    "convert",
+    "snapTurns",
+    "snapChanges",
+    "snapRead",
+    "snapRestore",
     "events",
     "browserEnsure",
     "contextOpen",
@@ -476,6 +482,7 @@ describe("sandboxd protocol (D-11, Pattern 1)", () => {
     "contextHold",
     "contextLock",
     "contextTakeover",
+    "contextPrivate",
     "contextResize",
     "contextFrames",
     "contextInput",
@@ -597,6 +604,9 @@ describe("sandboxd policy, events, errors and frame framing", () => {
       "version_conflict",
       "target_exists",
       "update_pending",
+      "no_copy",
+      "turn_not_found",
+      "changed_since",
     ]);
   });
 

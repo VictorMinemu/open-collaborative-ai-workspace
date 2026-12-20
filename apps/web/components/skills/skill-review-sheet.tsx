@@ -1,6 +1,12 @@
 "use client";
 
-import { revealInvisible, type SkillDiffView, type SkillFinding, type SkillReviewView } from "@ocw/contracts";
+import {
+  type GrowthImprovement,
+  revealInvisible,
+  type SkillDiffView,
+  type SkillFinding,
+  type SkillReviewView,
+} from "@ocw/contracts";
 import { Check, CircleCheck, CircleX, Info, RefreshCw, X } from "lucide-react";
 import dynamic from "next/dynamic";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
@@ -22,6 +28,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { cn, relativeTime } from "@/lib/utils";
 import { FindingsList } from "./findings-list";
+import { GrowthReport, PublicationComparison } from "./growth-review";
 import {
   isScriptPath,
   ReviewFileList,
@@ -156,7 +163,19 @@ export function SkillReviewSheet(props: SkillReviewSheetProps) {
         data-testid="skill-review-sheet"
       >
         {state === "ready" && review ? (
-          <Review key={review.id} {...props} review={review} />
+          review.growthSuggestionId && review.status === "pending" ? (
+            <PublicationComparison
+              key={review.id}
+              id={review.growthSuggestionId}
+              skillId={review.skillId}
+              reviewId={review.id}
+              manifest={review.manifestSha}
+            >
+              {(comparison) => <Review {...props} review={review} comparison={comparison} />}
+            </PublicationComparison>
+          ) : (
+            <Review key={review.id} {...props} review={review} />
+          )
         ) : state === "error" ? (
           <div className="grid justify-items-start gap-3 px-5 py-6 pr-14">
             <SheetTitle>Review</SheetTitle>
@@ -183,6 +202,7 @@ export function SkillReviewSheet(props: SkillReviewSheetProps) {
 
 function Review({
   review,
+  comparison,
   busy,
   outcome,
   fileTexts = {},
@@ -191,7 +211,7 @@ function Review({
   now: nowProp,
   onApprove,
   onReject,
-}: SkillReviewSheetProps & { review: SkillReviewView }) {
+}: SkillReviewSheetProps & { review: SkillReviewView; comparison?: GrowthImprovement }) {
   const ids = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const details = review.details ?? null;
   const files = details?.files ?? [];
@@ -260,6 +280,7 @@ function Review({
             </p>
           ) : null}
 
+          {comparison && <GrowthReport report={comparison} review />}
           {details ? (
             <>
               <section className="grid gap-2.5" aria-labelledby={`${ids}-scan`}>

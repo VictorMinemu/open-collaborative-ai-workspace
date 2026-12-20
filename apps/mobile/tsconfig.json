@@ -1,0 +1,11 @@
+{
+  "extends": "../../packages/config/tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "types": ["react", "react-native", "node"],
+    "customConditions": ["react-native"],
+    "lib": ["es2024"]
+  },
+  "exclude": ["src/**/*.int.test.ts", "src/test-phone.ts"],
+  "include": ["*.ts", "*.tsx", "src/**/*"]
+}

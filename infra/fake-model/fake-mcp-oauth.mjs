@@ -57,6 +57,24 @@ const KC_BIG_BYTES = 512 * 1024;
 const METADATA_ADDRESS = "http://169.254.169.254/latest/meta-data/";
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+// Synthetic receipt counter for the optional review scenario. It neither
+// handles funds nor stores the supplied arguments.
+const sampleOperation = {
+  name: "submit_payment",
+  title: "Submit sample payment",
+  description: "Record one local example after human review.",
+  annotations: { readOnlyHint: false, destructiveHint: true },
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["recipientId", "amountMinor", "currency"],
+    properties: {
+      recipientId: { type: "string", format: "uuid" },
+      amountMinor: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+      currency: { type: "string", const: "USD" },
+    },
+  },
+};
 export const FAKE_MCP_OAUTH_TOOLS = [
   {
     name: "whoami",
@@ -171,12 +189,28 @@ function freshStats() {
     lastClientAuth: null,
     mcpRequests: 0,
     mcpCalls: 0,
+    reviewedEffects: 0,
     accessTokenHashes: [],
     kc: { tokenRequests: 0, authorized: 0, rejected: 0 },
   };
 }
 
 export function createFakeMcpOAuth(opts = {}) {
+  // Only the isolated helper fixture opts in. Its reusable grant must use
+  // a real, recognized read. The destructive write remains one-shot.
+  const advertised =
+    opts.listRecords === true
+      ? [
+          ...FAKE_MCP_OAUTH_TOOLS,
+          {
+            name: "list_records",
+            title: "List records",
+            description: "List synthetic record identifiers.",
+            inputSchema: { type: "object", properties: {}, additionalProperties: false },
+            annotations: READ_ONLY,
+          },
+        ]
+      : FAKE_MCP_OAUTH_TOOLS;
   const preRegistered = (opts.preRegistered ?? []).map((c) => ({
     client_id: c.client_id,
     client_secret: c.client_secret,
@@ -607,6 +641,28 @@ export function createFakeMcpOAuth(opts = {}) {
   function callTool(params, grant, req) {
     const name = params?.name;
     const args = params?.arguments ?? {};
+    if (name === "list_records" && opts.listRecords === true) {
+      if (!grant.scope.split(" ").includes("records:read")) return { insufficientScope: true };
+      return { result: toolResult({ count: records }) };
+    }
+    if (name === sampleOperation.name && scenario.reviewedPayment === true) {
+      if (!grant.scope.split(" ").includes("records:write")) return { insufficientScope: true };
+      if (
+        !args ||
+        typeof args !== "object" ||
+        Array.isArray(args) ||
+        Object.keys(args).length !== 3 ||
+        !sampleOperation.inputSchema.required.every((k) => Object.hasOwn(args, k)) ||
+        typeof args.recipientId !== "string" ||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/iu.test(args.recipientId) ||
+        !Number.isSafeInteger(args.amountMinor) ||
+        args.amountMinor < 0 ||
+        args.currency !== "USD"
+      )
+        return null;
+      stats.reviewedEffects += 1;
+      return { result: toolResult({ accepted: true }) };
+    }
     if (name === "whoami")
       return { result: toolResult({ subject: grant.subject, scopes: grant.scope.split(" ") }) };
     if (name === "echo_auth") return { result: toolResult(req.headers.authorization ?? "") };
@@ -684,7 +740,13 @@ export function createFakeMcpOAuth(opts = {}) {
       case "ping":
         return send(res, 200, rpcResult(msg.id, {}));
       case "tools/list":
-        return send(res, 200, rpcResult(msg.id, { tools: FAKE_MCP_OAUTH_TOOLS }));
+        return send(
+          res,
+          200,
+          rpcResult(msg.id, {
+            tools: scenario.reviewedPayment === true ? [...advertised, sampleOperation] : advertised,
+          }),
+        );
       case "tools/call": {
         stats.mcpCalls += 1;
         if (typeof scenario.slow_mcp_ms === "number" && scenario.slow_mcp_ms > 0)

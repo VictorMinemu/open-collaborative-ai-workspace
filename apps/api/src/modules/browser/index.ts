@@ -1,3 +1,15 @@
+import { lastAttempt } from "../../lib/jobs";
+import { revokeMemberAuthority, runPrivateClose } from "./private-close";
+import { stopPrivateSignIns } from "./private-teardown";
+
+export {
+  changeSignInProfile,
+  createSignInProfile,
+  listSignInProfiles,
+  storeImportedSignIns,
+} from "./profiles";
+export { maxDays as profileMaxDays } from "./sessions";
+
 import type { ActivityStep } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import type { ApiModule, Core } from "../../core";
@@ -44,6 +56,7 @@ export {
   type KeptState,
   keepForSite,
   type LoadedSession,
+  loadedSessionActive,
   loadSessionFor,
   PURGE_AFTER_MS,
   resealSession,
@@ -70,6 +83,7 @@ export interface BrowserModule {
   live(): LiveViewHub | null;
   /** The sign-in expiry and session purge (07.8-21; tests call `runOnce(nowMs)`). */
   sweeper: BrowserSweeper;
+  revokeMemberAuthority(tx: Tx, targetUserId: string): Promise<void>;
   /** 07.8-28 (WINDOWS #287): a bot's (soft) deletion removes every member's sealed session with it, in its transaction. */
   onBotDeleted(tx: Tx, agentId: string): Promise<void>;
 }
@@ -77,6 +91,7 @@ export interface BrowserModule {
 export function createBrowserModule(
   core: Core,
   deps: {
+    mail?: import("../automation").SignInMail;
     events?: Pick<SandboxEventsConsumer, "onEvent"> | null;
     /** sandboxd (null when not configured: watchers see the page's state but no frame). */
     client?: SandboxdClient | null;
@@ -91,18 +106,21 @@ export function createBrowserModule(
   const client = deps.client ?? null;
   // 07.8-21: chat reads the sign-in cards (their link, "Not now") through the bridge, never by importing this module.
   core.chatAgent.registerSignInCards(signInCardsProvider({ core, client }));
+  core.stopPrivateSignIns = (tx, eventId) => stopPrivateSignIns(tx, core, client, eventId);
   const sweeper = createBrowserSweeper(core, client);
   let hub: LiveViewHub | null = null;
   return {
     onBrowserEvent: handler,
     live: () => hub,
     sweeper,
+    revokeMemberAuthority: (tx, id) => revokeMemberAuthority(tx, core, client, id),
     async onBotDeleted(tx, agentId) {
       await purgeBotSessions(tx, core, agentId);
     },
     module: {
       name: "browser",
       register(app) {
+        core.jobs.work("signin.close", (data, ctx) => runPrivateClose(core, client, data, lastAttempt(ctx)));
         const perms = createPermissionService(core);
         const access = createConversationAccess(core);
         hub = registerLiveView(app, {
@@ -114,7 +132,14 @@ export function createBrowserModule(
           ...(deps.activityPhrase ? { activityPhrase: deps.activityPhrase } : {}),
         });
         // 07.8-21: the member's own sessions (Keychain) and the bot page's Browser tab.
-        registerBrowserRoutes(app, { core, perms, access, client });
+        registerBrowserRoutes(app, {
+          core,
+          perms,
+          access,
+          client,
+          hub,
+          ...(deps.mail ? { mail: deps.mail } : {}),
+        });
         sweeper.start();
       },
       async close() {

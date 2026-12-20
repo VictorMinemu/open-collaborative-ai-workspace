@@ -22,12 +22,14 @@
 //
 // Env: OCW_BROWSER_EXECUTABLE (Chromium path), OCW_BROWSER_PROXY (empty = no proxy), OCW_BROWSER_CHROMIUM_SANDBOX
 // (on | off; off is refused under gVisor), OCW_BROWSER_RUNTIME (runsc | runc, from sandboxd; gVisor is also detected).
+
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import { basename, join } from "node:path";
 import { chromium } from "playwright-core";
 import { maskedScreenshot, startScreencast } from "./capture.mjs";
+import { allowPublicOutput, privateStep } from "./private-signin.mjs";
 import { backendIdFromRef, isSensitive, isSensitiveField, serializeSnapshot } from "./redact.mjs";
 import { domainMatch, parseStorageState } from "./site.mjs";
 import { createWorld, replaceWorldScript } from "./world.mjs";
@@ -64,7 +66,16 @@ function writeFrame(type, payload) {
   process.stdout.write(Buffer.concat([header, payload]));
 }
 const sendJson = (msg) => writeFrame(FRAME_JSON, Buffer.from(JSON.stringify(msg), "utf8"));
-const emit = (event, fields = {}) => sendJson({ event, ...fields });
+const emit = (event, fields = {}) => {
+  if (
+    fields.contextId &&
+    event !== "closed" &&
+    event !== "crashed" &&
+    contexts.get(fields.contextId)?.privateOperation
+  )
+    return;
+  sendJson({ event, ...fields });
+};
 const T0 = Date.now();
 /** One structured diagnostic line (see the header): `ev` and every field are fixed names, codes, ids or numbers. */
 const diag = (ev, fields = {}) =>
@@ -223,6 +234,7 @@ const clip = (s, max) => String(s ?? "").slice(0, max);
 function getContext(input) {
   const ctx = contexts.get(input.contextId);
   if (!ctx) fail("no_context", "no such browser context");
+  if (ctx.privateOperation) fail("paused", "Private operation in progress");
   ctx.lastUsed = Date.now();
   return ctx;
 }
@@ -309,11 +321,16 @@ async function onRoute(ctx, route) {
 /** Single-tab policy: a pop-up is never kept. An allowed one is opened in the context's page instead. */
 async function onPopup(ctx, popup) {
   if (popup === ctx.page) return;
+  if (ctx.privateOperation) {
+    ctx.navCount++;
+    await popup.close().catch(() => {});
+    return;
+  }
   await popup.waitForLoadState("domcontentloaded", { timeout: 5_000 }).catch(() => {});
   const url = popup.url();
   await popup.close().catch(() => {});
   const host = hostOf(url);
-  if (host && (!ctx.siteLock || host === ctx.siteLock)) {
+  if (!ctx.privateOperation && host && (!ctx.siteLock || host === ctx.siteLock)) {
     await serialize(ctx, () => ctx.page.goto(url, { timeout: LIMITS.navigationTimeoutMs })).catch(() => {});
   }
 }
@@ -357,6 +374,8 @@ async function contextOpen(input) {
     viewport,
     mode: "small",
     takeover: false,
+    outputEpoch: 0,
+    privateOperation: null,
     allowCrossSite: false,
     opBlocked: null,
     opDownload: null,
@@ -520,12 +539,15 @@ async function contextFrames(input) {
 }
 
 async function startFrames(ctx) {
+  const epoch = ctx.outputEpoch;
+  if (!allowPublicOutput(ctx, epoch)) fail("paused", "Private operation in progress");
   const size = ctx.mode === "phone" ? ctx.viewport : ctx.mode === "expanded" ? LIMITS.expanded : LIMITS.small;
   let lastSize = "";
   ctx.frames = await startScreencast(
     ctx.cdp,
     { maxWidth: size.width, maxHeight: size.height, quality: LIMITS.jpegQuality, fps: LIMITS.fps },
     (jpeg, dims) => {
+      if (!allowPublicOutput(ctx, epoch)) return;
       const key = `${dims.width}x${dims.height}`;
       if (key !== lastSize) {
         lastSize = key;
@@ -1063,6 +1085,11 @@ async function contextDownload(input) {
 // ---------------------------------------------------------------- download capture
 
 async function onDownload(ctx, download) {
+  if (ctx.privateOperation) {
+    ctx.navCount++;
+    await download.cancel().catch(() => {});
+    return;
+  }
   // A download answers its navigation request without committing a document.
   ctx.pendingNav.clear();
   ctx.pendingDownloads += 1;
@@ -1102,7 +1129,20 @@ async function info() {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+async function contextPrivate(input) {
+  const ctx = contexts.get(input.contextId);
+  if (!ctx) fail("no_context", "No active browser");
+  return serialize(ctx, async () => {
+    try {
+      return await privateStep(ctx, input, () => stopFrames(ctx));
+    } catch {
+      fail("paused", "Private operation unavailable");
+    }
+  });
+}
+
 const OPS = {
+  contextPrivate,
   info,
   contextOpen,
   contextNavigate,
@@ -1138,7 +1178,7 @@ async function handle(line) {
     return;
   }
   // Every op but the live input (one per keystroke batch) is logged by name, outcome and duration, never its input.
-  const logged = msg.op !== "contextInput";
+  const logged = msg.op !== "contextInput" && msg.op !== "contextPrivate";
   const ctxId = typeof msg.contextId === "string" && UUID.test(msg.contextId) ? msg.contextId : undefined;
   const started = Date.now();
   if (logged) diag("op_start", { op: msg.op, ctx: ctxId });
@@ -1154,6 +1194,13 @@ async function handle(line) {
         );
       }),
     ]);
+    if (
+      ctxId &&
+      msg.op !== "contextPrivate" &&
+      msg.op !== "contextClose" &&
+      contexts.get(ctxId)?.privateOperation
+    )
+      fail("paused", "Private operation in progress");
     sendJson({ id, ok: true, result });
   } catch (err) {
     if (err instanceof OpError) {

@@ -5,12 +5,20 @@ import {
   AgentWorkSessionEvent,
   ApprovalDetail,
   type BotWorkZoneProfileInput,
+  WORK_SESSION_GRAINS as G,
   WorkSessionDetail,
 } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "../../testing";
 import { eventually, type FakeDevice } from "../../testing-device";
+import { grantSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
@@ -94,6 +102,7 @@ async function deliveredFor(messageId: string): Promise<Json> {
 /** Sam writes `body` in `conversationId` (today's usage cleared first) and gets Nova's delivered turn. */
 async function turnIn(conversationId: string, body = `please ${randomUUID().slice(0, 8)}`): Promise<Json> {
   await su.query("delete from app.agent_usage_daily");
+  await finishFixtureTurns(stack, su, conversationId);
   const msg = await ok(sam.request("POST", `/api/v1/conversations/${conversationId}/messages`, { body }));
   return deliveredFor(msg.id as string);
 }
@@ -418,6 +427,7 @@ describe("a Work Zone session started from an agent chat reports back into that 
   it("with a profile Nova starts it from C1: card top-level in C1, the wake delivered in C1 as dm, the origin read as the DM's", async () => {
     await createBotProfile(sam, novaId, novaProfile());
     await grantBotConsent(sam, deviceId, novaId, { allowFullAccess: false });
+    await grantSessionActions(victor, { agentId: novaId }, [G.VIEW, G.PROMPT]);
 
     const ev = await turnIn(c1, "run the notes tests in a session");
     expect(ev.turn.tools).toContain("ocw_work_session_start");

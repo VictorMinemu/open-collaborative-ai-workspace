@@ -36,6 +36,7 @@ import { api, isApiError } from "./api";
 import { applyMessage, badgeRowOf, markConversationRead, useReadHold } from "./chat-queries";
 import { queryKeys, useMe } from "./queries";
 import { useTopic } from "./realtime";
+import { refreshAfterReplay } from "./replay-refresh";
 
 /**
  * The Agent section's query layer (07.23, D-01, D-02, D-05; UI-SPEC § Routes, § 4, § 5). Every shape comes from
@@ -521,7 +522,16 @@ export function useAgentChatsLive({ enabled = true }: { enabled?: boolean } = {}
   const qc = useQueryClient();
   const me = useMe({ enabled: false });
   const userId = enabled ? (me.data?.user.id ?? null) : null;
-  useTopic(userId ? topic("user", userId) : null, (frame) => onAgentChatFrame(qc, frame));
+  useTopic(
+    userId ? topic("user", userId) : null,
+    (frame) => onAgentChatFrame(qc, frame),
+    undefined,
+    () => refreshPersonalAgents(qc),
+  );
+}
+
+function refreshPersonalAgents(qc: QueryClient) {
+  refreshAfterReplay(qc, { queryKey: agentKeys.personal, exact: true });
 }
 
 /** `useAgentChatsLive`'s frame handler (exported for its test). */
@@ -530,6 +540,15 @@ export function onAgentChatFrame(
   frame: { op: string; type?: string; data?: unknown },
 ): void {
   if (frame.op !== "ev") return;
+  // The nav may have loaded an empty roster before another window created the
+  // first personal agent. Only the owner's list can supply its DM and counts.
+  if (frame.type === EventTypes.agentCreated) {
+    const data = frame.data;
+    if (data && typeof data === "object" && "scope" in data && data.scope === "personal") {
+      refreshPersonalAgents(qc);
+    }
+    return;
+  }
   if (frame.type === EventTypes.agentChatUpdated) {
     const ev = frame.data as AgentChatUpdatedEvent;
     // A read in flight began before this change: restart it rather than keep its older answer.

@@ -1,21 +1,53 @@
+import type { WorkSession } from "@ocw/contracts";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { PresenceStack, workPresenceLabel } from "@/components/presence/presence-stack";
+import { queryKeys } from "@/lib/queries";
+import { changeWorkSessionFollow, workSignal } from "@/lib/use-work-live";
+import { currentCheckoutViewer, wzKeys } from "@/lib/workzone-queries";
+import { retainComposerDraft } from "./composer";
 import {
   accessLostCopy,
+  canAnswerApproval,
+  isCheckoutSession,
   leftProjectLine,
   PanelTabs,
   panelTabsOf,
+  queueWithRights,
+  restoreSessionPanel,
   SessionAccountChip,
   SessionBackLink,
+  SessionContext,
   sessionAccountLabel,
   sessionAccountTooltip,
   sessionBackLink,
+  sessionProject,
 } from "./session-view";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: () => undefined }) }));
 
+it("keeps unsent text while checking permissions and drops it on a confirmed loss", () => {
+  const text = "Draft a release note";
+  expect(retainComposerDraft(text, true, false, false)).toBe(true);
+  expect(retainComposerDraft(text, false, true, false)).toBe(true);
+  expect(retainComposerDraft(text, false, false, true)).toBe(false);
+  expect(retainComposerDraft("/model", false, false, true)).toBe(true);
+  expect(retainComposerDraft("/model", false, false, false)).toBe(false);
+});
+
 /** The session view's words for a lost session and for a creator who left the project (07.9-10, R7, D-12). */
+it("offers a decision only with the current viewer grain and the exact pending request", () => {
+  const pending = { workSessionId: "session", status: "pending" as const, canDecide: true };
+  expect(canAnswerApproval("session", pending, true)).toBe(true);
+  expect(canAnswerApproval("session", pending, false)).toBe(false);
+  expect(canAnswerApproval("other", pending, true)).toBe(false);
+  expect(canAnswerApproval("session", { ...pending, status: "approved" }, true)).toBe(false);
+  expect(canAnswerApproval("session", { ...pending, canDecide: false }, true)).toBe(false);
+  expect(canAnswerApproval("session", { workSessionId: "session", status: "pending" }, true)).toBe(false);
+});
+
 describe("session view words", () => {
   it("says why the session went away, with today's words for every cause but visibility (R7)", () => {
     expect(accessLostCopy("visibility", "Ana Ruiz")).toEqual({
@@ -159,15 +191,140 @@ describe("session account", () => {
   });
 });
 
+describe("session header execution context", () => {
+  const effective = {
+    model: "active-model",
+    permissionMode: "plan",
+    effort: null,
+    contextWindow: null,
+    fastMode: null,
+    fastModeState: null,
+    fastModeReason: null,
+    serviceTier: null,
+    at: "2026-01-01T00:00:00Z",
+  };
+  const base = {
+    id: "session",
+    projectId: "repo",
+    projectName: "repo-name",
+    deviceName: "studio",
+    deviceOnline: true,
+    runtime: "claude-code",
+    status: "idle",
+    branch: "approved-branch",
+    permissionMode: "default",
+    settings: { effective, requested: { model: "next-model", permissionMode: "default" }, pending: true },
+  } as const;
+  const render = (session: Parameters<typeof SessionContext>[0]["session"], view = true) =>
+    renderToStaticMarkup(createElement(SessionContext, { session, canViewChanges: view }));
+
+  it("separates pending changes from the current report and ignores a stale request", () => {
+    const html = render(base);
+    expect(html).toContain("Claude Code");
+    expect(html).toContain("active-model");
+    expect(html).toContain("Plan only");
+    expect(html).toContain("Pending");
+    expect(html).toContain("next-model");
+    expect(html).toContain("Ask first");
+    expect(html).toContain("approved-branch");
+    const stable = render({ ...base, settings: { ...base.settings, pending: false } });
+    expect(stable).not.toContain("next-model");
+    expect(stable).not.toContain("Pending");
+  });
+
+  it("never claims the requested model is running before a device report", () => {
+    const html = render({ ...base, settings: { ...base.settings, pending: false, effective: null } });
+    expect(html).toContain("Model unknown");
+    expect(html).not.toContain("next-model");
+    expect(html).toContain("Ask first");
+  });
+
+  it("renders the current device with an offline indication even after the host reconnects", () => {
+    expect(render(base)).toContain('aria-label="Online"');
+    const html = render({
+      ...base,
+      status: "host_offline",
+      offlineSince: effective.at,
+      deviceName: "replacement",
+    });
+    expect(html).toContain("replacement");
+    expect(html).not.toContain("studio");
+    expect(html).toContain('aria-label="Offline"');
+    expect(render({ ...base, deviceOnline: false })).toContain('aria-label="Offline"');
+  });
+
+  it("withholds branch text and its tooltip for a missing read, a private folder or a scratch session", () => {
+    expect(render(base, false)).not.toContain("approved-branch");
+    expect(render({ ...base, id: base.projectId })).not.toContain("approved-branch");
+    expect(render({ ...base, scratch: { expiresAt: effective.at, deviceName: "studio" } })).not.toContain(
+      "approved-branch",
+    );
+  });
+
+  it("names a visible team and never falls back to a hidden project title or link", () => {
+    const teamProject = { id: "team", name: "shared-team" };
+    expect(sessionProject({ ...base, teamProject })).toEqual({
+      name: "shared-team",
+      href: "/work-zone/projects/team",
+    });
+    expect(sessionProject({ ...base, teamProject, teamProjectHidden: true })).toEqual({
+      name: "Project unavailable",
+      href: null,
+    });
+    expect(sessionProject({ ...base, id: base.projectId })).toEqual({ name: "Private folder", href: null });
+    expect(sessionProject(base)).toEqual({ name: base.projectName, href: null });
+  });
+});
+
 /** 07.13-16 (D-15): the Browser tab beside Queue and Changes, only while the session's browser is available. */
 describe("session panel tabs", () => {
+  it("validates remembered panels against the current reader and never restores a browser", () => {
+    const allowed = panelTabsOf({ status: "available", live: true }, true);
+    expect(restoreSessionPanel("queue", allowed)).toBe("queue");
+    expect(restoreSessionPanel("changes", allowed)).toBe("changes");
+    expect(restoreSessionPanel("changes", panelTabsOf(undefined))).toBeNull();
+    for (const value of ["browser", "Browser", "unknown", "__proto__", "[]", "", null])
+      expect(restoreSessionPanel(value, allowed)).toBeNull();
+  });
+
+  it("keeps the session usable when a storage read is refused", () => {
+    const blocked = () => {
+      throw new Error("Storage unavailable");
+    };
+    expect(restoreSessionPanel(blocked, ["queue"])).toBeNull();
+  });
+
   const tabs = (browser: Parameters<typeof panelTabsOf>[0]) =>
     renderToStaticMarkup(
-      createElement(PanelTabs, { tab: "queue", onTab: () => undefined, queued: 0, changesCount: 0, browser }),
+      createElement(PanelTabs, {
+        tab: "queue",
+        onTab: () => undefined,
+        queued: 0,
+        changesCount: 0,
+        browser,
+        showChanges: true,
+      }),
     );
 
+  it.each([false, undefined])("hides changes and its count when the grant is %s", (showChanges) => {
+    const html = renderToStaticMarkup(
+      createElement(PanelTabs, {
+        tab: "queue",
+        onTab: () => undefined,
+        queued: 1,
+        changesCount: 732,
+        browser: { status: "available", live: false },
+        ...(showChanges === undefined ? {} : { showChanges }),
+      }),
+    );
+    expect(html).toContain("tab-queue");
+    expect(html).toContain("tab-browser");
+    expect(html).not.toContain("tab-changes");
+    expect(html).not.toContain("732");
+  });
+
   it("lists Browser when the browser is available, live or not", () => {
-    expect(panelTabsOf({ status: "available", live: false })).toEqual(["queue", "changes", "browser"]);
+    expect(panelTabsOf({ status: "available", live: false }, true)).toEqual(["queue", "changes", "browser"]);
     const html = tabs({ status: "available", live: true });
     expect(html).toContain('data-testid="tab-browser"');
     expect(html).toContain("Browser");
@@ -176,17 +333,180 @@ describe("session panel tabs", () => {
 
   it("leaves Browser out when it is off, needs an update, or an older API sends nothing", () => {
     for (const status of ["off_policy", "off_device", "update_device"] as const) {
-      expect(panelTabsOf({ status, live: false })).toEqual(["queue", "changes"]);
+      expect(panelTabsOf({ status, live: false }, true)).toEqual(["queue", "changes"]);
       expect(tabs({ status, live: false })).not.toContain("tab-browser");
     }
-    expect(panelTabsOf(undefined)).toEqual(["queue", "changes"]);
+    expect(panelTabsOf(undefined, true)).toEqual(["queue", "changes"]);
     expect(tabs(undefined)).not.toContain("Browser");
   });
 
   it("every tab is a keyboard-reachable button at least 44 px tall (the phone sheet's touch rule)", () => {
     const html = tabs({ status: "available", live: false });
-    expect(html.match(/<button type="button" role="tab"/g)).toHaveLength(3);
-    expect(html.match(/ h-12 /g)?.length).toBe(3);
-    expect(html).not.toContain('tabindex="-1"');
+    expect(html.match(/<button [^>]*role="tab"/g)).toHaveLength(3);
+    expect(html.match(/ min-h-11 /g)).toHaveLength(3);
+    expect(html.match(/<button [^>]*aria-selected="true"/g)).toHaveLength(1);
+  });
+});
+
+describe("delayed checkout in an existing session", () => {
+  const live = {
+    id: "first",
+    status: "provisioning",
+    createdBy: "owner",
+    deviceOnline: true,
+    worktree: false,
+  } as const;
+  const options = {
+    viewerId: "owner",
+    detailId: "first",
+    canPrompt: true,
+    leftProject: false,
+    privateFolder: false,
+  };
+  it("anchors a delayed decision to the live session and the same viewer after reload", () => {
+    expect(isCheckoutSession(live, options)).toBe(true);
+    expect(isCheckoutSession(live, { ...options, detailId: "next" })).toBe(false);
+    expect(isCheckoutSession(live, { ...options, viewerId: null })).toBe(false);
+    expect(isCheckoutSession(live, { ...options, viewerId: "other" })).toBe(false);
+    expect(isCheckoutSession({ ...live, createdBy: "other" }, options)).toBe(false);
+  });
+  it("immediately retires the action on revocation, disconnection or completion", () => {
+    expect(isCheckoutSession(live, { ...options, canPrompt: false })).toBe(false);
+    expect(isCheckoutSession(live, { ...options, leftProject: true })).toBe(false);
+    expect(isCheckoutSession(live, { ...options, privateFolder: true })).toBe(false);
+    expect(isCheckoutSession({ ...live, deviceOnline: false }, options)).toBe(false);
+    expect(isCheckoutSession({ ...live, status: "idle" }, options)).toBe(false);
+    expect(isCheckoutSession({ ...live, worktree: true }, options)).toBe(false);
+  });
+});
+
+it("suppresses the old row grants until both views agree after reconnect", () => {
+  const actions = {
+    p: { edit: true, cancel: false, reorder: false, priority: false, runNext: false, steer: false },
+  };
+  const session = { id: "s", queueRevision: 6 } as WorkSession;
+  const state = {
+    session,
+    promptActions: actions,
+    events: [],
+    approvals: [],
+    prompts: [],
+    lastSeq: 5,
+    changes: null,
+    streaming: {},
+  };
+  const detail = { session, promptActions: actions };
+  expect(queueWithRights(state, detail, true)).toBe(state);
+  expect(queueWithRights(state, detail, false).promptActions).toBeUndefined();
+  expect(queueWithRights(state, { session }, true).promptActions).toBeUndefined();
+  expect(
+    queueWithRights(state, { ...detail, session: { ...session, id: "other" } }, true).promptActions,
+  ).toBeUndefined();
+  expect(
+    queueWithRights(state, { ...detail, session: { ...session, queueRevision: 7 } }, true).promptActions,
+  ).toBeUndefined();
+  expect(queueWithRights({ ...state, queueReadThrough: 6 }, detail, true).promptActions).toBeUndefined();
+  const revoked = { ...detail, promptActions: { p: { ...actions.p, edit: false } } };
+  expect(queueWithRights(state, revoked, true).promptActions?.p?.edit).toBeFalsy();
+});
+
+describe("Work Zone presence header", () => {
+  it("follow survives refresh and an old response cannot restore it", async () => {
+    const id = "0199f1c2-7a4b-7c3d-9e8f-123456789abc";
+    const identity = { organization: { id: "tenant" }, user: { id: "reader" }, sessionId: "login" };
+    const qc = new QueryClient();
+    qc.setQueryData(queryKeys.me, identity);
+    const viewer = currentCheckoutViewer(qc)!;
+    const controller = new AbortController();
+    let following = false;
+    const read = () => ({ session: { id, deviceOnline: false }, viewerCan: [], following });
+    const key = wzKeys.session(id);
+    qc.setQueryData(key, read());
+    const observer = new QueryObserver(qc, {
+      queryKey: key,
+      queryFn: async () => read(),
+      staleTime: Infinity,
+    });
+    const stop = observer.subscribe(() => {});
+    const late = Promise.withResolvers<Response>();
+    const requests: string[] = [];
+    const fetch = vi.fn(async (path: string, opts: RequestInit) => {
+      expect(path.endsWith(`/api/v1/work-sessions/${id}/follow`)).toBe(true);
+      expect(opts.body).toBeUndefined();
+      requests.push(opts.method!);
+      if (requests.length === 3) return late.promise;
+      following = opts.method === "PUT";
+      return Response.json({ sessionId: id, following });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const change = (enabled: boolean) => changeWorkSessionFollow(qc, viewer, id, enabled, controller.signal);
+    try {
+      expect(await change(true)).toBe("saved");
+      expect(observer.getCurrentResult().data?.following).toBe(true);
+      await observer.refetch();
+      expect(observer.getCurrentResult().data?.following).toBe(true);
+      expect(await change(false)).toBe("saved");
+      expect(observer.getCurrentResult().data?.following).toBe(false);
+      const pending = change(true);
+      await vi.waitFor(() => expect(requests).toEqual(["PUT", "DELETE", "PUT"]));
+      // Another tab unfollowed while the first tab's success receipt was in flight.
+      await observer.refetch();
+      late.resolve(Response.json({ sessionId: id, following: true }));
+      expect(await pending).toBe("conflict");
+      expect(observer.getCurrentResult().data?.following).toBe(false);
+      for (const value of [
+        { ...identity, sessionId: "other" },
+        { ...identity, user: { id: "peer" } },
+        { ...identity, organization: { id: "elsewhere" } },
+      ]) {
+        qc.setQueryData(queryKeys.me, value);
+        expect(await change(true)).toBe("discarded");
+      }
+      qc.setQueryData(queryKeys.me, identity);
+      controller.abort();
+      expect(await change(true)).toBe("discarded");
+      expect(requests).toHaveLength(3);
+    } finally {
+      stop();
+      qc.clear();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("exposes five localized states, keeping passive readers and chat distinct", () => {
+    const person = { userId: "reader", state: "online" as const, name: "Reader", avatarUrl: null };
+    const render = (label?: string, away = false) =>
+      renderToStaticMarkup(
+        createElement(PresenceStack, { people: [{ ...person, state: away ? "away" : "online", label }] }),
+      );
+    for (const [state, label, translated] of [
+      ["controlling", "Controlling", "Al mando"],
+      ["viewing_diff", "Viewing diff", "Viendo cambios"],
+      ["typing", "Typing", "Escribiendo"],
+      ["following", "Following", "Siguiendo"],
+      ["away", "Away", "Ausente"],
+    ] as const) {
+      const member = state === "away" ? { ...person, state } : { ...person, activity: state };
+      expect(workPresenceLabel(member, "en")).toBe(label);
+      expect(workPresenceLabel(member, "es-CO")).toBe(translated);
+      const markup = render(label, state === "away");
+      expect(markup).toContain(`aria-label="${label}"`);
+      expect(markup).toContain(`title="Reader · ${label}"`);
+    }
+    expect(workPresenceLabel(person, "en")).toBe("Active");
+    const chat = render();
+    expect(chat).toContain('aria-label="1 here now"');
+    expect(chat).toContain('aria-label="Active"');
+    expect(chat).not.toContain("Following");
+    expect(render(undefined, true)).toContain('aria-label="Away"');
+  });
+
+  it("never reports work from a blurred, read-only or disconnected composer", () => {
+    const ready = { connected: true, focused: true, typing: true, canType: true, viewingDiff: false };
+    expect(workSignal(ready)).toBe("typing");
+    expect(workSignal({ ...ready, focused: false })).toBe("away");
+    expect(workSignal({ ...ready, canType: false })).toBe("passive");
+    expect(workSignal({ ...ready, viewingDiff: true })).toBe("viewing_diff");
+    expect(workSignal({ ...ready, connected: false })).toBeNull();
   });
 });

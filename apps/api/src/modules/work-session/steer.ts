@@ -1,13 +1,23 @@
-import { STEER_REFUSAL_TEXT, type SteerRefusal, steerSupported, WorkPrompt } from "@ocw/contracts";
+import { randomUUID } from "node:crypto";
+import {
+  CancelPromptRequest,
+  STEER_REFUSAL_TEXT,
+  type SteerRefusal,
+  steerSupported,
+  WorkPrompt,
+} from "@ocw/contracts";
 import { devices, type Tx, workPrompts } from "@ocw/db";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
-import { conflict, notFound } from "../../lib/errors";
+import { badRequest, conflict, notFound } from "../../lib/errors";
 import { attachmentRowsForWorkPrompt } from "../artifact";
 import type { AuditService } from "../audit";
 import type { DeviceHub } from "../device";
+import { excludedPromptOrigin } from "./growth-feedback";
+import { attempt, lockPromptOperation, promptOperation, recordPromptOperation } from "./prompt-identity";
+import { publishQueue, refreshRequired, stale } from "./queue-order";
 import type { SessionRow, WorkSessionService } from "./service";
 import { IN_FLIGHT } from "./states";
 
@@ -17,8 +27,8 @@ import { IN_FLIGHT } from "./states";
  * goes out at once as a `prompt` command with `delivery: "steer"`, and the device joins it to that turn (confirmed by
  * `prompt.steered`, stored only by `WorkSessionService.joinSteer`) or runs it as the next turn when it cannot.
  *
- * Who decides: `work_session.prompt` on the session, the queue's own rule (whoever may prompt the session may edit,
- * reorder, remove or steer its queued prompts), under the session lock. The prompt itself is decided as its own turn
+ * The controller needs PROMPT and STEER under the lock. Independently the queued author's
+ * instruction is decided as its own turn
  * would be (`WorkSessionService.authorTurn`: its author's live access and cap, a bot's layer and taint), so a steer never
  * runs above what the arbiter would have let it run at. A refusal answers 409 with one fixed sentence and writes
  * nothing: the prompt stays queued and is decided again at its own turn exactly as before.
@@ -29,7 +39,12 @@ const PromptParams = z.object({ id: z.uuid(), pid: z.uuid() });
 export interface SteerRouteDeps {
   svc: WorkSessionService;
   hub: Pick<DeviceHub, "enqueue">;
-  lockedFor(req: FastifyRequest, tx: Tx, id: string, permission: "work_session.prompt"): Promise<SessionRow>;
+  lockedFor(
+    req: FastifyRequest,
+    tx: Tx,
+    id: string,
+    permission: readonly ["work_session.prompt", "work_session.steer"],
+  ): Promise<SessionRow>;
 }
 
 /** D-01: `POST /work-sessions/:id/prompts/:pid/steer` → 200 with the steered prompt; 409 `SteerRefusal` otherwise. */
@@ -42,8 +57,41 @@ export function registerSteerRoutes(app: App, core: Core, deps: SteerRouteDeps):
     { ...user, schema: { tags, params: PromptParams, response: { 200: WorkPrompt } } },
     async (req) =>
       core.db.withTenant(tenant(req), async (tx) => {
-        const s = await lockedFor(req, tx, req.params.id, "work_session.prompt");
-        return steerQueuedPrompt(tx, { svc, hub, audit: core.audit }, s, req.params.pid, authOf(req).userId);
+        const parsed = CancelPromptRequest.partial().safeParse(req.body === undefined ? {} : req.body);
+        if (!parsed.success) throw badRequest("Supply the operation ID and both versions.");
+        const { operationId, expectedVersion, expectedQueueRevision } = parsed.data;
+        if (operationId) await lockPromptOperation(tx, operationId);
+        const s = await lockedFor(req, tx, req.params.id, ["work_session.prompt", "work_session.steer"]);
+        const actor = authOf(req);
+        const id = req.params.pid.toLowerCase();
+        const key =
+          operationId && expectedVersion && expectedQueueRevision
+            ? await promptOperation(tx, core, actor, {
+                verb: "steer",
+                targetId: id,
+                operationId,
+                payload: { sessionId: s.id, expectedVersion, expectedQueueRevision },
+              })
+            : undefined;
+        if (key?.prior) {
+          if (key.prior.workSessionId !== s.id || key.prior.promptId !== id)
+            throw notFound("Prompt not found");
+          const row = (await svc.prompts(tx, s.id)).find((p) => p.id === id);
+          if (!row) throw notFound("Prompt not found");
+          return row;
+        }
+        const prompt = await steerQueuedPrompt(
+          tx,
+          { svc, hub, audit: core.audit },
+          s,
+          id,
+          actor.userId,
+          undefined,
+          parsed.data,
+        );
+        if (!key) throw refreshRequired();
+        await recordPromptOperation(tx, key.operation, s.id, prompt.id);
+        return prompt;
       }),
   );
 }
@@ -51,10 +99,64 @@ export function registerSteerRoutes(app: App, core: Core, deps: SteerRouteDeps):
 export interface SteerDeps {
   svc: Pick<
     WorkSessionService,
-    "authorTurn" | "ensureAccount" | "reopen" | "emitPrompt" | "emitSession" | "prompts"
+    | "controlTargets"
+    | "promptAuthority"
+    | "controllerAllowed"
+    | "authorTurn"
+    | "folderFields"
+    | "ensureAccount"
+    | "reopen"
+    | "emitPrompt"
+    | "emitSession"
+    | "prompts"
   >;
   hub: Pick<DeviceHub, "enqueue">;
   audit: AuditService;
+}
+
+export interface ExpectedTurn {
+  expectedActivePromptId: string;
+  expectedAttemptId: string;
+  expectedQueueRevision: number;
+}
+
+/** The session lock serializes admission, account replacement and completion.
+ * A retry with an existing receipt returns before examining a successor. */
+export async function expectedTurn(tx: Tx, s: SessionRow, target: ExpectedTurn) {
+  if (
+    s.queueRevision !== target.expectedQueueRevision ||
+    (s.status !== "running" && s.status !== "waiting_approval")
+  )
+    throw conflict("The running turn or queue changed.", "turn_changed");
+  const [into] = await tx
+    .select()
+    .from(workPrompts)
+    .where(
+      and(
+        eq(workPrompts.organizationId, s.organizationId),
+        eq(workPrompts.workSessionId, s.id),
+        eq(workPrompts.id, target.expectedActivePromptId),
+        eq(workPrompts.status, "running"),
+        isNull(workPrompts.steeredInto),
+      ),
+    )
+    .for("update");
+  if (
+    !into?.permissionMode ||
+    !into.executionGrant ||
+    into.executionGrant.deviceId !== s.deviceId ||
+    attempt(into) !== target.expectedAttemptId.toLowerCase()
+  )
+    throw conflict("The running turn changed.", "turn_changed");
+  return into;
+}
+
+export async function runtimeSteers(tx: Tx, s: SessionRow) {
+  const [device] = await tx
+    .select({ runtimeInfo: devices.runtimeInfo })
+    .from(devices)
+    .where(and(eq(devices.organizationId, s.organizationId), eq(devices.id, s.deviceId)));
+  return steerSupported(device?.runtimeInfo, s.runtime);
 }
 
 const refuse = (code: SteerRefusal) => conflict(STEER_REFUSAL_TEXT[code], code);
@@ -74,7 +176,10 @@ export async function steerQueuedPrompt(
   s: SessionRow,
   promptId: string,
   actorUserId: string,
+  direct?: ExpectedTurn,
+  queueKey?: Partial<z.infer<typeof CancelPromptRequest>>,
 ): Promise<WorkPrompt> {
+  const folder = await deps.svc.folderFields(tx, s, actorUserId);
   const [p] = await tx
     .select()
     .from(workPrompts)
@@ -83,13 +188,13 @@ export async function steerQueuedPrompt(
   if (p.status !== "queued") throw refuse("prompt_not_queued");
   // D-01: a bot's prompt waits for its own turn in this phase (bots steering their sessions is deferred). A prompt a
   // person started from a bot's proposal is that person's.
+  if (s.folderPreparationId && p.authorUserId !== s.createdBy) throw refuse("author_not_allowed");
   if (p.authorAgentId !== null) throw refuse("bot_prompt");
-  // D-08: files (images included) go with a turn of their own; a steer carries text only.
-  if ((await attachmentRowsForWorkPrompt(tx, p.id)).length > 0) throw refuse("has_files");
-  const [into] =
-    s.status === "running" || s.status === "waiting_approval"
+  const [into] = direct
+    ? [await expectedTurn(tx, s, direct)]
+    : s.status === "running" || s.status === "waiting_approval"
       ? await tx
-          .select({ id: workPrompts.id })
+          .select()
           .from(workPrompts)
           .where(
             and(
@@ -102,35 +207,73 @@ export async function steerQueuedPrompt(
           .limit(1)
       : [];
   if (!into) throw refuse("not_running");
-  // D-02: an older daemon never gets a steer; the capability is the one its stored runtime entry announces.
-  const [device] = await tx
-    .select({ runtimeInfo: devices.runtimeInfo })
-    .from(devices)
-    .where(eq(devices.id, s.deviceId));
-  if (!steerSupported(device?.runtimeInfo, s.runtime)) throw refuse("steer_unsupported");
-  // The arbiter's own per-author decision, with no write: the prompt is decided again at its own turn.
-  const decided = await deps.svc.authorTurn(tx, s, p);
-  if (!decided.ok) throw refuse("author_not_allowed");
+  // D-02: an older daemon never receives a control it cannot bind to a turn.
+  if (!(await runtimeSteers(tx, s)) || !deps.svc.controlTargets(s.deviceId))
+    throw refuse("steer_unsupported");
+  if (!direct) {
+    if (!queueKey?.operationId || !queueKey.expectedVersion || !queueKey.expectedQueueRevision)
+      throw refreshRequired();
+    if (queueKey.expectedVersion !== p.version || queueKey.expectedQueueRevision !== s.queueRevision)
+      throw stale(s, p);
+  }
+  if (
+    !into.permissionMode ||
+    !into.executionGrant ||
+    !(await deps.svc.controllerAllowed(tx, s, actorUserId, "work_session.steer", into.permissionMode)) ||
+    !(await deps.svc.authorTurn(tx, s, p, into.permissionMode, direct ? p.id : undefined)).ok ||
+    !(await deps.svc.authorTurn(tx, s, into, into.permissionMode)).ok
+  )
+    throw refuse("author_not_allowed");
+  // Only after all three decisions may we examine private attachments or account state.
+  if (p.hostFileRefs || (await attachmentRowsForWorkPrompt(tx, p.id)).length > 0) throw refuse("has_files");
   // Review WR-06: the arbiter's account check too. A steer rides the turn's own account, so the session must still be
   // able to serve on it: one the arbiter would replace (removed, disabled, needing a sign-in, cooling) or could not
   // serve at all is refused, and the refusal rolls back whatever the check wrote (the switch happens at the next turn).
   const accountBefore = s.poolAccountId;
   const account = await deps.svc.ensureAccount(tx, s);
   if (!account.ok || s.poolAccountId !== accountBefore) throw refuse("account_unavailable");
+  // Joining cannot lower the active turn. Recheck the original author after account work and
+  // refuse the steer if the exact running mode is unavailable (including a non-contiguous cap).
+  const decided = await deps.svc.authorTurn(tx, s, p, into.permissionMode, direct ? p.id : undefined);
+  if (!decided.ok) throw refuse("author_not_allowed");
   const mode = decided.mode;
   const [steered] = await tx
     .update(workPrompts)
-    .set({ status: "dispatched", dispatchedAt: sql`now()`, permissionMode: mode, steeredInto: into.id })
+    .set({
+      ...excludedPromptOrigin,
+      status: "dispatched",
+      runNext: false,
+      dispatchedAt: sql`now()`,
+      permissionMode: mode,
+      steeredInto: into.id,
+    })
     .where(and(eq(workPrompts.id, p.id), eq(workPrompts.status, "queued")))
     .returning();
   if (!steered) throw refuse("prompt_not_queued");
   // ADR-0049 § 4: a prompt's first dispatch reopens a settled session, a steer included.
   if (p.permissionMode === null) await deps.svc.reopen(tx, s);
+  const commandId = randomUUID();
   await deps.hub.enqueue(tx, {
+    id: commandId,
     deviceId: s.deviceId,
     workSessionId: s.id,
     kind: "prompt",
-    payload: { promptId: p.id, text: p.body, permissionMode: mode, delivery: "steer" },
+    payload: {
+      ...folder,
+      promptId: p.id,
+      text: p.body,
+      permissionMode: mode,
+      delivery: "steer",
+      controlTarget: { promptId: into.id, attemptId: into.executionGrant.id },
+      // Stage a runtime receipt ID for an own turn. No ledger reservation on a join.
+      ...(into.executionGrant.precision
+        ? { executionGrant: { id: commandId, model: into.executionGrant.model } }
+        : {}),
+      promptAuthority: await deps.svc.promptAuthority(tx, s, steered, into.executionGrant, {
+        into: into.id,
+        controller: actorUserId,
+      }),
+    },
   });
   await deps.audit.record(tx, {
     action: "work_prompt.steered",
@@ -150,7 +293,7 @@ export async function steerQueuedPrompt(
       ...(mode === "fullAccess" ? { fullAccess: true } : {}),
     },
   });
-  await deps.svc.emitPrompt(tx, steered);
+  await publishQueue(tx, deps.svc, s, [steered]);
   await deps.svc.emitSession(tx, s.id);
   const dto = (await deps.svc.prompts(tx, s.id)).find((w) => w.id === p.id);
   if (!dto) throw notFound("Prompt not found");

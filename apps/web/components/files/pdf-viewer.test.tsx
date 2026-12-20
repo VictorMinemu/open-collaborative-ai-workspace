@@ -69,6 +69,7 @@ interface FakeWorld {
         currentPageNumber: number;
         pagesCount: number;
         scaleWrites: string[];
+        update(): void;
         setDocument: ReturnType<typeof vi.fn>;
       }
     | undefined;
@@ -173,6 +174,7 @@ function fakeWorld(): FakeWorld {
       }
       currentPageNumber = 1;
       currentScale = 1;
+      update = vi.fn();
       setDocument = vi.fn();
       constructor(options: unknown) {
         record("PDFViewer", options);
@@ -423,6 +425,33 @@ describe("PdfViewer", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("keeps the visible page when zoom follows a jump before the next scroll frame", async () => {
+    const world = fakeWorld();
+    const runtime = createPdfRuntime(world.libs, fakeElements());
+    const viewer = world.viewerInstance;
+    if (!viewer) throw new Error("not wired");
+    viewer.pagesCount = 12;
+
+    // pdf.js records the visible position on the next scroll frame and reuses it on scale changes.
+    let anchor = viewer.currentPageNumber;
+    viewer.update = () => {
+      anchor = viewer.currentPageNumber;
+    };
+    Object.defineProperty(viewer, "currentScaleValue", {
+      set() {
+        viewer.currentPageNumber = anchor;
+      },
+    });
+
+    runtime.goToPage(3);
+    runtime.setZoom(125);
+    expect(runtime.currentPage()).toBe(3);
+    runtime.goToPage(5);
+    runtime.setZoom("page-width");
+    expect(runtime.currentPage()).toBe(5);
+    await runtime.destroy();
   });
 
   it("the find events drive the match count", () => {

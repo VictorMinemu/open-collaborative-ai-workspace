@@ -27,6 +27,7 @@ import { agentChatOf, agentChatSummary, createAgentChat, heuristicChatTitle } fr
 import { agentFactsOf, type DirectoryEntry, loadDirectory } from "./directory";
 import type { ResolvedFileRef } from "./file-refs";
 import type { ChatRouteCtx } from "./index";
+import { assertSafeChatText } from "./secret-guard";
 import type { ConversationRow } from "./service";
 
 /**
@@ -143,6 +144,7 @@ export function registerAgentChatRoutes(
           const bot = await ownPersonalAgent(req, tx, perms, req.params.id);
           if (bot.status === "disabled") throw conflict("This agent is switched off", "agent_off");
 
+          assertSafeChatText(req.body.body);
           const { conversationId } = await createAgentChat(tx, deps, {
             agentId: bot.id,
             ownerUserId: me,

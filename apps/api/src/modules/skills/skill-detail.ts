@@ -117,7 +117,7 @@ interface VersionRow {
 }
 
 /** The skill's versions the viewer reads, newest first. */
-async function versionsOf(tx: Tx, skillId: string): Promise<VersionRow[]> {
+async function versionsOf(tx: Tx, skillId: string, path?: string): Promise<VersionRow[]> {
   const res = await tx.execute(sql`
     select v.id, v.seq, v.semver, v.changelog, v.origin, v.author_user_id, am.display_name as author_name,
            v.author_agent_id, ag.name as agent_name, v.created_at, v.outside_content, v.reviewed_at, v.reviewed_by,
@@ -127,6 +127,19 @@ async function versionsOf(tx: Tx, skillId: string): Promise<VersionRow[]> {
       left join app.agents ag on ag.organization_id = v.organization_id and ag.id = v.author_agent_id
       left join app.org_members rm on rm.organization_id = v.organization_id and rm.user_id = v.reviewed_by
      where v.skill_id = ${skillId}::uuid
+       ${
+         path
+           ? sql`and exists (
+         select 1 from app.skill_files f
+         where f.version_id = v.id and f.path = ${path}
+           and f.sha256 is distinct from (
+             select previous.sha256 from app.skill_versions pv
+             join app.skill_files previous on previous.version_id = pv.id and previous.path = f.path
+             where pv.skill_id = v.skill_id and pv.seq = v.seq - 1
+           )
+       )`
+           : sql``
+       }
      order by v.seq desc`);
   return (res.rows as VersionDb[]).map((db) => ({ id: db.id, seq: Number(db.seq), semver: db.semver, db }));
 }
@@ -459,12 +472,12 @@ export async function skillDetail(
 export async function skillVersions(
   tx: Tx,
   perms: PermissionService,
-  p: { viewerId: string; skillId: string },
+  p: { viewerId: string; skillId: string; path?: string | undefined },
 ): Promise<SkillVersionView[]> {
   const base = await readableSkill(tx, p.viewerId, p.skillId);
   const facts = await loadViewerFacts(tx, p.viewerId);
   const maintainer = await maintains(tx, perms, p.viewerId, base);
-  const versions = await versionsOf(tx, base.id);
+  const versions = await versionsOf(tx, base.id, p.path);
   const reviews = await reviewsOf(tx, base.id);
   const eff = facts.effective.get(base.id);
   const own = facts.installs.get(base.id);

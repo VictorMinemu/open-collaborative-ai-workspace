@@ -110,12 +110,16 @@ export async function searchMemory(
       s_es: string | null;
       s_en: string | null;
     }>;
-    const hits: MemorySearchHit[] = rows.map((r) => ({
-      fileId: r.id,
-      scopeId: r.scope_id,
-      path: r.path,
-      snippet: pickSnippet([r.s_simple, r.s_es, r.s_en]),
-    }));
+    // Re-read live directory and path decisions for the materialized candidates as well.
+    const live = new Set(rows.length ? await deps.memory.readableFileIds(tx, viewerUserId, scopeId) : []);
+    const hits: MemorySearchHit[] = rows
+      .filter((r) => live.has(r.id))
+      .map((r) => ({
+        fileId: r.id,
+        scopeId: r.scope_id,
+        path: r.path,
+        snippet: pickSnippet([r.s_simple, r.s_es, r.s_en]),
+      }));
     return { hits };
   });
 }

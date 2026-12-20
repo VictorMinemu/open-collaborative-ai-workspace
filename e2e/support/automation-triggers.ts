@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { type APIRequestContext, expect } from "@playwright/test";
+import { createFixtureKey } from "./owner-actions";
 
 /**
  * Webhook and mail triggers from the outside (07.6-18): a Standard Webhooks request signed with the secret the page
@@ -87,8 +88,9 @@ export interface KeychainItemDto {
 export async function createKeychainBasicItem(
   api: APIRequestContext,
   item: { name: string; hosts: string[]; username: string; password: string },
+  currentPassword: string,
 ): Promise<KeychainItemDto> {
-  const res = await api.post("/api/v1/keychain", {
+  const res = await createFixtureKey(api, currentPassword, {
     data: {
       kind: "basic",
       scope: "personal",
@@ -98,7 +100,7 @@ export async function createKeychainBasicItem(
       password: item.password,
     },
   });
-  expect(res.ok(), `create keychain item ${item.name}: ${res.status()} ${await res.text()}`).toBe(true);
+  if (!res.ok()) throw new Error(`Mailbox fixture creation failed (${res.status()})`);
   return (await res.json()) as KeychainItemDto;
 }
 

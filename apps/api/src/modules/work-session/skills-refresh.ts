@@ -48,6 +48,7 @@ import { ACTIVE_STATES } from "./states";
 export type SkillsRefreshMode = "exact" | "backstop" | "resend";
 
 export interface SkillsRefreshDeps {
+  folderGeneration?: import("@ocw/contracts").FolderExecution;
   hub: Pick<DeviceHub, "enqueue">;
   /** Where bundles are stored; null = bundles are not served here (no storage, or the skills module is not wired). */
   storage: ObjectStorage | null;
@@ -171,6 +172,7 @@ export async function refreshSessionSkills(
     workSessionId: s.id,
     kind: "session.configure",
     payload: {
+      ...(deps.folderGeneration ? { folderGeneration: deps.folderGeneration } : {}),
       settings: {},
       reason: "access_changed",
       skills: decided.bundle ? field(decided.bundle) : null,
@@ -226,7 +228,12 @@ export async function applySkillsAck(
     deviceId: s.deviceId,
     workSessionId: s.id,
     kind: "session.configure",
-    payload: { settings: {}, reason: "access_changed", skills: null },
+    payload: {
+      ...(deps.folderGeneration ? { folderGeneration: deps.folderGeneration } : {}),
+      settings: {},
+      reason: "access_changed",
+      skills: null,
+    },
   });
   deps.log.warn({ ...ids, code: "skill_bundle_not_applied" }, "the device could not load a session's skills");
   await deps.emitSession(tx, s.id);

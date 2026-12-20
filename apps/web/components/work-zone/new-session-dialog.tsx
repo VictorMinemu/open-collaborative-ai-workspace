@@ -2,15 +2,25 @@
 
 import {
   type AccountSourcePreview,
+  CODEX_SANDBOX_UNAVAILABLE_MESSAGE,
   type Device,
   type PermissionMode,
   type Project,
   type RuntimeCompatibility,
   type RuntimeId,
   type RuntimeInfo,
+  runtimeAccountState,
+  runtimeAccountStateText,
+  runtimeCanStart,
+  type StartFromReview,
   UPDATE_FOR_POOL_TEXT,
   WORK_PROMPT_MAX_ATTACHMENTS,
+  WorkCheckoutConflict,
+  type WorkLaunchReview,
+  type WorkLaunchSource,
+  type WorkProjectPerson,
 } from "@ocw/contracts";
+import { useQueryClient } from "@tanstack/react-query";
 import { Rocket } from "lucide-react";
 import { useRouter } from "next/navigation";
 import {
@@ -19,10 +29,12 @@ import {
   type ReactNode,
   type Ref,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { FolderSnapshotDialog } from "@/components/local-folders/folder-snapshot-dialog";
 import { useGrain } from "@/components/shell/module-gate";
 import { Button } from "@/components/ui/button";
 import {
@@ -38,6 +50,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { useAccountPoolPreview } from "@/lib/account-pool-queries";
 import { errorMessage, isApiError } from "@/lib/api";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
+import { handOverFirstPrompt } from "@/lib/first-prompt-draft";
 import { defaultAudience, isStartable } from "@/lib/new-session-groups";
 import { readNewSessionPrefs, saveNewSessionModel, saveNewSessionPrefs } from "@/lib/new-session-prefs";
 import {
@@ -46,22 +59,30 @@ import {
   newSessionStartApi,
   startNewSession,
 } from "@/lib/new-session-start";
-import { useMe } from "@/lib/queries";
+import { signedInMe, useMe } from "@/lib/queries";
 import type { DraftAudience } from "@/lib/session-visibility";
 import { useDictation } from "@/lib/use-dictation";
 import { cn } from "@/lib/utils";
+import { admissionScope, WorkLaunch } from "@/lib/work-admission";
+import { type LaunchChoice, LaunchIntent } from "@/lib/work-launch";
 import { useCreationTargets } from "@/lib/work-project-creation-queries";
 import { useWorkProjects } from "@/lib/work-project-queries";
 import {
+  checkoutViewer,
+  currentCheckoutViewer,
   useCreateWorkSession,
   useDevices,
   useProjects,
   useRuntimeControls,
+  useScratchBlock,
   useWorkZonePreferences,
 } from "@/lib/workzone-queries";
+import { ChatLaunchReaders, LaunchReviewPanel, launchTargetProblem } from "./chat-launch";
+import { InitialCheckoutChoice } from "./checkout-choice";
 import { attachmentGate } from "./image-gate";
 import { isShown, RUNTIMES } from "./meta";
 import { AccountProblemLine } from "./new-session/account-problem-line";
+import { AdmissionRequest, type WaitingLaunch } from "./new-session/admission";
 import {
   buildCreateRequest,
   deviceLabel,
@@ -75,7 +96,10 @@ import {
   RUNTIME_IDS,
   type RuntimeReadiness,
   readyStatusText,
+  scratchBlocker,
+  scratchChoices,
   startBlockerText,
+  writerBlocker,
 } from "./new-session/model";
 import { chosenModelOf } from "./new-session/model-chip";
 import { NoFolderState } from "./new-session/no-folder-state";
@@ -112,10 +136,12 @@ export function runtimeCardState(
   source?: AccountSourcePreview,
 ): RuntimeReadiness {
   if (!info?.installed) return { ready: false, note: "Not installed on this device", tone: "muted" };
+  if (info.unavailable) return { ready: false, note: CODEX_SANDBOX_UNAVAILABLE_MESSAGE, tone: "destructive" };
   // 07.18.1 (D-13): the pool would serve it, but the device's app is too old for the model proxy.
-  if (source?.source === "update_needed")
-    return { ready: false, note: UPDATE_FOR_POOL_TEXT, tone: "warning" };
-  if (!info.loggedIn && source?.source !== "pool") {
+  const account = runtimeAccountState(info, source);
+  if (account === "update_needed") return { ready: false, note: UPDATE_FOR_POOL_TEXT, tone: "warning" };
+  if (!runtimeCanStart(account)) {
+    if (info.loggedIn) return { ready: false, note: runtimeAccountStateText(account), tone: "warning" };
     return { ready: false, note: "Not signed in on this device", tone: "muted" };
   }
   const version = info.version ?? "This version";
@@ -177,16 +203,28 @@ export function audienceRefusal(
  * carries the prompt in the create request without files, or creates first, uploads the files into the session's
  * conversation and queues the prompt with them (ADR-0045). The API decides every field again.
  */
-export function startFromDraft(
-  draft: NewSessionDraft,
+export async function startFromDraft(
+  draft: NewSessionDraft | StartFromReview,
   files: readonly File[],
   deps: NewSessionStartDeps = newSessionStartApi,
   onProgress?: (text: string) => void,
-): Promise<NewSessionStartResult> {
-  return startNewSession(
+): Promise<NewSessionStartResult & { checkoutPending?: true }> {
+  if ("origin" in draft) return startNewSession({ request: draft, body: "", files }, deps);
+  let checkoutPending = false;
+  const result = await startNewSession(
     { request: buildCreateRequest(draft), body: draft.prompt, files, ...(onProgress ? { onProgress } : {}) },
-    deps,
+    {
+      ...deps,
+      create: async (request) => {
+        const created = await deps.create(request);
+        checkoutPending =
+          "checkoutConflict" in created && WorkCheckoutConflict.safeParse(created.checkoutConflict).success;
+        return created;
+      },
+    },
   );
+  // A failed upload hands the unsent draft to the composer. Its session can resolve a pending start there.
+  return checkoutPending && !result.restored ? { ...result, checkoutPending: true } : result;
 }
 
 /** What the next New session opens on (D-10, R4): the folder, the agent and that agent's model and effort. */
@@ -230,6 +268,7 @@ export const NEW_SESSION_DESCRIPTION =
  */
 export function NewSessionView({
   formRef,
+  chatLabel,
   onSubmit,
   onKeyDown,
   prompt,
@@ -245,6 +284,7 @@ export function NewSessionView({
   onCancel,
 }: {
   formRef?: Ref<HTMLFormElement> | undefined;
+  chatLabel?: string | undefined;
   onSubmit: (e: FormEvent<HTMLFormElement>) => void;
   onKeyDown: (e: KeyboardEvent<HTMLFormElement>) => void;
   prompt: ReactNode;
@@ -267,7 +307,11 @@ export function NewSessionView({
     <form ref={formRef} onSubmit={onSubmit} onKeyDown={onKeyDown} className="flex min-h-0 flex-1 flex-col">
       <DialogHeader className="pb-2">
         <DialogTitle className="font-semibold text-lg">{PROMPT_LABEL}</DialogTitle>
-        <DialogDescription className="sr-only">{NEW_SESSION_DESCRIPTION}</DialogDescription>
+        <DialogDescription className={chatLabel ? undefined : "sr-only"}>
+          {chatLabel
+            ? `From ${chatLabel} · Review the task and readers before starting.`
+            : NEW_SESSION_DESCRIPTION}
+        </DialogDescription>
       </DialogHeader>
       <div className="scrollbar-thin flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overflow-x-hidden px-5 pt-2 pb-5">
         {hasEmpty ? (
@@ -297,7 +341,10 @@ export function NewSessionView({
             <p
               id="new-session-status"
               data-testid="new-session-status"
-              className={cn("truncate text-muted-foreground", !status && "max-sm:hidden")}
+              className={cn(
+                "text-muted-foreground",
+                status ? "wrap-anywhere leading-snug" : "truncate max-sm:hidden",
+              )}
             >
               {status ?? ready}
             </p>
@@ -318,7 +365,7 @@ export function NewSessionView({
               className={TOUCH}
             >
               {pending ? <Spinner /> : <Rocket aria-hidden />}
-              Start session
+              {chatLabel ? "Review session" : "Start session"}
             </Button>
           )}
         </div>
@@ -349,6 +396,53 @@ function EmptyLoading() {
   );
 }
 
+type ChatStart = { source: WorkLaunchSource; label: string; viewer: string };
+
+/** Keep a single mounted chooser for the exact menu, source and signed-in reader. */
+export function useChatLaunch(source: WorkLaunchSource | null, label: string) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const viewer = checkoutViewer(signedInMe(useMe({ enabled: false })));
+  const allowed = useGrain("work_session.create") !== "off";
+  const enabled = !!(source && viewer && allowed);
+  const [active, setActive] = useState<ChatStart | null>(null);
+  const current =
+    enabled && active?.viewer === viewer && JSON.stringify(active?.source) === JSON.stringify(source)
+      ? active
+      : null;
+  useEffect(() => {
+    if (!current && active) setActive(null);
+  }, [active, current]);
+  return {
+    trigger,
+    enabled,
+    open() {
+      if (!source || !viewer || !enabled) return;
+      requestAnimationFrame(() => setActive({ source, label, viewer }));
+    },
+    dialog: current ? (
+      <NewSessionDialog
+        open
+        chatLaunch={current}
+        onOpenChange={(open) => {
+          if (open) return;
+          setActive(null);
+          requestAnimationFrame(() => trigger.current?.focus());
+        }}
+      />
+    ) : null,
+  };
+}
+
+/** Restore once after React mounts the draft, before the dialog can recover focus to its container. */
+export function restoreDraftPrompt(
+  restore: { current: boolean },
+  prompt: Pick<HTMLTextAreaElement, "isConnected" | "focus"> | null,
+) {
+  if (!restore.current || !prompt?.isConnected) return;
+  restore.current = false;
+  prompt.focus();
+}
+
 /**
  * Start a Work Zone session (07.22 D-10, D-11, D-12, UI-SPEC § 1): "What are we working on?" with the cursor in the
  * prompt, then one row of four prefilled chips — Folder · Where it runs · Permission mode · Model — then Visible to, and
@@ -361,7 +455,9 @@ export function NewSessionDialog({
   onOpenChange,
   initialProjectId,
   initialTarget,
+  chatLaunch,
 }: {
+  chatLaunch?: ChatStart;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialProjectId?: string | undefined;
@@ -369,6 +465,7 @@ export function NewSessionDialog({
   initialTarget?: NewSessionPreselect | undefined;
 }) {
   const router = useRouter();
+  const qc = useQueryClient();
   const projects = useProjects();
   const devices = useDevices();
   const create = useCreateWorkSession();
@@ -377,10 +474,58 @@ export function NewSessionDialog({
   const canPair = useGrain("device.pair") !== "off";
   const me = useMe({ enabled: false });
   const meId = me.data?.user.id;
+  const signedIn = signedInMe(me);
+  const viewer = checkoutViewer(signedIn);
+  const scope = signedIn && viewer ? admissionScope(signedIn) : null;
+  const intent = useMemo(() => (chatLaunch ? new LaunchIntent(chatLaunch.source) : null), [chatLaunch]);
+  const [review, setReview] = useState<WorkLaunchReview | null>(null);
+  const [people, setPeople] = useState<WorkProjectPerson[]>([]);
+  useEffect(() => () => intent?.discard(), [intent]);
+  const [waiting, setWaiting] = useState<WaitingLaunch | null>(null);
+  const request = waiting?.viewer === viewer ? waiting : null;
+  const live = useRef(false);
+  const show = useRef(onOpenChange);
+  useEffect(() => {
+    show.current = onOpenChange;
+  }, [onOpenChange]);
+  useEffect(() => {
+    live.current = true;
+    const launch = !chatLaunch && scope && viewer ? WorkLaunch.resume(scope) : null;
+    if (viewer && launch) {
+      setWaiting({ viewer, launch, receipt: null });
+      show.current(true);
+    } else setWaiting(null);
+    return () => {
+      live.current = false;
+    };
+  }, [chatLaunch, scope, viewer]);
+  const [checkout, setCheckout] = useState<{ id: string; viewer: string | null } | null>(null);
+  const submitting = useRef(false);
+  const reviewing = useRef(false);
+  const restorePrompt = useRef(false);
+  useLayoutEffect(() => {
+    if (open && !checkout && !review && !request) restoreDraftPrompt(restorePrompt, promptRef.current);
+  }, [open, checkout, review, request]);
+  const [snapshot, setSnapshot] = useState(false);
+  useEffect(() => {
+    if (!open) setSnapshot(false);
+  }, [open]);
 
-  const available = useMemo(() => (projects.data ?? []).filter((p) => p.available), [projects.data]);
+  const scratch = useScratchBlock();
+  const available = useMemo(
+    () => [
+      ...(projects.data ?? []).filter((p) => p.available && (!chatLaunch || p.kind !== "scratch")),
+      ...(chatLaunch ? [] : scratchChoices(scratch.data)),
+    ],
+    [chatLaunch, projects.data, scratch.data],
+  );
   const deviceList = devices.data ?? [];
   const [folderId, setFolderId] = useState<string | null>(null);
+  const [selectedHost, setSelectedHost] = useState<string>();
+  function selectFolder(id: string | null) {
+    setFolderId(id);
+    if (chatLaunch) setSelectedHost(available.find((p) => p.id === id)?.deviceId);
+  }
   const [runtime, setRuntime] = useState<RuntimeId>("claude-code");
   const [model, setModel] = useState("default");
   const [effort, setEffort] = useState("default");
@@ -437,18 +582,26 @@ export function NewSessionDialog({
     if (!open) return;
     const listed = (id: string | null) => id !== null && available.some((p) => p.id === id);
     if (awaitingFolder.current) {
-      if (listed(awaitingFolder.current)) awaitingFolder.current = null;
+      if (listed(awaitingFolder.current)) {
+        if (chatLaunch) setSelectedHost(available.find((p) => p.id === awaitingFolder.current)?.deviceId);
+        awaitingFolder.current = null;
+      }
       return;
     }
-    if (prefilled.current && listed(folderId)) return;
-    const next = prefillFromPrefs({
-      folders: available,
-      target: initialTarget ?? initialProjectId,
-      prefs: readNewSessionPrefs(),
-    }).folderId;
+    if (prefilled.current && (chatLaunch || listed(folderId))) return;
+    const prefs = readNewSessionPrefs();
+    const next =
+      chatLaunch && prefs.projectId
+        ? prefs.projectId
+        : prefillFromPrefs({
+            folders: available,
+            target: initialTarget ?? initialProjectId,
+            prefs,
+          }).folderId;
     setFolderId(next);
+    if (chatLaunch) setSelectedHost(available.find((p) => p.id === next)?.deviceId);
     if (available.length > 0) prefilled.current = true;
-  }, [open, available, initialTarget, initialProjectId, folderId]);
+  }, [open, available, initialTarget, initialProjectId, folderId, chatLaunch]);
 
   const project = available.find((p) => p.id === folderId) ?? null;
   // Choosing another folder (or reopening the dialog) resets the line to that folder's default (D-03): the team
@@ -458,6 +611,7 @@ export function NewSessionDialog({
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset only when the place changes, not on each list refresh
   useEffect(() => {
     setAudience(defaultAudience(project));
+    setPeople([]);
   }, [placeKey]);
 
   const device = deviceList.find((d) => d.id === project?.deviceId) ?? null;
@@ -523,8 +677,8 @@ export function NewSessionDialog({
       setEffort(r.effort);
       return;
     }
-    if (model !== "default" && !chosen) setModel("default");
-  }, [rc, runtime, model, chosen]);
+    if (!chatLaunch && model !== "default" && !chosen) setModel("default");
+  }, [chatLaunch, rc, runtime, model, chosen]);
   useEffect(() => {
     if (effort !== "default" && !efforts.some((e) => e.value === effort)) setEffort("default");
   }, [effort, efforts]);
@@ -551,20 +705,20 @@ export function NewSessionDialog({
 
   // Prefer an agent that is ready on the chosen device.
   useEffect(() => {
-    if (!device || readiness[runtime].ready) return;
+    if (chatLaunch || !device || readiness[runtime].ready) return;
     const alt = RUNTIME_IDS.find((id) => readiness[id].ready);
     if (alt) {
       setRuntime(alt);
       setModel("default");
       setEffort("default");
     }
-  }, [device, runtime, readiness]);
+  }, [chatLaunch, device, runtime, readiness]);
 
   // R2: the first prompt's files wait in this browser until Start (Phase 4 rule: no paperclip when attachments are
   // off). The screen mirrors the API, which decides every upload again: the cap, the size, the deny list, and an image
   // the chosen model can't read is decided as a file. A refused file shows why and stays out of Start.
   const filesConfig = useAttachmentsConfig();
-  const attachEnabled = filesConfig.data?.enabled === true;
+  const attachEnabled = !chatLaunch && filesConfig.data?.enabled === true;
   const maxBytes = filesConfig.data?.maxBytes;
   const limits = useMemo(
     () => (attachEnabled && maxBytes ? { maxBytes, maxPerMessage: WORK_PROMPT_MAX_ATTACHMENTS } : null),
@@ -584,18 +738,79 @@ export function NewSessionDialog({
   // Review WR-03: Start waits for the device's controls, so the mode it sends was resolved on the real catalog (a
   // failed request does not block: the dialog then starts on Ask first).
   const controlsLoading = !!device && !rc && controls.isPending;
-  const blocker = startBlockerText({
-    loading: projects.isPending,
-    folder: project,
-    device: where,
-    agent,
-    agentReady,
-    controlsLoading,
-    uploading,
-  });
+  const hostError = writerBlocker(device);
+  const folderError = hostError ?? scratchBlocker(project, scratch.data);
+  function reviewBlocker() {
+    if (!chatLaunch || projects.isPending || controlsLoading || devices.isPending) return null;
+    const target = launchTargetProblem(folderId, project, device, readiness[runtime], selectedHost ?? null);
+    if (target) return target;
+    if (!rc || !modeModel?.available || (model !== "default" && !chosen))
+      return "Choose an available model for this device.";
+    if (!options.some((o) => o.value === mode && o.available)) return "Choose an available permission mode.";
+    if (chatLaunch.source.kind === "ai_chat" && mode === "fullAccess")
+      return "Choose a different permission mode for AI chat.";
+    if (worktree) return "Turn off separate copy for a session started from chat.";
+    return prompt.trim() ? null : "Write the first task.";
+  }
+  const launchBlocker = reviewBlocker();
+  const choice: LaunchChoice | null =
+    intent &&
+    chatLaunch?.viewer === viewer &&
+    project &&
+    meId &&
+    device &&
+    modeModel &&
+    !folderError &&
+    !launchBlocker &&
+    !devices.isPending &&
+    !controlsLoading &&
+    agentReady
+      ? {
+          projectId: project.id,
+          projectName: project.name,
+          deviceId: device.id,
+          deviceName: device.name,
+          viewerId: meId,
+          hostId: device.ownerUserId,
+          runtime,
+          settings: {
+            model: modeModel.id,
+            permissionMode: mode,
+            ...(effort === "default" ? {} : { effort }),
+          },
+          task: prompt,
+          extraReaders: people.map((p) => p.userId),
+        }
+      : null;
+  const choiceKey = JSON.stringify(choice);
+  const previousChoice = useRef(choiceKey);
+  useEffect(() => {
+    if (!intent || previousChoice.current === choiceKey) return;
+    previousChoice.current = choiceKey;
+    intent.discard();
+    setReview(null);
+    setError(null);
+  }, [intent, choiceKey]);
+  const blocker =
+    folderError ??
+    launchBlocker ??
+    startBlockerText({
+      loading: projects.isPending,
+      folder: project,
+      device: where,
+      agent,
+      agentReady,
+      controlsLoading,
+      uploading,
+    });
   // Review WR-07: Start waits for a dictation of the first prompt to land.
   const canSubmit =
+    (!chatLaunch || !!choice) &&
+    !request &&
+    !!viewer &&
+    !checkout &&
     !!project &&
+    !folderError &&
     isStartable(project) &&
     agentReady &&
     !controlsLoading &&
@@ -604,7 +819,10 @@ export function NewSessionDialog({
   // Enter pressed while only the device's controls are still loading: the start waits for them instead of dropping the
   // keypress, and goes as soon as they arrive (or is forgotten if something else now blocks it).
   const waitingOnControls =
+    !chatLaunch &&
+    !checkout &&
     !!project &&
+    !folderError &&
     isStartable(project) &&
     agentReady &&
     controlsLoading &&
@@ -618,14 +836,57 @@ export function NewSessionDialog({
     } else if (!waitingOnControls) setStartWhenReady(false);
   }, [startWhenReady, canSubmit, waitingOnControls]);
 
-  async function onSubmit(e: FormEvent) {
-    e.preventDefault();
+  async function onSubmit(e?: FormEvent, confirmed?: WorkLaunchReview, summary?: string) {
+    e?.preventDefault();
     // Review WR-07: never start while the first prompt is being dictated (the speech would be lost).
     if (dictation.phase !== "idle") return;
     if (!project) return setError("Choose a folder");
-    if (!canSubmit) return;
-    setError(null);
-    setStarting(true);
+    if (!canSubmit || submitting.current || !viewer || !scope || currentCheckoutViewer(qc) !== viewer) return;
+    const valid = () => live.current && currentCheckoutViewer(qc) === viewer;
+    const remote = project.kind !== "scratch" && device?.ownerUserId !== meId;
+    let approved: StartFromReview | undefined;
+    let launch: WorkLaunch | null = null;
+    if (chatLaunch) {
+      if (!intent || !choice) return;
+      if (!confirmed) {
+        reviewing.current = true;
+        submitting.current = true;
+        setStarting(true);
+        setError(null);
+        try {
+          const answer = await intent.review(choice, summary);
+          if (valid()) setReview(answer);
+        } catch (err) {
+          if (!valid() || (err instanceof DOMException && err.name === "AbortError")) return;
+          if (isApiError(err) && [401, 403, 404, 409].includes(err.status)) {
+            intent.discard();
+            setReview(null);
+            setError(
+              "Review unavailable. Check that the source, readers and destination still allow this handoff.",
+            );
+            requestAnimationFrame(() => promptRef.current?.focus());
+          } else
+            setError(
+              isApiError(err)
+                ? errorMessage(err)
+                : "Check your task, readers and destination, then review again.",
+            );
+        } finally {
+          reviewing.current = false;
+          submitting.current = false;
+          if (valid()) setStarting(false);
+        }
+        return;
+      }
+      try {
+        approved = intent.confirm(choice, confirmed);
+        launch = WorkLaunch.begin(scope, approved.operationId);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Review this session again.");
+        return;
+      }
+    } else if (remote) launch = WorkLaunch.begin(scope);
+    const operationId = launch?.operationId ?? crypto.randomUUID();
     const draft: NewSessionDraft = {
       folder: project,
       runtime,
@@ -637,27 +898,98 @@ export function NewSessionDialog({
       effort,
       prompt,
     };
-    try {
-      // `create` is the mutation, so the session list and the start preference refresh (plan 21).
-      const result = await startFromDraft(
-        draft,
-        files,
-        { ...newSessionStartApi, create: create.mutateAsync },
-        () => setUploading(files.length),
-      );
-      rememberStart({ folderId: project.id, runtime, model, effort });
-      onOpenChange(false);
-      setPrompt("");
-      tray.reset();
-      // Both outcomes open the session; a first prompt that did not go waits in its composer (R2).
-      router.push(`/work-zone/${result.sessionId}`);
-    } catch (err) {
-      // Nothing exists yet: the dialog keeps the text, the files and every choice.
-      setError(audienceRefusal(err, audience, project) ?? errorMessage(err));
-    } finally {
-      setStarting(false);
-      setUploading(0);
+    const rememberDraft = () => {
+      if (draft.folder.kind !== "scratch")
+        rememberStart({ folderId: draft.folder.id, runtime, model, effort });
+    };
+    const wait = (launch: WorkLaunch, receipt: WaitingLaunch["receipt"]) => {
+      if (receipt) launch.track(receipt);
+      if (approved) {
+        intent?.discard();
+        setReview(null);
+        setPrompt("");
+        setPeople([]);
+      }
+      setWaiting({
+        viewer,
+        launch,
+        receipt,
+        retry: async () => {
+          if (approved && !launch.canRetry(approved.operationId))
+            throw new Error("Check this request in the original workspace.");
+          await submit();
+        },
+        onReady(id) {
+          rememberDraft();
+          // Recovered reads never post a prompt. The composer lets the author confirm their local files.
+          if (files.length)
+            handOverFirstPrompt({
+              sessionId: id,
+              body: prompt,
+              files: [...files],
+              reason: "Review your files before sending.",
+            });
+        },
+      });
+    };
+    async function submit() {
+      if (!valid() || submitting.current) return;
+      submitting.current = true;
+      setError(null);
+      setStarting(true);
+      try {
+        // `create` is the mutation, so the session list and the start preference refresh (plan 21).
+        const result = await startFromDraft(
+          approved ?? draft,
+          files,
+          {
+            ...newSessionStartApi,
+            create: async (body) => {
+              const created = await create.mutateAsync({ ...body, operationId });
+              if (!valid()) throw new Error("This workspace changed.");
+              return created;
+            },
+          },
+          () => setUploading(files.length),
+        );
+        if (!valid()) return;
+        if ("pending" in result) {
+          if (!launch) throw new Error("Check this request in the original workspace.");
+          wait(launch, result.pending);
+          return;
+        }
+        launch?.forget();
+        setWaiting(null);
+        rememberDraft();
+        if (result.checkoutPending) {
+          setCheckout({ id: result.sessionId, viewer });
+          return;
+        }
+        openSession(result.sessionId);
+      } catch (err) {
+        if (!valid()) return;
+        if (
+          launch &&
+          isApiError(err) &&
+          (err.isNetwork || err.status >= 500 || err.code === "invalid_response")
+        ) {
+          wait(launch, null);
+          return;
+        }
+        launch?.forget();
+        setWaiting(null);
+        if (approved) {
+          intent?.discard();
+          setReview(null);
+          setError("The request could not start. Check the destination and review the task again.");
+        } else setError(audienceRefusal(err, audience, project) ?? errorMessage(err));
+      } finally {
+        submitting.current = false;
+        setStarting(false);
+        setUploading(0);
+      }
     }
+    await submit();
   }
 
   /** ⌘/Ctrl + Enter anywhere starts; in the prompt, Enter starts and Shift + Enter breaks the line (the composer's rule). */
@@ -675,7 +1007,23 @@ export function NewSessionDialog({
     else if (waitingOnControls) setStartWhenReady(true);
   }
 
-  const closeDialog = () => onOpenChange(false);
+  function finishDraft() {
+    setWaiting(null);
+    setCheckout(null);
+    setPrompt("");
+    tray.reset();
+    onOpenChange(false);
+  }
+  function openSession(id: string) {
+    finishDraft();
+    router.push(`/work-zone/${id}`);
+  }
+  const closeDialog = () => {
+    if (submitting.current && !reviewing.current) return;
+    intent?.discard();
+    if (checkout || request?.launch.settled) finishDraft();
+    else onOpenChange(false);
+  };
   /** A folder of a project created from here (plan 20): chosen, the prompt focused, the typed text kept. */
   function chooseFolder(id: string) {
     awaitingFolder.current = id;
@@ -702,17 +1050,30 @@ export function NewSessionDialog({
   const emptyNode = !empty ? null : workProjects.isPending || (canCreate && targets.isPending) ? (
     <EmptyLoading />
   ) : (
-    <NoFolderState
-      case={noFolderCaseFor({
-        canCreate,
-        targets: targets.data?.devices.length ?? 0,
-        devices: deviceList,
-        meId,
-      })}
-      canPair={canPair}
-      onNavigate={closeDialog}
-      onProjectCreated={chooseFolder}
-    />
+    <div className="grid gap-3">
+      <NoFolderState
+        case={noFolderCaseFor({
+          canCreate,
+          targets: targets.data?.devices.length ?? 0,
+          devices: deviceList,
+          meId,
+        })}
+        canPair={canPair}
+        onNavigate={closeDialog}
+        onProjectCreated={chooseFolder}
+      />
+      {meId && !chatLaunch ? (
+        <Button
+          type="button"
+          variant="outline"
+          data-testid="empty-snapshot"
+          className="min-h-11"
+          onClick={() => setSnapshot(true)}
+        >
+          Local folder on a server
+        </Button>
+      ) : null}
+    </div>
   );
 
   const chipError = (b: string | null) => (b && project ? b : null);
@@ -731,11 +1092,13 @@ export function NewSessionDialog({
   ) : (
     <SummaryChips
       folder={{
+        scratch: chatLaunch ? undefined : scratch.data,
         folders: available,
         devices: deviceList,
         meId,
         selectedId: folderId,
-        onSelect: setFolderId,
+        onSelect: selectFolder,
+        onSnapshot: meId && !chatLaunch ? () => setSnapshot(true) : undefined,
         worktree,
         onWorktreeChange: setWorktree,
         canCreate,
@@ -750,8 +1113,9 @@ export function NewSessionDialog({
               folders: available,
               devices: deviceList,
               meId,
-              onSelect: setFolderId,
-              error: project.deviceOnline ? null : chipError(blocker),
+              onSelect: selectFolder,
+              onSnapshot: meId && !chatLaunch ? () => setSnapshot(true) : undefined,
+              error: project.deviceOnline ? hostError : chipError(blocker),
             }
           : null
       }
@@ -768,47 +1132,141 @@ export function NewSessionDialog({
     />
   );
 
+  if (open && snapshot && me.data)
+    return (
+      <FolderSnapshotDialog
+        ownerId={me.data.user.id}
+        organizationId={me.data.organization.id}
+        key={me.data.organization.id + me.data.user.id}
+        onClose={() => setSnapshot(false)}
+        onStart={(id) => {
+          setSnapshot(false);
+          onOpenChange(false);
+          router.push(`/work-zone/${id}`);
+        }}
+      />
+    );
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (next) onOpenChange(true);
+        else closeDialog();
+      }}
+    >
       <DialogContent
         data-testid="new-session-dialog"
-        initialFocus={empty ? true : promptRef}
+        initialFocus={empty || request ? true : promptRef}
         className={cn(
           "sm:max-w-[44rem] sm:max-h-[min(44rem,calc(100dvh-4rem))] max-sm:max-h-[calc(100dvh-0.75rem)]",
-          !empty && "max-sm:h-[calc(100dvh-0.75rem)]",
+          !empty && !checkout && !request && "max-sm:h-[calc(100dvh-0.75rem)]",
+          (checkout || request) && "motion-reduce:transition-none",
         )}
       >
-        <NewSessionView
-          formRef={formRef}
-          onSubmit={onSubmit}
-          onKeyDown={onFormKeyDown}
-          prompt={
-            <PromptBox
-              value={prompt}
-              onChange={setPrompt}
-              textareaRef={promptRef}
-              dictation={dictation}
-              attach={limits ? { max: WORK_PROMPT_MAX_ATTACHMENTS } : null}
-              tray={tray}
-              refusalOf={(item) => refusals.get(item.localId) ?? null}
-              onAddFiles={tray.add}
-            />
-          }
-          chips={chips}
-          visibility={
-            project && audience ? (
-              <NewSessionVisibilityLine project={project} value={audience} onChange={setAudience} />
-            ) : null
-          }
-          account={<AccountProblemLine runtime={runtime} source={pool?.[runtime]} />}
-          empty={emptyNode}
-          status={blocker}
-          ready={project ? readyStatusText(where, agent) : null}
-          error={error}
-          canSubmit={canSubmit}
-          pending={starting || startWhenReady}
-          onCancel={closeDialog}
-        />
+        {request ? (
+          <AdmissionRequest
+            key={request.launch.operationId}
+            attempt={request}
+            openSession={openSession}
+            dismiss={(done) => {
+              if (done) {
+                request.launch.forget();
+                finishDraft();
+              } else closeDialog();
+            }}
+          />
+        ) : review && chatLaunch && choice ? (
+          <LaunchReviewPanel
+            key={review.operationId}
+            edit={() => intent?.edit()}
+            refresh={(text) => void onSubmit(undefined, undefined, text)}
+            choice={choice}
+            review={review}
+            label={chatLaunch.label}
+            busy={starting}
+            problem={error}
+            back={() => {
+              intent?.discard();
+              restorePrompt.current = true;
+              setReview(null);
+              setError(null);
+            }}
+            confirm={() => void onSubmit(undefined, review)}
+          />
+        ) : checkout ? (
+          <>
+            <DialogHeader>
+              <DialogTitle className="text-lg font-semibold">Choose how to continue</DialogTitle>
+              <DialogDescription className="sr-only">
+                Your session has already been created.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="scrollbar-thin min-h-0 overflow-y-auto px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+              {viewer && checkout.viewer === viewer ? (
+                <InitialCheckoutChoice
+                  id={checkout.id}
+                  onOpen={() => openSession(checkout.id)}
+                  onCancel={() => {
+                    restorePrompt.current = true;
+                    setCheckout(null);
+                  }}
+                />
+              ) : (
+                <p role="alert">This checkout choice is no longer available.</p>
+              )}
+            </div>
+          </>
+        ) : (
+          <NewSessionView
+            chatLabel={chatLaunch?.label}
+            formRef={formRef}
+            onSubmit={onSubmit}
+            onKeyDown={onFormKeyDown}
+            prompt={
+              <PromptBox
+                value={prompt}
+                onChange={setPrompt}
+                textareaRef={promptRef}
+                dictation={dictation}
+                attach={limits ? { max: WORK_PROMPT_MAX_ATTACHMENTS } : null}
+                tray={tray}
+                refusalOf={(item) => refusals.get(item.localId) ?? null}
+                onAddFiles={tray.add}
+              />
+            }
+            chips={chips}
+            visibility={
+              chatLaunch ? (
+                project && device && meId ? (
+                  <ChatLaunchReaders
+                    ai={chatLaunch.source.kind === "ai_chat"}
+                    key={project.id}
+                    projectId={project.id}
+                    viewerId={meId}
+                    hostId={device.ownerUserId}
+                    host={device.ownerName ?? "Device owner"}
+                    people={people}
+                    onChange={setPeople}
+                  />
+                ) : null
+              ) : project?.kind === "scratch" ? (
+                <p className="text-xs text-muted-foreground">
+                  Only you · Temporary folder kept for {scratch.data?.days} days
+                </p>
+              ) : project && audience ? (
+                <NewSessionVisibilityLine project={project} value={audience} onChange={setAudience} />
+              ) : null
+            }
+            account={<AccountProblemLine runtime={runtime} source={pool?.[runtime]} />}
+            empty={emptyNode}
+            status={blocker}
+            ready={project ? readyStatusText(where, agent) : null}
+            error={error}
+            canSubmit={canSubmit}
+            pending={starting || startWhenReady}
+            onCancel={closeDialog}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );

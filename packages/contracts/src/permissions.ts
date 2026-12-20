@@ -1,6 +1,22 @@
 import { z } from "zod";
 import { ClientKind, Id, OrgRole } from "./common";
 
+/** ADR-0079. Only exact rules can grant these actions on a session. */
+export const WORK_SESSION_EXPLICIT_GRAINS = [
+  "work_session.comment",
+  "work_session.steer",
+  "work_session.queue",
+  "work_session.reorder_queue",
+  "work_session.cancel",
+  "work_session.files_view",
+  "work_session.files_request",
+  "work_session.files_download",
+  "work_session.files_share",
+  "work_session.diff_view",
+  "work_session.terminal_view",
+  "work_session.full_control",
+] as const;
+
 /**
  * Permission vocabulary (ORG-03, PRD §7). One resolver in the API decides every route with these names;
  * the web only renders the decisions (`MyPermissions`, per-resource `viewerCan`). Plans 02-02 … 02-15
@@ -118,8 +134,46 @@ export const Permission = z.enum([
   "skill.publish",
   "skill.enforce",
   "skill.manage",
+  // ADR-0072: no role can confer local owner consent.
+  "local_folder.manage",
+  "local_folder.use",
+  "local_folder.transfer",
+  "messaging.manage",
+  "messaging.assign",
+  "messaging.read",
+  "messaging.reply",
+  "mini_app.use",
+  "mini_app.draft",
+  "mini_app.publish",
+  "mini_app.share",
+  // ADR-0074. Delegation requires an explicit rule in addition to these permissions.
+  "bot.delegate_propose",
+  "bot.delegate_create",
+  "bot.delegate_configure",
+  ...WORK_SESSION_EXPLICIT_GRAINS,
 ]);
 export type Permission = z.infer<typeof Permission>;
+
+/** These limits are independent of organization roles and session audience. */
+export const WorkSessionTemplate = z.enum(["owner", "collaborator", "reviewer", "viewer"]);
+export type WorkSessionTemplate = z.infer<typeof WorkSessionTemplate>;
+export const WORK_SESSION_GRAINS = {
+  VIEW: "work_session.read",
+  COMMENT: "work_session.comment",
+  PROMPT: "work_session.prompt",
+  STEER: "work_session.steer",
+  QUEUE: "work_session.queue",
+  REORDER_QUEUE: "work_session.reorder_queue",
+  CANCEL: "work_session.cancel",
+  APPROVE: "work_session.approve",
+  FILES_VIEW: "work_session.files_view",
+  FILES_REQUEST: "work_session.files_request",
+  FILES_DOWNLOAD: "work_session.files_download",
+  FILES_SHARE: "work_session.files_share",
+  DIFF_VIEW: "work_session.diff_view",
+  TERMINAL_VIEW: "work_session.terminal_view",
+  FULL_CONTROL: "work_session.full_control",
+} as const satisfies Record<string, Permission>;
 
 /** Product surface a permission belongs to; roles unlock whole surfaces (PRD §7 role table). */
 export const PermissionSurface = z.enum(["account", "chat", "bots", "workzone", "team", "admin", "runtime"]);
@@ -150,6 +204,9 @@ export const PERMISSION_SURFACE: Record<Permission, PermissionSurface> = {
   "cell.manage": "admin",
   "cell.sync": "runtime",
   "device.read": "workzone",
+  "local_folder.manage": "account",
+  "local_folder.use": "bots",
+  "local_folder.transfer": "workzone",
   "device.pair": "workzone",
   "device.use": "workzone",
   "device.update": "workzone",
@@ -162,6 +219,9 @@ export const PERMISSION_SURFACE: Record<Permission, PermissionSurface> = {
   "work_session.interrupt": "workzone",
   "work_session.approve": "workzone",
   "work_session.archive": "workzone",
+  "bot.delegate_propose": "bots",
+  "bot.delegate_create": "bots",
+  "bot.delegate_configure": "bots",
   "bot.create_personal": "bots",
   "bot.configure": "bots",
   "bot.internet": "bots",
@@ -216,6 +276,26 @@ export const PERMISSION_SURFACE: Record<Permission, PermissionSurface> = {
   "skill.publish": "team",
   "skill.enforce": "team",
   "skill.manage": "admin",
+  "messaging.manage": "admin",
+  "messaging.assign": "admin",
+  "messaging.read": "chat",
+  "messaging.reply": "chat",
+  "mini_app.use": "bots",
+  "mini_app.draft": "bots",
+  "mini_app.publish": "admin",
+  "mini_app.share": "admin",
+  "work_session.comment": "workzone",
+  "work_session.steer": "workzone",
+  "work_session.queue": "workzone",
+  "work_session.reorder_queue": "workzone",
+  "work_session.cancel": "workzone",
+  "work_session.files_view": "workzone",
+  "work_session.files_request": "workzone",
+  "work_session.files_download": "workzone",
+  "work_session.files_share": "workzone",
+  "work_session.diff_view": "workzone",
+  "work_session.terminal_view": "workzone",
+  "work_session.full_control": "workzone",
 };
 
 export const ROLE_SURFACES: Record<OrgRole, PermissionSurface[]> = {
@@ -279,6 +359,8 @@ const STANDARD: readonly Permission[] = [
   // still apply, D-10).
   "skill.create",
   "skill.use",
+  "mini_app.use",
+  "mini_app.draft",
 ];
 const DEVELOPER: readonly Permission[] = [...STANDARD, "device.pair"];
 // Phase 07.6 (D-07): webhook endpoints are a lead and admin default; an allow rule may grant them to others.
@@ -329,6 +411,10 @@ const ADMIN: readonly Permission[] = [
   "skill.publish",
   "skill.enforce",
   "skill.manage",
+  "messaging.manage",
+  "messaging.assign",
+  "mini_app.publish",
+  "mini_app.share",
 ];
 
 /**
@@ -387,6 +473,8 @@ export const AGENT_PERMISSIONS: readonly Permission[] = [
   "vault.use",
   "sandbox.use",
   "browser.use",
+  "mini_app.use",
+  "mini_app.draft",
 ];
 /** The OpenClaw cell principal. */
 export const CELL_PERMISSIONS: readonly Permission[] = ["cell.sync"];
@@ -400,6 +488,9 @@ export const DEVICE_PERMISSIONS: readonly Permission[] = ["device.link"];
  * (`device.maintain`) belongs to its owner and to admins by role (Phase 07.11, D-11).
  */
 const RELATION_ONLY_NON_DELEGABLE: readonly Permission[] = [
+  "local_folder.manage",
+  "local_folder.use",
+  "local_folder.transfer",
   "device.full_access",
   "device.update",
   "device.maintain",
@@ -419,7 +510,11 @@ export const NON_DELEGABLE_PERMISSIONS: readonly Permission[] = Permission.optio
  * unit-scoped allow (which applies to the unit's members) would hand that to a unit. The resolver ignores such an allow
  * (a wildcard's included) and the rules writer refuses one; a unit-scoped deny still applies, as every deny does.
  */
-export const ORG_SCOPE_ONLY_ALLOWS: readonly Permission[] = ["hr.manage"];
+export const ORG_SCOPE_ONLY_ALLOWS: readonly Permission[] = [
+  "hr.manage",
+  "messaging.read",
+  "messaging.reply",
+];
 
 export const ROLE_RANK: Record<OrgRole, number> = { standard: 0, developer: 1, lead: 2, admin: 3 };
 
@@ -490,7 +585,14 @@ export const AuthzDenial = z.object({
 export type AuthzDenial = z.infer<typeof AuthzDenial>;
 
 /** `GET /api/v1/me/permissions`: the caller's organization-scope effective set. */
-export const MyPermissions = z.object({ role: OrgRole, permissions: z.array(Permission) });
+export const MyPermissions = z.object({
+  role: OrgRole,
+  permissions: z.array(Permission),
+  /** Explicitly projected only when both the membership floor and the permission apply. */
+  externalMcpAdmin: z.literal(true).optional(),
+  /** Direct policy administrators who can also confirm changes on their own account. */
+  publicFileAdmin: z.literal(true).optional(),
+});
 export type MyPermissions = z.infer<typeof MyPermissions>;
 
 /** One short user-facing sentence per permission ("What can each role do?"). */
@@ -519,6 +621,9 @@ export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   "cell.manage": "Manage the agent cell connection",
   "cell.sync": "Sync the agent cell with the workspace",
   "device.read": "See paired devices",
+  "local_folder.manage": "Manage access to local folders on devices you own",
+  "local_folder.use": "Use an explicitly granted folder with the named bot",
+  "local_folder.transfer": "Send a private folder copy to an eligible Work Zone server",
   "device.pair": "Pair your own devices",
   "device.use": "Run work on a device you own or that is shared with you",
   "device.update": "Rename and share your own devices",
@@ -531,6 +636,9 @@ export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   "work_session.interrupt": "Interrupt running Work Zone sessions",
   "work_session.approve": "Approve or deny any Work Zone tool request",
   "work_session.archive": "Archive any Work Zone session",
+  "bot.delegate_propose": "Propose a reviewed change on a member’s behalf",
+  "bot.delegate_create": "Create a team bot with a one-time approval",
+  "bot.delegate_configure": "Change a team bot’s name or description with a one-time approval",
   "bot.create_personal": "Create your own private personal bots",
   "bot.configure": "Configure a bot's instructions, model and capabilities",
   "bot.internet": "Let bots search and read the web when they answer you",
@@ -583,6 +691,26 @@ export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   "skill.publish": "Publish skills to a team or the company",
   "skill.enforce": "Require skills for a team or the company",
   "skill.manage": "Manage every skill in the organization",
+  "messaging.manage": "Manage external messaging accounts",
+  "messaging.assign": "Assign private inbox conversations",
+  "messaging.read": "Read assigned external conversations",
+  "messaging.reply": "Reply to assigned external conversations",
+  "mini_app.use": "Open mini apps with your own data access",
+  "mini_app.draft": "Prepare private mini app drafts",
+  "mini_app.publish": "Review and publish mini app releases",
+  "mini_app.share": "Manage approved mini app audiences",
+  "work_session.comment": "Comment on a Work Zone session",
+  "work_session.steer": "Steer a running Work Zone turn",
+  "work_session.queue": "Queue a Work Zone prompt",
+  "work_session.reorder_queue": "Reorder queued Work Zone prompts",
+  "work_session.cancel": "Cancel a queued Work Zone prompt",
+  "work_session.files_view": "View files in a Work Zone session",
+  "work_session.files_request": "Request a file from a Work Zone session",
+  "work_session.files_download": "Download a permitted Work Zone file",
+  "work_session.files_share": "Share a file from a Work Zone session",
+  "work_session.diff_view": "View changes in a Work Zone session",
+  "work_session.terminal_view": "View terminal output in a Work Zone session",
+  "work_session.full_control": "Exercise full session control within the effective Work Zone policy",
 };
 
 // ---------------------------------------------------------------- tokens (AUTH-06)
@@ -606,8 +734,8 @@ export const AccessTokenClaims = z.strictObject({
 });
 export type AccessTokenClaims = z.infer<typeof AccessTokenClaims>;
 
-/** Short-lived device JWT the daemon exchanges its device token for before connecting. */
-export const DeviceTokenClaims = z.strictObject({
+/** Transitional device credentials carry no key claims. Only a live unbound row accepts them. */
+export const UnboundDeviceTokenClaims = z.strictObject({
   sub: Id,
   org: Id,
   typ: z.literal("device"),
@@ -616,4 +744,15 @@ export const DeviceTokenClaims = z.strictObject({
   iss: z.string(),
   aud: z.literal(DEVICE_TOKEN_AUDIENCE),
 });
+/** The payload key ID is the lowercase SHA-256 fingerprint of the registered Ed25519 key.
+ * It is separate from the protected header's issuer signing-key identifier. */
+export const BoundDeviceTokenClaims = UnboundDeviceTokenClaims.extend({
+  keyId: z
+    .string()
+    .length(64)
+    .regex(/^[0-9a-f]{64}$/),
+  generation: z.int().min(1).max(2_147_483_647),
+});
+export type BoundDeviceTokenClaims = z.infer<typeof BoundDeviceTokenClaims>;
+export const DeviceTokenClaims = z.union([BoundDeviceTokenClaims, UnboundDeviceTokenClaims]);
 export type DeviceTokenClaims = z.infer<typeof DeviceTokenClaims>;

@@ -538,3 +538,66 @@ describe("agent messaging settings and per-bot rules (P-03, P-04)", () => {
     ).toBe(false);
   });
 });
+it("keeps legacy sums readable and accepts only distinct bounded numeric receipts", async () => {
+  const { AgentTurnUsage, AgentUsageClaim, AgentUsageReceipt } = await import("./agent-chains");
+  const id = "c47bd568-b29a-4e3f-ad65-077d5f70e007";
+  const other = "c47bd568-b29a-4e3f-ad65-077d5f70e008";
+  const legacy = {
+    provider: "mock",
+    modelId: "mock-1",
+    inputTokens: 30,
+    outputTokens: 12,
+    cachedInputTokens: 10,
+    reasoningTokens: 1,
+  };
+  const claim = {
+    agentId: id,
+    capability: "attempt_v1",
+    ordinal: 1,
+    requestKey: other,
+    modelRef: "mock/mock-1",
+  };
+  const receipt = {
+    id,
+    grantId: other,
+    ordinal: 1,
+    requestKey: other,
+    result: "completed",
+    evidence: {
+      coverage: "measured",
+      inputTokens: 30,
+      outputTokens: 12,
+      cachedInputTokens: 10,
+      reasoningTokens: 1,
+    },
+  };
+  const detailed = { capability: "attempt_v1", receipts: [receipt] };
+  expect(AgentTurnUsage.safeParse(legacy).success).toBe(true);
+  expect(AgentTurnUsage.safeParse({ ...legacy, capability: "aggregate" }).success).toBe(true);
+  expect(AgentTurnUsage.safeParse(detailed).success).toBe(true);
+  expect(AgentUsageClaim.safeParse(claim).success).toBe(true);
+  expect(AgentUsageReceipt.safeParse(receipt).success).toBe(true);
+  for (const x of [
+    { ...receipt, evidence: { ...receipt.evidence, outputTokens: -1 } },
+    { ...receipt, evidence: { ...receipt.evidence, inputTokens: 1 } },
+    { ...receipt, grantId: "invented" },
+    { ...receipt, evidence: { ...receipt.evidence, prompt: "no" } },
+    { ...receipt, costMicrosUsd: 42 },
+  ])
+    expect(AgentUsageReceipt.safeParse(x).success).toBe(false);
+  for (const x of [
+    { ...claim, payer: id },
+    { ...claim, requestKey: "path" },
+    { ...claim, backend: "mock" },
+    { ...claim, ordinal: 0 },
+    { ...claim, ordinal: 129 },
+  ])
+    expect(AgentUsageClaim.safeParse(x).success).toBe(false);
+  for (const receipts of [
+    [receipt, receipt],
+    [receipt, { ...receipt, ordinal: 2 }],
+    [receipt, { ...receipt, id: other }],
+    Array(129).fill(receipt),
+  ])
+    expect(AgentTurnUsage.safeParse({ ...detailed, receipts }).success).toBe(false);
+});

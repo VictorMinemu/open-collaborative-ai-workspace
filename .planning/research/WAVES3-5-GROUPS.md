@@ -2,8 +2,9 @@
 
 **Written:** 2026-12-13, while wave 2 runs (07.27 merged at `57e61762a`; 07.28 ‖ 07.30 in parallel worktrees, 07.29 after
 07.28). Same rule as `WAVE2-GROUPS.md`: dependencies first, one inserted decimal phase per group (~30–42 plans, ~6 waves).
-**Delivery rule (owner, 2026-12-13):** every phase lands on the integration branch `feat/agentes-olas` with local
-verification only; no PR and no CI per phase. One PR and one full CI run when wave 5 is done.
+**Delivery rule updated by the owner on 16 December 2026.** Integrate on `feat/agentes-olas` and run the
+[local checks](../../AGENTS.md#workflow) yourself. This also applies to the combined result after wave 5.
+Keep CI local. Never trigger a remote workflow through publication unless the owner explicitly requests it.
 **Parallelism:** groups marked ‖ share no surface with their neighbour and run in separate worktrees (own compose
 project and port slot each).
 
@@ -33,4 +34,4 @@ project and port slot each).
 
 ## Order
 
-07.31 ‖ 07.33 → 07.32 ‖ 07.35 ‖ 07.36 → 07.34 → 07.37 ‖ 07.38 ‖ 07.39 → one PR, full CI, fix until green, merge.
+07.31 ‖ 07.33 → 07.32 ‖ 07.35 ‖ 07.36 → 07.34 → 07.37 ‖ 07.38 ‖ 07.39 → integrated local verification and handoff.

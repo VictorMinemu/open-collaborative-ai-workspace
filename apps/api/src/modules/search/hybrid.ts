@@ -2,6 +2,7 @@ import {
   type BotSearchKind,
   INTERNAL_SEARCH_LIMITS,
   type SearchQuery,
+  type SharedFileRef,
   SNIPPET_MARK_END,
   SNIPPET_MARK_START,
 } from "@ocw/contracts";
@@ -13,11 +14,14 @@ import { applyOrder, fuseRrf, type SearchOrder } from "./fusion";
 import { meaningCandidates, type QueryEmbedding } from "./meaning";
 import type { ReadableSet } from "./readable";
 import { HEADLINE_FRAGMENT, HEADLINE_WHOLE, pickSnippet, tsQuery, WHOLE_BODY_MAX } from "./service";
+import { filterSharedHits, sharedScope } from "./shared-candidates";
 import { readableSources } from "./sources";
 
 export interface SearchInput {
   q: string;
   readable: ReadableSet;
+  /** Additional external target selection. It can only narrow the resolver's readable set. */
+  mcp?: { attachments: string[] | null; saved: string[] | null; alone: boolean };
   kinds: readonly BotSearchKind[];
   filters?: Pick<SearchQuery, "after" | "before" | "in" | "from">;
   cursor?: string;
@@ -42,6 +46,7 @@ export interface SearchHit {
     authorId?: string | null;
     column?: string | null;
     contentType?: string;
+    sharedRef?: SharedFileRef;
     outsideContent?: boolean;
   };
   markedTitle?: string;
@@ -70,7 +75,7 @@ async function wordCandidates(
         replace(replace(s.body, ${SNIPPET_MARK_START}, ''), ${SNIPPET_MARK_END}, '') as text
       from (${readableSources(input)}) s,q
       where s.tsv @@ q.query
-        ${more ? sql`and (s.kind || ':' || s.id::text) <> all(${`{${more.skip.map((h) => `${h.kind}:${h.id}`).join(",")}}`}::text[])` : sql``}
+        ${more ? sql`and ((case when s.details ? 'sharedRef' then 'shared' else s.kind end) || ':' || s.id::text) <> all(${`{${more.skip.map((h) => `${h.details.sharedRef ? "shared" : h.kind}:${h.id}`).join(",")}}`}::text[])` : sql``}
       order by rank desc,s.at desc,s.id,s.kind
       limit ${more?.take ?? INTERNAL_SEARCH_LIMITS.textCandidates} offset ${more?.offset ?? 0}
     )
@@ -92,7 +97,8 @@ async function wordCandidates(
 }
 
 export async function hybridSearch(tx: Tx, core: Core, input: SearchInput) {
-  const page = { ...input, section: input.kinds.join(",") };
+  const scope = sharedScope(tx, input);
+  const page = { ...input, section: input.kinds.join(",") + (scope ? `.${scope}` : "") };
   const offset = pageOffset(page);
   const words = await wordCandidates(tx, input);
   const meaning = await meaningCandidates(tx, core, {
@@ -113,7 +119,7 @@ export async function hybridSearch(tx: Tx, core: Core, input: SearchInput) {
     );
   }
   return {
-    hits: window.slice(0, input.limit),
+    hits: await filterSharedHits(tx, core, window.slice(0, input.limit)),
     meaning: meaning.length > 0,
     nextCursor: window.length > input.limit ? nextPage(page, offset + input.limit) : null,
   };

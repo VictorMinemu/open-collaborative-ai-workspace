@@ -39,7 +39,8 @@
 	}
 
 	# API: REST, better-auth, the browser and device WebSockets (upgraded transparently), OpenAPI and health.
-	@api path /api/* /ws /runtime/ws /docs /docs/* /health
+	# The path-specific discovery document reaches the API, which registers it only when enabled.
+	@api path /api/* /ws /runtime/ws /docs /docs/* /health /.well-known/oauth-protected-resource/api/v1/ocw-mcp
 	handle @api {
 		reverse_proxy api:4000
 	}

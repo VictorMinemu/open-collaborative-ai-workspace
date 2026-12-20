@@ -152,13 +152,16 @@ describe("CompactToolRow (D-04)", () => {
     expect(html).toContain('aria-expanded="false"');
   });
 
-  it("expanded, shows today's ToolCard details with the output; a click toggles it", () => {
-    const html = renderToStaticMarkup(
-      <CompactToolRowView item={tool("e1", "Bash", ok("hello world"))} open onToggle={() => {}} />,
-    );
-    expect(text(from(html, "tool-details"))).toContain("hello world");
+  it.each(["Bash", "Read", "Tool"])("keeps %s metadata and toggle without replaying raw output", (name) => {
+    const item = { ...tool("e1", name, ok("old-private-output")), summary: "Tool started" };
+    const html = renderToStaticMarkup(<CompactToolRowView item={item} open onToggle={() => {}} />);
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain('aria-label="Done"');
+    expect(text(html)).toContain(name);
+    expect(text(from(html, "tool-details"))).toContain("Tool started");
+    expect(html.includes("old-private-output")).toBe(false);
     const onToggle = vi.fn();
-    const tree = CompactToolRowView({ item: tool("e1", "Bash"), open: false, onToggle });
+    const tree = CompactToolRowView({ item, open: false, onToggle });
     const button = find(tree, (p) => "aria-expanded" in p);
     clickOn(button);
     expect(onToggle).toHaveBeenCalledOnce();

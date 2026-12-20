@@ -6,8 +6,9 @@ import type {
   SDKUserMessage,
   SDKUserMessageReplay,
 } from "@anthropic-ai/claude-agent-sdk";
+import type { BashOutput } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
 import type { ImageBlockParam, ToolResultBlockParam } from "@anthropic-ai/sdk/resources/messages";
-import type { SessionEvent } from "@ocw/contracts";
+import { CommandOutput, type SessionEvent, TERMINAL_COMMAND_BYTES } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import { sanitizeEvent, TOOL_OUTPUT_MAX_BYTES, TOOL_OUTPUT_READ_MAX_BYTES } from "../sanitize.js";
 import { ClaudeEventMapper } from "./mapper.js";
@@ -42,8 +43,9 @@ describe("ClaudeEventMapper — recorded fixture (real Claude Code session, plan
       "session.started",
       // D-15: every init, the first included, reports the effective settings.
       "session.settings",
-      "assistant.message",
+      // This streamed message includes the tool block before message_stop.
       "tool.started",
+      "assistant.message",
       "tool.completed",
       "assistant.message",
       "prompt.completed",
@@ -255,6 +257,80 @@ describe("ClaudeEventMapper — thinking (07.13.1.1.6, D-03)", () => {
 });
 
 describe("ClaudeEventMapper — hand-written cases", () => {
+  const stream = (event: Record<string, unknown>) => sdk({ type: "stream_event", event });
+  const frame = (...content: unknown[]) => sdk({ type: "assistant", message: { id: "same", content } });
+  const beginText = () => stream({ type: "message_start", message: { id: "same" } });
+  const textDelta = (text: string) =>
+    stream({ type: "content_block_delta", delta: { type: "text_delta", text } });
+  const block = (text: string) => ({ type: "text", text });
+  const complete = sdk({ type: "result", subtype: "success" });
+  const final = { type: "assistant.message", messageId: "same", text: "first\n\nsecond" };
+
+  it("emits a single complete answer for interleaved streamed text blocks and a tool", () => {
+    const events = run([
+      beginText(),
+      textDelta("first"),
+      frame(block("first")),
+      frame({ type: "tool_use", name: "Read", id: "tool", input: {} }),
+      textDelta("second"),
+      frame(block("second")),
+      stream({ type: "message_stop" }),
+      sdk({
+        type: "user",
+        message: { content: [{ type: "tool_result", tool_use_id: "tool", content: "private output" }] },
+      }),
+      complete,
+    ]);
+    expect(events.map((e) => e.type)).toEqual([
+      "assistant.delta",
+      "tool.started",
+      "assistant.delta",
+      "assistant.message",
+      "tool.completed",
+      "prompt.completed",
+    ]);
+    expect(events.filter((e) => e.type === "assistant.message")).toEqual([final]);
+    expect(run([beginText(), frame(block("first"), block("second")), complete])).toMatchObject([
+      final,
+      { type: "prompt.completed" },
+    ]);
+  });
+
+  it("keeps interrupted streamed blocks incomplete and releases them before the next prompt", () => {
+    const mapper = new ClaudeEventMapper();
+    mapper.currentPromptId = "prompt-1";
+    const interrupted = [
+      beginText(),
+      textDelta("first"),
+      frame(block("first")),
+      textDelta("tail"),
+      sdk({ type: "result", subtype: "error_during_execution", is_error: true }),
+    ].flatMap((m) => mapper.map(m));
+    expect(interrupted.map((e) => e.type)).toEqual([
+      "assistant.delta",
+      "assistant.delta",
+      "session.error",
+      "prompt.completed",
+    ]);
+    mapper.currentPromptId = "prompt-2";
+    expect(mapper.map(frame(block("new")))).toEqual([
+      { type: "assistant.message", messageId: "same", text: "new" },
+    ]);
+  });
+
+  it("keeps a full nonstreaming message immediate and never seals an oversized stream as a truncated final", () => {
+    expect(run([frame(block("first"), block("second"))])).toEqual([final]);
+    const rows = run([
+      beginText(),
+      frame(block("字".repeat(90_000))),
+      frame(block("tail")),
+      stream({ type: "message_stop" }),
+      complete,
+    ]);
+    expect(rows.some((e) => e.type === "assistant.message")).toBe(false);
+    expect(rows.at(-1)).toMatchObject({ type: "prompt.completed" });
+  });
+
   it("forwards every system/init as session.settings, session.started only once (D-15)", () => {
     const init = (extra: Record<string, unknown>) =>
       sdk({ type: "system", subtype: "init", session_id: "abc", claude_code_version: "2.1.289", ...extra });
@@ -321,7 +397,7 @@ describe("ClaudeEventMapper — hand-written cases", () => {
         parent_tool_use_id: null,
         message: {
           id: "m1",
-          content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "make" } }],
+          content: [{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "readme.txt" } }],
         },
       }),
       sdk({
@@ -333,10 +409,10 @@ describe("ClaudeEventMapper — hand-written cases", () => {
         },
       }),
     ]);
-    expect(events[0]).toMatchObject({ type: "tool.started", name: "Bash", summary: "$ make" });
+    expect(events[0]).toMatchObject({ type: "tool.started", name: "Read", summary: "Read readme.txt" });
     const done = events[1] as { ok: boolean; output: string; summary: string };
     expect(done.ok).toBe(false);
-    expect(done.summary).toMatch(/^Bash failed/);
+    expect(done.summary).toMatch(/^Read failed/);
     // The mapper only guards memory; the outbound bound comes after contain()/redact().
     const read = Buffer.byteLength(done.output.split("\n…")[0] ?? "");
     expect(read).toBeGreaterThan(TOOL_OUTPUT_MAX_BYTES);
@@ -639,5 +715,92 @@ describe("ClaudeEventMapper — the Work Zone browser tools (07.13-13)", () => {
         summary: "ocw_browser_screenshot completed",
       },
     ]);
+  });
+});
+
+describe("Claude command observations", () => {
+  const lines = loadFixture("claude-code-2.1.336.steer-echo.synthetic.sdk.jsonl");
+  const use = lines.find((line) => line.type === "assistant")!;
+  const answer = lines.find((line) => line.type === "user" && !("isReplay" in line && line.isReplay))!;
+  // Synthetic result per @anthropic-ai/claude-agent-sdk 0.3.282 BashOutput. The
+  // 2.1.336 echo fixture itself has no structured result or stream labels.
+  const result = (stdout: string, stderr: string, extra: Partial<BashOutput> = {}) =>
+    sdk({
+      ...answer,
+      tool_use_result: { stdout, stderr, interrupted: false, ...extra } satisfies BashOutput,
+    });
+  const chunks = (events: SessionEvent[]) => events.filter((e) => e.type === "command.output");
+
+  it("only an observed adapter command may emit terminal chunks", () => {
+    const bare = run([use, answer]);
+    expect(bare.map((e) => e.type)).toEqual(["command.started", "command.completed"]);
+    const complete = result("one", "two");
+    const events = run([use, complete]);
+    const id = events.find((e) => e.type === "command.started")?.commandId;
+    expect(id).toMatch(/^[a-f0-9-]{36}$/);
+    expect(events).toEqual([
+      { type: "command.started", commandId: id, origin: "claude-code", summary: "Command started" },
+      {
+        type: "command.output",
+        commandId: id,
+        origin: "claude-code",
+        stream: "stdout",
+        offset: 0,
+        text: "one",
+        truncated: false,
+      },
+      {
+        type: "command.output",
+        commandId: id,
+        origin: "claude-code",
+        stream: "stderr",
+        offset: 0,
+        text: "two",
+        truncated: false,
+      },
+      { type: "command.completed", commandId: id, origin: "claude-code", exitCode: null, ok: true },
+    ]);
+    expect(chunks(run([use, complete, complete]))).toHaveLength(2);
+    const read = sdk({
+      ...use,
+      message: { content: [{ type: "tool_use", id: "toolu_synthetic_bash", name: "Read", input: {} }] },
+    });
+    for (const input of [
+      [complete],
+      [read, complete],
+      [use, read, complete],
+      [use, result("", "")],
+      [use, sdk({ ...complete, isReplay: true })],
+      [use, sdk({ ...complete, session_id: "another" })],
+      [use, sdk({ ...complete, parent_tool_use_id: "child" })],
+      [use, result("not text", "", { isImage: true })],
+      [use, sdk({ ...complete, tool_use_result: { stdout: "unknown" } })],
+      [use, sdk({ type: "unknown", stdout: "untyped" })],
+    ])
+      expect(chunks(run(input))).toEqual([]);
+    expect(run([use, complete])[0]).not.toEqual(events[0]);
+  });
+
+  it("redacts split credentials and paths before enforcing one UTF-8 budget for both streams", () => {
+    const secret = ["sk", "proj", "a".repeat(32)].join("-");
+    const text = `${"x".repeat(8186)} ${secret}\n/tmp/private /Users/person/relative ${"🌍".repeat(32_768)}`;
+    const resultChunks = chunks(run([use, result(text, "later")]));
+    expect(resultChunks.length).toBeGreaterThan(1);
+    let offset = 0;
+    for (const e of resultChunks) {
+      expect(CommandOutput.safeParse(e).success).toBe(true);
+      expect(e).toMatchObject({ offset, stream: "stdout", truncated: e === resultChunks.at(-1) });
+      expect(Buffer.byteLength(e.text)).toBeLessThanOrEqual(8192);
+      offset += Buffer.byteLength(e.text);
+    }
+    expect(offset).toBeLessThanOrEqual(TERMINAL_COMMAND_BYTES);
+    expect(offset).toBeGreaterThan(TERMINAL_COMMAND_BYTES - 4);
+    const joined = resultChunks.map((e) => e.text).join("");
+    expect(joined).toContain("[REDACTED:api-key]");
+    expect(joined).not.toMatch(/sk-proj|a{12}|\/tmp|\/Users|later|�/);
+    const exact = chunks(run([use, result("x".repeat(TERMINAL_COMMAND_BYTES), "")]));
+    expect(exact.at(-1)?.truncated).toBe(false);
+    const spill = chunks(run([use, result("x".repeat(TERMINAL_COMMAND_BYTES), "extra")]));
+    expect(spill.at(-1)?.truncated).toBe(true);
   });
 });

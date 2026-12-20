@@ -1,5 +1,5 @@
-import { FLAT_KINDS, isFlatKind } from "@ocw/contracts";
-import { conversations, messages, type Tx } from "@ocw/db";
+import { BOT_HISTORY_EXCLUDED_STATES, FLAT_KINDS, isFlatKind, isPrivateBotChat } from "@ocw/contracts";
+import { botChatQueue, conversations, messages, type Tx } from "@ocw/db";
 import { and, eq, isNull, lte, or, type SQL, sql } from "drizzle-orm";
 import { type AgentReadKind, type AttachmentRow, attachmentKindOf, attachmentRowsByIds } from "../artifact";
 import type { AgentTurnRow } from "./claim";
@@ -24,6 +24,11 @@ import type { AgentTurnRow } from "./claim";
  */
 const TURN_KINDS: ReadonlySet<string> = new Set(["channel", "thread", ...FLAT_KINDS]);
 
+/** Undelivered text and files are unavailable to both history and the attachment tools, even by id. */
+function deliveredMessage() {
+  return sql`not exists (select 1 from ${botChatQueue} where ${botChatQueue.messageId}=${messages.id} and ${botChatQueue.state} in ${[...BOT_HISTORY_EXCLUDED_STATES]})`;
+}
+
 /**
  * The messages a turn of `conv` reads: a DM, group DM, AI chat or agent chat whole (flat, Pitfall 7; 07.23 Pitfall 1:
  * one agent chat, never another chat of the same agent); in a channel only the thread of `root` (the root itself and
@@ -31,6 +36,8 @@ const TURN_KINDS: ReadonlySet<string> = new Set(["channel", "thread", ...FLAT_KI
  * which builds the delivered history with it.
  */
 export function messageScopeFilter(conv: { id: string; kind: string }, root: string): SQL {
+  if (isPrivateBotChat(conv.kind))
+    return sql`${messages.conversationId}=${conv.id} and ${deliveredMessage()}`;
   if (isFlatKind(conv.kind)) return eq(messages.conversationId, conv.id);
   return (
     or(
@@ -113,6 +120,7 @@ export async function attachmentForTurn(
         eq(messages.conversationId, turn.conversationId),
         isNull(messages.deletedAt),
         lte(messages.seq, trigger.seq),
+        deliveredMessage(),
         scope,
       ),
     )

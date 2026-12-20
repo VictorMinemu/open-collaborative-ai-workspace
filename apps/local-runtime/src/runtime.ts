@@ -4,6 +4,8 @@
 import type {
   AccountUsageSnapshot,
   ApprovalDecision,
+  OcwMcpResponse,
+  OcwMcpScope,
   PermissionMode,
   PoolLimitReason,
   PoolProvider,
@@ -15,7 +17,14 @@ import type {
   SessionSettingsPatch,
   WorkSessionTool,
 } from "@ocw/contracts";
+import { RuntimeVersion } from "@ocw/contracts";
+import {
+  DEVICE_STEER_VERSION,
+  RuntimeRawEvent,
+  RuntimeCapabilities as WireRuntimeCapabilities,
+} from "@ocw/protocol";
 import type { SessionBrowserTools } from "./browser/manager.js";
+import { sanitizeEvent } from "./sanitize.js";
 
 /**
  * A one-shot title call (D-18, P-17): the session runtime's small model names the first prompt. Never the
@@ -41,21 +50,29 @@ export interface TitleRequest {
   namingRules?: string;
 }
 
-export interface RuntimeCapabilities {
-  /**
-   * Adding input to the RUNNING turn (`steer()`). Claude Code and Codex: true (07.13.1.1.4, ADR-0051). With a `steer()`
-   * method, the daemon announces `steer` on the runtime's hello entry (D-02).
-   */
-  supportsSteer: boolean;
-  /** Can reattach to an earlier runtime session id. */
-  supportsResume: boolean;
-  /**
-   * Platform permission modes the adapter accepts (the daemon refuses anything else before calling it). The
-   * runtime bypass literals are never among them. `fullAccess` is listed only while the adapter's
-   * `allowFullAccess()` gate answers true (ADR-0012), so adapters expose this as a getter.
-   */
-  supportsPermissionModes: readonly PermissionMode[];
-  supportsImages: boolean;
+export interface WorkspaceMcpSnapshot {
+  readonly generation: string;
+  readonly scopes: readonly OcwMcpScope[];
+  invoke(input: unknown, signal?: AbortSignal): Promise<OcwMcpResponse>;
+}
+export interface WorkspaceShim {
+  session: string;
+  project: string;
+  generation: string;
+  tokenFile: string;
+  close(): Promise<void>;
+}
+export interface WorkspaceMcpHandle {
+  shim?(): Promise<WorkspaceShim | null>;
+  snapshot(): WorkspaceMcpSnapshot | null;
+  onChange(listener: () => void): () => void;
+}
+
+export interface RuntimeCapabilities extends Omit<WireRuntimeCapabilities, "supportsPermissionModes"> {
+  /** Explicit adapter support for the installed CLI revision. */
+  workspaceMcp?: (version: string | null) => boolean;
+  /** Evaluated on every report, including after an owner changes the full access gate. */
+  supportsPermissionModes: Readonly<WireRuntimeCapabilities["supportsPermissionModes"]>;
   /**
    * 07.18 (PD-04): the pool account kinds this adapter can run a session on. Absent or empty = none: the daemon refuses
    * a start or prompt naming an account of another kind before the adapter sees it.
@@ -67,6 +84,55 @@ export interface RuntimeCapabilities {
    * and refuses a proxy account.
    */
   modelProxyMinCli?: string;
+}
+
+/** Only fields a specific execution host can honor leave the device. Never spread adapter detection results. */
+export function runtimeReport(
+  runtime: AgentRuntime,
+  info: RuntimeInfo | null,
+  { fullAccessOptIn, folder = false }: { fullAccessOptIn: boolean; folder?: boolean },
+): RuntimeInfo {
+  if (!info?.installed || info.id !== runtime.id) {
+    return { id: runtime.id, installed: false, version: null, loggedIn: false };
+  }
+  const version = RuntimeVersion.safeParse(info.version);
+  const caps = runtime.capabilities;
+  // A private folder executes in its independently qualified worker, never on this host.
+  const blocked = !folder && runtime.id === "codex" && !!(info.unavailable || runtime.executionUnavailable);
+  const supportsSteer = !blocked && caps.supportsSteer && typeof runtime.steer === "function";
+  return {
+    id: runtime.id,
+    installed: true,
+    version: info.version === "fake" ? "fake" : version.success ? version.data : null,
+    loggedIn: !folder && info.loggedIn === true,
+    ...(blocked ? { unavailable: "sandbox_unavailable" as const } : {}),
+    ...(supportsSteer ? { steer: DEVICE_STEER_VERSION } : {}),
+    capabilities: WireRuntimeCapabilities.parse({
+      supportsSteer,
+      // Keep a folder host in lockstep with the isolated FolderExecutor.
+      supportsResume: !blocked && !folder && caps.supportsResume,
+      supportsImages: !blocked && !folder && caps.supportsImages,
+      supportsPermissionModes: blocked
+        ? []
+        : caps.supportsPermissionModes.filter((mode) =>
+            mode === "fullAccess" ? fullAccessOptIn && !folder : mode !== "auto" || !folder,
+          ),
+    }),
+  };
+}
+
+/** Unknown diagnostics need a complete, safe payload. Never transmit a mapper's partial native preview. */
+export function sanitizeRuntimeEvent(event: SessionEvent, roots: readonly string[]): SessionEvent {
+  const clean = sanitizeEvent(event, roots);
+  if (clean.type !== "runtime.raw") return clean;
+  const truncated =
+    clean.data !== null &&
+    typeof clean.data === "object" &&
+    "truncated" in clean.data &&
+    clean.data.truncated === true;
+  if (!truncated && RuntimeRawEvent.safeParse(clean).success) return clean;
+  const type = RuntimeRawEvent.shape.rawType.safeParse(clean.rawType);
+  return { type: "runtime.raw", rawType: type.success ? type.data : "unknown", data: { redacted: true } };
 }
 
 /**
@@ -134,6 +200,8 @@ export type AccountSignal =
   | { kind: "usage"; usage: AccountUsageSnapshot };
 
 export interface StartSessionOptions {
+  /** A device-local admitted binding. Never decoded from a wire option. */
+  folderIsolation?: import("./local-folders/adapter-guard.js").FolderAdapterGrant;
   /** Platform work session id (opaque, from the Control Plane). */
   sessionId: string;
   /** Absolute working directory. Stays on the device; never put it in an event. */
@@ -162,6 +230,7 @@ export interface StartSessionOptions {
    * no path or secret) is the relay's or the API's, decided per call. Absent = no session tools.
    */
   sessionTools?: SessionToolsHandle;
+  workspaceMcp?: WorkspaceMcpHandle;
   /**
    * 07.27 (D-23, D-24, D-34): the session's skills, as the daemon extracted them (`skills/bundle-cache.ts`). Claude Code
    * loads the folder as a local plugin; Codex lists the skills in its developer instructions and reads them through
@@ -237,6 +306,8 @@ export type EventSink = (event: SessionEvent) => void;
 export interface AgentRuntime {
   readonly id: RuntimeId;
   readonly capabilities: RuntimeCapabilities;
+  /** A live local refusal also invalidates cached discovery after an executable change. */
+  readonly executionUnavailable?: RuntimeInfo["unavailable"];
   /** Detect whether this runtime is installed and authenticated on this machine. */
   detect(): Promise<RuntimeInfo>;
   /** Start (or resume) a long-lived session that accepts many prompts. */

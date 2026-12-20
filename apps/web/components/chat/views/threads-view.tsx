@@ -13,9 +13,11 @@ import { Spinner } from "@/components/ui/spinner";
 import { shortAgo } from "@/components/work-zone/session-sidebar";
 import { errorMessage } from "@/lib/api";
 import { useThreadList } from "@/lib/chat-queries";
+import { permalinkPath } from "@/lib/permalink";
 import { cn } from "@/lib/utils";
 import { Markdown } from "../markdown";
 import { BotBadge, PrincipalAvatar } from "../principal-avatar";
+import { QuotePreview } from "../quote-preview";
 import { useMinuteClock } from "./all-view";
 
 const threadHref = (t: ThreadSummary) => `/chat/${t.conversation.id}?thread=${t.root.id}`;
@@ -58,6 +60,16 @@ function RootMessage({ m, now }: { m: Message; now: number }) {
             {shortAgo(m.createdAt, now)}
           </time>
         </div>
+        {!m.deletedAt && m.quote ? (
+          <QuotePreview
+            quote={m.quote}
+            href={
+              m.quote.state === "available"
+                ? permalinkPath({ id: m.conversationId, kind: "channel" }, m.quote.id)
+                : undefined
+            }
+          />
+        ) : null}
         {m.deletedAt ? (
           <p className="text-muted-foreground text-sm italic">This message was deleted.</p>
         ) : (

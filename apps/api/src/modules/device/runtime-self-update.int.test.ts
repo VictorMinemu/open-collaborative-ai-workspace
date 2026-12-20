@@ -9,7 +9,7 @@ import {
   runtimeBuildOf,
 } from "@ocw/contracts";
 import pg from "pg";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice, selfStatus, sleep } from "../../testing-device";
 import { writeRuntimeDist } from "../../testing-runtime-dist";
@@ -367,20 +367,21 @@ describe("07.17.1-09 Task 2: who may update, which devices qualify, and the orga
   });
 
   it("a desktop host is 409 not_a_service and an offline device is 409 device_offline", async () => {
-    const desk = await pairDevice(stack, owen, "Owen's laptop");
+    // Keep each synthetic owner within the normal pairing review budget.
+    const desk = await pairDevice(stack, gail, "Gail's laptop");
     const laptop = await FakeDevice.connect(stack.baseUrl, desk.token, undefined, { host: "desktop" });
     open.push(laptop);
     await report(laptop, desk.deviceId, selfStatus({ build: null, supervised: false, canUpdate: false }));
-    await expectRefusal(owen, desk.deviceId, "not_a_service");
+    await expectRefusal(gail, desk.deviceId, "not_a_service");
     // A host that never said how it runs is not a service either.
-    const unknown = await pairDevice(stack, owen, "Owen's old box");
+    const unknown = await pairDevice(stack, gail, "Gail's old box");
     const box = await FakeDevice.connect(stack.baseUrl, unknown.token);
     open.push(box);
     await report(box, unknown.deviceId, selfStatus({ build: A }));
-    await expectRefusal(owen, unknown.deviceId, "not_a_service");
+    await expectRefusal(gail, unknown.deviceId, "not_a_service");
 
-    const asleep = await pairDevice(stack, owen, "Owen's other server");
-    await expectRefusal(owen, asleep.deviceId, "device_offline");
+    const asleep = await pairDevice(stack, gail, "Gail's other server");
+    await expectRefusal(gail, asleep.deviceId, "device_offline");
   });
 
   it("a grantee member gets 403 and organization B's admin gets 404; neither queues anything", async () => {
@@ -618,7 +619,7 @@ describe("07.17.1-09 Task 3: a prompt held while the device restarts runs after 
   beforeAll(async () => {
     const paired = await pairDevice(stack, owen, "Owen's work server");
     wzToken = paired.token;
-    wz = await FakeDevice.connect(stack.baseUrl, wzToken, undefined, { host: "service" });
+    wz = await FakeDevice.connect(stack.baseUrl, wzToken, undefined, { host: "service", recovery: true });
     open.push(wz);
     wz.send({
       type: "projects.sync",
@@ -632,20 +633,28 @@ describe("07.17.1-09 Task 3: a prompt held while the device restarts runs after 
     projectId = projects.find((p) => p.name === "held")!.id;
   });
 
-  it("a dispatched prompt the device never acked is re-queued, its stale command never redelivered, and it runs once after the resume", async () => {
-    const sessionId = await startSession(owen, wz, projectId);
-    const posted = await owen.request("POST", `/api/v1/work-sessions/${sessionId}/prompts`, {
-      body: "held by the restart",
-    });
+  it("an unsent prompt held for restart is re-queued, its stale command never redelivered, and it runs once after the resume", async () => {
+    const sessionId = await startSession(owen, wz, projectId, {}, { checkout: true });
+    // Only a command still pending in the hub is proven unsent.
+    const hold = vi.spyOn(stack.built.deviceHub, "requestFlush").mockResolvedValue(undefined);
+    const posted = await owen
+      .request("POST", `/api/v1/work-sessions/${sessionId}/prompts`, {
+        body: "held by the restart",
+      })
+      .finally(() => hold.mockRestore());
     expect(posted.status, JSON.stringify(posted.body)).toBe(200);
-    // The device gets the prompt and holds it at its gate: no ack, no turn event.
-    const held = await wz.command("prompt", sessionId);
-    const promptId = held.payload.promptId as string;
+    const [held] = (
+      await su.query("select id,status from app.device_commands where work_session_id=$1 and kind='prompt'", [
+        sessionId,
+      ])
+    ).rows;
+    expect(held.status).toBe("pending");
+    const promptId = String(posted.body!.id);
     await eventually(async () => (await promptOf(sessionId, promptId))?.status === "dispatched");
 
     // The update's exit, then the new daemon, which runs no session yet.
     await wz.close();
-    wz = await FakeDevice.connect(stack.baseUrl, wzToken, [], { host: "service" });
+    wz = await FakeDevice.connect(stack.baseUrl, wzToken, [], { host: "service", recovery: true });
     open.push(wz);
     const start = await wz.command("session.start", sessionId);
     expect(start.payload).toMatchObject({ resumeRuntimeSessionId: `rt-${sessionId}` });
@@ -670,7 +679,8 @@ describe("07.17.1-09 Task 3: a prompt held while the device restarts runs after 
   });
 
   it("a prompt that was running when the device restarted still fails (07.11/07.12 behaviour)", async () => {
-    const sessionId = await startSession(owen, wz, projectId);
+    // The previous survivor retains its own checkout.
+    const sessionId = await startSession(owen, wz, projectId, { worktree: true }, { checkout: true });
     await owen.request("POST", `/api/v1/work-sessions/${sessionId}/prompts`, { body: "was running" });
     const cmd = await wz.command("prompt", sessionId);
     const promptId = cmd.payload.promptId as string;
@@ -679,7 +689,7 @@ describe("07.17.1-09 Task 3: a prompt held while the device restarts runs after 
     await eventually(async () => (await promptOf(sessionId, promptId))?.status === "running");
 
     await wz.close();
-    wz = await FakeDevice.connect(stack.baseUrl, wzToken, [], { host: "service" });
+    wz = await FakeDevice.connect(stack.baseUrl, wzToken, [], { host: "service", recovery: true });
     open.push(wz);
     const start = await wz.command("session.start", sessionId);
     expect(start.payload).toMatchObject({ resumeRuntimeSessionId: `rt-${sessionId}` });

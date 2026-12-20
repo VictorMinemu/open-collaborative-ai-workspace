@@ -1,9 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
+import { type APIRequestContext, expect, type Page } from "@playwright/test";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { openAgentMemory, openPersonalAgentChat } from "../support/bot-tools";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
+import { test } from "../support/keys-test";
 import { ADMIN, API_URL, shot } from "./env";
 
 /**
@@ -162,7 +163,13 @@ test("Sam's bot remembers what he asks, he sees it in the chat, and deleting it 
   await resetPolicy(admin);
   const bot = await freshPersonalBot(samId);
 
-  const plugin = new FakeCellPlugin({ apiUrl: API_URL, token, autoAck: true, autoReply: true });
+  const plugin = new FakeCellPlugin({
+    apiUrl: API_URL,
+    token,
+    autoAck: true,
+    autoReply: true,
+    autoDone: true,
+  });
   await plugin.start();
   try {
     const sam = await openAs(browser, SAM, project);

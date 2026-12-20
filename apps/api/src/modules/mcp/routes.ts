@@ -2,14 +2,20 @@ import {
   CreateMcpServerRequest,
   connectorOAuthUrls,
   IdParams,
+  isInventoryMode,
+  McpAudienceImpact,
   McpServer,
+  McpServerAudience,
   McpServerList,
   Ok,
   UpdateMcpServerRequest,
 } from "@ocw/contracts";
 import { z } from "zod";
 import { type App, type Core, tenant } from "../../core";
+import { badRequest } from "../../lib/errors";
 import type { PermissionService } from "../organization";
+import { audienceImpact } from "./audience";
+import { probeInventory } from "./inventory-catalog";
 import {
   createMcpServer,
   deleteMcpServer,
@@ -38,6 +44,41 @@ export function registerMcpRoutes(app: App, core: Core, perms: PermissionService
     preHandler: [core.identity.requireUser, perms.requirePermission("mcp.manage")],
   };
 
+  app.put(
+    "/mcp-servers/:id/audience",
+    { ...manage, schema: { tags, params: IdParams, body: McpServerAudience, response: { 200: McpServer } } },
+    async (req) =>
+      core.db.withTenant(tenant(req), (tx) =>
+        updateMcpServer(core, tx, req.params.id, { audience: req.body }),
+      ),
+  );
+  app.get(
+    "/mcp-servers/:id/audience/impact",
+    {
+      ...manage,
+      schema: {
+        tags,
+        params: IdParams,
+        querystring: z.strictObject({ audience: z.string().max(4096) }),
+        response: { 200: McpAudienceImpact },
+      },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(req.query.audience);
+      } catch {
+        parsed = null;
+      }
+      const audience = McpServerAudience.safeParse(parsed);
+      if (!audience.success) throw badRequest("Choose who can use this server", "invalid_audience");
+      return core.db.withTenant(tenant(req), async (tx) => {
+        await getMcpServer(tx, req.params.id);
+        return audienceImpact(tx, req.params.id, audience.data);
+      });
+    },
+  );
   app.get(
     "/mcp-servers",
     { ...manage, schema: { tags, response: { 200: McpServerList } } },
@@ -52,7 +93,10 @@ export function registerMcpRoutes(app: App, core: Core, perms: PermissionService
   app.post(
     "/mcp-servers",
     { ...manage, schema: { tags, body: CreateMcpServerRequest, response: { 200: McpServer } } },
-    async (req) => core.db.withTenant(tenant(req), (tx) => createMcpServer(core, tx, req.body)),
+    async (req) => {
+      const check = isInventoryMode(req.body.authMode) ? await probeInventory(core, req.body) : undefined;
+      return core.db.withTenant(tenant(req), (tx) => createMcpServer(core, tx, req.body, check));
+    },
   );
 
   app.get(

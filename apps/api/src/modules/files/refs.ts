@@ -10,6 +10,7 @@ import { type AttachmentRow, attachmentKey, type ObjectStorage, readableAttachme
 import type { ConversationAccess } from "../chat";
 import type { MemoryService } from "../memory";
 import type { SandboxModule } from "../sandbox";
+import { resolveSharedItem } from "./shared-access";
 
 /**
  * 07.25-14 (D-02, D-20, D-44; ADR-0061): the one `FileRef` resolver (`core.fileRefs`, types in lib/file-refs.ts).
@@ -27,7 +28,10 @@ import type { SandboxModule } from "../sandbox";
  * Nothing here audits or logs a name, a path or content.
  */
 
+import type { AutomationScheduled } from "../automation";
+import { createCardResolver } from "./card-routes";
 export interface FileRefResolverDeps {
+  scheduled?: AutomationScheduled;
   core: Core;
   memory: MemoryService;
   sandbox: SandboxModule;
@@ -72,11 +76,22 @@ const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const isMemoryNotFound = (err: unknown) => err instanceof HttpError && err.statusCode === 404;
 
 /** At most `maxBytes` of a stored object; null when it is larger (the stream is destroyed at once). */
-async function readObject(storage: ObjectStorage, key: string, maxBytes: number): Promise<Buffer | null> {
+export async function readObject(
+  storage: ObjectStorage,
+  key: string,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<Buffer | null> {
+  signal?.throwIfAborted();
   const stream: Readable = await storage.stream(key);
+  const stop = () => {
+    stream.destroy();
+  };
+  signal?.addEventListener("abort", stop, { once: true });
   const chunks: Buffer[] = [];
   let total = 0;
   try {
+    signal?.throwIfAborted();
     for await (const chunk of stream) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
       total += buf.length;
@@ -84,8 +99,10 @@ async function readObject(storage: ObjectStorage, key: string, maxBytes: number)
       chunks.push(buf);
     }
   } finally {
+    signal?.removeEventListener("abort", stop);
     stream.destroy();
   }
+  signal?.throwIfAborted();
   return Buffer.concat(chunks, total);
 }
 
@@ -164,16 +181,19 @@ export function createFileRefResolver(deps: FileRefResolverDeps): FileRefResolve
     opts: { version?: boolean } = {},
   ): Promise<FileDescription | null> {
     switch (r.root) {
-      case "attachment":
+      case "attachment": {
+        const digest = await attachmentDigest(r.row);
         return {
           root: "attachment",
           name: r.row.filename,
           size: r.row.sizeBytes,
           contentType: r.row.contentType ?? r.row.declaredType,
-          version: await attachmentDigest(r.row),
+          version: digest,
+          sha256: digest,
           agentId: null,
           locator: { root: "attachment", conversationId: r.row.conversationId, messageId: r.row.messageId },
         };
+      }
       case "saved":
         return {
           root: "saved",
@@ -181,6 +201,7 @@ export function createFileRefResolver(deps: FileRefResolverDeps): FileRefResolve
           size: r.row.sizeBytes,
           contentType: r.row.contentType,
           version: String(r.row.version),
+          sha256: r.row.sha256,
           agentId: null,
         };
       case "memory":
@@ -190,6 +211,7 @@ export function createFileRefResolver(deps: FileRefResolverDeps): FileRefResolve
           size: Buffer.byteLength(r.content, "utf8"),
           contentType: contentTypeOf(r.name),
           version: String(r.version),
+          sha256: createHash("sha256").update(r.content).digest("hex"),
           agentId: null,
           locator: { root: "memory", scopeId: r.scopeId, path: r.path },
         };
@@ -220,6 +242,7 @@ export function createFileRefResolver(deps: FileRefResolverDeps): FileRefResolve
           size: read.size,
           contentType: contentTypeOf(name),
           version: read.kind === "file" ? read.version : null,
+          ...(read.kind === "file" ? { sha256: read.version } : {}),
           agentId: r.ref.agentId,
         };
       }
@@ -227,6 +250,35 @@ export function createFileRefResolver(deps: FileRefResolverDeps): FileRefResolve
   }
 
   return {
+    ...(deps.scheduled ? { cards: createCardResolver(deps.core, deps.scheduled, deps.access) } : {}),
+    async resolveSharedItem(viewer, ref, tx) {
+      const decide = (current: Tx) => resolveSharedItem(deps, current, viewer, ref);
+      return tx ? decide(tx) : inTenant(viewer, decide);
+    },
+    async describeForBot(viewer, agentId, ref) {
+      if (ref.root !== "memory" || !Id.safeParse(ref.fileId).success || !Id.safeParse(agentId).success)
+        return null;
+      try {
+        const file = await inTenant(viewer, (tx) =>
+          memory.readFile(
+            tx,
+            { kind: "agent", agentId, onBehalfOfUserId: viewer.userId },
+            { fileId: ref.fileId },
+          ),
+        );
+        return describeResolved(viewer, {
+          root: "memory",
+          name: baseName(file.path),
+          content: file.content,
+          version: file.version,
+          scopeId: file.scopeId,
+          path: file.path,
+        });
+      } catch (err) {
+        if (isMemoryNotFound(err)) return null;
+        throw err;
+      }
+    },
     async describe(viewer, ref, opts) {
       const r = await resolve(viewer, ref);
       return r ? describeResolved(viewer, r, opts) : null;
@@ -247,6 +299,7 @@ export function createFileRefResolver(deps: FileRefResolverDeps): FileRefResolve
             size: read.size,
             contentType: contentTypeOf(read.name),
             version: read.version,
+            sha256: read.version,
             agentId: r.ref.agentId,
           },
         };
@@ -264,7 +317,7 @@ export function createFileRefResolver(deps: FileRefResolverDeps): FileRefResolve
         r.root === "attachment"
           ? attachmentKey(r.row.organizationId, r.row.conversationId, r.row.id, "original")
           : r.row.objectKey;
-      const bytes = await readObject(storageOrThrow(), key, opts.maxBytes);
+      const bytes = await readObject(storageOrThrow(), key, opts.maxBytes, opts.signal);
       if (!bytes) return "too_large";
       const description = await describeResolved(viewer, r);
       return description ? { bytes, description } : null;

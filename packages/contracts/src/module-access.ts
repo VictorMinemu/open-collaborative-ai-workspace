@@ -18,6 +18,7 @@ export const ModuleId = z.enum([
   "dictation",
   "hr",
   "skills",
+  "mini_apps",
 ]);
 export type ModuleId = z.infer<typeof ModuleId>;
 
@@ -64,6 +65,9 @@ export const MODULE_CATALOG: Record<ModuleId, ModuleDefinition> = {
     patterns: [
       "bot.read",
       "bot.create_personal",
+      "bot.delegate_propose",
+      "bot.delegate_create",
+      "bot.delegate_configure",
       "bot.configure",
       "bot.internet",
       "bot.tool.use",
@@ -121,6 +125,12 @@ export const MODULE_CATALOG: Record<ModuleId, ModuleDefinition> = {
     entry: "skill.use",
     patterns: ["skill.create", "skill.use"],
   },
+  mini_apps: {
+    label: "Mini apps",
+    description: "Open shared pages and prepare interactive drafts.",
+    entry: "mini_app.use",
+    patterns: ["mini_app.use", "mini_app.draft"],
+  },
 };
 
 /** Module-surface grains that are deliberately never module grains (device hygiene, governance, card decisions). */
@@ -134,6 +144,10 @@ export const MODULE_EXCLUDED: readonly Permission[] = [
   "bot.manage",
   "bot.manage_unit",
   "agent_card.approve",
+  // Explicit consent is additional to bot.read + bot.tool.use or work_session.create + device.use.
+  // The module denies already cover those permissions, including previously saved module-off sets.
+  "local_folder.use",
+  "local_folder.transfer",
 ];
 
 /** The module an exact catalog pattern belongs to (a rule row's `permission`), or null. */

@@ -1,6 +1,7 @@
 import {
   type Permission,
   type TeamProjectRef,
+  WORK_SESSION_GRAINS,
   WORK_SESSION_TURN_WINDOW_MS,
   type WorkSession,
   type WorkSessionAttention,
@@ -43,6 +44,8 @@ export interface SessionProject {
 
 /** One session to shape: its DTO (shaped fields are replaced) and its team project, null for a personal repository. */
 export interface ShapeSource {
+  /** Internal only. Never infer access from a hidden join. */
+  folderReserved?: boolean;
   dto: WorkSession;
   project: SessionProject | null;
 }
@@ -68,6 +71,10 @@ export interface ViewerFields {
   canRename: boolean;
   /** 07.13.1.1.2 (D-05): `work_session.archive` on a session that is not archived (the archive route's decision). */
   canArchive: boolean;
+  /** Internal decision for both assigned and unassigned sessions. */
+  canViewDiff?: boolean;
+  /** Current session actions on an assigned participant's own surface. */
+  viewerCan?: WorkSession["viewerCan"];
 }
 
 /** The request's own decision for its viewer (`perms.filter(req, tx, …)`: principal facts memoized per request). */
@@ -77,11 +84,18 @@ export type ViewerFilter = <T>(
   toResource: (item: T) => ResourceFacts,
 ) => Promise<T[]>;
 
-const PER_VIEWER_KEYS = ["teamProject", "teamProjectHidden", "attention", "canRename", "canArchive"] as const;
+const PER_VIEWER_KEYS = [
+  "teamProject",
+  "teamProjectHidden",
+  "attention",
+  "canRename",
+  "canArchive",
+  "viewerCan",
+] as const;
 
 /** The viewer-neutral DTO: none of the per-viewer fields (the `ws:` snapshot, the public session readers). */
 export function withoutViewerFields(dto: WorkSession): WorkSession {
-  const out: Record<string, unknown> = { ...dto };
+  const out: Record<string, unknown> = { ...dto, branch: null, diffStat: null };
   for (const k of PER_VIEWER_KEYS) delete out[k];
   return out as WorkSession;
 }
@@ -90,16 +104,24 @@ export function withoutViewerFields(dto: WorkSession): WorkSession {
 export function withViewerFields(dto: WorkSession, fields: ViewerFields): WorkSession {
   return {
     ...withoutViewerFields(dto),
+    ...(fields.canViewDiff ? { branch: dto.branch, diffStat: dto.diffStat } : {}),
     teamProject: fields.teamProject,
     ...(fields.teamProjectHidden ? { teamProjectHidden: true } : {}),
     attention: fields.attention,
     canRename: fields.canRename,
     canArchive: fields.canArchive,
+    ...(fields.viewerCan ? { viewerCan: fields.viewerCan } : {}),
   };
 }
 
 /** What a viewer may do from the session's menus: `canRename` (Rename; Settle uses the same decision), `canArchive`. */
-type ViewerRights = Pick<ViewerFields, "canRename" | "canArchive">;
+type ViewerRights = Pick<ViewerFields, "canRename" | "canArchive" | "viewerCan" | "canViewDiff">;
+
+// Downloads require a decision for a particular file. These surfaces have only session facts.
+const sessionActions = Object.values(WORK_SESSION_GRAINS).filter(
+  (p) => p !== WORK_SESSION_GRAINS.FILES_DOWNLOAD,
+);
+type SessionActions = NonNullable<WorkSession["viewerCan"]>;
 
 function fieldsOf(
   project: SessionProject | null,
@@ -217,13 +239,11 @@ export async function loadViewerFields(
   a: { viewerId: string; sessions: readonly ViewerSource[]; filter: ViewerFilter },
 ): Promise<Map<string, ViewerFields>> {
   const toDecide = distinctProjects(a.sessions.filter((s) => s.dto.createdBy !== a.viewerId));
-  const [turns, open] = await Promise.all([
-    lastTurns(
-      tx,
-      a.sessions.map((s) => s.dto.id),
-    ),
-    openProjects(tx, { viewerId: a.viewerId, projects: toDecide, filter: a.filter }),
-  ]);
+  const turns = await lastTurns(
+    tx,
+    a.sessions.map((s) => s.dto.id),
+  );
+  const open = await openProjects(tx, { viewerId: a.viewerId, projects: toDecide, filter: a.filter });
   // PD-05: the session-level approve decision on the viewer's own facts, only where something is pending; 07.13-21:
   // and only where one pending approval is not another member's alone (a sign-in request, a signed-in page's host).
   const mayApprove = (
@@ -244,6 +264,25 @@ export async function loadViewerFields(
   const archives = new Set(
     (await a.filter(nonArchived, "work_session.archive", (s) => s.facts)).map((s) => s.dto.id),
   );
+  const diffs = new Set(
+    (
+      await a.filter(
+        a.sessions.filter((s) => !s.folderReserved),
+        WORK_SESSION_GRAINS.DIFF_VIEW,
+        (s) => s.facts,
+      )
+    ).map((s) => s.dto.id),
+  );
+  // Preserve the original wire shape for unassigned sessions. Reuse the same request facts
+  // across every session. An assignment can only narrow an independently allowed action.
+  const assigned = a.sessions.filter((s) => !s.folderReserved && s.facts.sessionTemplate !== undefined);
+  const actions = new Map<string, SessionActions>(assigned.map((s) => [s.dto.id, []]));
+  if (assigned.length) {
+    for (const action of sessionActions) {
+      const allowed = await a.filter(assigned, action, (s) => s.facts);
+      for (const s of allowed) actions.get(s.dto.id)?.push(action);
+    }
+  }
   const out = new Map<string, ViewerFields>();
   for (const s of a.sessions) {
     const named = s.dto.createdBy === a.viewerId || (s.project !== null && open.has(s.project.id));
@@ -253,10 +292,15 @@ export async function loadViewerFields(
         s.project,
         named,
         {
-          approval: approves.has(s.dto.id),
+          approval: (!s.folderReserved || s.dto.createdBy === a.viewerId) && approves.has(s.dto.id),
           lastTurnEndedAt: lastTurnFor(turns.get(s.dto.id), a.viewerId),
         },
-        { canRename: renames.has(s.dto.id), canArchive: archives.has(s.dto.id) },
+        {
+          canRename: (!s.folderReserved || s.dto.createdBy === a.viewerId) && renames.has(s.dto.id),
+          canArchive: !s.folderReserved && archives.has(s.dto.id),
+          canViewDiff: diffs.has(s.dto.id),
+          viewerCan: actions.get(s.dto.id),
+        },
       ),
     );
   }
@@ -356,6 +400,21 @@ export async function loadViewerFieldsForRecipients(
   const out = new Map<string, Map<string, ViewerFields>>();
   for (const d of deliveries) {
     const perUser = new Map<string, ViewerFields>();
+    const diffs = new Set(
+      d.folderReserved
+        ? []
+        : decider.allowed([...d.recipients], WORK_SESSION_GRAINS.DIFF_VIEW, (uid) => d.facts.get(uid)!),
+    );
+    const assigned = d.folderReserved
+      ? []
+      : d.recipients.filter((uid) => d.facts.get(uid)?.sessionTemplate !== undefined);
+    const actions = new Map<string, SessionActions>(assigned.map((uid) => [uid, []]));
+    if (assigned.length) {
+      for (const action of sessionActions) {
+        const allowed = decider.allowed(assigned, action, (uid) => d.facts.get(uid)!);
+        for (const uid of allowed) actions.get(uid)?.push(action);
+      }
+    }
     for (const uid of d.recipients) {
       const named = uid === d.dto.createdBy || (d.project !== null && open.has(key(d.project.id, uid)));
       perUser.set(
@@ -364,10 +423,15 @@ export async function loadViewerFieldsForRecipients(
           d.project,
           named,
           {
-            approval: approves.has(key(d.dto.id, uid)),
+            approval: (!d.folderReserved || uid === d.dto.createdBy) && approves.has(key(d.dto.id, uid)),
             lastTurnEndedAt: lastTurnFor(turns.get(d.dto.id), uid),
           },
-          { canRename: renames.has(key(d.dto.id, uid)), canArchive: archives.has(key(d.dto.id, uid)) },
+          {
+            canRename: (!d.folderReserved || uid === d.dto.createdBy) && renames.has(key(d.dto.id, uid)),
+            canArchive: !d.folderReserved && archives.has(key(d.dto.id, uid)),
+            canViewDiff: diffs.has(uid),
+            viewerCan: actions.get(uid),
+          },
         ),
       );
     }
@@ -375,3 +439,7 @@ export async function loadViewerFieldsForRecipients(
   }
   return out;
 }
+
+/** The live tool offer belongs to a detail read only. Keep it out of the fields
+ * used to construct lists, subscriber snapshots and notification payloads. */
+export { workspaceStatusForViewer } from "./mcp-principal";

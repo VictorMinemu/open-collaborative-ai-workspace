@@ -3,20 +3,33 @@
 import {
   type AgentCard,
   type AgentCardStatus,
+  type SessionArtifactItem,
   WORK_SESSION_CARD_LABELS,
   workSessionCardOf,
 } from "@ocw/contracts";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, ArrowRight, Bell, BellRing, Clock, Cpu, type LucideIcon, Server } from "lucide-react";
 import Link from "next/link";
-import { type ReactNode, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { FullAccessBadge } from "@/components/work-zone/full-access-badge";
 import { RUNTIMES, RuntimeLogo } from "@/components/work-zone/meta";
 import { errorMessage } from "@/lib/api";
-import { followCard } from "@/lib/card-queries";
+import {
+  followCard,
+  type LaunchCommand,
+  launchCommand,
+  resultCommand,
+  type WorkCardSource,
+  workCardQuery,
+} from "@/lib/card-queries";
+import { useMembers } from "@/lib/queries";
+import { useRealtimeStatus, useTopic } from "@/lib/realtime";
 import { cn, relativeTime } from "@/lib/utils";
+import { useWorkSessionScope } from "@/lib/workzone-queries";
 
 /**
  * The live Work Zone card of a bot-started session (07.16, D-12, PD-12, PD-20; ADR-0031). The server composes it
@@ -196,5 +209,271 @@ export function WorkSessionCard({ messageId, card }: { messageId: string; card: 
         ) : null}
       </div>
     </>
+  );
+}
+
+/** The platform launch and its human initiator are distinct from bot session cards. */
+export function LaunchCardView({
+  card,
+  initiator,
+  busy,
+  command,
+}: {
+  card: AgentCard;
+  initiator: string;
+  busy: boolean;
+  command: (value: LaunchCommand) => void;
+}) {
+  const binding = card.workCard;
+  if (binding?.kind !== "launch") return null;
+  const open = card.actions.some(
+    (action) => action.kind === "open" && action.target === `/work-zone/${binding.sessionId}`,
+  );
+  const follow =
+    typeof card.following === "boolean" &&
+    card.viewerCan?.includes("follow") &&
+    card.actions.some((action) => action.kind === "follow");
+  return (
+    <>
+      <header className="flex flex-wrap items-center justify-between gap-2 text-sm">
+        <span className="flex items-center gap-2 text-muted-foreground">
+          <Activity aria-hidden className="size-4" /> Work Zone
+        </span>
+        <span className="font-medium" role="status">
+          {workSessionStatusWord(card.status, card.statusLabel)}
+        </span>
+      </header>
+      <div className="grid min-w-0 gap-1 wrap-anywhere">
+        <h3 className="font-semibold">{card.title}</h3>
+        <p className="text-sm text-muted-foreground">
+          Started by <bdi>{initiator}</bdi>
+        </p>
+      </div>
+      <dl className="grid grid-cols-1 gap-2 text-sm md:grid-cols-2">
+        {["Runtime", "Host", "Progress"].map((label) => {
+          const value = card.fields.find((field) => field.label === label)?.value;
+          return value ? (
+            <div className="min-w-0" key={label}>
+              <dt className="text-muted-foreground">{label}</dt>
+              <dd className="wrap-anywhere">{value}</dd>
+            </div>
+          ) : null;
+        })}
+      </dl>
+      <div className="flex flex-col gap-2 md:flex-row">
+        {open ? (
+          <Button
+            type="button"
+            className="max-md:h-11 max-md:w-full"
+            disabled={busy}
+            onClick={() => command("open")}
+          >
+            Open session
+            <ArrowRight aria-hidden />
+          </Button>
+        ) : null}
+        {follow ? (
+          <Button
+            type="button"
+            variant="outline"
+            className="max-md:h-11 max-md:w-full"
+            aria-pressed={card.following}
+            disabled={busy}
+            onClick={() => command(card.following ? "unfollow" : "follow")}
+          >
+            {card.following ? "Unfollow" : "Follow"}
+          </Button>
+        ) : null}
+      </div>
+    </>
+  );
+}
+
+function OpenableLaunch({
+  card,
+  busy,
+  run,
+}: {
+  card: AgentCard;
+  busy: boolean;
+  run: (command: LaunchCommand, navigate: (path: string) => void) => void;
+}) {
+  const router = useRouter();
+  const initiator = card.workCard?.initiatorId;
+  const name = useMembers().data?.members.find((member) => member.userId === initiator)?.displayName;
+  return (
+    <LaunchCardView
+      card={card}
+      initiator={name || initiator || "a member"}
+      busy={busy}
+      command={(command) => run(command, (target) => router.push(target))}
+    />
+  );
+}
+
+export function ResultCardView({
+  item,
+  busy,
+  run,
+}: {
+  item: SessionArtifactItem;
+  busy: boolean;
+  run: (action: "preview" | "download") => void;
+}) {
+  return (
+    <>
+      <p className="text-sm text-muted-foreground">Work Zone result</p>
+      <h3 className="font-semibold wrap-anywhere">
+        <bdi>{item.filename}</bdi>
+      </h3>
+      <p className="text-sm text-muted-foreground">
+        Version {item.version} · {item.sizeBytes} bytes
+      </p>
+      <div className="flex flex-col gap-2 md:flex-row">
+        <Button
+          type="button"
+          variant="outline"
+          className="max-md:h-11 max-md:w-full"
+          disabled={busy}
+          onClick={() => run("preview")}
+        >
+          Preview
+        </Button>
+        {item.canDownload ? (
+          <Button
+            type="button"
+            className="max-md:h-11 max-md:w-full"
+            disabled={busy}
+            onClick={() => run("download")}
+          >
+            Download
+          </Button>
+        ) : null}
+      </div>
+      {!item.canDownload ? (
+        <p className="text-sm text-muted-foreground">Preview only. Download requires separate permission.</p>
+      ) : null}
+    </>
+  );
+}
+
+export function ResultPreview({ text }: { text: string }) {
+  return (
+    <pre className="whitespace-pre-wrap wrap-anywhere text-sm" dir="auto">
+      {text}
+    </pre>
+  );
+}
+
+export function WorkCardNotice({ source }: { source: WorkCardSource }) {
+  const qc = useQueryClient();
+  const scope = useWorkSessionScope(source.binding.sessionId);
+  const online = useRealtimeStatus() === "open";
+  const enabled = online && !!scope.viewer && scope.current();
+  const options = workCardQuery(qc, scope, source);
+  // Detached readers also need the source and file access invalidations.
+  useTopic(scope.viewer ? `conv:${source.conversationId}` : null, () => {});
+  useTopic(scope.viewer ? `ws:${scope.id}` : null, () => {});
+  const query = useQuery({ ...options, enabled });
+  const { refetch } = query;
+  const active = useRef<AbortController | null>(null);
+  const region = useRef<HTMLElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [refused, setRefused] = useState(false);
+  const [preview, setPreview] = useState<{ item: SessionArtifactItem; text: string } | null>(null);
+  const data = enabled && !query.isFetching && !query.isError ? query.data : undefined;
+  useEffect(() => {
+    if (!data) return;
+    const expiry =
+      data.kind === "result"
+        ? setTimeout(
+            () => void refetch(),
+            Math.max(1, Math.min(2_147_000_000, Date.parse(data.item.expiresAt) - Date.now())),
+          )
+        : undefined;
+    return () => {
+      clearTimeout(expiry);
+      setPreview(null);
+      active.current?.abort();
+      active.current = null;
+    };
+  }, [data, refetch]);
+  useEffect(() => {
+    if (refused) region.current?.focus();
+  }, [refused]);
+  const run = async (command: LaunchCommand | "preview" | "download", navigate?: (path: string) => void) => {
+    if (!data || active.current || busy || refused) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setBusy(true);
+    try {
+      if (command === "preview" || command === "download") {
+        if (data.kind !== "result") return;
+        const text = await resultCommand(qc, scope, source, data, command, controller.signal);
+        if (text !== undefined && !controller.signal.aborted && scope.current())
+          setPreview({ item: data.item, text });
+      } else if (navigate) await launchCommand(qc, scope, source, data, command, controller.signal, navigate);
+    } catch {
+      if (!controller.signal.aborted && scope.current()) {
+        setRefused(true);
+        qc.getQueryCache().find({ queryKey: options.queryKey, exact: true })?.reset();
+      }
+    } finally {
+      if (active.current === controller) active.current = null;
+      setBusy(false);
+    }
+  };
+  const retry = () => {
+    setRefused(false);
+    void query.refetch();
+  };
+  return (
+    <section
+      aria-label="Work Zone update"
+      ref={region}
+      tabIndex={-1}
+      aria-busy={busy || query.isFetching}
+      className="grid min-w-0 gap-3 rounded-xl border bg-card p-4 text-card-foreground"
+    >
+      {!online ? (
+        <p role="status">Waiting for a connection to Work Zone.</p>
+      ) : !scope.viewer || refused || query.isError ? (
+        <div className="grid justify-items-start gap-2">
+          <p role="alert">This Work Zone update is unavailable.</p>
+          {enabled ? (
+            <Button type="button" variant="outline" className="max-md:h-11" onClick={retry}>
+              Retry
+            </Button>
+          ) : null}
+        </div>
+      ) : !data ? (
+        <p role="status">Checking Work Zone access…</p>
+      ) : data.kind === "result" ? (
+        <>
+          <ResultCardView item={data.item} busy={busy} run={run} />
+          {preview?.item === data.item ? (
+            <Dialog
+              open
+              onOpenChange={(open) => {
+                if (!open) {
+                  setPreview(null);
+                  region.current?.focus();
+                }
+              }}
+            >
+              <DialogContent>
+                <DialogTitle className="wrap-anywhere">{data.item.filename}</DialogTitle>
+                <DialogDescription>Plain text preview of version {data.item.version}</DialogDescription>
+                <DialogBody>
+                  <ResultPreview text={preview.text} />
+                </DialogBody>
+              </DialogContent>
+            </Dialog>
+          ) : null}
+        </>
+      ) : (
+        <OpenableLaunch card={data.card} busy={busy} run={run} />
+      )}
+    </section>
   );
 }

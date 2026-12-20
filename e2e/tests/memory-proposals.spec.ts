@@ -1,9 +1,10 @@
-import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
+import { type APIRequestContext, expect, type Locator, type Page } from "@playwright/test";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { openPersonalAgentChat } from "../support/bot-tools";
 import { cellToken } from "../support/cell-token";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
+import { test } from "../support/keys-test";
 import { type MemorySeed, putMemoryFile, seedMemory } from "../support/memory";
 import { asSuperuser } from "../support/superuser";
 import { ADMIN, API_URL, shot } from "./env";
@@ -247,7 +248,9 @@ let seed: MemorySeed;
 let samId: string;
 let lenaId: string;
 
-test.beforeAll(async () => {
+const privateNoteRequest = (width: string) => `Propose my confidential test note for review (${width}).`;
+
+test.beforeAll(async ({ privateOutput: _privateOutput }) => {
   const token = cellToken();
   expect(token, "OCW_CELL_TOKEN is configured").not.toBe("");
   admin = await apiAs(ADMIN);
@@ -256,11 +259,33 @@ test.beforeAll(async () => {
   seed = await seedMemory(admin);
   await ensureLead(admin, seed.ventasUnitId, lenaId);
   await resetPolicy(admin);
-  plugin = new FakeCellPlugin({ apiUrl: API_URL, token, autoAck: true, autoReply: true });
+  const width = widthOf(test.info().project.name);
+  plugin = new FakeCellPlugin({
+    apiUrl: API_URL,
+    token,
+    autoAck: true,
+    autoReply: true,
+    autoDone: true,
+    // The fixture creates the synthetic finding at the tool boundary. No secret travels through chat.
+    toolCallsFor: (m) =>
+      m.message.text === privateNoteRequest(width)
+        ? [
+            {
+              tool: "ocw_memory_propose",
+              args: {
+                scope: seed.ventasScopeId,
+                path: `clients/keys-${width}.md`,
+                op: "create",
+                content: `# Keys\n\nsk-ant-api03-${"A1b2C3d4E5f6".repeat(4)}\n`,
+              },
+            },
+          ]
+        : [],
+  });
   await plugin.start();
 });
 
-test.afterAll(async () => {
+test.afterAll(async ({ privateOutput: _privateOutput }) => {
   await plugin?.stop();
   await admin?.dispose();
 });
@@ -551,17 +576,12 @@ test("a requester without the decision right, a stale rewrite, a refused secret 
     await openPersonalAgentChat(sam.page, bot.id, bot.dmId);
 
     // ---- a secret is refused before anything reaches an inbox
-    const secret = await ask(
-      sam.page,
-      `Keep my key [[call ocw_memory_propose ${JSON.stringify({
-        scope: seed.ventasScopeId,
-        path: `clients/keys-${w}.md`,
-        op: "create",
-        content: `# Keys\n\nsk-ant-api03-${"A1b2C3d4E5f6".repeat(4)}\n`,
-      })}]]`,
-      "Tool ocw_memory_propose:",
-    );
+    const before = plugin.memoryRequests.length;
+    const secret = await ask(sam.page, privateNoteRequest(w), "Tool ocw_memory_propose:");
     await expect(secret).toContainText("Tool ocw_memory_propose: refused (secret_detected)");
+    const attempts = plugin.memoryRequests.slice(before).filter((r) => r.route === "/memory/propose");
+    expect(attempts.length).toBe(1);
+    expect(attempts[0]?.status).toBe(200);
     const listed = async (api: APIRequestContext, role: string) =>
       (
         (await (await api.get(`/api/v1/approvals?role=${role}`)).json()) as {

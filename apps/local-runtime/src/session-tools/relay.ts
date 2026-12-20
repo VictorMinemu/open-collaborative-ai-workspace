@@ -227,11 +227,14 @@ export class SessionToolRelay {
    * The Codex shim's tool list over the control socket (plan 05): only with the session's own token, read from its
    * 0600 file now. Throws `not allowed` otherwise; the token is never logged.
    */
-  async shimList(req: {
-    session: string;
-    token: string;
-  }): Promise<Array<{ name: WorkSessionTool | SkillReadTool; description: string }>> {
-    const s = await this.shimSession(req.session, req.token);
+  async shimList(
+    req: {
+      session: string;
+      token: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<Array<{ name: WorkSessionTool | SkillReadTool; description: string }>> {
+    const s = await this.shimSession(req.session, req.token, signal);
     if (!s) throw new Error("not allowed");
     const list: Array<{ name: WorkSessionTool | SkillReadTool; description: string }> = s.handle
       .tools()
@@ -244,13 +247,16 @@ export class SessionToolRelay {
   }
 
   /** The Codex shim's call (plan 05): the session's own token and a known tool, else an error result, no frame. */
-  async shimCall(req: {
-    session: string;
-    token: string;
-    tool: string;
-    args: unknown;
-  }): Promise<SessionToolResult> {
-    const s = await this.shimSession(req.session, req.token);
+  async shimCall(
+    req: {
+      session: string;
+      token: string;
+      tool: string;
+      args: unknown;
+    },
+    signal?: AbortSignal,
+  ): Promise<SessionToolResult> {
+    const s = await this.shimSession(req.session, req.token, signal);
     // 07.27 (D-57 answer (b)): answered on the device from the bundle; no frame, no grant, no turn needed.
     if (req.tool === SKILL_READ_TOOL) {
       return s ? skillReadResult(s.skills, req.args) : skillReadRefusal("not_available");
@@ -258,7 +264,7 @@ export class SessionToolRelay {
     const tool = WorkSessionTool.safeParse(req.tool);
     if (!tool.success) return refusalResult("not_available");
     if (!s) return notAvailableResult(tool.data);
-    return s.handle.call(tool.data, req.args);
+    return s.handle.call(tool.data, req.args, signal);
   }
 
   // ------------------------------------------------------------------ internals
@@ -269,10 +275,22 @@ export class SessionToolRelay {
     return join(this.opts.ocwHome, "run", "sessions", sessionId);
   }
 
-  private async shimSession(sessionId: string, token: string): Promise<SessionState | null> {
+  private async shimSession(
+    sessionId: string,
+    token: string,
+    signal?: AbortSignal,
+  ): Promise<SessionState | null> {
     const s = this.sessions.get(sessionId);
-    if (!s || !UUID.test(sessionId) || typeof token !== "string") return null;
-    return (await verifyShimToken(this.runDir(sessionId), token)) ? s : null;
+    if (!s || signal?.aborted || !UUID.test(sessionId) || typeof token !== "string") return null;
+    const { turn, skills, latestGrant } = s;
+    if (!(await verifyShimToken(this.runDir(sessionId), token))) return null;
+    return !signal?.aborted &&
+      this.sessions.get(sessionId) === s &&
+      s.turn === turn &&
+      s.skills === skills &&
+      s.latestGrant === latestGrant
+      ? s
+      : null;
   }
 
   private state(sessionId: string): SessionState {

@@ -69,6 +69,39 @@ function ctx(extra: Partial<ControlsContext> = {}): ControlsContext {
 const mode = (c: ControlsContext, m: PermissionMode, modelId: string | null = "big") =>
   buildRuntimeControls("codex", c, modelId).permissionModes.find((x) => x.value === m)!;
 
+describe("Linux sandbox availability", () => {
+  it("withdraws every mode and model despite a stale unrestricted catalog", () => {
+    const unavailable = ctx({ runtimeUnavailable: "sandbox_unavailable" });
+    const disabled = buildRuntimeControls("codex", unavailable);
+    expect(highestAvailableMode(unavailable)).toBeNull();
+    expect(disabled.permissionModes).toHaveLength(CATALOG.permissionModes.length);
+    for (const row of [...disabled.models, ...disabled.permissionModes]) {
+      expect(row).toMatchObject({
+        available: false,
+        reason: "runtime",
+        detail: "The Codex sandbox is unavailable on this device.",
+      });
+    }
+    for (const patch of [
+      { permissionMode: "default" as const },
+      { permissionMode: "fullAccess" as const },
+      { effort: "high" },
+      { model: "small" },
+    ]) {
+      expect(decideSettings({ permissionMode: "default" }, patch, "codex", unavailable)).toMatchObject({
+        ok: false,
+        reason: "runtime",
+      });
+    }
+  });
+  it("preserves legacy mode behavior while a fresh empty mode set still denies every mode", () => {
+    const legacy = ctx({ catalog: null });
+    expect(highestAvailableMode(legacy)).not.toBeNull();
+    expect(highestAvailableMode({ ...legacy, supportedModes: [] })).toBeNull();
+    expect(highestAvailableMode({ ...legacy, runtimeUnavailable: "sandbox_unavailable" })).toBeNull();
+  });
+});
+
 describe("Full access precedence (D-02)", () => {
   it("is available only when policy, opt-in, cap, grain and runtime all hold", () => {
     expect(mode(ctx(), "fullAccess")).toMatchObject({ available: true, reason: null });

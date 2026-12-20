@@ -272,7 +272,7 @@ CREATE POLICY personal_owner_only ON app.connector_connections AS RESTRICTIVE FO
 CREATE OR REPLACE FUNCTION app.connector_connection_counts(p_server_id uuid DEFAULT NULL)
 RETURNS TABLE (server_id uuid, connections integer)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
-  SELECT c.server_id, count(*)::int FROM app.connector_connections c
+  SELECT c.server_id, count(DISTINCT c.user_id)::int FROM app.connector_connections c
   WHERE c.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
     AND (p_server_id IS NULL OR c.server_id = p_server_id)
   GROUP BY c.server_id
@@ -345,6 +345,15 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
     WHERE r.status IN ('waiting', 'signing_in') AND r.expires_at <= p_now
     UNION
     SELECT b.organization_id FROM app.browser_sessions b WHERE b.expires_at < p_before
+    UNION
+    SELECT c.organization_id FROM app.browser_contexts c WHERE c.private_close_pending AND c.closed_at IS NOT NULL
+    UNION
+    SELECT s.organization_id FROM app.browser_sessions s JOIN app.signin_profiles p
+      ON p.organization_id=s.organization_id AND p.id=s.profile_id
+     WHERE least(s.expires_at,p.expires_at)<=p_now OR p.revoked_at IS NOT NULL OR p.revision<>s.profile_revision
+       OR (p.user_id<>s.user_id AND NOT EXISTS(SELECT FROM app.signin_profile_grants g
+         WHERE g.organization_id=p.organization_id AND g.profile_id=p.id AND g.recipient_id=s.user_id
+           AND g.revision=p.revision AND g.revoked_at IS NULL AND g.expires_at>p_now))
     UNION
     -- 07.8-28 (WINDOWS #271, #244): a takeover lease whose holding API instance died (nobody released it).
     SELECT c.organization_id FROM app.browser_contexts c
@@ -424,15 +433,11 @@ REVOKE ALL ON FUNCTION app.purge_work_browser_signins(timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.work_browser_sweep_organizations(timestamptz, timestamptz, uuid, integer) TO ocw_app;
 GRANT EXECUTE ON FUNCTION app.purge_work_browser_signins(timestamptz) TO ocw_app;
 
--- Pre-tenant lookups (bearer tokens / pairing codes arrive before the organization is known).
--- SECURITY DEFINER as ocw_migrator (BYPASSRLS); each returns only the ids needed to open withTenant().
-CREATE OR REPLACE FUNCTION app.lookup_device_token(p_token_hash text)
-RETURNS TABLE (device_id uuid, organization_id uuid, owner_user_id uuid)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
-  SELECT d.id, d.organization_id, d.owner_user_id FROM app.devices d
-  WHERE d.token_hash = p_token_hash AND d.revoked_at IS NULL
-$fn$;
+-- Historical unbound devices keep their IDs for an owner-approved upgrade.
+-- Drop the obsolete function and its grants on both earlier and fresh installations.
+DROP FUNCTION IF EXISTS app.lookup_device_token(text);
 
+-- Pre-tenant lookups. Return only the fields needed to open withTenant().
 CREATE OR REPLACE FUNCTION app.lookup_agent_credential(p_token_hash text)
 RETURNS TABLE (credential_id uuid, organization_id uuid, agent_id uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
@@ -447,10 +452,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
   WHERE e.code_hash = p_code_hash
 $fn$;
 
-REVOKE ALL ON FUNCTION app.lookup_device_token(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION app.lookup_agent_credential(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION app.lookup_device_enrollment(text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app.lookup_device_token(text) TO ocw_app;
 GRANT EXECUTE ON FUNCTION app.lookup_agent_credential(text) TO ocw_app;
 GRANT EXECUTE ON FUNCTION app.lookup_device_enrollment(text) TO ocw_app;
 
@@ -586,14 +589,34 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
   END
 $fn$;
 
+-- Earlier upgrade fixtures install this prefix before the launch relations exist.
+-- The full post-migration pass replaces the empty restriction below in the same transaction.
+CREATE OR REPLACE FUNCTION app._work_launch_ceiling(p_session uuid,p_user uuid)
+RETURNS text[] LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT '{}'::text[]
+$fn$;
+REVOKE ALL ON FUNCTION app._work_launch_ceiling(uuid,uuid) FROM PUBLIC, ocw_app;
+
+-- The creator shortcut also applies to a new row, before work_session_access can see it.
+-- Restrict the same caller on a reserved id, even when no session is visible yet.
+CREATE OR REPLACE FUNCTION app.work_launch_creator_allowed(p_session uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT NOT ('launch_blocked'=ANY(app._work_launch_ceiling(p_session,
+    nullif(current_setting('app.user_id',true),'')::uuid)))
+$fn$;
+REVOKE ALL ON FUNCTION app.work_launch_creator_allowed(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.work_launch_creator_allowed(uuid) TO ocw_app;
+
 CREATE OR REPLACE FUNCTION app.work_session_access(p_session uuid, p_user uuid)
 RETURNS text[]
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   WITH org AS (SELECT nullif(current_setting('app.organization_id', true), '')::uuid AS id),
   s AS (
-    SELECT ws.id, ws.visibility, ws.created_by, ws.device_id, r.unit_id, d.owner_user_id, d.shared
+    SELECT ws.id, ws.visibility, ws.created_by, ws.device_id, ws.mcp_bound, r.unit_id, d.owner_user_id, d.shared, p.kind,
+      app._work_launch_ceiling(p_session,p_user) AS ceiling
     FROM org
     JOIN app.work_sessions ws ON ws.organization_id = org.id AND ws.id = p_session
+    JOIN app.projects p ON p.organization_id = ws.organization_id AND p.id = ws.project_id
     JOIN app.devices d ON d.organization_id = ws.organization_id AND d.id = ws.device_id
     LEFT JOIN app.work_project_repos r ON r.organization_id = ws.organization_id AND r.project_id = ws.project_id
   ),
@@ -621,7 +644,12 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
     FROM s
   )
   SELECT coalesce((
-    SELECT array_remove(ARRAY[
+    SELECT CASE WHEN 'launch_blocked'=ANY(s.ceiling) THEN ARRAY['launch_blocked']::text[]
+      WHEN s.mcp_bound AND NOT EXISTS (
+      SELECT FROM app.workspace_mcp_audience a WHERE a.organization_id=(SELECT id FROM org)
+        AND a.work_session_id=s.id AND a.user_id=p_user
+    ) THEN ARRAY['mcp_blocked']::text[] ELSE array_remove(ARRAY[
+      CASE WHEN s.mcp_bound THEN 'mcp_bound' END,
       CASE WHEN s.created_by = p_user AND (s.unit_id IS NULL OR acc.level IS NOT NULL) THEN 'creator' END,
       CASE WHEN s.created_by = p_user AND s.unit_id IS NOT NULL AND acc.level IS NULL THEN 'creator_left' END,
       CASE WHEN s.owner_user_id = p_user THEN 'device_owner' END,
@@ -647,8 +675,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
         WHERE um.organization_id = (SELECT id FROM org) AND um.unit_id = s.unit_id AND um.user_id = p_user
           AND um.role = 'lead'
       ) THEN 'project_lead' END
-    ], NULL::text)
+    ], NULL::text) || s.ceiling END
     FROM s CROSS JOIN me CROSS JOIN acc
+    WHERE s.kind <> 'scratch' OR s.created_by = p_user
   ), '{}'::text[])
 $fn$;
 
@@ -879,11 +908,13 @@ GRANT EXECUTE ON FUNCTION app.bot_work_session_load(uuid, uuid, text[]) TO ocw_a
 DROP POLICY IF EXISTS audience_backstop ON app.work_sessions;
 CREATE POLICY audience_backstop ON app.work_sessions AS RESTRICTIVE FOR ALL
   USING (nullif(current_setting('app.user_id', true), '') IS NULL
-         OR created_by = nullif(current_setting('app.user_id', true), '')::uuid
+         OR (NOT mcp_bound AND created_by = nullif(current_setting('app.user_id', true), '')::uuid
+             AND app.work_launch_creator_allowed(id))
          OR app.work_session_access(id, nullif(current_setting('app.user_id', true), '')::uuid)
             && ARRAY['creator', 'creator_left', 'device_owner', 'viewer', 'admin']::text[])
   WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL
-         OR created_by = nullif(current_setting('app.user_id', true), '')::uuid
+         OR (NOT mcp_bound AND created_by = nullif(current_setting('app.user_id', true), '')::uuid
+             AND app.work_launch_creator_allowed(id))
          OR app.work_session_access(id, nullif(current_setting('app.user_id', true), '')::uuid)
             && ARRAY['creator', 'creator_left', 'device_owner', 'viewer', 'admin']::text[]);
 DROP POLICY IF EXISTS audience_backstop ON app.work_prompts;
@@ -2232,7 +2263,8 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
          p_kind = ANY (ARRAY['agent.notice', 'automation.run_failed', 'automation.paused', 'automation.budget_hit',
                              'automation.model_refused', 'automation.done', 'task.finished', 'task.stopped',
                              'system.agent_chat_opened', 'onboarding.paused', 'connector.proposed',
-                             'connector.expired', 'skill.required', 'skill.review_requested']::text[])
+                             'connector.expired', 'skill.required', 'skill.review_requested','work_session.scratch_expiring', 'messaging.assigned','meeting.due','usage.budget',
+                             'work_session.follow']::text[])
            AND coalesce((SELECT pp.digest_enabled FROM app.person_preferences pp
                           WHERE pp.organization_id = ctx.org AND pp.user_id = p_user), false),
          p_dedupe_key
@@ -2247,10 +2279,12 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
                                  'automation.model_refused', 'automation.done', 'task.finished', 'task.stopped',
                                  'system.agent_chat_opened', 'onboarding.paused', 'connector.proposed',
                                  'connector.approved', 'connector.rejected', 'connector.expired', 'skill.offered',
-                                 'skill.required', 'skill.review_requested', 'skill.review_decided']::text[])
+                                 'skill.required', 'skill.review_requested', 'skill.review_decided', 'work_session.scratch_expiring', 'messaging.assigned','meeting.due','usage.budget',
+                                 'work_session.follow']::text[])
              AND EXISTS (SELECT 1 FROM app.notice_mutes nm
                           WHERE nm.organization_id = ctx.org AND nm.user_id = p_user AND nm.kind = p_kind))
-  ON CONFLICT (organization_id, user_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
+  -- Deduplicate on the producer key and, for follow, the original occurrence across epochs.
+  ON CONFLICT DO NOTHING
   RETURNING n.id, n.silent
 $fn$;
 REVOKE ALL ON FUNCTION app.insert_notice(uuid, text, text, uuid, text, uuid, text, text, text, uuid, uuid, text)
@@ -3390,3 +3424,8391 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = app, pg_temp AS $fn$
 $fn$;
 REVOKE ALL ON FUNCTION app.search_source_owner(uuid, text, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.search_source_owner(uuid, text, uuid) TO ocw_app;
+
+-- ADR-0067. Owner consent, subscriptions and child attribution are private even from user-less jobs.
+DO $$
+DECLARE tbl text;
+BEGIN
+  FOREACH tbl IN ARRAY ARRAY['approval_consents','connector_approval_preferences','automation_tool_consents',
+    'approval_push_subscriptions','approval_subagent_turns'] LOOP
+    EXECUTE format('DROP POLICY IF EXISTS personal_owner_only ON app.%I',tbl);
+    EXECUTE format(
+      'CREATE POLICY personal_owner_only ON app.%I AS RESTRICTIVE FOR ALL '
+      'USING (user_id = nullif(current_setting(''app.user_id'',true),'''')::uuid) '
+      'WITH CHECK (user_id = nullif(current_setting(''app.user_id'',true),'''')::uuid)',tbl);
+  END LOOP;
+END
+$$;
+REVOKE UPDATE ON app.approval_consents, app.approval_subagent_turns, app.automation_tool_consents FROM ocw_app;
+GRANT UPDATE (revoked_at) ON app.approval_consents TO ocw_app;
+
+-- ADR-0067. A decision settles every original decider's alert, even after a change in membership.
+-- The owning records, never the caller, determine whether it is time. An expiry job may be early,
+-- duplicated, or refer to a different tenant. This function returns only the changed ids.
+CREATE OR REPLACE FUNCTION app.resolve_approval_notices(p_kind text, p_id uuid)
+RETURNS TABLE (notice_id uuid, user_id uuid)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  WITH ctx AS (SELECT nullif(current_setting('app.organization_id', true), '')::uuid AS org)
+  UPDATE app.notices n
+     SET state = 'done', done_at = now(), snoozed_until = NULL, updated_at = now()
+    FROM ctx
+   WHERE n.organization_id = ctx.org AND n.kind = 'approval.waiting' AND n.state <> 'done'
+     AND n.link_kind = p_kind AND n.dedupe_key = p_kind || ':' || p_id::text
+     AND ((p_kind = 'approval' AND n.link_ref_id = p_id AND EXISTS (
+              SELECT 1 FROM app.approval_requests a WHERE a.organization_id = ctx.org AND a.id = p_id
+               AND (a.status <> 'pending' OR a.expires_at <= now())))
+       OR (p_kind = 'work_approval' AND EXISTS (
+              SELECT 1 FROM app.work_approvals w WHERE w.organization_id = ctx.org AND w.id = p_id
+               AND w.work_session_id = n.link_ref_id AND w.status <> 'pending')))
+  RETURNING n.id, n.user_id
+$fn$;
+REVOKE ALL ON FUNCTION app.resolve_approval_notices(text, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.resolve_approval_notices(text, uuid) TO ocw_app;
+
+-- ADR-0069. A person's queue, settings and attached ids are visible only to that person.
+-- The sweep and cell callbacks have no user. Tenant isolation still applies to them.
+DROP POLICY IF EXISTS bot_chat_queue_owner_backstop ON app.bot_chat_queue;
+CREATE POLICY bot_chat_queue_owner_backstop ON app.bot_chat_queue AS RESTRICTIVE FOR ALL
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL OR author_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL OR author_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+REVOKE TRUNCATE ON app.bot_chat_queue FROM ocw_app;
+DROP POLICY IF EXISTS bot_chat_settings_owner_backstop ON app.bot_chat_settings;
+CREATE POLICY bot_chat_settings_owner_backstop ON app.bot_chat_settings AS RESTRICTIVE FOR ALL
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL OR user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL OR user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+REVOKE TRUNCATE ON app.bot_chat_settings FROM ocw_app;
+DROP POLICY IF EXISTS message_context_refs_owner_backstop ON app.message_context_refs;
+CREATE POLICY message_context_refs_owner_backstop ON app.message_context_refs AS RESTRICTIVE FOR ALL
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL OR author_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL OR author_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+REVOKE TRUNCATE ON app.message_context_refs FROM ocw_app;
+
+-- A pre-tenant tick discovers only ids. The worker rechecks under the chat lock as the author.
+CREATE OR REPLACE FUNCTION app.due_bot_chat_queues(p_now timestamptz DEFAULT NULL, p_limit integer DEFAULT 200)
+RETURNS TABLE (organization_id uuid, agent_id uuid, conversation_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT q.organization_id, q.agent_id, q.conversation_id
+  FROM app.bot_chat_queue q
+  CROSS JOIN (SELECT coalesce(p_now, now()) AS at) c
+  WHERE nullif(current_setting('app.organization_id', true), '') IS NULL
+    AND nullif(current_setting('app.user_id', true), '') IS NULL
+    AND q.state IN ('queued','steering')
+    AND ((q.state = 'steering' AND q.steer_requested_at <= c.at - interval '2 minutes')
+      OR q.created_at <= c.at - interval '24 hours'
+      OR (q.state = 'queued' AND NOT EXISTS (
+        SELECT 1 FROM app.agent_turns t
+        WHERE t.organization_id = q.organization_id AND t.agent_id = q.agent_id
+          AND t.conversation_id = q.conversation_id AND t.private_kind IS NULL
+          AND t.done_at IS NULL AND t.stopped_at IS NULL
+          AND t.created_at > c.at - interval '30 minutes')))
+  GROUP BY q.organization_id, q.agent_id, q.conversation_id
+  ORDER BY min(q.updated_at), q.conversation_id
+  LIMIT least(greatest(p_limit, 1), 1000)
+$fn$;
+REVOKE ALL ON FUNCTION app.due_bot_chat_queues(timestamptz, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.due_bot_chat_queues(timestamptz, integer) TO ocw_app;
+
+-- 07.30, ADR-0066. Tenant isolation AND ownership, including for organization admins.
+DROP POLICY IF EXISTS saved_file_revisions_owner_only ON app.saved_file_revisions;
+CREATE POLICY saved_file_revisions_owner_only ON app.saved_file_revisions AS RESTRICTIVE FOR ALL
+ USING (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+ WITH CHECK (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS connector_member_notes_owner_only ON app.connector_member_notes;
+CREATE POLICY connector_member_notes_owner_only ON app.connector_member_notes AS RESTRICTIVE FOR ALL
+ USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+ WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS tool_approval_policies_personal_owner_only ON app.tool_approval_policies;
+CREATE POLICY tool_approval_policies_personal_owner_only ON app.tool_approval_policies AS RESTRICTIVE FOR ALL
+ USING (scope_user_id IS NULL OR scope_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+ WITH CHECK (scope_user_id IS NULL OR scope_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS work_project_proposals_owner_only ON app.work_project_proposals;
+CREATE POLICY work_project_proposals_owner_only ON app.work_project_proposals AS RESTRICTIVE FOR ALL
+ USING (requested_by = nullif(current_setting('app.user_id', true), '')::uuid)
+ WITH CHECK (requested_by = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS scratch_owner_only ON app.projects;
+CREATE POLICY scratch_owner_only ON app.projects AS RESTRICTIVE FOR ALL
+ USING (kind <> 'scratch' OR nullif(current_setting('app.user_id', true), '') IS NULL OR created_by = nullif(current_setting('app.user_id', true), '')::uuid)
+ WITH CHECK (kind <> 'scratch' OR nullif(current_setting('app.user_id', true), '') IS NULL OR created_by = nullif(current_setting('app.user_id', true), '')::uuid);
+
+CREATE OR REPLACE FUNCTION app.purge_saved_file_revisions_of(p_user uuid)
+RETURNS TABLE (id uuid, object_key text, size_bytes bigint)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  v_org uuid := nullif(current_setting('app.organization_id', true), '')::uuid;
+BEGIN
+  IF v_org IS NULL OR NOT EXISTS (
+    SELECT 1 FROM app.org_members m
+     WHERE m.organization_id = v_org AND m.user_id = p_user AND m.deactivated_at IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'purge_saved_files_member_active' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN QUERY
+    DELETE FROM app.saved_file_revisions s
+     WHERE s.organization_id = v_org AND s.owner_user_id = p_user
+    RETURNING s.id, s.object_key, s.bytes;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.purge_saved_file_revisions_of(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.purge_saved_file_revisions_of(uuid) TO ocw_app;
+
+REVOKE TRUNCATE ON app.file_renditions, app.saved_file_revisions, app.connector_member_notes,
+  app.mcp_server_audiences, app.work_project_proposals, app.tool_approval_policies, app.projects FROM ocw_app;
+
+-- The server must exist in this tenant. Deleting a target unit must never open a restricted server to everyone.
+CREATE OR REPLACE FUNCTION app.mcp_target_matches(p_org uuid, p_user uuid, p_kind text, p_target uuid)
+RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $fn$
+ SELECT (p_kind='user' AND p_target=p_user) OR (p_kind='unit' AND EXISTS (
+   SELECT 1 FROM app.unit_memberships um JOIN app.org_units u ON u.organization_id=um.organization_id AND u.id=um.unit_id
+   WHERE um.organization_id=p_org AND um.user_id=p_user AND p_target=ANY(u.path)
+ ))
+$fn$;
+REVOKE ALL ON FUNCTION app.mcp_target_matches(uuid,uuid,text,uuid) FROM PUBLIC;
+CREATE OR REPLACE FUNCTION app.mcp_server_usable(p_server uuid, p_user uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+ SELECT EXISTS (
+   SELECT 1 FROM app.mcp_servers s
+   JOIN app.org_members m ON m.organization_id=s.organization_id AND m.user_id=p_user AND m.deactivated_at IS NULL
+   WHERE s.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND s.id=p_server
+   AND (NOT EXISTS (SELECT 1 FROM app.mcp_server_audiences a WHERE a.organization_id=s.organization_id AND a.server_id=s.id)
+     OR EXISTS (
+       SELECT 1 FROM app.mcp_server_audiences a WHERE a.organization_id=s.organization_id AND a.server_id=s.id
+       AND app.mcp_target_matches(s.organization_id,p_user,a.kind,a.target_id)
+     ))
+ )
+$fn$;
+-- The review counts people, even when they have several accounts. No connection or owner id is returned.
+CREATE OR REPLACE FUNCTION app.mcp_audience_impact(p_server uuid, p_kind text, p_targets jsonb)
+RETURNS integer LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+ SELECT count(DISTINCT c.user_id)::int
+ FROM app.connector_connections c
+ JOIN app.org_members m ON m.organization_id=c.organization_id AND m.user_id=nullif(current_setting('app.user_id',true),'')::uuid
+ WHERE c.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+ AND m.role='admin' AND m.deactivated_at IS NULL AND c.server_id=p_server AND p_kind IN ('user','unit')
+ AND app.mcp_server_usable(c.server_id,c.user_id)
+ AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(p_targets) AS t(target_id)
+   WHERE app.mcp_target_matches(c.organization_id,c.user_id,p_kind,t.target_id::uuid))
+$fn$;
+REVOKE ALL ON FUNCTION app.mcp_audience_impact(uuid,text,jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mcp_audience_impact(uuid,text,jsonb) TO ocw_app;
+
+-- Personal rules are private under RLS. Only deletion of the corresponding server can clean up every owner's rules.
+CREATE OR REPLACE FUNCTION app.delete_personal_server_rules() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+ DELETE FROM app.tool_approval_policies WHERE organization_id=OLD.organization_id AND scope_user_id IS NOT NULL
+ AND starts_with(tool_pattern,OLD.safe_name || '__');
+ RETURN OLD;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.delete_personal_server_rules() FROM PUBLIC;
+DROP TRIGGER IF EXISTS delete_personal_server_rules ON app.mcp_servers;
+CREATE TRIGGER delete_personal_server_rules AFTER DELETE ON app.mcp_servers
+ FOR EACH ROW EXECUTE FUNCTION app.delete_personal_server_rules();
+
+CREATE OR REPLACE FUNCTION app.connector_rule_people(p_server uuid) RETURNS integer
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+ SELECT count(DISTINCT p.scope_user_id)::int FROM app.tool_approval_policies p
+ JOIN app.mcp_servers s ON s.id=p_server AND s.organization_id=p.organization_id
+ JOIN app.org_members m ON m.organization_id=p.organization_id AND m.user_id=nullif(current_setting('app.user_id',true),'')::uuid
+ WHERE p.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+ AND m.role='admin' AND m.deactivated_at IS NULL AND p.scope_user_id IS NOT NULL
+ AND starts_with(p.tool_pattern,s.safe_name || '__')
+$fn$;
+REVOKE ALL ON FUNCTION app.connector_rule_people(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.connector_rule_people(uuid) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.personal_rule_counts() RETURNS TABLE(tool_pattern text, people int)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+ SELECT p.tool_pattern, count(DISTINCT p.scope_user_id)::int FROM app.tool_approval_policies p
+ JOIN app.org_members m ON m.organization_id=p.organization_id AND m.user_id=nullif(current_setting('app.user_id',true),'')::uuid
+ WHERE p.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+ AND m.role='admin' AND m.deactivated_at IS NULL AND p.scope_user_id IS NOT NULL GROUP BY p.tool_pattern
+$fn$;
+REVOKE ALL ON FUNCTION app.mcp_server_usable(uuid,uuid), app.personal_rule_counts() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mcp_server_usable(uuid,uuid), app.personal_rule_counts() TO ocw_app;
+
+-- An actorless turn delivery may see whether one of the person's accounts has been shared with
+-- this conversation. It gets only the server id, never the account, its label, status or credentials.
+CREATE OR REPLACE FUNCTION app.shared_connector_servers(p_user uuid,p_conversation uuid)
+RETURNS TABLE(server_id uuid) LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+ SELECT DISTINCT c.server_id FROM app.member_account_shares s
+ JOIN app.connector_connections c ON c.id=s.resource_id AND c.organization_id=s.organization_id AND c.user_id=s.user_id
+ WHERE s.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+   AND s.user_id=p_user AND s.conversation_id=p_conversation AND s.revoked_at IS NULL AND s.resource_kind='connector'
+   AND (nullif(current_setting('app.user_id',true),'') IS NULL OR nullif(current_setting('app.user_id',true),'')::uuid=p_user)
+$fn$;
+REVOKE ALL ON FUNCTION app.shared_connector_servers(uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.shared_connector_servers(uuid,uuid) TO ocw_app;
+
+-- ADR-0066. The daily worker discovers tenant ids only. Each eviction still uses withTenant and checks the cutoff.
+CREATE OR REPLACE FUNCTION app.due_file_rendition_orgs(p_after uuid)
+RETURNS TABLE (organization_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT DISTINCT r.organization_id FROM app.file_renditions r
+  WHERE r.last_used_at < now() - interval '30 days'
+    AND (p_after IS NULL OR r.organization_id > p_after)
+  ORDER BY r.organization_id LIMIT 100
+$fn$;
+REVOKE ALL ON FUNCTION app.due_file_rendition_orgs(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.due_file_rendition_orgs(uuid) TO ocw_app;
+
+-- ADR-0066. A reservation on a service device must count other people's private folders too.
+-- Only the numerator is returned. User requests still decide device.use or work_zone.manage before displaying it.
+CREATE OR REPLACE FUNCTION app.scratch_live(p_device uuid) RETURNS int
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT count(*)::int FROM app.projects p
+   WHERE p.organization_id = nullif(current_setting('app.organization_id',true),'')::uuid
+     AND p.device_id = p_device AND p.kind = 'scratch' AND p.removed_at IS NULL
+     AND EXISTS (SELECT 1 FROM app.org_members m WHERE m.organization_id=p.organization_id
+       AND m.user_id=nullif(current_setting('app.user_id',true),'')::uuid AND m.deactivated_at IS NULL)
+$fn$;
+
+CREATE OR REPLACE FUNCTION app.due_scratch_orgs(p_after uuid)
+RETURNS TABLE (organization_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT DISTINCT p.organization_id FROM app.projects p
+   WHERE p.kind='scratch' AND p.expires_at <= now() + interval '2 days'
+     AND p.scratch_removed_at IS NULL
+     AND (p_after IS NULL OR p.organization_id > p_after)
+   ORDER BY p.organization_id LIMIT 100
+$fn$;
+REVOKE ALL ON FUNCTION app.scratch_live(uuid), app.due_scratch_orgs(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.scratch_live(uuid), app.due_scratch_orgs(uuid) TO ocw_app;
+
+-- ADR-0065. These are in addition to tenant_isolation. No user-less job, workspace administrator,
+-- team reviewer or second personal bot inherits a person's evidence or candidate bytes.
+DO $$
+DECLARE
+  name text;
+BEGIN
+  FOREACH name IN ARRAY ARRAY['memory_growth_settings','memory_growth_runs','memory_growth_steps',
+                              'memory_growth_evidence','memory_growth_suggestions','skill_growth_evaluations']
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS growth_owner ON app.%I', name);
+    EXECUTE format($policy$
+      CREATE POLICY growth_owner ON app.%I AS RESTRICTIVE FOR ALL
+      USING (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+      WITH CHECK (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    $policy$, name);
+  END LOOP;
+END
+$$;
+
+DROP POLICY IF EXISTS growth_worker ON app.memory_growth_completions;
+CREATE POLICY growth_worker ON app.memory_growth_completions AS RESTRICTIVE FOR ALL
+  USING (nullif(current_setting('app.user_id', true), '') IS NULL)
+  WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL);
+
+DROP POLICY IF EXISTS growth_spill_owner ON app.memory_spill_links;
+CREATE POLICY growth_spill_owner ON app.memory_spill_links AS RESTRICTIVE FOR ALL
+  USING (EXISTS (SELECT 1 FROM app.memory_scopes s WHERE s.id = scope_id))
+  WITH CHECK (EXISTS (SELECT 1 FROM app.memory_scopes s WHERE s.id = scope_id));
+
+-- Personal examples are private even if an editor has a use share. Shared examples are maintained
+-- by the current skill owner and the responsible leads. The API also decides module access.
+DROP POLICY IF EXISTS growth_examples ON app.skill_growth_examples;
+CREATE POLICY growth_examples ON app.skill_growth_examples AS RESTRICTIVE FOR ALL
+  USING (app.skill_access(skill_id, nullif(current_setting('app.user_id', true), '')::uuid) IN ('owner','maintainer'))
+  WITH CHECK (app.skill_access(skill_id, nullif(current_setting('app.user_id', true), '')::uuid) IN ('owner','maintainer')
+              AND author_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+
+REVOKE TRUNCATE ON app.memory_growth_settings, app.memory_growth_runs, app.memory_growth_steps,
+ app.memory_growth_evidence, app.memory_growth_suggestions, app.skill_growth_examples,
+ app.skill_growth_evaluations, app.memory_growth_completions, app.memory_spill_links FROM ocw_app;
+REVOKE UPDATE ON app.memory_spill_links, app.memory_growth_completions, app.memory_growth_evidence,
+ app.skill_growth_evaluations FROM ocw_app;
+REVOKE DELETE ON app.memory_growth_steps, app.memory_growth_runs, app.memory_growth_completions,
+ app.memory_spill_links FROM ocw_app;
+
+-- Only the background scheduler may cross the tenant boundary and it gets no content or settings.
+CREATE OR REPLACE FUNCTION app.memory_growth_due(p_limit integer, p_now timestamptz)
+RETURNS TABLE(organization_id uuid, owner_user_id uuid, agent_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT s.organization_id, s.owner_user_id, s.agent_id
+  FROM app.memory_growth_settings s
+  WHERE nullif(current_setting('app.organization_id', true), '') IS NULL
+    AND nullif(current_setting('app.user_id', true), '') IS NULL
+    AND s.enabled AND s.next_run <= p_now
+  ORDER BY s.next_run, s.agent_id
+  LIMIT least(greatest(p_limit, 1), 100)
+$fn$;
+REVOKE ALL ON FUNCTION app.memory_growth_due(integer, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.memory_growth_due(integer, timestamptz) TO ocw_app;
+
+-- Expiry must also run for paused preferences. No caller can supply a clock or target owner.
+CREATE OR REPLACE FUNCTION app.memory_growth_expired(p_limit integer)
+RETURNS TABLE(organization_id uuid, owner_user_id uuid, agent_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT d.organization_id,d.owner_user_id,d.agent_id
+  FROM (
+    SELECT e.organization_id,e.owner_user_id,e.agent_id FROM app.memory_growth_evidence e
+       WHERE e.expires_at<=now()
+    UNION
+    SELECT g.organization_id,g.owner_user_id,g.agent_id FROM app.memory_growth_suggestions g
+       WHERE g.expires_at<=now() AND (g.payload IS NOT NULL OR cardinality(g.evidence_ids)>0)
+  ) d
+  WHERE nullif(current_setting('app.organization_id', true), '') IS NULL
+    AND nullif(current_setting('app.user_id', true), '') IS NULL
+  ORDER BY 1,2,3 LIMIT least(greatest(p_limit,1),100)
+$fn$;
+REVOKE ALL ON FUNCTION app.memory_growth_expired(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.memory_growth_expired(integer) TO ocw_app;
+
+-- The shared skill list needs an immutable owner binding before the API can re-enter as the
+-- proposer to verify evidence. This function never returns the evidence or the proposed text.
+CREATE OR REPLACE FUNCTION app.growth_skill_candidates(p_skill uuid)
+RETURNS TABLE(id uuid, owner_user_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT g.id, g.owner_user_id FROM app.memory_growth_suggestions g
+  JOIN app.skills k ON k.organization_id=g.organization_id AND k.id=g.skill_id
+  WHERE g.organization_id = nullif(current_setting('app.organization_id',true),'')::uuid
+    AND g.skill_id=p_skill AND g.action='improvement'
+    AND (k.scope <> 'personal' OR g.owner_user_id=nullif(current_setting('app.user_id',true),'')::uuid)
+    AND app.skill_access(p_skill,nullif(current_setting('app.user_id',true),'')::uuid) IN ('owner','maintainer')
+  ORDER BY g.created_at DESC,g.id DESC LIMIT 50
+$fn$;
+REVOKE ALL ON FUNCTION app.growth_skill_candidates(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.growth_skill_candidates(uuid) TO ocw_app;
+
+-- A rejected, unclassified or imported draft can never be promoted to an eligible original.
+CREATE OR REPLACE FUNCTION app.growth_origin_immutable() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF (OLD.learning_input IS DISTINCT FROM 'typed' AND NEW.learning_input='typed')
+     OR (NEW.learning_input='typed' AND NEW.learning_feedback IS DISTINCT FROM OLD.learning_feedback) THEN
+    RAISE EXCEPTION 'immutable_learning_origin' USING ERRCODE='check_violation';
+  END IF;
+  IF TG_TABLE_NAME='messages' THEN
+    IF NEW.learning_input='typed' AND (NEW.learning_invocation_id IS DISTINCT FROM OLD.learning_invocation_id
+       OR NEW.author_id IS DISTINCT FROM OLD.author_id OR NEW.author_kind IS DISTINCT FROM OLD.author_kind
+       OR NEW.conversation_id IS DISTINCT FROM OLD.conversation_id) THEN
+      RAISE EXCEPTION 'immutable_learning_source' USING ERRCODE='check_violation';
+    END IF;
+  ELSE
+    IF (NEW.learning_input='typed' AND (NEW.learning_skill_version_id IS DISTINCT FROM OLD.learning_skill_version_id
+        OR NEW.author_user_id IS DISTINCT FROM OLD.author_user_id OR NEW.work_session_id IS DISTINCT FROM OLD.work_session_id
+        OR NEW.body IS DISTINCT FROM OLD.body))
+       OR (OLD.applied_skill_version_id IS NOT NULL AND NEW.applied_skill_version_id IS DISTINCT FROM OLD.applied_skill_version_id) THEN
+      RAISE EXCEPTION 'immutable_learning_receipt' USING ERRCODE='check_violation';
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.growth_origin_immutable() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER growth_origin BEFORE UPDATE ON app.messages
+ FOR EACH ROW EXECUTE FUNCTION app.growth_origin_immutable();
+CREATE OR REPLACE TRIGGER growth_origin BEFORE UPDATE ON app.work_prompts
+ FOR EACH ROW EXECUTE FUNCTION app.growth_origin_immutable();
+
+CREATE OR REPLACE FUNCTION app.growth_step_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended(NEW.organization_id::text || ':' ||
+      NEW.owner_user_id::text || ':' || (NEW.day - date '2000-01-01')::text, 729));
+    IF NEW.state <> 'reserved' OR (SELECT count(*) FROM app.memory_growth_steps s
+      WHERE s.owner_user_id=NEW.owner_user_id AND s.organization_id=NEW.organization_id AND s.day=NEW.day) >= 5 THEN
+      RAISE EXCEPTION 'growth_daily_limit' USING ERRCODE='check_violation';
+    END IF;
+  ELSIF ROW(NEW.id,NEW.organization_id,NEW.owner_user_id,NEW.agent_id,NEW.run_id,NEW.day,NEW.purpose,
+            NEW.model,NEW.source_digest,NEW.created_at)
+        IS DISTINCT FROM ROW(OLD.id,OLD.organization_id,OLD.owner_user_id,OLD.agent_id,OLD.run_id,OLD.day,OLD.purpose,
+            OLD.model,OLD.source_digest,OLD.created_at)
+    OR (OLD.usage IS NOT NULL AND OLD.usage IS DISTINCT FROM NEW.usage)
+    OR NOT (NEW.state=OLD.state OR (OLD.state='reserved' AND NEW.state IN ('dispatching','refused','incomplete'))
+      OR (OLD.state='dispatching' AND NEW.state IN ('accounted','incomplete'))
+      OR (OLD.state='accounted' AND NEW.state IN ('completed','refused','incomplete'))
+      OR (OLD.state='incomplete' AND NEW.state='accounted' AND NEW.usage IS NOT NULL)) THEN
+    RAISE EXCEPTION 'immutable_growth_dispatch' USING ERRCODE='check_violation';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.growth_step_guard() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER growth_step_guard BEFORE INSERT OR UPDATE ON app.memory_growth_steps
+ FOR EACH ROW EXECUTE FUNCTION app.growth_step_guard();
+
+CREATE OR REPLACE FUNCTION app.growth_proof_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF ROW(NEW.id,NEW.organization_id,NEW.owner_user_id,NEW.agent_id,NEW.run_id,NEW.action,
+         NEW.scope_id,NEW.skill_id,NEW.base_version_id,NEW.dedupe_key,NEW.digest,NEW.observations,NEW.created_at)
+     IS DISTINCT FROM ROW(OLD.id,OLD.organization_id,OLD.owner_user_id,OLD.agent_id,OLD.run_id,OLD.action,
+         OLD.scope_id,OLD.skill_id,OLD.base_version_id,OLD.dedupe_key,OLD.digest,OLD.observations,OLD.created_at)
+     OR (NEW.payload IS NOT NULL AND NEW.payload IS DISTINCT FROM OLD.payload)
+     OR (cardinality(NEW.evidence_ids)>0 AND NEW.evidence_ids IS DISTINCT FROM OLD.evidence_ids)
+     OR NEW.expires_at>OLD.expires_at
+     OR (OLD.approval_request_id IS NOT NULL AND NEW.approval_request_id IS DISTINCT FROM OLD.approval_request_id)
+     OR (OLD.state<>'pending' AND NEW.state<>OLD.state) THEN
+    RAISE EXCEPTION 'immutable_growth_proof' USING ERRCODE='check_violation';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.growth_proof_guard() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER growth_proof_guard BEFORE UPDATE ON app.memory_growth_suggestions
+ FOR EACH ROW EXECUTE FUNCTION app.growth_proof_guard();
+
+-- ADR-0068. The dispatcher discovers due IDs without a tenant or user. A tenant-only lookup
+-- supplies the actor for one ID. A worker must then re-enter as that owner and recheck policy.
+REVOKE UPDATE, DELETE, TRUNCATE ON app.follow_up_revisions, app.mission_revisions, app.background_requests FROM ocw_app;
+REVOKE DELETE, TRUNCATE ON app.pulse_days, app.pulse_reservations, app.background_failures, app.task_helpers, app.background_executions FROM ocw_app;
+REVOKE UPDATE ON app.background_failures FROM ocw_app;
+GRANT UPDATE (repaired_at) ON app.background_failures TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.background_due(p_limit integer, p_now timestamptz)
+RETURNS TABLE(organization_id uuid, kind text, id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  -- Apply eligibility before each limit. Deactivated owners cannot fill the first page.
+  SELECT d.organization_id,d.kind,d.id FROM (
+    (SELECT p.organization_id,'pulse' AS kind,p.id,p.next_due_at AS due,p.user_id,p.agent_id
+     FROM app.pulse_enrollments p
+     JOIN app.org_members m ON m.organization_id=p.organization_id AND m.user_id=p.user_id AND m.deactivated_at IS NULL
+     JOIN app.agents a ON a.organization_id=p.organization_id AND a.id=p.agent_id AND a.deleted_at IS NULL AND a.status<>'disabled'
+     WHERE p.enabled AND p.next_due_at<=p_now
+       AND NOT EXISTS (SELECT FROM app.background_occurrences w WHERE w.organization_id=p.organization_id AND w.pulse_id=p.id AND w.state IN ('queued','claimed','admitted'))
+     ORDER BY p.next_due_at,p.id LIMIT greatest(1,least(200,p_limit)))
+    UNION ALL
+    (SELECT f.organization_id,'follow_up',f.id,least(f.next_review_at,f.next_reminder_at,f.pending_at),f.user_id,f.agent_id
+     FROM app.follow_ups f
+     JOIN app.org_members m ON m.organization_id=f.organization_id AND m.user_id=f.user_id AND m.deactivated_at IS NULL
+     JOIN app.agents a ON a.organization_id=f.organization_id AND a.id=f.agent_id AND a.deleted_at IS NULL AND a.status<>'disabled'
+     WHERE f.status IN ('active','ready') AND least(f.next_review_at,f.next_reminder_at,f.pending_at)<=p_now
+       AND NOT EXISTS (SELECT FROM app.background_occurrences w WHERE w.organization_id=f.organization_id AND w.follow_up_id=f.id AND w.state IN ('queued','claimed','admitted'))
+     ORDER BY least(f.next_review_at,f.next_reminder_at,f.pending_at),f.id LIMIT greatest(1,least(200,p_limit)))
+    UNION ALL
+    (SELECT o.organization_id,'occurrence',o.id,o.lease_until,o.user_id,o.agent_id FROM app.background_occurrences o
+     JOIN app.org_members m ON m.organization_id=o.organization_id AND m.user_id=o.user_id AND m.deactivated_at IS NULL
+     JOIN app.agents a ON a.organization_id=o.organization_id AND a.id=o.agent_id AND a.deleted_at IS NULL AND a.status<>'disabled'
+     WHERE o.state IN ('queued','claimed','admitted') AND o.lease_until<=p_now
+     ORDER BY o.lease_until,o.id LIMIT greatest(1,least(200,p_limit)))
+    UNION ALL
+    (SELECT h.organization_id,'helper',h.id,h.recheck_at,h.user_id,h.agent_id FROM app.task_helpers h
+     JOIN app.org_members m ON m.organization_id=h.organization_id AND m.user_id=h.user_id AND m.deactivated_at IS NULL
+     JOIN app.agents a ON a.organization_id=h.organization_id AND a.id=h.agent_id AND a.deleted_at IS NULL AND a.status<>'disabled'
+     WHERE h.status IN ('queued','running','approval','waiting') AND h.recheck_at<=p_now
+     ORDER BY h.recheck_at,h.id LIMIT greatest(1,least(200,p_limit)))
+    UNION ALL
+    (SELECT e.organization_id,'execution',e.id,e.lease_until,e.user_id,e.agent_id FROM app.background_executions e
+     JOIN app.org_members m ON m.organization_id=e.organization_id AND m.user_id=e.user_id AND m.deactivated_at IS NULL
+     JOIN app.agents a ON a.organization_id=e.organization_id AND a.id=e.agent_id AND a.deleted_at IS NULL AND a.status<>'disabled'
+     WHERE e.state IN ('queued','claimed','admitted') AND e.lease_until<=p_now
+     ORDER BY e.lease_until,e.id LIMIT greatest(1,least(200,p_limit)))
+  ) d
+  WHERE nullif(current_setting('app.organization_id',true),'') IS NULL AND nullif(current_setting('app.user_id',true),'') IS NULL
+  ORDER BY d.due,d.id LIMIT greatest(1,least(200,p_limit))
+$fn$;
+REVOKE ALL ON FUNCTION app.background_due(integer,timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.background_due(integer,timestamptz) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.background_actor(p_kind text,p_id uuid)
+RETURNS TABLE(user_id uuid,agent_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT x.user_id,x.agent_id FROM (
+    SELECT p.organization_id,p.user_id,p.agent_id FROM app.pulse_enrollments p WHERE p_kind='pulse' AND p.id=p_id
+    UNION ALL SELECT f.organization_id,f.user_id,f.agent_id FROM app.follow_ups f WHERE p_kind='follow_up' AND f.id=p_id
+    UNION ALL SELECT o.organization_id,o.user_id,o.agent_id FROM app.background_occurrences o WHERE p_kind='occurrence' AND o.id=p_id
+    UNION ALL SELECT e.organization_id,e.user_id,e.agent_id FROM app.background_executions e WHERE p_kind='execution' AND e.id=p_id
+    UNION ALL SELECT h.organization_id,h.user_id,h.agent_id FROM app.task_helpers h WHERE p_kind='helper' AND h.id=p_id
+  ) x
+  JOIN app.org_members m ON m.organization_id=x.organization_id AND m.user_id=x.user_id AND m.deactivated_at IS NULL
+  JOIN app.agents a ON a.organization_id=x.organization_id AND a.id=x.agent_id AND a.deleted_at IS NULL AND a.status<>'disabled'
+  WHERE x.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+  AND nullif(current_setting('app.user_id',true),'') IS NULL
+$fn$;
+REVOKE ALL ON FUNCTION app.background_actor(text,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.background_actor(text,uuid) TO ocw_app;
+
+-- A source write only wakes an already confirmed agreement in the same tenant. No private
+-- agreement details or actor IDs are exposed to the transaction which recorded the event.
+CREATE OR REPLACE FUNCTION app.background_source(p_kind text,p_id uuid,p_after uuid)
+RETURNS TABLE(id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT f.id FROM app.follow_ups f WHERE f.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+  AND nullif(current_setting('app.user_id',true),'') IS NULL AND p_kind IN ('board','mail','webhook')
+  AND f.source_kind=p_kind AND f.source_id=p_id AND f.status IN ('active','ready') AND (p_after IS NULL OR f.id>p_after)
+  ORDER BY f.id LIMIT 100
+$fn$;
+REVOKE ALL ON FUNCTION app.background_source(text,uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.background_source(text,uuid,uuid) TO ocw_app;
+
+-- The agreement and its immutable revision are inserted together. Defer the back edge to commit.
+CREATE OR REPLACE FUNCTION app.check_background_revision() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE body jsonb;
+BEGIN
+  IF TG_TABLE_NAME='follow_ups' THEN
+    SELECT r.terms INTO body FROM app.follow_up_revisions r WHERE r.organization_id=NEW.organization_id
+      AND r.user_id=NEW.user_id AND r.agent_id=NEW.agent_id AND r.follow_up_id=NEW.id AND r.revision=NEW.revision;
+    IF body IS NULL OR body->'source'->>'kind' IS DISTINCT FROM NEW.source_kind OR (body->'source'->>'id')::uuid IS DISTINCT FROM NEW.source_id THEN
+      RAISE EXCEPTION 'follow-up revision mismatch' USING ERRCODE='foreign_key_violation';
+    END IF;
+  ELSE
+    SELECT r.plan INTO body FROM app.mission_revisions r WHERE r.organization_id=NEW.organization_id
+      AND r.user_id=NEW.user_id AND r.agent_id=NEW.agent_id AND r.mission_id=NEW.id AND r.revision=NEW.revision;
+    IF body IS NULL OR NEW.step>jsonb_array_length(body->'steps') THEN
+      RAISE EXCEPTION 'mission revision mismatch' USING ERRCODE='foreign_key_violation';
+    END IF;
+    IF NEW.task_id IS NOT NULL AND NOT EXISTS (SELECT FROM app.bot_tasks b WHERE b.organization_id=NEW.organization_id
+      AND b.id=NEW.task_id AND b.kind='task' AND b.thread_root_id IS NOT DISTINCT FROM NEW.root_message_id) THEN
+      RAISE EXCEPTION 'mission task mismatch' USING ERRCODE='foreign_key_violation';
+    END IF;
+  END IF;
+  IF (SELECT count(*)<>count(DISTINCT item->>'id') OR count(*)<>count(DISTINCT lower(trim(item->>'label')))
+       FROM jsonb_array_elements(body->'criteria') item) THEN
+    RAISE EXCEPTION 'invalid criteria' USING ERRCODE='check_violation';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.check_background_revision() FROM PUBLIC;
+DROP TRIGGER IF EXISTS follow_up_reviewed_revision ON app.follow_ups;
+CREATE CONSTRAINT TRIGGER follow_up_reviewed_revision AFTER INSERT OR UPDATE OF revision,source_kind,source_id,agent_id,user_id ON app.follow_ups
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.check_background_revision();
+DROP TRIGGER IF EXISTS mission_reviewed_revision ON app.missions;
+CREATE CONSTRAINT TRIGGER mission_reviewed_revision AFTER INSERT OR UPDATE OF revision,task_id,root_message_id,step,agent_id,user_id ON app.missions
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.check_background_revision();
+
+-- Account deletion must not erase an unresolved refusal before a late answer. Verify the
+-- exact former account on insertion and make only a verified repair timestamp mutable.
+CREATE OR REPLACE FUNCTION app.check_background_account() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF NEW.connection_kind IS NULL THEN RETURN NEW; END IF;
+  IF (NEW.connection_kind='member' AND EXISTS (SELECT FROM app.connector_connections c WHERE c.organization_id=NEW.organization_id
+     AND c.server_id=NEW.server_id AND c.id=NEW.connection_id AND c.user_id=NEW.user_id))
+   OR (NEW.connection_kind='organization' AND EXISTS (SELECT FROM app.connector_org_connections c WHERE c.organization_id=NEW.organization_id
+     AND c.server_id=NEW.server_id AND c.id=NEW.connection_id))
+   OR (NEW.connection_kind='bot' AND EXISTS (SELECT FROM app.connector_bot_connections c WHERE c.organization_id=NEW.organization_id
+     AND c.server_id=NEW.server_id AND c.id=NEW.connection_id AND c.agent_id=NEW.agent_id)) THEN RETURN NEW; END IF;
+  RAISE EXCEPTION 'connection not found' USING ERRCODE='foreign_key_violation';
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.check_background_account() FROM PUBLIC;
+DROP TRIGGER IF EXISTS background_account_identity ON app.background_failures;
+CREATE TRIGGER background_account_identity AFTER INSERT ON app.background_failures FOR EACH ROW EXECUTE FUNCTION app.check_background_account();
+
+CREATE OR REPLACE FUNCTION app.check_background_execution() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF NOT EXISTS (SELECT FROM app.agent_turns t WHERE t.organization_id=NEW.organization_id AND t.event_id=NEW.event_id
+    AND t.private_kind=CASE WHEN NEW.helper_id IS NOT NULL THEN 'helper' ELSE 'review' END)
+    OR (NEW.helper_id IS NOT NULL AND NOT EXISTS (
+      SELECT FROM app.agent_turns p JOIN app.bot_tasks b ON b.organization_id=p.organization_id AND b.id=p.task_id
+      WHERE p.organization_id=NEW.organization_id AND p.event_id=NEW.parent_event_id AND p.private_kind IS NULL
+        AND p.task_id=NEW.task_id AND b.kind='task'))
+    OR (NEW.occurrence_id IS NOT NULL AND NOT EXISTS (
+      SELECT FROM app.background_occurrences o JOIN app.follow_ups f ON f.organization_id=o.organization_id AND f.id=o.follow_up_id
+      WHERE o.organization_id=NEW.organization_id AND o.id=NEW.occurrence_id AND o.event_id=NEW.event_id AND f.conversation_id=NEW.conversation_id)) THEN
+    RAISE EXCEPTION 'private turn identity mismatch' USING ERRCODE='foreign_key_violation';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.check_background_execution() FROM PUBLIC;
+DROP TRIGGER IF EXISTS background_execution_identity ON app.background_executions;
+CREATE TRIGGER background_execution_identity AFTER INSERT OR UPDATE OF event_id,helper_id,occurrence_id,task_id,parent_event_id,conversation_id
+ ON app.background_executions FOR EACH ROW EXECUTE FUNCTION app.check_background_execution();
+
+
+-- ADR-0072. Even administrators and userless workers cannot enumerate roots,
+-- private objects, operation bodies or reviews. Device routes enter with the
+-- authenticated owner's identity only after verifying their exact binding.
+DO $folder$
+DECLARE t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['local_folders','local_folder_grants','local_folder_operations',
+      'local_folder_leases','local_folder_projects','local_folder_transfers',
+      'local_folder_results','local_folder_receipts'] LOOP
+    EXECUTE format('DROP POLICY IF EXISTS local_folder_owner ON app.%I', t);
+    EXECUTE format($policy$CREATE POLICY local_folder_owner ON app.%I AS RESTRICTIVE FOR ALL
+        USING (owner_user_id = nullif(current_setting('app.user_id',true),'')::uuid)
+        WITH CHECK (owner_user_id = nullif(current_setting('app.user_id',true),'')::uuid)$policy$,t);
+    EXECUTE format('REVOKE TRUNCATE ON app.%I FROM ocw_app', t);
+  END LOOP;
+END
+$folder$;
+REVOKE DELETE ON app.local_folders, app.local_folder_leases, app.local_folder_projects,
+  app.local_folder_transfers, app.local_folder_results, app.local_folder_receipts FROM ocw_app;
+REVOKE UPDATE ON app.local_folder_receipts FROM ocw_app;
+
+CREATE OR REPLACE FUNCTION app.folder_revision_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF TG_OP='INSERT' AND session_user='ocw_app' AND
+     NEW.organization_id IS DISTINCT FROM nullif(current_setting('app.organization_id',true),'')::uuid
+  THEN RETURN NEW; END IF;
+  IF TG_OP='INSERT' THEN
+    IF NEW.revision<>1 OR NEW.revoked_at IS NOT NULL THEN RAISE EXCEPTION 'folder initial revision'; END IF;
+  ELSIF ROW(NEW.id,NEW.organization_id,NEW.owner_user_id,NEW.device_id,NEW.alias)
+         IS DISTINCT FROM ROW(OLD.id,OLD.organization_id,OLD.owner_user_id,OLD.device_id,OLD.alias)
+    OR OLD.revoked_at IS NOT NULL AND NEW.revoked_at IS DISTINCT FROM OLD.revoked_at
+    OR NEW.confirmed_revision<OLD.confirmed_revision
+    OR NOT ((NEW.revision=OLD.revision AND NEW.nonce=OLD.nonce AND NEW.revoked_at IS NOT DISTINCT FROM OLD.revoked_at)
+      OR (NEW.revision=OLD.revision+1 AND NEW.nonce<>OLD.nonce AND OLD.revoked_at IS NULL))
+  THEN RAISE EXCEPTION 'folder stale consent'; END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.folder_revision_guard() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER folder_revision BEFORE INSERT OR UPDATE ON app.local_folders
+  FOR EACH ROW EXECUTE FUNCTION app.folder_revision_guard();
+
+CREATE OR REPLACE FUNCTION app.folder_lease_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  -- Let the generic RLS check refuse a cross-tenant insert.
+  IF NEW.organization_id<>nullif(current_setting('app.organization_id',true),'')::uuid THEN RETURN NEW; END IF;
+  IF TG_OP='INSERT' THEN
+    PERFORM 1 FROM app.local_folders WHERE id=NEW.folder_id AND organization_id=NEW.organization_id
+      AND owner_user_id=NEW.owner_user_id AND device_id=NEW.origin_device_id AND revision=NEW.revision
+      AND revoked_at IS NULL FOR UPDATE;
+    IF NOT FOUND OR NEW.phase<>'preparing' OR NEW.disposition<>'waiting' OR NEW.stop_id IS NOT NULL
+      OR NEW.dispatched_at IS NOT NULL OR NEW.handoff_id IS NOT NULL OR NEW.stopped_at IS NOT NULL
+      OR NEW.discarded_by IS NOT NULL OR NEW.frozen_at IS NOT NULL OR NEW.stage_id IS NOT NULL
+      OR NEW.generation<>1+coalesce((SELECT max(generation) FROM app.local_folder_leases
+        WHERE organization_id=NEW.organization_id AND folder_id=NEW.folder_id),0)
+      OR NOT EXISTS(SELECT 1 FROM app.devices d WHERE d.id=NEW.service_device_id
+        AND d.organization_id=NEW.organization_id AND d.host_kind='service' AND d.revoked_at IS NULL)
+    THEN RAISE EXCEPTION 'folder preparation refused'; END IF;
+    RETURN NEW;
+  END IF;
+  IF ROW(NEW.organization_id,NEW.owner_user_id,NEW.folder_id,NEW.origin_device_id,NEW.service_device_id,
+      NEW.service_owner_id,NEW.preparation_id,NEW.generation,NEW.revision,NEW.start_id,NEW.baseline,NEW.runtime,NEW.model,NEW.audience_hash)
+      IS DISTINCT FROM ROW(OLD.organization_id,OLD.owner_user_id,OLD.folder_id,OLD.origin_device_id,OLD.service_device_id,
+      OLD.service_owner_id,OLD.preparation_id,OLD.generation,OLD.revision,OLD.start_id,OLD.baseline,OLD.runtime,OLD.model,OLD.audience_hash)
+    OR OLD.session_id IS NOT NULL AND NEW.session_id IS DISTINCT FROM OLD.session_id
+    OR OLD.session_id IS NULL AND NEW.session_id IS NOT NULL AND NOT (OLD.phase='staged' AND NEW.phase='executing')
+    OR OLD.dispatched_at IS NOT NULL AND NEW.dispatched_at IS DISTINCT FROM OLD.dispatched_at
+    OR OLD.frozen_at IS NOT NULL AND NEW.frozen_at IS DISTINCT FROM OLD.frozen_at
+    OR OLD.stage_id IS NOT NULL AND NEW.stage_id IS DISTINCT FROM OLD.stage_id
+    OR OLD.stop_id IS NOT NULL AND NEW.stop_id IS DISTINCT FROM OLD.stop_id
+    OR OLD.stopped_at IS NOT NULL AND NEW.stopped_at IS DISTINCT FROM OLD.stopped_at
+    OR OLD.handoff_id IS NOT NULL AND NEW.handoff_id IS DISTINCT FROM OLD.handoff_id
+    OR OLD.discarded_by IS NOT NULL AND NEW.discarded_by IS DISTINCT FROM OLD.discarded_by
+    OR OLD.release_id IS NOT NULL AND NEW.release_id IS DISTINCT FROM OLD.release_id
+    OR OLD.released_at IS NOT NULL AND NEW.released_at IS DISTINCT FROM OLD.released_at
+    OR OLD.phase<>NEW.phase AND NOT (
+      OLD.phase='preparing' AND (NEW.phase IN ('staged','closing') OR
+        (NEW.phase='released' AND OLD.dispatched_at IS NULL AND NEW.dispatched_at IS NULL))
+      OR OLD.phase='staged' AND NEW.phase IN ('executing','closing')
+      OR OLD.phase='executing' AND NEW.phase='closing'
+      OR OLD.phase='closing' AND NEW.phase='stopped'
+      OR OLD.phase='stopped' AND NEW.phase='released')
+    OR OLD.disposition<>NEW.disposition AND NOT (
+      OLD.disposition='waiting' AND NEW.disposition IN ('pending','empty','discarded') OR
+      OLD.disposition='pending' AND NEW.disposition IN ('applied','discarded','expired') AND OLD.phase='released')
+  THEN RAISE EXCEPTION 'folder invalid transition'; END IF;
+  IF NEW.stopped_at IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM app.local_folder_receipts r WHERE r.preparation_id=NEW.preparation_id AND r.kind='stopped'
+      AND r.stop_id=NEW.stop_id AND r.session_id IS NOT DISTINCT FROM NEW.session_id)
+  THEN RAISE EXCEPTION 'folder stop unproved'; END IF;
+  IF NEW.handoff_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM app.local_folder_receipts r JOIN app.local_folder_results b ON b.preparation_id=r.preparation_id
+      AND b.handoff_id=r.operation_id WHERE r.preparation_id=NEW.preparation_id AND r.kind='handoff'
+      AND r.operation_id=NEW.handoff_id AND r.stop_id=NEW.stop_id AND r.session_id IS NOT DISTINCT FROM NEW.session_id)
+  THEN RAISE EXCEPTION 'folder handoff unproved'; END IF;
+  IF NEW.discarded_by IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM app.local_folder_receipts r WHERE r.preparation_id=NEW.preparation_id AND r.kind='discard'
+      AND r.session_id IS NOT DISTINCT FROM NEW.session_id)
+  THEN RAISE EXCEPTION 'folder discard unproved'; END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.folder_lease_guard() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER folder_lease BEFORE INSERT OR UPDATE ON app.local_folder_leases
+  FOR EACH ROW EXECUTE FUNCTION app.folder_lease_guard();
+
+CREATE OR REPLACE FUNCTION app.folder_receipt_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF NEW.organization_id<>nullif(current_setting('app.organization_id',true),'')::uuid THEN RETURN NEW; END IF;
+  PERFORM 1 FROM app.local_folder_leases l WHERE l.preparation_id=NEW.preparation_id
+    AND l.organization_id=NEW.organization_id AND l.session_id IS NOT DISTINCT FROM NEW.session_id
+    AND (NEW.kind NOT IN ('stopped','handoff') OR (l.stop_id=NEW.stop_id AND l.phase IN ('closing','stopped')))
+    AND (NEW.kind NOT IN ('released','applied','cleanup') OR l.phase='released')
+    AND (NEW.kind NOT IN ('frozen','staged') OR l.phase='preparing') FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'folder stale receipt'; END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.folder_receipt_guard() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER folder_receipt BEFORE INSERT ON app.local_folder_receipts
+ FOR EACH ROW EXECUTE FUNCTION app.folder_receipt_guard();
+
+-- Ordinary project catalog sync, bot profiles and team grants cannot acquire
+-- the inert history marker. Look at the marker directly, even without a user.
+CREATE OR REPLACE FUNCTION app.folder_project_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF TG_OP='INSERT' AND session_user='ocw_app' AND
+     NEW.organization_id IS DISTINCT FROM nullif(current_setting('app.organization_id',true),'')::uuid
+  THEN RETURN NEW; END IF;
+  IF TG_OP='DELETE' THEN
+    -- Preserve history for a live tenant, including direct migrator deletes.
+    -- ON DELETE CASCADE reaches this trigger after removing the owning organization.
+    IF OLD.folder_preparation_id IS NOT NULL
+       AND EXISTS (SELECT 1 FROM auth.organization WHERE id=OLD.organization_id)
+    THEN RAISE EXCEPTION 'private history'; END IF;
+    RETURN OLD;
+  END IF;
+  IF TG_OP='UPDATE' AND NEW.folder_preparation_id IS DISTINCT FROM OLD.folder_preparation_id
+  THEN RAISE EXCEPTION 'private marker'; END IF;
+  IF NEW.folder_preparation_id IS NULL THEN
+    IF NEW.local_id LIKE 'folder:%' THEN RAISE EXCEPTION 'reserved local id'; END IF;
+    RETURN NEW;
+  END IF;
+  IF TG_OP='UPDATE' THEN
+    IF (to_jsonb(NEW)-'removed_at') IS DISTINCT FROM (to_jsonb(OLD)-'removed_at')
+      OR OLD.removed_at IS NOT NULL AND NEW.removed_at IS DISTINCT FROM OLD.removed_at
+      OR NOT EXISTS (SELECT 1 FROM app.local_folder_leases l WHERE l.preparation_id=NEW.folder_preparation_id AND l.phase='released')
+    THEN RAISE EXCEPTION 'private project'; END IF;
+  ELSIF NEW.name<>'Private folder' OR NEW.git IS DISTINCT FROM false OR NEW.git_remote IS NOT NULL
+    OR NEW.default_branch IS NOT NULL OR NEW.local_id<>'folder:'||NEW.folder_preparation_id::text
+    OR NOT EXISTS(SELECT 1 FROM app.local_folder_leases l WHERE l.organization_id=NEW.organization_id
+      AND l.service_device_id=NEW.device_id AND l.preparation_id=NEW.folder_preparation_id
+      AND l.owner_user_id=NEW.created_by AND l.phase='staged'
+      AND l.owner_user_id=nullif(current_setting('app.user_id',true),'')::uuid)
+  THEN RAISE EXCEPTION 'private reservation'; END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.folder_project_guard() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER folder_project BEFORE INSERT OR UPDATE OR DELETE ON app.projects
+ FOR EACH ROW EXECUTE FUNCTION app.folder_project_guard();
+
+CREATE OR REPLACE FUNCTION app.folder_session_guard() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE marker uuid;
+BEGIN
+  IF TG_OP='DELETE' THEN
+    -- Preserve history for a live tenant, including direct migrator deletes.
+    -- ON DELETE CASCADE reaches this trigger after removing the owning organization.
+    IF OLD.folder_preparation_id IS NOT NULL
+       AND EXISTS (SELECT 1 FROM auth.organization WHERE id=OLD.organization_id)
+    THEN RAISE EXCEPTION 'private session history'; END IF;
+    RETURN OLD;
+  END IF;
+  IF TG_OP='UPDATE' AND OLD.folder_preparation_id IS NULL AND NEW.folder_preparation_id IS NULL
+    AND NEW.project_id=OLD.project_id THEN RETURN NEW; END IF;
+  SELECT folder_preparation_id INTO marker FROM app.projects WHERE id=NEW.project_id;
+  IF marker IS DISTINCT FROM NEW.folder_preparation_id OR
+    TG_OP='UPDATE' AND NEW.folder_preparation_id IS DISTINCT FROM OLD.folder_preparation_id
+    THEN RAISE EXCEPTION 'private session marker'; END IF;
+  IF marker IS NULL THEN RETURN NEW; END IF;
+  IF NEW.visibility<>'owner' OR NEW.worktree OR NEW.started_by_agent_id IS NOT NULL OR NEW.branch IS NOT NULL
+    OR NEW.permission_mode='fullAccess'
+    OR TG_OP='UPDATE' AND ROW(NEW.created_by,NEW.device_id,NEW.organization_id,NEW.project_id,NEW.conversation_id,NEW.runtime,NEW.model)
+       IS DISTINCT FROM ROW(OLD.created_by,OLD.device_id,OLD.organization_id,OLD.project_id,OLD.conversation_id,OLD.runtime,OLD.model)
+  THEN RAISE EXCEPTION 'private session authority'; END IF;
+  IF TG_OP='INSERT' THEN
+    UPDATE app.local_folder_leases l SET phase='executing',session_id=NEW.id
+      WHERE l.organization_id=NEW.organization_id AND l.preparation_id=marker AND l.owner_user_id=NEW.created_by
+        AND l.owner_user_id=nullif(current_setting('app.user_id',true),'')::uuid
+        AND l.service_device_id=NEW.device_id AND l.session_id IS NULL AND l.phase='staged'
+        AND l.runtime=NEW.runtime AND l.model=NEW.model AND EXISTS (
+          SELECT 1 FROM app.local_folder_projects p WHERE p.preparation_id=marker AND p.project_id=NEW.project_id);
+    IF NOT FOUND THEN RAISE EXCEPTION 'private binding refused'; END IF;
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.folder_session_guard() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER folder_session AFTER INSERT OR UPDATE OR DELETE ON app.work_sessions
+ FOR EACH ROW EXECUTE FUNCTION app.folder_session_guard();
+
+CREATE OR REPLACE FUNCTION app.folder_private_edge() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF TG_OP='INSERT' AND session_user='ocw_app' AND
+     NEW.organization_id IS DISTINCT FROM nullif(current_setting('app.organization_id',true),'')::uuid
+  THEN RETURN NEW; END IF;
+  IF TG_TABLE_NAME IN ('work_project_repos','bot_work_zone_profile_projects') THEN
+    IF EXISTS (SELECT 1 FROM app.projects WHERE id=NEW.project_id AND folder_preparation_id IS NOT NULL)
+    THEN RAISE EXCEPTION 'private project edge'; END IF;
+  ELSIF EXISTS (SELECT 1 FROM app.work_sessions WHERE id=NEW.work_session_id AND folder_preparation_id IS NOT NULL)
+    THEN RAISE EXCEPTION 'private session edge'; END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.folder_private_edge() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER folder_edge BEFORE INSERT OR UPDATE ON app.work_project_repos FOR EACH ROW EXECUTE FUNCTION app.folder_private_edge();
+CREATE OR REPLACE TRIGGER folder_edge BEFORE INSERT OR UPDATE ON app.bot_work_zone_profile_projects FOR EACH ROW EXECUTE FUNCTION app.folder_private_edge();
+CREATE OR REPLACE TRIGGER folder_edge BEFORE INSERT OR UPDATE ON app.work_session_grants FOR EACH ROW EXECUTE FUNCTION app.folder_private_edge();
+CREATE OR REPLACE TRIGGER folder_edge BEFORE INSERT OR UPDATE ON app.bot_work_sessions FOR EACH ROW EXECUTE FUNCTION app.folder_private_edge();
+
+-- ADR-0070. The tenant barrier above is always active, including for jobs. A signed-in
+-- manager can configure links without seeing contact text. Inbox access ends at transfer.
+REVOKE UPDATE, DELETE, TRUNCATE ON app.messaging_key_receipts, app.messaging_receipts,
+ app.messaging_commands, app.messaging_usage, app.messaging_aliases FROM ocw_app;
+REVOKE DELETE, TRUNCATE ON app.messaging_threads, app.messaging_links, app.messaging_outbox,
+ app.messaging_generations, app.messaging_days, app.messaging_profiles FROM ocw_app;
+REVOKE UPDATE ON app.messaging_profiles FROM ocw_app;
+GRANT UPDATE (consent, decision_at, superseded_at) ON app.messaging_profiles TO ocw_app;
+REVOKE UPDATE ON app.messaging_messages FROM ocw_app;
+GRANT UPDATE (body, expires_at) ON app.messaging_messages TO ocw_app;
+
+DROP POLICY IF EXISTS messaging_assignee ON app.messaging_messages;
+CREATE POLICY messaging_assignee ON app.messaging_messages AS RESTRICTIVE FOR ALL
+ USING (nullif(current_setting('app.user_id',true),'') IS NULL OR
+   (expires_at > statement_timestamp() AND EXISTS (
+     SELECT 1 FROM app.messaging_threads t
+     JOIN app.messaging_acl a ON a.organization_id=t.organization_id AND a.link_id=t.link_id AND a.user_id=t.assignee AND a.inbox
+     JOIN app.org_members m ON m.organization_id=a.organization_id AND m.user_id=a.user_id AND m.deactivated_at IS NULL
+     WHERE t.organization_id=messaging_messages.organization_id AND t.link_id=messaging_messages.link_id
+       AND t.id=messaging_messages.thread_id AND t.assignee=nullif(current_setting('app.user_id',true),'')::uuid
+   )));
+DROP POLICY IF EXISTS messaging_operators ON app.messaging_credentials;
+CREATE POLICY messaging_operators ON app.messaging_credentials AS RESTRICTIVE FOR ALL
+ USING (nullif(current_setting('app.user_id',true),'') IS NULL OR EXISTS (
+   SELECT 1 FROM app.messaging_acl a JOIN app.org_members m ON m.organization_id=a.organization_id AND m.user_id=a.user_id
+    WHERE a.organization_id=messaging_credentials.organization_id AND a.link_id=messaging_credentials.link_id
+      AND a.user_id=nullif(current_setting('app.user_id',true),'')::uuid AND a.operator AND m.deactivated_at IS NULL
+ ));
+
+-- The sweeper only discovers opaque ids and then opens a fresh withTenant transaction.
+CREATE OR REPLACE FUNCTION app.messaging_due(p_limit integer)
+RETURNS TABLE(organization_id uuid, link_id uuid)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+ WITH due AS (
+   SELECT id FROM app.messaging_links WHERE checked_at IS NULL OR checked_at < now()-interval '30 seconds'
+   ORDER BY checked_at NULLS FIRST,id LIMIT least(greatest(p_limit,1),100) FOR UPDATE SKIP LOCKED
+ )
+ UPDATE app.messaging_links l SET checked_at=now() FROM due WHERE l.id=due.id RETURNING l.organization_id,l.id
+$fn$;
+REVOKE ALL ON FUNCTION app.messaging_due(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.messaging_due(integer) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.messaging_monotone()
+RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+ IF TG_TABLE_NAME='messaging_outbox' THEN
+   IF (OLD.state IN ('failed','cancelled','delivered') AND NEW.state<>OLD.state) OR
+      (OLD.state='unknown' AND NEW.state<>'unknown' AND NOT (NEW.state='delivered' AND OLD.provider_key IS NOT NULL AND NEW.provider_key IS NOT DISTINCT FROM OLD.provider_key)) OR
+      (OLD.state='submitted' AND NEW.state NOT IN ('submitted','delivered')) OR
+      (OLD.state='attempting' AND NEW.state='queued' AND (NEW.retry_at IS NULL OR NEW.attempts>=3)) THEN
+     RAISE EXCEPTION 'invalid delivery transition';
+   END IF;
+ ELSIF TG_TABLE_NAME='messaging_generations' THEN
+   IF (OLD.state IN ('released','settled') AND NEW.state<>OLD.state) OR
+      (OLD.attempted_at IS NOT NULL AND (NEW.attempted_at IS DISTINCT FROM OLD.attempted_at OR NEW.state NOT IN ('unknown','settled','attempted'))) OR
+      (OLD.state='unknown' AND NEW.state='attempted') OR (OLD.stopped_at IS NOT NULL AND NEW.stopped_at IS NULL) THEN
+     RAISE EXCEPTION 'invalid generation transition';
+   END IF;
+ ELSIF TG_TABLE_NAME='messaging_links' THEN
+   IF OLD.provider<>NEW.provider OR OLD.created_by<>NEW.created_by OR OLD.mode<>NEW.mode OR OLD.generation>NEW.generation OR OLD.epoch>NEW.epoch
+     OR OLD.revision>NEW.revision OR (OLD.fingerprint IS NOT NULL AND OLD.fingerprint IS DISTINCT FROM NEW.fingerprint) THEN
+     RAISE EXCEPTION 'invalid account transition';
+   END IF;
+ ELSIF TG_TABLE_NAME='messaging_threads' THEN
+   IF (OLD.suppressed AND NOT NEW.suppressed AND (
+         NEW.resume_after IS NULL OR NEW.fresh OR
+         NEW.resume_after<=greatest(OLD.stopped_at,NEW.stopped_at,OLD.resume_after,OLD.last_inbound_at)))
+     OR (OLD.resume_after IS NOT NULL AND (NEW.resume_after IS NULL OR NEW.resume_after<OLD.resume_after))
+     OR (OLD.stopped_at IS NOT NULL AND (NEW.stopped_at IS NULL OR NEW.stopped_at<OLD.stopped_at))
+     OR (OLD.last_inbound_at IS NOT NULL AND (NEW.last_inbound_at IS NULL OR NEW.last_inbound_at<OLD.last_inbound_at))
+     OR OLD.revision>NEW.revision OR OLD.peer<>NEW.peer OR OLD.link_id<>NEW.link_id THEN
+     RAISE EXCEPTION 'invalid conversation transition';
+   END IF;
+ ELSIF TG_TABLE_NAME='messaging_messages' THEN
+   IF NEW.expires_at>OLD.expires_at OR (NEW.body IS NOT NULL AND NEW.body IS DISTINCT FROM OLD.body) THEN
+     RAISE EXCEPTION 'invalid retention transition';
+   END IF;
+ END IF;
+ RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.messaging_monotone() FROM PUBLIC;
+DO $$
+DECLARE tbl text;
+BEGIN
+ FOREACH tbl IN ARRAY ARRAY['messaging_outbox','messaging_generations','messaging_threads','messaging_links','messaging_messages'] LOOP
+   EXECUTE format('DROP TRIGGER IF EXISTS seal_messaging ON app.%I',tbl);
+   EXECUTE format('CREATE TRIGGER seal_messaging BEFORE UPDATE ON app.%I FOR EACH ROW EXECUTE FUNCTION app.messaging_monotone()',tbl);
+ END LOOP;
+END
+$$;
+
+-- Changing the retention decision cannot expand the audience or extend the lifetime of any previous text.
+CREATE OR REPLACE FUNCTION app.trim_messaging_expiry()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+ IF NEW.retention_days < OLD.retention_days THEN
+   UPDATE app.messaging_messages m SET expires_at=least(m.expires_at,m.created_at+make_interval(days=>NEW.retention_days))
+    WHERE m.organization_id=NEW.organization_id AND m.link_id=NEW.id AND m.body IS NOT NULL;
+ END IF;
+ RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.trim_messaging_expiry() FROM PUBLIC;
+DROP TRIGGER IF EXISTS trim_messaging ON app.messaging_links;
+CREATE TRIGGER trim_messaging AFTER UPDATE OF retention_days ON app.messaging_links
+ FOR EACH ROW EXECUTE FUNCTION app.trim_messaging_expiry();
+
+-- A cancelled draft has no further purpose. A sender losing access cannot delay erasure.
+CREATE OR REPLACE FUNCTION app.erase_messaging_draft()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+ UPDATE app.messaging_messages m SET body=NULL
+  WHERE m.id=NEW.message_id AND m.organization_id=NEW.organization_id
+    AND m.link_id=NEW.link_id AND m.thread_id=NEW.thread_id AND m.direction IN ('automatic','human');
+ RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.erase_messaging_draft() FROM PUBLIC;
+DROP TRIGGER IF EXISTS erase_messaging_draft ON app.messaging_outbox;
+CREATE TRIGGER erase_messaging_draft AFTER UPDATE OF state ON app.messaging_outbox
+ FOR EACH ROW WHEN (OLD.state='queued' AND NEW.state='cancelled')
+ EXECUTE FUNCTION app.erase_messaging_draft();
+
+-- ADR-0071. Restrictive policies also exclude a tenant worker, a deactivated principal
+-- and an administrator acting without a personal right. They supplement tenant_isolation.
+CREATE OR REPLACE FUNCTION app.private_actor() RETURNS uuid
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT user_id FROM app.org_members
+  WHERE organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+    AND user_id = nullif(current_setting('app.user_id', true), '')::uuid AND deactivated_at IS NULL
+$fn$;
+REVOKE ALL ON FUNCTION app.private_actor() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.private_actor() TO ocw_app;
+
+DO $keys$
+DECLARE tbl text;
+BEGIN
+  FOREACH tbl IN ARRAY ARRAY['key_use_requests','key_use_grants','key_use_events','key_import_receipts',
+    'signin_profiles','signin_profile_grants','signin_private_holds','signin_mail_receipts',
+    'approval_policy_revisions','mcp_call_receipts','mcp_subject_links','mcp_user_consents']
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS private_owner ON app.%I', tbl);
+    EXECUTE format('CREATE POLICY private_owner ON app.%I AS RESTRICTIVE FOR ALL TO ocw_app
+      USING (user_id=(SELECT app.private_actor())) WITH CHECK (user_id=(SELECT app.private_actor()))', tbl);
+  END LOOP;
+END
+$keys$;
+
+REVOKE UPDATE, DELETE, TRUNCATE ON app.key_use_events, app.approval_policy_revisions, app.approval_votes,
+  app.workspace_mcp_sources, app.workspace_mcp_audience FROM ocw_app;
+REVOKE UPDATE, DELETE, TRUNCATE ON app.approval_review_bindings FROM ocw_app;
+GRANT UPDATE (confirmed_at, invalidated_at) ON app.approval_review_bindings TO ocw_app;
+ALTER TABLE app.mcp_installation_state ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app.mcp_installation_state FORCE ROW LEVEL SECURITY;
+REVOKE ALL ON app.mcp_installation_state FROM ocw_app, ocw_auth, PUBLIC;
+
+DROP POLICY IF EXISTS profile_material ON app.secrets;
+CREATE POLICY profile_material ON app.secrets AS RESTRICTIVE FOR ALL TO ocw_app
+  USING (kind <> 'signin_profile' OR created_by=(SELECT app.private_actor()))
+  WITH CHECK (kind <> 'signin_profile' OR created_by=(SELECT app.private_actor()));
+DROP POLICY IF EXISTS named_use ON app.signin_profile_grants;
+CREATE POLICY named_use ON app.signin_profile_grants AS RESTRICTIVE FOR ALL TO ocw_app USING (true)
+  WITH CHECK (revoked_at IS NOT NULL OR EXISTS (
+    SELECT 1 FROM app.signin_profiles p
+    JOIN app.org_members m ON m.organization_id=p.organization_id AND m.user_id=recipient_id
+    WHERE p.organization_id=signin_profile_grants.organization_id AND p.id=profile_id
+      AND p.user_id=signin_profile_grants.user_id AND p.kind='shared' AND p.revoked_at IS NULL
+      AND p.revision=signin_profile_grants.revision AND p.expires_at>=signin_profile_grants.expires_at
+      AND m.deactivated_at IS NULL));
+
+-- A use-only projection. Never returns a material reference, another person's identity or a private field.
+CREATE OR REPLACE FUNCTION app.signin_profile_options()
+RETURNS TABLE(id uuid, alias text, origin text, service_id text, service_revision integer,
+  revision integer, expires_at timestamptz, factor_enabled boolean)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT p.id,p.alias,p.origin,p.service_id,p.service_revision,p.revision,
+         least(p.expires_at,g.expires_at,p.issued_at + make_interval(days=>coalesce(
+           (SELECT s.browser_session_max_days FROM app.sandbox_policies s WHERE s.organization_id=p.organization_id),30))),p.factor_enabled
+  FROM app.signin_profiles p JOIN app.signin_profile_grants g
+    ON g.organization_id=p.organization_id AND g.profile_id=p.id AND g.user_id=p.user_id AND g.revision=p.revision
+  JOIN app.org_members own ON own.organization_id=p.organization_id AND own.user_id=p.user_id
+  WHERE p.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+    AND g.recipient_id=app.private_actor() AND p.kind='shared' AND own.deactivated_at IS NULL
+    AND g.revoked_at IS NULL AND p.revoked_at IS NULL AND least(p.expires_at,g.expires_at)>statement_timestamp()
+$fn$;
+REVOKE ALL ON FUNCTION app.signin_profile_options() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.signin_profile_options() TO ocw_app;
+
+DROP POLICY IF EXISTS review_audience ON app.approval_review_bindings;
+CREATE POLICY review_audience ON app.approval_review_bindings AS RESTRICTIVE FOR ALL TO ocw_app
+  USING (user_id=(SELECT app.private_actor()) OR app.private_actor()=ANY(eligible_ids))
+  WITH CHECK (user_id=(SELECT app.private_actor()) OR app.private_actor()=ANY(eligible_ids));
+DROP POLICY IF EXISTS review_creator ON app.approval_review_bindings;
+CREATE POLICY review_creator ON app.approval_review_bindings AS RESTRICTIVE FOR INSERT TO ocw_app
+  WITH CHECK (user_id=(SELECT app.private_actor()) AND confirmed_at IS NULL
+    AND EXISTS (SELECT 1 FROM app.approval_requests a
+      WHERE a.organization_id=approval_review_bindings.organization_id AND a.id=approval_id
+        AND a.requested_for_user_id=approval_review_bindings.user_id AND a.status='pending'));
+DROP POLICY IF EXISTS vote_audience ON app.approval_votes;
+CREATE POLICY vote_audience ON app.approval_votes AS RESTRICTIVE FOR ALL TO ocw_app
+  USING (EXISTS (SELECT 1 FROM app.approval_review_bindings b
+    WHERE b.organization_id=approval_votes.organization_id AND b.approval_id=approval_votes.approval_id))
+  WITH CHECK (user_id=(SELECT app.private_actor()) AND EXISTS (
+    SELECT 1 FROM app.approval_review_bindings b JOIN app.approval_requests a
+      ON a.organization_id=b.organization_id AND a.id=b.approval_id
+    WHERE b.organization_id=approval_votes.organization_id AND b.approval_id=approval_votes.approval_id
+      AND approval_votes.user_id=ANY(b.eligible_ids) AND b.invalidated_at IS NULL
+      AND a.status='pending' AND a.expires_at>clock_timestamp()));
+
+DO $keys$
+DECLARE tbl text;
+BEGIN
+  FOREACH tbl IN ARRAY ARRAY['workspace_mcp_sources','workspace_mcp_audience']
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS session_readers ON app.%I',tbl);
+    EXECUTE format('CREATE POLICY session_readers ON app.%I AS RESTRICTIVE FOR ALL TO ocw_app
+      USING (app.private_actor() IS NOT NULL AND app.work_session_access(work_session_id, app.private_actor())
+        && ARRAY[''creator'',''device_owner'',''viewer'',''admin'']::text[])',tbl);
+  END LOOP;
+END
+$keys$;
+DROP POLICY IF EXISTS client_manager ON app.mcp_client_policies;
+CREATE POLICY client_manager ON app.mcp_client_policies AS RESTRICTIVE FOR ALL TO ocw_app
+  USING (EXISTS (SELECT 1 FROM app.org_members m WHERE m.organization_id=mcp_client_policies.organization_id
+    AND m.user_id=app.private_actor() AND m.role='admin'))
+  WITH CHECK (user_id=app.private_actor() AND EXISTS (SELECT 1 FROM app.org_members m
+    WHERE m.organization_id=mcp_client_policies.organization_id AND m.user_id=app.private_actor() AND m.role='admin'));
+
+-- Pre-tenant route by an already verified, keyed subject. The caller must re-enter withTenant and check
+-- the current link, consent, scopes and exact installation and client generations again on every operation.
+CREATE OR REPLACE FUNCTION app.mcp_link_route(p_issuer text,p_resource text,p_subject_key text,p_client_id text)
+RETURNS TABLE(organization_id uuid,user_id uuid,link_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT l.organization_id,l.user_id,l.id
+  FROM app.mcp_subject_links l
+    JOIN app.mcp_client_policies p ON p.organization_id=l.organization_id AND p.id=l.policy_id
+    JOIN app.mcp_installation_state s ON s.generation=p.generation AND s.enabled
+    JOIN app.org_members m ON m.organization_id=l.organization_id AND m.user_id=l.user_id
+  WHERE nullif(current_setting('app.organization_id',true),'') IS NULL
+    AND nullif(current_setting('app.user_id',true),'') IS NULL
+    AND p_subject_key ~ '^[0-9a-f]{64}$' AND l.issuer=p_issuer AND l.resource=p_resource
+    AND l.subject_key=p_subject_key AND l.client_id=p_client_id AND p.client_id=l.client_id
+    AND l.revoked_at IS NULL AND p.enabled AND p.revision=l.policy_revision
+    AND l.generation=s.generation AND m.deactivated_at IS NULL
+    AND EXISTS(SELECT 1 FROM app.mcp_user_consents c WHERE c.organization_id=l.organization_id
+      AND c.user_id=l.user_id AND c.link_id=l.id AND c.revoked_at IS NULL AND c.expires_at>clock_timestamp())
+$fn$;
+REVOKE ALL ON FUNCTION app.mcp_link_route(text,text,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mcp_link_route(text,text,text,text) TO ocw_app;
+
+-- 07.35. No reviewer may synthesize the owner's confirmation or reactivate a retired binding.
+CREATE OR REPLACE FUNCTION app.guard_review_transition() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+ IF (OLD.invalidated_at IS NOT NULL AND NEW.invalidated_at IS DISTINCT FROM OLD.invalidated_at)
+    OR (NEW.confirmed_at IS DISTINCT FROM OLD.confirmed_at AND
+       (OLD.confirmed_at IS NOT NULL OR OLD.invalidated_at IS NOT NULL OR NOT OLD.requester_required
+        OR OLD.user_id IS DISTINCT FROM app.private_actor())) THEN
+   RAISE EXCEPTION 'invalid review transition' USING ERRCODE='42501';
+ END IF;
+ RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.guard_review_transition() FROM PUBLIC;
+DROP TRIGGER IF EXISTS guard_review_transition ON app.approval_review_bindings;
+CREATE TRIGGER guard_review_transition BEFORE UPDATE ON app.approval_review_bindings
+ FOR EACH ROW EXECUTE FUNCTION app.guard_review_transition();
+
+-- Removing a member, their active role or lead right invalidates outstanding assignments at the source.
+-- No later restoration can revive a past vote. These triggers return no data and only narrow access.
+CREATE OR REPLACE FUNCTION app.retire_review_member() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+ IF TG_TABLE_SCHEMA <> 'app' OR TG_TABLE_NAME NOT IN ('org_members','unit_memberships') THEN
+   RAISE EXCEPTION 'invalid review source' USING ERRCODE='42501';
+ END IF;
+ IF TG_OP='UPDATE' THEN
+   IF TG_TABLE_NAME='org_members' THEN
+     IF OLD.role=NEW.role AND OLD.deactivated_at IS NOT DISTINCT FROM NEW.deactivated_at THEN RETURN NEW; END IF;
+   ELSIF OLD.role=NEW.role AND OLD.unit_id=NEW.unit_id THEN RETURN NEW;
+   END IF;
+ END IF;
+ WITH retired AS (
+  UPDATE app.approval_review_bindings b SET invalidated_at=clock_timestamp()
+   WHERE b.organization_id=OLD.organization_id AND b.invalidated_at IS NULL
+    AND (b.user_id=OLD.user_id OR OLD.user_id=ANY(b.eligible_ids))
+    AND EXISTS(SELECT 1 FROM app.approval_requests a WHERE a.organization_id=b.organization_id AND a.id=b.approval_id
+      AND a.status IN ('pending','approved') AND a.consumed_at IS NULL)
+   RETURNING b.approval_id
+ )
+ UPDATE app.approval_requests a SET expires_at=least(a.expires_at,clock_timestamp()),result_code='review_changed'
+ WHERE a.organization_id=OLD.organization_id AND a.id IN (SELECT approval_id FROM retired)
+   AND a.status IN ('pending','approved') AND a.consumed_at IS NULL;
+ RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.retire_review_member() FROM PUBLIC;
+DROP TRIGGER IF EXISTS retire_review_member ON app.org_members;
+CREATE TRIGGER retire_review_member AFTER UPDATE OF role,deactivated_at OR DELETE ON app.org_members
+ FOR EACH ROW EXECUTE FUNCTION app.retire_review_member();
+DROP TRIGGER IF EXISTS retire_review_lead ON app.unit_memberships;
+CREATE TRIGGER retire_review_lead AFTER UPDATE OF role,unit_id OR DELETE ON app.unit_memberships
+ FOR EACH ROW EXECUTE FUNCTION app.retire_review_member();
+
+-- Grant and profile changes retire only state derived from this owner's profile, including
+-- separate recipient sessions. No open-session details or sealed material leave this function.
+CREATE OR REPLACE FUNCTION app.retire_profile_state(p_id uuid)
+RETURNS TABLE(context_id uuid)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE
+  org uuid := nullif(current_setting('app.organization_id',true),'')::uuid;
+  actor uuid := app.private_actor();
+BEGIN
+  PERFORM 1 FROM app.signin_profiles p WHERE p.organization_id=org AND p.id=p_id AND p.user_id=actor FOR UPDATE;
+  IF NOT FOUND THEN RETURN; END IF;
+  RETURN QUERY
+    SELECT c.id FROM app.browser_contexts c
+    WHERE c.organization_id=org AND c.closed_at IS NULL AND (
+      EXISTS(SELECT FROM app.browser_sessions s WHERE s.organization_id=org AND s.profile_id=p_id AND s.id=c.session_id)
+      OR EXISTS(SELECT FROM app.signin_private_holds h WHERE h.organization_id=org AND h.profile_id=p_id
+        AND h.context_id=c.id AND h.closed_at IS NULL)) ORDER BY c.id FOR UPDATE;
+  UPDATE app.signin_private_holds h SET state='closed',closed_at=clock_timestamp()
+    WHERE h.organization_id=org AND h.profile_id=p_id AND h.closed_at IS NULL;
+  WITH retired AS (
+    DELETE FROM app.browser_sessions s WHERE s.organization_id=org AND s.profile_id=p_id
+    RETURNING s.secret_id,s.user_id
+  )
+  DELETE FROM app.secrets x USING retired r
+    WHERE x.organization_id=org AND x.id=r.secret_id AND x.kind='browser_session' AND x.created_by=r.user_id;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.retire_profile_state(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.retire_profile_state(uuid) TO ocw_app;
+
+-- The application role cannot sweep another person's holds directly. A crash,
+-- Stop, policy closure or expiry of the underlying page retires its single epoch.
+CREATE OR REPLACE FUNCTION app.end_private_context() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+BEGIN
+ IF OLD.private_generation IS NOT NULL AND OLD.closed_at IS NULL AND NEW.closed_at IS NOT NULL THEN
+   UPDATE app.signin_private_holds SET state='failed',closed_at=clock_timestamp()
+     WHERE organization_id=OLD.organization_id AND context_id=OLD.id
+       AND generation=OLD.private_generation AND closed_at IS NULL;
+ END IF;
+ RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.end_private_context() FROM PUBLIC,ocw_app,ocw_auth;
+DROP TRIGGER IF EXISTS end_private_context ON app.browser_contexts;
+CREATE TRIGGER end_private_context AFTER UPDATE OF closed_at ON app.browser_contexts
+ FOR EACH ROW EXECUTE FUNCTION app.end_private_context();
+
+-- Use-only grants can lock the exact current revision while the service checks
+-- the corresponding reservation. The projection discloses no material or owner.
+CREATE OR REPLACE FUNCTION app.lock_signin_choice(p_id uuid,p_revision integer)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE
+ org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+ actor uuid:=app.private_actor();
+ profile app.signin_profiles%rowtype;
+BEGIN
+ IF actor IS NULL THEN RETURN false; END IF;
+ SELECT p.* INTO profile FROM app.signin_profiles p WHERE p.organization_id=org AND p.id=p_id
+  AND p.revision=p_revision AND p.revoked_at IS NULL AND p.expires_at>clock_timestamp()
+  AND (p.user_id=actor OR (p.kind='shared' AND EXISTS (
+   SELECT 1 FROM app.signin_profile_grants g WHERE g.organization_id=org AND g.profile_id=p.id AND g.user_id=p.user_id
+    AND g.recipient_id=actor AND g.revision=p.revision AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp())))
+  FOR SHARE;
+ IF NOT FOUND OR NOT EXISTS (SELECT 1 FROM app.org_members m WHERE m.organization_id=org
+   AND m.user_id=profile.user_id AND m.deactivated_at IS NULL) THEN RETURN false; END IF;
+ IF profile.user_id=actor THEN RETURN true; END IF;
+ PERFORM 1 FROM app.signin_profile_grants g WHERE g.organization_id=org AND g.profile_id=p_id
+  AND g.user_id=profile.user_id AND g.recipient_id=actor AND g.revision=p_revision
+  AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp() FOR SHARE;
+ RETURN FOUND;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.lock_signin_choice(uuid,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.lock_signin_choice(uuid,integer) TO ocw_app;
+
+-- Only the current, personally confirmed reservation can resolve the server-side
+-- owner for the verifier. No secret, address or external identity is returned.
+CREATE OR REPLACE FUNCTION app.signin_held_owner(p_generation uuid,p_session uuid)
+RETURNS uuid LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT p.user_id FROM app.signin_private_holds h
+ JOIN app.signin_profiles p ON p.organization_id=h.organization_id AND p.id=h.profile_id AND p.revision=h.revision
+ JOIN app.browser_contexts c ON c.organization_id=h.organization_id AND c.id=h.context_id
+ JOIN app.browser_signin_requests r ON r.organization_id=h.organization_id AND r.id=h.request_id AND r.context_id=c.id
+ JOIN app.agent_turns t ON t.organization_id=h.organization_id AND t.event_id=r.event_id AND t.stopped_at IS NULL
+ WHERE h.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+   AND h.user_id=app.private_actor() AND h.session_id=p_session AND h.generation=p_generation
+   AND h.state IN ('verifying','checking_factor','checking_mail') AND h.closed_at IS NULL
+   AND c.private_generation=h.generation AND c.controller_user_id=h.user_id AND c.closed_at IS NULL
+   AND c.requested_for_user_id=h.user_id AND r.requester_user_id=h.user_id AND r.status='signing_in'
+   AND c.agent_id=h.agent_id AND r.agent_id=h.agent_id AND t.agent_id=h.agent_id AND t.user_id=h.user_id
+   AND c.host=r.host AND p.origin='https://'||c.host AND c.secure AND p.revoked_at IS NULL
+   AND least(h.expires_at,p.expires_at,c.lease_expires_at,r.expires_at)>clock_timestamp()
+   AND (p.user_id=h.user_id OR (p.kind='shared' AND EXISTS (
+     SELECT 1 FROM app.signin_profile_grants g WHERE g.organization_id=p.organization_id
+      AND g.profile_id=p.id AND g.revision=p.revision AND g.user_id=p.user_id AND g.recipient_id=h.user_id
+      AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp())))
+$fn$;
+REVOKE ALL ON FUNCTION app.signin_held_owner(uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.signin_held_owner(uuid,uuid) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.signin_session_active(p_session uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT EXISTS(
+  SELECT FROM app.browser_sessions s
+  JOIN app.signin_profiles p ON p.organization_id=s.organization_id AND p.id=s.profile_id AND p.revision=s.profile_revision
+  JOIN app.sandbox_policies b ON b.organization_id=s.organization_id AND b.enabled AND b.killed_at IS NULL
+  JOIN app.org_members o ON o.organization_id=s.organization_id AND o.user_id=p.user_id AND o.deactivated_at IS NULL
+  JOIN app.org_members a ON a.organization_id=s.organization_id AND a.user_id=s.user_id AND a.deactivated_at IS NULL
+  WHERE s.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND s.user_id=app.private_actor()
+    AND s.id=p_session AND p.origin='https://'||s.site_key AND p.revoked_at IS NULL
+    AND p.service_id='ocw-signin-fixture' AND p.service_revision=1
+    AND least(s.expires_at,p.expires_at,p.issued_at + make_interval(days=>b.browser_session_max_days),
+      s.created_at + make_interval(days=>b.browser_session_max_days))>clock_timestamp()
+    AND (p.user_id=s.user_id OR (p.kind='shared' AND EXISTS (
+      SELECT FROM app.signin_profile_grants g WHERE g.organization_id=p.organization_id AND g.profile_id=p.id
+       AND g.user_id=p.user_id AND g.recipient_id=s.user_id AND g.revision=p.revision
+       AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp())))
+ )
+$fn$;
+REVOKE ALL ON FUNCTION app.signin_session_active(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.signin_session_active(uuid) TO ocw_app;
+
+-- A Work Zone seal and a bot seal use different AAD. Also refuse a misplaced
+-- reference at the row boundary, including writes, replacement and deletion.
+DROP POLICY IF EXISTS work_browser_material ON app.work_browser_signins;
+CREATE POLICY work_browser_material ON app.work_browser_signins AS RESTRICTIVE FOR ALL TO ocw_app
+  USING (EXISTS (SELECT FROM app.secrets x WHERE x.organization_id=work_browser_signins.organization_id
+    AND x.id=work_browser_signins.secret_id AND x.created_by=work_browser_signins.user_id
+    AND x.kind='browser_session' AND x.name='work_browser_signin'));
+
+-- Retain an idempotent physical close until the broker acknowledges it. This is
+-- also armed by an FK cascade when its derived session vanishes first.
+CREATE OR REPLACE FUNCTION app.track_private_close() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+BEGIN
+ IF OLD.closed_at IS NULL AND NEW.closed_at IS NOT NULL AND (OLD.private_generation IS NOT NULL OR EXISTS(
+   SELECT FROM app.browser_sessions s WHERE s.organization_id=OLD.organization_id AND s.id=OLD.session_id
+     AND s.profile_id IS NOT NULL)) THEN
+   NEW.private_close_pending := true;
+ END IF;
+ RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.track_private_close() FROM PUBLIC,ocw_app,ocw_auth;
+DROP TRIGGER IF EXISTS track_private_close ON app.browser_contexts;
+CREATE TRIGGER track_private_close BEFORE UPDATE OF closed_at ON app.browser_contexts
+ FOR EACH ROW EXECUTE FUNCTION app.track_private_close();
+
+CREATE OR REPLACE FUNCTION app.end_derived_contexts() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+BEGIN
+ IF OLD.profile_id IS NOT NULL THEN
+   UPDATE app.browser_contexts SET state='ended',end_reason='access_lost',closed_at=clock_timestamp(),
+     paused_for=NULL,held_until=NULL,controller_user_id=NULL,lease_expires_at=NULL,lease_input=false,
+     private_close_pending=true
+     WHERE organization_id=OLD.organization_id AND session_id=OLD.id AND closed_at IS NULL;
+ END IF;
+ RETURN OLD;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.end_derived_contexts() FROM PUBLIC,ocw_app,ocw_auth;
+DROP TRIGGER IF EXISTS end_derived_contexts ON app.browser_sessions;
+CREATE TRIGGER end_derived_contexts BEFORE DELETE ON app.browser_sessions
+ FOR EACH ROW EXECUTE FUNCTION app.end_derived_contexts();
+
+-- Internal only. The preceding triggers retire the page and its lease before
+-- foreign keys can detach the session. No ordinary member sign-in is touched.
+CREATE OR REPLACE FUNCTION app.retire_stale_signins(org uuid,cutoff timestamptz,disable boolean)
+RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE n integer;
+BEGIN
+ UPDATE app.browser_contexts c SET state='ended',end_reason='access_lost',closed_at=clock_timestamp(),
+   paused_for=NULL,held_until=NULL,controller_user_id=NULL,lease_expires_at=NULL,lease_input=false,
+   private_close_pending=true
+ WHERE c.organization_id=org AND c.closed_at IS NULL AND c.private_generation IS NOT NULL
+ AND EXISTS(SELECT FROM app.signin_private_holds h
+    JOIN app.signin_profiles p ON p.organization_id=h.organization_id AND p.id=h.profile_id
+    WHERE h.organization_id=org AND h.context_id=c.id AND h.generation=c.private_generation
+    AND (disable OR p.revoked_at IS NOT NULL OR p.revision<>h.revision OR p.expires_at<=cutoff
+      OR (h.user_id<>p.user_id AND NOT EXISTS(SELECT FROM app.signin_profile_grants g
+       WHERE g.organization_id=org AND g.profile_id=p.id AND g.revision=p.revision AND g.recipient_id=h.user_id
+         AND g.revoked_at IS NULL AND g.expires_at>cutoff))));
+ WITH retired AS (
+   DELETE FROM app.browser_sessions s USING app.signin_profiles p
+    WHERE s.organization_id=org AND p.organization_id=org AND p.id=s.profile_id
+    AND (disable OR p.revoked_at IS NOT NULL OR p.revision<>s.profile_revision
+      OR least(s.expires_at,p.expires_at)<=cutoff
+      OR (s.user_id<>p.user_id AND NOT EXISTS(SELECT FROM app.signin_profile_grants g
+        WHERE g.organization_id=org AND g.profile_id=p.id AND g.revision=p.revision AND g.recipient_id=s.user_id
+          AND g.revoked_at IS NULL AND g.expires_at>cutoff)))
+    RETURNING s.secret_id,s.user_id
+ )
+ DELETE FROM app.secrets x USING retired r
+  WHERE x.organization_id=org AND x.id=r.secret_id AND x.kind='browser_session' AND x.created_by=r.user_id;
+ GET DIAGNOSTICS n = ROW_COUNT;
+ RETURN n;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.retire_stale_signins(uuid,timestamptz,boolean) FROM PUBLIC,ocw_app,ocw_auth;
+
+CREATE OR REPLACE FUNCTION app.expire_derived_sessions(p_now timestamptz) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid := nullif(current_setting('app.organization_id',true),'')::uuid;
+BEGIN
+ IF org IS NULL OR nullif(current_setting('app.user_id',true),'') IS NOT NULL THEN RETURN 0; END IF;
+ RETURN app.retire_stale_signins(org,p_now,false);
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.expire_derived_sessions(timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.expire_derived_sessions(timestamptz) TO ocw_app;
+
+-- Rights lost at deactivation or an earlier cutoff never return by changing
+-- policy back or reactivating a membership.
+CREATE OR REPLACE FUNCTION app.retire_signin_member() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+BEGIN
+ IF TG_OP='DELETE' OR (NEW.deactivated_at IS NOT NULL AND OLD.deactivated_at IS NULL) THEN
+   UPDATE app.signin_profiles SET revoked_at=clock_timestamp()
+    WHERE organization_id=OLD.organization_id AND user_id=OLD.user_id AND revoked_at IS NULL;
+   UPDATE app.signin_profile_grants SET revoked_at=clock_timestamp()
+    WHERE organization_id=OLD.organization_id AND (recipient_id=OLD.user_id OR user_id=OLD.user_id)
+     AND revoked_at IS NULL;
+   PERFORM app.retire_stale_signins(OLD.organization_id,clock_timestamp(),false);
+ END IF;
+ RETURN CASE WHEN TG_OP='DELETE' THEN OLD ELSE NEW END;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.retire_signin_member() FROM PUBLIC,ocw_app,ocw_auth;
+DROP TRIGGER IF EXISTS retire_signin_member ON app.org_members;
+CREATE TRIGGER retire_signin_member BEFORE UPDATE OF deactivated_at OR DELETE ON app.org_members
+ FOR EACH ROW EXECUTE FUNCTION app.retire_signin_member();
+
+CREATE OR REPLACE FUNCTION app.reduce_signin_cutoff() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid := COALESCE(NEW.organization_id,OLD.organization_id);
+BEGIN
+ IF TG_OP='DELETE' THEN
+   PERFORM app.retire_stale_signins(org,clock_timestamp(),true);
+   RETURN OLD;
+ END IF;
+ IF TG_OP='INSERT' OR NEW.browser_session_max_days<OLD.browser_session_max_days THEN
+   UPDATE app.signin_profiles SET expires_at=issued_at+make_interval(days=>NEW.browser_session_max_days)
+    WHERE organization_id=org AND expires_at>issued_at+make_interval(days=>NEW.browser_session_max_days);
+   UPDATE app.signin_profile_grants g SET expires_at=p.expires_at FROM app.signin_profiles p
+    WHERE p.organization_id=org AND g.organization_id=org AND g.profile_id=p.id AND g.expires_at>p.expires_at;
+   UPDATE app.browser_sessions s
+    SET expires_at=least(p.expires_at,s.created_at+make_interval(days=>NEW.browser_session_max_days))
+    FROM app.signin_profiles p WHERE s.organization_id=org AND p.organization_id=org AND p.id=s.profile_id
+     AND s.expires_at>least(p.expires_at,s.created_at+make_interval(days=>NEW.browser_session_max_days));
+ END IF;
+ PERFORM app.retire_stale_signins(org,clock_timestamp(),NOT NEW.enabled OR NEW.killed_at IS NOT NULL);
+ RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.reduce_signin_cutoff() FROM PUBLIC,ocw_app,ocw_auth;
+DROP TRIGGER IF EXISTS reduce_signin_cutoff ON app.sandbox_policies;
+CREATE TRIGGER reduce_signin_cutoff AFTER INSERT OR UPDATE OF browser_session_max_days,enabled,killed_at OR DELETE
+ ON app.sandbox_policies FOR EACH ROW EXECUTE FUNCTION app.reduce_signin_cutoff();
+
+-- ADR-0071. Membership in the original reader set is necessary for every role, including
+-- creators and administrators. The application must also reauthorize every version below.
+-- Session actors can populate the initial ceiling exactly once, before mcp_bound turns true.
+DROP POLICY IF EXISTS freeze_readers ON app.workspace_mcp_audience;
+CREATE POLICY freeze_readers ON app.workspace_mcp_audience AS RESTRICTIVE FOR INSERT TO ocw_app
+  WITH CHECK (EXISTS (SELECT FROM app.work_sessions s
+    WHERE s.id=work_session_id AND s.organization_id=workspace_mcp_audience.organization_id
+      AND NOT s.mcp_bound));
+
+CREATE OR REPLACE FUNCTION app.mcp_source_refs(p_session uuid, p_viewer uuid)
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT coalesce((SELECT jsonb_agg(jsonb_build_object('sourceKind',r.source_kind,'sourceId',r.source_id,
+      'sourceType',r.source_type,'sourceVersion',r.source_version,'parentId',r.parent_id,'tainted',r.tainted))
+    FROM app.workspace_mcp_sources r WHERE r.organization_id=s.organization_id AND r.work_session_id=s.id),'[]'::jsonb)
+    FROM app.work_sessions s
+    WHERE s.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND s.id=p_session AND s.mcp_bound
+      AND 'mcp_bound'=ANY(app.work_session_access(p_session,p_viewer))
+      AND (nullif(current_setting('app.user_id',true),'') IS NULL OR
+        app.work_session_access(p_session,app.private_actor()) && ARRAY['creator','creator_left','viewer','device_owner','admin']);
+$fn$;
+REVOKE ALL ON FUNCTION app.mcp_source_refs(uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mcp_source_refs(uuid, uuid) TO ocw_app;
+
+-- The owning module needs the ids to hold subscriptions in its own change transaction.
+CREATE OR REPLACE FUNCTION app.mcp_dependents(p_kind text, p_id uuid)
+RETURNS SETOF uuid LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT DISTINCT r.work_session_id FROM app.workspace_mcp_sources r
+    WHERE r.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+      AND ((r.source_kind=p_kind AND r.source_id=p_id)
+        OR (p_kind='conversation' AND r.source_kind IN ('message','task','agent','file') AND r.parent_id=p_id)
+        OR (p_kind='scope' AND r.source_kind IN ('file','memory') AND r.parent_id=p_id)
+        OR (p_kind='message' AND (
+          (r.source_kind='task' AND EXISTS(SELECT FROM app.bot_tasks t WHERE t.organization_id=r.organization_id AND t.id=r.source_id AND t.thread_root_id=p_id))
+          OR (r.source_kind='file' AND r.source_type='attachment' AND EXISTS (
+            SELECT FROM app.attachments a LEFT JOIN app.messages m ON m.organization_id=a.organization_id AND m.id=a.message_id
+            WHERE a.organization_id=r.organization_id AND a.id=r.source_id AND (a.message_id=p_id OR m.thread_id=p_id))))));
+$fn$;
+REVOKE ALL ON FUNCTION app.mcp_dependents(text, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mcp_dependents(text, uuid) TO ocw_app;
+
+-- A removal is monotone. Rejoining never reinstates access to the retained transcript.
+CREATE OR REPLACE FUNCTION app.mcp_narrow_readers(p_session uuid, p_keep uuid[])
+RETURNS void LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  WITH lost AS (
+    DELETE FROM app.workspace_mcp_audience a
+    WHERE a.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND a.work_session_id=p_session
+      AND NOT (a.user_id=ANY(p_keep))
+      AND app.work_session_access(p_session,app.private_actor()) && ARRAY['creator','viewer','device_owner','admin','project_lead']
+    RETURNING a.organization_id, a.work_session_id
+  )
+  UPDATE app.work_sessions s SET mcp_generation=NULL FROM lost
+   WHERE s.id=lost.work_session_id AND s.organization_id=lost.organization_id AND s.mcp_generation IS NOT NULL;
+$fn$;
+REVOKE ALL ON FUNCTION app.mcp_narrow_readers(uuid, uuid[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mcp_narrow_readers(uuid, uuid[]) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.mcp_member_lost()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE removed uuid;
+BEGIN
+  IF TG_TABLE_NAME='conversation_members' THEN
+    IF OLD.member_kind<>'user' THEN RETURN OLD; END IF;
+    removed:=OLD.member_id;
+    WITH lost AS (
+      DELETE FROM app.workspace_mcp_audience a
+        WHERE a.organization_id=OLD.organization_id AND a.user_id=removed
+          AND EXISTS (SELECT FROM app.workspace_mcp_sources r WHERE r.organization_id=a.organization_id
+            AND r.work_session_id=a.work_session_id
+            AND ((r.source_kind='conversation' AND r.source_id=OLD.conversation_id)
+              OR (r.source_kind IN ('message','task','agent','file') AND r.parent_id=OLD.conversation_id)))
+        RETURNING a.organization_id,a.work_session_id
+    )
+    UPDATE app.work_sessions s SET mcp_generation=NULL FROM lost
+      WHERE s.organization_id=lost.organization_id AND s.id=lost.work_session_id AND s.mcp_generation IS NOT NULL;
+  ELSE
+    WITH lost AS (
+      DELETE FROM app.workspace_mcp_audience a WHERE a.organization_id=OLD.organization_id AND a.user_id=OLD.user_id
+        RETURNING a.organization_id,a.work_session_id
+    )
+    UPDATE app.work_sessions s SET mcp_generation=NULL FROM lost
+      WHERE s.organization_id=lost.organization_id AND s.id=lost.work_session_id AND s.mcp_generation IS NOT NULL;
+  END IF;
+  RETURN OLD;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.mcp_member_lost() FROM PUBLIC;
+DROP TRIGGER IF EXISTS mcp_member_lost ON app.conversation_members;
+CREATE TRIGGER mcp_member_lost AFTER DELETE ON app.conversation_members
+  FOR EACH ROW EXECUTE FUNCTION app.mcp_member_lost();
+DROP TRIGGER IF EXISTS mcp_member_lost ON app.org_members;
+CREATE TRIGGER mcp_member_lost AFTER UPDATE OF deactivated_at ON app.org_members
+  FOR EACH ROW WHEN (NEW.deactivated_at IS NOT NULL) EXECUTE FUNCTION app.mcp_member_lost();
+
+CREATE OR REPLACE FUNCTION app.retain_mcp_ceiling()
+RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF OLD.mcp_bound AND NOT NEW.mcp_bound OR OLD.mcp_tainted AND NOT NEW.mcp_tainted THEN
+    RAISE EXCEPTION 'Workspace context cannot be widened';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.retain_mcp_ceiling() FROM PUBLIC;
+DROP TRIGGER IF EXISTS retain_mcp_ceiling ON app.work_sessions;
+CREATE TRIGGER retain_mcp_ceiling BEFORE UPDATE OF mcp_bound,mcp_tainted ON app.work_sessions
+  FOR EACH ROW EXECUTE FUNCTION app.retain_mcp_ceiling();
+
+-- The ordinary stream authorizer still decides all subscriptions. A direct user read of
+-- a retained transcript must also remain inside its original ceiling, just like its prompts.
+CREATE OR REPLACE FUNCTION app.mcp_stream_reader(p_topic text)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT CASE WHEN nullif(current_setting('app.user_id',true),'') IS NULL
+    OR p_topic !~ '^ws:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' THEN true
+  ELSE NOT EXISTS (
+    SELECT FROM app.work_sessions s WHERE s.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+      AND s.id=substring(p_topic from 4)::uuid AND s.mcp_bound
+      AND NOT (app.work_session_access(s.id,app.private_actor()) && ARRAY['creator','creator_left','viewer','device_owner','admin'])
+  ) END;
+$fn$;
+REVOKE ALL ON FUNCTION app.mcp_stream_reader(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mcp_stream_reader(text) TO ocw_app;
+DROP POLICY IF EXISTS retained_session ON app.stream_events;
+CREATE POLICY retained_session ON app.stream_events AS RESTRICTIVE FOR SELECT TO ocw_app
+  USING (stream_id NOT LIKE 'ws:%' OR app.mcp_stream_reader(stream_id));
+
+-- A projection cannot silently adopt a new body or parent. A version loss retires
+-- the original transcript for all its readers and clears the executing generation.
+CREATE OR REPLACE FUNCTION app.retire_mcp_message()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  WITH lost AS (
+    DELETE FROM app.workspace_mcp_audience a WHERE a.organization_id=OLD.organization_id
+      AND EXISTS (SELECT FROM app.workspace_mcp_sources r WHERE r.organization_id=a.organization_id
+        AND r.work_session_id=a.work_session_id AND (
+          (r.source_kind='message' AND r.source_id=OLD.id)
+          OR (r.source_kind='task' AND EXISTS(SELECT FROM app.bot_tasks t WHERE t.organization_id=r.organization_id AND t.id=r.source_id AND t.thread_root_id=OLD.id))
+          OR (r.source_kind='file' AND r.source_type='attachment' AND EXISTS(
+            SELECT FROM app.attachments f LEFT JOIN app.messages m ON m.organization_id=f.organization_id AND m.id=f.message_id
+            WHERE f.organization_id=r.organization_id AND f.id=r.source_id AND (f.message_id=OLD.id OR m.thread_id=OLD.id)))))
+      RETURNING a.organization_id,a.work_session_id
+  )
+  UPDATE app.work_sessions s SET mcp_generation=NULL FROM lost
+    WHERE s.organization_id=lost.organization_id AND s.id=lost.work_session_id AND s.mcp_generation IS NOT NULL;
+  RETURN OLD;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.retire_mcp_message() FROM PUBLIC;
+DROP TRIGGER IF EXISTS retire_mcp_message ON app.messages;
+CREATE TRIGGER retire_mcp_message AFTER UPDATE OF body,edited_at,deleted_at,thread_id,conversation_id,status OR DELETE
+  ON app.messages FOR EACH ROW EXECUTE FUNCTION app.retire_mcp_message();
+
+-- A delayed approval still needs the same local link and resource. The caller is
+-- always the proposal's original member. Return only the approving manager's ID.
+CREATE OR REPLACE FUNCTION app.mcp_active_consent(
+ p_link uuid,p_revision integer,p_policy uuid,p_generation integer,p_scope text,p_resource uuid)
+RETURNS uuid LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT p.user_id FROM app.mcp_subject_links l
+ JOIN app.mcp_client_policies p ON p.organization_id=l.organization_id AND p.id=l.policy_id AND p.client_id=l.client_id
+ JOIN app.mcp_installation_state s ON s.generation=p.generation AND s.enabled
+ JOIN app.org_members m ON m.organization_id=p.organization_id AND m.user_id=p.user_id
+ JOIN app.mcp_user_consents c ON c.organization_id=l.organization_id AND c.user_id=l.user_id AND c.link_id=l.id
+ WHERE l.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+   AND l.user_id=app.private_actor() AND l.id=p_link AND l.policy_id=p_policy AND l.generation=p_generation
+   AND l.generation=s.generation AND l.policy_revision=p.revision AND l.revoked_at IS NULL
+   AND m.role='admin' AND m.deactivated_at IS NULL AND p.enabled
+   AND c.revision=p_revision AND c.revoked_at IS NULL AND c.expires_at>clock_timestamp()
+   AND c.cutoff>=greatest(p.cutoff,l.cutoff) AND p_scope=ANY(c.scopes) AND p_scope=ANY(p.scopes)
+   AND EXISTS(SELECT FROM unnest(c.resource_ids,c.resource_kinds) r(id,k) WHERE r.id=p_resource AND r.k='scope')
+   AND EXISTS(SELECT FROM unnest(p.resource_ids,p.resource_kinds) r(id,k) WHERE r.id=p_resource AND r.k='scope')
+ FOR SHARE OF p,l,c,m,s
+$fn$;
+REVOKE ALL ON FUNCTION app.mcp_active_consent(uuid,integer,uuid,integer,text,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mcp_active_consent(uuid,integer,uuid,integer,text,uuid) TO ocw_app;
+
+-- A changed or removed note permanently retires that projection, just as editing
+-- a message does. Reusing the name or restoring an older revision cannot reopen it.
+CREATE OR REPLACE FUNCTION app.retire_mcp_dependency()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+BEGIN
+ WITH lost AS (
+   DELETE FROM app.workspace_mcp_audience a WHERE a.organization_id=OLD.organization_id
+    AND EXISTS(SELECT FROM app.workspace_mcp_sources r WHERE r.organization_id=a.organization_id
+      AND r.work_session_id=a.work_session_id AND r.source_kind=TG_ARGV[0] AND r.source_id=OLD.id)
+    RETURNING a.organization_id,a.work_session_id
+ )
+ UPDATE app.work_sessions s SET mcp_generation=NULL FROM lost
+  WHERE s.organization_id=lost.organization_id AND s.id=lost.work_session_id AND s.mcp_generation IS NOT NULL;
+ RETURN OLD;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.retire_mcp_dependency() FROM PUBLIC;
+DROP TRIGGER IF EXISTS retire_mcp_note ON app.memory_files;
+CREATE TRIGGER retire_mcp_note AFTER UPDATE OF version,path,scope_id,deleted_at,content OR DELETE ON app.memory_files
+ FOR EACH ROW EXECUTE FUNCTION app.retire_mcp_dependency('memory');
+
+DROP TRIGGER IF EXISTS retire_mcp_saved ON app.saved_files;
+CREATE TRIGGER retire_mcp_saved AFTER UPDATE OF version, name, object_key, sha256 OR DELETE ON app.saved_files
+ FOR EACH ROW EXECUTE FUNCTION app.retire_mcp_dependency('file');
+DROP TRIGGER IF EXISTS retire_mcp_upload ON app.attachments;
+CREATE TRIGGER retire_mcp_upload AFTER UPDATE OF message_id, conversation_id, status, deleted_at, purged_at, sha256 OR DELETE ON app.attachments
+ FOR EACH ROW EXECUTE FUNCTION app.retire_mcp_dependency('file');
+DROP TRIGGER IF EXISTS retire_mcp_task ON app.bot_tasks;
+CREATE TRIGGER retire_mcp_task AFTER UPDATE OF conversation_id,thread_root_id,agent_id,requester_user_id,kind OR DELETE ON app.bot_tasks
+ FOR EACH ROW EXECUTE FUNCTION app.retire_mcp_dependency('task');
+
+-- Mini apps (ADR-0073). Every policy is restrictive on top of tenant_isolation. A NULL actor
+-- cannot enumerate even app names. These helpers only test the current actor and this tenant.
+CREATE OR REPLACE FUNCTION app.mini_app_actor(p_admin boolean DEFAULT false)
+RETURNS uuid LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,app AS $$
+  SELECT user_id FROM app.org_members
+  WHERE organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+    AND user_id=nullif(current_setting('app.user_id',true),'')::uuid
+    AND deactivated_at IS NULL AND (NOT p_admin OR role='admin')
+$$;
+
+CREATE OR REPLACE FUNCTION app.mini_app_target(p_kind text,p_target uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,app AS $$
+  WITH me AS (SELECT app.mini_app_actor() actor, nullif(current_setting('app.organization_id',true),'')::uuid org)
+  SELECT actor IS NOT NULL AND CASE p_kind
+    WHEN 'person' THEN p_target=actor
+    WHEN 'organization' THEN p_target=org
+    WHEN 'team' THEN EXISTS (
+      SELECT 1 FROM app.unit_memberships m JOIN app.org_units u ON u.organization_id=m.organization_id AND u.id=m.unit_id
+      WHERE m.organization_id=org AND m.unit_id=p_target AND m.user_id=actor AND u.kind='team')
+    ELSE false END FROM me
+$$;
+
+-- Mode and the original author are rechecked for BOTH row images of a write. Author fields are
+-- never taken from a JSON value. Reviewers and admins have no implicit collection rights.
+CREATE OR REPLACE FUNCTION app.mini_app_right(p_app uuid,p_collection uuid,p_operation text,p_author uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,app AS $$
+  WITH me AS (SELECT app.mini_app_actor() actor, nullif(current_setting('app.organization_id',true),'')::uuid org)
+  SELECT EXISTS(
+    SELECT 1 FROM me JOIN app.mini_app_heads h ON h.organization_id=org AND h.app_id=p_app AND h.active
+    JOIN app.mini_app_grants g ON g.organization_id=org AND g.app_id=p_app
+    JOIN app.mini_app_rights r ON r.organization_id=org AND r.app_id=p_app AND r.grant_id=g.id AND r.collection_id=p_collection
+    JOIN app.mini_app_collections c ON c.organization_id=org AND c.app_id=p_app AND c.id=p_collection AND c.active
+    WHERE app.mini_app_target(g.target_kind,g.target_id) AND CASE
+      WHEN p_operation='receive' THEN c.source='submissions' AND r.recipient
+      WHEN p_operation='read' THEN c.source='documents' AND NOT r.recipient AND (c.mode<>'personal' OR p_author=actor)
+      WHEN p_operation='write' THEN c.source='documents' AND NOT r.recipient AND r.can_write AND (c.mode='shared' OR p_author=actor)
+      ELSE false END)
+$$;
+
+CREATE OR REPLACE FUNCTION app.mini_app_reviewer(p_app uuid,p_version uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,app AS $$
+  SELECT EXISTS(SELECT 1 FROM app.mini_app_reviews r
+    WHERE r.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND r.app_id=p_app
+    AND (p_version IS NULL OR r.version_id=p_version) AND r.status='pending' AND r.expires_at>statement_timestamp()
+    AND r.requested_by<>app.mini_app_actor() AND app.mini_app_actor(true)=ANY(r.reviewers))
+$$;
+
+CREATE OR REPLACE FUNCTION app.mini_app_visible(p_app uuid,p_version uuid DEFAULT NULL)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,app AS $$
+  WITH me AS (SELECT app.mini_app_actor() actor, nullif(current_setting('app.organization_id',true),'')::uuid org)
+  SELECT actor IS NOT NULL AND (
+    app.mini_app_reviewer(p_app,p_version)
+    OR (p_version IS NULL AND EXISTS (SELECT 1 FROM app.mini_apps a WHERE a.organization_id=org AND a.id=p_app AND a.created_by=actor))
+    OR EXISTS (SELECT 1 FROM app.mini_app_heads h JOIN app.mini_app_releases r ON r.organization_id=h.organization_id AND r.app_id=h.app_id
+      WHERE h.organization_id=org AND h.app_id=p_app AND (p_version IS NULL OR r.version_id=p_version)
+        AND (app.mini_app_actor(true) IS NOT NULL OR
+          (h.active AND r.id=h.release_id AND (
+             EXISTS (SELECT 1 FROM app.mini_apps a WHERE a.organization_id=org AND a.id=p_app AND a.created_by=actor)
+             OR EXISTS (SELECT 1 FROM app.mini_app_grants g
+               WHERE g.organization_id=org AND g.app_id=p_app AND app.mini_app_target(g.target_kind,g.target_id))))))
+  ) FROM me
+$$;
+
+CREATE OR REPLACE FUNCTION app.mini_app_stage_review(p_app uuid,p_stage uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,app AS $$
+  SELECT EXISTS(SELECT 1 FROM app.mini_app_versions v
+    WHERE v.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+      AND v.app_id=p_app AND v.stage_id=p_stage AND app.mini_app_reviewer(p_app,v.id))
+$$;
+
+-- No direct read of retained values, attempts, or installation and usage
+-- counters. Narrow procedures below own these rows. Keep SELECT for an empty RLS-protected result.
+DO $$
+DECLARE
+  spec record;
+  fn regprocedure;
+BEGIN
+  FOR fn IN SELECT p.oid::regprocedure FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='app' AND p.proname IN ('mini_app_actor','mini_app_target','mini_app_right','mini_app_reviewer',
+                                        'mini_app_visible','mini_app_stage_review')
+  LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC',fn);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO ocw_app',fn);
+  END LOOP;
+  FOR spec IN SELECT * FROM (VALUES
+    ('mini_apps','created_by=app.mini_app_actor() OR app.mini_app_visible(id)','created_by=app.mini_app_actor() OR app.mini_app_actor(true) IS NOT NULL'),
+    ('mini_app_stages','author_id=app.mini_app_actor() OR app.mini_app_stage_review(app_id,id)','author_id=app.mini_app_actor()'),
+    ('mini_app_versions','author_id=app.mini_app_actor() OR app.mini_app_visible(app_id,id)','author_id=app.mini_app_actor() AND app.mini_app_visible(app_id)'),
+    ('mini_app_drafts','author_id=app.mini_app_actor() OR app.mini_app_reviewer(app_id,version_id)','author_id=app.mini_app_actor() OR app.mini_app_reviewer(app_id,version_id)'),
+    ('mini_app_reviews','requested_by=app.mini_app_actor() OR app.mini_app_actor(true)=ANY(reviewers)','requested_by=app.mini_app_actor() OR app.mini_app_actor(true)=ANY(reviewers)'),
+    ('mini_app_releases','app.mini_app_visible(app_id,version_id) OR app.mini_app_reviewer(app_id,NULL)','published_by=app.mini_app_actor(true)'),
+    ('mini_app_heads','app.mini_app_visible(app_id)','app.mini_app_actor(true) IS NOT NULL'),
+    ('mini_app_collections','app.mini_app_visible(app_id)','app.mini_app_actor(true) IS NOT NULL'),
+    ('mini_app_grants','app.mini_app_actor(true) IS NOT NULL OR app.mini_app_target(target_kind,target_id)','granted_by=app.mini_app_actor(true)'),
+    ('mini_app_rights','app.mini_app_actor(true) IS NOT NULL OR EXISTS (SELECT 1 FROM app.mini_app_grants g WHERE g.id=grant_id AND g.app_id=mini_app_rights.app_id)','app.mini_app_actor(true) IS NOT NULL'),
+    ('mini_app_mounts','user_id=app.mini_app_actor()','user_id=app.mini_app_actor() AND app.mini_app_visible(app_id)'),
+    ('mini_app_receipts','user_id=app.mini_app_actor()','user_id=app.mini_app_actor() AND app.mini_app_visible(app_id)'),
+    ('mini_app_cursors','user_id=app.mini_app_actor()','user_id=app.mini_app_actor() AND app.mini_app_visible(app_id)'),
+    ('mini_app_cards','(kind=''mini_app'' AND app.mini_app_visible(app_id)) OR app.mini_app_reviewer(app_id,version_id) OR EXISTS (SELECT 1 FROM app.mini_app_drafts d WHERE d.version_id=mini_app_cards.version_id AND d.author_id=app.mini_app_actor())','app.mini_app_actor() IS NOT NULL'),
+    ('mini_app_links','false','false'),
+    ('mini_app_snapshots','false','false'),
+    ('mini_app_submissions','app.mini_app_right(app_id,collection_id,''receive'',NULL)','false'),
+    ('mini_app_retained','false','false'),
+    ('mini_app_usage','false','false'),
+    ('mini_app_attempts','false','false')
+  ) AS p(tbl,access,write_check)
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS mini_app_scope ON app.%I',spec.tbl);
+    EXECUTE format('CREATE POLICY mini_app_scope ON app.%I AS RESTRICTIVE FOR ALL USING (%s) WITH CHECK (%s)',
+      spec.tbl,spec.access,spec.write_check);
+  END LOOP;
+END
+$$;
+
+DROP POLICY IF EXISTS mini_app_read ON app.mini_app_documents;
+CREATE POLICY mini_app_read ON app.mini_app_documents AS RESTRICTIVE FOR SELECT
+  USING (app.mini_app_right(app_id,collection_id,'read',author_id));
+DROP POLICY IF EXISTS mini_app_create ON app.mini_app_documents;
+CREATE POLICY mini_app_create ON app.mini_app_documents AS RESTRICTIVE FOR INSERT
+  WITH CHECK (author_id=app.mini_app_actor() AND version=1 AND app.mini_app_right(app_id,collection_id,'write',author_id));
+DROP POLICY IF EXISTS mini_app_change ON app.mini_app_documents;
+CREATE POLICY mini_app_change ON app.mini_app_documents AS RESTRICTIVE FOR UPDATE
+  USING (app.mini_app_right(app_id,collection_id,'write',author_id))
+  WITH CHECK (app.mini_app_right(app_id,collection_id,'write',author_id));
+DROP POLICY IF EXISTS mini_app_remove ON app.mini_app_documents;
+CREATE POLICY mini_app_remove ON app.mini_app_documents AS RESTRICTIVE FOR DELETE
+  USING (app.mini_app_right(app_id,collection_id,'write',author_id));
+-- DELETE has no WITH CHECK. A grantee is never a grant administrator.
+DROP POLICY IF EXISTS mini_app_admin_remove ON app.mini_app_grants;
+CREATE POLICY mini_app_admin_remove ON app.mini_app_grants AS RESTRICTIVE FOR DELETE USING (app.mini_app_actor(true) IS NOT NULL);
+DROP POLICY IF EXISTS mini_app_admin_remove ON app.mini_app_rights;
+CREATE POLICY mini_app_admin_remove ON app.mini_app_rights AS RESTRICTIVE FOR DELETE USING (app.mini_app_actor(true) IS NOT NULL);
+
+REVOKE UPDATE, DELETE, TRUNCATE ON app.mini_app_versions,app.mini_app_releases,app.mini_app_retained,app.mini_app_stages,
+  app.mini_app_submissions,app.mini_app_snapshots,app.mini_app_cards,app.mini_app_receipts,app.mini_app_cursors,
+  app.mini_app_usage,app.mini_app_policies,app.mini_app_attempts FROM ocw_app;
+REVOKE DELETE, TRUNCATE ON app.mini_apps,app.mini_app_heads,app.mini_app_collections,app.mini_app_reviews,
+  app.mini_app_drafts,app.mini_app_links,app.mini_app_mounts FROM ocw_app;
+REVOKE UPDATE ON app.mini_app_grants,app.mini_app_rights FROM ocw_app;
+
+-- One installation policy protects every tenant, including before the first organization exists.
+ALTER TABLE app.mini_app_policies ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app.mini_app_policies FORCE ROW LEVEL SECURITY;
+REVOKE ALL ON app.mini_app_policies FROM ocw_app, ocw_auth, PUBLIC;
+
+
+-- Inputs are flat objects with primitive typed values. Compute canonical UTF-8 bytes independently
+-- from the caller (jsonb's display text inserts spaces between members).
+CREATE OR REPLACE FUNCTION app.mini_app_body_size(p_body jsonb)
+RETURNS integer LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog,app AS $$
+  SELECT 2+coalesce(sum(octet_length(to_jsonb(key)::text)+1+octet_length(value::text)),0)::integer
+          +greatest(count(*)::integer-1,0) FROM jsonb_each(p_body)
+$$;
+REVOKE ALL ON FUNCTION app.mini_app_body_size(jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mini_app_body_size(jsonb) TO ocw_app;
+
+-- A single locked usage row serializes last-unit claims. An overrun fails the triggering write
+-- and its audit, release, receipt, and events with it. No application role may write the counters.
+CREATE OR REPLACE FUNCTION app.mini_app_charge()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,app AS $$
+DECLARE
+  org uuid; target uuid; before_bytes integer:=0; after_bytes integer:=0; row_delta integer:=0;
+BEGIN
+  IF TG_TABLE_NAME='mini_apps' THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('mini-app-count:'||NEW.organization_id,0));
+    IF (SELECT count(*) FROM app.mini_apps WHERE organization_id=NEW.organization_id)>100 THEN
+      RAISE EXCEPTION 'mini_app_quota' USING ERRCODE='23514';
+    END IF;
+    INSERT INTO app.mini_app_usage(organization_id,app_id) VALUES(NEW.organization_id,NEW.id);
+    RETURN NULL;
+  ELSIF TG_TABLE_NAME='mini_app_drafts' THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('mini-app-drafts:'||NEW.organization_id||':'||NEW.author_id,0));
+    IF (SELECT count(*) FROM app.mini_app_drafts WHERE organization_id=NEW.organization_id AND author_id=NEW.author_id
+       AND state IN ('private','pending','rejected'))>10 THEN
+      RAISE EXCEPTION 'mini_app_quota' USING ERRCODE='23514';
+    END IF;
+    RETURN NULL;
+  ELSIF TG_TABLE_NAME='mini_app_versions' THEN
+    PERFORM 1 FROM app.mini_app_stages WHERE organization_id=NEW.organization_id AND app_id=NEW.app_id
+      AND id=NEW.stage_id AND deleting_at IS NULL AND source_hash=NEW.source_hash AND author_id=NEW.author_id
+      AND bytes<=NEW.bytes FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'mini_app_stage_unavailable' USING ERRCODE='23514'; END IF;
+    UPDATE app.mini_app_usage SET version_bytes=version_bytes+NEW.bytes,versions=versions+1
+     WHERE organization_id=NEW.organization_id AND app_id=NEW.app_id;
+    RETURN NULL;
+  ELSIF TG_TABLE_NAME='mini_app_retained' THEN
+    UPDATE app.mini_app_usage SET recovery_bytes=recovery_bytes+NEW.bytes WHERE organization_id=NEW.organization_id AND app_id=NEW.app_id;
+    RETURN NULL;
+  END IF;
+  IF TG_OP<>'INSERT' THEN
+    org:=OLD.organization_id; target:=OLD.app_id; before_bytes:=OLD.bytes; row_delta:=-1;
+  END IF;
+  IF TG_OP<>'DELETE' THEN
+    org:=NEW.organization_id; target:=NEW.app_id; after_bytes:=app.mini_app_body_size(NEW.body); row_delta:=row_delta+1;
+    IF after_bytes<>NEW.bytes OR EXISTS (SELECT 1 FROM jsonb_each(NEW.body) j
+      WHERE jsonb_typeof(j.value) NOT IN ('string','number','boolean')) THEN
+      RAISE EXCEPTION 'mini_app_row_invalid' USING ERRCODE='23514';
+    END IF;
+  END IF;
+  UPDATE app.mini_apps SET data_revision=data_revision+1 WHERE organization_id=org AND id=target;
+  UPDATE app.mini_app_usage SET live_rows=live_rows+row_delta,live_bytes=live_bytes+after_bytes-before_bytes
+   WHERE organization_id=org AND app_id=target;
+  RETURN NULL;
+END
+$$;
+REVOKE ALL ON FUNCTION app.mini_app_charge() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER mini_app_charge AFTER INSERT ON app.mini_apps FOR EACH ROW EXECUTE FUNCTION app.mini_app_charge();
+CREATE OR REPLACE TRIGGER mini_app_charge AFTER INSERT ON app.mini_app_versions FOR EACH ROW EXECUTE FUNCTION app.mini_app_charge();
+CREATE OR REPLACE TRIGGER mini_app_charge AFTER INSERT ON app.mini_app_drafts FOR EACH ROW EXECUTE FUNCTION app.mini_app_charge();
+CREATE OR REPLACE TRIGGER mini_app_charge AFTER INSERT ON app.mini_app_retained FOR EACH ROW EXECUTE FUNCTION app.mini_app_charge();
+CREATE OR REPLACE TRIGGER mini_app_charge AFTER INSERT OR UPDATE OR DELETE ON app.mini_app_documents FOR EACH ROW EXECUTE FUNCTION app.mini_app_charge();
+CREATE OR REPLACE TRIGGER mini_app_charge AFTER INSERT ON app.mini_app_submissions FOR EACH ROW EXECUTE FUNCTION app.mini_app_charge();
+
+-- Only explicitly mutable columns may change. In particular even a shared editor cannot assign a
+-- record or change its collection, draft author, original bound mount, or the submitted review.
+CREATE OR REPLACE FUNCTION app.mini_app_immutable()
+RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,app AS $$
+BEGIN
+  IF (to_jsonb(OLD)-TG_ARGV) IS DISTINCT FROM (to_jsonb(NEW)-TG_ARGV) THEN
+    RAISE EXCEPTION 'mini_app_identity' USING ERRCODE='23514';
+  END IF;
+  IF TG_TABLE_NAME='mini_app_documents' THEN
+    IF NEW.version<>OLD.version+1 THEN RAISE EXCEPTION 'mini_app_version' USING ERRCODE='23514'; END IF;
+  ELSIF TG_TABLE_NAME='mini_apps' THEN
+    IF current_user='ocw_app' AND (NEW.data_revision<>OLD.data_revision OR app.mini_app_actor(true) IS NULL
+       OR NEW.audience_revision<>OLD.audience_revision+1) THEN
+      RAISE EXCEPTION 'mini_app_revision' USING ERRCODE='23514';
+    END IF;
+  ELSIF TG_TABLE_NAME='mini_app_heads' THEN
+    IF NOT ((NEW.generation=OLD.generation+1 AND NEW.release_id<>OLD.release_id AND NEW.active)
+      OR (NEW.generation=OLD.generation AND NEW.release_id=OLD.release_id AND OLD.active AND NOT NEW.active)) THEN
+      RAISE EXCEPTION 'mini_app_head' USING ERRCODE='23514';
+    END IF;
+  ELSIF TG_TABLE_NAME='mini_app_mounts' THEN
+    IF OLD.closed_at IS NOT NULL OR (NEW.audience_revision<>OLD.audience_revision AND (current_user='ocw_app' OR NEW.audience_revision<OLD.audience_revision)) OR NEW.last_call NOT BETWEEN OLD.last_call AND OLD.last_call+1
+      OR NEW.expires_at>clock_timestamp()+interval '5 minutes' THEN
+      RAISE EXCEPTION 'mini_app_mount' USING ERRCODE='23514';
+    END IF;
+  ELSIF TG_TABLE_NAME='mini_app_reviews' THEN
+    IF NOT ((OLD.status='preview' AND NEW.status='pending' AND OLD.approval_id IS NULL AND NEW.approval_id IS NOT NULL)
+      OR (OLD.status='preview' AND NEW.status IN ('stale','expired','withdrawn') AND NEW.approval_id IS NULL AND NEW.reviewers=OLD.reviewers)
+      OR (OLD.status='pending' AND NEW.status IN ('approved','rejected','withdrawn','stale','expired')
+         AND NEW.approval_id=OLD.approval_id AND NEW.reviewers=OLD.reviewers)) THEN
+      RAISE EXCEPTION 'mini_app_review' USING ERRCODE='23514';
+    END IF;
+  ELSIF TG_TABLE_NAME='mini_app_links' THEN
+    IF OLD.revoked_at IS NOT NULL OR NOT (
+        (NEW.revoked_at IS NOT NULL AND NEW.handle_hash=OLD.handle_hash AND NEW.revision=OLD.revision)
+        OR (current_user <> 'ocw_app' AND NEW.revoked_at IS NULL AND NEW.handle_hash<>OLD.handle_hash AND NEW.revision=OLD.revision+1)
+      ) THEN
+      RAISE EXCEPTION 'mini_app_link' USING ERRCODE='23514';
+    END IF;
+  ELSIF TG_TABLE_NAME='mini_app_drafts' THEN
+    IF NOT ((OLD.state IN ('private','rejected') AND NEW.state IN ('pending','discarded'))
+      OR (OLD.state='pending' AND NEW.state IN ('published','private','rejected'))) THEN
+      RAISE EXCEPTION 'mini_app_draft' USING ERRCODE='23514';
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION app.mini_app_immutable() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER mini_app_freeze BEFORE UPDATE ON app.mini_apps FOR EACH ROW EXECUTE FUNCTION app.mini_app_immutable('audience_revision','data_revision');
+CREATE OR REPLACE TRIGGER mini_app_freeze BEFORE UPDATE ON app.mini_app_documents FOR EACH ROW EXECUTE FUNCTION app.mini_app_immutable('version','body','bytes','updated_at');
+CREATE OR REPLACE TRIGGER mini_app_freeze BEFORE UPDATE ON app.mini_app_collections FOR EACH ROW EXECUTE FUNCTION app.mini_app_immutable('active','mode');
+CREATE OR REPLACE TRIGGER mini_app_freeze BEFORE UPDATE ON app.mini_app_heads FOR EACH ROW EXECUTE FUNCTION app.mini_app_immutable('generation','release_id','active');
+CREATE OR REPLACE TRIGGER mini_app_freeze BEFORE UPDATE ON app.mini_app_reviews FOR EACH ROW EXECUTE FUNCTION app.mini_app_immutable('status','approval_id','reviewers');
+CREATE OR REPLACE TRIGGER mini_app_freeze BEFORE UPDATE ON app.mini_app_drafts FOR EACH ROW EXECUTE FUNCTION app.mini_app_immutable('state');
+CREATE OR REPLACE TRIGGER mini_app_freeze BEFORE UPDATE ON app.mini_app_links FOR EACH ROW EXECUTE FUNCTION app.mini_app_immutable('revoked_at','handle_hash','revision');
+CREATE OR REPLACE TRIGGER mini_app_freeze BEFORE UPDATE ON app.mini_app_mounts FOR EACH ROW EXECUTE FUNCTION app.mini_app_immutable('closed_at','expires_at','last_call','subscriptions','audience_revision');
+
+
+-- The sweep sees an organization id before entering the tenant and a bounded batch of
+-- generated object identities only after claiming expired orphans. It never sees an upload URL.
+-- Only ephemeral metadata is eligible for collection. Bound approvals, releases,
+-- submitted rows and immutable version objects are independent historical records.
+CREATE OR REPLACE FUNCTION app.due_mini_app_sweep_orgs()
+RETURNS TABLE (organization_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  WITH due AS (
+    SELECT s.organization_id, s.created_at+interval '24 hours' AS deadline FROM app.mini_app_stages s
+     WHERE s.created_at <= now()-interval '24 hours'
+       AND NOT EXISTS(SELECT 1 FROM app.mini_app_versions v WHERE v.stage_id=s.id)
+    UNION ALL
+    SELECT m.organization_id,m.expires_at FROM app.mini_app_mounts m WHERE m.expires_at<=now()
+    UNION ALL
+    SELECT c.organization_id,c.expires_at FROM app.mini_app_cursors c WHERE c.expires_at<=now()
+    UNION ALL
+    SELECT r.organization_id,r.expires_at FROM app.mini_app_receipts r WHERE r.expires_at<=now()
+    UNION ALL
+    SELECT a.organization_id,a.expires_at FROM app.mini_app_attempts a WHERE a.expires_at<=now()
+    UNION ALL
+    SELECT p.organization_id,p.expires_at FROM app.mini_app_reviews p
+      WHERE p.approval_id IS NULL AND p.status IN ('preview','stale','withdrawn','expired') AND p.expires_at<=now()
+  )
+  SELECT due.organization_id FROM due
+    WHERE nullif(current_setting('app.organization_id',true),'') IS NULL
+      AND nullif(current_setting('app.user_id',true),'') IS NULL
+    GROUP BY due.organization_id ORDER BY min(due.deadline),due.organization_id LIMIT 32
+$fn$;
+
+CREATE OR REPLACE FUNCTION app.sweep_mini_app_metadata()
+RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+        removed integer;
+BEGIN
+  IF org IS NULL OR nullif(current_setting('app.user_id',true),'') IS NOT NULL THEN RETURN 0; END IF;
+  -- ctid is used only inside this statement, while the selected tuples are locked.
+  WITH mounts AS (
+    DELETE FROM app.mini_app_mounts m WHERE m.organization_id=org AND m.ctid IN (
+      SELECT x.ctid FROM app.mini_app_mounts x WHERE x.organization_id=org AND x.expires_at<=now()
+      ORDER BY x.expires_at,x.id LIMIT 1024 FOR UPDATE SKIP LOCKED
+    ) RETURNING 1
+  ), cursors AS (
+    DELETE FROM app.mini_app_cursors c WHERE c.organization_id=org AND c.ctid IN (
+      SELECT x.ctid FROM app.mini_app_cursors x WHERE x.organization_id=org AND x.expires_at<=now()
+      ORDER BY x.expires_at,x.handle_hash LIMIT 1024 FOR UPDATE SKIP LOCKED
+    ) RETURNING 1
+  ), receipts AS (
+    DELETE FROM app.mini_app_receipts r WHERE r.organization_id=org AND r.ctid IN (
+      SELECT x.ctid FROM app.mini_app_receipts x WHERE x.organization_id=org AND x.expires_at<=now()
+      ORDER BY x.expires_at,x.request_id LIMIT 1024 FOR UPDATE SKIP LOCKED
+    ) RETURNING 1
+  ), attempts AS (
+    DELETE FROM app.mini_app_attempts a WHERE a.organization_id=org AND a.ctid IN (
+      SELECT x.ctid FROM app.mini_app_attempts x WHERE x.organization_id=org AND x.expires_at<=now()
+      ORDER BY x.expires_at,x.attempt_hash LIMIT 1024 FOR UPDATE SKIP LOCKED
+    ) RETURNING 1
+  ), previews AS (
+    DELETE FROM app.mini_app_reviews p WHERE p.organization_id=org AND p.ctid IN (
+      SELECT x.ctid FROM app.mini_app_reviews x WHERE x.organization_id=org AND x.expires_at<=now()
+        AND x.approval_id IS NULL AND x.status IN ('preview','stale','withdrawn','expired')
+      ORDER BY x.expires_at,x.id LIMIT 1024 FOR UPDATE SKIP LOCKED
+    ) RETURNING 1
+  ) SELECT (SELECT count(*) FROM mounts)+(SELECT count(*) FROM cursors)+(SELECT count(*) FROM receipts)
+      +(SELECT count(*) FROM attempts)+(SELECT count(*) FROM previews) INTO removed;
+  RETURN removed;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.sweep_mini_app_metadata() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.sweep_mini_app_metadata() TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.claim_mini_app_stages()
+RETURNS TABLE (id uuid,app_id uuid,source_hash text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+        stage uuid;
+BEGIN
+  IF org IS NULL OR nullif(current_setting('app.user_id',true),'') IS NOT NULL THEN RETURN; END IF;
+  FOR stage IN SELECT s.id FROM app.mini_app_stages s
+    WHERE s.organization_id=org AND s.created_at <= now()-interval '24 hours'
+      AND NOT EXISTS(SELECT 1 FROM app.mini_app_versions v WHERE v.stage_id=s.id)
+    ORDER BY s.created_at,s.id LIMIT 20 FOR UPDATE OF s SKIP LOCKED
+  LOOP
+    -- A second statement takes a fresh snapshot after acquiring the same lock as version promotion.
+    RETURN QUERY UPDATE app.mini_app_stages s SET deleting_at=coalesce(s.deleting_at,now())
+      WHERE s.id=stage AND s.organization_id=org AND s.created_at<=now()-interval '24 hours'
+        AND NOT EXISTS(SELECT 1 FROM app.mini_app_versions v WHERE v.stage_id=s.id)
+      RETURNING s.id,s.app_id,s.source_hash;
+  END LOOP;
+END
+$fn$;
+
+CREATE OR REPLACE FUNCTION app.finish_mini_app_stage(p_id uuid)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+BEGIN
+  DELETE FROM app.mini_app_stages s
+    WHERE s.id=p_id AND s.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+      AND nullif(current_setting('app.user_id',true),'') IS NULL AND s.deleting_at IS NOT NULL
+      AND s.created_at<=now()-interval '24 hours'
+      AND NOT EXISTS(SELECT 1 FROM app.mini_app_versions v WHERE v.stage_id=s.id);
+  RETURN FOUND;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.due_mini_app_sweep_orgs(), app.claim_mini_app_stages(), app.finish_mini_app_stage(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.due_mini_app_sweep_orgs(), app.claim_mini_app_stages(), app.finish_mini_app_stage(uuid) TO ocw_app;
+
+
+-- Permission and publication changes can only retire a dependency. The caller obtains
+-- already-obsolete platform approval ids, never a person's candidate, payload, or votes.
+CREATE OR REPLACE FUNCTION app.retire_mini_app_authority(p_kind text,p_id uuid)
+RETURNS TABLE (approval_id uuid)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+        candidate record;
+BEGIN
+  IF org IS NULL OR app.mini_app_actor() IS NULL OR p_kind NOT IN ('member','team','policy','app','audience')
+    OR (p_kind IN ('app','audience') AND app.mini_app_actor(true) IS NULL) THEN RETURN; END IF;
+  IF p_kind='member' AND NOT EXISTS(SELECT 1 FROM app.org_members m WHERE m.user_id=p_id AND m.organization_id=org) THEN RETURN; END IF;
+
+  FOR candidate IN SELECT r.id,r.approval_id,r.app_id,r.version_id
+    FROM app.mini_app_reviews r WHERE r.organization_id=org AND r.status IN ('pending','preview')
+      AND (p_kind='policy' OR (p_kind='member' AND (r.requested_by=p_id OR p_id=ANY(r.reviewers)))
+        OR (p_kind IN ('app','audience') AND r.app_id=p_id)
+        OR (p_kind='team' AND EXISTS(SELECT 1 FROM app.mini_app_grants g WHERE g.organization_id=org
+            AND g.app_id=r.app_id AND g.target_kind='team' AND g.target_id=p_id)))
+    ORDER BY r.approval_id,r.id
+  LOOP
+    IF candidate.approval_id IS NOT NULL THEN
+      PERFORM 1 FROM app.approval_requests a WHERE a.organization_id=org AND a.id=candidate.approval_id FOR UPDATE;
+    END IF;
+    UPDATE app.mini_app_reviews r SET status='stale'
+      WHERE r.organization_id=org AND r.id=candidate.id AND r.status IN ('preview','pending')
+        AND r.approval_id IS NOT DISTINCT FROM candidate.approval_id;
+    IF FOUND AND candidate.approval_id IS NOT NULL THEN
+      UPDATE app.mini_app_drafts d SET state='private'
+        WHERE d.organization_id=org AND d.version_id=candidate.version_id AND d.state='pending';
+      approval_id:=candidate.approval_id;
+      RETURN NEXT;
+    END IF;
+  END LOOP;
+
+  UPDATE app.mini_app_links l SET revoked_at=clock_timestamp()
+    WHERE l.organization_id=org AND l.revoked_at IS NULL AND
+      (p_kind='policy' OR (p_kind='member' AND (l.activated_by=p_id OR EXISTS(
+          SELECT 1 FROM app.mini_app_reviews r WHERE r.organization_id=l.organization_id AND r.id=l.review_id AND p_id=ANY(r.reviewers))))
+       OR (p_kind IN ('app','audience') AND l.app_id=p_id)
+       OR (p_kind='team' AND EXISTS(SELECT 1 FROM app.mini_app_grants g WHERE g.organization_id=org
+          AND g.app_id=l.app_id AND g.target_kind='team' AND g.target_id=p_id)));
+END
+$fn$;
+
+CREATE OR REPLACE FUNCTION app.mini_app_review_gone(p_id uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT EXISTS(SELECT 1 FROM app.mini_app_reviews r
+    WHERE r.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+      AND r.approval_id=p_id AND r.status IN ('stale','withdrawn','expired'))
+$fn$;
+REVOKE ALL ON FUNCTION app.retire_mini_app_authority(text,uuid), app.mini_app_review_gone(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.retire_mini_app_authority(text,uuid), app.mini_app_review_gone(uuid) TO ocw_app;
+
+
+-- A permission change may retire mounts. It never returns their viewer, handle, subscriptions
+-- or contents. An administrative audience edit also advances surviving mounts without reissuing them.
+CREATE OR REPLACE FUNCTION app.has_mini_app_dependents()
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT app.mini_app_actor() IS NOT NULL AND EXISTS(
+    SELECT 1 FROM app.mini_app_mounts m WHERE m.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+      AND m.closed_at IS NULL AND m.expires_at>clock_timestamp())
+$fn$;
+
+CREATE OR REPLACE FUNCTION app.retire_mini_app_mounts(p_kind text,p_id uuid,p_target uuid,p_allowed uuid[])
+RETURNS TABLE (mount_id uuid)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+BEGIN
+  IF org IS NULL OR app.mini_app_actor() IS NULL OR p_kind NOT IN ('member','policy','boards','app','person','team','organization')
+    OR (p_kind NOT IN ('member','policy','boards') AND app.mini_app_actor(true) IS NULL) THEN RETURN; END IF;
+  IF p_kind='boards' THEN
+    RETURN QUERY UPDATE app.mini_app_mounts m SET closed_at=clock_timestamp()
+      WHERE m.organization_id=org AND m.closed_at IS NULL AND m.id=ANY(p_allowed)
+        AND m.board_rights<>'[]'::jsonb RETURNING m.id;
+    RETURN;
+  END IF;
+  IF p_kind IN ('member','policy') THEN
+    UPDATE app.mini_app_mounts m SET closed_at=clock_timestamp()
+    WHERE m.organization_id=org AND m.closed_at IS NULL AND
+      ((p_kind='member' AND m.user_id=p_id) OR (p_kind='policy' AND p_allowed IS NOT NULL AND NOT m.user_id=ANY(p_allowed)));
+    RETURN;
+  END IF;
+  RETURN QUERY WITH changed AS (
+    UPDATE app.mini_app_mounts m SET audience_revision=a.audience_revision,
+      closed_at=CASE WHEN p_kind IN ('app','organization') OR (p_kind='person' AND p_target=m.user_id)
+        OR (p_kind='team' AND EXISTS(SELECT 1 FROM app.unit_memberships u WHERE u.user_id=m.user_id
+             AND u.organization_id=org AND u.unit_id=p_target)) THEN clock_timestamp() ELSE NULL END
+      FROM app.mini_apps a WHERE a.organization_id=org AND a.id=p_id AND m.organization_id=org AND m.app_id=p_id
+        AND m.closed_at IS NULL AND (p_kind='app' OR m.audience_revision<a.audience_revision)
+      RETURNING m.id,m.closed_at
+  ) SELECT c.id FROM changed c WHERE c.closed_at IS NOT NULL;
+END
+$fn$;
+
+-- A deletion followed by an immediate rejoin must never revive a previous authority fingerprint.
+-- Direct team membership is a structural dependency, independent of inherited module restrictions.
+CREATE OR REPLACE FUNCTION app.mini_app_team_change()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=coalesce(NEW.organization_id,OLD.organization_id);
+        member_id uuid:=coalesce(NEW.user_id,OLD.user_id);
+        team uuid:=coalesce(NEW.unit_id,OLD.unit_id);
+BEGIN
+  IF NOT EXISTS(SELECT 1 FROM app.mini_app_grants g WHERE g.organization_id=org
+    AND g.target_kind='team' AND g.target_id=team) THEN RETURN NULL; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('mini-app-issuance:'||org,0));
+  UPDATE app.mini_app_mounts m SET closed_at=clock_timestamp()
+    WHERE m.organization_id=org AND m.user_id=member_id AND m.closed_at IS NULL AND EXISTS(
+      SELECT 1 FROM app.mini_app_grants g WHERE g.organization_id=org AND g.app_id=m.app_id
+        AND g.target_kind='team' AND g.target_id=team);
+  RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.has_mini_app_dependents(), app.retire_mini_app_mounts(text,uuid,uuid,uuid[]),
+  app.mini_app_team_change() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.has_mini_app_dependents(), app.retire_mini_app_mounts(text,uuid,uuid,uuid[]) TO ocw_app;
+CREATE OR REPLACE TRIGGER mini_app_team_change AFTER DELETE OR INSERT ON app.unit_memberships
+  FOR EACH ROW EXECUTE FUNCTION app.mini_app_team_change();
+
+
+-- Receipts are keyed by human and acting agent, independent of the channel carrying the retry.
+-- The advisory lock also covers replicas and is shared with the owner's mutation path.
+CREATE OR REPLACE FUNCTION app.mini_app_receipt_limit()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('mini-app:'||NEW.organization_id||':'||NEW.app_id,0));
+  DELETE FROM app.mini_app_receipts r WHERE r.organization_id=NEW.organization_id AND r.app_id=NEW.app_id
+    AND r.expires_at<=clock_timestamp();
+  IF NEW.expires_at<=clock_timestamp() OR
+     (SELECT count(*) FROM app.mini_app_receipts r WHERE r.organization_id=NEW.organization_id AND r.app_id=NEW.app_id)
+     +(SELECT count(*) FROM app.mini_app_attempts a WHERE a.organization_id=NEW.organization_id AND a.app_id=NEW.app_id
+         AND a.expires_at>clock_timestamp())>=10000 THEN
+    RAISE EXCEPTION 'mini_app_quota' USING ERRCODE='23514';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.mini_app_receipt_limit() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER mini_app_receipt_limit BEFORE INSERT ON app.mini_app_receipts
+  FOR EACH ROW EXECUTE FUNCTION app.mini_app_receipt_limit();
+
+
+-- Session identity comes from the session middleware, never a mount request body.
+CREATE OR REPLACE FUNCTION app.mini_app_live_session(p_session uuid,p_client text)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT EXISTS(SELECT 1 FROM auth.session s WHERE s.id=p_session
+    AND s.user_id=app.mini_app_actor() AND s.active_organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+    AND s.expires_at>clock_timestamp() AND p_client IN ('web','desktop','mobile')
+    AND (s.client_kind IS NULL OR s.client_kind=p_client))
+$fn$;
+REVOKE ALL ON FUNCTION app.mini_app_live_session(uuid,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mini_app_live_session(uuid,text) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.mini_app_mount_limit()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('mini-app:'||NEW.organization_id||':'||NEW.app_id,0));
+  PERFORM pg_advisory_xact_lock(hashtextextended('mini-app-session:'||NEW.organization_id||':'||NEW.session_id,0));
+  IF NEW.expires_at>clock_timestamp()+interval '5 minutes' OR
+    (SELECT count(*) FROM app.mini_app_mounts m WHERE m.organization_id=NEW.organization_id AND m.app_id=NEW.app_id
+      AND m.closed_at IS NULL AND m.expires_at>clock_timestamp())>=200 OR
+    (SELECT count(*) FROM app.mini_app_mounts m WHERE m.organization_id=NEW.organization_id AND m.session_id=NEW.session_id
+      AND m.closed_at IS NULL AND m.expires_at>clock_timestamp())>=10 THEN
+    RAISE EXCEPTION 'mini_app_quota' USING ERRCODE='23514';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.mini_app_mount_limit() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER mini_app_mount_limit BEFORE INSERT ON app.mini_app_mounts
+  FOR EACH ROW EXECUTE FUNCTION app.mini_app_mount_limit();
+
+
+-- A document change can identify active watchers only for a collection this writer may
+-- change. A personal write never touches the stream of any other user.
+CREATE OR REPLACE FUNCTION app.mini_app_watchers(p_app uuid,p_collection uuid,p_alias text)
+RETURNS TABLE (mount_id uuid,user_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT m.id,m.user_id
+  FROM app.mini_app_mounts m
+  JOIN app.mini_app_heads h ON h.organization_id=m.organization_id AND h.app_id=m.app_id AND h.release_id=m.release_id AND h.active
+  JOIN app.mini_app_collections c ON c.organization_id=m.organization_id AND c.app_id=m.app_id AND c.id=p_collection
+  JOIN app.mini_apps a ON a.organization_id=m.organization_id AND a.id=m.app_id AND a.audience_revision=m.audience_revision
+  JOIN app.org_members u ON u.organization_id=m.organization_id AND u.user_id=m.user_id AND u.deactivated_at IS NULL
+  JOIN auth.session s ON s.id=m.session_id AND s.user_id=m.user_id AND s.active_organization_id=m.organization_id AND s.expires_at>clock_timestamp()
+  WHERE m.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND m.app_id=p_app
+    AND app.mini_app_right(p_app,p_collection,'write',app.mini_app_actor())
+    AND c.active AND c.source='documents' AND (c.mode<>'personal' OR m.user_id=app.mini_app_actor())
+    AND m.closed_at IS NULL AND m.expires_at>clock_timestamp() AND m.subscriptions ? p_alias
+    AND EXISTS (SELECT 1 FROM app.mini_app_grants g
+      JOIN app.mini_app_rights r ON r.organization_id=g.organization_id AND r.grant_id=g.id AND r.app_id=g.app_id
+      WHERE g.organization_id=m.organization_id AND g.app_id=m.app_id AND r.collection_id=p_collection AND NOT r.recipient
+        AND ((g.target_kind='organization' AND g.target_id=m.organization_id)
+          OR (g.target_kind='person' AND g.target_id=m.user_id)
+          OR (g.target_kind='team' AND EXISTS(SELECT 1 FROM app.unit_memberships t
+            JOIN app.org_units t2 ON t2.organization_id=t.organization_id AND t2.id=t.unit_id AND t2.kind='team'
+            WHERE t.organization_id=m.organization_id AND t.unit_id=g.target_id AND t.user_id=m.user_id))))
+  ORDER BY m.id LIMIT 200
+$fn$;
+REVOKE ALL ON FUNCTION app.mini_app_watchers(uuid,uuid,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mini_app_watchers(uuid,uuid,text) TO ocw_app;
+
+
+-- Migration and recovery never project hidden values out of the database. The two internal functions
+-- only accept typed manifests from immutable versions. Unknown rules fail the review.
+CREATE OR REPLACE FUNCTION app.mini_app_field_valid(f jsonb,v jsonb)
+RETURNS boolean LANGUAGE plpgsql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE s text:=v#>>'{}'; n numeric;
+BEGIN
+  IF v IS NULL THEN RETURN NOT (f->>'required')::boolean; END IF;
+  CASE f->>'type'
+    WHEN 'text' THEN
+      -- Count UTF-16 code units, matching the contract in the browser and the API.
+      RETURN jsonb_typeof(v)='string' AND
+        length(s)+length(regexp_replace(s,U&'[^\+010000-\+10FFFF]','','g'))<=(f->>'maxLength')::int AND
+        (NOT (f->>'required')::boolean OR
+          btrim(s,U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF')<>'');
+    WHEN 'choice' THEN RETURN jsonb_typeof(v)='string' AND (f->'choices') ? s;
+    WHEN 'boolean' THEN RETURN jsonb_typeof(v)='boolean';
+    WHEN 'date' THEN
+      IF jsonb_typeof(v)<>'string' OR s!~'^[0-9]{4}-[0-9]{2}-[0-9]{2}$' OR left(s,4)='0000' THEN RETURN false; END IF;
+      RETURN make_date(left(s,4)::int,substring(s,6,2)::int,right(s,2)::int) IS NOT NULL;
+    WHEN 'number' THEN
+      IF jsonb_typeof(v)<>'number' THEN RETURN false; END IF;
+      n:=s::numeric;
+      RETURN n BETWEEN (f->>'min')::numeric AND (f->>'max')::numeric AND n=round(n,(f->>'precision')::int);
+    ELSE RETURN false;
+  END CASE;
+EXCEPTION WHEN data_exception THEN RETURN false;
+END
+$fn$;
+
+CREATE OR REPLACE FUNCTION app.mini_app_transform_row(
+  original jsonb, old_fields jsonb, new_fields jsonb, rules jsonb, prior jsonb, migrated jsonb
+)
+RETURNS jsonb LANGUAGE plpgsql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE field jsonb; rule jsonb; key text; src text; v jsonb; s text; output jsonb:='{}'::jsonb;
+BEGIN
+  IF old_fields IS NULL OR new_fields IS NULL OR jsonb_typeof(rules) IS DISTINCT FROM 'array'
+    OR jsonb_array_length(new_fields)<>jsonb_array_length(rules) THEN RETURN NULL; END IF;
+  IF EXISTS(SELECT 1 FROM jsonb_object_keys(original) k
+      WHERE NOT EXISTS(SELECT 1 FROM jsonb_array_elements(old_fields) f WHERE f->>'id'=k))
+    OR EXISTS(SELECT 1 FROM jsonb_array_elements(old_fields) f
+      WHERE app.mini_app_field_valid(f,original->(f->>'id')) IS NOT TRUE) THEN RETURN NULL; END IF;
+  FOR field,rule IN SELECT f.value,r.value FROM jsonb_array_elements(new_fields) WITH ORDINALITY f
+       JOIN jsonb_array_elements(rules) WITH ORDINALITY r USING (ordinality)
+  LOOP
+    key:=field->>'id'; src:=rule->>'source';
+    IF rule->>'id' IS DISTINCT FROM key THEN RETURN NULL; END IF;
+    v:=original->src;
+    IF prior ? key AND (src IS NULL OR v IS NOT DISTINCT FROM migrated->src) THEN
+      v:=prior->key;
+    ELSIF v IS NULL THEN
+      v:=rule->'fallback';
+    ELSIF rule->>'operation'='map' THEN
+      SELECT pair->'to' INTO v FROM jsonb_array_elements(rule->'values') pair WHERE pair->'from'=v;
+      IF v IS NULL THEN RETURN NULL; END IF;
+    ELSIF rule->>'operation'='convert' THEN
+      s:=v#>>'{}';
+      CASE field->>'type'
+        WHEN 'text' THEN v:=to_jsonb(s);
+        WHEN 'boolean' THEN
+          IF s NOT IN ('true','false') THEN RETURN NULL; END IF;
+          v:=to_jsonb(s='true');
+        WHEN 'number' THEN
+          IF length(s)>24 OR s!~'^-?(0|[1-9][0-9]*)(\.[0-9]{0,5}[1-9])?$' OR s='-0' THEN RETURN NULL; END IF;
+          v:=to_jsonb(s::numeric);
+        WHEN 'date','choice' THEN v:=to_jsonb(s);
+        ELSE RETURN NULL;
+      END CASE;
+    ELSIF rule->>'operation' IS DISTINCT FROM 'copy' THEN RETURN NULL;
+    END IF;
+    IF app.mini_app_field_valid(field,v) IS NOT TRUE THEN RETURN NULL; END IF;
+    IF v IS NOT NULL THEN output:=output||jsonb_build_object(key,v); END IF;
+  END LOOP;
+  IF app.mini_app_body_size(output)>32768 THEN RETURN NULL; END IF;
+  RETURN output;
+EXCEPTION WHEN data_exception THEN RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.mini_app_field_valid(jsonb,jsonb),
+  app.mini_app_transform_row(jsonb,jsonb,jsonb,jsonb,jsonb,jsonb) FROM PUBLIC;
+
+
+-- Owner-only primitive, called by exactly the count projection and the approved release transaction.
+-- Resolve descriptors from the stored chain, never from a caller-supplied field definition.
+CREATE OR REPLACE FUNCTION app.mini_app_transition(org uuid, target uuid, base uuid, version_id_final uuid, steps jsonb, applying uuid)
+RETURNS TABLE(affected integer,rejected integer,retained integer,fits boolean)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE v0 uuid; v1 uuid; spec jsonb; source jsonb; dest jsonb; entry record; program jsonb:='{}'::jsonb;
+  f0 jsonb; f1 jsonb; item record; projected jsonb; saved jsonb; previous jsonb; next_bytes int; rev_bytes int;
+  live_delta integer:=0; kept integer:=0;
+BEGIN
+  IF jsonb_typeof(steps) IS DISTINCT FROM 'array' OR jsonb_array_length(steps)>50
+    OR octet_length(steps::text)>2097152 THEN RETURN; END IF;
+  IF base IS NOT NULL THEN
+    SELECT r.version_id INTO v0 FROM app.mini_app_releases r
+      WHERE r.organization_id=org AND r.app_id=target AND r.id=base;
+    IF v0 IS NULL THEN RETURN; END IF;
+  ELSE
+    IF jsonb_array_length(steps)<>0 THEN RETURN; END IF;
+    v0:=version_id_final;
+  END IF;
+  FOR spec IN SELECT value FROM jsonb_array_elements(steps) LOOP
+    v1:=(spec->>'to')::uuid;
+    IF (spec->>'from')::uuid IS DISTINCT FROM v0 OR jsonb_typeof(spec->'rules') IS DISTINCT FROM 'object' THEN RETURN; END IF;
+    SELECT v.manifest->'collections' INTO source FROM app.mini_app_versions v
+      WHERE v.organization_id=org AND v.app_id=target AND v.id=v0;
+    SELECT v.manifest->'collections' INTO dest FROM app.mini_app_versions v
+      WHERE v.organization_id=org AND v.app_id=target AND v.id=v1;
+    IF source IS NULL OR dest IS NULL THEN RETURN; END IF;
+    IF spec->>'restore' IS NOT NULL AND NOT EXISTS(SELECT 1 FROM app.mini_app_releases r
+        WHERE r.organization_id=org AND r.app_id=target AND r.id=(spec->>'restore')::uuid AND r.version_id=v0) THEN RETURN; END IF;
+    FOR entry IN SELECT * FROM jsonb_each(spec->'rules') LOOP
+      SELECT c->'fields' INTO f0 FROM jsonb_array_elements(source) c
+        WHERE c->>'id'=entry.key AND c#>>'{source,kind}'='documents';
+      SELECT c->'fields' INTO f1 FROM jsonb_array_elements(dest) c
+        WHERE c->>'id'=entry.key AND c#>>'{source,kind}'='documents';
+      IF f0 IS NULL OR f1 IS NULL THEN RETURN; END IF;
+      program:=jsonb_set(program,ARRAY[entry.key],coalesce(program->entry.key,'[]'::jsonb)||
+        jsonb_build_array(jsonb_build_object('before',f0,'after',f1,'rules',entry.value,'restore',spec->'restore')));
+    END LOOP;
+    v0:=v1;
+  END LOOP;
+  IF v0 IS DISTINCT FROM version_id_final THEN RETURN; END IF;
+  affected:=0; rejected:=0; retained:=0;
+  FOR item IN SELECT d.collection_id,d.id,d.author_id,d.body,d.bytes,d.version
+    FROM app.mini_app_documents d
+    WHERE d.organization_id=org AND d.app_id=target AND program ? d.collection_id::text
+    ORDER BY d.collection_id,d.id
+  LOOP
+    affected:=affected+1;
+    projected:=item.body;
+    FOR spec IN SELECT value FROM jsonb_array_elements(program->(item.collection_id::text)) LOOP
+      saved:=NULL; previous:=NULL;
+      IF spec->>'restore' IS NOT NULL THEN
+        SELECT h.before,h.after INTO saved,previous FROM app.mini_app_retained h
+          WHERE h.organization_id=org AND h.app_id=target AND h.collection_id=item.collection_id
+            AND h.release_id=(spec->>'restore')::uuid AND h.row_id=item.id AND h.author_id=item.author_id;
+      END IF;
+      projected:=app.mini_app_transform_row(projected,spec->'before',spec->'after',spec->'rules',saved,previous);
+      EXIT WHEN projected IS NULL;
+    END LOOP;
+    IF projected IS NULL THEN
+      rejected:=rejected+1;
+    ELSIF projected<>item.body THEN
+      next_bytes:=app.mini_app_body_size(projected);
+      rev_bytes:=item.bytes+next_bytes;
+      live_delta:=live_delta+next_bytes-item.bytes;
+      kept:=kept+rev_bytes;
+      retained:=retained+1;
+      IF applying IS NOT NULL THEN
+        INSERT INTO app.mini_app_retained(organization_id,app_id,collection_id,row_id,release_id,author_id,before,after,bytes)
+          VALUES(org,target,item.collection_id,item.id,applying,item.author_id,item.body,projected,rev_bytes);
+        UPDATE app.mini_app_documents d SET body=projected,bytes=next_bytes,version=d.version+1,updated_at=clock_timestamp()
+          WHERE d.organization_id=org AND d.app_id=target AND d.collection_id=item.collection_id
+            AND d.id=item.id AND d.author_id=item.author_id AND d.version=item.version;
+        IF NOT FOUND THEN RAISE EXCEPTION 'mini_app_changed' USING ERRCODE='23514'; END IF;
+      END IF;
+    END IF;
+  END LOOP;
+  SELECT u.live_bytes+(CASE WHEN applying IS NULL THEN live_delta ELSE 0 END)<=8388608 AND
+    u.recovery_bytes+(CASE WHEN applying IS NULL THEN kept ELSE 0 END)<=8388608
+    INTO fits FROM app.mini_app_usage u WHERE u.organization_id=org AND u.app_id=target;
+  IF applying IS NOT NULL AND (rejected>0 OR fits IS NOT TRUE) THEN
+    RAISE EXCEPTION 'mini_app_changed' USING ERRCODE='23514';
+  END IF;
+  RETURN NEXT;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.mini_app_transition(uuid,uuid,uuid,uuid,jsonb,uuid) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION app.mini_app_impact(p_app uuid,p_version uuid,p_base uuid,p_recovery uuid,p_steps jsonb,p_preview uuid)
+RETURNS TABLE(affected integer,rejected integer,retained integer,fits boolean)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid; actor uuid:=app.mini_app_actor();
+BEGIN
+  IF actor IS NULL OR org IS NULL OR p_version IS NULL THEN RETURN; END IF;
+  IF (SELECT h.release_id FROM app.mini_app_heads h WHERE h.organization_id=org AND h.app_id=p_app)
+      IS DISTINCT FROM p_base THEN RETURN; END IF;
+  IF p_preview IS NOT NULL THEN
+    IF NOT EXISTS(SELECT 1 FROM app.mini_app_reviews r
+       WHERE r.organization_id=org AND r.id=p_preview AND r.app_id=p_app AND r.version_id=p_version
+         AND r.base_release_id IS NOT DISTINCT FROM p_base AND r.bindings->'steps'=p_steps
+         AND r.status IN ('preview','pending') AND r.expires_at>clock_timestamp()
+         AND (r.requested_by=actor OR (r.status='pending' AND app.mini_app_actor(true)=ANY(r.reviewers)))) THEN RETURN; END IF;
+  ELSIF p_recovery IS NOT NULL THEN
+    IF app.mini_app_actor(true) IS NULL OR NOT EXISTS(SELECT 1 FROM app.mini_app_releases r
+        WHERE r.organization_id=org AND r.app_id=p_app AND r.id=p_recovery AND r.version_id=p_version) THEN RETURN; END IF;
+  ELSIF NOT EXISTS(SELECT 1 FROM app.mini_app_drafts d
+      WHERE d.organization_id=org AND d.app_id=p_app AND d.version_id=p_version AND d.author_id=actor
+        AND d.base_release_id IS NOT DISTINCT FROM p_base AND d.state IN ('private','rejected')) THEN RETURN;
+  END IF;
+  RETURN QUERY SELECT * FROM app.mini_app_transition(org,p_app,p_base,p_version,p_steps,NULL);
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.mini_app_impact(uuid,uuid,uuid,uuid,jsonb,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mini_app_impact(uuid,uuid,uuid,uuid,jsonb,uuid) TO ocw_app;
+
+
+-- Only the final eligible human decision can install a generation. Normal app-role INSERT or
+-- UPDATE rights on the release chain are unnecessary, including for privileged members.
+REVOKE INSERT, UPDATE ON app.mini_app_releases, app.mini_app_heads, app.mini_app_collections FROM ocw_app;
+
+CREATE OR REPLACE FUNCTION app.mini_app_consumed(p_review uuid,p_hash text,p_commitment text)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT EXISTS(
+    SELECT 1 FROM app.mini_app_reviews r
+    JOIN app.approval_requests a ON a.organization_id=r.organization_id AND a.id=r.approval_id
+    JOIN app.approval_review_bindings b ON b.organization_id=a.organization_id AND b.approval_id=a.id
+    JOIN app.approval_votes v ON v.organization_id=a.organization_id AND v.approval_id=a.id AND v.user_id=a.decided_by
+    JOIN app.mini_apps m ON m.organization_id=r.organization_id AND m.id=r.app_id
+    LEFT JOIN app.mini_app_heads h ON h.organization_id=m.organization_id AND h.app_id=m.id
+    WHERE r.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+      AND r.id=p_review AND r.status='pending' AND r.expires_at>clock_timestamp()
+      AND r.data_revision=m.data_revision AND r.audience_revision=m.audience_revision
+      AND r.base_release_id IS NOT DISTINCT FROM h.release_id
+      AND (r.bindings->>'active')::boolean IS NOT DISTINCT FROM coalesce(h.active,false)
+      AND a.status='approved' AND a.consumed_at IS NOT NULL AND a.expires_at>clock_timestamp()
+      AND a.kind='mini_app.'||r.kind AND a.mode='server_apply' AND a.action_hash=p_hash
+      AND a.resource_type='mini_app_review' AND a.resource_id=r.id AND a.requested_for_user_id=r.requested_by
+      AND a.requested_by_agent_id IS NULL AND a.event_id IS NULL AND a.card_message_id IS NULL
+      AND a.decided_by=app.mini_app_actor(true) AND a.decided_by<>r.requested_by AND a.decided_by=ANY(r.reviewers)
+      AND NOT b.requester_required AND b.eligible_ids=r.reviewers AND b.user_id=r.requested_by
+      AND b.commitment=p_commitment AND b.invalidated_at IS NULL AND v.decision='approve'
+      AND NOT EXISTS(SELECT 1 FROM app.approval_votes n WHERE n.organization_id=a.organization_id
+        AND n.approval_id=a.id AND n.decision='deny'))
+$fn$;
+REVOKE ALL ON FUNCTION app.mini_app_consumed(uuid,text,text) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION app.activate_mini_app_release(p_review uuid,p_hash text,p_commitment text,p_release uuid)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+  actor uuid:=app.mini_app_actor(true); r app.mini_app_reviews%ROWTYPE;
+  manifest jsonb; step jsonb; new_generation int; totals record;
+BEGIN
+  IF org IS NULL OR actor IS NULL THEN RETURN false; END IF;
+  SELECT * INTO r FROM app.mini_app_reviews WHERE organization_id=org AND id=p_review
+    AND status='pending' AND kind IN ('publish','migration','recovery') AND actor=ANY(reviewers);
+  IF NOT FOUND THEN RETURN false; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('mini-app:'||org||':'||r.app_id,0));
+  PERFORM 1 FROM app.mini_apps WHERE organization_id=org AND id=r.app_id FOR UPDATE;
+  PERFORM 1 FROM app.mini_app_collections WHERE organization_id=org AND app_id=r.app_id ORDER BY id FOR UPDATE;
+  PERFORM 1 FROM app.mini_app_documents WHERE organization_id=org AND app_id=r.app_id ORDER BY collection_id,id FOR UPDATE;
+  IF NOT app.mini_app_consumed(p_review,p_hash,p_commitment)
+    OR (r.impact->>'rejected')::int IS DISTINCT FROM 0 OR (r.impact->>'reversible')::boolean IS NOT TRUE THEN RETURN false; END IF;
+  SELECT v.manifest INTO manifest FROM app.mini_app_versions v
+    WHERE v.organization_id=org AND v.app_id=r.app_id AND v.id=r.version_id AND v.digest=r.bindings->>'target'
+      AND v.source_hash=r.bindings->>'source' AND v.schema_hash=r.bindings->>'schema'
+      AND v.binding_hash=r.bindings->>'sources' AND v.manifest->>'abi'='1';
+  IF manifest IS NULL THEN RETURN false; END IF;
+  SELECT coalesce((SELECT h.generation FROM app.mini_app_heads h WHERE h.organization_id=org AND h.app_id=r.app_id),0)+1
+    INTO new_generation;
+  IF r.kind='recovery' THEN
+    IF NOT EXISTS(SELECT 1 FROM app.mini_app_releases h WHERE h.organization_id=org AND h.app_id=r.app_id
+        AND h.id=(r.request->>'releaseId')::uuid AND h.version_id=r.version_id
+        AND (h.generation<new_generation-1 OR (h.generation=new_generation-1 AND h.id=r.base_release_id
+          AND (r.bindings->>'active')::boolean IS FALSE AND r.bindings->'steps'='[]'::jsonb
+          AND r.request->'transforms'='[]'::jsonb))) THEN RETURN false; END IF;
+  ELSE
+    UPDATE app.mini_app_drafts d SET state='published' WHERE d.organization_id=org AND d.app_id=r.app_id
+      AND d.version_id=r.version_id AND d.author_id=r.requested_by AND d.state='pending'
+      AND d.base_release_id IS NOT DISTINCT FROM r.base_release_id;
+    IF NOT FOUND THEN RETURN false; END IF;
+  END IF;
+  INSERT INTO app.mini_app_releases(organization_id,app_id,id,version_id,generation,approval_id,published_by,bindings)
+    VALUES(org,r.app_id,p_release,r.version_id,new_generation,r.approval_id,actor,
+      jsonb_build_object('inverse',r.bindings->'inverse','boards',coalesce(r.bindings->'boards','{}'::jsonb)));
+  SELECT * INTO totals FROM app.mini_app_transition(org,r.app_id,r.base_release_id,r.version_id,r.bindings->'steps',p_release);
+  IF NOT FOUND OR totals.fits IS NOT TRUE OR totals.rejected<>0
+      OR totals.affected IS DISTINCT FROM (r.impact->>'affected')::int
+      OR totals.retained IS DISTINCT FROM (r.impact->>'retained')::int THEN
+    RAISE EXCEPTION 'mini_app_changed' USING ERRCODE='23514';
+  END IF;
+  UPDATE app.mini_app_collections c SET active=false WHERE c.organization_id=org AND c.app_id=r.app_id AND c.active
+    AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(manifest->'collections') x WHERE x->>'id'=c.id::text);
+  FOR step IN SELECT value FROM jsonb_array_elements(manifest->'collections') ORDER BY value->>'id' LOOP
+    INSERT INTO app.mini_app_collections AS c (organization_id,app_id,id,source,mode)
+      VALUES(org,r.app_id,(step->>'id')::uuid,step#>>'{source,kind}',step->>'mode')
+    ON CONFLICT(organization_id,app_id,id) DO UPDATE SET active=true,mode=excluded.mode
+      WHERE c.source=excluded.source AND (c.mode<>'personal' OR excluded.mode='personal')
+        AND (c.mode<>'edit_own' OR excluded.mode<>'shared');
+    IF NOT FOUND THEN RAISE EXCEPTION 'mini_app_changed' USING ERRCODE='23514'; END IF;
+  END LOOP;
+  INSERT INTO app.mini_app_heads(organization_id,app_id,release_id,generation,active)
+    VALUES(org,r.app_id,p_release,new_generation,true)
+    ON CONFLICT(organization_id,app_id) DO UPDATE SET release_id=excluded.release_id,generation=excluded.generation,active=true;
+  UPDATE app.mini_app_reviews SET status='approved' WHERE organization_id=org AND id=p_review AND status='pending';
+  IF NOT FOUND THEN RAISE EXCEPTION 'mini_app_changed' USING ERRCODE='23514'; END IF;
+  UPDATE app.mini_app_links SET revoked_at=clock_timestamp() WHERE organization_id=org AND app_id=r.app_id AND revoked_at IS NULL;
+  RETURN true;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.activate_mini_app_release(uuid,text,text,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.activate_mini_app_release(uuid,text,text,uuid) TO ocw_app;
+
+
+-- An administrator can retire the exact published generation, never reactivate an earlier one.
+CREATE OR REPLACE FUNCTION app.unpublish_mini_app(p_app uuid,p_release uuid,p_generation integer)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+BEGIN
+  IF org IS NULL OR app.mini_app_actor(true) IS NULL THEN RETURN false; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('mini-app:'||org||':'||p_app,0));
+  UPDATE app.mini_app_heads SET active=false WHERE organization_id=org AND app_id=p_app
+    AND release_id=p_release AND generation=p_generation AND active;
+  RETURN FOUND;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.unpublish_mini_app(uuid,uuid,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.unpublish_mini_app(uuid,uuid,integer) TO ocw_app;
+
+
+-- Chat already authorized the channel change. Match current projections in this tenant only.
+-- No card, template label, private field value or app manifest is returned to the dispatcher.
+CREATE OR REPLACE FUNCTION app.mini_app_board_watchers(
+  p_board uuid, p_kind text, p_fields jsonb, p_user uuid, p_destination uuid
+) RETURNS TABLE (mount_id uuid,user_id uuid)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid := nullif(current_setting('app.organization_id',true),'')::uuid;
+  matches uuid[];
+BEGIN
+  IF org IS NULL OR app.mini_app_actor() IS NULL OR p_kind NOT IN ('rows','fields','access','destination')
+    OR NOT EXISTS(SELECT 1 FROM app.boards b WHERE b.organization_id=org AND b.conversation_id=p_board)
+    THEN RETURN; END IF;
+  IF p_kind IN ('rows','fields') AND NOT EXISTS(
+    SELECT 1 FROM app.conversations ch WHERE ch.organization_id=org AND ch.id=p_board AND ch.archived_at IS NULL
+      AND (ch.visibility='public' OR EXISTS(SELECT 1 FROM app.conversation_members cm
+        WHERE cm.organization_id=org AND cm.conversation_id=p_board AND cm.member_kind='user' AND cm.member_id=app.mini_app_actor()))
+    ) THEN RETURN; END IF;
+  IF p_kind='destination' AND p_destination IS DISTINCT FROM (
+      SELECT bc.id FROM app.board_columns bc WHERE bc.organization_id=org AND bc.conversation_id=p_board
+      ORDER BY (bc.category='backlog') DESC,bc.rank COLLATE "C",bc.id LIMIT 1
+    ) THEN RETURN; END IF;
+  SELECT array_agg(DISTINCT m.id ORDER BY m.id) INTO matches
+    FROM app.mini_app_mounts m
+    JOIN app.mini_app_heads h ON h.organization_id=m.organization_id AND h.app_id=m.app_id AND h.release_id=m.release_id AND h.active
+    JOIN app.mini_apps a ON a.organization_id=m.organization_id AND a.id=m.app_id AND a.audience_revision=m.audience_revision
+    JOIN app.mini_app_releases rel ON rel.organization_id=m.organization_id AND rel.app_id=m.app_id AND rel.id=m.release_id
+    JOIN app.mini_app_versions v ON v.organization_id=m.organization_id AND v.app_id=m.app_id AND v.id=rel.version_id
+    JOIN app.org_members u ON u.organization_id=m.organization_id AND u.user_id=m.user_id AND u.deactivated_at IS NULL
+    JOIN auth.session s ON s.id=m.session_id AND s.user_id=m.user_id AND s.active_organization_id=m.organization_id AND s.expires_at>clock_timestamp()
+    CROSS JOIN LATERAL jsonb_array_elements(v.manifest->'collections') c
+    WHERE m.organization_id=org AND (p_user IS NULL OR m.user_id=p_user)
+      AND m.board_rights @> jsonb_build_array(jsonb_build_object('channelId',p_board,'alias',c->>'alias'))
+      AND m.closed_at IS NULL AND m.expires_at>clock_timestamp()
+      AND c->'source'->>'kind'='board' AND c->'source'->>'channelId'=p_board::text
+      AND rel.bindings->'boards'->(c->>'alias')->>'channelId'=p_board::text
+      AND ((p_kind='access' AND (
+            (p_user IS NOT NULL AND NOT EXISTS(SELECT 1 FROM app.conversation_members cm
+              WHERE cm.organization_id=org AND cm.conversation_id=p_board AND cm.member_kind='user' AND cm.member_id=p_user))
+            OR EXISTS(SELECT 1 FROM app.conversations ch WHERE ch.organization_id=org AND ch.id=p_board AND ch.archived_at IS NOT NULL)
+            OR EXISTS(SELECT 1 FROM app.boards b WHERE b.organization_id=org AND b.conversation_id=p_board
+              AND b.template_id::text IS DISTINCT FROM c->'source'->>'templateId')))
+        OR (p_kind='destination' AND c->'operations' ? 'create'
+          AND rel.bindings->'boards'->(c->>'alias')->>'defaultColumn' IS DISTINCT FROM p_destination::text)
+        OR (p_kind IN ('rows','fields') AND m.subscriptions ? (c->>'alias') AND c->'operations' ? 'subscribe'
+          AND (p_kind='rows' OR EXISTS(SELECT 1 FROM jsonb_array_elements(c->'fields') f WHERE p_fields ? (f->>'id')))))
+      AND EXISTS(SELECT 1 FROM app.mini_app_grants g
+        JOIN app.mini_app_rights r ON r.organization_id=g.organization_id AND r.grant_id=g.id AND r.app_id=g.app_id
+        WHERE g.organization_id=m.organization_id AND g.app_id=m.app_id AND r.collection_id=(c->>'id')::uuid AND NOT r.recipient
+          AND ((g.target_kind='organization' AND g.target_id=m.organization_id)
+            OR (g.target_kind='person' AND g.target_id=m.user_id)
+            OR (g.target_kind='team' AND EXISTS(SELECT 1 FROM app.unit_memberships t
+              JOIN app.org_units t2 ON t2.organization_id=t.organization_id AND t2.id=t.unit_id AND t2.kind='team'
+              WHERE t.organization_id=m.organization_id AND t.unit_id=g.target_id AND t.user_id=m.user_id))));
+  IF matches IS NULL THEN RETURN; END IF;
+  IF p_kind IN ('access','destination') THEN
+    -- Same order as app retirement, even when multiple applications use this board.
+    PERFORM 1 FROM app.mini_app_mounts m WHERE m.organization_id=org AND m.id=ANY(matches) ORDER BY m.id FOR UPDATE;
+    RETURN QUERY UPDATE app.mini_app_mounts m SET closed_at=clock_timestamp()
+      WHERE m.organization_id=org AND m.id=ANY(matches) AND m.closed_at IS NULL RETURNING m.id,NULL::uuid;
+  ELSE
+    RETURN QUERY SELECT m.id,m.user_id FROM app.mini_app_mounts m
+      WHERE m.organization_id=org AND m.id=ANY(matches) AND m.closed_at IS NULL ORDER BY m.id;
+  END IF;
+END $fn$;
+REVOKE ALL ON FUNCTION app.mini_app_board_watchers(uuid,text,jsonb,uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mini_app_board_watchers(uuid,text,jsonb,uuid,uuid) TO ocw_app;
+
+-- Only the source ids and capabilities of existing sessions, never records or handles.
+-- A writer whose Chat permission is removed must reopen even if a policy is then restored.
+CREATE OR REPLACE FUNCTION app.mini_app_board_dependents(p_board uuid)
+RETURNS TABLE (mount_id uuid,user_id uuid,channel_id uuid,writable boolean)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT m.id,m.user_id,(b->>'channelId')::uuid,bool_or((b->>'write')::boolean)
+    FROM app.mini_app_mounts m CROSS JOIN LATERAL jsonb_array_elements(m.board_rights) b
+    WHERE m.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+      AND app.mini_app_actor() IS NOT NULL AND m.closed_at IS NULL AND m.expires_at>clock_timestamp()
+      AND (p_board IS NULL OR b->>'channelId'=p_board::text)
+    GROUP BY m.id,m.user_id,(b->>'channelId')::uuid ORDER BY 3,1
+$fn$;
+REVOKE ALL ON FUNCTION app.mini_app_board_dependents(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mini_app_board_dependents(uuid) TO ocw_app;
+
+-- A deployment transition is serialized and fenced across API replicas. An old process
+-- cannot validate a link with a later installation generation, even if the sites match again.
+CREATE OR REPLACE FUNCTION app.observe_mini_app_policy(p_hash text,p_enabled boolean)
+RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE state app.mini_app_policies%ROWTYPE;
+BEGIN
+  IF nullif(current_setting('app.organization_id',true),'') IS NOT NULL
+    OR nullif(current_setting('app.user_id',true),'') IS NOT NULL
+    OR p_hash IS NULL OR p_hash !~ '^[0-9a-f]{64}$' OR p_enabled IS NULL THEN RETURN NULL; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('mini-app-installation-v1',0));
+  SELECT * INTO state FROM app.mini_app_policies WHERE singleton FOR UPDATE;
+  IF NOT FOUND THEN
+    INSERT INTO app.mini_app_policies(singleton,policy_hash,enabled) VALUES(true,p_hash,p_enabled) RETURNING * INTO state;
+  ELSIF state.policy_hash<>p_hash OR state.enabled<>p_enabled THEN
+    UPDATE app.mini_app_policies SET generation=generation+1,policy_hash=p_hash,enabled=p_enabled WHERE singleton RETURNING * INTO state;
+    UPDATE app.mini_app_links SET revoked_at=clock_timestamp() WHERE revoked_at IS NULL;
+  END IF;
+  RETURN state.generation;
+END $fn$;
+REVOKE ALL ON FUNCTION app.observe_mini_app_policy(text,boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.observe_mini_app_policy(text,boolean) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.mini_app_policy_current(p_generation integer,p_hash text)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+BEGIN
+  PERFORM 1 FROM app.mini_app_policies s WHERE s.singleton AND s.enabled
+    AND s.generation=p_generation AND s.policy_hash=p_hash FOR SHARE;
+  RETURN FOUND;
+END $fn$;
+REVOKE ALL ON FUNCTION app.mini_app_policy_current(integer,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mini_app_policy_current(integer,text) TO ocw_app;
+
+-- Only current public managers may test whether a proposed administrator can also
+-- see the chosen source. Submission schemas convey no right to view prior answers.
+CREATE OR REPLACE FUNCTION app.mini_app_source_grants(p_app uuid,p_collection uuid,p_user uuid,p_mode text)
+RETURNS uuid[] LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT CASE WHEN p_mode='submit' AND c.source='submissions' THEN '{}'::uuid[]
+    WHEN p_mode='read' AND c.source='documents' THEN
+      (SELECT array_agg(g.id ORDER BY g.id)
+        FROM app.mini_app_grants g
+        JOIN app.mini_app_rights r ON r.organization_id=g.organization_id AND r.app_id=g.app_id AND r.grant_id=g.id
+        WHERE g.organization_id=c.organization_id AND g.app_id=p_app AND r.collection_id=c.id AND NOT r.recipient
+          AND ((g.target_kind='person' AND g.target_id=p_user)
+            OR (g.target_kind='organization' AND g.target_id=c.organization_id)
+            OR (g.target_kind='team' AND EXISTS(SELECT 1 FROM app.unit_memberships t
+              JOIN app.org_units u ON u.organization_id=t.organization_id AND u.id=t.unit_id AND u.kind='team'
+              WHERE t.organization_id=g.organization_id AND t.unit_id=g.target_id AND t.user_id=p_user)))) END
+    FROM app.mini_app_collections c JOIN app.org_members m ON m.organization_id=c.organization_id
+    WHERE c.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+      AND c.id=p_collection AND c.app_id=p_app AND c.active AND c.mode='shared'
+      AND m.user_id=p_user AND m.role='admin' AND m.deactivated_at IS NULL
+$fn$;
+REVOKE ALL ON FUNCTION app.mini_app_source_grants(uuid,uuid,uuid,text) FROM PUBLIC,ocw_app;
+
+CREATE OR REPLACE FUNCTION app.mini_app_public_grants(p_app uuid,p_collection uuid,p_user uuid,p_mode text)
+RETURNS uuid[] LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT app.mini_app_source_grants(p_app,p_collection,p_user,p_mode)
+    WHERE app.mini_app_actor(true) IS NOT NULL
+$fn$;
+REVOKE ALL ON FUNCTION app.mini_app_public_grants(uuid,uuid,uuid,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mini_app_public_grants(uuid,uuid,uuid,text) TO ocw_app;
+
+-- The one server_apply materialization. The canonical UTF-8 bytes must be exactly those
+-- committed by the reviewed action. Neither the link nor its secret exists at this point.
+CREATE OR REPLACE FUNCTION app.approve_mini_app_public(
+  p_review uuid,p_hash text,p_commitment text,p_policy text,p_payload text
+) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+        r app.mini_app_reviews%ROWTYPE; b jsonb; payload jsonb; h text;
+BEGIN
+  IF org IS NULL OR app.mini_app_actor(true) IS NULL OR p_payload IS NULL OR octet_length(p_payload)>2097152
+     OR NOT app.mini_app_consumed(p_review,p_hash,p_commitment) THEN RETURN false; END IF;
+  SELECT * INTO r FROM app.mini_app_reviews WHERE organization_id=org AND id=p_review AND kind='public'
+    AND status='pending' AND base_release_id IS NOT NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  b:=r.bindings->'public';
+  payload:=p_payload::jsonb;
+  h:=encode(sha256(convert_to('ocw/mini-apps/abi-1/public-copy','UTF8')||decode('00','hex')||convert_to(p_payload,'UTF8')),'hex');
+  IF b IS NULL OR NOT app.mini_app_policy_current((b->>'installation')::integer,p_policy)
+    OR h IS DISTINCT FROM b->>'payloadHash' OR payload->>'mode' IS DISTINCT FROM b->>'mode'
+    OR payload->>'expiresAt' IS DISTINCT FROM b->>'expiresAt' OR (b->>'expiresAt')::timestamptz<=clock_timestamp()
+    OR r.request->'proposal'->>'collectionId' IS DISTINCT FROM b->>'collectionId'
+    OR r.request->'proposal'->>'mode' IS DISTINCT FROM b->>'mode'
+    OR app.mini_app_public_grants(r.app_id,(b->>'collectionId')::uuid,r.requested_by,b->>'mode') IS NULL
+    OR app.mini_app_public_grants(r.app_id,(b->>'collectionId')::uuid,app.mini_app_actor(true),b->>'mode') IS NULL
+    OR NOT EXISTS(SELECT 1 FROM app.mini_app_heads hd JOIN app.mini_app_releases rel
+        ON rel.organization_id=hd.organization_id AND rel.app_id=hd.app_id AND rel.id=hd.release_id
+      WHERE hd.organization_id=org AND hd.app_id=r.app_id AND hd.active AND hd.release_id=r.base_release_id AND rel.version_id=r.version_id)
+    THEN RETURN false; END IF;
+  -- Bound the entire management response, including unused approvals belonging
+  -- to different issuers. The caller already holds the per-app issuance lock.
+  IF (SELECT count(*) FROM app.mini_app_snapshots s
+      JOIN app.mini_app_reviews rev ON rev.organization_id=org AND rev.id=s.review_id AND rev.app_id=s.app_id
+      LEFT JOIN app.mini_app_links l ON l.organization_id=org AND l.app_id=s.app_id AND l.review_id=rev.id
+      WHERE s.organization_id=org AND s.app_id=r.app_id AND s.release_id=r.base_release_id
+        AND s.installation=(b->>'installation')::integer AND rev.status='approved'
+        AND rev.audience_revision=r.audience_revision AND (s.payload->>'expiresAt')::timestamptz>clock_timestamp()
+        AND ((l.id IS NULL AND rev.expires_at>clock_timestamp() AND rev.data_revision=r.data_revision)
+          OR (l.id IS NOT NULL AND l.revoked_at IS NULL AND l.expires_at>clock_timestamp())))>=50
+    THEN RETURN false; END IF;
+  INSERT INTO app.mini_app_snapshots(organization_id,app_id,review_id,release_id,collection_id,mode,payload,payload_hash,installation)
+    VALUES(org,r.app_id,r.id,r.base_release_id,(b->>'collectionId')::uuid,b->>'mode',payload,h,(b->>'installation')::integer);
+  UPDATE app.mini_app_reviews SET status='approved' WHERE organization_id=org AND id=p_review AND status='pending';
+  RETURN FOUND;
+END $fn$;
+REVOKE ALL ON FUNCTION app.approve_mini_app_public(uuid,text,text,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.approve_mini_app_public(uuid,text,text,text,text) TO ocw_app;
+
+-- Only the identifier and expiry of an approved action or active link appear in management.
+-- The first-disclosure secret can never be recovered from these results.
+CREATE OR REPLACE FUNCTION app.mini_app_public_list(p_app uuid,p_release uuid,p_generation integer)
+RETURNS TABLE (review_id uuid,link_id uuid,revision integer,mode text,destination text,expires_at timestamptz,can_rotate boolean)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT s.review_id,l.id,l.revision,s.mode,s.payload->>'destination',(s.payload->>'expiresAt')::timestamptz,r.requested_by=app.mini_app_actor(true)
+    FROM app.mini_app_snapshots s
+    JOIN app.mini_app_reviews r ON r.organization_id=s.organization_id AND r.id=s.review_id AND r.app_id=s.app_id
+    JOIN app.approval_requests a ON a.organization_id=r.organization_id AND a.id=r.approval_id AND a.status='applied' AND a.consumed_at IS NOT NULL
+    JOIN app.approval_review_bindings b ON b.organization_id=a.organization_id AND b.approval_id=a.id AND b.invalidated_at IS NULL
+    JOIN app.mini_apps m ON m.organization_id=r.organization_id AND m.id=r.app_id AND m.audience_revision=r.audience_revision
+    JOIN app.mini_app_heads h ON h.organization_id=r.organization_id AND h.app_id=r.app_id AND h.active AND h.release_id=s.release_id
+    JOIN app.mini_app_policies p ON p.singleton AND p.enabled AND p.generation=s.installation
+    LEFT JOIN app.mini_app_links l ON l.organization_id=s.organization_id AND l.app_id=s.app_id AND l.review_id=s.review_id
+    WHERE s.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+      AND s.app_id=p_app AND s.release_id=p_release AND s.installation=p_generation AND app.mini_app_actor(true) IS NOT NULL
+      AND r.kind='public' AND r.status='approved' AND (s.payload->>'expiresAt')::timestamptz>clock_timestamp()
+      AND ((l.id IS NULL AND r.requested_by=app.mini_app_actor(true) AND r.data_revision=m.data_revision AND r.expires_at>clock_timestamp())
+        OR (l.id IS NOT NULL AND l.revoked_at IS NULL AND l.expires_at>clock_timestamp()))
+    ORDER BY s.created_at DESC,s.review_id
+$fn$;
+REVOKE ALL ON FUNCTION app.mini_app_public_list(uuid,uuid,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mini_app_public_list(uuid,uuid,integer) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.activate_mini_app_public(
+  p_app uuid,p_release uuid,p_review uuid,p_generation integer,p_policy text,p_access text,p_link uuid,p_handle text
+) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+        actor uuid:=app.mini_app_actor(true); r app.mini_app_reviews%ROWTYPE;
+BEGIN
+  IF org IS NULL OR actor IS NULL OR NOT app.mini_app_policy_current(p_generation,p_policy) THEN RETURN false; END IF;
+  SELECT * INTO r FROM app.mini_app_reviews WHERE organization_id=org AND app_id=p_app AND base_release_id=p_release
+    AND id=p_review AND status='approved' AND kind='public' AND requested_by=actor FOR UPDATE;
+  IF NOT FOUND OR r.bindings->'public'->>'accessHash' IS DISTINCT FROM p_access OR NOT EXISTS(
+    SELECT 1 FROM app.mini_app_public_list(p_app,p_release,p_generation) q WHERE q.review_id=p_review AND q.link_id IS NULL)
+    OR app.mini_app_public_grants(p_app,(r.bindings->'public'->>'collectionId')::uuid,actor,r.bindings->'public'->>'mode') IS NULL
+    THEN RETURN false; END IF;
+  INSERT INTO app.mini_app_links(organization_id,app_id,id,review_id,release_id,collection_id,mode,handle_hash,
+    activated_by,access_hash,audience_revision,expires_at)
+    SELECT org,p_app,p_link,p_review,p_release,s.collection_id,s.mode,p_handle,actor,p_access,r.audience_revision,(s.payload->>'expiresAt')::timestamptz
+    FROM app.mini_app_snapshots s WHERE s.organization_id=org AND s.review_id=p_review AND s.app_id=p_app AND s.release_id=p_release
+      AND s.installation=p_generation AND s.payload_hash=r.bindings->'public'->>'payloadHash' ON CONFLICT DO NOTHING;
+  RETURN FOUND;
+END $fn$;
+REVOKE ALL ON FUNCTION app.activate_mini_app_public(uuid,uuid,uuid,integer,text,text,uuid,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.activate_mini_app_public(uuid,uuid,uuid,integer,text,text,uuid,text) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.change_mini_app_public(
+  p_app uuid,p_release uuid,p_link uuid,p_revision integer,p_generation integer,p_policy text,p_handle text
+) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+BEGIN
+  IF org IS NULL OR app.mini_app_actor(true) IS NULL OR NOT app.mini_app_policy_current(p_generation,p_policy)
+    OR NOT EXISTS(SELECT 1 FROM app.mini_app_public_list(p_app,p_release,p_generation) l
+      WHERE l.link_id=p_link AND l.revision=p_revision)
+    THEN RETURN false; END IF;
+  IF p_handle IS NULL THEN
+    UPDATE app.mini_app_links SET revoked_at=clock_timestamp()
+      WHERE organization_id=org AND id=p_link AND app_id=p_app AND release_id=p_release AND revoked_at IS NULL AND revision=p_revision;
+  ELSE
+    UPDATE app.mini_app_links SET handle_hash=p_handle,revision=revision+1
+      WHERE organization_id=org AND id=p_link AND app_id=p_app AND release_id=p_release AND revoked_at IS NULL
+        AND revision=p_revision AND expires_at>clock_timestamp() AND activated_by=app.mini_app_actor(true);
+  END IF;
+  RETURN FOUND;
+END $fn$;
+REVOKE ALL ON FUNCTION app.change_mini_app_public(uuid,uuid,uuid,integer,integer,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.change_mini_app_public(uuid,uuid,uuid,integer,integer,text,text) TO ocw_app;
+
+
+-- A pre-tenant exchange can route one well-formed, current digest only. No public
+-- payload, member, session, source address or answer is returned before tenant binding.
+CREATE OR REPLACE FUNCTION app.lookup_mini_app_public(p_handle text)
+RETURNS TABLE(organization_id uuid,app_id uuid,link_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT l.organization_id,l.app_id,l.id
+  FROM app.mini_app_links l
+  JOIN app.mini_app_snapshots s ON s.organization_id=l.organization_id AND s.app_id=l.app_id AND s.review_id=l.review_id
+  JOIN app.mini_app_policies p ON p.singleton AND p.enabled AND p.generation=s.installation
+  WHERE nullif(current_setting('app.organization_id',true),'') IS NULL
+    AND nullif(current_setting('app.user_id',true),'') IS NULL AND p_handle ~ '^[a-f0-9]{64}$'
+    AND l.handle_hash=p_handle AND l.revoked_at IS NULL AND l.expires_at>clock_timestamp()
+$fn$;
+REVOKE ALL ON FUNCTION app.lookup_mini_app_public(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.lookup_mini_app_public(text) TO ocw_app;
+
+-- A live digest permits exactly one immutable, reviewed projection. Internal binding
+-- metadata is for the resolver only. No document or submission table is read.
+CREATE OR REPLACE FUNCTION app.mini_app_public_payload(
+  p_app uuid,p_link uuid,p_handle text,p_generation integer,p_policy text
+) RETURNS TABLE(release_id uuid,collection_id uuid,revision integer,payload jsonb,payload_hash text,
+    approved_at timestamptz,issuer uuid,reviewers uuid[],policy_hash text,access_hash text,
+    audience_revision integer,issuer_grants uuid[])
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+BEGIN
+  IF org IS NULL OR nullif(current_setting('app.user_id',true),'') IS NOT NULL
+    OR p_handle IS NULL OR p_handle !~ '^[a-f0-9]{64}$'
+    OR NOT app.mini_app_policy_current(p_generation,p_policy) THEN RETURN; END IF;
+  RETURN QUERY
+    SELECT l.release_id,l.collection_id,l.revision,s.payload,s.payload_hash,s.created_at,l.activated_by,r.reviewers,
+      r.policy_hash,l.access_hash,l.audience_revision,
+      app.mini_app_source_grants(p_app,l.collection_id,l.activated_by,l.mode)
+    FROM app.mini_app_links l
+    JOIN app.mini_app_snapshots s ON s.organization_id=org AND s.app_id=p_app AND s.review_id=l.review_id
+      AND s.collection_id=l.collection_id AND s.release_id=l.release_id AND s.mode=l.mode AND s.installation=p_generation
+    JOIN app.mini_apps m ON m.organization_id=org AND m.id=p_app AND m.audience_revision=l.audience_revision
+    JOIN app.mini_app_heads h ON h.organization_id=org AND h.app_id=p_app AND h.active AND h.release_id=l.release_id
+    JOIN app.mini_app_reviews r ON r.organization_id=org AND r.app_id=p_app AND r.id=l.review_id AND r.status='approved'
+      AND r.kind='public' AND r.base_release_id=l.release_id AND r.audience_revision=l.audience_revision
+      AND r.requested_by=l.activated_by AND r.bindings->'public'->>'accessHash'=l.access_hash
+      AND r.bindings->'public'->>'payloadHash'=s.payload_hash AND r.bindings->'public'->>'mode'=l.mode
+      AND (r.bindings->'public'->>'expiresAt')::timestamptz=l.expires_at
+    JOIN app.approval_requests a ON a.organization_id=org AND a.id=r.approval_id AND a.status='applied'
+      AND a.consumed_at IS NOT NULL AND a.kind='mini_app.public' AND a.mode='server_apply'
+      AND a.resource_type='mini_app_review' AND a.resource_id=r.id AND a.requested_for_user_id=r.requested_by
+      AND a.decided_by<>r.requested_by AND a.decided_by=ANY(r.reviewers)
+    JOIN app.approval_review_bindings b ON b.organization_id=org AND b.approval_id=a.id AND b.invalidated_at IS NULL
+      AND b.eligible_ids=r.reviewers AND NOT b.requester_required
+    WHERE l.organization_id=org AND l.id=p_link AND l.app_id=p_app AND l.handle_hash=p_handle
+      AND l.revoked_at IS NULL AND l.expires_at>clock_timestamp() AND s.mode=s.payload->>'mode'
+      AND app.mini_app_source_grants(p_app,l.collection_id,l.activated_by,l.mode) IS NOT NULL
+      AND NOT EXISTS(SELECT 1 FROM unnest(r.reviewers) v(user_id)
+        WHERE app.mini_app_source_grants(p_app,l.collection_id,v.user_id,l.mode) IS NULL)
+      AND EXISTS(SELECT 1 FROM app.approval_votes v WHERE v.organization_id=org AND v.approval_id=a.id
+        AND v.user_id=a.decided_by AND v.decision='approve')
+    FOR SHARE OF l;
+END $fn$;
+REVOKE ALL ON FUNCTION app.mini_app_public_payload(uuid,uuid,text,integer,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mini_app_public_payload(uuid,uuid,text,integer,text) TO ocw_app;
+
+-- An intervening change to a public-review rule retires existing exposure even if
+-- an operator later restores the previous rule. Serialize against the issuance gate.
+CREATE OR REPLACE FUNCTION app.retire_mini_app_policy_links()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid;
+BEGIN
+  IF TG_OP<>'INSERT' AND OLD.tool_pattern='mini_app.public' THEN org:=OLD.organization_id; END IF;
+  IF TG_OP<>'DELETE' AND NEW.tool_pattern='mini_app.public' THEN org:=NEW.organization_id; END IF;
+  IF org IS NULL THEN RETURN NULL; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('mini-app-issuance:'||org::text,0));
+  UPDATE app.mini_app_links SET revoked_at=clock_timestamp() WHERE organization_id=org AND revoked_at IS NULL;
+  RETURN NULL;
+END $fn$;
+REVOKE ALL ON FUNCTION app.retire_mini_app_policy_links() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER retire_mini_app_policy_links AFTER INSERT OR UPDATE OR DELETE ON app.tool_approval_policies
+  FOR EACH ROW EXECUTE FUNCTION app.retire_mini_app_policy_links();
+
+
+-- The attempt key binds its random ticket to the precise link rotation and form.
+-- Only the manifest's dedicated intake can receive a row. Read-only copies never issue attempts.
+CREATE OR REPLACE FUNCTION app.mini_app_attempt_key(p_org uuid,p_app uuid,p_link uuid,p_release uuid,
+  p_collection uuid,p_revision integer,p_generation integer,p_handle text,p_form text,p_ticket text)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT encode(sha256(convert_to(concat_ws('/','ocw','mini-apps','submit-v1',p_org,p_app,p_link,p_release,
+    p_collection,p_revision,p_generation,p_handle,p_form,p_ticket),'UTF8')),'hex')
+$fn$;
+REVOKE ALL ON FUNCTION app.mini_app_attempt_key(uuid,uuid,uuid,uuid,uuid,integer,integer,text,text,text) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION app.begin_mini_app_attempt(
+  p_app uuid,p_link uuid,p_handle text,p_generation integer,p_policy text,p_ticket text
+) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid; state record;
+        deadline timestamptz; ticket text;
+BEGIN
+  IF org IS NULL OR nullif(current_setting('app.user_id',true),'') IS NOT NULL
+    OR p_ticket IS NULL OR p_ticket !~ '^[a-f0-9]{64}$' THEN RETURN false; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('mini-app:'||org||':'||p_app,0));
+  SELECT * INTO state FROM app.mini_app_public_payload(p_app,p_link,p_handle,p_generation,p_policy);
+  IF NOT FOUND OR state.payload->>'mode' IS DISTINCT FROM 'submit' THEN RETURN false; END IF;
+  deadline:=least(now()+interval '24 hours',(state.payload->>'expiresAt')::timestamptz);
+  IF deadline<=clock_timestamp() THEN RETURN false; END IF;
+  DELETE FROM app.mini_app_attempts WHERE organization_id=org AND app_id=p_app AND expires_at<=clock_timestamp();
+  IF (SELECT count(*) FROM app.mini_app_attempts WHERE organization_id=org AND app_id=p_app)
+    +(SELECT count(*) FROM app.mini_app_receipts WHERE organization_id=org AND app_id=p_app AND expires_at>clock_timestamp())>=10000
+    THEN RETURN false; END IF;
+  ticket:=app.mini_app_attempt_key(org,p_app,p_link,state.release_id,state.collection_id,state.revision,
+    p_generation,p_handle,state.payload_hash,p_ticket);
+  INSERT INTO app.mini_app_attempts(organization_id,app_id,link_id,collection_id,attempt_hash,expires_at)
+    VALUES(org,p_app,p_link,state.collection_id,ticket,deadline) ON CONFLICT DO NOTHING;
+  RETURN FOUND;
+END $fn$;
+REVOKE ALL ON FUNCTION app.begin_mini_app_attempt(uuid,uuid,text,integer,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.begin_mini_app_attempt(uuid,uuid,text,integer,text,text) TO ocw_app;
+
+-- The first transaction validates the exact ticket and arguments. A new attempt
+-- reserves the shared rate slot outside SQL. The second transaction repeats every
+-- check, serializes the winner and returns only an internal receipt state.
+CREATE OR REPLACE FUNCTION app.submit_mini_app_form(
+  p_app uuid,p_link uuid,p_handle text,p_generation integer,p_policy text,p_ticket text,p_body text,p_write boolean
+) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+        state record; attempt app.mini_app_attempts%ROWTYPE; ticket text; fingerprint text; body jsonb; fields jsonb;
+BEGIN
+  IF org IS NULL OR nullif(current_setting('app.user_id',true),'') IS NOT NULL
+    OR p_ticket IS NULL OR p_ticket !~ '^[a-f0-9]{64}$' OR p_body IS NULL OR octet_length(p_body)>32768 OR p_write IS NULL
+    THEN RETURN NULL; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('mini-app:'||org||':'||p_app,0));
+  SELECT * INTO state FROM app.mini_app_public_payload(p_app,p_link,p_handle,p_generation,p_policy);
+  IF NOT FOUND OR state.payload->>'mode' IS DISTINCT FROM 'submit' THEN RETURN NULL; END IF;
+  ticket:=app.mini_app_attempt_key(org,p_app,p_link,state.release_id,state.collection_id,state.revision,
+    p_generation,p_handle,state.payload_hash,p_ticket);
+  SELECT * INTO attempt FROM app.mini_app_attempts WHERE organization_id=org AND app_id=p_app
+    AND link_id=p_link AND collection_id=state.collection_id AND attempt_hash=ticket AND mode='submit' FOR UPDATE;
+  IF NOT FOUND OR attempt.expires_at<=clock_timestamp() OR (state.payload->>'expiresAt')::timestamptz<=clock_timestamp()
+    THEN RETURN NULL; END IF;
+  body:=p_body::jsonb;
+  fields:=state.payload->'fields';
+  IF jsonb_typeof(body)<>'object' OR jsonb_typeof(fields) IS DISTINCT FROM 'array' OR jsonb_array_length(fields)=0
+    OR EXISTS(SELECT 1 FROM jsonb_object_keys(body) k WHERE NOT EXISTS(
+        SELECT 1 FROM jsonb_array_elements(fields) f WHERE f->>'id'=k AND f->>'writable'='true'))
+    OR EXISTS(SELECT 1 FROM jsonb_array_elements(fields) f WHERE app.mini_app_field_valid(f,body->(f->>'id')) IS NOT TRUE)
+    THEN RETURN NULL; END IF;
+  fingerprint:=encode(sha256(convert_to('ocw/mini-apps/form-v1/'||ticket||'/'||p_body,'UTF8')),'hex');
+  IF attempt.submitted_at IS NOT NULL THEN
+    RETURN CASE WHEN attempt.payload_hash=fingerprint THEN 'received' ELSE NULL END;
+  END IF;
+  IF NOT p_write THEN RETURN 'ready'; END IF;
+  UPDATE app.mini_app_attempts SET payload_hash=fingerprint,submitted_at=clock_timestamp()
+    WHERE organization_id=org AND attempt_hash=ticket AND submitted_at IS NULL AND expires_at>clock_timestamp();
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  INSERT INTO app.mini_app_submissions(organization_id,app_id,link_id,collection_id,attempt_hash,body,bytes)
+    VALUES(org,p_app,p_link,state.collection_id,ticket,body,app.mini_app_body_size(body));
+  RETURN 'inserted';
+END $fn$;
+REVOKE ALL ON FUNCTION app.submit_mini_app_form(uuid,uuid,text,integer,text,text,text,boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.submit_mini_app_form(uuid,uuid,text,integer,text,text,text,boolean) TO ocw_app;
+
+
+-- ADR-0074. The generic tenant policy above is necessary but never sufficient. A transaction
+-- without a live person can read nothing by default. Workers enter through the fixed operations below.
+CREATE OR REPLACE FUNCTION app.delg_user()
+RETURNS uuid LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT m.user_id FROM app.org_members m
+   WHERE m.organization_id = nullif(current_setting('app.organization_id',true),'')::uuid
+     AND m.user_id = nullif(current_setting('app.user_id',true),'')::uuid AND m.deactivated_at IS NULL
+$fn$;
+REVOKE ALL ON FUNCTION app.delg_user() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.delg_user() TO ocw_app;
+
+-- A cookie receipt may never be read from a different session of the very same member.
+CREATE OR REPLACE FUNCTION app.delg_live_session()
+RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT s.id::text FROM auth.session s
+   WHERE s.id::text = nullif(current_setting('app.session_id',true),'')
+     AND s.active_organization_id = nullif(current_setting('app.organization_id',true),'')::uuid
+     AND s.user_id = app.delg_user() AND s.expires_at > statement_timestamp()
+$fn$;
+REVOKE ALL ON FUNCTION app.delg_live_session() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.delg_live_session() TO ocw_app;
+
+-- The owning route always calls the live resolver too. This additional SQL ceiling accepts
+-- only the two explicit administrative scopes and checks every relevant deny in the same tenant.
+CREATE OR REPLACE FUNCTION app.delg_controller(p_permission text)
+RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT p_permission IN ('rule.manage','tool_approval.manage') AND EXISTS (
+    SELECT FROM app.org_members m
+     WHERE m.organization_id = nullif(current_setting('app.organization_id',true),'')::uuid
+       AND m.user_id = app.delg_user() AND m.role='admin' AND m.deactivated_at IS NULL
+       AND NOT EXISTS (
+         SELECT FROM app.permission_rules r
+          WHERE r.organization_id=m.organization_id AND r.effect='deny' AND r.path_prefix IS NULL AND r.tool IS NULL
+            AND r.permission IN (p_permission,split_part(p_permission,'.',1)||'.*')
+            AND (r.subject_kind='everyone' OR (r.subject_kind='role' AND r.subject_id=m.role)
+                 OR (r.subject_kind='user' AND r.subject_id=m.user_id::text))
+            AND (r.scope_unit_id IS NULL OR EXISTS (
+              SELECT FROM app.unit_memberships um JOIN app.org_units u ON u.organization_id=um.organization_id AND u.id=um.unit_id
+              WHERE um.organization_id=m.organization_id AND um.user_id=m.user_id AND r.scope_unit_id=ANY(u.path)
+            ))
+        )
+  )
+$fn$;
+REVOKE ALL ON FUNCTION app.delg_controller(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.delg_controller(text) TO ocw_app;
+
+-- No concatenation of user input. All expressions below are literal policy definitions.
+-- RLS protects reads independently of the per-operation grants and transition triggers.
+DO $delg$
+DECLARE
+  p record;
+BEGIN
+  FOR p IN SELECT * FROM (VALUES
+    ('delegated_mandates', $q$requester_id=app.delg_user() OR app.delg_controller('rule.manage')$q$),
+    ('delegated_turns', $q$requester_id=app.delg_user()$q$),
+    ('delegated_targets', $q$EXISTS (SELECT FROM app.delegated_mandates m WHERE m.id=mandate_id AND m.requester_id=app.delg_user())$q$),
+    ('delegated_actions', $q$requester_id=app.delg_user()$q$),
+    ('adaptive_nominations', $q$requester_id=app.delg_user() OR (app.delg_controller('tool_approval.manage') AND created_at > statement_timestamp()-interval '24 hours')$q$),
+    ('adaptive_families', $q$requester_id=app.delg_user() OR app.delg_controller('tool_approval.manage')$q$),
+    ('adaptive_rules', $q$requester_id=app.delg_user() OR app.delg_controller('tool_approval.manage')$q$),
+    ('adaptive_reviewers', $q$EXISTS (SELECT FROM app.adaptive_rules r WHERE r.id=rule_id)$q$),
+    ('adaptive_predictions', $q$EXISTS (SELECT FROM app.adaptive_rules r WHERE r.id=rule_id AND r.requester_id=app.delg_user())$q$),
+    ('adaptive_decisions', $q$EXISTS (SELECT FROM app.adaptive_predictions p WHERE p.id=prediction_id)$q$),
+    ('adaptive_effects', $q$EXISTS (SELECT FROM app.adaptive_predictions p WHERE p.id=prediction_id)$q$),
+    ('adaptive_feedback', $q$owner_id=app.delg_user() AND EXISTS (SELECT FROM app.adaptive_predictions p WHERE p.id=prediction_id)$q$),
+    ('adaptive_holds', $q$EXISTS (SELECT FROM app.adaptive_families f WHERE f.id=family_id AND f.requester_id=app.delg_user())$q$),
+    ('adaptive_reviews', $q$admin_id=app.delg_user() AND session_id=app.delg_live_session()
+      AND app.delg_controller('tool_approval.manage')
+      AND EXISTS (SELECT FROM app.adaptive_rules r WHERE r.organization_id=adaptive_reviews.organization_id
+        AND r.id=adaptive_reviews.rule_id AND r.requester_id<>adaptive_reviews.admin_id)
+      AND NOT EXISTS (SELECT FROM app.adaptive_reviewers v WHERE v.organization_id=adaptive_reviews.organization_id
+        AND v.rule_id=adaptive_reviews.rule_id AND v.reviewer_id=adaptive_reviews.admin_id)$q$),
+    ('adaptive_activations', $q$EXISTS (SELECT FROM app.adaptive_rules r WHERE r.id=rule_id)$q$),
+    ('adaptive_releases', $q$EXISTS (SELECT FROM app.adaptive_activations a WHERE a.id=activation_id)$q$),
+    ('adaptive_claims', $q$EXISTS (SELECT FROM app.adaptive_predictions p WHERE p.id=prediction_id)$q$),
+    ('transfer_receipts', $q$owner_id=app.delg_user() AND session_id=app.delg_live_session()$q$),
+    ('transfer_origins', $q$EXISTS (SELECT FROM app.conversation_members m WHERE m.conversation_id=transfer_origins.conversation_id AND m.member_kind='user' AND m.member_id=app.delg_user())$q$),
+    ('saved_folders', $q$owner_id=app.delg_user()$q$),
+    ('saved_file_provenance', $q$owner_id=app.delg_user()$q$),
+    ('file_share_epochs', 'false'),
+    ('file_share_reviews', $q$owner_id=app.delg_user() AND session_id=app.delg_live_session()$q$),
+    ('file_share_grants', $q$owner_id=app.delg_user()$q$),
+    ('file_share_members', $q$EXISTS(SELECT FROM app.file_share_grants g WHERE g.id=grant_id AND g.owner_id=app.delg_user())$q$),
+    ('file_share_items', $q$owner_id=app.delg_user()$q$),
+    ('file_share_edges', $q$EXISTS(SELECT FROM app.file_share_grants g WHERE g.id=grant_id AND g.owner_id=app.delg_user())$q$),
+    ('file_share_edits', $q$editor_id=app.delg_user()$q$),
+    ('file_share_documents', 'false'),
+    ('file_share_chunks', 'false'),
+    ('public_file_policies', $q$app.delg_controller('rule.manage')$q$),
+    ('public_file_links','false'),
+    ('public_file_items','false'),
+    ('public_file_streams','false'),
+    ('personal_exports', $q$owner_id=app.delg_user()$q$),
+    ('personal_export_items', $q$EXISTS (SELECT FROM app.personal_exports e WHERE e.id=export_id AND e.generation_id=personal_export_items.generation_id AND e.owner_id=app.delg_user())$q$),
+    ('personal_export_attempts','false'),
+    ('personal_export_parts','false'),
+    ('personal_export_receipts', $q$owner_id=app.delg_user() AND session_id=app.delg_live_session()$q$),
+    ('personal_export_tombstones','false')
+  ) AS policies(relation,predicate)
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS delg_scope ON app.%I',p.relation);
+    EXECUTE format('CREATE POLICY delg_scope ON app.%I AS RESTRICTIVE FOR ALL TO ocw_app USING (%s) WITH CHECK (%s)',
+                   p.relation,p.predicate,p.predicate);
+    EXECUTE format('REVOKE DELETE, TRUNCATE ON app.%I FROM ocw_app',p.relation);
+  END LOOP;
+END
+$delg$;
+REVOKE INSERT, UPDATE ON app.saved_folders, app.file_share_epochs, app.file_share_grants,
+  app.file_share_members, app.file_share_items, app.file_share_edges, app.file_share_documents, app.file_share_chunks,
+  app.public_file_links, app.public_file_items, app.public_file_streams, app.personal_export_attempts,
+  app.personal_export_parts, app.personal_export_tombstones FROM ocw_app;
+REVOKE UPDATE ON app.delegated_turns, app.adaptive_reviewers, app.adaptive_predictions, app.adaptive_decisions,
+  app.adaptive_effects, app.adaptive_feedback, app.adaptive_holds, app.adaptive_releases, app.transfer_origins,
+  app.saved_file_provenance, app.personal_export_items FROM ocw_app;
+
+-- Saved paths remain private. Materialize only nonempty, fully validated segments. The live
+-- partial key serializes first use and an empty path is always retired before a later reuse.
+CREATE OR REPLACE FUNCTION app.share_ancestry(p_org uuid,p_owner uuid,p_folder text,p_changed boolean)
+RETURNS uuid[] LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE segment text; folder_path text:=''; parents uuid[]:='{}'; folder_id uuid;
+BEGIN
+  IF p_folder='' THEN RETURN parents; END IF;
+  IF p_folder IS NULL OR p_folder !~ '^([^/]{1,64}/){1,7}$' OR p_folder ~ '(^|/)[.]{1,2}/'
+     OR strpos(p_folder,chr(92))<>0 THEN RAISE EXCEPTION 'invalid_saved_folder'; END IF;
+  FOREACH segment IN ARRAY string_to_array(left(p_folder,-1),'/') LOOP
+    folder_path:=folder_path||segment||'/';
+    IF p_changed THEN
+      INSERT INTO app.saved_folders AS f(organization_id,owner_id,path,ancestors)
+        VALUES(p_org,p_owner,folder_path,parents)
+        ON CONFLICT (organization_id,owner_id,path) WHERE retired_at IS NULL
+        DO UPDATE SET generation=f.generation+1 RETURNING id INTO folder_id;
+    ELSE
+      INSERT INTO app.saved_folders(organization_id,owner_id,path,ancestors)
+        VALUES(p_org,p_owner,folder_path,parents) ON CONFLICT DO NOTHING;
+      SELECT id INTO STRICT folder_id FROM app.saved_folders WHERE organization_id=p_org AND owner_id=p_owner
+        AND path=folder_path AND retired_at IS NULL;
+    END IF;
+    parents:=array_append(parents,folder_id);
+  END LOOP;
+  RETURN parents;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.share_ancestry(uuid,uuid,text,boolean) FROM PUBLIC,ocw_app;
+DO $backfill$
+DECLARE item record;
+BEGIN
+  FOR item IN SELECT DISTINCT organization_id,owner_user_id,folder FROM app.saved_files WHERE folder<>''
+    ORDER BY organization_id,owner_user_id,folder
+  LOOP
+    PERFORM app.share_ancestry(item.organization_id,item.owner_user_id,item.folder,false);
+  END LOOP;
+END
+$backfill$;
+
+-- The same stable row is locked by a new review and by membership changes. An untouched
+-- organization has revision 1. A policy or membership removal invalidates older previews.
+CREATE OR REPLACE FUNCTION app.bump_share_epoch(p_org uuid)
+RETURNS void LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  -- Membership and file cascades outlive the deleted organization. Never recreate its epoch.
+  INSERT INTO app.file_share_epochs AS e(organization_id,revision)
+  SELECT id,2 FROM auth.organization WHERE id=p_org
+  ON CONFLICT(organization_id) DO UPDATE SET revision=e.revision+1
+$fn$;
+REVOKE ALL ON FUNCTION app.bump_share_epoch(uuid) FROM PUBLIC,ocw_app;
+CREATE OR REPLACE FUNCTION app.share_epoch(p_lock boolean DEFAULT false)
+RETURNS integer LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid; rev integer;
+BEGIN
+  IF app.delg_user() IS NULL THEN RETURN NULL; END IF;
+  IF p_lock THEN
+    INSERT INTO app.file_share_epochs(organization_id) VALUES(org) ON CONFLICT DO NOTHING;
+    SELECT revision INTO rev FROM app.file_share_epochs WHERE organization_id=org FOR UPDATE;
+  ELSE
+    SELECT revision INTO rev FROM app.file_share_epochs WHERE organization_id=org;
+  END IF;
+  RETURN coalesce(rev,1);
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.share_epoch(boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.share_epoch(boolean) TO ocw_app;
+
+-- An ordinary move, delete or replacement cannot carry a grant forward. The sole exception is
+-- the editor CAS below, against its exact staged edit intent. Public versions never advance.
+CREATE OR REPLACE FUNCTION app.fence_saved_change()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  retained boolean:=false;
+  edit uuid:=nullif(current_setting('app.share_edit_id',true),'')::uuid;
+BEGIN
+  IF TG_OP='INSERT' THEN
+    PERFORM app.share_ancestry(NEW.organization_id,NEW.owner_user_id,NEW.folder,true);
+    RETURN NEW;
+  END IF;
+  IF TG_OP='UPDATE' THEN
+    IF (OLD.organization_id,OLD.owner_user_id,OLD.id) IS DISTINCT FROM (NEW.organization_id,NEW.owner_user_id,NEW.id)
+       THEN RAISE EXCEPTION 'saved_identity_changed'; END IF;
+    IF (OLD.folder,OLD.name,OLD.object_key,OLD.sha256,OLD.version,OLD.size_bytes,OLD.content_type)
+       IS NOT DISTINCT FROM (NEW.folder,NEW.name,NEW.object_key,NEW.sha256,NEW.version,NEW.size_bytes,NEW.content_type)
+       THEN RETURN NEW; END IF;
+    IF edit IS NOT NULL AND OLD.folder=NEW.folder AND OLD.name=NEW.name AND OLD.content_type=NEW.content_type
+       AND NEW.version=OLD.version+1 THEN
+      SELECT EXISTS(
+        SELECT FROM app.file_share_edits x JOIN app.file_share_items i ON i.organization_id=x.organization_id AND i.id=x.item_id
+        WHERE x.id=edit AND x.organization_id=OLD.organization_id AND x.owner_id=OLD.owner_user_id AND i.saved_file_id=OLD.id
+          AND x.editor_id=app.delg_user() AND x.expected_version=OLD.version AND x.digest=NEW.sha256 AND x.bytes=NEW.size_bytes
+          AND x.committed_at IS NOT NULL AND x.deleted_at IS NULL
+      ) INTO retained;
+    END IF;
+  END IF;
+  UPDATE app.public_file_links l SET revoked_at=clock_timestamp()
+   WHERE l.organization_id=OLD.organization_id AND l.owner_id=OLD.owner_user_id AND l.revoked_at IS NULL
+   AND EXISTS(SELECT FROM app.public_file_items i WHERE i.organization_id=l.organization_id AND i.link_id=l.id AND i.saved_file_id=OLD.id);
+  IF retained THEN
+    UPDATE app.file_share_items SET version=NEW.version,generation=generation+1,source_digest=NEW.sha256,indexed_at=NULL,index_model=NULL
+      WHERE organization_id=OLD.organization_id AND saved_file_id=OLD.id AND version=OLD.version AND retired_at IS NULL;
+  ELSE
+    UPDATE app.file_share_items SET retired_at=clock_timestamp(),generation=generation+1
+      WHERE organization_id=OLD.organization_id AND saved_file_id=OLD.id AND retired_at IS NULL;
+  END IF;
+  IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.fence_saved_change() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER share_saved_change BEFORE INSERT OR UPDATE OR DELETE ON app.saved_files
+  FOR EACH ROW EXECUTE FUNCTION app.fence_saved_change();
+
+CREATE OR REPLACE FUNCTION app.refresh_saved_folders()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF TG_OP='UPDATE' AND (OLD.folder,OLD.name) IS NOT DISTINCT FROM (NEW.folder,NEW.name) THEN RETURN NULL; END IF;
+  UPDATE app.saved_folders f SET generation=f.generation+1,
+    retired_at=CASE WHEN EXISTS (
+      SELECT FROM app.saved_files s WHERE s.organization_id=f.organization_id AND s.owner_user_id=f.owner_id
+        AND starts_with(s.folder,f.path)
+    ) THEN NULL ELSE clock_timestamp() END
+   WHERE f.organization_id=OLD.organization_id AND f.owner_id=OLD.owner_user_id AND f.retired_at IS NULL
+     AND starts_with(OLD.folder,f.path);
+  IF TG_OP='UPDATE' AND OLD.folder<>NEW.folder THEN
+    PERFORM app.share_ancestry(NEW.organization_id,NEW.owner_user_id,NEW.folder,true);
+  END IF;
+  RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.refresh_saved_folders() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER share_saved_folders AFTER DELETE OR UPDATE OF folder,name ON app.saved_files
+ FOR EACH ROW EXECUTE FUNCTION app.refresh_saved_folders();
+
+-- Source replacement is visible to every search path in this transaction, before a worker runs.
+CREATE OR REPLACE FUNCTION app.fence_shared_index()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF OLD.retired_at IS NOT NULL AND NEW.retired_at IS DISTINCT FROM OLD.retired_at THEN
+    RAISE EXCEPTION 'retired_projection';
+  END IF;
+  IF (OLD.version,OLD.generation,OLD.retired_at) IS DISTINCT FROM (NEW.version,NEW.generation,NEW.retired_at) THEN
+    DELETE FROM app.file_share_documents WHERE organization_id=OLD.organization_id AND item_id=OLD.id;
+    IF NEW.retired_at IS NOT NULL THEN
+      UPDATE app.file_share_edges SET removed_at=NEW.retired_at
+        WHERE organization_id=OLD.organization_id AND item_id=OLD.id AND removed_at IS NULL;
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.fence_shared_index() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER share_item_index BEFORE UPDATE ON app.file_share_items
+ FOR EACH ROW EXECUTE FUNCTION app.fence_shared_index();
+
+CREATE OR REPLACE FUNCTION app.fence_referenced_root()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF TG_TABLE_NAME='attachments' THEN
+    UPDATE app.file_share_items SET retired_at=clock_timestamp(),generation=generation+1
+      WHERE organization_id=OLD.organization_id AND attachment_id=OLD.id AND retired_at IS NULL;
+  ELSIF TG_TABLE_NAME='messages' THEN
+    UPDATE app.file_share_items i SET retired_at=clock_timestamp(),generation=generation+1
+      FROM app.attachments a WHERE a.organization_id=OLD.organization_id AND a.message_id=OLD.id
+        AND i.organization_id=a.organization_id AND i.attachment_id=a.id AND i.retired_at IS NULL;
+  ELSE
+    UPDATE app.file_share_items SET retired_at=clock_timestamp(),generation=generation+1
+      WHERE organization_id=OLD.organization_id AND memory_file_id=OLD.id AND retired_at IS NULL;
+  END IF;
+  IF TG_TABLE_NAME IN ('messages','attachments') THEN
+    UPDATE app.file_share_items i SET retired_at=clock_timestamp(),generation=generation+1
+      FROM app.saved_file_provenance h JOIN app.attachments a ON a.organization_id=h.organization_id AND a.id=h.source_id
+      WHERE i.organization_id=OLD.organization_id AND h.organization_id=OLD.organization_id AND h.origin='upload'
+        AND h.saved_file_id=i.saved_file_id AND h.version=i.version AND i.retired_at IS NULL
+        AND (CASE WHEN TG_TABLE_NAME='messages' THEN a.message_id ELSE a.id END)=OLD.id;
+  END IF;
+  RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.fence_referenced_root() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER share_attachment_changed AFTER UPDATE OF deleted_at,message_id,status,sha256,filename,conversation_id ON app.attachments
+ FOR EACH ROW EXECUTE FUNCTION app.fence_referenced_root();
+CREATE OR REPLACE TRIGGER share_parent_changed AFTER UPDATE OF deleted_at ON app.messages
+ FOR EACH ROW WHEN (OLD.deleted_at IS DISTINCT FROM NEW.deleted_at) EXECUTE FUNCTION app.fence_referenced_root();
+CREATE OR REPLACE TRIGGER share_memory_changed AFTER UPDATE OF version,path,outside_content,deleted_at,scope_id ON app.memory_files
+ FOR EACH ROW EXECUTE FUNCTION app.fence_referenced_root();
+
+-- Close paths through the changed subject only. A later join or restoration cannot reopen
+-- a closed edge, a sibling grant or a grant of a different kind.
+CREATE OR REPLACE FUNCTION app.retire_share_paths(p_org uuid,p_user uuid,p_kind text,p_subject uuid)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE revoked timestamptz:=clock_timestamp();
+BEGIN
+  UPDATE app.file_share_members m SET removed_at=revoked FROM app.file_share_grants g
+   WHERE m.organization_id=p_org AND g.organization_id=p_org AND g.id=m.grant_id
+     AND m.removed_at IS NULL AND (p_user IS NULL OR m.reader_id=p_user)
+     AND (p_kind='all' OR (p_kind='team' AND g.team_id IS NOT NULL AND (p_subject IS NULL OR g.team_id=p_subject))
+          OR (p_kind='channel' AND g.channel_id IS NOT NULL AND (p_subject IS NULL OR g.channel_id=p_subject)));
+  UPDATE app.file_share_grants g SET revoked_at=revoked,revision=revision+1
+   WHERE g.organization_id=p_org AND g.revoked_at IS NULL AND (p_user IS NULL OR g.owner_id=p_user)
+     AND (p_kind='all' OR (p_kind='team' AND g.team_id IS NOT NULL AND (p_subject IS NULL OR g.team_id=p_subject))
+          OR (p_kind='channel' AND g.channel_id IS NOT NULL AND (p_subject IS NULL OR g.channel_id=p_subject)));
+  UPDATE app.file_share_edges e SET removed_at=revoked
+   FROM app.file_share_grants g, app.file_share_members m, app.file_share_items i
+   WHERE e.organization_id=p_org AND g.organization_id=p_org AND m.organization_id=p_org AND i.organization_id=p_org
+     AND g.id=e.grant_id AND m.grant_id=g.id AND m.reader_id=e.reader_id AND i.id=e.item_id AND e.removed_at IS NULL
+     AND (m.removed_at IS NOT NULL OR g.revoked_at IS NOT NULL OR (
+       (p_user IS NULL OR e.reader_id=p_user OR g.owner_id=p_user) AND (
+        (p_kind='memory' AND i.root='memory') OR
+        (p_kind='channel' AND i.root='attachment' AND (p_subject IS NULL OR i.conversation_id=p_subject)) OR
+        (p_kind='channel' AND i.root='saved' AND EXISTS(
+           SELECT FROM app.saved_file_provenance h JOIN app.attachments a ON a.organization_id=h.organization_id AND a.id=h.source_id
+           WHERE h.organization_id=p_org AND h.saved_file_id=i.saved_file_id AND h.version=i.version AND h.origin='upload'
+             AND (p_subject IS NULL OR a.conversation_id=p_subject)))
+       )
+     ));
+  UPDATE app.file_share_items i SET retired_at=revoked,generation=generation+1
+   WHERE i.organization_id=p_org AND i.retired_at IS NULL
+     AND (EXISTS (SELECT FROM app.file_share_grants g WHERE g.id=i.grant_id AND g.organization_id=p_org AND g.revoked_at IS NOT NULL)
+       OR NOT EXISTS(SELECT FROM app.file_share_edges e WHERE e.organization_id=p_org AND e.item_id=i.id AND e.removed_at IS NULL));
+  IF p_kind='all' THEN
+    UPDATE app.public_file_links SET revoked_at=revoked
+      WHERE organization_id=p_org AND owner_id=p_user AND revoked_at IS NULL;
+  END IF;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.retire_share_paths(uuid,uuid,text,uuid) FROM PUBLIC,ocw_app;
+
+CREATE OR REPLACE FUNCTION app.fence_share_audience()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  org uuid:=CASE WHEN TG_OP='DELETE' THEN OLD.organization_id ELSE NEW.organization_id END;
+  rule app.permission_rules; person uuid; surface text;
+BEGIN
+  PERFORM app.bump_share_epoch(org);
+  IF TG_TABLE_NAME='permission_rules' THEN
+    IF TG_OP='INSERT' AND NEW.effect='deny' THEN rule:=NEW;
+    ELSIF TG_OP='DELETE' AND OLD.effect='allow' THEN rule:=OLD;
+    ELSE RETURN NULL; END IF;
+    surface:=CASE
+      WHEN rule.permission IN ('account.manage','account.*','bot.read','bot.*','org.read','org.*') THEN 'all'
+      WHEN rule.permission IN ('channel.read','channel.*') THEN 'channel'
+      WHEN rule.permission IN ('memory.read','memory.write','memory.*') THEN 'memory'
+      WHEN rule.permission IN ('unit.read','unit.*') THEN 'team' END;
+    IF surface IS NULL OR rule.subject_kind='agent' THEN RETURN NULL; END IF;
+    FOR person IN
+      SELECT m.user_id FROM app.org_members m WHERE m.organization_id=org AND
+       (rule.subject_kind='everyone' OR (rule.subject_kind='user' AND rule.subject_id=m.user_id::text)
+        OR (rule.subject_kind='role' AND rule.subject_id=m.role))
+       AND (rule.scope_unit_id IS NULL OR EXISTS (
+         SELECT FROM app.unit_memberships um JOIN app.org_units u ON u.organization_id=org AND u.id=um.unit_id
+           WHERE um.organization_id=org AND um.user_id=m.user_id AND rule.scope_unit_id=ANY(u.path)
+       )) ORDER BY m.user_id
+    LOOP
+      PERFORM app.retire_share_paths(org,person,surface,NULL);
+    END LOOP;
+  ELSIF TG_OP='INSERT' THEN RETURN NULL;
+  ELSIF TG_TABLE_NAME='unit_memberships' THEN
+    PERFORM app.retire_share_paths(org,OLD.user_id,'team',OLD.unit_id);
+  ELSIF TG_TABLE_NAME='conversation_members' THEN
+    IF OLD.member_kind='user' THEN PERFORM app.retire_share_paths(org,OLD.member_id,'channel',OLD.conversation_id); END IF;
+  ELSIF TG_TABLE_NAME='conversations' THEN
+    PERFORM app.retire_share_paths(org,NULL,'channel',OLD.id);
+  ELSIF TG_TABLE_NAME='org_units' THEN
+    PERFORM app.retire_share_paths(org,NULL,'team',OLD.id);
+  ELSIF TG_TABLE_NAME='org_members' THEN
+    PERFORM app.retire_share_paths(org,OLD.user_id,'all',NULL);
+  END IF;
+  RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.fence_share_audience() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER share_user_changed AFTER UPDATE OF role,deactivated_at ON app.org_members
+ FOR EACH ROW WHEN ((OLD.role,OLD.deactivated_at) IS DISTINCT FROM (NEW.role,NEW.deactivated_at)) EXECUTE FUNCTION app.fence_share_audience();
+CREATE OR REPLACE TRIGGER share_team_member_changed AFTER INSERT OR DELETE OR UPDATE OF role,user_id,unit_id ON app.unit_memberships
+ FOR EACH ROW EXECUTE FUNCTION app.fence_share_audience();
+CREATE OR REPLACE TRIGGER share_channel_member_changed AFTER INSERT OR DELETE OR UPDATE OF role,member_id,conversation_id ON app.conversation_members
+ FOR EACH ROW EXECUTE FUNCTION app.fence_share_audience();
+CREATE OR REPLACE TRIGGER share_policy_changed AFTER INSERT OR DELETE ON app.permission_rules FOR EACH ROW EXECUTE FUNCTION app.fence_share_audience();
+CREATE OR REPLACE TRIGGER share_team_changed AFTER UPDATE OF path ON app.org_units
+ FOR EACH ROW WHEN (OLD.path IS DISTINCT FROM NEW.path) EXECUTE FUNCTION app.fence_share_audience();
+CREATE OR REPLACE TRIGGER share_channel_changed AFTER UPDATE OF visibility,archived_at,unit_id ON app.conversations
+ FOR EACH ROW WHEN ((OLD.visibility,OLD.archived_at,OLD.unit_id) IS DISTINCT FROM (NEW.visibility,NEW.archived_at,NEW.unit_id)) EXECUTE FUNCTION app.fence_share_audience();
+
+-- Only an approved edge can yield a candidate. The caller still intersects each with the
+-- owning permission service (in particular the independent memory and attachment readers).
+-- For a Saved object return only a validated write UUID suffix. No private folder or raw key
+-- crosses this boundary, and a noncanonical historical key is never a candidate.
+CREATE OR REPLACE FUNCTION app.shared_file_candidates(p_item uuid,p_after uuid,p_limit integer)
+RETURNS TABLE(item_id uuid,grant_id uuid,issuer_id uuid,role text,root text,source_id uuid,
+  generation integer,version integer,source_digest text,name text,media_type text,bytes bigint,
+  updated_at timestamptz,relative_folder text,write_id uuid,team_id uuid,channel_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+ WITH scope AS (
+   SELECT nullif(current_setting('app.organization_id',true),'')::uuid AS org,app.delg_user() AS viewer
+ )
+ SELECT i.id,g.id,g.owner_id,g.role,i.root,coalesce(i.saved_file_id,i.memory_file_id,i.attachment_id),
+   i.generation,i.version,i.source_digest,s.name,s.content_type,s.size_bytes,s.updated_at,i.relative_folder,
+   CASE WHEN s.object_key LIKE k.base||'-%' THEN right(s.object_key,36)::uuid END,g.team_id,g.channel_id
+ FROM scope v
+ JOIN app.file_share_edges e ON e.organization_id=v.org AND e.reader_id=v.viewer AND e.removed_at IS NULL
+ JOIN app.file_share_grants g ON g.organization_id=v.org AND g.id=e.grant_id AND g.revoked_at IS NULL
+ JOIN app.file_share_members r ON r.organization_id=v.org AND r.grant_id=g.id AND r.reader_id=v.viewer AND r.removed_at IS NULL
+ JOIN app.org_members o ON o.organization_id=v.org AND o.user_id=g.owner_id AND o.deactivated_at IS NULL
+ JOIN app.file_share_items i ON i.organization_id=v.org AND i.grant_id=g.id AND i.id=e.item_id AND i.retired_at IS NULL
+ LEFT JOIN app.saved_files s ON s.organization_id=v.org AND s.owner_user_id=g.owner_id AND s.id=i.saved_file_id
+ LEFT JOIN app.saved_file_provenance h ON h.organization_id=v.org AND h.owner_id=g.owner_id AND h.saved_file_id=s.id AND h.version=s.version
+ CROSS JOIN LATERAL (SELECT 'org/'||v.org||'/saved/'||g.owner_id||'/'||s.id||'/v'||s.version AS base) k
+ WHERE (p_item IS NULL OR i.id=p_item) AND (p_after IS NULL OR i.id>p_after)
+ AND (g.person_id=v.viewer OR (g.team_id IS NOT NULL AND EXISTS(
+      SELECT FROM app.unit_memberships um JOIN app.org_units u ON u.organization_id=v.org AND u.id=um.unit_id
+       WHERE um.organization_id=v.org AND um.unit_id=g.team_id AND um.user_id=v.viewer AND u.kind='team'))
+   OR (g.channel_id IS NOT NULL AND EXISTS(
+      SELECT FROM app.conversations c WHERE c.organization_id=v.org AND c.id=g.channel_id AND c.kind='channel' AND c.archived_at IS NULL
+        AND (c.visibility='public' OR EXISTS(SELECT FROM app.conversation_members cm WHERE cm.organization_id=v.org
+          AND cm.conversation_id=c.id AND cm.member_kind='user' AND cm.member_id=v.viewer)))))
+ AND (g.folder_id IS NULL OR EXISTS(SELECT FROM app.saved_folders f WHERE f.organization_id=v.org AND f.id=g.folder_id
+      AND f.owner_id=g.owner_id AND f.retired_at IS NULL AND f.id=ANY(i.ancestry) AND s.folder=f.path||i.relative_folder))
+ AND ((i.root='saved' AND s.version=i.version AND s.sha256=i.source_digest AND h.digest=s.sha256
+       AND ((h.trusted AND NOT h.inherited AND h.origin IN ('authored','edit','restore') AND h.author_id=g.owner_id AND h.editor_id=g.owner_id)
+          OR (h.origin='shared_edit' AND h.editor_id IS NOT NULL)
+          OR (g.role='viewer' AND s.version=1 AND h.origin='upload' AND h.inherited AND NOT h.trusted
+              AND h.author_id=g.owner_id AND h.source_digest=s.sha256 AND EXISTS(
+                 SELECT FROM app.attachments a JOIN app.messages m ON m.organization_id=v.org AND m.id=a.message_id
+                  AND m.conversation_id=a.conversation_id AND m.deleted_at IS NULL
+                  WHERE a.organization_id=v.org AND a.id=h.source_id AND a.sha256=s.sha256 AND a.uploader_id=g.owner_id
+                    AND a.deleted_at IS NULL AND a.status='ready')))
+       AND (s.object_key=k.base OR s.object_key ~ ('^'||k.base||'-[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'))
+       AND NOT EXISTS(SELECT FROM unnest(i.ancestry) AS a(id) WHERE NOT EXISTS(
+         SELECT FROM app.saved_folders f WHERE f.id=a.id AND f.organization_id=v.org AND f.owner_id=g.owner_id
+           AND f.retired_at IS NULL AND starts_with(s.folder,f.path))))
+   OR (i.root='memory' AND EXISTS (
+       SELECT FROM app.memory_files f WHERE f.organization_id=v.org AND f.id=i.memory_file_id AND f.scope_id=i.memory_scope_id
+       AND f.personal_owner_user_id IS NULL AND f.version=i.version AND f.deleted_at IS NULL AND NOT f.outside_content))
+   OR (i.root='attachment' AND EXISTS (
+       SELECT FROM app.attachments a JOIN app.messages m ON m.organization_id=v.org AND m.id=a.message_id AND m.conversation_id=a.conversation_id
+       WHERE a.organization_id=v.org AND a.id=i.attachment_id AND a.status='ready' AND a.deleted_at IS NULL AND m.deleted_at IS NULL
+       AND a.sha256=i.source_digest)))
+ ORDER BY i.id LIMIT least(101,greatest(0,coalesce(p_limit,0)))
+$fn$;
+REVOKE ALL ON FUNCTION app.shared_file_candidates(uuid,uuid,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.shared_file_candidates(uuid,uuid,integer) TO ocw_app;
+
+-- This is an internal coordinate for rechecking the original upload with Artifact.
+-- It is available only for a current projection, never for an arbitrary Saved ID.
+CREATE OR REPLACE FUNCTION app.shared_upload_parent(p_item uuid)
+RETURNS TABLE(parent_id uuid) LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT CASE WHEN h.origin='upload' THEN h.source_id END
+ FROM app.shared_file_candidates(p_item,NULL,1) c JOIN app.saved_file_provenance h
+   ON h.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+     AND h.owner_id=c.issuer_id AND h.saved_file_id=c.source_id AND h.version=c.version
+     AND h.digest=c.source_digest WHERE c.root='saved' AND c.item_id=p_item
+$fn$;
+REVOKE ALL ON FUNCTION app.shared_upload_parent(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.shared_upload_parent(uuid) TO ocw_app;
+
+-- Compare only after acquiring the ordinary owner quota lock and the current source,
+-- approved path and edit intent locks. A losing intent remains available for cleanup.
+REVOKE UPDATE ON app.file_share_edits FROM ocw_app;
+CREATE OR REPLACE FUNCTION app.commit_shared_edit(p_edit uuid,p_budget bigint,p_added integer,p_removed integer)
+RETURNS integer LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+  actor uuid:=app.delg_user(); edit app.file_share_edits; item app.file_share_items;
+  original app.saved_files; used bigint; new_key text; new_version integer;
+BEGIN
+  IF actor IS NULL OR p_budget IS NULL OR p_budget<1 OR p_added IS NULL OR p_removed IS NULL
+    OR p_added<0 OR p_removed<0 THEN RETURN NULL; END IF;
+  SELECT * INTO edit FROM app.file_share_edits WHERE organization_id=org AND id=p_edit AND editor_id=actor;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  PERFORM pg_advisory_xact_lock(hashtext('ocw:saved:'||edit.owner_id));
+  SELECT * INTO item FROM app.file_share_items WHERE organization_id=org AND id=edit.item_id AND owner_id=edit.owner_id AND root='saved';
+  IF NOT FOUND OR edit.bytes>1048576 OR edit.saved_file_id<>item.saved_file_id OR edit.expected_generation<>item.generation THEN RETURN NULL; END IF;
+  SELECT * INTO original FROM app.saved_files WHERE organization_id=org AND id=item.saved_file_id AND owner_user_id=edit.owner_id FOR UPDATE;
+  IF NOT FOUND OR original.version<>edit.expected_version OR original.size_bytes>1048576
+     OR original.name !~* '^.+[.](md|markdown|html|htm|json|js|mjs|cjs|jsx|ts|tsx|css|py|rb|go|rs|java|kt|sql|sh|yaml|yml|toml|xml|svg|txt|log|csv|tsv|ini|cfg|jsonl|ndjson|geojson)$' THEN RETURN NULL; END IF;
+  PERFORM 1 FROM app.file_share_grants WHERE organization_id=org AND id=item.grant_id FOR UPDATE;
+  PERFORM 1 FROM app.file_share_items WHERE organization_id=org AND id=item.id FOR UPDATE;
+  PERFORM 1 FROM app.file_share_edges WHERE organization_id=org AND item_id=item.id AND reader_id=actor FOR UPDATE;
+  SELECT * INTO edit FROM app.file_share_edits WHERE organization_id=org AND id=p_edit AND editor_id=actor FOR UPDATE;
+  IF NOT FOUND OR edit.committed_at IS NOT NULL OR edit.deleted_at IS NOT NULL OR edit.expires_at<=clock_timestamp()
+     OR NOT EXISTS(SELECT FROM app.shared_file_candidates(item.id,NULL,1) c WHERE c.role='editor'
+                     AND c.version=original.version AND c.generation=item.generation AND c.issuer_id=edit.owner_id)
+     THEN RETURN NULL; END IF;
+  SELECT (SELECT coalesce(sum(size_bytes),0) FROM app.saved_files WHERE organization_id=org AND owner_user_id=edit.owner_id)
+       + (SELECT coalesce(sum(bytes),0) FROM app.saved_file_revisions WHERE organization_id=org AND owner_user_id=edit.owner_id)
+    INTO used;
+  -- Retain the exact previous version and never evict anyone else's history as an editor.
+  IF used+edit.bytes>least(p_budget,1073741824) THEN RETURN NULL; END IF;
+  new_version:=original.version+1;
+  new_key:='org/'||org||'/saved/'||edit.owner_id||'/'||original.id||'/v'||new_version||'-'||edit.id;
+  INSERT INTO app.saved_file_revisions(organization_id,saved_file_id,owner_user_id,version,object_key,bytes,sha256,created_at,added,removed)
+    VALUES(org,original.id,edit.owner_id,original.version,original.object_key,original.size_bytes,original.sha256,original.updated_at,p_added,p_removed);
+  UPDATE app.file_share_edits SET committed_at=clock_timestamp() WHERE organization_id=org AND id=edit.id;
+  PERFORM set_config('app.share_edit_id',edit.id::text,true);
+  UPDATE app.saved_files SET version=new_version,sha256=edit.digest,size_bytes=edit.bytes,object_key=new_key,updated_at=clock_timestamp()
+    WHERE organization_id=org AND id=original.id AND version=original.version;
+  IF NOT FOUND THEN RAISE EXCEPTION 'stale_projection'; END IF;
+  PERFORM set_config('app.share_edit_id','',true);
+  INSERT INTO app.saved_file_provenance(organization_id,saved_file_id,owner_id,author_id,editor_id,version,revision,digest,origin,
+                                         source_id,source_revision,source_digest,inherited,trusted)
+    SELECT org,original.id,edit.owner_id,h.author_id,actor,new_version,h.revision+1,edit.digest,'shared_edit',
+           original.id,original.version,original.sha256,true,false FROM app.saved_file_provenance h
+     WHERE h.organization_id=org AND h.saved_file_id=original.id AND h.version=original.version;
+  IF NOT FOUND THEN RAISE EXCEPTION 'missing_file_provenance'; END IF;
+  RETURN new_version;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.commit_shared_edit(uuid,bigint,integer,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.commit_shared_edit(uuid,bigint,integer,integer) TO ocw_app;
+
+-- Pre-tenant exchange returns opaque routing identifiers only. A digest cannot be exchanged by
+-- an authenticated member connection or in a guessed tenant. The second decision checks the set.
+CREATE OR REPLACE FUNCTION app.lookup_public_file(p_digest text)
+RETURNS TABLE(organization_id uuid,link_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+ SELECT l.organization_id,l.id
+ FROM app.public_file_links l
+ JOIN app.public_file_policies p ON p.organization_id=l.organization_id AND p.enabled AND p.revision=l.policy_revision
+ JOIN app.org_members m ON m.organization_id=l.organization_id AND m.user_id=l.owner_id AND m.deactivated_at IS NULL
+ WHERE nullif(current_setting('app.organization_id',true),'') IS NULL AND nullif(current_setting('app.user_id',true),'') IS NULL
+   AND p_digest ~ '^[0-9a-f]{64}$' AND l.token_digest=p_digest AND l.revoked_at IS NULL AND l.expires_at>statement_timestamp()
+ LIMIT 1
+$fn$;
+REVOKE ALL ON FUNCTION app.lookup_public_file(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.lookup_public_file(text) TO ocw_app;
+
+DROP POLICY IF EXISTS share_edit_intent ON app.file_share_edits;
+CREATE POLICY share_edit_intent ON app.file_share_edits AS RESTRICTIVE FOR INSERT TO ocw_app
+ WITH CHECK (committed_at IS NULL AND deleted_at IS NULL AND bytes<=1048576 AND EXISTS(
+   SELECT FROM app.shared_file_candidates(file_share_edits.item_id,NULL,1) c WHERE c.role='editor' AND c.root='saved'
+     AND c.version=file_share_edits.expected_version AND c.issuer_id=file_share_edits.owner_id
+     AND c.source_id=file_share_edits.saved_file_id AND c.generation=file_share_edits.expected_generation));
+
+-- PostgreSQL runs BEFORE triggers ahead of WITH CHECK. As for folder revisions, leave
+-- a foreign INSERT to tenant_isolation when RLS is active. Domain errors must not
+-- disclose a resource or session state outside the caller's organization.
+-- A pairing request conveys no permissions. Only a current human controller can bind it
+-- to a live authority projection. A terminal row can never be changed into a fresh request.
+CREATE OR REPLACE FUNCTION app.guard_delegated_mandate()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE actor uuid:=app.delg_user(); session text:=app.delg_live_session(); instant timestamptz:=clock_timestamp();
+BEGIN
+  IF TG_OP='INSERT' AND current_user='ocw_app' AND row_security_active(TG_RELID)
+     AND NEW.organization_id IS DISTINCT FROM nullif(current_setting('app.organization_id',true),'')::uuid
+  THEN RETURN NEW; END IF;
+  IF TG_OP='INSERT' THEN
+    IF NEW.status<>'requested' OR NEW.revision<>1 OR NEW.expires_at<=instant OR NEW.created_at>instant
+       OR NOT EXISTS (SELECT FROM app.agents b WHERE b.organization_id=NEW.organization_id AND b.id=NEW.agent_id
+         AND b.owner_user_id=NEW.requester_id AND b.scope='personal' AND b.status='ready' AND b.deleted_at IS NULL)
+       OR (current_user='ocw_app' AND (actor IS DISTINCT FROM NEW.requester_id OR session IS DISTINCT FROM NEW.session_id)) THEN
+      RAISE EXCEPTION 'invalid_delegation_request';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF OLD.ended_at IS NOT NULL OR NEW.revision<>OLD.revision+1
+     OR to_jsonb(NEW)-ARRAY['revision','status','confirmed_at','confirmed_by','authority_digest','policy_revision','ended_at']
+     <> to_jsonb(OLD)-ARRAY['revision','status','confirmed_at','confirmed_by','authority_digest','policy_revision','ended_at'] THEN
+    RAISE EXCEPTION 'immutable_delegation';
+  END IF;
+  IF NEW.status='active' THEN
+    IF OLD.status<>'requested' OR actor IS DISTINCT FROM NEW.confirmed_by OR session IS NULL
+       OR NOT app.delg_controller('rule.manage') OR OLD.expires_at<=instant OR NEW.policy_revision<OLD.policy_revision
+       OR NOT EXISTS (SELECT FROM app.agents b JOIN app.org_members m ON m.organization_id=b.organization_id AND m.user_id=b.owner_user_id
+          WHERE b.organization_id=NEW.organization_id AND b.id=NEW.agent_id AND b.scope='personal' AND b.status='ready'
+            AND b.owner_user_id=NEW.requester_id AND b.deleted_at IS NULL AND m.deactivated_at IS NULL) THEN
+      RAISE EXCEPTION 'invalid_delegation_controller';
+    END IF;
+    NEW.confirmed_at:=instant;
+  ELSE
+    IF NEW.status NOT IN ('revoked','expired','declined')
+       OR (NEW.status='expired' AND OLD.expires_at>instant)
+       OR (NEW.status='declined' AND (OLD.status<>'requested' OR NOT app.delg_controller('rule.manage')))
+       OR (current_user='ocw_app' AND (session IS NULL OR
+          (actor IS DISTINCT FROM NEW.requester_id AND NOT app.delg_controller('rule.manage'))))
+       OR (NEW.confirmed_at,NEW.confirmed_by,NEW.authority_digest,NEW.policy_revision)
+          IS DISTINCT FROM (OLD.confirmed_at,OLD.confirmed_by,OLD.authority_digest,OLD.policy_revision) THEN
+      RAISE EXCEPTION 'invalid_delegation_end';
+    END IF;
+    NEW.ended_at:=instant;
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.guard_delegated_mandate() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER guard_delegated_mandate BEFORE INSERT OR UPDATE ON app.delegated_mandates
+  FOR EACH ROW EXECUTE FUNCTION app.guard_delegated_mandate();
+
+-- No caller can directly assert a reviewer, an execution, a release or an activation.
+-- Writes to these rows use only the relevant restricted transition. Read policies still apply.
+REVOKE INSERT, UPDATE ON app.adaptive_predictions,app.adaptive_decisions,app.adaptive_effects,
+  app.adaptive_holds,app.adaptive_releases,app.adaptive_activations,app.adaptive_claims FROM ocw_app;
+REVOKE UPDATE ON app.adaptive_families,app.adaptive_reviews FROM ocw_app;
+
+CREATE OR REPLACE FUNCTION app.guard_adaptive_consent()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE actor uuid:=app.delg_user(); session text:=app.delg_live_session(); instant timestamptz:=clock_timestamp();
+BEGIN
+  IF TG_OP='INSERT' AND current_user='ocw_app' AND row_security_active(TG_RELID)
+     AND NEW.organization_id IS DISTINCT FROM nullif(current_setting('app.organization_id',true),'')::uuid
+  THEN RETURN NEW; END IF;
+  IF TG_OP='INSERT' THEN
+    IF current_user='ocw_app' AND (NOT app.delg_controller('tool_approval.manage') OR session IS NULL
+       OR actor IS DISTINCT FROM NEW.enrolled_by OR NEW.enrolled_at IS NOT NULL OR NEW.ended_at IS NOT NULL
+       OR NEW.suspended_at IS NOT NULL OR NEW.revision<>1 OR NEW.created_at IS DISTINCT FROM transaction_timestamp()
+       OR NOT EXISTS (SELECT FROM app.agents b JOIN app.org_members m ON m.organization_id=b.organization_id AND m.user_id=b.owner_user_id
+         WHERE b.organization_id=NEW.organization_id AND b.id=NEW.agent_id AND b.scope='personal' AND b.status='ready'
+           AND b.owner_user_id=NEW.requester_id AND b.deleted_at IS NULL AND m.deactivated_at IS NULL)) THEN
+      RAISE EXCEPTION 'invalid_enrollment';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF OLD.ended_at IS NOT NULL OR NEW.revision<>OLD.revision+1
+    OR to_jsonb(NEW)-ARRAY['revision','owner_session_id','enrolled_at','suspended_at','ended_at']
+    <> to_jsonb(OLD)-ARRAY['revision','owner_session_id','enrolled_at','suspended_at','ended_at'] THEN
+    RAISE EXCEPTION 'immutable_enrollment';
+  END IF;
+  IF NEW.enrolled_at IS DISTINCT FROM OLD.enrolled_at OR NEW.owner_session_id IS DISTINCT FROM OLD.owner_session_id THEN
+    IF OLD.enrolled_at IS NOT NULL OR NEW.suspended_at IS NOT NULL OR OLD.suspended_at IS NOT NULL
+       OR NEW.ended_at IS NOT NULL OR session IS NULL OR actor IS DISTINCT FROM OLD.requester_id
+       OR session IS DISTINCT FROM NEW.owner_session_id
+       OR NOT EXISTS (SELECT FROM app.adaptive_reviewers v WHERE v.organization_id=NEW.organization_id AND v.rule_id=NEW.id) THEN
+      RAISE EXCEPTION 'invalid_consent';
+    END IF;
+    NEW.enrolled_at:=instant;
+  ELSE
+    IF current_user='ocw_app' AND (session IS NULL OR
+      (actor IS DISTINCT FROM OLD.requester_id AND NOT app.delg_controller('tool_approval.manage'))) THEN
+      RAISE EXCEPTION 'invalid_enrollment_actor';
+    END IF;
+    IF NEW.ended_at IS NOT NULL AND NEW.suspended_at IS NOT DISTINCT FROM OLD.suspended_at THEN
+      NEW.ended_at:=instant;
+    ELSIF NEW.suspended_at IS NOT NULL AND OLD.suspended_at IS NULL AND NEW.ended_at IS NULL THEN
+      NEW.suspended_at:=instant;
+    ELSE RAISE EXCEPTION 'invalid_enrollment_transition'; END IF;
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.guard_adaptive_consent() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER guard_adaptive_consent BEFORE INSERT OR UPDATE ON app.adaptive_rules
+  FOR EACH ROW EXECUTE FUNCTION app.guard_adaptive_consent();
+
+CREATE OR REPLACE FUNCTION app.guard_adaptive_reviewer()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF TG_OP='INSERT' AND current_user='ocw_app' AND row_security_active(TG_RELID)
+     AND NEW.organization_id IS DISTINCT FROM nullif(current_setting('app.organization_id',true),'')::uuid
+  THEN RETURN NEW; END IF;
+  IF current_user='ocw_app' AND (app.delg_live_session() IS NULL OR NOT app.delg_controller('tool_approval.manage')
+    OR NOT EXISTS (
+      SELECT FROM app.adaptive_rules r JOIN app.org_members m ON m.organization_id=r.organization_id AND m.user_id=NEW.reviewer_id
+       WHERE r.organization_id=NEW.organization_id AND r.id=NEW.rule_id AND r.enrolled_by=app.delg_user()
+       AND r.enrolled_at IS NULL AND r.ended_at IS NULL AND r.suspended_at IS NULL AND r.requester_id<>NEW.reviewer_id
+       AND m.deactivated_at IS NULL AND r.xmin=pg_current_xact_id()::xid FOR UPDATE OF r
+    )) THEN RAISE EXCEPTION 'invalid_reviewer'; END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.guard_adaptive_reviewer() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER guard_adaptive_reviewer BEFORE INSERT ON app.adaptive_reviewers
+  FOR EACH ROW EXECUTE FUNCTION app.guard_adaptive_reviewer();
+
+-- The same predicates apply to owners and to writes originating in a scoped function.
+-- A release, expiry or ambiguous outcome never turns a spent identity into an unused one.
+CREATE OR REPLACE FUNCTION app.guard_delg_once()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE instant timestamptz:=clock_timestamp();
+BEGIN
+  IF to_jsonb(NEW)-TG_ARGV<>to_jsonb(OLD)-TG_ARGV THEN RAISE EXCEPTION 'immutable_binding'; END IF;
+  CASE TG_TABLE_NAME
+    WHEN 'delegated_targets' THEN
+      IF OLD.released_at IS NOT NULL OR NEW.released_at IS NULL THEN RAISE EXCEPTION 'spent_target'; END IF;
+      NEW.released_at:=instant;
+    WHEN 'delegated_actions' THEN
+      IF OLD.settled_at IS NOT NULL OR NEW.result IS NULL OR (NEW.result='expired' AND OLD.expires_at>instant) THEN
+        RAISE EXCEPTION 'spent_action';
+      END IF;
+      IF NEW.result='applied' AND NOT EXISTS(
+        SELECT FROM app.approval_requests a JOIN app.delegated_mandates m ON m.organization_id=a.organization_id AND m.id=OLD.mandate_id
+        WHERE a.organization_id=OLD.organization_id AND a.id=OLD.approval_id AND a.kind='agent.delegate_change'
+          AND a.mode='server_apply' AND a.status='approved' AND a.consumed_at IS NOT NULL AND a.decided_by=NEW.decided_by
+          AND a.requested_for_user_id=OLD.requester_id AND a.requested_by_agent_id=OLD.agent_id
+          AND a.expires_at>instant AND m.revision=OLD.mandate_revision AND m.status='active' AND m.expires_at>instant
+      ) THEN RAISE EXCEPTION 'missing_decision'; END IF;
+      NEW.settled_at:=instant;
+    WHEN 'adaptive_families' THEN
+      IF NEW.epoch<>OLD.epoch+1 THEN RAISE EXCEPTION 'invalid_epoch'; END IF;
+    WHEN 'adaptive_activations' THEN
+      IF NEW.ended_at IS NULL OR OLD.ended_at IS NOT NULL THEN RAISE EXCEPTION 'spent_activation'; END IF;
+      NEW.ended_at:=instant;
+    WHEN 'adaptive_reviews' THEN
+      IF NEW.consumed_at IS NULL OR OLD.consumed_at IS NOT NULL OR OLD.expires_at<=instant
+         OR OLD.session_id IS DISTINCT FROM app.delg_live_session() OR OLD.admin_id IS DISTINCT FROM app.delg_user()
+         OR NOT app.delg_controller('tool_approval.manage') OR NOT EXISTS(
+          SELECT FROM app.adaptive_rules r JOIN app.adaptive_families f ON f.organization_id=r.organization_id AND f.id=r.family_id
+          WHERE r.id=OLD.rule_id AND r.organization_id=OLD.organization_id AND r.revision=OLD.revision AND f.epoch=OLD.epoch
+            AND r.ended_at IS NULL AND r.enrolled_at IS NOT NULL AND r.suspended_at IS NULL
+         ) THEN RAISE EXCEPTION 'expired_review'; END IF;
+      NEW.consumed_at:=instant;
+    WHEN 'adaptive_claims' THEN
+      IF OLD.settled_at IS NOT NULL THEN RAISE EXCEPTION 'spent_claim'; END IF;
+      IF OLD.started_at IS NULL AND NEW.started_at IS NOT NULL THEN
+        IF NEW.result IS NOT NULL OR NEW.settled_at IS NOT NULL OR instant>=OLD.expires_at OR NOT EXISTS(
+          SELECT FROM app.adaptive_families f JOIN app.adaptive_activations a ON a.organization_id=f.organization_id AND a.family_id=f.id
+          JOIN app.adaptive_rules r ON r.organization_id=a.organization_id AND r.id=a.rule_id
+           WHERE a.id=OLD.activation_id AND a.organization_id=OLD.organization_id AND a.epoch=OLD.epoch AND f.epoch=OLD.epoch
+             AND a.ended_at IS NULL AND a.expires_at>instant AND r.ended_at IS NULL AND r.suspended_at IS NULL AND r.enrolled_at IS NOT NULL
+        ) THEN RAISE EXCEPTION 'invalid_claim'; END IF;
+        NEW.started_at:=instant;
+      ELSE
+        IF NEW.started_at IS DISTINCT FROM OLD.started_at OR NEW.result IS NULL
+           OR (NEW.result='timeout' AND instant<OLD.expires_at)
+           OR (NEW.result='succeeded' AND (OLD.started_at IS NULL OR instant>=OLD.expires_at)) THEN
+          RAISE EXCEPTION 'invalid_result';
+        END IF;
+        NEW.settled_at:=instant;
+      END IF;
+    ELSE RAISE EXCEPTION 'unknown_transition';
+  END CASE;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.guard_delg_once() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER delg_once BEFORE UPDATE ON app.delegated_targets
+  FOR EACH ROW EXECUTE FUNCTION app.guard_delg_once('released_at');
+CREATE OR REPLACE TRIGGER delg_once BEFORE UPDATE ON app.delegated_actions
+  FOR EACH ROW EXECUTE FUNCTION app.guard_delg_once('settled_at','result','decided_by');
+CREATE OR REPLACE TRIGGER delg_once BEFORE UPDATE ON app.adaptive_families
+  FOR EACH ROW EXECUTE FUNCTION app.guard_delg_once('epoch');
+CREATE OR REPLACE TRIGGER delg_once BEFORE UPDATE ON app.adaptive_activations
+  FOR EACH ROW EXECUTE FUNCTION app.guard_delg_once('ended_at');
+CREATE OR REPLACE TRIGGER delg_once BEFORE UPDATE ON app.adaptive_reviews
+  FOR EACH ROW EXECUTE FUNCTION app.guard_delg_once('consumed_at');
+CREATE OR REPLACE TRIGGER delg_once BEFORE UPDATE ON app.adaptive_claims
+  FOR EACH ROW EXECUTE FUNCTION app.guard_delg_once('started_at','settled_at','result');
+
+-- Personal export worker. Client transactions never acquire a worker lease. Discovery is
+-- deliberately pre-tenant and returns only bounded tenant/job pairs. Every other step must
+-- match a non-null tenant. No parameter selects an owner or supplies an object key.
+CREATE OR REPLACE FUNCTION app.delg_worker_org()
+RETURNS uuid LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT nullif(current_setting('app.organization_id',true),'')::uuid
+  WHERE nullif(current_setting('app.user_id',true),'') IS NULL AND nullif(current_setting('app.session_id',true),'') IS NULL
+$fn$;
+REVOKE ALL ON FUNCTION app.delg_worker_org() FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION app.delg_due_exports()
+RETURNS TABLE(organization_id uuid,export_id uuid) LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT w.org,w.job FROM (
+    SELECT e.organization_id org,e.id job,
+      CASE e.status WHEN 'queued' THEN e.created_at WHEN 'ready' THEN e.expires_at ELSE e.deadline_at END due
+    FROM app.personal_exports e WHERE e.retired_at IS NULL AND
+      (e.status='queued' OR (e.status='preparing' AND e.deadline_at<=statement_timestamp())
+       OR (e.status='ready' AND e.expires_at<=statement_timestamp()))
+    UNION ALL
+    SELECT a.organization_id,a.export_id,a.lease_until FROM app.personal_export_attempts a
+      WHERE a.finished_at IS NULL AND a.lease_until<=statement_timestamp()
+    UNION ALL
+    SELECT p.organization_id,p.export_id,t.retry_at FROM app.personal_export_tombstones t JOIN app.personal_export_parts p
+      ON p.organization_id=t.organization_id AND p.id=t.part_id WHERE t.absent_at IS NULL AND t.retry_at<=statement_timestamp()
+  ) w
+  WHERE nullif(current_setting('app.organization_id',true),'') IS NULL
+    AND nullif(current_setting('app.user_id',true),'') IS NULL AND nullif(current_setting('app.session_id',true),'') IS NULL
+  GROUP BY w.org,w.job ORDER BY min(w.due),w.org,w.job LIMIT 100
+$fn$;
+REVOKE ALL ON FUNCTION app.delg_due_exports() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.delg_due_exports() TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.delg_claim_export(p_job uuid,p_generation uuid)
+RETURNS TABLE(owner_id uuid,attempt_id uuid,lease_id uuid,lease_until timestamptz)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=app.delg_worker_org(); job app.personal_exports; instant timestamptz; n integer;
+BEGIN
+  SELECT * INTO job FROM app.personal_exports e WHERE e.organization_id=org AND e.id=p_job AND e.generation_id=p_generation
+    AND e.status='queued' AND e.retired_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN; END IF;
+  instant:=clock_timestamp();
+  IF job.deadline_at<=instant OR NOT EXISTS (SELECT FROM app.org_members m WHERE m.organization_id=org
+      AND m.user_id=job.owner_id AND m.deactivated_at IS NULL)
+    OR EXISTS (SELECT FROM app.personal_export_attempts a WHERE a.organization_id=org AND a.export_id=job.id
+      AND (a.finished_at IS NULL OR a.result<>'superseded'))
+    OR job.included<>(SELECT count(*) FROM app.personal_export_items i WHERE i.organization_id=org AND i.export_id=job.id
+      AND i.generation_id=p_generation) THEN RETURN; END IF;
+  SELECT count(*)+1 INTO n FROM app.personal_export_attempts a WHERE a.organization_id=org AND a.export_id=job.id;
+  IF n>3 THEN RETURN; END IF;
+  UPDATE app.personal_exports e SET status='preparing',completed=0 WHERE e.organization_id=org AND e.id=p_job;
+  owner_id:=job.owner_id;
+  INSERT INTO app.personal_export_attempts AS a (organization_id,export_id,generation_id,attempt_no,lease_id,created_at,heartbeat_at,lease_until)
+    VALUES(org,p_job,p_generation,n,gen_random_uuid(),instant,instant,least(job.deadline_at,instant+interval '2 minutes'))
+    RETURNING a.id,a.lease_id,a.lease_until INTO attempt_id,lease_id,lease_until;
+  RETURN NEXT;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.delg_claim_export(uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.delg_claim_export(uuid,uuid) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.delg_export_owner(p_job uuid,p_generation uuid,p_attempt uuid,p_lease uuid,p_renew boolean)
+RETURNS uuid LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=app.delg_worker_org(); job app.personal_exports; instant timestamptz;
+BEGIN
+  SELECT * INTO job FROM app.personal_exports e WHERE e.organization_id=org AND e.id=p_job AND e.generation_id=p_generation
+    AND e.status='preparing' AND e.retired_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  instant:=clock_timestamp();
+  IF job.deadline_at<=instant OR NOT EXISTS (SELECT FROM app.org_members m WHERE m.organization_id=org
+      AND m.user_id=job.owner_id AND m.deactivated_at IS NULL) THEN RETURN NULL; END IF;
+  PERFORM FROM app.personal_export_attempts a WHERE a.organization_id=org AND a.export_id=p_job AND a.generation_id=p_generation
+    AND a.id=p_attempt AND a.lease_id=p_lease AND a.lease_until>instant AND a.finished_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  IF p_renew THEN
+    UPDATE app.personal_export_attempts SET lease_until=least(job.deadline_at,instant+interval '2 minutes'),heartbeat_at=instant
+      WHERE organization_id=org AND id=p_attempt;
+  END IF;
+  RETURN job.owner_id;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.delg_export_owner(uuid,uuid,uuid,uuid,boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.delg_export_owner(uuid,uuid,uuid,uuid,boolean) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.delg_export_cleanup(p_job uuid)
+RETURNS TABLE(part_id uuid,attempt_id uuid,generation_id uuid,part_no integer,verify_after timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT p.id,p.attempt_id,p.generation_id,p.part_no,t.verify_after
+  FROM app.personal_export_tombstones t JOIN app.personal_export_parts p
+    ON p.organization_id=t.organization_id AND p.id=t.part_id AND p.attempt_id=t.attempt_id AND p.generation_id=t.generation_id
+  JOIN app.personal_export_attempts a ON a.organization_id=p.organization_id AND a.id=p.attempt_id AND a.export_id=p_job
+  JOIN app.personal_exports e ON e.organization_id=p.organization_id AND e.id=p.export_id AND e.generation_id=p.generation_id
+  WHERE t.organization_id=app.delg_worker_org() AND p.export_id=p_job AND t.absent_at IS NULL
+    AND t.retry_at<=statement_timestamp() AND a.finished_at IS NOT NULL AND (e.retired_at IS NOT NULL OR a.result<>'published')
+  ORDER BY t.retry_at,t.id LIMIT 100
+$fn$;
+REVOKE ALL ON FUNCTION app.delg_export_cleanup(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.delg_export_cleanup(uuid) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.guard_personal_export()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $fn$
+BEGIN
+  IF TG_OP='INSERT' AND current_user='ocw_app' AND row_security_active(TG_RELID)
+     AND NEW.organization_id IS DISTINCT FROM nullif(current_setting('app.organization_id',true),'')::uuid
+  THEN RETURN NEW; END IF;
+  IF TG_OP='INSERT' THEN
+    IF current_user='ocw_app' AND
+       (NEW.status<>'queued' OR NEW.session_id IS DISTINCT FROM app.delg_live_session()
+        OR NEW.owner_id IS DISTINCT FROM app.delg_user() OR NEW.created_at IS DISTINCT FROM transaction_timestamp()
+        OR NEW.deadline_at<=clock_timestamp() OR NEW.completed<>0) THEN RAISE EXCEPTION 'invalid_export_request'; END IF;
+    RETURN NEW;
+  END IF;
+  IF OLD.retired_at IS NOT NULL OR to_jsonb(OLD)-ARRAY['status','reason','retired_at','completed','published_attempt_id','ready_at','expires_at','bytes','archive_digest']
+    <> to_jsonb(NEW)-ARRAY['status','reason','retired_at','completed','published_attempt_id','ready_at','expires_at','bytes','archive_digest'] THEN
+    RAISE EXCEPTION 'immutable_export';
+  END IF;
+  IF current_user='ocw_app' AND (
+    app.delg_live_session() IS NULL OR OLD.owner_id IS DISTINCT FROM app.delg_user()
+    OR NEW.status NOT IN ('cancelled','changed','expired')
+    OR NEW.reason IS DISTINCT FROM NEW.status
+    OR (NEW.status='expired' AND coalesce(OLD.expires_at,OLD.deadline_at)>clock_timestamp())
+    OR (OLD.completed,OLD.ready_at,OLD.expires_at,OLD.archive_digest,OLD.bytes,OLD.published_attempt_id) IS DISTINCT FROM
+       (NEW.completed,NEW.ready_at,NEW.expires_at,NEW.archive_digest,NEW.bytes,NEW.published_attempt_id)
+  ) THEN RAISE EXCEPTION 'invalid_export_change'; END IF;
+  IF NEW.retired_at IS NOT NULL THEN NEW.retired_at:=clock_timestamp(); END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.guard_personal_export() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER guard_personal_export BEFORE INSERT OR UPDATE ON app.personal_exports
+  FOR EACH ROW EXECUTE FUNCTION app.guard_personal_export();
+
+CREATE OR REPLACE FUNCTION app.guard_export_inventory()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $fn$
+BEGIN
+  IF TG_OP='INSERT' AND current_user='ocw_app' AND row_security_active(TG_RELID)
+     AND NEW.organization_id IS DISTINCT FROM nullif(current_setting('app.organization_id',true),'')::uuid
+  THEN RETURN NEW; END IF;
+  IF current_user='ocw_app' AND NOT EXISTS(
+    SELECT FROM app.personal_exports e WHERE e.organization_id=NEW.organization_id AND e.id=NEW.export_id
+      AND e.owner_id=app.delg_user() AND e.session_id=app.delg_live_session() AND e.generation_id=NEW.generation_id
+      AND e.status='queued' AND e.retired_at IS NULL AND e.xmin=pg_current_xact_id()::xid AND NEW.ordinal<=e.included
+  ) THEN RAISE EXCEPTION 'immutable_export_inventory'; END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.guard_export_inventory() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER guard_export_inventory BEFORE INSERT ON app.personal_export_items
+  FOR EACH ROW EXECUTE FUNCTION app.guard_export_inventory();
+
+-- Retiring an export fences retrieval first. Register even intents with no PUT acknowledgement.
+-- The second absence check must outlive the final possible writer and its network deadline.
+CREATE OR REPLACE FUNCTION app.retire_export_parts(p_org uuid,p_attempt uuid)
+RETURNS void LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  INSERT INTO app.personal_export_tombstones(organization_id,part_id,attempt_id,generation_id,verify_after,retry_at)
+    SELECT p.organization_id,p.id,p.attempt_id,p.generation_id,
+           greatest(clock_timestamp(),greatest(a.lease_until,p.write_until)+interval '2 minutes'),clock_timestamp()
+    FROM app.personal_export_parts p JOIN app.personal_export_attempts a ON a.organization_id=p.organization_id AND a.id=p.attempt_id
+    JOIN app.personal_exports e ON e.organization_id=a.organization_id AND e.id=a.export_id
+    WHERE p.organization_id=p_org AND p.attempt_id=p_attempt AND a.finished_at IS NOT NULL
+      AND (a.result<>'published' OR e.retired_at IS NOT NULL)
+    ON CONFLICT (organization_id,part_id) DO NOTHING
+$fn$;
+REVOKE ALL ON FUNCTION app.retire_export_parts(uuid,uuid) FROM PUBLIC;
+CREATE OR REPLACE FUNCTION app.fence_retired_export()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE attempt uuid;
+BEGIN
+  UPDATE app.personal_export_receipts SET revoked_at=NEW.retired_at
+    WHERE organization_id=NEW.organization_id AND export_id=NEW.id AND revoked_at IS NULL AND finished_at IS NULL;
+  UPDATE app.personal_export_attempts SET finished_at=NEW.retired_at,
+    result=CASE NEW.status WHEN 'changed' THEN 'changed' WHEN 'cancelled' THEN 'cancelled' ELSE 'failed' END
+    WHERE organization_id=NEW.organization_id AND export_id=NEW.id AND finished_at IS NULL;
+  FOR attempt IN SELECT id FROM app.personal_export_attempts WHERE organization_id=NEW.organization_id AND export_id=NEW.id LOOP
+    PERFORM app.retire_export_parts(NEW.organization_id,attempt);
+  END LOOP;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.fence_retired_export() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER fence_retired_export AFTER UPDATE OF retired_at ON app.personal_exports
+  FOR EACH ROW WHEN (OLD.retired_at IS NULL AND NEW.retired_at IS NOT NULL) EXECUTE FUNCTION app.fence_retired_export();
+
+-- A disabled principal cannot be made current again by changing an ID back. Persist
+-- revocation on the original rows in the same transaction as the membership change.
+CREATE OR REPLACE FUNCTION app.retire_mandate_actions()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+BEGIN
+  UPDATE app.delegated_actions SET result=CASE WHEN NEW.status='expired' THEN 'expired' ELSE 'revoked' END,
+    settled_at=clock_timestamp() WHERE organization_id=NEW.organization_id AND mandate_id=NEW.id AND result IS NULL;
+  UPDATE app.delegated_targets SET released_at=clock_timestamp()
+    WHERE organization_id=NEW.organization_id AND mandate_id=NEW.id AND released_at IS NULL;
+  RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.retire_mandate_actions() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER retire_mandate_actions AFTER UPDATE ON app.delegated_mandates
+  FOR EACH ROW WHEN (OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL) EXECUTE FUNCTION app.retire_mandate_actions();
+
+-- Call only from an owning trigger. A controller or reviewer is an independent source
+-- of authority even when no other principal changed. Dispatched work stays observable.
+CREATE OR REPLACE FUNCTION app.fence_delg_authority(p_org uuid,p_user uuid,p_bot uuid,p_unit uuid,p_install uuid,p_end_requests boolean)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE changed timestamptz:=clock_timestamp(); r record; generation int;
+BEGIN
+  UPDATE app.delegated_mandates m SET status='revoked',revision=revision+1,ended_at=changed WHERE m.organization_id=p_org
+    AND (m.status='active' OR (p_end_requests AND m.status='requested'))
+    AND (p_user IN (m.requester_id,m.confirmed_by) OR p_bot IN (m.agent_id,m.target_id) OR (p_user IS NULL AND p_unit=m.unit_id))
+    AND (p_unit IS NULL OR m.unit_id=p_unit);
+  FOR r IN SELECT d.id,d.family_id,d.enrolled_at,d.revision FROM app.adaptive_rules d
+    WHERE d.organization_id=p_org AND d.suspended_at IS NULL AND d.ended_at IS NULL AND (
+      p_user IN (d.requester_id,d.enrolled_by) OR p_bot=d.agent_id OR p_install=d.installation_id
+      OR EXISTS(SELECT FROM app.adaptive_reviewers v WHERE v.organization_id=p_org AND v.rule_id=d.id AND v.reviewer_id=p_user)
+      OR EXISTS(SELECT FROM app.adaptive_activations a WHERE a.organization_id=p_org AND a.rule_id=d.id AND a.approved_by=p_user AND a.ended_at IS NULL)
+    ) ORDER BY d.family_id
+  LOOP
+    UPDATE app.adaptive_families SET epoch=epoch+1 WHERE organization_id=p_org AND id=r.family_id RETURNING epoch INTO generation;
+    UPDATE app.adaptive_rules SET suspended_at=changed,revision=revision+1
+      WHERE organization_id=p_org AND id=r.id AND suspended_at IS NULL AND ended_at IS NULL;
+    IF NOT FOUND THEN CONTINUE; END IF;
+    UPDATE app.adaptive_activations SET ended_at=changed WHERE organization_id=p_org AND family_id=r.family_id AND ended_at IS NULL;
+    UPDATE app.adaptive_claims SET result='revoked',settled_at=changed
+      WHERE organization_id=p_org AND family_id=r.family_id AND started_at IS NULL AND settled_at IS NULL;
+    IF r.enrolled_at IS NOT NULL THEN
+      INSERT INTO app.adaptive_holds (organization_id,family_id,epoch,reason,source_digest,releasable)
+        VALUES(p_org,r.family_id,generation,'changed',encode(sha256(convert_to('authority:'||r.id::text||':'||r.revision,'UTF8')),'hex'),true)
+        ON CONFLICT (organization_id,family_id,source_digest) DO NOTHING;
+    END IF;
+  END LOOP;
+  UPDATE app.transfer_receipts SET cancelled_at=changed WHERE organization_id=p_org
+    AND (p_user IN (owner_id,recipient_id) OR p_bot=target_agent_id) AND cancelled_at IS NULL AND consumed_at IS NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.fence_delg_authority(uuid,uuid,uuid,uuid,uuid,boolean) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION app.fence_changed_identity()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=OLD.organization_id;
+BEGIN
+  IF TG_TABLE_NAME='org_members' THEN
+    PERFORM app.fence_delg_authority(org,OLD.user_id,NULL,NULL,NULL,true);
+    UPDATE app.personal_exports SET status='changed',reason='changed',retired_at=clock_timestamp()
+      WHERE organization_id=org AND owner_id=OLD.user_id AND retired_at IS NULL;
+  ELSIF TG_TABLE_NAME='unit_memberships' THEN
+    PERFORM app.fence_delg_authority(org,OLD.user_id,NULL,OLD.unit_id,NULL,false);
+  ELSIF TG_TABLE_NAME='org_units' THEN
+    PERFORM app.fence_delg_authority(org,NULL,NULL,OLD.id,NULL,true);
+  ELSIF TG_TABLE_NAME='agents' THEN
+    PERFORM app.fence_delg_authority(org,NULL,OLD.id,NULL,NULL,true);
+  ELSIF TG_TABLE_NAME='mcp_servers' THEN
+    PERFORM app.fence_delg_authority(org,NULL,NULL,NULL,OLD.id,false);
+  END IF;
+  RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.fence_changed_identity() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER stale_member AFTER UPDATE OF role,deactivated_at ON app.org_members
+  FOR EACH ROW WHEN ((OLD.role,OLD.deactivated_at) IS DISTINCT FROM (NEW.role,NEW.deactivated_at)) EXECUTE FUNCTION app.fence_changed_identity();
+CREATE OR REPLACE TRIGGER stale_unit_member AFTER DELETE OR UPDATE OF role,user_id,unit_id ON app.unit_memberships
+  FOR EACH ROW EXECUTE FUNCTION app.fence_changed_identity();
+CREATE OR REPLACE TRIGGER stale_unit AFTER UPDATE OF path ON app.org_units
+  FOR EACH ROW WHEN (OLD.path IS DISTINCT FROM NEW.path) EXECUTE FUNCTION app.fence_changed_identity();
+CREATE OR REPLACE TRIGGER stale_agent AFTER UPDATE OF owner_user_id,scope,unit_id,status,deleted_at ON app.agents
+  FOR EACH ROW WHEN ((OLD.owner_user_id,OLD.scope,OLD.unit_id,OLD.status,OLD.deleted_at)
+    IS DISTINCT FROM (NEW.owner_user_id,NEW.scope,NEW.unit_id,NEW.status,NEW.deleted_at)) EXECUTE FUNCTION app.fence_changed_identity();
+CREATE OR REPLACE TRIGGER stale_installation AFTER UPDATE OF url,transport,status,auth_mode ON app.mcp_servers
+  FOR EACH ROW WHEN ((OLD.url,OLD.transport,OLD.status,OLD.auth_mode)
+    IS DISTINCT FROM (NEW.url,NEW.transport,NEW.status,NEW.auth_mode)) EXECUTE FUNCTION app.fence_changed_identity();
+
+-- The owning member route can only close IDs that this very change already fenced.
+-- The approval service still locks each request, verifies the registered kind's gone check
+-- and owns all decisions, audit, cards and notifications.
+CREATE OR REPLACE FUNCTION app.delegation_revoked_approvals()
+RETURNS TABLE(approval_id uuid) LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT a.approval_id FROM app.delegated_actions a
+  WHERE a.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND a.xmin=pg_current_xact_id()::xid
+    AND a.result='revoked' AND app.delg_live_session() IS NOT NULL AND
+    (a.requester_id=app.delg_user() OR app.delg_controller('rule.manage'))
+  ORDER BY a.approval_id
+$fn$;
+REVOKE ALL ON FUNCTION app.delegation_revoked_approvals() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.delegation_revoked_approvals() TO ocw_app;
+
+-- Deny or withdrawal of an allow is immediate, even if an equivalent rule is granted later.
+-- Issuing a missing right does not revoke a pending owner request.
+CREATE OR REPLACE FUNCTION app.fence_delg_rule()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE rule app.permission_rules; person uuid; bot uuid;
+BEGIN
+  IF TG_OP='INSERT' AND NEW.effect='deny' THEN rule:=NEW;
+  ELSIF TG_OP='DELETE' AND OLD.effect='allow' THEN rule:=OLD;
+  ELSE RETURN NULL; END IF;
+  IF rule.permission NOT IN ('bot.*','bot.read','bot.tool.use','bot.manage','bot.manage_unit','bot.configure',
+    'bot.delegate_create','bot.delegate_configure','bot.delegate_propose','org.*','org.read','unit.*','unit.read',
+    'account.manage','account.*','rule.manage','rule.*','tool_approval.*','tool_approval.manage','connector.connect',
+    'connector.*','skill.use','skill.*','memory.*','memory.read','channel.*','channel.read') THEN RETURN NULL; END IF;
+  IF rule.subject_kind='agent' THEN
+    SELECT id INTO bot FROM app.agents WHERE organization_id=rule.organization_id AND id::text=rule.subject_id;
+    IF bot IS NOT NULL THEN PERFORM app.fence_delg_authority(rule.organization_id,NULL,bot,rule.scope_unit_id,NULL,false); END IF;
+    RETURN NULL;
+  END IF;
+  FOR person IN SELECT m.user_id FROM app.org_members m WHERE m.organization_id=rule.organization_id AND
+    (rule.subject_kind='everyone' OR (rule.subject_kind='user' AND rule.subject_id=m.user_id::text)
+     OR (rule.subject_kind='role' AND rule.subject_id=m.role))
+    AND (rule.scope_unit_id IS NULL OR EXISTS(
+      SELECT FROM app.unit_memberships um JOIN app.org_units u ON u.organization_id=um.organization_id AND u.id=um.unit_id
+       WHERE um.organization_id=m.organization_id AND um.user_id=m.user_id AND rule.scope_unit_id=ANY(u.path)
+    ) OR EXISTS (SELECT FROM app.delegated_mandates d WHERE d.organization_id=m.organization_id
+      AND d.status='active' AND d.unit_id=rule.scope_unit_id AND m.user_id IN (d.requester_id,d.confirmed_by))) ORDER BY m.user_id
+  LOOP
+    IF rule.permission IN ('account.manage','account.*','org.*','org.read','skill.use','skill.*','memory.*','memory.read',
+      'channel.*','channel.read','bot.*','bot.read') THEN
+      UPDATE app.personal_exports SET status='changed',reason='changed',retired_at=clock_timestamp()
+       WHERE organization_id=rule.organization_id AND owner_id=person AND retired_at IS NULL AND
+       (rule.permission IN ('account.manage','account.*','org.*','org.read') OR
+        (rule.permission LIKE 'skill.%' AND 'skills'=ANY(categories)) OR
+        (rule.permission LIKE 'memory.%' AND 'memory'=ANY(categories)) OR
+        ((rule.permission LIKE 'bot.%' OR rule.permission LIKE 'channel.%') AND categories && ARRAY['tasks','files']));
+    END IF;
+    IF rule.permission NOT LIKE 'skill.%' AND rule.permission NOT LIKE 'memory.%' THEN
+      PERFORM app.fence_delg_authority(rule.organization_id,person,NULL,rule.scope_unit_id,NULL,false);
+    END IF;
+  END LOOP;
+  RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.fence_delg_rule() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER stale_policy AFTER INSERT OR DELETE ON app.permission_rules
+  FOR EACH ROW EXECUTE FUNCTION app.fence_delg_rule();
+
+-- A worker may deliver a message later. Its own session context cannot establish
+-- the original human's presence. Only a message of the live requester can do so.
+-- Lock the original session through the enclosing decision, without returning it.
+CREATE OR REPLACE FUNCTION app.delegation_message_current(p_message uuid)
+RETURNS boolean LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT EXISTS (
+    SELECT 1 FROM app.messages m
+    JOIN auth.session s ON s.id::text=m.session_id AND s.user_id=m.author_id
+      AND s.active_organization_id=m.organization_id
+    WHERE m.id=p_message AND m.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+      AND m.author_kind='user' AND m.author_id=app.delg_user()
+      AND m.deleted_at IS NULL AND m.edited_at IS NULL AND s.expires_at>clock_timestamp()
+    FOR SHARE OF m,s
+  )
+$fn$;
+REVOKE ALL ON FUNCTION app.delegation_message_current(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.delegation_message_current(uuid) TO ocw_app;
+
+-- A member may submit one selection of a personal bot they actually own. Neither the
+-- nomination nor its administrative visibility represents consent to a policy.
+CREATE OR REPLACE FUNCTION app.guard_adaptive_nomination()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF TG_OP='INSERT' AND current_user='ocw_app' AND row_security_active(TG_RELID)
+     AND NEW.organization_id IS DISTINCT FROM nullif(current_setting('app.organization_id',true),'')::uuid
+  THEN RETURN NEW; END IF;
+  IF TG_OP='INSERT' AND current_user='ocw_app' AND (
+       NEW.requester_id IS DISTINCT FROM app.delg_user() OR app.delg_live_session() IS NULL
+       OR NEW.created_at IS DISTINCT FROM transaction_timestamp() OR NEW.ended_at IS NOT NULL
+       OR NOT EXISTS (SELECT FROM app.agents b WHERE b.organization_id=NEW.organization_id
+           AND b.id=NEW.agent_id AND b.owner_user_id=NEW.requester_id AND b.scope='personal'
+           AND b.status='ready' AND b.deleted_at IS NULL)) THEN
+    RAISE EXCEPTION 'invalid_review_selection';
+  ELSIF TG_OP='UPDATE' THEN
+    IF OLD.ended_at IS NOT NULL OR NEW.ended_at IS NULL OR to_jsonb(OLD)-'ended_at' <> to_jsonb(NEW)-'ended_at'
+       OR (current_user='ocw_app' AND app.delg_live_session() IS NULL) THEN
+      RAISE EXCEPTION 'immutable_review_selection';
+    END IF;
+    NEW.ended_at:=clock_timestamp();
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.guard_adaptive_nomination() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER guard_adaptive_nomination BEFORE INSERT OR UPDATE ON app.adaptive_nominations
+  FOR EACH ROW EXECUTE FUNCTION app.guard_adaptive_nomination();
+
+-- The review ledger has no general write path. A prediction belongs to a just-created
+-- tool.call. A signature can only be derived from the real transition on that request.
+CREATE OR REPLACE FUNCTION app.adaptive_invited(p_approval uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT EXISTS(
+    SELECT FROM app.adaptive_predictions p JOIN app.adaptive_rules r
+      ON r.organization_id=p.organization_id AND r.id=p.rule_id
+    JOIN app.adaptive_reviewers v ON v.organization_id=r.organization_id AND v.rule_id=r.id
+    WHERE p.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+      AND p.approval_id=p_approval AND p.mode='manual' AND p.eligible
+      AND v.reviewer_id=app.delg_user() AND v.reviewer_id<>r.requester_id
+      AND r.enrolled_at IS NOT NULL AND r.ended_at IS NULL AND r.suspended_at IS NULL
+  )
+$fn$;
+REVOKE ALL ON FUNCTION app.adaptive_invited(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.adaptive_invited(uuid) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.predict_adaptive(p_rule uuid,p_approval uuid,p_occurrence text)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE o uuid:=nullif(current_setting('app.organization_id',true),'')::uuid; prediction uuid;
+BEGIN
+  INSERT INTO app.adaptive_predictions (organization_id,created_at,rule_id,partition_digest,event_id,
+    approval_id,action_digest,occurrence_digest,mode,eligible,reason)
+  SELECT o,clock_timestamp(),r.id,r.partition_digest,e.event_id,a.id,t.action_hash,p_occurrence,'manual',true,'eligible'
+  FROM app.adaptive_rules r
+  JOIN app.approval_requests a ON a.organization_id=r.organization_id AND a.id=p_approval
+  JOIN app.tool_call_approvals t ON t.organization_id=a.organization_id AND t.id=a.resource_id
+  JOIN app.agent_turns e ON e.organization_id=t.organization_id AND e.event_id=t.event_id
+  JOIN app.mcp_servers m ON m.organization_id=r.organization_id AND m.id=r.installation_id
+  WHERE r.organization_id=o AND r.id=p_rule AND r.requester_id=app.delg_user()
+    AND r.enrolled_at IS NOT NULL AND r.suspended_at IS NULL AND r.ended_at IS NULL
+    AND a.xmin=pg_current_xact_id()::xid AND t.xmin=pg_current_xact_id()::xid
+    AND a.kind='tool.call' AND a.mode='grant' AND a.status='pending' AND a.card_message_id IS NULL
+    AND a.event_id=e.event_id AND a.requested_for_user_id=r.requester_id AND a.requested_by_agent_id=r.agent_id
+    AND t.requested_for_user_id=r.requester_id AND t.agent_id=r.agent_id AND t.conversation_id=e.conversation_id
+    AND t.tool=m.safe_name||'__read_record' AND t.source_kind='mcp' AND t.source_id=m.id AND t.target=m.safe_name
+    AND t.arguments_canonical='{"id":'||r.record_id||'}' AND t.consent_binding='adaptive_v1.'||p_occurrence
+    AND NOT t.requester_decides AND NOT t.tainted AND t.policy_id IS NULL AND t.connection_id IS NULL
+    AND e.agent_id=r.agent_id AND e.user_id=r.requester_id AND e.done_at IS NULL AND e.stopped_at IS NULL
+    AND e.origin_kind='mention' AND e.origin_ref IS NULL AND e.chain_id IS NULL AND e.task_id IS NULL
+    AND NOT e.tainted AND NOT e.member_data AND NOT e.session_output_read AND e.attachment_reads=0 AND e.context_reads=0
+    AND app.delegation_message_current(e.message_id)
+  RETURNING id INTO prediction;
+  IF prediction IS NULL THEN RAISE EXCEPTION 'invalid_prediction'; END IF;
+  RETURN prediction;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.predict_adaptive(uuid,uuid,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.predict_adaptive(uuid,uuid,text) TO ocw_app;
+
+-- Only transition functions call this. Every incident fences the whole operation
+-- family, including a new enrollment covering the same person and bot.
+CREATE OR REPLACE FUNCTION app.hold_adaptive(o uuid,f uuid,p uuid,why text,source text,recoverable boolean)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE generation integer; instant timestamptz:=clock_timestamp();
+  stable text:=encode(sha256(convert_to(source,'UTF8')),'hex');
+BEGIN
+  SELECT epoch INTO generation FROM app.adaptive_families WHERE organization_id=o AND id=f FOR UPDATE;
+  IF generation IS NULL OR o IS DISTINCT FROM nullif(current_setting('app.organization_id',true),'')::uuid THEN
+    RAISE EXCEPTION 'missing_family';
+  END IF;
+  INSERT INTO app.adaptive_holds(organization_id,created_at,family_id,prediction_id,source_digest,epoch,reason,releasable)
+  VALUES(o,instant,f,p,stable,generation+1,why,recoverable)
+  ON CONFLICT (organization_id,family_id,source_digest) DO NOTHING;
+  IF NOT FOUND THEN RETURN false; END IF;
+  UPDATE app.adaptive_families SET epoch=epoch+1 WHERE organization_id=o AND id=f;
+  UPDATE app.adaptive_activations SET ended_at=instant WHERE organization_id=o AND family_id=f AND ended_at IS NULL;
+  UPDATE app.adaptive_claims SET result='revoked',settled_at=instant WHERE organization_id=o AND family_id=f
+    AND started_at IS NULL AND settled_at IS NULL;
+  RETURN true;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.hold_adaptive(uuid,uuid,uuid,text,text,boolean) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION app.adaptive_decided()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE sample record; instant timestamptz:=clock_timestamp();
+BEGIN
+  SELECT p.*,r.family_id INTO sample FROM app.adaptive_predictions p
+  JOIN app.adaptive_rules r ON r.organization_id=p.organization_id AND r.id=p.rule_id
+  WHERE p.organization_id=NEW.organization_id AND p.approval_id=NEW.id;
+  IF NOT FOUND THEN RETURN NEW; END IF;
+  IF NOT app.adaptive_invited(NEW.id) OR app.delg_live_session() IS NULL OR NEW.decided_by IS DISTINCT FROM app.delg_user()
+     OR NEW.action_hash<>sample.action_digest OR NEW.decided_at IS NULL OR NEW.decision_note IS NOT NULL
+     OR OLD.expires_at<=instant OR sample.created_at>instant THEN RAISE EXCEPTION 'invalid_observation'; END IF;
+  INSERT INTO app.adaptive_decisions(organization_id,created_at,prediction_id,rule_id,reviewer_id,decision_ms,action_digest,outcome)
+  VALUES(NEW.organization_id,instant,sample.id,sample.rule_id,NEW.decided_by,
+    (floor(extract(epoch FROM instant)*1000)-floor(extract(epoch FROM sample.created_at)*1000))::bigint,NEW.action_hash,NEW.status);
+  IF NEW.status='denied' THEN
+    PERFORM app.hold_adaptive(NEW.organization_id,sample.family_id,sample.id,'denied','decision:'||NEW.id,true);
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.adaptive_decided() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER adaptive_decided AFTER UPDATE OF status ON app.approval_requests
+  FOR EACH ROW WHEN (OLD.kind='tool.call' AND OLD.status='pending' AND NEW.status IN ('approved','denied'))
+  EXECUTE FUNCTION app.adaptive_decided();
+
+-- A manual success must name the actual successful connector call in the
+-- return event, consuming the exact approved request as the original owner.
+CREATE OR REPLACE FUNCTION app.record_adaptive_call(p_call uuid,p_approval uuid,p_unknown boolean)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE sample record; o uuid:=nullif(current_setting('app.organization_id',true),'')::uuid; outcome text;
+BEGIN
+  SELECT p.id,p.action_digest,r.family_id,e.event_id,c.status INTO sample
+  FROM app.adaptive_predictions p
+  JOIN app.adaptive_rules r ON r.organization_id=p.organization_id AND p.rule_id=r.id
+  JOIN app.adaptive_decisions d ON d.organization_id=o AND d.prediction_id=p.id AND d.outcome='approved'
+  JOIN app.approval_requests a ON a.organization_id=o AND a.id=p.approval_id
+  JOIN app.tool_call_approvals t ON t.organization_id=o AND t.id=a.resource_id
+  JOIN app.agent_tool_calls c ON c.organization_id=o AND c.id=p_call AND c.approval_id=a.id
+  JOIN app.agent_turns e ON e.organization_id=o AND e.event_id=c.event_id
+  WHERE p.organization_id=o AND p.mode='manual' AND p.approval_id=p_approval AND r.requester_id=app.delg_user()
+    AND a.kind='tool.call' AND a.status='applied' AND a.consumed_at IS NOT NULL AND a.decided_by=d.reviewer_id
+    AND p.action_digest=d.action_digest AND p.action_digest=a.action_hash AND t.action_hash=a.action_hash
+    AND e.message_id=a.card_message_id AND e.agent_id=r.agent_id AND e.user_id=r.requester_id
+    AND e.conversation_id=t.conversation_id AND c.user_id=r.requester_id AND c.agent_id=r.agent_id
+    AND c.tool=t.tool AND c.decision='allowed' AND c.source_kind='mcp' AND c.source_id=r.installation_id
+    AND c.completed_at IS NOT NULL AND c.status IS NOT NULL;
+  IF NOT FOUND THEN RAISE EXCEPTION 'invalid_effect'; END IF;
+  outcome:=CASE WHEN sample.status='ok' AND NOT p_unknown THEN 'succeeded' WHEN p_unknown THEN 'unknown' ELSE 'failed' END;
+  INSERT INTO app.adaptive_effects(organization_id,created_at,prediction_id,event_id,action_digest,result,execution_id)
+    VALUES(o,clock_timestamp(),sample.id,sample.event_id,sample.action_digest,outcome,p_call);
+  IF outcome<>'succeeded' THEN
+    PERFORM app.hold_adaptive(o,sample.family_id,sample.id,'failed','manual:'||p_call,true);
+  END IF;
+  RETURN sample.id;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.record_adaptive_call(uuid,uuid,boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.record_adaptive_call(uuid,uuid,boolean) TO ocw_app;
+
+-- Consume a preview once under the exact administrator and cookie session.
+-- Only a fresh, exhaustively acknowledged discretionary hold can be released.
+CREATE OR REPLACE FUNCTION app.activate_adaptive(p_review uuid,p_commitment text,p_evidence text,p_reason text)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE o uuid:=nullif(current_setting('app.organization_id',true),'')::uuid; actor uuid:=app.delg_user();
+  instant timestamptz:=clock_timestamp(); receipt app.adaptive_reviews; family uuid; issued uuid; pending uuid[];
+BEGIN
+  IF actor IS NULL OR NOT app.delg_controller('tool_approval.manage') OR app.delg_live_session() IS NULL THEN RETURN NULL; END IF;
+  SELECT * INTO receipt FROM app.adaptive_reviews
+    WHERE organization_id=o AND id=p_review AND admin_id=actor AND session_id=app.delg_live_session()
+      AND commitment=p_commitment AND evidence_digest=p_evidence AND consumed_at IS NULL AND expires_at>instant
+      AND valid_until>instant AND valid_until<=instant+interval '30 days' FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  SELECT f.id INTO family FROM app.adaptive_rules r
+    JOIN app.adaptive_families f ON f.id=r.family_id AND f.organization_id=r.organization_id
+    WHERE r.organization_id=o AND r.id=receipt.rule_id AND r.revision=receipt.revision AND f.epoch=receipt.epoch
+      AND r.requester_id<>actor AND NOT EXISTS (SELECT FROM app.adaptive_reviewers v
+        WHERE v.organization_id=o AND v.rule_id=r.id AND v.reviewer_id=actor)
+      AND r.ended_at IS NULL AND r.suspended_at IS NULL AND r.enrolled_at IS NOT NULL
+    FOR UPDATE OF r,f;
+  IF family IS NULL OR EXISTS(select 1 from app.adaptive_claims where organization_id=o and family_id=family and settled_at is null)
+    OR EXISTS(select 1 from app.adaptive_activations where organization_id=o and family_id=family and ended_at is null)
+    THEN RETURN NULL; END IF;
+  SELECT coalesce(array_agg(h.id ORDER BY h.created_at,h.id),'{}'::uuid[]) INTO pending
+  FROM app.adaptive_holds h LEFT JOIN app.adaptive_releases x ON x.organization_id=h.organization_id AND x.hold_id=h.id
+    WHERE h.organization_id=o AND h.family_id=family AND x.id IS NULL;
+  IF receipt.incidents IS DISTINCT FROM pending OR EXISTS(
+    SELECT FROM app.adaptive_holds WHERE organization_id=o AND id=ANY(pending) AND NOT releasable
+  ) OR p_reason IS DISTINCT FROM (CASE WHEN cardinality(pending)>0 THEN 'reviewed_incidents' ELSE 'verified_history' END)
+  THEN RETURN NULL; END IF;
+  instant:=clock_timestamp();
+  UPDATE app.adaptive_reviews SET consumed_at=instant
+   WHERE organization_id=o AND id=receipt.id AND consumed_at IS NULL AND expires_at>instant;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  INSERT INTO app.adaptive_activations(organization_id,created_at,review_id,rule_id,family_id,epoch,approved_by,reason,expires_at)
+    VALUES(o,instant,p_review,receipt.rule_id,family,receipt.epoch,actor,p_reason,receipt.valid_until)
+    RETURNING id INTO issued;
+  INSERT INTO app.adaptive_releases(organization_id,created_at,hold_id,activation_id,acknowledged_by)
+    SELECT o,instant,h,issued,actor FROM unnest(pending) AS h;
+  RETURN issued;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.activate_adaptive(uuid,text,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.activate_adaptive(uuid,text,text,text) TO ocw_app;
+
+-- The only automatic path is a call already accepted by claimToolCall. Bind
+-- the reservation to the current transaction and a single unspent occurrence.
+CREATE OR REPLACE FUNCTION app.reserve_adaptive(p_rule uuid,p_activation uuid,p_execution uuid,
+  p_action text,p_occurrence text,p_deadline timestamptz)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE o uuid:=nullif(current_setting('app.organization_id',true),'')::uuid; owner_id uuid:=app.delg_user();
+  instant timestamptz; scope record; prediction uuid; reservation uuid;
+BEGIN
+  SELECT r.id AS rid,r.partition_digest,r.family_id,f.epoch,t.event_id,a.expires_at INTO scope
+   FROM app.adaptive_rules r
+   JOIN app.adaptive_families f ON f.organization_id=o AND f.id=r.family_id
+   JOIN app.adaptive_activations a ON a.organization_id=o AND a.id=p_activation AND a.rule_id=r.id AND a.epoch=f.epoch
+   JOIN app.agent_tool_calls c ON c.organization_id=o AND c.id=p_execution AND c.agent_id=r.agent_id
+   JOIN app.agent_turns t ON t.organization_id=o AND t.event_id=c.event_id AND t.agent_id=c.agent_id
+   JOIN app.mcp_servers m ON m.organization_id=o AND m.id=r.installation_id
+  WHERE r.organization_id=o AND r.id=p_rule AND r.requester_id=owner_id AND r.enrolled_at IS NOT NULL
+    AND a.approved_by<>owner_id AND NOT EXISTS (SELECT FROM app.adaptive_reviewers v
+      WHERE v.organization_id=o AND v.rule_id=r.id AND v.reviewer_id=a.approved_by)
+    AND r.ended_at IS NULL AND r.suspended_at IS NULL AND a.ended_at IS NULL
+    AND c.user_id=owner_id AND c.decision='allowed' AND c.status IS NULL AND c.approval_id IS NULL
+    AND c.xmin=pg_current_xact_id()::xid AND c.source_id=m.id AND c.source_kind='mcp'
+    AND c.target=m.safe_name AND c.tool=m.safe_name||'__read_record'
+    AND t.user_id=owner_id AND t.stopped_at IS NULL AND t.done_at IS NULL AND t.origin_kind='mention'
+    AND t.origin_ref IS NULL AND t.chain_id IS NULL AND t.task_id IS NULL AND t.tainted
+    AND NOT t.member_data AND NOT t.session_output_read AND t.attachment_reads=0 AND t.context_reads=0
+    AND app.delegation_message_current(t.message_id)
+  FOR UPDATE OF r,f,a,t;
+  instant:=clock_timestamp();
+  IF NOT FOUND OR p_deadline<=instant OR p_deadline>least(scope.expires_at,instant+interval '30 seconds')
+    OR EXISTS (SELECT FROM app.adaptive_claims WHERE organization_id=o AND family_id=scope.family_id AND settled_at IS NULL)
+    OR EXISTS (SELECT FROM app.adaptive_predictions WHERE organization_id=o AND rule_id=p_rule AND event_id=scope.event_id)
+    OR (SELECT count(*) FROM app.adaptive_claims WHERE organization_id=o AND family_id=scope.family_id
+      AND created_at>instant-interval '1 minute')>=10
+    OR EXISTS (SELECT FROM app.adaptive_holds h WHERE h.organization_id=o AND h.family_id=scope.family_id
+      AND NOT EXISTS (SELECT FROM app.adaptive_releases x WHERE x.organization_id=o AND x.hold_id=h.id))
+    THEN RETURN NULL; END IF;
+  INSERT INTO app.adaptive_predictions(organization_id,created_at,rule_id,partition_digest,event_id,
+    action_digest,occurrence_digest,mode,eligible,reason)
+    VALUES(o,instant,p_rule,scope.partition_digest,scope.event_id,p_action,p_occurrence,'automatic',false,'active')
+    RETURNING id INTO prediction;
+  INSERT INTO app.adaptive_claims(organization_id,created_at,family_id,activation_id,prediction_id,event_id,execution_id,epoch,expires_at)
+    VALUES(o,instant,scope.family_id,p_activation,prediction,scope.event_id,p_execution,scope.epoch,p_deadline)
+    RETURNING id INTO reservation;
+  RETURN reservation;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.reserve_adaptive(uuid,uuid,uuid,text,text,timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.reserve_adaptive(uuid,uuid,uuid,text,text,timestamptz) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.start_adaptive(p_claim uuid,p_call uuid,p_version text)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE o uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+BEGIN
+  UPDATE app.adaptive_claims c SET started_at=clock_timestamp()
+    FROM app.adaptive_families f,app.agent_turns t,app.agent_tool_calls x
+   WHERE c.organization_id=o AND c.id=p_claim AND c.execution_id=p_call AND c.started_at IS NULL AND c.settled_at IS NULL
+     AND c.expires_at>clock_timestamp() AND c.xmin<>pg_current_xact_id()::xid
+     AND f.organization_id=o AND f.id=c.family_id AND f.epoch=c.epoch AND f.requester_id=app.delg_user()
+     AND x.organization_id=o AND x.id=c.execution_id AND x.decision='allowed' AND x.status IS NULL AND x.approval_id IS NULL
+     AND t.organization_id=o AND t.event_id=c.event_id AND t.agent_id=f.agent_id AND t.user_id=f.requester_id
+     AND t.xmin::text=p_version AND t.stopped_at IS NULL AND t.done_at IS NULL AND t.tainted
+     AND NOT t.member_data AND NOT t.session_output_read AND app.delegation_message_current(t.message_id);
+  RETURN FOUND;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.start_adaptive(uuid,uuid,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.start_adaptive(uuid,uuid,text) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.finish_adaptive(p_claim uuid,p_call uuid,p_result text)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE o uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+  scope record; instant timestamptz; outcome text;
+BEGIN
+  SELECT c.*,p.action_digest,x.status AS completed,f.epoch AS current_epoch INTO scope
+   FROM app.adaptive_claims c
+   JOIN app.adaptive_predictions p ON p.organization_id=o AND p.id=c.prediction_id
+   JOIN app.adaptive_families f ON f.organization_id=o AND f.id=c.family_id
+   JOIN app.agent_tool_calls x ON x.organization_id=o AND x.id=c.execution_id AND x.event_id=c.event_id
+  WHERE c.organization_id=o AND c.id=p_claim AND c.execution_id=p_call AND f.requester_id=app.delg_user()
+    AND f.agent_id=x.agent_id AND x.user_id=f.requester_id AND x.decision='allowed' AND x.approval_id IS NULL
+  FOR UPDATE OF f,c;
+  IF NOT FOUND OR scope.settled_at IS NOT NULL OR p_result NOT IN ('succeeded','failed','unknown','denied','timeout')
+    THEN RETURN NULL; END IF;
+  instant:=clock_timestamp();
+  IF p_result='timeout' AND scope.expires_at>instant THEN RETURN NULL; END IF;
+  IF p_result='succeeded' AND (scope.started_at IS NULL OR scope.completed IS DISTINCT FROM 'ok') THEN RETURN NULL; END IF;
+  outcome:=CASE WHEN scope.expires_at<=instant THEN 'timeout'
+    WHEN scope.epoch<>scope.current_epoch AND p_result='succeeded' THEN 'unknown' ELSE p_result END;
+  UPDATE app.adaptive_claims SET settled_at=instant,result=outcome
+   WHERE organization_id=o AND id=p_claim AND settled_at IS NULL;
+  INSERT INTO app.adaptive_effects(organization_id,created_at,prediction_id,event_id,action_digest,result,execution_id)
+   VALUES(o,instant,scope.prediction_id,scope.event_id,scope.action_digest,
+     CASE WHEN outcome='timeout' THEN 'unknown' ELSE outcome END,p_call);
+  IF outcome<>'succeeded' THEN
+    PERFORM app.hold_adaptive(o,scope.family_id,scope.prediction_id,
+      CASE WHEN outcome='unknown' THEN 'unresolved' ELSE outcome END,'claim:'||p_claim,true);
+  END IF;
+  RETURN outcome;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.finish_adaptive(uuid,uuid,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.finish_adaptive(uuid,uuid,text) TO ocw_app;
+
+-- A cancelled reservation is a terminal denied attempt, never an unresolved
+-- success. This also covers revocations from a membership transaction.
+CREATE OR REPLACE FUNCTION app.adaptive_cancelled()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF NEW.started_at IS NOT NULL THEN RAISE EXCEPTION 'already_started'; END IF;
+  INSERT INTO app.adaptive_effects(organization_id,created_at,prediction_id,event_id,action_digest,result,execution_id)
+    SELECT NEW.organization_id,NEW.settled_at,p.id,NEW.event_id,p.action_digest,'denied',NEW.execution_id
+     FROM app.adaptive_predictions p
+     WHERE p.id=NEW.prediction_id AND p.organization_id=NEW.organization_id AND p.mode='automatic';
+  IF NOT FOUND THEN RAISE EXCEPTION 'invalid_claim'; END IF;
+  UPDATE app.agent_tool_calls SET status='blocked',completed_at=NEW.settled_at,duration_ms=0
+    WHERE organization_id=NEW.organization_id AND id=NEW.execution_id AND completed_at IS NULL;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.adaptive_cancelled() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER adaptive_cancelled AFTER UPDATE OF result ON app.adaptive_claims
+  FOR EACH ROW WHEN (OLD.result IS NULL AND NEW.result='revoked') EXECUTE FUNCTION app.adaptive_cancelled();
+
+-- A feedback row and its epoch transition are inseparable, including feedback
+-- on old outcomes after the operator has replaced an installation.
+CREATE OR REPLACE FUNCTION app.adaptive_reported()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE family uuid;
+BEGIN
+  SELECT r.family_id INTO family
+    FROM app.adaptive_predictions p
+    JOIN app.adaptive_rules r ON r.organization_id=p.organization_id AND r.id=p.rule_id
+    LEFT JOIN app.adaptive_effects e ON e.organization_id=p.organization_id AND e.prediction_id=p.id
+   WHERE p.organization_id=NEW.organization_id AND p.id=NEW.prediction_id
+     AND r.requester_id=NEW.owner_id AND NEW.owner_id=app.delg_user() AND p.retired_review_digest IS NULL
+     AND (NEW.kind<>'reported' OR (p.mode='automatic' AND e.result='succeeded' AND e.action_digest=p.action_digest));
+  IF NOT FOUND THEN RAISE EXCEPTION 'invalid_feedback'; END IF;
+  PERFORM app.hold_adaptive(NEW.organization_id,family,NEW.prediction_id,NEW.kind,'feedback:'||NEW.id,true);
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.adaptive_reported() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER adaptive_reported AFTER INSERT ON app.adaptive_feedback
+  FOR EACH ROW EXECUTE FUNCTION app.adaptive_reported();
+
+CREATE OR REPLACE FUNCTION app.undo_adaptive(p_rule uuid,p_revision integer,p_activation uuid)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE o uuid:=nullif(current_setting('app.organization_id',true),'')::uuid; family uuid;
+BEGIN
+  SELECT r.family_id INTO family FROM app.adaptive_rules r
+   JOIN app.adaptive_families f ON f.organization_id=o AND f.id=r.family_id
+   JOIN app.adaptive_activations a ON a.organization_id=o AND a.id=p_activation AND a.rule_id=r.id AND a.family_id=f.id
+   WHERE r.organization_id=o AND r.id=p_rule AND r.revision=p_revision AND r.ended_at IS NULL
+     AND a.ended_at IS NULL AND (f.requester_id=app.delg_user() OR app.delg_controller('tool_approval.manage'))
+   FOR UPDATE OF r,f;
+  IF NOT FOUND THEN RETURN false; END IF;
+  RETURN app.hold_adaptive(o,family,NULL,'undone','undo:'||p_activation,true);
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.undo_adaptive(uuid,integer,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.undo_adaptive(uuid,integer,uuid) TO ocw_app;
+
+-- Clock-only, idempotent discovery. Neither lookup subjects nor destinations
+-- appear in a schedule, a worker message or this cross-organization cursor.
+CREATE OR REPLACE FUNCTION app.due_adaptive()
+RETURNS TABLE(organization_id uuid,kind text,id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT due.organization_id,due.kind,due.id FROM (
+    (SELECT c.organization_id,'claim'::text AS kind,c.id,c.expires_at AS instant FROM app.adaptive_claims c
+     WHERE c.settled_at IS NULL AND c.expires_at<=statement_timestamp()
+     ORDER BY c.expires_at,c.id LIMIT 100)
+    UNION ALL
+    (SELECT a.organization_id,'activation',a.id,a.expires_at FROM app.adaptive_activations a
+     WHERE a.ended_at IS NULL AND a.expires_at<=statement_timestamp()
+     ORDER BY a.expires_at,a.id LIMIT 100)
+  ) due WHERE nullif(current_setting('app.user_id',true),'') IS NULL
+     AND nullif(current_setting('app.organization_id',true),'') IS NULL
+  ORDER BY due.instant,due.id LIMIT 100
+$fn$;
+REVOKE ALL ON FUNCTION app.due_adaptive() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.due_adaptive() TO ocw_app;
+
+-- An expired operation only moves toward manual review. This worker has no
+-- owner projection, no access to an input and no way to dispatch a read.
+CREATE OR REPLACE FUNCTION app.expire_adaptive(p_kind text,p_id uuid)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE o uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+  instant timestamptz:=clock_timestamp(); family uuid; ticket record;
+BEGIN
+  IF o IS NULL OR nullif(current_setting('app.user_id',true),'') IS NOT NULL THEN RETURN false; END IF;
+  IF p_kind='activation' THEN
+    SELECT f.id INTO family FROM app.adaptive_activations a
+      JOIN app.adaptive_families f ON f.organization_id=o AND f.id=a.family_id
+     WHERE a.organization_id=o AND a.id=p_id AND a.ended_at IS NULL AND a.expires_at<=instant
+     FOR UPDATE OF f SKIP LOCKED;
+    IF NOT FOUND THEN RETURN false; END IF;
+    RETURN app.hold_adaptive(o,family,NULL,'expired','expired:'||p_id,true);
+  ELSIF p_kind='claim' THEN
+    SELECT c.*,p.action_digest INTO ticket FROM app.adaptive_claims c
+      JOIN app.adaptive_families f ON f.organization_id=o AND f.id=c.family_id
+      JOIN app.adaptive_predictions p ON p.organization_id=o AND p.id=c.prediction_id
+      JOIN app.agent_tool_calls x ON x.organization_id=o AND x.id=c.execution_id AND x.event_id=c.event_id
+     WHERE c.organization_id=o AND c.id=p_id AND c.settled_at IS NULL AND c.expires_at<=instant
+       AND p.mode='automatic' AND x.user_id=f.requester_id AND x.agent_id=f.agent_id AND x.approval_id IS NULL
+     FOR UPDATE OF f,c,x SKIP LOCKED;
+    IF NOT FOUND THEN RETURN false; END IF;
+    UPDATE app.adaptive_claims SET settled_at=instant,result='timeout'
+      WHERE organization_id=o AND id=p_id AND settled_at IS NULL;
+    IF NOT FOUND THEN RETURN false; END IF;
+    UPDATE app.agent_tool_calls SET status='error',completed_at=instant,
+      duration_ms=least(2147483647,greatest(0,extract(epoch from (instant-created_at))*1000))::int
+      WHERE organization_id=o AND id=ticket.execution_id AND completed_at IS NULL;
+    INSERT INTO app.adaptive_effects(organization_id,created_at,prediction_id,event_id,action_digest,result,execution_id)
+      VALUES(o,instant,ticket.prediction_id,ticket.event_id,ticket.action_digest,'unknown',ticket.execution_id);
+    RETURN app.hold_adaptive(o,ticket.family_id,ticket.prediction_id,'timeout','claim:'||p_id,true);
+  END IF;
+  RETURN false;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.expire_adaptive(text,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.expire_adaptive(text,uuid) TO ocw_app;
+
+-- Legacy approvals are never positive evidence. Retain their live negative
+-- feedback separately so a later removal cannot erase a mandatory incident.
+CREATE OR REPLACE FUNCTION app.legacy_lookup_feedback(p_message uuid)
+RETURNS uuid[] LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE o uuid:=nullif(current_setting('app.organization_id',true),'')::uuid; actor uuid:=app.delg_user();
+  subject record; family uuid; affected uuid[]:='{}';
+BEGIN
+  IF actor IS NULL THEN RETURN affected; END IF;
+  FOR subject IN
+    SELECT DISTINCT a.requested_by_agent_id AS bot,a.id FROM app.message_reactions v
+      JOIN app.messages m ON m.organization_id=o AND m.id=v.message_id AND m.deleted_at IS NULL AND m.author_kind='agent'
+      JOIN app.approval_requests a ON a.organization_id=o AND a.requested_by_agent_id=m.author_id
+        AND a.requested_for_user_id=actor AND a.kind='tool.call'
+      JOIN app.tool_call_approvals t ON t.organization_id=o AND t.id=a.resource_id
+        AND t.source_kind='mcp' AND t.tool ~ '^m[0-9a-f]{8}__read_record$'
+      JOIN app.agents b ON b.organization_id=o AND b.id=m.author_id AND b.scope='personal' AND b.owner_user_id=actor
+     WHERE v.organization_id=o AND v.member_kind='user' AND v.member_id=actor AND v.message_id=p_message
+       AND v.emoji='👎' AND NOT EXISTS(SELECT FROM app.adaptive_predictions p WHERE p.organization_id=o AND p.approval_id=a.id)
+       AND (a.card_message_id=p_message OR EXISTS(
+         SELECT FROM app.agent_tool_calls c JOIN app.agent_turns e ON e.organization_id=o AND e.event_id=c.event_id
+          WHERE c.organization_id=o AND c.approval_id=a.id AND e.reply_message_id=p_message))
+     ORDER BY a.requested_by_agent_id,a.id
+  LOOP
+    INSERT INTO app.adaptive_families(organization_id,requester_id,agent_id) VALUES(o,actor,subject.bot)
+      ON CONFLICT (organization_id,requester_id,agent_id,operation) DO NOTHING;
+    SELECT f.id INTO family FROM app.adaptive_families f WHERE f.organization_id=o AND f.requester_id=actor
+      AND f.agent_id=subject.bot AND f.operation='inventory_availability';
+    IF app.hold_adaptive(o,family,NULL,'feedback','legacy:'||subject.id,false) THEN
+      affected:=array_append(affected,family);
+    END IF;
+  END LOOP;
+  RETURN affected;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.legacy_lookup_feedback(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.legacy_lookup_feedback(uuid) TO ocw_app;
+-- ADR-0075. The tenant policy applies first. No body, device registration or attempt is
+-- visible without the exact acting owner, including to a user-less job or an administrator.
+DO $chmu$
+DECLARE t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['private_sessions','usage_attempts','usage_bands','meeting_intakes',
+    'meeting_segments','meeting_drafts','meeting_publications','meeting_calendars','meeting_occurrences',
+    'meeting_claims','native_installations','native_deliveries']
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS chmu_owner ON app.%I',t);
+    EXECUTE format('CREATE POLICY chmu_owner ON app.%I AS RESTRICTIVE FOR ALL
+      USING (owner_user_id = nullif(current_setting(''app.user_id'',true),'''')::uuid)
+      WITH CHECK (owner_user_id = nullif(current_setting(''app.user_id'',true),'''')::uuid)',t);
+    EXECUTE format('REVOKE TRUNCATE ON app.%I FROM ocw_app',t);
+  END LOOP;
+END
+$chmu$;
+
+-- Keep the lease clock, authority and attempt attribution immutable, even on a delayed callback.
+REVOKE UPDATE, DELETE ON app.private_sessions, app.usage_attempts, app.usage_bands, app.meeting_claims FROM ocw_app;
+GRANT UPDATE(active_attempt_id,last_ordinal,ended_at) ON app.private_sessions TO ocw_app;
+GRANT UPDATE(state,coverage,settled_at,ledger_id) ON app.usage_attempts TO ocw_app;
+CREATE OR REPLACE FUNCTION app.chmu_lease_guard() RETURNS trigger LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF (OLD.opened_at,OLD.expires_at,OLD.owner_user_id,OLD.organization_id,OLD.model_ref,OLD.login_id,OLD.review_id)
+     IS DISTINCT FROM (NEW.opened_at,NEW.expires_at,NEW.owner_user_id,NEW.organization_id,NEW.model_ref,NEW.login_id,NEW.review_id)
+     OR (OLD.ended_at IS NOT NULL AND NEW IS DISTINCT FROM OLD) OR NEW.last_ordinal < OLD.last_ordinal THEN
+    RAISE EXCEPTION 'immutable private session' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+CREATE OR REPLACE TRIGGER chmu_lease_guard BEFORE UPDATE ON app.private_sessions
+  FOR EACH ROW EXECUTE FUNCTION app.chmu_lease_guard();
+
+CREATE OR REPLACE FUNCTION app.chmu_attempt_guard() RETURNS trigger LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF (OLD.state IN ('settled','cancelled') AND NEW IS DISTINCT FROM OLD)
+     OR (OLD.state = 'reserved' AND NEW.state NOT IN ('dispatched','cancelled','in_doubt'))
+     OR (OLD.state = 'dispatched' AND NEW.state NOT IN ('settled','in_doubt','cancelled'))
+     OR (OLD.state = 'in_doubt' AND NEW.state <> 'settled') THEN
+    RAISE EXCEPTION 'invalid usage transition' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+CREATE OR REPLACE TRIGGER chmu_attempt_guard BEFORE UPDATE ON app.usage_attempts
+  FOR EACH ROW EXECUTE FUNCTION app.chmu_attempt_guard();
+
+-- Expiry is independent of a browser or of its ability to reconnect. Only counts leave this function.
+CREATE OR REPLACE FUNCTION app.expire_chmu(p_limit integer) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE n integer; total integer := 0; batch integer := least(greatest(p_limit,1),500);
+BEGIN
+  UPDATE app.private_sessions SET ended_at=least(expires_at,now()),active_attempt_id=NULL
+    WHERE id IN (SELECT p.id FROM app.private_sessions p
+      JOIN app.org_members m ON (m.organization_id,m.user_id)=(p.organization_id,p.owner_user_id)
+      WHERE p.ended_at IS NULL AND (p.expires_at<=now() OR m.deactivated_at IS NOT NULL OR NOT EXISTS (
+        SELECT FROM auth.session s WHERE s.id::text=p.login_id AND s.user_id=p.owner_user_id
+          AND s.active_organization_id=p.organization_id AND s.expires_at>now()))
+      ORDER BY p.expires_at LIMIT batch FOR UPDATE OF p SKIP LOCKED);
+  GET DIAGNOSTICS n=ROW_COUNT; total:=total+n;
+  UPDATE app.usage_attempts SET state='in_doubt'
+    WHERE id IN (SELECT id FROM app.usage_attempts WHERE state IN ('reserved','dispatched') AND created_at<=now()-interval '1 hour'
+      ORDER BY created_at LIMIT batch FOR UPDATE SKIP LOCKED);
+  GET DIAGNOSTICS n=ROW_COUNT; total:=total+n;
+  DELETE FROM app.meeting_intakes WHERE id IN (
+     SELECT i.id FROM app.meeting_intakes i JOIN app.org_members m ON (m.organization_id,m.user_id)=(i.organization_id,i.owner_user_id)
+       WHERE m.deactivated_at IS NOT NULL OR i.expires_at<=now() OR i.state='cancelled'
+          OR (i.state<>'saved' AND NOT EXISTS (
+            SELECT FROM auth.session s WHERE s.id::text=i.login_id AND s.user_id=i.owner_user_id
+              AND s.active_organization_id=i.organization_id AND s.expires_at>now()))
+          OR (i.state='saved' AND NOT EXISTS (SELECT FROM app.meeting_drafts d WHERE d.intake_id=i.id AND d.expires_at>now()))
+       ORDER BY i.expires_at LIMIT batch FOR UPDATE OF i SKIP LOCKED);
+  GET DIAGNOSTICS n=ROW_COUNT; total:=total+n;
+  DELETE FROM app.meeting_publications WHERE id IN (
+    SELECT id FROM app.meeting_publications WHERE expires_at<=now()
+    ORDER BY expires_at LIMIT batch FOR UPDATE SKIP LOCKED);
+  GET DIAGNOSTICS n=ROW_COUNT; total:=total+n;
+  UPDATE app.meeting_occurrences SET brief=NULL,source_refs=NULL,brief_until=NULL
+    WHERE id IN (SELECT o.id FROM app.meeting_occurrences o JOIN app.org_members m ON (m.organization_id,m.user_id)=(o.organization_id,o.owner_user_id)
+     WHERE o.brief IS NOT NULL AND (o.brief_until<=now() OR m.deactivated_at IS NOT NULL)
+     ORDER BY o.brief_until LIMIT batch FOR UPDATE OF o SKIP LOCKED);
+  GET DIAGNOSTICS n=ROW_COUNT;
+  RETURN total+n;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.expire_chmu(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.expire_chmu(integer) TO ocw_app;
+
+-- The worker clock sees only the identifiers of due work. All ownership,
+-- preferences and provider state are checked again in the recipient's transaction.
+CREATE OR REPLACE FUNCTION app.due_meeting_work(p_at timestamptz,p_limit integer)
+RETURNS TABLE (organization_id uuid, owner_user_id uuid, calendar_id uuid, occurrence_id uuid, operation text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  WITH eligible AS (
+    SELECT c.id,c.organization_id,c.owner_user_id,c.refresh_at,c.prepare,c.remind
+      FROM app.meeting_calendars c
+      JOIN app.org_members m ON (m.organization_id,m.user_id)=(c.organization_id,c.owner_user_id)
+     WHERE m.deactivated_at IS NULL
+  ), due AS (
+    (SELECT c.organization_id,c.owner_user_id,c.id AS calendar_id,o.id AS occurrence_id,'notify'::text AS operation
+       FROM eligible c JOIN app.meeting_occurrences o ON o.calendar_id=c.id
+      WHERE o.notify_at<=p_at AND p_at<o.starts_at AND NOT o.cancelled AND coalesce(o.remind,c.remind)
+        AND NOT EXISTS (SELECT FROM app.meeting_claims a WHERE a.occurrence_id=o.id
+                        AND a.operation='notify' AND a.due_at=o.notify_at)
+      ORDER BY o.notify_at,o.id LIMIT least(greatest(p_limit,1),200))
+    UNION ALL
+    (SELECT c.organization_id,c.owner_user_id,c.id,o.id,'prepare'::text
+       FROM eligible c JOIN app.meeting_occurrences o ON o.calendar_id=c.id
+      WHERE o.prepare_at<=p_at AND p_at<o.starts_at AND NOT o.cancelled AND coalesce(o.prepare,c.prepare)
+        AND NOT EXISTS (SELECT FROM app.meeting_claims a WHERE a.occurrence_id=o.id
+                        AND a.operation='prepare' AND a.revision=o.revision)
+      ORDER BY o.prepare_at,o.id LIMIT least(greatest(p_limit,1),200))
+    UNION ALL
+    (SELECT c.organization_id,c.owner_user_id,c.id,NULL::uuid,'refresh'::text
+       FROM eligible c
+      WHERE c.refresh_at<=p_at AND (c.prepare OR c.remind OR EXISTS (
+        SELECT FROM app.meeting_occurrences o WHERE o.calendar_id=c.id AND NOT o.cancelled
+         AND (o.prepare OR o.remind) AND o.starts_at>p_at))
+      ORDER BY c.refresh_at,c.id LIMIT least(greatest(p_limit,1),200))
+  )
+  SELECT d.organization_id,d.owner_user_id,d.calendar_id,d.occurrence_id,d.operation FROM due d;
+$fn$;
+REVOKE ALL ON FUNCTION app.due_meeting_work(timestamptz,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.due_meeting_work(timestamptz,integer) TO ocw_app;
+
+-- ADR-0068. The task owns the lifetime of its helpers. A moderator or a
+-- timeout worker can end the parent but cannot read the requester's rows.
+-- This trigger only revokes authority for that exact terminal task update.
+CREATE OR REPLACE FUNCTION app.close_task_helpers() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  UPDATE app.task_helpers
+  SET status='stopped',mailbox='[]'::jsonb,approval_id=NULL,updated_at=now()
+  WHERE organization_id=OLD.organization_id AND task_id=OLD.id
+    AND status IN ('queued','running','waiting','approval');
+  UPDATE app.background_executions
+  SET state='cancelled',finished_at=now()
+  WHERE organization_id=OLD.organization_id AND task_id=OLD.id
+    AND state IN ('queued','claimed','admitted');
+  UPDATE app.helper_batches
+  SET ready_at=coalesce(ready_at,now()),consumed_at=now()
+  WHERE organization_id=OLD.organization_id AND task_id=OLD.id AND consumed_at IS NULL;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.close_task_helpers() FROM PUBLIC;
+DROP TRIGGER IF EXISTS background_task_ended ON app.bot_tasks;
+CREATE TRIGGER background_task_ended AFTER UPDATE OF status ON app.bot_tasks
+ FOR EACH ROW WHEN (OLD.helpers_attached AND OLD.status IN ('running','waiting')
+    AND NEW.status NOT IN ('running','waiting')) EXECUTE FUNCTION app.close_task_helpers();
+
+-- Revoke existing agreements only after their owner lost membership or
+-- their agent was disabled. No caller gets a private read or write lens.
+-- This is also used when the administrator cannot read the affected rows.
+CREATE OR REPLACE FUNCTION app.suspend_background(p_user uuid,p_agent uuid) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  org uuid := nullif(current_setting('app.organization_id',true),'')::uuid;
+BEGIN
+  IF org IS NULL OR num_nonnulls(p_user,p_agent)<>1 THEN RETURN; END IF;
+  IF p_user IS NOT NULL AND NOT EXISTS (
+    SELECT FROM app.org_members WHERE organization_id=org AND user_id=p_user AND deactivated_at IS NOT NULL
+  ) THEN RETURN; END IF;
+  IF p_agent IS NOT NULL AND NOT EXISTS (
+    SELECT FROM app.agents WHERE organization_id=org AND id=p_agent AND (deleted_at IS NOT NULL OR status='disabled')
+  ) THEN RETURN; END IF;
+
+  UPDATE app.pulse_enrollments
+  SET enabled=false,next_due_at=NULL,version=version+1,last_result='interrupted'
+  WHERE organization_id=org AND (user_id=p_user OR agent_id=p_agent) AND enabled;
+
+  UPDATE app.follow_ups
+  SET status='paused',next_review_at=NULL,next_reminder_at=NULL,pending_at=NULL,pending_cursor=NULL,
+      version=version+1,last_result='interrupted'
+  WHERE organization_id=org AND (user_id=p_user OR agent_id=p_agent) AND status IN ('active','ready');
+
+  UPDATE app.background_occurrences
+  SET state=CASE WHEN state='admitted' THEN 'uncertain' ELSE 'cancelled' END,
+      outcome='interrupted',finished_at=now()
+  WHERE organization_id=org AND (user_id=p_user OR agent_id=p_agent) AND state IN ('queued','claimed','admitted');
+
+  UPDATE app.background_executions
+  SET state='cancelled',finished_at=now()
+  WHERE organization_id=org AND (user_id=p_user OR agent_id=p_agent) AND state IN ('queued','claimed','admitted');
+
+  -- Never infer non-delivery. Keep the entire reservation until a receipt arrives.
+  UPDATE app.pulse_reservations SET state='uncertain'
+  WHERE organization_id=org AND (user_id=p_user OR agent_id=p_agent) AND state='held';
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.suspend_background(uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.suspend_background(uuid,uuid) TO ocw_app;
+
+-- Installation startup occurs before a tenant exists. Serialize workers, and on
+-- transitions only remove authority. No installation function can grant a client,
+-- create a link or return somebody else's identity, policy or proof.
+CREATE OR REPLACE FUNCTION app.mcp_start_installation(p_enabled boolean,p_operator integer,p_fingerprint text)
+RETURNS integer LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE s app.mcp_installation_state%ROWTYPE;
+  changed timestamptz;
+BEGIN
+ IF nullif(current_setting('app.organization_id',true),'') IS NOT NULL
+  OR nullif(current_setting('app.user_id',true),'') IS NOT NULL
+  OR p_enabled IS NULL OR p_operator IS NULL OR p_operator<0 OR (p_enabled AND p_operator=0)
+  OR p_fingerprint IS NULL OR p_fingerprint !~ '^[0-9a-f]{64}$' THEN RETURN NULL; END IF;
+ PERFORM pg_advisory_xact_lock(735,710);
+ SELECT * INTO s FROM app.mcp_installation_state WHERE singleton FOR UPDATE;
+ IF NOT FOUND THEN
+  INSERT INTO app.mcp_installation_state(generation,operator_generation,enabled,fingerprint)
+  VALUES (1,p_operator,p_enabled,p_fingerprint);
+  RETURN 1;
+ END IF;
+ -- A missing configuration is an emergency off switch. Keep the previous
+ -- operator high-water mark so an old enabled worker cannot restore access.
+ IF NOT p_enabled AND p_operator=0 AND NOT s.enabled THEN RETURN s.generation; END IF;
+ IF p_operator=s.operator_generation AND s.fingerprint=p_fingerprint AND s.enabled=p_enabled THEN
+  RETURN s.generation;
+ END IF;
+ IF p_operator<>0 AND (p_operator<s.operator_generation OR (p_enabled AND p_operator=s.operator_generation))
+  THEN RETURN NULL;
+ END IF;
+ changed:=clock_timestamp();
+ UPDATE app.mcp_installation_state SET generation=s.generation+1,operator_generation=greatest(p_operator,s.operator_generation),
+  enabled=p_enabled,fingerprint=p_fingerprint,changed_at=changed WHERE singleton;
+ UPDATE app.mcp_client_policies SET enabled=false,revision=revision+1,cutoff=greatest(cutoff,changed)
+   WHERE enabled;
+ UPDATE app.mcp_subject_links SET revoked_at=changed,cutoff=greatest(cutoff,changed) WHERE revoked_at IS NULL;
+ UPDATE app.mcp_user_consents SET revoked_at=changed,revision=revision+1 WHERE revoked_at IS NULL;
+ RETURN s.generation+1;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.mcp_start_installation(boolean,integer,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mcp_start_installation(boolean,integer,text) TO ocw_app;
+
+-- Holding the shared row lock orders admission and effects against a restart.
+CREATE OR REPLACE FUNCTION app.mcp_current_installation(p_generation integer,p_fingerprint text)
+RETURNS boolean LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT true FROM app.mcp_installation_state
+ WHERE enabled AND generation=p_generation AND fingerprint=p_fingerprint
+ FOR SHARE
+$fn$;
+REVOKE ALL ON FUNCTION app.mcp_current_installation(integer,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mcp_current_installation(integer,text) TO ocw_app;
+
+-- A settings transaction cannot see individual members' rows. Retire the
+-- matching links from the client change itself, in the same transaction.
+CREATE OR REPLACE FUNCTION app.mcp_retire_client() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE changed timestamptz:=clock_timestamp();
+BEGIN
+ WITH removed AS (
+  UPDATE app.mcp_subject_links SET revoked_at=changed,cutoff=greatest(cutoff,changed)
+   WHERE organization_id=OLD.organization_id AND policy_id=OLD.id AND revoked_at IS NULL RETURNING id
+ )
+ UPDATE app.mcp_user_consents c SET revoked_at=changed,revision=c.revision+1
+ FROM removed r WHERE c.link_id=r.id AND c.organization_id=OLD.organization_id AND c.revoked_at IS NULL;
+ RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.mcp_retire_client() FROM PUBLIC;
+DROP TRIGGER IF EXISTS mcp_retire_client ON app.mcp_client_policies;
+CREATE TRIGGER mcp_retire_client AFTER UPDATE ON app.mcp_client_policies
+ FOR EACH ROW EXECUTE FUNCTION app.mcp_retire_client();
+
+-- Read only the organization's active, approved ceiling. Subject routes and
+-- consents stay behind their separate restrictive policies. The API also
+-- resolves the manager's mcp.manage and each member's target permissions.
+CREATE OR REPLACE FUNCTION app.mcp_member_policies(p_generation integer,p_client text)
+RETURNS TABLE(id uuid,user_id uuid,client_id text,revision integer,cutoff timestamptz,scopes text[],resource_ids uuid[],resource_kinds text[])
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT p.id,p.user_id,p.client_id,p.revision,p.cutoff,p.scopes,p.resource_ids,p.resource_kinds
+ FROM app.mcp_client_policies p JOIN app.org_members m ON m.organization_id=p.organization_id AND m.user_id=p.user_id
+ JOIN app.mcp_installation_state s ON s.generation=p.generation AND s.enabled
+ WHERE p.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+ AND app.private_actor() IS NOT NULL AND p.generation=p_generation AND p.enabled
+ AND (p_client IS NULL OR p.client_id=p_client) AND m.role='admin' AND m.deactivated_at IS NULL
+ ORDER BY p.id FOR SHARE OF p,m,s
+$fn$;
+REVOKE ALL ON FUNCTION app.mcp_member_policies(integer,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mcp_member_policies(integer,text) TO ocw_app;
+
+-- The sender's restrictive RLS cannot enumerate other members' grants. Supply the
+-- bounded Chat audience and answer only whether every current reader is covered.
+-- The caller must itself hold the live shell and be the human of this delivery.
+CREATE OR REPLACE FUNCTION app.mini_app_turn_coverage(
+  p_event uuid,p_app uuid,p_release uuid,p_collection uuid,p_readers uuid[]
+) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  WITH authority AS (
+    SELECT t.organization_id org, t.user_id actor, c.id destination, c.kind surface
+    FROM app.agent_turns t
+    JOIN app.conversations origin ON origin.organization_id=t.organization_id AND origin.id=t.conversation_id
+    JOIN app.conversations c ON c.organization_id=t.organization_id
+      AND c.id=CASE WHEN origin.kind='thread' THEN origin.parent_conversation_id ELSE origin.id END
+    JOIN app.mini_app_heads h ON h.organization_id=t.organization_id
+      AND h.app_id=p_app AND h.release_id=p_release AND h.active
+    WHERE t.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+      AND t.event_id=p_event AND t.user_id=app.mini_app_actor() AND t.stopped_at IS NULL AND t.done_at IS NULL
+      AND c.archived_at IS NULL AND (c.kind<>'channel' OR c.visibility='private')
+      AND (CASE WHEN p_collection IS NULL THEN 'ocw_app_draft'=ANY(t.tools)
+             ELSE t.tools && ARRAY['ocw_app_query','ocw_app_change']::text[] END)
+      AND t.user_id=ANY(p_readers)
+      AND EXISTS(SELECT 1 FROM app.mini_app_grants x WHERE x.organization_id=t.organization_id AND x.app_id=p_app
+        AND app.mini_app_target(x.target_kind,x.target_id))
+  )
+  SELECT EXISTS(
+    SELECT 1 FROM authority a
+    WHERE NOT EXISTS (
+      SELECT 1 FROM unnest(p_readers) AS r(person)
+      WHERE person IS NULL OR NOT EXISTS (
+        SELECT 1 FROM app.org_members om WHERE om.organization_id=a.org AND om.user_id=person AND om.deactivated_at IS NULL
+      ) OR NOT (
+        EXISTS (SELECT 1 FROM app.conversation_members cm WHERE cm.organization_id=a.org
+          AND cm.conversation_id=a.destination AND cm.member_kind='user' AND cm.member_id=person)
+        OR (a.surface='ai_chat' AND (
+          EXISTS (SELECT 1 FROM app.ai_chats ac WHERE ac.organization_id=a.org AND ac.conversation_id=a.destination AND ac.owner_user_id=person)
+          OR EXISTS(SELECT 1 FROM app.ai_chat_grants ag WHERE ag.organization_id=a.org AND ag.conversation_id=a.destination
+            AND ag.revoked_at IS NULL AND ag.subject_kind='user' AND ag.subject_id=person)))
+      ) OR NOT EXISTS (
+        SELECT 1 FROM app.mini_app_grants g
+        WHERE g.organization_id=a.org AND g.app_id=p_app
+          AND ((g.target_kind='person' AND g.target_id=person) OR (g.target_kind='organization' AND g.target_id=a.org)
+            OR (g.target_kind='team' AND EXISTS(SELECT 1 FROM app.unit_memberships m
+              JOIN app.org_units u ON u.organization_id=m.organization_id AND u.id=m.unit_id AND u.kind='team'
+              WHERE m.organization_id=a.org AND m.unit_id=g.target_id AND m.user_id=person)))
+          AND (p_collection IS NULL OR EXISTS(
+            SELECT 1 FROM app.mini_app_rights rgt JOIN app.mini_app_collections c ON c.organization_id=rgt.organization_id
+              AND c.app_id=rgt.app_id AND c.id=rgt.collection_id AND c.active
+            WHERE rgt.organization_id=a.org AND rgt.app_id=p_app AND rgt.grant_id=g.id
+              AND rgt.collection_id=p_collection AND NOT rgt.recipient AND c.source<>'submissions'
+              AND (c.mode<>'personal' OR person=a.actor)))
+      )
+    )
+  )
+$fn$;
+REVOKE ALL ON FUNCTION app.mini_app_turn_coverage(uuid,uuid,uuid,uuid,uuid[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.mini_app_turn_coverage(uuid,uuid,uuid,uuid,uuid[]) TO ocw_app;
+
+
+-- Hold this authenticated session until its reviewed write commits. The active member and
+-- origin were checked by Identity. No session handle is disclosed to a different transaction.
+CREATE OR REPLACE FUNCTION app.lock_review_session()
+RETURNS boolean LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+ SELECT EXISTS(SELECT FROM auth.session s
+   WHERE s.id::text=app.delg_live_session() AND s.user_id=app.delg_user()
+     AND s.active_organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+     AND s.expires_at>clock_timestamp()
+   FOR SHARE OF s)
+$fn$;
+REVOKE ALL ON FUNCTION app.lock_review_session() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.lock_review_session() TO ocw_app;
+
+-- The destination must already exist, with the exact committed message and permanent
+-- origin. Revocations by a membership trigger can only subtract outstanding authority.
+CREATE OR REPLACE FUNCTION app.guard_transfer_receipt()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE instant timestamptz:=clock_timestamp();
+BEGIN
+  IF TG_OP='INSERT' AND current_user='ocw_app' AND row_security_active(TG_RELID)
+     AND NEW.organization_id IS DISTINCT FROM nullif(current_setting('app.organization_id',true),'')::uuid
+  THEN RETURN NEW; END IF;
+ IF TG_OP='INSERT' THEN
+   IF current_user='ocw_app' AND (NEW.consumed_at IS NOT NULL OR NEW.cancelled_at IS NOT NULL
+     OR NEW.expires_at>instant+interval '5 minutes' OR NEW.created_at>instant
+     OR NEW.session_id IS DISTINCT FROM app.delg_live_session() OR NEW.owner_id IS DISTINCT FROM app.delg_user())
+   THEN RAISE EXCEPTION 'invalid_review'; END IF;
+   RETURN NEW;
+ END IF;
+ IF OLD.consumed_at IS NOT NULL OR OLD.cancelled_at IS NOT NULL
+  OR to_jsonb(OLD)-ARRAY['consumed_at','cancelled_at','destination_id','message_id']
+    <>to_jsonb(NEW)-ARRAY['consumed_at','cancelled_at','destination_id','message_id'] THEN
+    RAISE EXCEPTION 'immutable_review';
+ END IF;
+ IF NEW.cancelled_at IS NOT NULL AND NEW.consumed_at IS NULL THEN
+    NEW.cancelled_at:=instant;
+ ELSIF NEW.consumed_at IS NOT NULL AND OLD.expires_at>instant AND NEW.cancelled_at IS NULL
+   AND OLD.session_id=app.delg_live_session() AND OLD.owner_id=app.delg_user()
+   AND EXISTS(SELECT FROM app.transfer_origins o JOIN app.messages m
+    ON m.organization_id=o.organization_id AND m.id=o.message_id AND m.conversation_id=o.conversation_id
+    WHERE o.organization_id=OLD.organization_id AND o.delivery_id=OLD.delivery_id
+     AND o.message_id=NEW.message_id AND o.conversation_id=NEW.destination_id AND o.kind=OLD.kind AND o.untrusted
+     AND m.author_kind='user' AND m.author_id=OLD.owner_id AND m.deleted_at IS NULL
+     AND m.session_id=OLD.session_id AND m.client_message_id=OLD.delivery_id::text
+     AND jsonb_array_length(m.mentions)=0) THEN
+    NEW.consumed_at:=instant;
+ ELSE RAISE EXCEPTION 'invalid_delivery'; END IF;
+ RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.guard_transfer_receipt() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER transfer_receipt_once BEFORE INSERT OR UPDATE ON app.transfer_receipts
+ FOR EACH ROW EXECUTE FUNCTION app.guard_transfer_receipt();
+
+-- A delayed or duplicated cleanup tick only destroys already expired private coordinates.
+-- Permanent destination trust markers intentionally have no dependency on a receipt.
+CREATE OR REPLACE FUNCTION app.retire_transfer_reviews()
+RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE n integer;
+BEGIN
+ WITH candidates AS (SELECT id FROM app.transfer_receipts WHERE retain_until<=statement_timestamp()
+    ORDER BY retain_until,id LIMIT 250 FOR UPDATE SKIP LOCKED)
+ DELETE FROM app.transfer_receipts r USING candidates d WHERE r.id=d.id AND r.retain_until<=statement_timestamp();
+ GET DIAGNOSTICS n=ROW_COUNT;
+ RETURN n;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.retire_transfer_reviews() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.retire_transfer_reviews() TO ocw_app;
+
+
+-- Adding, changing and then removing a stronger requirement must never restore an old
+-- discretionary enrollment. Match the same tool, personal subject and unit ancestry as the
+-- live resolver. Unrelated installations, principals and units keep their own authority.
+CREATE OR REPLACE FUNCTION app.fence_lookup_policy()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE
+ previous jsonb:=CASE WHEN TG_OP<>'INSERT' THEN to_jsonb(OLD) ELSE NULL END;
+ next_row jsonb:=CASE WHEN TG_OP<>'DELETE' THEN to_jsonb(NEW) ELSE NULL END;
+ o uuid:=coalesce((previous->>'organization_id')::uuid,(next_row->>'organization_id')::uuid);
+ r record; generation integer; instant timestamptz:=clock_timestamp();
+BEGIN
+ IF previous IS NOT DISTINCT FROM next_row THEN RETURN NEW; END IF;
+ FOR r IN
+   SELECT a.id,a.family_id,a.revision,a.enrolled_at FROM app.adaptive_rules a
+    JOIN app.mcp_servers m ON m.id=a.installation_id AND m.organization_id=a.organization_id
+    JOIN app.mcp_server_tools t ON t.organization_id=m.organization_id AND t.server_id=m.id AND t.name='read_record'
+    WHERE a.organization_id=o AND a.ended_at IS NULL AND a.suspended_at IS NULL AND EXISTS (
+      SELECT FROM (VALUES(previous),(next_row)) AS changes(val)
+       WHERE val IS NOT NULL AND (
+        (TG_TABLE_NAME='tool_approval_policies' AND
+         (val->>'tool_pattern' IN (t.openclaw_name,m.safe_name||'__*')) AND
+         (val->>'scope_user_id' IS NULL OR val->>'scope_user_id'=a.requester_id::text) AND
+         (val->>'scope_unit_id' IS NULL OR EXISTS(
+           SELECT FROM app.unit_memberships u JOIN app.org_units p ON p.organization_id=u.organization_id AND p.id=u.unit_id
+            WHERE u.organization_id=o AND u.user_id=a.requester_id AND (val->>'scope_unit_id')::uuid=ANY(p.path))))
+        OR (TG_TABLE_NAME='connector_approval_preferences' AND val->>'agent_id'=a.agent_id::text
+          AND val->>'server_id'=m.id::text AND val->>'user_id'=a.requester_id::text AND val->>'tool'=t.openclaw_name)
+        OR (TG_TABLE_NAME='bot_tool_grants' AND val->>'agent_id'=a.agent_id::text AND val->>'source_kind'='mcp'
+          AND val->>'source_id'=m.id::text AND val->>'tool_name'=t.openclaw_name)
+        OR (TG_TABLE_NAME='mcp_server_audiences' AND val->>'server_id'=m.id::text)
+        OR (TG_TABLE_NAME='mcp_server_tools' AND val->>'server_id'=m.id::text AND val->>'name'='read_record')
+       )
+    ) ORDER BY a.family_id,a.id
+ LOOP
+   PERFORM 1 FROM app.adaptive_families WHERE organization_id=o AND id=r.family_id FOR UPDATE;
+   UPDATE app.adaptive_rules SET suspended_at=instant,revision=revision+1
+     WHERE organization_id=o AND id=r.id AND suspended_at IS NULL AND ended_at IS NULL;
+   IF NOT FOUND THEN CONTINUE; END IF;
+   UPDATE app.adaptive_families SET epoch=epoch+1 WHERE organization_id=o AND id=r.family_id RETURNING epoch INTO generation;
+   UPDATE app.adaptive_activations SET ended_at=instant WHERE organization_id=o AND family_id=r.family_id AND ended_at IS NULL;
+   UPDATE app.adaptive_claims SET result='revoked',settled_at=instant
+     WHERE organization_id=o AND family_id=r.family_id AND started_at IS NULL AND settled_at IS NULL;
+   IF r.enrolled_at IS NOT NULL THEN
+    INSERT INTO app.adaptive_holds(organization_id,family_id,epoch,reason,source_digest,releasable)
+     VALUES(o,r.family_id,generation,'changed',encode(sha256(convert_to('policy:'||r.id::text||':'||r.revision,'UTF8')),'hex'),true)
+     ON CONFLICT(organization_id,family_id,source_digest) DO NOTHING;
+   END IF;
+ END LOOP;
+ IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+ RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.fence_lookup_policy() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER lookup_policy_changed AFTER INSERT OR UPDATE OR DELETE ON app.tool_approval_policies
+ FOR EACH ROW EXECUTE FUNCTION app.fence_lookup_policy();
+CREATE OR REPLACE TRIGGER lookup_personal_changed AFTER INSERT OR UPDATE OR DELETE ON app.connector_approval_preferences
+ FOR EACH ROW EXECUTE FUNCTION app.fence_lookup_policy();
+CREATE OR REPLACE TRIGGER lookup_tools_changed BEFORE UPDATE OR DELETE ON app.mcp_server_tools
+ FOR EACH ROW WHEN (OLD.name='read_record') EXECUTE FUNCTION app.fence_lookup_policy();
+CREATE OR REPLACE TRIGGER lookup_audience_changed AFTER INSERT OR UPDATE OR DELETE ON app.mcp_server_audiences
+ FOR EACH ROW EXECUTE FUNCTION app.fence_lookup_policy();
+CREATE OR REPLACE TRIGGER lookup_grant_changed AFTER INSERT OR UPDATE OR DELETE ON app.bot_tool_grants
+ FOR EACH ROW EXECUTE FUNCTION app.fence_lookup_policy();
+
+
+-- Partial unique indexes cannot use clock_timestamp(). When a fresh consent
+-- reuses a tuple, retire only expired records matching one of those indexes.
+-- The new owner receives no identifier, timestamp or former tenant information.
+CREATE OR REPLACE FUNCTION app.mcp_retire_expired_link() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE changed timestamptz:=clock_timestamp();
+BEGIN
+ IF NEW.organization_id IS DISTINCT FROM nullif(current_setting('app.organization_id',true),'')::uuid
+    OR NEW.user_id IS DISTINCT FROM app.private_actor() THEN RETURN NEW; END IF;
+ WITH removed AS (
+   UPDATE app.mcp_subject_links l SET revoked_at=changed, cutoff=greatest(cutoff,changed)
+    WHERE l.revoked_at IS NULL AND (
+       (l.organization_id=NEW.organization_id AND l.user_id=NEW.user_id AND l.policy_id=NEW.policy_id)
+       OR (l.issuer=NEW.issuer AND l.resource=NEW.resource AND l.subject_key=NEW.subject_key AND l.client_id=NEW.client_id))
+      AND EXISTS(SELECT 1 FROM app.mcp_user_consents c WHERE c.organization_id=l.organization_id
+        AND c.user_id=l.user_id AND c.link_id=l.id AND c.expires_at<=changed AND c.revoked_at IS NULL)
+     RETURNING l.organization_id,l.id
+ )
+ UPDATE app.mcp_user_consents c SET revoked_at=changed,revision=c.revision+1 FROM removed r
+  WHERE c.organization_id=r.organization_id AND c.link_id=r.id AND c.revoked_at IS NULL;
+ RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.mcp_retire_expired_link() FROM PUBLIC;
+DROP TRIGGER IF EXISTS mcp_retire_expired_link ON app.mcp_subject_links;
+CREATE TRIGGER mcp_retire_expired_link BEFORE INSERT ON app.mcp_subject_links
+ FOR EACH ROW EXECUTE FUNCTION app.mcp_retire_expired_link();
+
+-- A lifecycle change can only revoke. No private rows or result counts are
+-- returned to another member. All entry points below are trigger-only.
+CREATE OR REPLACE FUNCTION app.retire_use_bindings(p_org uuid,p_reason text,p_target uuid)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE changed timestamptz:=clock_timestamp();
+BEGIN
+ IF p_target IS NULL OR p_org IS NULL OR p_reason NOT IN ('member','agent','task','key','turn') THEN RETURN; END IF;
+ WITH removed AS (
+   UPDATE app.key_use_requests r SET status='revoked',decided_at=coalesce(r.decided_at,changed)
+    WHERE r.organization_id=p_org AND r.status IN ('pending','granted') AND CASE p_reason
+     WHEN 'member' THEN r.user_id=p_target
+     WHEN 'agent' THEN r.agent_id=p_target OR r.helper_id=p_target
+     WHEN 'task' THEN r.task_id=p_target
+     WHEN 'key' THEN r.vault_item_id=p_target
+     WHEN 'turn' THEN r.event_id=p_target OR r.continuation_id=p_target
+     ELSE false END
+     RETURNING r.id,r.user_id,r.agent_id,r.vault_item_id,r.revision
+ ), grants AS (
+  UPDATE app.key_use_grants g SET revoked_at=changed FROM removed r
+    WHERE g.organization_id=p_org AND g.request_id=r.id AND g.user_id=r.user_id
+      AND g.revoked_at IS NULL AND g.consumed_at IS NULL RETURNING g.id,g.request_id
+ )
+ INSERT INTO app.key_use_events(organization_id,user_id,request_id,grant_id,agent_id,vault_item_id,revision,result)
+ SELECT p_org,r.user_id,r.id,g.id,r.agent_id,r.vault_item_id,r.revision,'revoked'
+ FROM removed r LEFT JOIN grants g ON g.request_id=r.id;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.retire_use_bindings(uuid,text,uuid) FROM PUBLIC,ocw_app,ocw_auth;
+
+CREATE OR REPLACE FUNCTION app.retire_member_authority() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE changed timestamptz:=clock_timestamp();
+BEGIN
+ IF OLD.role='admin' AND (TG_OP='DELETE' OR NEW.role<>'admin' OR NEW.deactivated_at IS NOT NULL) THEN
+   UPDATE app.mcp_client_policies SET enabled=false,revision=revision+1,cutoff=greatest(cutoff,changed)
+    WHERE organization_id=OLD.organization_id AND user_id=OLD.user_id AND enabled;
+ END IF;
+ IF TG_OP='UPDATE' AND OLD.deactivated_at IS NULL AND NEW.deactivated_at IS NOT NULL THEN
+   PERFORM app.retire_use_bindings(OLD.organization_id,'member',OLD.user_id);
+   UPDATE app.key_import_receipts SET status='cancelled'
+    WHERE organization_id=OLD.organization_id AND user_id=OLD.user_id AND status='pending';
+   DELETE FROM app.agent_vault_grants g USING app.vault_items v
+    WHERE g.organization_id=OLD.organization_id AND v.organization_id=OLD.organization_id AND g.vault_item_id=v.id
+     AND v.scope='personal' AND v.owner_user_id=OLD.user_id;
+   UPDATE app.vault_items SET revision=revision+1
+    WHERE organization_id=OLD.organization_id AND owner_user_id=OLD.user_id AND scope='personal';
+   UPDATE app.mcp_subject_links SET revoked_at=changed,cutoff=greatest(cutoff,changed)
+    WHERE organization_id=OLD.organization_id AND user_id=OLD.user_id AND revoked_at IS NULL;
+   UPDATE app.mcp_user_consents SET revoked_at=changed,revision=revision+1
+    WHERE organization_id=OLD.organization_id AND user_id=OLD.user_id AND revoked_at IS NULL;
+   UPDATE app.approval_requests SET expires_at=least(expires_at,changed),result_code='review_changed'
+    WHERE organization_id=OLD.organization_id AND requested_for_user_id=OLD.user_id AND kind='tool.call'
+      AND status IN ('pending','approved') AND consumed_at IS NULL;
+   UPDATE app.signin_private_holds SET state='closed',closed_at=changed
+    WHERE organization_id=OLD.organization_id AND closed_at IS NULL AND (user_id=OLD.user_id OR
+     profile_id IN (SELECT id FROM app.signin_profiles WHERE organization_id=OLD.organization_id AND user_id=OLD.user_id));
+   UPDATE app.browser_contexts SET state='ended',end_reason='access_lost',closed_at=changed,paused_for=NULL,
+      held_until=NULL,controller_user_id=NULL,lease_expires_at=NULL,lease_input=false,private_close_pending=true
+    WHERE organization_id=OLD.organization_id AND closed_at IS NULL
+      AND (controller_user_id=OLD.user_id OR requested_for_user_id=OLD.user_id)
+      AND (paused_for='signin' OR private_generation IS NOT NULL OR controller_user_id=OLD.user_id);
+ END IF;
+ RETURN CASE WHEN TG_OP='DELETE' THEN OLD ELSE NEW END;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.retire_member_authority() FROM PUBLIC,ocw_app,ocw_auth;
+DROP TRIGGER IF EXISTS retire_member_authority ON app.org_members;
+CREATE TRIGGER retire_member_authority BEFORE UPDATE OF role,deactivated_at OR DELETE ON app.org_members
+ FOR EACH ROW EXECUTE FUNCTION app.retire_member_authority();
+
+-- Cell hydration and model generation often run without a human app.user_id. A
+-- boolean is all they need. Never grant access to the private receipt or links.
+CREATE OR REPLACE FUNCTION app.transfer_untrusted(p_conversation uuid,p_message uuid DEFAULT NULL)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT EXISTS(SELECT FROM app.transfer_origins o
+ WHERE o.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+   AND o.conversation_id=p_conversation AND o.untrusted
+   AND (o.message_id=p_message OR (p_message IS NULL AND o.kind='invite')))
+$fn$;
+REVOKE ALL ON FUNCTION app.transfer_untrusted(uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.transfer_untrusted(uuid,uuid) TO ocw_app;
+
+-- Only the named, unconsumed review may create its bounded, immutable projection.
+-- The application obtains the two digests from this same canonical representation
+-- after independently deciding the source, subject, role and every recipient.
+REVOKE UPDATE ON app.file_share_reviews FROM ocw_app;
+CREATE OR REPLACE FUNCTION app.share_review_digest(p_data jsonb)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT encode(sha256(convert_to(p_data::text,'UTF8')),'hex')
+$fn$;
+REVOKE ALL ON FUNCTION app.share_review_digest(jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.share_review_digest(jsonb) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.commit_file_share(p_review uuid,p_proof text,p_selection jsonb,p_audience jsonb)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE
+  org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+  issuer uuid:=app.delg_user(); actor_session text:=app.delg_live_session(); review app.file_share_reviews;
+  kind text:=p_audience->>'kind'; subject uuid:=(p_audience->>'id')::uuid; rights text:=p_audience->>'role';
+  folder_target uuid:=(p_selection->>'folderId')::uuid; folder_rev int:=(p_selection->>'generation')::integer;
+  members jsonb:=p_audience->'members'; items jsonb:=p_selection->'items'; approved uuid; seen int;
+  rev int; item record; instant timestamptz;
+BEGIN
+  IF issuer IS NULL OR actor_session IS NULL OR NOT app.lock_review_session() THEN RETURN NULL; END IF;
+  rev:=app.share_epoch(true);
+  SELECT * INTO review FROM app.file_share_reviews WHERE id=p_review AND organization_id=org
+    AND owner_id=issuer AND session_id=actor_session AND scope='internal' FOR UPDATE;
+  instant:=clock_timestamp();
+  IF NOT FOUND OR review.consumed_at IS NOT NULL OR review.expires_at<=instant OR review.created_at>instant
+     OR review.revision IS DISTINCT FROM rev OR review.commitment IS DISTINCT FROM p_proof
+     OR review.selection_digest IS DISTINCT FROM app.share_review_digest(p_selection)
+     OR review.audience_digest IS DISTINCT FROM app.share_review_digest(p_audience) THEN RETURN NULL; END IF;
+  IF (kind IN ('person','team','channel') AND subject IS NOT NULL AND rights IN ('viewer','editor')
+       AND jsonb_array_length(members) BETWEEN 1 AND 100 AND jsonb_array_length(items) BETWEEN 1 AND 100
+       AND jsonb_array_length(items)*jsonb_array_length(members)<=2000
+       AND (folder_target IS NOT NULL OR jsonb_array_length(items)=1)) IS NOT TRUE THEN RETURN NULL; END IF;
+  IF folder_target IS NOT NULL AND NOT EXISTS(SELECT FROM app.saved_folders f WHERE f.organization_id=org AND f.id=folder_target
+       AND f.owner_id=issuer AND f.generation=folder_rev AND f.retired_at IS NULL) THEN RETURN NULL; END IF;
+  SELECT count(DISTINCT m.id) INTO seen FROM jsonb_to_recordset(members) m(id uuid,stamp text)
+    JOIN app.org_members o ON o.organization_id=org AND o.user_id=m.id AND o.deactivated_at IS NULL
+    WHERE m.id<>issuer AND m.stamp ~ '^[0-9a-f]{64}$'
+      AND ((kind='person' AND m.id=subject)
+        OR (kind='team' AND EXISTS(SELECT FROM app.unit_memberships um JOIN app.org_units u
+          ON u.organization_id=org AND u.id=um.unit_id AND u.kind='team'
+          WHERE um.organization_id=org AND um.unit_id=subject AND um.user_id=m.id))
+        OR (kind='channel' AND EXISTS(SELECT FROM app.conversations c WHERE c.organization_id=org AND c.id=subject
+          AND c.kind='channel' AND c.archived_at IS NULL AND (c.visibility='public' OR EXISTS(
+           SELECT FROM app.conversation_members cm WHERE cm.organization_id=org AND cm.conversation_id=subject
+              AND cm.member_kind='user' AND cm.member_id=m.id)))));
+  IF seen<>jsonb_array_length(members) THEN RETURN NULL; END IF;
+  FOR item IN SELECT * FROM jsonb_to_recordset(items)
+    x(root text,id uuid,version int,digest text,ancestry uuid[],relative text,scope uuid,conversation uuid,upload uuid)
+  LOOP
+    IF item.root='saved' THEN
+      IF NOT EXISTS(SELECT FROM app.saved_files s JOIN app.saved_file_provenance h ON h.organization_id=org
+        AND h.saved_file_id=s.id AND h.owner_id=issuer AND h.version=s.version AND h.digest=s.sha256
+        WHERE s.organization_id=org AND s.owner_user_id=issuer AND s.id=item.id
+          AND s.version=item.version AND s.sha256=item.digest AND h.author_id=issuer
+          AND ((h.trusted AND NOT h.inherited AND h.editor_id=issuer AND h.origin IN ('authored','edit','restore')
+                 AND item.upload IS NULL) OR (rights='viewer' AND h.origin='upload' AND h.inherited AND NOT h.trusted
+                 AND s.version=1 AND h.source_id=item.upload AND h.source_digest=s.sha256))
+          AND (folder_target IS NULL OR (folder_target=ANY(item.ancestry) AND EXISTS(SELECT FROM app.saved_folders f
+            WHERE f.organization_id=org AND f.id=folder_target AND f.owner_id=issuer AND f.retired_at IS NULL
+               AND s.folder=f.path||item.relative)))) THEN RETURN NULL; END IF;
+    ELSIF folder_target IS NOT NULL OR rights='editor' THEN RETURN NULL;
+    ELSIF item.root='attachment' THEN
+      IF NOT EXISTS(SELECT FROM app.attachments a JOIN app.messages m ON m.organization_id=org AND m.id=a.message_id
+         AND m.conversation_id=a.conversation_id AND m.author_kind='user' AND m.author_id=issuer AND m.deleted_at IS NULL
+         WHERE a.organization_id=org AND a.id=item.id AND a.uploader_id=issuer AND a.conversation_id=item.conversation
+           AND a.deleted_at IS NULL AND a.status='ready' AND a.sha256=item.digest AND item.version=1) THEN RETURN NULL; END IF;
+    ELSIF item.root='memory' THEN
+      IF NOT EXISTS(SELECT FROM app.memory_files f WHERE f.organization_id=org AND f.id=item.id
+         AND f.scope_id=item.scope AND f.version=item.version AND f.personal_owner_user_id IS NULL
+         AND f.deleted_at IS NULL AND NOT f.outside_content) THEN RETURN NULL; END IF;
+    ELSE RETURN NULL; END IF;
+  END LOOP;
+  UPDATE app.file_share_reviews SET consumed_at=clock_timestamp() WHERE organization_id=org AND id=review.id
+     AND consumed_at IS NULL AND expires_at>clock_timestamp();
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  INSERT INTO app.file_share_grants(organization_id,owner_id,review_id,subject_kind,person_id,team_id,channel_id,role,folder_id,folder_generation)
+    VALUES(org,issuer,p_review,kind,CASE WHEN kind='person' THEN subject END,CASE WHEN kind='team' THEN subject END,
+      CASE WHEN kind='channel' THEN subject END,rights,folder_target,folder_rev) RETURNING id INTO approved;
+  INSERT INTO app.file_share_members(organization_id,grant_id,reader_id,membership_digest)
+    SELECT org,approved,m.id,m.stamp FROM jsonb_to_recordset(members) m(id uuid,stamp text);
+  INSERT INTO app.file_share_items(organization_id,grant_id,owner_id,root,saved_file_id,memory_file_id,memory_scope_id,
+     attachment_id,conversation_id,source_digest,ancestry,version,relative_folder)
+    SELECT org,approved,issuer,x.root,CASE WHEN x.root='saved' THEN x.id END,CASE WHEN x.root='memory' THEN x.id END,
+       x.scope,CASE WHEN x.root='attachment' THEN x.id END,x.conversation,x.digest,x.ancestry,x.version,x.relative
+      FROM jsonb_to_recordset(items) x(root text,id uuid,version int,digest text,ancestry uuid[],relative text,scope uuid,conversation uuid);
+  INSERT INTO app.file_share_edges(organization_id,grant_id,item_id,reader_id)
+    SELECT org,approved,i.id,m.reader_id FROM app.file_share_items i JOIN app.file_share_members m
+     ON m.organization_id=org AND m.grant_id=approved WHERE i.organization_id=org AND i.grant_id=approved;
+  PERFORM app.bump_share_epoch(org);
+  RETURN approved;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.commit_file_share(uuid,text,jsonb,jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.commit_file_share(uuid,text,jsonb,jsonb) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.reduce_file_share(p_grant uuid,p_revision integer,p_narrow boolean)
+RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+  issuer uuid:=app.delg_user(); path app.file_share_grants; instant timestamptz:=clock_timestamp();
+BEGIN
+  IF issuer IS NULL OR NOT app.lock_review_session() OR p_narrow IS NULL THEN RETURN NULL; END IF;
+  PERFORM app.share_epoch(true);
+  SELECT * INTO path FROM app.file_share_grants WHERE organization_id=org AND id=p_grant AND owner_id=issuer FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  IF path.revoked_at IS NOT NULL AND NOT p_narrow THEN RETURN path.revision; END IF;
+  IF path.revoked_at IS NOT NULL OR path.revision IS DISTINCT FROM p_revision
+    OR (p_narrow AND path.role<>'editor') THEN RETURN 0; END IF;
+  UPDATE app.file_share_grants SET revision=revision+1,role=CASE WHEN p_narrow THEN 'viewer' ELSE role END,
+    revoked_at=CASE WHEN NOT p_narrow THEN instant END WHERE organization_id=org AND id=path.id;
+  IF NOT p_narrow THEN
+    UPDATE app.file_share_members SET removed_at=instant WHERE organization_id=org AND grant_id=path.id AND removed_at IS NULL;
+  END IF;
+  UPDATE app.file_share_items SET generation=generation+1, retired_at=CASE WHEN NOT p_narrow THEN instant END,
+     indexed_at=NULL,index_model=NULL WHERE organization_id=org AND grant_id=path.id AND retired_at IS NULL;
+  PERFORM app.bump_share_epoch(org);
+  RETURN path.revision+1;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.reduce_file_share(uuid,integer,boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.reduce_file_share(uuid,integer,boolean) TO ocw_app;
+-- Mutations can originate in several domain services. Stage only affected user IDs
+-- locally to this transaction. The realtime writer drains them into ordinary durable
+-- user streams, with a fresh opaque revision. Rollback discards the list and its events.
+CREATE OR REPLACE FUNCTION app.queue_share_change()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+  affected jsonb:=coalesce(nullif(current_setting('app.share_changes',true),'')::jsonb,'{}'::jsonb);
+  updated jsonb; issuer uuid;
+BEGIN
+  IF org IS NULL THEN RETURN NULL; END IF;
+  IF TG_TABLE_NAME='file_share_edges' THEN
+    IF NEW.organization_id<>org THEN RETURN NULL; END IF;
+    SELECT owner_id INTO issuer FROM app.file_share_grants WHERE id=NEW.grant_id AND organization_id=org;
+    updated:=jsonb_build_object(NEW.reader_id::text,true);
+    IF issuer IS NOT NULL THEN updated:=updated||jsonb_build_object(issuer::text,true); END IF;
+  ELSE
+    IF NEW.organization_id<>org OR NEW.retired_at IS NOT NULL THEN RETURN NULL; END IF;
+    SELECT jsonb_object_agg(reader_id::text,true) INTO updated FROM app.file_share_edges
+       WHERE organization_id=org AND item_id=NEW.id AND removed_at IS NULL;
+    updated:=coalesce(updated,'{}'::jsonb)||jsonb_build_object(NEW.owner_id::text,true);
+  END IF;
+  IF NOT affected @> updated THEN PERFORM set_config('app.share_changes',(affected||updated)::text,true); END IF;
+  RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.queue_share_change() FROM PUBLIC,ocw_app;
+CREATE OR REPLACE TRIGGER share_edge_changed AFTER INSERT OR UPDATE OF removed_at ON app.file_share_edges
+ FOR EACH ROW EXECUTE FUNCTION app.queue_share_change();
+CREATE OR REPLACE TRIGGER share_revision_changed AFTER UPDATE OF version,generation ON app.file_share_items
+ FOR EACH ROW WHEN ((OLD.version,OLD.generation) IS DISTINCT FROM (NEW.version,NEW.generation))
+ EXECUTE FUNCTION app.queue_share_change();
+-- Shared frames are cookie-free. The signed projection also stops on session replacement.
+CREATE OR REPLACE FUNCTION app.share_frame_session(p_digest text)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT EXISTS(SELECT FROM auth.session s WHERE s.user_id=app.delg_user()
+    AND s.active_organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+    AND s.expires_at>clock_timestamp() AND encode(sha256(convert_to(s.id::text,'UTF8')),'hex')=p_digest)
+$fn$;
+REVOKE ALL ON FUNCTION app.share_frame_session(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.share_frame_session(text) TO ocw_app;
+
+-- A cleanup lease identifies a single immutable write key. Never delete a committed
+-- attempt, including after a commit whose acknowledgement was lost.
+CREATE OR REPLACE FUNCTION app.due_share_edits()
+RETURNS TABLE(organization_id uuid,id uuid) LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT x.organization_id,x.id FROM app.file_share_edits x
+ WHERE nullif(current_setting('app.organization_id',true),'') IS NULL
+   AND nullif(current_setting('app.user_id',true),'') IS NULL AND x.committed_at IS NULL AND x.deleted_at IS NULL
+   AND x.expires_at<=clock_timestamp() ORDER BY x.expires_at,x.id LIMIT 100
+$fn$;
+REVOKE ALL ON FUNCTION app.due_share_edits() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.due_share_edits() TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.discard_share_edit(p_id uuid,p_abandon boolean)
+RETURNS TABLE(owner_id uuid,saved_file_id uuid,expected_version integer)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ UPDATE app.file_share_edits AS x SET deleted_at=clock_timestamp()
+   WHERE x.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+     AND nullif(current_setting('app.user_id',true),'') IS NULL AND x.id=p_id
+     AND x.committed_at IS NULL AND (p_abandon OR (x.deleted_at IS NULL AND x.expires_at<=clock_timestamp()))
+ RETURNING x.owner_id,x.saved_file_id,x.expected_version
+$fn$;
+REVOKE ALL ON FUNCTION app.discard_share_edit(uuid,boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.discard_share_edit(uuid,boolean) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.can_fit_shared_edit(p_item uuid,p_bytes bigint,p_limit bigint)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT EXISTS(
+   SELECT FROM app.shared_file_candidates(p_item,NULL,1) c
+    WHERE c.item_id=p_item AND c.role='editor' AND c.root='saved' AND p_bytes BETWEEN 0 AND 1048576
+     AND p_bytes+(SELECT coalesce(sum(s.size_bytes),0) FROM app.saved_files s
+         WHERE s.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND s.owner_user_id=c.issuer_id)
+       +(SELECT coalesce(sum(r.bytes),0) FROM app.saved_file_revisions r
+         WHERE r.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND r.owner_user_id=c.issuer_id)
+       <=least(p_limit,1073741824)
+ )
+$fn$;
+REVOKE ALL ON FUNCTION app.can_fit_shared_edit(uuid,bigint,bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.can_fit_shared_edit(uuid,bigint,bigint) TO ocw_app;
+
+
+-- Offline retirement returns no binding material. Recovery sees only exact
+-- version matches and the sweep sees only expired or inactive owner pointers.
+CREATE OR REPLACE FUNCTION app.native_retirement_owner(
+  p_id uuid, p_generation uuid, p_revision integer, p_digest text
+) RETURNS TABLE(organization_id uuid, user_id uuid, installation_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT i.organization_id,i.owner_user_id,i.id FROM app.native_installations i
+  WHERE i.id=p_id AND i.generation=p_generation AND i.revision=p_revision
+    AND i.retire_digest=p_digest AND i.retire_until>now() AND i.revoked_at IS NULL
+$fn$;
+REVOKE ALL ON FUNCTION app.native_retirement_owner(uuid,uuid,integer,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.native_retirement_owner(uuid,uuid,integer,text) TO ocw_app;
+
+-- Recovery returns a bounded set of expired IDs. The app role verifies
+-- the owner, deadline and state under the original tenant row lock.
+CREATE OR REPLACE FUNCTION app.expired_native_deliveries(p_limit integer)
+RETURNS TABLE(organization_id uuid,user_id uuid,delivery_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+ SELECT d.organization_id,d.owner_user_id,d.id FROM app.native_deliveries d
+ WHERE d.state IN ('sending','queued') AND d.expires_at<=now()
+ ORDER BY d.expires_at,d.id LIMIT least(128,greatest(0,p_limit))
+$fn$;
+REVOKE ALL ON FUNCTION app.expired_native_deliveries(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.expired_native_deliveries(integer) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.inactive_native_installations(p_limit integer)
+RETURNS TABLE(organization_id uuid,user_id uuid,installation_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+ SELECT i.organization_id,i.owner_user_id,i.id FROM app.native_installations i
+ WHERE i.revoked_at IS NULL AND (i.expires_at<=now()
+   OR NOT EXISTS (SELECT FROM auth.session s WHERE s.id::text=i.login_id AND s.user_id=i.owner_user_id
+     AND s.active_organization_id=i.organization_id AND s.expires_at>now())
+   OR NOT EXISTS (SELECT FROM app.org_members m WHERE m.organization_id=i.organization_id
+     AND m.user_id=i.owner_user_id AND m.deactivated_at IS NULL))
+ ORDER BY i.expires_at,i.id LIMIT least(128,greatest(0,p_limit))
+$fn$;
+REVOKE ALL ON FUNCTION app.inactive_native_installations(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.inactive_native_installations(integer) TO ocw_app;
+
+
+-- Only the central notice writer can supply a committed source row. An
+-- approval's own waiting notice and its legacy web transport stay separate.
+-- A producer may run without a user or as a different member. Expose only
+-- new delivery IDs, never an installation handle or its sealed material.
+CREATE OR REPLACE FUNCTION app.queue_native_alerts(p_user uuid,p_notice uuid)
+RETURNS TABLE(delivery_id uuid)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+ INSERT INTO app.native_deliveries AS a
+  (organization_id,owner_user_id,installation_id,revision,notice_id,event_key,expires_at)
+ SELECT n.organization_id,n.user_id,d.id,d.revision,n.id,'notice:'||n.id::text||':'||d.revision::text,
+   least(d.expires_at,n.created_at+interval '15 minutes',o.starts_at)
+ FROM app.notices n JOIN app.native_installations d
+   ON (d.organization_id,d.owner_user_id)=(n.organization_id,n.user_id)
+ JOIN app.org_members m ON (m.organization_id,m.user_id)=(n.organization_id,n.user_id)
+ LEFT JOIN app.meeting_occurrences o ON n.kind='meeting.due' AND n.link_kind='meeting'
+   AND (o.organization_id,o.owner_user_id,o.id)=(n.organization_id,n.user_id,n.link_ref_id)
+ WHERE n.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+   AND n.id=p_notice AND n.user_id=p_user AND n.state='open' AND NOT n.silent
+   AND (n.kind<>'meeting.due' OR (o.notify_at<=now() AND now()<o.starts_at AND NOT o.cancelled))
+   AND n.created_at>now()-interval '15 minutes' AND m.deactivated_at IS NULL
+   AND d.revoked_at IS NULL AND d.expires_at>now() AND d.consented_at<=n.created_at
+   AND EXISTS (SELECT FROM auth.session s WHERE s.id::text=d.login_id AND s.user_id=d.owner_user_id
+     AND s.active_organization_id=d.organization_id AND s.expires_at>now())
+ ON CONFLICT (installation_id,event_key) DO NOTHING RETURNING a.id
+$fn$;
+REVOKE ALL ON FUNCTION app.queue_native_alerts(uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.queue_native_alerts(uuid,uuid) TO ocw_app;
+
+-- The public revocation seam re-reads the retired resource. No caller-supplied
+-- owner, organization or capability may substitute for that checked row.
+CREATE OR REPLACE FUNCTION app.invalidate_use_bindings(p_kind text,p_id uuid)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+BEGIN
+ IF org IS NULL OR p_id IS NULL THEN RETURN; END IF;
+ IF p_kind='agent' AND EXISTS(SELECT FROM app.agents WHERE organization_id=org AND id=p_id AND deleted_at IS NOT NULL) THEN
+   PERFORM app.retire_use_bindings(org,'agent',p_id);
+   DELETE FROM app.agent_vault_grants WHERE organization_id=org AND agent_id=p_id;
+   UPDATE app.work_sessions SET mcp_generation=NULL
+     WHERE organization_id=org AND started_by_agent_id=p_id AND mcp_generation IS NOT NULL;
+   UPDATE app.approval_requests SET expires_at=least(expires_at,clock_timestamp()),result_code='review_changed'
+     WHERE organization_id=org AND requested_by_agent_id=p_id AND kind='tool.call'
+       AND status IN ('pending','approved') AND consumed_at IS NULL;
+ ELSIF p_kind='device' AND EXISTS(SELECT FROM app.devices WHERE organization_id=org AND id=p_id AND revoked_at IS NOT NULL) THEN
+   UPDATE app.work_sessions SET mcp_generation=NULL
+     WHERE organization_id=org AND device_id=p_id AND mcp_generation IS NOT NULL;
+ END IF;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.invalidate_use_bindings(text,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.invalidate_use_bindings(text,uuid) TO ocw_app;
+
+-- Both ordinary and research tasks use the existing terminal transition. Any
+-- helper request follows the trusted parent event even if the cell is offline.
+CREATE OR REPLACE FUNCTION app.retire_stopped_use() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE child uuid;
+BEGIN
+ IF TG_TABLE_NAME='bot_tasks' THEN
+   PERFORM app.retire_use_bindings(OLD.organization_id,'task',OLD.id);
+ ELSIF TG_TABLE_NAME='agent_turns' THEN
+   PERFORM app.retire_use_bindings(OLD.organization_id,'turn',OLD.event_id);
+   FOR child IN SELECT event_id FROM app.approval_subagent_turns WHERE organization_id=OLD.organization_id
+      AND parent_event_id=OLD.event_id ORDER BY event_id
+   LOOP
+    PERFORM app.retire_use_bindings(OLD.organization_id,'turn',child);
+   END LOOP;
+ END IF;
+ RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.retire_stopped_use() FROM PUBLIC,ocw_app,ocw_auth;
+DROP TRIGGER IF EXISTS retire_task_use ON app.bot_tasks;
+CREATE TRIGGER retire_task_use AFTER UPDATE OF status ON app.bot_tasks
+ FOR EACH ROW WHEN(OLD.status IN ('running','waiting') AND NEW.status NOT IN ('running','waiting'))
+ EXECUTE FUNCTION app.retire_stopped_use();
+DROP TRIGGER IF EXISTS retire_turn_use ON app.agent_turns;
+CREATE TRIGGER retire_turn_use AFTER UPDATE OF stopped_at ON app.agent_turns
+ FOR EACH ROW WHEN(OLD.stopped_at IS NULL AND NEW.stopped_at IS NOT NULL)
+ EXECUTE FUNCTION app.retire_stopped_use();
+
+-- A repair sweep discovers only IDs. Encryption keys, storage handles, subjects and
+-- reader coordinates never enter a job. A version replacement invalidates the item
+-- and its index synchronously through share_item_index above.
+CREATE OR REPLACE FUNCTION app.pending_shared_index(p_model text)
+RETURNS TABLE(organization_id uuid,item_id uuid,generation integer,version integer)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT i.organization_id,i.id,i.generation,i.version FROM app.file_share_items i
+  JOIN app.file_share_grants g ON g.organization_id=i.organization_id AND g.id=i.grant_id AND g.revoked_at IS NULL
+  JOIN app.org_members m ON m.organization_id=i.organization_id AND m.user_id=i.owner_id AND m.deactivated_at IS NULL
+ WHERE nullif(current_setting('app.organization_id',true),'') IS NULL
+   AND nullif(current_setting('app.user_id',true),'') IS NULL
+   AND i.retired_at IS NULL AND (i.indexed_at IS NULL OR (p_model<>'' AND i.index_model<>':excluded' AND i.index_model IS DISTINCT FROM p_model))
+   AND EXISTS(SELECT FROM app.file_share_edges e WHERE e.organization_id=i.organization_id AND e.item_id=i.id AND e.removed_at IS NULL)
+ ORDER BY i.indexed_at NULLS FIRST,i.created_at,i.id LIMIT 100
+$fn$;
+REVOKE ALL ON FUNCTION app.pending_shared_index(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.pending_shared_index(text) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.shared_index_readers(p_item uuid,p_gen integer,p_version integer)
+RETURNS TABLE(reader_id uuid,index_model text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT e.reader_id,i.index_model FROM app.file_share_items i
+   JOIN app.file_share_edges e ON e.organization_id=i.organization_id AND e.item_id=i.id AND e.removed_at IS NULL
+   JOIN app.org_members m ON m.organization_id=i.organization_id AND m.user_id=e.reader_id AND m.deactivated_at IS NULL
+ WHERE nullif(current_setting('app.user_id',true),'') IS NULL
+   AND i.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+   AND i.id=p_item AND i.generation=p_gen AND i.version=p_version AND i.retired_at IS NULL
+ ORDER BY e.reader_id LIMIT 100
+$fn$;
+REVOKE ALL ON FUNCTION app.shared_index_readers(uuid,integer,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.shared_index_readers(uuid,integer,integer) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.changed_share_items(p_grant uuid,p_edit uuid)
+RETURNS TABLE(item_id uuid,generation integer,version integer)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT i.id,i.generation,i.version FROM app.file_share_items i
+ WHERE i.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+   AND i.retired_at IS NULL AND i.indexed_at IS NULL
+   AND ((i.owner_id=app.delg_user() AND i.grant_id=p_grant)
+   OR EXISTS(SELECT FROM app.file_share_edits e WHERE e.organization_id=i.organization_id AND e.id=p_edit
+        AND e.editor_id=app.delg_user() AND e.committed_at IS NOT NULL AND e.saved_file_id=i.saved_file_id
+        AND i.version=e.expected_version+1 AND e.digest=i.source_digest))
+ ORDER BY i.id LIMIT 100
+$fn$;
+REVOKE ALL ON FUNCTION app.changed_share_items(uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.changed_share_items(uuid,uuid) TO ocw_app;
+
+-- Publish only under an active, independently resolved reader, after all asynchronous
+-- extraction and inference. A late worker cannot replace a newer model or resurrect a
+-- retired version. An unavailable model still permits a bounded lexical projection.
+CREATE OR REPLACE FUNCTION app.store_shared_index(p_item uuid,p_gen int,p_version int,p_digest text,
+ p_expected_model text,p_model text,p_body text,p_chunks jsonb)
+RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid; doc uuid;
+BEGIN
+ IF app.delg_user() IS NULL OR nullif(current_setting('app.session_id',true),'') IS NOT NULL
+    OR length(p_model) NOT BETWEEN 1 AND 200 OR jsonb_array_length(p_chunks)>256
+    OR (p_body IS NULL AND p_model<>':excluded') OR length(p_body)>64000 THEN RETURN false; END IF;
+ PERFORM app.share_epoch(true);
+ PERFORM 1 FROM app.file_share_items i WHERE i.organization_id=org AND i.id=p_item
+    AND i.generation=p_gen AND i.version=p_version AND i.retired_at IS NULL AND i.source_digest=p_digest
+    AND i.index_model IS NOT DISTINCT FROM p_expected_model FOR UPDATE;
+ IF NOT FOUND OR NOT EXISTS(SELECT FROM app.shared_file_candidates(p_item,NULL,1) c
+       WHERE c.generation=p_gen AND c.version=p_version AND c.source_digest=p_digest) THEN RETURN false; END IF;
+ DELETE FROM app.file_share_documents WHERE organization_id=org AND item_id=p_item;
+ IF p_body IS NOT NULL THEN
+   INSERT INTO app.file_share_documents(organization_id,item_id,generation,version,model_id,body)
+     VALUES(org,p_item,p_gen,p_version,p_model,p_body) RETURNING id INTO doc;
+   INSERT INTO app.file_share_chunks(organization_id,item_id,document_id,generation,version,model_id,chunk_no,text,embedding)
+     SELECT org,p_item,doc,p_gen,p_version,p_model,t.n-1,t.value->>'text',(t.value->>'embedding')::public.halfvec(1024)
+       FROM jsonb_array_elements(p_chunks) WITH ORDINALITY AS t(value,n);
+ END IF;
+ UPDATE app.file_share_items SET indexed_at=clock_timestamp(),index_model=p_model WHERE organization_id=org AND id=p_item;
+ RETURN true;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.store_shared_index(uuid,int,int,text,text,text,text,jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.store_shared_index(uuid,int,int,text,text,text,text,jsonb) TO ocw_app;
+
+-- Join the caller's exact, already authorized projection versions to live edges
+-- before materializing terms or vectors. No private owner documents participate.
+CREATE OR REPLACE FUNCTION app.shared_search_documents(p_refs jsonb)
+RETURNS TABLE(item_id uuid,document_id uuid,generation int,version int,body text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT d.item_id,d.id,d.generation,d.version,d.body
+ FROM jsonb_to_recordset(p_refs) x(id uuid,generation int,version int)
+ CROSS JOIN LATERAL app.shared_file_candidates(x.id,NULL,1) c
+ JOIN app.file_share_documents d ON d.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+    AND d.item_id=c.item_id AND d.generation=c.generation AND d.version=c.version
+ WHERE x.id=c.item_id AND x.generation=c.generation AND x.version=c.version
+$fn$;
+REVOKE ALL ON FUNCTION app.shared_search_documents(jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.shared_search_documents(jsonb) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.shared_search_chunks(p_refs jsonb,p_model text)
+RETURNS TABLE(item_id uuid,document_id uuid,generation int,version int,chunk_no int,text text,embedding public.halfvec)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT c.item_id,c.document_id,c.generation,c.version,c.chunk_no,c.text,c.embedding
+ FROM app.shared_search_documents(p_refs) d JOIN app.file_share_chunks c
+    ON c.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+   AND c.document_id=d.document_id AND c.item_id=d.item_id AND c.version=d.version AND c.generation=d.generation
+ WHERE c.model_id=p_model
+$fn$;
+REVOKE ALL ON FUNCTION app.shared_search_chunks(jsonb,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.shared_search_chunks(jsonb,text) TO ocw_app;
+
+-- ADR-0074. A public URL never confers the owner session. The operator site is part
+-- of the policy epoch, the one-use receipt and the independent visitor lookup.
+REVOKE INSERT, UPDATE ON app.public_file_policies FROM ocw_app;
+CREATE OR REPLACE FUNCTION app.public_file_policy(p_site text)
+RETURNS TABLE(revision int,enabled boolean,max_hours int)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT coalesce(p.revision,1),coalesce(p.enabled AND p.site_digest=p_site,false),coalesce(p.max_hours,24)
+ FROM (SELECT nullif(current_setting('app.organization_id',true),'')::uuid AS org) a
+ LEFT JOIN app.public_file_policies p ON p.organization_id=a.org
+ WHERE app.delg_live_session() IS NOT NULL
+$fn$;
+REVOKE ALL ON FUNCTION app.public_file_policy(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.public_file_policy(text) TO ocw_app;
+
+-- Owners learn only that their own active value needs a new decision.
+CREATE OR REPLACE FUNCTION app.public_file_retired()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE audience jsonb:=coalesce(nullif(current_setting('app.share_changes',true),'')::jsonb,'{}'::jsonb);
+BEGIN
+ IF NEW.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid THEN
+   PERFORM set_config('app.share_changes',(audience||jsonb_build_object(NEW.owner_id::text,true))::text,true);
+ END IF;
+ RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.public_file_retired() FROM PUBLIC,ocw_app;
+CREATE OR REPLACE TRIGGER public_file_retired AFTER UPDATE OF revoked_at ON app.public_file_links
+ FOR EACH ROW WHEN (OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL) EXECUTE FUNCTION app.public_file_retired();
+
+CREATE OR REPLACE FUNCTION app.retire_public_folder()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+BEGIN
+ UPDATE app.public_file_links SET revoked_at=clock_timestamp()
+ WHERE organization_id=OLD.organization_id AND owner_id=OLD.owner_id AND folder_id=OLD.id AND revoked_at IS NULL;
+ RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.retire_public_folder() FROM PUBLIC,ocw_app;
+CREATE OR REPLACE TRIGGER public_folder_changed AFTER UPDATE OF generation,retired_at ON app.saved_folders
+ FOR EACH ROW WHEN ((OLD.generation,OLD.retired_at) IS DISTINCT FROM (NEW.generation,NEW.retired_at))
+ EXECUTE FUNCTION app.retire_public_folder();
+
+CREATE OR REPLACE FUNCTION app.set_public_file_policy(p_rev int,p_on boolean,p_hours int,p_site text)
+RETURNS int LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+ actor uuid:=app.delg_user(); prior int;
+BEGIN
+ IF actor IS NULL OR NOT app.lock_review_session() OR NOT app.delg_controller('rule.manage')
+    OR p_on IS NULL OR p_hours IS NULL OR p_hours NOT BETWEEN 1 AND 168
+    OR (p_on AND (p_site IS NULL OR p_site !~ '^[0-9a-f]{64}$')) THEN RETURN NULL; END IF;
+ PERFORM app.share_epoch(true);
+ SELECT revision INTO prior FROM app.public_file_policies WHERE organization_id=org FOR UPDATE;
+ IF coalesce(prior,1) IS DISTINCT FROM p_rev THEN RETURN NULL; END IF;
+ INSERT INTO app.public_file_policies(organization_id,enabled,site_digest,revision,max_hours,updated_at,updated_by)
+ VALUES(org,p_on,CASE WHEN p_on THEN p_site END,p_rev+1,p_hours,clock_timestamp(),actor)
+ ON CONFLICT(organization_id) DO UPDATE SET enabled=excluded.enabled,site_digest=excluded.site_digest,
+   max_hours=excluded.max_hours,revision=excluded.revision,updated_by=actor,updated_at=excluded.updated_at;
+ UPDATE app.public_file_links SET revoked_at=clock_timestamp() WHERE organization_id=org AND revoked_at IS NULL;
+ RETURN p_rev+1;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.set_public_file_policy(int,boolean,int,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.set_public_file_policy(int,boolean,int,text) TO ocw_app;
+
+-- This function is private to the two independently constrained operations below.
+-- Recompute the binding from the exact saved rows and their append-only evidence.
+CREATE OR REPLACE FUNCTION app.public_set_facts(p_org uuid,p_owner uuid,p_folder uuid,p_ids uuid[])
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT jsonb_build_object('folderId',p_folder,'generation',max(f.generation),
+     'items',jsonb_agg(jsonb_build_object('id',s.id,'version',s.version,'digest',s.sha256,
+                        'bytes',s.size_bytes,'stamp',s.xmin::text) ORDER BY s.id))
+ FROM app.saved_files s JOIN app.saved_file_provenance h ON h.organization_id=p_org AND h.saved_file_id=s.id
+   AND h.owner_id=p_owner AND h.digest=s.sha256 AND h.version=s.version
+ LEFT JOIN app.saved_folders f ON f.organization_id=p_org AND f.id=p_folder AND f.owner_id=p_owner
+   AND f.retired_at IS NULL AND starts_with(s.folder,f.path)
+ WHERE s.organization_id=p_org AND s.owner_user_id=p_owner AND s.id=ANY(p_ids)
+   AND (p_folder IS NULL OR f.id IS NOT NULL) AND h.trusted AND NOT h.inherited
+   AND h.author_id=p_owner AND h.editor_id=p_owner AND h.origin IN ('authored','edit','restore')
+ HAVING count(*)=cardinality(p_ids) AND count(*) BETWEEN 1 AND 25 AND sum(s.size_bytes)<=104857600
+   AND (p_folder IS NOT NULL OR count(*)=1)
+$fn$;
+REVOKE ALL ON FUNCTION app.public_set_facts(uuid,uuid,uuid,uuid[]) FROM PUBLIC,ocw_app;
+
+CREATE OR REPLACE FUNCTION app.issue_public_file(p_review uuid,p_proof text,p_selection jsonb,p_rev int,
+  p_hours int,p_site text,p_link uuid,p_digest text)
+RETURNS int LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+ actor uuid:=app.delg_user(); cookie text:=app.delg_live_session(); receipt app.file_share_reviews;
+ f_id uuid:=(p_selection->>'folderId')::uuid; gen int:=(p_selection->>'generation')::int;
+ ids uuid[]; amount bigint; cutoff timestamptz; instant timestamptz; epoch int;
+BEGIN
+ IF actor IS NULL OR cookie IS NULL OR NOT app.lock_review_session() OR p_digest IS NULL
+    OR p_digest !~ '^[0-9a-f]{64}$' OR p_link IS NULL THEN RETURN NULL; END IF;
+ epoch:=app.share_epoch(true);
+ SELECT * INTO receipt FROM app.file_share_reviews WHERE organization_id=org AND owner_id=actor AND id=p_review
+   AND session_id=cookie AND scope='public' FOR UPDATE;
+ instant:=clock_timestamp();
+ IF NOT FOUND OR receipt.consumed_at IS NOT NULL OR receipt.revision<>epoch
+    OR receipt.created_at>instant OR receipt.expires_at<=instant OR receipt.commitment IS DISTINCT FROM p_proof
+    OR receipt.selection_digest IS DISTINCT FROM app.share_review_digest(p_selection)
+    OR receipt.audience_digest IS DISTINCT FROM app.share_review_digest(jsonb_build_object(
+       'revision',p_rev,'hours',p_hours,'site',p_site,'audience','anyone','scope','authored_saved')) THEN RETURN NULL; END IF;
+ IF NOT EXISTS(SELECT FROM app.public_file_policies p WHERE p.organization_id=org AND p.enabled
+       AND p.revision=p_rev AND p.site_digest=p_site AND p_hours BETWEEN 1 AND p.max_hours)
+   OR jsonb_array_length(p_selection->'items') NOT BETWEEN 1 AND 25 THEN RETURN NULL; END IF;
+ SELECT array_agg(id ORDER BY id),sum(bytes) INTO ids,amount FROM jsonb_to_recordset(p_selection->'items') x(id uuid,bytes bigint);
+ IF app.public_set_facts(org,actor,f_id,ids) IS DISTINCT FROM p_selection OR amount IS NULL THEN RETURN NULL; END IF;
+ IF (SELECT count(*) FROM app.public_file_links WHERE organization_id=org AND owner_id=actor
+      AND created_at>instant-interval '1 hour')>=5 OR
+    (SELECT count(*) FROM app.public_file_links WHERE organization_id=org AND owner_id=actor
+      AND revoked_at IS NULL AND expires_at>instant)>=25 THEN RETURN 0; END IF;
+ cutoff:=receipt.created_at+make_interval(hours=>p_hours);
+ UPDATE app.file_share_reviews SET consumed_at=instant WHERE organization_id=org AND id=p_review;
+ INSERT INTO app.public_file_links(id,organization_id,created_at,owner_id,review_id,policy_revision,folder_id,
+    folder_generation,token_digest,set_digest,total_bytes,item_count,expires_at)
+ VALUES(p_link,org,instant,actor,p_review,p_rev,f_id,gen,p_digest,receipt.selection_digest,amount,cardinality(ids),cutoff);
+ INSERT INTO app.public_file_items(organization_id,link_id,owner_id,saved_file_id,version,generation,digest)
+   SELECT org,p_link,actor,x.id,x.version,coalesce(gen,1),x.digest
+   FROM jsonb_to_recordset(p_selection->'items') x(id uuid,version int,digest text);
+ RETURN cardinality(ids);
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.issue_public_file(uuid,text,jsonb,int,int,text,uuid,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.issue_public_file(uuid,text,jsonb,int,int,text,uuid,text) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.owner_public_files(p_site text,p_link uuid DEFAULT NULL)
+RETURNS TABLE(link_id uuid,created_at timestamptz,expires_at timestamptz,state text,items int)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT l.id,l.created_at,l.expires_at,CASE WHEN l.revoked_at IS NOT NULL THEN 'revoked'
+     WHEN l.expires_at<=statement_timestamp() THEN 'expired'
+     WHEN NOT coalesce(p.enabled AND l.policy_revision=p.revision AND p.site_digest=p_site,false) THEN 'changed'
+     ELSE 'active' END,l.item_count
+ FROM app.public_file_links l LEFT JOIN app.public_file_policies p ON p.organization_id=l.organization_id
+ WHERE l.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+   AND l.owner_id=app.delg_user() AND app.delg_live_session() IS NOT NULL AND (p_link IS NULL OR l.id=p_link)
+ ORDER BY (l.revoked_at IS NULL AND l.expires_at>statement_timestamp()) DESC,l.created_at DESC,l.id LIMIT 125
+$fn$;
+REVOKE ALL ON FUNCTION app.owner_public_files(text,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.owner_public_files(text,uuid) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.revoke_public_file(p_id uuid)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid; actor uuid:=app.delg_user();
+BEGIN
+ IF actor IS NULL OR NOT app.lock_review_session() THEN RETURN false; END IF;
+ PERFORM app.share_epoch(true);
+ UPDATE app.public_file_links SET revoked_at=coalesce(revoked_at,clock_timestamp())
+ WHERE organization_id=org AND owner_id=actor AND id=p_id;
+ RETURN FOUND;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.revoke_public_file(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.revoke_public_file(uuid) TO ocw_app;
+
+-- Actual anonymous decisions are separate from the pre-tenant digest lookup.
+-- No originating Saved ID, path or storage key in a listing. Even the narrow
+-- download branch selects one key only for the requested opaque item.
+CREATE OR REPLACE FUNCTION app.live_public_files(p_link uuid,p_digest text,p_site text,p_item uuid,p_stream uuid)
+RETURNS TABLE(issuer uuid,handle uuid,label text,bytes bigint,digest text,object_key text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ WITH candidate AS MATERIALIZED (
+   SELECT l.* FROM app.public_file_links l
+   JOIN app.public_file_policies p ON p.organization_id=l.organization_id AND p.enabled
+     AND p.site_digest=p_site AND p.revision=l.policy_revision
+   JOIN app.org_members m ON m.organization_id=l.organization_id AND m.user_id=l.owner_id AND m.deactivated_at IS NULL
+   WHERE nullif(current_setting('app.user_id',true),'') IS NULL
+     AND nullif(current_setting('app.session_id',true),'') IS NULL
+     AND l.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+     AND l.id=p_link AND l.token_digest=p_digest AND l.revoked_at IS NULL AND l.expires_at>statement_timestamp()
+     AND l.expires_at<=l.created_at+make_interval(hours=>p.max_hours)
+     AND (p_stream IS NULL OR EXISTS(SELECT FROM app.public_file_streams z
+        WHERE z.organization_id=l.organization_id AND z.link_id=l.id AND z.id=p_stream
+         AND z.ended_at IS NULL AND z.expires_at>statement_timestamp()))
+ ), checked AS MATERIALIZED (
+   SELECT l.* FROM candidate l
+   CROSS JOIN LATERAL (
+     SELECT array_agg(i.saved_file_id ORDER BY i.saved_file_id) AS ids, sum(s.size_bytes) AS total
+     FROM app.public_file_items i JOIN app.saved_files s ON s.organization_id=l.organization_id
+       AND s.owner_user_id=l.owner_id AND s.id=i.saved_file_id AND s.version=i.version AND s.sha256=i.digest
+     WHERE i.organization_id=l.organization_id AND i.owner_id=l.owner_id AND i.link_id=l.id
+       AND i.generation=coalesce(l.folder_generation,1)
+   ) frozen
+   WHERE cardinality(frozen.ids)=l.item_count AND frozen.total=l.total_bytes
+     AND app.share_review_digest(app.public_set_facts(l.organization_id,l.owner_id,l.folder_id,frozen.ids))=l.set_digest
+ )
+ SELECT l.owner_id,i.id,s.name,s.size_bytes,CASE WHEN p_item=i.id THEN i.digest END,
+    CASE WHEN p_item=i.id AND p_stream IS NOT NULL THEN s.object_key END
+ FROM checked l JOIN app.public_file_items i ON i.organization_id=l.organization_id AND i.link_id=l.id
+   JOIN app.saved_files s ON s.organization_id=l.organization_id AND s.owner_user_id=l.owner_id AND s.id=i.saved_file_id
+ WHERE p_item IS NULL OR i.id=p_item ORDER BY i.id
+$fn$;
+REVOKE ALL ON FUNCTION app.live_public_files(uuid,text,text,uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.live_public_files(uuid,text,text,uuid,uuid) TO ocw_app;
+
+-- Reserve the complete declared length before the first object read. A cancelled
+-- transfer releases its slot, but cannot be used to recover the UTC daily budget.
+CREATE OR REPLACE FUNCTION app.open_public_stream(p_link uuid,p_digest text,p_site text,p_item uuid)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+  amount bigint; instant timestamptz; result uuid;
+BEGIN
+ IF p_item IS NULL THEN RETURN NULL; END IF;
+ PERFORM 1 FROM app.public_file_links WHERE organization_id=org AND id=p_link AND token_digest=p_digest FOR UPDATE;
+ IF NOT FOUND THEN RETURN NULL; END IF;
+ SELECT bytes INTO amount FROM app.live_public_files(p_link,p_digest,p_site,p_item,NULL);
+ IF NOT FOUND THEN RETURN NULL; END IF;
+ instant:=clock_timestamp();
+ IF (SELECT count(*) FROM app.public_file_streams WHERE organization_id=org AND link_id=p_link
+     AND ended_at IS NULL AND expires_at>instant)>=2 OR
+    (SELECT coalesce(sum(bytes),0) FROM app.public_file_streams WHERE organization_id=org AND link_id=p_link
+     AND created_at>=date_trunc('day',instant,'UTC'))+amount>1073741824 THEN RETURN NULL; END IF;
+ INSERT INTO app.public_file_streams(organization_id,link_id,created_at,bytes,expires_at)
+   VALUES(org,p_link,instant,amount,instant+interval '5 minutes') RETURNING id INTO result;
+ RETURN result;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.open_public_stream(uuid,text,text,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.open_public_stream(uuid,text,text,uuid) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.close_public_stream(p_link uuid,p_digest text,p_stream uuid)
+RETURNS void LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ UPDATE app.public_file_streams s SET ended_at=clock_timestamp() FROM app.public_file_links l
+ WHERE s.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND s.link_id=p_link
+   AND l.organization_id=s.organization_id AND l.id=p_link AND l.token_digest=p_digest
+   AND s.id=p_stream AND s.ended_at IS NULL AND nullif(current_setting('app.user_id',true),'') IS NULL
+$fn$;
+REVOKE ALL ON FUNCTION app.close_public_stream(uuid,text,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.close_public_stream(uuid,text,uuid) TO ocw_app;
+
+-- Each immutable intent is committed before PUT. A sequence cannot be retried
+-- within one attempt, even if no object acknowledgement made it back.
+CREATE OR REPLACE FUNCTION app.intend_export_part(
+ p_job uuid,p_generation uuid,p_attempt uuid,p_lease uuid,p_no integer,p_bytes integer,p_digest text)
+RETURNS uuid LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=app.delg_worker_org(); intent uuid; instant timestamptz; until_at timestamptz;
+BEGIN
+ IF p_no NOT BETWEEN 1 AND 128 OR p_bytes NOT BETWEEN 1 AND 4194304 OR p_digest!~'^[0-9a-f]{64}$'
+    OR app.delg_export_owner(p_job,p_generation,p_attempt,p_lease,false) IS NULL THEN RETURN NULL; END IF;
+ SELECT lease_until INTO until_at FROM app.personal_export_attempts WHERE organization_id=org AND id=p_attempt;
+ instant:=clock_timestamp();
+ IF until_at<=instant OR (SELECT count(*) FROM app.personal_export_parts p WHERE p.organization_id=org AND p.attempt_id=p_attempt)<>p_no-1
+    OR EXISTS(SELECT FROM app.personal_export_parts p WHERE p.organization_id=org AND p.attempt_id=p_attempt AND p.written_at IS NULL)
+    THEN RETURN NULL; END IF;
+ INSERT INTO app.personal_export_parts(organization_id,export_id,generation_id,attempt_id,created_at,part_no,bytes,digest,write_until)
+ VALUES(org,p_job,p_generation,p_attempt,instant,p_no,p_bytes,p_digest,least(until_at,instant+interval '1 minute'))
+ ON CONFLICT DO NOTHING RETURNING id INTO intent;
+ RETURN intent;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.intend_export_part(uuid,uuid,uuid,uuid,integer,integer,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.intend_export_part(uuid,uuid,uuid,uuid,integer,integer,text) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.complete_export_part(
+ p_job uuid,p_generation uuid,p_attempt uuid,p_lease uuid,p_part uuid,p_no integer,p_bytes integer,p_digest text)
+RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=app.delg_worker_org(); instant timestamptz;
+BEGIN
+ IF app.delg_export_owner(p_job,p_generation,p_attempt,p_lease,false) IS NULL THEN RETURN false; END IF;
+ instant:=clock_timestamp();
+ UPDATE app.personal_export_parts p SET written_at=instant
+  WHERE p.organization_id=org AND p.export_id=p_job AND p.generation_id=p_generation AND p.attempt_id=p_attempt
+    AND p.id=p_part AND p.part_no=p_no AND p.bytes=p_bytes AND p.digest=p_digest AND p.written_at IS NULL AND p.write_until>instant;
+ RETURN FOUND;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.complete_export_part(uuid,uuid,uuid,uuid,uuid,integer,integer,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.complete_export_part(uuid,uuid,uuid,uuid,uuid,integer,integer,text) TO ocw_app;
+
+-- Admission reveals no counts or other identities. A second check under the
+-- organization lock runs in the insert transaction, after object inspection.
+CREATE OR REPLACE FUNCTION app.export_capacity()
+RETURNS boolean LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT app.delg_live_session() IS NOT NULL AND (SELECT count(*)<20 FROM app.personal_exports e
+  WHERE e.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+   AND e.retired_at IS NULL AND coalesce(e.expires_at,e.deadline_at)>clock_timestamp())
+$fn$;
+REVOKE ALL ON FUNCTION app.export_capacity() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.export_capacity() TO ocw_app;
+
+-- Only a job claim can enter an owner-scoped reread. There is no worker
+-- parameter for a user, a source, or an object path. Lock the parent first.
+CREATE OR REPLACE FUNCTION app.export_lease_current(p_job uuid,p_generation uuid,p_attempt uuid,p_lease uuid)
+RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid; actor uuid:=app.delg_user();
+BEGIN
+ IF actor IS NULL OR nullif(current_setting('app.session_id',true),'') IS NOT NULL THEN RETURN false; END IF;
+ PERFORM FROM app.personal_exports e WHERE e.organization_id=org AND e.id=p_job AND e.generation_id=p_generation
+   AND e.status='preparing' AND e.owner_id=actor AND e.retired_at IS NULL AND e.deadline_at>clock_timestamp() FOR UPDATE;
+ IF NOT FOUND THEN RETURN false; END IF;
+ PERFORM FROM app.personal_export_attempts a WHERE a.organization_id=org AND a.export_id=p_job AND a.generation_id=p_generation
+   AND a.id=p_attempt AND a.lease_id=p_lease AND a.lease_until>clock_timestamp() AND a.finished_at IS NULL FOR UPDATE;
+ RETURN FOUND;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.export_lease_current(uuid,uuid,uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.export_lease_current(uuid,uuid,uuid,uuid) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.export_progress(p_job uuid,p_generation uuid,p_attempt uuid,p_lease uuid,p_checked integer)
+RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+BEGIN
+ IF NOT app.export_lease_current(p_job,p_generation,p_attempt,p_lease) THEN RETURN false; END IF;
+ UPDATE app.personal_exports SET completed=p_checked WHERE id=p_job AND generation_id=p_generation
+   AND organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND p_checked BETWEEN completed AND included;
+ RETURN FOUND;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.export_progress(uuid,uuid,uuid,uuid,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.export_progress(uuid,uuid,uuid,uuid,integer) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.publish_export(
+ p_job uuid,p_generation uuid,p_attempt uuid,p_lease uuid,p_inventory text,p_parts uuid[],p_bytes bigint,p_digest text)
+RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid; instant timestamptz; n integer:=cardinality(p_parts);
+BEGIN
+ IF n IS NULL OR n NOT BETWEEN 1 AND 128 OR array_position(p_parts,null) IS NOT NULL OR p_bytes IS NULL OR
+    p_bytes NOT BETWEEN 1 AND 536870912 OR p_digest IS NULL OR p_digest!~'^[0-9a-f]{64}$' OR
+    NOT app.export_lease_current(p_job,p_generation,p_attempt,p_lease) THEN RETURN false; END IF;
+ IF NOT EXISTS (SELECT FROM app.personal_exports e WHERE e.organization_id=org AND e.id=p_job AND e.generation_id=p_generation
+    AND e.selection_digest=p_inventory AND e.included=e.completed)
+  OR NOT (SELECT count(*)=n AND sum(p.bytes)=p_bytes
+      AND bool_and(p.written_at IS NOT NULL AND p.id IS NOT DISTINCT FROM p_parts[p.part_no] AND
+           p.part_no BETWEEN 1 AND n AND (p.part_no=n OR p.bytes=4194304))
+      FROM app.personal_export_parts p WHERE p.organization_id=org AND p.attempt_id=p_attempt
+        AND p.export_id=p_job AND p.generation_id=p_generation)
+  OR EXISTS (SELECT FROM app.personal_export_tombstones t WHERE t.organization_id=org AND t.attempt_id=p_attempt) THEN RETURN false; END IF;
+ instant:=clock_timestamp();
+ UPDATE app.personal_export_attempts SET finished_at=instant,result='published'
+   WHERE organization_id=org AND id=p_attempt AND lease_id=p_lease AND finished_at IS NULL AND lease_until>instant;
+ IF NOT FOUND THEN RETURN false; END IF;
+ UPDATE app.personal_exports SET status='ready',ready_at=instant,expires_at=instant+interval '24 hours',
+   bytes=p_bytes,archive_digest=p_digest,published_attempt_id=p_attempt
+   WHERE organization_id=org AND id=p_job AND status='preparing' AND generation_id=p_generation
+     AND retired_at IS NULL AND deadline_at>instant;
+ IF NOT FOUND THEN RAISE EXCEPTION 'stale_export_publication'; END IF;
+ RETURN true;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.publish_export(uuid,uuid,uuid,uuid,text,uuid[],bigint,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.publish_export(uuid,uuid,uuid,uuid,text,uuid[],bigint,text) TO ocw_app;
+
+-- Retry only a classified, unpublished failure. A withdrawn attempt never
+-- reuses its immutable parts, lease or position in the intent ledger.
+CREATE OR REPLACE FUNCTION app.fail_export(p_job uuid,p_generation uuid,p_attempt uuid,p_lease uuid,p_reason text)
+RETURNS text LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=app.delg_worker_org(); instant timestamptz;
+BEGIN
+ IF p_reason IS NULL OR p_reason NOT IN ('retryable','changed','unavailable','too_large') OR
+    app.delg_export_owner(p_job,p_generation,p_attempt,p_lease,false) IS NULL THEN RETURN NULL; END IF;
+ instant:=clock_timestamp();
+ IF p_reason='retryable' THEN
+  UPDATE app.personal_export_attempts SET result='superseded',finished_at=instant
+    WHERE organization_id=org AND id=p_attempt AND lease_id=p_lease AND attempt_no<3 AND finished_at IS NULL;
+  IF FOUND THEN
+   PERFORM app.retire_export_parts(org,p_attempt);
+   UPDATE app.personal_exports SET status='queued',completed=0 WHERE organization_id=org AND id=p_job AND generation_id=p_generation;
+   RETURN 'queued';
+  END IF;
+  p_reason:='unavailable';
+ END IF;
+ UPDATE app.personal_exports SET status=CASE WHEN p_reason='changed' THEN 'changed' ELSE 'failed' END,
+    reason=p_reason,retired_at=instant WHERE organization_id=org AND id=p_job AND generation_id=p_generation;
+ RETURN p_reason;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.fail_export(uuid,uuid,uuid,uuid,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.fail_export(uuid,uuid,uuid,uuid,text) TO ocw_app;
+
+-- Receipt writes are state transitions, never arbitrary owner updates.
+REVOKE INSERT, UPDATE ON app.personal_export_receipts FROM ocw_app;
+CREATE OR REPLACE FUNCTION app.export_receipt_issue(p_job uuid,p_generation uuid,p_selection text,p_digest text)
+RETURNS TABLE(result text,ends_at timestamptz) LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+ actor uuid:=app.delg_user(); cookie text:=app.delg_live_session(); job app.personal_exports; instant timestamptz;
+BEGIN
+ IF actor IS NULL OR cookie IS NULL OR p_digest IS NULL OR p_digest!~'^[0-9a-f]{64}$' OR NOT app.lock_review_session() THEN RETURN; END IF;
+ SELECT * INTO job FROM app.personal_exports e WHERE e.organization_id=org AND e.id=p_job AND e.owner_id=actor
+   AND e.generation_id=p_generation AND e.session_id=cookie AND e.status='ready' AND e.retired_at IS NULL
+   AND e.selection_digest=p_selection FOR UPDATE;
+ IF NOT FOUND THEN RETURN; END IF;
+ instant:=clock_timestamp();
+ IF job.expires_at<=instant THEN RETURN; END IF;
+ IF (SELECT count(*) FROM app.personal_export_receipts r WHERE r.organization_id=org AND r.export_id=p_job
+      AND r.owner_id=actor AND r.created_at>instant-interval '1 minute')>=5 THEN
+   result:='rate';RETURN NEXT;RETURN;
+ END IF;
+ UPDATE app.personal_export_receipts SET finished_at=instant,result='disconnected',revoked_at=instant
+   WHERE organization_id=org AND export_id=p_job AND claimed_at IS NOT NULL AND finished_at IS NULL
+     AND claimed_at<=instant-interval '1 hour';
+ IF EXISTS(SELECT FROM app.personal_export_receipts r WHERE r.organization_id=org AND r.export_id=p_job
+       AND r.claimed_at IS NOT NULL AND r.finished_at IS NULL) THEN
+   result:='active';RETURN NEXT;RETURN;
+ END IF;
+ UPDATE app.personal_export_receipts SET revoked_at=instant WHERE organization_id=org AND export_id=p_job
+    AND revoked_at IS NULL AND claimed_at IS NULL;
+ ends_at:=least(instant+interval '60 seconds',job.expires_at);
+ INSERT INTO app.personal_export_receipts(organization_id,export_id,generation_id,owner_id,session_id,created_at,inventory_digest,digest,expires_at)
+ VALUES(org,p_job,p_generation,actor,cookie,instant,p_selection,p_digest,ends_at);
+ result:='issued';RETURN NEXT;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.export_receipt_issue(uuid,uuid,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.export_receipt_issue(uuid,uuid,text,text) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.claim_export_download(p_job uuid,p_generation uuid,p_selection text,p_digest text)
+RETURNS uuid LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+ actor uuid:=app.delg_user(); cookie text:=app.delg_live_session(); instant timestamptz; result_id uuid;
+BEGIN
+ IF actor IS NULL OR cookie IS NULL OR NOT app.lock_review_session() THEN RETURN NULL; END IF;
+ PERFORM FROM app.personal_exports e WHERE e.organization_id=org AND e.id=p_job AND e.owner_id=actor
+   AND e.generation_id=p_generation AND e.session_id=cookie AND e.status='ready' AND e.retired_at IS NULL
+   AND e.selection_digest=p_selection AND e.expires_at>clock_timestamp() FOR UPDATE;
+ IF NOT FOUND THEN RETURN NULL; END IF;
+ instant:=clock_timestamp();
+ UPDATE app.personal_export_receipts r SET claimed_at=instant
+   WHERE r.organization_id=org AND r.export_id=p_job AND r.generation_id=p_generation AND r.owner_id=actor
+    AND r.session_id=cookie AND r.inventory_digest=p_selection AND r.digest=p_digest AND r.expires_at>instant
+    AND r.claimed_at IS NULL AND r.finished_at IS NULL AND r.revoked_at IS NULL
+    AND NOT EXISTS(SELECT FROM app.personal_export_receipts other WHERE other.organization_id=org AND other.export_id=p_job
+       AND other.claimed_at IS NOT NULL AND other.finished_at IS NULL)
+   RETURNING r.id INTO result_id;
+ RETURN result_id;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.claim_export_download(uuid,uuid,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.claim_export_download(uuid,uuid,text,text) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.export_download_part(p_job uuid,p_generation uuid,p_receipt uuid,p_no integer)
+RETURNS TABLE(part_id uuid,attempt_id uuid,part_bytes integer,part_digest text)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT p.id,p.attempt_id,p.bytes,p.digest FROM app.personal_exports e
+ JOIN app.personal_export_receipts r ON r.organization_id=e.organization_id AND r.export_id=e.id AND r.generation_id=e.generation_id
+   AND r.owner_id=e.owner_id AND r.session_id=e.session_id AND r.inventory_digest=e.selection_digest
+ JOIN app.personal_export_parts p ON p.organization_id=e.organization_id AND p.export_id=e.id AND p.generation_id=e.generation_id
+   AND p.attempt_id=e.published_attempt_id AND p.written_at IS NOT NULL
+ WHERE e.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND e.owner_id=app.delg_user()
+   AND e.session_id=app.delg_live_session() AND e.id=p_job AND e.generation_id=p_generation AND p.part_no=p_no
+   AND e.status='ready' AND e.retired_at IS NULL AND e.expires_at>clock_timestamp()
+   AND r.id=p_receipt AND r.revoked_at IS NULL AND r.finished_at IS NULL
+   AND r.claimed_at>clock_timestamp()-interval '1 hour'
+$fn$;
+REVOKE ALL ON FUNCTION app.export_download_part(uuid,uuid,uuid,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.export_download_part(uuid,uuid,uuid,integer) TO ocw_app;
+
+CREATE OR REPLACE FUNCTION app.export_download_stage(p_job uuid,p_generation uuid,p_receipt uuid,p_stage text)
+RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid; instant timestamptz;
+BEGIN
+ IF p_stage IS NULL OR p_stage NOT IN ('started','completed','disconnected','failed') THEN RETURN false; END IF;
+ IF p_stage IN ('started','completed') AND NOT EXISTS(SELECT FROM app.export_download_part(p_job,p_generation,p_receipt,1)) THEN RETURN false; END IF;
+ instant:=clock_timestamp();
+ UPDATE app.personal_export_receipts r
+ SET started_at=CASE WHEN p_stage='started' THEN instant ELSE r.started_at END,
+   finished_at=CASE WHEN p_stage='started' THEN NULL ELSE instant END,
+   result=CASE WHEN p_stage='started' THEN NULL ELSE p_stage END
+ WHERE r.organization_id=org AND r.export_id=p_job AND r.generation_id=p_generation AND r.id=p_receipt
+  AND r.owner_id=nullif(current_setting('app.user_id',true),'')::uuid AND r.session_id=nullif(current_setting('app.session_id',true),'')
+  AND r.claimed_at IS NOT NULL AND r.finished_at IS NULL AND (p_stage<>'started' OR r.started_at IS NULL)
+  AND (p_stage<>'completed' OR r.started_at IS NOT NULL);
+ RETURN FOUND;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.export_download_stage(uuid,uuid,uuid,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.export_download_stage(uuid,uuid,uuid,text) TO ocw_app;
+
+-- Only the sweep's current tenant can do recovery. A missing or stale worker
+-- may be retried only after the former attempt can no longer publish.
+CREATE OR REPLACE FUNCTION app.recover_export(p_job uuid)
+RETURNS TABLE(generation_id uuid,action text)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=app.delg_worker_org(); job app.personal_exports; attempt app.personal_export_attempts; instant timestamptz;
+BEGIN
+ SELECT * INTO job FROM app.personal_exports e WHERE e.organization_id=org AND e.id=p_job FOR UPDATE;
+ IF NOT FOUND OR job.retired_at IS NOT NULL THEN RETURN; END IF;
+ instant:=clock_timestamp();
+ generation_id:=job.generation_id;
+ IF NOT EXISTS(SELECT FROM app.org_members m WHERE m.organization_id=org AND m.user_id=job.owner_id AND m.deactivated_at IS NULL) THEN
+  action:='changed';
+ ELSIF job.status='ready' THEN
+  IF job.expires_at>instant THEN RETURN; END IF;
+  action:='expired';
+ ELSIF job.deadline_at<=instant THEN
+  action:='failed';
+ ELSIF job.status='queued' THEN
+  action:='queued';RETURN NEXT;RETURN;
+ ELSE
+  SELECT * INTO attempt FROM app.personal_export_attempts a WHERE a.organization_id=org AND a.export_id=job.id
+    AND a.generation_id=job.generation_id AND a.finished_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN action:='failed';
+  ELSIF attempt.lease_until>instant THEN RETURN;
+  ELSIF attempt.attempt_no<3 THEN
+   UPDATE app.personal_export_attempts SET finished_at=instant,result='superseded'
+    WHERE organization_id=org AND id=attempt.id AND finished_at IS NULL;
+   PERFORM app.retire_export_parts(org,attempt.id);
+   UPDATE app.personal_exports SET status='queued',completed=0 WHERE organization_id=org AND id=p_job;
+   action:='queued';RETURN NEXT;RETURN;
+  ELSE action:='failed';
+  END IF;
+ END IF;
+ UPDATE app.personal_exports SET status=action,reason=CASE WHEN action='failed' THEN 'unavailable' ELSE action END,
+  retired_at=instant WHERE organization_id=org AND id=p_job AND retired_at IS NULL;
+ RETURN NEXT;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.recover_export(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.recover_export(uuid) TO ocw_app;
+
+-- Preserve failed checks. A proof requires separate successful observations,
+-- the second beyond every previous writer's hard deadline. Observing a late
+-- object starts this sequence over, even when removal has already succeeded.
+CREATE OR REPLACE FUNCTION app.record_export_absence(p_job uuid,p_generation uuid,p_attempt uuid,p_part uuid,p_state text)
+RETURNS text LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE org uuid:=app.delg_worker_org(); mark app.personal_export_tombstones; instant timestamptz;
+BEGIN
+ IF p_state IS NULL OR p_state NOT IN ('removed','missing','failed') THEN RETURN NULL; END IF;
+ SELECT t.* INTO mark FROM app.personal_export_tombstones t
+ JOIN app.personal_export_parts p ON p.organization_id=t.organization_id AND p.attempt_id=t.attempt_id
+   AND p.generation_id=t.generation_id AND p.id=t.part_id
+ JOIN app.personal_export_attempts a ON a.organization_id=p.organization_id AND a.id=p.attempt_id AND a.export_id=p.export_id
+ JOIN app.personal_exports e ON e.organization_id=p.organization_id AND e.id=p.export_id AND e.generation_id=p.generation_id
+ WHERE t.organization_id=org AND t.part_id=p_part AND t.attempt_id=p_attempt AND t.generation_id=p_generation
+  AND t.absent_at IS NULL AND t.retry_at<=statement_timestamp() AND a.finished_at IS NOT NULL AND p.export_id=p_job
+  AND (e.retired_at IS NOT NULL OR a.result<>'published') FOR UPDATE OF t;
+ IF NOT FOUND THEN RETURN NULL; END IF;
+ instant:=clock_timestamp();
+ IF p_state='failed' THEN
+  UPDATE app.personal_export_tombstones SET last_checked_at=instant,first_absent_at=NULL,failures=least(1000000,failures+1),
+    retry_at=instant+least(3600,30*(1<<least(7,failures))) * interval '1 second'
+   WHERE organization_id=org AND id=mark.id;
+  RETURN 'failed';
+ ELSIF p_state='missing' AND mark.first_absent_at IS NOT NULL AND instant>mark.first_absent_at AND instant>=mark.verify_after THEN
+  UPDATE app.personal_export_tombstones SET last_checked_at=instant,absent_at=instant WHERE organization_id=org AND id=mark.id;
+  RETURN 'verified';
+ ELSE
+  UPDATE app.personal_export_tombstones SET last_checked_at=instant,first_absent_at=instant,
+   retry_at=greatest(mark.verify_after,instant+interval '2 seconds') WHERE organization_id=org AND id=mark.id;
+  RETURN 'checking';
+ END IF;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.record_export_absence(uuid,uuid,uuid,uuid,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.record_export_absence(uuid,uuid,uuid,uuid,text) TO ocw_app;
+
+-- ADR-0085. The requester is the only reader of private launch intent, even before
+-- a work_sessions row exists. A user-less task has no implicit draft access.
+REVOKE DELETE, TRUNCATE, UPDATE ON app.work_session_admissions FROM ocw_app;
+REVOKE DELETE, TRUNCATE ON app.work_host_grants FROM ocw_app;
+DROP POLICY IF EXISTS admission_requester ON app.work_session_admissions;
+CREATE POLICY admission_requester ON app.work_session_admissions AS RESTRICTIVE FOR ALL
+  USING (requester_id=nullif(current_setting('app.user_id',true),'')::uuid)
+  WITH CHECK (requester_id=nullif(current_setting('app.user_id',true),'')::uuid);
+
+DROP POLICY IF EXISTS host_grant_owner ON app.work_host_grants;
+CREATE POLICY host_grant_owner ON app.work_host_grants AS RESTRICTIVE FOR ALL
+  USING (owner_user_id=nullif(current_setting('app.user_id',true),'')::uuid AND EXISTS (
+    SELECT FROM app.devices d WHERE d.organization_id=work_host_grants.organization_id
+      AND d.id=work_host_grants.device_id AND d.owner_user_id=work_host_grants.owner_user_id
+      AND d.key_generation=work_host_grants.key_generation AND d.identity_state='bound' AND d.revoked_at IS NULL
+  ));
+
+-- The caller has independently checked project visibility, device.use and the requested mode.
+-- Match only this host's current generation. A team grant also needs the assigned team and
+-- a current membership in its subtree, not just membership of the linked project.
+CREATE OR REPLACE FUNCTION app._work_host_authority(p_project uuid, p_runtime text, p_requester uuid)
+RETURNS TABLE(id uuid, revision integer, max_mode text)
+LANGUAGE sql VOLATILE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT g.id, g.revision, g.max_mode
+    FROM app.work_host_grants g
+    JOIN app.projects p ON p.organization_id=g.organization_id AND p.id=g.project_id
+      AND p.device_id=g.device_id AND p.removed_at IS NULL
+    JOIN app.devices d ON d.organization_id=g.organization_id AND d.id=g.device_id
+      AND d.owner_user_id=g.owner_user_id AND d.key_generation=g.key_generation
+      AND d.identity_state='bound' AND d.revoked_at IS NULL
+    JOIN app.org_members host ON host.organization_id=g.organization_id AND host.user_id=g.owner_user_id
+      AND host.deactivated_at IS NULL
+    JOIN app.org_members me ON me.organization_id=g.organization_id
+      AND me.user_id=p_requester AND me.deactivated_at IS NULL
+   WHERE g.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+     AND g.project_id=p_project AND g.runtime=p_runtime AND g.revoked_at IS NULL
+     AND (g.team_unit_id IS NULL OR EXISTS (
+       SELECT FROM app.work_project_repos r
+         JOIN app.work_project_teams t ON t.organization_id=r.organization_id AND t.project_unit_id=r.unit_id
+         JOIN app.org_units team ON team.organization_id=t.organization_id AND team.id=t.team_unit_id AND team.kind='team'
+         JOIN app.unit_memberships m ON m.organization_id=t.organization_id AND m.user_id=me.user_id
+         JOIN app.org_units u ON u.organization_id=m.organization_id AND u.id=m.unit_id AND u.kind<>'project'
+        WHERE r.organization_id=g.organization_id AND r.project_id=g.project_id AND r.device_id=g.device_id
+          AND t.team_unit_id=g.team_unit_id AND t.team_unit_id=ANY(u.path)
+        FOR SHARE OF r,t,team,m,u
+     ))
+   ORDER BY g.team_unit_id NULLS FIRST, g.id
+   FOR SHARE OF g,d,p,host,me
+$fn$;
+REVOKE ALL ON FUNCTION app._work_host_authority(uuid,text,uuid) FROM PUBLIC, ocw_app;
+
+CREATE OR REPLACE FUNCTION app.work_host_authority(p_project uuid, p_runtime text)
+RETURNS TABLE(id uuid, revision integer, max_mode text)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT * FROM app._work_host_authority(p_project,p_runtime,nullif(current_setting('app.user_id',true),'')::uuid)
+$fn$;
+
+-- No session identifier, title, model, text, settings or audience is exposed to the reviewer.
+-- A directed owner mutation can still locate an elapsed request to retire it under the lock.
+CREATE OR REPLACE FUNCTION app.work_host_requests(p_id uuid DEFAULT NULL)
+RETURNS TABLE(id uuid, requester_id uuid, device_id uuid, project_id uuid, runtime text,
+              permission_mode text, revision integer, expires_at timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT a.id, a.requester_id, a.device_id, a.project_id, a.runtime, a.permission_mode, a.revision, a.expires_at
+    FROM app.work_session_admissions a
+    JOIN app.devices d ON d.organization_id=a.organization_id AND d.id=a.device_id
+      AND d.owner_user_id=a.owner_user_id AND d.key_generation=a.key_generation
+      AND d.identity_state='bound' AND d.revoked_at IS NULL
+    JOIN app.org_members host ON host.organization_id=a.organization_id AND host.user_id=a.owner_user_id
+      AND host.deactivated_at IS NULL
+    JOIN app.org_members requester ON requester.organization_id=a.organization_id AND requester.user_id=a.requester_id
+      AND requester.deactivated_at IS NULL
+   WHERE a.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+     AND a.owner_user_id=nullif(current_setting('app.user_id',true),'')::uuid
+     AND a.state='pending' AND ((p_id IS NULL AND a.expires_at>statement_timestamp()) OR a.id=p_id)
+   ORDER BY a.expires_at, a.id LIMIT 100
+$fn$;
+
+-- Compare the revision and database clock AFTER obtaining the lock. Only the winning
+-- caller receives a row to audit. No terminal state can be reversed through this function.
+CREATE OR REPLACE FUNCTION app.end_work_admission(p_id uuid, p_revision integer, p_action text)
+RETURNS TABLE(id uuid, session_id uuid, requester_id uuid, device_id uuid, state text,
+              revision integer, expires_at timestamptz)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  org uuid := nullif(current_setting('app.organization_id',true),'')::uuid;
+  actor uuid := nullif(current_setting('app.user_id',true),'')::uuid;
+  current_revision integer;
+  deadline timestamptz;
+  instant timestamptz;
+BEGIN
+  SELECT a.revision, a.expires_at INTO current_revision, deadline
+    FROM app.work_session_admissions a
+    JOIN app.devices d ON d.organization_id=a.organization_id AND d.id=a.device_id
+    JOIN app.org_members me ON me.organization_id=a.organization_id AND me.user_id=actor AND me.deactivated_at IS NULL
+   WHERE a.organization_id=org AND a.id=p_id
+     AND (a.state='pending' OR (p_action='withdraw' AND a.state IN ('accepted','promoting')))
+     AND ((p_action='withdraw' AND a.requester_id=actor) OR
+          (p_action='reject' AND a.owner_user_id=actor AND d.owner_user_id=actor
+           AND d.key_generation=a.key_generation AND d.identity_state='bound' AND d.revoked_at IS NULL))
+   FOR SHARE OF d,me FOR UPDATE OF a;
+  IF NOT FOUND OR current_revision IS DISTINCT FROM p_revision THEN RETURN; END IF;
+  instant := clock_timestamp();
+  RETURN QUERY
+    UPDATE app.work_session_admissions a
+       SET state=CASE WHEN deadline<=instant THEN 'expired'
+                      WHEN p_action='withdraw' THEN 'withdrawn' ELSE 'rejected' END,
+           decided_by=actor, decided_at=instant, updated_at=instant, revision=a.revision+1, intent=NULL
+     WHERE a.organization_id=org AND a.id=p_id AND a.state IN ('pending','accepted','promoting') AND a.revision=current_revision
+     RETURNING a.id, a.session_id, a.requester_id, a.device_id, a.state, a.revision, a.expires_at;
+END
+$fn$;
+
+REVOKE ALL ON FUNCTION app.work_host_authority(uuid,text), app.work_host_requests(uuid),
+  app.end_work_admission(uuid,integer,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.work_host_authority(uuid,text), app.work_host_requests(uuid),
+  app.end_work_admission(uuid,integer,text) TO ocw_app;
+
+-- The existing hourly maintenance worker sees tenant IDs only. It retires a
+-- bounded page of elapsed requests per tenant, leaving human-held rows alone.
+CREATE OR REPLACE FUNCTION app.due_work_admission_orgs(p_after uuid)
+RETURNS TABLE(organization_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT DISTINCT a.organization_id FROM app.work_session_admissions a
+   WHERE nullif(current_setting('app.user_id',true),'') IS NULL
+     AND a.state IN ('pending','accepted','promoting') AND a.expires_at<=statement_timestamp()
+     AND (p_after IS NULL OR a.organization_id>p_after)
+   ORDER BY a.organization_id LIMIT 100
+$fn$;
+
+CREATE OR REPLACE FUNCTION app.expire_work_admissions()
+RETURNS TABLE(id uuid, session_id uuid, requester_id uuid, device_id uuid, state text)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  WITH due AS MATERIALIZED (
+    SELECT a.organization_id,a.id,a.revision
+      FROM app.work_session_admissions a
+     WHERE a.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+       AND nullif(current_setting('app.user_id',true),'') IS NULL
+       AND a.state IN ('pending','accepted','promoting') AND a.expires_at<=statement_timestamp()
+     ORDER BY a.expires_at,a.id LIMIT 100 FOR UPDATE SKIP LOCKED
+  )
+  UPDATE app.work_session_admissions a
+     SET state='expired', revision=a.revision+1, decided_at=statement_timestamp(),
+         updated_at=statement_timestamp(), intent=NULL
+    FROM due
+   WHERE a.organization_id=due.organization_id AND a.id=due.id AND a.revision=due.revision
+     AND a.state IN ('pending','accepted','promoting') AND a.expires_at<=clock_timestamp()
+   RETURNING a.id,a.session_id,a.requester_id,a.device_id,a.state
+$fn$;
+REVOKE ALL ON FUNCTION app.due_work_admission_orgs(uuid), app.expire_work_admissions() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.due_work_admission_orgs(uuid), app.expire_work_admissions() TO ocw_app;
+
+-- An owner can record or retry exactly one decision for the original revision.
+-- The caller checks current device.use in this same transaction before committing.
+-- Only server-internal routing keys cross this boundary. No private intent leaves it.
+CREATE OR REPLACE FUNCTION app.accept_work_admission(p_id uuid, p_revision integer)
+RETURNS TABLE(id uuid, session_id uuid, requester_id uuid, device_id uuid, state text, changed boolean)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  org uuid := nullif(current_setting('app.organization_id',true),'')::uuid;
+  actor uuid := nullif(current_setting('app.user_id',true),'')::uuid;
+  item record;
+  instant timestamptz;
+BEGIN
+  SELECT a.session_id,a.requester_id,a.device_id,a.revision,a.state,a.expires_at
+    INTO item FROM app.work_session_admissions a
+    JOIN app.devices d ON d.organization_id=a.organization_id AND d.id=a.device_id
+      AND d.owner_user_id=a.owner_user_id AND d.key_generation=a.key_generation
+      AND d.identity_state='bound' AND d.revoked_at IS NULL
+    JOIN app.org_members me ON me.organization_id=org AND me.user_id=actor AND me.deactivated_at IS NULL
+   WHERE a.organization_id=org AND a.id=p_id AND a.owner_user_id=actor AND a.grant_id IS NULL
+     AND ((a.state='pending' AND EXISTS (SELECT FROM app.org_members m WHERE m.organization_id=org
+             AND m.user_id=a.requester_id AND m.deactivated_at IS NULL))
+          OR (a.decided_by=actor AND a.state IN ('accepted','promoting','activated','failed')))
+   FOR SHARE OF d,me FOR UPDATE OF a;
+  IF NOT FOUND THEN RETURN; END IF;
+  IF item.state<>'pending' OR p_revision IS DISTINCT FROM item.revision THEN
+    RETURN QUERY SELECT p_id,item.session_id,item.requester_id,item.device_id,
+      CASE WHEN item.state='pending' OR p_revision IS DISTINCT FROM 1 THEN 'stale' ELSE item.state END,false;
+    RETURN;
+  END IF;
+  instant := clock_timestamp();
+  RETURN QUERY
+    UPDATE app.work_session_admissions a
+       SET state=CASE WHEN item.expires_at<=instant THEN 'expired' ELSE 'accepted' END,
+           intent=CASE WHEN item.expires_at<=instant THEN NULL ELSE a.intent END,
+           decided_by=actor,decided_at=instant,updated_at=instant,revision=a.revision+1
+     WHERE a.organization_id=org AND a.id=p_id AND a.revision=p_revision AND a.state='pending'
+     RETURNING a.id,a.session_id,a.requester_id,a.device_id,a.state,true;
+END
+$fn$;
+
+-- Requester-only continuation of a recorded decision. A claim survives a crash.
+-- The second lock covers creation and conditional activation in one transaction.
+-- A lost deadline during creation must roll back the provisional writes first.
+CREATE OR REPLACE FUNCTION app.promote_work_admission(p_id uuid,p_step text,p_revision integer)
+RETURNS TABLE(id uuid, session_id uuid, requester_id uuid, device_id uuid, state text, changed boolean)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  org uuid := nullif(current_setting('app.organization_id',true),'')::uuid;
+  actor uuid := nullif(current_setting('app.user_id',true),'')::uuid;
+  item record;
+  instant timestamptz;
+  next_state text;
+BEGIN
+  SELECT a.session_id,a.device_id,a.revision,a.state,a.expires_at,a.owner_user_id,a.key_generation,
+         a.project_id,a.runtime,a.permission_mode,a.first_prompt_id
+    INTO item FROM app.work_session_admissions a
+   WHERE a.organization_id=org AND a.id=p_id AND a.requester_id=actor AND a.grant_id IS NULL
+     AND a.decided_by=a.owner_user_id AND a.state IN ('accepted','promoting')
+   FOR UPDATE OF a;
+  IF NOT FOUND OR item.revision IS DISTINCT FROM p_revision THEN RETURN; END IF;
+  instant := clock_timestamp();
+  IF p_step='activate' AND item.state='promoting' THEN
+    IF item.expires_at<=instant OR NOT EXISTS (
+      SELECT FROM app.work_sessions s
+        JOIN app.devices d ON d.organization_id=s.organization_id AND d.id=s.device_id
+          AND d.owner_user_id=item.owner_user_id AND d.key_generation=item.key_generation
+          AND d.identity_state='bound' AND d.revoked_at IS NULL
+        JOIN app.org_members host ON host.organization_id=org AND host.user_id=d.owner_user_id
+          AND host.deactivated_at IS NULL
+        JOIN app.org_members me ON me.organization_id=org AND me.user_id=actor AND me.deactivated_at IS NULL
+       WHERE s.organization_id=org AND s.id=item.session_id AND s.created_by=actor
+         AND s.device_id=item.device_id AND s.project_id=item.project_id AND s.runtime=item.runtime
+         AND s.permission_mode=item.permission_mode AND s.started_by_agent_id IS NULL
+         AND (item.first_prompt_id IS NULL OR EXISTS (
+           SELECT FROM app.work_prompts p WHERE p.organization_id=org AND p.work_session_id=s.id
+             AND p.id=item.first_prompt_id AND p.author_user_id=actor AND p.author_agent_id IS NULL
+             AND p.proposed_by_agent_id IS NULL))
+    ) THEN RETURN; END IF;
+    next_state := 'activated';
+  ELSIF p_step='claim' AND item.state='accepted' THEN
+    next_state := 'promoting';
+  ELSIF p_step='fail' AND item.state='promoting' THEN
+    next_state := 'failed';
+  ELSIF p_step='lock' AND item.state='promoting' THEN
+    next_state := 'promoting';
+  ELSE RETURN;
+  END IF;
+  IF item.expires_at<=instant THEN next_state := 'expired'; END IF;
+  IF next_state=item.state THEN
+    RETURN QUERY SELECT p_id,item.session_id,actor,item.device_id,item.state,false;
+    RETURN;
+  END IF;
+  RETURN QUERY
+    UPDATE app.work_session_admissions a
+       SET state=next_state, revision=a.revision+1, updated_at=instant,
+           intent=CASE WHEN next_state='promoting' THEN a.intent ELSE NULL END,
+           activated_session_id=CASE WHEN next_state='activated' THEN a.session_id ELSE NULL END
+     WHERE a.organization_id=org AND a.id=p_id AND a.revision=p_revision AND a.state=item.state
+     RETURNING a.id,a.session_id,a.requester_id,a.device_id,a.state,true;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.accept_work_admission(uuid,integer), app.promote_work_admission(uuid,text,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.accept_work_admission(uuid,integer), app.promote_work_admission(uuid,text,integer) TO ocw_app;
+
+-- Only the reviewed command and session projections below call this internal resolver.
+-- An existing decision remains authoritative even if device ownership subsequently changes.
+-- A missing receipt is meaningful only on an ordinary remote repository.
+CREATE OR REPLACE FUNCTION app._work_session_binding(p_session uuid,p_author uuid)
+RETURNS TABLE(id uuid, revision integer, owner_id uuid, generation integer, requester_id uuid, author_id uuid,
+              project_id uuid, unit_id uuid, runtime text, permission_mode text, first_prompt_id uuid,
+              grant_id uuid, grant_revision integer, max_mode text, eligible boolean)
+LANGUAGE sql VOLATILE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT a.id,coalesce(a.revision,0),d.owner_user_id,d.key_generation,coalesce(a.requester_id,s.created_by),p_author,
+         s.project_id,(SELECT r.unit_id FROM app.work_project_repos r WHERE r.organization_id=s.organization_id
+                       AND r.project_id=s.project_id AND r.device_id=s.device_id FOR SHARE OF r),
+         s.runtime,coalesce(a.permission_mode,s.permission_mode),a.first_prompt_id,
+         a.grant_id,a.grant_revision,coalesce(g.max_mode,conversion.ceiling),
+         (conversion.ceiling IS NOT NULL OR (
+           a.id IS NOT NULL AND a.version=1 AND a.state='activated' AND a.activated_session_id=s.id
+           AND a.decided_by=a.owner_user_id AND a.device_id=s.device_id AND a.project_id=s.project_id
+           AND a.runtime=s.runtime AND a.owner_user_id=d.owner_user_id AND a.key_generation=d.key_generation
+           AND d.identity_state='bound' AND d.revoked_at IS NULL AND p.removed_at IS NULL
+           AND ((a.grant_id IS NULL AND a.revision=4) OR (a.revision=1 AND g.id IS NOT NULL))))
+           AND EXISTS (SELECT FROM app.org_members m WHERE m.organization_id=s.organization_id
+                         AND m.user_id=p_author AND m.deactivated_at IS NULL FOR SHARE OF m)
+    FROM app.work_sessions s
+    JOIN app.projects p ON p.organization_id=s.organization_id AND p.id=s.project_id AND p.device_id=s.device_id
+    JOIN app.devices d ON d.organization_id=s.organization_id AND d.id=s.device_id
+    LEFT JOIN LATERAL (
+      SELECT r.id,r.revision,r.requester_id,r.permission_mode,r.first_prompt_id,r.grant_id,r.grant_revision,
+             r.version,r.state,r.activated_session_id,r.decided_by,r.device_id,r.project_id,r.runtime,
+             r.owner_user_id,r.key_generation
+        FROM app.work_session_admissions r
+       WHERE r.organization_id=s.organization_id AND r.session_id=s.id FOR SHARE OF r
+    ) a ON true
+    LEFT JOIN LATERAL app._work_host_authority(CASE WHEN a.grant_id IS NOT NULL THEN a.project_id END,a.runtime,p_author) g
+      ON g.id=a.grant_id AND g.revision=a.grant_revision
+    -- ADR-0066 retains one private service session after its folder moves. Require its original
+    -- acknowledged command and completed conversion. Neither a local name nor a new session suffices.
+    LEFT JOIN LATERAL (
+      SELECT init.payload #>> '{scratchAdmission,mode}' AS ceiling
+        FROM app.device_commands init
+        JOIN app.work_project_creations c ON c.organization_id=init.organization_id
+          AND c.device_id=init.device_id AND c.scratch_session_id=init.work_session_id
+          AND c.project_id=s.project_id AND c.requested_by=s.created_by
+          AND c.state='done' AND c.finished_at IS NOT NULL
+        JOIN app.work_project_repos r ON r.organization_id=c.organization_id AND r.unit_id=c.unit_id
+          AND r.project_id=c.project_id AND r.device_id=c.device_id
+       WHERE a.id IS NULL AND p.local_id='scratch_'||p.id::text AND p.created_by=s.created_by
+         AND p.removed_at IS NULL AND s.created_by=p_author AND s.visibility='owner'
+         AND s.started_by_agent_id IS NULL AND NOT s.worktree
+         AND d.host_kind='service' AND d.scratch_enabled AND d.supports_scratch
+         AND d.project_root_configured AND d.project_create_enabled
+         AND d.identity_state='bound' AND d.revoked_at IS NULL
+         AND init.organization_id=s.organization_id AND init.device_id=s.device_id
+         AND init.work_session_id=s.id AND init.kind='scratch.create'
+         AND init.created_at=s.created_at AND init.status='acked' AND init.acked_at IS NOT NULL
+         AND init.payload #>> '{scratchAdmission,mode}' IN ('default','acceptEdits','plan','auto','fullAccess')
+         AND init.payload=jsonb_build_object('scratchId',p.id,'scratchAdmission',
+              jsonb_build_object('ownerId',d.owner_user_id,'generation',d.key_generation,
+                                 'requesterId',s.created_by,'runtime',s.runtime,
+                                 'mode',init.payload #>> '{scratchAdmission,mode}'))
+         AND NOT EXISTS (SELECT FROM app.device_commands other WHERE other.organization_id=s.organization_id
+               AND other.device_id=s.device_id AND other.work_session_id=s.id AND other.id<>init.id
+               AND other.kind='scratch.create' AND other.status='acked' AND other.created_at=s.created_at)
+         AND NOT EXISTS (SELECT FROM app.work_project_creations other WHERE other.organization_id=s.organization_id
+               AND other.device_id=s.device_id AND other.scratch_session_id=s.id AND other.id<>c.id AND other.state='done')
+       FOR SHARE OF init,c,r
+    ) conversion ON true
+   WHERE s.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND s.id=p_session
+     AND (a.id IS NOT NULL OR (d.owner_user_id<>s.created_by AND p.kind='folder'
+                              AND p.folder_preparation_id IS NULL AND s.folder_preparation_id IS NULL))
+   FOR SHARE OF p,d
+$fn$;
+REVOKE ALL ON FUNCTION app._work_session_binding(uuid,uuid) FROM PUBLIC, ocw_app;
+
+-- A verified reconnect or the original creator can request one decision on an old
+-- session. The database derives every identity from that session and keeps no content.
+-- Only a current signed inventory can attest absence. A newer inventory replaces
+-- that observation without renewing the deadline, changing scope or asking twice.
+CREATE OR REPLACE FUNCTION app.request_work_reattachment(p_session uuid,p_missing boolean DEFAULT false)
+RETURNS TABLE(id uuid)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  WITH operation AS MATERIALIZED (SELECT uuidv7() AS op), written AS (
+  INSERT INTO app.work_session_admissions AS a
+    (organization_id,session_id,requester_id,owner_user_id,device_id,key_generation,project_id,
+     runtime,permission_mode,operation_id,fingerprint,intent)
+  SELECT s.organization_id,s.id,s.created_by,d.owner_user_id,d.id,d.key_generation,p.id,s.runtime,
+         s.permission_mode,(SELECT op FROM operation),encode(sha256(uuid_send(uuidv7())),'hex'),
+         CASE WHEN p_missing AND nullif(current_setting('app.user_id',true),'') IS NULL
+                    AND d.current_connection_id IS NOT NULL
+              THEN jsonb_build_object('_reattach',true,'missingOn',encode(sha256(uuid_send(d.current_connection_id)),'hex'))
+              ELSE '{"_reattach":true}'::jsonb END
+    FROM app.work_sessions s
+    JOIN app.projects p ON p.organization_id=s.organization_id AND p.id=s.project_id
+      AND p.device_id=s.device_id AND p.kind='folder' AND p.removed_at IS NULL AND p.folder_preparation_id IS NULL
+    JOIN app.devices d ON d.organization_id=s.organization_id AND d.id=s.device_id
+      AND d.owner_user_id<>s.created_by AND d.identity_state='bound' AND d.revoked_at IS NULL
+    JOIN app.org_members me ON me.organization_id=s.organization_id AND me.user_id=s.created_by
+      AND me.deactivated_at IS NULL
+    JOIN app.org_members host ON host.organization_id=s.organization_id AND host.user_id=d.owner_user_id
+      AND host.deactivated_at IS NULL
+   WHERE s.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND s.id=p_session
+     AND s.folder_preparation_id IS NULL AND s.status<>'archived' AND s.started_by_agent_id IS NULL
+     AND (nullif(current_setting('app.user_id',true),'') IS NULL OR
+          s.created_by=nullif(current_setting('app.user_id',true),'')::uuid)
+   FOR UPDATE OF s FOR SHARE OF p,d,host,me
+  ON CONFLICT (organization_id,session_id) DO UPDATE SET intent=excluded.intent
+   WHERE nullif(current_setting('app.user_id',true),'') IS NULL
+     AND a.state='pending' AND a.intent @> '{"_reattach":true}'::jsonb AND a.intent IS DISTINCT FROM excluded.intent
+     AND a.device_id=excluded.device_id AND a.key_generation=excluded.key_generation
+     AND a.requester_id=excluded.requester_id AND a.owner_user_id=excluded.owner_user_id
+     AND a.project_id=excluded.project_id AND a.runtime=excluded.runtime AND a.permission_mode=excluded.permission_mode
+  RETURNING a.id,a.operation_id
+  )
+  SELECT written.id FROM written JOIN operation ON operation.op=written.operation_id
+$fn$;
+REVOKE ALL ON FUNCTION app.request_work_reattachment(uuid,boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.request_work_reattachment(uuid,boolean) TO ocw_app;
+
+-- A current host may stop sessions authorized by the exact grant it just retired.
+-- No draft or input is exposed to the reviewing user.
+CREATE OR REPLACE FUNCTION app.work_revoked_grant_sessions(p_device uuid,p_grant uuid,p_revision integer)
+RETURNS TABLE(session_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT a.session_id
+    FROM app.work_host_grants g
+    JOIN app.devices d ON d.organization_id=g.organization_id AND d.id=g.device_id
+      AND d.owner_user_id=g.owner_user_id AND d.key_generation=g.key_generation
+      AND d.identity_state='bound' AND d.revoked_at IS NULL
+    JOIN app.org_members host ON host.organization_id=g.organization_id AND host.user_id=g.owner_user_id
+      AND host.deactivated_at IS NULL
+    JOIN app.work_session_admissions a ON a.organization_id=g.organization_id AND a.grant_id=g.id
+      AND a.device_id=g.device_id AND a.grant_revision=p_revision AND a.state='activated'
+    JOIN app.work_sessions s ON s.organization_id=a.organization_id AND s.id=a.session_id
+      AND s.device_id=g.device_id AND s.status IN ('provisioning','idle','running','waiting_approval','host_offline')
+   WHERE g.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+     AND g.owner_user_id=nullif(current_setting('app.user_id',true),'')::uuid
+     AND g.device_id=p_device AND g.id=p_grant AND g.revoked_at IS NOT NULL
+     AND g.revision-1=p_revision
+$fn$;
+REVOKE ALL ON FUNCTION app.work_revoked_grant_sessions(uuid,uuid,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.work_revoked_grant_sessions(uuid,uuid,integer) TO ocw_app;
+
+-- Phase 10-06 participant ceilings. A template narrows the resolver's answer, never the session audience.
+-- Reapply the column grants after the blanket grants at the beginning of every migration pass.
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON app.work_session_participants FROM ocw_app;
+GRANT INSERT (organization_id, work_session_id, principal_kind, principal_id, template, revision, assigned_by),
+      UPDATE (retired_at) ON app.work_session_participants TO ocw_app;
+DROP POLICY IF EXISTS audience_backstop ON app.work_session_participants;
+CREATE POLICY audience_backstop ON app.work_session_participants AS RESTRICTIVE FOR ALL
+  USING (EXISTS (SELECT FROM app.work_sessions s WHERE s.id = work_session_participants.work_session_id
+           AND s.organization_id = work_session_participants.organization_id));
+DROP POLICY IF EXISTS participant_insert ON app.work_session_participants;
+CREATE POLICY participant_insert ON app.work_session_participants AS RESTRICTIVE FOR INSERT
+  WITH CHECK (assigned_by = nullif(current_setting('app.user_id', true), '')::uuid AND retired_at IS NULL
+          AND (principal_kind <> 'user' OR principal_id <> assigned_by));
+DROP POLICY IF EXISTS participant_retire ON app.work_session_participants;
+CREATE POLICY participant_retire ON app.work_session_participants AS RESTRICTIVE FOR UPDATE
+  USING (retired_at IS NULL AND nullif(current_setting('app.user_id', true), '') IS NOT NULL
+         AND (principal_kind <> 'user' OR principal_id <> nullif(current_setting('app.user_id', true), '')::uuid))
+  WITH CHECK (retired_at IS NOT NULL);
+
+-- Like work_session_shape, this answers for recipients after the caller has lost visibility.
+-- The session and principal must belong to this tenant. Return no history or identifying metadata.
+CREATE OR REPLACE FUNCTION app.work_session_template(p_session uuid, p_kind text, p_principal uuid)
+RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT p.template
+  FROM app.work_session_participants p
+  WHERE p.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+    AND p.work_session_id = p_session AND p.principal_kind = p_kind
+    AND p.principal_id = p_principal AND p.retired_at IS NULL
+    AND CASE
+      WHEN p_kind = 'user' THEN app.work_session_access(p_session, p_principal)
+        && ARRAY['creator','creator_left','device_owner','viewer','admin']::text[]
+      WHEN p_kind = 'agent' THEN EXISTS (
+        SELECT FROM app.work_sessions s JOIN app.agents a
+          ON a.organization_id = s.organization_id AND a.id = s.started_by_agent_id
+        WHERE s.organization_id = p.organization_id AND s.id = p_session AND a.id = p_principal
+          AND a.deleted_at IS NULL AND a.status = 'ready')
+      ELSE false
+    END
+$fn$;
+REVOKE ALL ON FUNCTION app.work_session_template(uuid,text,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.work_session_template(uuid,text,uuid) TO ocw_app;
+
+-- Phase 10-11 prompt identity. The tenant policy above always applies. Receipts
+-- are private to the acting member and to the authenticated system dispatcher.
+REVOKE UPDATE, DELETE, TRUNCATE ON app.work_prompt_operations, app.work_prompt_revisions,
+  app.work_session_allowances, app.work_session_retirements FROM ocw_app;
+GRANT UPDATE (revoked_at, revoked_by, retirement_command_id) ON app.work_session_allowances TO ocw_app;
+GRANT UPDATE (confirmed_at) ON app.work_session_retirements TO ocw_app;
+
+DROP POLICY IF EXISTS operation_actor ON app.work_prompt_operations;
+CREATE POLICY operation_actor ON app.work_prompt_operations AS RESTRICTIVE FOR ALL
+  USING ((nullif(current_setting('app.user_id',true),'') IS NULL
+          OR user_id=nullif(current_setting('app.user_id',true),'')::uuid)
+         AND EXISTS (SELECT FROM app.work_sessions s WHERE s.organization_id=work_prompt_operations.organization_id
+                      AND s.id=work_prompt_operations.work_session_id));
+DROP POLICY IF EXISTS operation_author ON app.work_prompt_operations;
+CREATE POLICY operation_author ON app.work_prompt_operations AS RESTRICTIVE FOR INSERT
+  WITH CHECK (EXISTS (SELECT FROM app.work_prompts p
+    WHERE p.organization_id=work_prompt_operations.organization_id
+      AND p.work_session_id=work_prompt_operations.work_session_id AND p.id=work_prompt_operations.prompt_id
+      AND (work_prompt_operations.verb NOT IN ('submit','start') OR
+       (p.operation_id=work_prompt_operations.operation_id AND p.author_user_id=work_prompt_operations.user_id
+        AND ((work_prompt_operations.actor_kind='user' AND p.author_agent_id IS NULL)
+          OR (work_prompt_operations.actor_kind='agent' AND p.author_agent_id=work_prompt_operations.actor_id))))));
+DROP POLICY IF EXISTS audience_backstop ON app.work_prompt_revisions;
+CREATE POLICY audience_backstop ON app.work_prompt_revisions AS RESTRICTIVE FOR ALL
+  USING (EXISTS (SELECT FROM app.work_sessions s WHERE s.organization_id=work_prompt_revisions.organization_id
+                  AND s.id=work_prompt_revisions.work_session_id));
+DROP POLICY IF EXISTS revision_actor ON app.work_prompt_revisions;
+CREATE POLICY revision_actor ON app.work_prompt_revisions AS RESTRICTIVE FOR INSERT
+  WITH CHECK (actor_user_id=nullif(current_setting('app.user_id',true),'')::uuid);
+
+-- Only a scoped session decision can seed an allowance. In particular an older
+-- affirmative approval with no recorded attempt can never authorize a reuse.
+DROP POLICY IF EXISTS audience_backstop ON app.work_session_allowances;
+CREATE POLICY audience_backstop ON app.work_session_allowances AS RESTRICTIVE FOR ALL
+  USING (EXISTS (SELECT FROM app.work_sessions s WHERE s.organization_id=work_session_allowances.organization_id
+                  AND s.id=work_session_allowances.work_session_id));
+DROP POLICY IF EXISTS allowance_approval ON app.work_session_allowances;
+CREATE POLICY allowance_approval ON app.work_session_allowances AS RESTRICTIVE FOR INSERT
+  WITH CHECK (granted_by=nullif(current_setting('app.user_id',true),'')::uuid AND EXISTS (
+    SELECT FROM app.work_approvals a WHERE a.organization_id=work_session_allowances.organization_id
+      AND a.id=work_session_allowances.approval_id AND a.work_session_id=work_session_allowances.work_session_id
+      AND a.device_id=work_session_allowances.device_id AND a.device_generation=work_session_allowances.device_generation
+      AND a.attempt_id IS NOT NULL AND a.tool=work_session_allowances.tool
+      AND a.status='approved' AND a.decision='session' AND a.decided_by=work_session_allowances.granted_by
+      AND a.decided_at<=a.deadline));
+DROP POLICY IF EXISTS allowance_revoke ON app.work_session_allowances;
+CREATE POLICY allowance_revoke ON app.work_session_allowances AS RESTRICTIVE FOR UPDATE
+  USING (revoked_at IS NULL) WITH CHECK (revoked_at IS NOT NULL AND retirement_command_id IS NOT NULL);
+DROP POLICY IF EXISTS audience_backstop ON app.work_session_retirements;
+CREATE POLICY audience_backstop ON app.work_session_retirements AS RESTRICTIVE FOR ALL
+  USING (EXISTS (SELECT FROM app.work_sessions s WHERE s.organization_id=work_session_retirements.organization_id
+                  AND s.id=work_session_retirements.work_session_id))
+  WITH CHECK (EXISTS (SELECT FROM app.device_commands c WHERE c.organization_id=work_session_retirements.organization_id
+                       AND c.work_session_id=work_session_retirements.work_session_id
+                       AND c.device_id=work_session_retirements.device_id
+                       AND c.id=work_session_retirements.command_id AND c.kind='session.stop'));
+DROP POLICY IF EXISTS retirement_open ON app.work_session_retirements;
+CREATE POLICY retirement_open ON app.work_session_retirements AS RESTRICTIVE FOR INSERT
+  WITH CHECK (confirmed_at IS NULL);
+DROP POLICY IF EXISTS retirement_confirm ON app.work_session_retirements;
+CREATE POLICY retirement_confirm ON app.work_session_retirements AS RESTRICTIVE FOR UPDATE
+  USING (confirmed_at IS NULL AND nullif(current_setting('app.user_id',true),'') IS NULL)
+  WITH CHECK (confirmed_at IS NOT NULL AND nullif(current_setting('app.user_id',true),'') IS NULL);
+
+-- Preserve the original actor, operation, timestamp, delivery request and approval
+-- target. Field grants also protect a row when a client happens to write the same value.
+REVOKE UPDATE ON app.work_prompts, app.work_approvals FROM ocw_app;
+GRANT UPDATE (body, status, position, priority, run_next, version, dispatched_at, completed_at,
+              execution_mode, permission_mode, account_switches, title_renamed_at,
+              steered_into, execution_grant, learning_input, learning_feedback,
+              learning_skill_version_id, applied_skill_version_id) ON app.work_prompts TO ocw_app;
+GRANT UPDATE (status, decision, decided_by, decided_at, comment, decision_command_id)
+  ON app.work_approvals TO ocw_app;
+
+-- The following decisions require the approval and allowance columns introduced in 10-11.
+-- For a locked session return a cap, never another person's draft, grant, or pending request.
+CREATE OR REPLACE FUNCTION app.work_session_consent(p_session uuid,p_author uuid)
+RETURNS TABLE(required boolean, missing boolean, eligible boolean, ceiling text)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT b.project_id IS NOT NULL, b.project_id IS NOT NULL AND ((b.id IS NULL AND b.eligible IS NOT TRUE) OR EXISTS (
+           SELECT FROM app.work_session_admissions a
+            WHERE a.organization_id=s.organization_id AND a.id=b.id
+              AND a.state IN ('pending','accepted','promoting') AND a.intent @> '{"_reattach":true}'::jsonb
+         )), b.eligible, coalesce(b.max_mode,b.permission_mode)
+    FROM app.work_sessions s
+    LEFT JOIN LATERAL app._work_session_binding(s.id,p_author) b ON true
+   WHERE s.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+     AND s.id=p_session
+     AND (nullif(current_setting('app.user_id',true),'') IS NULL
+       OR app.work_session_access(p_session,nullif(current_setting('app.user_id',true),'')::uuid)
+         && ARRAY['creator','creator_left','device_owner','viewer','admin']::text[])
+     AND (p_author=s.created_by OR p_author=nullif(current_setting('app.user_id',true),'')::uuid
+       OR EXISTS (SELECT FROM app.work_prompts w WHERE w.organization_id=s.organization_id
+          AND w.work_session_id=s.id AND w.author_user_id=p_author
+          AND w.status IN ('queued','dispatched','running'))
+       -- A positive answer and its one-call device command bind a second controller.
+       -- The system may recheck them during dispatch and while their grant remains live.
+       OR (nullif(current_setting('app.user_id',true),'') IS NULL AND EXISTS (
+         SELECT FROM app.work_approvals a JOIN app.device_commands c
+           ON c.organization_id=a.organization_id AND c.work_session_id=a.work_session_id
+          AND c.device_id=a.device_id AND c.id=a.decision_command_id AND c.kind='approval.resolve'
+          AND c.payload->>'approvalId'=a.id::text AND c.payload->>'decision'='once'
+          AND c.status IN ('pending','sent','acked')
+         WHERE a.organization_id=s.organization_id AND a.work_session_id=s.id AND a.device_id=s.device_id
+           AND a.status='approved' AND a.decision IN ('once','session') AND a.decided_by=p_author
+           AND a.attempt_id IS NOT NULL AND a.decided_at<=a.deadline AND a.tool=a.request->>'tool'
+           AND (a.deadline>now() OR EXISTS (
+             SELECT FROM app.work_session_allowances g WHERE g.organization_id=a.organization_id
+              AND g.work_session_id=s.id AND g.approval_id=a.id AND g.granted_by=p_author AND g.revoked_at IS NULL
+           ))
+       ))
+       -- Only a system recheck can look up another controller. A steering attempt
+       -- needs its outstanding server-authored command. An edit or move must
+       -- still be the latest successful decision for that action on this prompt.
+       OR (nullif(current_setting('app.user_id',true),'') IS NULL AND EXISTS (
+         SELECT FROM app.work_prompts w
+          WHERE w.organization_id=s.organization_id AND w.work_session_id=s.id
+            AND w.status IN ('queued','dispatched','running')
+            AND ((w.steered_into IS NOT NULL AND EXISTS (
+              SELECT FROM app.device_commands c
+               WHERE c.organization_id=s.organization_id AND c.work_session_id=s.id
+                 AND c.device_id=s.device_id AND c.kind='prompt' AND c.status IN ('pending','sent')
+                 AND c.created_at=w.dispatched_at AND c.payload->>'promptId'=w.id::text
+                 AND c.payload->>'delivery'='steer'
+                 AND c.payload #>> '{promptAuthority,into}'=w.steered_into::text
+                 AND c.payload #>> '{promptAuthority,controller}'=p_author::text))
+              OR EXISTS (
+                SELECT FROM (
+                  SELECT DISTINCT ON (e.action) e.user_id
+                    FROM app.audit_events e
+                   WHERE e.organization_id=s.organization_id AND e.session_id=s.id::text
+                     AND e.resource_type='work_prompt' AND e.resource_id=w.id::text
+                     AND e.action IN ('work_prompt.edited','work_prompt.reordered') AND e.result='success'
+                   ORDER BY e.action,e.occurred_at DESC,e.id DESC
+                ) latest WHERE latest.user_id=p_author
+              ))
+       )))
+$fn$;
+REVOKE ALL ON FUNCTION app.work_session_consent(uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.work_session_consent(uuid,uuid) TO ocw_app;
+
+-- The signed socket's system transaction can compare the exact admission for an outstanding
+-- command. It cannot list drafts, read input, or choose a different requester or grant.
+CREATE OR REPLACE FUNCTION app.work_command_admission(p_device uuid, p_command uuid)
+RETURNS TABLE(id uuid, revision integer, owner_id uuid, generation integer, requester_id uuid, author_id uuid,
+              project_id uuid, unit_id uuid, runtime text, permission_mode text, first_prompt_id uuid,
+              grant_id uuid, grant_revision integer, max_mode text, eligible boolean)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT b.id,b.revision,b.owner_id,b.generation,b.requester_id,b.author_id,b.project_id,b.unit_id,
+         b.runtime,b.permission_mode,b.first_prompt_id,b.grant_id,b.grant_revision,b.max_mode,
+         b.eligible AND s.device_id=p_device AND
+         (c.kind<>'session.start' OR EXISTS (
+           SELECT FROM app.projects p WHERE p.organization_id=c.organization_id
+             AND p.id=b.project_id AND p.device_id=p_device AND p.local_id=c.payload->>'projectLocalId'
+         )) AND (c.kind<>'prompt' OR b.first_prompt_id::text IS DISTINCT FROM c.payload->>'promptId'
+                   OR b.author_id=b.requester_id)
+    FROM app.device_commands c
+    JOIN app.work_sessions s ON s.organization_id=c.organization_id AND s.id=c.work_session_id
+    -- Prompt authority belongs to its current author, even if the sponsor later leaves.
+    -- User configuration, diff and approval commands carry their own server-side identity.
+    CROSS JOIN LATERAL (
+      SELECT CASE
+        WHEN c.kind='prompt' THEN (
+          SELECT w.author_user_id FROM app.work_prompts w
+           WHERE w.organization_id=c.organization_id AND w.work_session_id=c.work_session_id
+             AND w.id::text=c.payload->>'promptId' FOR SHARE OF w
+        )
+        WHEN c.kind='approval.resolve' THEN (
+          SELECT a.decided_by FROM app.work_approvals a
+           WHERE a.organization_id=c.organization_id AND a.work_session_id=c.work_session_id
+             AND a.id::text=c.payload->>'approvalId' AND a.status='approved'
+             AND a.device_id=c.device_id AND a.decision_command_id=c.id
+             AND a.attempt_id IS NOT NULL AND a.decided_at<=a.deadline AND a.deadline>clock_timestamp()
+             AND a.decision IN ('once','session') AND c.payload->>'decision'='once' FOR SHARE OF a
+        )
+        WHEN c.kind='session.configure' AND c.payload->>'reason' IN ('user','slash_command')
+          THEN (SELECT user_id FROM app.org_members WHERE organization_id=c.organization_id
+                  AND user_id::text=c.payload->>'configurationAuthorId')
+        WHEN c.kind='diff.request' AND c.payload ? 'diffViewerId'
+          THEN (SELECT user_id FROM app.org_members WHERE organization_id=c.organization_id
+                  AND user_id::text=c.payload->>'diffViewerId')
+        ELSE s.created_by END AS user_id
+    ) actor
+    CROSS JOIN LATERAL app._work_session_binding(s.id,actor.user_id) b
+   WHERE nullif(current_setting('app.user_id',true),'') IS NULL
+     AND c.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+     AND c.id=p_command AND c.device_id=p_device AND c.status IN ('pending','sent')
+     AND (c.kind IN ('session.start','prompt','session.title','session.configure',
+                     'diff.request','session.file.write','session.file.read')
+       OR (c.kind='approval.resolve' AND c.payload->>'decision' IS DISTINCT FROM 'deny'))
+$fn$;
+REVOKE ALL ON FUNCTION app.work_command_admission(uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.work_command_admission(uuid,uuid) TO ocw_app;
+
+-- Approval expiry discovers only tenant IDs. Recheck every decision under
+-- the session lock with the tenant role before expiring or withdrawing it.
+CREATE OR REPLACE FUNCTION app.due_work_approval_orgs(p_after uuid)
+RETURNS TABLE (organization_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT x.organization_id FROM (
+    SELECT a.organization_id FROM app.work_approvals a
+      WHERE a.status='pending' AND (a.deadline IS NULL OR a.deadline<=now())
+    UNION SELECT a.organization_id FROM app.work_approvals a
+      JOIN app.device_commands c ON c.organization_id=a.organization_id AND c.id=a.decision_command_id
+      WHERE c.status IN ('pending','sent') AND a.deadline<=now()
+    UNION SELECT a.organization_id FROM app.work_session_allowances a
+      JOIN app.work_sessions s ON s.organization_id=a.organization_id AND s.id=a.work_session_id
+      WHERE a.revoked_at IS NULL AND s.status NOT IN ('archived','failed','completed')
+    UNION SELECT a.organization_id FROM app.work_approvals a
+      JOIN app.work_sessions s ON a.organization_id=s.organization_id AND a.work_session_id=s.id
+      WHERE a.decision='session' AND a.attempt_id IS NULL AND s.status NOT IN ('archived','failed','completed')
+        AND NOT EXISTS (SELECT FROM app.work_session_retirements r WHERE r.organization_id=a.organization_id
+          AND r.work_session_id=s.id AND r.created_at>=coalesce(a.decided_at,a.created_at))
+  ) x WHERE p_after IS NULL OR x.organization_id>p_after
+    ORDER BY x.organization_id LIMIT 100
+$fn$;
+REVOKE ALL ON FUNCTION app.due_work_approval_orgs(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.due_work_approval_orgs(uuid) TO ocw_app;
+
+-- Phase 10-21 private follows. Only an active reader can manage their own row.
+-- The application decides work_session.read under the session lock. The database
+-- independently checks the owner's audience and never admits an actorless write.
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON app.work_session_follows FROM ocw_app;
+GRANT INSERT (organization_id, work_session_id, user_id), UPDATE (revoked_at)
+  ON app.work_session_follows TO ocw_app;
+DROP POLICY IF EXISTS follow_owner ON app.work_session_follows;
+CREATE POLICY follow_owner ON app.work_session_follows AS RESTRICTIVE FOR ALL
+  USING (user_id = nullif(current_setting('app.user_id',true),'')::uuid
+    AND EXISTS (SELECT FROM app.work_sessions s WHERE s.organization_id=work_session_follows.organization_id
+                AND s.id=work_session_follows.work_session_id));
+
+-- Only a change of state advances the revision. Cancellation keeps the old epoch
+-- for stale-reference checks. A new subscription cannot inherit an old delivery.
+CREATE OR REPLACE FUNCTION app.work_follow_transition() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $fn$
+BEGIN
+  IF (OLD.revoked_at IS NULL) = (NEW.revoked_at IS NULL) THEN RETURN NULL; END IF;
+  NEW.revision := OLD.revision + 1;
+  IF NEW.revoked_at IS NULL THEN
+    NEW.epoch := uuidv7();
+    NEW.started_at := clock_timestamp();
+  ELSE
+    NEW.revoked_at := greatest(OLD.started_at,clock_timestamp());
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.work_follow_transition() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER work_follow_transition BEFORE UPDATE OF revoked_at ON app.work_session_follows
+  FOR EACH ROW EXECUTE FUNCTION app.work_follow_transition();
+
+-- Only a background tenant transaction can enumerate candidates. No history,
+-- names or other sessions. Each candidate still needs a live resolver decision.
+CREATE OR REPLACE FUNCTION app.work_session_followers(p_session uuid,p_after uuid DEFAULT NULL)
+RETURNS TABLE(user_id uuid,epoch uuid,started_at timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT f.user_id,f.epoch,f.started_at FROM app.work_session_follows f
+    JOIN app.org_members m ON m.organization_id=f.organization_id AND m.user_id=f.user_id
+   WHERE nullif(current_setting('app.user_id',true),'') IS NULL
+     AND f.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+     AND f.work_session_id=p_session AND f.revoked_at IS NULL AND m.deactivated_at IS NULL
+     AND (p_after IS NULL OR f.user_id>p_after)
+     AND app.work_session_access(p_session,f.user_id) && ARRAY['creator','creator_left','viewer','device_owner','admin']
+   ORDER BY f.user_id LIMIT 100
+$fn$;
+REVOKE ALL ON FUNCTION app.work_session_followers(uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.work_session_followers(uuid,uuid) TO ocw_app;
+
+-- Read-state transitions cannot retarget an existing notice or turn it into a follow.
+CREATE OR REPLACE FUNCTION app.protect_follow_notice() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $fn$
+BEGIN
+  IF (OLD.kind='work_session.follow' OR NEW.kind='work_session.follow') AND
+    (OLD.organization_id,OLD.user_id,OLD.kind,OLD.link_ref_id,OLD.source_ref_id,OLD.dedupe_key)
+    IS DISTINCT FROM
+    (NEW.organization_id,NEW.user_id,NEW.kind,NEW.link_ref_id,NEW.source_ref_id,NEW.dedupe_key)
+  THEN RAISE EXCEPTION 'Follow source is immutable' USING ERRCODE='check_violation'; END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.protect_follow_notice() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER protect_follow_notice BEFORE UPDATE OF organization_id,user_id,kind,link_ref_id,source_ref_id,dedupe_key
+  ON app.notices FOR EACH ROW EXECUTE FUNCTION app.protect_follow_notice();
+
+-- End a subscription on loss, even if the next API request is a regrant. Read the
+-- final audience at commit so replacing a set of grants atomically preserves
+-- people who remain readers. This can only retire a follow, never grant a right.
+CREATE OR REPLACE FUNCTION app.retire_work_follows() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+DECLARE
+  caller_org text := current_setting('app.organization_id',true);
+  org uuid := CASE WHEN TG_OP='DELETE' THEN OLD.organization_id ELSE NEW.organization_id END;
+  person uuid;
+  target uuid;
+  host uuid;
+  project uuid;
+  team_project uuid;
+BEGIN
+  CASE TG_TABLE_NAME
+    WHEN 'permission_rules' THEN
+      IF NEW.effect <> 'deny' OR NEW.permission NOT IN ('work_session.read','work_session.*')
+        OR NEW.tool IS NOT NULL OR NEW.path_prefix IS NOT NULL OR NEW.subject_kind='agent'
+      THEN RETURN NULL; END IF;
+    WHEN 'org_members','unit_memberships' THEN person:=CASE WHEN TG_OP='INSERT' THEN NEW.user_id ELSE OLD.user_id END;
+    WHEN 'work_sessions' THEN target:=OLD.id;
+    WHEN 'work_session_grants','workspace_mcp_audience' THEN target:=OLD.work_session_id;
+    WHEN 'devices' THEN host:=OLD.id;
+    WHEN 'device_grants' THEN host:=OLD.device_id;
+    WHEN 'work_project_repos' THEN project:=CASE WHEN TG_OP='INSERT' THEN NEW.project_id ELSE OLD.project_id END;
+    WHEN 'work_project_teams' THEN team_project:=OLD.project_unit_id;
+    WHEN 'org_units' THEN NULL;
+    ELSE RETURN NULL;
+  END CASE;
+  -- Maintenance and cascades can lack a tenant context. Scope this recheck to
+  -- the affected row and restore the transaction's original value afterwards.
+  IF caller_org IS DISTINCT FROM org::text THEN PERFORM set_config('app.organization_id',org::text,true); END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('work-follow:'||org::text,0));
+  UPDATE app.work_session_follows f SET revoked_at=clock_timestamp()
+    FROM app.work_sessions s
+    LEFT JOIN app.work_project_repos p ON p.organization_id=s.organization_id AND p.project_id=s.project_id
+    LEFT JOIN app.org_units u ON u.organization_id=p.organization_id AND u.id=p.unit_id
+   WHERE f.organization_id=org AND s.organization_id=org AND s.id=f.work_session_id AND f.revoked_at IS NULL
+     AND (person IS NULL OR f.user_id=person) AND (target IS NULL OR f.work_session_id=target)
+     AND (host IS NULL OR s.device_id=host) AND (project IS NULL OR s.project_id=project)
+     AND (team_project IS NULL OR p.unit_id=team_project)
+     AND (
+       NOT (app.work_session_access(f.work_session_id,f.user_id)
+         && ARRAY['creator','creator_left','device_owner','viewer','admin'])
+       OR EXISTS (
+         -- An explicit deny can withdraw read without changing the audience.
+         SELECT FROM app.permission_rules r JOIN app.org_members m ON m.organization_id=r.organization_id
+          WHERE r.organization_id=org AND m.user_id=f.user_id AND r.effect='deny'
+            AND r.permission IN ('work_session.read','work_session.*') AND r.path_prefix IS NULL AND r.tool IS NULL
+            AND (r.subject_kind='everyone' OR (r.subject_kind='role' AND r.subject_id=m.role)
+                 OR (r.subject_kind='user' AND r.subject_id=m.user_id::text))
+            AND (r.scope_unit_id IS NULL OR r.scope_unit_id=ANY(u.path) OR EXISTS (
+              SELECT FROM app.unit_memberships um JOIN app.org_units mu ON mu.organization_id=um.organization_id AND mu.id=um.unit_id
+               WHERE um.organization_id=org AND um.user_id=m.user_id AND r.scope_unit_id=ANY(mu.path)
+            ))
+       )
+     );
+  IF caller_org IS DISTINCT FROM org::text THEN PERFORM set_config('app.organization_id',coalesce(caller_org,''),true); END IF;
+  RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.retire_work_follows() FROM PUBLIC,ocw_app;
+
+DROP TRIGGER IF EXISTS retire_work_follows ON app.work_sessions;
+CREATE CONSTRAINT TRIGGER retire_work_follows AFTER UPDATE OF visibility,created_by,mcp_bound ON app.work_sessions
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_work_follows();
+DROP TRIGGER IF EXISTS retire_work_follows ON app.work_session_grants;
+CREATE CONSTRAINT TRIGGER retire_work_follows AFTER DELETE OR UPDATE OF revoked_at ON app.work_session_grants
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_work_follows();
+DROP TRIGGER IF EXISTS retire_work_follows ON app.workspace_mcp_audience;
+CREATE CONSTRAINT TRIGGER retire_work_follows AFTER DELETE ON app.workspace_mcp_audience
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_work_follows();
+DROP TRIGGER IF EXISTS retire_work_follows ON app.org_members;
+CREATE CONSTRAINT TRIGGER retire_work_follows AFTER UPDATE OF deactivated_at,role ON app.org_members
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_work_follows();
+DROP TRIGGER IF EXISTS retire_work_follows ON app.unit_memberships;
+CREATE CONSTRAINT TRIGGER retire_work_follows AFTER INSERT OR UPDATE OR DELETE ON app.unit_memberships
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_work_follows();
+DROP TRIGGER IF EXISTS retire_work_follows ON app.org_units;
+CREATE CONSTRAINT TRIGGER retire_work_follows AFTER UPDATE OF path ON app.org_units
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_work_follows();
+DROP TRIGGER IF EXISTS retire_work_follows ON app.devices;
+CREATE CONSTRAINT TRIGGER retire_work_follows AFTER UPDATE OF shared,owner_user_id ON app.devices
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_work_follows();
+DROP TRIGGER IF EXISTS retire_work_follows ON app.device_grants;
+CREATE CONSTRAINT TRIGGER retire_work_follows AFTER DELETE OR UPDATE OF revoked_at ON app.device_grants
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_work_follows();
+DROP TRIGGER IF EXISTS retire_work_follows ON app.work_project_repos;
+CREATE CONSTRAINT TRIGGER retire_work_follows AFTER INSERT OR UPDATE OR DELETE ON app.work_project_repos
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_work_follows();
+DROP TRIGGER IF EXISTS retire_work_follows ON app.work_project_teams;
+CREATE CONSTRAINT TRIGGER retire_work_follows AFTER DELETE OR UPDATE ON app.work_project_teams
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_work_follows();
+DROP TRIGGER IF EXISTS retire_work_follows ON app.permission_rules;
+CREATE CONSTRAINT TRIGGER retire_work_follows AFTER INSERT OR UPDATE ON app.permission_rules
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_work_follows();
+
+-- Phase 10-25 completed archive. Discover tenant IDs only. Policy, folder,
+-- admission and outstanding work are decided again inside the tenant lock.
+CREATE OR REPLACE FUNCTION app.due_work_archive_orgs(p_after uuid)
+RETURNS TABLE (organization_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT p.organization_id FROM app.work_zone_policies p
+    WHERE p.completed_archive_days IS NOT NULL
+      AND (p_after IS NULL OR p.organization_id>p_after)
+      AND EXISTS (SELECT FROM app.work_sessions s WHERE s.organization_id=p.organization_id
+        AND s.status='completed' AND s.completed_at IS NOT NULL
+        AND s.completed_at<=statement_timestamp()-p.completed_archive_days*interval '24 hours')
+    ORDER BY p.organization_id LIMIT 100
+$fn$;
+REVOKE ALL ON FUNCTION app.due_work_archive_orgs(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.due_work_archive_orgs(uuid) TO ocw_app;
+
+-- Phase 12-05 artifact policy (ADR-0095). Revision one represents the absent
+-- row as well as an upgraded or newly inserted default. Only an actual artifact
+-- change advances it. Older writers can still update unrelated settings.
+CREATE OR REPLACE FUNCTION app.check_artifact_policy_revision() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  old_mode text := 'disabled';
+  old_days integer := 30;
+  revision bigint := 1;
+  disabled_revision integer := 0;
+BEGIN
+  IF TG_OP='UPDATE' THEN
+    old_mode := OLD.artifact_storage_mode;
+    old_days := OLD.artifact_retention_days;
+    revision := OLD.artifact_policy_revision;
+    disabled_revision := OLD.artifact_disabled_revision;
+  END IF;
+  IF (NEW.artifact_storage_mode,NEW.artifact_retention_days) IS DISTINCT FROM (old_mode,old_days) THEN
+    revision := revision + 1;
+  END IF;
+  IF old_mode <> 'disabled' AND NEW.artifact_storage_mode='disabled' THEN
+    disabled_revision := revision;
+  END IF;
+  IF NEW.artifact_policy_revision <> revision OR NEW.artifact_disabled_revision <> disabled_revision THEN
+    RAISE EXCEPTION 'invalid artifact policy revision' USING ERRCODE='23514';
+  END IF;
+  RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.check_artifact_policy_revision() FROM PUBLIC, ocw_app;
+
+-- Checking the resulting row after an upsert preserves older clients' partial inserts.
+-- Intermediate upgrade rehearsals also apply post-migrate before these columns exist.
+DO $block$
+BEGIN
+  IF EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid='app.work_zone_policies'::regclass
+    AND attname='artifact_policy_revision' AND NOT attisdropped) THEN
+    DROP TRIGGER IF EXISTS check_artifact_policy_revision ON app.work_zone_policies;
+    CREATE TRIGGER check_artifact_policy_revision AFTER INSERT OR UPDATE ON app.work_zone_policies
+      FOR EACH ROW EXECUTE FUNCTION app.check_artifact_policy_revision();
+    REVOKE DELETE, TRUNCATE ON app.work_zone_policies FROM ocw_app;
+  END IF;
+END
+$block$;
+
+-- Phase 12-09 session artifacts. The transfer owns both private destinations before any
+-- external I/O. This trigger runs only for an inserted row, never for ON CONFLICT DO NOTHING.
+CREATE OR REPLACE FUNCTION app.reserve_artifact_children() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF cardinality(NEW.recipient_ids) > 100 THEN
+    RAISE EXCEPTION 'invalid recipient count' USING ERRCODE='23514';
+  END IF;
+  INSERT INTO app.session_artifact_shares
+    (organization_id,work_session_id,transfer_id,actor_id,artifact_id,version,recipient_id)
+    SELECT NEW.organization_id,NEW.work_session_id,NEW.id,NEW.actor_id,NEW.artifact_id,NEW.version,recipient
+      FROM unnest(NEW.recipient_ids) AS member(recipient);
+  INSERT INTO app.session_artifact_cleanup
+    (organization_id,work_session_id,transfer_id,kind,object_id,due_at)
+    VALUES (NEW.organization_id,NEW.work_session_id,NEW.id,'staging',NEW.staging_id,NEW.expires_at),
+           (NEW.organization_id,NEW.work_session_id,NEW.id,'candidate',NEW.candidate_id,NEW.expires_at);
+  RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.reserve_artifact_children() FROM PUBLIC, ocw_app;
+
+-- Keep the authorization receipt stable even when a worker takes over an interrupted attempt.
+CREATE OR REPLACE FUNCTION app.check_artifact_transfer() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF NEW.retire_at > OLD.retire_at OR NEW.expires_at > OLD.expires_at
+    OR (NEW.organization_id,NEW.id,NEW.work_session_id,NEW.actor_id,NEW.project_id,NEW.device_id,
+        NEW.operation_id,NEW.request_hash,NEW.checkout_generation,NEW.device_generation,NEW.connection_id,
+        NEW.policy_revision,NEW.retention_days,
+        NEW.artifact_id,NEW.version,NEW.created_at)
+      IS DISTINCT FROM
+       (OLD.organization_id,OLD.id,OLD.work_session_id,OLD.actor_id,OLD.project_id,OLD.device_id,
+        OLD.operation_id,OLD.request_hash,OLD.checkout_generation,OLD.device_generation,OLD.connection_id,
+        OLD.policy_revision,OLD.retention_days,
+        OLD.artifact_id,OLD.version,OLD.created_at)
+    -- After every owned name is confirmed absent, permit exactly one content-free
+    -- replacement of the private fields. Operation identity stays immutable.
+    OR ((NEW.selection,NEW.source,NEW.recipient_ids) IS DISTINCT FROM (OLD.selection,OLD.source,OLD.recipient_ids)
+      AND NOT (OLD.status IN ('failed','retired') AND NEW.status=OLD.status
+        AND NEW.selection=jsonb_build_object('path','','expiresAt','','identity',repeat('0',43))
+        AND NEW.source='{}'::jsonb AND NEW.recipient_ids=ARRAY[OLD.actor_id]
+        AND NEW.key_ref IS NULL AND NEW.manifest IS NULL AND NEW.receipt_id IS NULL AND NEW.ack_receipt_id IS NULL
+        AND NOT EXISTS (SELECT FROM app.session_artifact_cleanup q
+          WHERE q.organization_id=OLD.organization_id AND q.transfer_id=OLD.id AND q.deleted_at IS NULL)))
+    OR (OLD.command_id IS NOT NULL AND NEW.command_id IS DISTINCT FROM OLD.command_id)
+    OR (OLD.status='published' AND NEW.status NOT IN ('published','retired'))
+    OR (OLD.status IN ('failed','retired') AND NEW.status<>OLD.status) THEN
+    RAISE EXCEPTION 'invalid artifact transfer change' USING ERRCODE='23514';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.check_artifact_transfer() FROM PUBLIC, ocw_app;
+
+-- Application roles cannot update a publication. Once its bytes are gone,
+-- only a fully retired card's immutable foreign key can outlive its metadata.
+CREATE OR REPLACE FUNCTION app.check_artifact_publication() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF TG_OP='UPDATE' AND to_regclass('app.work_result_cards') IS NOT NULL THEN
+    IF (NEW.filename,NEW.content_type,NEW.size_bytes,NEW.sha256)=('retired','text/plain',0,repeat('0',64))
+      AND (to_jsonb(NEW)-ARRAY['filename','content_type','size_bytes','sha256'])
+          =(to_jsonb(OLD)-ARRAY['filename','content_type','size_bytes','sha256'])
+      AND EXISTS (SELECT FROM app.work_result_cards r WHERE r.retired_at IS NOT NULL
+          AND (r.organization_id,r.work_session_id,r.artifact_id,r.artifact_version,r.initiator_id)
+            =(OLD.organization_id,OLD.work_session_id,OLD.id,OLD.version,OLD.actor_id))
+      AND EXISTS (SELECT FROM app.session_artifact_transfers t
+          WHERE t.organization_id=OLD.organization_id AND t.id=OLD.transfer_id AND t.status='retired')
+      AND NOT EXISTS (SELECT FROM app.session_artifact_cleanup q
+          WHERE q.organization_id=OLD.organization_id AND q.transfer_id=OLD.transfer_id AND q.deleted_at IS NULL)
+    THEN RETURN NEW; END IF;
+  END IF;
+  IF TG_OP<>'INSERT' OR NOT EXISTS (
+    SELECT FROM app.session_artifact_transfers t
+      WHERE (t.organization_id,t.work_session_id,t.id,t.actor_id,t.artifact_id,t.version)=
+            (NEW.organization_id,NEW.work_session_id,NEW.transfer_id,NEW.actor_id,NEW.id,NEW.version)
+        AND t.status='published' AND t.retire_at>NEW.published_at
+        AND t.manifest->>'sha256'=NEW.sha256 AND t.manifest->>'contentType'=NEW.content_type
+        AND (t.manifest->>'sizeBytes')::int=NEW.size_bytes
+        AND regexp_replace(t.selection->>'path','^.*/','')=NEW.filename
+  ) THEN
+    RAISE EXCEPTION 'invalid artifact publication' USING ERRCODE='23514';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.check_artifact_publication() FROM PUBLIC, ocw_app;
+
+-- This predicate never reveals another viewer's access or a pending transfer. Avoid a
+-- recursive transfer/share policy by checking the exact publication and audience together.
+CREATE OR REPLACE FUNCTION app.session_artifact_visible(p_session uuid,p_artifact uuid,p_version integer)
+RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  org uuid := nullif(current_setting('app.organization_id',true),'')::uuid;
+  viewer uuid := app.private_actor();
+BEGIN
+  IF org IS NULL OR viewer IS NULL OR NOT
+    (app.work_session_access(p_session,viewer) && ARRAY['creator','viewer','device_owner','admin']) THEN
+    RETURN false;
+  END IF;
+  RETURN EXISTS (
+    SELECT FROM app.session_artifacts a
+    JOIN app.session_artifact_transfers t ON t.organization_id=a.organization_id AND t.id=a.transfer_id
+    JOIN app.work_zone_policies p ON p.organization_id=a.organization_id
+    JOIN app.work_sessions w ON w.organization_id=a.organization_id AND w.id=a.work_session_id
+      AND w.device_id=t.device_id AND w.project_id=t.project_id
+    JOIN app.devices d ON d.organization_id=w.organization_id AND d.id=w.device_id AND d.revoked_at IS NULL
+    LEFT JOIN app.work_session_admissions admission ON admission.organization_id=w.organization_id
+      AND admission.session_id=w.id
+    WHERE a.organization_id=org AND a.work_session_id=p_session AND a.id=p_artifact AND a.version=p_version
+      AND ((admission.id IS NULL AND d.owner_user_id=w.created_by) OR
+        (admission.owner_user_id=d.owner_user_id AND admission.device_id=d.id AND admission.state='activated'))
+      AND t.status='published' AND t.retire_at>statement_timestamp()
+      AND p.artifact_storage_mode<>'disabled' AND t.policy_revision>p.artifact_disabled_revision
+      AND t.policy_revision<=p.artifact_policy_revision
+      AND a.published_at+p.artifact_retention_days*interval '24 hours'>statement_timestamp()
+      AND (a.actor_id=viewer OR EXISTS (
+        SELECT FROM app.session_artifact_shares s WHERE s.organization_id=org AND s.artifact_id=a.id
+          AND s.version=a.version AND s.recipient_id=viewer AND s.state='active'))
+  );
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.session_artifact_visible(uuid,uuid,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.session_artifact_visible(uuid,uuid,integer) TO ocw_app;
+
+-- The transfer is publisher-private. Expose only a visible version's cutoff,
+-- revision and exact binding. A publisher without an explicit recipient share
+-- is bound to the immutable publication receipt, never to session ownership.
+CREATE OR REPLACE FUNCTION app.session_artifact_binding(p_session uuid,p_artifact uuid,p_version integer)
+RETURNS TABLE(share_id uuid,generation integer,policy_revision integer,retire_at timestamptz)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  org uuid := nullif(current_setting('app.organization_id',true),'')::uuid;
+  viewer uuid := app.private_actor();
+BEGIN
+  IF org IS NULL OR viewer IS NULL OR NOT app.session_artifact_visible(p_session,p_artifact,p_version) THEN RETURN; END IF;
+  RETURN QUERY SELECT coalesce(s.id,t.id),coalesce(s.generation,1),t.policy_revision,t.retire_at
+    FROM app.session_artifacts a
+    JOIN app.session_artifact_transfers t ON (t.organization_id,t.work_session_id,t.id,t.actor_id,t.artifact_id,t.version)
+      =(org,p_session,a.transfer_id,a.actor_id,a.id,a.version)
+    JOIN app.session_artifact_cleanup q ON q.organization_id=org AND q.transfer_id=t.id
+      AND q.kind='candidate' AND q.object_id=t.candidate_id AND q.deleted_at IS NULL AND q.claim_id IS NULL
+    JOIN app.secrets k ON k.organization_id=org AND k.id=t.key_ref AND k.created_by=t.actor_id
+      AND k.kind='session_artifact_key' AND k.ciphertext<>'' AND k.iv<>'' AND k.tag<>''
+    LEFT JOIN app.session_artifact_shares s ON (s.organization_id,s.work_session_id,s.transfer_id,s.actor_id,s.artifact_id,s.version)
+      =(org,p_session,t.id,t.actor_id,t.artifact_id,t.version)
+      AND s.recipient_id=viewer AND s.state='active' AND s.published_id=a.id AND s.revoked_at IS NULL
+    WHERE (a.organization_id,a.work_session_id,a.id,a.version)=(org,p_session,p_artifact,p_version)
+      AND t.status='published' AND t.verification='verified' AND t.ack='accepted' AND t.receipt_id=t.ack_receipt_id
+      AND t.manifest->>'sha256'=a.sha256 AND t.manifest->>'contentType'=a.content_type
+      AND (t.manifest->>'sizeBytes')::integer=a.size_bytes
+      AND (s.id IS NOT NULL OR (a.actor_id=viewer AND NOT EXISTS (
+        SELECT FROM app.session_artifact_shares prior WHERE prior.organization_id=org
+          AND prior.transfer_id=t.id AND prior.recipient_id=viewer)))
+      AND app.work_session_access(p_session,a.actor_id) && ARRAY['creator','viewer','device_owner','admin'];
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.session_artifact_binding(uuid,uuid,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.session_artifact_binding(uuid,uuid,integer) TO ocw_app;
+
+-- The application authorizes the action and supplies only a one-way digest.
+-- Anchor the link to this login, live publication, exact audience and (if
+-- supplied) the existing result notice. Never expose a generic writer.
+CREATE OR REPLACE FUNCTION app.issue_session_artifact_link(
+  p_link uuid,p_session uuid,p_artifact uuid,p_version integer,p_share uuid,p_generation integer,
+  p_hash text,p_purpose text,p_deadline timestamptz,p_message uuid,p_origin uuid,p_revision integer
+) RETURNS timestamptz LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  org uuid := nullif(current_setting('app.organization_id',true),'')::uuid;
+  viewer uuid := app.private_actor();
+  login text := nullif(current_setting('app.session_id',true),'');
+  item record;
+  issued timestamptz;
+  cutoff timestamptz;
+BEGIN
+  IF org IS NULL OR viewer IS NULL OR login IS NULL OR p_link IS NULL OR p_deadline IS NULL
+    OR p_purpose IS NULL OR p_purpose NOT IN ('preview','download') OR p_hash IS NULL OR p_hash !~ '^[0-9a-f]{64}$'
+    OR (p_message IS NULL)<>(p_origin IS NULL) OR (p_message IS NULL)<>(p_revision IS NULL) THEN RETURN NULL; END IF;
+  SELECT t.id,t.actor_id INTO item FROM app.session_artifact_transfers t
+    WHERE (t.organization_id,t.work_session_id,t.artifact_id,t.version)=(org,p_session,p_artifact,p_version)
+      AND t.status='published' FOR SHARE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  SELECT least(s.expires_at,p_deadline,b.retire_at) INTO cutoff FROM auth.session s
+    CROSS JOIN app.session_artifact_binding(p_session,p_artifact,p_version) b
+    WHERE s.id::text=login AND s.user_id=viewer AND s.active_organization_id=org
+      AND b.share_id=p_share AND b.generation=p_generation;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  IF p_message IS NOT NULL AND NOT EXISTS (
+    SELECT FROM app.work_result_cards r JOIN app.messages m
+      ON (m.organization_id,m.conversation_id,m.id)=(org,r.conversation_id,r.message_id)
+    WHERE (r.organization_id,r.work_session_id,r.artifact_id,r.artifact_version,r.initiator_id)
+      =(org,p_session,p_artifact,p_version,item.actor_id)
+      AND (r.message_id,r.generation,r.version)=(p_message,p_origin,p_revision)
+      AND r.retired_at IS NULL AND m.deleted_at IS NULL AND m.author_kind='system' AND m.author_id IS NULL
+      AND (r.launch_message_id IS NULL OR EXISTS (
+        SELECT FROM app.work_launch_origins o
+        WHERE (o.organization_id,o.work_session_id,o.conversation_id,o.message_id,o.generation)
+          =(org,p_session,r.conversation_id,r.launch_message_id,r.launch_generation) AND o.retired_at IS NULL))
+    FOR SHARE OF r,m
+  ) THEN RETURN NULL; END IF;
+  issued:=clock_timestamp();
+  cutoff:=least(cutoff,issued+interval '60 seconds');
+  IF cutoff<=issued THEN RETURN NULL; END IF;
+  -- The publisher's first authorized read materializes its immutable transfer
+  -- receipt as a share so the same exact foreign key applies to every link.
+  IF item.actor_id=viewer AND p_share=item.id AND p_generation=1 THEN
+    INSERT INTO app.session_artifact_shares
+      (organization_id,id,work_session_id,transfer_id,actor_id,artifact_id,version,recipient_id,generation,state,published_id,activated_at)
+      VALUES(org,item.id,p_session,item.id,viewer,p_artifact,p_version,viewer,1,'active',p_artifact,issued)
+      ON CONFLICT DO NOTHING;
+  END IF;
+  INSERT INTO app.session_artifact_links
+      (organization_id,id,work_session_id,artifact_id,version,recipient_id,share_id,generation,token_hash,purpose,
+       source_message_id,origin_revision,created_at,expires_at)
+    VALUES(org,p_link,p_session,p_artifact,p_version,viewer,p_share,p_generation,p_hash,p_purpose,
+       p_message,p_revision,issued,cutoff);
+  RETURN cutoff;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.issue_session_artifact_link(uuid,uuid,uuid,integer,uuid,integer,text,text,timestamptz,uuid,uuid,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.issue_session_artifact_link(uuid,uuid,uuid,integer,uuid,integer,text,text,timestamptz,uuid,uuid,integer) TO ocw_app;
+
+-- Serialize a publisher's exact change. Only a new row with a higher generation
+-- can succeed a revoked recipient. Never revive links or change policy rights.
+CREATE OR REPLACE FUNCTION app.change_session_artifact_share(
+  p_session uuid,p_artifact uuid,p_version integer,p_recipient uuid,p_share uuid,p_expected integer,p_action text
+) RETURNS TABLE(share_id uuid,recipient_id uuid,generation integer,state text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  org uuid := nullif(current_setting('app.organization_id',true),'')::uuid;
+  actor uuid := app.private_actor();
+  transfer uuid;
+  prior record;
+  changed timestamptz := clock_timestamp();
+BEGIN
+  IF org IS NULL OR actor IS NULL OR p_recipient IS NULL OR actor=p_recipient OR p_expected IS NULL
+    OR p_action IS NULL OR p_action NOT IN ('grant','revoke') THEN RETURN; END IF;
+  SELECT t.id INTO transfer FROM app.session_artifact_transfers t
+    WHERE (t.organization_id,t.work_session_id,t.artifact_id,t.version,t.actor_id)=(org,p_session,p_artifact,p_version,actor)
+      AND t.status='published' FOR UPDATE;
+  IF NOT FOUND OR NOT EXISTS (SELECT FROM app.session_artifact_binding(p_session,p_artifact,p_version))
+    OR NOT app.work_session_access(p_session,actor) && ARRAY['creator','admin'] THEN RETURN; END IF;
+  SELECT s.id,s.generation,s.state INTO prior FROM app.session_artifact_shares s
+    WHERE s.organization_id=org AND s.transfer_id=transfer AND s.recipient_id=p_recipient
+    ORDER BY s.generation DESC LIMIT 1 FOR UPDATE;
+  IF prior.id IS DISTINCT FROM p_share OR coalesce(prior.generation,0)<>p_expected THEN RETURN; END IF;
+  IF p_action='revoke' THEN
+    IF prior.state IS DISTINCT FROM 'active' THEN RETURN; END IF;
+    UPDATE app.session_artifact_links l SET revoked_at=changed WHERE l.organization_id=org AND l.share_id=p_share
+      AND l.generation=p_expected AND l.revoked_at IS NULL;
+    RETURN QUERY UPDATE app.session_artifact_shares s SET state='revoked',revoked_at=changed
+      WHERE s.organization_id=org AND s.id=p_share AND s.transfer_id=transfer AND s.recipient_id=p_recipient
+        AND s.state='active' AND s.generation=p_expected
+      RETURNING s.id,s.recipient_id,s.generation,s.state;
+  ELSE
+    IF (prior.id IS NOT NULL AND prior.state<>'revoked') OR p_expected>=2147483647
+      OR NOT app.work_session_access(p_session,p_recipient) && ARRAY['creator','viewer','device_owner']
+      OR (SELECT count(*) FROM app.session_artifact_shares s WHERE s.organization_id=org AND s.transfer_id=transfer
+        AND s.state='active' AND s.recipient_id<>actor)>=100 THEN RETURN; END IF;
+    RETURN QUERY INSERT INTO app.session_artifact_shares AS s
+      (organization_id,work_session_id,transfer_id,actor_id,artifact_id,version,recipient_id,generation,state,published_id,activated_at)
+      VALUES (org,p_session,transfer,actor,p_artifact,p_version,p_recipient,p_expected+1,'active',p_artifact,changed)
+      RETURNING s.id,s.recipient_id,s.generation,s.state;
+  END IF;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.change_session_artifact_share(uuid,uuid,integer,uuid,uuid,integer,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.change_session_artifact_share(uuid,uuid,integer,uuid,uuid,integer,text) TO ocw_app;
+
+-- A publication is queued once, in the publisher's reservation transaction. The caller
+-- cannot supply another command or change any of the private transfer facts.
+CREATE OR REPLACE FUNCTION app.bind_session_artifact_command(p_transfer uuid) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  UPDATE app.session_artifact_transfers t SET command_id=t.id
+    FROM app.device_commands c,app.devices d,app.work_zone_policies p
+    WHERE t.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+      AND t.id=p_transfer AND t.actor_id=app.private_actor() AND t.command_id IS NULL
+      AND t.status='pending' AND t.attempt_state='reserved' AND least(t.expires_at,t.retire_at)>clock_timestamp()
+      AND t.xmin=pg_current_xact_id()::xid AND c.xmin=t.xmin
+      AND (c.organization_id,c.work_session_id,c.device_id,c.id)=(t.organization_id,t.work_session_id,t.device_id,t.id)
+      AND c.kind='session.artifact.publish' AND c.status='pending'
+      AND c.payload=jsonb_build_object('transferId',t.id,'sessionId',t.work_session_id,
+          'selectionIdentity',t.selection->>'identity','checkoutGeneration',t.checkout_generation,
+          'policyRevision',t.policy_revision,'expiresAt',t.selection->>'expiresAt')
+      AND d.organization_id=t.organization_id AND d.id=t.device_id AND d.revoked_at IS NULL
+      AND d.identity_state='bound' AND d.key_generation=t.device_generation AND d.current_connection_id=t.connection_id
+      AND p.organization_id=t.organization_id AND p.artifact_storage_mode<>'disabled'
+      AND p.artifact_policy_revision=t.policy_revision
+      AND app.work_session_access(t.work_session_id,t.actor_id) && ARRAY['creator','viewer','device_owner','admin'];
+  RETURN FOUND;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.bind_session_artifact_command(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.bind_session_artifact_command(uuid) TO ocw_app;
+
+-- A failed command can only close its own outstanding transfer. No direct
+-- application UPDATE grant, alternate attempt, positive receipt or publication.
+CREATE OR REPLACE FUNCTION app.fail_session_artifact_command() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  UPDATE app.session_artifact_transfers t SET status='failed',ack='failed',ack_receipt_id=NULL,claim_until=NULL,
+    attempt_state=CASE WHEN t.attempt_id IS NULL THEN 'reserved' ELSE 'abandoned' END,
+    failure=CASE WHEN NEW.error IN ('unsupported','unavailable','expired','cancelled','access_denied',
+      'source_changed','policy_changed','storage_disabled','too_large','unsafe_content','check_failed',
+      'transfer_failed','verification_failed') THEN NEW.error ELSE 'transfer_failed' END
+    WHERE t.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+      AND (t.organization_id,t.command_id,t.work_session_id,t.device_id)=
+          (NEW.organization_id,NEW.id,NEW.work_session_id,NEW.device_id)
+      AND t.id=NEW.id AND t.status='pending'
+      AND (app.private_actor() IS NULL OR t.actor_id=app.private_actor());
+  RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.fail_session_artifact_command() FROM PUBLIC, ocw_app;
+
+-- Serialize a short reservation across replicas. Only the original outstanding
+-- command can acquire a slot. A retry observes the same attempt and deadline.
+CREATE OR REPLACE FUNCTION app.claim_session_artifact(
+  p_transfer uuid, p_device uuid, p_generation integer, p_connection uuid, p_checkout uuid
+) RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  org uuid := nullif(current_setting('app.organization_id',true),'')::uuid;
+  actor uuid := app.private_actor();
+  attempt uuid;
+BEGIN
+  IF actor IS NULL OR org IS NULL THEN RETURN NULL; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('artifact-admission:'||org::text,0));
+  SELECT t.attempt_id INTO attempt
+    FROM app.session_artifact_transfers t
+    JOIN app.devices d ON d.organization_id=t.organization_id AND d.id=t.device_id
+    JOIN app.device_commands c ON c.organization_id=t.organization_id AND c.id=t.command_id
+    JOIN app.work_zone_policies p ON p.organization_id=t.organization_id
+    WHERE t.organization_id=org AND t.actor_id=actor AND t.id=p_transfer AND t.device_id=p_device
+      AND t.device_generation=p_generation AND t.connection_id=p_connection AND t.checkout_generation=p_checkout
+      AND d.key_generation=p_generation AND d.current_connection_id=p_connection
+      AND d.identity_state='bound' AND d.revoked_at IS NULL
+      AND c.device_id=p_device AND c.work_session_id=t.work_session_id AND c.id=t.id
+      AND c.kind='session.artifact.publish' AND c.status='sent'
+      AND p.artifact_storage_mode<>'disabled' AND p.artifact_policy_revision=t.policy_revision
+      AND t.status='pending' AND t.attempt_state IN ('reserved','claimed','uploading','verifying')
+      -- A verifier lease may have expired while the host operation is still valid.
+      -- Reading that state gives no new upload rights. Complete must win a fresh generation.
+      AND least(t.expires_at,t.retire_at,
+        CASE WHEN t.attempt_state='verifying' THEN t.upload_until ELSE coalesce(t.claim_until,t.expires_at) END)
+          >clock_timestamp()+interval '1 second'
+      AND app.work_session_access(t.work_session_id,actor) && ARRAY['creator','viewer','device_owner','admin']
+    FOR SHARE OF c,p FOR UPDATE OF t;
+  IF NOT FOUND OR attempt IS NOT NULL THEN RETURN attempt; END IF;
+  -- Match the existing two concurrent file transfers per organization.
+  IF (SELECT count(*) FROM app.session_artifact_transfers t
+      WHERE t.organization_id=org AND t.status='pending' AND t.attempt_state IN ('claimed','uploading','verifying')
+      AND least(t.expires_at,t.retire_at,t.claim_until)>clock_timestamp()) >= 2 THEN RETURN NULL; END IF;
+  UPDATE app.session_artifact_transfers t
+    SET attempt_state='claimed', attempt_id=gen_random_uuid(), attempt_generation=1,
+        claim_until=least(t.expires_at,t.retire_at)
+    WHERE t.organization_id=org AND t.id=p_transfer AND t.actor_id=actor
+      AND t.attempt_state='reserved' AND t.attempt_generation=0 AND t.attempt_id IS NULL
+      AND least(t.expires_at,t.retire_at)>clock_timestamp()+interval '1 second'
+    RETURNING t.attempt_id INTO attempt;
+  RETURN attempt;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.claim_session_artifact(uuid,uuid,integer,uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.claim_session_artifact(uuid,uuid,integer,uuid,uuid) TO ocw_app;
+
+-- One transaction binds a fresh protected key and the exact host manifest.
+-- Nothing can be signed before this record is visible to the issuing transaction.
+CREATE OR REPLACE FUNCTION app.stage_session_artifact(
+  p_transfer uuid, p_attempt uuid, p_stage uuid, p_key uuid, p_manifest jsonb
+) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  org uuid := nullif(current_setting('app.organization_id',true),'')::uuid;
+  actor uuid := app.private_actor();
+BEGIN
+  IF org IS NULL OR actor IS NULL OR p_manifest IS NULL THEN RETURN false; END IF;
+  UPDATE app.session_artifact_transfers t
+    SET attempt_state='uploading', manifest=p_manifest, key_ref=p_key,
+        upload_until=least(t.expires_at,t.retire_at,t.claim_until)
+    FROM app.session_artifact_cleanup q, app.secrets k, app.device_commands c,
+         app.work_zone_policies p, app.devices d
+    WHERE t.organization_id=org AND t.id=p_transfer AND t.actor_id=actor
+      AND t.status='pending' AND t.attempt_state='claimed' AND t.attempt_id=p_attempt
+      AND t.key_ref IS NULL AND t.manifest IS NULL AND t.upload_until IS NULL AND t.claim_until IS NOT NULL
+      AND least(t.expires_at,t.retire_at,t.claim_until)>clock_timestamp()+interval '1 second'
+      AND k.organization_id=org AND k.id=p_key AND k.kind='session_artifact_key' AND k.created_by=actor
+      AND t.staging_id=p_stage AND q.kind='staging' AND q.object_id=p_stage AND q.transfer_id=t.id
+      AND q.organization_id=org AND q.work_session_id=t.work_session_id AND q.due_at>=t.expires_at
+      AND q.claim_id IS NULL AND q.deleted_at IS NULL
+      AND p.organization_id=org AND p.artifact_policy_revision=t.policy_revision AND p.artifact_storage_mode<>'disabled'
+      AND d.organization_id=org AND d.id=t.device_id AND d.identity_state='bound' AND d.revoked_at IS NULL
+      AND d.key_generation=t.device_generation AND d.current_connection_id=t.connection_id
+      AND c.organization_id=org AND c.id=t.command_id AND c.kind='session.artifact.publish'
+      AND c.work_session_id=t.work_session_id AND c.device_id=d.id AND c.status='sent'
+      AND app.work_session_access(t.work_session_id,actor) && ARRAY['creator','viewer','device_owner','admin'];
+  RETURN FOUND;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.stage_session_artifact(uuid,uuid,uuid,uuid,jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.stage_session_artifact(uuid,uuid,uuid,uuid,jsonb) TO ocw_app;
+
+-- A verifier can only move the reserved candidate of the current attempt.
+-- Generation, deadline, ownership and disposition are compared in the same statement.
+CREATE OR REPLACE FUNCTION app.verify_session_artifact(
+  p_transfer uuid, p_attempt uuid, p_generation integer, p_candidate uuid, p_manifest jsonb, p_action text
+) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  org uuid := nullif(current_setting('app.organization_id',true),'')::uuid;
+  actor uuid := app.private_actor();
+BEGIN
+  IF org IS NULL OR actor IS NULL OR p_action IS NULL OR p_action NOT IN ('begin','verify','refuse')
+    THEN RETURN false; END IF;
+  -- A takeover competes for a slot just like a new claim. No further
+  -- authority or device action is acquired when a live owner is still busy.
+  IF p_action='begin' THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('artifact-admission:'||org::text,0));
+    IF (SELECT count(*) FROM app.session_artifact_transfers s WHERE s.organization_id=org AND s.id<>p_transfer
+        AND s.status='pending' AND s.attempt_state IN ('claimed','uploading','verifying')
+        AND least(s.expires_at,s.retire_at,s.claim_until)>clock_timestamp()) >= 2 THEN RETURN false; END IF;
+  END IF;
+  UPDATE app.session_artifact_transfers t
+    SET attempt_state=CASE WHEN p_action='refuse' THEN 'abandoned' ELSE 'verifying' END,
+        attempt_generation=t.attempt_generation+CASE WHEN p_action='begin' THEN 1 ELSE 0 END,
+        candidate_id=CASE WHEN p_action='begin' AND t.attempt_state='verifying'
+                          THEN gen_random_uuid() ELSE t.candidate_id END,
+        claim_until=CASE WHEN p_action='begin' THEN least(t.expires_at,t.retire_at,clock_timestamp()+interval '30 seconds')
+                         WHEN p_action='verify' THEN least(t.expires_at,t.retire_at) ELSE NULL END,
+        verification=CASE p_action WHEN 'verify' THEN 'verified' WHEN 'refuse' THEN 'failed' ELSE 'pending' END,
+        receipt_id=CASE WHEN p_action='verify' THEN gen_random_uuid() END,
+        status=CASE WHEN p_action='refuse' THEN 'failed' ELSE 'pending' END,
+        failure=CASE WHEN p_action='refuse' THEN 'verification_failed' END
+    FROM app.session_artifact_cleanup q, app.device_commands c, app.work_zone_policies p, app.devices d
+    WHERE t.organization_id=org AND t.id=p_transfer AND t.actor_id=actor
+      AND t.status='pending' AND t.verification='pending' AND t.ack='pending'
+      AND ((p_action='begin' AND t.attempt_state='verifying' AND t.claim_until<=clock_timestamp())
+        OR (t.attempt_state=CASE WHEN p_action='begin' THEN 'uploading' ELSE 'verifying' END
+            AND t.claim_until>clock_timestamp()))
+      AND t.attempt_id=p_attempt AND t.attempt_generation=p_generation AND t.manifest=p_manifest
+      AND t.upload_until IS NOT NULL AND t.key_ref IS NOT NULL AND t.claim_until IS NOT NULL
+      AND least(t.expires_at,t.retire_at)>clock_timestamp()
+      AND t.candidate_id=p_candidate AND q.object_id=p_candidate AND q.kind='candidate' AND q.transfer_id=t.id
+      AND q.organization_id=org AND q.work_session_id=t.work_session_id AND q.due_at>=t.expires_at
+      AND q.claim_id IS NULL AND q.deleted_at IS NULL
+      AND p.organization_id=org AND p.artifact_policy_revision=t.policy_revision AND p.artifact_storage_mode<>'disabled'
+      AND d.organization_id=org AND d.id=t.device_id AND d.identity_state='bound' AND d.revoked_at IS NULL
+      AND d.key_generation=t.device_generation AND d.current_connection_id=t.connection_id
+      AND c.organization_id=org AND c.id=t.command_id AND c.kind='session.artifact.publish'
+      AND c.work_session_id=t.work_session_id AND c.device_id=d.id AND c.status='sent'
+      AND app.work_session_access(t.work_session_id,actor) && ARRAY['creator','viewer','device_owner','admin'];
+  IF NOT FOUND THEN RETURN false; END IF;
+  -- A previous copy can still complete. Retain its old cleanup row and reserve
+  -- a distinct object for the new worker before either replica may use it.
+  IF p_action='begin' THEN
+    INSERT INTO app.session_artifact_cleanup(organization_id,work_session_id,transfer_id,kind,object_id,due_at)
+      SELECT org,t.work_session_id,t.id,'candidate',t.candidate_id,t.expires_at
+      FROM app.session_artifact_transfers t WHERE t.organization_id=org AND t.id=p_transfer
+        AND t.actor_id=actor AND t.candidate_id<>p_candidate;
+  END IF;
+  RETURN true;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.verify_session_artifact(uuid,uuid,integer,uuid,jsonb,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.verify_session_artifact(uuid,uuid,integer,uuid,jsonb,text) TO ocw_app;
+
+-- A device has no user-less table access. An authenticated worker may locate only an
+-- outstanding operation on the exact live device and checkout. It must reauthorize its actor.
+CREATE OR REPLACE FUNCTION app.session_artifact_device_binding(
+  p_transfer uuid,p_device uuid,p_generation integer,p_connection uuid,p_checkout uuid
+) RETURNS TABLE(work_session_id uuid,actor_id uuid)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  RETURN QUERY SELECT t.work_session_id,t.actor_id
+    FROM app.session_artifact_transfers t
+    JOIN app.devices d ON d.organization_id=t.organization_id AND d.id=t.device_id
+    JOIN app.work_zone_policies p ON p.organization_id=t.organization_id
+    JOIN app.device_commands c ON c.organization_id=t.organization_id AND c.id=t.command_id
+    WHERE app.private_actor() IS NULL AND t.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+      AND t.id=p_transfer AND t.device_id=p_device AND t.checkout_generation=p_checkout
+      AND c.kind='session.artifact.publish' AND c.status IN ('pending','sent')
+      AND t.device_generation=p_generation AND t.connection_id=p_connection AND d.key_generation=p_generation
+      AND d.current_connection_id=p_connection AND d.revoked_at IS NULL AND d.identity_state='bound'
+      AND t.status='pending' AND t.expires_at>statement_timestamp() AND t.retire_at>statement_timestamp()
+      AND p.artifact_storage_mode<>'disabled' AND p.artifact_policy_revision=t.policy_revision
+      AND app.work_session_access(t.work_session_id,t.actor_id) && ARRAY['creator','viewer','device_owner','admin'];
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.session_artifact_device_binding(uuid,uuid,integer,uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.session_artifact_device_binding(uuid,uuid,integer,uuid,uuid) TO ocw_app;
+
+-- Phase 12-17. Only the socket owner can match an ACK to the active verifier's
+-- receipt. The hub locks the device and command and closes the latter in this
+-- same transaction. This receipt alone confers no read authority.
+CREATE OR REPLACE FUNCTION app.settle_session_artifact(
+  p_transfer uuid,p_device uuid,p_generation integer,p_connection uuid,p_checkout uuid,p_receipt uuid
+) RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  org uuid := nullif(current_setting('app.organization_id',true),'')::uuid;
+  publisher uuid;
+BEGIN
+  IF org IS NULL OR app.private_actor() IS NOT NULL THEN RETURN NULL; END IF;
+  UPDATE app.session_artifact_transfers t SET ack='accepted',ack_receipt_id=p_receipt
+    FROM app.session_artifact_device_binding(p_transfer,p_device,p_generation,p_connection,p_checkout) b,
+         app.device_commands c
+    WHERE t.organization_id=org AND t.id=p_transfer AND t.actor_id=b.actor_id
+      AND t.work_session_id=b.work_session_id AND t.device_id=p_device AND t.command_id=t.id
+      AND t.device_generation=p_generation AND t.connection_id=p_connection AND t.checkout_generation=p_checkout
+      AND t.status='pending' AND t.ack='pending' AND t.verification='verified' AND t.receipt_id=p_receipt
+      AND t.attempt_state='verifying' AND t.attempt_generation>0 AND t.claim_until>clock_timestamp()
+      AND least(t.expires_at,t.retire_at)>clock_timestamp()
+      AND (c.organization_id,c.work_session_id,c.device_id,c.id)=(org,t.work_session_id,p_device,t.id)
+      AND c.kind='session.artifact.publish' AND c.status='sent'
+    RETURNING t.actor_id INTO publisher;
+  RETURN publisher;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.settle_session_artifact(uuid,uuid,integer,uuid,uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.settle_session_artifact(uuid,uuid,integer,uuid,uuid,uuid) TO ocw_app;
+
+-- Finalize only the actor's exact approved generation. All public metadata, shares
+-- and retention derive from the reservation and the independently verified copy.
+-- This executes under the API's live policy, device, session and audience locks.
+CREATE OR REPLACE FUNCTION app.publish_session_artifact(
+  p_transfer uuid,p_generation integer,p_candidate uuid,p_receipt uuid
+) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  org uuid := nullif(current_setting('app.organization_id',true),'')::uuid;
+  actor uuid := app.private_actor();
+  item record;
+  published timestamptz;
+  changed integer;
+BEGIN
+  IF org IS NULL OR actor IS NULL THEN RETURN false; END IF;
+  PERFORM FROM app.device_commands c WHERE c.organization_id=org AND c.id=p_transfer
+    AND c.kind='session.artifact.publish' AND c.status='acked' FOR SHARE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  UPDATE app.session_artifact_transfers t SET status='published',attempt_state='complete',claim_until=NULL
+    FROM app.device_commands c,app.work_zone_policies p,app.devices d,app.secrets k
+    WHERE t.organization_id=org AND t.id=p_transfer AND t.actor_id=actor AND t.command_id=t.id
+      AND t.status='pending' AND t.verification='verified' AND t.receipt_id=p_receipt
+      AND t.ack='accepted' AND t.ack_receipt_id=p_receipt AND t.attempt_state='verifying'
+      AND t.attempt_generation=p_generation AND t.candidate_id=p_candidate AND t.claim_until>clock_timestamp()
+      AND least(t.expires_at,t.retire_at)>clock_timestamp()
+      AND k.organization_id=org AND k.id=t.key_ref AND k.kind='session_artifact_key' AND k.created_by=actor
+      AND p.organization_id=org AND p.artifact_storage_mode<>'disabled' AND p.artifact_policy_revision=t.policy_revision
+      AND p.artifact_retention_days=t.retention_days
+      AND d.organization_id=org AND d.id=t.device_id AND d.revoked_at IS NULL AND d.identity_state='bound'
+      AND d.current_connection_id=t.connection_id AND d.key_generation=t.device_generation
+      AND (c.organization_id,c.work_session_id,c.device_id,c.id)=(org,t.work_session_id,t.device_id,t.id)
+      AND c.kind='session.artifact.publish' AND c.status='acked' AND c.acked_at IS NOT NULL AND c.error IS NULL
+      AND c.payload=jsonb_build_object('transferId',t.id,'sessionId',t.work_session_id,
+          'selectionIdentity',t.selection->>'identity','checkoutGeneration',t.checkout_generation,
+          'policyRevision',t.policy_revision,'expiresAt',t.selection->>'expiresAt')
+      AND app.work_session_access(t.work_session_id,actor) && ARRAY['creator','viewer','device_owner','admin']
+      AND NOT EXISTS (SELECT FROM unnest(t.recipient_ids) member(recipient)
+        WHERE NOT app.work_session_access(t.work_session_id,recipient) && ARRAY['creator','viewer','device_owner','admin'])
+    RETURNING t.* INTO item;
+  IF NOT FOUND THEN RETURN false; END IF;
+  published := clock_timestamp();
+  INSERT INTO app.session_artifacts
+    (organization_id,id,version,work_session_id,transfer_id,actor_id,filename,content_type,size_bytes,sha256,published_at)
+    VALUES (org,item.artifact_id,item.version,item.work_session_id,item.id,actor,
+      regexp_replace(item.selection->>'path','^.*/',''),item.manifest->>'contentType',
+      (item.manifest->>'sizeBytes')::int,item.manifest->>'sha256',published);
+  UPDATE app.session_artifact_shares SET state='active',published_id=item.artifact_id,activated_at=published
+    WHERE organization_id=org AND work_session_id=item.work_session_id AND transfer_id=item.id AND actor_id=actor
+      AND artifact_id=item.artifact_id AND version=item.version AND state='pending'
+      AND generation=1 AND recipient_id=ANY(item.recipient_ids);
+  GET DIAGNOSTICS changed=ROW_COUNT;
+  IF changed<>cardinality(item.recipient_ids) THEN
+    RAISE EXCEPTION 'invalid artifact audience' USING ERRCODE='23514';
+  END IF;
+  -- A signed PUT can be repeated until its deadline. Never delete staging
+  -- early or make the frozen candidate eligible for staging cleanup.
+  UPDATE app.session_artifact_cleanup SET due_at=CASE WHEN kind='candidate' THEN item.retire_at
+    ELSE greatest(published,item.upload_until) END
+    WHERE organization_id=org AND work_session_id=item.work_session_id AND transfer_id=item.id
+      AND ((kind='candidate' AND object_id=item.candidate_id) OR (kind='staging' AND object_id=item.staging_id))
+      AND deleted_at IS NULL AND claim_id IS NULL;
+  GET DIAGNOSTICS changed=ROW_COUNT;
+  IF changed<>2 OR least(item.expires_at,item.retire_at)<=clock_timestamp() THEN
+    RAISE EXCEPTION 'invalid artifact lifetime' USING ERRCODE='23514';
+  END IF;
+  RETURN true;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.publish_session_artifact(uuid,integer,uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.publish_session_artifact(uuid,integer,uuid,uuid) TO ocw_app;
+
+-- A grant removal and a newly inserted file deny both affect publication.
+-- Use the audience lock already taken by currentArtifactSource. Defer the
+-- writer's lock until commit, just like work_session_grants and memberships.
+CREATE OR REPLACE FUNCTION app.lock_artifact_access_change() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  org uuid := CASE WHEN TG_OP='DELETE' THEN OLD.organization_id ELSE NEW.organization_id END;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('work-follow:'||org::text,0));
+  RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.lock_artifact_access_change() FROM PUBLIC, ocw_app;
+
+-- Bounded pre-tenant discovery. A tenant cannot enumerate another tenant's
+-- operations. Only identifiers leave this function. The actor transaction
+-- below still has to decide every outcome under the current policy.
+CREATE OR REPLACE FUNCTION app.due_session_artifact_publications(p_after uuid,p_limit integer)
+RETURNS TABLE(organization_id uuid,actor_id uuid,transfer_id uuid)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF app.private_actor() IS NOT NULL OR nullif(current_setting('app.organization_id',true),'') IS NOT NULL
+    THEN RETURN; END IF;
+  RETURN QUERY SELECT t.organization_id,t.actor_id,t.id
+    FROM app.session_artifact_transfers t
+    JOIN app.device_commands c ON c.organization_id=t.organization_id AND c.id=t.command_id
+      AND c.device_id=t.device_id AND c.work_session_id=t.work_session_id AND c.kind='session.artifact.publish'
+    WHERE (p_after IS NULL OR t.id>p_after) AND (
+      (t.status='pending' AND (c.status='failed' OR least(t.expires_at,t.retire_at)<=statement_timestamp()
+        OR (c.status='acked' AND t.ack='accepted')))
+      OR (t.status='failed' AND c.status IN ('pending','sent')))
+    ORDER BY t.id LIMIT least(greatest(coalesce(p_limit,0),0),32);
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.due_session_artifact_publications(uuid,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.due_session_artifact_publications(uuid,integer) TO ocw_app;
+
+-- Only a failed/expired command or a committed ACK whose final authorization
+-- failed may close a pending operation here. A late result never reopens it.
+CREATE OR REPLACE FUNCTION app.refuse_session_artifact(p_transfer uuid)
+RETURNS TABLE(session_id uuid,device_id uuid)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  org uuid := nullif(current_setting('app.organization_id',true),'')::uuid;
+  actor uuid := app.private_actor();
+  item record;
+BEGIN
+  IF org IS NULL OR actor IS NULL THEN RETURN; END IF;
+  SELECT t.*,c.status AS command_status INTO item
+    FROM app.device_commands c JOIN app.session_artifact_transfers t
+      ON c.organization_id=t.organization_id AND c.id=t.command_id AND c.kind='session.artifact.publish'
+      AND c.device_id=t.device_id AND c.work_session_id=t.work_session_id
+    WHERE t.organization_id=org AND t.actor_id=actor AND t.id=p_transfer AND t.status IN ('pending','failed')
+    FOR UPDATE OF c,t;
+  IF NOT FOUND THEN RETURN; END IF;
+  IF item.command_status IN ('pending','sent') THEN
+    IF item.status<>'failed' AND least(item.expires_at,item.retire_at)>clock_timestamp() THEN RETURN; END IF;
+    -- The failed command trigger closes an outstanding transfer atomically.
+    UPDATE app.device_commands SET status='failed',error=coalesce(item.failure,'expired'),acked_at=clock_timestamp()
+      WHERE organization_id=org AND id=item.command_id AND status IN ('pending','sent');
+  ELSIF item.status='pending' AND (item.command_status='failed' OR item.ack='accepted'
+      OR least(item.expires_at,item.retire_at)<=clock_timestamp()) THEN
+    UPDATE app.session_artifact_transfers SET status='failed',claim_until=NULL,
+      attempt_state=CASE WHEN attempt_id IS NULL THEN 'reserved' ELSE 'abandoned' END,
+      failure=CASE WHEN least(item.expires_at,item.retire_at)<=clock_timestamp() THEN 'expired'
+        WHEN item.command_status='failed' THEN 'transfer_failed' ELSE 'access_denied' END
+      WHERE organization_id=org AND id=item.id AND status='pending';
+  ELSE RETURN;
+  END IF;
+  IF NOT FOUND THEN RETURN; END IF;
+  UPDATE app.session_artifact_cleanup q SET due_at=CASE WHEN q.kind='staging'
+      THEN greatest(clock_timestamp(),item.upload_until) ELSE clock_timestamp() END
+    WHERE q.organization_id=org AND q.transfer_id=item.id AND q.deleted_at IS NULL AND q.claim_id IS NULL;
+  RETURN QUERY SELECT item.work_session_id,item.device_id;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.refuse_session_artifact(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.refuse_session_artifact(uuid) TO ocw_app;
+
+-- Apply a policy revision in the writer's transaction. The trigger derives the
+-- organization and cutoffs from the checked row. There is no callable retirement
+-- operation for a publisher, reader, or background process.
+CREATE OR REPLACE FUNCTION app.retire_artifact_policy() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  org uuid := NEW.organization_id;
+  changed_at timestamptz := clock_timestamp();
+  reason text := CASE WHEN NEW.artifact_storage_mode='disabled' THEN 'storage_disabled' ELSE 'policy_changed' END;
+BEGIN
+  -- Lock commands before transfers, as in acknowledgement. The command trigger
+  -- only acts for its own publisher. Also close other publishers and settled
+  -- attempts that have not yet published.
+  UPDATE app.device_commands c SET status='failed',error=reason,acked_at=changed_at
+    FROM app.session_artifact_transfers t
+    WHERE t.organization_id=org AND t.policy_revision<NEW.artifact_policy_revision AND t.status='pending'
+      AND (c.organization_id,c.work_session_id,c.device_id,c.id)=(org,t.work_session_id,t.device_id,t.command_id)
+      AND c.kind='session.artifact.publish' AND c.status IN ('pending','sent');
+  UPDATE app.session_artifact_transfers t SET status='failed',failure=reason,claim_until=NULL,
+      attempt_state=CASE WHEN attempt_id IS NULL THEN 'reserved' ELSE 'abandoned' END,
+      ack='failed',ack_receipt_id=NULL
+    WHERE t.organization_id=org AND t.policy_revision<NEW.artifact_policy_revision AND t.status='pending';
+
+  -- Published versions keep the shortest deadline ever applied. Changing back
+  -- cannot revive a disabled generation, even before a worker starts.
+  WITH limits AS (
+    SELECT t.id,CASE WHEN NEW.artifact_storage_mode='disabled'
+        OR t.policy_revision<=NEW.artifact_disabled_revision
+        OR (NEW.artifact_storage_mode='encrypted_only' AND NOT EXISTS (
+          SELECT FROM app.secrets k WHERE k.organization_id=org AND k.id=t.key_ref
+            AND k.kind='session_artifact_key' AND k.created_by=t.actor_id AND k.ciphertext<>''
+            AND k.iv<>'' AND k.tag<>'' AND t.verification='verified'
+            AND t.manifest->>'sha256'=a.sha256 AND t.manifest->>'contentType'=a.content_type))
+      THEN changed_at
+      ELSE a.published_at+least(NEW.artifact_retention_days,OLD.artifact_retention_days)*interval '24 hours'
+      END AS deadline
+      FROM app.session_artifact_transfers t
+      JOIN app.session_artifacts a ON a.organization_id=org AND a.transfer_id=t.id
+      WHERE t.organization_id=org AND t.status='published'
+  )
+  UPDATE app.session_artifact_transfers t SET retire_at=l.deadline FROM limits l
+    WHERE t.organization_id=org AND t.id=l.id AND t.retire_at>l.deadline;
+
+  UPDATE app.session_artifact_links SET revoked_at=changed_at
+    WHERE organization_id=org AND revoked_at IS NULL AND expires_at>changed_at;
+
+  -- Enqueue only. The cleanup worker owns the write fence, retries and external I/O.
+  UPDATE app.session_artifact_cleanup q SET due_at=least(q.due_at,
+      CASE WHEN t.status='published' AND q.kind='candidate' AND q.object_id=t.candidate_id
+        THEN t.retire_at ELSE changed_at END)
+    FROM app.session_artifact_transfers t
+    WHERE q.organization_id=org AND q.deleted_at IS NULL AND q.claim_id IS NULL
+      AND t.organization_id=org AND t.id=q.transfer_id AND t.status IN ('failed','published','retired')
+      AND q.due_at>CASE WHEN t.status='published' AND q.kind='candidate' AND q.object_id=t.candidate_id
+        THEN t.retire_at ELSE changed_at END;
+  RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.retire_artifact_policy() FROM PUBLIC, ocw_app;
+
+-- Due identifiers only. Claim and settlement must still compare the ownership and claim generation.
+CREATE OR REPLACE FUNCTION app.due_session_artifact_cleanup(p_limit integer)
+RETURNS TABLE(transfer_id uuid,kind text,object_id uuid)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  RETURN QUERY SELECT q.transfer_id,q.kind,q.object_id
+    FROM app.session_artifact_cleanup q
+    JOIN app.session_artifact_transfers t ON t.organization_id=q.organization_id AND t.id=q.transfer_id
+    WHERE app.private_actor() IS NULL AND q.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+      AND q.deleted_at IS NULL AND q.due_at<=statement_timestamp()
+      AND (q.claim_until IS NULL OR q.claim_until<=statement_timestamp())
+      AND (q.kind<>'candidate' OR t.candidate_id<>q.object_id OR t.status IN ('failed','retired')
+        OR t.retire_at<=statement_timestamp() OR (t.status='pending' AND t.expires_at<=statement_timestamp()))
+      AND (q.kind<>'staging' OR t.staging_id<>q.object_id OR coalesce(t.upload_until,t.expires_at)<=statement_timestamp())
+    ORDER BY q.due_at,q.object_id LIMIT least(greatest(coalesce(p_limit,0),0),100);
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.due_session_artifact_cleanup(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.due_session_artifact_cleanup(integer) TO ocw_app;
+
+-- A staging replay cannot touch the server-only copy. A superseded candidate
+-- also has its own globally unique cleanup owner, even after verifier takeover.
+CREATE OR REPLACE FUNCTION app.artifact_object_due(
+  p_status text,p_retire timestamptz,p_expires timestamptz,p_kind text,p_object uuid,p_candidate uuid,p_upload timestamptz
+) RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT p_status IN ('failed','retired') OR p_retire<=statement_timestamp()
+    OR (p_status='pending' AND p_expires<=statement_timestamp())
+    OR (p_kind='candidate' AND p_object<>p_candidate)
+    OR (p_kind='staging' AND p_status='published' AND coalesce(p_upload,p_expires)<=statement_timestamp())
+$fn$;
+REVOKE ALL ON FUNCTION app.artifact_object_due(text,timestamptz,timestamptz,text,uuid,uuid,timestamptz) FROM PUBLIC, ocw_app;
+
+-- Pre-tenant lookup, ids only. No tenant or actor can enumerate other work.
+CREATE OR REPLACE FUNCTION app.due_artifact_sweeps(p_limit integer)
+RETURNS TABLE(organization_id uuid,transfer_id uuid,kind text,object_id uuid)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF app.private_actor() IS NOT NULL OR nullif(current_setting('app.organization_id',true),'') IS NOT NULL THEN RETURN; END IF;
+  RETURN QUERY SELECT q.organization_id,q.transfer_id,q.kind,q.object_id
+    FROM app.session_artifact_cleanup q
+    JOIN app.session_artifact_transfers t ON t.organization_id=q.organization_id AND t.id=q.transfer_id
+    WHERE q.deleted_at IS NULL AND q.due_at<=statement_timestamp()
+      AND (q.claim_until IS NULL OR q.claim_until<=statement_timestamp())
+      AND app.artifact_object_due(t.status,t.retire_at,t.expires_at,q.kind,q.object_id,t.candidate_id,t.upload_until)
+    ORDER BY q.due_at,q.object_id LIMIT least(greatest(coalesce(p_limit,0),0),32);
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.due_artifact_sweeps(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.due_artifact_sweeps(integer) TO ocw_app;
+
+-- A maintenance caller claims one due name. Only the digest of the fresh nonce
+-- is stored, so seeing one's own cleanup receipt does not authorize settlement.
+CREATE OR REPLACE FUNCTION app.claim_artifact_sweep(p_transfer uuid,p_kind text,p_object uuid,p_nonce uuid)
+RETURNS TABLE(actor_id uuid,version integer)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  org uuid := nullif(current_setting('app.organization_id',true),'')::uuid;
+  item record;
+BEGIN
+  IF org IS NULL OR app.private_actor() IS NOT NULL OR p_nonce IS NULL THEN RETURN; END IF;
+  PERFORM FROM app.device_commands c WHERE c.organization_id=org AND c.id=p_transfer
+    AND c.kind='session.artifact.publish' FOR UPDATE;
+  SELECT t.* INTO item FROM app.session_artifact_transfers t
+    JOIN app.session_artifact_cleanup q
+      ON (q.organization_id,q.work_session_id,q.transfer_id)=(org,t.work_session_id,t.id)
+    WHERE t.organization_id=org AND t.id=p_transfer AND q.kind=p_kind AND q.object_id=p_object
+      AND q.deleted_at IS NULL AND q.due_at<=statement_timestamp()
+      AND (q.claim_until IS NULL OR q.claim_until<=statement_timestamp())
+      AND app.artifact_object_due(t.status,t.retire_at,t.expires_at,q.kind,q.object_id,t.candidate_id,t.upload_until)
+    FOR UPDATE OF t,q;
+  IF NOT FOUND THEN RETURN; END IF;
+  IF item.status='pending' AND least(item.expires_at,item.retire_at)<=statement_timestamp() THEN
+    UPDATE app.device_commands c SET status='failed',error='expired',acked_at=clock_timestamp()
+      WHERE (c.organization_id,c.work_session_id,c.device_id,c.id)=(org,item.work_session_id,item.device_id,item.command_id)
+        AND c.kind='session.artifact.publish' AND c.status IN ('pending','sent');
+    UPDATE app.session_artifact_transfers t SET status='failed',failure='expired',claim_until=NULL,
+      attempt_state=CASE WHEN attempt_id IS NULL THEN 'reserved' ELSE 'abandoned' END
+      WHERE t.organization_id=org AND t.id=item.id AND t.status='pending';
+  ELSIF item.status='published' AND item.retire_at<=statement_timestamp() THEN
+    UPDATE app.session_artifact_transfers t SET status='retired'
+      WHERE t.organization_id=org AND t.id=item.id AND t.status='published';
+  END IF;
+  UPDATE app.session_artifact_cleanup q SET attempts=q.attempts+1,
+    claim_id=substr(encode(sha256(uuid_send(p_nonce)),'hex'),1,32)::uuid,
+    claim_until=clock_timestamp()+interval '1 minute'
+    WHERE q.organization_id=org AND q.transfer_id=p_transfer AND q.kind=p_kind AND q.object_id=p_object;
+  RETURN QUERY SELECT item.actor_id,item.version;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.claim_artifact_sweep(uuid,text,uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.claim_artifact_sweep(uuid,text,uuid,uuid) TO ocw_app;
+
+-- Reauthorize immediately before I/O and compare again at settlement. Only
+-- the original publisher's secrets service can remove its exact sealed key.
+CREATE OR REPLACE FUNCTION app.artifact_sweep_step(
+  p_transfer uuid,p_kind text,p_object uuid,p_nonce uuid,p_version integer,p_step text
+) RETURNS TABLE(purged boolean,key_ref uuid,session_id uuid,device_id uuid)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  org uuid := nullif(current_setting('app.organization_id',true),'')::uuid;
+  actor uuid := app.private_actor();
+  item record;
+  horizon timestamptz;
+  cleared boolean := false;
+  keep_receipt boolean := false;
+BEGIN
+  IF org IS NULL OR p_nonce IS NULL OR p_step IS NULL OR p_step NOT IN ('check','retry','settle')
+      OR (p_step='settle')<>(actor IS NOT NULL) THEN RETURN; END IF;
+  SELECT t.*,q.claim_until-interval '1 minute' AS claimed_at INTO item
+    FROM app.session_artifact_transfers t JOIN app.session_artifact_cleanup q
+      ON (q.organization_id,q.work_session_id,q.transfer_id)=(org,t.work_session_id,t.id)
+    WHERE t.organization_id=org AND t.id=p_transfer AND t.version=p_version
+      AND (actor IS NULL OR actor=t.actor_id)
+      AND q.kind=p_kind AND q.object_id=p_object AND q.deleted_at IS NULL AND q.due_at<=statement_timestamp()
+      AND q.claim_id=substr(encode(sha256(uuid_send(p_nonce)),'hex'),1,32)::uuid AND q.claim_until>clock_timestamp()
+      AND app.artifact_object_due(t.status,t.retire_at,t.expires_at,q.kind,q.object_id,t.candidate_id,t.upload_until)
+    FOR UPDATE OF t,q;
+  IF NOT FOUND THEN RETURN; END IF;
+  IF p_step<>'check' THEN
+    -- Verification I/O is bounded by expires_at. Keep staging through the PUT
+    -- deadline plus drain time. A deletion begun before that instant can never
+    -- become final simply because the clock crossed it during the request.
+    horizon := CASE WHEN p_kind='staging' THEN greatest(item.expires_at,item.upload_until+interval '30 seconds')
+      ELSE item.expires_at END;
+    UPDATE app.session_artifact_cleanup q SET claim_id=NULL,claim_until=NULL,
+      due_at=CASE WHEN p_step='retry' THEN clock_timestamp()+interval '30 seconds' ELSE horizon END,
+      deleted_at=CASE WHEN p_step='settle' AND item.claimed_at>=horizon THEN clock_timestamp() END
+      WHERE q.organization_id=org AND q.transfer_id=item.id AND q.kind=p_kind AND q.object_id=p_object;
+    IF item.status IN ('failed','retired') AND NOT EXISTS (
+      SELECT FROM app.session_artifact_cleanup q
+        WHERE q.organization_id=org AND q.transfer_id=item.id AND q.deleted_at IS NULL
+    ) THEN
+      DELETE FROM app.session_artifact_links l
+        WHERE l.organization_id=org AND l.artifact_id=item.artifact_id AND l.version=item.version;
+      DELETE FROM app.session_artifact_shares s WHERE s.organization_id=org AND s.transfer_id=item.id;
+      -- The message and result operation are immutable replay receipts.
+      -- Retain only the exact, now unreadable FK parent if that receipt exists.
+      IF item.status='retired' AND to_regclass('app.work_result_cards') IS NOT NULL THEN
+        UPDATE app.work_result_cards r SET retired_at=clock_timestamp(),version=version+1
+          WHERE (r.organization_id,r.work_session_id,r.artifact_id,r.artifact_version,r.initiator_id)
+            =(org,item.work_session_id,item.artifact_id,item.version,item.actor_id)
+            AND r.retired_at IS NULL;
+        UPDATE app.session_artifacts a SET filename='retired',content_type='text/plain',size_bytes=0,sha256=repeat('0',64)
+          WHERE a.organization_id=org AND a.transfer_id=item.id AND EXISTS (
+            SELECT FROM app.work_result_cards r WHERE r.retired_at IS NOT NULL AND
+              (r.organization_id,r.work_session_id,r.artifact_id,r.artifact_version,r.initiator_id)
+                =(org,item.work_session_id,item.artifact_id,item.version,item.actor_id));
+        keep_receipt:=FOUND;
+      END IF;
+      IF NOT keep_receipt THEN
+        DELETE FROM app.session_artifacts a WHERE a.organization_id=org AND a.transfer_id=item.id;
+      END IF;
+      UPDATE app.session_artifact_transfers t SET key_ref=NULL,manifest=NULL,receipt_id=NULL,ack_receipt_id=NULL,
+        ack='failed',verification='failed',recipient_ids=ARRAY[item.actor_id],source='{}'::jsonb,
+        selection=jsonb_build_object('path','','expiresAt','','identity',repeat('0',43))
+        WHERE t.organization_id=org AND t.id=item.id AND t.status IN ('failed','retired');
+      cleared := true;
+    END IF;
+  END IF;
+  RETURN QUERY SELECT cleared,CASE WHEN cleared THEN item.key_ref END,item.work_session_id,item.device_id;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.artifact_sweep_step(uuid,text,uuid,uuid,integer,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.artifact_sweep_step(uuid,text,uuid,uuid,integer,text) TO ocw_app;
+
+-- Earlier upgrade rehearsals also replay this file before these relations exist.
+DO $block$
+BEGIN
+  IF to_regclass('app.session_artifact_transfers') IS NOT NULL THEN
+    REVOKE ALL ON app.session_artifact_transfers,app.session_artifacts,app.session_artifact_shares,
+      app.session_artifact_links,app.session_artifact_cleanup FROM ocw_app;
+    GRANT SELECT ON app.session_artifact_transfers,app.session_artifacts,app.session_artifact_shares,
+      app.session_artifact_links,app.session_artifact_cleanup TO ocw_app;
+    GRANT INSERT (organization_id,work_session_id,device_id,project_id,actor_id,operation_id,request_hash,
+      recipient_ids,checkout_generation,device_generation,connection_id,selection,source,policy_revision,
+      retention_days,expires_at,retire_at) ON app.session_artifact_transfers TO ocw_app;
+
+    DROP TRIGGER IF EXISTS serialize_artifact_access ON app.permission_rules;
+    CREATE CONSTRAINT TRIGGER serialize_artifact_access AFTER INSERT OR UPDATE OR DELETE ON app.permission_rules
+      DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.lock_artifact_access_change();
+    DROP TRIGGER IF EXISTS serialize_artifact_access ON app.work_session_participants;
+    CREATE CONSTRAINT TRIGGER serialize_artifact_access AFTER INSERT OR UPDATE OR DELETE ON app.work_session_participants
+      DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.lock_artifact_access_change();
+    DROP TRIGGER IF EXISTS retire_artifact_policy ON app.work_zone_policies;
+    CREATE TRIGGER retire_artifact_policy AFTER UPDATE OF artifact_policy_revision ON app.work_zone_policies
+      FOR EACH ROW WHEN (NEW.artifact_policy_revision>OLD.artifact_policy_revision)
+      EXECUTE FUNCTION app.retire_artifact_policy();
+    DROP TRIGGER IF EXISTS fail_session_artifact_command ON app.device_commands;
+    CREATE TRIGGER fail_session_artifact_command AFTER UPDATE OF status ON app.device_commands
+      FOR EACH ROW WHEN (OLD.kind='session.artifact.publish' AND NEW.kind=OLD.kind
+        AND OLD.status IN ('pending','sent') AND NEW.status='failed')
+      EXECUTE FUNCTION app.fail_session_artifact_command();
+    DROP TRIGGER IF EXISTS reserve_artifact_children ON app.session_artifact_transfers;
+    CREATE TRIGGER reserve_artifact_children AFTER INSERT ON app.session_artifact_transfers
+      FOR EACH ROW EXECUTE FUNCTION app.reserve_artifact_children();
+    DROP TRIGGER IF EXISTS check_artifact_transfer ON app.session_artifact_transfers;
+    CREATE TRIGGER check_artifact_transfer BEFORE UPDATE ON app.session_artifact_transfers
+      FOR EACH ROW EXECUTE FUNCTION app.check_artifact_transfer();
+    DROP TRIGGER IF EXISTS check_artifact_publication ON app.session_artifacts;
+    CREATE TRIGGER check_artifact_publication BEFORE INSERT OR UPDATE ON app.session_artifacts
+      FOR EACH ROW EXECUTE FUNCTION app.check_artifact_publication();
+
+    DROP POLICY IF EXISTS session_artifact_transfer_actor ON app.session_artifact_transfers;
+    CREATE POLICY session_artifact_transfer_actor ON app.session_artifact_transfers AS RESTRICTIVE
+      USING (actor_id=(SELECT app.private_actor()) AND
+        app.work_session_access(work_session_id,actor_id) && ARRAY['creator','viewer','device_owner','admin'])
+      WITH CHECK (actor_id=(SELECT app.private_actor()) AND
+        app.work_session_access(work_session_id,actor_id) && ARRAY['creator','viewer','device_owner','admin']
+        AND expires_at>clock_timestamp() AND expires_at<=statement_timestamp()+interval '5 minutes'
+        AND expires_at=(selection->>'expiresAt')::timestamptz AND retire_at>=expires_at
+        AND EXISTS (SELECT FROM app.devices d WHERE d.id=device_id AND d.revoked_at IS NULL
+          AND d.identity_state='bound' AND d.key_generation=device_generation AND d.current_connection_id=connection_id)
+        AND EXISTS (SELECT FROM app.work_zone_policies p WHERE p.artifact_storage_mode<>'disabled'
+          AND p.artifact_policy_revision=policy_revision AND p.artifact_retention_days=retention_days)
+        AND NOT EXISTS (SELECT FROM unnest(recipient_ids) member(recipient)
+          WHERE NOT app.work_session_access(work_session_id,recipient) && ARRAY['creator','viewer','device_owner','admin']));
+
+    DROP POLICY IF EXISTS session_artifacts_reader ON app.session_artifacts;
+    CREATE POLICY session_artifacts_reader ON app.session_artifacts AS RESTRICTIVE
+      USING (app.session_artifact_visible(work_session_id,id,version)) WITH CHECK (false);
+    DROP POLICY IF EXISTS session_artifact_share_reader ON app.session_artifact_shares;
+    CREATE POLICY session_artifact_share_reader ON app.session_artifact_shares AS RESTRICTIVE
+      USING ((actor_id=(SELECT app.private_actor()) AND
+        app.work_session_access(work_session_id,actor_id) && ARRAY['creator','viewer','device_owner','admin'])
+        OR (recipient_id=(SELECT app.private_actor()) AND state='active'
+          AND app.session_artifact_visible(work_session_id,artifact_id,version))) WITH CHECK (false);
+    DROP POLICY IF EXISTS session_artifact_link_reader ON app.session_artifact_links;
+    CREATE POLICY session_artifact_link_reader ON app.session_artifact_links AS RESTRICTIVE
+      USING (recipient_id=(SELECT app.private_actor()) AND expires_at>statement_timestamp() AND revoked_at IS NULL
+        AND EXISTS (SELECT FROM app.session_artifact_shares s WHERE s.id=share_id AND s.state='active'
+          AND s.generation=session_artifact_links.generation)
+        AND app.session_artifact_visible(work_session_id,artifact_id,version)) WITH CHECK (false);
+    DROP POLICY IF EXISTS session_artifact_cleanup_owner ON app.session_artifact_cleanup;
+    CREATE POLICY session_artifact_cleanup_owner ON app.session_artifact_cleanup AS RESTRICTIVE
+      USING (EXISTS (SELECT FROM app.session_artifact_transfers t WHERE t.id=transfer_id)) WITH CHECK (false);
+  END IF;
+END
+$block$;
+
+-- Phase 12-12 human launch reviews and system cards (ADR-0097).
+-- Some upgrade tests install the post-migration file on an earlier populated schema.
+DO $launch$
+BEGIN
+  IF to_regclass('app.work_launch_reviews') IS NULL THEN RETURN; END IF;
+
+  REVOKE ALL ON app.work_launch_reviews,app.work_launch_origins,app.work_launch_readers,
+    app.work_launch_follows,app.work_result_cards FROM ocw_app;
+  GRANT SELECT ON app.work_launch_reviews,app.work_launch_origins,app.work_launch_readers,
+    app.work_launch_follows,app.work_result_cards TO ocw_app;
+  GRANT INSERT (organization_id,id,operation_id,requester_id,session_id,source_kind,conversation_id,
+      thread_root_id,project_id,device_id,host_generation,runtime,settings,source_revision,
+      fingerprint,readers,protected_input,client_kind,origin_source,origin_device_id,expires_at),
+    UPDATE (state) ON app.work_launch_reviews TO ocw_app;
+  GRANT INSERT (organization_id,work_session_id,user_id,epoch,conversation_id,message_id,generation)
+    ON app.work_launch_follows TO ocw_app;
+
+  DROP POLICY IF EXISTS launch_owner ON app.work_launch_reviews;
+  CREATE POLICY launch_owner ON app.work_launch_reviews AS RESTRICTIVE
+    USING (requester_id=(SELECT app.private_actor()))
+    WITH CHECK (requester_id=(SELECT app.private_actor()));
+
+  -- A root is an active message in the parent text channel, never a reply.
+  CREATE OR REPLACE FUNCTION app._work_card_source(org uuid,chat uuid,root uuid,p_kind text)
+  RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+    SELECT EXISTS (
+      SELECT FROM app.conversations c
+       WHERE c.organization_id=org AND c.id=chat AND c.archived_at IS NULL AND c.layout='text'
+         AND ((p_kind='ai_chat' AND c.kind='ai_chat' AND root IS NULL AND EXISTS (
+                 SELECT FROM app.ai_chats a WHERE a.organization_id=org AND a.conversation_id=c.id))
+           OR (p_kind='channel' AND c.kind='channel' AND root IS NULL)
+           OR (p_kind='thread' AND c.kind='channel' AND EXISTS (
+                 SELECT FROM app.messages m WHERE m.organization_id=org AND m.conversation_id=c.id
+                   AND m.id=root AND m.thread_id IS NULL AND m.deleted_at IS NULL AND m.status IN ('sent','completed')))))
+  $fn$;
+  REVOKE ALL ON FUNCTION app._work_card_source(uuid,uuid,uuid,text) FROM PUBLIC, ocw_app;
+
+  -- Detect removal and replacement even if the new AI grant has the same effective level.
+  -- Source admission itself is decided by AI Chat. A missing generation can only deny.
+  CREATE OR REPLACE FUNCTION app._work_ai_generation(org uuid,chat uuid,person uuid)
+  RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+    WITH binding AS (
+      SELECT a.owner_user_id=person AS owns,
+        (SELECT jsonb_agg(jsonb_build_array(g.id,g.xmin::text,g.level) ORDER BY g.id)
+         FROM app.ai_chat_grants g WHERE g.organization_id=org AND g.conversation_id=chat
+           AND g.revoked_at IS NULL AND (g.subject_kind='org'
+             OR (g.subject_kind='user' AND g.subject_id=person)
+             OR (g.subject_kind='unit' AND EXISTS (
+               SELECT FROM app.unit_memberships u JOIN app.org_units ou
+                 ON ou.organization_id=u.organization_id AND ou.id=u.unit_id
+                WHERE u.organization_id=org AND u.user_id=person AND g.subject_id=ANY(ou.path))))) grants,
+        (SELECT jsonb_agg(jsonb_build_array(u.unit_id,u.xmin::text,ou.path) ORDER BY u.unit_id)
+           FROM app.unit_memberships u JOIN app.org_units ou ON ou.organization_id=u.organization_id AND ou.id=u.unit_id
+          WHERE u.organization_id=org AND u.user_id=person) units
+        FROM app.ai_chats a JOIN app.conversations c ON c.organization_id=a.organization_id AND c.id=a.conversation_id
+       WHERE a.organization_id=org AND a.conversation_id=chat AND c.archived_at IS NULL AND c.kind='ai_chat'
+    )
+    SELECT encode(sha256(convert_to(jsonb_build_array(owns,grants,units)::text,'UTF8')),'hex')
+      FROM binding WHERE owns OR grants IS NOT NULL
+  $fn$;
+  REVOKE ALL ON FUNCTION app._work_ai_generation(uuid,uuid,uuid) FROM PUBLIC, ocw_app;
+
+  CREATE OR REPLACE FUNCTION app.check_work_launch_review()
+  RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  BEGIN
+    IF TG_OP='INSERT' THEN
+      IF NEW.state<>'pending' OR NEW.expires_at<=clock_timestamp()
+         OR EXISTS (SELECT FROM app.work_sessions s WHERE s.organization_id=NEW.organization_id AND s.id=NEW.session_id)
+         OR NOT app._work_card_source(NEW.organization_id,NEW.conversation_id,NEW.thread_root_id,NEW.source_kind)
+         OR NOT EXISTS (SELECT FROM app.devices d WHERE d.organization_id=NEW.organization_id AND d.id=NEW.device_id
+               AND d.key_generation=NEW.host_generation AND d.revoked_at IS NULL)
+         OR (NEW.origin_device_id IS NOT NULL AND NOT EXISTS (
+             SELECT FROM app.devices d WHERE d.organization_id=NEW.organization_id AND d.id=NEW.origin_device_id
+               AND d.owner_user_id=NEW.requester_id AND d.identity_state='bound' AND d.revoked_at IS NULL)) THEN
+        RAISE EXCEPTION 'Invalid work launch review' USING ERRCODE='23514';
+      END IF;
+      RETURN NEW;
+    END IF;
+    IF OLD.state<>'pending' OR NEW.state NOT IN ('consumed','rejected','expired')
+       OR (NEW.state='expired') IS DISTINCT FROM (OLD.expires_at<=clock_timestamp())
+       OR (to_jsonb(NEW)-'state') IS DISTINCT FROM (to_jsonb(OLD)-'state') THEN
+      RAISE EXCEPTION 'Invalid work launch transition' USING ERRCODE='23514';
+    END IF;
+    NEW.closed_at:=clock_timestamp();
+    NEW.protected_input:=NULL;
+    IF NEW.state='consumed' THEN NEW.consumed_tx:=pg_current_xact_id()::text; END IF;
+    RETURN NEW;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.check_work_launch_review() FROM PUBLIC,ocw_app;
+  CREATE OR REPLACE TRIGGER work_launch_review_guard BEFORE INSERT OR UPDATE ON app.work_launch_reviews
+    FOR EACH ROW EXECUTE FUNCTION app.check_work_launch_review();
+
+  -- A tenant maintenance transaction can discard expired ciphertext without reading a review.
+  CREATE OR REPLACE FUNCTION app.expire_work_launch_reviews()
+  RETURNS integer LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+    WITH due AS MATERIALIZED (
+      SELECT organization_id,id FROM app.work_launch_reviews
+       WHERE organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+         AND nullif(current_setting('app.user_id',true),'') IS NULL
+         AND state='pending' AND expires_at<=statement_timestamp()
+       ORDER BY expires_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
+    ), closed AS (
+      UPDATE app.work_launch_reviews r SET state='expired' FROM due
+       WHERE r.organization_id=due.organization_id AND r.id=due.id AND r.state='pending'
+         AND r.expires_at<=clock_timestamp() RETURNING 1
+    )
+    SELECT count(*)::integer FROM closed
+  $fn$;
+  REVOKE ALL ON FUNCTION app.expire_work_launch_reviews() FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.expire_work_launch_reviews() TO ocw_app;
+
+  -- Never treat absence under requester RLS as evidence of an ordinary session.
+  -- A provisional start may use its own reviewed facts inside its consuming transaction.
+  CREATE OR REPLACE FUNCTION app._work_launch_ceiling(p_session uuid,p_user uuid)
+  RETURNS text[] LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  DECLARE
+    org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+    entry record;
+    allowed text[];
+  BEGIN
+    SELECT r.state,r.consumed_tx,r.requester_id,o.message_id,x.permissions,x.template,
+           x.source_generation,o.conversation_id,o.source_kind,m.id AS member_id
+      INTO entry FROM app.work_launch_reviews r
+      LEFT JOIN app.work_launch_origins o ON o.organization_id=r.organization_id AND o.work_session_id=r.session_id
+      LEFT JOIN app.work_launch_readers x ON x.organization_id=o.organization_id
+        AND x.work_session_id=o.work_session_id AND x.user_id=p_user
+      LEFT JOIN app.org_members m ON m.organization_id=x.organization_id AND m.id=x.member_id AND m.deactivated_at IS NULL
+      WHERE r.organization_id=org AND r.session_id=p_session;
+    IF NOT FOUND THEN RETURN '{}'::text[]; END IF;
+    IF entry.state<>'consumed' THEN RETURN ARRAY['launch_blocked']; END IF;
+    IF entry.message_id IS NULL THEN
+      IF entry.requester_id=p_user AND entry.consumed_tx=pg_current_xact_id_if_assigned()::text THEN
+        SELECT ARRAY(SELECT jsonb_array_elements_text(x->'permissions')) INTO allowed
+          FROM app.work_launch_reviews r CROSS JOIN LATERAL jsonb_array_elements(r.readers) x
+          WHERE r.organization_id=org AND r.session_id=p_session AND x->>'userId'=p_user::text;
+        IF 'work_session.read'=ANY(allowed) THEN RETURN ARRAY['launch_bound','launch_owner']||allowed; END IF;
+      END IF;
+      RETURN ARRAY['launch_blocked'];
+    END IF;
+    IF entry.member_id IS NULL OR (entry.source_kind='ai_chat' AND
+       entry.source_generation IS DISTINCT FROM app._work_ai_generation(org,entry.conversation_id,p_user)) THEN
+      RETURN ARRAY['launch_blocked'];
+    END IF;
+    RETURN CASE WHEN entry.template='owner' THEN ARRAY['launch_bound','launch_owner']
+                ELSE ARRAY['launch_bound'] END || entry.permissions;
+  END
+  $fn$;
+  DROP POLICY IF EXISTS launch_reader ON app.work_launch_readers;
+  CREATE POLICY launch_reader ON app.work_launch_readers AS RESTRICTIVE
+    USING (user_id=app.private_actor() AND EXISTS (SELECT FROM app.work_sessions s
+      WHERE s.organization_id=work_launch_readers.organization_id AND s.id=work_launch_readers.work_session_id))
+    WITH CHECK(false);
+  DROP POLICY IF EXISTS launch_viewer ON app.work_launch_origins;
+  CREATE POLICY launch_viewer ON app.work_launch_origins AS RESTRICTIVE
+    USING (app.private_actor() IS NOT NULL AND EXISTS (SELECT FROM app.work_sessions s
+      WHERE s.organization_id=work_launch_origins.organization_id AND s.id=work_launch_origins.work_session_id))
+    WITH CHECK(false);
+  DROP POLICY IF EXISTS result_viewer ON app.work_result_cards;
+  CREATE POLICY result_viewer ON app.work_result_cards AS RESTRICTIVE
+    USING (app.private_actor() IS NOT NULL AND EXISTS (SELECT FROM app.session_artifacts a
+      WHERE a.organization_id=work_result_cards.organization_id AND a.work_session_id=work_result_cards.work_session_id
+        AND a.id=work_result_cards.artifact_id AND a.version=work_result_cards.artifact_version))
+    WITH CHECK(false);
+
+  -- Chat allocates the sequence and accounts for replies in this transaction.
+  -- Only these two operations can mint an association. Neither can adopt a pre-existing message.
+  CREATE OR REPLACE FUNCTION app.post_work_launch(p_review uuid,p_message uuid,p_seq bigint)
+  RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  DECLARE
+    org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+    actor uuid:=app.private_actor();
+    r app.work_launch_reviews%ROWTYPE;
+    host uuid;
+    issued uuid;
+    n integer;
+  BEGIN
+    SELECT * INTO r FROM app.work_launch_reviews
+      WHERE organization_id=org AND id=p_review AND requester_id=actor
+        AND state='consumed' AND consumed_tx=pg_current_xact_id()::text AND expires_at>clock_timestamp()
+      FOR UPDATE;
+    IF NOT FOUND OR p_seq<=0 OR NOT app._work_card_source(org,r.conversation_id,r.thread_root_id,r.source_kind) THEN
+      RAISE EXCEPTION 'Unavailable work launch' USING ERRCODE='23514';
+    END IF;
+    SELECT d.owner_user_id INTO host FROM app.work_sessions s
+      JOIN app.devices d ON d.organization_id=s.organization_id AND d.id=s.device_id
+      JOIN app.projects p ON p.organization_id=s.organization_id AND p.id=s.project_id AND p.device_id=d.id
+      WHERE s.organization_id=org AND s.id=r.session_id AND s.created_by=actor AND s.started_by_agent_id IS NULL
+        AND s.project_id=r.project_id AND s.device_id=r.device_id AND s.runtime=r.runtime
+        AND s.status NOT IN ('archived','failed') AND s.visibility IN ('owner','people')
+        AND d.key_generation=r.host_generation AND d.revoked_at IS NULL AND p.removed_at IS NULL
+        AND d.identity_state='bound' AND d.status='online' AND d.current_connection_id IS NOT NULL
+      FOR SHARE OF s,d,p;
+    IF host IS NULL OR NOT (r.readers @> jsonb_build_array(jsonb_build_object('userId',actor,'template','owner')))
+       OR NOT (r.readers @> jsonb_build_array(jsonb_build_object('userId',host)))
+       OR (r.source_kind='ai_chat' AND NOT EXISTS (SELECT FROM app.ai_chats a
+              WHERE a.organization_id=org AND a.conversation_id=r.conversation_id AND a.owner_user_id=actor))
+       OR (r.source_kind<>'ai_chat' AND NOT EXISTS (SELECT FROM app.conversation_members cm
+              WHERE cm.organization_id=org AND cm.conversation_id=r.conversation_id
+                AND cm.member_id=actor AND cm.member_kind='user')) THEN
+      RAISE EXCEPTION 'Unavailable work launch' USING ERRCODE='23514';
+    END IF;
+    INSERT INTO app.messages(id,organization_id,conversation_id,thread_id,seq,author_kind,body)
+      VALUES(p_message,org,r.conversation_id,r.thread_root_id,p_seq,'system','Work Zone update');
+    INSERT INTO app.work_launch_origins(organization_id,work_session_id,review_id,operation_id,
+        message_id,initiator_id,source_kind,conversation_id,thread_root_id)
+      VALUES(org,r.session_id,r.id,r.operation_id,p_message,actor,r.source_kind,r.conversation_id,r.thread_root_id)
+      RETURNING generation INTO issued;
+    INSERT INTO app.work_launch_readers(organization_id,work_session_id,user_id,member_id,
+       template,permissions,source_access,source_generation)
+    SELECT org,r.session_id,m.user_id,m.id,x.template,x.permissions,x."sourceAccess",
+      CASE WHEN r.source_kind='ai_chat' THEN app._work_ai_generation(org,r.conversation_id,m.user_id) END
+      FROM jsonb_to_recordset(r.readers) AS x("userId" uuid,template text,permissions text[],"sourceAccess" text)
+      JOIN app.org_members m ON m.organization_id=org AND m.user_id=x."userId" AND m.deactivated_at IS NULL
+     WHERE (x.template='owner')=(m.user_id=actor)
+       AND (x."sourceAccess" IS NOT NULL)=(r.source_kind='ai_chat')
+       AND (x."sourceAccess" IS DISTINCT FROM 'view' OR x.template='viewer')
+       AND NOT EXISTS (SELECT FROM unnest(x.permissions) perm WHERE perm !~ '^work_session[.][a-z_]+$')
+       AND (r.source_kind<>'ai_chat' OR m.user_id=actor OR x.permissions <@
+          ARRAY['work_session.read','work_session.comment','work_session.prompt','work_session.steer','work_session.queue']);
+    GET DIAGNOSTICS n=ROW_COUNT;
+    IF n<>jsonb_array_length(r.readers) THEN RAISE EXCEPTION 'Invalid audience' USING ERRCODE='23514'; END IF;
+    RETURN issued;
+  END
+  $fn$;
+
+  CREATE OR REPLACE FUNCTION app.post_work_result(p_operation uuid,p_session uuid,p_artifact uuid,
+      p_revision integer,p_chat uuid,p_root uuid,p_launch uuid,p_generation uuid,p_message uuid,p_seq bigint)
+  RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  DECLARE
+    org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+    actor uuid:=app.private_actor();
+    kind text:=CASE WHEN p_launch IS NOT NULL THEN 'ai_chat' WHEN p_root IS NOT NULL THEN 'thread' ELSE 'channel' END;
+    issued uuid;
+  BEGIN
+    IF actor IS NULL OR p_seq<=0 OR NOT app._work_card_source(org,p_chat,p_root,kind)
+       OR NOT app.session_artifact_visible(p_session,p_artifact,p_revision)
+       OR NOT EXISTS (SELECT FROM app.session_artifacts a WHERE a.organization_id=org AND a.id=p_artifact
+           AND a.version=p_revision AND a.work_session_id=p_session AND a.actor_id=actor)
+       OR (kind<>'ai_chat' AND NOT EXISTS (SELECT FROM app.conversation_members cm
+           WHERE cm.organization_id=org AND cm.conversation_id=p_chat AND cm.member_id=actor AND cm.member_kind='user'))
+       OR (kind='ai_chat' AND NOT EXISTS (
+           SELECT FROM app.work_launch_origins o JOIN app.messages m ON m.organization_id=o.organization_id
+             AND m.conversation_id=o.conversation_id AND m.id=o.message_id
+            WHERE o.organization_id=org AND o.work_session_id=p_session AND o.conversation_id=p_chat
+              AND o.source_kind='ai_chat' AND o.message_id=p_launch AND o.generation=p_generation
+              AND o.retired_at IS NULL AND m.deleted_at IS NULL AND m.author_kind='system' AND m.author_id IS NULL
+            FOR SHARE OF o,m)) THEN
+      RAISE EXCEPTION 'Unavailable work result' USING ERRCODE='23514';
+    END IF;
+    INSERT INTO app.messages(id,organization_id,conversation_id,thread_id,seq,author_kind,body)
+      VALUES(p_message,org,p_chat,p_root,p_seq,'system','Work Zone update');
+    INSERT INTO app.work_result_cards(organization_id,work_session_id,operation_id,artifact_id,artifact_version,
+          message_id,initiator_id,source_kind,conversation_id,thread_root_id,launch_message_id,launch_generation)
+      VALUES(org,p_session,p_operation,p_artifact,p_revision,p_message,actor,kind,p_chat,p_root,p_launch,p_generation)
+      RETURNING generation INTO issued;
+    RETURN issued;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.post_work_launch(uuid,uuid,bigint),
+    app.post_work_result(uuid,uuid,uuid,integer,uuid,uuid,uuid,uuid,uuid,bigint) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.post_work_launch(uuid,uuid,bigint),
+    app.post_work_result(uuid,uuid,uuid,integer,uuid,uuid,uuid,uuid,uuid,bigint) TO ocw_app;
+
+  -- Revocation clears the old pairing before an epoch rotation. No ON UPDATE CASCADE.
+  DROP POLICY IF EXISTS launch_follow_owner ON app.work_launch_follows;
+  CREATE POLICY launch_follow_owner ON app.work_launch_follows AS RESTRICTIVE
+    USING (user_id=app.private_actor() AND EXISTS (
+      SELECT FROM app.work_session_follows f JOIN app.work_launch_origins o
+        ON f.organization_id=o.organization_id AND f.work_session_id=o.work_session_id
+       WHERE f.organization_id=work_launch_follows.organization_id AND f.user_id=work_launch_follows.user_id
+         AND f.work_session_id=work_launch_follows.work_session_id AND f.epoch=work_launch_follows.epoch
+         AND o.message_id=work_launch_follows.message_id AND o.generation=work_launch_follows.generation
+         AND o.retired_at IS NULL AND f.revoked_at IS NULL));
+  CREATE OR REPLACE FUNCTION app.expire_work_launch_follow() RETURNS trigger
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  BEGIN
+    DELETE FROM app.work_launch_follows WHERE organization_id=OLD.organization_id
+      AND work_session_id=OLD.work_session_id AND user_id=OLD.user_id AND epoch=OLD.epoch;
+    RETURN NEW;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.expire_work_launch_follow() FROM PUBLIC,ocw_app;
+  CREATE OR REPLACE TRIGGER expire_work_launch_follow BEFORE UPDATE OF revoked_at ON app.work_session_follows
+    FOR EACH ROW WHEN (OLD.revoked_at IS DISTINCT FROM NEW.revoked_at)
+    EXECUTE FUNCTION app.expire_work_launch_follow();
+
+  -- Only the exact owner or the tenant delivery worker can resolve the
+  -- current subscription epoch. Chat still checks this conversation as the
+  -- recipient before any notice is composed or returned.
+  CREATE OR REPLACE FUNCTION app.work_launch_follow_source(p_session uuid,p_user uuid,p_epoch uuid)
+  RETURNS TABLE(conversation_id uuid,source_kind text,live boolean)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+    SELECT l.conversation_id,o.source_kind,
+      o.retired_at IS NULL AND m.deleted_at IS NULL AND m.author_kind='system' AND m.author_id IS NULL
+      AND m.thread_id IS NOT DISTINCT FROM o.thread_root_id
+      AND app._work_card_source(o.organization_id,o.conversation_id,o.thread_root_id,o.source_kind)
+    FROM app.work_launch_follows l
+      JOIN app.work_launch_origins o ON o.organization_id=l.organization_id
+        AND o.work_session_id=l.work_session_id AND o.conversation_id=l.conversation_id
+        AND o.message_id=l.message_id AND o.generation=l.generation
+      JOIN app.messages m ON m.organization_id=o.organization_id AND m.id=o.message_id
+      JOIN app.work_session_follows f ON f.organization_id=l.organization_id AND f.work_session_id=l.work_session_id
+        AND f.user_id=l.user_id AND f.epoch=l.epoch AND f.revoked_at IS NULL
+    WHERE l.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+      AND l.user_id=p_user AND l.work_session_id=p_session AND l.epoch=p_epoch
+      AND (nullif(current_setting('app.user_id',true),'') IS NULL OR p_user=app.private_actor())
+  $fn$;
+  REVOKE ALL ON FUNCTION app.work_launch_follow_source(uuid,uuid,uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.work_launch_follow_source(uuid,uuid,uuid) TO ocw_app;
+
+  -- A source withdrawal must finish the linked epoch even when a grant is
+  -- restored before the reader returns. Only narrow, never create or restore
+  -- access. Existing session loss triggers still handle the destination.
+  CREATE OR REPLACE FUNCTION app.retire_launch_follows() RETURNS trigger
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  DECLARE
+    org uuid:=CASE WHEN TG_OP='DELETE' THEN OLD.organization_id ELSE NEW.organization_id END;
+    chat uuid;
+    person uuid;
+    target uuid;
+  BEGIN
+    CASE TG_TABLE_NAME
+      WHEN 'work_launch_origins' THEN target:=NEW.work_session_id;
+      WHEN 'conversations' THEN chat:=NEW.id;
+      WHEN 'conversation_members' THEN
+        IF OLD.member_kind<>'user' THEN RETURN NULL; END IF;
+        chat:=OLD.conversation_id;
+        person:=OLD.member_id;
+      WHEN 'ai_chat_grants' THEN
+        chat:=CASE WHEN TG_OP='INSERT' THEN NEW.conversation_id ELSE OLD.conversation_id END;
+      WHEN 'permission_rules' THEN
+        IF NEW.effect<>'deny' OR NEW.permission NOT IN ('channel.read','channel.*','ai_chat.read','ai_chat.*')
+          OR NEW.tool IS NOT NULL OR NEW.path_prefix IS NOT NULL OR NEW.subject_kind='agent'
+        THEN RETURN NULL; END IF;
+      WHEN 'org_members','unit_memberships' THEN
+        person:=CASE WHEN TG_OP='INSERT' THEN NEW.user_id ELSE OLD.user_id END;
+      WHEN 'org_units' THEN NULL;
+      ELSE RETURN NULL;
+    END CASE;
+    PERFORM pg_advisory_xact_lock(hashtextextended('work-follow:'||org::text,0));
+    UPDATE app.work_session_follows f SET revoked_at=clock_timestamp()
+      FROM app.work_launch_follows l JOIN app.work_launch_origins o
+        ON o.organization_id=l.organization_id AND o.work_session_id=l.work_session_id
+          AND o.generation=l.generation AND o.message_id=l.message_id AND o.conversation_id=l.conversation_id
+      JOIN app.conversations c ON c.organization_id=o.organization_id AND c.id=o.conversation_id
+      JOIN app.work_launch_readers x ON x.organization_id=o.organization_id
+        AND x.work_session_id=o.work_session_id AND x.user_id=l.user_id
+      JOIN app.org_members m ON m.organization_id=org AND m.user_id=l.user_id
+      WHERE f.organization_id=org AND f.work_session_id=l.work_session_id AND f.user_id=l.user_id
+        AND l.organization_id=org AND l.epoch=f.epoch AND f.revoked_at IS NULL
+        AND (chat IS NULL OR l.conversation_id=chat) AND (person IS NULL OR l.user_id=person)
+        AND (target IS NULL OR l.work_session_id=target)
+        AND (o.retired_at IS NOT NULL OR c.archived_at IS NOT NULL OR c.layout<>'text'
+          OR (o.source_kind='ai_chat' AND x.source_generation IS DISTINCT FROM
+            app._work_ai_generation(org,c.id,l.user_id))
+          OR (o.source_kind<>'ai_chat' AND c.visibility<>'public' AND NOT EXISTS (
+            SELECT FROM app.conversation_members cm WHERE cm.organization_id=org AND cm.conversation_id=c.id
+              AND cm.member_id=l.user_id AND cm.member_kind='user'))
+          OR EXISTS (
+            SELECT FROM app.permission_rules r WHERE r.organization_id=org AND r.effect='deny'
+              AND (r.permission IN ('channel.read','channel.*') OR
+                (o.source_kind='ai_chat' AND r.permission IN ('ai_chat.read','ai_chat.*')))
+              AND r.path_prefix IS NULL AND r.tool IS NULL
+              AND (r.subject_kind='everyone' OR (r.subject_kind='role' AND r.subject_id=m.role)
+                OR (r.subject_kind='user' AND r.subject_id=m.user_id::text))
+              AND (r.scope_unit_id IS NULL OR EXISTS (
+                SELECT FROM app.unit_memberships um JOIN app.org_units u ON u.organization_id=um.organization_id AND u.id=um.unit_id
+                WHERE um.organization_id=org AND um.user_id=m.user_id AND r.scope_unit_id=ANY(u.path)))
+          ));
+    RETURN NULL;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.retire_launch_follows() FROM PUBLIC,ocw_app;
+  DROP TRIGGER IF EXISTS retire_launch_follows ON app.work_launch_origins;
+  CREATE CONSTRAINT TRIGGER retire_launch_follows AFTER UPDATE OF retired_at ON app.work_launch_origins
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_launch_follows();
+  DROP TRIGGER IF EXISTS retire_launch_follows ON app.conversation_members;
+  CREATE CONSTRAINT TRIGGER retire_launch_follows AFTER DELETE OR UPDATE OF member_id,member_kind,conversation_id ON app.conversation_members
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_launch_follows();
+  DROP TRIGGER IF EXISTS retire_launch_follows ON app.conversations;
+  CREATE CONSTRAINT TRIGGER retire_launch_follows AFTER UPDATE OF archived_at,visibility,layout ON app.conversations
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_launch_follows();
+  DROP TRIGGER IF EXISTS retire_launch_follows ON app.ai_chat_grants;
+  CREATE CONSTRAINT TRIGGER retire_launch_follows AFTER INSERT OR UPDATE OR DELETE ON app.ai_chat_grants
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_launch_follows();
+  DROP TRIGGER IF EXISTS retire_launch_follows ON app.permission_rules;
+  CREATE CONSTRAINT TRIGGER retire_launch_follows AFTER INSERT OR UPDATE ON app.permission_rules
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_launch_follows();
+  DROP TRIGGER IF EXISTS retire_launch_follows ON app.org_members;
+  CREATE CONSTRAINT TRIGGER retire_launch_follows AFTER UPDATE OF role ON app.org_members
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_launch_follows();
+  DROP TRIGGER IF EXISTS retire_launch_follows ON app.unit_memberships;
+  CREATE CONSTRAINT TRIGGER retire_launch_follows AFTER INSERT OR UPDATE OR DELETE ON app.unit_memberships
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_launch_follows();
+  DROP TRIGGER IF EXISTS retire_launch_follows ON app.org_units;
+  CREATE CONSTRAINT TRIGGER retire_launch_follows AFTER UPDATE OF path ON app.org_units
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_launch_follows();
+
+  -- Tombstoning the notice or its root invalidates the link. Never recreate, relabel or move it.
+  CREATE OR REPLACE FUNCTION app.protect_work_notice() RETURNS trigger
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  DECLARE
+    target uuid;
+    org uuid;
+    bound boolean;
+  BEGIN
+    IF TG_TABLE_NAME='message_cards' THEN
+      target:=NEW.message_id;
+      org:=NEW.organization_id;
+    ELSE
+      target:=OLD.id;
+      org:=OLD.organization_id;
+    END IF;
+    bound:=EXISTS(SELECT FROM app.work_launch_origins WHERE organization_id=org AND message_id=target)
+        OR EXISTS(SELECT FROM app.work_result_cards WHERE organization_id=org AND message_id=target);
+    IF TG_TABLE_NAME='message_cards' THEN
+      IF bound THEN RAISE EXCEPTION 'Work notice is not an agent card' USING ERRCODE='23514'; END IF;
+      RETURN NEW;
+    END IF;
+    IF bound AND ((to_jsonb(OLD)-ARRAY['deleted_at','deleted_by','body','reply_count','last_reply_at','search_tsv'])
+                 IS DISTINCT FROM (to_jsonb(NEW)-ARRAY['deleted_at','deleted_by','body','reply_count','last_reply_at','search_tsv'])
+              OR (OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS DISTINCT FROM OLD.deleted_at)
+              OR (NEW.deleted_at IS NULL AND NEW.body IS DISTINCT FROM OLD.body)
+              OR (NEW.deleted_at IS NOT NULL AND NEW.body<>'')) THEN
+      RAISE EXCEPTION 'Immutable work notice' USING ERRCODE='23514';
+    END IF;
+    IF OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL THEN
+      UPDATE app.work_launch_origins SET retired_at=clock_timestamp(),version=version+1
+        WHERE organization_id=org AND (message_id=target OR thread_root_id=target) AND retired_at IS NULL;
+      UPDATE app.work_result_cards SET retired_at=clock_timestamp(),version=version+1
+        WHERE organization_id=org AND (message_id=target OR thread_root_id=target OR launch_message_id=target)
+          AND retired_at IS NULL;
+    END IF;
+    RETURN NEW;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.protect_work_notice() FROM PUBLIC,ocw_app;
+  CREATE OR REPLACE TRIGGER protect_work_notice BEFORE UPDATE ON app.messages
+    FOR EACH ROW EXECUTE FUNCTION app.protect_work_notice();
+  CREATE OR REPLACE TRIGGER protect_work_notice_card BEFORE INSERT OR UPDATE OF message_id,organization_id ON app.message_cards
+    FOR EACH ROW EXECUTE FUNCTION app.protect_work_notice();
+
+  -- Only an actual session snapshot in this transaction may advance a live launch.
+  -- One neutral refresh per transaction suffices even if a device reports several
+  -- states before commit. Access sweeps can request a refresh without a new state.
+  CREATE OR REPLACE FUNCTION app.refresh_work_launch(p_session uuid,p_seq bigint)
+  RETURNS TABLE(notice_id uuid,chat_id uuid) LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path=pg_catalog,pg_temp AS $fn$
+  DECLARE
+    org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+    actor uuid:=app.private_actor();
+    binding record;
+    snapshot jsonb;
+    previous jsonb;
+    topic text:='ws:'||p_session::text;
+  BEGIN
+    SELECT o.*,o.xmin::text AS version_tx INTO binding
+      FROM app.work_launch_origins o JOIN app.messages m
+        ON m.organization_id=o.organization_id AND m.conversation_id=o.conversation_id AND m.id=o.message_id
+      WHERE o.organization_id=org AND o.work_session_id=p_session AND o.retired_at IS NULL
+        AND m.author_kind='system' AND m.author_id IS NULL AND m.deleted_at IS NULL AND m.status='sent'
+        AND m.thread_id IS NOT DISTINCT FROM o.thread_root_id AND m.body='Work Zone update'
+        AND app._work_card_source(org,o.conversation_id,o.thread_root_id,o.source_kind);
+    IF NOT FOUND OR binding.version_tx=pg_current_xact_id_if_assigned()::text THEN RETURN; END IF;
+    IF p_seq IS NULL THEN
+      IF nullif(current_setting('app.user_id',true),'') IS NOT NULL THEN RETURN; END IF;
+    ELSE
+      IF nullif(current_setting('app.user_id',true),'') IS NOT NULL AND
+        (actor IS NULL OR NOT app.work_session_access(p_session,actor) && ARRAY['creator','viewer','device_owner','admin'])
+        THEN RETURN; END IF;
+      SELECT e.payload INTO snapshot FROM app.stream_events e
+        WHERE e.organization_id=org AND e.stream_id=topic AND e.seq=p_seq
+          AND e.type='work_session.updated' AND e.payload->>'id'=p_session::text
+          AND e.actor_user_id IS NOT DISTINCT FROM actor AND e.xmin::text=pg_current_xact_id_if_assigned()::text;
+      IF NOT FOUND THEN RETURN; END IF;
+      SELECT e.payload INTO previous FROM app.stream_events e
+        WHERE e.organization_id=org AND e.stream_id=topic AND e.seq<p_seq
+          AND e.type='work_session.updated' ORDER BY e.seq DESC LIMIT 1;
+      IF NOT EXISTS(SELECT FROM unnest(ARRAY['status','title','runtime','deviceName','queuedCount',
+        'pendingApprovals','visibility','runningSince','settledAt']) AS k
+        WHERE snapshot->k IS DISTINCT FROM previous->k) THEN RETURN; END IF;
+      UPDATE app.work_launch_origins o SET version=o.version+1,
+        status=CASE snapshot->>'status'
+          WHEN 'running' THEN 'running' WHEN 'completed' THEN 'succeeded'
+          WHEN 'failed' THEN 'failed' WHEN 'archived' THEN 'cancelled' ELSE 'info' END
+        WHERE o.organization_id=org AND o.work_session_id=p_session AND o.generation=binding.generation
+          AND o.version=binding.version AND o.retired_at IS NULL;
+      IF NOT FOUND THEN RETURN; END IF;
+    END IF;
+    RETURN QUERY SELECT binding.message_id,binding.conversation_id;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.refresh_work_launch(uuid,bigint) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.refresh_work_launch(uuid,bigint) TO ocw_app;
+
+  -- A worker can advance a known live binding. Status is a closed enum and carries no text.
+  CREATE OR REPLACE FUNCTION app.advance_work_card(p_message uuid,p_generation uuid,p_version integer,p_status text)
+  RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  DECLARE
+    org uuid:=nullif(current_setting('app.organization_id',true),'')::uuid;
+    result integer;
+  BEGIN
+    IF nullif(current_setting('app.user_id',true),'') IS NOT NULL THEN RETURN NULL; END IF;
+    UPDATE app.work_launch_origins SET status=p_status,version=version+1
+      WHERE organization_id=org AND message_id=p_message AND generation=p_generation
+        AND version=p_version AND retired_at IS NULL RETURNING version INTO result;
+    IF NOT FOUND THEN
+      UPDATE app.work_result_cards SET status=p_status,version=version+1
+        WHERE organization_id=org AND message_id=p_message AND generation=p_generation
+          AND version=p_version AND retired_at IS NULL RETURNING version INTO result;
+    END IF;
+    RETURN result;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.advance_work_card(uuid,uuid,integer,text) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.advance_work_card(uuid,uuid,integer,text) TO ocw_app;
+END
+$launch$;

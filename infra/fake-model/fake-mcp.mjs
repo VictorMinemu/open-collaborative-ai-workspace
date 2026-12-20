@@ -86,6 +86,73 @@ function send(res, status, body, headers = {}) {
  */
 export function createFakeMcp(opts = {}) {
   const token = opts.token || null;
+  // A separate, test-only catalog for checking which sealed account the connector proxy selected.
+  const ledger = opts.invoiceAccount;
+  // An isolated, local publication fixture. It only acknowledges a synthetic document in memory.
+  const tools = opts.inventory
+    ? [
+        {
+          name: "read_record",
+          title: "Availability",
+          description: "Read the availability of a public inventory record.",
+          inputSchema: {
+            type: "object",
+            properties: { id: { type: "integer", minimum: 1, maximum: 2147483647 } },
+            required: ["id"],
+            additionalProperties: false,
+          },
+          annotations: {
+            readOnlyHint: true,
+            destructiveHint: false,
+            idempotentHint: true,
+            openWorldHint: false,
+          },
+        },
+      ]
+    : opts.publication
+      ? [
+          {
+            name: "publish_document",
+            title: "Publish sample",
+            description: "Mark a sample as published in this test.",
+            inputSchema: {
+              type: "object",
+              properties: { id: { type: "integer" } },
+              required: ["id"],
+              additionalProperties: false,
+            },
+            annotations: {
+              readOnlyHint: false,
+              destructiveHint: false,
+              idempotentHint: false,
+              openWorldHint: false,
+            },
+          },
+        ]
+      : ledger
+        ? [
+            ["list_invoices", "List invoices", true],
+            ["get_invoice", "Find invoice", true],
+            ["create_invoice", "Create invoice", false],
+            ["send_invoice", "Send invoice", false],
+            ["delete_invoice", "Delete invoice", false],
+          ].map(([name, title, readOnlyHint]) => ({
+            name,
+            title,
+            description: title + " in your company account.",
+            inputSchema: {
+              type: "object",
+              properties: { reference: { type: "string" } },
+              additionalProperties: false,
+            },
+            annotations: {
+              readOnlyHint,
+              destructiveHint: name === "delete_invoice",
+              idempotentHint: readOnlyHint,
+              openWorldHint: false,
+            },
+          }))
+        : FAKE_MCP_TOOLS;
   /** `opts.onToolCall({name, arguments})`: every tools/call exactly as received (the real-cell smoke reads them). */
   const onToolCall = typeof opts.onToolCall === "function" ? opts.onToolCall : null;
   /** Streamable HTTP sessions: id → { protocolVersion }. */
@@ -97,11 +164,34 @@ export function createFakeMcp(opts = {}) {
   function callTool(params) {
     const name = params?.name;
     const args = params?.arguments ?? {};
+    if (opts.inventory) {
+      if (
+        name !== "read_record" ||
+        !Number.isSafeInteger(args.id) ||
+        args.id < 1 ||
+        args.id > 2147483647 ||
+        Object.keys(args).length !== 1
+      )
+        return null;
+      opts.inventory.calls++;
+      if (args.id === 21) return textResult("Unavailable", true);
+      if (args.id === 22) return textResult(JSON.stringify({ available: true, unexpected: true }));
+      return textResult(JSON.stringify({ available: args.id % 2 === 1 }));
+    }
+    if (opts.fixtureRead) return textResult(JSON.stringify(opts.fixtureRead(name, args)));
     try {
       onToolCall?.({ name, arguments: args });
     } catch {
       /* a test hook never breaks the fake */
     }
+    if (opts.publication)
+      return name === "publish_document" &&
+        (args.id === 17 || args.id === 18) &&
+        Object.keys(args).length === 1
+        ? textResult("Sample marked as published")
+        : null;
+    if (ledger)
+      return tools.some((tool) => tool.name === name) ? textResult("Invoices for account " + ledger) : null;
     if (name === "echo") {
       if (typeof args.text !== "string") return textResult("echo: `text` must be a string", true);
       return textResult(`echo: ${args.text}`);
@@ -130,7 +220,7 @@ export function createFakeMcp(opts = {}) {
         return rpcResult(id, {});
       case "tools/list":
         if (params?.cursor !== undefined) return rpcError(id, INVALID_PARAMS, "Invalid cursor");
-        return rpcResult(id, { tools: FAKE_MCP_TOOLS });
+        return rpcResult(id, { tools: opts.fixtureTools?.() ?? tools });
       case "tools/call": {
         const result = callTool(params);
         return result ? rpcResult(id, result) : rpcError(id, INVALID_PARAMS, `Unknown tool: ${params?.name}`);
@@ -174,6 +264,16 @@ export function createFakeMcp(opts = {}) {
       return send(res, 400, rpcError(msg.id, -32000, "Bad Request: Mcp-Session-Id header is required"));
     if (!sessions.has(sessionId)) return send(res, 404, rpcError(msg.id, -32001, "Session not found"));
     if (!isRequest(msg)) return send(res, 202);
+    if (opts.inventory && msg.method === "tools/call") {
+      const response = dispatch(msg);
+      if (response.result && msg.params.arguments.id === 23) return res.destroy();
+      if (response.result && msg.params.arguments.id === 24)
+        await new Promise((resolve) => setTimeout(resolve, 260));
+      return send(res, 200, response);
+    }
+    // Keep one deterministic test call in flight long enough to inspect its live, server-composed phrase.
+    if (ledger && msg.method === "tools/call" && msg.params?.arguments?.reference === "review-live")
+      await new Promise((resolve) => setTimeout(resolve, 9000));
     return send(res, 200, dispatch(msg));
   }
 

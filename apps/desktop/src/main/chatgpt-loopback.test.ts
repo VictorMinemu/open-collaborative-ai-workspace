@@ -234,3 +234,11 @@ afterEach(() => {
   // Nothing this module did may reach a log line with the authorization code.
   expect(logs.join("\n")).not.toMatch(/code=/u);
 });
+
+it("retires the local preparation if its requesting workspace is gone before it can be published", async () => {
+  let live = true;
+  const preparing = prepareChatgptLoopback({ preferredPort: 0, active: () => live });
+  live = false;
+  await expect(preparing).rejects.toThrow();
+  expect(activeChatgptLoopbackAddress()).toBeNull();
+});

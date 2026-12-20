@@ -1,11 +1,14 @@
 import {
   type AuthzDenial,
+  WORK_SESSION_GRAINS as G,
   INVITABLE_ROLES,
   type OrgRole,
   type Permission,
   type PermissionMode,
   ROLE_RANK,
   type UnitKind,
+  WORK_SESSION_EXPLICIT_GRAINS,
+  WorkSessionTemplate,
 } from "@ocw/contracts";
 import type { PrincipalFacts, Relation, ResourceFacts, ResourceState, ResourceType } from "./resolve";
 
@@ -17,6 +20,10 @@ import type { PrincipalFacts, Relation, ResourceFacts, ResourceState, ResourceTy
 /** Relation grants per resource type. For users they are filtered by the role's surfaces (resolve.ts). */
 export const RELATION_PERMISSIONS: Record<ResourceType, Partial<Record<Relation, readonly Permission[]>>> = {
   organization: {},
+  local_folder: {
+    owner: ["local_folder.manage", "local_folder.transfer"],
+    folder_grantee: ["local_folder.use"],
+  },
   // Phase 07.22 (D-15): the creator of a team project who still belongs to it adds and removes its people, whatever
   // their role (the documented surface exception in resolve.ts `relationGrants`). Built only by `unitResource`.
   unit: { project_creator: ["unit.members.manage"] },
@@ -115,6 +122,7 @@ const AI_CHAT_WRITE = new Set<Permission>(["ai_chat.use", "ai_chat.web"]);
 const AI_CHAT_OWNER_ONLY = new Set<Permission>(["ai_chat.manage", "ai_chat.share"]);
 
 const DEVICE_GATED = new Set<Permission>([
+  ...WORK_SESSION_EXPLICIT_GRAINS,
   "work_session.create",
   "work_session.prompt",
   "work_session.approve",
@@ -266,7 +274,10 @@ function workSessionAudiencePrecondition(
   r: ResourceFacts,
   perm: Permission,
 ): Denial | null {
-  if (r.type !== "work_session" || p.kind !== "user") return null;
+  if (r.type !== "work_session") return null;
+  if (r.state.has("session_missing") || r.state.has("mcp_blocked"))
+    return { layer: "resource", reason: "not_in_audience" };
+  if (p.kind !== "user") return null;
   if (r.relations.has("viewer") || r.relations.has("device_owner")) return null;
   const left = r.state.has("creator_left");
   if (r.relations.has("creator") && !left) return null;
@@ -277,11 +288,86 @@ function workSessionAudiencePrecondition(
   return { layer: "resource", reason: "not_in_audience" };
 }
 
+/** The participant template can only remove authority already supplied by the resolver. */
+const SESSION_CEILING: Record<WorkSessionTemplate, ReadonlySet<Permission>> = {
+  owner: new Set([
+    ...Object.values(G),
+    "work_session.interrupt",
+    "work_session.configure",
+    "work_session.archive",
+    "work_session.visibility",
+  ]),
+  collaborator: new Set([
+    G.VIEW,
+    G.COMMENT,
+    G.PROMPT,
+    G.STEER,
+    G.QUEUE,
+    G.FILES_VIEW,
+    G.FILES_REQUEST,
+    G.FILES_DOWNLOAD,
+    G.DIFF_VIEW,
+  ]),
+  reviewer: new Set([G.VIEW, G.COMMENT, G.FILES_VIEW, G.DIFF_VIEW]),
+  viewer: new Set([G.VIEW]),
+};
+
+function sessionActionPrecondition(p: PrincipalFacts, r: ResourceFacts, perm: Permission): Denial | null {
+  if (perm === G.APPROVE && p.kind === "agent") return { layer: "agent", reason: "human_approval_required" };
+  if (r.type !== "work_session") return null;
+  if (r.sessionSourcePermissions && !r.sessionSourcePermissions.has(perm))
+    return { layer: "resource", reason: "session_template" };
+  if (r.sessionTemplate !== undefined && !SESSION_CEILING[r.sessionTemplate].has(perm))
+    return { layer: "resource", reason: "session_template" };
+  if (perm !== G.FILES_DOWNLOAD) return null;
+  const file = r.sessionFile;
+  if (
+    !file ||
+    !r.sessionId ||
+    !r.fileId ||
+    file.sessionId !== r.sessionId ||
+    file.fileId !== r.fileId ||
+    file.principalKind !== p.kind ||
+    file.principalId !== p.id ||
+    file.activeMember !== true ||
+    (p.kind === "user" && p.orgRole === null) ||
+    (file.access !== "owner" && file.access !== "share")
+  )
+    return { layer: "resource", reason: "file_unavailable" };
+  return null;
+}
+
 export const PRECONDITIONS: readonly Precondition[] = [
+  {
+    applies: (perm) => perm.startsWith("bot.delegate_"),
+    check: (p, r, perm) => {
+      if (
+        r.state.has("disabled") ||
+        r.state.has("personal") ||
+        r.state.has("archived") ||
+        (perm === "bot.delegate_configure" && r.type !== "agent") ||
+        (perm === "bot.delegate_create" && r.type !== "unit" && r.type !== "organization") ||
+        !["organization", "unit", "agent"].includes(r.type)
+      )
+        return { layer: "resource", reason: "unsupported_delegation_target" };
+      if (
+        p.kind === "user" &&
+        p.orgRole !== "admin" &&
+        r.unitPath.length > 0 &&
+        !inUnitAudience(p, r.unitPath)
+      )
+        return { layer: "resource", reason: "unit_agent" };
+      return null;
+    },
+  },
   {
     // First, so a person outside a session's audience is told exactly that (the routes hide it as missing).
     applies: (perm) => perm.startsWith("work_session.") && perm !== "work_session.create",
     check: workSessionAudiencePrecondition,
+  },
+  {
+    applies: (perm) => perm.startsWith("work_session."),
+    check: sessionActionPrecondition,
   },
   {
     // Private channels (and, for agents, every channel) are readable by members only.
@@ -344,7 +430,8 @@ export const PRECONDITIONS: readonly Precondition[] = [
   },
   {
     // Device layer: nothing runs on, or is changed through, a revoked device.
-    applies: (perm) => perm.startsWith("device.") || DEVICE_GATED.has(perm),
+    applies: (perm) =>
+      perm.startsWith("device.") || perm.startsWith("local_folder.") || DEVICE_GATED.has(perm),
     check: (_p, r) =>
       r.state.has("revoked") || r.state.has("device_revoked")
         ? { layer: "device", reason: "device_revoked" }
@@ -439,7 +526,32 @@ export interface Prerequisite {
   reason: string;
 }
 
+function sessionRequires(
+  permissions: readonly Permission[],
+  requires: Permission,
+  reason: string,
+): Prerequisite[] {
+  return permissions.map((permission) => ({ permission, requires, on: "work_session", reason }));
+}
+
 export const PREREQUISITES: readonly Prerequisite[] = [
+  ...sessionRequires(WORK_SESSION_EXPLICIT_GRAINS, G.VIEW, "not_session_viewer"),
+  ...sessionRequires([G.STEER, G.QUEUE], G.PROMPT, "not_session_prompter"),
+  ...sessionRequires([G.REORDER_QUEUE, G.CANCEL], G.QUEUE, "cannot_queue"),
+  ...sessionRequires([G.FILES_REQUEST, G.FILES_DOWNLOAD, G.FILES_SHARE], G.FILES_VIEW, "cannot_view_files"),
+  {
+    permission: "messaging.reply",
+    requires: "messaging.read",
+    on: "organization",
+    reason: "not_inbox_reader",
+  },
+  { permission: "bot.delegate_create", requires: "bot.manage_unit", on: "unit", reason: "not_unit_manager" },
+  {
+    permission: "bot.delegate_configure",
+    requires: "bot.configure",
+    on: "agent",
+    reason: "not_bot_configurer",
+  },
   // D-04 (07.8-11): a bot's sandbox files are for the people who may configure that bot. The organization-scope answer
   // stays the role's (the web's module gate reads it); agents never hold `bot.configure`, so they never get here.
   { permission: "sandbox.files", requires: "bot.configure", on: "agent", reason: "not_bot_configurer" },
@@ -459,14 +571,34 @@ export const PREREQUISITES: readonly Prerequisite[] = [
   },
 ];
 
+// Keep the dependency list ordered without scanning session-only edges on every unrelated action.
+const requirements = new Map<Permission, Prerequisite[]>();
+for (const pre of PREREQUISITES) {
+  const existing = requirements.get(pre.permission);
+  if (existing) existing.push(pre);
+  else requirements.set(pre.permission, [pre]);
+}
+
 /** The first prerequisite of `permission` that `held` does not satisfy on `r`, or null. */
 export function unmetPrerequisite(
   permission: Permission,
   r: ResourceFacts,
   held: ReadonlySet<Permission>,
 ): Denial | null {
-  for (const pre of PREREQUISITES) {
-    if (pre.permission !== permission || pre.on !== r.type) continue;
+  // A template also gates the existing controls on read. Unassigned sessions keep their legacy decisions.
+  if (
+    r.type === "work_session" &&
+    r.sessionTemplate !== undefined &&
+    permission.startsWith("work_session.") &&
+    permission !== G.VIEW &&
+    permission !== "work_session.create" &&
+    !held.has(G.VIEW)
+  )
+    return { layer: "resource", reason: "not_session_viewer" };
+  const parents = requirements.get(permission);
+  if (!parents) return null;
+  for (const pre of parents) {
+    if (pre.on !== r.type) continue;
     if (!held.has(pre.requires)) return { layer: "resource", reason: pre.reason };
   }
   return null;
@@ -672,11 +804,16 @@ export function deviceResource(
  */
 export function workSessionResource(
   s: {
-    createdBy: string;
+    createdBy: string | null;
+    sessionMissing?: boolean;
     deviceOwnerUserId: string | null;
     deviceRevoked: boolean;
     access: readonly string[];
     unitPath: readonly string[];
+    sessionTemplate?: WorkSessionTemplate;
+    sessionId?: string;
+    fileId?: string;
+    sessionFile?: ResourceFacts["sessionFile"];
     tool?: string | null;
   },
   principalUserId: string | null,
@@ -694,10 +831,31 @@ export function workSessionResource(
     ],
     [
       ...when(s.deviceRevoked, "device_revoked" as const),
+      ...when(s.sessionMissing === true || s.access.includes("launch_blocked"), "session_missing" as const),
       ...when(me && s.access.includes("creator_left"), "creator_left" as const),
+      ...when(s.access.includes("mcp_blocked"), "mcp_blocked" as const),
     ],
     s.unitPath,
   );
+  if (s.access.includes("launch_bound")) {
+    const ceiling = new Set(s.access.filter((item) => item.startsWith("work_session.")));
+    // Review snapshots contain Work Session grains. The creator's lifecycle actions
+    // are independent, and still require the current owner relation and ordinary rules.
+    if (s.access.includes("launch_owner") && r.relations.has("creator")) {
+      for (const action of [
+        "work_session.archive",
+        "work_session.configure",
+        "work_session.interrupt",
+        "work_session.visibility",
+      ])
+        ceiling.add(action);
+    }
+    r.sessionSourcePermissions = ceiling;
+  }
+  if (s.sessionTemplate !== undefined) r.sessionTemplate = WorkSessionTemplate.parse(s.sessionTemplate);
+  if (s.sessionId !== undefined) r.sessionId = s.sessionId;
+  if (s.fileId !== undefined) r.fileId = s.fileId;
+  if (s.sessionFile !== undefined) r.sessionFile = Object.freeze({ ...s.sessionFile });
   return s.tool ? { ...r, tool: s.tool } : r;
 }
 
@@ -866,4 +1024,22 @@ export function audienceCovers(f: AudienceCoverFacts): boolean {
   if (!f.workspace || !f.readers || f.workspace.length === 0) return false;
   const readers = f.readers;
   return f.workspace.every((id) => readers.has(id));
+}
+
+/** ADR-0072. Sharing a device never creates a folder relation. */
+export function localFolderResource(input: {
+  owner: boolean;
+  granted: boolean;
+  revoked: boolean;
+  unitPath?: readonly string[];
+}): ResourceFacts {
+  return {
+    ...facts(
+      "local_folder",
+      [...when(input.owner, "owner" as const), ...when(input.granted, "folder_grantee" as const)],
+      when(input.revoked, "revoked" as const),
+      input.unitPath,
+    ),
+    tool: "ocw_local_folder",
+  };
 }

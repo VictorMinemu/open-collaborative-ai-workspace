@@ -22,9 +22,10 @@ export const ARCHIVE_COPY = {
   done: "Session archived",
 } as const;
 
-export type SessionAction = "rename" | "assign" | "settle" | "unsettle" | "archive";
+export type SessionAction = "ask" | "rename" | "assign" | "settle" | "unsettle" | "archive";
 
 export interface SessionMenu {
+  ask?: boolean;
   rename: boolean;
   /** Assign to me, its one-line reason, or nothing (07.13.1.1, D-04). */
   assign: AssignMenuState;
@@ -99,6 +100,7 @@ export type MenuEntry =
 /** The items' testids (e2e and unit tests find the items by these). */
 export const SESSION_MENU_TEST_IDS: Record<SessionAction, string> = {
   rename: "session-rename",
+  ask: "session-ask-my-agent",
   assign: "session-assign",
   settle: "session-settle",
   unsettle: "session-unsettle",
@@ -121,6 +123,7 @@ const item = (action: SessionAction, label: string): MenuEntry => ({
 export function menuEntries(menu: SessionMenu, opts: { leading?: boolean } = {}): MenuEntry[] {
   const out: MenuEntry[] = [];
   if (menu.rename) out.push(item("rename", RENAME_COPY.menuItem));
+  if (menu.ask) out.push(item("ask", "Ask my agent about this"));
   if (menu.assign.kind === "item") out.push(item("assign", ASSIGN_DIALOG_COPY.menuItem));
   else if (menu.assign.kind === "reason")
     out.push({ kind: "reason", text: menu.assign.text, testId: "session-assign-reason" });

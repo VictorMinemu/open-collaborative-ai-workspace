@@ -14,6 +14,7 @@ import { type FileLocator, locatorKey } from "@/lib/file-refs";
 import { useFileSource } from "@/lib/file-sources";
 import { type FileViewerRequest, useFileViewerRequest } from "@/lib/file-viewer-request";
 import { useSavedQuota } from "@/lib/files-queries";
+import { useOfferFile } from "@/lib/use-open-context";
 import { AskAboutFile } from "./ask-about-file";
 import { FileActionMenu } from "./file-action-menu";
 import { FileViewerDialog } from "./file-viewer-dialog";
@@ -82,6 +83,7 @@ function HostedFile({
     resolving ? null : locator,
     opener.attachment ? { attachment: opener.attachment } : undefined,
   );
+  useOfferFile(source?.item ?? null, "dialog");
   const failed = !resolving && (status === "unavailable" || status === "error");
 
   // A file the viewer can't open (gone, never theirs) or that failed to load: say so once and drop the request.

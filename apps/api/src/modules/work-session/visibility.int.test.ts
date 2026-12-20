@@ -9,6 +9,7 @@ import { eventually, FakeDevice } from "../../testing-device";
 import {
   CLAUDE_CATALOG,
   createTeamProject,
+  grantWorkHost,
   invite,
   linkRepo,
   pairDevice,
@@ -417,6 +418,12 @@ describe("the panel, who may change it, search and drafts (D-04, D-11, D-12, D-1
     });
     await shareDevice(ana, deviceId, gusId, "acceptEdits");
     await shareDevice(ana, deviceId, kimId, "acceptEdits");
+    await grantWorkHost(stack, ana, {
+      deviceId,
+      projectId: repo["portal-web"]!,
+      runtime: "claude-code",
+      maxMode: "default",
+    });
 
     s1 = await startSession(gus, device, repo["portal-web"]!, { title: "Portal search" });
     notesSession = await startSession(ana, device, repo.notes!, { title: "Notes" });
@@ -503,6 +510,68 @@ describe("the panel, who may change it, search and drafts (D-04, D-11, D-12, D-1
     expect((await view(admin, s1)).viewerCan).toEqual({ change: true });
     // The device owner always sees it but does not choose its audience.
     expect((await view(ana, s1)).viewerCan).toEqual({ change: false });
+  });
+
+  it("validates selected people as a lead or admin without replacing the session creator", async () => {
+    const path = `/api/v1/work-sessions/${s1}`;
+    const audit = () => audits("work_session.visibility_changed", s1);
+    const before = await audit();
+    const totals = async () =>
+      (
+        await su.query(
+          "select (select count(*) from app.work_sessions) as sessions, (select count(*) from app.conversations) as conversations",
+        )
+      ).rows[0];
+    const initial = await totals();
+    try {
+      const update = await setAudience(lea, s1, { kind: "people", userIds: [leaId, piaId] });
+      expect(update.visibility.people.map((person) => person.userId).sort()).toEqual([leaId, piaId].sort());
+      expect((await ok(gus.request("GET", path))).session.createdBy).toBe(gusId);
+      expect((await leo.request("GET", path)).status).toBe(404);
+      // Administration permits editing, but does not qualify the editor as a selected project member.
+      const outsider = await fails(put(admin, s1, { kind: "people", userIds: [adminId, eveId] }), 422);
+      expect(outsider).toMatchObject({
+        code: "audience_outside_project",
+        details: { ids: [adminId, eveId] },
+      });
+      expect(await audit()).toHaveLength(before.length + 1);
+      const replaced = await setAudience(admin, s1, { kind: "people", userIds: [leoId] });
+      expect(replaced.visibility.people.map((person) => person.userId)).toEqual([leoId]);
+      expect((await ok(leo.request("GET", path))).session.createdBy).toBe(gusId);
+      expect((await pia.request("GET", path)).status).toBe(404);
+      expect((await audit()).slice(before.length).map((a) => a.user_id)).toEqual([leaId, adminId]);
+      expect(await totals()).toEqual(initial);
+    } finally {
+      await setAudience(gus, s1, { kind: "project" });
+    }
+  });
+
+  it("offers only actual device users to a personal session editor", async () => {
+    const path = `/api/v1/work-sessions/${notesSession}/visibility/people`;
+    const prior = await ok(ana.request("GET", path));
+    const editor = await ok(admin.request("GET", path));
+    expect(editor.people).toEqual(prior.people);
+    expect(names(editor.people)).toEqual(["Gus Garcia", "Kim Kowalski"]);
+    expect(await fails(put(admin, notesSession, { kind: "people", userIds: [adminId] }), 422)).toMatchObject({
+      code: "audience_outside_project",
+      details: { ids: [adminId] },
+    });
+    try {
+      const updated = await setAudience(admin, notesSession, { kind: "people", userIds: [kimId] });
+      expect(updated.visibility.people.map((person) => person.userId)).toEqual([kimId]);
+    } finally {
+      await setAudience(ana, notesSession, { kind: "project" });
+    }
+
+    // A separate device grant makes the editor selectable until it is withdrawn.
+    await shareDevice(ana, deviceId, adminId);
+    try {
+      const granted = await ok(admin.request("GET", path));
+      expect(granted.people.map((p: Json) => p.userId).sort()).toEqual([adminId, gusId, kimId].sort());
+    } finally {
+      await ok(ana.request("DELETE", `/api/v1/devices/${deviceId}/grants/user/${adminId}`));
+    }
+    expect((await ok(admin.request("GET", path))).people).toEqual(prior.people);
   });
 
   it("refuses entries outside the project with their ids only, org B's ids included (never a 500)", async () => {
@@ -660,7 +729,20 @@ describe("the panel, who may change it, search and drafts (D-04, D-11, D-12, D-1
   it("org B reaches none of it: every visibility and audience route answers 404 and changes nothing", async () => {
     const S = `/api/v1/work-sessions/${s1}/visibility`;
     const P = `/api/v1/projects/${repo["portal-web"]}/audience`;
+    const connector = await ok(
+      admin.request("POST", "/api/v1/mcp-servers", {
+        name: "Visibility test",
+        url: "https://mcp.example.com/mcp",
+        transport: "streamable-http",
+        authMode: "per_member_secret",
+        memberHeaderName: "Authorization",
+      }),
+    );
+    const audience = encodeURIComponent(JSON.stringify({ kind: "everyone" }));
+    const impact = `/api/v1/mcp-servers/${connector.id}/audience/impact?audience=${audience}`;
+    expect(await ok(admin.request("GET", impact))).toEqual({ losing: 0 });
     const cases: Record<string, () => Promise<unknown>> = {
+      "GET /api/v1/mcp-servers/:id/audience/impact": () => fails(eve.request("GET", impact), 404),
       "GET /api/v1/work-sessions/:id/visibility": () => fails(eve.request("GET", S), 404),
       "PUT /api/v1/work-sessions/:id/visibility": () => fails(eve.request("PUT", S, { kind: "owner" }), 404),
       "GET /api/v1/work-sessions/:id/visibility/people": () => fails(eve.request("GET", `${S}/people`), 404),

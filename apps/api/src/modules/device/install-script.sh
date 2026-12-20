@@ -170,6 +170,88 @@ main() {
     die "checksum mismatch: expected $OCW_SHA256, got $actual. Nothing was installed; download the script again from your workspace."
   fi
 
+  # checkout-start
+  # Only a digest-bound package can supply the guard. Never execute it as a probe.
+  checkout_native() {
+    "$node_bin" - "$ocw_home" "$1" "$2" "$OCW_SHA256" @CHECKOUT_SIZE@ @CHECKOUT_HELPERS@ @CHECKOUT_SOURCE@ @CHECKOUT_LOCK_SHA@ <<'OCW_CHECKOUT' 2>"$tmp/checkout.log"
+const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
+const [home, dir, action, digest, size, expected, source, lock] = process.argv.slice(2);
+const hash = b => crypto.createHash("sha256").update(b).digest("hex");
+const must = ok => { if (!ok) process.exit(1); };
+const owned = st => st.uid === process.getuid() && !(st.mode & 0o7022);
+const same = (a,b) => a.dev===b.dev && a.ino===b.ino && a.mode===b.mode && a.uid===b.uid &&
+  (a.isDirectory() || a.nlink===b.nlink);
+const versions = path.join(home,"runtime","versions"), target = path.join(versions,digest.slice(0,12));
+for (const p of [home,path.dirname(versions),versions,target]) {
+  const st = fs.lstatSync(p,{throwIfNoEntry:false});
+  must(!st || (st.isDirectory() && owned(st)));
+}
+const base = fs.lstatSync(dir);
+must(base.isDirectory() && owned(base) && (base.mode&0o7777)===0o700);
+if (action!=="inspect") must(dir===target);
+const check = () => must(same(base,fs.lstatSync(dir)));
+function read(name, maximum, mode) {
+  check();
+  const file = path.join(dir,name), st = fs.lstatSync(file);
+  must(st.isFile() && owned(st) && st.nlink===1 && st.size>0 && st.size<=maximum);
+  if (mode) must((st.mode&0o7777)===mode);
+  const fd = fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+  try {
+    must(same(st,fs.fstatSync(fd)));
+    const b = fs.readFileSync(fd);
+    must(b.length===st.size && same(st,fs.lstatSync(file)));
+    return b;
+  } finally { fs.closeSync(fd); }
+}
+const bundle = read("ocw-runtime.mjs",Number(size));
+must(bundle.length===Number(size) && hash(bundle)===digest);
+const prefix = "// OCW_CHECKOUT_HELPERS_V1 ", limit=6*1024*1024;
+const first=bundle.indexOf(10), second=bundle.indexOf(10,first+1);
+const start=bundle.indexOf("\n"+prefix), end=bundle.indexOf(10,start+1);
+must(first>0 && first<=4096 && second>first && second<=8192 && start>second &&
+     bundle.indexOf(10,second+1)===start && start-second<=limit && end>start && end-start<=limit &&
+     bundle.subarray(second+1,second+40).toString().startsWith("// OCW_FOLDER_HELPERS_V1 ") &&
+     bundle.indexOf("\n"+prefix,start+1)===-1);
+const value=JSON.parse(bundle.toString("utf8",start+1+prefix.length,end));
+const keys=(obj,fields)=>Object.keys(obj).sort().join(",")===fields;
+const strict=bundle.subarray(0,first).includes("OCW_CHECKOUT_REQUIRED_V1");
+const rows=value.artifacts;
+must(keys(value,"artifacts,license,purpose,source,sourceSha256") && value.license==="AGPL-3.0-only" &&
+     JSON.stringify(value.source)===source && /^[0-9a-f]{64}$/.test(value.sourceSha256));
+must(Array.isArray(rows) && (strict ? value.purpose==="service" && rows.length===4 : value.purpose==="local" && rows.length===1));
+must(JSON.stringify(rows.map(row=>row.metadata))===expected);
+let selected;
+for (const row of rows) {
+  must(keys(row,"bytes,metadata") && typeof row.bytes==="string" && row.bytes.length<=1398104);
+  const m=row.metadata, raw=Buffer.from(row.bytes,"base64"), arm=m.arch==="arm64";
+  must(raw.length===m.bytes && raw.toString("base64")===row.bytes && hash(raw)===m.sha256);
+  must(raw.includes("OCW_CHECKOUT_V1:"+m.platform+":"+m.arch+":"+value.sourceSha256));
+  if (m.platform==="darwin") {
+    must(raw.readUInt32LE(0)===0xfeedfacf && raw.readUInt32LE(4)===(arm?0x0100000c:0x01000007) && raw.readUInt32LE(12)===2);
+  } else {
+    must(m.platform==="linux" && raw.subarray(0,6).equals(Buffer.from([127,69,76,70,2,1])) &&
+      [2,3].includes(raw.readUInt16LE(16)) && raw.readUInt16LE(18)===(arm?183:62));
+  }
+  if(m.platform===process.platform && m.arch===process.arch) {
+    must(!selected);
+    selected={raw,m};
+  }
+}
+must(selected);
+if(action==="inspect") process.exit(0);
+must(hash(read("npm-shrinkwrap.json",16*1024*1024))===lock);
+if(action==="fresh"){
+  check();
+  const fd=fs.openSync(path.join(dir,"ocw-checkout"),
+    fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_WRONLY|fs.constants.O_NOFOLLOW,0o500);
+  try { fs.writeFileSync(fd,selected.raw); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+must(hash(read("ocw-checkout",selected.m.bytes,0o500))===selected.m.sha256);
+check();
+OCW_CHECKOUT
+  }
+  checkout_native "$tmp" inspect || die "the checkout package is invalid or unavailable for this target"
+  # checkout-end
   # 4. Install into versions/<sha12> with the SDK beside the bundle (reused when that version is already complete).
   had_install=false
   if [ -f "$runtime_dir/install.json" ]; then had_install=true; fi
@@ -185,9 +267,20 @@ main() {
     [ "$(sha256_of "$version_dir/$OCW_BUNDLE_FILE")" = "$OCW_SHA256" ]; then
     say "ocw-runtime $OCW_VERSION is already installed; reusing it"
   else
+    # native-start
+    [ "$previous" != "$OCW_SHA12" ] || die "the active runtime is incomplete; retain it for recovery"
+    # native-end
+    # checkout-start
+    # Never replace an existing version. The private directory is unpublished until preflight succeeds.
+    [ "$previous" != "$OCW_SHA12" ] || die "the active checkout is incomplete"
+    mkdir "$version_dir" || die "the checkout staging directory is already in use"
+    building=$version_dir
+    # checkout-end
+    # previous-start
     rm -rf "$version_dir"
     building=$version_dir
     mkdir "$version_dir"
+    # previous-end
     mv "$tmp/$OCW_BUNDLE_FILE" "$version_dir/$OCW_BUNDLE_FILE"
     write_npm_files "$version_dir"
     say "Installing $OCW_SDK_PACKAGE and its dependencies with npm ci (exact versions from the lockfile)"
@@ -196,11 +289,46 @@ main() {
       die "npm could not install $OCW_SDK_PACKAGE beside the runtime (output above)"
     fi
   fi
+  # native-start
+  OCW_FOLDER_HELPERS=@FOLDER_HELPERS@
+  # The verified bundle carries the exact bytes. No native download or PATH lookup.
+  if [ "$OCW_FOLDER_HELPERS" != null ]; then
+    "$node_bin" -e '
+const fs=require("node:fs"), crypto=require("node:crypto");
+const [dir,file,expected,fresh,digest]=process.argv.slice(1);
+const hash=b=>crypto.createHash("sha256").update(b).digest("hex");
+const bundle=fs.readFileSync(dir+"/"+file);
+if (hash(bundle)!==digest) process.exit(1);
+const prefix="// OCW_FOLDER_HELPERS_V1 ";
+const line=bundle.toString("utf8").split("\n",3)[2];
+if(!line.startsWith(prefix))process.exit(1);
+const entries=JSON.parse(line.slice(prefix.length));
+if(JSON.stringify(entries.map(e=>e.metadata))!==expected)process.exit(1);
+const match=entries.find(e=>e.metadata.platform===process.platform&&e.metadata.arch===process.arch);
+if(match){
+ const bytes=Buffer.from(match.bytes,"base64"), path=dir+"/ocw-folders";
+ if(match.metadata.protocol!==1||hash(bytes)!==match.metadata.sha256)process.exit(1);
+ if(fresh)fs.writeFileSync(path,bytes,{flag:"wx",mode:0o555});
+ const st=fs.lstatSync(path);
+ if(!st.isFile()||st.nlink!==1||st.mode&0o7222||!(st.mode&0o100)||hash(fs.readFileSync(path))!==match.metadata.sha256)process.exit(1);
+}
+' "$version_dir" "$OCW_BUNDLE_FILE" "$OCW_FOLDER_HELPERS" "$building" "$OCW_SHA256" 2>"$tmp/native.log" ||
+      die "the native companion does not match the runtime"
+  fi
+  # native-end
+  # checkout-start
+  phase=reuse
+  if [ -n "$building" ]; then phase=fresh; fi
+  checkout_native "$version_dir" "$phase" || die "the checkout companion does not match the runtime"
+  # checkout-end
   got=$("$node_bin" "$version_dir/$OCW_BUNDLE_FILE" version 2>"$tmp/version.log") || {
     cat "$tmp/version.log" >&2
     die "the installed runtime does not start (output above)"
   }
   [ "$got" = "$OCW_VERSION" ] || die "the installed runtime reports version $got, expected $OCW_VERSION"
+  # checkout-start
+  checkout_native "$version_dir" reuse || die "the checkout companion changed during preflight"
+  # checkout-end
   building=
 
   # 5. Switch current, record the install, write the launcher, keep this version and the previous one.

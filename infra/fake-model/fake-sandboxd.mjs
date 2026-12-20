@@ -92,6 +92,7 @@ const RUN_OPS = new Set([
   "contextWait",
   "contextHold",
   "contextTakeover",
+  "contextPrivate",
   "contextResize",
   "contextInput",
   // Package runs start review and installer containers (sandboxd's POLICY_GATE "run", 07.8-17).
@@ -100,7 +101,7 @@ const RUN_OPS = new Set([
   "packageRemove",
 ]);
 /** Ops that change the workspace (sandboxd's `policy` gate): no policy → policy_missing. */
-const QUOTA_OPS = new Set(["filesWrite", "filesUpload", "filesImport", "filesMove"]);
+const QUOTA_OPS = new Set(["filesWrite", "filesUpload", "filesImport", "filesMove", "snapRestore"]);
 
 /** Route path → op name (the counters' keys). */
 const OPS = {
@@ -125,6 +126,12 @@ const OPS = {
   "POST /v1/files/import": "filesImport",
   "POST /v1/files/sha": "filesSha",
   "POST /v1/files/move": "filesMove",
+  "POST /v1/convert": "convert",
+  "POST /v1/files/chunk": "filesChunk",
+  "POST /v1/snap/turns": "snapTurns",
+  "POST /v1/snap/changes": "snapChanges",
+  "POST /v1/snap/read": "snapRead",
+  "POST /v1/snap/restore": "snapRestore",
   "GET /v1/events": "events",
   "POST /v1/browsers/ensure": "browserEnsure",
   "POST /v1/browsers/contexts/open": "contextOpen",
@@ -138,6 +145,7 @@ const OPS = {
   "POST /v1/browsers/contexts/hold": "contextHold",
   "POST /v1/browsers/contexts/lock": "contextLock",
   "POST /v1/browsers/contexts/takeover": "contextTakeover",
+  "POST /v1/browsers/contexts/private": "contextPrivate",
   "POST /v1/browsers/contexts/resize": "contextResize",
   "GET /v1/browsers/contexts/frames": "contextFrames",
   "POST /v1/browsers/contexts/input": "contextInput",
@@ -356,11 +364,14 @@ export function createFakeSandboxd(opts = {}) {
   let failLockNext = false;
   /** 07.25-04: the bot's sbx runs an image whose helper lacks `sha`, `mv` and `overwrite-if` (`/__control/files/old-helper`). */
   let oldHelper = false;
+  let convertRefusal = null;
   /**
    * op → { ms, after }: the next call of that context op waits this long before it runs, or (after) between running and
    * answering (`/__control/browser/delay`).
    */
   let delayNext = new Map();
+  // One scoped response can wait for an assertion on the real API's in-flight activity. No tool input is kept.
+  let activityHold = null;
   /** 07.8-28: text every signed-in page shows (`/__control/browser/site-data {text}`), null for none. */
   let siteData = null;
   /** `${source}/${name}@${version}` → the registry controls of that release. */
@@ -388,6 +399,7 @@ export function createFakeSandboxd(opts = {}) {
         startedAt: null,
         lastActiveAt: null,
         files: new Map(),
+        snapshots: new Map(),
         dirs: new Set(),
       };
       sandboxes.set(keyOf(target), box);
@@ -762,7 +774,9 @@ export function createFakeSandboxd(opts = {}) {
   async function frames(req, res, url) {
     const q = Object.fromEntries(url.searchParams);
     const ctx = contextOf({ target: { orgId: q.orgId, agentId: q.agentId }, contextId: q.contextId });
+    if (ctx.privateGeneration) throw invalid("private");
     const fixtures = await frameFixtures();
+    if (ctx.privateGeneration) throw invalid("private");
     res.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-store" });
     const control = (msg) => res.write(encodeFrame(1, Buffer.from(JSON.stringify(msg), "utf8")));
     control({ kind: "size", width: ctx.viewport.width, height: ctx.viewport.height });
@@ -777,7 +791,7 @@ export function createFakeSandboxd(opts = {}) {
     let ended = false;
     const timer = setInterval(() => {
       // Drop-on-slow, like the real screencast: skip a frame while the socket is still busy.
-      if (!res.writableNeedDrain) res.write(encodeFrame(0, fixture()));
+      if (!ctx.privateGeneration && !res.writableNeedDrain) res.write(encodeFrame(0, fixture()));
     }, FRAME_INTERVAL_MS);
     const end = () => {
       if (ended) return;
@@ -1037,7 +1051,107 @@ export function createFakeSandboxd(opts = {}) {
     return { removed };
   }
 
+  function keepForTurn(op, body) {
+    const box = boxOf(targetOf(body), { create: true });
+    const record = box.snapshots.get(body.turnId) ?? {
+      eventId: body.turnId,
+      createdAt: now(),
+      initial: new Map(),
+      scan: false,
+    };
+    box.snapshots.set(body.turnId, record);
+    if (box.snapshots.size > 30) box.snapshots.delete(box.snapshots.keys().next().value);
+    record.changes = null;
+    if (record.scan) return;
+    function keep(path) {
+      if (!record.initial.has(path)) record.initial.set(path, box.files.get(path));
+    }
+    if (op === "exec") {
+      record.scan = true;
+      for (const path of box.files.keys()) keep(path);
+    } else
+      for (const path of op === "filesMove" ? [body.from, body.to] : [body.path]) {
+        keep(path);
+        for (const name of box.files.keys()) if (name.startsWith(path + "/")) keep(name);
+      }
+  }
+  function changesIn(box, record) {
+    if (record.changes) return record.changes;
+    const paths = new Set([...record.initial.keys(), ...(record.scan ? box.files.keys() : [])]);
+    const changes = [];
+    for (const path of paths) {
+      const prev = record.initial.get(path)?.bytes;
+      const next = box.files.get(path)?.bytes;
+      if ((prev?.equals(next ?? Buffer.alloc(0)) && next) || (!prev && !next)) continue;
+      changes.push({
+        path,
+        kind: !prev ? "added" : !next ? "deleted" : "modified",
+        hasCopy: !!prev && prev.length <= 1024 * 1024,
+        before: prev?.length,
+        after: next?.length,
+        sha256: next ? sha256Of(next) : null,
+      });
+    }
+    record.changes = changes;
+    return changes;
+  }
+  function snapshots(op, body) {
+    if (oldHelper) throw updatePending();
+    const box = boxOf(targetOf(body));
+    if (op === "snapTurns") {
+      const turns = [];
+      for (const record of [...(box?.snapshots.values() ?? [])].reverse()) {
+        const changes = changesIn(box, record);
+        if (changes.length && (!body.path || changes.some((c) => c.path === body.path)))
+          turns.push({
+            eventId: record.eventId,
+            createdAt: record.createdAt,
+            count: changes.length,
+            change: body.path ? changes.find((c) => c.path === body.path) : undefined,
+          });
+      }
+      return { turns };
+    }
+    const record = box?.snapshots.get(body.turnId);
+    if (!record) {
+      if (op === "snapChanges") return { expired: true, changes: [] };
+      throw new OpError(404, "turn_not_found", "the turn expired");
+    }
+    const changes = changesIn(box, record);
+    if (op === "snapChanges") return { expired: false, changes };
+    const prior = (path) => {
+      if (!changes.some((c) => c.path === path && c.hasCopy))
+        throw new OpError(409, "no_copy", "no prior copy");
+      return record.initial.get(path).bytes;
+    };
+    if (op === "snapRead") return { data: prior(body.path).toString("base64") };
+    const writes = body.paths.map((path) => {
+      const current = box.files.get(path);
+      if (body.ifSha[path] !== (current ? sha256Of(current.bytes) : null))
+        throw new OpError(409, "changed_since", "the file changed");
+      return changes.some((c) => c.path === path && c.kind === "added")
+        ? () => box.files.delete(path)
+        : (
+            (bytes) => () =>
+              writeFile(box, path, bytes, "overwrite")
+          )(prior(path));
+    });
+    for (const write of writes) write();
+    return { restored: writes.length };
+  }
   async function dispatch(op, body, url) {
+    if (
+      body?.turnId &&
+      ["filesWrite", "filesMove", "filesUpload", "filesImport", "filesDelete", "exec"].includes(op)
+    )
+      keepForTurn(op, body);
+    if (["snapTurns", "snapChanges", "snapRead", "snapRestore"].includes(op)) return snapshots(op, body);
+    if (
+      body?.contextId &&
+      contexts.get(body.contextId)?.privateGeneration &&
+      !["contextPrivate", "contextClose"].includes(op)
+    )
+      throw invalid("private");
     switch (op) {
       case "info":
         return {
@@ -1195,6 +1309,25 @@ export function createFakeSandboxd(opts = {}) {
         }
         const size = writeFile(box, path, bytes, body.mode ?? "overwrite");
         return { path, size };
+      }
+      case "convert": {
+        if (oldHelper) throw updatePending();
+        if (convertRefusal === "unavailable")
+          throw new OpError(503, "service_unavailable", "the service is down");
+        if (convertRefusal) return { ok: false, code: convertRefusal };
+        const name = body.format === "pdf" ? "report.pdf" : "report.xlsx";
+        const bytes = await readFile(new URL("../" + name, FRAMES_DIR));
+        return { ok: true, bytes: bytes.toString("base64") };
+      }
+      case "filesChunk": {
+        if (oldHelper) throw updatePending();
+        const path = pathOf(body.path, { file: true });
+        const file = boxOf(targetOf(body))?.files.get(path);
+        if (!file) throw new OpError(404, "not_found", "no such file");
+        return {
+          size: file.bytes.length,
+          data: file.bytes.subarray(body.offset, body.offset + body.length).toString("base64"),
+        };
       }
       case "filesSha": {
         const box = boxOf(targetOf(body));
@@ -1407,6 +1540,31 @@ export function createFakeSandboxd(opts = {}) {
         ctx.memberId = body.memberId;
         return { locked: true };
       }
+      case "contextPrivate": {
+        const ctx = contextOf(body);
+        if (
+          !ctx.takeover ||
+          ctx.host !== "signin.ocw.test" ||
+          body.origin !== "https://signin.ocw.test" ||
+          body.serviceId !== "ocw-signin-fixture" ||
+          body.serviceRevision !== 1 ||
+          !UUID.test(body.generation) ||
+          Date.parse(body.expiresAt) <= Date.now()
+        )
+          throw invalid("private");
+        const generation = body.generation;
+        if (body.intent === "suspend") {
+          if (ctx.privateGeneration) throw invalid("private");
+          ctx.privateGeneration = generation;
+          for (const end of [...ctx.subscribers]) end();
+          return { generation, status: "suppressed" };
+        }
+        if (ctx.privateGeneration !== generation) throw invalid("private");
+        if (body.intent === "hand_back") return { generation, status: "ready" };
+        if (body.intent === "keep") return { generation, status: "suppressed" };
+        if (!["sign_in", "mail", "factor"].includes(body.intent)) throw invalid("private");
+        return { generation, status: "confirmed" };
+      }
       case "contextTakeover": {
         const ctx = contextOf(body);
         ctx.takeover = body.active === true;
@@ -1508,6 +1666,13 @@ export function createFakeSandboxd(opts = {}) {
       }
       case "POST /__control/files/seed":
         return send(res, 200, api.seedFiles(await readJson(req)));
+      case "POST /__control/convert": {
+        const { code } = await readJson(req);
+        if (![null, "busy", "timeout", "unavailable", "failed", "update_pending"].includes(code))
+          return send(res, 400, { error: "code" });
+        convertRefusal = code;
+        return send(res, 200, { ok: true });
+      }
       case "POST /__control/files/old-helper": {
         const body = await readJson(req);
         if (!isObject(body) || typeof body.old !== "boolean") return send(res, 400, { error: "old" });
@@ -1548,6 +1713,42 @@ export function createFakeSandboxd(opts = {}) {
       case "POST /__control/browser/fail-lock":
         failLockNext = true;
         return send(res, 200, { ok: true });
+      case "POST /__control/activity": {
+        const body = await readJson(req);
+        const { operation, action, target } = body ?? {};
+        if (
+          !["filesWrite", "exec"].includes(operation) ||
+          typeof target?.agentId !== "string" ||
+          !UUID.test(target.agentId) ||
+          typeof target?.orgId !== "string" ||
+          !UUID.test(target.orgId)
+        ) {
+          return send(res, 400, { error: "activity" });
+        }
+        const key = keyOf(target) + "/" + operation;
+        if (action === "arm" && !activityHold) {
+          const { promise, resolve } = Promise.withResolvers();
+          const timer = setTimeout(() => activityHold?.release(), 10_000);
+          timer.unref();
+          activityHold = {
+            key,
+            held: false,
+            promise,
+            release() {
+              clearTimeout(timer);
+              activityHold = null;
+              resolve();
+            },
+          };
+          return send(res, 200, { held: false });
+        }
+        if (activityHold?.key !== key || (action !== "release" && action !== "status")) {
+          return send(res, 409, { error: "activity" });
+        }
+        const held = activityHold.held;
+        if (action === "release") activityHold.release();
+        return send(res, 200, { held });
+      }
       case "POST /__control/browser/delay": {
         const body = await readJson(req);
         const op = typeof body?.op === "string" ? body.op : "";
@@ -1620,6 +1821,15 @@ export function createFakeSandboxd(opts = {}) {
       if (delay !== undefined) delayNext.delete(op);
       if (delay && !delay.after) await new Promise((resolve) => setTimeout(resolve, delay.ms));
       const result = await dispatch(op, body, url);
+      if (
+        activityHold &&
+        !activityHold.held &&
+        body?.target &&
+        activityHold.key === keyOf(body.target) + "/" + op
+      ) {
+        activityHold.held = true;
+        await activityHold.promise;
+      }
       if (delay?.after) await new Promise((resolve) => setTimeout(resolve, delay.ms));
       return send(res, 200, result);
     } catch (err) {
@@ -1679,6 +1889,8 @@ export function createFakeSandboxd(opts = {}) {
       leakNext = false;
       failLockNext = false;
       oldHelper = false;
+      convertRefusal = null;
+      activityHold?.release();
       delayNext = new Map();
       packageSpecs = new Map();
       installs = new Map();

@@ -19,6 +19,8 @@ const KIND_TEXT: Record<Exclude<AiUsageKind, "chat">, string> = {
   title: "Chat titles",
   digest: "Digest summaries",
   session_summary: "Session summaries",
+  memory_review: "Memory review",
+  skill_evaluation: "Skill evaluation",
 };
 
 /**

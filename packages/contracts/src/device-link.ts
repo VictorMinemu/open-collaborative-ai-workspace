@@ -12,7 +12,10 @@ import {
 import { LiveInputFrame } from "./browser";
 import { Id, IsoDateTime, RelativePath } from "./common";
 import { DeviceHostKind, RuntimeInfo } from "./device";
+import { DeviceProof, DeviceSocketChallenge } from "./device-pairing";
+import { FolderCapabilities, FolderCommand, FolderExecution } from "./folder-transfer";
 import { ModelProxyCredential } from "./model-proxy";
+import { OCW_MCP_PROTOCOL, OcwMcpCall, OcwMcpResponse, OcwMcpScope } from "./ocw-mcp";
 import {
   InstallMethod,
   RuntimeBuild,
@@ -27,7 +30,16 @@ import {
   RuntimeUpdateTrigger,
   RuntimeVersion,
 } from "./runtime-maintenance";
-import { PermissionMode, RuntimeId, SessionEvent } from "./session-events";
+import { RuntimeUsageCapability, RuntimeUsageGrant, RuntimeUsageReceipt } from "./runtime-usage";
+import { redactSecrets } from "./sensitive-data";
+import {
+  AssistantResend,
+  AssistantSegment,
+  CheckoutGeneration,
+  PermissionMode,
+  RuntimeId,
+  SessionEvent,
+} from "./session-events";
 import { ContextWindow, EffortLevel, RuntimeCatalog, SessionSettingsPatch } from "./session-settings";
 import { TITLE_PROMPT_MAX_CHARS } from "./session-title";
 import { SkillName } from "./skills";
@@ -48,7 +60,13 @@ import {
   WorkProjectCreationError,
 } from "./work-projects";
 import { WORK_PROMPT_MAX_ATTACHMENTS } from "./work-prompt-files";
-import { BOT_FILE_LIMITS, WorkSessionFilePath } from "./work-session-files";
+import {
+  BOT_FILE_LIMITS,
+  canonicalFileName,
+  isWindowsReservedName,
+  WorkSessionFilePath,
+  workSessionFilePathRefusal,
+} from "./work-session-files";
 import {
   NamingRules,
   SessionRenameRefusal,
@@ -64,12 +82,116 @@ import { CloneHostEntry } from "./work-zone-policy";
  *
  * Delivery guarantees:
  * - server → device commands are persisted and redelivered (at-least-once) until acked; the daemon
- *   treats a repeated command id as done and acks it again.
+ *   joins a running command or returns its recorded outcome on redelivery.
  * - device → server events carry a per-session monotonic `localSeq`; the server ignores any event whose
  *   `localSeq` is not greater than the last one it stored for that session (offline-log replay dedupe).
  */
 
-export const DEVICE_LINK_PROTOCOL_VERSION = 1;
+export { DEVICE_LINK_PROTOCOL_VERSION } from "./device-pairing";
+
+/** The two pre-hello messages are deliberately outside the replayable application unions. */
+export const DEVICE_SOCKET_PROOF_TIMEOUT_MS = 10_000;
+export const DEVICE_SOCKET_PROOF_MAX_BYTES = 2048;
+export const SocketChallengeFrame = z.strictObject({
+  type: z.literal("socket.challenge"),
+  challenge: DeviceSocketChallenge,
+});
+export type SocketChallengeFrame = z.infer<typeof SocketChallengeFrame>;
+export const SocketProofFrame = z.strictObject({
+  type: z.literal("socket.proof"),
+  challengeId: DeviceSocketChallenge.shape.challengeId,
+  proof: DeviceProof,
+});
+export type SocketProofFrame = z.infer<typeof SocketProofFrame>;
+
+/** Both peers must opt in. The deadline bounds a single connection's inventory exchange. */
+export const DEVICE_RESUME_VERSION = 1;
+export const DEVICE_RESUME_TIMEOUT_MS = 10_000;
+export const DEVICE_RESUME_MAX_SESSIONS = 1000;
+/** One optional suspend per signed connection. Never wait indefinitely for the receipt. */
+export const DEVICE_PARK_VERSION = 1;
+export const DEVICE_PARK_TIMEOUT_MS = 3_000;
+export const DEVICE_EVENT_RECEIPTS_VERSION = 1;
+/** A separate offer echoed in welcome, valid for only the current socket. */
+export const DEVICE_CHECKOUT_VERSION = 1;
+
+/** Lookup and reference delivery are separate offers. Neither enables prompt uploads. */
+export const DEVICE_SESSION_FILES_VERSION = 1;
+export const DEVICE_SESSION_ARTIFACTS_VERSION = 1;
+export const DEVICE_PROMPT_FILE_REFS_VERSION = 1;
+export const SESSION_FILE_LOOKUP_LIMITS = {
+  maxFiles: 20,
+  maxBytes: 32_768,
+  maxPrefixChars: 256,
+  deadlineMs: 5_000,
+  selectionMs: 300_000,
+} as const;
+
+/** A label and a short-lived equality proof. No device metadata or file data crosses the link. */
+export const SessionFileSelection = z.strictObject({
+  path: WorkSessionFilePath.refine((path) => {
+    if (workSessionFilePathRefusal(path) || /\p{Cc}/u.test(path)) return false;
+    return path.split("/").every((segment) => {
+      const name = canonicalFileName(segment);
+      const stem = name.split(".", 1)[0]!.trimEnd();
+      return (
+        !name.startsWith(".") &&
+        !workSessionFilePathRefusal(name) &&
+        !isWindowsReservedName(stem) &&
+        !["conin$", "conout$", "clock$"].includes(stem)
+      );
+    });
+  }),
+  identity: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  expiresAt: z.iso.datetime().max(32),
+});
+export type SessionFileSelection = z.infer<typeof SessionFileSelection>;
+
+const fileCorrelation = {
+  requestId: z.uuid(),
+  sessionId: z.uuid(),
+  checkoutGeneration: CheckoutGeneration,
+  deadline: z.iso.datetime().max(32),
+};
+export const SessionFilesQueryFrame = z.strictObject({
+  type: z.literal("session.files.query"),
+  ...fileCorrelation,
+  query: z.discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.literal("search"),
+      // A partial final component may end in a dot or space. Directory components must be complete.
+      prefix: z
+        .string()
+        .max(SESSION_FILE_LOOKUP_LIMITS.maxPrefixChars)
+        .refine(
+          (prefix) =>
+            WorkSessionFilePath.safeParse(`${prefix}_`).success &&
+            !prefix.split("/").some((part) => part === "." || part === ".."),
+        ),
+    }),
+    z.strictObject({ kind: z.literal("validate"), selection: SessionFileSelection }),
+  ]),
+});
+export type SessionFilesQueryFrame = z.infer<typeof SessionFilesQueryFrame>;
+
+export const SessionFilesResultFrame = z
+  .strictObject({
+    type: z.literal("session.files.result"),
+    ...fileCorrelation,
+    result: z.discriminatedUnion("ok", [
+      z.strictObject({
+        ok: z.literal(true),
+        files: z.array(SessionFileSelection).max(SESSION_FILE_LOOKUP_LIMITS.maxFiles),
+        truncated: z.boolean(),
+      }),
+      z.strictObject({ ok: z.literal(false), reason: z.literal("unavailable") }),
+    ]),
+  })
+  .refine(
+    (frame) =>
+      new TextEncoder().encode(JSON.stringify(frame)).byteLength <= SESSION_FILE_LOOKUP_LIMITS.maxBytes,
+  );
+export type SessionFilesResultFrame = z.infer<typeof SessionFilesResultFrame>;
 
 /**
  * Phase 07.18 (PD-04): the account pool version a daemon announces in `hello.accountPool`. The API selects a pool
@@ -208,6 +330,8 @@ export const CommandKind = z.enum([
    * `SessionFileReadPayload`.
    */
   "session.file.read",
+  /** SessionArtifactPublishPayload, only on a signed link with a matching artifact offer. */
+  "session.artifact.publish",
   /**
    * 07.18 (D-02, PD-10): sign a ChatGPT account in on this device into a new Codex slot through Codex's own device-code
    * login; payload `AccountLoginPayload`. Progress arrives as `account.login` frames. An older daemon acks `invalid
@@ -223,9 +347,14 @@ export const CommandKind = z.enum([
    * frame`, read as `runtime_too_old`.
    */
   "project.create",
+  "scratch.create",
+  "scratch.convert",
+  "scratch.delete",
+  "folder.command",
 ]);
 export type CommandKind = z.infer<typeof CommandKind>;
 
+export const DIFF_FILE_LIMIT = 5000;
 export const DiffFileStatus = z.enum([
   "added",
   "modified",
@@ -237,7 +366,7 @@ export const DiffFileStatus = z.enum([
 ]);
 export type DiffFileStatus = z.infer<typeof DiffFileStatus>;
 
-export const DiffFile = z.object({
+const DiffWireFile = z.object({
   path: z.string().max(1024),
   status: DiffFileStatus,
   additions: z.number().int().nonnegative(),
@@ -245,6 +374,101 @@ export const DiffFile = z.object({
   /** Previous path of a rename. */
   oldPath: z.string().max(1024).optional(),
 });
+// Git -z keeps paths as data, including embedded separators, control bytes and
+// rename sources. Both names must be safe even when a patch will be omitted.
+export const DiffPath = RelativePath.refine(
+  (path) =>
+    !/[\\\p{Cc}\p{Cf}\p{Cs}\u2028\u2029\uFFFD]/u.test(path) &&
+    !/%[0-9a-f]{2}/i.test(path) &&
+    !/[\s"'=(:]\//.test(path) &&
+    path
+      .split("/")
+      .every(
+        (part) => part !== "" && part !== "." && !/^[A-Za-z]:/.test(part) && part.toLowerCase() !== ".git",
+      ) &&
+    redactSecrets(path) === path,
+);
+const validNames = (file: z.infer<typeof DiffWireFile>) =>
+  DiffPath.safeParse(file.path).success &&
+  (file.oldPath === undefined || DiffPath.safeParse(file.oldPath).success);
+export const DiffFile = DiffWireFile.refine(validNames);
+
+// Validate every pathname header independently, including those beyond a
+// later transport cut. A hunk's added and removed text is not a file name.
+function headerPath(value: string, prefix?: "a/" | "b/") {
+  let path = value;
+  if (path.startsWith('"')) {
+    if (path.length < 2 || !path.endsWith('"')) return false;
+    // core.quotePath writes octal UTF-8 bytes. Decode each run once, without
+    // replacing invalid sequences or accepting escaped ASCII separators.
+    try {
+      path = path.slice(1, -1).replace(/(?:\\[23][0-7]{2})+/g, (run) => {
+        const bytes = new Uint8Array(run.length / 4);
+        for (let i = 0; i < bytes.length; i++) bytes[i] = Number.parseInt(run.slice(i * 4 + 1, i * 4 + 4), 8);
+        return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+      });
+    } catch {
+      return false;
+    }
+  }
+  if (path.includes('"')) return false;
+  if (prefix) {
+    if (!path.startsWith(prefix)) return false;
+    path = path.slice(prefix.length);
+  }
+  return DiffPath.safeParse(path).success;
+}
+
+function patchPair(value: string, binary: boolean) {
+  const separator = binary ? " and " : " ";
+  const split = binary ? value.indexOf(separator) : value.search(/ "?b\//);
+  if (split < 0) return false;
+  const left = value.slice(0, split);
+  const right = value.slice(split + separator.length);
+  if (binary ? right.includes(separator) : / "?b\//.test(right)) return false;
+  return (
+    ((binary && left === "/dev/null") || headerPath(left, "a/")) &&
+    ((binary && right === "/dev/null") || headerPath(right, "b/"))
+  );
+}
+
+export function safeDiffHeaders(patch: string) {
+  for (const [line] of patch.matchAll(/[^\n]+/g)) {
+    if (
+      /^(?:(?:diff --(?:git|cc|combined)|(?:rename|copy) (?:from|to)|Binary files|Index:|\+\+\+|---)(?:[^\S ]|$))/.test(
+        line,
+      )
+    )
+      return false;
+    if (line.startsWith("diff --git ")) {
+      if (!patchPair(line.slice(11), false)) return false;
+    } else if (line.startsWith("diff --cc ") || line.startsWith("diff --combined ")) {
+      if (!headerPath(line.slice(line.indexOf(" ", 5) + 1))) return false;
+    } else if (line.startsWith("--- ") || line.startsWith("+++ ")) {
+      // Git separates a path containing spaces from an absent timestamp with a tab.
+      const name = line.endsWith("\t") ? line.slice(4, -1) : line.slice(4);
+      if (name !== "/dev/null" && !headerPath(name, line.startsWith("--- ") ? "a/" : "b/")) return false;
+    } else if (line.startsWith("Binary files ")) {
+      if (!line.endsWith(" differ") || !patchPair(line.slice(13, -7), true)) return false;
+    } else {
+      const match = /^(?:(?:rename|copy) (?:from|to)|Index:) (.*)$/s.exec(line);
+      if (match && !headerPath(match[1]!)) return false;
+    }
+  }
+  return true;
+}
+
+// The same response is parsed on the device link and on the viewer's HTTP path.
+export const DiffPatch = z
+  .string()
+  .refine(
+    (patch) =>
+      patch.length <= DEVICE_LINK_MAX_DEVICE_FRAME_BYTES &&
+      new TextEncoder().encode(patch).byteLength <= DEVICE_LINK_MAX_DEVICE_FRAME_BYTES &&
+      safeDiffHeaders(patch),
+  );
+export const DiffBranch = DiffPath.max(255).nullable();
+
 export type DiffFile = z.infer<typeof DiffFile>;
 
 export const DeviceInfo = z.object({
@@ -259,13 +483,157 @@ export const DeviceInfo = z.object({
 export type DeviceInfo = z.infer<typeof DeviceInfo>;
 
 // ---- device → server ----
+export const WorkspaceMcpCapability = z.strictObject({
+  version: z.literal(1),
+  protocol: z.literal(OCW_MCP_PROTOCOL),
+  runtimes: z
+    .array(z.enum(["claude-code", "codex"]))
+    .min(1)
+    .max(2)
+    .refine((items) => new Set(items).size === items.length),
+});
+export type WorkspaceMcpCapability = z.infer<typeof WorkspaceMcpCapability>;
+export const WorkspaceMcpGrant = z.strictObject({
+  version: z.literal(1),
+  protocol: z.literal(OCW_MCP_PROTOCOL),
+  generation: Id,
+  scopes: z
+    .array(OcwMcpScope)
+    .min(1)
+    .max(OcwMcpScope.options.length)
+    .refine((items) => new Set(items).size === items.length),
+});
+export type WorkspaceMcpGrant = z.infer<typeof WorkspaceMcpGrant>;
+export const WorkspaceMcpLease = z.strictObject({ sessionId: Id, promptId: Id, generation: Id });
+export type WorkspaceMcpLease = z.infer<typeof WorkspaceMcpLease>;
+export const WorkspaceMcpCallFrame = WorkspaceMcpLease.extend({
+  type: z.literal("workspace.mcp.call"),
+  requestId: Id,
+  call: OcwMcpCall,
+});
+export type WorkspaceMcpCallFrame = z.infer<typeof WorkspaceMcpCallFrame>;
+export const WorkspaceMcpResultFrame = WorkspaceMcpLease.extend({
+  type: z.literal("workspace.mcp.result"),
+  requestId: Id,
+  response: OcwMcpResponse,
+});
+export type WorkspaceMcpResultFrame = z.infer<typeof WorkspaceMcpResultFrame>;
+export const WorkspaceMcpRevokeFrame = z.strictObject({
+  type: z.literal("workspace.mcp.revoke"),
+  sessionId: Id,
+  generation: Id,
+});
+export type WorkspaceMcpRevokeFrame = z.infer<typeof WorkspaceMcpRevokeFrame>;
+
+/** Only the installed main process asks for a nonce. The signed link carries IDs alone. */
+export const PROMPT_ORIGIN_ROUTE = "/api/v1/work-prompt-origins";
+export const PROMPT_ORIGIN_HEADER = "x-ocw-prompt-origin";
+export const PROMPT_ORIGIN_TTL_MS = 60_000;
+export const PromptOriginTarget = z.string().refine((path) => {
+  if (path === "/api/v1/work-sessions" || path === "/api/v1/work-sessions/launch-review") return true;
+  const match = /^\/api\/v1\/work-sessions\/([^/]+)\/prompts$/.exec(path);
+  return !!match && Id.safeParse(match[1]).success;
+});
+export const PromptOriginRequest = z.strictObject({
+  deviceId: Id,
+  generation: z.number().int().positive(),
+  method: z.literal("POST"),
+  target: PromptOriginTarget,
+  operationId: Id,
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+});
+export type PromptOriginRequest = z.infer<typeof PromptOriginRequest>;
+export const PromptOriginChallenge = z.strictObject({
+  challengeId: Id,
+  operationId: Id,
+  expiresAt: z.number().int().positive(),
+});
+export type PromptOriginChallenge = z.infer<typeof PromptOriginChallenge>;
+export const PromptOriginConfirmFrame = z.strictObject({
+  type: z.literal("prompt.origin.confirm"),
+  challengeId: Id,
+  operationId: Id,
+});
+export type PromptOriginConfirmFrame = z.infer<typeof PromptOriginConfirmFrame>;
+export const PromptOriginReceiptFrame = PromptOriginConfirmFrame.extend({
+  type: z.literal("prompt.origin.receipt"),
+  accepted: z.boolean(),
+});
+export type PromptOriginReceiptFrame = z.infer<typeof PromptOriginReceiptFrame>;
+
+/** Sort JSON object keys recursively. Sequence order, including attachment order, is significant. */
+export function canonicalPromptBody(body: unknown): string {
+  return JSON.stringify(body, (_, value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : value,
+  );
+}
+export function offersPromptOrigin(hello: HelloFrame): boolean {
+  return hello.device.host === "desktop" && hello.resume === 1 && hello.promptOrigin === 1;
+}
+
+/** Only the authenticated desktop that owns the current checkout can claim
+ * a local editor operation. Neither direction carries any path or login ID. */
+export const DEVICE_SESSION_EDITOR_VERSION = 1;
+const editorDigest = z.string().regex(/^[a-f0-9]{64}$/);
+export const SessionEditorClaimFrame = z.strictObject({
+  type: z.literal("session.editor.claim"),
+  challengeId: Id,
+  operationId: Id,
+  kind: z.enum(["editorAvailability", "editorOpen"]),
+  editor: z.enum(["vscode", "cursor"]),
+  sessionId: Id,
+  checkoutGeneration: CheckoutGeneration,
+  viewerDigest: editorDigest,
+  selectionDigest: editorDigest,
+});
+export type SessionEditorClaimFrame = z.infer<typeof SessionEditorClaimFrame>;
+export const SessionEditorReceiptFrame = SessionEditorClaimFrame.extend({
+  type: z.literal("session.editor.receipt"),
+  accepted: z.boolean(),
+});
+export type SessionEditorReceiptFrame = z.infer<typeof SessionEditorReceiptFrame>;
+export function offersSessionEditor(hello: HelloFrame): boolean {
+  return (
+    hello.sessionEditor === DEVICE_SESSION_EDITOR_VERSION &&
+    hello.device.host === "desktop" &&
+    hello.resume === DEVICE_RESUME_VERSION &&
+    hello.eventReceipts === DEVICE_EVENT_RECEIPTS_VERSION &&
+    hello.checkout === DEVICE_CHECKOUT_VERSION &&
+    hello.sessionFiles === DEVICE_SESSION_FILES_VERSION
+  );
+}
+
 export const HelloFrame = z.object({
+  /** Service daemon with the temporary-folder commands. Older daemons never receive them. */
+  scratch: z.boolean().optional(),
   type: z.literal("hello"),
+  usageReceipts: RuntimeUsageCapability.optional(),
   protocolVersion: z.number().int(),
+  checkout: z.literal(DEVICE_CHECKOUT_VERSION).optional(),
+  sessionFiles: z.literal(DEVICE_SESSION_FILES_VERSION).optional(),
+  sessionEditor: z.literal(DEVICE_SESSION_EDITOR_VERSION).optional(),
+  sessionArtifacts: z.literal(DEVICE_SESSION_ARTIFACTS_VERSION).optional(),
+  promptFileRefs: z.literal(DEVICE_PROMPT_FILE_REFS_VERSION).optional(),
+  resume: z.literal(DEVICE_RESUME_VERSION).optional(),
+  promptOrigin: z.literal(1).optional(),
+  /** Both peers must negotiate a prompt and attempt target before steering or replacing a turn. */
+  controlTargets: z.literal(1).optional(),
+  /** Support for requesting an existing prompt result without retransmitting the work. */
+  promptReceipts: z.literal(1).optional(),
+  park: z.literal(DEVICE_PARK_VERSION).optional(),
+  /** Requires signed resume, control targets and event receipts on the same connection. */
+  assistantSegments: z.literal(1).optional(),
+  terminalOutput: z.literal(1).optional(),
+  /** A resume can declare the last local sequence retained for each session. */
+  replayBoundary: z.literal(1).optional(),
+  /** Receipts require both this offer and the corresponding welcome on the current resume exchange. */
+  eventReceipts: z.literal(DEVICE_EVENT_RECEIPTS_VERSION).optional(),
   device: DeviceInfo,
   runtimes: z.array(RuntimeInfo),
   /** Work session ids currently alive on the device (lets the server re-attach after a daemon restart). */
-  sessions: z.array(z.string().max(128)).max(1000).optional(),
+  sessions: z.array(z.string().max(128)).max(DEVICE_RESUME_MAX_SESSIONS).optional(),
   /**
    * The device owner's LOCAL full-access opt-in (ADR-0012, P-12). Optional so older daemons stay on protocol v1
    * (absent = false). Never settable from the server or the web.
@@ -308,6 +676,10 @@ export const HelloFrame = z.object({
    * (absent = the API never sends that device a `project.create`).
    */
   projectCreate: ProjectCreateCapability.optional(),
+  // Folder negotiation is independent. An unknown helper revision withholds
+  // the entire extension and cannot strand this device's ordinary sessions.
+  folders: FolderCapabilities.optional().catch(undefined),
+  workspaceMcp: WorkspaceMcpCapability.optional(),
   /**
    * 07.27 (D-23, D-58): `DEVICE_SKILLS_VERSION` (or a later version) when the daemon loads a session's skills bundle.
    * Optional so every older hello still parses (absent = the API never sends that device a `skills` field).
@@ -322,12 +694,58 @@ export const HelloFrame = z.object({
 });
 export type HelloFrame = z.infer<typeof HelloFrame>;
 
+export const ResumeCursor = z.strictObject({ sessionId: z.uuid(), localSeq: z.number().int().nonnegative() });
+export type ResumeCursor = z.infer<typeof ResumeCursor>;
+
+/** Confirm the live inventory on this connection only. Omitted means unknown, [] means none. */
+export const ResumeFrame = z
+  .strictObject({
+    type: z.literal("resume"),
+    sessions: z.array(z.uuid()).max(DEVICE_RESUME_MAX_SESSIONS).optional(),
+    /** Outstanding reports can outlive their runtime. These ids do not assert that a session is alive. */
+    retained: z.array(z.uuid()).max(DEVICE_RESUME_MAX_SESSIONS).optional(),
+    /** Only after negotiation. A retained sequence is a replay limit, never evidence of a live runtime. */
+    retainedThrough: z.array(ResumeCursor).max(DEVICE_RESUME_MAX_SESSIONS).optional(),
+    checkouts: z
+      .array(z.strictObject({ sessionId: z.uuid(), checkoutGeneration: CheckoutGeneration }))
+      .max(DEVICE_RESUME_MAX_SESSIONS)
+      .optional(),
+  })
+  .refine(({ retained, retainedThrough }) => {
+    if (!retainedThrough) return true;
+    if (!retained || retained.length !== retainedThrough.length) return false;
+    const outstanding = new Set(retained);
+    // Sequence zero means the server has not observed an event. A retained
+    // payload must name one actual event for each canonical session id.
+    return (
+      outstanding.size === retained.length &&
+      retainedThrough.every(
+        ({ sessionId, localSeq }) =>
+          localSeq > 0 && sessionId === sessionId.toLowerCase() && outstanding.delete(sessionId),
+      )
+    );
+  })
+  .refine(({ sessions, checkouts }) => {
+    if (!checkouts) return true;
+    const live = new Set(sessions?.map((id) => id.toLowerCase()));
+    const generations = new Set<string>();
+    for (const { sessionId, checkoutGeneration } of checkouts) {
+      if (!live.delete(sessionId.toLowerCase()) || generations.has(checkoutGeneration.toLowerCase()))
+        return false;
+      generations.add(checkoutGeneration.toLowerCase());
+    }
+    return true;
+  });
+export type ResumeFrame = z.infer<typeof ResumeFrame>;
+
 /**
  * What each installed runtime offers on this device (P-05): sent after connect and whenever it changes.
  * Collecting it never sends a model turn. Sanitised on the device (no absolute paths, no account e-mail).
  */
 export const CapabilitiesFrame = z.object({
   type: z.literal("capabilities"),
+  /** An absent refresh retains the last discovery report. An empty report clears it. */
+  runtimeInfo: z.array(RuntimeInfo).max(4).optional(),
   catalogs: z.array(RuntimeCatalog).max(4),
   fullAccessOptIn: z.boolean(),
   /**
@@ -339,6 +757,10 @@ export const CapabilitiesFrame = z.object({
   browser: DeviceBrowserReport.optional(),
   /** 07.22 (R1): the project creation report again, re-sent when the managed root or git changes. Optional. */
   projectCreate: ProjectCreateCapability.optional(),
+  // Folder negotiation is independent. An unknown helper revision withholds
+  // the entire extension and cannot strand this device's ordinary sessions.
+  folders: FolderCapabilities.optional().catch(undefined),
+  workspaceMcp: WorkspaceMcpCapability.optional(),
 });
 export type CapabilitiesFrame = z.infer<typeof CapabilitiesFrame>;
 
@@ -347,37 +769,189 @@ export const ProjectsSyncFrame = z.object({
   projects: z.array(DeviceProjectAnnouncement).max(500),
 });
 export const HeartbeatFrame = z.object({ type: z.literal("heartbeat") });
-export const AckFrame = z.object({
-  type: z.literal("ack"),
-  commandId: z.string().max(128),
-  /** Command outcome (absent = ok). */
-  ok: z.boolean().optional(),
-  error: z.string().max(4000).optional(),
+/** A failed initial checkout, without paths, owner identities or unrestricted diagnostics. */
+export const CheckoutConflict = z.strictObject({
+  reason: z.literal("checkout_busy"),
+  committed: z.boolean(),
 });
+export type CheckoutConflict = z.infer<typeof CheckoutConflict>;
+
+/** Optional session.stop payload. An ordinary session stop has no retirement proof. */
+export const ApprovalRetirementPayload = z.strictObject({
+  retireApprovalGeneration: z.number().int().positive(),
+});
+
+export const SessionArtifactFailure = z.enum([
+  "unsupported",
+  "unavailable",
+  "expired",
+  "cancelled",
+  "access_denied",
+  "source_changed",
+  "policy_changed",
+  "storage_disabled",
+  "too_large",
+  "unsafe_content",
+  "check_failed",
+  "transfer_failed",
+  "verification_failed",
+]);
+export type SessionArtifactFailure = z.infer<typeof SessionArtifactFailure>;
+
+// The API issues the receipt only after independently verifying the immutable candidate.
+// A generic ACK (including legacy implicit success) is never proof of publication.
+const artifactReceipt = z.strictObject({ transferId: Id, receiptId: Id });
+export const SessionArtifactAck = z
+  .discriminatedUnion("ok", [
+    z.strictObject({ type: z.literal("ack"), commandId: Id, ok: z.literal(true), artifactReceipt }),
+    z.strictObject({
+      type: z.literal("ack"),
+      commandId: Id,
+      ok: z.literal(false),
+      error: SessionArtifactFailure,
+    }),
+  ])
+  .refine((ack) => !ack.ok || ack.commandId === ack.artifactReceipt.transferId);
+export type SessionArtifactAck = z.infer<typeof SessionArtifactAck>;
+
+export const AckFrame = z
+  .object({
+    type: z.literal("ack"),
+    commandId: z.string().max(128),
+    /** Command outcome (absent = ok). */
+    ok: z.boolean().optional(),
+    error: z.string().max(4000).optional(),
+    checkoutConflict: CheckoutConflict.optional(),
+    artifactReceipt: artifactReceipt.optional(),
+    /** Only a completed session.stop may confirm retirement of a specific provider instance. */
+    retired: z.strictObject({ sessionId: Id, deviceGeneration: z.number().int().positive() }).optional(),
+  })
+  .refine((ack) => !ack.artifactReceipt || SessionArtifactAck.safeParse(ack).success)
+  .refine(
+    (ack) =>
+      !ack.retired ||
+      (ack.ok === true &&
+        ack.error === undefined &&
+        !ack.checkoutConflict &&
+        Id.safeParse(ack.commandId).success),
+  )
+  .refine(
+    (ack) =>
+      !ack.checkoutConflict ||
+      (ack.ok === false && ack.error === undefined && Id.safeParse(ack.commandId).success),
+  );
 export type AckFrame = z.infer<typeof AckFrame>;
 
-export const EventFrame = z.object({
-  type: z.literal("event"),
-  sessionId: z.uuid(),
-  event: SessionEvent,
-  /** Per-session monotonic sequence assigned by the device, for de-duplication on replay. */
-  localSeq: z.number().int().nonnegative().optional(),
-});
+/** A receipt can survive redelivery. Keep the original eligibility bit, never a diagnostic or a path. */
+export function checkoutBusyAck(commandId: string, committed: boolean): AckFrame {
+  return {
+    type: "ack",
+    commandId,
+    ok: false,
+    checkoutConflict: { reason: "checkout_busy", committed },
+  };
+}
+
+export const EventFrame = z
+  .object({
+    type: z.literal("event"),
+    sessionId: z.uuid(),
+    event: z.union([SessionEvent.refine((event) => event.type !== "assistant.checkpoint"), AssistantSegment]),
+    /** Per-session monotonic sequence assigned by the device, for de-duplication on replay. */
+    localSeq: z.number().int().nonnegative().optional(),
+  })
+  .refine(({ event, localSeq }) => {
+    if (event.type === "command.output") return !!event.attemptId && localSeq === undefined;
+    if (event.type === "assistant.delta" && event.attemptId) return localSeq === undefined;
+    if (event.type === "assistant.segment" || (event.type === "assistant.message" && event.attemptId))
+      return !!localSeq;
+    return true;
+  });
 export type EventFrame = z.infer<typeof EventFrame>;
 
-export const DiffResultFrame = z.object({
-  type: z.literal("diff.result"),
-  /** The id of the `diff.request` command this answers. */
-  requestId: z.string().max(128),
-  sessionId: z.uuid().optional(),
-  files: z.array(DiffFile).max(5000),
-  patch: z.string().max(2_000_000),
-  truncated: z.boolean().optional(),
-  branch: z.string().max(255).nullable().optional(),
-  headSha: z.string().max(64).nullable().optional(),
-  /** False when the project has no git repository: no files, no patch, nothing to compare. Absent on older devices. */
-  git: z.boolean().optional(),
+/** Optional on the wire for devices predating checkout admission. The registered
+ * project handle is opaque. A remote, host path or filesystem identity is never an id. */
+const commitDigest = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+export const CheckoutProjection = z.object({
+  baseState: z.enum(["commit", "unborn", "non_git", "unknown"]).optional(),
+  baseSha: commitDigest.optional(),
+  projectLocalId: z
+    .string()
+    .regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/)
+    .refine((value) => redactSecrets(value) === value)
+    .optional(),
+  dirty: z.boolean().optional(),
+  /** Current Git index contains unresolved entries. Older peers do not report this. */
+  conflict: z.boolean().optional(),
 });
+export function matchingCheckoutProjection(
+  value: z.infer<typeof CheckoutProjection> & {
+    headSha?: string | null;
+    branch?: string | null;
+    git?: boolean;
+    files: readonly { status: DiffFileStatus }[];
+    patch?: string;
+  },
+) {
+  if ((value.baseState === "commit") !== (value.baseSha !== undefined)) return false;
+  // Earlier devices could send abbreviated hexadecimal revisions.
+  if (value.headSha != null && !/^[0-9a-fA-F]{1,64}$/.test(value.headSha)) return false;
+  if (
+    value.baseState !== undefined &&
+    value.headSha != null &&
+    !commitDigest.safeParse(value.headSha).success
+  )
+    return false;
+  if (value.baseSha && value.headSha && value.baseSha.length !== value.headSha.length) return false;
+  if (value.baseState === "non_git" && value.git !== false) return false;
+  if (
+    value.git === false &&
+    (value.baseState === "commit" ||
+      value.baseState === "unborn" ||
+      value.headSha ||
+      value.branch ||
+      value.conflict ||
+      value.dirty ||
+      value.files.length ||
+      value.patch)
+  )
+    return false;
+  if (value.conflict === false && value.files.some((file) => file.status === "unmerged")) return false;
+  return value.dirty !== false || (!value.files.length && !value.patch && !value.conflict);
+}
+
+export const DiffResultFrame = z
+  .object({
+    ...CheckoutProjection.shape,
+    type: z.literal("diff.result"),
+    /** The id of the `diff.request` command this answers. */
+    requestId: z.string().max(128),
+    sessionId: z.uuid().optional(),
+    files: z.array(DiffWireFile).max(DIFF_FILE_LIMIT),
+    patch: DiffPatch,
+    truncated: z.boolean().optional(),
+    branch: DiffBranch.optional(),
+    headSha: z.string().max(64).nullable().optional(),
+    /** False when the project has no git repository: no files, no patch, nothing to compare. Absent on older devices. */
+    git: z.boolean().optional(),
+  })
+  .refine(matchingCheckoutProjection)
+  .transform((frame, ctx) => {
+    const files = frame.files.filter(validNames);
+    if (files.length === frame.files.length) return frame;
+    // Legacy senders could mix absolute entries with safe rows. Keep the
+    // historical safe subset, drop both sides of unsafe renames and mark loss.
+    if (
+      files.length > 0 &&
+      frame.baseState === undefined &&
+      frame.dirty === undefined &&
+      frame.projectLocalId === undefined
+    ) {
+      return { ...frame, files, truncated: true, dirty: true };
+    }
+    ctx.addIssue({ code: "custom", message: "unsafe Git file path" });
+    return z.NEVER;
+  });
 export type DiffResultFrame = z.infer<typeof DiffResultFrame>;
 
 /**
@@ -630,13 +1204,26 @@ export const SessionSkillsAppliedFrame = z.strictObject({
 });
 export type SessionSkillsAppliedFrame = z.infer<typeof SessionSkillsAppliedFrame>;
 
+/** A server-issued id ties the request and receipt to a single welcome, even across reconnects. */
+export const ParkFrame = z.strictObject({ type: z.literal("park"), requestId: z.uuid() });
+export type ParkFrame = z.infer<typeof ParkFrame>;
+export const ParkAckFrame = z.strictObject({ type: z.literal("park.ack"), requestId: z.uuid() });
+export type ParkAckFrame = z.infer<typeof ParkAckFrame>;
+
 export const DeviceToServerFrame = z.discriminatedUnion("type", [
   HelloFrame,
+  PromptOriginConfirmFrame,
+  SessionEditorClaimFrame,
+  ResumeFrame,
+  ParkFrame,
   ProjectsSyncFrame,
   HeartbeatFrame,
+  z.strictObject({ type: z.literal("drain"), requestId: z.uuid() }),
   AckFrame,
   EventFrame,
+  z.strictObject({ type: z.literal("usage.receipt"), receipt: RuntimeUsageReceipt }),
   DiffResultFrame,
+  SessionFilesResultFrame,
   CapabilitiesFrame,
   TitleResultFrame,
   RuntimeMaintenanceFrame,
@@ -650,20 +1237,57 @@ export const DeviceToServerFrame = z.discriminatedUnion("type", [
   BrowserFocusFrame,
   SessionRenameFrame,
   SessionSettleFrame,
+  WorkspaceMcpCallFrame,
   ProjectCreateResultFrame,
   SessionSkillsAppliedFrame,
 ]);
 export type DeviceToServerFrame = z.infer<typeof DeviceToServerFrame>;
 
 // ---- server → device ----
-export const CommandFrame = z.object({
-  type: z.literal("command"),
-  id: z.string().max(128),
-  kind: CommandKind,
-  /** Platform work session id (always a uuid from the server; parsed leniently on the device). */
-  sessionId: z.string().min(1).max(128),
-  payload: z.unknown().optional(),
+/** Only an opaque identity reference crosses the durable link. The signed runtime
+ * claims the exact file and storage instructions separately via the runtime API. */
+export const SessionArtifactPublishPayload = z.strictObject({
+  transferId: Id,
+  sessionId: Id,
+  selectionIdentity: SessionFileSelection.shape.identity,
+  checkoutGeneration: CheckoutGeneration,
+  policyRevision: z.int().positive().max(2_147_483_647),
+  expiresAt: z.iso
+    .datetime()
+    .max(32)
+    .refine((value) => {
+      const remaining = Date.parse(value) - Date.now();
+      return remaining > 0 && remaining <= SESSION_FILE_LOOKUP_LIMITS.selectionMs;
+    }),
 });
+export type SessionArtifactPublishPayload = z.infer<typeof SessionArtifactPublishPayload>;
+
+export const SessionArtifactCommandFrame = z
+  .strictObject({
+    type: z.literal("command"),
+    id: Id,
+    kind: z.literal("session.artifact.publish"),
+    sessionId: Id,
+    payload: SessionArtifactPublishPayload,
+  })
+  .refine(({ id, sessionId, payload }) => id === payload.transferId && sessionId === payload.sessionId);
+export type SessionArtifactCommandFrame = z.infer<typeof SessionArtifactCommandFrame>;
+
+export const CommandFrame = z
+  .object({
+    type: z.literal("command"),
+    id: z.string().max(128),
+    kind: CommandKind,
+    folderExecution: FolderExecution.optional(),
+    /** Platform work session id (always a uuid from the server; parsed leniently on the device). */
+    sessionId: z.string().min(1).max(128),
+    payload: z.unknown().optional(),
+  })
+  .refine((frame) => frame.kind !== "folder.command" || FolderCommand.safeParse(frame.payload).success)
+  .refine(
+    (frame) =>
+      frame.kind !== "session.artifact.publish" || SessionArtifactCommandFrame.safeParse(frame).success,
+  );
 export type CommandFrame = z.infer<typeof CommandFrame>;
 
 /**
@@ -828,8 +1452,74 @@ export const SessionSettleResultFrame = z.strictObject({
 });
 export type SessionSettleResultFrame = z.infer<typeof SessionSettleResultFrame>;
 
+/** A single connection has processed the preceding ordered frames. This is
+ * neither a command acknowledgement nor proof that a specific write succeeded. */
+export const DrainAckFrame = z.strictObject({ type: z.literal("drain.ack"), requestId: z.uuid() });
+
+/** Device-local sequences are separate from the reader's stream position and runtime usage receipts. */
+
+/** A committed durable event on the current negotiated connection only. */
+export const EventAckFrame = z.strictObject({
+  type: z.literal("event.ack"),
+  sessionId: z.uuid(),
+  localSeq: z.number().int().positive(),
+});
+export type EventAckFrame = z.infer<typeof EventAckFrame>;
+
+/** A bare acknowledgement completes inventory reconciliation for peers without event receipts. */
+export const ResumeAckFrame = z.strictObject({
+  type: z.literal("resume.ack"),
+  /** A request for a receipt is never an instruction to run the prompt. */
+  promptReceipts: z
+    .array(z.strictObject({ sessionId: z.uuid(), commandId: z.uuid(), promptId: z.uuid() }))
+    .max(DEVICE_RESUME_MAX_SESSIONS)
+    .refine(
+      (rows) => new Set(rows.map((row) => row.commandId.toLowerCase())).size === rows.length,
+      "Repeated command receipt",
+    )
+    .optional(),
+  cursors: z
+    .array(ResumeCursor)
+    .max(2 * DEVICE_RESUME_MAX_SESSIONS)
+    .refine(
+      (rows) => new Set(rows.map((row) => row.sessionId.toLowerCase())).size === rows.length,
+      "Repeated session cursor",
+    )
+    .optional(),
+});
+export type ResumeAckFrame = z.infer<typeof ResumeAckFrame>;
+
 export const ServerToDeviceFrame = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("welcome"), deviceId: z.uuid(), organizationId: z.uuid() }),
+  PromptOriginReceiptFrame,
+  SessionEditorReceiptFrame,
+  SessionFilesQueryFrame,
+  DrainAckFrame,
+  ParkAckFrame,
+  ResumeAckFrame,
+  EventAckFrame,
+  AssistantResend,
+  z.strictObject({ type: z.literal("usage.ack"), id: z.uuid(), accepted: z.boolean() }),
+  z.object({
+    type: z.literal("welcome"),
+    checkout: z.literal(DEVICE_CHECKOUT_VERSION).optional(),
+    sessionFiles: z.literal(DEVICE_SESSION_FILES_VERSION).optional(),
+    sessionEditor: z.literal(DEVICE_SESSION_EDITOR_VERSION).optional(),
+    sessionArtifacts: z.literal(DEVICE_SESSION_ARTIFACTS_VERSION).optional(),
+    promptFileRefs: z.literal(DEVICE_PROMPT_FILE_REFS_VERSION).optional(),
+    resume: z.literal(DEVICE_RESUME_VERSION).optional(),
+    promptOrigin: z.literal(1).optional(),
+    controlTargets: z.literal(1).optional(),
+    promptReceipts: z.literal(1).optional(),
+    replayBoundary: z.literal(1).optional(),
+    eventReceipts: z.literal(DEVICE_EVENT_RECEIPTS_VERSION).optional(),
+    assistantSegments: z.literal(1).optional(),
+    terminalOutput: z.literal(1).optional(),
+    drain: z.literal(1).optional(),
+    park: z.strictObject({ version: z.literal(DEVICE_PARK_VERSION), requestId: z.uuid() }).optional(),
+    deviceId: z.uuid(),
+    organizationId: z.uuid(),
+    folderLinkId: z.uuid().optional(),
+  }),
   CommandFrame,
   z.object({
     type: z.literal("projects.ack"),
@@ -846,6 +1536,8 @@ export const ServerToDeviceFrame = z.discriminatedUnion("type", [
   BrowserSignInStateFrame,
   SessionRenameResultFrame,
   SessionSettleResultFrame,
+  WorkspaceMcpResultFrame,
+  WorkspaceMcpRevokeFrame,
 ]);
 export type ServerToDeviceFrame = z.infer<typeof ServerToDeviceFrame>;
 
@@ -864,6 +1556,8 @@ export const SessionSkillsField = z.strictObject({
 export type SessionSkillsField = z.infer<typeof SessionSkillsField>;
 
 export const SessionStartPayload = z.object({
+  /** The selected peer may report admission for this initial command only. */
+  checkout: z.literal(DEVICE_CHECKOUT_VERSION).optional(),
   projectLocalId: z.string().min(1).max(128),
   runtime: RuntimeId.default("claude-code"),
   /**
@@ -894,6 +1588,7 @@ export const SessionStartPayload = z.object({
    * decided at send time; older daemons strip it (non-strict payload).
    */
   sessionTools: SessionToolsGrantField,
+  workspaceMcp: WorkspaceMcpGrant.optional(),
   /**
    * 07.27 (D-23, D-58): the skills the session starts with. Absent = none. Sent only to a device whose hello carried
    * `skills`; the device answers `session.skills.applied`.
@@ -957,7 +1652,19 @@ export const PromptFile = z.object({
 });
 export type PromptFile = z.infer<typeof PromptFile>;
 
+export const PromptControlTarget = z.strictObject({ promptId: z.uuid(), attemptId: z.uuid() });
+export type PromptControlTarget = z.infer<typeof PromptControlTarget>;
+/** A reconnect can ask the daemon for a retained result only. */
+export const InterruptPayload = z.object({
+  controlTarget: PromptControlTarget,
+  receiptOnly: z.literal(true).optional(),
+});
+export type InterruptPayload = z.infer<typeof InterruptPayload>;
+/** Reserved for the service enforcing a revoked permission, never for a user action. */
+export const PolicyInterruptPayload = z.strictObject({ policyStop: z.literal(true) });
 export const PromptPayload = z.object({
+  controlTarget: PromptControlTarget.optional(),
+  executionGrant: RuntimeUsageGrant.optional(),
   promptId: z.string().min(1).max(128),
   text: z.string(),
   images: z.array(PromptImage).max(WORK_PROMPT_MAX_IMAGES).optional(),
@@ -994,8 +1701,49 @@ export const PromptPayload = z.object({
    * older daemons strip it (non-strict payload).
    */
   sessionTools: SessionToolsGrantField,
+  workspaceMcp: WorkspaceMcpGrant.optional(),
 });
 export type PromptPayload = z.infer<typeof PromptPayload>;
+
+/** Distinct from attachments. No selection carries contents, a transfer or a capability. */
+export const WORK_PROMPT_MAX_HOST_FILE_REFS = 10;
+export const PromptHostFileRefs = z
+  .array(SessionFileSelection)
+  .min(1)
+  .max(WORK_PROMPT_MAX_HOST_FILE_REFS)
+  .refine(
+    (files) =>
+      new Set(files.map((file) => file.identity)).size === files.length &&
+      new Set(files.map((file) => canonicalFileName(file.path))).size === files.length,
+  );
+export type PromptHostFileRefs = z.infer<typeof PromptHostFileRefs>;
+
+/** No outer text or promptId. Earlier decoders must fail even if they strip unknown keys. */
+export const PromptReferencePayload = z.strictObject({
+  promptFileRefs: z.literal(DEVICE_PROMPT_FILE_REFS_VERSION),
+  checkoutGeneration: CheckoutGeneration,
+  hostFileRefs: PromptHostFileRefs,
+  prompt: PromptPayload.strict().refine((prompt) => prompt.delivery !== "steer"),
+});
+export type PromptReferencePayload = z.infer<typeof PromptReferencePayload>;
+
+/** Inspect only the discriminator keys before checking the authenticated socket's negotiation. */
+export function requiresPromptFileRefs(value: unknown): boolean {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    ("promptFileRefs" in value ||
+      "checkoutGeneration" in value ||
+      "hostFileRefs" in value ||
+      "prompt" in value)
+  );
+}
+
+export const PromptCommandPayload = z.union([
+  PromptReferencePayload,
+  z.preprocess((raw) => (requiresPromptFileRefs(raw) ? undefined : raw), PromptPayload),
+]);
+export type PromptCommandPayload = z.infer<typeof PromptCommandPayload>;
 
 /** `session.configure`: authorized settings (changed keys only), applied by the adapter between turns. */
 export const SessionConfigurePayload = z.object({
@@ -1099,3 +1847,20 @@ export const ProjectCreatePayload = z.strictObject({
   deadlineMs: z.number().int().min(PROJECT_CREATE_DEADLINE_MS.min).max(PROJECT_CREATE_DEADLINE_MS.max),
 });
 export type ProjectCreatePayload = z.infer<typeof ProjectCreatePayload>;
+
+/** The local id stays stable across moves. It is a key, never a filesystem path. */
+export const scratchLocalId = (id: string) => `scratch_${Id.parse(id)}`;
+export const ScratchCreatePayload = z.strictObject({ scratchId: Id });
+export type ScratchCreatePayload = z.infer<typeof ScratchCreatePayload>;
+export const ScratchDeletePayload = ScratchCreatePayload;
+export type ScratchDeletePayload = z.infer<typeof ScratchDeletePayload>;
+export const ScratchConvertPayload = ScratchCreatePayload.extend({
+  projectId: Id,
+  teamFolder: z.strictObject({ unitId: Id, name: z.string().min(1).max(120) }),
+  name: z.string().min(1).max(WORK_PROJECT_LIMITS.nameMax),
+  slug: FolderSlug,
+  git: z.boolean(),
+});
+export type ScratchConvertPayload = z.infer<typeof ScratchConvertPayload>;
+export const ScratchConvertResult = z.strictObject({ ok: z.boolean(), threadReset: z.boolean() });
+export type ScratchConvertResult = z.infer<typeof ScratchConvertResult>;

@@ -2,6 +2,7 @@
 // only after a failure (the daemon exits 0 on SIGTERM, so a stopped agent stays stopped), `ProcessType Standard`
 // avoids the background CPU and I/O throttling, and every value is XML-escaped. No secret, socket or port.
 
+import { type ServiceSignerBinding, serviceSignerCredential } from "../device-key-store.js";
 import type { GeneratedUnitFacts } from "./types.js";
 
 export const LAUNCHD_LABEL = "org.ocw.runtime";
@@ -34,6 +35,8 @@ function xmlUnescape(value: string): string {
 }
 
 export interface LaunchdPlistOptions {
+  /** The account's restricted Keychain signer is checked before rendering and never serialized. */
+  signer?: ServiceSignerBinding;
   nodePath: string;
   /** `<OCW_HOME>/runtime/current/ocw-runtime.mjs` (through the `current` link). */
   bundlePath: string;
@@ -46,6 +49,7 @@ export interface LaunchdPlistOptions {
 }
 
 export function renderLaunchdPlist(opts: LaunchdPlistOptions): string {
+  if (opts.signer !== undefined) serviceSignerCredential(opts.signer, "launchd");
   const s = (v: string) => `<string>${xmlEscape(v)}</string>`;
   const lines = [
     '<?xml version="1.0" encoding="UTF-8"?>',

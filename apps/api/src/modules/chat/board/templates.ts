@@ -11,7 +11,7 @@ import {
   TemplateColumn,
   UpdateRecordTemplateRequest,
 } from "@ocw/contracts";
-import { orgUnits, recordTemplates, type Tx } from "@ocw/db";
+import { boards, orgUnits, recordTemplates, type Tx } from "@ocw/db";
 import { eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -20,6 +20,8 @@ import { badRequest, conflict, HttpError, notFound } from "../../../lib/errors";
 import { orgResource, unitResource } from "../../organization";
 import type { ChatRouteCtx } from "../index";
 import { iso } from "../service";
+import { notifyMiniAppBoards } from "./mini-app-events";
+import { lockMiniAppBoards } from "./mini-app-projection";
 import type { BoardSettings } from "./service";
 
 /**
@@ -296,7 +298,18 @@ export function registerRecordTemplateRoutes(app: App, ctx: ChatRouteCtx): void 
         const current = await lockTemplate(tx, req.params.id);
         await assertCanManage(req, tx, ctx, current.unitId);
         // Boards made from it keep their snapshot; `boards.template_id` becomes null (FK `on delete set null`).
+        const affected = await tx
+          .select({ id: boards.conversationId })
+          .from(boards)
+          .where(eq(boards.templateId, current.id))
+          .orderBy(boards.conversationId);
+        await lockMiniAppBoards(
+          tx,
+          affected.map((b) => b.id),
+        );
         await tx.delete(recordTemplates).where(eq(recordTemplates.id, current.id));
+        for (const board of affected)
+          await notifyMiniAppBoards(tx, core.realtime, { kind: "access", channelId: board.id });
         await core.audit.record(tx, {
           action: "record_template.deleted",
           resourceType: "record_template",

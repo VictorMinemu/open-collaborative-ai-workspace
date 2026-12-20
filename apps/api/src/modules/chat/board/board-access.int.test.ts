@@ -6,6 +6,7 @@ import WebSocket from "ws";
 import { FakeCellPlugin, type MentionPayload } from "../../../../../../e2e/support/fake-cell-plugin";
 import type { AgentMention } from "../../../lib/chat-agent-bridge";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack, WEB_ORIGIN } from "../../../testing";
+import { removeModuleDenies } from "../../../testing-module-denies";
 
 /**
  * Phase 07.1-05 (BOARD-01, BOARD-02, BOARD-04): a board honours its channel's access exactly, over real PostgreSQL +
@@ -802,7 +803,7 @@ describe("agents answer inside a card (BOARD-02, P-14, T-07.1-05-05)", () => {
       const victors = await ok(newCard(admin, tickets, "Valve 8 sticks\n@clerk are you there?"));
       expect(await cellEvents(clerkId, victors.messageId)).toHaveLength(1);
     } finally {
-      for (const id of ruleIds) await ok(admin.request("DELETE", `/api/v1/permission-rules/${id}`));
+      await removeModuleDenies(admin, orgId, "correct-horse-battery", ruleIds);
     }
     for (const id of [gatedMention.messageId, gatedFollow.messageId]) {
       expect(mentions.filter((m) => m.messageId === id)).toHaveLength(0);

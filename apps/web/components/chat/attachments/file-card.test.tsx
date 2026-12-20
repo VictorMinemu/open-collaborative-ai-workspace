@@ -77,18 +77,18 @@ function render(node: ReactNode, seed?: (qc: QueryClient) => void) {
 }
 
 const tag = (html: string, testId: string) =>
-  new RegExp(`<(a|button)\\b[^>]*data-testid="${testId}"[^>]*>`).exec(html)?.[0] ?? "";
+  new RegExp(`<(a|button|div)\\b[^>]*data-testid="${testId}"[^>]*>`).exec(html)?.[0] ?? "";
 const classesOf = (tagHtml: string) => tagHtml.match(/class="([^"]+)"/)?.[1]?.split(" ") ?? [];
 const viewer = { conversationId: CONV, canPost: true };
 
 describe("FileCard (07.17.1.1 review WR-06)", () => {
-  it("the download control is a 44 px touch target on a phone and 32 px from md up", () => {
+  it("the download control is a 44 px touch target on phones and tablets and 32 px from lg up", () => {
     const html = render(<FileCard attachment={README} />);
     const link = tag(html, "file-download");
     expect(link).toContain('aria-label="Download README.md"');
     const classes = classesOf(link);
     expect(classes).toContain("size-8");
-    expect(classes).toContain("max-md:size-11");
+    expect(classes).toContain("max-lg:size-11");
   });
 });
 
@@ -99,6 +99,13 @@ describe("FileCard in a chat that hosts the viewer (07.25-31, D-42, UI-SPEC § 1
     expect(open).toMatch(/^<button\b/);
     expect(open).toContain('aria-label="Open README.md"');
     expect(open).toContain('type="button"');
+    // At large print the row can wrap before the two controls squeeze Open to a sliver.
+    expect(tag(html, "file-card")).toContain("flex-wrap");
+    expect(html).toContain("flex-[1_1_10rem]");
+    // A phone with enlarged text can have less space than the decorative icon.
+    expect(tag(html, "file-card")).toContain("@container/file-card");
+    expect(html).toContain("@max-[10rem]/file-card:hidden");
+    expect(open).toContain("scroll-my-1");
     const menu = tag(html, "file-card-menu");
     expect(menu).toMatch(/^<button\b/);
     expect(menu).toContain('aria-label="Actions for README.md"');
@@ -121,12 +128,12 @@ describe("FileCard in a chat that hosts the viewer (07.25-31, D-42, UI-SPEC § 1
     expect(html).toContain('data-testid="file-card"');
   });
 
-  it("the menu trigger is 32 px from md up and a 44 px touch target on a phone", () => {
+  it("the menu trigger is 32 px from lg up and a 44 px touch target on phones and tablets", () => {
     const classes = classesOf(
       tag(render(<FileCard attachment={README} viewer={viewer} />), "file-card-menu"),
     );
     expect(classes).toContain("size-8");
-    expect(classes).toContain("max-md:size-11");
+    expect(classes).toContain("max-lg:size-11");
   });
 
   it("the card menu offers Save to Files", () => {

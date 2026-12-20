@@ -8,8 +8,10 @@ import {
   startLiveStack,
   waitFor,
 } from "./modules/browser/live-testing";
+import { heldFixture, privatePath, privateStack } from "./modules/browser/private-testing";
 import { keepForSite, sealSession } from "./modules/browser/sessions";
 import { WEB_ORIGIN } from "./testing";
+import { aliasInput, getProfiles, profilePath } from "./testing-profiles";
 import { codeOf, type Json, ok, type Res } from "./testing-sandbox";
 
 /**
@@ -133,7 +135,25 @@ const policyOfA = async () =>
   (await l.s.su.query("select * from app.sandbox_policies where organization_id = $1", [l.s.orgA]))
     .rows[0] as Json;
 
+const snapshotPath = (a: Facts) => `/api/v1/agents/${l.s.scoutId}/sandbox/turns/${a.ev.eventId}`;
 const CASES: Record<string, Case> = {
+  "GET /api/v1/agents/:id/sandbox/turns": notFoundFor(
+    "GET",
+    () => `/api/v1/agents/${l.s.scoutId}/sandbox/turns`,
+  ),
+  "GET /api/v1/agents/:id/sandbox/turns/:eventId": notFoundFor("GET", snapshotPath),
+  "GET /api/v1/agents/:id/sandbox/turns/:eventId/file": notFoundFor(
+    "GET",
+    (a) => `${snapshotPath(a)}/file?path=tenant/a.txt`,
+  ),
+  "POST /api/v1/agents/:id/sandbox/turns/:eventId/restore": notFoundFor(
+    "POST",
+    (a) => `${snapshotPath(a)}/restore`,
+    {
+      paths: ["tenant/a.txt"],
+      ifSha: { "tenant/a.txt": sha256Hex("organization A") },
+    },
+  ),
   // ---- people: a bot's sandbox (07.8-11, 15)
   "GET /api/v1/agents/:id/sandbox": notFoundFor("GET", () => `/api/v1/agents/${l.s.scoutId}/sandbox`),
   "POST /api/v1/agents/:id/sandbox/stop": notFoundFor(
@@ -346,7 +366,7 @@ describe("the phase's cross-tenant matrix, derived from the authz registry (C-02
       .sort();
     // The left-out routes are device routes, never a people or cell route this matrix would have to cover.
     for (const key of WORK_ZONE_DEVICE_ROUTES) expect(routes.get(key), key).toBe("device");
-    expect(registered).toEqual(Object.keys(CASES).sort());
+    expect(registered).toEqual([...Object.keys(CASES), ...Object.keys(privateCases)].sort());
 
     const a = await factsOfA();
     const fileBefore = (
@@ -493,5 +513,94 @@ describe("one bot's turn cannot address another bot's process, page, files or a 
         .rows[0].member_data,
     ).toBe(false);
     await ok(cellAs("/browser/close", { eventId: opsTurn.eventId, agentId: ops.id }));
+  });
+});
+
+// Private operations resolve a member's own live tab before looking up a foreign
+// profile. Keep the operation active while every route receives the same references.
+type Held = Awaited<ReturnType<typeof heldFixture>>;
+type Check = {
+  path: string;
+  body?: unknown;
+  status: number;
+  code?: string;
+};
+const outsideTab = (name: string, body: unknown): Check => ({
+  path: `${privatePath}/${name}`,
+  body,
+  status: 403,
+  code: "signin_takeover_required",
+});
+const privateCases: Record<string, (h: Held) => Check> = {
+  [`GET ${profilePath}`]: () => ({ path: profilePath, status: 200 }),
+  [`POST ${profilePath}`]: () => ({
+    path: profilePath,
+    body: aliasInput(),
+    status: 403,
+    code: "confirmation_required",
+  }),
+  [`PUT ${profilePath}/:id`]: ({ input }) => ({
+    path: `${profilePath}/${input.profileId}`,
+    body: { username: randomUUID(), password: randomUUID(), expectedRevision: 1 },
+    status: 404,
+  }),
+  [`POST ${profilePath}/:id/share`]: ({ input }) => ({
+    path: `${profilePath}/${input.profileId}/share`,
+    body: { recipientIds: [], expectedRevision: 1 },
+    status: 404,
+  }),
+  [`POST ${profilePath}/:id/remove`]: ({ input }) => ({
+    path: `${profilePath}/${input.profileId}/remove`,
+    body: { expectedRevision: 1 },
+    status: 404,
+  }),
+  [`POST ${privatePath}/options`]: ({ link }) => outsideTab("options", link),
+  [`POST ${privatePath}/hold`]: ({ input }) => outsideTab("hold", input),
+  [`POST ${privatePath}/cancel`]: ({ link, generation }) => outsideTab("cancel", { ...link, generation }),
+  [`POST ${privatePath}/factor`]: ({ operation }) => outsideTab("factor", { operation, answer: "00000000" }),
+  ...Object.fromEntries(
+    ["continue", "return", "keep", "mailboxes"].map((name) => [
+      `POST ${privatePath}/${name}`,
+      ({ operation }: Held) => outsideTab(name, operation),
+    ]),
+  ),
+  ...Object.fromEntries(
+    ["mail", "verify-mail"].map((name) => [
+      `POST ${privatePath}/${name}`,
+      ({ operation }: Held) =>
+        outsideTab(name, {
+          operation,
+          mailboxId: randomUUID(),
+          binding: sha256Hex("synthetic mailbox"),
+        }),
+    ]),
+  ),
+};
+
+describe("private browser routes on a held test page", () => {
+  const fixture = privateStack();
+  it("keeps the other organization out of the profile and every operation without calling the broker", async () => {
+    const live = fixture();
+    const { s } = live;
+    const held = await heldFixture(live);
+    try {
+      const first = (await getProfiles(s.sam)).items;
+      expect(first.map((item) => item.id)).toContain(held.input.profileId);
+      const before = JSON.stringify(s.sandboxd.stats().calls);
+      for (const [key, check] of Object.entries(privateCases)) {
+        expect(s.stack.built.authz.routes.get(key), key).toBe("user");
+        const { path, body, status, code } = check(held);
+        const response = await s.eve.request(key.slice(0, key.indexOf(" ")), path, body);
+        expect(response.status, key).toBe(status);
+        if (code) expect(codeOf(response), key).toBe(code);
+        if (status === 200) expect(response.body?.items, key).toEqual([]);
+        expect(JSON.stringify(response.body), key).not.toContain(held.input.profileId);
+        expect(JSON.stringify(s.sandboxd.stats().calls) === before, key).toBe(true);
+      }
+      expect((await getProfiles(s.sam)).items).toEqual(first);
+      expect((await getProfiles(s.eve)).items).toEqual([]);
+    } finally {
+      held.socket.close();
+    }
   });
 });

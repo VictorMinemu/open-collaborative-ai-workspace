@@ -35,6 +35,7 @@ export const PLUGIN_TOOLS: Record<string, string[]> = {
 
 export function cellToken(): string {
   if (process.env.OCW_CELL_TOKEN) return process.env.OCW_CELL_TOKEN;
+  if (process.env.OCW_KEYS_PRIVATE === "1") return "";
   const file = join(import.meta.dirname, "..", "..", ".env");
   const line = existsSync(file)
     ? readFileSync(file, "utf8")

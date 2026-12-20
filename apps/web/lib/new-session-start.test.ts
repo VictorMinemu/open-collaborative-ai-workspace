@@ -1,6 +1,6 @@
-import type { CreatePromptRequest, CreateWorkSessionRequest } from "@ocw/contracts";
+import { CreatePromptRequest, type CreateWorkSessionRequest, Id } from "@ocw/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiRequestError } from "./api";
+import { ApiRequestError, api } from "./api";
 import {
   type FirstPromptDraft,
   handOverFirstPrompt,
@@ -9,7 +9,12 @@ import {
   takeFirstPromptDraft,
   useFirstPromptDraft,
 } from "./first-prompt-draft";
-import { type NewSessionStartDeps, startNewSession, uploadingText } from "./new-session-start";
+import {
+  type NewSessionStartDeps,
+  newSessionStartApi,
+  startNewSession,
+  uploadingText,
+} from "./new-session-start";
 
 /**
  * Phase 07.22 (D-10, UI-SPEC R2): the files of a first prompt reach the session's first turn through ADR-0045's
@@ -40,10 +45,179 @@ function deps() {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   useFirstPromptDraft.setState({ drafts: {} });
 });
 
+describe("private admission receipts", () => {
+  function tab() {
+    const values = new Map<string, string>();
+    vi.stubGlobal("window", {
+      sessionStorage: {
+        get length() {
+          return values.size;
+        },
+        key: (i: number) => Array.from(values.keys())[i] ?? null,
+        setItem: (k: string, v: string) => values.set(k, v),
+        removeItem: (k: string) => values.delete(k),
+        getItem: (k: string) => values.get(k) ?? null,
+      },
+    });
+    return values;
+  }
+  const receipt = {
+    requestId: crypto.randomUUID(),
+    sessionId: SESSION,
+    state: "pending" as const,
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    revision: 1,
+  };
+  it("recovers a lost create reply after reload, withdraws at the observed revision, and starts a different intent", async () => {
+    const { WorkLaunch, clearAdmissions } = await import("./work-admission");
+    const stored = tab();
+    stored.set("another.feature", "kept");
+    const first = WorkLaunch.begin("viewer");
+    const operationId = first.operationId;
+    expect([...stored.values()]).toEqual(["kept", operationId]);
+    const recovered = WorkLaunch.resume("viewer")!;
+    const read = vi.spyOn(api, "get").mockResolvedValueOnce(receipt);
+    expect(await recovered.status(new AbortController().signal)).toEqual(receipt);
+    expect(read.mock.calls[0]?.[0]).toBe(`/api/v1/work-admissions/by-operation/${operationId}`);
+    const cancel = vi.spyOn(api, "del").mockResolvedValue({ ok: true });
+    await recovered.withdraw(1);
+    expect(cancel).toHaveBeenCalledWith(
+      `/api/v1/work-admissions/${receipt.requestId}`,
+      expect.objectContaining({ body: { expectedRevision: 1 } }),
+    );
+    expect(WorkLaunch.resume("viewer")).toBeNull();
+    const second = WorkLaunch.begin("viewer");
+    expect(second.operationId).not.toEqual(operationId);
+    first.forget();
+    expect(WorkLaunch.resume("viewer")?.operationId).toBe(second.operationId);
+    clearAdmissions();
+    expect([...stored.entries()]).toEqual([["another.feature", "kept"]]);
+  });
+  it("reads by request after reconnect, rejects stale and mismatched receipts, and exposes only confirmed activation", async () => {
+    const { WorkLaunch } = await import("./work-admission");
+    const stored = tab();
+    const launch = WorkLaunch.begin("viewer");
+    launch.track(receipt);
+    const accepted = { ...receipt, state: "accepted", revision: 2 };
+    const approved = { ...receipt, state: "activated", revision: 4, activeSessionId: SESSION };
+    const read = vi
+      .spyOn(api, "get")
+      .mockResolvedValueOnce(accepted)
+      .mockResolvedValueOnce(receipt)
+      .mockResolvedValueOnce({ ...approved, requestId: crypto.randomUUID() })
+      .mockResolvedValueOnce({ ...approved, sessionId: crypto.randomUUID() })
+      .mockResolvedValueOnce({ ...approved, activeSessionId: crypto.randomUUID() })
+      .mockResolvedValueOnce({ ...receipt, revision: 3, state: "promoting" })
+      .mockResolvedValueOnce(approved);
+    const status = () => launch.status(new AbortController().signal);
+    await expect(status()).resolves.toEqual(accepted);
+    expect(read.mock.calls[0]?.[0]).toBe(`/api/v1/work-admissions/${receipt.requestId}`);
+    for (let i = 0; i < 4; i++) await expect(status()).rejects.toThrow();
+    expect(stored.size).toBe(1);
+    await expect(status()).resolves.toMatchObject({ state: "promoting" });
+    await expect(status()).resolves.toEqual(approved);
+    expect(stored.size).toBe(0);
+  });
+  it.each(["rejected", "withdrawn", "expired", "failed", "activated"])(
+    "clears %s without a navigation target",
+    async (state) => {
+      const { WorkLaunch } = await import("./work-admission");
+      tab();
+      const launch = WorkLaunch.begin("viewer");
+      vi.spyOn(api, "get").mockResolvedValue({ ...receipt, state });
+      const result = await launch.status(new AbortController().signal);
+      expect(result.activeSessionId).toBeUndefined();
+      expect(WorkLaunch.resume("viewer")).toBeNull();
+    },
+  );
+  it("discards an old viewer's response and never moves its operation to another workspace", async () => {
+    const { WorkLaunch } = await import("./work-admission");
+    tab();
+    const launch = WorkLaunch.begin("viewer");
+    const controller = new AbortController();
+    vi.spyOn(api, "get").mockResolvedValue({ ...receipt, state: "activated", activeSessionId: SESSION });
+    const reply = launch.status(controller.signal);
+    controller.abort();
+    await expect(reply).rejects.toThrow();
+    expect(WorkLaunch.resume("other")).toBeNull();
+    expect(WorkLaunch.resume("viewer")).toBeNull();
+  });
+});
+
 describe("startNewSession", () => {
+  const operationId = crypto.randomUUID();
+  const reviewed: CreateWorkSessionRequest = {
+    operationId,
+    origin: {
+      reviewId: crypto.randomUUID(),
+      operationId,
+      revision: 1,
+      fingerprint: "a".repeat(64),
+      confirmed: true,
+    },
+  };
+
+  it("submits only the confirmed review and preserves its operation on retry", async () => {
+    const d = deps();
+    const input = { request: reviewed, body: "", files: [] };
+    await expect(startNewSession(input, d)).resolves.toEqual({ sessionId: SESSION, restored: false });
+    await startNewSession(input, d);
+    expect(d.create.mock.calls).toEqual([[reviewed], [reviewed]]);
+    expect(d.prompt).not.toHaveBeenCalled();
+    expect(d.upload).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { body: "Different instructions", files: [] },
+    { body: "Different instructions", files: [file("extra.txt")] },
+    { body: "", files: [file("extra.txt")] },
+  ])("requires a new review before adding a prompt or file to a reviewed start", async (extra) => {
+    const d = deps();
+    await expect(startNewSession({ request: reviewed, ...extra }, d)).rejects.toThrow("Review");
+    expect(d.create).not.toHaveBeenCalled();
+    expect(d.prompt).not.toHaveBeenCalled();
+    expect(d.upload).not.toHaveBeenCalled();
+    expect(d.handOver).not.toHaveBeenCalled();
+  });
+
+  it("rejects a launch operation that no longer matches the confirmed review", async () => {
+    const d = deps();
+    const changed = { ...reviewed, operationId: crypto.randomUUID() };
+    await expect(startNewSession({ request: changed, body: "", files: [] }, d)).rejects.toThrow("Review");
+    expect(d.create).not.toHaveBeenCalled();
+  });
+
+  it("202 stays pending until the same session is admitted", async () => {
+    const operationId = crypto.randomUUID();
+    const receipt = {
+      requestId: crypto.randomUUID(),
+      sessionId: SESSION,
+      revision: 1,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      state: "pending" as const,
+    };
+    const attempt = { ...request, operationId };
+    const d = { ...deps(), create: vi.fn(async () => receipt) };
+    const result = await startNewSession({ request: attempt, body: "Review this", files: [] }, d);
+    expect(result).toEqual({ pending: receipt, restored: false });
+    expect(result).not.toHaveProperty("sessionId");
+    expect(d.create).toHaveBeenCalledExactlyOnceWith({ ...attempt, prompt: "Review this" });
+    expect(d.prompt).not.toHaveBeenCalled();
+    expect(d.upload).not.toHaveBeenCalled();
+    const withFiles = await startNewSession(
+      { request: attempt, body: "Review this", files: [file("private.txt")] },
+      d,
+    );
+    expect(withFiles).toEqual(result);
+    expect(d.create).toHaveBeenLastCalledWith(attempt);
+    expect(d.upload).not.toHaveBeenCalled();
+    expect(d.handOver).not.toHaveBeenCalled();
+  });
   it("without files keeps today's single create request with the prompt", async () => {
     const d = deps();
     const onProgress = vi.fn();
@@ -93,9 +267,68 @@ describe("startNewSession", () => {
     expect(d.create).toHaveBeenCalledWith(request);
     expect(d.upload).toHaveBeenNthCalledWith(1, CONVERSATION, a);
     expect(d.upload).toHaveBeenNthCalledWith(2, CONVERSATION, b);
-    expect(d.prompt).toHaveBeenCalledWith(SESSION, { body: "Read these", attachmentIds: [ATT_A, ATT_B] });
+    const operationId = Id.parse(d.prompt.mock.calls[0]?.[1].operationId);
+    expect(d.prompt).toHaveBeenCalledExactlyOnceWith(SESSION, {
+      body: "Read these",
+      attachmentIds: [ATT_A, ATT_B],
+      operationId,
+    });
     expect(onProgress).toHaveBeenCalledWith("Uploading 2 files…");
     expect(d.handOver).not.toHaveBeenCalled();
+  });
+
+  it("keeps each attached prompt distinct from its admission and the next identical submission", async () => {
+    const d = deps();
+    const input = {
+      request: { ...request, operationId: crypto.randomUUID() },
+      body: "Read",
+      files: [file("a.txt")],
+    };
+    await startNewSession(input, d);
+    await startNewSession({ ...input, request: { ...request, operationId: crypto.randomUUID() } }, d);
+    const keys = d.prompt.mock.calls.map(([, body]) => Id.parse(body.operationId));
+    expect(keys).toHaveLength(2);
+    expect(new Set([...keys, ...d.create.mock.calls.map(([body]) => body.operationId)]).size).toBe(4);
+  });
+
+  it("confirms a lost first-prompt response by operation without uploading or submitting twice", async () => {
+    const d = deps();
+    const write = vi.spyOn(api, "post").mockRejectedValue(new ApiRequestError(0, "network_error", "Lost"));
+    const read = vi.spyOn(api, "get").mockImplementation(async () => {
+      const { operationId } = CreatePromptRequest.parse(write.mock.calls[0]?.[1]?.body);
+      return { session: { id: SESSION }, prompts: [{ workSessionId: SESSION, operationId }] };
+    });
+    const result = await startNewSession(
+      { request, body: "Read these", files: [file("a.txt")] },
+      { ...d, prompt: newSessionStartApi.prompt },
+    );
+    expect(result).toEqual({ sessionId: SESSION, restored: false });
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledExactlyOnceWith(
+      `/api/v1/work-sessions/${SESSION}`,
+      expect.objectContaining({ schema: expect.anything() }),
+    );
+    expect(d.upload).toHaveBeenCalledTimes(1);
+    expect(d.handOver).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 409])("keeps the draft after an unconfirmed first prompt (%i)", async (status) => {
+    const d = deps();
+    const write = vi
+      .spyOn(api, "post")
+      .mockRejectedValue(new ApiRequestError(status, "conflict", "Not confirmed"));
+    const read = vi.spyOn(api, "get").mockResolvedValue({
+      session: { id: SESSION },
+      prompts: [{ workSessionId: SESSION, operationId: crypto.randomUUID(), body: "Read these" }],
+    });
+    const result = await startNewSession(
+      { request, body: "Read these", files: [file("a.txt")] },
+      { ...d, prompt: newSessionStartApi.prompt },
+    );
+    expect(result).toEqual({ sessionId: SESSION, restored: true });
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(status === 409 ? 0 : 1);
+    expect(d.handOver).toHaveBeenCalledTimes(1);
   });
 
   it("says 'Uploading 1 file…' for one file", async () => {

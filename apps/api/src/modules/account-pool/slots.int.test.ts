@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import type { AccountsSyncFrame, AccountUsageSnapshot } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
+import { deviceChanges } from "../../testing-device-change";
 import { pairDevice } from "../../testing-workzone";
 import { applySlotsSync, selectAccount } from "./index";
+import { poolEnvironment } from "./testing-pool-handoff";
 
 /**
  * Phase 07.18-13 (D-02, D-09, D-13, PD-11, PD-25, E11, E13): a device's `accounts.sync` keeps its slot rows in step.
@@ -451,4 +453,65 @@ describe("a slot's own Codex answer decides its health (07.13.1.1.1-06, D-07)", 
     expect((await rowBySlot(d.deviceId, slotId))?.credential_state).toBe("ok");
     expect(await healthAudits(row.id)).toHaveLength(2);
   });
+});
+
+// In each order start with a committed report, then pause the next callback
+// before its transaction while a second API accepts a device lifecycle change.
+describe.each(["usage", "sync"] as const)("pool handoff during %s", (kind) => {
+  const fixture = poolEnvironment();
+  it.each(deviceChanges)(
+    "keeps the last committed snapshot after %s",
+    async (change) => {
+      const world = await fixture(change);
+      const { handler, device, gate, sql, deviceId } = world;
+      const slotId = randomUUID();
+      const send = (slots: Json[]) => device.send({ type: "accounts.sync", codexSlots: slots });
+      const syncHandler = handler.onAccountsSync!.bind(handler);
+      const usageHandler = handler.onAccountUsage!.bind(handler);
+      try {
+        send([report(slotId, "first")]);
+        await eventually(
+          async () =>
+            (
+              await sql.query("select id from app.account_pool_accounts where device_id=$1 and slot_id=$2", [
+                deviceId,
+                slotId,
+              ])
+            ).rowCount === 1,
+        );
+        const delayed =
+          kind === "sync"
+            ? vi
+                .spyOn(handler, "onAccountsSync")
+                .mockImplementation((...args) => gate.run(() => syncHandler(...args)))
+            : vi
+                .spyOn(handler, "onAccountUsage")
+                .mockImplementation((...args) => gate.run(() => usageHandler(...args)));
+        try {
+          if (kind === "sync") send([report(randomUUID(), "second")]);
+          else
+            device.send({
+              type: "account.usage",
+              slotId,
+              usage: {
+                windows: [{ kind: "five_hour", usedPercent: 72, resetsAt: null }],
+                at: new Date().toISOString(),
+              },
+            });
+          await gate.entered();
+          await world.replace();
+          const before = await world.snapshot();
+          expect(before.accounts).toHaveLength(1);
+          gate.release();
+          await gate.finished();
+          expect(await world.snapshot()).toEqual(before);
+        } finally {
+          delayed.mockRestore();
+        }
+      } finally {
+        await world.close();
+      }
+    },
+    40_000,
+  );
 });

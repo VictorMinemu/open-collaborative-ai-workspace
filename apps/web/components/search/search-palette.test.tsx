@@ -4,12 +4,15 @@ import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { rowTime } from "@/components/agent/model";
+import type * as ApiModule from "@/lib/api";
 import { ApiRequestError } from "@/lib/api";
-import { searchKeys, searchOverviewOptions } from "@/lib/search-queries";
+import { queryKeys } from "@/lib/queries";
+import { searchOverviewOptions } from "@/lib/search-queries";
+import { shareScopeKey } from "@/lib/shared-visibility";
 import { PaletteBody, paletteItemPath } from "./search-palette";
 
 vi.mock("@/lib/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api")>();
+  const actual = await importOriginal<typeof ApiModule>();
   return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
 });
 vi.mock("next/navigation", () => ({
@@ -60,13 +63,16 @@ const aiChat = {
   lastActivityAt: T,
 };
 
+const reader = { organization: { id: id(101) }, user: { id: id(102) }, sessionId: id(103) };
+const scope = shareScopeKey(reader.organization.id, reader.user.id, reader.sessionId, 0);
 function render(overview: SearchOverview, q = "acme"): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  qc.setQueryData(searchKeys.overview(q), overview);
+  qc.setQueryData(searchOverviewOptions(q, scope).queryKey, overview);
   return renderWith(qc, q);
 }
 
 function renderWith(qc: QueryClient, q: string) {
+  qc.setQueryData(queryKeys.me, reader);
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       {/* The body's Cancel button is a dialog part: it needs the palette's dialog around it. */}
@@ -339,7 +345,7 @@ describe("⌘K: ranking and loading", () => {
     "retains the input, offers Retry and keeps the server error private for %i",
     async (status, line) => {
       const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
-      const key = searchKeys.overview("acme");
+      const key = searchOverviewOptions("acme", scope).queryKey;
       await client
         .fetchQuery({
           queryKey: key,
@@ -355,11 +361,11 @@ describe("⌘K: ranking and loading", () => {
       client.clear();
     },
   );
-  it("retains the previous data between two overview keys", () => {
+  it("retains the previous data between two overview keys for the same reader", () => {
     const client = new QueryClient();
-    client.setQueryData(searchKeys.overview("acme"), base);
-    const observer = new QueryObserver(client, searchOverviewOptions("acme"));
-    observer.setOptions(searchOverviewOptions("acme team"));
+    client.setQueryData(searchOverviewOptions("acme", scope).queryKey, base);
+    const observer = new QueryObserver(client, searchOverviewOptions("acme", scope));
+    observer.setOptions(searchOverviewOptions("acme team", scope));
     const current = observer.getCurrentResult();
     expect(current.isPlaceholderData).toBe(true);
     expect(current.data).toEqual(base);

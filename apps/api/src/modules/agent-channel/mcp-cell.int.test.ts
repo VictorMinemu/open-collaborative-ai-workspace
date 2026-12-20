@@ -1,6 +1,12 @@
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "../../testing";
 
 /**
  * 03.1-10 (BOT-06, BOT-08, BOT-10; SC6 cell half): the cell's side of MCP. `/cell` delivers the org-enabled
@@ -324,6 +330,7 @@ describe("an MCP call in a conversation goes through the gate and is audited (Ta
   });
 
   it("a deny rule for the asking human: absent from the next turn (denied_for_you), policy_changed at call time", async () => {
+    await finishFixtureTurns(stack, su, samDmId);
     const before = await say(sam, samDmId, "echo before the rule");
     const delivered = (await deliveredFor(before)).eventId as string;
     const rule = await ok(
@@ -341,8 +348,6 @@ describe("an MCP call in a conversation goes through the gate and is audited (Ta
         effective: false,
         reason: "denied_for_you",
       });
-      const after = await say(sam, samDmId, "echo after the rule");
-      expect((await deliveredFor(after)).turn.tools).not.toContain(echoName);
       // A turn delivered before the rule is re-decided at call time.
       const r = await askTool(delivered, samBotId, echoName);
       expect(r.body).toMatchObject({ allowed: false, reason: "policy_changed" });
@@ -351,6 +356,9 @@ describe("an MCP call in a conversation goes through the gate and is audited (Ta
         target: safe,
         reason: "policy_changed",
       });
+      await finishFixtureTurns(stack, su, samDmId);
+      const after = await say(sam, samDmId, "echo after the rule");
+      expect((await deliveredFor(after)).turn.tools).not.toContain(echoName);
     } finally {
       await ok(admin.request("DELETE", `/api/v1/permission-rules/${rule.id}`));
     }

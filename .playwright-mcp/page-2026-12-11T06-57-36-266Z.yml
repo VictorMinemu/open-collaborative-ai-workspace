@@ -1,0 +1,14 @@
+- generic [active] [ref=f7e1]:
+  - region "PDF multi.pdf" [ref=f7e3]:
+    - generic [ref=f7e6]:
+      - button "Previous page" [disabled]
+      - textbox "Page number, 0 pages" [disabled] [ref=f7e7]: "1"
+      - button "Next page" [disabled]
+      - generic [ref=f7e8]:
+        - button "Zoom, Fit width" [disabled]: Fit width
+      - button "Search in this PDF" [disabled]
+    - generic [ref=f7e12]:
+      - paragraph [ref=f7e13]: Loading PDF… 100%
+      - progressbar "Loading PDF" [ref=f7e16]
+  - region "Notifications alt+T"
+  - alert [ref=f7e18]

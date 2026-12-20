@@ -45,6 +45,7 @@ import { type AiChatState, displayText, initialAiChatState, reduceAiChat } from 
 import { api, isApiError } from "./api";
 import { useMe } from "./queries";
 import { useRealtime, useRealtimeStatus, useTopic } from "./realtime";
+import { requireSafeChatIntent } from "./secret-preflight";
 
 /**
  * AI chat data (P-06). The page subscribes to `conv:<id>` FIRST and only then loads the snapshot; `onFrame` feeds
@@ -315,6 +316,7 @@ export function useAiModels() {
 }
 
 export function createAiChat(body: CreateAiChatRequest): Promise<SendAiMessageResponse> {
+  requireSafeChatIntent(body.body);
   return api.post("/api/v1/ai-chats", { body, schema: SendAiMessageResponse });
 }
 
@@ -352,6 +354,7 @@ export function sendAiMessage(
   body: SendAiMessageRequest,
   opts: { multiplayer?: boolean } = {},
 ): Promise<AiSendResult> {
+  requireSafeChatIntent(body.body);
   const { askAi, ...rest } = body;
   const payload = opts.multiplayer && askAi !== undefined ? { ...rest, askAi } : rest;
   return api.post(`/api/v1/ai-chats/${chatId}/messages`, { body: payload, schema: SendResultSchema });

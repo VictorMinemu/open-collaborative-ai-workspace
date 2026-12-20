@@ -3,10 +3,16 @@ import type { Core } from "../../core";
 import type { EmbeddingsClient } from "../../lib/embeddings";
 import type { JobData } from "../../lib/jobs";
 import type { ObjectStorage } from "../artifact";
-import { documentSource, documentTextFor, upsertSearchDocument } from "./documents";
+import { documentConversation, documentSource, documentTextFor, upsertSearchDocument } from "./documents";
 import { enqueueSearchEmbed } from "./embed-jobs";
 import { handleSearchBackfill, handleSearchSweep } from "./sweep";
-import { reindexRun, searchWorker, withSearchSource } from "./worker-source";
+import {
+  INDEX_WORKERS,
+  lockSearchConversation,
+  reindexRun,
+  searchWorker,
+  withSearchSource,
+} from "./worker-source";
 
 export async function handleSearchDocument(
   core: Core,
@@ -19,6 +25,7 @@ export async function handleSearchDocument(
   const body = await documentTextFor(core, storage, job, source);
   if (body === null) return;
   await withSearchSource(core, job, async (tx) => {
+    if (!(await lockSearchConversation(tx, job.organizationId, documentConversation(source)))) return;
     const current = await documentSource(tx, job, true);
     if (!current || !isDeepStrictEqual(current, source)) return;
     const id = await upsertSearchDocument(tx, job, current, body);
@@ -42,7 +49,7 @@ export function registerSearchDocumentJobs(
     searchWorker<JobData<"search.document">>((data, ctx) =>
       handleSearchDocument(core, storage, data, ctx.jobId),
     ),
-    { localConcurrency: 2 },
+    INDEX_WORKERS,
   );
   core.jobs.work(
     "search.backfill",

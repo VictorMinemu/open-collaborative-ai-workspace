@@ -416,6 +416,44 @@ const CASES: Record<string, Case> = {
       expectNothingOf(a, r);
     }
   },
+  // Activity shares the turns namespace. Another tenant cannot publish a step on a live hop.
+  "POST /agent-channel/v1/turns/:eventId/activity": async (a) => {
+    const open = a.pending as NonNullable<Org["pending"]>;
+    const r = await cell(
+      `/turns/${open.asker.eventId}/activity`,
+      { agentId: a.askerId, phase: "start", toolCallId: randomUUID(), tool: "ocw_ask" },
+      orgs.B.token,
+    );
+    expect(r.status, JSON.stringify(r.body)).toBe(404);
+    expectNothingOf(a, r);
+  },
+  "POST /agent-channel/v1/turns/:eventId/usage-claims": async (a) => {
+    const open = a.pending as NonNullable<Org["pending"]>;
+    for (const [turn, agentId] of [
+      [open.asker, a.askerId],
+      [open.asked, a.targetId],
+    ] as const) {
+      const r = await cell(
+        `/turns/${turn.eventId}/usage-claims`,
+        { agentId, capability: "attempt_v1", ordinal: 1, requestKey: randomUUID(), modelRef: "mock/mock-1" },
+        orgs.B.token,
+      );
+      expect(r.status).toBe(404);
+      expectNothingOf(a, r);
+    }
+  },
+  // A steer report is an idempotent acknowledgement. It cannot reveal which turn exists or close a hop.
+  "POST /agent-channel/v1/turns/:eventId/steers/:steerEventId": async (a) => {
+    const open = a.pending as NonNullable<Org["pending"]>;
+    const r = await cell(
+      `/turns/${open.asker.eventId}/steers/${randomUUID()}`,
+      { outcome: "steered" },
+      orgs.B.token,
+    );
+    expect(r.status).toBe(204);
+    expect(r.body).toBeNull();
+    expectNothingOf(a, r);
+  },
   // ---- Stop (07.7-06): B's admin with A's active chain and A's completed chain → 404 chain_not_found
   "POST /api/v1/agent-chains/:id/cancel": async (a) => {
     const open = a.pending as NonNullable<Org["pending"]>;
@@ -434,6 +472,8 @@ async function snapshotA(): Promise<string> {
     "select id, status, hops_used, cancel_reason, closed_at, updated_at from app.agent_chains where organization_id = $1 order by id",
     "select id, status, answer_message_id, deadline_at, tick_attempts, closed_at, updated_at from app.agent_chain_hops where organization_id = $1 order by id",
     "select id, scope_unit_id, subject_kind, subject_id, tool, effect from app.permission_rules where organization_id = $1 and permission = 'agent.message' order by id",
+    "select id, execution_key, ordinal, state, ledger_id from app.usage_attempts where organization_id = $1 order by id",
+    "select event_id, to_jsonb(a) as activity from app.bot_turn_activity a where organization_id = $1 order by event_id",
     "select event_id, chain_id, chain_depth, answering_hop_id, returning_hop_id, reply_message_id, done_at, tainted from app.agent_turns where organization_id = $1 order by event_id",
   ]) {
     out.push((await su.query(q, [orgs.A.id])).rows);

@@ -74,6 +74,7 @@ const MODULE_ICONS: Record<ModuleId, LucideIcon> = {
   hr: Wallet,
   // Phase 07.27 (D-10, D-19).
   skills: Puzzle,
+  mini_apps: Blocks,
 };
 
 /** D-12, P-02: Sandbox and Browser run only while the organization switch in Settings › Sandbox & Browser is on. */
@@ -88,6 +89,12 @@ export const DICTATION_ENGINE_HINT = "Works only after an admin chooses an engin
 const ADMIN_ONLY = "Only an organization admin can change modules for an admin.";
 
 const label = (m: ModuleId) => MODULE_CATALOG[m].label;
+
+function customHint(module: ModuleId): string {
+  return module === "bots"
+    ? "A rule limits Bots here. Individual delegation and configuration restrictions need separate admin review."
+    : "Part of this module is off by a manual rule. Turn it on to clear it.";
+}
 
 /** Where a scope is managed: a unit in Settings › Organization, the organization in Settings › Modules. */
 export const scopeHref = (scopeUnitId: string | null) =>
@@ -142,7 +149,10 @@ export function offConfirmation(
   if (view.scope.scopeUnitId === null) {
     return {
       title: `Turn ${l} off for everyone?`,
-      body: `Everyone in the organization loses ${l} right away, admins included. Turning it back on restores it.`,
+      body:
+        module === "bots"
+          ? "Everyone in the organization loses Bots right away, admins included. When you turn Bots back on, individual delegation and configuration restrictions still apply."
+          : `Everyone in the organization loses ${l} right away, admins included. Turning it back on restores it.`,
     };
   }
   if (module === "bots" && view.unitBotCount > 0) {
@@ -183,6 +193,7 @@ export function ModuleAccessPanel({
     .map((p) => ({ person: p, chips: personChips(p, view) }))
     .filter((r) => r.chips.length > 0);
   const words = scopeWords(view, scopeName);
+  const Heading = view.scope.scopeUnitId === null ? "h3" : "h4";
 
   return (
     <div className="grid gap-6">
@@ -210,7 +221,7 @@ export function ModuleAccessPanel({
       <section className="grid gap-3" data-testid="module-people" aria-label="Exceptions for people">
         <div className="flex flex-wrap items-end justify-between gap-x-3 gap-y-2">
           <div className="min-w-0">
-            <h4 className="font-semibold text-sm tracking-tight">Exceptions for people</h4>
+            <Heading className="font-semibold text-sm tracking-tight">Exceptions for people</Heading>
             <p className="mt-0.5 text-muted-foreground text-sm">
               Turn a module off for one person in {words}.
             </p>
@@ -270,7 +281,7 @@ export function ModuleAccessPanel({
           data-testid="module-overrides"
           aria-label={`Turned off inside ${scopeName}`}
         >
-          <h4 className="font-semibold text-sm tracking-tight">Turned off inside {scopeName}</h4>
+          <Heading className="font-semibold text-sm tracking-tight">Turned off inside {scopeName}</Heading>
           <ul className="divide-y overflow-hidden rounded-xl border bg-card shadow-xs">
             {view.overrides.map((o) => (
               <li key={o.unitId}>
@@ -356,9 +367,7 @@ function ModuleRow({
           </p>
         ) : null}
         {s.state === "custom" ? (
-          <p className="mt-1.5 text-muted-foreground text-xs">
-            Part of this module is off by a manual rule. Turn it on to clear it.
-          </p>
+          <p className="mt-1.5 text-muted-foreground text-xs">{customHint(s.module)}</p>
         ) : null}
         {inherited ? (
           <p data-testid="module-inherited" className="mt-1.5 flex flex-wrap items-center gap-x-2 text-xs">
@@ -741,9 +750,7 @@ function PersonModulesDialog({
                       {blocked ? (
                         <p className="mt-0.5 text-muted-foreground text-xs">{blocked}</p>
                       ) : own.state === "custom" ? (
-                        <p className="mt-0.5 text-muted-foreground text-xs">
-                          Part of this module is off by a manual rule. Turn it on to clear it.
-                        </p>
+                        <p className="mt-0.5 text-muted-foreground text-xs">{customHint(id)}</p>
                       ) : (
                         <p className="mt-0.5 text-muted-foreground text-xs">
                           {MODULE_CATALOG[id].description}

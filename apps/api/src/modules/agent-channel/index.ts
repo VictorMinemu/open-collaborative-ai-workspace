@@ -1,3 +1,11 @@
+export { retainsTask, taskForMember, taskSource } from "./task-routes";
+
+import { handleKeyDecision } from "./key-use-return";
+
+export { resumeKeyUse } from "./key-use-return";
+
+export type { PrivateTurnGuard } from "./private-guard";
+
 import {
   AGENT_CHANNEL_BASE_PATH,
   AGENT_CHANNEL_PROTOCOL_VERSION,
@@ -35,6 +43,7 @@ import {
   cellSubscriptions,
   findAgent,
 } from "../agent";
+import type { ApprovalService } from "../approval";
 import { linkTurnAttachments, type ObjectStorage } from "../artifact";
 import type {
   AutomationFanOut,
@@ -47,6 +56,8 @@ import type { ConnectorProposals } from "../connectors";
 import type { HrAgentService } from "../hr";
 import { cellMcpServers } from "../mcp";
 import type { MemoryService } from "../memory";
+import type { MessagingService } from "../messaging";
+import type { MiniApps } from "../mini-apps";
 import { channelResource, createPermissionService, type ResourceFacts } from "../organization";
 import { cellApprovedPlugins } from "../plugins";
 import type { SandboxdClient, SandboxEventsConsumer } from "../sandbox";
@@ -56,6 +67,7 @@ import type { RecordWrites } from "../watched";
 import type { WebAccess } from "../web-research";
 import type { WorkSessionModule, WorkZoneProposalService } from "../work-session";
 import { finishActivity } from "./activity";
+import { registerActivityRoute } from "./activity-report";
 import { registerAttachmentRoutes } from "./attachments";
 import { cellOf, createCellAuth } from "./auth";
 import { registerAutomationProposalRoutes } from "./automation-proposals";
@@ -79,24 +91,32 @@ import { registerConnectorFindRoutes, registerConnectorFindUserRoutes } from "./
 import { registerConnectorRoutes } from "./connectors";
 import { registerConsultRoutes } from "./consult";
 import { registerConsultTick } from "./consult-tick";
+import { registerContextReadRoutes } from "./context-read";
 import { registerConversationSkillRoutes } from "./conversation-skills";
 import { registerConversationOpenRoute } from "./conversations-open";
+import { registerDelegationRoute } from "./delegation";
+import { ExternalConnections, registerExternal } from "./external";
 import { registerFileSendRoutes } from "./file-send";
 import { registerCellGateway } from "./gateway";
 import { registerHrRoutes } from "./hr";
 import { registerHttpRequestRoutes } from "./http-requests";
 import { registerImportTurns } from "./import-turns";
+import { registerLocalFolderRoutes } from "./local-folders";
 import { registerMcpCellRoutes } from "./mcp";
 import { registerMemoryRoutes } from "./memories";
 import { registerMemoryFileRoutes } from "./memory-files";
 import { registerMentionHandler } from "./mentions";
+import { registerMiniAppToolRoutes } from "./mini-apps";
+import { registerMissionTools } from "./mission-tools";
 import { registerNoticeRoutes } from "./notices";
 import { registerOnboardingTurns } from "./onboarding-turns";
 import { registerPluginCellRoutes } from "./plugins";
 import { createCellPresence } from "./presence";
+import { registerPrivateRoutes } from "./private-routes";
 import { registerProfileProposeRoutes } from "./profile-propose";
 import { createProviderAuth } from "./provider-auth";
 import { registerQuestionRoutes } from "./questions";
+import { registerReactionTool } from "./react";
 import { registerRecordRoutes } from "./records";
 import { registerReminderRoutes } from "./reminders";
 import { registerResearchRoutes } from "./research";
@@ -105,11 +125,26 @@ import { registerSearchToolRoutes } from "./search-tools";
 import { registerSkillDraftRoutes } from "./skill-draft";
 import { registerSkillRoutes } from "./skills";
 import { onProcessEvent } from "./task-process-wakes";
+
+export { type BackgroundSubject, lockBackgroundSubject, revokeBackgroundTasks } from "./background-revoke";
+export { cancelPrivateEvents, deliverPrivateReview } from "./background-turn";
+export { selectPrivateConnection } from "./private-capabilities";
+export { dispatchHelper } from "./subagent-dispatch";
+export { recoverHelper } from "./subagent-recovery";
+
+import { registerSubagentRoutes } from "./subagent-routes";
 import { registerTaskRoutes, registerTaskUserRoutes } from "./task-routes";
+
+export { deliverReviewedMission, startReviewedMission } from "./mission-start";
+export type { TaskWakesDeps } from "./task-wakes";
+export { activeTaskIn, lockOrganizationTasks } from "./tasks";
+
 import { registerTaskWakes } from "./task-wakes";
 import { registerToolCallRoutes, type ToolApprovalGate } from "./tool-calls";
+import { registerTurnSteerRoutes, registerTurnSteerUserRoute } from "./turn-steer";
 import { registerTurnStopUserRoute } from "./turn-stop";
 import { registerWebToolRoutes } from "./web-tools";
+import { registerWorkProjectToolRoutes } from "./work-projects";
 import { registerBotWorkSessionFileRoutes } from "./work-session-files";
 import { registerWorkSessionReadRoute } from "./work-session-read";
 import { registerWorkSessionWakes } from "./work-session-wakes";
@@ -144,9 +179,10 @@ export { notifyCardFollowers, updatePlatformCardNotified } from "./card-follower
 export { emitCardAction } from "./cards";
 export { cancelChain, deliverConsultReply, noAnswerSentence, recordChainReply } from "./chains";
 export { CONSULT_SENTENCES, deliverConsultQuestion } from "./consult";
-export { conversationAudience } from "./memory-files";
+export { conversationAudience, isOneHumanDm } from "./memory-files";
 export { buildMentionEvents } from "./mentions";
 export type { SandboxBudgets } from "./sandbox";
+export { currentTransferOrigin } from "./work-session-files";
 
 const tags = ["agent-channel"];
 const bearer = [{ cellToken: [] as string[] }];
@@ -213,13 +249,14 @@ async function typingTurn(
       agentId: agentTurns.agentId,
       conversationId: agentTurns.conversationId,
       userId: agentTurns.userId,
+      privateKind: agentTurns.privateKind,
       stoppedAt: agentTurns.stoppedAt,
     })
     .from(agentTurns)
     .where(eq(agentTurns.eventId, eventId))
     .limit(1);
   if (!turn || turn.agentId !== agentId) return null;
-  if (turn.stoppedAt) return "stopped";
+  if (turn.stoppedAt || turn.privateKind) return "stopped";
   return turn.conversationId === conversationId ? { eventId, requesterUserId: turn.userId } : null;
 }
 
@@ -233,10 +270,12 @@ export function createAgentChannelModule(
   opts: {
     /** The chat model's display label (06-10: a persona's AI chat history names it "AI assistant (<model>)"). */
     modelLabel?: (ref: ModelRef) => string;
+    messaging?: MessagingService;
     /** Memory files (07.2-11): the memory routes, the legacy notes and the memory a turn carries. */
     memory: MemoryService;
     /** Work Zone proposals (07.5-08): the work-session module's service; absent = the two routes are not served. */
     workZone?: WorkZoneProposalService | null;
+    projectTools?: import("../work-session").ProjectToolService | null;
     /**
      * A bot's own Work Zone sessions (07.16-15, PD-03): the work-session module, whose `bots` start sessions in the bot's
      * sponsor's name; absent = the `/work-sessions/*` routes are not served.
@@ -281,6 +320,7 @@ export function createAgentChannelModule(
      * (`/tool-calls`, `/connectors/call`, `/http-requests`) inside its claim transaction.
      */
     toolApproval: ToolApprovalGate;
+    delegation?: Pick<ApprovalService, "request">;
     /**
      * Bot sandboxes (07.8-05, D-02 (b)): the sandboxd client of the sandbox module, null when `OCW_SANDBOX_URL` is not
      * configured (every sandbox call then answers `service_unavailable` after its decision).
@@ -301,6 +341,7 @@ export function createAgentChannelModule(
      * menu go through it (filled by 07.27-10, -18, -29, -30).
      */
     skills: SkillsModule;
+    miniApps: MiniApps;
     webResearch: WebAccess;
     /** Test hook: shorter browser call deadlines (contracts BROWSER_TIMEOUTS_MS otherwise); never read from the environment. */
     browserBudgets?: BrowserBudgets;
@@ -310,6 +351,7 @@ export function createAgentChannelModule(
 ): ApiModule {
   core.researchStorage = opts.storage ?? null;
   const auth = createCellAuth(core);
+  const external = new ExternalConnections();
   const presence = createCellPresence(core);
   const perms = createPermissionService(core);
   const requireUser = core.identity.requireUser;
@@ -324,7 +366,12 @@ export function createAgentChannelModule(
   const providerAuth = createProviderAuth(core, presence);
   registerMentionHandler(core, { modelLabel: opts.modelLabel, memory: opts.memory, hr: opts.hr ?? null });
   // Agent Cards (P-11): a reader's decision reaches the card's agent as `agent.card_action.v1`.
-  registerCardActionHandler(core, { perms, modelLabel: opts.modelLabel, memory: opts.memory });
+  registerCardActionHandler(core, {
+    privateReturn: (tx, action) => handleKeyDecision(tx, core, opts.toolApproval, action),
+    perms,
+    modelLabel: opts.modelLabel,
+    memory: opts.memory,
+  });
   // Consult timeouts (07.7-09, D-11): the one-minute `consult.tick` on 07.6's job runtime (workers start and stop with
   // `core.jobs`; no timer of our own).
   registerConsultTick(core, { perms, modelLabel: opts.modelLabel, memory: opts.memory });
@@ -490,6 +537,7 @@ export function createAgentChannelModule(
           // The cell acts as its own principal: every route is decided as `cell.sync` (bots, when they act,
           // are decided again as agent principals below and in chat).
           scope.addHook("preHandler", perms.requirePermission("cell.sync"));
+          registerPrivateRoutes(scope, { core, perms });
 
           scope.get(
             "/cell",
@@ -612,6 +660,22 @@ export function createAgentChannelModule(
               );
               // The turn the post answers, as resolved above (its agent and conversation were checked).
               const turnEventId = body.eventId ?? null;
+              // Seal the before/after comparison outside the DB transaction. An older or offline broker must never
+              // prevent a reply. The count, like reasoning, is disclosed only by the viewer's REST read.
+              const filesChanged =
+                turnEventId && check.usedSandbox && opts.sandbox?.client
+                  ? await opts.sandbox.client
+                      .call(
+                        "snapChanges",
+                        {
+                          target: { orgId: cell.organizationId, agentId: body.agentId },
+                          turnId: turnEventId,
+                        },
+                        { timeoutMs: 5000 },
+                      )
+                      .then((result) => (result.expired ? null : result.changes.length))
+                      .catch(() => null)
+                  : null;
 
               let result: { messageId: string; created: boolean };
               try {
@@ -639,7 +703,11 @@ export function createAgentChannelModule(
                     ...(turnEventId
                       ? {
                           onInserted: async (tx: Tx, messageId: string) => {
-                            await finishActivity(tx, { eventId: turnEventId, replyMessageId: messageId });
+                            await finishActivity(tx, {
+                              eventId: turnEventId,
+                              replyMessageId: messageId,
+                              filesChanged,
+                            });
                             // 07.7 (D-15, P-09): a chain turn's first post is its hop's answer at turn-done.
                             await recordChainReply(tx, { eventId: turnEventId, messageId });
                             await linkTurnAttachments(tx, {
@@ -797,11 +865,13 @@ export function createAgentChannelModule(
           );
 
           // Agent Cards (AGENT-04, P-11): typed cards posted and updated in place by their agent.
+          if (opts.messaging) registerExternal(scope, external, opts.messaging);
           registerCardRoutes(scope, { core });
           // Boards (07.1-10, D-07): read, create and move cards on the turn's board, for the turn's human.
           registerBoardAgentRoutes(scope, { core, perms });
           // The cell's tool gate (D-08): decision + caps + taint + audit for every gated tool call.
           registerToolCallRoutes(scope, core, perms, opts.toolApproval);
+          if (core.localFolders) registerLocalFolderRoutes(scope, core.localFolders, opts.toolApproval);
           registerSearchToolRoutes(scope, { core, perms, memory: opts.memory });
           registerResearchRoutes(scope, { core, perms });
           registerWebToolRoutes(scope, {
@@ -821,6 +891,7 @@ export function createAgentChannelModule(
           registerMemoryFileRoutes(scope, { core, perms, memory: opts.memory });
           // Work Zone proposals (07.5-08, D-03): the projects a turn's human may use, and a session proposed as a card.
           if (opts.workZone) registerWorkZoneRoutes(scope, core, opts.workZone);
+          if (opts.projectTools) registerWorkProjectToolRoutes(scope, core, opts.projectTools);
           // A bot's own Work Zone sessions (07.16-15, D-05, PD-03): started in its sponsor's name, within its profile.
           if (opts.workSession) {
             // 07.16-19 (D-18): a tainted start without the profile's flag becomes a Work Zone proposal.
@@ -837,9 +908,11 @@ export function createAgentChannelModule(
           // Agent chats (07.23-26, D-03, D-12, D-14): a personal agent opens a new chat with its owner for new work, on a
           // turn run for that owner, capped per day, idempotent per turn and key, audited with ids only.
           registerChatOpenRoute(scope, core);
+          if (opts.delegation) registerDelegationRoute(scope, core, opts.delegation);
           // Question cards (07.24-08, D-10, D-11, D-12, D-31, D-35): any bot asks its turn's human one structured
           // question; the platform posts the card, and the provider shows it per reader and records the one answer.
           registerQuestionRoutes(scope, core);
+          registerReactionTool(scope, core);
           // Notices (07.24-14, D-05, D-06, D-29, D-31): a personal agent leaves its owner a note in their notices, on a
           // turn run for that owner, capped per day, through the one notice writer, audited with ids only.
           registerNoticeRoutes(scope, core);
@@ -858,7 +931,9 @@ export function createAgentChannelModule(
             ...(opts.sandboxBudgets ? { sandboxBudgets: opts.sandboxBudgets } : {}),
           });
           // 07.27 (D-11, D-12): a bot drafts a skill as a card only its turn's human saves (07.27-10, -25).
+          registerActivityRoute(scope, core);
           registerSkillDraftRoutes(scope, core, { skills: opts.skills });
+          registerMiniAppToolRoutes(scope, { ctx: opts.miniApps, toolApproval: opts.toolApproval });
           // 07.27 (D-60): the cell reports how a `/compact` ended (07.27-18).
           registerCompactRoutes(scope, core);
           // 07.26 (D-25, D-26): a bot looks for a connector for what its turn's human wants to do (07.26-14).
@@ -872,6 +947,8 @@ export function createAgentChannelModule(
           // Long bot tasks (07.17.1.1.2-08, D-02, PD-08): start, continue and finish the bot's own task in its thread,
           // re-decided on the stored turn and the task row under its lock; outside the cap of 8 (D-13).
           registerTaskRoutes(scope, core);
+          registerMissionTools(scope, core);
+          registerSubagentRoutes(scope, { core, perms });
           // The HR agent's tools (07.19-15, D-30, D-36, PD-19): only the organization's HR agent, re-decided per call on
           // the stored turn as its human; personal data only in a 1:1 DM; outside the cap of 8, 16 per turn.
           if (opts.hr) registerHrRoutes(scope, core, opts.hr);
@@ -880,6 +957,8 @@ export function createAgentChannelModule(
           registerConsultRoutes(scope, { core, perms, modelLabel: opts.modelLabel, memory: opts.memory });
           // The turn-done signal (07.7-06, P-09): the hop a turn answers closes, and the answer returns to the asker as
           // a new turn for the same human (`agent.consult_reply.v1`).
+          registerContextReadRoutes(scope, core);
+          registerTurnSteerRoutes(scope, core);
           registerChainCellRoutes(scope, { core, perms, modelLabel: opts.modelLabel, memory: opts.memory });
           // Watched-record writes (07.6-14, D-04, D-07): compare-and-set on the watched record of the turn's card thread,
           // governed like any side effect (taint, 07.5 approvals).
@@ -942,6 +1021,7 @@ export function createAgentChannelModule(
       registerTaskUserRoutes(app, core, { perms });
       // Stop (07.23-19, D-09): the person who started a bot turn, the chat's owner or a channel moderator stops it.
       registerTurnStopUserRoute(app, core, perms);
+      registerTurnSteerUserRoute(app, core);
       // 07.26 (D-25, D-27, D-33): a person's own connector search and their actions on connector cards (07.26-14, -28).
       registerConnectorFindUserRoutes(app, core, { perms });
       registerConnectorCardRoutes(app, core, { perms, proposals: connectorProposals });
@@ -950,7 +1030,10 @@ export function createAgentChannelModule(
       registerConversationCompactRoutes(app, core, { perms });
       registerConversationSkillRoutes(app, core, { perms, skills: opts.skills });
 
-      registerCellGateway(app, core, auth, presence, perms);
+      registerCellGateway(app, core, auth, presence, perms, external);
     },
   };
 }
+
+export { ownedTaskExport } from "./export-owned";
+export { folderTurn } from "./folder-turn";

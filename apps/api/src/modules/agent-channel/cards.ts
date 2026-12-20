@@ -20,7 +20,7 @@ import {
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import type { AgentMention, CardAction, PostAgentMessageInput } from "../../lib/chat-agent-bridge";
 import { badRequest, HttpError, notFound } from "../../lib/errors";
@@ -38,6 +38,7 @@ import {
 import { notifyCardFollowers } from "./card-followers";
 import { recordChainReply } from "./chains";
 import { buildMentionEvents } from "./mentions";
+import { routeHelperDecision } from "./subagent-return";
 
 /**
  * Agent Cards on the Agent Channel API (AGENT-04, D-07, P-11). The cell posts a typed card where its agent may post a
@@ -62,6 +63,7 @@ export const noTrigger = () =>
   new HttpError(403, "no_trigger", "This post does not answer a delivered turn of this agent here");
 
 export interface ReplyTarget {
+  usedSandbox: boolean;
   /** The thread root, normalised to its root (single-level threads). */
   root: string | null;
   /** The human of the delivered turn the post answers (`agent_turns.user_id`); chat re-checks they still read. */
@@ -139,6 +141,7 @@ async function findTurn(
   userId: string;
   messageId: string;
   originKind: TurnOriginKind;
+  sandboxCalls: number;
   originRef: string | null;
   stoppedAt: string | null;
 } | null> {
@@ -149,11 +152,15 @@ async function findTurn(
     conversationId: agentTurns.conversationId,
     messageId: agentTurns.messageId,
     originKind: agentTurns.originKind,
+    sandboxCalls: agentTurns.sandboxCalls,
     originRef: agentTurns.originRef,
     stoppedAt: agentTurns.stoppedAt,
   };
   if (body.eventId) {
-    const [t] = await tx.select(cols).from(agentTurns).where(eq(agentTurns.eventId, body.eventId));
+    const [t] = await tx
+      .select(cols)
+      .from(agentTurns)
+      .where(and(eq(agentTurns.eventId, body.eventId), isNull(agentTurns.privateKind)));
     if (!t || t.agentId !== body.agentId || t.conversationId !== body.conversationId) return null;
     if (body.inReplyToMessageId && body.inReplyToMessageId !== t.messageId) return null;
     return t;
@@ -167,6 +174,7 @@ async function findTurn(
         eq(agentTurns.agentId, body.agentId),
         eq(agentTurns.conversationId, body.conversationId),
         eq(agentTurns.messageId, body.inReplyToMessageId),
+        isNull(agentTurns.privateKind),
       ),
     )
     .orderBy(desc(agentTurns.createdAt))
@@ -241,6 +249,7 @@ export async function resolveReplyTarget(
   return {
     root,
     onBehalfOf: run?.runAsUserId ?? turn.userId,
+    usedSandbox: turn.sandboxCalls > 0,
     runId: run?.automationActive ? run.runId : null,
     origin: { kind: turn.originKind, refId: turn.originRef, turnEventId: turn.eventId },
   };
@@ -286,14 +295,26 @@ export async function emitCardAction(
     after?: AfterCommit;
     perms?: PermissionService;
     modelLabel?: ((ref: ModelRef) => string) | undefined;
+    /** Authorized owner return. The approval card or the original request anchors this one delivery. */
+    privateReturn?: { eventId: string; agentId: string };
     /** Memory files in the card-action turn (07.2-11), like a mention's. */
     memory?: MemoryService | undefined;
   } = {},
 ): Promise<void> {
-  const [card] = await tx.select().from(messageCards).where(eq(messageCards.messageId, a.messageId)).limit(1);
+  if (!opts.privateReturn && (await routeHelperDecision(tx, core, a.messageId))) return;
+  const [card] = opts.privateReturn
+    ? [
+        {
+          messageId: a.messageId,
+          agentId: opts.privateReturn.agentId,
+          kind: "approval" as const,
+          title: "Reviewed web request",
+        },
+      ]
+    : await tx.select().from(messageCards).where(eq(messageCards.messageId, a.messageId)).limit(1);
   if (!card) return;
   const [message] = await tx.select().from(messages).where(eq(messages.id, a.messageId)).limit(1);
-  if (!message) return;
+  if (!message || message.deletedAt) return;
   const [conv] = await tx
     .select()
     .from(conversations)
@@ -318,6 +339,9 @@ export async function emitCardAction(
   // 07.23 (D-02, D-16): flat kinds (DMs, group DMs, AI chats, agent chats) answer on the card itself, never in a thread.
   const flat = isFlatKind(conv.kind);
   const mention: AgentMention = {
+    ...(opts.privateReturn
+      ? { eventId: opts.privateReturn.eventId, taintedAtStart: a.tainted === true }
+      : {}),
     organizationId,
     conversationId: conv.id,
     threadRootId: flat ? message.id : (message.threadId ?? message.id),
@@ -326,11 +350,15 @@ export async function emitCardAction(
     author: { kind: "user", id: turnUserId, displayName: authorName },
     // A decision note is human-authored text: quoted after the server sentence, never reworded (UI-SPEC R4). A sign-in
     // card's outcome is said in words (07.8-21): the host only.
-    body: a.signIn
-      ? a.signIn.status === "signed_in"
-        ? `${name} signed in to ${a.signIn.host}.`
-        : `${name} chose not to sign in to ${a.signIn.host}.`
-      : `${name} ${a.outcome} “${card.title}”${a.note ? `: “${a.note}”` : ""}`,
+    body: opts.privateReturn
+      ? "A reviewed web request is ready."
+      : !a.signIn && !a.decidedBy && a.turnUserId
+        ? "The action review is complete."
+        : a.signIn
+          ? a.signIn.status === "signed_in"
+            ? `${name} signed in to ${a.signIn.host}.`
+            : `${name} chose not to sign in to ${a.signIn.host}.`
+          : `${name} ${a.outcome} “${card.title}”${a.note ? `: “${a.note}”` : ""}`,
     createdAt: new Date().toISOString(),
     delivery: flat ? "dm" : "thread",
   };
@@ -393,12 +421,17 @@ export async function emitCardAction(
 export function registerCardActionHandler(
   core: Core,
   opts: {
+    privateReturn?: (tx: Tx, a: CardAction) => Promise<boolean>;
     perms: PermissionService;
     modelLabel?: ((ref: ModelRef) => string) | undefined;
     memory?: MemoryService | undefined;
   },
 ): void {
-  core.chatAgent.onCardAction((tx, action, after) => emitCardAction(core, tx, action, { ...opts, after }));
+  const { privateReturn, ...delivery } = opts;
+  core.chatAgent.onCardAction(async (tx, action, after) => {
+    if (privateReturn && (await privateReturn(tx, action))) return;
+    await emitCardAction(core, tx, action, { ...delivery, after });
+  });
 }
 
 /** Registers `POST /cards` and `PATCH /cards/:messageId` on the bearer-authenticated Agent Channel scope. */

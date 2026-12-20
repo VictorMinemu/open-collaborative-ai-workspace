@@ -3,6 +3,7 @@
 // by `ocw-runtime run` itself, PD-10), no socket and no port. The text is compared byte for byte on re-install, so it
 // must be a pure function of its inputs.
 
+import { type ServiceSignerBinding, serviceSignerCredential } from "../device-key-store.js";
 import type { GeneratedUnitFacts } from "./types.js";
 
 export const SYSTEMD_UNIT_NAME = "ocw-runtime.service";
@@ -56,6 +57,8 @@ export function systemdPathValue(path: string): string {
 
 export interface SystemdUnitOptions {
   scope: "user" | "system";
+  /** A qualified service binding issued for this manager and its non-root account. */
+  signer?: ServiceSignerBinding;
   /** Absolute node binary. */
   nodePath: string;
   /** Absolute `<OCW_HOME>/runtime/current/ocw-runtime.mjs` (through the `current` link, never resolved). */
@@ -83,6 +86,12 @@ export function renderSystemdUnit(opts: SystemdUnitOptions): string {
       throw new Error(`invalid account name ${JSON.stringify(opts.account)}`);
     if (opts.account === "root") throw new Error("the runtime never runs as root");
   }
+  const credential =
+    opts.signer === undefined
+      ? undefined
+      : serviceSignerCredential(opts.signer, system ? "systemd-system" : "systemd-user");
+  if (credential && system && credential.account !== opts.account)
+    throw new Error("Protected device key unavailable");
   const unit = [
     HEADER,
     "[Unit]",
@@ -93,6 +102,11 @@ export function renderSystemdUnit(opts: SystemdUnitOptions): string {
     "",
     "[Service]",
     "Type=simple",
+    // The manager resolves this opaque ID in its encrypted credential store. A same-account
+    // child may see only wrapped material, usable exclusively by the restricted signer.
+    ...(credential?.kind === "systemd-encrypted"
+      ? [`LoadCredentialEncrypted=ocw-device-${credential.reference}`]
+      : []),
     ...(system ? [`User=${opts.account}`] : []),
     `ExecStart=${systemdQuote(opts.nodePath)} ${systemdQuote(opts.bundlePath)} run`,
     `WorkingDirectory=${systemdPathValue(opts.workingDirectory)}`,

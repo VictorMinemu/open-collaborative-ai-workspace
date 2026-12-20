@@ -10,7 +10,7 @@ import {
   type LucideIcon,
   MonitorSmartphone,
 } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
 import { signInExpiresIn } from "@/components/browser/sign-in-card-body";
 import { Button } from "@/components/ui/button";
@@ -28,7 +28,7 @@ import { cn } from "@/lib/utils";
  *   and "Not now" (denies the request).
  * - Anyone else: "Waiting for {person} to sign in", no actions. The API decides who may answer (PD-10); the web only
  *   hides what it would refuse.
- * - Resolved: "Signed in" (the device saved it and approved the request), "Skipped" (denied) or "Expired".
+ * - Approval starts the handoff. Only the separate Save action can confirm that a sign-in was saved.
  */
 
 /** "github.com" from `https://github.com:443`; a non-default port stays ("127.0.0.1:5173"). */
@@ -75,7 +75,7 @@ const PILL = {
     tone: "bg-amber-100 text-amber-800 dark:bg-amber-400/15 dark:text-amber-300",
   },
   approved: {
-    label: "Signed in",
+    label: "Request approved",
     tone: "bg-emerald-100 text-emerald-800 dark:bg-emerald-400/15 dark:text-emerald-300",
   },
   denied: { label: "Skipped", tone: "bg-muted text-muted-foreground" },
@@ -111,6 +111,7 @@ export function WorkSignInCard({
   /** Tests: a fixed clock. */
   now?: number;
 }) {
+  const description = useId();
   const status = approval.status;
   const waiting = status === "pending";
   const now = useNow(waiting, fixedNow);
@@ -186,13 +187,19 @@ export function WorkSignInCard({
               If you save it, the agent on {deviceName} uses it in your own turns only, in sessions only you
               (and the owner of {deviceName}) can see. The owner of {deviceName} controls that computer.
             </Line>
+            {canDecline ? (
+              <p id={description} className="text-xs leading-4">
+                Approve this request once and open the browser. To save your sign-in, choose “Done, save my
+                sign-in”.
+              </p>
+            ) : null}
             <Line testId="work-signin-timer" icon={Hourglass}>
               <time dateTime={expiresAt}>{signInExpiresIn(expiresAt, now)}</time>
             </Line>
           </>
         ) : status === "approved" ? (
           <Line testId="work-signin-state" icon={CircleCheck}>
-            {viewerIsAsker ? "You signed in." : `${person} signed in.`} {agentLabel} continues.
+            {viewerIsAsker ? "You approved the request." : `${person} approved the request.`}
           </Line>
         ) : status === "denied" ? (
           <Line testId="work-signin-state" icon={CircleSlash}>
@@ -225,6 +232,7 @@ export function WorkSignInCard({
           <Button
             size="sm"
             data-testid="work-signin-open"
+            aria-describedby={canDecline ? description : undefined}
             disabled={opening || declining}
             onClick={onOpen}
             className="max-md:h-11 md:ml-auto"

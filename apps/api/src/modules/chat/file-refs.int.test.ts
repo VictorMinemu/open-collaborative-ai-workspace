@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { DeleteObjectCommand, ListObjectsV2Command, type S3Client } from "@aws-sdk/client-s3";
 import { FILE_SENTENCES } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { TestClient } from "../../testing";
+import { finishFixtureTurns, type TestClient } from "../../testing";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { startTestStorage, TEST_BUCKET, type TestStorage, uploadAttachment } from "../../testing-storage";
 import { s3Client } from "../artifact";
@@ -35,6 +35,7 @@ const PDF = Buffer.from(
 
 /** `who` uploads `name` into `conversationId` and sends it with a message; the attachment and message ids. */
 async function sendFile(who: TestClient, conversationId: string, name: string, bytes: Buffer = PDF) {
+  await finishFixtureTurns(s.stack, s.su, conversationId);
   const attachmentId = await uploadAttachment(who, conversationId, { name, type: "application/pdf", bytes });
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
@@ -106,12 +107,20 @@ async function allRefCount(): Promise<number> {
 }
 
 /** `who` asks in `conversationId` with a file reference (the raw response). */
-const ask = (who: TestClient, conversationId: string, body: string, fileRef: Json, extra: Json = {}) =>
-  who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
+const ask = async (
+  who: TestClient,
+  conversationId: string,
+  body: string,
+  fileRef: Json,
+  extra: Json = {},
+) => {
+  await finishFixtureTurns(s.stack, s.su, conversationId);
+  return who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
     body,
     fileRef,
     ...extra,
   }) as Promise<Res>;
+};
 
 /** A file written straight into the fake sandboxd (the bot's workspace), as the bot would have. */
 async function seed(agentId: string, path: string, content: string) {
@@ -278,7 +287,34 @@ describe("Ask about a file in a new chat (07.25-29 tracer)", () => {
 });
 
 describe("Ask in an existing conversation: the other roots and the refusals (07.25-29)", () => {
+  it("keeps a queued question's attachment reference until it runs as its author", async () => {
+    const { attachmentId } = await sendFile(s.sam, novaDm, "schedule.pdf");
+    const base = `/api/v1/conversations/${novaDm}`;
+    const before = await attachmentRows(novaDm);
+    const question = await ok(
+      s.sam.request("POST", `${base}/messages`, {
+        body: "Where does the schedule start?",
+        fileRef: { root: "attachment", attachmentId },
+      }) as Promise<Res>,
+    );
+    expect((await eventsFor(question.id)).size).toBe(0);
+    const waiting = await ok(s.sam.request("GET", `${base}/bot-queue`) as Promise<Res>);
+    expect(waiting.items).toContainEqual(
+      expect.objectContaining({
+        messageId: question.id,
+        state: "queued",
+        hasContext: true,
+      }),
+    );
+    await finishFixtureTurns(s.stack, s.su, novaDm);
+    const event = (await eventsFor(question.id)).get(nova);
+    expect(event?.aboutFile).toEqual({ root: "attachment", name: "schedule.pdf", attachmentId });
+    expect(event?.message.author.id).toBe(s.samId);
+    expect(await attachmentRows(novaDm)).toEqual(before);
+  });
+
   it("an attachment already in the chat is referenced without a copy", async () => {
+    await finishFixtureTurns(s.stack, s.su, novaDm);
     const notes = Buffer.from("# Notes\n\nShip on Friday.\n");
     const attachmentId = await uploadAttachment(s.sam, novaDm, {
       name: "notes.md",

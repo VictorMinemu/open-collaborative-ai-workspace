@@ -395,3 +395,42 @@ export async function tryMailbox(
     return { ok: false, code: mailErrorCode(err) };
   }
 }
+
+/** Only the reserved headers on a single correlated synthetic service event.
+ * Never fetch a message body or mark any message as read. */
+export async function readSignInEnvelope(
+  client: ImapClient,
+  box: MailboxObject,
+  correlation: string,
+  validity: number,
+) {
+  if (!/^[a-f0-9]{64}$/.test(correlation) || Number(box.uidValidity) !== validity) return null;
+  const ids = await client.search({ header: { "X-OCW-SignIn": correlation } }, { uid: true });
+  if (!Array.isArray(ids) || ids.length !== 1 || !ids[0]) return null;
+  let envelope: Buffer | null = null;
+  for await (const item of client.fetch(
+    String(ids[0]),
+    {
+      uid: true,
+      headers: [
+        "From",
+        "To",
+        "Cc",
+        "Bcc",
+        "Sender",
+        "Resent-From",
+        "Resent-To",
+        "X-Forwarded-To",
+        "X-OCW-SignIn",
+        "X-OCW-Delivery",
+        "X-OCW-Issued",
+        "X-OCW-Proof",
+      ],
+    },
+    { uid: true },
+  )) {
+    if (item.uid !== ids[0] || envelope || !item.headers || item.headers.length > 4096) return null;
+    envelope = item.headers;
+  }
+  return envelope;
+}

@@ -298,6 +298,8 @@ describe("ConnectorSetupSheet: header, About and Tools (UI-SPEC § 8)", () => {
     expect(header).toContain("Holded");
     expect(header).toContain("Ready");
     expect(header).toContain("For Finanzas · MCP server");
+    const connector = out.match(/<a\b[^>]*data-testid="setup-connector-page"[^>]*>/)?.[0];
+    expect(connector).toContain("max-lg:min-h-11");
 
     const about = section(out, "setup-about");
     expect(about).toMatch(/class="[^"]*font-mono[^"]*"[^>]*>mcp\.holded\.com</);

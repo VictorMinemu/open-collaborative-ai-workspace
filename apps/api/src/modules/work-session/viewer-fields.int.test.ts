@@ -1,17 +1,36 @@
 import { randomUUID } from "node:crypto";
-import { WS_AUTH_PROTOCOL_PREFIX, WS_PROTOCOL } from "@ocw/contracts";
+import {
+  type Device,
+  EphemeralTypes,
+  EventTypes,
+  WORK_SESSION_GRAINS as G,
+  PromptControlTarget,
+  WorkHistoryPage,
+  WorkSessionTerminal,
+  WorkTranscriptPage,
+  WS_AUTH_PROTOCOL_PREFIX,
+  WS_PROTOCOL,
+} from "@ocw/contracts";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack, WEB_ORIGIN } from "../../testing";
 import { eventually, FakeDevice, sleep } from "../../testing-device";
 import {
+  deviceBarrier,
+  grantSessionActions,
+  sessionView,
+  submitPrompt,
+} from "../../testing-work-session-core";
+import {
   CLAUDE_CATALOG,
   createTeamProject,
+  grantWorkHost,
   invite,
   linkRepo,
   pairDevice,
   setAudience,
+  settled,
   shareDevice,
   startSession,
 } from "../../testing-workzone";
@@ -102,9 +121,27 @@ async function moveToOrgB(userId: string): Promise<string> {
 }
 
 /** Pair a device for `owner`, announce `repos` and return the device and each repository's id by name. */
-async function deviceWith(owner: TestClient, name: string, repos: string[]) {
+async function deviceWith(owner: TestClient, name: string, repos: string[], terminal = false) {
   const paired = await pairDevice(stack, owner, name);
-  const d = await FakeDevice.connect(stack.baseUrl, paired.token);
+  const d = terminal
+    ? await FakeDevice.openPaired(stack.baseUrl, paired.token)
+    : await FakeDevice.connect(stack.baseUrl, paired.token);
+  if (terminal) {
+    d.send({
+      type: "hello",
+      protocolVersion: 1,
+      resume: 1,
+      controlTargets: 1,
+      eventReceipts: 1,
+      terminalOutput: 1,
+      sessions: [],
+      device: { name, platform: "linux" },
+      runtimes: [{ id: "claude-code", installed: true, loggedIn: true, version: "2.1.336" }],
+    });
+    expect(await d.next((f) => f.type === "welcome")).toMatchObject({ terminalOutput: 1 });
+    d.send({ type: "resume", sessions: [] });
+    await d.next((f) => f.type === "resume.ack");
+  }
   d.send({
     type: "projects.sync",
     projects: repos.map((r) => ({ localId: `lp_${r}`, name: r, gitRemote: null, defaultBranch: "main" })),
@@ -164,6 +201,12 @@ beforeAll(async () => {
     linkedBy: adminId,
   });
 
+  await grantWorkHost(stack, dana, {
+    deviceId: deviceId,
+    projectId: apiRepo,
+    runtime: "claude-code",
+    maxMode: "default",
+  });
   leoSession = await startSession(leo, device, apiRepo, { title: "Payslip export" });
   maxSession = await startSession(max, device, apiRepo, { title: "Overtime rounding" });
   danaSession = await startSession(dana, device, scratchRepo, { title: "Scratch notes" });
@@ -194,6 +237,65 @@ afterAll(async () => {
   } finally {
     await stack?.stop();
   }
+});
+
+describe("the device list follows the live session audience", () => {
+  async function projected(as: TestClient) {
+    const { devices } = await ok(as.request("GET", "/api/v1/devices"));
+    const card = (devices as Device[]).find((item) => item.id === deviceId);
+    if (!card?.activeSessions) throw new Error("missing viewer-specific projection");
+    const ids = card.activeSessions.map((session) => session.id);
+    expect(card.activeSessionCount).toBe(ids.length);
+    // Even the owner outside Payroll must get no project label or project identifier.
+    for (const value of [PAYROLL, payroll, "Payslip export", "Overtime rounding", eveSession])
+      expect(JSON.stringify(card)).not.toContain(value);
+    return ids.sort();
+  }
+
+  it("preserves the owner's access and a departed creator's own session without widening either view", async () => {
+    expect(await projected(dana)).toEqual([leoSession, maxSession, danaSession].sort());
+    expect(await projected(max)).toEqual([maxSession, danaSession].sort());
+    expect((await max.request("GET", `/api/v1/work-sessions/${leoSession}`)).status).toBe(404);
+    expect((await max.request("GET", `/api/v1/work-sessions/${maxSession}`)).status).toBe(200);
+  });
+
+  it("removes linked sessions immediately on project loss and preserves personal device access", async () => {
+    const all = [leoSession, maxSession, danaSession].sort();
+    expect(await projected(pia)).toEqual(all);
+    await ok(admin.request("DELETE", `/api/v1/units/${payroll}/members/${piaId}`));
+    try {
+      expect(await projected(pia)).toEqual([danaSession]);
+      expect((await pia.request("GET", `/api/v1/work-sessions/${leoSession}`)).status).toBe(404);
+    } finally {
+      await ok(admin.request("POST", `/api/v1/units/${payroll}/members`, { userId: piaId, role: "member" }));
+    }
+    expect(await projected(pia)).toEqual(all);
+  });
+
+  it("intersects the project path's module policy for members and administrators on every list", async () => {
+    const toggle = (enabled: boolean) =>
+      admin.request("PUT", "/api/v1/module-access", {
+        module: "work_zone",
+        scopeUnitId: financeId,
+        subject: { kind: "everyone" },
+        enabled,
+      });
+    await ok(toggle(false));
+    try {
+      // The deny reaches the administrator on the linked resource's path. It also reaches
+      // Pia as a member of that department, even on the device's personal repository.
+      expect(await projected(admin)).toEqual([danaSession]);
+      expect(await projected(pia)).toEqual([]);
+      for (const as of [admin, pia]) {
+        expect((await as.request("GET", `/api/v1/work-sessions/${leoSession}`)).status).toBe(404);
+      }
+      expect((await admin.request("GET", `/api/v1/work-sessions/${danaSession}`)).status).toBe(200);
+      expect((await pia.request("GET", `/api/v1/work-sessions/${danaSession}`)).status).toBe(404);
+    } finally {
+      await ok(toggle(true));
+    }
+    expect(await projected(admin)).toContain(leoSession);
+  });
 });
 
 // ---------------------------------------------------------------- Task 1: the team project per viewer (PD-04)
@@ -290,8 +392,8 @@ async function openSocket(as: TestClient) {
     socket.once("open", resolve);
     socket.once("error", reject);
   });
-  const sub = async (topic: string) => {
-    socket.send(JSON.stringify({ op: "sub", topic }));
+  const sub = async (topic: string, afterSeq = 0) => {
+    socket.send(JSON.stringify({ op: "sub", topic, afterSeq }));
     return eventually(async () =>
       frames.find((f) => (f.op === "subscribed" || f.op === "err") && f.topic === topic),
     );
@@ -684,6 +786,267 @@ describe("the visibility panel and the write answers never name a project the vi
       } finally {
         s.socket.close();
       }
+    }
+  });
+});
+
+describe("live access changes on a signed session", () => {
+  const root = "/api/v1/work-sessions";
+  const title = "Shared delivery sample";
+  const branch = "private-review-only";
+  const path = "review/heldfile.ts";
+  const hidden = ["privateoutput", "privateapproval", "privatepreview", "privatepatch", path, branch];
+  const assertMasked = (value: unknown) => {
+    const rendered = JSON.stringify(value);
+    for (const marker of hidden) expect(rendered.includes(marker)).toBe(false);
+  };
+  const search = async (as: TestClient, query: string) =>
+    WorkHistoryPage.parse(await ok(as.request("GET", `${root}/history?q=${query}`)));
+  const remove = (id: string) => ok(admin.request("DELETE", `/api/v1/permission-rules/${id}`));
+
+  it("projects the old cursor, fresh reads and live updates for the current reader", async () => {
+    const id = await startSession(leo, device, apiRepo, { title, visibility: { kind: "project" } });
+    const topic = `ws:${id}`;
+    const url = `${root}/${id}`;
+    const user = `user:${piaId}`;
+    const reader = await openSocket(pia);
+    const other = await openSocket(leo);
+    const rules = await grantSessionActions(admin, piaId, [G.DIFF_VIEW], payroll);
+    const ownerRules = await grantSessionActions(admin, leoId, [G.DIFF_VIEW], payroll);
+    let readerGrant = rules.get(G.DIFF_VIEW);
+    try {
+      expect((await other.sub(`user:${leoId}`)).op).toBe("subscribed");
+      const response = leo.request("GET", `${url}/diff`);
+      const cmd = await device.command("diff.request", id);
+      const files = [{ path, status: "modified", additions: 271, deletions: 8 }];
+      device.send({
+        type: "diff.result",
+        requestId: cmd.id,
+        sessionId: id,
+        files,
+        patch: "+privatepatch",
+        branch,
+      });
+      device.ack(cmd.id);
+      expect((await response).status).toBe(200);
+      const privateFrame = await eventually(async () =>
+        other.frames.find((f) => f.type === EventTypes.workSessionChanges && f.data?.sessionId === id),
+      );
+      expect(privateFrame.data).toMatchObject({ files, branch });
+      expect("patch" in privateFrame.data).toBe(false);
+      const before = await sessionView(pia, id);
+      expect(before.session).toMatchObject({ branch, diffStat: { files: 1, additions: 271, deletions: 8 } });
+      expect(before.viewerCan).toContain(G.DIFF_VIEW);
+      expect((await search(pia, "delivery")).items.some((hit) => hit.sessionId === id)).toBe(true);
+
+      // An older server persisted these payloads between the authorized history read and subscription.
+      const { core } = stack.built;
+      const at = new Date().toISOString();
+      const text = "**deliveryresult**";
+      const stored = await core.db.withTenant({ organizationId: orgId, userId: null }, async (tx) => {
+        const add = (event: object) =>
+          core.realtime.appendEvent(tx, topic, EventTypes.workSessionEvent, { at, event });
+        const seq = await core.realtime.appendEvent(tx, topic, EventTypes.workSessionChanges, {
+          files,
+          branch,
+          patch: "privatepatch",
+        });
+        await core.realtime.appendEvent(tx, topic, EventTypes.workSessionUpdated, before.session);
+        await add({ type: "tool.started", toolUseId: path, name: "Bash", summary: path });
+        await add({
+          type: "tool.completed",
+          toolUseId: path,
+          ok: true,
+          summary: path,
+          output: "privateoutput",
+        });
+        await add({ type: "runtime.raw", rawType: "privatepreview", data: { thumbnail: "privatepreview" } });
+        await add({
+          type: "approval.requested",
+          approvalId: randomUUID(),
+          summary: "privateapproval",
+          tool: "Edit",
+          paths: [path],
+        });
+        await add({ type: "assistant.message", messageId: randomUUID(), text });
+        return seq;
+      });
+
+      // Pause the next real detail after its first read decision. The ordinary permission route
+      // changes only DIFF_VIEW while that response is still being assembled.
+      const rt = core.realtime;
+      const lastSeq = rt.lastSeq.bind(rt);
+      const spy = vi.spyOn(rt, "lastSeq").mockImplementation(async (tx, key) => {
+        const cut = await lastSeq(tx, key);
+        if (key === topic && readerGrant) {
+          const rule = readerGrant;
+          readerGrant = undefined;
+          await remove(rule);
+        }
+        return cut;
+      });
+      const after = await sessionView(pia, id).finally(() => spy.mockRestore());
+      expect(readerGrant).toBeUndefined();
+      expect(after.viewerCan).not.toContain(G.DIFF_VIEW);
+      expect(after.viewerCan).toContain(G.PROMPT);
+      expect(after.session).toMatchObject({ branch: null, diffStat: null });
+      const listed = await row(pia, id);
+      expect(listed).toMatchObject({ branch: null, diffStat: null });
+      await settled(stack, orgId);
+      expect((await reader.sub(user)).op).toBe("subscribed");
+      expect((await reader.sub(topic, before.lastSeq)).op).toBe("subscribed");
+      const replay = reader.frames.filter((f) => f.topic === topic && f.op === "ev");
+      expect(replay.find((f) => f.seq === stored)?.data).toEqual({ invalidated: true });
+      const event = (type: string) => replay.find((f) => f.data?.event?.type === type)?.data.event;
+      expect(event("tool.started")).toMatchObject({ name: "Bash", summary: "Tool started" });
+      expect(event("tool.completed")).toMatchObject({ ok: true, summary: "Tool completed" });
+      expect(event("approval.requested")).toMatchObject({ tool: "a tool", paths: [] });
+      expect(event("assistant.message")?.text).toBe(text);
+      expect(replay.find((f) => f.type === EventTypes.workSessionUpdated)?.data).toMatchObject({
+        branch: null,
+        diffStat: null,
+      });
+      const result = await search(pia, "deliveryresult");
+      const cursor = result.items.find((hit) => hit.sessionId === id)?.cursor;
+      expect(cursor).toBeDefined();
+      const page = WorkTranscriptPage.parse(
+        await ok(pia.request("GET", `${url}/transcript?before=${cursor}`)),
+      );
+      expect(page.items.some((r) => r.kind === "event" && r.event.type === "tool.completed")).toBe(true);
+      for (const marker of hidden) expect((await search(pia, encodeURIComponent(marker))).items).toEqual([]);
+
+      expect((await pia.request("GET", `${url}/diff`)).status).toBe(404);
+      await eventually(async () => reader.frames.find((f) => f.type === EventTypes.permissionDenied));
+      await ok(leo.request("PATCH", url, { title: "Shared update" }));
+      const update = await eventually(async () =>
+        reader.frames.find(
+          (f) =>
+            f.topic === user && f.type === EventTypes.workSessionUpdated && f.data?.title === "Shared update",
+        ),
+      );
+      expect(update.data).toMatchObject({ id, branch: null, diffStat: null });
+      expect((await sessionView(leo, id)).session.branch).toBe(branch);
+      expect(other.frames.some((f) => f.type === EventTypes.permissionDenied)).toBe(false);
+      assertMasked([listed, after, page, result, reader.frames]);
+      expect(reader.frames.some((f) => f.op === "revoked")).toBe(false);
+
+      await setAudience(leo, id, { kind: "owner" });
+      await eventually(async () => reader.frames.find((f) => f.op === "revoked" && f.topic === topic));
+      for (const client of [pia, max, eve]) {
+        const refused = await openSocket(client);
+        try {
+          expect((await refused.sub(topic, before.lastSeq)).op).toBe("err");
+          expect(refused.frames.some((f) => f.op === "ev")).toBe(false);
+          const responses = await Promise.all(
+            [url, `${url}/transcript?before=${cursor}`, `${url}/diff`].map((target) =>
+              client.request("GET", target),
+            ),
+          );
+          expect(responses.map((r) => r.status)).toEqual([404, 404, 404]);
+          expect((await search(client, "deliveryresult")).items).toEqual([]);
+          const denied = [refused.frames, ...responses.map((r) => r.body)];
+          assertMasked(denied);
+          for (const label of [text, title, "Shared update"])
+            expect(JSON.stringify(denied).includes(label)).toBe(false);
+        } finally {
+          refused.socket.close();
+        }
+      }
+    } finally {
+      reader.socket.close();
+      other.socket.close();
+      if (readerGrant) await remove(readerGrant);
+      await remove(ownerRules.get(G.DIFF_VIEW)!);
+    }
+  });
+
+  it("rechecks a held typed terminal frame for each live reader and never replays it", async () => {
+    const { device: peer, deviceId, ids } = await deviceWith(leo, "Terminal host", ["terminal"], true);
+    const projectId = ids.terminal!;
+    const ownerRules = await grantSessionActions(admin, leoId, [G.TERMINAL_VIEW], payroll);
+    const readerRules = await grantSessionActions(admin, piaId, [G.TERMINAL_VIEW], payroll);
+    let rule = readerRules.get(G.TERMINAL_VIEW);
+    const owner = await openSocket(leo);
+    const reader = await openSocket(pia);
+    const replay = await openSocket(pia);
+    const rt = stack.built.core.realtime;
+    const publish = rt.publishEphemeral.bind(rt);
+    const held = Promise.withResolvers<void>();
+    let waiting = false;
+    const terminal = EphemeralTypes.workSessionTerminal;
+    const spy = vi.spyOn(rt, "publishEphemeral").mockImplementation(async (key, type, data) => {
+      if (type === terminal && WorkSessionTerminal.parse(data).offset > 0) {
+        waiting = true;
+        await held.promise;
+      }
+      return publish(key, type, data);
+    });
+    try {
+      await linkRepo(stack, {
+        organizationId: orgId,
+        unitId: payroll,
+        deviceId,
+        projectId,
+        linkedBy: adminId,
+      });
+      const id = await startSession(leo, peer, projectId, { visibility: { kind: "project" } });
+      const topic = `ws:${id}`;
+      const promptId = await submitPrompt(leo, id);
+      const cmd = await peer.command("prompt", id);
+      const { attemptId } = PromptControlTarget.parse(cmd.payload.controlTarget);
+      const command = { commandId: randomUUID(), attemptId, origin: "claude-code" };
+      peer.ack(cmd.id);
+      peer.event(id, { type: "prompt.started", promptId });
+      await deviceBarrier(peer);
+      const before = await sessionView(pia, id);
+      expect(before.viewerCan).toContain(G.TERMINAL_VIEW);
+      for (const observer of [owner, reader])
+        expect((await observer.sub(topic, before.lastSeq)).op).toBe("subscribed");
+      const output = (observer: typeof owner) =>
+        observer.frames
+          .filter((f) => f.op === "eph" && f.type === terminal && f.topic === topic)
+          .map((f) => WorkSessionTerminal.parse(f.data));
+      const chunk = (text: string, offset: number) => {
+        const body = { ...command, stream: "stdout", offset, text, truncated: false };
+        peer.send({ type: "event", sessionId: id, event: { type: "command.output", ...body } });
+        return { ...body, sessionId: id };
+      };
+      peer.event(id, { type: "command.started", ...command, summary: "privateoutput" });
+      await deviceBarrier(peer);
+      const first = chunk("first", 0);
+      await eventually(async () => output(owner).length === 1 && output(reader).length === 1);
+      expect(output(reader)).toEqual([first]);
+      const second = chunk("privateoutput", Buffer.byteLength(first.text));
+      await eventually(async () => waiting);
+      await remove(rule!);
+      rule = undefined;
+      expect((await sessionView(pia, id)).viewerCan).not.toContain(G.TERMINAL_VIEW);
+      held.resolve();
+      peer.event(id, { type: "command.completed", ...command, exitCode: 0 });
+      peer.event(id, { type: "assistant.thinking", promptId, text: "Checking the result" });
+      peer.event(id, { type: "assistant.message", messageId: randomUUID(), text: "**Still shared**" });
+      await deviceBarrier(peer);
+      await eventually(async () => output(owner).length === 2);
+      expect((await replay.sub(topic, before.lastSeq)).op).toBe("subscribed");
+      for (const observer of [owner, reader, replay]) {
+        const events = () =>
+          observer.frames.filter((f) => f.type === EventTypes.workSessionEvent).map((f) => f.data.event);
+        await eventually(async () => events().some((e) => e?.text === "**Still shared**"));
+        expect(events().some((e) => e?.text === "Checking the result")).toBe(true);
+        expect(events().some((e) => e?.type === "command.completed")).toBe(true);
+        assertMasked(events());
+      }
+      expect(output(owner)).toEqual([first, second]);
+      expect(output(reader)).toEqual([first]);
+      expect(output(replay)).toEqual([]);
+      assertMasked([reader.frames, replay.frames, await sessionView(pia, id)]);
+    } finally {
+      held.resolve();
+      spy.mockRestore();
+      for (const observer of [owner, reader, replay]) observer.socket.close();
+      await peer.close();
+      if (rule) await remove(rule);
+      await remove(ownerRules.get(G.TERMINAL_VIEW)!);
     }
   });
 });

@@ -1,3 +1,8 @@
+import { randomUUID } from "node:crypto";
+import { CommandUndeliverableError } from "../../lib/device-command";
+
+export { CommandUndeliverableError } from "../../lib/device-command";
+
 import {
   type AccountLoginFrame,
   type AccountPoolPreview,
@@ -5,20 +10,28 @@ import {
   type AccountsSyncFrame,
   type AccountUsageFrame,
   type AckFrame,
+  type AssistantResend,
   type BrowserEventFrame,
   type BrowserFocusFrame,
   BrowserServerFrame,
   type BrowserSignInLoadFrame,
   type CapabilitiesFrame,
   type CommandKind,
+  canonicalJson,
   DEVICE_LINK_MAX_COMMAND_FRAME_BYTES,
   type DiffResultFrame,
   DiffResultFrame as DiffResultFrameSchema,
   type EventFrame,
   EventTypes,
+  FolderCommand,
   type HelloFrame,
+  Id,
   type ModelProxyCredential,
+  offersPromptOrigin,
+  type PermissionMode,
   type ProjectCreateResultFrame,
+  type PromptHostFileRefs,
+  PromptReferencePayload,
   RUNTIME_COMPATIBILITY_MANIFEST,
   type RuntimeCompatibilityManifest,
   type RuntimeId,
@@ -27,73 +40,212 @@ import {
   type RuntimeUpdatesLevel,
   type ServerToDeviceFrame,
   type SessionAccountLimitedFrame,
+  SessionArtifactAck,
+  SessionArtifactCommandFrame,
+  SessionArtifactPublishPayload,
   type SessionRenameFrame,
   SessionRenameResultFrame,
   type SessionSettleFrame,
   SessionSettleResultFrame,
   type SessionSkillsAppliedFrame,
   stripImageData,
+  supportsFolderCommand,
   type TitleResultFrame,
+  type WorkspaceMcpCallFrame,
+  type WorkspaceMcpCapability,
+  type WorkspaceMcpGrant,
+  WorkspaceMcpResultFrame,
+  WorkspaceMcpRevokeFrame,
 } from "@ocw/contracts";
-import { deviceCommands, devices, type TenantDb, type Tx, tenantOf } from "@ocw/db";
-import { and, asc, eq, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { deviceCommands, devices, type TenantDb, type Tx, tenantOf, workSessions } from "@ocw/db";
+import {
+  type CheckoutConflict,
+  DEVICE_CHECKOUT_VERSION,
+  DEVICE_EVENT_RECEIPTS_VERSION,
+  DEVICE_PARK_VERSION,
+  DEVICE_PROMPT_FILE_REFS_VERSION,
+  DEVICE_RESUME_MAX_SESSIONS,
+  DEVICE_SESSION_ARTIFACTS_VERSION,
+  DEVICE_SESSION_EDITOR_VERSION,
+  DEVICE_SESSION_FILES_VERSION,
+  offersSessionEditor,
+  type ParkFrame,
+  ResumeAckFrame,
+  type ResumeCursor,
+  type ResumeFrame,
+  type SessionEditorClaimFrame,
+  type SessionFilesQueryFrame,
+  type SessionFilesResultFrame,
+} from "@ocw/protocol";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
 import type { WebSocket } from "ws";
+import type { Core } from "../../core";
 import type { RedisBus } from "../../lib/redis";
 import type { AuditService } from "../audit";
+import type { PermissionService } from "../organization";
 import type { RealtimeService } from "../realtime";
+import {
+  assertCurrentDeviceAuthority,
+  assertLockedSocketCurrent,
+  DeviceAuthorityLost,
+  lockLiveDevice,
+  type VerifiedDeviceSocket,
+} from "./auth";
 import {
   type MaintenanceDeps,
   onRuntimeMaintenance,
   onRuntimeUpdateAck,
   onRuntimeUpdateRun,
 } from "./maintenance";
+import {
+  consumeSessionEditorIntent,
+  lookupSessionFiles,
+  SessionFileSocket,
+  type SessionFileTarget,
+  sessionFileBinding,
+  sessionFileTarget,
+} from "./session-files";
 
 /** The authenticated device behind a Device Link socket (from the bearer token lookup). */
 export interface DeviceRef {
   deviceId: string;
   organizationId: string;
   ownerUserId: string;
+  /** The original verified JWT deadline, in milliseconds. */
+  expiresAt?: number;
+  binding?: Readonly<{ generation: number; connectionId: string; keyId: string }>;
 }
 
 export type DeviceCommandRow = typeof deviceCommands.$inferSelect;
+
+/** The binding is server-only and lives for exactly one authenticated connection. */
+function boundDiffTarget(device: DeviceRef, command: DeviceCommandRow) {
+  const { payload } = command;
+  if (payload.diffConnectionId !== (device.binding?.connectionId ?? null)) return false;
+  if (payload.diffViewerId === undefined) return true;
+  return (
+    !!device.binding &&
+    typeof payload.diffViewerId === "string" &&
+    payload.diffGeneration === device.binding.generation &&
+    payload.diffOwnerId === device.ownerUserId &&
+    payload.diffKeyId === device.binding.keyId
+  );
+}
+
+interface CommandGuard {
+  reference?: {
+    sessionId: string;
+    projectId: string;
+    checkoutGeneration: string;
+    proof: string;
+    hostFileRefs: PromptHostFileRefs;
+    identity: string;
+    revision: number;
+    validate(): Promise<boolean>;
+  };
+  artifact?: { actorId: string | null; authorize(): Promise<boolean>; current(): boolean };
+  eligible: boolean;
+  allowed(tx: Tx, mode: PermissionMode | undefined): Promise<boolean>;
+  deny(tx: Tx, reason?: string): Promise<DeviceCommandRow | undefined>;
+}
+
+// Both timestamps are transaction time. Compare in PostgreSQL to preserve full precision
+// when the same prompt is dispatched again after a restart or account switch.
+function endedAttempt(completedOnly = false) {
+  return sql`exists (
+    select 1 from app.work_prompts p
+    where p.organization_id=${deviceCommands.organizationId} and p.work_session_id=${deviceCommands.workSessionId}
+      and p.id::text=${deviceCommands.payload}->>'promptId' and p.dispatched_at=${deviceCommands.createdAt}
+      and ${completedOnly ? sql`p.status='completed'` : sql`p.status in ('completed','failed','cancelled')`}
+  )`;
+}
+type CheckoutStart = { version: typeof DEVICE_CHECKOUT_VERSION; startCommandId: string };
 
 /**
  * Implemented by the work-session module (registered with `hub.setSessionHandler`). Called sequentially per
  * device socket, in frame order.
  */
 export interface DeviceSessionHandler {
+  onFileAccessChanged?(device: DeviceRef, sessionIds: string[]): void;
+  onFileResume?(device: VerifiedDeviceSocket, sessionIds: string[]): Promise<void>;
   /** A device said hello: reconcile its sessions with `hello.sessions` (the ones alive on the device). */
-  onHello(device: DeviceRef, hello: HelloFrame): Promise<void>;
-  /** The device stayed disconnected past the grace period. */
-  onOffline(device: DeviceRef): Promise<void>;
-  onEvent(device: DeviceRef, frame: EventFrame): Promise<void>;
+  onHello(
+    device: VerifiedDeviceSocket,
+    hello: HelloFrame & Pick<ResumeFrame, "retained" | "retainedThrough" | "checkouts">,
+    current?: () => boolean,
+    defer?: (id: string, replay: DeferredReplay) => void,
+  ): Promise<ResumeCursor[]>;
+  /** A signed park shares the device transaction. Abrupt loss follows the grace period. */
+  onOffline(device: DeviceRef, parkTx?: Tx): Promise<void>;
+  /** An unacknowledged Stage may have a worker even without a Work Zone session. */
+  onFolderServiceUnavailable?(device: VerifiedDeviceSocket): Promise<void>;
+  /** Returns the committed high-water mark only for an admitted sequenced event. */
+  onEvent(
+    device: VerifiedDeviceSocket,
+    frame: EventFrame,
+    current?: () => boolean,
+    grant?: CheckoutStart,
+    requestReplay?: (request: AssistantResend) => void,
+    replaying?: boolean,
+  ): Promise<number | undefined>;
+  /** Settle a typed refusal and its session atomically, in session-first lock order. */
+  onCheckoutConflict?(
+    device: VerifiedDeviceSocket,
+    sessionId: string,
+    grant: CheckoutStart,
+    result: CheckoutConflict,
+    current: () => boolean,
+  ): Promise<boolean>;
+  onUsageReceipt?(
+    device: VerifiedDeviceSocket,
+    receipt: import("@ocw/contracts").RuntimeUsageReceipt,
+  ): Promise<boolean>;
   /**
    * 07.18 (D-07, D-08, PD-05): the device's runtime says a session's account reached its limit (or its sign-in failed),
    * before the turn's `prompt.completed`. The handler decides whether the frame may act at all (the session is this
    * device's and uses that account) and re-runs the turn on the next account.
    */
-  onAccountLimited?(device: DeviceRef, frame: SessionAccountLimitedFrame): Promise<void>;
+  onAccountLimited?(device: VerifiedDeviceSocket, frame: SessionAccountLimitedFrame): Promise<void>;
   /**
    * 07.27-31 (D-37, D-47): the device applied (or could not load) a session's skills bundle. The handler acts only for
    * a session of this very device and the bundle that session currently plans; anything else is ignored.
    */
-  onSkillsApplied?(device: DeviceRef, frame: SessionSkillsAppliedFrame): Promise<void>;
+  onSkillsApplied?(device: VerifiedDeviceSocket, frame: SessionSkillsAppliedFrame): Promise<void>;
   /**
    * A command's outcome: the device's ack (`origin: "device"`), or the hub failing it before it was sent
    * (`origin: "hub"`, 06.1: `error` is then the reason, e.g. `image_unavailable`; never device-supplied text).
    */
   onCommandResult(
-    device: DeviceRef,
+    device: VerifiedDeviceSocket,
     command: DeviceCommandRow,
     ok: boolean,
     error: string | null,
     origin?: "device" | "hub",
+    receiptTx?: Tx,
   ): Promise<void>;
-  /** A `diff.result` for a session's `diff.request` (also relayed to any waiting requester). */
-  onDiffResult(device: DeviceRef, workSessionId: string, frame: DiffResultFrame): Promise<void>;
+  /** A matching publication receipt has committed with its device command. */
+  onArtifactAccepted?(organizationId: string, actorId: string, transferId: string): Promise<void>;
+  /** The session owner verifies the live generation and locks the session before the command. */
+  onApprovalRetired?(
+    tx: Tx,
+    device: VerifiedDeviceSocket,
+    commandId: string,
+    proof: NonNullable<AckFrame["retired"]>,
+  ): Promise<boolean>;
+  /** Validate against a locked command and its session before a private reply may leave the receiving API. */
+  onDiffResult(
+    tx: Tx,
+    device: VerifiedDeviceSocket,
+    command: DeviceCommandRow,
+    frame: DiffResultFrame,
+  ): Promise<DiffResultFrame | null>;
   /** A `title.result` answering this device's own `session.title` command (`command`), before its ack (P-15). */
-  onTitleResult(device: DeviceRef, command: DeviceCommandRow, frame: TitleResultFrame): Promise<void>;
+  onTitleResult(
+    device: VerifiedDeviceSocket,
+    command: DeviceCommandRow,
+    frame: TitleResultFrame,
+  ): Promise<void>;
   /**
    * Who may use the device, or what it allows, changed (ADR-0012): re-check its live sessions — downgrade them
    * (`session.configure`) or stop the ones whose creator lost access. Called after a device opt-out and by the
@@ -107,14 +259,27 @@ export interface DeviceSessionHandler {
    * 06.1 (P-03), step 1 of a flush, INSIDE its transaction: database work only (e.g. which stored part of each image
    * a prompt sends). Returns a plan for `hydrateCommand`, or undefined when the stored payload is sent as is.
    */
-  prepareCommand?(tx: Tx, device: DeviceRef, command: DeviceCommandRow): Promise<unknown>;
+  prepareCommand?(tx: Tx, device: VerifiedDeviceSocket, command: DeviceCommandRow): Promise<unknown>;
+  /** Every prompt and every admitted command carries a final guard bound to the original row. */
+  admissionGuard?(
+    device: VerifiedDeviceSocket,
+    command: DeviceCommandRow,
+    plan: unknown,
+  ): CommandGuard | undefined;
+  /** Recheck stored authority after the last asynchronous grant, including on redelivery.
+   * The session handler never receives the hydrated payload or its credentials. */
+  modeForSend?(
+    device: VerifiedDeviceSocket,
+    command: DeviceCommandRow,
+    current: () => boolean,
+  ): Promise<PermissionMode>;
   /**
    * 06.1 (P-03), step 2, AFTER the transaction committed (object storage reads and image work never hold a database
    * transaction): the payload actually sent. Never written back. Throw `CommandUndeliverableError` to fail the
    * command visibly instead of sending it.
    */
   hydrateCommand?(
-    device: DeviceRef,
+    device: VerifiedDeviceSocket,
     command: DeviceCommandRow,
     plan: unknown,
   ): Promise<Record<string, unknown>>;
@@ -127,14 +292,14 @@ export interface DeviceSessionHandler {
  */
 export interface DeviceAccountHandler {
   /** The device's Codex slots (latest wins). */
-  onAccountsSync?(device: DeviceRef, frame: AccountsSyncFrame): Promise<void>;
+  onAccountsSync?(device: VerifiedDeviceSocket, frame: AccountsSyncFrame): Promise<void>;
   /** A usage reading for one pool account or slot. */
-  onAccountUsage?(device: DeviceRef, frame: AccountUsageFrame): Promise<void>;
+  onAccountUsage?(device: VerifiedDeviceSocket, frame: AccountUsageFrame): Promise<void>;
   /** Progress of an `account.login` command (device code, then completed or failed). */
-  onAccountLogin?(device: DeviceRef, frame: AccountLoginFrame): Promise<void>;
+  onAccountLogin?(device: VerifiedDeviceSocket, frame: AccountLoginFrame): Promise<void>;
   /** The outcome of an `account.login` or `account.logout` command (the device's ack). */
   onAccountCommandResult?(
-    device: DeviceRef,
+    device: VerifiedDeviceSocket,
     command: DeviceCommandRow,
     ok: boolean,
     error: string | null,
@@ -149,13 +314,13 @@ export interface DeviceAccountHandler {
  */
 export interface DeviceProjectHandler {
   /** The folder a `project.create` command created; the handler accepts it only for a pending creation of `device`. */
-  onProjectCreateResult?(device: DeviceRef, frame: ProjectCreateResultFrame): Promise<void>;
+  onProjectCreateResult?(device: VerifiedDeviceSocket, frame: ProjectCreateResultFrame): Promise<void>;
   /**
    * The outcome of a `project.create` command: the device's ack (`origin: "device"`), or the hub failing it before it
    * was sent (`origin: "hub"`: `error` is then the hub's reason, e.g. `frame_too_large`; never device text).
    */
   onProjectCommandResult?(
-    device: DeviceRef,
+    device: VerifiedDeviceSocket,
     command: DeviceCommandRow,
     ok: boolean,
     error: string | null,
@@ -178,15 +343,19 @@ export interface DeviceProjectHandler {
  *   reconciled with what its hello says it holds.
  */
 export interface DeviceBrowserHandler {
-  onBrowserEvent?(device: DeviceRef, frame: BrowserEventFrame): Promise<void>;
-  onBinary?(device: DeviceRef, bytes: Buffer): void | Promise<void>;
-  onFocus?(device: DeviceRef, frame: BrowserFocusFrame): Promise<void>;
+  onBrowserEvent?(device: VerifiedDeviceSocket, frame: BrowserEventFrame): Promise<void>;
+  onBinary?(device: VerifiedDeviceSocket, bytes: Buffer): void | Promise<void>;
+  onFocus?(device: VerifiedDeviceSocket, frame: BrowserFocusFrame): Promise<void>;
   onSignInLoad?(
-    device: DeviceRef,
+    device: VerifiedDeviceSocket,
     frame: BrowserSignInLoadFrame,
     reply: (frame: BrowserServerFrame) => SendResult,
   ): Promise<void>;
-  onHello?(device: DeviceRef, hello: HelloFrame): Promise<void>;
+  onHello?(
+    device: VerifiedDeviceSocket,
+    hello: HelloFrame,
+    reply: (frame: BrowserServerFrame) => SendResult,
+  ): Promise<void>;
 }
 
 /**
@@ -198,7 +367,7 @@ export interface DeviceBrowserHandler {
  */
 export interface DeviceSessionToolHandler {
   onSessionRename?(
-    device: DeviceRef,
+    device: VerifiedDeviceSocket,
     frame: SessionRenameFrame,
     reply: (frame: SessionRenameResultFrame) => SendResult,
     /** When the link received the frame (`Date.now()`), before it waited behind earlier frames (IN-03). */
@@ -209,25 +378,12 @@ export interface DeviceSessionToolHandler {
    * the requesting socket only. Same contract as `onSessionRename`.
    */
   onSessionSettle?(
-    device: DeviceRef,
+    device: VerifiedDeviceSocket,
     frame: SessionSettleFrame,
     reply: (frame: SessionSettleResultFrame) => SendResult,
     /** When the link received the frame (`Date.now()`), before it waited behind earlier frames (IN-03). */
     receivedAt?: number,
   ): Promise<void>;
-}
-
-/**
- * A command that cannot be delivered (06.1): marked `failed` with `reason` as its error and reported to
- * `onCommandResult(…, false, reason)`; the link stays up. The message must never carry payload data.
- */
-export class CommandUndeliverableError extends Error {
-  constructor(
-    readonly reason: string,
-    message = reason,
-  ) {
-    super(message);
-  }
 }
 
 export interface EnqueueCommand {
@@ -239,9 +395,57 @@ export interface EnqueueCommand {
   payload: Record<string, unknown>;
 }
 
+/** Private and ephemeral. A relay is never reused on a replacement socket. */
+export interface DeviceWorkspaceRelay {
+  offer(
+    id: string,
+    runtime: RuntimeId,
+  ): { supported: boolean; current: { promptId: string; grant: WorkspaceMcpGrant } | null } | null;
+  grant(command: DeviceCommandRow): Promise<WorkspaceMcpGrant | undefined>;
+  dispatchWorkspaceMcp(frame: WorkspaceMcpCallFrame, receivedAt: number): void | Promise<void>;
+  capabilities(value: WorkspaceMcpCapability | undefined): void;
+  retire(sessionId: string, notify?: boolean, promptId?: string): void;
+  close(): void;
+}
+export type DeviceWorkspaceFactory = (
+  device: VerifiedDeviceSocket,
+  hello: HelloFrame,
+  current: () => boolean,
+  send: (reply: WorkspaceMcpResultFrame | WorkspaceMcpRevokeFrame) => void,
+) => DeviceWorkspaceRelay;
+interface DeferredReplay {
+  /** An older peer can report outstanding events without an explicit end. */
+  through: number | undefined;
+  finish: () => Promise<void>;
+}
 interface LocalLink {
-  device: DeviceRef;
+  /** Bounded to the declared inventory of this signed connection. */
+  deferred?: Map<string, DeferredReplay>;
+  files?: SessionFileSocket;
+  editor?: { pending: number };
+  workspace?: DeviceWorkspaceRelay;
+  device: VerifiedDeviceSocket;
   socket: WebSocket;
+  /** Only this socket may confirm its staged hello. Consumed before the first reconciliation await. */
+  pendingHello?: HelloFrame;
+  eventReceipts: boolean;
+  controlTargets: boolean;
+  terminalOutput: boolean;
+  /** Per authenticated socket. Never let a later event hide a missing prefix on resume. */
+  assistantGaps?: Map<string, AssistantResend>;
+  /** A one-use offer issued on this signed connection. */
+  parkRequestId?: string;
+  /** Created after echoing the offer. Only starts actually sent on this link are eligible. */
+  checkoutStarts?: Map<string, string>;
+  /** Live hints scoped to this checkout negotiation. A hint can block a launch but never admit a writer. */
+  checkoutWriters?: Map<string, { projectId: string; committed: boolean }>;
+  /** A positive command ack can precede the diff. Only this exact socket can finish that dispatch. */
+  diffs: Map<string, { sessionId: string; expires: number; viewer: boolean }>;
+  /** Initialization can send configuration and browser controls. Only ready links can replay commands. */
+  phase: "handshake" | "initializing" | "ready" | "parking" | "parked";
+  filesReady?: boolean;
+  /** One outstanding continuation per durable command on this specific connection. */
+  checkingFiles?: Set<string>;
   /** Serializes command delivery for this device. */
   sending: Promise<void>;
   stopListening: () => Promise<void>;
@@ -249,9 +453,70 @@ interface LocalLink {
   browser: boolean;
   /** 07.18.1 (D-02): the device's hello carried `modelProxy`; only then may a proxy account go to this device. */
   modelProxy: boolean;
+  scratch: boolean;
+  folders: HelloFrame["folders"];
+  folderLinkId: string;
+  folderRevisions: Map<string, number>;
+}
+
+function folderHandshake(hello: HelloFrame): LocalLink["folders"] {
+  const { device, folders } = hello;
+  if (device.host === "desktop" && folders?.source) return { source: folders.source };
+  if (device.host !== "service" || (!folders?.service && !folders?.recovery)) return undefined;
+  // Protocol 1 services can always finish an existing Stop. Creating or
+  // executing a copy additionally needs isolation and a model proxy.
+  if (!folders.service || !hello.isolatedServer || hello.fullAccessOptIn || !hello.modelProxy)
+    return { recovery: 1 };
+  return { service: folders.service, ...(folders.recovery ? { recovery: folders.recovery } : {}) };
+}
+
+/** Only a new hello may expand authority. A catalog-only update does not
+ * repeat the folder report. An explicitly invalid report parses to undefined
+ * but still withdraws the feature. Preserve shutdown on qualified recovery links. */
+function narrowFolderCapabilities(
+  before: LocalLink["folders"],
+  frame: CapabilitiesFrame,
+): LocalLink["folders"] {
+  if (!before) return undefined;
+  const reported = Object.hasOwn(frame, "folders");
+  if (before.source) {
+    if (!reported) return before;
+    if (!frame.folders?.source) return undefined;
+    return before.source.write && !frame.folders.source.write
+      ? { source: { version: 1, write: false } }
+      : before;
+  }
+  if (
+    before.service &&
+    !frame.fullAccessOptIn &&
+    frame.isolatedServer === true &&
+    (!reported || before.service.runtimes.every((id) => frame.folders?.service?.runtimes.includes(id)))
+  )
+    return before;
+  if (reported && !frame.folders?.recovery && !frame.folders?.service) return undefined;
+  return before.service ? { recovery: 1 } : before;
+}
+
+/** Notify current and negotiating links only after the new key has committed.
+ * Every receiver compares the previous generation so late notices leave the new link intact. */
+export async function retireDeviceGeneration(
+  { bus, log }: Pick<DeviceHubOptions, "bus" | "log">,
+  old: { deviceId: string; generation: number; connectionId: string | null },
+) {
+  const msg: ControlMessage = {
+    op: "replaced",
+    generation: old.generation + 1,
+    connectionId: old.connectionId,
+  };
+  try {
+    await bus.publish(deviceChannel(old.deviceId), JSON.stringify(msg));
+  } catch {
+    log.warn({ deviceId: old.deviceId }, "device generation notification failed");
+  }
 }
 
 const deviceChannel = (deviceId: string) => `ocw:device:${deviceId}`;
+type DiffReply = DiffResultFrame | "unavailable" | null;
 const diffChannel = (requestId: string) => `ocw:diff:${requestId}`;
 /** 07.17.1.1 (PD-18): where the ack of a bot file transfer's command is published (the transfer id is the command id). */
 /** The Redis channel a file command's ack is published on (exported for tests). */
@@ -267,8 +532,20 @@ const isFileCommand = (row: Pick<DeviceCommandRow, "kind">) => FILE_COMMAND_KIND
 const ACCOUNT_COMMAND_KINDS: ReadonlySet<string> = new Set<CommandKind>(["account.login", "account.logout"]);
 const isAccountCommand = (row: Pick<DeviceCommandRow, "kind">) => ACCOUNT_COMMAND_KINDS.has(row.kind);
 /** 07.22: the device-level project commands: their ack goes to the project handler, never to the session handler. */
-const PROJECT_COMMAND_KINDS: ReadonlySet<string> = new Set<CommandKind>(["project.create"]);
+const PROJECT_COMMAND_KINDS: ReadonlySet<string> = new Set<CommandKind>([
+  "project.create",
+  "scratch.convert",
+]);
 const isProjectCommand = (row: Pick<DeviceCommandRow, "kind">) => PROJECT_COMMAND_KINDS.has(row.kind);
+const isSessionReceipt = (row: Pick<DeviceCommandRow, "kind" | "workSessionId">) =>
+  row.workSessionId !== null &&
+  row.kind !== "runtime.update" &&
+  row.kind !== "folder.command" &&
+  row.kind !== "diff.request" &&
+  row.kind !== "session.artifact.publish" &&
+  !isFileCommand(row) &&
+  !isAccountCommand(row) &&
+  !isProjectCommand(row);
 
 /** The outcome of a file command as the waiting route reads it: the device's ack, or the hub's failure reason. */
 export interface FileCommandAck {
@@ -291,6 +568,7 @@ export interface FileAckWaiter {
  */
 type ControlMessage =
   | { op: "flush" }
+  | { op: "replaced"; connectionId: string | null; generation: number }
   | { op: "close"; code: number; reason: string }
   | { op: "config" }
   | { op: "browser"; frame: BrowserServerFrame }
@@ -386,11 +664,16 @@ export const COMMAND_SUPERSEDED_RESTART = "superseded: the device restarted";
  */
 export class DeviceHub {
   private readonly links = new Map<string, LocalLink>();
+  private readonly pending = new Map<WebSocket, DeviceRef>();
+  private readonly reconcileTimer: NodeJS.Timeout;
+  private reconciling = false;
+  private readonly socketOwners = new WeakMap<WebSocket, string>();
   private readonly offlineTimers = new Map<string, NodeJS.Timeout>();
   private handler: DeviceSessionHandler | null = null;
   private accounts: DeviceAccountHandler | null = null;
   private browsers: DeviceBrowserHandler | null = null;
   private sessionTools: DeviceSessionToolHandler | null = null;
+  private workspaceFactory: DeviceWorkspaceFactory | null = null;
   private projects: DeviceProjectHandler | null = null;
   readonly offlineGraceMs: number;
   private readonly maxFrameBytes: number;
@@ -400,6 +683,8 @@ export class DeviceHub {
   private sourcesProvider: AccountSourcesProvider | null = null;
   private readonly maintenance: MaintenanceDeps;
   private readonly sourcesTimer: NodeJS.Timeout;
+
+  private readonly diffTimeoutMs = 20_000;
 
   constructor(private readonly opts: DeviceHubOptions) {
     this.offlineGraceMs = opts.offlineGraceMs ?? 10_000;
@@ -415,6 +700,12 @@ export class DeviceHub {
       for (const link of this.links.values()) void this.sendAccountSources(link);
     }, opts.accountSourcesRefreshMs ?? ACCOUNT_SOURCES_REFRESH_MS);
     this.sourcesTimer.unref();
+    // A lost pub/sub notification can leave a silent link open. One bounded
+    // scan per tenant closes it. Every actual effect still takes its own lock.
+    this.reconcileTimer = setInterval(() => {
+      if (!this.reconciling && (this.links.size || this.pending.size)) void this.reconcileConnections();
+    }, 2500);
+    this.reconcileTimer.unref();
   }
 
   /**
@@ -450,6 +741,20 @@ export class DeviceHub {
   /** 07.13.1.1: where the device's session tool requests go (`session.rename`, `session.settle`: the work-session module). */
   setSessionToolHandler(handler: DeviceSessionToolHandler): void {
     this.sessionTools = handler;
+  }
+
+  setWorkspaceMcp(factory: DeviceWorkspaceFactory) {
+    this.workspaceFactory = factory;
+  }
+  workspaceOffer(deviceId: string, sessionId: string, runtime: RuntimeId) {
+    const link = this.links.get(deviceId);
+    if (link?.pendingHello) return null;
+    const offer = link?.workspace?.offer(sessionId, runtime);
+    return link && offer ? { device: link.device, ...offer } : null;
+  }
+  workspaceOn(deviceId: string, socket: WebSocket) {
+    const link = this.links.get(deviceId);
+    return link?.socket === socket ? link.workspace : undefined;
   }
 
   get sessionToolHandler(): DeviceSessionToolHandler | null {
@@ -510,7 +815,12 @@ export class DeviceHub {
         deviceId: cmd.deviceId,
         workSessionId: cmd.workSessionId,
         kind: cmd.kind,
-        payload: cmd.payload,
+        // Keep the authenticated settings author for replay. Never forward this private field.
+        payload:
+          cmd.kind === "session.configure" &&
+          (cmd.payload.reason === "user" || cmd.payload.reason === "slash_command")
+            ? { ...cmd.payload, configurationAuthorId: ctx.userId }
+            : cmd.payload,
       })
       .returning({ id: deviceCommands.id });
     ctx.afterCommit(() => this.requestFlush(cmd.deviceId));
@@ -544,39 +854,313 @@ export class DeviceHub {
     return rows.map((r) => r.id);
   }
 
+  /** The caller holds the session lock. A runtime event cannot stand in for
+   * the separate durable receipt of the launch or a delivered ordinary turn.
+   * A refusal before execution still follows the existing failure policy. */
+  async readyForPrompt(tx: Tx, deviceId: string, sessionId: string): Promise<boolean> {
+    const session = and(
+      eq(deviceCommands.organizationId, tenantOf(tx).organizationId),
+      eq(deviceCommands.deviceId, deviceId),
+      eq(deviceCommands.workSessionId, sessionId),
+    );
+    const [start] = await tx
+      .select({ status: deviceCommands.status, receipt: deviceCommands.ackedAt })
+      .from(deviceCommands)
+      .where(and(session, eq(deviceCommands.kind, "session.start")))
+      .orderBy(desc(deviceCommands.createdAt), desc(deviceCommands.id))
+      .limit(1);
+    if (start?.status !== "acked" || !start.receipt) return false;
+    const [pending] = await tx
+      .select({ id: deviceCommands.id })
+      .from(deviceCommands)
+      .where(
+        and(
+          session,
+          eq(deviceCommands.kind, "prompt"),
+          // Only a joined instruction shares the parent's receipt. A steer
+          // started as its own turn owns this command's execution grant.
+          or(
+            sql`${deviceCommands.payload}->>'delivery' is distinct from 'steer'`,
+            sql`exists (select 1 from app.work_prompts p
+                 where p.organization_id=${deviceCommands.organizationId} and p.work_session_id=${deviceCommands.workSessionId}
+                  and p.id::text=${deviceCommands.payload}->>'promptId' and p.dispatched_at=${deviceCommands.createdAt}
+                  and p.execution_grant->>'id'=${deviceCommands.id}::text)`,
+          ),
+          or(
+            inArray(deviceCommands.status, ["pending", "sent"]),
+            isNull(deviceCommands.ackedAt),
+            // A completed turn followed by a refusal is contradictory evidence.
+            // Disregard a superseded attempt of a subsequently requeued prompt.
+            and(eq(deviceCommands.status, "failed"), endedAttempt(true)),
+          ),
+        ),
+      )
+      .limit(1);
+    return !pending;
+  }
+
   /** Ask the instance holding the device socket (maybe this one) to send pending commands. */
   async requestFlush(deviceId: string): Promise<void> {
     if (this.links.has(deviceId)) return this.flush(deviceId, false);
     await this.publishControl(deviceId, { op: "flush" });
   }
 
-  /** Close the device's socket wherever it is connected (revocation). */
-  async disconnect(deviceId: string, code: number, reason: string): Promise<void> {
-    const local = this.links.get(deviceId);
-    if (local) local.socket.close(code, reason);
-    else await this.publishControl(deviceId, { op: "close", code, reason });
+  /** Track the upgrade before issuing a challenge. A pending connection
+   * has no command or reply authority and cannot supersede the live link. */
+  watchPending(device: DeviceRef, socket: WebSocket): () => void {
+    this.pending.set(socket, device);
+    let cancel: (() => Promise<void>) | undefined;
+    const forget = () => {
+      this.pending.delete(socket);
+      const stop = cancel;
+      cancel = undefined;
+      void stop?.().catch(() => {});
+    };
+    socket.once("close", forget);
+    void this.opts.bus
+      .subscribe(deviceChannel(device.deviceId), (raw) => {
+        if (!this.pending.has(socket)) return;
+        let msg: ControlMessage;
+        try {
+          msg = JSON.parse(raw) as ControlMessage;
+        } catch {
+          return;
+        }
+        if (
+          msg.op === "close" ||
+          (msg.op === "replaced" && (device.binding?.generation ?? 0) < msg.generation)
+        )
+          socket.close(4403, "device rejected");
+      })
+      .then((stop) => {
+        cancel = stop;
+        if (!this.pending.has(socket)) forget();
+      })
+      .catch(() => {
+        this.opts.log.warn({ deviceId: device.deviceId }, "pending device notification unavailable");
+      });
+    return forget;
   }
 
-  /** Wait for the `diff.result` answering command `requestId` (published by whichever instance got it). */
-  async waitForDiff(requestId: string, timeoutMs: number): Promise<DiffResultFrame | null> {
-    let stop: (() => Promise<void>) | null = null;
+  private async reconcileConnections(): Promise<void> {
+    this.reconciling = true;
     try {
-      return await new Promise<DiffResultFrame | null>((resolve) => {
-        const timer = setTimeout(() => resolve(null), timeoutMs);
-        void this.opts.bus
-          .subscribe(diffChannel(requestId), (msg) => {
-            const parsed = DiffResultFrameSchema.safeParse(JSON.parse(msg));
-            if (!parsed.success) return;
-            clearTimeout(timer);
-            resolve(parsed.data);
-          })
-          .then((unsub) => {
-            stop = unsub;
-          });
-      });
+      const tenants = new Map<string, Map<WebSocket, DeviceRef>>();
+      const add = (socket: WebSocket, d: DeviceRef) => {
+        const sockets = tenants.get(d.organizationId) ?? new Map<WebSocket, DeviceRef>();
+        sockets.set(socket, d);
+        tenants.set(d.organizationId, sockets);
+      };
+      for (const [socket, d] of this.pending) add(socket, d);
+      for (const { device, socket } of this.links.values()) add(socket, device);
+      for (const [organizationId, sockets] of tenants) {
+        const ids = [...new Set([...sockets.values()].map((d) => d.deviceId))];
+        const live = new Map<
+          string,
+          { owner: string; generation: number; key: string | null; connection: string | null }
+        >();
+        try {
+          for (let offset = 0; offset < ids.length; offset += 256) {
+            const rows = await this.opts.db.withTenant({ organizationId, userId: null }, (tx) =>
+              tx
+                .select({
+                  id: devices.id,
+                  owner: devices.ownerUserId,
+                  generation: devices.keyGeneration,
+                  key: devices.keyFingerprint,
+                  connection: devices.currentConnectionId,
+                })
+                .from(devices)
+                .where(
+                  and(
+                    eq(devices.organizationId, organizationId),
+                    inArray(devices.id, ids.slice(offset, offset + 256)),
+                    isNull(devices.revokedAt),
+                  ),
+                ),
+            );
+            for (const row of rows) live.set(row.id, row);
+          }
+        } catch {
+          this.opts.log.warn({ organizationId }, "device reconciliation deferred");
+          continue;
+        }
+        for (const [socket, d] of sockets) {
+          if (socket.readyState !== 1) continue;
+          const row = live.get(d.deviceId);
+          if (
+            !row ||
+            row.owner !== d.ownerUserId ||
+            row.generation !== (d.binding?.generation ?? 0) ||
+            row.key !== (d.binding?.keyId ?? null)
+          ) {
+            socket.close(4403, "device rejected");
+          } else if (
+            d.binding &&
+            this.links.get(d.deviceId)?.socket === socket &&
+            row.connection !== d.binding.connectionId
+          ) {
+            // This socket may have claimed the row since the batched read.
+            // Confirm under lock before retiring a possibly newer connection.
+            await this.withCurrentSocket(d, socket);
+          }
+        }
+      }
     } finally {
-      await (stop as (() => Promise<void>) | null)?.();
+      this.reconciling = false;
     }
+  }
+
+  /** A successful revocation always reaches local peers. Other replicas
+   * reconcile against the committed row even if publication fails. */
+  async disconnect(deviceId: string, code: number, reason: string): Promise<void> {
+    this.links.get(deviceId)?.socket.close(code, reason);
+    for (const [socket, d] of this.pending) if (d.deviceId === deviceId) socket.close(code, reason);
+    try {
+      await this.publishControl(deviceId, { op: "close", code, reason });
+    } catch {
+      this.opts.log.warn({ deviceId }, "device revocation notification failed");
+    }
+  }
+
+  /** Bind both sides of a private read to the same current owner, key and connection across API replicas. */
+  async diffTarget(tx: Tx, perms: PermissionService, deviceId: string) {
+    const live = await lockLiveDevice(tx, perms, deviceId);
+    if (!live?.connectionId) return null;
+    return {
+      deviceId,
+      ownerUserId: live.ownerUserId,
+      connectionId: live.connectionId,
+      generation: live.generation,
+      keyId: live.keyId,
+    };
+  }
+
+  sessionFileBinding(
+    tx: Tx,
+    perms: PermissionService,
+    where: Pick<SessionFileTarget, "deviceId" | "projectId" | "sessionId">,
+  ) {
+    return sessionFileBinding(this.opts.bus, tx, perms, where);
+  }
+
+  awaitingFileResume(deviceId: string) {
+    const link = this.links.get(deviceId);
+    return !!link && !link.filesReady;
+  }
+
+  sessionFileTarget(
+    tx: Tx,
+    perms: PermissionService,
+    where: Pick<SessionFileTarget, "deviceId" | "projectId" | "sessionId">,
+  ) {
+    return sessionFileTarget(this.opts.bus, tx, perms, where);
+  }
+
+  /** A command may use only this process's ready socket and its confirmed checkout. */
+  liveArtifactTarget(device: DeviceRef, sessionId: string, requesterId: string) {
+    const link = this.links.get(device.deviceId);
+    return link?.device === device ? (link.files?.artifactTarget(sessionId, requesterId) ?? null) : null;
+  }
+
+  private pendingFileRequests = 0;
+  async lookupSessionFiles(
+    perms: PermissionService,
+    target: SessionFileTarget,
+    query: SessionFilesQueryFrame["query"],
+    options?: { signal?: AbortSignal; timeoutMs?: number },
+  ) {
+    if (this.pendingFileRequests >= 32) return null;
+    this.pendingFileRequests++;
+    try {
+      return await lookupSessionFiles(this.opts, perms, target, query, options);
+    } finally {
+      this.pendingFileRequests--;
+    }
+  }
+
+  /** Called only by the owning service's committed admission or confirmed live inventory. */
+  async confirmSessionFiles(device: DeviceRef, sessionId: string, projectId: string, generation: string) {
+    const link = this.links.get(device.deviceId);
+    if (link?.device !== device || !this.isCurrentSocket(device.deviceId, link.socket)) return;
+    await link.files?.confirm(sessionId, projectId, generation).catch(() => link.files?.close());
+  }
+
+  /** Never hold the ordered handler while waiting for the host to validate its
+   * file. This request has no command row, replay, relay to a replacement or cursor. */
+  onSessionEditorClaim(
+    core: Core,
+    perms: PermissionService,
+    device: VerifiedDeviceSocket,
+    socket: WebSocket,
+    frame: SessionEditorClaimFrame,
+  ): boolean {
+    const link = this.links.get(device.deviceId);
+    const current = () =>
+      link?.device === device &&
+      link.socket === socket &&
+      link.phase === "ready" &&
+      this.links.get(device.deviceId) === link &&
+      this.isCurrentSocket(device.deviceId, socket);
+    const editor = link?.editor;
+    if (!editor || !current()) return false;
+    const { type: _, ...claim } = frame;
+    const reply = (accepted: boolean) =>
+      this.withCurrentSocket(device, socket, () => {
+        if (current()) this.send(socket, { ...claim, type: "session.editor.receipt", accepted });
+      });
+    if (editor.pending >= 4) return false;
+    editor.pending++;
+    void consumeSessionEditorIntent({ core, hub: this, perms }, device, claim)
+      .then(reply, () => reply(false))
+      .finally(() => {
+        editor.pending--;
+      });
+    return true;
+  }
+
+  onSessionFilesResult(device: VerifiedDeviceSocket, socket: WebSocket, frame: SessionFilesResultFrame) {
+    const link = this.links.get(device.deviceId);
+    if (link?.device === device && link.phase === "ready" && this.isCurrentSocket(device.deviceId, socket))
+      link.files?.result(frame);
+  }
+
+  /** Subscribe before enqueue, and unsubscribe even when authorization or enqueue fails. */
+  async waitForDiff(requestId: string, sessionId: string) {
+    const { promise, resolve } = Promise.withResolvers<DiffReply>();
+    const stop = await this.opts.bus.subscribe(diffChannel(requestId), (msg) => {
+      if (msg === "unavailable") return resolve("unavailable");
+      let value: unknown;
+      try {
+        value = JSON.parse(msg);
+      } catch {
+        return;
+      }
+      const result = DiffResultFrameSchema.safeParse(value);
+      if (result.success && result.data.requestId === requestId && result.data.sessionId === sessionId)
+        resolve(result.data);
+    });
+    return {
+      wait: async () => {
+        const timeout = setTimeout(() => resolve(null), this.diffTimeoutMs);
+        try {
+          return await promise;
+        } finally {
+          clearTimeout(timeout);
+        }
+      },
+      close: stop,
+    };
+  }
+
+  private cancelDiff(link: LocalLink, id: string) {
+    const pending = link.diffs.get(id);
+    link.diffs.delete(id);
+    if (pending?.viewer) void this.opts.bus.publish(diffChannel(id), "unavailable").catch(() => undefined);
+  }
+
+  private cancelDiffs(link: LocalLink) {
+    for (const id of link.diffs.keys()) this.cancelDiff(link, id);
   }
 
   /**
@@ -649,8 +1233,171 @@ export class DeviceHub {
     return waiter.wait(timeoutMs);
   }
 
-  isConnectedHere(deviceId: string): boolean {
-    return this.links.has(deviceId);
+  /** The caller still locks the device and project and resolves the requesting actor. Return no writer ids. */
+  checkoutConnection(deviceId: string) {
+    const link = this.links.get(deviceId);
+    if (!link?.device.binding || !link.checkoutStarts || !link.checkoutWriters || link.phase !== "ready")
+      return null;
+    const writers = link.checkoutWriters;
+    const current = () => this.links.get(deviceId) === link && this.isReadySocket(deviceId, link.socket);
+    if (!current()) return null;
+    return {
+      device: link.device,
+      binding: link.device.binding,
+      current,
+      check: (tx: Tx) => this.lockCurrentSocket(tx, link.device, link.socket),
+      occupied: (projectId: string) => {
+        for (const writer of writers.values())
+          if (writer.projectId === projectId) return { committed: writer.committed };
+        return null;
+      },
+    };
+  }
+
+  /** Restore only the sessions the current signed peer reported as still alive on resume. */
+  restoreCheckout(device: DeviceRef, sessionId: string, projectId: string, committed: boolean) {
+    const link = this.links.get(device.deviceId);
+    if (link?.device === device) link.checkoutWriters?.set(sessionId, { projectId, committed });
+  }
+
+  folderConnection(deviceId: string) {
+    const link = this.links.get(deviceId);
+    if (link?.socket.readyState !== 1 || link.pendingHello || !link.folders) return null;
+    const capabilities = link.folders;
+    const current = () => this.isCurrentSocket(deviceId, link.socket) && link.folders === capabilities;
+    return {
+      id: link.folderLinkId,
+      confirmed: (folderId: string, revision: number) =>
+        current() && link.folderRevisions.get(folderId) === revision,
+      confirm: (folderId: string, revision: number) => {
+        if (current() && revision > (link.folderRevisions.get(folderId) ?? 0))
+          link.folderRevisions.set(folderId, revision);
+      },
+      capabilities,
+      proxy: link.modelProxy,
+      current,
+    };
+  }
+
+  isCurrentSocket(deviceId: string, socket: WebSocket) {
+    const phase = this.links.get(deviceId)?.phase;
+    return phase !== "parking" && phase !== "parked" && this.ownsSocket(deviceId, socket);
+  }
+
+  /** Proof remains valid for the park transaction after dispatch has been fenced. */
+  ownsSocket(deviceId: string, socket: WebSocket) {
+    const link = this.links.get(deviceId);
+    if (link?.socket !== socket || socket.readyState !== 1) return false;
+    if (link.device.expiresAt !== undefined && Date.now() >= link.device.expiresAt) {
+      socket.close(4401, "credential expired");
+      return false;
+    }
+    return true;
+  }
+
+  /** Redis shortens handover. Only the locked identity can authorize a bound socket's effect. */
+  async lockCurrentSocket(tx: Tx, device: DeviceRef, socket: WebSocket): Promise<boolean> {
+    if (!this.isCurrentSocket(device.deviceId, socket) || this.links.get(device.deviceId)?.device !== device)
+      return false;
+    try {
+      await assertCurrentDeviceAuthority(tx, device, "socket");
+      return this.isCurrentSocket(device.deviceId, socket);
+    } catch (err) {
+      if (!(err instanceof DeviceAuthorityLost)) throw err;
+      socket.close(err.code, "device authority lost");
+      return false;
+    }
+  }
+
+  /** Perform a synchronous write under a short lock. Never await a network response inside it. */
+  async withCurrentSocket(
+    device: DeviceRef,
+    socket: WebSocket,
+    write?: (() => SendResult) | (() => void),
+    issuing?: DeviceCommandRow,
+    fence?: {
+      current?(): boolean;
+      artifact?: CommandGuard["artifact"];
+      allowed(tx: Tx): Promise<boolean>;
+      deny(tx: Tx): Promise<void>;
+    },
+  ): Promise<boolean> {
+    if (!this.isCurrentSocket(device.deviceId, socket)) return false;
+    try {
+      const authorized = await this.opts.db.withTenant(
+        {
+          organizationId: device.organizationId,
+          userId: issuing?.kind === "session.artifact.publish" ? (fence?.artifact?.actorId ?? null) : null,
+        },
+        async (tx) => {
+          if (!(await this.lockCurrentSocket(tx, device, socket))) return false;
+          // Serialize an actual launch/turn write and its sent marker with a fast peer's ack.
+          // A command still being hydrated must not accept a receipt or a prompt event.
+          if (issuing) {
+            // Lock order is device, session, authority and then the command. No remote work here.
+            const allowed = !fence || (await fence.allowed(tx));
+            const [current] = await tx
+              .select({ id: deviceCommands.id, ...(fence ? { payload: deviceCommands.payload } : {}) })
+              .from(deviceCommands)
+              .where(
+                and(
+                  eq(deviceCommands.id, issuing.id),
+                  eq(deviceCommands.deviceId, device.deviceId),
+                  eq(deviceCommands.kind, issuing.kind),
+                  issuing.workSessionId ? eq(deviceCommands.workSessionId, issuing.workSessionId) : undefined,
+                  eq(deviceCommands.status, issuing.status),
+                  issuing.kind === "prompt" ? sql`not ${endedAttempt()}` : undefined,
+                ),
+              )
+              .for("update");
+            if (!current || !this.isCurrentSocket(device.deviceId, socket)) return true;
+            assertLockedSocketCurrent(device);
+            if (
+              fence &&
+              (!allowed ||
+                (fence.current && !fence.current()) ||
+                (fence.artifact && !fence.artifact.current()) ||
+                canonicalJson(current.payload) !== canonicalJson(issuing.payload))
+            ) {
+              await fence.deny(tx);
+              return true;
+            }
+          }
+          const result = write?.();
+          if (issuing?.status === "pending" && result === "sent")
+            await tx
+              .update(deviceCommands)
+              .set({ status: "sent", sentAt: sql`now()` })
+              .where(eq(deviceCommands.id, issuing.id));
+          return true;
+        },
+      );
+      return authorized && this.isCurrentSocket(device.deviceId, socket);
+    } catch (err) {
+      if (err instanceof DeviceAuthorityLost) socket.close(err.code, "device authority lost");
+      else socket.close(1011, "device authorization unavailable");
+      return false;
+    }
+  }
+
+  isReadySocket(deviceId: string, socket: WebSocket) {
+    return this.isCurrentSocket(deviceId, socket) && this.links.get(deviceId)?.phase !== "handshake";
+  }
+
+  controlTargets(deviceId: string) {
+    const link = this.links.get(deviceId);
+    return !!link?.controlTargets && link.phase === "ready" && this.isCurrentSocket(deviceId, link.socket);
+  }
+
+  isConnectedHere(deviceId: string, expected?: { connectionId: string; generation: number }): boolean {
+    const link = this.links.get(deviceId);
+    return (
+      !!link &&
+      this.isReadySocket(deviceId, link.socket) &&
+      (!expected ||
+        (link.device.binding?.connectionId === expected.connectionId &&
+          link.device.binding.generation === expected.generation))
+    );
   }
 
   /**
@@ -688,35 +1435,100 @@ export class DeviceHub {
     return "published";
   }
 
-  private sendBrowserLocal(link: LocalLink, frame: BrowserServerFrame): BrowserSendResult {
+  private async sendBrowserLocal(link: LocalLink, frame: BrowserServerFrame): Promise<BrowserSendResult> {
+    if (!this.isReadySocket(link.device.deviceId, link.socket)) return "closed";
     if (!link.browser) return "unsupported";
-    return this.send(link.socket, frame);
+    let result: BrowserSendResult = "closed";
+    await this.withCurrentSocket(link.device, link.socket, () => {
+      result = this.send(link.socket, frame);
+    });
+    return result;
   }
 
   // ------------------------------------------------------------------ link lifecycle (used by link.ts)
 
   /** Register a socket after a valid hello. Replaces (closes) an older socket of the same device. */
-  async attach(device: DeviceRef, socket: WebSocket, hello: HelloFrame): Promise<void> {
+  async attach(
+    device: VerifiedDeviceSocket,
+    socket: WebSocket,
+    hello: HelloFrame,
+    previousConnection?: string | null,
+  ): Promise<void> {
     const timer = this.offlineTimers.get(device.deviceId);
     if (timer) clearTimeout(timer);
     this.offlineTimers.delete(device.deviceId);
 
     const previous = this.links.get(device.deviceId);
-    if (previous && previous.socket !== socket) {
-      this.links.delete(device.deviceId);
-      await previous.stopListening().catch(() => {});
-      previous.socket.close(4409, "replaced by a newer connection");
-    }
-
     const link: LocalLink = {
       device,
       socket,
+      phase: "handshake",
+      diffs: new Map(),
+      ...(device.binding && hello.checkout === DEVICE_CHECKOUT_VERSION ? { checkoutWriters: new Map() } : {}),
+      ...(hello.resume ? { pendingHello: hello } : {}),
+      ...(device.binding && hello.park === DEVICE_PARK_VERSION ? { parkRequestId: randomUUID() } : {}),
+      eventReceipts: !!hello.resume && hello.eventReceipts === DEVICE_EVENT_RECEIPTS_VERSION,
+      controlTargets: !!device.binding && hello.controlTargets === 1,
+      terminalOutput: !!(
+        device.binding &&
+        hello.controlTargets &&
+        hello.resume &&
+        hello.eventReceipts &&
+        hello.terminalOutput
+      ),
+      ...(device.binding &&
+      hello.controlTargets &&
+      hello.resume &&
+      hello.eventReceipts &&
+      hello.assistantSegments
+        ? { assistantGaps: new Map<string, AssistantResend>() }
+        : {}),
       sending: Promise.resolve(),
       stopListening: async () => {},
       browser: hello.browser !== undefined,
       modelProxy: hello.modelProxy !== undefined,
+      scratch: hello.scratch === true && hello.device.host === "service",
+      folderLinkId: randomUUID(),
+      folderRevisions: new Map(),
+      folders: folderHandshake(hello),
     };
+    // Reserve the new socket before awaiting cleanup. A later hello must
+    // always be able to replace this one, even during a slow unsubscribe.
     this.links.set(device.deviceId, link);
+    this.socketOwners.set(socket, device.deviceId);
+    if (device.binding) {
+      // Target precisely the connection superseded under the row lock. Delivery can be reordered across replicas.
+      void this.publishControl(device.deviceId, {
+        op: "replaced",
+        connectionId: previousConnection ?? null,
+        generation: device.binding.generation,
+      }).catch(() => {
+        this.opts.log.warn({ deviceId: device.deviceId }, "device handover notification failed");
+      });
+    }
+    if (previous && previous.socket !== socket) {
+      this.cancelDiffs(previous);
+      previous.files?.close();
+      previous.workspace?.close();
+      if (device.binding && previous.device.binding?.generation !== device.binding.generation)
+        previous.socket.close(4403, "device identity replaced");
+      else previous.socket.close(4409, "replaced by a newer connection");
+      await previous.stopListening().catch(() => {});
+      if (!this.isCurrentSocket(device.deviceId, socket)) return;
+    }
+    if (this.workspaceFactory) {
+      const current = () => this.isReadySocket(device.deviceId, socket);
+      link.workspace = this.workspaceFactory(device, hello, current, (frame) => {
+        if (!current()) return;
+        const parsed =
+          frame.type === "workspace.mcp.result"
+            ? WorkspaceMcpResultFrame.safeParse(frame)
+            : WorkspaceMcpRevokeFrame.safeParse(frame);
+        // The workspace relay has already locked and checked the device and
+        // prompt. Queue the frame synchronously before that transaction exits.
+        if (parsed.success && current()) this.send(socket, parsed.data);
+      });
+    }
     link.stopListening = await this.opts.bus.subscribe(deviceChannel(device.deviceId), (msg) => {
       if (this.links.get(device.deviceId) !== link) return;
       let control: ControlMessage;
@@ -726,22 +1538,191 @@ export class DeviceHub {
         return;
       }
       if (control.op === "flush") void this.flush(device.deviceId, false);
-      else if (control.op === "close") socket.close(control.code, control.reason);
+      else if (control.op === "replaced") {
+        if (!device.binding || device.binding.generation < control.generation)
+          socket.close(4403, "device identity replaced");
+        else if (device.binding.connectionId === control.connectionId)
+          socket.close(4409, "replaced by a newer connection");
+      } else if (control.op === "close") socket.close(control.code, control.reason);
       else if (control.op === "config") void this.sendRuntimeConfig(link);
       else if (control.op === "sources") void this.sendAccountSources(link);
       else if (control.op === "browser") {
         // Re-checked here: only a well-formed browser frame, and only to a device that announced a browser (PD-20).
         const frame = BrowserServerFrame.safeParse(control.frame);
-        if (frame.success) this.sendBrowserLocal(link, frame.data);
+        if (frame.success) void this.sendBrowserLocal(link, frame.data);
       }
     });
 
+    if (!this.isCurrentSocket(device.deviceId, socket)) {
+      await link.stopListening().catch(() => {});
+      return;
+    }
+    // The ordered handler must return so it can read the next frame. An unconfirmed
+    // hello cannot publish presence, change capabilities or decide which sessions survived.
+    if (hello.resume) {
+      // Revocation could have committed between the authenticated upgrade and subscription.
+      // Wait out a concurrent writer before disclosing the welcome on this socket.
+      const [live] = await this.opts.db.withTenant(
+        { organizationId: device.organizationId, userId: null },
+        (tx) => tx.select({ id: devices.id }).from(devices).where(liveDevice(device)).for("share"),
+      );
+      if (!this.isCurrentSocket(device.deviceId, socket)) return;
+      if (!live) {
+        socket.close(4403, "device revoked");
+        return;
+      }
+      await this.withCurrentSocket(device, socket, () => this.welcome(link, hello));
+      return;
+    }
+    await this.initialize(link, hello);
+  }
+
+  private welcome(link: LocalLink, hello: HelloFrame): void {
+    const { device, socket } = link;
+    const checkout = hello.checkout === DEVICE_CHECKOUT_VERSION;
+    if (
+      checkout &&
+      device.binding &&
+      link.eventReceipts &&
+      hello.sessionFiles === DEVICE_SESSION_FILES_VERSION
+    ) {
+      link.files = new SessionFileSocket(
+        this.opts.bus,
+        device,
+        hello.promptFileRefs === DEVICE_PROMPT_FILE_REFS_VERSION,
+        hello.resume === 1 && hello.sessionArtifacts === DEVICE_SESSION_ARTIFACTS_VERSION,
+        () => link.phase === "ready" && this.isCurrentSocket(device.deviceId, socket),
+        (action) => this.withCurrentSocket(device, socket, action),
+        (frame) => this.send(socket, frame) === "sent",
+        (ids) => this.handler?.onFileAccessChanged?.(device, ids),
+      );
+    }
+    if (link.files && offersSessionEditor(hello)) link.editor = { pending: 0 };
+    const sent = this.send(socket, {
+      type: "welcome",
+      ...(checkout ? { checkout: DEVICE_CHECKOUT_VERSION } : {}),
+      ...(link.files ? { sessionFiles: DEVICE_SESSION_FILES_VERSION } : {}),
+      ...(link.editor ? { sessionEditor: DEVICE_SESSION_EDITOR_VERSION } : {}),
+      ...(link.files?.sessionArtifacts ? { sessionArtifacts: DEVICE_SESSION_ARTIFACTS_VERSION } : {}),
+      ...(link.files?.promptFileRefs ? { promptFileRefs: DEVICE_PROMPT_FILE_REFS_VERSION } : {}),
+      drain: 1,
+      ...(hello.resume ? { resume: hello.resume } : {}),
+      ...(offersPromptOrigin(hello) ? { promptOrigin: 1 as const } : {}),
+      ...(link.controlTargets ? { controlTargets: 1 as const } : {}),
+      ...(link.assistantGaps ? { assistantSegments: 1 as const } : {}),
+      ...(link.terminalOutput ? { terminalOutput: 1 as const } : {}),
+      ...(link.eventReceipts && hello.promptReceipts ? { promptReceipts: 1 as const } : {}),
+      ...(device.binding && link.eventReceipts && hello.replayBoundary ? { replayBoundary: 1 as const } : {}),
+      ...(link.eventReceipts ? { eventReceipts: DEVICE_EVENT_RECEIPTS_VERSION } : {}),
+      ...(link.parkRequestId
+        ? { park: { version: DEVICE_PARK_VERSION, requestId: link.parkRequestId } }
+        : {}),
+      deviceId: device.deviceId,
+      organizationId: device.organizationId,
+      ...(link.folders ? { folderLinkId: link.folderLinkId } : {}),
+    });
+    if (sent !== "sent") socket.close(1011, "welcome failed");
+    else if (checkout && this.isCurrentSocket(device.deviceId, socket)) link.checkoutStarts = new Map();
+  }
+
+  /** Runs in socket order. Fence all other writers before waiting for the device or any session lock. */
+  async park(device: VerifiedDeviceSocket, socket: WebSocket, frame: ParkFrame): Promise<boolean> {
+    const link = this.links.get(device.deviceId);
+    const handler = this.handler;
+    if (
+      !device.binding ||
+      !handler ||
+      link?.device !== device ||
+      link.phase !== "ready" ||
+      link.parkRequestId !== frame.requestId ||
+      !this.isCurrentSocket(device.deviceId, socket)
+    )
+      return false;
+
+    delete link.parkRequestId;
+    link.phase = "parking";
+    link.files?.close();
+    const tenant = { organizationId: device.organizationId, userId: null };
+    try {
+      await this.opts.db.withTenant(tenant, async (tx) => {
+        await assertCurrentDeviceAuthority(tx, device, "socket", "update");
+        const [changed] = await tx
+          .update(devices)
+          .set({ status: "offline" })
+          .where(and(liveDevice(device), eq(devices.status, "online")))
+          .returning({ id: devices.id });
+        if (!changed) throw new DeviceAuthorityLost(4409);
+        await this.publishOffline(tx, device);
+        await handler.onOffline(device, tx);
+        await assertCurrentDeviceAuthority(tx, device, "socket", "update");
+      });
+      // Hold the committed connection id through a fresh authority check. A replacement that
+      // wins between transactions must never receive or authorize the old receipt.
+      await this.opts.db.withTenant(tenant, async (tx) => {
+        await assertCurrentDeviceAuthority(tx, device, "socket", "update");
+        const [retired] = await tx
+          .update(devices)
+          .set({ currentConnectionId: null })
+          .where(and(liveDevice(device), eq(devices.status, "offline")))
+          .returning({ id: devices.id });
+        if (!retired) throw new DeviceAuthorityLost(4409);
+        if (this.send(socket, { type: "park.ack", requestId: frame.requestId }) !== "sent")
+          throw new Error("Park acknowledgement unavailable");
+      });
+      link.phase = "parked";
+      socket.close(1000, "parked");
+    } catch (err) {
+      socket.close(err instanceof DeviceAuthorityLost ? err.code : 1011, "park failed");
+    }
+    return true;
+  }
+
+  async resume(device: VerifiedDeviceSocket, socket: WebSocket, frame: ResumeFrame): Promise<void> {
+    const link = this.links.get(device.deviceId);
+    if (!link || !this.isCurrentSocket(device.deviceId, socket)) return;
+    const hello = link.pendingHello;
+    if (
+      !hello ||
+      (frame.retained !== undefined && !link.eventReceipts) ||
+      (frame.retainedThrough !== undefined &&
+        (!hello.replayBoundary || !device.binding || !link.eventReceipts)) ||
+      (hello.replayBoundary && device.binding && frame.retained?.length && !frame.retainedThrough) ||
+      (frame.checkouts !== undefined && !link.files)
+    ) {
+      socket.close(4426, "unexpected resume");
+      return;
+    }
+    delete link.pendingHello;
+    // Omission explicitly supersedes the hello snapshot too. It does not report an empty device.
+    await this.initialize(link, {
+      ...hello,
+      sessions: frame.sessions,
+      retained: frame.retained,
+      retainedThrough: frame.retainedThrough,
+      ...(frame.checkouts ? { checkouts: frame.checkouts } : {}),
+    });
+  }
+
+  private async initialize(
+    link: LocalLink,
+    hello: HelloFrame & Pick<ResumeFrame, "retained" | "retainedThrough" | "checkouts">,
+  ): Promise<void> {
+    const { device, socket } = link;
+    const current = () => this.isCurrentSocket(device.deviceId, socket);
     const runtimes = hello.runtimes;
-    await this.opts.db.withTenant({ organizationId: device.organizationId, userId: null }, async (tx) => {
+    const tenant = { organizationId: device.organizationId, userId: null };
+    const previousHost = await this.opts.db.withTenant(tenant, async (tx) => {
+      await assertCurrentDeviceAuthority(tx, device, "socket", "update");
       const [before] = await tx
-        .select({ status: devices.status })
+        .select({ status: devices.status, host: devices.hostKind })
         .from(devices)
-        .where(eq(devices.id, device.deviceId));
+        .where(liveDevice(device))
+        .for("update");
+      if (!current()) return;
+      if (!before) {
+        socket.close(4403, "device revoked");
+        return;
+      }
       await tx
         .update(devices)
         .set({
@@ -762,8 +1743,10 @@ export class DeviceHub {
           // 07.18.1 (D-02, ADR-0057): written only from the device's own hello; null (an older daemon) keeps the 07.18
           // path, so that device never gets a proxy account or a `server_chatgpt` one.
           modelProxyVersion: hello.modelProxy ?? null,
+          usageReceipts: hello.usageReceipts ?? null,
           // 07.13 (D-19, PD-20): from the device's own hello only; absent (an older daemon) = no browser, and the API
           // never sends that device a browser grant or frame. The opt-in is its owner's local switch (D-10).
+          folderCapabilities: link.folders ?? null,
           browserVersion: hello.browser?.version ?? null,
           browserOptIn: hello.browser?.optIn ?? false,
           // ADR-0045: likewise only from the device's own hello; null never gets a prompt file.
@@ -774,42 +1757,147 @@ export class DeviceHub {
           // 07.22 (D-04): likewise only from the device's own hello; null never gets a `project.create`. Whether a root
           // is set up, never which one (principle 7).
           ...projectCreateColumns(hello.projectCreate),
+          supportsScratch: hello.scratch === true && hello.device.host === "service",
         })
         .where(eq(devices.id, device.deviceId));
       await this.opts.realtime.appendEvent(tx, `org:${device.organizationId}`, EventTypes.deviceUpdated, {
         deviceId: device.deviceId,
         status: "online",
-        changed: before?.status !== "online",
+        changed: before.status !== "online",
       });
+      if (!current()) throw new Error("Device link replaced");
+      return before.host;
     });
-    this.send(socket, { type: "welcome", deviceId: device.deviceId, organizationId: device.organizationId });
-    // 07.11 (PD-03, D-10): the org's level and the manifest, so the device never stays at its `notify` fallback here.
-    await this.sendRuntimeConfig(link);
-    // 07.18.1 (D-12): what serves each runtime here, and a catalog credential (a proxy device only).
-    await this.sendAccountSources(link);
-    await this.handler?.onHello(device, hello);
+    if (!current()) return;
+    if (!hello.resume) {
+      // Existing peers become ready on welcome and expect configuration immediately after it.
+      await this.withCurrentSocket(device, socket, () => this.welcome(link, hello));
+      if (!current()) return;
+      await this.sendInitialization(link);
+      if (!current()) return;
+    }
+    if ((previousHost === "service" || hello.device.host === "service") && !link.folders?.service) {
+      await this.handler?.onFolderServiceUnavailable?.(device);
+      if (!current()) return;
+    }
+    if (!(await this.withCurrentSocket(device, socket))) return;
+    const cursors = await this.handler?.onHello(device, hello, current, (id, wait) => {
+      link.deferred ??= new Map();
+      link.deferred.set(id, wait);
+    });
+    if (!current()) return;
+    if (hello.resume) {
+      // A sent turn can finish across a broken link even when the author no
+      // longer has permission to run it. Request its original result by ID.
+      // No work, payload or grant is delivered by this part of resume.
+      const promptReceipts =
+        link.eventReceipts && hello.promptReceipts && hello.sessions?.length
+          ? await this.pendingPromptReceipts(device, hello.sessions)
+          : [];
+      if (!current()) return;
+      const reply = ResumeAckFrame.safeParse({
+        ...(promptReceipts.length ? { promptReceipts } : {}),
+        type: "resume.ack",
+        ...(link.eventReceipts ? { cursors: cursors ?? [] } : {}),
+      });
+      if (!reply.success) {
+        socket.close(1011, "resume failed");
+        return;
+      }
+      if (
+        !(await this.withCurrentSocket(device, socket, () => {
+          if (this.send(socket, reply.data) !== "sent") socket.close(1011, "resume failed");
+        }))
+      )
+        return;
+      await this.sendInitialization(link);
+      if (!current()) return;
+    }
     // 07.13 review MD-01: the device's browser pages, reconciled with what this hello says it holds. A failure leaves
     // the rows as they were (the next hello reconciles them again); logged by its error name only.
     await this.browsers
-      ?.onHello?.(device, hello)
+      ?.onHello?.(device, hello, (frame) => {
+        if (!current() || this.links.get(device.deviceId) !== link || !link.browser) return "closed";
+        return this.replyOn(socket, frame);
+      })
       .catch((err: unknown) =>
         this.opts.log.warn(
           { deviceId: device.deviceId, error: (err as Error | undefined)?.name },
           "browser pages reconcile failed",
         ),
       );
+    // Commands committed by reconciliation itself are included in this
+    // first pass. An older hello must never start a replay on its replacement.
+    if (!current() || !(await this.withCurrentSocket(device, socket))) return;
+    link.phase = "ready";
+    await link.files?.ready().catch(() => link.files?.close());
+    if (!current()) return;
     // Redeliver everything not acked yet (at-least-once), then anything new.
+    link.filesReady = true;
     await this.flush(device.deviceId, true);
+    // The resume ACK, inventory and initial replay precede all waiting-prompt lookups.
+    const sessions = hello.sessions;
+    if (sessions?.length)
+      setImmediate(() => {
+        if (current())
+          void this.handler?.onFileResume?.(device, sessions).catch(() => {
+            this.opts.log.warn({ deviceId: device.deviceId }, "work session file resume unavailable");
+          });
+      });
+  }
+
+  private async pendingPromptReceipts(device: VerifiedDeviceSocket, sessions: string[]) {
+    const { organizationId, deviceId, ownerUserId, binding } = device;
+    return this.opts.db.withTenant({ organizationId, userId: null }, async (tx) => {
+      await assertCurrentDeviceAuthority(tx, device);
+      return tx
+        .select({
+          sessionId: deviceCommands.workSessionId,
+          commandId: deviceCommands.id,
+          promptId: sql<string>`${deviceCommands.payload}->>'promptId'`,
+        })
+        .from(deviceCommands)
+        .where(
+          and(
+            eq(deviceCommands.organizationId, organizationId),
+            eq(deviceCommands.deviceId, deviceId),
+            eq(deviceCommands.kind, "prompt"),
+            eq(deviceCommands.status, "sent"),
+            isNull(deviceCommands.ackedAt),
+            inArray(deviceCommands.workSessionId, sessions),
+            sql`${deviceCommands.payload} #>> '{promptAuthority,generation}' = ${String(binding.generation)}`,
+            sql`${deviceCommands.payload} #>> '{promptAuthority,deviceOwner}' = ${ownerUserId}`,
+            sql`exists (
+          select 1 from app.work_prompts p
+          where p.organization_id=${deviceCommands.organizationId} and p.work_session_id=${deviceCommands.workSessionId}
+            and p.id::text=${deviceCommands.payload}->>'promptId' and p.dispatched_at=${deviceCommands.createdAt}
+        )`,
+          ),
+        )
+        .orderBy(desc(deviceCommands.createdAt), desc(deviceCommands.id))
+        .limit(DEVICE_RESUME_MAX_SESSIONS);
+    });
+  }
+
+  private async sendInitialization(link: LocalLink): Promise<void> {
+    link.phase = "initializing";
+    await this.sendRuntimeConfig(link);
+    await this.sendAccountSources(link);
   }
 
   /** Socket closed: start the grace timer; mark offline only if the device did not come back. */
-  detach(device: DeviceRef, socket: WebSocket): void {
+  detach(device: VerifiedDeviceSocket, socket: WebSocket): void {
     const link = this.links.get(device.deviceId);
     if (!link || link.socket !== socket) return;
     this.links.delete(device.deviceId);
+    this.cancelDiffs(link);
+    link.files?.close();
+    link.workspace?.close();
     void link.stopListening().catch(() => {});
+    if (link.phase === "parked") return;
     const disconnectedAt = new Date();
     const timer = setTimeout(() => {
+      if (this.offlineTimers.get(device.deviceId) !== timer || this.links.has(device.deviceId)) return;
       this.offlineTimers.delete(device.deviceId);
       void this.markOffline(device, disconnectedAt).catch((err) =>
         this.opts.log.error({ err }, "device offline transition failed"),
@@ -819,10 +1907,11 @@ export class DeviceHub {
     this.offlineTimers.set(device.deviceId, timer);
   }
 
-  async touch(device: DeviceRef): Promise<void> {
-    await this.opts.db.withTenant({ organizationId: device.organizationId, userId: null }, (tx) =>
-      tx.update(devices).set({ lastSeenAt: sql`now()` }).where(eq(devices.id, device.deviceId)),
-    );
+  async touch(device: VerifiedDeviceSocket): Promise<void> {
+    await this.opts.db.withTenant({ organizationId: device.organizationId, userId: null }, async (tx) => {
+      await assertCurrentDeviceAuthority(tx, device, "socket", "update");
+      return tx.update(devices).set({ lastSeenAt: sql`now()` }).where(liveDevice(device));
+    });
   }
 
   /**
@@ -830,10 +1919,22 @@ export class DeviceHub {
    * authenticated device socket; no user route can set either column (T-03.2-01-07). 07.16 (D-19, PD-18): the
    * isolated-server mark likewise, honoured only for a device whose hello said it is a `service` host (absent = off).
    */
-  async onCapabilities(device: DeviceRef, frame: CapabilitiesFrame): Promise<void> {
+  async onCapabilities(device: VerifiedDeviceSocket, frame: CapabilitiesFrame): Promise<void> {
+    const link = this.links.get(device.deviceId);
+    if (!link || link.device !== device || !this.isCurrentSocket(device.deviceId, link.socket)) return;
+    const wasService = !!link.folders?.service;
+    const folders = narrowFolderCapabilities(link?.folders, frame);
+    const reduced = link?.folders !== folders;
+    if (link && reduced) {
+      // Invalidate previously captured claims synchronously, before a send
+      // or a delayed authorization check can observe stale consent.
+      link.folders = folders;
+      link.folderRevisions.clear();
+    }
     const optedOut = await this.opts.db.withTenant(
       { organizationId: device.organizationId, userId: null },
       async (tx) => {
+        await assertCurrentDeviceAuthority(tx, device, "socket", "update");
         const [before] = await tx
           .select({
             optIn: devices.fullAccessOptIn,
@@ -841,14 +1942,16 @@ export class DeviceHub {
             isolated: devices.isolatedServer,
           })
           .from(devices)
-          .where(eq(devices.id, device.deviceId))
+          .where(liveDevice(device))
           .for("update");
-        if (!before) return false;
+        if (!before || !link || !this.isCurrentSocket(device.deviceId, link.socket)) return false;
         const isolatedServer = before.hostKind === "service" && frame.isolatedServer === true;
         const rows = await tx
           .update(devices)
           .set({
             runtimeCatalog: frame.catalogs,
+            ...(frame.runtimeInfo ? { runtimeInfo: frame.runtimeInfo } : {}),
+            ...(reduced ? { folderCapabilities: folders ?? null } : {}),
             fullAccessOptIn: frame.fullAccessOptIn,
             isolatedServer,
             // 07.13 (PD-20): the owner's local browser opt-in, re-sent when it changes; absent leaves it as it was.
@@ -865,11 +1968,14 @@ export class DeviceHub {
         });
         // The isolated mark turning off lowers what bot sessions on it may run (07.16-10, through their agent layer);
         // the same sweep as a Full access opt-out, human sessions are unaffected by this term.
-        return (before.optIn && !frame.fullAccessOptIn) || (before.isolated && !isolatedServer);
+        if (!this.isCurrentSocket(device.deviceId, link.socket)) throw new Error("Device link replaced");
+        return reduced || (before.optIn && !frame.fullAccessOptIn) || (before.isolated && !isolatedServer);
       },
     );
-    // ADR-0012: the owner turned Full access (07.16: or the isolated mark) off on the device: its live sessions are
-    // re-authorized now.
+    // Before a session exists, the only durable reference may be Stage.
+    // Existing sessions go through the usual opt-out authorization sweep.
+    if (wasService && !folders?.service && this.links.get(device.deviceId) === link)
+      await this.handler?.onFolderServiceUnavailable?.(device);
     if (optedOut) await this.handler?.onAccessChanged(device, "device_opt_out");
   }
 
@@ -904,47 +2010,353 @@ export class DeviceHub {
   }
 
   /** 07.11 (PD-03, PD-06): the device's maintenance snapshot; written only from its authenticated socket. */
-  async onRuntimeMaintenance(device: DeviceRef, frame: RuntimeMaintenanceFrame): Promise<void> {
-    await this.opts.db.withTenant({ organizationId: device.organizationId, userId: null }, (tx) =>
-      onRuntimeMaintenance(tx, this.maintenance, device, frame),
-    );
+  async onRuntimeMaintenance(device: VerifiedDeviceSocket, frame: RuntimeMaintenanceFrame): Promise<void> {
+    await this.opts.db.withTenant({ organizationId: device.organizationId, userId: null }, async (tx) => {
+      await assertCurrentDeviceAuthority(tx, device, "socket", "update");
+      return onRuntimeMaintenance(tx, this.maintenance, device, frame);
+    });
   }
 
   /** 07.11 (PD-04, PD-06): one update run step of the device; idempotent by its run id. */
-  async onRuntimeUpdateRun(device: DeviceRef, frame: RuntimeUpdateRunFrame): Promise<void> {
-    await this.opts.db.withTenant({ organizationId: device.organizationId, userId: null }, (tx) =>
-      onRuntimeUpdateRun(tx, this.maintenance, device, frame),
-    );
+  async onRuntimeUpdateRun(device: VerifiedDeviceSocket, frame: RuntimeUpdateRunFrame): Promise<void> {
+    await this.opts.db.withTenant({ organizationId: device.organizationId, userId: null }, async (tx) => {
+      await assertCurrentDeviceAuthority(tx, device, "socket", "update");
+      return onRuntimeUpdateRun(tx, this.maintenance, device, frame);
+    });
   }
 
-  async onAck(device: DeviceRef, frame: AckFrame): Promise<void> {
-    if (!/^[0-9a-f-]{36}$/i.test(frame.commandId)) return;
+  /** This method runs on the ordered link chain. A send failure must leave the event replayable. */
+  async onEvent(device: VerifiedDeviceSocket, frame: EventFrame, socket: WebSocket): Promise<void> {
+    const current = () => this.isReadySocket(device.deviceId, socket);
+    if (!current()) return;
+    const link = this.links.get(device.deviceId);
+    const receipts = link?.eventReceipts;
+    const startCommandId =
+      frame.event.type === "session.started" ? link?.checkoutStarts?.get(frame.sessionId) : undefined;
+    const grant = startCommandId
+      ? ({ version: DEVICE_CHECKOUT_VERSION, startCommandId } as const)
+      : undefined;
+    if (
+      frame.event.type === "session.started" &&
+      frame.event.checkout &&
+      (!grant || (frame.event.checkoutGeneration && !link?.files))
+    )
+      return;
+    if (frame.event.type === "command.output") {
+      if (!link?.terminalOutput || frame.localSeq !== undefined) return;
+    } else if (receipts && frame.localSeq === undefined && frame.event.type !== "assistant.delta") return;
+    let localSeq: number | undefined;
+    try {
+      const admitted = () =>
+        current() && (!startCommandId || link?.checkoutStarts?.get(frame.sessionId) === startCommandId);
+      const gaps = link?.assistantGaps;
+      const missing = gaps?.get(frame.sessionId);
+      const event = frame.event;
+      if (
+        missing &&
+        (event.type !== "assistant.segment" ||
+          missing.attemptId !== event.attemptId ||
+          missing.messageId !== event.messageId ||
+          missing.start !== event.start)
+      )
+        return;
+      const held = link?.deferred?.get(frame.sessionId);
+      if (
+        held &&
+        (frame.localSeq === undefined || (held.through !== undefined && frame.localSeq > held.through))
+      )
+        return;
+      let replay: AssistantResend | undefined;
+      localSeq = await this.handler?.onEvent(
+        device,
+        frame,
+        admitted,
+        grant,
+        gaps
+          ? (request) => {
+              replay = request;
+            }
+          : undefined,
+        !!held,
+      );
+      const resend = replay;
+      if (resend && gaps && current()) {
+        gaps.set(frame.sessionId, resend);
+        await this.withCurrentSocket(device, socket, () => {
+          if (this.send(socket, resend) !== "sent") socket.close(1011, "assistant replay request failed");
+        });
+        return;
+      }
+      if (localSeq !== undefined && missing) gaps?.delete(frame.sessionId);
+      if (
+        startCommandId &&
+        localSeq !== undefined &&
+        frame.event.type === "session.started" &&
+        link?.checkoutStarts?.get(frame.sessionId) === startCommandId
+      ) {
+        link.checkoutStarts.delete(frame.sessionId);
+        const writer = link.checkoutWriters?.get(frame.sessionId);
+        if (writer) writer.committed = frame.event.checkout?.kind === "commit";
+      }
+      if (
+        localSeq !== undefined &&
+        frame.event.type === "session.state" &&
+        (frame.event.status === "completed" || frame.event.status === "failed")
+      ) {
+        link?.checkoutWriters?.delete(frame.sessionId);
+        link?.files?.retire([frame.sessionId]);
+        link?.deferred?.delete(frame.sessionId);
+      } else if (held && localSeq !== undefined && localSeq === held.through && current()) {
+        // Only a committed event can close this replay. A terminal report above
+        // never falls through to the missing-runtime relaunch path.
+        await held.finish();
+        link?.deferred?.delete(frame.sessionId);
+      }
+    } catch (error) {
+      // A later sequence must not hide a failed write when the daemon can replay it.
+      if (error instanceof DeviceAuthorityLost) socket.close(error.code, "device authority lost");
+      else if (receipts && current()) socket.close(1011, "event write failed");
+      throw error;
+    }
+    if (receipts && localSeq !== undefined && current()) {
+      const receipt = { type: "event.ack" as const, sessionId: frame.sessionId, localSeq };
+      await this.withCurrentSocket(device, socket, () => {
+        if (this.send(socket, receipt) !== "sent") socket.close(1011, "event receipt failed");
+      });
+    }
+  }
+
+  async onCheckoutConflict(
+    device: VerifiedDeviceSocket,
+    commandId: string,
+    result: CheckoutConflict,
+    socket: WebSocket,
+  ): Promise<void> {
+    const link = this.links.get(device.deviceId);
+    // An unbound legacy peer may report a base but cannot authorize a new writer.
+    if (!device.binding || link?.device !== device || !this.isReadySocket(device.deviceId, socket)) return;
+    const starts = link.checkoutStarts;
+    if (!starts) return;
+    for (const [sessionId, startCommandId] of starts) {
+      if (commandId !== startCommandId) continue;
+      const current = () =>
+        this.links.get(device.deviceId) === link &&
+        this.isReadySocket(device.deviceId, socket) &&
+        starts.get(sessionId) === startCommandId;
+      const grant = { version: DEVICE_CHECKOUT_VERSION, startCommandId } as const;
+      if (await this.handler?.onCheckoutConflict?.(device, sessionId, grant, result, current)) {
+        if (current()) {
+          starts.delete(sessionId);
+          link.checkoutWriters?.delete(sessionId);
+        }
+      }
+      return;
+    }
+  }
+
+  async onAck(device: VerifiedDeviceSocket, frame: AckFrame, socket: WebSocket): Promise<void> {
+    if (frame.checkoutConflict) return;
+    const current = () => this.isReadySocket(device.deviceId, socket);
+    if (!current() || !Id.safeParse(frame.commandId).success) return;
     const ok = frame.ok !== false;
-    // P-11: an error may echo an image back (a data URL, a base64 run); it is stored and shown without it.
-    const error = ok ? null : stripImageData(frame.error ?? "command failed").slice(0, 2000);
+    let artifactActor: string | null = null;
+    // Choose the error policy from a locked, persisted command. The device cannot select it.
+    let error: string | null = null;
     const row = await this.opts.db.withTenant(
       { organizationId: device.organizationId, userId: null },
       async (tx) => {
+        if (!(await this.lockCurrentSocket(tx, device, socket))) return null;
+        const unsettled = and(
+          eq(deviceCommands.id, frame.commandId),
+          eq(deviceCommands.deviceId, device.deviceId),
+          inArray(deviceCommands.status, ["pending", "sent"]),
+        );
+        // A bare acknowledgement never confirms teardown. Commit the receipt, retirement
+        // and replacement launch together so reconnect cannot lose the stop.
+        if (frame.retired) {
+          if (
+            frame.ok !== true ||
+            frame.retired.deviceGeneration !== device.binding?.generation ||
+            !(await this.handler?.onApprovalRetired?.(tx, device, frame.commandId, frame.retired))
+          )
+            return null;
+          const [receipt] = await tx
+            .update(deviceCommands)
+            .set({ status: "acked", ackedAt: sql`clock_timestamp()`, error: null })
+            .where(
+              and(
+                unsettled,
+                eq(deviceCommands.status, "sent"),
+                eq(deviceCommands.kind, "session.stop"),
+                eq(deviceCommands.workSessionId, frame.retired.sessionId),
+              ),
+            )
+            .returning();
+          if (!receipt || !current() || !(await this.lockCurrentSocket(tx, device, socket)))
+            throw Error("Device retirement changed");
+          return receipt;
+        }
+        // Acquire the session before the command, matching dispatch. Peek only at the
+        // target here, then recheck it under the command lock before accepting a receipt.
+        const [target] = await tx
+          .select({ kind: deviceCommands.kind, workSessionId: deviceCommands.workSessionId })
+          .from(deviceCommands)
+          .where(unsettled);
+        if (!target || !current()) return null;
+        if (target.workSessionId && isSessionReceipt(target)) {
+          await tx
+            .select({ id: workSessions.id })
+            .from(workSessions)
+            .where(and(eq(workSessions.id, target.workSessionId), eq(workSessions.deviceId, device.deviceId)))
+            .for("update");
+        }
+        const [saved] = await tx
+          .select({
+            kind: deviceCommands.kind,
+            payload: deviceCommands.payload,
+            status: deviceCommands.status,
+            workSessionId: deviceCommands.workSessionId,
+          })
+          .from(deviceCommands)
+          .where(unsettled)
+          .for("update");
+        if (
+          !saved ||
+          saved.kind !== target.kind ||
+          saved.workSessionId !== target.workSessionId ||
+          !current() ||
+          !(await this.lockCurrentSocket(tx, device, socket))
+        )
+          return null;
+        if (saved.kind === "session.stop" && saved.payload.retireApprovalGeneration !== undefined)
+          return null;
+        if (
+          (saved.kind === "prompt" ||
+            saved.kind === "approval.resolve" ||
+            saved.kind === "session.start" ||
+            (saved.kind === "interrupt" && saved.payload.controlTarget)) &&
+          saved.status !== "sent"
+        )
+          return null;
+        if (frame.artifactReceipt && saved.kind !== "session.artifact.publish") return null;
+        if (saved.kind === "session.artifact.publish") {
+          // A bare ACK is never a publication. A positive result also needs
+          // the verified candidate and receipt in the publisher's transaction.
+          const receipt = SessionArtifactAck.safeParse(frame).data;
+          const payload = SessionArtifactPublishPayload.safeParse(saved.payload).data;
+          if (
+            !receipt ||
+            saved.status !== "sent" ||
+            !payload ||
+            payload.transferId !== frame.commandId ||
+            this.liveArtifactTarget(device, payload.sessionId, device.ownerUserId)?.checkoutGeneration !==
+              payload.checkoutGeneration
+          )
+            return null;
+          const { generation, connectionId } = device.binding;
+          if (receipt.ok) {
+            const result = await tx.execute<{ actor: string | null }>(
+              sql`select app.settle_session_artifact(${frame.commandId},${device.deviceId},${generation},${connectionId},
+                ${payload.checkoutGeneration},${receipt.artifactReceipt.receiptId}) as actor`,
+            );
+            artifactActor = result.rows[0]?.actor ?? null;
+            if (!artifactActor) return null;
+          } else {
+            const live = await tx.execute<{ actor_id: string }>(
+              sql`select * from app.session_artifact_device_binding(${frame.commandId},${device.deviceId},${generation},${connectionId},${payload.checkoutGeneration})`,
+            );
+            artifactActor = live.rows[0]?.actor_id ?? null;
+            if (!artifactActor) return null;
+            error = receipt.error;
+          }
+        } else if (saved.kind === "folder.command") {
+          const link = this.folderConnection(device.deviceId);
+          const cmd = FolderCommand.safeParse(saved.payload);
+          if (
+            !link ||
+            !cmd.success ||
+            !supportsFolderCommand(link.capabilities, cmd.data, device.deviceId, link.proxy)
+          )
+            return null;
+          // Recovery commands retire only when the matching durable receipt
+          // commits. Keep them eligible for replay on a fresh device link.
+          if (["stop", "handoff", "release", "cleanup", "forget"].includes(cmd.data.action)) return null;
+          error = ok ? null : "folder_unavailable";
+        } else if (saved.kind === "diff.request") {
+          error = ok ? null : "checkout_unavailable";
+        } else if (
+          !ok &&
+          saved.kind === "prompt" &&
+          (saved.payload.promptAuthority as { reference?: unknown } | undefined)?.reference
+        ) {
+          // Raw diagnostics can repeat a selected name. Match the daemon's path-free refusal.
+          error = "prompt_reference_unavailable";
+        } else if (!ok) error = stripImageData(frame.error ?? "command failed").slice(0, 2000);
         const [updated] = await tx
           .update(deviceCommands)
           .set({ status: ok ? "acked" : "failed", error, ackedAt: sql`now()` })
-          .where(
-            and(
-              eq(deviceCommands.id, frame.commandId),
-              eq(deviceCommands.deviceId, device.deviceId),
-              inArray(deviceCommands.status, ["pending", "sent"]),
-            ),
-          )
+          .where(unsettled)
           .returning();
+        // UPDATE can wait even after the row lock. Roll back instead of consuming a replacement's replay.
+        if (!current()) throw new Error("Device link replaced");
+        if (artifactActor && updated && !ok)
+          await this.opts.audit.record(tx, {
+            actorKind: "device",
+            actorId: device.deviceId,
+            userId: artifactActor,
+            deviceId: device.deviceId,
+            sessionId: updated.workSessionId,
+            action: "work_session.artifact_published",
+            result: "denied",
+            resourceType: "session_artifact_transfer",
+            resourceId: updated.id,
+          });
+        if (artifactActor && (!updated || !(await this.lockCurrentSocket(tx, device, socket))))
+          throw new Error("Artifact device changed");
         // 07.11 (PD-08): a device-level `runtime.update` is answered here, in the same transaction; no session has it.
         if (updated?.kind === "runtime.update") {
           await onRuntimeUpdateAck(tx, this.maintenance, device, updated, ok, error);
+          if (!current()) throw new Error("Device link replaced");
+        }
+        if (updated && isSessionReceipt(updated)) {
+          // A replacement replays sent commands only. Its predecessor must never
+          // settle a receipt without applying the corresponding queue transition.
+          if (!this.handler) throw new Error("Missing session handler");
+          await this.handler.onCommandResult(device, updated, ok, error, "device", tx);
+          if (!current() || !(await this.lockCurrentSocket(tx, device, socket)))
+            throw new Error("Device link replaced");
         }
         return updated ?? null;
       },
     );
     // A repeated ack (redelivered command the daemon had already executed) changes nothing.
     if (!row || row.kind === "runtime.update") return;
+    if (row.kind === "session.artifact.publish") {
+      if (ok && artifactActor)
+        await this.handler?.onArtifactAccepted?.(row.organizationId, artifactActor, row.id);
+      return;
+    }
+    if (row.kind === "diff.request") {
+      const link = this.links.get(device.deviceId);
+      if (!ok && link?.socket === socket) this.cancelDiff(link, row.id);
+      return;
+    }
+    if (ok && row.kind === "session.stop" && row.workSessionId && current()) {
+      this.links.get(device.deviceId)?.checkoutWriters?.delete(row.workSessionId);
+      if (frame.retired) return;
+    }
+    if (!ok && row.kind === "session.start" && row.workSessionId && current()) {
+      const link = this.links.get(device.deviceId);
+      if (link?.checkoutStarts?.get(row.workSessionId) === row.id) {
+        link.checkoutStarts.delete(row.workSessionId);
+        link.checkoutWriters?.delete(row.workSessionId);
+      }
+    }
+    if (row.kind === "folder.command") {
+      if (!ok && row.payload.action === "stage")
+        await this.handler?.onCommandResult(device, row, false, error);
+      return;
+    }
     // 07.17.1.1 (PD-18): a file command's ack goes to the route waiting for it; no session state changes with it.
     if (isFileCommand(row)) return this.publishFileAck(row.id, { ok, error });
     // 07.18: a device-level account command (a Codex slot's sign-in or sign-out) has no session.
@@ -957,7 +2369,6 @@ export class DeviceHub {
       await this.projects?.onProjectCommandResult?.(device, row, ok, error, "device");
       return;
     }
-    await this.handler?.onCommandResult(device, row, ok, error);
   }
 
   /** 07.17.1.1 (PD-18): the outcome of a file command, for `waitForFileAck` on any instance. */
@@ -965,35 +2376,64 @@ export class DeviceHub {
     await this.opts.bus.publish(fileChannel(transferId), JSON.stringify(ack));
   }
 
-  async onDiffResult(device: DeviceRef, frame: DiffResultFrame): Promise<void> {
-    if (!/^[0-9a-f-]{36}$/i.test(frame.requestId)) return;
-    // Only relay answers to commands this device was actually asked for.
-    const [cmd] = await this.opts.db.withTenant(
-      { organizationId: device.organizationId, userId: null },
-      (tx) =>
-        tx
-          .select({ id: deviceCommands.id, workSessionId: deviceCommands.workSessionId })
-          .from(deviceCommands)
-          .where(
-            and(
-              eq(deviceCommands.id, frame.requestId),
-              eq(deviceCommands.deviceId, device.deviceId),
-              eq(deviceCommands.kind, "diff.request"),
-            ),
-          ),
-    );
-    if (!cmd) return;
-    await this.opts.bus.publish(diffChannel(frame.requestId), JSON.stringify(frame));
-    if (cmd.workSessionId) await this.handler?.onDiffResult(device, cmd.workSessionId, frame);
+  async onDiffResult(device: VerifiedDeviceSocket, frame: DiffResultFrame): Promise<void> {
+    const link = this.links.get(device.deviceId);
+    if (link?.device !== device || !this.isReadySocket(device.deviceId, link.socket)) return;
+    const pending = link.diffs.get(frame.requestId);
+    if (!pending) return;
+    // Reserve the first answer synchronously. No second delivery or new socket can claim this slot.
+    link.diffs.delete(frame.requestId);
+    const current = () => this.isReadySocket(device.deviceId, link.socket) && Date.now() < pending.expires;
+    let answer: DiffResultFrame | null = null;
+    try {
+      answer = await this.opts.db.withTenant(
+        { organizationId: device.organizationId, userId: null },
+        async (tx) => {
+          if (!current() || !(await this.lockCurrentSocket(tx, device, link.socket))) return null;
+          const [command] = await tx
+            .update(deviceCommands)
+            .set({ status: "acked", ackedAt: sql`now()` })
+            .where(
+              and(
+                eq(deviceCommands.id, frame.requestId),
+                eq(deviceCommands.organizationId, device.organizationId),
+                eq(deviceCommands.deviceId, device.deviceId),
+                eq(deviceCommands.kind, "diff.request"),
+                eq(deviceCommands.workSessionId, pending.sessionId),
+                inArray(deviceCommands.status, ["pending", "sent", "acked"]),
+              ),
+            )
+            .returning();
+          if (
+            !command ||
+            !current() ||
+            !boundDiffTarget(device, command) ||
+            (frame.sessionId !== undefined && frame.sessionId !== pending.sessionId)
+          )
+            return null;
+          const result = await this.handler?.onDiffResult(tx, device, command, frame);
+          await assertCurrentDeviceAuthority(tx, device);
+          if (!current()) throw new Error("Diff dispatch expired");
+          return result ?? null;
+        },
+      );
+    } finally {
+      if (pending.viewer)
+        await this.opts.bus.publish(
+          diffChannel(frame.requestId),
+          answer && current() ? JSON.stringify(answer) : "unavailable",
+        );
+    }
   }
 
   /** Only a `session.title` command of this same device is answered; anything else is dropped (T-03.2-12-02). */
-  async onTitleResult(device: DeviceRef, frame: TitleResultFrame): Promise<void> {
+  async onTitleResult(device: VerifiedDeviceSocket, frame: TitleResultFrame): Promise<void> {
     if (!/^[0-9a-f-]{36}$/i.test(frame.requestId)) return;
     const [cmd] = await this.opts.db.withTenant(
       { organizationId: device.organizationId, userId: null },
-      (tx) =>
-        tx
+      async (tx) => {
+        await assertCurrentDeviceAuthority(tx, device);
+        return tx
           .select()
           .from(deviceCommands)
           .where(
@@ -1002,7 +2442,8 @@ export class DeviceHub {
               eq(deviceCommands.deviceId, device.deviceId),
               eq(deviceCommands.kind, "session.title"),
             ),
-          ),
+          );
+      },
     );
     if (!cmd) return;
     await this.handler?.onTitleResult(device, cmd, frame);
@@ -1010,9 +2451,14 @@ export class DeviceHub {
 
   async closeAll(): Promise<void> {
     clearInterval(this.sourcesTimer);
+    clearInterval(this.reconcileTimer);
+    for (const socket of this.pending.keys()) socket.close(1012, "server restarting");
+    this.pending.clear();
     for (const t of this.offlineTimers.values()) clearTimeout(t);
     this.offlineTimers.clear();
     for (const link of this.links.values()) {
+      link.files?.close();
+      link.workspace?.close();
       await link.stopListening().catch(() => {});
       link.socket.close(1012, "server restarting");
     }
@@ -1023,6 +2469,11 @@ export class DeviceHub {
 
   /** Every frame to a device goes through here: serialized once and refused above `maxFrameBytes` (P-01). */
   private send(socket: WebSocket, frame: ServerToDeviceFrame): SendResult {
+    const owner = this.socketOwners.get(socket);
+    if (frame.type === "park.ack") {
+      if (!owner || this.links.get(owner)?.phase !== "parking" || !this.ownsSocket(owner, socket))
+        return "closed";
+    } else if (owner && !this.isCurrentSocket(owner, socket)) return "closed";
     if (socket.readyState !== socket.OPEN) return "closed";
     const serialized = JSON.stringify(frame);
     if (!frameFits(serialized, this.maxFrameBytes)) {
@@ -1047,13 +2498,16 @@ export class DeviceHub {
    */
   private async sendRuntimeConfig(link: LocalLink): Promise<void> {
     const { device, socket } = link;
+    if (!this.isReadySocket(device.deviceId, socket)) return;
     try {
       const policy = await this.opts.db.withTenant(
         { organizationId: device.organizationId, userId: null },
         (tx) => this.runtimePolicy(tx),
       );
       if (this.links.get(device.deviceId) !== link) return;
-      this.send(socket, { type: "runtime.config", policy, manifest: this.runtimeManifest });
+      await this.withCurrentSocket(device, socket, () => {
+        this.send(socket, { type: "runtime.config", policy, manifest: this.runtimeManifest });
+      });
     } catch (err) {
       this.opts.log.error({ err, deviceId: device.deviceId }, "runtime config could not be sent");
     }
@@ -1070,6 +2524,7 @@ export class DeviceHub {
   private async sendAccountSources(link: LocalLink): Promise<void> {
     if (!link.modelProxy || !this.sourcesProvider) return;
     const { device, socket } = link;
+    if (!this.isReadySocket(device.deviceId, socket)) return;
     try {
       const provider = this.sourcesProvider;
       const sources = await this.opts.db.withTenant(
@@ -1091,14 +2546,16 @@ export class DeviceHub {
         ? { "claude-code": await sign("claude-code"), codex: await sign("codex") }
         : null;
       if (this.links.get(device.deviceId) !== link) return;
-      this.send(
-        socket,
-        AccountSourcesFrame.parse({
-          type: "account.sources",
-          runtimes,
-          catalog: catalogs?.["claude-code"] ?? null,
-          catalogs,
-        }),
+      await this.withCurrentSocket(device, socket, () =>
+        this.send(
+          socket,
+          AccountSourcesFrame.parse({
+            type: "account.sources",
+            runtimes,
+            catalog: catalogs?.["claude-code"] ?? null,
+            catalogs,
+          }),
+        ),
       );
     } catch (err) {
       this.opts.log.warn(
@@ -1116,85 +2573,451 @@ export class DeviceHub {
    * Send pending (and, on reconnect, already-sent but unacked) commands in creation order: select → hydrate → send →
    * mark (06.1, P-03). The first transaction only selects the commands and lets the session handler prepare them
    * (database work); hydration (object storage, image work) and sending happen after it committed; a second short
-   * transaction marks what was sent and what failed; failures reach the handler only after that commit.
+   * transaction marks what was sent and what failed. Launches and prompts are marked together with each socket
+   * write to serialize their acknowledgements. Failures reach the handler only after commit.
    */
-  private flush(deviceId: string, includeSent: boolean): Promise<void> {
+  private flush(
+    deviceId: string,
+    includeSent: boolean,
+    checked?: { id: string; status: DeviceCommandRow["status"]; key: string; accepted: boolean },
+  ): Promise<void> {
     const link = this.links.get(deviceId);
-    if (!link) return Promise.resolve();
+    // A commit or a bus notification can race welcome. The initial replay
+    // reads all pending rows, including these. Waiting here would deadlock an
+    // onHello handler that enqueued a command in its own transaction.
+    if (link?.phase !== "ready" || !link.filesReady) return Promise.resolve();
     const none: DeviceCommandRow[] = [];
     const run = async (): Promise<DeviceCommandRow[]> => {
       if (this.links.get(deviceId) !== link) return none;
       const { device, socket } = link;
       const tenant = { organizationId: device.organizationId, userId: null };
       const handler = this.handler;
-      const batch = await this.opts.db.withTenant(tenant, async (tx) => {
-        const rows = await tx
-          .select()
-          .from(deviceCommands)
-          .where(
-            and(
-              eq(deviceCommands.deviceId, deviceId),
-              inArray(deviceCommands.status, includeSent ? ["pending", "sent"] : ["pending"]),
-            ),
-          )
-          .orderBy(asc(deviceCommands.createdAt), asc(deviceCommands.id))
-          .limit(500);
-        const out: Array<{ row: DeviceCommandRow; plan: unknown }> = [];
-        for (const row of rows) out.push({ row, plan: await handler?.prepareCommand?.(tx, device, row) });
-        return out;
-      });
-      if (batch.length === 0) return none;
+      const failures: DeviceCommandRow[] = [];
+      let cursor: string | undefined;
+      for (;;) {
+        if (this.links.get(deviceId) !== link) return failures;
+        const batch = await this.opts.db.withTenant(tenant, async (tx) => {
+          if (!(await this.lockCurrentSocket(tx, device, socket))) return [];
+          const rows = await tx
+            .select()
+            .from(deviceCommands)
+            .where(
+              and(
+                eq(deviceCommands.deviceId, deviceId),
+                checked
+                  ? and(eq(deviceCommands.id, checked.id), eq(deviceCommands.status, checked.status))
+                  : undefined,
+                // Compare both order columns at database precision, including sub-millisecond timestamps.
+                cursor
+                  ? sql`(${deviceCommands.createdAt},${deviceCommands.id})>(select created_at,id from ${deviceCommands} where id=${cursor})`
+                  : undefined,
+                inArray(deviceCommands.status, includeSent ? ["pending", "sent"] : ["pending"]),
+                // Missing inventory leaves session work untouched, including
+                // retries. Allow retirement and the separate folder protocol.
+                sql`(${deviceCommands.kind} in ('session.stop','folder.command','scratch.delete')
+                  or not exists (select 1 from app.work_sessions s
+                    where s.organization_id=${deviceCommands.organizationId}
+                      and s.device_id=${deviceCommands.deviceId}
+                      and s.id=${deviceCommands.workSessionId} and s.status='host_offline'))`,
+                // An uncertain command stays open only for a real late receipt.
+                includeSent
+                  ? sql`not (${deviceCommands.status}='sent' and ${deviceCommands.error} is not distinct from 'access_revoked')`
+                  : undefined,
+                // A turn may have finished before a disconnect dropped its command result.
+                // Keep it unsettled for a genuine late receipt. Never repeat the turn or
+                // manufacture a refusal because its original send is no longer executable.
+                includeSent
+                  ? sql`not (${deviceCommands.status}='sent' and ${deviceCommands.kind}='prompt' and ${endedAttempt()})`
+                  : undefined,
+                link.scratch
+                  ? undefined
+                  : sql`${deviceCommands.kind} not in ('scratch.create','scratch.convert','scratch.delete')`,
+              ),
+            )
+            .orderBy(asc(deviceCommands.createdAt), asc(deviceCommands.id))
+            .limit(500);
+          const out: Array<{ row: DeviceCommandRow; plan: unknown }> = [];
+          for (const row of rows)
+            out.push({
+              row,
+              plan:
+                row.kind === "folder.command" ? undefined : await handler?.prepareCommand?.(tx, device, row),
+            });
+          return out;
+        });
+        if (batch.length === 0) return failures;
+        cursor = batch.at(-1)!.row.id;
 
-      const sent: string[] = [];
-      const failed: Array<{ id: string; reason: string }> = [];
-      for (const { row, plan } of batch) {
-        let payload = row.payload;
-        if (plan !== undefined && handler?.hydrateCommand) {
-          try {
-            payload = await handler.hydrateCommand(device, row, plan);
-          } catch (err) {
-            const reason = err instanceof CommandUndeliverableError ? err.reason : "command_unavailable";
-            // Ids and the reason only: an error from storage or image work never reaches the log with data.
-            this.opts.log.warn(
-              { commandId: row.id, kind: row.kind, reason },
-              "device command could not be prepared; failed",
-            );
-            failed.push({ id: row.id, reason });
+        const sent: string[] = [];
+        const failed: Array<{ id: string; reason: string }> = [];
+        for (const { row, plan } of batch) {
+          if (!this.isCurrentSocket(deviceId, socket)) break;
+          // A downgraded peer can neither execute an issued stop again nor
+          // collect its result. Keep it pending for a later capable connection.
+          const boundStop = row.kind === "interrupt" && !!row.payload.controlTarget;
+          if (boundStop && row.status === "sent" && !link.controlTargets) continue;
+          let payload = row.payload;
+          const guard = handler?.admissionGuard?.(device, row, plan);
+          // Never fall through to unchecked delivery on a reduced or older assembly.
+          if (row.kind === "session.artifact.publish" && !guard?.artifact) continue;
+          let mode: PermissionMode | undefined;
+          const retire = () => {
+            if (!link.workspace || !row.workSessionId) return;
+            if (row.kind === "prompt" && typeof row.payload.promptId === "string")
+              link.workspace.retire(row.workSessionId, false, row.payload.promptId);
+            else if (row.kind === "session.start") link.workspace.retire(row.workSessionId, true);
+          };
+          const sentPrompt = row.kind === "prompt" && row.status === "sent";
+          let refusal: string | undefined;
+          const deny = async (tx: Tx) => {
+            if (!guard && sentPrompt) {
+              // A direct writer can lose access after the runtime has started.
+              // withCurrentSocket holds the original sent row. Retire replay,
+              // but only a real receipt can settle the outstanding command.
+              await tx
+                .update(deviceCommands)
+                .set({ error: "access_revoked" })
+                .where(eq(deviceCommands.id, row.id));
+              return;
+            }
+            const failedRow = await guard?.deny(tx, refusal);
+            if (failedRow)
+              tenantOf(tx).afterCommit(() => {
+                failures.push(failedRow);
+              });
+          };
+          const refuse = () =>
+            this.withCurrentSocket(device, socket, undefined, row, {
+              allowed: async () => false,
+              deny,
+            });
+          // Include settings, grants and file operations in the same protected
+          // delivery path. A stale scope must not open any private resources.
+          if (guard && (!guard.eligible || (guard.artifact && !(await guard.artifact.authorize())))) {
+            retire();
+            if (!(await refuse())) break;
             continue;
           }
+          const reference = guard?.reference;
+          const currentFiles = () =>
+            !!reference &&
+            row.workSessionId === reference.sessionId &&
+            !!link.files?.matchesPrompt(
+              reference.sessionId,
+              reference.projectId,
+              reference.checkoutGeneration,
+              reference.proof,
+            ) &&
+            reference.hostFileRefs.every((file) => Date.parse(file.expiresAt) > Date.now());
+          if (reference || checked) {
+            const key = reference && [reference.identity, reference.revision, reference.proof].join(":");
+            if (
+              !reference ||
+              !key ||
+              !currentFiles() ||
+              (checked && (!checked.accepted || key !== checked.key))
+            ) {
+              retire();
+              if (!(await refuse())) break;
+              continue;
+            }
+            if (!checked) {
+              // A live host reply can only resume this one row on this exact socket.
+              // Do not hold the ordered delivery chain, a transaction or the attach barrier.
+              link.checkingFiles ??= new Set();
+              const pending = link.checkingFiles;
+              if (!pending.has(row.id)) {
+                pending.add(row.id);
+                setImmediate(() => {
+                  void reference
+                    .validate()
+                    .catch(() => false)
+                    .then(async (accepted) => {
+                      if (this.links.get(deviceId) === link)
+                        await this.flush(deviceId, includeSent, {
+                          id: row.id,
+                          status: row.status,
+                          key,
+                          accepted,
+                        });
+                    })
+                    .finally(() => pending.delete(row.id))
+                    .catch(() => {
+                      this.opts.log.warn({ commandId: row.id }, "prompt file relay unavailable");
+                    });
+                });
+              }
+              continue;
+            }
+          }
+          if (plan !== undefined && handler?.hydrateCommand) {
+            try {
+              payload = await handler.hydrateCommand(device, row, plan);
+            } catch (err) {
+              // A replacement may already have delivered this row. A stale
+              // read failure cannot close it or report it to the session.
+              if (!this.isCurrentSocket(deviceId, socket)) break;
+              const reason = err instanceof CommandUndeliverableError ? err.reason : "command_unavailable";
+              if ((guard || sentPrompt) && reason === "access_revoked") {
+                retire();
+                if (!(await refuse())) break;
+                continue;
+              }
+              // Ids and the reason only: an error from storage or image work never reaches the log with data.
+              this.opts.log.warn(
+                { commandId: row.id, kind: row.kind, reason },
+                "device command could not be prepared; failed",
+              );
+              failed.push({ id: row.id, reason });
+              continue;
+            }
+          }
+          if (!this.isCurrentSocket(deviceId, socket)) break;
+          if (row.kind === "folder.command") {
+            const command = FolderCommand.safeParse(payload);
+            if (
+              !command.success ||
+              !supportsFolderCommand(link.folders, command.data, deviceId, link.modelProxy)
+            )
+              continue;
+            payload = command.data;
+          }
+          if (this.links.get(deviceId) !== link) break;
+          if (link.workspace && row.workSessionId) {
+            if ((row.kind === "interrupt" && !boundStop) || row.kind === "session.stop")
+              link.workspace.retire(row.workSessionId, true);
+            if (row.kind === "prompt" || row.kind === "session.start") {
+              try {
+                const grant = await link.workspace.grant(row);
+                if (this.links.get(deviceId) !== link) break;
+                if (grant) payload = { ...payload, workspaceMcp: grant };
+              } catch {
+                failed.push({ id: row.id, reason: "command_unavailable" });
+                continue;
+              }
+            }
+          }
+          const settings =
+            row.kind === "session.configure"
+              ? (row.payload.settings as Record<string, unknown> | undefined)
+              : undefined;
+          // Retain the actor and operation only on the server. A replay after a lost
+          // acknowledgement asks solely for evidence, never a second interruption.
+          if (row.kind === "interrupt" && row.payload.policyStop === true && !link.controlTargets)
+            payload = {};
+          if (row.kind === "interrupt" && row.payload.controlTarget) {
+            const {
+              interruptActorId: _actor,
+              replacementPromptId: _replacement,
+              operationId: _operation,
+              ...wire
+            } = payload;
+            payload = row.status === "sent" ? { ...wire, receiptOnly: true } : wire;
+          }
+          // A negotiated peer can match a delayed control to its original turn.
+          // Keep the controller, permission decision and account private.
+          if (row.kind === "prompt" && link.controlTargets && row.payload.delivery !== "steer") {
+            const authority = row.payload.promptAuthority as { grantId?: unknown } | undefined;
+            if (typeof authority?.grantId === "string")
+              payload = {
+                ...payload,
+                controlTarget: { promptId: row.payload.promptId, attemptId: authority.grantId },
+              };
+          }
+          if (row.kind === "prompt" && "promptAuthority" in payload) {
+            payload = { ...payload };
+            delete payload.promptAuthority;
+          }
+          // The original server-side service decision stays private on initial send and replay.
+          if (row.kind === "scratch.create") payload = { scratchId: row.payload.scratchId };
+          if (row.kind === "session.configure" && "configurationAuthorId" in payload) {
+            payload = { ...payload };
+            delete payload.configurationAuthorId;
+          }
+          if (
+            handler?.modeForSend &&
+            (row.kind === "prompt" || row.kind === "session.start" || settings?.permissionMode !== undefined)
+          ) {
+            const current = () => this.isCurrentSocket(deviceId, socket);
+            try {
+              mode = await handler.modeForSend(device, row, current);
+              if (!current()) break;
+              payload = settings
+                ? { ...payload, settings: { ...settings, permissionMode: mode } }
+                : { ...payload, permissionMode: mode };
+            } catch (err) {
+              if (!current()) break;
+              retire();
+              const reason = err instanceof CommandUndeliverableError ? err.reason : "command_unavailable";
+              if (
+                (guard || sentPrompt) &&
+                (reason === "access_revoked" ||
+                  reason === "mode_not_allowed" ||
+                  reason === "bot_not_allowed" ||
+                  reason === "folder_closed")
+              ) {
+                refusal = reason;
+                if (!(await refuse())) break;
+                continue;
+              }
+              failed.push({ id: row.id, reason });
+              continue;
+            }
+          }
+          if (reference) {
+            const nested = PromptReferencePayload.safeParse({
+              promptFileRefs: DEVICE_PROMPT_FILE_REFS_VERSION,
+              checkoutGeneration: reference.checkoutGeneration,
+              hostFileRefs: reference.hostFileRefs,
+              prompt: payload,
+            });
+            if (!nested.success || !currentFiles()) {
+              retire();
+              if (!(await refuse())) break;
+              continue;
+            }
+            payload = nested.data;
+          }
+          // Older queue probes can still be delivered but never authorize a result.
+          const diff =
+            row.kind === "diff.request" && row.workSessionId !== null && "diffConnectionId" in row.payload;
+          const expires = diff ? Date.parse(row.createdAt) + this.diffTimeoutMs : 0;
+          if (row.kind === "diff.request") {
+            if (
+              diff &&
+              (!boundDiffTarget(device, row) || !Number.isFinite(expires) || expires <= Date.now())
+            ) {
+              failed.push({ id: row.id, reason: "command_unavailable" });
+              continue;
+            }
+            // The user and socket binding stay on the server. Send only the daemon's command schema.
+            payload =
+              typeof row.payload.projectLocalId === "string"
+                ? { projectLocalId: row.payload.projectLocalId }
+                : {};
+          }
+          const checkout =
+            row.kind === "session.start" &&
+            link.checkoutStarts &&
+            typeof row.payload.checkoutProjectId === "string";
+          // Strip the stored binding even if no hydration plan ran. A replay to an
+          // older peer must never inherit the extension from an earlier send.
+          if (row.kind === "session.start" && ("checkoutProjectId" in payload || "checkout" in payload)) {
+            const { checkoutProjectId: _binding, checkout: _previous, ...wire } = payload;
+            payload = checkout ? { ...wire, checkout: DEVICE_CHECKOUT_VERSION } : wire;
+          }
+          const command = {
+            type: "command" as const,
+            id: row.id,
+            kind: row.kind,
+            sessionId: row.workSessionId ?? "00000000-0000-0000-0000-000000000000",
+            payload,
+          };
+          if (
+            row.kind === "session.artifact.publish" &&
+            (!link.files?.sessionArtifacts ||
+              !SessionArtifactCommandFrame.safeParse(command).success ||
+              canonicalJson(row.payload) !== canonicalJson(payload))
+          ) {
+            if (!(await refuse())) break;
+            continue;
+          }
+          let result: SendResult | undefined;
+          const issuing =
+            row.kind === "session.start" ||
+            row.kind === "prompt" ||
+            (row.kind === "session.stop" && row.payload.retireApprovalGeneration !== undefined) ||
+            guard
+              ? row
+              : undefined;
+          if (
+            !(await this.withCurrentSocket(
+              device,
+              socket,
+              () => {
+                if (boundStop && row.status === "pending" && row.workSessionId)
+                  link.workspace?.retire(row.workSessionId, true);
+                result = this.send(socket, command);
+                // Publish the grant before yielding after send. A local peer can answer while the
+                // socket authorization transaction is returning to its caller.
+                if (
+                  result === "sent" &&
+                  row.workSessionId &&
+                  (row.kind === "session.stop" || (row.kind === "session.start" && row.status === "pending"))
+                )
+                  link.files?.retire([row.workSessionId]);
+                if (result === "sent" && link.checkoutStarts && row.workSessionId) {
+                  if (checkout) {
+                    link.checkoutStarts.set(row.workSessionId, row.id);
+                    if (row.payload.worktree !== true && typeof row.payload.checkoutProjectId === "string")
+                      link.checkoutWriters?.set(row.workSessionId, {
+                        projectId: row.payload.checkoutProjectId,
+                        committed: false,
+                      });
+                  } else if (row.kind === "session.start" || row.kind === "session.stop")
+                    link.checkoutStarts.delete(row.workSessionId);
+                }
+                if (result === "sent" && diff && row.workSessionId) {
+                  for (const [id, pending] of link.diffs)
+                    if (pending.expires <= Date.now()) this.cancelDiff(link, id);
+                  link.diffs.set(row.id, {
+                    sessionId: row.workSessionId,
+                    expires,
+                    viewer: typeof row.payload.diffViewerId === "string",
+                  });
+                }
+                return result;
+              },
+              issuing,
+              guard
+                ? {
+                    artifact: guard.artifact,
+                    allowed: (tx) => guard.allowed(tx, mode),
+                    deny,
+                    ...(reference ? { current: currentFiles } : {}),
+                  }
+                : undefined,
+            ))
+          ) {
+            if (guard) retire();
+            break;
+          }
+          if (result === undefined) {
+            if (guard) retire();
+            continue;
+          }
+          if (result === "closed") break;
+          // Never resent: a frame over the limit would close the link and loop on redelivery.
+          if (result === "too_large") failed.push({ id: row.id, reason: "frame_too_large" });
+          else if (!issuing) sent.push(row.id);
         }
-        const result = this.send(socket, {
-          type: "command",
-          id: row.id,
-          kind: row.kind,
-          sessionId: row.workSessionId ?? "00000000-0000-0000-0000-000000000000",
-          payload,
-        });
-        if (result === "closed") break;
-        // Never resent: a frame over the limit would close the link and loop on redelivery.
-        if (result === "too_large") failed.push({ id: row.id, reason: "frame_too_large" });
-        else sent.push(row.id);
+        if (sent.length || failed.length)
+          failures.push(
+            ...(await this.opts.db.withTenant(tenant, async (tx) => {
+              if (!(await this.lockCurrentSocket(tx, device, socket))) return [];
+              if (sent.length > 0) {
+                await tx
+                  .update(deviceCommands)
+                  .set({ status: "sent", sentAt: sql`now()` })
+                  .where(and(inArray(deviceCommands.id, sent), eq(deviceCommands.status, "pending")));
+              }
+              const out: DeviceCommandRow[] = [];
+              for (const f of failed) {
+                if (!this.isCurrentSocket(deviceId, socket)) break;
+                const [row] = await tx
+                  .update(deviceCommands)
+                  .set({ status: "failed", error: f.reason, ackedAt: sql`now()` })
+                  .where(
+                    and(eq(deviceCommands.id, f.id), inArray(deviceCommands.status, ["pending", "sent"])),
+                  )
+                  .returning();
+                if (row) out.push(row);
+              }
+              return out;
+            })),
+          );
+        if (batch.length < 500) return failures;
       }
-      if (sent.length === 0 && failed.length === 0) return none;
-
-      return this.opts.db.withTenant(tenant, async (tx) => {
-        if (sent.length > 0) {
-          await tx
-            .update(deviceCommands)
-            .set({ status: "sent", sentAt: sql`now()` })
-            .where(and(inArray(deviceCommands.id, sent), eq(deviceCommands.status, "pending")));
-        }
-        const out: DeviceCommandRow[] = [];
-        for (const f of failed) {
-          const [row] = await tx
-            .update(deviceCommands)
-            .set({ status: "failed", error: f.reason, ackedAt: sql`now()` })
-            .where(and(eq(deviceCommands.id, f.id), inArray(deviceCommands.status, ["pending", "sent"])))
-            .returning();
-          if (row) out.push(row);
-        }
-        return out;
-      });
     };
     const done = link.sending.then(run, run);
     link.sending = done.then(
@@ -1212,12 +3035,22 @@ export class DeviceHub {
     return link.sending;
   }
 
-  private async reportUndelivered(device: DeviceRef, rows: DeviceCommandRow[]): Promise<void> {
+  private async reportUndelivered(device: VerifiedDeviceSocket, rows: DeviceCommandRow[]): Promise<void> {
     for (const row of rows) {
       try {
+        if (row.kind === "folder.command" || row.kind === "session.artifact.publish") continue;
+        if (row.kind === "diff.request") {
+          if (typeof row.payload.diffViewerId === "string")
+            await this.opts.bus.publish(diffChannel(row.id), "unavailable");
+          continue;
+        }
         if (row.kind === "runtime.update") {
-          await this.opts.db.withTenant({ organizationId: device.organizationId, userId: null }, (tx) =>
-            onRuntimeUpdateAck(tx, this.maintenance, device, row, false, row.error),
+          await this.opts.db.withTenant(
+            { organizationId: device.organizationId, userId: null },
+            async (tx) => {
+              await assertCurrentDeviceAuthority(tx, device, "socket", "update");
+              return onRuntimeUpdateAck(tx, this.maintenance, device, row, false, row.error);
+            },
           );
           continue;
         }
@@ -1236,6 +3069,14 @@ export class DeviceHub {
     }
   }
 
+  private async publishOffline(tx: Tx, device: DeviceRef): Promise<void> {
+    await this.opts.realtime.appendEvent(tx, `org:${device.organizationId}`, EventTypes.deviceUpdated, {
+      deviceId: device.deviceId,
+      status: "offline",
+      changed: true,
+    });
+  }
+
   private async markOffline(device: DeviceRef, disconnectedAt: Date): Promise<void> {
     if (this.links.has(device.deviceId)) return;
     const changed = await this.opts.db.withTenant(
@@ -1243,22 +3084,20 @@ export class DeviceHub {
       async (tx) => {
         const rows = await tx
           .update(devices)
-          .set({ status: "offline" })
+          .set({ status: "offline", currentConnectionId: null })
           .where(
             and(
-              eq(devices.id, device.deviceId),
+              liveDevice(device),
               eq(devices.status, "online"),
-              // Reconnected to another instance meanwhile (hello bumps last_seen_at): stay online.
-              lt(devices.lastSeenAt, disconnectedAt.toISOString()),
+              // Signed links have an exact connection id. Legacy peers still depend on their heartbeat.
+              device.binding ? undefined : lt(devices.lastSeenAt, disconnectedAt.toISOString()),
             ),
           )
           .returning({ id: devices.id });
-        if (rows.length > 0) {
-          await this.opts.realtime.appendEvent(tx, `org:${device.organizationId}`, EventTypes.deviceUpdated, {
-            deviceId: device.deviceId,
-            status: "offline",
-            changed: true,
-          });
+        if (rows.length > 0) await this.publishOffline(tx, device);
+        if (!rows.length && device.binding) {
+          // A peer can disappear after its claim but before confirming resume.
+          await tx.update(devices).set({ currentConnectionId: null }).where(liveDevice(device));
         }
         return rows.length > 0;
       },
@@ -1277,6 +3116,23 @@ function projectCreateColumns(report: HelloFrame["projectCreate"]) {
     projectRootConfigured: report?.root ?? false,
     projectCloneSupported: report?.clone ?? false,
   };
+}
+
+/** Same tenant, active device and owner as the authenticated upgrade. */
+function liveDevice(device: DeviceRef, requireConnection = true) {
+  return and(
+    eq(devices.id, device.deviceId),
+    eq(devices.ownerUserId, device.ownerUserId),
+    ...(device.binding
+      ? [
+          eq(devices.identityState, "bound"),
+          eq(devices.keyGeneration, device.binding.generation),
+          eq(devices.keyFingerprint, device.binding.keyId),
+          requireConnection ? eq(devices.currentConnectionId, device.binding.connectionId) : undefined,
+        ]
+      : [eq(devices.identityState, "unbound")]),
+    isNull(devices.revokedAt),
+  );
 }
 
 /** A published file ack (07.17.1.1), or null for anything else on the channel. */

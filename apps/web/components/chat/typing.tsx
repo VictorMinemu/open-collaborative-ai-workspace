@@ -180,7 +180,7 @@ export function TypingIndicator({
     <div
       data-testid="typing-indicator"
       aria-live="polite"
-      className="flex h-6 shrink-0 items-center gap-2 px-4 text-muted-foreground text-xs sm:px-5"
+      className={`flex min-h-6 shrink-0 items-center gap-2 px-4 text-muted-foreground text-xs sm:px-5 ${targets.length ? "max-lg:min-h-11" : ""}`}
     >
       {label ? (
         <>
@@ -193,7 +193,7 @@ export function TypingIndicator({
       {targets.map((target, i) => (
         <Fragment key={target.eventId}>
           {label || i > 0 ? <span aria-hidden="true">·</span> : null}
-          <TurnStopButton target={target} hit="after" />
+          <TurnStopButton target={target} hit="grow" />
         </Fragment>
       ))}
     </div>

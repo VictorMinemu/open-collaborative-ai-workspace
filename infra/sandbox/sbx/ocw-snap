@@ -1,0 +1,8 @@
+#!/opt/ocw-tools/venv/bin/python3 -I
+"""Fixed, isolated launcher. Ignore the workspace, user site and approved package paths."""
+import sys
+
+sys.path.insert(0, "/opt/ocw-tools/lib")
+from ocw_extract.snap import main  # noqa: E402
+
+raise SystemExit(main())

@@ -1,4 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
+import { artifactComposeMatch, artifactOptions } from "./support/artifact-proof";
 
 /**
  * Scenario B on the compose stack (SELF-07, D-09): the images an operator runs, behind Caddy on one HTTPS origin.
@@ -17,6 +18,9 @@ const required = (name: string) => {
   return v;
 };
 
+const artifact = artifactOptions("compose");
+const compose = artifact ? artifactComposeMatch : /compose\/.*\.spec\.ts$/;
+const ignore = artifact ? [] : [/[/\\]compose[/\\]scenario-a\.spec\.ts$/u];
 export default defineConfig({
   testDir: ".",
   outputDir: process.env.OCW_E2E_OUTPUT_DIR ?? "./test-results/compose",
@@ -43,15 +47,18 @@ export default defineConfig({
     },
     {
       name: "desktop",
-      testMatch: [/compose\/.*\.spec\.ts$/, /tests\/attachments-api\.spec\.ts$/],
+      testMatch: [compose, /[/\\]tests[/\\]attachments-api\.spec\.ts$/],
+      testIgnore: ignore,
       dependencies: ["setup"],
       use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },
     },
     {
       name: "mobile",
-      testMatch: /compose\/.*\.spec\.ts$/,
+      testMatch: compose,
+      testIgnore: ignore,
       dependencies: ["setup"],
       use: { ...devices["Pixel 7"], viewport: { width: 390, height: 844 } },
     },
   ],
+  ...artifact,
 });

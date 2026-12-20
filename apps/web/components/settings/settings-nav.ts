@@ -9,6 +9,7 @@ import {
   Laptop,
   LockKeyhole,
   type LucideIcon,
+  MessageSquareLock,
   Mic,
   Network,
   Plug,
@@ -50,6 +51,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     href: "/settings/modules",
     icon: Blocks,
     permission: "unit.modules.manage",
+  },
+  {
+    id: "messaging",
+    label: "Messaging",
+    href: "/settings/messaging",
+    icon: MessageSquareLock,
+    permission: "messaging.manage",
   },
   { id: "models", label: "Models", href: "/settings/models", icon: Cpu, permission: "provider.manage" },
   // 07.18 (D-10, PD-19): the Claude and ChatGPT subscription accounts Work Zone sessions and bots share.

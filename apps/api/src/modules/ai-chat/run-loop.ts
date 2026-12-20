@@ -11,9 +11,19 @@ import {
   type AiUsage,
   EphemeralTypes,
   EventTypes,
+  estimateTokens,
   type ModelRef,
+  PRIVATE_TEXT_BYTES,
 } from "@ocw/contracts";
-import { aiChats, aiGenerations, conversations, messages, type Tx } from "@ocw/db";
+import {
+  aiChats,
+  aiGenerations,
+  aiUsageRecords,
+  conversations,
+  messages,
+  type Tx,
+  usageAttempts,
+} from "@ocw/db";
 import { streamText } from "ai";
 import { and, eq, isNull, lt, ne, sql } from "drizzle-orm";
 import type { Core } from "../../core";
@@ -29,6 +39,7 @@ import {
 } from "../model-gateway";
 import { createPermissionService } from "../organization";
 import { createWebResearchModule, type WebAccess } from "../web-research";
+import type { buildVolatileMessages } from "./build-model-messages";
 import {
   addressingFor,
   aiMessage,
@@ -37,7 +48,10 @@ import {
   emitChatUpdated,
   type GenerationRow,
   generationDto,
+  usageDto,
 } from "./dto";
+import { type InvocationBilling, observedModel } from "./observed-model";
+import { asRequester } from "./requester";
 import { loadTurn, type Turn } from "./turn";
 import { type ReportedUsage, recordUsage } from "./usage";
 import { sourceDomain } from "./web-tools";
@@ -322,13 +336,29 @@ export function createRunLoop(
       .where(eq(messages.id, g.assistantMessageId))
       .returning();
     if (!row) throw new Error("assistant message missing at finalize");
-    const usage: AiUsage = await recordUsage(tx, {
-      generation: g,
-      kind: "chat",
-      reported: outcome.usage,
-      promptText: turn ? promptText(turn) : "",
-      outputText: text,
-    });
+    // SDK callback totals include earlier tool steps. They must never become another ledger row.
+    const [receipt] = await tx
+      .select()
+      .from(aiUsageRecords)
+      .where(and(eq(aiUsageRecords.generationId, g.id), eq(aiUsageRecords.kind, "chat")));
+    const usage: AiUsage | null = receipt
+      ? usageDto(receipt)
+      : await asRequester(tx, g.requesterUserId, async () => {
+          const [attempt] = await tx
+            .select({ id: usageAttempts.id })
+            .from(usageAttempts)
+            .where(and(eq(usageAttempts.producer, "chat"), eq(usageAttempts.executionKey, g.id)))
+            .limit(1);
+          if (attempt || outcome.status !== "interrupted") return null;
+          // A legacy, already-running generation predating attempt claims still uses the previous recovery rule.
+          return recordUsage(tx, {
+            generation: g,
+            kind: "chat",
+            reported: outcome.usage,
+            promptText: turn ? promptText(turn) : "",
+            outputText: text,
+          });
+        });
     if (outcome.error) await deps.gateway.reportFailure(tx, ref, g.requesterUserId, outcome.error);
     if (outcome.web) {
       // Domains and counts only: never a query, a URL path or result text (05-11).
@@ -485,7 +515,36 @@ export function createRunLoop(
     let finishReason: string | null = null;
     try {
       const result = streamText({
-        model: resolved.model,
+        model: observedModel(resolved, {
+          core,
+          organizationId: job.organizationId,
+          userId: gen.requesterUserId,
+          producer: "chat",
+          executionKey: gen.id,
+          grantId: instanceId,
+          firstEstimate: () => ({
+            coverage: "estimated",
+            inputTokens: estimateTokens(promptText(turn)),
+            outputTokens: estimateTokens(entry.text),
+          }),
+          admission: new Date(gen.startedAt),
+          links: { conversationId: gen.conversationId, messageId: gen.assistantMessageId },
+          async authorize(tx) {
+            const [current] = await tx
+              .select({ id: aiGenerations.id })
+              .from(aiGenerations)
+              .where(
+                and(
+                  eq(aiGenerations.id, gen.id),
+                  eq(aiGenerations.instanceId, instanceId),
+                  eq(aiGenerations.status, "running"),
+                  eq(aiGenerations.requesterUserId, gen.requesterUserId),
+                ),
+              )
+              .for("share");
+            if (!current) throw new DOMException("Generation ended", "AbortError");
+          },
+        }),
         instructions: turn.instructions,
         messages: turn.messages,
         ...(turn.tools ? { tools: turn.tools, stopWhen: turn.stopWhen } : {}),
@@ -664,4 +723,40 @@ export function createRunLoop(
     },
   };
   return loop;
+}
+
+/** Separate from generation jobs. A private answer has only one backpressured consumer. */
+export async function streamPrivateText(
+  resolved: ResolvedModel,
+  prompt: ReturnType<typeof buildVolatileMessages>,
+  billing: InvocationBilling,
+  signal: AbortSignal,
+  emit: (text: string) => Promise<void>,
+) {
+  const result = streamText({
+    model: observedModel(resolved, billing),
+    instructions: prompt.instructions,
+    messages: prompt.messages,
+    maxOutputTokens: prompt.maxOutputTokens,
+    abortSignal: signal,
+    maxRetries: 0,
+    providerOptions: resolved.providerOptions,
+    telemetry: { isEnabled: false, recordInputs: false, recordOutputs: false },
+    onError: () => {},
+  });
+  let bytes = 0,
+    finished = false;
+  for await (const part of result.stream) {
+    signal.throwIfAborted();
+    if (part.type === "text-delta" && part.text) {
+      bytes += Buffer.byteLength(part.text);
+      if (bytes > PRIVATE_TEXT_BYTES) throw new RangeError("Private output limit");
+      await emit(part.text);
+    } else if (part.type === "finish") {
+      finished = part.finishReason === "stop" || part.finishReason === "length";
+    } else if (part.type === "error" || part.type === "abort" || part.type === "tool-call") {
+      throw new Error("Private answer interrupted");
+    }
+  }
+  if (!finished || !bytes) throw new Error("Private answer interrupted");
 }

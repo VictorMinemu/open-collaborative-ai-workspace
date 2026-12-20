@@ -287,25 +287,18 @@ async function postItem(
         .limit(1);
       if (!conv) throw new Error("board target conversation is gone");
       const { description, cut } = boardDescription(text);
-      const made = await createBoardCard(
-        tx,
-        { audit: core.audit, realtime: core.realtime },
-        {
-          conv,
-          author: { kind: "agent", id: a.agentId, onBehalfOfUserId: a.runAsUserId },
-          input: {
-            title: defuseMentions(inboundTitle(item, { name: a.name, config })).slice(
-              0,
-              AGENT_CARD_TITLE_MAX,
-            ),
-            description,
-            columnId: a.boardColumnId as string,
-            clientMessageId: `board:inbound:${e.id}`,
-          },
-          clientKind: "agent",
-          perms: deps.perms,
+      const made = await createBoardCard(tx, core, {
+        conv,
+        author: { kind: "agent", id: a.agentId, onBehalfOfUserId: a.runAsUserId },
+        input: {
+          title: defuseMentions(inboundTitle(item, { name: a.name, config })).slice(0, AGENT_CARD_TITLE_MAX),
+          description,
+          columnId: a.boardColumnId as string,
+          clientMessageId: `board:inbound:${e.id}`,
         },
-      );
+        clientKind: "agent",
+        perms: deps.perms,
+      });
       const boardCardMessageId = made.result.row.id;
       if (made.created) {
         // Observers (notifications) as for any agent post; an agent never wakes other agents.
@@ -386,6 +379,11 @@ async function handleInbound(
       fullMessageId: posted.fullMessageId,
     })
     .where(eq(automationEvents.id, e.id));
+  await core.jobs.sendInTx(tx, "background.source", {
+    organizationId: a.organizationId,
+    kind: "event",
+    eventId: e.id,
+  });
   if (!a.inboundAskBot) return;
 
   // "Ask {bot} to read it": one tainted run anchored on the inbound card; the runner fires it like any run.

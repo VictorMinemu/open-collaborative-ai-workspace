@@ -1,20 +1,23 @@
 import {
   type AiBackend,
   AiMyUsageReportQuery,
-  type AiUsageKind,
+  AiUsageKind,
   AiUsageReport,
   AiUsageReportQuery,
   type AiUsageReportRow,
   AiUsageToday,
   type ModelProviderKind,
   modelLabel,
+  PersonalUsage,
+  PersonalUsageQuery,
 } from "@ocw/contracts";
 import { aiUsageRecords, orgMembers, type Tx, tenantOf } from "@ocw/db";
-import { and, eq, gte, inArray, ne, type SQL, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, type SQL, sql } from "drizzle-orm";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { loadAiChatPolicy } from "../model-gateway";
 import { createPermissionService, orgResource } from "../organization";
 import { usageToday } from "./limits";
+import { personalUsage } from "./personal-usage";
 
 /**
  * AI chat usage routes (05-08/05-09, AICHAT-07, D-06), registered once by `ai-chat/index.ts`. Usage views carry ids,
@@ -30,6 +33,21 @@ import { usageToday } from "./limits";
 export function registerUsageRoutes(app: App, ctx: { core: Core }): void {
   const { core } = ctx;
   const perms = createPermissionService(core);
+  app.get(
+    "/me/usage",
+    {
+      config: { authz: "user" },
+      onRequest: core.identity.requireUser,
+      schema: { tags: ["ai-chat"], querystring: PersonalUsageQuery, response: { 200: PersonalUsage } },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "private, no-store");
+      return core.db.withTenant(tenant(req), async (tx) => {
+        await perms.assertCan(req, tx, "ai_chat.use", orgResource());
+        return personalUsage(tx, req.query as PersonalUsageQuery);
+      });
+    },
+  );
   app.get(
     "/me/ai-usage/today",
     {
@@ -97,6 +115,8 @@ const KIND_SUFFIX: Record<AiUsageKind, string> = {
   title: " · titles",
   digest: " · digests",
   session_summary: " · session summaries",
+  memory_review: " · Memory review",
+  skill_evaluation: " · Skill evaluation",
 };
 
 /** Null-safe sum: a null cost (member's plan, unpriced model) adds nothing; all null stays null. */
@@ -156,7 +176,9 @@ export async function usageReport(
   const where: SQL[] = [
     eq(r.organizationId, tenantOf(tx).organizationId),
     gte(r.createdAt, `${from}T00:00:00.000Z`),
-    ne(r.kind, "work_zone"),
+    // The legacy report is chat-only. Agent turns and additional inference
+    // receipts belong in the personal report even when their backend is shared.
+    inArray(r.kind, [...AiUsageKind.options, "agent_chat_title"]),
   ];
   if (i.userId) where.push(eq(r.requesterUserId, i.userId));
   const measures = {
@@ -202,7 +224,7 @@ export async function usageReport(
     }));
   } else {
     const agg = await tx
-      // `work_zone` is filtered out above and `agent_chat_title` folded into `title`, so the column is narrowed to the
+      // The allowlist above and folding `agent_chat_title` into `title` narrow the column to the
       // AI chat kinds (KIND_SUFFIX stays exhaustive).
       .select({
         backend: r.backend,

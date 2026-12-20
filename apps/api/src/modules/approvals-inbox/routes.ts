@@ -15,11 +15,13 @@ export function registerInboxRoutes(app: App, core: Core, inbox: InboxService): 
   app.get(
     "/approvals-inbox",
     { ...user, schema: { tags: ["approvals"], response: { 200: InboxList } } },
-    async (req) =>
-      core.db.withTenant(tenant(req), async (tx) => {
+    async (req, reply) => {
+      reply.header("cache-control", "private, no-store");
+      return core.db.withTenant(tenant(req), async (tx) => {
         const list = await inbox.list(tx, authOf(req).userId);
         markDecided(req);
         return list;
-      }),
+      });
+    },
   );
 }

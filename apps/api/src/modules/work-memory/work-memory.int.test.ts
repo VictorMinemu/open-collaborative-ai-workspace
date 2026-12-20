@@ -1,14 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { EventTypes } from "@ocw/contracts";
+import { EventTypes, WORK_SESSION_GRAINS as G } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { TEST_SETUP_TOKEN, TestClient } from "../../testing";
 import { type AiStack, startAiStack, withoutTitles } from "../../testing-ai";
 import { eventually, FakeDevice, type Frame } from "../../testing-device";
+import { grantSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   createTeamProject,
   errorCode,
+  grantWorkHost,
   invite,
   pairDevice,
   setAudience,
@@ -17,6 +19,7 @@ import {
 } from "../../testing-workzone";
 import { createPermissionService } from "../organization";
 import { canMapFor } from "./session-unit";
+import { collectSessionInput } from "./summarize";
 
 /**
  * Phase 07.6-08 (AUTO-06; D-06, D-07, D-10, D-11; P-15, P-16): a finished Work Zone session feeds the memory of the team
@@ -118,18 +121,34 @@ async function complete(as: TestClient, sessionId: string): Promise<void> {
 }
 
 /** A completed session restarted by a new prompt of `as` (the device re-attaches it), then one turn. */
-async function restartWithTurn(as: TestClient, sessionId: string, prompt: string): Promise<void> {
-  await ok(as.request("POST", `/api/v1/work-sessions/${sessionId}/prompts`, { body: prompt }));
-  const start = await command("session.start", sessionId);
-  void start;
-  device.event(sessionId, { type: "session.state", status: "idle" });
-  const cmd = await command("prompt", sessionId);
-  const promptId = cmd.payload.promptId as string;
-  device.event(sessionId, { type: "prompt.started", promptId });
-  device.event(sessionId, { type: "assistant.message", messageId: `m-${promptId}`, text: "Done again." });
-  device.event(sessionId, { type: "prompt.completed", promptId, usage: { inputTokens: 1, outputTokens: 1 } });
-  device.event(sessionId, { type: "session.state", status: "idle" });
-  await eventually(async () => (await statusOf(as, sessionId)) === "idle");
+async function restartWithTurn(
+  as: TestClient,
+  userId: string,
+  sessionId: string,
+  prompt: string,
+): Promise<void> {
+  // While the completed session reconnects, the next turn enters the queue.
+  // One restart follows an unlink, so the repo has no team scope then.
+  const queue = (await grantSessionActions(admin, userId, [G.QUEUE])).get(G.QUEUE)!;
+  try {
+    await ok(as.request("POST", `/api/v1/work-sessions/${sessionId}/prompts`, { body: prompt }));
+    const start = await command("session.start", sessionId);
+    void start;
+    device.event(sessionId, { type: "session.state", status: "idle" });
+    const cmd = await command("prompt", sessionId);
+    const promptId = cmd.payload.promptId as string;
+    device.event(sessionId, { type: "prompt.started", promptId });
+    device.event(sessionId, { type: "assistant.message", messageId: `m-${promptId}`, text: "Done again." });
+    device.event(sessionId, {
+      type: "prompt.completed",
+      promptId,
+      usage: { inputTokens: 1, outputTokens: 1 },
+    });
+    device.event(sessionId, { type: "session.state", status: "idle" });
+    await eventually(async () => (await statusOf(as, sessionId)) === "idle");
+  } finally {
+    await ok(admin.request("DELETE", `/api/v1/permission-rules/${queue}`));
+  }
 }
 
 const usageRows = async (subjectIds: string[]) =>
@@ -287,6 +306,50 @@ describe("a finished session in a linked repository becomes a pending proposal i
     expect(await usageRows([s1])).toEqual([]);
   });
 
+  it("keeps command taint and cursors without feeding historical tool text or change paths into memory", async () => {
+    const { core } = stack.built;
+    const marker = randomUUID();
+    const rollback = new Error("end temporary summary fixture");
+    const actor = { organizationId: orgId, userId: anaId };
+    await expect(
+      core.db.withTenant(actor, async (tx) => {
+        const topic = `ws:${s1}`;
+        const append = (event: unknown) =>
+          core.realtime.appendEvent(tx, topic, EventTypes.workSessionEvent, {
+            at: new Date().toISOString(),
+            event,
+          });
+        const cut = await core.realtime.lastSeq(tx, topic);
+        await append({ type: "tool.started", toolUseId: randomUUID(), name: "Bash", summary: marker });
+        const tool = await core.realtime.lastSeq(tx, topic);
+        await append({ type: "command.started", commandId: randomUUID(), summary: marker });
+        await core.realtime.appendEvent(tx, topic, EventTypes.workSessionChanges, {
+          files: [{ path: marker, additions: 1, deletions: 0 }],
+        });
+        const end = await core.realtime.lastSeq(tx, topic);
+        const history = await collectSessionInput(tx, s1, cut);
+        expect(history.text).not.toContain(marker);
+        expect(history.text).toContain("Tool Bash: Tool started");
+        expect(await collectSessionInput(tx, s1, tool)).toMatchObject({
+          usedTools: true,
+          empty: false,
+          lastSeq: end,
+        });
+        expect(await collectSessionInput(tx, s1, end)).toEqual({
+          text: "",
+          usedTools: false,
+          empty: true,
+          lastSeq: end,
+        });
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+    const foreign = await core.db.withTenant({ organizationId: randomUUID(), userId: anaId }, (tx) =>
+      collectSessionInput(tx, s1, null),
+    );
+    expect(foreign).toEqual({ text: "", empty: true, lastSeq: 0, usedTools: false });
+  });
+
   it("Propose → the owner's model writes one summary from repo-relative input → one owner-paid usage record → a system-origin proposal → per-user frames", async () => {
     const before = summaryRequests().length;
     const framesFrom = published.length;
@@ -297,7 +360,9 @@ describe("a finished session in a linked repository becomes a pending proposal i
     expect(calls).toHaveLength(1);
     const sent = JSON.stringify(calls[0]?.body);
     expect(sent).toContain("Add CSV export to src/invoice.ts please");
-    expect(sent).toContain("Edit src/invoice.ts");
+    expect(sent).toContain("Tool Edit: Tool started");
+    expect(sent).not.toContain("Edit src/invoice.ts");
+    expect(sent).toContain("I added `exportCsv` in src/invoice.ts.");
     expect(sent).not.toContain("/Users/");
 
     expect(await usageRows([s1])).toEqual([
@@ -411,6 +476,12 @@ describe("consent, cost, repetition and audience", () => {
     expect(await ok(memoryOf(ana, s2))).toMatchObject({ status: "pending", auto: true, nothingNew: true });
 
     // Marta never opted in: her finished session in the same repository is not summarized.
+    await grantWorkHost(stack, ana, {
+      deviceId,
+      projectId: billingRepo,
+      runtime: "claude-code",
+      maxMode: "default",
+    });
     const ms = await startSession(marta, device, billingRepo, { title: "Marta's fix" });
     await turn(marta, ms, "Fix a typo", "Fixed.");
     await complete(marta, ms);
@@ -476,7 +547,7 @@ describe("consent, cost, repetition and audience", () => {
     const firstApproval = (await ok(memoryOf(ana, s2))).proposalId as string;
     const approvalsBefore = (await systemApprovals()).length;
     const before = summaryRequests().length;
-    await restartWithTurn(ana, s2, "Also round the totals");
+    await restartWithTurn(ana, anaId, s2, "Also round the totals");
     // New work after the last proposal: the strip offers Propose again.
     await complete(ana, s2);
     expect(await drain()).toBe(1);
@@ -495,11 +566,20 @@ describe("consent, cost, repetition and audience", () => {
     expect(billed.filter((id) => id === s2)).toHaveLength(1);
     expect(billed.length).toBe(new Set(billed).size);
 
-    // Archived with nothing new: the automatic job finds nothing to say.
+    // Completion already queued the final summary. Archive must not schedule
+    // it again, even after the completed job has been drained.
     await ok(ana.request("POST", `/api/v1/work-sessions/${s2}/archive`, {}));
-    expect(await drain()).toBe(1);
+    expect(await ok(ana.request("GET", `/api/v1/work-sessions/${s2}`))).toMatchObject({
+      session: { id: s2, status: "archived" },
+    });
+    expect(await drain()).toBe(0);
     expect(summaryRequests()).toHaveLength(before + 1);
     expect(await systemApprovals()).toHaveLength(approvalsBefore + 1);
+    const afterArchive = await su.query(
+      "select subject_id from app.ai_usage_records where kind = 'session_summary' and requester_user_id = $1",
+      [anaId],
+    );
+    expect(afterArchive.rows.map((r) => r.subject_id).sort()).toEqual([...billed].sort());
   });
 
   it("unmapped: no summary even with auto on; canMap follows 07.9's linking rule; linking then unlinking through 07.9", async () => {
@@ -535,7 +615,7 @@ describe("consent, cost, repetition and audience", () => {
     await ok(
       marta.request("POST", `/api/v1/work-projects/${billing.unitId}/repos`, { projectId: notesRepo }),
     );
-    await restartWithTurn(ana, s4, "Add a README section");
+    await restartWithTurn(ana, anaId, s4, "Add a README section");
     await complete(ana, s4);
     expect(await drain()).toBe(1);
     expect(summaryRequests()).toHaveLength(before + 1);
@@ -548,7 +628,7 @@ describe("consent, cost, repetition and audience", () => {
       proposed.proposalId,
     ]);
     expect(kept.rows[0]?.status).toBe("pending");
-    await restartWithTurn(ana, s4, "One more line");
+    await restartWithTurn(ana, anaId, s4, "One more line");
     await complete(ana, s4);
     expect(await drain()).toBe(1);
     expect(summaryRequests()).toHaveLength(before + 1);
@@ -632,7 +712,7 @@ describe("consent, cost, repetition and audience", () => {
       await hidden("applied");
 
       // New work, proposed again, denied.
-      await restartWithTurn(marta, s6, "Check the totals too");
+      await restartWithTurn(marta, martaId, s6, "Check the totals too");
       await complete(marta, s6);
       await drain();
       expect((await propose(marta, s6)).status).toBe(202);

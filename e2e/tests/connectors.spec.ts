@@ -1,8 +1,11 @@
-import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
+import { type APIRequestContext, expect, type Locator, type Page } from "@playwright/test";
+import { MemberConnectorList } from "../../packages/contracts/src/connectors";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, createChannel, ensureMember, openAs, SAM } from "../support/actors";
 import { FAKE_MCP_HOST, FAKE_URL } from "../support/bot-tools";
 import { bothThemes } from "../support/files";
+import { test } from "../support/keys-test";
+import { createFixtureKey, markerAbsent } from "../support/owner-actions";
 import { apiRequests, finishedBodies } from "../support/responses";
 import { asSuperuser } from "../support/superuser";
 import { ADMIN } from "./env";
@@ -331,7 +334,7 @@ test("member: a key connector, revoked and expired sign-ins, errors as fixed sen
   try {
     const me = await openAs(browser, ADMIN, info.project.name);
     const page = me.page;
-    const responses = captureResponses(page);
+    const responses = process.env.OCW_KEYS_PRIVATE === "1" ? null : captureResponses(page);
     let routeMode: "real" | "https" | "expired" | "every" | "empty" = "real";
     await page.route("**/api/v1/connectors", async (route) => {
       if (route.request().method() !== "GET" || routeMode === "real") return route.fallback();
@@ -390,7 +393,7 @@ test("member: a key connector, revoked and expired sign-ins, errors as fixed sen
     await expect(keyDialog.getByTestId("connect-secret-save")).toHaveText("Replace key");
     await page.keyboard.press("Escape");
     await expect(keyDialog).toBeHidden();
-    expect(await page.content()).not.toContain(KEY_CANARY);
+    await markerAbsent(page, KEY_CANARY);
 
     // ---- disconnect asks first (focus on Cancel), then the row is Not connected again
     await secondary(page, erp.id, "disconnect", mobile);
@@ -416,7 +419,7 @@ test("member: a key connector, revoked and expired sign-ins, errors as fixed sen
     );
     await expect(banner).toHaveAttribute("role", "alert");
     await expect(banner.getByTestId("connections-try-again")).toBeVisible();
-    expect(await page.content()).not.toContain("the user denied the request");
+    await markerAbsent(page, "the user denied the request");
     await expect(page).not.toHaveURL(/error=/);
     await noToasts(page);
     await bothThemes(page, `connections-error-${tag}`);
@@ -504,7 +507,7 @@ test("member: a key connector, revoked and expired sign-ins, errors as fixed sen
     await noToasts(page);
     await bothThemes(page, `connections-empty-${tag}`);
 
-    expect(await responses()).not.toContain(KEY_CANARY);
+    if (responses) expect(await responses()).not.toContain(KEY_CANARY);
     await me.context.close();
   } finally {
     await removeServers(admin, [CRM, ERP]).catch(() => undefined);
@@ -590,7 +593,7 @@ test("member: allow an account or a key in one conversation after seeing who rea
   const generalId = await ensureChannel(admin, "general", "public");
   const dm = await admin.post("/api/v1/dms", { data: { participants: [{ kind: "user", id: samId }] } });
   const dmId = ((await dm.json()) as { id: string }).id;
-  const key = await admin.post("/api/v1/keychain", {
+  const key = await createFixtureKey(admin, ADMIN.password, {
     data: {
       kind: "api_key",
       scope: "personal",
@@ -599,12 +602,12 @@ test("member: allow an account or a key in one conversation after seeing who rea
       allowedHosts: ["api.crm.example"],
     },
   });
-  expect(key.ok(), `create a personal key: ${await key.text()}`).toBe(true);
+  expect(key.ok(), "create a personal key").toBe(true);
   const keyId = ((await key.json()) as { id: string }).id;
   try {
     const me = await openAs(browser, ADMIN, info.project.name);
     const page = me.page;
-    const responses = captureResponses(page);
+    const responses = process.env.OCW_KEYS_PRIVATE === "1" ? null : captureResponses(page);
     const shareUrl = (conv: string, q: string) => `${BASE_URL}/settings/connections?share=${conv}&${q}`;
 
     // ---- not connected yet: connect first, and the dialog comes back after the round trip
@@ -697,8 +700,8 @@ test("member: allow an account or a key in one conversation after seeing who rea
     await expect(page.getByTestId(`share-row-${crmShare?.id}`)).toHaveCount(0);
     await expect(page.getByText(`${CRM} is no longer used in #${ops}.`)).toBeVisible();
 
-    expect(await responses()).not.toContain(KEY_CANARY);
-    expect(await page.content()).not.toContain(KEY_CANARY);
+    if (responses) expect(await responses()).not.toContain(KEY_CANARY);
+    await markerAbsent(page, KEY_CANARY);
     await me.context.close();
   } finally {
     await admin.delete(`/api/v1/keychain/${keyId}`).catch(() => undefined);
@@ -838,15 +841,34 @@ test("member with Bots off: Connections still lists their own connections and sh
       "Connecting accounts is turned off for you.",
     );
     if (!mobile) await expect(page.getByTestId("settings-nav-connections")).toBeVisible();
-    // Only his own connection is listed; the connector he never connected is not offered.
-    await expect(row(page, erp.id)).toHaveAttribute("data-status", "connected");
+    // The account stays connected but the member can only remove it while Bots is off.
+    const response = await sam.get("/api/v1/connectors");
+    expect(response.status()).toBe(200);
+    const list = MemberConnectorList.parse(await response.json());
+    expect(list.canConnect).toBe(false);
+    expect(list.connectors.find((c) => c.serverId === erp.id)).toMatchObject({
+      status: "connected",
+      usable: false,
+      accountCount: 1,
+    });
+    expect(list.connectors.some((c) => c.serverId === crm.id)).toBe(false);
+    const unavailable = row(page, erp.id);
+    await expect(unavailable).toHaveAttribute("data-status", "not_available");
+    await expect(unavailable.getByText("Not available", { exact: true })).toBeVisible();
+    await expect(unavailable).toContainText("Your account is kept.");
     await expect(row(page, crm.id)).toHaveCount(0);
     await expect(page.getByTestId(`connector-replace-${erp.id}`)).toHaveCount(0);
     await expect(page.getByTestId(`connector-connect-${erp.id}`)).toHaveCount(0);
     await a11yBothThemes(page, '[data-testid="connections-list"]');
-    await secondary(page, erp.id, "disconnect", mobile);
+    await unavailable.getByRole("button", { name: `Actions for ${ERP}`, exact: true }).click();
+    await page.getByRole("menuitem", { name: "Remove accounts", exact: true }).click();
     await page.getByTestId("connections-disconnect-confirm").click();
     await expect(page.getByText(`${ERP} disconnected`)).toBeVisible();
+    const after = await sam.get("/api/v1/connectors");
+    expect(after.status()).toBe(200);
+    expect(MemberConnectorList.parse(await after.json()).connectors.some((c) => c.serverId === erp.id)).toBe(
+      false,
+    );
     // Nothing left to withdraw: the module's off state, like every other Bots page.
     await page.reload();
     await expect(page.getByTestId("module-off")).toBeVisible();

@@ -1,5 +1,5 @@
 import type { Core } from "../../core";
-import type { DeviceAccountHandler } from "../device";
+import { type DeviceAccountHandler, withDeviceSocket } from "../device";
 import { createDeviceSignIns } from "./device-sign-ins";
 import { recordUsage } from "./limits";
 import { applySlotsSync } from "./slots";
@@ -24,7 +24,7 @@ export function defaultDeviceAccountParts(core: Core): Required<DeviceAccountPar
     slots: {
       async onAccountsSync(device, frame) {
         const signingIn = await signIns.inFlightSlots(device.organizationId, device.deviceId);
-        await core.db.withTenant({ organizationId: device.organizationId, userId: null }, (tx) =>
+        await withDeviceSocket(core, device, null, (tx) =>
           applySlotsSync(tx, core, device, frame, { signingIn }),
         );
       },
@@ -50,7 +50,7 @@ export function createDeviceAccountHandler(
 ): DeviceAccountHandler {
   const handler: DeviceAccountHandler = {
     async onAccountUsage(device, frame) {
-      await core.db.withTenant({ organizationId: device.organizationId, userId: null }, (tx) =>
+      await withDeviceSocket(core, device, null, (tx) =>
         recordUsage(tx, {
           deviceId: device.deviceId,
           accountId: frame.accountId,

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   type AttachmentLink,
+  type CreateSavedFileRequest,
   detectSensitive,
   EventTypes,
   FILE_LIMITS,
@@ -14,10 +15,11 @@ import {
   type SavedFileEvent,
   SavedPathError,
   type SavedQuota,
+  type SavedRestoreRequest,
   type UpdateSavedFileRequest,
 } from "@ocw/contracts";
 import { savedFiles, type TenantCtx, type Tx } from "@ocw/db";
-import { and, count, desc, eq, ne, sql, sum } from "drizzle-orm";
+import { and, count, desc, eq, inArray, ne, sql, sum } from "drizzle-orm";
 import { badRequest, HttpError, notFound } from "../../lib/errors";
 import {
   attachmentKey,
@@ -26,7 +28,18 @@ import {
   ObjectNotFoundError,
   readableAttachment,
 } from "../artifact";
+import { type GeneratedFileInput, generatedFile } from "./generated-saved";
 import type { FilesRouteCtx } from "./index";
+import { readObject } from "./refs";
+import { recordSavedVersion } from "./saved-provenance";
+import {
+  countRevisionChanges,
+  findSavedRevision,
+  keepSavedRevision,
+  revisionBytes,
+  revisionKeys,
+  trimRevisions,
+} from "./saved-revisions";
 
 /**
  * Phase 07.25 Saved files (D-03, D-07, D-38, D-44; UI-SPEC R13, § 12): a person's private copies. A Saved file is an
@@ -41,6 +54,7 @@ import type { FilesRouteCtx } from "./index";
  * only (`file.saved`, `saved_file.created` on the owner's `user:` stream).
  */
 
+type SavedWriter = Pick<FilesRouteCtx, "core" | "storage">;
 type SavedRow = typeof savedFiles.$inferSelect;
 
 /** The person acting on their own Saved files, with the request's session and client for the audit rows (ORG-05). */
@@ -100,7 +114,7 @@ export async function listSaved(tx: Tx, userId: string): Promise<SavedFile[]> {
 }
 
 /** What `userId` uses against the limits (`maxBytes` from `savedMaxBytes`). */
-export async function savedQuota(tx: Tx, userId: string, maxBytes: number): Promise<SavedQuota> {
+async function liveQuota(tx: Tx, userId: string, maxBytes: number): Promise<SavedQuota> {
   const [row] = await tx
     .select({ bytes: sum(savedFiles.sizeBytes), n: count() })
     .from(savedFiles)
@@ -113,8 +127,30 @@ export async function savedQuota(tx: Tx, userId: string, maxBytes: number): Prom
   };
 }
 
+export async function savedQuota(tx: Tx, userId: string, maxBytes: number): Promise<SavedQuota> {
+  const quota = await liveQuota(tx, userId, maxBytes);
+  return { ...quota, usedBytes: quota.usedBytes + (await revisionBytes(tx, userId)) };
+}
+
+async function makeRoomForHistory(
+  tx: Tx,
+  ctx: SavedWriter,
+  userId: string,
+  maxBytes: number,
+  afterCommit: (f: () => Promise<void>) => void,
+  additionalBytes = 0,
+) {
+  const quota = await liveQuota(tx, userId, maxBytes);
+  const keys = await trimRevisions(
+    tx,
+    userId,
+    Math.max(0, quota.maxBytes - quota.usedBytes - additionalBytes),
+  );
+  if (keys.length) afterCommit(() => removeObjects(ctx, keys, null));
+}
+
 /** Serialises every quota-changing write of one person until the transaction ends. */
-async function lockSaved(tx: Tx, userId: string): Promise<void> {
+export async function lockSaved(tx: Tx, userId: string): Promise<void> {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`ocw:saved:${userId}`}))`);
 }
 
@@ -131,7 +167,7 @@ function formatLimit(bytes: number): string {
   return `${text} ${units[unit]}`;
 }
 
-const fullBytes = (maxBytes: number) =>
+export const fullBytes = (maxBytes: number) =>
   new HttpError(
     409,
     "saved_files_full_bytes",
@@ -141,7 +177,7 @@ const fullBytes = (maxBytes: number) =>
 
 /** 409 when one more file of `size` bytes does not fit; checked under the lock. */
 async function assertRoom(tx: Tx, userId: string, size: number, maxBytes: number): Promise<void> {
-  const q = await savedQuota(tx, userId, maxBytes);
+  const q = await liveQuota(tx, userId, maxBytes);
   if (q.usedBytes + size > q.maxBytes) throw fullBytes(q.maxBytes);
   if (q.usedCount >= q.maxCount) {
     throw new HttpError(409, "saved_files_full_count", FILE_SENTENCES.saved_files_full_count, {
@@ -151,7 +187,7 @@ async function assertRoom(tx: Tx, userId: string, size: number, maxBytes: number
 }
 
 export const fileNotFound = () => notFound(FILE_SENTENCES.file_not_found, "file_not_found");
-const saveFailed = () => new HttpError(503, "save_failed", FILE_SENTENCES.save_failed);
+export const saveFailed = () => new HttpError(503, "save_failed", FILE_SENTENCES.save_failed);
 
 /**
  * The top folder and the attachment's stored name, through the one Saved parser. Every stored attachment name parses
@@ -243,9 +279,11 @@ export async function createSavedFromAttachment(
   // (3) The row, re-checked under the same lock; on any failure the copied object is removed.
   try {
     const digest = source.sha256 ?? (await hashObject(ctx, key, source.sizeBytes));
-    return await core.db.withTenant(tenantCtx, async (tx) => {
+    return await core.db.withTenant(tenantCtx, async (tx, afterCommit) => {
       await lockSaved(tx, viewer.userId);
+      await recheckAttachment(ctx, tx, viewer.userId, source);
       await assertRoom(tx, viewer.userId, source.sizeBytes, maxBytes);
+      await makeRoomForHistory(tx, ctx, viewer.userId, maxBytes, afterCommit, source.sizeBytes);
       const place = savedPlaceOf(source.filename);
       const name = nextFreeName(place.name, await namesIn(tx, viewer.userId, place.folder));
       const [row] = await tx
@@ -264,6 +302,7 @@ export async function createSavedFromAttachment(
         })
         .returning();
       if (!row) throw new Error("saved file insert returned no row");
+      await recordSavedVersion(tx, row, { kind: "attachment", source });
       await core.audit.record(tx, {
         action: "file.saved",
         actorKind: "user",
@@ -288,6 +327,27 @@ export async function createSavedFromAttachment(
 // ---------------------------------------------------------------- one Saved file's actions (07.25-26)
 
 const nameTaken = () => new HttpError(409, "saved_name_taken", FILE_SENTENCES.saved_name_taken);
+
+/** A copy may have spent time waiting on storage. Re-read the same live source before the insert. */
+async function recheckAttachment(
+  ctx: FilesRouteCtx,
+  tx: Tx,
+  userId: string,
+  source: NonNullable<Awaited<ReturnType<typeof readableAttachment>>>,
+) {
+  const live = await readableAttachment(tx, { conversations: ctx.access, userId }, source.id);
+  if (
+    !live ||
+    live.sha256 !== source.sha256 ||
+    live.messageId !== source.messageId ||
+    live.sizeBytes !== source.sizeBytes ||
+    live.conversationId !== source.conversationId ||
+    live.uploaderId !== source.uploaderId ||
+    live.copiedFromKind !== source.copiedFromKind ||
+    live.eventId !== source.eventId
+  )
+    throw fileNotFound();
+}
 
 /** True for the (owner, folder, name) index's unique violation, direct or wrapped by Drizzle. */
 function nameIndexViolation(err: unknown): boolean {
@@ -337,11 +397,13 @@ export async function savedLink(
 }
 
 /** Best effort after commit: a left-over object is unreachable (no row names it), so a failure is only logged. */
-async function removeObjects(ctx: FilesRouteCtx, keys: string[], savedFileId: string | null): Promise<void> {
+async function removeObjects(ctx: SavedWriter, keys: string[], savedFileId: string | null): Promise<void> {
   if (!ctx.storage || keys.length === 0) return;
-  await ctx.storage.remove(keys).catch((e: Error) => {
-    ctx.core.log.warn({ err: { name: e?.name }, savedFileId }, "could not remove a saved file object");
-  });
+  for (let start = 0; start < keys.length; start += PURGE_BATCH) {
+    await ctx.storage.remove(keys.slice(start, start + PURGE_BATCH)).catch((e: Error) => {
+      ctx.core.log.warn({ err: { name: e?.name }, savedFileId }, "could not remove a saved file object");
+    });
+  }
 }
 
 /** The parsed place, or 400 with the parser's fixed code (the body schema already refuses most bad input). */
@@ -405,8 +467,8 @@ async function auditPlaceChange(
   }
 }
 
-async function announce(
-  ctx: FilesRouteCtx,
+export async function announce(
+  ctx: SavedWriter,
   tx: Tx,
   userId: string,
   type:
@@ -477,7 +539,7 @@ async function guardName<T>(write: () => Promise<T[]>): Promise<T | undefined> {
 /** 413 `text_too_large`: a person's text over `FILE_LIMITS.textEditMaxBytes` UTF-8 bytes (D-09). */
 export const textTooLarge = () => new HttpError(413, "text_too_large", FILE_SENTENCES.text_too_large);
 const notTextFile = () => badRequest("Only text files can be edited here", "not_text_file");
-const versionConflict = (currentVersion: number) =>
+export const versionConflict = (currentVersion: number) =>
   new HttpError(409, "saved_version_conflict", FILE_SENTENCES.saved_version_conflict, { currentVersion });
 
 /** The UTF-8 bytes of a person's text, at most `FILE_LIMITS.textEditMaxBytes` (413 `text_too_large`). */
@@ -497,7 +559,7 @@ export function savedTextTooLarge(body: unknown): boolean {
  * `assertNoSecret` calls). Without the acknowledgement: 422 `secret_detected { findings, acknowledgeable: true }`
  * (kinds, 1-based lines, masked samples, never a value). Returns whether a finding was acknowledged.
  */
-function secretsAcknowledged(content: string, acknowledged: boolean | undefined): boolean {
+export function secretsAcknowledged(content: string, acknowledged: boolean | undefined): boolean {
   const findings = detectSensitive(content).findings.filter((f) => f.severity === "block");
   if (findings.length === 0) return false;
   if (acknowledged !== true) {
@@ -512,7 +574,7 @@ function secretsAcknowledged(content: string, acknowledged: boolean | undefined)
 /** 409 when growing one file by `delta` bytes would pass the bytes limit (shrinking is always allowed). */
 async function assertGrowth(tx: Tx, userId: string, delta: number, maxBytes: number): Promise<void> {
   if (delta <= 0) return;
-  const q = await savedQuota(tx, userId, maxBytes);
+  const q = await liveQuota(tx, userId, maxBytes);
   if (q.usedBytes + delta > q.maxBytes) throw fullBytes(q.maxBytes);
 }
 
@@ -525,8 +587,8 @@ function savedEditKey(organizationId: string, userId: string, savedFileId: strin
 }
 
 /** A text object, outside any transaction; a store failure is 503 `save_failed` (nothing recorded). */
-async function putText(
-  ctx: FilesRouteCtx,
+export async function putText(
+  ctx: SavedWriter,
   key: string,
   bytes: Uint8Array,
   contentType: string,
@@ -553,13 +615,14 @@ const textContentType = (contentType: string | null | undefined) =>
  * the secret warning (422 unless acknowledged); (B) the bytes under a key of their own, outside any transaction; (C)
  * under the same lock, the conditional update `where version = expectedVersion` (a writer that raced past (A) gets the
  * 409 and its object is removed), audited `file.saved { savedFileId, size, version, secretsAcknowledged? }` (plus
- * `file.renamed` / `file.moved` when the place changed too); the previous version's object is removed after commit.
+ * `file.renamed` / `file.moved` when the place changed too); the previous object becomes an owner-only revision.
  */
 async function updateSavedText(
   ctx: FilesRouteCtx,
   viewer: SavedViewer,
   id: string,
   input: UpdateSavedFileRequest & { content: string; expectedVersion: number },
+  restoredFrom?: number,
 ): Promise<SavedFile> {
   const bytes = savedTextBytes(input.content);
   const maxBytes = savedMaxBytes(ctx);
@@ -579,6 +642,7 @@ async function updateSavedText(
   const acknowledged = secretsAcknowledged(input.content, input.acknowledgeSecrets);
 
   const { row, place, change } = prep;
+  const changes = await countRevisionChanges(ctx, row, input.content);
   const key = savedEditKey(viewer.organizationId, viewer.userId, row.id, input.expectedVersion + 1);
   await putText(ctx, key, bytes, row.contentType);
 
@@ -630,10 +694,26 @@ async function updateSavedText(
           ...(acknowledged ? { secretsAcknowledged: true } : {}),
         },
       });
+      await recordSavedVersion(tx, updated, {
+        kind: "change",
+        before: row,
+        blocked: acknowledged,
+        restoredFrom,
+      });
       await auditPlaceChange(ctx, tx, viewer.userId, row.id, change);
       await announce(ctx, tx, viewer.userId, EventTypes.savedFileUpdated, row.id);
-      // The version this write replaced (the row was at `expectedVersion`, so this is its object).
-      afterCommit(() => removeObjects(ctx, [row.objectKey], row.id));
+      await keepSavedRevision(tx, row, changes);
+      await makeRoomForHistory(tx, ctx, viewer.userId, maxBytes, afterCommit);
+      if (restoredFrom !== undefined)
+        await ctx.core.audit.record(tx, {
+          action: "file.restored",
+          actorKind: "user",
+          actorId: viewer.userId,
+          userId: viewer.userId,
+          resourceType: "saved_file",
+          resourceId: row.id,
+          metadata: { savedFileId: row.id, fromVersion: restoredFrom, version: updated.version },
+        });
       return toSavedFile(updated);
     });
   } catch (err) {
@@ -652,13 +732,7 @@ async function updateSavedText(
 export async function createSavedFromText(
   ctx: FilesRouteCtx,
   viewer: SavedViewer,
-  input: {
-    fromAttachmentId: string;
-    content: string;
-    name: string;
-    folder?: string | undefined;
-    acknowledgeSecrets?: boolean | undefined;
-  },
+  input: Exclude<CreateSavedFileRequest, { attachmentId: string }>,
 ): Promise<SavedFile> {
   const { core } = ctx;
   const bytes = savedTextBytes(input.content);
@@ -668,14 +742,17 @@ export async function createSavedFromText(
 
   // (A) The read decision first (the same 404 for missing and unreadable), then the place and the room, under the lock.
   const { source, place } = await core.db.withTenant(tenantCtx, async (tx) => {
-    const row = await readableAttachment(
-      tx,
-      { conversations: ctx.access, userId: viewer.userId },
-      input.fromAttachmentId,
-    );
-    if (!row) throw fileNotFound();
+    const row =
+      "fromAttachmentId" in input
+        ? await readableAttachment(
+            tx,
+            { conversations: ctx.access, userId: viewer.userId },
+            input.fromAttachmentId,
+          )
+        : null;
+    if ("fromAttachmentId" in input && !row) throw fileNotFound();
     const target = placeOf(input.folder ?? "", input.name);
-    if (!isTextFile(row.filename) || !isTextFile(target.name)) throw notTextFile();
+    if ((row && !isTextFile(row.filename)) || !isTextFile(target.name)) throw notTextFile();
     await lockSaved(tx, viewer.userId);
     await assertPlaceFree(tx, viewer.userId, target, savedFileId);
     await assertRoom(tx, viewer.userId, bytes.length, maxBytes);
@@ -683,14 +760,100 @@ export async function createSavedFromText(
   });
   const acknowledged = secretsAcknowledged(input.content, input.acknowledgeSecrets);
 
+  const contentType = textContentType(source ? (source.contentType ?? source.declaredType) : "text/plain");
+  return writeSavedBytes(ctx, viewer, {
+    savedFileId,
+    bytes,
+    contentType,
+    place,
+    acknowledged,
+    copy: source ? { source, ctx } : undefined,
+  });
+}
+
+type ExportFence = { exportKey: string; exportIdentity: string; authorize: (tx: Tx) => Promise<void> };
+
+/** Read only under the same owner lock as the actual insert. No other owner's key can be resolved. */
+async function repeatedSave(tx: Tx, userId: string, fence: ExportFence) {
+  const [row] = await tx
+    .select()
+    .from(savedFiles)
+    .where(and(eq(savedFiles.ownerUserId, userId), eq(savedFiles.exportKey, fence.exportKey)))
+    .limit(1);
+  if (!row) return null;
+  if (row.exportIdentity !== fence.exportIdentity)
+    throw new HttpError(409, "export_changed", "This conversation changed. Review it and try again.");
+  return toSavedFile(row);
+}
+
+/** Internal to the server. The only source authority is Chat's live callback, including on replay. */
+export async function createGeneratedSavedFile(
+  ctx: SavedWriter,
+  viewer: SavedViewer,
+  input: GeneratedFileInput,
+): Promise<SavedFile> {
+  const { contentType, exportKey, exportIdentity } = generatedFile(input);
+  const fence = { exportKey, exportIdentity, authorize: input.authorize };
+  const place = placeOf("", input.name);
+  const bytes = input.bytes;
+  const acknowledged = secretsAcknowledged(input.text, input.acknowledgeSecrets);
+  const savedFileId = randomUUID();
+  const existing = await ctx.core.db.withTenant(tenantOf(viewer), async (tx) => {
+    await lockSaved(tx, viewer.userId);
+    const file = await repeatedSave(tx, viewer.userId, fence);
+    if (file) {
+      await fence.authorize(tx);
+      return file;
+    }
+    await assertPlaceFree(tx, viewer.userId, place, savedFileId);
+    await assertRoom(tx, viewer.userId, bytes.length, savedMaxBytes(ctx));
+    return null;
+  });
+  if (existing) return existing;
+  return writeSavedBytes(ctx, viewer, { savedFileId, bytes, contentType, place, acknowledged, fence });
+}
+
+/** Stage under a fresh owner-only object key, then commit the authorized copy, quota, audit and event together. */
+async function writeSavedBytes(
+  ctx: SavedWriter,
+  viewer: SavedViewer,
+  {
+    savedFileId,
+    bytes,
+    contentType,
+    place,
+    acknowledged,
+    fence,
+    copy,
+  }: {
+    savedFileId: string;
+    bytes: Uint8Array;
+    contentType: string;
+    place: ReturnType<typeof placeOf>;
+    acknowledged: boolean;
+    fence?: ExportFence;
+    copy?:
+      | { source: NonNullable<Awaited<ReturnType<typeof readableAttachment>>>; ctx: FilesRouteCtx }
+      | undefined;
+  },
+): Promise<SavedFile> {
+  const { core } = ctx;
+  const tenantCtx = tenantOf(viewer);
+  const maxBytes = savedMaxBytes(ctx);
   const key = savedKey(viewer.organizationId, viewer.userId, savedFileId, 1);
-  const contentType = textContentType(source.contentType ?? source.declaredType);
   await putText(ctx, key, bytes, contentType);
   try {
-    return await core.db.withTenant(tenantCtx, async (tx) => {
+    const committed = await core.db.withTenant(tenantCtx, async (tx, afterCommit) => {
       await lockSaved(tx, viewer.userId);
+      if (fence) {
+        await fence.authorize(tx);
+        const prior = await repeatedSave(tx, viewer.userId, fence);
+        if (prior) return prior;
+      }
+      if (copy) await recheckAttachment(copy.ctx, tx, viewer.userId, copy.source);
       await assertPlaceFree(tx, viewer.userId, place, savedFileId);
       await assertRoom(tx, viewer.userId, bytes.length, maxBytes);
+      await makeRoomForHistory(tx, ctx, viewer.userId, maxBytes, afterCommit, bytes.length);
       const row = await guardName(() =>
         tx
           .insert(savedFiles)
@@ -705,10 +868,20 @@ export async function createSavedFromText(
             contentType,
             sha256: sha256Hex(bytes),
             version: 1,
+            ...(fence ? { exportKey: fence.exportKey, exportIdentity: fence.exportIdentity } : {}),
           })
           .returning(),
       );
       if (!row) throw new Error("saved file insert returned no row");
+      await recordSavedVersion(
+        tx,
+        row,
+        fence
+          ? { kind: "generated" }
+          : copy
+            ? { kind: "copy", source: copy.source }
+            : { kind: "authored", blocked: acknowledged },
+      );
       await core.audit.record(tx, {
         action: "file.saved",
         actorKind: "user",
@@ -726,6 +899,9 @@ export async function createSavedFromText(
       await announce(ctx, tx, viewer.userId, EventTypes.savedFileCreated, row.id);
       return toSavedFile(row);
     });
+    // A racing replay may have supplied the committed row under a different key.
+    if (committed.id !== savedFileId) await removeObjects(ctx, [key], savedFileId);
+    return committed;
   } catch (err) {
     await removeObjects(ctx, [key], savedFileId);
     throw err;
@@ -736,9 +912,48 @@ export async function createSavedFromText(
  * Delete one of the viewer's Saved files (D-07): the row goes in the transaction (audited `file.deleted { savedFileId,
  * size }`, `saved_file.deleted` on the owner's stream), then its object after commit.
  */
+export async function readSavedRevision(
+  ctx: FilesRouteCtx,
+  viewer: SavedViewer,
+  id: string,
+  version: number,
+) {
+  const row = await ctx.core.db.withTenant(tenantOf(viewer), async (tx) => {
+    await ownRow(tx, viewer.userId, id);
+    return findSavedRevision(tx, viewer.userId, id, version);
+  });
+  if (!row) throw fileNotFound();
+  if (!ctx.storage) throw saveFailed();
+  if (row.bytes > FILE_LIMITS.textEditMaxBytes) throw textTooLarge();
+  const bytes = await readObject(ctx.storage, row.objectKey, FILE_LIMITS.textEditMaxBytes).catch(() => null);
+  if (!bytes || sha256Hex(bytes) !== row.sha256) throw fileNotFound();
+  return { version, content: bytes.toString("utf8") };
+}
+
+export async function restoreSavedRevision(
+  ctx: FilesRouteCtx,
+  viewer: SavedViewer,
+  id: string,
+  input: SavedRestoreRequest,
+) {
+  const { content } = await readSavedRevision(ctx, viewer, id, input.version);
+  return updateSavedText(
+    ctx,
+    viewer,
+    id,
+    {
+      content,
+      expectedVersion: input.ifVersion,
+      ...(input.acknowledgeSecrets ? { acknowledgeSecrets: true } : {}),
+    },
+    input.version,
+  );
+}
+
 export async function deleteSaved(ctx: FilesRouteCtx, viewer: SavedViewer, id: string): Promise<void> {
   await ctx.core.db.withTenant(tenantOf(viewer), async (tx, afterCommit) => {
     await lockSaved(tx, viewer.userId);
+    const historyKeys = await revisionKeys(tx, viewer.userId, id);
     const [gone] = await tx
       .delete(savedFiles)
       .where(and(eq(savedFiles.id, id), eq(savedFiles.ownerUserId, viewer.userId)))
@@ -754,7 +969,7 @@ export async function deleteSaved(ctx: FilesRouteCtx, viewer: SavedViewer, id: s
       metadata: { savedFileId: id, size: gone.sizeBytes },
     });
     await announce(ctx, tx, viewer.userId, EventTypes.savedFileDeleted, id);
-    afterCommit(() => removeObjects(ctx, [gone.objectKey], id));
+    afterCommit(() => removeObjects(ctx, [gone.objectKey, ...historyKeys], id));
   });
 }
 
@@ -782,12 +997,15 @@ export async function purgeSavedFilesOf(
   ctx: Pick<FilesRouteCtx, "core" | "storage">,
   targetUserId: string,
 ): Promise<SavedPurge> {
+  const history = await tx.execute(
+    sql`select object_key,size_bytes from app.purge_saved_file_revisions_of(${targetUserId}::uuid)`,
+  );
   const res = await tx.execute(
     sql`select id, object_key, size_bytes from app.purge_saved_files_of(${targetUserId}::uuid)`,
   );
   const rows = res.rows as Array<{ id: string; object_key: string; size_bytes: string | number }>;
   const count = rows.length;
-  const bytes = rows.reduce((n, r) => n + Number(r.size_bytes), 0);
+  const bytes = [...rows, ...history.rows].reduce((n, r) => n + Number(r.size_bytes), 0);
   if (count > 0) {
     await ctx.core.audit.record(tx, {
       action: "file.purged",
@@ -796,7 +1014,7 @@ export async function purgeSavedFilesOf(
       metadata: { targetUserId, count, bytes },
     });
   }
-  const keys = rows.map((r) => r.object_key);
+  const keys = [...rows, ...history.rows].map((r) => String(r.object_key));
   return {
     count,
     bytes,
@@ -835,8 +1053,9 @@ export async function fillSavedForTest(
   const contentType = "application/octet-stream";
   await putText(ctx, key, FILL_BYTES, contentType);
   try {
-    return await ctx.core.db.withTenant(tenantOf(viewer), async (tx) => {
+    return await ctx.core.db.withTenant(tenantOf(viewer), async (tx, afterCommit) => {
       await lockSaved(tx, viewer.userId);
+      await makeRoomForHistory(tx, ctx, viewer.userId, savedMaxBytes(ctx), afterCommit, bytes);
       const name = nextFreeName("fill.bin", await namesIn(tx, viewer.userId, ""));
       const [row] = await tx
         .insert(savedFiles)
@@ -861,4 +1080,21 @@ export async function fillSavedForTest(
     await removeObjects(ctx, [key], savedFileId);
     throw err;
   }
+}
+
+/** Only this member's selected copies. Omit object keys and names from the candidate set. */
+export function selectedSaved(
+  tx: Tx,
+  userId: string,
+  allowed: string[] | null,
+  limit: number,
+  offset: number,
+) {
+  return tx
+    .select({ id: savedFiles.id, hash: savedFiles.sha256 })
+    .from(savedFiles)
+    .where(and(eq(savedFiles.ownerUserId, userId), allowed ? inArray(savedFiles.id, allowed) : undefined))
+    .orderBy(desc(savedFiles.updatedAt), savedFiles.id)
+    .limit(limit)
+    .offset(offset);
 }

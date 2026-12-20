@@ -1,5 +1,10 @@
-import { MEMORY_LIMITS } from "@ocw/contracts";
-import { type FileLocator, parseSkillFileRef, type SkillFileLocator } from "./file-refs";
+import { type FileShareAccessRequest, MEMORY_LIMITS, type ViewerKind } from "@ocw/contracts";
+import {
+  type FileLocator,
+  parseSkillFileRef,
+  type SharedFileLocator,
+  type SkillFileLocator,
+} from "./file-refs";
 import { ROOT_FILE_NOTE } from "./memory-edit";
 
 /**
@@ -11,7 +16,7 @@ import { ROOT_FILE_NOTE } from "./memory-edit";
  */
 
 /** How a file is shown (equal to contracts' `ViewerKind`). */
-export type FileViewerKind = "markdown" | "html" | "code" | "text" | "pdf" | "image" | "other";
+export type FileViewerKind = ViewerKind;
 
 /** The personal or team agent a file belongs to, as the viewer knows it. */
 export interface FileAgent {
@@ -23,7 +28,7 @@ export interface FileAgent {
 }
 
 /** Every locator a viewer can show: a Files root's, or a skill file's (07.27 R6, the skill page's own root). */
-export type ViewerLocator = FileLocator | SkillFileLocator;
+export type ViewerLocator = FileLocator | SkillFileLocator | SharedFileLocator;
 
 /** One file as its source (plan 21) describes it to the viewer. */
 export interface FileItem<L extends ViewerLocator = FileLocator> {
@@ -67,7 +72,7 @@ export function isSkillItem(item: FileItem<ViewerLocator>): item is FileItem<Ski
 
 /** A Files root's file (the four roots of 07.25). */
 export function isFilesItem(item: FileItem<ViewerLocator>): item is FileItem {
-  return item.locator.root !== "skill";
+  return item.locator.root !== "skill" && item.locator.root !== "shared";
 }
 
 /** The place a file's actions are asked for. */
@@ -102,11 +107,37 @@ export type FileActionId =
   | "save"
   | "memory"
   | "send"
+  | "share"
   | "copy-path"
   | "review"
   | "rename"
   | "move"
   | "delete";
+
+export type ShareIntent = {
+  target: FileShareAccessRequest;
+  memoryRef?: string;
+  open: (target: FileShareAccessRequest) => void;
+};
+function matchesShareSource(item: FileItem, intent: ShareIntent | null | undefined) {
+  if (!intent?.open || item.deleted || !("ref" in intent.target)) return false;
+  const { root, ref } = item.locator;
+  const target = intent.target.ref;
+  if (target.root !== root) return false;
+  switch (target.root) {
+    case "saved":
+      return target.savedFileId === ref;
+    case "attachment":
+      return target.attachmentId === ref;
+    case "memory":
+      return !item.outsideContent && intent.memoryRef === ref;
+    default:
+      return false;
+  }
+}
+export function dispatchFileShare(item: FileItem, intent: ShareIntent | null | undefined) {
+  if (intent && matchesShareSource(item, intent)) intent.open(intent.target);
+}
 
 export interface FileAction {
   id: FileActionId;
@@ -153,7 +184,7 @@ function isMemoryText(name: string): boolean {
 }
 
 /** Why Ask can't run for this file, or null when it can (§ 9.1, D-41: only the viewer's personal agents, when on). */
-function askRefusal(item: FileItem): FileReasonKey | null {
+export function askRefusal(item: FileItem): FileReasonKey | null {
   if (item.deleted) return "deleted";
   if (!item.agent?.personal) return "askNotOwn";
   if (!item.agent.enabled) return "askOff";
@@ -207,7 +238,11 @@ function sendRefusal(item: FileItem): FileReasonKey | null {
  * are absent (§ 11.2); disabled ones carry their reason (§ 11.3). Download, Open, Open in panel and Open in window are
  * never disabled. Memory offers no person proposals (D-28).
  */
-export function fileActions(viewerItem: FileItem<ViewerLocator>, ctx: FileHostContext): FileAction[] {
+export function fileActions(
+  viewerItem: FileItem<ViewerLocator>,
+  ctx: FileHostContext,
+  sharing?: ShareIntent | null,
+): FileAction[] {
   if (!isFilesItem(viewerItem)) return isSkillItem(viewerItem) ? skillFileActions(viewerItem) : [];
   const item = viewerItem;
   const actions: FileAction[] = [];
@@ -229,6 +264,15 @@ export function fileActions(viewerItem: FileItem<ViewerLocator>, ctx: FileHostCo
   if (root === "attachment" || root === "sandbox") add("save", saveRefusal(item, ctx));
   if (root !== "memory" && ctx.memoryOn) add("memory", memoryRefusal(item));
   add("send", sendRefusal(item));
+  if (sharing !== undefined && root !== "sandbox") {
+    if (matchesShareSource(item, sharing)) add("share");
+    else
+      actions.push({
+        id: "share",
+        enabled: false,
+        reason: "Only eligible files you can share are available.",
+      });
+  }
   if (root === "memory") add("copy-path", deleted);
 
   // change (07.26 D-17: Mark as reviewed first, only on a memory file the server flagged as imported)

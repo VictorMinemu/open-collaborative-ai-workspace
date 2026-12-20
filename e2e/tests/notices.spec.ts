@@ -10,9 +10,9 @@ import {
 import { apiAs, BASE_URL, ensureMember, expectChannelLanding, openAs, SAM } from "../support/actors";
 import { installNotificationRecorder, osNotifications } from "../support/agent-dock";
 import {
+  answeredChat,
   exchange,
   freshNamedAgent,
-  newChat,
   reviewScreen,
   samApi,
   startCell,
@@ -158,9 +158,9 @@ test("tracer: Sam's agent sends him a notice, he reads it in Notices and moves i
 
   const { sam, agent } = await samWithFreshAgent();
   await clearOpenNotices(sam);
-  const chatId = await newChat(sam, agent.id, "Watch the supplier thread for me");
-  const text = `The supplier answered; the contract draft is in your files (${randomUUID().slice(0, 8)}).`;
   const cell = await startCell();
+  const chatId = await answeredChat(cell, sam, agent.id, "Watch the supplier thread for me");
+  const text = `The supplier answered; the contract draft is in your files (${randomUUID().slice(0, 8)}).`;
   let noticeId: string | null;
   try {
     noticeId = await sendNotice(sam, { cell, agentId: agent.id, chatId, text });
@@ -290,8 +290,8 @@ test.describe("Notice journeys", () => {
     test.setTimeout(240_000);
     test.skip(!cellToken(), "OCW_CELL_TOKEN is not configured");
     const { sam, nova } = await samWithNova();
-    const chatId = await newChat(sam, nova.id, "Watch the supplier thread for me");
     const cell = await startCell();
+    const chatId = await answeredChat(cell, sam, nova.id, "Watch the supplier thread for me");
     const { context, page } = await openAs(browser, SAM, info.project.name);
     try {
       const firstId = await sendNotice(sam, {
@@ -425,8 +425,8 @@ test.describe("Notice journeys", () => {
     test.setTimeout(240_000);
     test.skip(!cellToken(), "OCW_CELL_TOKEN is not configured");
     const { sam, nova } = await samWithNova();
-    const chatId = await newChat(sam, nova.id, "Keep an eye on the suppliers");
     const cell = await startCell();
+    const chatId = await answeredChat(cell, sam, nova.id, "Keep an eye on the suppliers");
     const { context, page } = await openAs(browser, SAM, info.project.name);
     try {
       // ---- Turn it on in Notice settings
@@ -594,8 +594,8 @@ test.describe("Notice journeys", () => {
         link: { kind: "account_pool" },
       }),
     ];
-    const chatId = await newChat(sam, nova.id, "Keep the payroll notes for me");
     const cell = await startCell();
+    const chatId = await answeredChat(cell, sam, nova.id, "Keep the payroll notes for me");
     const samSide = await openAs(browser, SAM, info.project.name);
     const anaSide = await openAs(browser, ANA, info.project.name);
     try {
@@ -906,18 +906,33 @@ test.describe("Notices review screens", () => {
     test.setTimeout(180_000);
     const { sam, samId, orgId, nova } = await samWithNova();
     await seedOpenTab(sam, orgId, samId, nova);
-    const summary = await seedNotice(orgId, samId, {
-      kind: "digest.daily",
-      title: "Daily summary: 7 notices",
-      body: [
-        "• Note from Nova",
-        "• «Weekly sales report» failed",
-        "• Nova finished «Supplier review»",
-        "• Note from Nova",
-        "• Nova opened «Q1 launch plan»",
-        "and 2 more",
-      ].join("\n"),
+    // A digest is projected from the audience's original quiet notices. A stored
+    // summary body alone cannot authorize an old automation title.
+    const prefs = await sam.put("/api/v1/me/notice-preferences", {
+      data: { digestEnabled: true, digestTime: "23:59" },
     });
+    expect(prefs.ok()).toBe(true);
+    for (const entry of [
+      { kind: "agent.notice", title: "Delivery received" },
+      { kind: "agent.notice", title: "Checklist updated" },
+      { kind: "system.agent_chat_opened", title: "Nova opened «Q1 launch plan»" },
+      { kind: "agent.notice", title: "Note from Nova" },
+      { kind: "task.finished", title: "Nova finished «Supplier review»" },
+      { kind: "automation.run_failed", title: "«Weekly sales report» failed" },
+      { kind: "agent.notice", title: "Note from Nova" },
+    ] as const) {
+      await seedNotice(orgId, samId, { ...entry, agentId: nova.id });
+    }
+    const composed = await sam.post("/api/v1/test/notices/digest-now");
+    expect(composed.status()).toBe(200);
+    const { noticeId: summary } = (await composed.json()) as { noticeId: string | null };
+    if (!summary) throw new Error("The seven quiet notices need a daily summary");
+    const notices = await noticesOf(sam);
+    expect(notices.filter((n) => n.silent)).toHaveLength(7);
+    const digest = notices.find((n) => n.id === summary);
+    expect(digest?.title).toBe("Daily summary: 7 notices");
+    expect(digest?.body).toContain("An automated check needs attention.");
+    expect(digest?.body).not.toContain("Weekly sales report");
     const { context, page } = await openAs(browser, SAM, info.project.name);
     try {
       await gotoNotices(page);
@@ -930,6 +945,9 @@ test.describe("Notices review screens", () => {
       await more.click();
       await expect(row.getByRole("button", { name: "Show less" })).toBeVisible();
       await expect(row.getByTestId("notice-body")).toContainText("and 2 more");
+      await expect(row).toContainText("Nova finished «Supplier review»");
+      await expect(row).toContainText("An automated check needs attention.");
+      await expect(row).not.toContainText("Weekly sales report");
       await reviewScreen(page, "0724-notices-summary");
     } finally {
       await closeAll(context);

@@ -1,0 +1,8 @@
+ALTER TABLE "app"."work_zone_policies" ADD COLUMN "artifact_storage_mode" text DEFAULT 'disabled' NOT NULL;--> statement-breakpoint
+ALTER TABLE "app"."work_zone_policies" ADD COLUMN "artifact_retention_days" smallint DEFAULT 30 NOT NULL;--> statement-breakpoint
+ALTER TABLE "app"."work_zone_policies" ADD COLUMN "artifact_policy_revision" integer DEFAULT 1 NOT NULL;--> statement-breakpoint
+ALTER TABLE "app"."work_zone_policies" ADD COLUMN "artifact_disabled_revision" integer DEFAULT 0 NOT NULL;--> statement-breakpoint
+ALTER TABLE "app"."work_zone_policies" ADD CONSTRAINT "work_zone_policies_artifact_mode_ck" CHECK ("artifact_storage_mode" in ('disabled','enabled','encrypted_only'));--> statement-breakpoint
+ALTER TABLE "app"."work_zone_policies" ADD CONSTRAINT "work_zone_policies_artifact_retention_ck" CHECK ("artifact_retention_days" between 1 and 3650);--> statement-breakpoint
+ALTER TABLE "app"."work_zone_policies" ADD CONSTRAINT "work_zone_policies_artifact_revision_ck" CHECK ("artifact_policy_revision" > 0 and "artifact_disabled_revision" between 0 and "artifact_policy_revision");--> statement-breakpoint
+ALTER TABLE "app"."secrets" DROP CONSTRAINT "secrets_kind_check", ADD CONSTRAINT "secrets_kind_check" CHECK ("kind" in ('provider_api_key','mcp_credential','user_model_credential','connector_credential','vault_item','browser_session','webhook_secret','pool_token','approval_push','messaging_credential','messaging_address','signin_profile','native_push','session_artifact_key'));

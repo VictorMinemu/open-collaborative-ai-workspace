@@ -118,8 +118,11 @@ test("the owner renames in place, picks an emoji with the keyboard, pins, and ar
       "Rename",
       "Change emoji",
       "Mark as unread",
+      "Invite a colleague",
+      "Hand off to a team bot",
       "Archive",
       "Agent settings",
+      "Export conversation",
     ]);
     await page.getByTestId("agent-chat-pin").click();
     await expect(row).toHaveAttribute("data-pinned", "true");
@@ -183,6 +186,7 @@ test("on a phone the picker is a bottom sheet with 44 px options, and a tap pick
     await expect(menu).toBeVisible();
     await expect(menu.getByRole("heading", { name: "First chat" })).toBeVisible();
     await expect(page.getByTestId("agent-chat-archive")).toBeVisible();
+    await expect(page.getByTestId("agent-chat-export")).toHaveText("Export conversation");
   } finally {
     await sam.context.close();
   }

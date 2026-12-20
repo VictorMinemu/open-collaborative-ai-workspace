@@ -4,7 +4,7 @@ import type { WorkSession } from "@ocw/contracts";
 import { Compass, Laptop, Plus, Search, Users, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SectionSidebar, sectionItemClass } from "@/components/shell/section-sidebar";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -48,7 +48,7 @@ export function useNow(isFast: (now: number) => boolean): number {
  * mobile drawer (`SectionSidebar`). It reads the two list requests only (`/work-sessions`, `/work-projects`) and
  * groups what they returned (PD-07): it never decides who can see what.
  */
-export function WorkZoneSidebar() {
+export function WorkZoneSidebar({ historyAction }: { historyAction?: ReactNode }) {
   const sessions = useWorkSessions();
   const projects = useWorkProjects();
   useWorkProjectsLive();
@@ -131,18 +131,21 @@ export function WorkZoneSidebar() {
     <SectionSidebar
       title="Work Zone"
       actions={
-        <Tooltip content="New session">
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-label="New session"
-            data-testid="sidebar-new-session"
-            onClick={() => openNewSession()}
-            className="max-md:size-11"
-          >
-            <Plus />
-          </Button>
-        </Tooltip>
+        <>
+          {historyAction}
+          <Tooltip content="New session">
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label="New session"
+              data-testid="sidebar-new-session"
+              onClick={() => openNewSession()}
+              className="max-md:size-11"
+            >
+              <Plus />
+            </Button>
+          </Tooltip>
+        </>
       }
     >
       <nav

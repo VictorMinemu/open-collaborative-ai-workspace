@@ -3,6 +3,7 @@ import {
   type AuthzDenial,
   CELL_PERMISSIONS,
   DEVICE_PERMISSIONS,
+  WORK_SESSION_GRAINS as G,
   isUnderFolder,
   LEAD_PERMISSIONS,
   NON_DELEGABLE_PERMISSIONS,
@@ -15,6 +16,8 @@ import {
   ROLE_SURFACES,
   type RuleEffect,
   type RuleSubjectKind,
+  WORK_SESSION_EXPLICIT_GRAINS,
+  type WorkSessionTemplate,
 } from "@ocw/contracts";
 import { MISSING_REASON, precondition, RELATION_PERMISSIONS, unmetPrerequisite } from "./policy";
 
@@ -56,7 +59,8 @@ export type Relation =
    * Team projects (Phase 07.22, D-15): the principal created the project and still holds a direct membership (lead or
    * member); decided by the builders from the row (`unitResource`, `workProjectResource`), never derived here.
    */
-  | "project_creator";
+  | "project_creator"
+  | "folder_grantee";
 export type ResourceState =
   | "private"
   | "archived"
@@ -84,7 +88,10 @@ export type ResourceState =
    * Work Zone sessions (Phase 07.9, D-12): its creator no longer has access to the session's team project; they keep
    * reading and archiving it, nothing else (unless another relation or the admin rule holds).
    */
-  | "creator_left";
+  | "creator_left"
+  /** The current tenant has no session for this reference, even for an administrator. */
+  | "session_missing"
+  | "mcp_blocked";
 export type ResourceType =
   | "organization"
   | "unit"
@@ -103,7 +110,8 @@ export type ResourceType =
   /** A bot's open browser page (Phase 07.8-16): who may watch it live and who may take control. */
   | "browser_context"
   /** A team project (Phase 07.9, D-01): an org unit of kind `project`; `unitPath` ends with it. */
-  | "work_project";
+  | "work_project"
+  | "local_folder";
 
 export interface PrincipalFacts {
   kind: "user" | "agent" | "cell" | "device";
@@ -118,12 +126,32 @@ export interface PrincipalFacts {
   leadOfUnitIds: ReadonlySet<string>;
 }
 
+/** A fresh file decision for one actor, supplied by the owner of the file access policy. */
+export interface WorkSessionFileFacts {
+  sessionId: string;
+  fileId: string;
+  principalKind: "user" | "agent";
+  principalId: string;
+  activeMember: boolean;
+  access: "owner" | "share" | null;
+  /** ID of the live exact allow for this file, independent of its audience. */
+  downloadRuleId: string | null;
+}
+
 export interface ResourceFacts {
   type: ResourceType;
   /** Ancestor units of the resource (root→self); [] = the organization root. */
   unitPath: readonly string[];
   relations: ReadonlySet<Relation>;
   state: ReadonlySet<ResourceState>;
+  /** Work sessions only. Assigned by the server, independently of the viewer relation. */
+  sessionTemplate?: WorkSessionTemplate;
+  /** Original review ceiling, independent of mutable participant assignments. */
+  sessionSourcePermissions?: ReadonlySet<string>;
+  /** Independent target and source facts prevent a grant for one file from authorizing another. */
+  sessionId?: string;
+  fileId?: string;
+  sessionFile?: WorkSessionFileFacts;
   /** Tool layer input (e.g. the Work Zone tool of an approval). */
   tool?: string;
   /** Invitations: the role being granted (role ceiling). */
@@ -207,6 +235,14 @@ function relationGrants(p: PrincipalFacts, r: ResourceFacts, base: readonly Perm
         if (!p.orgRole) continue;
         if (relation === "project_creator" || ROLE_SURFACES[p.orgRole].includes(PERMISSION_SURFACE[perm]))
           out.push(perm);
+      } else if (
+        p.kind === "agent" &&
+        r.type === "local_folder" &&
+        relation === "folder_grantee" &&
+        perm === "local_folder.use"
+      ) {
+        // Only an explicit grant for this bot and this human can confer this relation.
+        out.push(perm);
       } else if (base.includes(perm)) {
         out.push(perm);
       }
@@ -283,8 +319,74 @@ function denyOf(rule: RuleFact, depth: number): ApplicableDeny {
   return { rule, rank: 1 + depth, denial: { layer: "unit", ...base, ...unit } };
 }
 
+const EXACT_SESSION_ACTIONS: ReadonlySet<Permission> = new Set(WORK_SESSION_EXPLICIT_GRAINS);
+
+function namedSessionGrant(
+  rule: RuleFact,
+  permission: Permission,
+  p: PrincipalFacts,
+  r: ResourceFacts,
+): boolean {
+  // A rule on one of the principal's other units cannot expand access on this project.
+  return (
+    r.type === "work_session" &&
+    rule.permission === permission &&
+    rule.subjectKind === p.kind &&
+    rule.subjectId === p.id &&
+    rule.pathPrefix === null &&
+    (rule.scopeUnitId === null || r.unitPath.includes(rule.scopeUnitId))
+  );
+}
+
+function eligibleSessionGrant(
+  rule: RuleFact,
+  permission: Permission,
+  p: PrincipalFacts,
+  r: ResourceFacts,
+  human?: OnBehalfOf,
+): boolean {
+  if (!namedSessionGrant(rule, permission, p, r)) return false;
+  if (permission !== G.FILES_DOWNLOAD) return true;
+  if (!rule.id || rule.id !== r.sessionFile?.downloadRuleId) return false;
+  return !human || human.resource.fileId === r.fileId;
+}
+
 const DELEGABLE = new Set(Permission.options.filter((perm) => !NON_DELEGABLE_PERMISSIONS.includes(perm)));
 const ORG_SCOPE_ONLY: ReadonlySet<Permission> = new Set(ORG_SCOPE_ONLY_ALLOWS);
+
+function applicableDepth(rule: RuleFact, p: PrincipalFacts, r: ResourceFacts) {
+  return subjectMatches(rule, p) && toolMatches(rule, r) && pathMatches(rule, r)
+    ? scopeDepth(rule, p, r)
+    : null;
+}
+
+/** Freeze each eligible participant's maximum at human launch review, before any file exists.
+ * This never supplies file facts or authorizes a download. The file authority
+ * must still resolve an independent live grant for each exact publication. */
+export function reviewLaunchDownload(p: PrincipalFacts, r: ResourceFacts, rules: readonly RuleFact[]) {
+  if (
+    p.kind !== "user" ||
+    !p.orgRole ||
+    !r.sessionId ||
+    r.fileId ||
+    r.sessionFile ||
+    (r.sessionTemplate === "owner"
+      ? !r.relations.has("creator")
+      : r.sessionTemplate !== "collaborator" ||
+        !(r.relations.has("viewer") || r.relations.has("device_owner"))) ||
+    (r.sessionSourcePermissions && !r.sessionSourcePermissions.has(G.FILES_DOWNLOAD)) ||
+    !decide(p, r, rules, G.FILES_VIEW).allowed
+  )
+    return false;
+  let named = false;
+  for (const rule of rules) {
+    if (!permissionMatches(rule.permission, G.FILES_DOWNLOAD) || applicableDepth(rule, p, r) === null)
+      continue;
+    if (rule.effect === "deny") return false;
+    if (rule.id && namedSessionGrant(rule, G.FILES_DOWNLOAD, p, r)) named = true;
+  }
+  return named;
+}
 
 /**
  * The PRD intersection Org ∩ Department ∩ Team ∩ Project ∩ User ∩ Agent ∩ Tool ∩ Device:
@@ -314,19 +416,41 @@ export function resolveEffectivePermissions(
 
   const denies: ApplicableDeny[] = [];
   for (const rule of rules) {
-    if (!subjectMatches(rule, p) || !toolMatches(rule, r) || !pathMatches(rule, r)) continue;
-    const depth = scopeDepth(rule, p, r);
+    const depth = applicableDepth(rule, p, r);
     if (depth === null) continue;
     if (rule.effect === "deny") {
       denies.push(denyOf(rule, depth));
     } else {
       for (const perm of DELEGABLE) {
         if (!permissionMatches(rule.permission, perm)) continue;
+        // Old patterns and organization roles cannot confer any of the new session actions.
+        if (EXACT_SESSION_ACTIONS.has(perm) && !eligibleSessionGrant(rule, perm, p, r, onBehalfOf)) continue;
+        // Delegated actions require a named subject and an explicit rule for this exact scope.
+        // Membership in an unrelated resource's unit must never enlarge the mandate.
+        if (
+          perm.startsWith("bot.delegate_") &&
+          (rule.permission !== perm ||
+            rule.subjectKind !== p.kind ||
+            rule.subjectId !== p.id ||
+            rule.scopeUnitId !== (r.unitPath.at(-1) ?? null) ||
+            rule.tool !== null ||
+            rule.pathPrefix !== null)
+        )
+          continue;
         // 07.19 WR-09: an organization-wide grain (the HR lens) is never granted by a unit-scoped allow.
         if (rule.scopeUnitId !== null && ORG_SCOPE_ONLY.has(perm)) continue;
+        // Private inbox rights are explicit human grants. Wildcard denials still apply.
+        if (perm.startsWith("messaging.") && (p.kind !== "user" || rule.permission !== perm)) continue;
         grants.add(perm);
       }
     }
+  }
+  // A mini app is an organization resource. Agent turns require a current human in the service.
+  if (r.type !== "organization" || (p.kind !== "user" && p.kind !== "agent")) {
+    grants.delete("mini_app.use");
+    grants.delete("mini_app.draft");
+    grants.delete("mini_app.publish");
+    grants.delete("mini_app.share");
   }
   // Deterministic explanation: upper layers first, then rule id (input order never matters).
   denies.sort((a, b) => a.rank - b.rank || (a.rule.id < b.rule.id ? -1 : a.rule.id > b.rule.id ? 1 : 0));
@@ -341,25 +465,41 @@ export function resolveEffectivePermissions(
     if (hit) denied.set(perm, { permission: perm, ...hit.denial });
   }
 
-  let permissions = new Set([...grants].filter((perm) => !denied.has(perm)));
-  // Grains that need another grain on the same resource (policy.ts PREREQUISITES), judged on the final set.
-  for (const perm of [...permissions]) {
-    const unmet = unmetPrerequisite(perm, r, permissions);
-    if (unmet) {
-      permissions.delete(perm);
-      denied.set(perm, { permission: perm, ...unmet });
-    }
-  }
-
+  const permissions = new Set([...grants].filter((perm) => !denied.has(perm)));
   if (onBehalfOf) {
     // Confused-deputy rule: an agent acting for a human never exceeds the human.
     const human = resolveEffectivePermissions(onBehalfOf.principal, onBehalfOf.resource, rules);
-    const kept = new Set<Permission>();
+    // A decision for a different session or tool cannot satisfy this action's human check.
+    const differentSessionTarget =
+      r.type === "work_session" &&
+      (onBehalfOf.principal.kind !== "user" ||
+        onBehalfOf.resource.type !== "work_session" ||
+        onBehalfOf.resource.sessionId !== r.sessionId ||
+        onBehalfOf.resource.tool !== r.tool);
     for (const perm of permissions) {
-      if (human.permissions.has(perm)) kept.add(perm);
-      else denied.set(perm, explain(human, perm));
+      if (differentSessionTarget && perm.startsWith("work_session.")) {
+        permissions.delete(perm);
+        denied.set(perm, { permission: perm, layer: "resource", reason: "session_target_mismatch" });
+        continue;
+      }
+      if (human.permissions.has(perm)) continue;
+      permissions.delete(perm);
+      denied.set(perm, explain(human, perm));
     }
-    permissions = kept;
+  }
+
+  // Evaluate each round against the same snapshot. A lost parent can remove its own children
+  // on the next round, independently of the order of the allow rules. This only removes rights.
+  while (true) {
+    const removed: Permission[] = [];
+    for (const perm of permissions) {
+      const unmet = unmetPrerequisite(perm, r, permissions);
+      if (!unmet) continue;
+      removed.push(perm);
+      denied.set(perm, { permission: perm, ...unmet });
+    }
+    if (removed.length === 0) break;
+    for (const perm of removed) permissions.delete(perm);
   }
   return { permissions, denied };
 }

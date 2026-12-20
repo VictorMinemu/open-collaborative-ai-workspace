@@ -1,11 +1,12 @@
 "use client";
-
+import type { ApprovalScope } from "@ocw/contracts";
 import {
   type AgentCard,
   APPROVAL_NOTE_MAX,
   type ApprovalDetail,
   type ApprovalSummary,
   type InboxItem,
+  MINI_APP_APPROVAL_KINDS,
 } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -21,9 +22,15 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { type Ref, type RefObject, useId, useRef, useState } from "react";
+import { type ReactNode, type Ref, type RefObject, useId, useRef, useState } from "react";
 import { toast } from "sonner";
-import { runsWithText } from "@/components/approvals/approval-review";
+import {
+  ApprovalDuration,
+  ApprovalPrediction,
+  approvalReceipt,
+  scopeRequest,
+} from "@/components/approvals/approval-duration";
+import { PrivateQuorumReview, runsWithText } from "@/components/approvals/approval-review";
 import { ArgumentsView } from "@/components/approvals/arguments-view";
 import { shortToolName } from "@/components/approvals/tool-call-view";
 import {
@@ -34,6 +41,7 @@ import {
   startBlockedText,
 } from "@/components/approvals/work-zone-proposal-view";
 import { automationFailedText } from "@/components/chat/agent-card";
+import { useFolderReview } from "@/components/local-folders/folder-write-review";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Dialog,
@@ -88,6 +96,8 @@ const KIND_LABELS: Readonly<Record<string, KindLabels>> = {
     review: { label: "Review changes", href: (id) => `/memory/proposals/${encodeURIComponent(id)}` },
   },
   "automation.create": { approve: "Create automation", deny: "Discard", icon: Check, review: null },
+  "work_project.create": { approve: "Create", deny: "Cancel", icon: Check, review: null },
+  "work_project.update": { approve: "Give access", deny: "Cancel", icon: Check, review: null },
   "work_zone.start": {
     approve: "Start session",
     deny: "Dismiss",
@@ -98,6 +108,8 @@ const KIND_LABELS: Readonly<Record<string, KindLabels>> = {
 
 /** The kind's labels, or null for a kind this page cannot decide in place (it then only opens, fail closed). */
 export function decisionLabelsOf(kind: string): KindLabels | null {
+  // Opening the full review binds one decision to the inspected change and live quorum.
+  if (MINI_APP_APPROVAL_KINDS.some((k) => k === kind)) return null;
   return KIND_LABELS[kind] ?? null;
 }
 
@@ -126,7 +138,12 @@ export interface DialogCopy {
 }
 
 /** The kinds whose confirmation needs the request's detail before Approve can be pressed (values, device, project). */
-const NEEDS_DETAIL: ReadonlySet<string> = new Set(["tool.call", "work_zone.start"]);
+const NEEDS_DETAIL: ReadonlySet<string> = new Set([
+  "tool.call",
+  "work_zone.start",
+  "work_project.create",
+  "work_project.update",
+]);
 
 const fieldOf = (fields: readonly { label: string; value: string }[], label: string) =>
   fields.find((f) => f.label === label)?.value ?? null;
@@ -165,6 +182,26 @@ export function confirmCopyOf({
   const view = detail?.view ?? null;
   const title = approval.headline?.title ?? "Approval request";
   switch (approval.kind) {
+    case "work_project.create":
+    case "work_project.update": {
+      const confirm =
+        approval.kind === "work_project.create"
+          ? "Create"
+          : title.startsWith("Add ")
+            ? "Add folder"
+            : "Give access";
+      const summary =
+        view?.type === "fields" ? view.fields.map((f) => f.label + " · " + f.value).join(" / ") : "";
+      return {
+        approved: { title: title + "?", body: summary, confirm, note: false },
+        denied: {
+          title: "Cancel this proposal?",
+          body: "Nothing will change.",
+          confirm: "Cancel proposal",
+          note: false,
+        },
+      };
+    }
     case "tool.call": {
       const tool = view?.type === "tool_call" ? view : null;
       const bot = tool?.agent.displayName ?? agent;
@@ -177,10 +214,12 @@ export function confirmCopyOf({
           title: "Approve this action?",
           body: !tool
             ? ""
-            : browser
-              ? `${bot} does it once, while the page is open${browser.signedIn ? `, signed in to ${browser.host} as you` : ""}.`
-              : `${bot} can run ${shortToolName(tool.tool)} once, with exactly these values, within 15 minutes. ${runsWithText(tool, meId)}`,
-          confirm: "Approve",
+            : tool.folder
+              ? `${bot} may make only the reviewed change to ${tool.folder.call.path}.`
+              : browser
+                ? `${bot} does it once, while the page is open${browser.signedIn ? `, signed in to ${browser.host} as you` : ""}.`
+                : `${bot} can run ${shortToolName(tool.tool)} once, with exactly these values, within 15 minutes. ${runsWithText(tool, meId)}`,
+          confirm: tool?.folder ? "Approve once" : "Approve",
           note: true,
         },
         denied: {
@@ -274,6 +313,13 @@ function decidedToast(
   const view = detail?.view ?? null;
   const title = approval.headline?.title ?? "Approval request";
   switch (approval.kind) {
+    case "work_project.create":
+    case "work_project.update":
+      if (outcome === "denied") toast("Proposal cancelled.");
+      else if (status === "failed") toast.error("Couldn’t apply the project change.");
+      else
+        toast.success(approval.kind === "work_project.create" ? "Creating the project…" : "Project updated.");
+      return;
     case "tool.call":
       if (outcome === "approved") toast.success(`Approved. ${agent} runs it once.`);
       else toast(`Denied. ${agent} won't run it.`);
@@ -304,10 +350,15 @@ function decidedToast(
   }
 }
 
-const ACTION = "max-lg:h-11";
+const ACTION =
+  "h-auto min-w-0 whitespace-normal py-2 [overflow-wrap:anywhere] max-lg:min-h-11 max-lg:min-w-11";
 
 /** Open → the 07.5 review (or a profile's card): the only action of a kind that needs more than a yes or a no (D-03). */
-function OpenLink({ href }: { href: string }) {
+export function quorumAction(progress: ApprovalSummary["quorum"]) {
+  if (!progress?.canDecide || progress.state !== "pending") return null;
+  return progress.requesterConfirmation?.canConfirm ? "Review and confirm" : "Review and vote";
+}
+function OpenLink({ href, label = "Open" }: { href: string; label?: string }) {
   return (
     <Link
       href={href}
@@ -315,7 +366,7 @@ function OpenLink({ href }: { href: string }) {
       className={cn(buttonVariants({ variant: "outline", size: "sm" }), ACTION, "ml-auto max-md:w-full")}
     >
       <ArrowUpRight />
-      Open
+      {label}
     </Link>
   );
 }
@@ -521,8 +572,10 @@ export type DetailGate =
   | { state: "ready" };
 
 export interface DecisionConfirmViewProps {
+  folderReview?: ReactNode;
   outcome: "approved" | "denied";
   copy: DialogCopy;
+  duration?: import("react").ReactNode;
   /** "Values {Agent} will send". */
   agent: string;
   approveIcon: LucideIcon;
@@ -552,8 +605,10 @@ const NOTE_COUNTED = 200;
  * a skeleton while they load, Open to the review when they cannot be loaded or the request changed since.
  */
 export function DecisionConfirmView({
+  folderReview,
   outcome,
   copy,
+  duration,
   agent,
   approveIcon: ApproveIcon,
   gate,
@@ -605,6 +660,7 @@ export function DecisionConfirmView({
           {open}
         </div>
       ) : null}
+      {folderReview}
       {values ? (
         <div
           role="region"
@@ -618,6 +674,7 @@ export function DecisionConfirmView({
       {blocked && gate?.state === "ready" ? (
         <p className="text-[13px] text-muted-foreground">{block}</p>
       ) : null}
+      {approving && !waiting ? duration : null}
       {copy.note ? (
         <div className="grid gap-2">
           <Label htmlFor={noteId}>Note (optional)</Label>
@@ -644,7 +701,7 @@ export function DecisionConfirmView({
           ) : null}
         </div>
       ) : null}
-      <DialogFooter>
+      <DialogFooter className="max-sm:flex-col sm:flex-wrap pb-[env(safe-area-inset-bottom)]">
         <Button ref={cancelRef} variant="outline" className={ACTION} disabled={busy} onClick={onCancel}>
           Cancel
         </Button>
@@ -690,6 +747,8 @@ export function ApprovalItemDecision({
   onReview?: ((item: InboxApprovalItem) => void) | undefined;
 }) {
   // 07.26-32 (D-61, C2): a profile is decided on its card, a connector proposal in its review sheet; never inline.
+  // The exact change is available only on the separately authorized review.
+  if (item.approval.kind === "agent.delegate_change") return <OpenLink href={openHrefOf(item.approval.id)} />;
   if (item.approval.kind === "connector.add" && onReview) {
     return <ReviewButton onReview={() => onReview(item)} />;
   }
@@ -697,7 +756,21 @@ export function ApprovalItemDecision({
   if (item.approval.kind === "skill.publish" && onReview) {
     return <ReviewButton gavel onReview={() => onReview(item)} />;
   }
-  const labels = decisionLabelsOf(item.approval.kind);
+  if (item.approval.quorum) {
+    const label = quorumAction(item.approval.quorum);
+    return label && item.approval.kind === "tool.call" ? (
+      <PrivateQuorumReview pointer={item.approval} label={label} onActive={onActive} />
+    ) : (
+      <OpenLink href={itemOpenHref(item)} label={label ?? "Open"} />
+    );
+  }
+  let labels = decisionLabelsOf(item.approval.kind);
+  if (
+    labels &&
+    item.approval.kind === "work_project.update" &&
+    item.approval.headline?.title.startsWith("Add ")
+  )
+    labels = { ...labels, approve: "Add folder" };
   if (item.decision === "open" || !labels) return <OpenLink href={itemOpenHref(item)} />;
   const props = { item, labels, desktop, onOutcome, onActive };
   if (item.approval.kind === "work_zone.start") return <WorkZoneDecision {...props} />;
@@ -763,6 +836,7 @@ function InlineDecision({
   // The button that opened the confirmation: it spins while the decision is in flight.
   const [pressed, setPressed] = useState<"approved" | "denied" | null>(null);
   const [busy, setBusy] = useState(false);
+  const [scope, setScope] = useState<ApprovalScope>("once");
   const approval = item.approval;
   const eager = approval.kind === "work_zone.start";
   // The detail is read once a confirmation first opens, and kept (Work Zone: at once, for its Start block).
@@ -786,8 +860,15 @@ function InlineDecision({
     else gate = { state: "ready" };
   }
   const toolView = detail.data?.view.type === "tool_call" ? detail.data.view : null;
+  if (gate?.state === "ready" && approval.kind === "tool.call" && !toolView) gate = { state: "changed" };
+  const folder = useFolderReview(
+    detail.data,
+    toolView,
+    meId,
+    asking === "approved" && gate?.state === "ready",
+  );
   const values =
-    gate?.state === "ready" && toolView
+    !folder.required && gate?.state === "ready" && toolView
       ? { json: toolView.argumentsJson, bytes: toolView.argumentsBytes }
       : null;
 
@@ -799,6 +880,7 @@ function InlineDecision({
     reportedRef.current = false;
     onActive?.(true);
     setNote("");
+    setScope("once");
     setPressed(outcome);
     setAsking(outcome);
   };
@@ -818,7 +900,7 @@ function InlineDecision({
   };
 
   const confirm = async () => {
-    if (!asking) return;
+    if (!asking || (asking === "approved" && (folder.blocked || (gate && gate.state !== "ready")))) return;
     const outcome = asking;
     const target = inboxDecisionTarget(item);
     const sent = copy[outcome].note ? note.trim() || undefined : undefined;
@@ -830,6 +912,7 @@ function InlineDecision({
         const decided: AgentCard = await decideCard(qc, target.messageId, {
           outcome,
           actionHash: approval.actionHash,
+          ...scopeRequest(outcome, scope),
           note: sent,
         });
         status = decided.approval?.status;
@@ -839,13 +922,16 @@ function InlineDecision({
           id: approval.id,
           outcome,
           actionHash: approval.actionHash,
+          ...scopeRequest(outcome, scope),
           ...(sent ? { note: sent } : {}),
         });
         status = decided.status;
         resultCode = decided.resultCode;
       }
       resultRef.current = "decided";
-      decidedToast(ctx, outcome, status, resultCode);
+      if (scope !== "once" && outcome === "approved" && status !== "failed")
+        toast.success(approvalReceipt(scope));
+      else decidedToast(ctx, outcome, status, resultCode);
     } catch (err) {
       const failure = itemOutcomeOf(err);
       if (failure === "offline") toast.error(OFFLINE_TEXT);
@@ -896,18 +982,39 @@ function InlineDecision({
         >
           <DecisionConfirmView
             outcome={shown}
-            copy={copy[shown]}
+            copy={
+              scope !== "once" && toolView && shown === "approved"
+                ? {
+                    ...copy[shown],
+                    body: `${agent} can repeat ${shortToolName(toolView.tool)} with exactly these values. ${runsWithText(toolView, meId)}`,
+                  }
+                : copy[shown]
+            }
+            duration={
+              toolView && gate?.state === "ready" ? (
+                <>
+                  <ApprovalPrediction shadow={detail.data?.shadow} />
+                  <ApprovalDuration
+                    busy={busy}
+                    scopes={detail.data?.reusableScopes}
+                    value={scope}
+                    onChange={setScope}
+                  />
+                </>
+              ) : null
+            }
             agent={agent}
             approveIcon={labels.icon}
             gate={gate}
             values={values}
+            folderReview={shown === "approved" && gate?.state === "ready" ? folder.content : null}
             failedText={
               approval.kind === "tool.call"
                 ? "Couldn't load the values. Open it to review."
                 : "Couldn't load the proposal. Open it to review."
             }
             openHref={openHrefOf(approval.id)}
-            block={block}
+            block={folder.blocked && shown === "approved" ? "Review the file before approving." : block}
             note={note}
             onNote={setNote}
             noteId={noteId}

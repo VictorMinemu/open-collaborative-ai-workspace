@@ -130,11 +130,13 @@ import {
 } from "./once-fields";
 import { RunHistory } from "./run-history";
 import type { ScheduleErrors } from "./schedule-builder";
+import { ScheduledTools } from "./scheduled-tool-options";
 import { EMPTY_TARGET, type TargetErrors, TargetPicker, type TargetValue } from "./target-picker";
 import { TriggerStep } from "./trigger-step";
 import type { WhenKindValue } from "./when-kind";
 
 interface Values {
+  preapprovedTools?: string[];
   name: string;
   agentId: string;
   instructions: string;
@@ -581,6 +583,7 @@ export function boardDateLineOf(i: { personal: boolean; action: AutomationAction
 
 /** What `createRequestOf` builds a create body from: the validated trigger, target and limits, and the form's words. */
 export interface CreateRequestInput {
+  preapprovedTools?: string[] | undefined;
   name: string;
   agentId: string;
   instructions: string;
@@ -638,6 +641,9 @@ export function createRequestOf(i: CreateRequestInput): CreateAutomationRequest 
       ? { inbound: inboundOf(i.inbound ?? EMPTY_INBOUND, i.target.kind) }
       : {}),
     ...fromApproval,
+    ...(!i.fromApprovalId && i.trigger.kind === "schedule" && i.preapprovedTools?.length
+      ? { preapprovedTools: i.preapprovedTools }
+      : {}),
     ...(i.fanOut ? { fanOut: i.fanOut } : {}),
     ...(i.escalation ? { escalation: i.escalation } : {}),
   };
@@ -875,7 +881,12 @@ export function AutomationEditorSheet({
   const dirty = !same(values, initial);
 
   function set(patch: Partial<Values>) {
-    setValues((v) => ({ ...v, ...patch }));
+    setValues((v) => {
+      const next = { ...v, ...patch };
+      if (next.agentId !== v.agentId || next.action !== v.action || next.triggerKind !== v.triggerKind)
+        delete next.preapprovedTools;
+      return next;
+    });
     setErrors({});
     setFormError(null);
   }
@@ -1083,6 +1094,7 @@ export function AutomationEditorSheet({
           maxRunsPerDay: ok.runs,
           inbound: values.inbound,
           fromApprovalId: draftId && draftView ? draftId : null,
+          preapprovedTools: values.preapprovedTools,
           fanOut: ok.fanOut,
           escalation: ok.escalation,
           personal: !!bot?.personal,
@@ -1120,6 +1132,8 @@ export function AutomationEditorSheet({
       const body: UpdateAutomationRequest = {
         expectedVersion: baseVersion ?? automation.version,
       };
+      if (agentTurn && ok.trigger.kind === "schedule" && values.preapprovedTools !== undefined)
+        body.preapprovedTools = values.preapprovedTools;
       if (name !== initial.name.trim()) body.name = name;
       if (values.agentId !== initial.agentId) body.agentId = values.agentId;
       if (reminder) {
@@ -1645,6 +1659,15 @@ export function AutomationEditorSheet({
                   </SheetSection>
                 ) : null}
 
+                {!readonly && !draftId && agentTurn && values.triggerKind === "schedule" && values.agentId ? (
+                  <ScheduledTools
+                    key={values.agentId}
+                    agentId={values.agentId}
+                    previous={automation?.preapprovedTools}
+                    selected={values.preapprovedTools}
+                    onChange={(preapprovedTools) => set({ preapprovedTools })}
+                  />
+                ) : null}
                 {has("fan_out") && (values.target.kind === "channel" || values.target.kind === "board") ? (
                   <SheetSection title="For each new item">
                     <FanOutSection

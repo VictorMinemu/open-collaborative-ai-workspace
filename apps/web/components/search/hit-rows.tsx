@@ -1,4 +1,10 @@
-import { type CardHit, type FileHit, type MemoryHit, splitSnippet } from "@ocw/contracts";
+import {
+  type CardHit,
+  type FileHit,
+  type MemoryHit,
+  type SharedSearchHit,
+  splitSnippet,
+} from "@ocw/contracts";
 import { Brain, type LucideIcon, SquareKanban } from "lucide-react";
 import Link from "next/link";
 import type { HTMLAttributes, ReactNode } from "react";
@@ -119,6 +125,23 @@ export function FileHitRow({ hit, ...view }: Presentation & { hit: FileHit }) {
       title={hit.name}
       titleNode={middleEllipsis(hit.name)}
       meta={[where, hit.type, relativeTime(hit.createdAt)].filter(Boolean).join(" · ")}
+      snippet={hit.snippet}
+    />
+  );
+}
+
+export function SharedHitRow({ hit, ...view }: Presentation & { hit: SharedSearchHit }) {
+  return (
+    <HitRow
+      {...view}
+      kind="shared"
+      id={hit.ref.itemId}
+      icon={attachmentTypeIcon(hit.type, hit.name)}
+      href={hitPath({ kind: "shared", hit })}
+      timestamp={hit.updatedAt}
+      title={hit.name}
+      titleNode={middleEllipsis(hit.name)}
+      meta={["Shared with me", hit.type, relativeTime(hit.updatedAt)].join(" · ")}
       snippet={hit.snippet}
     />
   );

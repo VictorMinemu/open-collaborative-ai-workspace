@@ -20,6 +20,7 @@ import {
   CronSchedule,
   DigestTestResponse,
   EventTypes,
+  FAILURE_SENTENCES,
   isCronSchedule,
   isKnownTimeZone,
   ONCE_MIN_LEAD_MINUTES,
@@ -616,6 +617,13 @@ export function runReasonSentence(
   ctx: { bot: string; conversation: string; maxRunsPerDay: number },
 ): string {
   switch (reason) {
+    case "connection_lost":
+    case "managed_connection_lost":
+    case "source_unavailable":
+    case "budget_exhausted":
+    case "timed_out":
+    case "outcome_unknown":
+      return FAILURE_SENTENCES[reason];
     case "no_reply":
       return `${ctx.bot} didn't answer within 15 minutes.`;
     case "agent_not_member":
@@ -756,6 +764,8 @@ export function automationErrorText(
   if (!isApiError(err)) return errorMessage(err);
   if (err.isNetwork) return errorMessage(err);
   switch (err.code) {
+    case "invalid_preapproval":
+      return "A tool permission is no longer available. Check the selected tools and try again.";
     case "automation_cap":
       return `You've reached ${detail(err, "max") ?? ctx.maxAutomations ?? "the maximum number of"} automations. Delete one to add another.`;
     case "schedule_too_frequent":

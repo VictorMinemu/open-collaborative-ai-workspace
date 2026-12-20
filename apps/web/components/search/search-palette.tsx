@@ -50,11 +50,12 @@ import {
   rememberSearch,
   searchErrorMessage,
   useDebounced,
+  useSearchHistoryOwner,
   useSearchOverview,
 } from "@/lib/search-queries";
 import { cn, relativeTime } from "@/lib/utils";
 import { BestMatches, PaletteGroup, type RankedItem, rankedItems } from "./best-matches";
-import { CardHitRow, FileHitRow, MemoryHitRow } from "./hit-rows";
+import { CardHitRow, FileHitRow, MemoryHitRow, SharedHitRow } from "./hit-rows";
 import { MeaningNote } from "./meaning-note";
 import { Snippet } from "./snippet";
 
@@ -131,6 +132,8 @@ export function paletteItemPath(item: Item): string | null {
       return hitPath({ kind: "card", hit: item.hit });
     case "file":
       return hitPath({ kind: "file", hit: item.hit });
+    case "shared":
+      return hitPath({ kind: "shared", hit: item.hit });
     case "memory":
       return hitPath({ kind: "memory", hit: item.hit });
     case "channel":
@@ -174,7 +177,14 @@ export function SearchPalette() {
   );
 }
 
-export function PaletteBody({ initialQuery, onClose }: { initialQuery: string; onClose: () => void }) {
+type PaletteProps = { initialQuery: string; onClose: () => void };
+
+export function PaletteBody(props: PaletteProps) {
+  const owner = useSearchHistoryOwner();
+  return <MemberPalette key={owner} {...props} owner={owner} />;
+}
+
+function MemberPalette({ initialQuery, onClose, owner }: PaletteProps & { owner: string | null }) {
   const router = useRouter();
   const base = useId();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -189,11 +199,11 @@ export function PaletteBody({ initialQuery, onClose }: { initialQuery: string; o
   const openDm = useOpenDm();
 
   useEffect(() => {
-    setRecent(readRecentSearches());
+    setRecent(readRecentSearches(owner));
     // Focus after the popup mounted (Base UI focuses the popup itself first).
     const t = requestAnimationFrame(() => inputRef.current?.focus());
     return () => cancelAnimationFrame(t);
-  }, []);
+  }, [owner]);
 
   const typing = q.trim() !== query;
   const loading = !!q.trim() && (typing || overview.isFetching);
@@ -237,11 +247,11 @@ export function PaletteBody({ initialQuery, onClose }: { initialQuery: string; o
 
   const go = useCallback(
     (path: string) => {
-      rememberSearch(q);
+      rememberSearch(q, owner);
       onClose();
       router.push(path);
     },
-    [q, onClose, router],
+    [q, owner, onClose, router],
   );
 
   const run = useCallback(
@@ -254,6 +264,7 @@ export function PaletteBody({ initialQuery, onClose }: { initialQuery: string; o
         case "message":
         case "card":
         case "file":
+        case "shared":
         case "memory":
         case "channel":
         case "aiChat":
@@ -304,6 +315,7 @@ export function PaletteBody({ initialQuery, onClose }: { initialQuery: string; o
         { title: "Messages", type: "message" },
         { title: "Cards", type: "card", testId: "search-section-cards" },
         { title: "Files", type: "file", testId: "search-section-files" },
+        { title: "Shared with me", type: "shared", testId: "search-section-shared" },
         { title: "Memory", type: "memory", testId: "search-section-memory" },
         { title: "People", type: "person" },
         { title: "Channels", type: "channel" },
@@ -591,6 +603,8 @@ function Row({
       return <CardHitRow hit={item.hit} size="palette" option={common} best={item.best} />;
     case "file":
       return <FileHitRow hit={item.hit} size="palette" option={common} best={item.best} />;
+    case "shared":
+      return <SharedHitRow hit={item.hit} size="palette" option={common} best={item.best} />;
     case "memory":
       return <MemoryHitRow hit={item.hit} size="palette" option={common} best={item.best} />;
     case "message": {

@@ -1,9 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { STEER_FILES_NOTE, STEER_REFUSAL_TEXT, type SteerRefusal } from "@ocw/contracts";
+import {
+  WORK_SESSION_GRAINS as G,
+  STEER_FILES_NOTE,
+  STEER_REFUSAL_TEXT,
+  type SteerRefusal,
+} from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice, type Frame, sleep } from "../../testing-device";
+import { deviceBarrier, grantSessionActions } from "../../testing-work-session-core";
 import {
   connectWithProject,
   createTeamProject,
@@ -12,7 +18,10 @@ import {
   linkRepo,
   pairDevice,
   startSession,
+  workPromptIntent,
 } from "../../testing-workzone";
+import { createPermissionService } from "../organization";
+import { sessionFacts } from "./facts";
 
 /**
  * Steering a queued Work Zone prompt into the running turn (Phase 07.13.1.1.4, D-01 … D-03, D-06, D-07; ADR-0051), on a
@@ -41,6 +50,7 @@ let halfProject: string;
 /** A developer in the team project the Mac's repo is linked to, with a device grant as each case writes it. */
 let sam: TestClient;
 let samId: string;
+let scopeId: string, samQueue: string, ownerUnit: string;
 /**
  * A `standard` member of that team project denied `work_session.prompt` by an explicit user rule: what refuses him is
  * that rule, whichever grains his role holds (D-02 gives the standard role Work Zone).
@@ -55,13 +65,15 @@ type Cmd = Frame & { id: string; payload: Record<string, unknown>; sessionId: st
 type Json = Record<string, unknown>;
 
 async function prompt(as: TestClient, sessionId: string, body: string): Promise<string> {
-  const res = await as.request("POST", `/api/v1/work-sessions/${sessionId}/prompts`, { body });
+  const res = await (await workPromptIntent(as, sessionId, { body })).send();
   expect(res.status, JSON.stringify(res.body)).toBe(200);
   return res.body!.id as string;
 }
 
-const steer = (as: TestClient, sessionId: string, promptId: string) =>
-  as.request("POST", `/api/v1/work-sessions/${sessionId}/prompts/${promptId}/steer`);
+const rawSteer = (as: TestClient, sessionId: string, promptId: string) =>
+  as.rawRequest("POST", `/api/v1/work-sessions/${sessionId}/prompts/${promptId}/steer`);
+const steer = async (as: TestClient, sessionId: string, promptId: string) =>
+  (await workPromptIntent(as, sessionId, { steer: promptId })).send();
 
 async function promptRow(id: string) {
   return (
@@ -263,7 +275,87 @@ beforeAll(async () => {
     deviceId: macId,
     linkedBy: adminId,
   });
+  scopeId = unitId;
+  await grantSessionActions(admin, adminId, [G.QUEUE, G.STEER], unitId);
+  samQueue = (await grantSessionActions(admin, samId, [G.QUEUE], unitId)).get(G.QUEUE)!;
+  // Only the owner should have action rights on the older peers.
+  ownerUnit = (
+    await createTeamProject(stack, admin, { name: "Steer controls", members: [{ userId: adminId }] })
+  ).unitId;
+  for (const [projectId, deviceId] of [
+    [oldProject, pairedOld.deviceId],
+    [halfProject, pairedHalf.deviceId],
+  ] as const)
+    await linkRepo(stack, {
+      organizationId: orgId,
+      unitId: ownerUnit,
+      projectId,
+      deviceId,
+      linkedBy: adminId,
+    });
+  await grantSessionActions(admin, adminId, [G.QUEUE, G.STEER], ownerUnit);
 }, 180_000);
+
+it("the same caller can submit with an exact grant and cannot queue without it", async () => {
+  await grant(samId, "acceptEdits");
+  const s = await startSession(admin, mac, macProject, { title: "Exact action" });
+  const allows = (action: typeof G.PROMPT | typeof G.QUEUE | typeof G.STEER) =>
+    stack.built.core.db.withTenant({ organizationId: orgId, userId: samId }, async (tx) => {
+      const resource = await sessionFacts(tx, samId, { id: s, createdBy: adminId, deviceId: macId });
+      return (
+        await createPermissionService(stack.built.core).decide(
+          tx,
+          { kind: "user", userId: samId },
+          action,
+          resource,
+        )
+      ).allowed;
+    });
+  expect(await allows(G.PROMPT)).toBe(true);
+  expect(await allows(G.QUEUE)).toBe(true);
+  expect(await allows(G.STEER)).toBe(false);
+  const intent = await workPromptIntent(sam, s, { body: "Sam's next instruction" });
+  expect(intent.scope).toMatchObject({
+    userId: samId,
+    organizationId: orgId,
+    sessionId: s,
+    deviceId: macId,
+    projectId: macProject,
+  });
+  const bytes = JSON.stringify(intent.body);
+  const key = intent.mutation.operationId;
+  const first = await prompt(sam, s, "Sam's first instruction");
+  const cmd = await mac.command("prompt", s);
+  expect(cmd.payload.promptId).toBe(first);
+  mac.ack(cmd.id);
+  mac.event(s, { type: "prompt.started", promptId: first });
+  await promptIs(first, "running");
+  expect((await admin.request("DELETE", `/api/v1/permission-rules/${samQueue}`)).status).toBe(200);
+  try {
+    expect(await allows(G.PROMPT)).toBe(true);
+    expect(await allows(G.QUEUE)).toBe(false);
+    expect((await intent.send()).status).toBe(403);
+    expect(
+      (await su.query("select count(*)::int as n from app.work_prompts where work_session_id = $1", [s]))
+        .rows[0].n,
+    ).toBe(1);
+  } finally {
+    samQueue = (await grantSessionActions(admin, samId, [G.QUEUE], scopeId)).get(G.QUEUE)!;
+  }
+  expect(await allows(G.QUEUE)).toBe(true);
+  const accepted = await intent.send();
+  expect(accepted.status).toBe(200);
+  const again = String(accepted.body!.id);
+  expect(await promptRow(again)).toMatchObject({ status: "queued" });
+  expect(JSON.stringify(intent.body)).toBe(bytes);
+  expect(intent.mutation.operationId).toBe(key);
+  completed(mac, s, first);
+  const next = await mac.command("prompt", s);
+  expect(next.payload.promptId).toBe(again);
+  mac.ack(next.id);
+  mac.emitTurn(s, { promptId: again, text: "Finished" });
+  await promptIs(again, "completed");
+});
 
 afterAll(async () => {
   await mac?.close().catch(() => {});
@@ -277,7 +369,219 @@ afterAll(async () => {
   }
 });
 
+async function delivery(s: string, promptId: string) {
+  const {
+    rows: [row],
+  } = await su.query<{ attempt: string }>(
+    `select execution_grant->>'id' as attempt from app.work_prompts where organization_id=$1 and work_session_id=$2 and id=$3`,
+    [orgId, s, promptId],
+  );
+  return {
+    body: randomUUID(),
+    operationId: randomUUID(),
+    requestedMode: "steer",
+    expectedActivePromptId: promptId,
+    expectedAttemptId: row!.attempt,
+    expectedQueueRevision: (await sessionDto(admin, s)).queueRevision,
+  };
+}
+
+it("unsupported Steer falls back once only with queue authority", async () => {
+  for (const [device, project] of [
+    [old, oldProject],
+    [half, halfProject],
+  ] as const) {
+    const { s, p1 } = await running(device, project, "Next on an unsupported runtime");
+    const earlier = await prompt(admin, s, randomUUID());
+    const path = `/api/v1/work-sessions/${s}/prompts`;
+    const intent = await delivery(s, p1);
+    const before = await admin.request("GET", `/api/v1/work-sessions/${s}`);
+    expect((await admin.request("POST", path, intent)).status).toBe(403);
+    expect((await admin.request("GET", `/api/v1/work-sessions/${s}`)).body!.prompts).toEqual(
+      before.body!.prompts,
+    );
+    const rule = (await grantSessionActions(admin, adminId, [G.REORDER_QUEUE], ownerUnit)).get(
+      G.REORDER_QUEUE,
+    )!;
+    try {
+      for (const extra of [
+        { expectedAttemptId: randomUUID() },
+        { expectedActivePromptId: randomUUID() },
+        { expectedQueueRevision: 1 },
+      ]) {
+        expect((await admin.request("POST", path, { ...intent, ...extra })).status).toBe(409);
+      }
+      for (const extra of [
+        { attachmentIds: [randomUUID()] },
+        { supportsSteer: true },
+        { delivery: "queue" },
+        { originDeviceId: randomUUID() },
+        { authorAgentId: randomUUID() },
+      ]) {
+        expect((await admin.request("POST", path, { ...intent, ...extra })).status).toBe(400);
+      }
+      const [a, b] = await Promise.all([
+        admin.request("POST", path, intent),
+        admin.request("POST", path, intent),
+      ]);
+      expect([a.status, b.status]).toEqual([200, 200]);
+      const id = String(a.body!.id);
+      expect(b.body).toMatchObject({
+        id,
+        operationId: intent.operationId,
+        requestedMode: "steer",
+        runNext: true,
+        status: "queued",
+        executionMode: null,
+      });
+      const after = await admin.request("GET", `/api/v1/work-sessions/${s}`);
+      expect((after.body!.session as Json).queueRevision).toBe(Number(intent.expectedQueueRevision) + 1);
+      expect((after.body!.prompts as Json[]).filter((p) => p.status === "queued").map((p) => p.id)).toEqual([
+        id,
+        earlier,
+      ]);
+      expect(await auditOf("work_prompt.steer_fallback", id)).toMatchObject([
+        {
+          user_id: adminId,
+          metadata: {
+            requestedDelivery: "steer",
+            operationId: intent.operationId,
+            reason: "steer_unsupported",
+          },
+        },
+      ]);
+      expect(await auditOf("work_prompt.steered", id)).toEqual([]);
+      expect(device.pending("prompt").filter((f) => f.sessionId === s)).toHaveLength(0);
+      const explicit = await rawSteer(admin, s, id);
+      expect(explicit.status).toBe(409);
+      expect(errorCode(explicit)).toBe("steer_unsupported");
+      expect((await admin.request("POST", path, { ...intent, body: randomUUID() })).status).toBe(409);
+      completed(device, s, p1);
+      const next = await device.command("prompt", s);
+      expect(next.payload.promptId).toBe(id);
+      expect(next.payload.delivery).not.toBe("steer");
+      device.ack(next.id);
+      device.event(s, { type: "prompt.started", promptId: id });
+      await promptIs(id, "running");
+      expect((await admin.request("POST", path, intent)).body).toMatchObject({
+        id,
+        requestedMode: "steer",
+        executionMode: "queue",
+      });
+      expect(await auditOf("work_prompt.queued", id)).toHaveLength(1);
+    } finally {
+      expect((await admin.request("DELETE", `/api/v1/permission-rules/${rule}`)).status).toBe(200);
+    }
+  }
+});
+
+it("submits a single steer against the displayed attempt and keeps the author's decision", async () => {
+  const { s, p1 } = await running(mac, macProject, "Targeted steer");
+  const path = `/api/v1/work-sessions/${s}/prompts`;
+  const intent = await delivery(s, p1);
+  await grant(samId, "acceptEdits");
+  expect((await sam.request("POST", path, intent)).status).toBe(403);
+  expect((await eve.request("POST", path, intent)).status).toBe(404);
+  const detail = (await admin.request("GET", `/api/v1/work-sessions/${s}`)).body!;
+  expect((detail.prompts as Json[]).find((p) => p.id === p1)).toMatchObject({
+    attemptId: intent.expectedAttemptId,
+  });
+  expect(JSON.stringify(detail.events)).not.toContain(intent.expectedAttemptId);
+  for (const incomplete of [
+    { ...intent, operationId: undefined },
+    { ...intent, expectedQueueRevision: undefined },
+  ]) {
+    expect(await admin.rawRequest("POST", path, incomplete)).toMatchObject({
+      status: 409,
+      body: { error: { code: "refresh_required" } },
+    });
+    expect((await sam.rawRequest("POST", path, incomplete)).status).toBe(403);
+    expect((await eve.rawRequest("POST", path, incomplete)).status).toBe(404);
+  }
+  expect((await admin.rawRequest("POST", path, { ...intent, expectedAttemptId: undefined })).status).toBe(
+    400,
+  );
+  const after = (await admin.request("GET", `/api/v1/work-sessions/${s}`)).body!;
+  expect(after.prompts).toEqual(detail.prompts);
+  expect((after.session as Json).queueRevision).toBe(intent.expectedQueueRevision);
+  const [a, b] = await Promise.all([
+    admin.request("POST", path, intent),
+    admin.request("POST", path, intent),
+  ]);
+  expect([a.status, b.status]).toEqual([200, 200]);
+  const id = String(a.body!.id);
+  expect(b.body).toMatchObject({
+    id,
+    requestedMode: "steer",
+    executionMode: null,
+    status: "dispatched",
+    steeredInto: p1,
+  });
+  const cmd = await mac.command("prompt", s);
+  expect(cmd.payload).toMatchObject({
+    delivery: "steer",
+    promptId: id,
+    controlTarget: { promptId: p1, attemptId: intent.expectedAttemptId },
+  });
+  expect(mac.pending("prompt").filter((f) => f.sessionId === s)).toHaveLength(0);
+  mac.ack(cmd.id);
+  await join(mac, s, id, p1);
+  expect((await admin.request("POST", path, intent)).body).toMatchObject({ id, executionMode: "steer" });
+  expect(await auditOf("work_prompt.steered", id)).toHaveLength(1);
+  expect(await auditOf("work_prompt.joined", id)).toMatchObject([
+    { metadata: { attemptId: intent.expectedAttemptId, requestedDelivery: "steer" } },
+  ]);
+  expect(await auditOf("work_prompt.steer_fallback", id)).toHaveLength(0);
+});
+
 describe("steer a queued prompt into the running turn (D-01, D-03)", () => {
+  it("uses the reviewed queued version and records only one steer receipt", async () => {
+    const { s, p1 } = await running(mac, macProject, "Queued receipt");
+    const pid = await prompt(admin, s, "Human follow-up");
+    const intent = await workPromptIntent(admin, s, { steer: pid });
+    const path = `/api/v1/work-sessions/${s}/prompts/${pid}/steer`;
+    expect(await admin.rawRequest("POST", path)).toMatchObject({
+      status: 409,
+      body: { error: { code: "refresh_required" } },
+    });
+    expect(
+      await admin.rawRequest("POST", path, {
+        ...intent.mutation,
+        expectedQueueRevision: intent.mutation.expectedQueueRevision! + 1,
+      }),
+    ).toMatchObject({ status: 409, body: { error: { code: "queue_conflict" } } });
+    expect(
+      await admin.rawRequest("POST", path, {
+        ...intent.mutation,
+        expectedVersion: intent.mutation.expectedVersion! + 1,
+      }),
+    ).toMatchObject({ status: 409, body: { error: { code: "queue_conflict" } } });
+    expect((await promptRow(pid)).status).toBe("queued");
+    const [a, b] = await Promise.all([intent.send(), intent.send()]);
+    expect([a.status, b.status]).toEqual([200, 200]);
+    expect(b.body).toMatchObject({ id: pid, steeredInto: p1 });
+    const cmd = await mac.command("prompt", s);
+    expect(cmd.payload).toMatchObject({ promptId: pid, delivery: "steer" });
+    mac.ack(cmd.id);
+    expect(await auditOf("work_prompt.steered", pid)).toHaveLength(1);
+    expect(
+      (
+        await su.query(
+          "select prompt_id from app.work_prompt_operations where organization_id=$1 and work_session_id=$2 and operation_id=$3 and verb='steer'",
+          [orgId, s, intent.mutation.operationId],
+        )
+      ).rows,
+    ).toEqual([{ prompt_id: pid }]);
+    expect(
+      (
+        await admin.rawRequest("POST", path, {
+          ...intent.mutation,
+          expectedVersion: intent.mutation.expectedVersion! + 1,
+        })
+      ).status,
+    ).toBe(409);
+  });
+
   it("joins p2 to the running p1: dispatched, one steer command, audited, confirmed by the device", async () => {
     const { s, p1 } = await running(mac, macProject, "Tracer");
     const p2 = await prompt(admin, s, "Also keep the old API");
@@ -385,6 +689,32 @@ describe("every refusal leaves the prompt queued (D-01, D-02)", () => {
     await expectRefused(res, "has_files", p2, mac);
   });
 
+  it("does not steer a plan-only author into a stronger turn after the grant changes", async () => {
+    await grant(samId, "acceptEdits");
+    const { s } = await running(mac, macProject, "No elevation");
+    const p2 = await prompt(sam, s, "A lower turn");
+    await grant(samId, "plan");
+    await expectRefused(await steer(admin, s, p2), "author_not_allowed", p2, mac);
+    await grant(samId, "acceptEdits");
+  });
+
+  it("does not steer after the original author's prompt permission is denied", async () => {
+    await grant(samId, "acceptEdits");
+    const { s } = await running(mac, macProject, "Original author");
+    const p2 = await prompt(sam, s, "Queued before a deny");
+    const deny = randomUUID();
+    await su.query(
+      `insert into app.permission_rules(id,organization_id,subject_kind,subject_id,permission,effect)
+        values($1,$2,'user',$3,'work_session.prompt','deny')`,
+      [deny, orgId, samId],
+    );
+    try {
+      await expectRefused(await steer(admin, s, p2), "author_not_allowed", p2, mac);
+    } finally {
+      await su.query("delete from app.permission_rules where id=$1", [deny]);
+    }
+  });
+
   it("author_not_allowed: the author's access is gone; nothing refused or steered is written", async () => {
     await grant(samId, "acceptEdits");
     const { s } = await running(mac, macProject, "Revoked author");
@@ -414,16 +744,16 @@ describe("who may steer (D-01, T-07.13.1.1.4-02-05)", () => {
   it("403 for a member denied work_session.prompt; 404 outside the audience, in another organization, for an unknown prompt", async () => {
     const { s } = await running(mac, macProject, "Guarded");
     const p2 = await prompt(admin, s, "Queued");
-    expect((await steer(stan, s, p2)).status).toBe(403);
+    expect((await rawSteer(stan, s, p2)).status).toBe(403);
     const missing = (await ana.request("POST", `/api/v1/work-sessions/${randomUUID()}/prompts/${p2}/steer`))
       .body;
-    const outside = await steer(ana, s, p2);
+    const outside = await rawSteer(ana, s, p2);
     expect(outside.status).toBe(404);
     expect(outside.body).toEqual(missing);
-    const other = await steer(eve, s, p2);
+    const other = await rawSteer(eve, s, p2);
     expect(other.status).toBe(404);
     expect((other.body?.error as { message?: string } | undefined)?.message).toBe("Work session not found");
-    const unknown = await steer(admin, s, randomUUID());
+    const unknown = await rawSteer(admin, s, randomUUID());
     expect(unknown.status).toBe(404);
     expect((unknown.body?.error as { message?: string } | undefined)?.message).toBe("Prompt not found");
     expect(await promptRow(p2)).toMatchObject({ status: "queued", steered_into: null });
@@ -464,6 +794,113 @@ async function dispatchedNext(device: FakeDevice, s: string, p3: string) {
   await promptIs(p3, "dispatched");
   device.ack(cmd.id);
 }
+
+async function usageAttempts(ids: string[]) {
+  const result = await su.query<{ grant_id: string; state: string }>(
+    "select grant_id,state from app.usage_attempts where organization_id=$1 and producer='work_zone' and grant_id=any($2::uuid[]) order by grant_id",
+    [orgId, ids],
+  );
+  return result.rows;
+}
+
+it("the adapter starts a steer as its own turn and no copy is enqueued", async () => {
+  const { s, p1 } = await running(mac, macProject, "Own attempt");
+  const intent = await delivery(s, p1);
+  const path = `/api/v1/work-sessions/${s}/prompts`;
+  const answer = await admin.request("POST", path, intent);
+  expect(answer.status).toBe(200);
+  const id = String(answer.body!.id);
+  const cmd = await mac.command("prompt", s);
+  expect(cmd.payload.promptId).toBe(id);
+  mac.ack(cmd.id);
+  const attempts = [intent.expectedAttemptId, cmd.id];
+  expect(await usageAttempts(attempts)).toMatchObject([{ grant_id: intent.expectedAttemptId }]);
+  completed(mac, s, p1);
+  await promptIs(p1, "completed");
+  mac.event(s, { type: "prompt.started", promptId: id });
+  mac.event(s, { type: "prompt.started", promptId: id });
+  mac.event(s, { type: "prompt.steered", promptId: id, intoPromptId: p1 });
+  await deviceBarrier(mac);
+  expect((await delivery(s, id)).expectedAttemptId).toBe(cmd.id);
+  expect(await startedEvents(s, id)).toEqual([{ type: "prompt.started", promptId: id, fromSteer: true }]);
+  expect(await steeredEvents(s)).toHaveLength(0);
+  expect((await admin.request("POST", path, intent)).body).toMatchObject({
+    id,
+    requestedMode: "steer",
+    executionMode: "queue",
+    steeredInto: null,
+    status: "running",
+  });
+  expect(await auditOf("work_prompt.dispatched", id)).toMatchObject([
+    { metadata: { attemptId: cmd.id, requestedDelivery: "steer" } },
+  ]);
+  expect((await usageAttempts(attempts)).map((a) => a.grant_id)).toEqual(attempts.toSorted());
+  completed(mac, s, id, { usage: { inputTokens: 2, outputTokens: 1 } });
+  completed(mac, s, id, { usage: { inputTokens: 2, outputTokens: 1 } });
+  await deviceBarrier(mac);
+  expect(await promptRow(id)).toMatchObject({ steered_into: null, status: "completed" });
+  expect(await usageAttempts([cmd.id])).toEqual([{ grant_id: cmd.id, state: "settled" }]);
+  expect(mac.pending("prompt").filter((c) => c.sessionId === s)).toHaveLength(0);
+});
+
+it("keeps an own-turn steer parked after completion until its original receipt", async () => {
+  const { s, p1 } = await running(mac, macProject, "Late receipt");
+  const { id, cmd } = await steeredPrompt(mac, s, "Follow up", false);
+  const waiting = await prompt(admin, s, "After the receipt");
+  completed(mac, s, p1);
+  mac.event(s, { type: "prompt.started", promptId: id });
+  completed(mac, s, id);
+  await deviceBarrier(mac);
+  expect((await promptRow(id)).status).toBe("completed");
+  expect((await promptRow(waiting)).status).toBe("queued");
+  expect(mac.pending("prompt").filter((c) => c.sessionId === s)).toHaveLength(0);
+  mac.ack(cmd.id);
+  mac.ack(cmd.id);
+  await dispatchedNext(mac, s, waiting);
+  await deviceBarrier(mac);
+  expect(mac.pending("prompt").filter((c) => c.sessionId === s)).toHaveLength(0);
+  expect(await usageAttempts([cmd.id])).toHaveLength(1);
+});
+
+it("refuses a join to a replaced attempt and never charges a joined message", async () => {
+  const { s, p1 } = await running(mac, macProject, "Matching receipt");
+  const { expectedAttemptId: attempt } = await delivery(s, p1);
+  const { id, cmd } = await steeredPrompt(mac, s, "Also check comments");
+  const change = (key: string) =>
+    su.query(
+      "update app.work_prompts set execution_grant=jsonb_set(execution_grant,'{id}',to_jsonb($1::text)) where organization_id=$2 and work_session_id=$3 and id=$4",
+      [key, orgId, s, p1],
+    );
+  await change(randomUUID());
+  mac.event(s, { type: "prompt.steered", promptId: id, intoPromptId: p1 });
+  mac.event(s, { type: "prompt.started", promptId: id });
+  await deviceBarrier(mac);
+  expect((await promptRow(id)).status).toBe("dispatched");
+  expect(await steeredEvents(s)).toHaveLength(0);
+  expect(await startedEvents(s, id)).toHaveLength(0);
+  await change(attempt);
+  for (const field of ["generation", "version"] as const) {
+    // Model evidence issued by a prior host generation or a previous queue revision.
+    const setProof = (delta: number) =>
+      su.query(
+        "update app.device_commands set payload=jsonb_set(payload, array['promptAuthority',$1],to_jsonb((payload->'promptAuthority'->>$1)::int+$2)) where organization_id=$3 and work_session_id=$4 and id=$5",
+        [field, delta, orgId, s, cmd.id],
+      );
+    await setProof(1);
+    mac.event(s, { type: "prompt.steered", promptId: id, intoPromptId: p1 });
+    await deviceBarrier(mac);
+    expect((await promptRow(id)).status).toBe("dispatched");
+    await setProof(-1);
+  }
+  await join(mac, s, id, p1);
+  mac.event(s, { type: "prompt.started", promptId: id });
+  completed(mac, s, id);
+  completed(mac, s, p1);
+  await deviceBarrier(mac);
+  expect(await startedEvents(s, id)).toHaveLength(0);
+  expect(await steeredEvents(s)).toHaveLength(1);
+  expect(await usageAttempts([cmd.id, attempt])).toMatchObject([{ grant_id: attempt }]);
+});
 
 describe("the queue never stalls, whichever prompt ends last (D-06)", () => {
   it("main first: p3 waits for the steered p2, then runs", async () => {
@@ -662,6 +1099,13 @@ describe("requeues and approvals (D-03, D-07)", () => {
       { localId: "lp_rs", name: "restart" },
       { steer: 1 },
     );
+    await linkRepo(stack, {
+      organizationId: orgId,
+      unitId: ownerUnit,
+      projectId: first.projectId,
+      deviceId: paired.deviceId,
+      linkedBy: adminId,
+    });
     const { s } = await running(first.device, first.projectId, "Restarted");
     const { id: p2 } = await steeredPrompt(first.device, s, "Steer");
     await first.device.close();
@@ -725,6 +1169,7 @@ describe("07.13.1.1.4 review: a steer is never lost, never hidden and never the 
     await grant(samId, "acceptEdits");
     const { s, p1 } = await running(mac, macProject, "Your turn");
     const p2 = await prompt(sam, s, "Sam's steer");
+    const steerId = (await grantSessionActions(admin, samId, [G.STEER], scopeId)).get(G.STEER)!;
     const res = await steer(sam, s, p2);
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     mac.ack(((await mac.command("prompt", s)) as Cmd).id);
@@ -737,5 +1182,6 @@ describe("07.13.1.1.4 review: a steer is never lost, never hidden and never the 
     await sessionIs(s, "idle");
     expect(((await sessionDto(admin, s)).attention as Json).lastTurnEndedAt).toEqual(expect.any(String));
     expect(((await sessionDto(sam, s)).attention as Json).lastTurnEndedAt).toBeNull();
+    expect((await admin.request("DELETE", `/api/v1/permission-rules/${steerId}`)).status).toBe(200);
   });
 });

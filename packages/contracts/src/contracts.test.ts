@@ -688,6 +688,12 @@ describe("Phase 5 realtime event types (05-01)", () => {
   });
 });
 
+describe("Late Work Zone usage", () => {
+  it("notifies the session without carrying anyone's bill", () => {
+    expect(EventTypes.workSessionUsageChanged).toBe("work_session.usage_changed");
+  });
+});
+
 describe("Phase 07.9 realtime event types (07.9-01, D-04, D-08)", () => {
   it("adds work_session.removed, work_session.visibility_changed and work_project.updated; values stay unique", () => {
     expect(EventTypes.workSessionRemoved).toBe("work_session.removed");

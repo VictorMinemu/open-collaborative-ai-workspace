@@ -41,6 +41,7 @@ import {
 import { memoryKeys, useMemoryFile, useUpdateMemoryFile } from "./memory-queries";
 import { useSandboxStatus } from "./sandbox-queries";
 import { memoryAdapter, type TextFileAdapter } from "./text-file-adapter";
+import { installedTransfer, useInstalledObjectUrl } from "./workspace-transfer";
 
 /**
  * One file of any root as a ready-to-render `FileSource` (07.25 D-02, D-09, D-26, D-28, D-47; UI-SPEC § 3.1, § 3.2,
@@ -292,7 +293,7 @@ export function useFileSource(locator: FileLocator | null, seed?: FileSeed): Fil
   const nameForLink =
     root === "saved" ? (saved.data?.name ?? "") : root === "attachment" ? (facts?.name ?? "") : "";
   const wantsLink =
-    (root === "saved" || (root === "attachment" && !facts?.largeUrl)) &&
+    (root === "saved" || (root === "attachment" && (!facts?.largeUrl || installedTransfer()))) &&
     viewerKindOf(nameForLink) === "image";
   const link = useFileLink(locator, { enabled: wantsLink });
   const mint = useMintPreview(locator && root !== "memory" ? fileRefOf(locator) : null);
@@ -321,7 +322,7 @@ export function useFileSource(locator: FileLocator | null, seed?: FileSeed): Fil
   const sandboxContent = target?.root === "sandbox" ? sandboxText.data : undefined;
   const canManageSandbox = sandboxStatus.data?.viewerCan.files === true;
   const savedFile = target?.root === "saved" ? saved.data : undefined;
-  const linkUrl = link.data?.url;
+  const { url: linkUrl } = useInstalledObjectUrl(wantsLink ? link.data?.url : undefined);
 
   const key = locatorKeyOf(locator);
   // `target` and `locator` are rebuilt every render; the memo follows their key instead (`key`).
@@ -350,6 +351,7 @@ export function useFileSource(locator: FileLocator | null, seed?: FileSeed): Fil
           adapters: editable
             ? {
                 edit: memoryAdapter({
+                  host: "files",
                   file: { id: memoryFile.id, scopeId: memoryFile.scopeId, path: memoryFile.path },
                   update: (v) => updateMemoryRef.current(v),
                   queryClient: qc,
@@ -442,7 +444,7 @@ export function useFileSource(locator: FileLocator | null, seed?: FileSeed): Fil
         const title = facts.title ?? agent?.name ?? null;
         const previewUrl =
           viewerKind === "image"
-            ? facts.largeUrl
+            ? facts.largeUrl && !installedTransfer()
               ? `${getRuntimeConfig().apiUrl}${facts.largeUrl}`
               : linkUrl
             : undefined;

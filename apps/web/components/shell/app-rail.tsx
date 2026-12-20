@@ -37,7 +37,12 @@ export function RailContent({
         <NavList me={me} collapsed={collapsed} onNavigate={onNavigate} />
       </div>
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>
-      <div className={cn("grid gap-1 border-sidebar-border border-t px-3 pt-2 pb-3", collapsed && "px-2")}>
+      <div
+        className={cn(
+          "grid grid-cols-1 gap-1 border-sidebar-border border-t px-3 pt-2 pb-3",
+          collapsed && "px-2",
+        )}
+      >
         <NavList me={me} collapsed={collapsed} secondary onNavigate={onNavigate} />
         {/* 07.20 (D-02): the clock sits just above the user name in the desktop rail. */}
         {onNavigate ? null : <ClockControl me={me} placement={collapsed ? "collapsed" : "rail"} />}

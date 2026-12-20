@@ -1,6 +1,14 @@
 "use client";
 
-import { EventTypes, Id, type RevokedFrame, topic } from "@ocw/contracts";
+import {
+  EventTypes,
+  Id,
+  INSTALLED_WORKSPACE_ORIGIN,
+  type RevokedFrame,
+  topic,
+  type WorkspaceBridge,
+  type WorkspaceViewer,
+} from "@ocw/contracts";
 import {
   aggregatePresence,
   type ConnectionState,
@@ -11,16 +19,82 @@ import {
   RealtimeClient,
   type TopicFrame,
   type TopicListener,
+  type WebSocketCtor,
+  type WebSocketLike,
 } from "@ocw/realtime-client";
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { type Query, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
+import { onApprovalFrame, onApprovalsResync } from "./approval-cache";
 import { clearAccessToken, getAccessToken } from "./auth-token";
+import { helperDecisionFilter, invalidateHelperDecision } from "./background-keys";
+import { currentBackgroundViewer } from "./background-viewer";
+import { onWorkCardFrame, resetWorkCards, watchWorkCardViewer } from "./card-queries";
 import { useRuntimeConfig } from "./config";
-import { useMe } from "./queries";
+import { signedInMe, useMe } from "./queries";
+import { oncePerClient, refreshAfterReplay } from "./replay-refresh";
+import { purgeSharedViews } from "./shared-visibility";
 
 const RealtimeContext = createContext<RealtimeClient | null>(null);
+
+/** Give the shared realtime client its ordinary socket lifecycle. Authentication
+ * lives in the main process, so no proof or URL is accepted from this adapter. */
+export function workspaceSocket(
+  bridge: WorkspaceBridge,
+  viewer: WorkspaceViewer,
+  expired: () => void,
+): WebSocketCtor {
+  return class InstalledSocket implements WebSocketLike {
+    readonly id = crypto.randomUUID();
+    readyState = 0;
+    onopen: WebSocketLike["onopen"] = null;
+    onclose: WebSocketLike["onclose"] = null;
+    onerror: WebSocketLike["onerror"] = null;
+    onmessage: WebSocketLike["onmessage"] = null;
+    private readonly release: () => void;
+    constructor(url: string, protocols?: string | string[]) {
+      if (url !== `${INSTALLED_WORKSPACE_ORIGIN}/ws` || protocols !== undefined)
+        throw new Error("Invalid workspace endpoint");
+      this.release = bridge.subscribe((event) => {
+        if (event.id !== this.id || this.readyState === 3) return;
+        if (event.op === "close") this.finish(event.code);
+        else if (event.op === "open" && this.readyState === 0) {
+          this.readyState = 1;
+          this.onopen?.({});
+        } else if (event.op === "message" && this.readyState === 1) this.onmessage?.({ data: event.data });
+      });
+      void bridge.socket({ id: this.id, op: "open", viewer }).then(
+        (ok) => {
+          if (!ok) this.finish(4401);
+        },
+        () => this.finish(1006),
+      );
+    }
+    private finish(code: 1006 | 4401) {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      this.release();
+      this.onclose?.({ code });
+      if (code === 4401) expired();
+    }
+    send(data: string) {
+      if (this.readyState !== 1) return;
+      void bridge.socket({ op: "send", id: this.id, data }).then(
+        (ok) => {
+          if (!ok) this.finish(4401);
+        },
+        () => this.finish(1006),
+      );
+    }
+    close() {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      this.release();
+      void bridge.socket({ op: "close", id: this.id }).catch(() => {});
+    }
+  };
+}
 
 /** Input events that count as activity (RT-04 away); forwarded at most once per second. */
 const ACTIVITY_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart", "focus"] as const;
@@ -73,15 +147,31 @@ function followNetwork(client: RealtimeClient): () => void {
  * fetched before every (re)connect (AUTH-06); the cached token is dropped with the client.
  */
 export function RealtimeProvider({ children }: { children: ReactNode }) {
-  const { wsUrl } = useRuntimeConfig();
+  const { wsUrl, workspace } = useRuntimeConfig();
   // Observe only: the (app) guard is the one that fetches /me.
   const me = useMe({ enabled: false });
-  const sessionId = me.data?.sessionId ?? null;
+  const viewer = workspace ? signedInMe(me) : me.data;
+  const sessionId = viewer?.sessionId;
+  const userId = workspace ? viewer?.user.id : undefined;
+  const organizationId = workspace ? viewer?.organization.id : undefined;
+  const refetch = me.refetch;
   const [client, setClient] = useState<RealtimeClient | null>(null);
 
   useEffect(() => {
     if (!sessionId) return;
-    const c = new RealtimeClient({ url: wsUrl, getToken: (o) => getAccessToken(o) });
+    if (workspace && (!userId || !organizationId)) return;
+    const c = workspace
+      ? new RealtimeClient({
+          url: wsUrl,
+          WebSocket: workspaceSocket(
+            workspace,
+            { sessionId, userId: userId!, organizationId: organizationId! },
+            () => {
+              void refetch();
+            },
+          ),
+        })
+      : new RealtimeClient({ url: wsUrl, getToken: (o) => getAccessToken(o) });
     const stopReporting = reportActivity(c);
     c.connect();
     const stopFollowing = followNetwork(c);
@@ -93,7 +183,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
       clearAccessToken();
       setClient(null);
     };
-  }, [sessionId, wsUrl]);
+  }, [sessionId, wsUrl, workspace, userId, organizationId, refetch]);
 
   return (
     <RealtimeContext.Provider value={client}>
@@ -133,6 +223,55 @@ function idField(data: unknown, field: string): string | null {
   return Id.safeParse(value).success ? (value as string) : null;
 }
 
+// Drop stale names, counts and in-flight reads synchronously. A first detail
+// cannot subscribe to its kind's updates until the response identifies it.
+// Once loaded, the review owns its own live authorization and focus recovery.
+const pendingReviewReads = new WeakMap<QueryClient, Set<Query>>();
+export function resetReviewSummaries(qc: QueryClient) {
+  const matches = qc.getQueryCache().findAll({
+    predicate: ({ queryKey: [area, part], state }) =>
+      area === "approvals-inbox" ||
+      (area === "approvals" &&
+        (part === "list" || part === "count" || (part === "detail" && state.status === "pending"))),
+  });
+  for (const query of matches) {
+    if (query.state.status === "pending" && query.state.fetchStatus === "idle") continue;
+    query.reset();
+    if (!query.isActive()) continue;
+    // Replayed frames and multiple permissions readers can overlap. Start a
+    // single bounded refresh window, without postponing it for later frames.
+    let pending = pendingReviewReads.get(qc);
+    if (!pending) {
+      pending = new Set();
+      pendingReviewReads.set(qc, pending);
+      setTimeout(() => {
+        const reads = pendingReviewReads.get(qc);
+        pendingReviewReads.delete(qc);
+        if (!reads) return;
+        void qc.refetchQueries({
+          type: "active",
+          predicate: (q) => reads.has(q) && q.state.status === "pending" && q.state.fetchStatus === "idle",
+        });
+      }, 100);
+    }
+    pending.add(query);
+  }
+}
+
+const firstReviewDelivery = oncePerClient();
+export function onReviewAccessFrame(qc: QueryClient, frame: TopicFrame) {
+  if (
+    frame.op === "ev" &&
+    (frame.type === EventTypes.permissionRulesUpdated ||
+      frame.type === EventTypes.memberUpdated ||
+      frame.type === EventTypes.unitsUpdated ||
+      frame.type === EventTypes.agentUpdated ||
+      frame.type === EventTypes.agentDeleted) &&
+    firstReviewDelivery(qc, frame)
+  )
+    resetReviewSummaries(qc);
+}
+
 /**
  * 07.26 (D-01, D-60; UI-SPEC § 9 Realtime): a durable frame on the person's `user:` topic refreshes only what it names.
  * `onboarding.updated` → the agent's onboarding row (the interview strip appears, leaves or moves);
@@ -141,9 +280,22 @@ function idField(data: unknown, field: string): string | null {
  * → the person's own. Frames carry ids only and nothing else is read; every read after is the owner-only API.
  */
 export function onBootstrapFrame(qc: QueryClient, frame: TopicFrame): void {
+  onWorkCardFrame(qc, frame);
   if (frame.op !== "ev") return;
+  onReviewAccessFrame(qc, frame);
   const invalidate = (queryKey: readonly string[]) => void qc.invalidateQueries({ queryKey });
   switch (frame.type) {
+    case EventTypes.fileShareChanged:
+      purgeSharedViews(qc);
+      return;
+    // Open chat cards stay live even when the phone drawer has unmounted.
+    case EventTypes.approvalRequestUpdated:
+    case EventTypes.questionUpdated: {
+      const id = onApprovalFrame(qc, frame);
+      const viewer = id && currentBackgroundViewer(qc);
+      if (id && viewer) refreshAfterReplay(qc, helperDecisionFilter(viewer, id));
+      return;
+    }
     case EventTypes.onboardingUpdated: {
       const agentId = idField(frame.data, "agentId");
       if (agentId) invalidate(BOOTSTRAP_KEYS.onboarding(agentId));
@@ -179,6 +331,11 @@ export function onBootstrapFrame(qc: QueryClient, frame: TopicFrame): void {
 
 /** Missed events (a resync): every onboarding row, import and proposal view is read again. */
 export function onBootstrapResync(qc: QueryClient): void {
+  resetWorkCards(qc);
+  purgeSharedViews(qc);
+  resetReviewSummaries(qc);
+  onApprovalsResync(qc);
+  void invalidateHelperDecision(qc, currentBackgroundViewer(qc));
   for (const queryKey of [
     ["onboarding"],
     ["import"],
@@ -249,10 +406,35 @@ export function onSkillsResync(qc: QueryClient): void {
   void qc.invalidateQueries({ queryKey: SKILL_KEYS.all });
 }
 
-/** Keeps the onboarding, import, proposal and skills caches live from the person's `user:` topic; never moves focus. */
+/** Keeps the approval, onboarding, import, proposal and skills caches live from the person's `user:` topic; never moves focus. */
 function BootstrapLive() {
   const qc = useQueryClient();
-  const userId = useMe({ enabled: false }).data?.user.id ?? null;
+  const me = useMe({ enabled: false }).data;
+  const userId = me?.user.id ?? null;
+  const status = useRealtimeStatus();
+  const scope = JSON.stringify([me?.sessionId, me?.organization.id, userId, status]);
+  const previous = useRef(scope);
+  const client = useRealtime();
+  useEffect(() => {
+    watchWorkCardViewer(qc);
+    if (!client) return;
+    let interrupted = false;
+    return client.status.subscribe(({ status }) => {
+      if (status === "closed" || status === "reconnecting") {
+        if (!interrupted) resetWorkCards(qc, {}, "offline");
+        interrupted = true;
+      } else if (status === "open" && interrupted) {
+        interrupted = false;
+        resetWorkCards(qc, {}, "reconnect");
+      }
+    });
+  }, [client, qc]);
+  useEffect(() => {
+    if (previous.current !== scope) {
+      previous.current = scope;
+      purgeSharedViews(qc);
+    }
+  }, [scope, qc]);
   useTopic(
     userId ? topic("user", userId) : null,
     (frame) => onBootstrapFrame(qc, frame),
@@ -261,6 +443,12 @@ function BootstrapLive() {
       onBootstrapResync(qc);
       onSkillsResync(qc);
     },
+    {
+      onRevoked: () => {
+        purgeSharedViews(qc);
+        resetReviewSummaries(qc);
+      },
+    },
   );
   return null;
 }
@@ -268,6 +456,24 @@ function BootstrapLive() {
 /** The live client, or null while signed out / before `/me` resolves. */
 export function useRealtime(): RealtimeClient | null {
   return useContext(RealtimeContext);
+}
+
+/** A subscription can be refused after its REST snapshot has loaded.
+ * A replacement subscription or a recovered stream owns its own decision. */
+export function interruptionGuard(check: (signal: AbortSignal) => Promise<void>) {
+  let pending: AbortController | undefined;
+  function cancel() {
+    pending?.abort();
+    pending = undefined;
+  }
+  return {
+    cancel,
+    check() {
+      cancel();
+      pending = new AbortController();
+      return check(pending.signal);
+    },
+  };
 }
 
 /**
@@ -281,10 +487,15 @@ export function useTopic(
   topic: string | null,
   listener: TopicListener,
   afterSeq?: number,
-  onResync?: () => void,
-  opts?: { presence?: boolean; onRevoked?: (frame: RevokedFrame) => void },
+  onResync?: (topic: string, resume: (lastSeq: number) => void) => void,
+  opts?: {
+    presence?: boolean;
+    onRevoked?: (frame: RevokedFrame) => void;
+    onInterrupted?: (signal: AbortSignal) => Promise<void>;
+  },
 ): void {
   const client = useRealtime();
+  const qc = useQueryClient();
   const listenerRef = useRef(listener);
   const resyncRef = useRef(onResync);
   const revokedRef = useRef(opts?.onRevoked);
@@ -293,15 +504,42 @@ export function useTopic(
   revokedRef.current = opts?.onRevoked;
 
   const presence = opts?.presence === true;
+  const onInterrupted = opts?.onInterrupted;
   useEffect(() => {
     if (!client || !topic) return;
-    return client.subscribe(topic, (frame) => listenerRef.current(frame), {
-      ...(afterSeq !== undefined ? { afterSeq } : {}),
-      onResync: () => resyncRef.current?.(),
-      onRevoked: (frame) => revokedRef.current?.(frame),
-      ...(presence ? { presence } : {}),
-    });
-  }, [client, topic, afterSeq, presence]);
+    const guard = onInterrupted && interruptionGuard(onInterrupted);
+    const clearCards = (revoked: boolean) => {
+      const id = Id.safeParse(topic.slice(topic.indexOf(":") + 1)).data;
+      if (!id) return;
+      if (topic.startsWith("conv:"))
+        resetWorkCards(qc, { conversationId: id }, revoked ? "discard" : "refresh");
+      if (topic.startsWith("ws:")) resetWorkCards(qc, { sessionId: id }, revoked ? "discard" : "refresh");
+    };
+    const unsubscribe = client.subscribe(
+      topic,
+      (frame) => {
+        if (!onWorkCardFrame(qc, frame)) listenerRef.current(frame);
+      },
+      {
+        ...(afterSeq !== undefined ? { afterSeq } : {}),
+        onResync: (resume) => {
+          clearCards(false);
+          resyncRef.current?.(topic, resume);
+        },
+        onRevoked: (frame) => {
+          clearCards(true);
+          guard?.cancel();
+          revokedRef.current?.(frame);
+        },
+        ...(guard ? { onInterrupted: guard.check, onSubscribed: guard.cancel } : {}),
+        ...(presence ? { presence } : {}),
+      },
+    );
+    return () => {
+      guard?.cancel();
+      unsubscribe();
+    };
+  }, [client, topic, afterSeq, presence, onInterrupted, qc]);
 }
 
 /** Stand-in store used while there is no client, so the hook order stays stable. */
@@ -324,3 +562,29 @@ export function usePresence(topic: string | null): PresentUser[] {
   const conns = useStore(client?.presence ?? idlePresence, (s) => (topic ? s.topics[topic] : undefined));
   return useMemo(() => aggregatePresence(conns), [conns]);
 }
+
+/** A mounted app opens only after the server accepts its exact opaque cursor. A topic
+ * error, gap or socket interruption must clear the projection before any replay. */
+export const miniAppConnection =
+  (client: RealtimeClient): import("./mini-app-mount").ConnectMount =>
+  (name, afterSeq, events) => {
+    if (!name.startsWith("map:") || client.status.getState().status !== "open") {
+      events.lost("offline");
+      return () => {};
+    }
+    const lost = () => events.lost("unavailable");
+    const stop = client.status.subscribe((state) => {
+      if (state.status !== "open") events.lost("offline");
+    });
+    const unsubscribe = client.subscribe(name, events.frame, {
+      afterSeq,
+      onSubscribed: events.ready,
+      onInterrupted: lost,
+      onResync: lost,
+      onRevoked: lost,
+    });
+    return () => {
+      stop();
+      unsubscribe();
+    };
+  };

@@ -25,6 +25,11 @@ export function projectTabOf(value: string | string[] | null | undefined): Proje
   return first === "settings" ? "settings" : "sessions";
 }
 
+/** A member opens the existing detail route, which checks the live session audience. */
+export function sessionHref(id: string): string {
+  return `/work-zone/${encodeURIComponent(id)}`;
+}
+
 /** The project page's URL, with `?tab=settings` only for the Settings tab. */
 export function projectHref(unitId: string, tab: ProjectTab = "sessions"): string {
   return tab === "settings" ? `/work-zone/projects/${unitId}?tab=settings` : `/work-zone/projects/${unitId}`;

@@ -82,6 +82,9 @@ export type HostRegistry = {
 
 /** dist/hooks-*.mjs PLUGIN_HOOK_NAMES subset relevant here plus the rest of the catalog's tool hooks. */
 const KNOWN_HOOKS = new Set([
+  "before_agent_run",
+  "llm_input",
+  "llm_output",
   "before_tool_call",
   "after_tool_call",
   "resolve_exec_env",

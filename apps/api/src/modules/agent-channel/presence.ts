@@ -1,9 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { type AgentCellStatus, CellRuntimePause, EphemeralTypes, IsoDateTime } from "@ocw/contracts";
+import {
+  type AgentCellStatus,
+  type CellCaps,
+  CellRuntimePause,
+  EphemeralTypes,
+  IsoDateTime,
+} from "@ocw/contracts";
 import type { Core } from "../../core";
+import { CELL_LEASE_MS, clearCellCaps, recordCellCaps } from "../../lib/cell-caps";
 
 /** A connection that has not refreshed for this long counts as gone (API crash, network split). */
-const STALE_MS = 60_000;
+const STALE_MS = CELL_LEASE_MS;
 /**
  * A reported pause outlives neither the cell's next connection nor this TTL: the cell re-reports on every retry
  * (back-off at most 5 minutes), so a pause it can no longer refresh falls back to a plain "offline".
@@ -105,13 +112,29 @@ export function createCellPresence(core: Core) {
       // The channel runs again: its pause is over.
       await redis.del(pausedKey(org));
       await broadcast(org).catch(() => {});
+      let subscription: { caps: CellCaps | undefined } | undefined;
+      let disconnected = false;
+      const refresh = async () => {
+        if (!subscription || disconnected) return;
+        await recordCellCaps(redis, org, id, subscription.caps);
+        if (disconnected) await clearCellCaps(redis, org, id);
+      };
       return {
+        id,
+        async subscribed(caps: CellCaps | undefined) {
+          if (subscription || disconnected) return;
+          subscription = { caps };
+          await refresh();
+        },
         async touch() {
+          await refresh();
           const t = new Date().toISOString();
           await redis.hSet(connsKey(org), id, JSON.stringify({ connectedAt: now, lastSeenAt: t }));
           await redis.set(lastSeenKey(org), t);
         },
         async disconnect() {
+          disconnected = true;
+          await clearCellCaps(redis, org, id);
           await redis.hDel(connsKey(org), id);
           await redis.set(lastSeenKey(org), new Date().toISOString());
           await broadcast(org).catch(() => {});

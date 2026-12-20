@@ -969,3 +969,14 @@ describe("transfer body limits (07.8-11: the API sends up to 50 MiB as base64 JS
     }
   }, 60_000);
 });
+
+describe("media chunk", () => {
+  it("returns a bounded binary suffix and checks path confinement before reading", async () => {
+    const { files, ws } = setup();
+    ws.files.set("clip.mp4", Buffer.from([0, 255, 1, 2]));
+    const input = { target, path: "clip.mp4", offset: 1, length: 20 };
+    expect(await files.chunk(input)).toEqual({ size: 4, data: "/wEC" });
+    ws.escapes.add(input.path);
+    await expect(files.chunk(input)).rejects.toMatchObject({ code: "invalid_path" });
+  });
+});

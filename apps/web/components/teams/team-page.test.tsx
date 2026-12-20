@@ -11,10 +11,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import type * as InviteModule from "@/components/settings/invite-form";
 import { orgKeys } from "@/lib/org-queries";
 import { permissionKeys } from "@/lib/permissions";
 import { queryKeys } from "@/lib/queries";
 import { wpKeys } from "@/lib/work-project-queries";
+import { UnitDetail } from "../organization/unit-detail";
 import { UnitDialogsProvider } from "../organization/unit-dialogs";
 import { buildTree } from "../organization/unit-meta";
 import { INVITE_COPY, InviteDialogBody } from "./invite-dialog";
@@ -23,7 +25,7 @@ import { firstLeadName, peopleHint, TEAM_COPY, TeamPageContent } from "./team-pa
 /** The props the team's Invite dialog hands the one invite form (the real form still renders). */
 const inviteFormProps = vi.hoisted(() => [] as Array<Record<string, unknown>>);
 vi.mock("@/components/settings/invite-form", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/components/settings/invite-form")>();
+  const actual = await importOriginal<typeof InviteModule>();
   return {
     ...actual,
     InviteForm: (props: Parameters<typeof actual.InviteForm>[0]) => {
@@ -174,12 +176,14 @@ function renderPage({
   parents = [],
   unitId = MARKETING_ID,
   members = MEMBERS,
+  nested = false,
 }: {
   units: OrgUnit[] | undefined;
   permissions: MyPermissions;
   parents?: OrgUnit[];
   unitId?: string;
   members?: UnitMember[];
+  nested?: boolean;
 }): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   qc.setQueryData(queryKeys.me, me);
@@ -187,10 +191,21 @@ function renderPage({
   qc.setQueryData(wpKeys.parents, { parents: parents.map(parent) });
   qc.setQueryData(orgKeys.unitMembers(unitId), { members });
   const tree = buildTree(units ?? []);
+  const selected = nested ? tree.byId.get(unitId) : undefined;
   const page: ReactElement = (
     <QueryClientProvider client={qc}>
       <UnitDialogsProvider tree={tree} onCreated={() => {}} onMoved={() => {}} onDeleted={() => {}}>
-        <TeamPageContent unitId={unitId} units={units} isError={false} retrying={false} onRetry={() => {}} />
+        {selected ? (
+          <UnitDetail unit={selected} tree={tree} onSelect={() => {}} />
+        ) : (
+          <TeamPageContent
+            unitId={unitId}
+            units={units}
+            isError={false}
+            retrying={false}
+            onRetry={() => {}}
+          />
+        )}
       </UnitDialogsProvider>
     </QueryClientProvider>
   );
@@ -232,6 +247,21 @@ describe("TeamPage, a lead's view (D-03)", () => {
   const { marketing, units } = marketingFor(LEAD_CAN, { viewerIsLead: true });
   const markup = renderPage({ units, permissions: leadPerms, parents: [marketing] });
   const words = text(markup);
+
+  it("puts the team sections directly under the team title", () => {
+    const headings = [...markup.matchAll(/<h([1-6])\b[^>]*>(.*?)<\/h\1>/gu)];
+    expect(headings[0]?.[1]).toBe("1");
+    const people = headings.find((match) => text(match[2] ?? "").includes("People"));
+    expect(people?.[1]).toBe("2");
+  });
+
+  it("keeps the nested unit sections one level below the organization detail heading", () => {
+    const detail = renderPage({ units, permissions: leadPerms, nested: true });
+    const headings = [...detail.matchAll(/<h([1-6])\b[^>]*>(.*?)<\/h\1>/gu)];
+    expect(headings[0]?.[1]).toBe("2");
+    const people = headings.find((match) => text(match[2] ?? "").includes("People"));
+    expect(people?.[1]).toBe("3");
+  });
 
   it("shows the back link, the title and the kind with the trail", () => {
     expect(markup).toContain('data-testid="team-page"');

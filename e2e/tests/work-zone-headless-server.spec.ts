@@ -2,9 +2,10 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type APIRequestContext, type Browser, expect, type Page, test } from "@playwright/test";
+import { type APIRequestContext, type Browser, expect, type Page } from "@playwright/test";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { type HeadlessDevice, type HeadlessServer, startHeadlessServer } from "../support/headless-server";
+import { test } from "../support/keys-test";
 import {
   closeSurface,
   newSessionChip,
@@ -15,9 +16,11 @@ import {
   startSession,
   typeFirstPrompt,
 } from "../support/new-session";
-import { approvePairingInUi } from "../support/pairing";
+import { followPairingLink } from "../support/pairing";
+import { releaseFixtureCheckout } from "../support/work-zone-device";
 import { opensOnAskFirst, restoreStartMode } from "../support/work-zone-preferences";
 import {
+  authorizeProjectLaunch,
   createTeamProject,
   linkRepo,
   removeTeamProject,
@@ -39,12 +42,14 @@ import { ADMIN, API_URL } from "./env";
  * service.
  */
 
+// Keep the single-use approval screen and terminal review out of saved artifacts.
+test.use({ trace: "off", screenshot: "off", video: "off" });
 test.describe.configure({ mode: "serial" });
 
 const REPO_ROOT = join(import.meta.dirname, "..", "..");
-const DEVICE_NAME = "E2E headless";
-const PROJECT = "headless-repo";
-const TEAM_PROJECT = "Headless team project";
+let deviceName: string;
+let projectName: string;
+let teamName: string;
 /** A standard member of the team project's department (D-01, D-02): may create there, has no folder of her own. */
 const HANA: Actor = {
   name: "Hana Headless",
@@ -122,11 +127,15 @@ async function runSamsSession(page: Page, prompt: string): Promise<string> {
 }
 
 async function asSam(browser: Browser) {
-  return openAs(browser, SAM, "desktop");
+  return openAs(browser, SAM, test.info().project.name);
 }
 
-test.beforeAll(async () => {
-  test.skip(test.info().project.name !== "desktop", "one headless device per run: the desktop project only");
+test.beforeAll(async ({ privateOutput }) => {
+  void privateOutput;
+  const tag = test.info().project.name === "mobile" ? "390" : "1440";
+  deviceName = `E2E headless ${tag}`;
+  projectName = `headless-repo-${tag}`;
+  teamName = `Headless team project ${tag}`;
   test.setTimeout(180_000);
   // The API serves apps/local-runtime/dist (PD-05) and caches a verified load until it restarts: build it before
   // anything asks for it, as an owner's workspace image does.
@@ -142,7 +151,8 @@ test.beforeAll(async () => {
   await samApi.dispose();
 });
 
-test.afterAll(async () => {
+test.afterAll(async ({ privateOutput }) => {
+  void privateOutput;
   if (!adminApi) return;
   for (const id of sessionIds) {
     await adminApi.post(`/api/v1/work-sessions/${id}/archive`, { data: {} }).catch(() => undefined);
@@ -160,7 +170,11 @@ test("install.sh from the workspace, setup --yes --service none, approval in the
   page,
 }) => {
   test.setTimeout(240_000);
-  server = await startHeadlessServer(adminApi, { name: DEVICE_NAME, projectName: PROJECT, apiUrl: API_URL });
+  server = await startHeadlessServer(adminApi, {
+    name: deviceName,
+    projectName: projectName,
+    apiUrl: API_URL,
+  });
 
   // ---- the install: the bundle the API serves, verified, with the SDK beside it from the (fake) npm
   const versionRes = await adminApi.get("/api/v1/runtime/version");
@@ -189,34 +203,33 @@ test("install.sh from the workspace, setup --yes --service none, approval in the
   expect(lock.packages["node_modules/@anthropic-ai/claude-agent-sdk"]?.integrity).toMatch(/^sha512-/);
 
   // ---- setup prints the link; the owner approves it in Settings › Devices
-  const pairingUrl = await server.pairingUrl;
-  expect(pairingUrl).toMatch(
-    new RegExp(
-      `^${BASE_URL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/settings/devices\\?pair=[0-9A-Z]{4}-[0-9A-Z]{4}$`,
-    ),
-  );
+  const prompt = await server.pairing;
+  expect(prompt.url === `${BASE_URL}/settings/devices?pair=${prompt.code}`).toBe(true);
   await signIn(page);
-  await approvePairingInUi(page, pairingUrl);
-  expect(await server.setupDone, `setup's output:\n${server.setupOutput()}`).toBe(0);
-  const out = server.setupOutput();
-  const steps = [
-    `Paired "${DEVICE_NAME}"`,
-    `Registered "${PROJECT}"`,
-    "No service installed",
-    `Settings › Devices: ${BASE_URL}/settings/devices`,
-    "Share it with members and teams there.",
-  ];
-  const at = steps.map((s) => out.indexOf(s));
-  expect(
-    at.every((i) => i >= 0),
-    `setup's output:\n${out}`,
-  ).toBe(true);
-  expect([...at].sort((a, b) => a - b)).toEqual(at);
+  await followPairingLink(page, prompt.url);
+  const review = page.getByTestId("pair-approve-dialog");
+  await expect(review.getByTestId("pair-key-review")).toBeVisible({ timeout: 15000 });
+  expect((await review.getByTestId("pair-request-code").textContent()) === prompt.code).toBe(true);
+  expect((await review.getByTestId("pair-candidate-key").textContent()) === prompt.checksum).toBe(true);
+  await expect(review.getByTestId("pair-request-name")).toHaveValue(deviceName);
+  await expect(review.getByTestId("pair-organization")).toContainText(ADMIN.orgName);
+  await expect(review.getByTestId("pair-machine")).toContainText(deviceName);
+  await expect.poll(() => page.url() === `${BASE_URL}/settings/devices`).toBe(true);
+  await review.getByTestId("pair-approve").click();
+  await expect(review.getByTestId("pair-approved")).toBeVisible();
+  expect(await server.setupDone, server.setupOutput()).toBe(0);
+  expect(server.setupOutput()).toBe("paired registered manual settings share complete");
 
-  // ---- the installed daemon comes online with its repository
-  device = await server.start();
+  // Require a real disconnect and a second signed link before either collaborative session.
+  const first = await server.start();
+  device = await server.restart();
+  expect(device.deviceId === first.deviceId && device.projectId === first.projectId).toBe(true);
+  const list = await adminApi.get("/api/v1/devices");
+  const { devices } = (await list.json()) as { devices: { name: string; id: string }[] };
+  expect(devices.filter((d) => d.name === deviceName).length).toBe(1);
+  expect(devices.some((d) => d.id === first.deviceId)).toBe(true);
   await page.goto("/settings/devices");
-  const card = page.getByTestId("device-card").filter({ hasText: DEVICE_NAME });
+  const card = page.getByTestId("device-card").filter({ hasText: deviceName });
   await expect(card).toHaveAttribute("data-status", "online", { timeout: 15_000 });
 });
 
@@ -227,11 +240,18 @@ test("the owner shares the device with Sam; Sam runs a session on it from the Wo
   expect(device, "the headless device is online").not.toBeNull();
   if (!device) return;
   await shareDevice(adminApi, device.deviceId, samId);
+  await authorizeProjectLaunch(adminApi, device, "claude-code", "default");
   const sam = await asSam(browser);
   try {
     await openNewSession(sam.page);
-    await pickFolder(sam.page, PROJECT);
-    await runSamsSession(sam.page, "Add a short CONTRIBUTING guide for new teammates");
+    await pickFolder(sam.page, projectName);
+    const id = await runSamsSession(sam.page, "Add a short CONTRIBUTING guide for new teammates");
+    const requester = await apiAs(SAM);
+    try {
+      await releaseFixtureCheckout(requester, id, device.deviceId);
+    } finally {
+      await requester.dispose();
+    }
   } finally {
     await sam.context.close();
   }
@@ -243,22 +263,29 @@ test("a team project with the device's repository: Sam starts a session from the
   test.setTimeout(120_000);
   expect(device, "the headless device is online").not.toBeNull();
   if (!device) return;
-  team = await createTeamProject(adminApi, { name: TEAM_PROJECT, members: [{ userId: samId }] });
+  team = await createTeamProject(adminApi, { name: teamName, members: [{ userId: samId }] });
   await linkRepo(adminApi, team.unitId, device.projectId);
   const sam = await asSam(browser);
   const samApi = await apiAs(SAM);
   try {
     await sam.page.goto(`${BASE_URL}/work-zone/projects/${team.unitId}`);
     const project = sam.page.getByTestId("project-page");
-    await expect(project.getByRole("heading", { level: 1 })).toHaveText(TEAM_PROJECT, { timeout: 30_000 });
-    await project.getByTestId("project-new-session").click();
+    await expect(project.getByRole("heading", { level: 1 })).toHaveText(teamName, { timeout: 30_000 });
+    // An empty Sessions tab also offers New session. Exercise the named project's header action.
+    const header = project.locator("header").filter({
+      has: sam.page.getByRole("heading", { name: teamName, level: 1, exact: true }),
+    });
+    const start = header.getByTestId("project-new-session");
+    await expect(start).toHaveAccessibleName("New session");
+    await expect(start).toBeEnabled();
+    await start.click();
     const dialog = sam.page.getByTestId("new-session-dialog");
     await expect(dialog).toBeVisible();
     // The project's one folder is chosen: the chip names the project, its surface marks the device's folder.
-    await expect(newSessionChip(sam.page, "folder")).toContainText(TEAM_PROJECT, { timeout: 15_000 });
+    await expect(newSessionChip(sam.page, "folder")).toContainText(teamName, { timeout: 15_000 });
     const folders = await openSurface(sam.page, "folder");
     await expect(folders.locator('[data-testid="project-option"][aria-selected="true"]')).toContainText(
-      PROJECT,
+      projectName,
     );
     await closeSurface(sam.page, "folder");
     const sessionId = await runSamsSession(sam.page, "Write release notes for the team");
@@ -279,7 +306,7 @@ test("doctor --json on the device: pairing, server and daemon ok, no service, no
   const report = JSON.parse(r.stdout) as DoctorJson;
   expect(report.checks.map((c) => c.id)).toEqual(DOCTOR_CHECK_IDS);
   const status = Object.fromEntries(report.checks.map((c) => [c.id, c.status]));
-  expect(status, r.stdout).toMatchObject({
+  expect(status).toMatchObject({
     runtime: "ok",
     pairing: "ok",
     server: "ok",
@@ -296,24 +323,32 @@ test("doctor --json on the device: pairing, server and daemon ok, no service, no
   });
   // Exit 1 on any fail (the fake runtimes may count as signed out: `runtimes` is then a fail), else 0.
   expect(r.code).toBe(report.counts.fail > 0 ? 1 : 0);
-  expect(report.device).toBe(DEVICE_NAME);
-  expect(report.link).toBe(`${BASE_URL}/settings/devices`);
-  const token = readFileSync(join(server.ocwHome, "device-token"), "utf8").trim();
-  expect(token).toMatch(/^ocwd_/);
-  expect(r.stdout).not.toContain(token);
-  expect(r.stdout).not.toContain("ocwd_");
-  expect(r.stdout).not.toContain(server.home);
-  expect(r.stdout).not.toContain(server.root);
-  expect(report.checks.find((c) => c.id === "projects")?.summary).toContain(`${PROJECT} (~/`);
+  expect(report.device).toBeNull();
+  expect(report.link).toBeNull();
+  expect(existsSync(join(server.ocwHome, "device-token"))).toBe(false);
+  expect(
+    [
+      deviceName,
+      API_URL,
+      BASE_URL,
+      "ocwd_",
+      "ocwb_",
+      "Key checksum",
+      "Direct link",
+      server.home,
+      server.root,
+    ].some((value) => r.stdout.includes(value)),
+  ).toBe(false);
+  expect(report.checks.find((c) => c.id === "projects")?.summary).toContain(`${projectName} (~/`);
 });
 
 test("remove-project while the daemon runs: the API stops listing the repository", async () => {
   expect(server && device, "the headless device is online").toBeTruthy();
   if (!server || !device) return;
   const projectId = device.projectId;
-  const r = await server.cli(["remove-project", PROJECT]);
+  const r = await server.cli(["remove-project", projectName]);
   expect(r.code, r.stderr).toBe(0);
-  expect(r.stdout).toContain(`Removed "${PROJECT}"`);
+  expect(r.stdout).toContain(`Removed "${projectName}"`);
   await expect
     .poll(
       async () => {
@@ -322,7 +357,7 @@ test("remove-project while the daemon runs: the API stops listing the repository
         };
         return projects.projects.find((p) => p.id === projectId)?.available ?? false;
       },
-      { timeout: 30_000, message: `${PROJECT} is removed` },
+      { timeout: 30_000, message: `${projectName} is removed` },
     )
     .toBe(false);
 });
@@ -342,7 +377,7 @@ test("with no folder left, a member who may create is offered Create your first 
   });
   expect(joined.ok() || joined.status() === 409, `add Hana: ${await joined.text()}`).toBe(true);
   await shareDevice(adminApi, device.deviceId, hanaId);
-  const hana = await openAs(browser, HANA, "desktop");
+  const hana = await openAs(browser, HANA, test.info().project.name);
   try {
     await hana.page.goto(`${BASE_URL}/work-zone`);
     await expect(hana.page.getByText("Create your first project", { exact: true })).toBeVisible({

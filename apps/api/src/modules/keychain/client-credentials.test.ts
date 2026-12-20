@@ -30,6 +30,7 @@ function item(over: Partial<Row> = {}): Row {
     allowedPathPrefix: null,
     tokenUrl: "https://auth.example.com/oauth/token",
     secretRef: { provider: "db", secretId: randomUUID(), organizationId: randomUUID() },
+    revision: 1,
     valueUpdatedAt: "2026-10-13T10:00:00.000Z",
     createdBy: null,
     createdAt: "2026-10-13T10:00:00.000Z",

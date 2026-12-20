@@ -8,20 +8,13 @@ import {
 import type { FastifyError, FastifyReply, FastifyRequest } from "fastify";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { HttpError } from "../../lib/errors";
-import type {
-  ModelGateway,
-  ResolvedTranscription,
-  TranscriptionChoice,
-  TranscriptionOutcome,
-} from "../model-gateway";
-import { TranscriptionError } from "../model-gateway";
+import type { ModelGateway, TranscriptionChoice } from "../model-gateway";
 import { orgResource, type PermissionService } from "../organization";
 import { audioEssence, matchesAudio, measuredAudioMs } from "./audio";
-import { loadDictationLanguage } from "./preferences";
-import { buildDictationPrompt, dictationTerms, isNotSpeech } from "./prompt";
+import type { MeasuredTranscription } from "./measured";
 import { dictationChoice, dictationError, loadDictationSettingsRow } from "./settings";
 import type { DictationSlots } from "./slots";
-import { msUsedToday, recordDictationUsage } from "./usage";
+import { msUsedToday } from "./usage";
 import type { WhisperHealth } from "./whisper-health";
 
 /**
@@ -45,14 +38,6 @@ import type { WhisperHealth } from "./whisper-health";
  * The audio lives in this request's memory only: never stored, logged, put in Garage or audited.
  */
 
-const ENGINE_ERROR = {
-  not_configured: "dictation_not_configured",
-  engine_down: "dictation_engine_down",
-  engine_refused: "dictation_engine_refused",
-  no_speech: "dictation_no_speech",
-  too_long: "dictation_too_long",
-} as const;
-
 /** The server's measure may round past the recorder's 5-minute stop by this much. */
 const MEASURE_SLACK_MS = 1_000;
 
@@ -60,7 +45,7 @@ const MEASURE_SLACK_MS = 1_000;
  * The body as one buffer, refused with `dictation_too_large` the moment it passes `limit` (the rest is never read).
  * A client that goes away mid-upload rejects it.
  */
-function readBounded(stream: NodeJS.ReadableStream, limit: number): Promise<Buffer> {
+export function readBounded(stream: NodeJS.ReadableStream, limit: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
@@ -90,10 +75,25 @@ function readBounded(stream: NodeJS.ReadableStream, limit: number): Promise<Buff
 /** What `onRequest` decided, for the handler of the same request. */
 const decided = new WeakMap<FastifyRequest, { choice: TranscriptionChoice; defaultLanguage: string }>();
 
+export function dictationLimit(scope: App, core: Core) {
+  return scope.rateLimit({
+    max: core.env.OCW_DICTATION_RATE_LIMIT_PER_MINUTE,
+    timeWindow: "1 minute",
+    keyGenerator: (req: FastifyRequest) => `dictation:${req.auth?.userId ?? req.ip}`,
+    errorResponseBuilder: () => dictationError("dictation_rate_limited"),
+  });
+}
+
 export function registerTranscribeRoute(
   app: App,
   core: Core,
-  deps: { gateway: ModelGateway; perms: PermissionService; slots: DictationSlots; health: WhisperHealth },
+  deps: {
+    gateway: ModelGateway;
+    perms: PermissionService;
+    slots: DictationSlots;
+    health: WhisperHealth;
+    service: MeasuredTranscription;
+  },
 ): void {
   const { gateway, perms, slots, health } = deps;
 
@@ -118,12 +118,7 @@ export function registerTranscribeRoute(
       throw err;
     });
 
-    const perMember = scope.rateLimit({
-      max: core.env.OCW_DICTATION_RATE_LIMIT_PER_MINUTE,
-      timeWindow: "1 minute",
-      keyGenerator: (req: FastifyRequest) => `dictation:${req.auth?.userId ?? req.ip}`,
-      errorResponseBuilder: () => dictationError("dictation_rate_limited"),
-    });
+    const perMember = dictationLimit(scope, core);
 
     /** Every refusal that needs no body, before Fastify reads one. */
     async function beforeBody(req: FastifyRequest, reply: FastifyReply): Promise<void> {
@@ -187,74 +182,7 @@ export function registerTranscribeRoute(
         if (measuredMs === null) throw dictationError("dictation_unsupported_audio");
         if (measuredMs > DICTATION_MAX_MS + MEASURE_SLACK_MS) throw dictationError("dictation_too_long");
 
-        const { resolved, language, prompt } = await core.db.withTenant(tenant(req), async (tx) => {
-          let resolved: ResolvedTranscription;
-          try {
-            resolved = await gateway.resolveTranscription(tx, verdict.choice);
-          } catch (err) {
-            if (err instanceof TranscriptionError) throw dictationError(ENGINE_ERROR[err.code]);
-            throw err;
-          }
-          const chosen = (await loadDictationLanguage(tx, auth.userId)) ?? verdict.defaultLanguage;
-          const language = chosen === "auto" ? null : chosen;
-          const terms = await dictationTerms(tx, core, {
-            organizationId: auth.organizationId,
-            userId: auth.userId,
-          });
-          return { resolved, language, prompt: buildDictationPrompt({ language, terms }) };
-        });
-
-        // Outside any transaction: the engine may take a while.
-        let outcome: TranscriptionOutcome | null = null;
-        let failure: TranscriptionError | null = null;
-        try {
-          outcome = await gateway.transcribe(resolved, { audio, language, prompt });
-        } catch (err) {
-          if (!(err instanceof TranscriptionError)) throw err;
-          failure = err;
-        }
-
-        // Under-declaring never lowers the count: the largest of the recorder's, the server's and the engine's measure.
-        const engineMs = outcome?.durationSeconds != null ? Math.round(outcome.durationSeconds * 1000) : 0;
-        const audioMs = Math.max(durationMs, measuredMs, engineMs);
-        // Review WR-03: blank text, a known silence phrase or the prompt echoed back is no speech (the engine still
-        // processed the audio, so it is counted), never text inserted as if the member had said it.
-        if (outcome && isNotSpeech(outcome.text, prompt)) {
-          failure = new TranscriptionError("no_speech");
-          outcome = null;
-        }
-        await core.db.withTenant(tenant(req), async (tx) => {
-          // The engine processed the audio (a transcript or silence): it counts toward the cap and the bill.
-          if (outcome || failure?.code === "no_speech") {
-            await recordDictationUsage(tx, {
-              userId: auth.userId,
-              engine: resolved.engine,
-              model: resolved.modelId,
-              audioMs,
-              metered: resolved.metered,
-            });
-          }
-          await core.audit.record(tx, {
-            action: "dictation.transcribed",
-            resourceType: "dictation",
-            resourceId: auth.userId,
-            sessionId: auth.sessionId,
-            result: failure ? "error" : "success",
-            metadata: {
-              engine: resolved.engine,
-              model: resolved.modelId,
-              seconds: Math.ceil(audioMs / 1000),
-              result: failure ? failure.code : "ok",
-            },
-          });
-        });
-        if (failure || !outcome) throw dictationError(ENGINE_ERROR[failure?.code ?? "engine_down"]);
-        return {
-          text: outcome.text,
-          // The engine's own (detected) language, else the one it was told; null when neither is known.
-          language: outcome.language ?? language,
-          durationMs: audioMs,
-        };
+        return deps.service.microphone(auth, { audio, durationMs, measuredMs, ...verdict });
       },
     );
   });

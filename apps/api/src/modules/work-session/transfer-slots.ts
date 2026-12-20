@@ -35,6 +35,15 @@ export function createTransferSlots(
 }
 
 export type TransferSlots = ReturnType<typeof createTransferSlots>;
+// File and folder routes have the same process and tenant budget on this API instance.
+const budgets = new WeakMap<object, TransferSlots>();
+export function sharedTransferSlots(core: object) {
+  const existing = budgets.get(core);
+  if (existing) return existing;
+  const slots = createTransferSlots();
+  budgets.set(core, slots);
+  return slots;
+}
 
 /**
  * Review WR-01: a transfer stream's own deadline. `meter` passes the bytes through and counts each chunk as progress;

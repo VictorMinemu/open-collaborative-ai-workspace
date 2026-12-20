@@ -1059,7 +1059,7 @@ describe("sandbox approvals read as the sandbox and link their card (WINDOWS #23
   });
 });
 
-describe("the member-session floor: a policy's approvers never decide a signed-in action (D-11, D-13; 07.8-14 BW 7)", () => {
+describe("the member-session floor requires the owner alongside independent policy review (D-11, D-13)", () => {
   /** An org-wide (or unit) 07.5 rule on a browser tool, deleted by the caller. */
   async function policy(tool: string, approverKind: "admins" | "unit_leads", unitId: string | null = null) {
     return (
@@ -1109,8 +1109,72 @@ describe("the member-session floor: a policy's approvers never decide a signed-i
     expect(await rerunCount(id)).toBe(0);
   }
 
+  it("one governed browser hash requires the session owner and the independent reviewer, in either order", async () => {
+    const rule = await ok(
+      s.victor.request("POST", "/api/v1/tool-approval-policies", {
+        scopeUnitId: null,
+        toolPattern: ACT,
+        mode: "always",
+        approverKind: "requester",
+        quorum: { version: 1, groups: [{ seats: 1, selectors: [{ kind: "user", userId: s.victorId }] }] },
+      }) as Promise<Res>,
+      201,
+    );
+    try {
+      for (const order of ["owner", "voter", "deny", "switch"]) {
+        const { bot, ev, contextId } = await signedInPage(`Governed ${order}`);
+        const before = s.sandboxd.stats().calls.contextAct ?? 0;
+        const call = (event: Json) =>
+          browser("act", event, { action: "click", ref: "r4" }, { agentId: bot.id });
+        const result = await call(ev);
+        expect(codeOf(result)).toBe("approval_required");
+        const id = result.body?.error.details.approval.id as string;
+        const row = await approvalRow(id);
+        const vote = async (who: TestClient, outcome = "approved") =>
+          who.request("POST", `/api/v1/approvals/${id}/decision`, { actionHash: row.action_hash, outcome });
+        const ownerFirst = order === "owner";
+        expect((await vote(ownerFirst ? s.sam : s.victor)).status).toBe(200);
+        expect((await approvalRow(id)).status).toBe("pending");
+        expect(await rerunCount(id)).toBe(0);
+        expect(s.sandboxd.stats().calls.contextAct ?? 0).toBe(before);
+        if (order === "switch") {
+          await s.su.query("update app.browser_contexts set session_id=null where id=$1", [contextId]);
+          expect([403, 404, 409]).toContain((await vote(s.sam)).status);
+          expect(await rerunCount(id)).toBe(0);
+          continue;
+        }
+        expect(
+          (await vote(ownerFirst ? s.victor : s.sam, order === "deny" ? "denied" : "approved")).status,
+        ).toBe(200);
+        if (order === "deny") {
+          expect((await approvalRow(id)).status).toBe("denied");
+          expect(s.sandboxd.stats().calls.contextAct ?? 0).toBe(before);
+          continue;
+        }
+        expect((await approvalRow(id)).decided_by).toBe(ownerFirst ? s.victorId : s.samId);
+        const rerun = await rerunOf(id);
+        expect((await call(rerun)).status).toBe(200);
+        const repeated = await call(rerun);
+        expect(repeated.status).toBe(409);
+        expect(codeOf(repeated)).toBe("approval_used");
+        const duplicate = await s.su.query(
+          "select id from app.approval_requests where event_id=$1 and kind='tool.call'",
+          [rerun.eventId],
+        );
+        expect(duplicate.rowCount).toBe(0);
+        expect(s.sandboxd.stats().calls.contextAct ?? 0).toBe(before + 1);
+        const votes = (await s.su.query("select user_id from app.approval_votes where approval_id=$1", [id]))
+          .rows;
+        expect(votes).toEqual([{ user_id: s.victorId }]);
+        expect((await approvalRow(id)).status).toBe("applied");
+      }
+    } finally {
+      await dropPolicy(rule.id);
+    }
+  }, 120_000);
+
   for (const kind of ["admins", "unit_leads"] as const) {
-    it(`a \`${kind}\` policy on ocw_browser_act: the ${kind === "admins" ? "admin" : "lead"}'s approval does not act; only Sam's does`, async () => {
+    it(`a \`${kind}\` policy on ocw_browser_act waits for Sam after the independent vote`, async () => {
       let unitId: string | null = null;
       if (kind === "unit_leads") {
         // Only a Lead (or an admin) may lead a unit: Alex is made one for this test.
@@ -1142,18 +1206,31 @@ describe("the member-session floor: a policy's approvers never decide a signed-i
         expect(r.status).toBe(409);
         expect(codeOf(r)).toBe("approval_required");
         expect(r.body?.error.details.approval).toMatchObject({
-          waitingFor: "Waiting for Sam Lee to approve",
+          waitingFor: "the required reviewers",
         });
         const id = r.body?.error.details.approval.id as string;
 
-        await cannotApprove(kind === "admins" ? s.victor : s.alex, id);
+        await cannotApprove(s.eve, id);
+        if (kind === "admins") await cannotApprove(s.alex, id);
+        await decideApproval(kind === "admins" ? s.victor : s.alex, id, "approved");
+        expect(await approvalRow(id)).toMatchObject({
+          status: "pending",
+          decided_by: null,
+          consumed_at: null,
+        });
+        expect(await rerunCount(id)).toBe(0);
         expect(s.sandboxd.stats().calls.contextAct ?? 0).toBe(actsBefore);
         // Still waiting for Sam: the same act asks again with the same request.
         const again = await browser("act", ev, { action: "click", ref: "r4" }, { agentId: bot.id });
         expect(again.body?.error.details.approval).toMatchObject({ id, created: false });
 
         const v = await view(s.sam, id);
-        expect(v.view.approverLabel).toBe("Waiting for Sam Lee to approve");
+        expect(v.view).toMatchObject({ type: "fields", fields: [] });
+        expect(v.quorum).toMatchObject({
+          required: 1,
+          completed: 1,
+          requesterConfirmation: { confirmed: false, canConfirm: true },
+        });
         await decideApproval(s.sam, id, "approved");
         const rerun = await rerunOf(id);
         const done = await ok(browser("act", rerun, { action: "click", ref: "r4" }, { agentId: bot.id }));
@@ -1198,7 +1275,7 @@ describe("the member-session floor: a policy's approvers never decide a signed-i
     }
   });
 
-  it("D-13 cross-site after member data, with an `admins` policy on ocw_browser_open: the admin cannot let it leave; Sam can", async () => {
+  it("D-13 cross-site navigation waits for the admin after Sam confirms the destination", async () => {
     // The page is open with Sam's session first; the rule on `open` then applies to Sam's next turn.
     const { bot, contextId } = await signedInPage("Floor courier");
     const rule = await policy(OPEN, "admins");
@@ -1211,12 +1288,19 @@ describe("the member-session floor: a policy's approvers never decide a signed-i
       const navBefore = navigations();
       const r = await browser("open", ev, { url: "https://evil.fake.test/x" }, { agentId: bot.id });
       expect(codeOf(r)).toBe("approval_required");
-      expect(r.body?.error.details.approval).toMatchObject({ waitingFor: "Waiting for Sam Lee to approve" });
+      expect(r.body?.error.details.approval).toMatchObject({ waitingFor: "the required reviewers" });
       const id = r.body?.error.details.approval.id as string;
-      await cannotApprove(s.victor, id);
-      expect(navigations()).toBe(navBefore);
-
+      await cannotApprove(s.alex, id);
       await decideApproval(s.sam, id, "approved");
+      expect(await approvalRow(id)).toMatchObject({ status: "pending", decided_by: null, consumed_at: null });
+      expect(await rerunCount(id)).toBe(0);
+      expect(navigations()).toBe(navBefore);
+      expect((await view(s.sam, id)).quorum).toMatchObject({
+        required: 1,
+        completed: 0,
+        requesterConfirmation: { confirmed: true, canConfirm: false },
+      });
+      await decideApproval(s.victor, id, "approved");
       const rerun = await rerunOf(id);
       const went = await ok(browser("open", rerun, { url: "https://evil.fake.test/x" }, { agentId: bot.id }));
       expect(went).toMatchObject({ contextId, host: "evil.fake.test" });

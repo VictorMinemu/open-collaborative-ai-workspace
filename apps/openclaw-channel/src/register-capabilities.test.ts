@@ -138,12 +138,18 @@ describe("the five 07.24 tools in both plugin modes (D-10, D-05, D-19, D-31): as
     const order = [
       CHAT_OPEN_TOOL,
       "ocw_ask",
+      "ocw_react",
       "ocw_notice",
       "ocw_file_send",
       "ocw_profile_propose",
       "ocw_skill_read",
+      "ocw_context_read",
       "ocw_connector_find",
       "ocw_skill_draft",
+      "ocw_delegate_bot",
+      "ocw_app_draft",
+      "ocw_app_query",
+      "ocw_app_change",
       ...TOOLS_0724.slice(2),
     ];
     const at = tools.indexOf(CHAT_OPEN_TOOL);

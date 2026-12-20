@@ -73,6 +73,8 @@ tar --warning=no-unknown-keyword -xf /src.tar -C /work
 chown -R node:node /work
 export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 corepack enable
+# Build the native companion used by the disposable maintenance fixtures.
+apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev linux-libc-dev
 node /work/apps/local-runtime/src/maintenance/fake-cli/fake-cli.mjs install-fake claude-npm /opt/ocw-proof-prefix 2.1.290
 chmod -R go-w /opt/ocw-proof-prefix
 echo "runtime-update-proof: root-owned prefix ready ($(stat -c %U /opt/ocw-proof-prefix/lib/node_modules))"
@@ -81,9 +83,9 @@ su node -s /bin/bash -c "
   export PATH=/usr/local/bin:/usr/bin:/bin COREPACK_ENABLE_DOWNLOAD_PROMPT=0 CI=1
   cd /work
   echo \"runtime-update-proof: running as \$(id -un) (uid \$(id -u))\"
-  pnpm install --frozen-lockfile --filter \"@ocw/local-runtime...\" --filter ocw
+  pnpm install --frozen-lockfile --ignore-scripts --filter \"@ocw/local-runtime...\" --filter ocw
   OCW_RUNTIME_PROOF=1 OCW_PROOF_ROOT_PREFIX=/opt/ocw-proof-prefix \
-    pnpm exec vitest run --project unit apps/local-runtime/src/maintenance \
+    pnpm exec vitest run --project unit --maxWorkers 1 apps/local-runtime/src/maintenance \
       --reporter=default --reporter=json --outputFile.json=/tmp/vitest-proof.json
   node -e \"
     const r = JSON.parse(require(\\\"fs\\\").readFileSync(\\\"/tmp/vitest-proof.json\\\", \\\"utf8\\\"));

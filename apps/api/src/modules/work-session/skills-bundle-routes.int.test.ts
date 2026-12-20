@@ -16,7 +16,15 @@ import {
   skillMd,
   startSkillsStack,
 } from "../../testing-skills";
-import { CLAUDE_CATALOG, createTeamProject, linkRepo, pairDevice, shareDevice } from "../../testing-workzone";
+import {
+  CLAUDE_CATALOG,
+  createTeamProject,
+  grantWorkHost,
+  linkRepo,
+  pairDevice,
+  pairLegacyDevice,
+  shareDevice,
+} from "../../testing-workzone";
 import { inflateEntry, readZipEntries } from "../assistant-import/zip-core.mjs";
 import { bundleForSession } from "../skills";
 
@@ -72,9 +80,9 @@ let leoBundle: SkillsField;
 const SOLO_NOTES = ["canary-company", "canary-personal", "canary-team", "report-style"];
 const SOLO_ATLAS = ["atlas-guide", ...SOLO_NOTES].sort();
 
-/** The hello `FakeDevice.connect` sends, plus `skills: 1` (07.27 D-23): `testing-device.ts` stays as it is. */
+/** The hello `FakeDevice.connect` sends, plus `skills: 1` (07.27 D-23) after the signed socket handshake. */
 async function connectWithSkills(baseUrl: string, deviceToken: string): Promise<FakeDevice> {
-  const d = await FakeDevice.open(baseUrl, await FakeDevice.exchange(baseUrl, deviceToken));
+  const d = await FakeDevice.openPaired(baseUrl, deviceToken);
   d.send({
     type: "hello",
     protocolVersion: 1,
@@ -291,6 +299,12 @@ beforeAll(async () => {
   miaDevice = await connectWithSkills(s.stack.baseUrl, miaToken);
   miaNotesId = (await announce(miaDevice, miaDeviceId, ["mia-notes"]))["mia-notes"]!;
   await shareDevice(s.mia, miaDeviceId, s.anaId);
+  await grantWorkHost(s.stack, s.mia, {
+    deviceId: miaDeviceId,
+    projectId: miaNotesId,
+    runtime: "claude-code",
+    maxMode: "default",
+  });
 
   const samPaired = await pairDevice(s.stack, s.sam, "Sam's old Mac");
   samDeviceId = samPaired.deviceId;
@@ -531,8 +545,10 @@ const HOST_PATH = [/^\//u, /\/Users\//u, /\/home\//u, /[A-Za-z]:\\/u, /\.\./u];
 
 describe("GET /api/v1/runtime/skills/:bundleId (D-23, D-34, D-37)", () => {
   it("GET /api/v1/runtime/skills/:bundleId with the session device's JWT answers the bytes with no-store, and the bytes hash to the advertised sha256", async () => {
-    const before = await auditCount();
+    // Issuing the two signed credentials has its own audit trail. Count reads separately.
     const jwt = await FakeDevice.exchange(s.stack.baseUrl, anaToken);
+    const leoJwt = await FakeDevice.exchange(s.stack.baseUrl, leoToken);
+    const before = await auditCount();
     const res = await fetchBundle(soloAtlas.skills.bundleId, bearer(jwt));
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("application/zip");
@@ -550,7 +566,6 @@ describe("GET /api/v1/runtime/skills/:bundleId (D-23, D-34, D-37)", () => {
     );
 
     // Leo's device reads its own organization's bundle.
-    const leoJwt = await FakeDevice.exchange(s.stack.baseUrl, leoToken);
     const leo = await fetchBundle(leoBundle.bundleId, bearer(leoJwt));
     expect(leo.status).toBe(200);
     expect(
@@ -601,7 +616,8 @@ describe("GET /api/v1/runtime/skills/:bundleId (D-23, D-34, D-37)", () => {
     expect(await code(fetchBundle(id, { cookie: s.ana.cookieHeader, origin: WEB_ORIGIN }))).toMatchObject({
       status: 401,
     });
-    expect(await code(fetchBundle(id, bearer(anaToken)))).toMatchObject({ status: 401 });
+    const legacy = await pairLegacyDevice(s.stack, s.ana, "Legacy skills test");
+    expect(await code(fetchBundle(id, bearer(legacy.token)))).toMatchObject({ status: 401 });
     expect(await code(fetchBundle(id))).toMatchObject({ status: 401 });
     // Leo's device (another organization): RLS hides the row.
     expect(await code(fetchBundle(id, bearer(leoJwt)))).toMatchObject({ status: 404, code: "not_found" });

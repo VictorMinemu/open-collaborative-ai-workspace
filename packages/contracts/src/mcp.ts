@@ -2,6 +2,7 @@ import { z } from "zod";
 import { Id, IsoDateTime } from "./common";
 import {
   ClientCredentialsInput,
+  ConnectorAccountChoice,
   ConnectorAuthFailure,
   ConnectorAuthMode,
   ConnectorOAuthClientInput,
@@ -10,6 +11,7 @@ import {
   ConnectorOAuthStatus,
   ConnectorOAuthUrls,
   jsonBytes,
+  McpServerAudience,
   OrgConnection,
   rendersInCell,
   usesConnectorProxy,
@@ -84,7 +86,22 @@ export const McpServerTool = z.object({
 });
 export type McpServerTool = z.infer<typeof McpServerTool>;
 
+export const McpAudienceImpact = z.strictObject({ losing: z.number().int().nonnegative() });
+export const McpAudienceView = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("everyone") }),
+  z.strictObject({ kind: z.literal("user"), userId: Id, name: z.string() }),
+  z.strictObject({
+    kind: z.literal("units"),
+    units: z
+      .array(z.strictObject({ id: Id, name: z.string() }))
+      .min(1)
+      .max(50),
+  }),
+]);
+export type McpAudienceView = z.infer<typeof McpAudienceView>;
 export const McpServer = z.object({
+  audience: McpAudienceView.optional(),
+  accountChoice: ConnectorAccountChoice.optional(),
   id: Id,
   name: z.string(),
   /** Immutable OpenClaw server name `m` + 8 hex chars (Pitfall P-B2). */
@@ -237,6 +254,8 @@ export const CreateMcpServerRequest = z
     sandboxServer: z.string().max(64).optional(),
     headers: z.array(McpHeaderInput).max(8).default([]),
     orgEnabled: z.boolean().default(true),
+    audience: McpServerAudience.optional(),
+    accountChoice: ConnectorAccountChoice.optional(),
     personalAllowed: z.boolean().default(false),
     trustedChaining: z.boolean().default(false),
     /** Phase 07.4 (D-01): `org_secret` = Phase 3.1 behaviour. */
@@ -258,6 +277,8 @@ export const UpdateMcpServerRequest = z
     sandboxServer: z.string().max(64).optional(),
     headers: z.array(McpHeaderInput).max(8).optional(),
     orgEnabled: z.boolean().optional(),
+    audience: McpServerAudience.optional(),
+    accountChoice: ConnectorAccountChoice.optional(),
     personalAllowed: z.boolean().optional(),
     trustedChaining: z.boolean().optional(),
     // Phase 07.4 (D-01): the same connector fields; null clears. The transport cannot change, so the API checks the

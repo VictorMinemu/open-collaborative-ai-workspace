@@ -10,6 +10,7 @@ import {
   BOT_WORK_SESSION_SENTENCES,
   type BotWorkSessionRefusal,
   type BotWorkZoneProfileInput,
+  WORK_SESSION_GRAINS as G,
   RUNTIME_FILE_ROUTE,
 } from "@ocw/contracts";
 import pg from "pg";
@@ -17,6 +18,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack, WEB_ORIGIN } from "../../testing";
 import { eventually, FakeDevice, type Frame } from "../../testing-device";
 import { startTestStorage, type TestStorage, uploadAttachment } from "../../testing-storage";
+import { grantSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
@@ -501,6 +503,11 @@ beforeAll(async () => {
   await createBotProfile(victor, atlasId, profile());
   await createBotProfile(victor, echoId, profile());
   await grantBotConsent(victor, serverId, atlasId, { allowFullAccess: true });
+  await grantSessionActions(victor, { agentId: atlasId }, [G.VIEW, G.PROMPT]);
+  const moves = [G.FILES_VIEW, G.FILES_REQUEST, G.FILES_SHARE, G.FILES_DOWNLOAD] as const;
+  await grantSessionActions(victor, victorId, moves);
+  await grantSessionActions(victor, { agentId: atlasId }, moves);
+  await grantSessionActions(victor, { agentId: echoId }, [G.VIEW, G.PROMPT]);
   await grantBotConsent(victor, serverId, echoId, { allowFullAccess: true });
 }, 240_000);
 

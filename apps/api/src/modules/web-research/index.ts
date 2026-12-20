@@ -8,6 +8,7 @@ import { runWebSearch } from "./search";
 import { registerWebResearchSettingsRoutes } from "./settings-routes";
 import type { ReadOptions, WebReadInput, WebReadOutput, WebSearchInput, WebSearchOutput } from "./types";
 
+export { checkedEvidence } from "./evidence";
 export { UNTRUSTED_PREFIX } from "./reader/sanitize";
 export { loadWebResearchSettings } from "./settings";
 export { markSourcesCited, researchEvidence, scopedSources } from "./sources";

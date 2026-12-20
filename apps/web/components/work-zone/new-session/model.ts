@@ -9,6 +9,8 @@ import {
   type Project,
   type RuntimeControls,
   type RuntimeId,
+  type ScratchBlock,
+  WINDOWS_WRITER_UNAVAILABLE_MESSAGE,
 } from "@ocw/contracts";
 import type { NewSessionPrefs } from "@/lib/new-session-prefs";
 import { uploadingText } from "@/lib/new-session-start";
@@ -30,11 +32,46 @@ export const RUNTIME_IDS = ["claude-code", "codex"] as const satisfies readonly 
 /** Before the device's controls load (or for a device with no catalog): the modes every runtime always had. */
 const LEGACY_MODES: readonly PermissionMode[] = ["default", "acceptEdits", "plan"];
 
-type DeviceRef = Pick<Device, "id" | "ownerUserId" | "hostKind" | "lastSeenAt">;
+export type DeviceRef = Pick<Device, "id" | "ownerUserId" | "hostKind" | "lastSeenAt" | "platform">;
 type FolderDevice = Pick<Project, "deviceId" | "deviceName">;
+
+/** Only the selected host matters. Older devices can omit checkout reporting on any platform. */
+export function writerBlocker(host: Pick<Device, "platform"> | null | undefined): string | null {
+  return host?.platform === "win32" ? WINDOWS_WRITER_UNAVAILABLE_MESSAGE : null;
+}
+
+/** Local picker choices only, never cached or saved as project ids. The request carries only the device id. */
+export function scratchChoices(block?: ScratchBlock): Project[] {
+  return (block?.devices ?? [])
+    .filter((d) => d.supported)
+    .sort((a, b) => Number(b.online && !b.full) - Number(a.online && !a.full))
+    .map((d) => ({
+      kind: "scratch",
+      id: "scratch:" + d.id,
+      deviceId: d.id,
+      deviceName: d.name,
+      deviceOnline: d.online,
+      name: "No project",
+      available: true,
+      git: false,
+      gitRemote: null,
+      defaultBranch: null,
+      createdAt: new Date(0).toISOString(),
+    }));
+}
+
+export function scratchBlocker(folder: Project | null, block?: ScratchBlock): string | null {
+  if (folder?.kind !== "scratch") return null;
+  if (block && block.live >= block.cap)
+    return `You have ${block.cap} temporary sessions. Convert or archive one first.`;
+  if (block?.devices.find((d) => d.id === folder.deviceId)?.full)
+    return `${folder.deviceName} has no room for more temporary folders.`;
+  return folder.deviceOnline ? null : `${folder.deviceName} is offline.`;
+}
 
 /** The folders of the same team project the viewer can open (a hidden project names none, D-14). */
 function siblingsOf(folder: Project, folders: readonly Project[]): Project[] {
+  if (folder.kind === "scratch") return folders.filter((p) => p.kind === "scratch");
   const tp = folder.teamProject;
   if (!tp || folder.teamProjectHidden) return [folder];
   return folders.filter((p) => !p.teamProjectHidden && p.teamProject?.id === tp.id);
@@ -100,6 +137,7 @@ export type WhereOption = {
   lastSeenAt: string | null;
   kind: "server" | "computer";
   selected: boolean;
+  reason?: string;
 };
 
 /**
@@ -122,9 +160,11 @@ export function whereOptions(
   return chosen
     .map((p) => {
       const d = devices.find((x) => x.id === p.deviceId);
+      const reason = writerBlocker(d);
       return {
         folderId: p.id,
         deviceId: p.deviceId,
+        ...(reason ? { reason } : {}),
         label: deviceLabel(p, devices, meId),
         online: p.deviceOnline,
         lastSeenAt: d?.lastSeenAt ?? null,
@@ -384,7 +424,7 @@ export function separateCopy(
 }
 
 export type NewSessionDraft = {
-  folder: Pick<Project, "id" | "git">;
+  folder: Pick<Project, "id" | "git" | "kind"> & Partial<Pick<Project, "deviceId">>;
   runtime: RuntimeId;
   mode: PermissionMode;
   /** False = the mode was lowered or not loaded, not chosen: the start is not recorded as the last used mode (D-03). */
@@ -406,19 +446,29 @@ export type NewSessionDraft = {
 export function buildCreateRequest(d: NewSessionDraft): CreateWorkSessionRequest {
   const visibility = d.audience ? draftInput(d.audience) : null;
   const prompt = d.prompt.trim();
-  return {
-    projectId: d.folder.id,
+  const settings = {
     runtime: d.runtime,
     permissionMode: d.mode,
     // Only a mode the person chose becomes their last used one (D-03): not a lowered or unloaded preference.
     ...(d.remember ? {} : { rememberMode: false }),
-    worktree: separateCopy(d.folder, d.worktree).checked,
-    ...(visibility ? { visibility } : {}),
+  };
+  const options = {
     ...(d.model !== "default" ? { model: d.model } : {}),
     ...(d.effort !== "default"
       ? { effort: d.effort as NonNullable<CreateWorkSessionRequest["effort"]> }
       : {}),
     ...(prompt ? { prompt } : {}),
+  };
+  if (d.folder.kind === "scratch") {
+    if (!d.folder.deviceId) throw new Error("Choose a server");
+    return { scratch: { deviceId: d.folder.deviceId }, ...settings, ...options };
+  }
+  return {
+    projectId: d.folder.id,
+    ...settings,
+    worktree: separateCopy(d.folder, d.worktree).checked,
+    ...(visibility ? { visibility } : {}),
+    ...options,
   };
 }
 

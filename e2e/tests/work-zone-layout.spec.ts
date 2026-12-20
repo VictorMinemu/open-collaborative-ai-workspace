@@ -1,9 +1,13 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { WORK_SESSION_GRAINS as G } from "../../packages/contracts/src/permissions";
 import { contrastOf, expectNoSeriousA11y } from "../support/a11y";
-import { apiAs } from "../support/actors";
+import { apiAs, userIdOf } from "../support/actors";
+import { test } from "../support/keys-test";
+import { expectNoSidewaysScroll } from "../support/layout";
+import { grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN, API_URL, shot } from "./env";
 
@@ -15,7 +19,7 @@ import { ADMIN, API_URL, shot } from "./env";
  *   "Show N more", and a search box with grouped results (Sessions 10 then "Show all N", Repositories);
  * - stream: completed turns collapse behind "Worked for …" (items stay in the DOM), grouped tool calls, the final
  *   message with its time and a copy button, and a "N changed files +a −b · Open diff" card;
- * - the "1 agent working · View · Stop" bar above the composer and the worktree / diff stat / branch strip below.
+ * - the "1 agent working · View · Stop" bar above the composer and the project and branch above the worktree and diff totals.
  */
 
 test.describe.configure({ mode: "serial" });
@@ -54,6 +58,7 @@ test("Work Zone layout (ref-4): sidebar rows and groups, collapsible turns, chan
   let device: FakeDeviceHandle | null = null;
   let settledDevice: FakeDeviceHandle | null = null;
   const sessionIds: string[] = [];
+  let diffRule: string | undefined;
   // The fake holds the live turn in "Working" until this file exists (OCW_RUNTIME_FAKE_HOLD_FILE): under load the
   // page can load after a timed turn already asked for approval, so the spec releases it once it has seen "Working".
   const holdDir = mkdtempSync(join(tmpdir(), "ocw-e2e-hold-"));
@@ -71,6 +76,8 @@ test("Work Zone layout (ref-4): sidebar rows and groups, collapsible turns, chan
   };
 
   try {
+    const viewerId = await userIdOf(adminApi);
+    diffRule = await grantSessionAction(adminApi, viewerId, G.DIFF_VIEW);
     // ---- 12 settled sessions: their device shuts down, so each one ends ("completed") and stays listed
     settledDevice = await startFakeDevice(adminApi, {
       name: `E2E Settled ${tag}`,
@@ -80,6 +87,8 @@ test("Work Zone layout (ref-4): sidebar rows and groups, collapsible turns, chan
       const r = await adminApi.post("/api/v1/work-sessions", {
         data: {
           projectId: settledDevice.projectId,
+          // Each live session needs a distinct checkout before the device can settle all twelve.
+          worktree: true,
           runtime: "claude-code",
           permissionMode: "plan",
           title: `Settled ${tag} #${i}`,
@@ -159,6 +168,20 @@ test("Work Zone layout (ref-4): sidebar rows and groups, collapsible turns, chan
     const banner = page.getByTestId("approval-banner");
     await expect(banner).toBeVisible({ timeout: 30_000 });
     await expect(bar).toContainText("Waiting for approval");
+    if (mobile) {
+      // A notification under the pointer can stay open and block the next navigation tap.
+      const trigger = page.getByTestId("mobile-nav-trigger");
+      await expect(trigger).toBeVisible();
+      await expect
+        .poll(() =>
+          trigger.evaluate((button) => {
+            const { x, y, width, height } = button.getBoundingClientRect();
+            const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+            return { toast: Boolean(hit?.closest("[data-sonner-toast]")), reachable: button.contains(hit) };
+          }),
+        )
+        .toEqual({ toast: false, reachable: true });
+    }
     await openSidebar();
     await expect(row.getByTestId("row-status")).toHaveText("Needs approval");
     await expect(row.getByTestId("row-status")).toHaveAttribute("data-tone", "warning");
@@ -278,12 +301,80 @@ test("Work Zone layout (ref-4): sidebar rows and groups, collapsible turns, chan
     }
     await expect(page.getByTestId("file-diff")).toHaveCount(0);
 
-    // ---- footer strip: Local, diff stat and branch
+    // The header owns the branch. The footer retains checkout type and diff totals.
     const footer = page.getByTestId("session-footer");
+    const header = page.getByTestId("session-header");
+    const branch = header.getByTestId("session-branch");
     await expect(footer).toContainText("Local");
-    await expect(footer).toContainText("main");
+    await expect(footer).not.toContainText("main");
+    await expect(branch).toHaveText("main");
+    await expect(branch).toHaveAttribute("title", "main");
     await expect(footer.getByTestId("footer-diffstat")).toHaveText(/^\+\d+ −\d+$/);
+    await expect(header.getByTestId("session-project")).toHaveText(`layout-${tag}`);
+    await expect(header.getByTestId("session-host")).toContainText(`E2E Layout ${tag}`);
+    await expect(header.getByTestId("session-host").getByRole("img", { name: "Online" })).toBeVisible();
+    await expect(header.getByTestId("session-runtime")).toHaveText("Claude Code");
+    await expect(header.getByRole("region", { name: "Session details", exact: true })).toBeVisible();
+    await expect(header.getByTestId("session-model")).toHaveText("opus");
+    await expect(header.getByTestId("session-model")).toHaveAttribute("title", "opus");
+    await expect(header.getByTestId("session-mode")).toHaveText("Ask first");
+    await expect(header.getByTestId("queue-count")).toHaveText("0");
+    await expect(header.getByTestId("session-share")).toContainText("Share");
+    const controls = [
+      header.getByTestId("visibility-chip"),
+      header.getByRole("button", { name: "Queue", exact: true }),
+      header.getByRole("button", { name: "Session actions", exact: true }),
+      page.getByTestId("send-prompt"),
+    ];
+    for (const control of controls) await expect(control).toBeInViewport();
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      await expectNoSeriousA11y(page, '[data-testid="session-header"]', { requireAxe: true });
+      await expectNoSidewaysScroll(page);
+    }
+    await page.emulateMedia({ colorScheme: "light" });
     await bothThemes(page, `wz-session-idle-${tag}`);
+    const size = page.viewportSize();
+    if (!size) throw Error("Expected a fixed viewport");
+    await page.setViewportSize({ width: 320, height: size.height });
+    await expect(header.getByTestId("open-queue")).toBeVisible();
+    const previous = await page.evaluate(() => {
+      const style = document.documentElement.style;
+      const original = style.fontSize;
+      style.fontSize = "200%";
+      return original;
+    });
+    await expectNoSidewaysScroll(page);
+    for (const control of controls) await expect(control).toBeInViewport();
+    await page.evaluate((size) => {
+      document.documentElement.style.fontSize = size;
+    }, previous);
+    await page.setViewportSize(size);
+    await expect(header.getByTestId(mobile ? "open-queue" : "tab-queue")).toBeVisible();
+
+    // An open panel must lose its contents when the viewer loses access to changes alone.
+    await card.getByTestId("open-diff").click();
+    await expect(page.getByTestId("file-diff").first()).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId("changed-file")).toHaveCount(2);
+    expect((await adminApi.delete(`/api/v1/permission-rules/${diffRule}`)).ok()).toBe(true);
+    diffRule = undefined;
+    await expect(page.getByText("You can’t view changes in this session.", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("file-diff")).toHaveCount(0);
+    await expect(page.getByTestId("changed-file")).toHaveCount(0);
+    await expect(page.getByTestId("session-panel")).toHaveCount(0);
+    await expect(header.getByTestId("session-title")).toBeFocused();
+    await expect(branch).toHaveCount(0);
+    await expect(footer).not.toContainText("main");
+    await expect(footer.getByTestId("footer-diffstat")).toHaveCount(0);
+    expect((await adminApi.get(`/api/v1/work-sessions/${sessionId}/diff`)).status()).toBe(404);
+    diffRule = await grantSessionAction(adminApi, viewerId, G.DIFF_VIEW);
+    if (mobile) await card.getByTestId("open-diff").tap({ timeout: 20_000 });
+    await expect(page.getByTestId("file-diff").first()).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId("changed-file")).toHaveCount(2);
+    await expect(branch).toHaveText("main");
+    if (mobile) await page.keyboard.press("Escape");
+    else await page.getByTestId("tab-changes").click();
+    await expect(page.getByTestId("file-diff")).toHaveCount(0);
 
     // ---- a third turn: the bar's Stop interrupts it (same permission and mutation as before)
     await page.getByTestId("composer").fill("And a short FAQ");
@@ -308,6 +399,9 @@ test("Work Zone layout (ref-4): sidebar rows and groups, collapsible turns, chan
     }
     await device?.stop();
     await settledDevice?.stop();
+    if (diffRule) {
+      expect((await adminApi.delete(`/api/v1/permission-rules/${diffRule}`)).ok()).toBe(true);
+    }
     await adminApi.dispose();
     rmSync(holdDir, { recursive: true, force: true });
   }

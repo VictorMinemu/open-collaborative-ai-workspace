@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { expect } from "vitest";
 import type { ApprovalOutcome, ToolCallSource } from "./modules/tool-approval";
-import { TEST_SETUP_TOKEN, TestClient } from "./testing";
+import { finishFixtureTurns, TEST_SETUP_TOKEN, TestClient } from "./testing";
 import { type AiStack, seedPlan, startAiStack } from "./testing-ai";
 import { invite } from "./testing-workzone";
 
@@ -67,11 +67,23 @@ export async function ok(
   return r.body as Json;
 }
 
-export async function startToolApprovalFixture(): Promise<Fixture> {
-  const stack = await startAiStack({ env: { OCW_CELL_TOKEN: CELL_TOKEN } });
+export async function startToolApprovalFixture(
+  testHost?: string,
+  options: string[] | Record<string, string> = [],
+): Promise<Fixture> {
+  const inventoryUrls = Array.isArray(options) ? options : [];
+  const settings = Array.isArray(options) ? undefined : options;
+  const stack = await startAiStack({
+    env: {
+      ...settings,
+      OCW_CELL_TOKEN: CELL_TOKEN,
+      ...(inventoryUrls.length ? { OCW_INVENTORY_ENDPOINTS: inventoryUrls.join(",") } : {}),
+      ...(testHost ? { OCW_EGRESS_TEST_HOSTS: `${testHost}=127.0.0.1` } : {}),
+    },
+  });
   const su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
-  const victor = new TestClient(stack.baseUrl);
+  const victor = new TestClient(stack.baseUrl, stack.env.OCW_PUBLIC_WEB_URL);
   const setup = await ok(
     victor.request("POST", "/api/v1/setup", {
       token: TEST_SETUP_TOKEN,
@@ -258,6 +270,7 @@ export async function seedTurn(
   const client = p.userClient ?? f.sam;
   const userId = p.userId ?? f.samId;
   const agentId = p.agentId ?? f.keeperId;
+  await finishFixtureTurns(f.stack, f.su, conversationId);
   const posted = await ok(
     client.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
       body: `please write the note ${randomUUID().slice(0, 6)}`,
@@ -295,7 +308,14 @@ export function callFor(
   f: Fixture,
   turn: SeededTurn,
   args: Record<string, unknown> | null,
-  opts: { toolCallId?: string | null; tool?: string; organizationId?: string; floor?: "always" } = {},
+  opts: {
+    connectionId?: string;
+    defaultAccount?: boolean;
+    toolCallId?: string | null;
+    tool?: string;
+    organizationId?: string;
+    floor?: "always";
+  } = {},
 ): Promise<ApprovalOutcome> {
   return f.stack.built.core.db.withTenant(
     { organizationId: opts.organizationId ?? f.orgA, userId: turn.userId },
@@ -306,6 +326,9 @@ export function callFor(
         args,
         toolCallId: opts.toolCallId === undefined ? randomUUID() : opts.toolCallId,
         source: f.source,
+        ...(opts.connectionId
+          ? { connectionId: opts.connectionId, defaultAccount: opts.defaultAccount ?? false }
+          : {}),
         ...(opts.floor ? { floor: opts.floor } : {}),
       }),
   );

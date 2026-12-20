@@ -1,3 +1,5 @@
+import { BACKGROUND_TOOLS } from "./agent-channel-protocol.js";
+
 /**
  * Tools the API offers only on some turns, decided per delivery from facts the cell-wide snapshot does not carry
  * (07.1-13, 07.5-10, 07.6-20). `ocw_board_card` is offered only on a board channel's turns (07.1-10), the two Work Zone
@@ -81,6 +83,7 @@ export const CHAT_OPEN_TOOL = "ocw_chat_open";
  * (agent-channel-protocol.ts), declared here without imports for the gate's sets.
  */
 export const ASK_TOOL = "ocw_ask";
+export const REACT_TOOL = "ocw_react";
 /**
  * 07.24 (D-05, D-31): `ocw_notice`, offered by 07.24-14 only on a personal bot's turns run for its owner; never in
  * `GET /cell`. Same value as the mirror's `NOTICE_TOOL` (agent-channel-protocol.ts), declared here without imports.
@@ -92,11 +95,14 @@ export const NOTICE_TOOL = "ocw_notice";
  * imports for the gate's sets.
  */
 export const FILE_SEND_TOOL = "ocw_file_send";
+/** Private Ask about this turns with at least one readable reference. */
+export const CONTEXT_READ_TOOL_NAME = "ocw_context_read";
 /**
  * 07.26 (D-06, D-36): `ocw_profile_propose`, offered only on a personal bot's turns run for its owner (it posts the
  * profile card the owner decides); never in `GET /cell`. Same value as contracts `BUILTIN_TOOLS.profilePropose`
  * (parity: plugin-contract.test.ts), declared here without imports for the gate's sets.
  */
+export const DELEGATE_TOOL_NAME = "ocw_delegate_bot";
 export const PROFILE_TOOL_NAME = "ocw_profile_propose";
 /**
  * 07.26 (D-22, D-36): `ocw_skill_read`, offered on every turn of every bot (personal and team) that lists OCW's skills;
@@ -162,6 +168,8 @@ export const HR_TOOL_NAMES = [
   "ocw_hr_absences",
   "ocw_hr_profile",
 ] as const;
+/** Offered only on an eligible event. The factories never run on the host. */
+export const MINI_APP_TOOL_NAMES = ["ocw_app_draft", "ocw_app_query", "ocw_app_change"] as const;
 const DELIVERED_TURN_TOOL = "ocw_agent_card";
 
 /** The bot's snapshot tools plus the turn-scoped ones it may be offered (only for a bot that is offered any tool). */
@@ -171,6 +179,9 @@ export function withTurnScopedTools(tools: readonly string[] | undefined): strin
   for (const name of [
     BOARD_TOOL_NAME,
     ...WORK_ZONE_TOOLS,
+    "ocw_work_project_targets",
+    "ocw_work_project_create",
+    "ocw_work_project_update",
     ...AUTOMATION_TOOLS,
     CONSULT_TOOL_NAME,
     ATTACHMENT_TOOL_NAME,
@@ -178,11 +189,17 @@ export function withTurnScopedTools(tools: readonly string[] | undefined): strin
     CONVERSATION_OPEN_TOOL,
     CHAT_OPEN_TOOL,
     ASK_TOOL,
+    REACT_TOOL,
     NOTICE_TOOL,
     FILE_SEND_TOOL,
+    CONTEXT_READ_TOOL_NAME,
     ...BOOTSTRAP_TOOL_NAMES,
+    DELEGATE_TOOL_NAME,
+    ...MINI_APP_TOOL_NAMES,
     ...REMINDER_TOOL_NAMES,
     ...TASK_TOOL_NAMES,
+    "ocw_local_folder",
+    ...BACKGROUND_TOOLS,
     ...SEARCH_TOOL_NAMES,
     ...RESEARCH_TOOL_NAMES,
     ...HR_TOOL_NAMES,

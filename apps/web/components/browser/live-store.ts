@@ -53,6 +53,9 @@ export interface LiveView extends LiveTarget {
   viewerCan: { watch: boolean; control: boolean } | null;
   /** Client-side deadline of the takeover lease (ms, this tab's clock), from the server's `lease` frames. */
   leaseDeadline: number | null;
+  /** Only negotiated on a live card takeover. Neither is persisted. */
+  privateId?: string | null;
+  privateMode?: boolean;
   /** The focused field is password-like (the masking hint; never the value). */
   sensitive: boolean;
   /** At least one frame arrived since the view last showed a placeholder. */
@@ -164,7 +167,26 @@ export const useLiveStore = create<LiveStore>()((set, get) => ({
   patch(contextId, p) {
     const view = get().view;
     if (!view || view.contextId !== contextId) return;
-    set({ view: { ...view, ...p } });
+    const next = { ...view, ...p };
+    if (
+      next.conn !== "open" ||
+      next.attempt !== view.attempt ||
+      p.viewerCan?.control === false ||
+      (p.server !== undefined && (p.server?.state !== "controlling" || p.server.controller !== "self"))
+    ) {
+      next.privateId = null;
+      next.privateMode = false;
+    }
+    if (
+      next.conn !== "open" ||
+      next.privateMode ||
+      next.attempt !== view.attempt ||
+      !showsFrames(uiStateOf(next))
+    ) {
+      next.hasFrame = false;
+      next.sensitive = false;
+    }
+    set({ view: next });
   },
   setCorner(corner) {
     try {
@@ -423,3 +445,29 @@ export function cornerAfterKey(corner: LiveCorner, key: string): LiveCorner | nu
 
 /** "Moved to bottom left". */
 export const cornerWords = (corner: LiveCorner) => corner.replace("-", " ");
+
+/** A tab can offer private sign-in only for the card it actually took over. */
+export function livePrivateLink(v: LiveView | null) {
+  if (
+    !v?.signIn ||
+    !v.privateId ||
+    !v.leaseDeadline ||
+    v.leaseDeadline <= Date.now() ||
+    v.conn !== "open" ||
+    v.server?.state !== "controlling" ||
+    v.server.controller !== "self" ||
+    v.pending === "release"
+  )
+    return null;
+  return { contextId: v.contextId, messageId: v.signIn.messageId, leaseId: v.privateId };
+}
+export function acceptLiveFrame(v: LiveView | null, contextId: string, attempt: number) {
+  return (
+    !!v &&
+    v.contextId === contextId &&
+    v.attempt === attempt &&
+    v.conn === "open" &&
+    !v.privateMode &&
+    showsFrames(uiStateOf(v))
+  );
+}

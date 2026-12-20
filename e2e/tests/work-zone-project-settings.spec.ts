@@ -16,7 +16,7 @@ import {
 } from "../support/layout";
 import { apiRequests, finishedBodies } from "../support/responses";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
-import { shareDevice } from "../support/work-zone-projects";
+import { authorizeProjectLaunch, shareDevice } from "../support/work-zone-projects";
 import { ADMIN } from "./env";
 
 /**
@@ -158,6 +158,7 @@ test.beforeAll(async () => {
   // Leo may use all three devices (ADR-0012), so he can link from them (D-10) and start sessions on them (D-13).
   for (const d of [repoA, repoB, repoC]) await shareDevice(admin, d.deviceId, leoId);
   await post(leo, `/api/v1/work-projects/${U.portal}/repos`, { projectId: repoA.projectId });
+  await authorizeProjectLaunch(admin, repoA, "claude-code", "plan");
   await post(admin, `/api/v1/work-projects/${U.other}/repos`, { projectId: repoC.projectId });
 });
 

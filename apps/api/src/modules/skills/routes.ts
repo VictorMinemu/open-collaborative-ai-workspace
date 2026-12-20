@@ -13,6 +13,7 @@ import {
   SkillFileTreeView,
   SkillListQuery,
   SkillListResponse,
+  SkillPath,
   SkillRowViewer,
   SkillUsageView,
   SkillVersionView,
@@ -155,12 +156,20 @@ export function registerSkillStoreRoutes(app: App, ctx: SkillsCtx): void {
   // GET /api/v1/skills/:id/versions (§ 2.6)
   app.get(
     "/skills/:id/versions",
-    { ...member, schema: { tags, params: IdParams, response: { 200: z.array(SkillVersionView) } } },
+    {
+      ...member,
+      schema: {
+        tags,
+        params: IdParams,
+        querystring: z.strictObject({ path: SkillPath.optional() }),
+        response: { 200: z.array(SkillVersionView) },
+      },
+    },
     async (req, reply) => {
       reply.header("cache-control", "no-store");
       const viewer = viewerOf(req);
       return core.db.withTenant(viewer, (tx) =>
-        skillVersions(tx, perms, { viewerId: viewer.userId, skillId: req.params.id }),
+        skillVersions(tx, perms, { viewerId: viewer.userId, skillId: req.params.id, path: req.query.path }),
       );
     },
   );

@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  ConnectorAccountRemoved,
   ConnectStartResponse,
   type CreateMemberAccountShareRequest,
   isAgentCardRoute,
@@ -86,7 +87,11 @@ export function useConnectSecret() {
 export function useDisconnect() {
   const invalidate = useInvalidateConnections();
   return useMutation({
-    mutationFn: (serverId: string) => api.del(`/api/v1/connectors/${serverId}/connection`),
+    mutationFn: async ({ serverId, accountIds }: { serverId: string; accountIds: string[] }) => {
+      // Act on the accounts that were confirmed, even if a different account becomes the default.
+      for (const id of accountIds)
+        await api.del(`/api/v1/connectors/${serverId}/accounts/${id}`, { schema: ConnectorAccountRemoved });
+    },
     onSettled: invalidate,
   });
 }
@@ -201,8 +206,19 @@ export function takeConnectReturn(serverId: string): string | null {
   }
 }
 
+/** The server and the exact account must still match the viewer's current sheet. */
+export function selectedShareAccount<T extends { id: string }>(
+  serverId: string,
+  accountId: string,
+  sheet?: { server: { id: string }; accounts: readonly T[] },
+) {
+  if (!accountId || sheet?.server.id !== serverId) return undefined;
+  return sheet.accounts.find((a) => a.id === accountId);
+}
+
 export interface PendingShare {
   share: string;
+  account?: string;
   connector: string | null;
   key: string | null;
 }
@@ -224,6 +240,7 @@ export function takePendingShare(): PendingShare | null {
     if (typeof p.share !== "string") return null;
     return {
       share: p.share,
+      ...(typeof p.account === "string" ? { account: p.account } : {}),
       connector: typeof p.connector === "string" ? p.connector : null,
       key: typeof p.key === "string" ? p.key : null,
     };

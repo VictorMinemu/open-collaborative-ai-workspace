@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  BACKGROUND_ATTENTION,
   type ChannelList,
   EventTypes,
   type Notice,
@@ -11,8 +12,9 @@ import {
 import type { TopicFrame } from "@ocw/realtime-client";
 import { useQueryClient } from "@tanstack/react-query";
 import { usePathname, useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { currentBackgroundViewer, useBackgroundViewer } from "@/lib/background-viewer";
 import { chatKeys, useChannels } from "@/lib/chat-queries";
 import { windowChatId } from "@/lib/chat-window";
 import { fetchNotice, isUnseen, noticeHref, useUpdateNotice } from "@/lib/notice-queries";
@@ -112,14 +114,15 @@ export function noticeToastPlan(i: {
     kind: "single",
     id: toastIdOf(n.id),
     noticeId: n.id,
-    title: n.title,
-    description: descriptionOf(n),
+    title: n.recovery !== undefined ? BACKGROUND_ATTENTION : n.title,
+    description: n.recovery !== undefined ? undefined : descriptionOf(n),
     href: noticeHref(n, i.isChannel) ?? noticesPath,
     duration: n.kind === "reminder" ? REMINDER_TOAST_MS : undefined,
   };
 }
 
 export interface NoticeToastContext {
+  current?: () => boolean;
   /** The `user:` stream's seq at the snapshot this tab started from: anything at or before it is history. */
   cursor: number;
   /** Frames already handled (`topic:seq`, the durable event's identity: a replay never repeats a toast). */
@@ -152,6 +155,16 @@ function announcedId(frame: TopicFrame): string | null {
  * `STALE_MS` ago (a replay after a long disconnection) stays quiet.
  */
 export async function onNoticeToastFrame(frame: TopicFrame, c: NoticeToastContext): Promise<void> {
+  if (frame.op === "ev" && frame.type === EventTypes.noticeUpdated && frame.seq > c.cursor) {
+    const update = NoticeUpdatedEvent.safeParse(frame.data);
+    if (update.success && update.data.state === "done") {
+      const id = update.data.noticeId;
+      c.seen.add(`closed:${id}`);
+      const index = c.arrivals.findIndex((a) => a.notice.id === id);
+      if (index >= 0) c.arrivals.splice(index, 1);
+      toast.dismiss(toastIdOf(id));
+    }
+  }
   const noticeId = announcedId(frame);
   if (noticeId === null || frame.op !== "ev" || frame.seq <= c.cursor) return;
   const key = `${frame.topic}:${frame.seq}`;
@@ -164,6 +177,9 @@ export async function onNoticeToastFrame(frame: TopicFrame, c: NoticeToastContex
   } catch {
     return;
   }
+  if (c.current && !c.current()) return;
+  if (notice.kind === "approval.waiting" && (c.seen.has(`closed:${noticeId}`) || notice.state === "done"))
+    return;
   const now = c.now();
   if (frame.type === EventTypes.noticeCreated && now - Date.parse(notice.createdAt) > STALE_MS) return;
 
@@ -211,16 +227,21 @@ export function NoticeToasts(): null {
   const update = useUpdateNotice();
   const pathRef = useRef(pathname);
   pathRef.current = pathname;
-  const seen = useRef(new Set<string>());
-  const arrivals = useRef<NoticeArrival[]>([]);
+  const viewer = useBackgroundViewer();
+  const { seen, arrivals } = useMemo(
+    () => ({ viewer, seen: new Set<string>(), arrivals: [] as NoticeArrival[] }),
+    [viewer],
+  );
+  const current = () => currentBackgroundViewer(qc) === viewer;
 
   const open = (notice: Notice | null, href: string) => {
+    if (!current()) return;
     router.push(href);
     if (!notice) return;
     // Read it again: it may have been seen, snoozed or finished since the toast showed (never revive a done notice).
     fetchNotice(notice.id)
       .then((fresh) => {
-        if (isUnseen(fresh)) update.mutate({ notice: fresh, update: { state: "seen" } });
+        if (current() && isUnseen(fresh)) update.mutate({ notice: fresh, update: { state: "seen" } });
       })
       .catch(() => undefined);
   };
@@ -229,8 +250,9 @@ export function NoticeToasts(): null {
     if (cursor === null) return;
     void onNoticeToastFrame(frame, {
       cursor,
-      seen: seen.current,
-      arrivals: arrivals.current,
+      seen,
+      arrivals,
+      current,
       now: Date.now,
       where: () => ({
         pathname: pathRef.current,

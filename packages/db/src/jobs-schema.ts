@@ -89,6 +89,48 @@ export const JOB_QUEUE_NAMES = [
   "skill_required.fanout",
   "skill_object.sweep",
   "skill_review.expire",
+  // 07.31 (ADR-0067). Recheck a notice on delivery and settle an expired approval by id.
+  "file_rendition.sweep",
+  "work_session.scratch_scan",
+  "work_session.scratch_expire",
+  "approval.push",
+  "approval.expire",
+  "bot_chat_queue.sweep",
+  "memory_growth.tick",
+  "memory_growth.run",
+  "memory_growth.completed",
+  // ADR-0068. Private actors are resolved under a tenant, never trusted from a job.
+  "background.tick",
+  "background.source",
+  "background.review",
+  "background.reconcile",
+  "background.helper",
+  // 07.34. Bounded discovery and tenant-bound private work.
+  "messaging.tick",
+  "messaging.maintain",
+  "messaging.deliver",
+  // ADR-0074. Discovery ticks carry no identity. Per-resource jobs carry only a stable generation.
+  "personal_export.build",
+  "personal_export.sweep",
+  "file_share.index",
+  "adaptive_review.sweep",
+  // Device folder preparation and expiry. No filesystem paths cross the queue.
+  "local_folder.supervise",
+  "local_folder.sweep",
+  // A closed, immutable private context. Only its broker needs to be contacted.
+  "signin.close",
+  "mini_app.sweep",
+  // Calendar and native delivery jobs re-read current state from identifiers.
+  "meeting.due",
+  "meeting.refresh",
+  "meeting.prepare",
+  "meeting.notify",
+  "notice.native_sweep",
+  "notice.native_alert",
+  "work_session.approval_scan",
+  "work_session.archive_scan",
+  // Recover a committed identity change even if the API stops before notifying the session owner.
+  "device.reconcile_sessions",
 ] as const;
 export type JobQueueName = (typeof JOB_QUEUE_NAMES)[number];
 

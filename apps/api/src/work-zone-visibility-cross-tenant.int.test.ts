@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "./testing";
-import type { FakeDevice } from "./testing-device";
+import { sha256Hex } from "./lib/crypto";
+import { finishFixtureTurns, startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "./testing";
+import { eventually, type FakeDevice } from "./testing-device";
 import { connectWithProject, invite, pairDevice, startSession } from "./testing-workzone";
 
 /**
@@ -21,7 +22,20 @@ let eve: TestClient;
 let device: FakeDevice | null = null;
 
 /** Organization A's objects every case names. */
-const a = { org: "", dept: "", team: "", project: "", repo: "", session: "", deviceId: "", creation: "" };
+const tokenB = `ocw_cell_${randomUUID()}${randomUUID()}`;
+const a = {
+  agentId: "",
+  eventId: "",
+  server: "",
+  org: "",
+  dept: "",
+  team: "",
+  project: "",
+  repo: "",
+  session: "",
+  deviceId: "",
+  creation: "",
+};
 /** Organization B's own team project (to mix B's ids with A's) and the department it sits under. */
 let bProject = "";
 let bDept = "";
@@ -57,7 +71,9 @@ async function moveToOrgB(userId: string): Promise<string> {
 }
 
 beforeAll(async () => {
-  stack = await startTestStack();
+  stack = await startTestStack({
+    env: { OCW_MODEL_PROVIDER: "mock", OCW_CELL_TOKEN: `ocw_cell_${randomUUID()}${randomUUID()}` },
+  });
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
   victor = new TestClient(stack.baseUrl);
@@ -79,7 +95,38 @@ beforeAll(async () => {
     "developer",
   );
   eve = eveClient;
-  await moveToOrgB(eveId);
+  const orgB = await moveToOrgB(eveId);
+  await su.query(
+    "insert into app.agent_credentials (organization_id,kind,token_hash) values ($1,'channel_plugin',$2)",
+    [orgB, sha256Hex(tokenB)],
+  );
+  const personal = await ok(victor.request("POST", "/api/v1/agents/personal", {}));
+  a.agentId = personal.agent.id;
+  await su.query("update app.agents set status='ready' where id=$1", [a.agentId]);
+  await finishFixtureTurns(stack, su, personal.dmId, a.agentId);
+  const message = await ok(
+    victor.request("POST", `/api/v1/conversations/${personal.dmId}/messages`, { body: "Propose a project" }),
+  );
+  a.eventId = await eventually(
+    async () =>
+      (
+        await su.query<{ event_id: string }>(
+          "select event_id from app.agent_turns where message_id=$1 and agent_id=$2 and organization_id=$3",
+          [message.id, a.agentId, a.org],
+        )
+      ).rows[0]?.event_id,
+  );
+  const connector = await ok(
+    victor.request("POST", "/api/v1/mcp-servers", {
+      name: "Visibility test",
+      url: "https://mcp.example.com/mcp",
+      transport: "streamable-http",
+      authMode: "per_member_secret",
+      memberHeaderName: "Authorization",
+    }),
+  );
+  a.server = connector.id;
+  expect(await ok(victor.request("GET", impactPath()))).toEqual({ losing: 0 });
 
   // Organization A: Engineering › Platform (team) and Atlas (team project, Platform assigned, a linked repo, a session
   // with a `teams` audience).
@@ -173,6 +220,9 @@ const SECRETS = () => [
   a.project,
   a.team,
   a.session,
+  a.agentId,
+  a.eventId,
+  a.server,
 ];
 
 function expectNoLeak(key: string, r: Res): void {
@@ -190,7 +240,38 @@ const notFound =
     expectNoLeak(key, r);
   };
 
+const impactPath = () =>
+  `/api/v1/mcp-servers/${a.server}/audience/impact?audience=${encodeURIComponent(JSON.stringify({ kind: "everyone" }))}`;
+
+// The other cell has its own valid credential and the exact coordinates of a live owner turn.
+const foreignTurn =
+  (fields: () => object): Case =>
+  async (key) => {
+    const path = key.slice("POST ".length);
+    const response = await fetch(stack.baseUrl + path, {
+      method: "POST",
+      headers: { authorization: `Bearer ${tokenB}`, "content-type": "application/json" },
+      body: JSON.stringify({ eventId: a.eventId, agentId: a.agentId, ...fields() }),
+    });
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(response.status, key).toBe(404);
+    expect(body).toMatchObject({ error: { code: "unknown_turn" } });
+    expectNoLeak(key, { status: response.status, body });
+  };
+
 const CASES: Record<string, Case> = {
+  "GET /api/v1/mcp-servers/:id/audience/impact": notFound("GET", impactPath),
+  "POST /agent-channel/v1/work-projects/targets": foreignTurn(() => ({})),
+  "POST /agent-channel/v1/work-projects/create": foreignTurn(() => ({
+    name: "Atlas copy",
+    deviceId: a.deviceId,
+    teamUnitId: a.team,
+  })),
+  "POST /agent-channel/v1/work-projects/update": foreignTurn(() => ({
+    action: "assign_team",
+    projectUnitId: a.project,
+    teamUnitId: a.team,
+  })),
   // ---- team projects (07.9-04)
   "GET /api/v1/work-projects": async (key) => {
     const r = await eve.request("GET", "/api/v1/work-projects");
@@ -354,7 +435,7 @@ describe("the phase's cross-tenant matrix, derived from the authz registry (C-02
 
     const before = await snapshotOfA();
     for (const [key, run] of Object.entries(CASES)) {
-      expect(routes.get(key), key).toBe("user");
+      expect(routes.get(key), key).toBe(key.startsWith("POST /agent-channel/") ? "cell" : "user");
       await run(key);
     }
     expect(await snapshotOfA()).toEqual(before);

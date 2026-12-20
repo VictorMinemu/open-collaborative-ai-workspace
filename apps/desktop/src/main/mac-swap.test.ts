@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -13,7 +14,14 @@ import { rename as realRename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type HelperArgs, isProcessAlive, parseHelperArgs, runSwap, SwapResult } from "./mac-swap";
+import {
+  type HelperArgs,
+  isProcessAlive,
+  parseHelperArgs,
+  runSwap,
+  SwapResult,
+  swapBinding,
+} from "./mac-swap";
 
 /**
  * 07.13.1 (D-05): the detached helper that swaps the macOS bundle once the app and its daemon have exited. Two renames
@@ -24,7 +32,7 @@ import { type HelperArgs, isProcessAlive, parseHelperArgs, runSwap, SwapResult }
 
 const temps: string[] = [];
 function temp(): string {
-  const dir = mkdtempSync(join(tmpdir(), "ocw-mac-swap-"));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "ocw-mac-swap-")));
   temps.push(dir);
   return dir;
 }
@@ -34,6 +42,7 @@ afterEach(() => {
 });
 
 const AT = 1_732_600_000_000;
+const approval = "a".repeat(64);
 
 /** A parent folder with an installed `OCW.app` ("old") and a staged one ("new"), plus a user data folder. */
 function layout(version = "0.5.1") {
@@ -44,7 +53,7 @@ function layout(version = "0.5.1") {
   const stagedApp = join(stagingDir, "OCW.app");
   const userData = join(dir, "userData");
   mkdirSync(installedApp, { recursive: true });
-  mkdirSync(stagedApp, { recursive: true });
+  mkdirSync(stagedApp, { recursive: true, mode: 0o700 });
   mkdirSync(userData);
   writeFileSync(join(installedApp, "marker"), "old");
   writeFileSync(join(stagedApp, "marker"), "new");
@@ -60,7 +69,16 @@ function layout(version = "0.5.1") {
 }
 
 function argv(l: ReturnType<typeof layout>, over: Partial<Record<number, string>> = {}): string[] {
-  const base = ["101", "202", l.installedApp, l.stagedApp, l.resultFile, "0.5.1", "1"];
+  const base = [
+    "101",
+    "202",
+    l.installedApp,
+    l.stagedApp,
+    l.resultFile,
+    "0.5.1",
+    "1",
+    swapBinding(l.installedApp, l.stagedApp, approval),
+  ];
   return base.map((v, i) => over[i] ?? v);
 }
 
@@ -72,6 +90,7 @@ function deps(over: { alive?: (pid: number) => boolean; failRenames?: number[] }
     sleep: vi.fn(async (_ms: number) => undefined),
     openApp: vi.fn((_path: string) => undefined),
     now: () => AT,
+    assess: vi.fn(async () => approval),
     rename: vi.fn(async (from: string, to: string) => {
       n += 1;
       renames.push([from, to]);
@@ -97,6 +116,7 @@ describe("parseHelperArgs (D-05)", () => {
       resultFile: l.resultFile,
       version: "0.5.1",
       relaunch: true,
+      binding: swapBinding(l.installedApp, l.stagedApp, approval),
     } satisfies HelperArgs);
     expect(parseHelperArgs(argv(l, { 1: "0", 6: "0" }))).toMatchObject({ daemonPid: null, relaunch: false });
   });
@@ -115,6 +135,8 @@ describe("parseHelperArgs (D-05)", () => {
     ["a pre-release version", { 5: "0.5.1-rc.1" }],
     ["a traversal version", { 5: "../x" }],
     ["a relaunch flag other than 0/1", { 6: "yes" }],
+    ["a malformed authorization", { 7: "-" }],
+    ["an ambiguous version", { 5: "00.5.1" }],
   ])("refuses %s", (_name, over) => {
     const l = layout();
     expect(() => parseHelperArgs(argv(l, over))).toThrow("invalid swap helper arguments");
@@ -123,6 +145,7 @@ describe("parseHelperArgs (D-05)", () => {
   it("refuses a missing or extra argument", () => {
     const l = layout();
     expect(() => parseHelperArgs(argv(l).slice(0, 6))).toThrow();
+    expect(() => parseHelperArgs(argv(l).slice(0, 7))).toThrow();
     expect(() => parseHelperArgs([...argv(l), "x"])).toThrow();
   });
 });
@@ -156,6 +179,51 @@ describe("runSwap (D-05)", () => {
     // Both pids were waited for.
     expect(d.isAlive.mock.calls.map(([pid]) => pid)).toEqual([101, 202]);
   });
+
+  it.each([1, 2])(
+    "rechecks the staged publisher before rename %i and keeps the old app on refusal",
+    async (deniedAt) => {
+      const l = layout();
+      const { d, renames } = deps();
+      let checks = 0;
+      const assess = vi.fn(async () => {
+        checks++;
+        if (checks === deniedAt) throw new Error("unavailable ticket");
+        return "a".repeat(64);
+      });
+      const result = await runSwap(parseHelperArgs(argv(l)), { ...d, assess });
+      expect(result).toMatchObject({ outcome: "failed", reason: "swap_failed" });
+      expect(assess).toHaveBeenCalledTimes(deniedAt);
+      expect(readFileSync(join(l.installedApp, "marker"), "utf8")).toBe("old");
+      expect(renames.filter(([, to]) => to !== l.resultFile)).toHaveLength(deniedAt === 1 ? 0 : 2);
+      expect(readFileSync(l.resultFile, "utf8")).not.toContain(l.dir);
+    },
+  );
+
+  it.each(["different seal", "different stage", "replaced installation", "no authorization"])(
+    "refuses %s after process exit without moving either directory",
+    async (kind) => {
+      const l = layout();
+      const { d, renames } = deps();
+      const args = parseHelperArgs(argv(l));
+      const assess = async () => {
+        if (kind === "different seal") return "b".repeat(64);
+        if (kind === "no authorization") return null;
+        const path = kind === "different stage" ? l.stagedApp : l.installedApp;
+        await realRename(path, `${path}.previous`);
+        mkdirSync(path);
+        return approval;
+      };
+      expect((await runSwap(args, { ...d, assess })).outcome).toBe("failed");
+      if (kind === "replaced installation") expect(d.openApp).not.toHaveBeenCalled();
+      expect(renames.filter(([, to]) => to !== l.resultFile)).toEqual([]);
+      expect(
+        existsSync(
+          join(kind === "replaced installation" ? `${l.installedApp}.previous` : l.installedApp, "marker"),
+        ),
+      ).toBe(true);
+    },
+  );
 
   it("does not relaunch when not asked", async () => {
     const l = layout();
@@ -246,7 +314,10 @@ describe("runSwap (D-05)", () => {
     await new Promise((resolve) => child.once("exit", resolve));
     expect(pid).toBeGreaterThan(0);
     const openApp = vi.fn((_path: string) => undefined);
-    const out = await runSwap(parseHelperArgs(argv(l, { 0: String(pid), 1: "0", 6: "0" })), { openApp });
+    const out = await runSwap(parseHelperArgs(argv(l, { 0: String(pid), 1: "0", 6: "0" })), {
+      openApp,
+      assess: async () => approval,
+    });
     expect(out.outcome).toBe("installed");
     expect(readFileSync(join(l.installedApp, "marker"), "utf8")).toBe("new");
     expect(openApp).not.toHaveBeenCalled();

@@ -17,8 +17,9 @@ import { badRequest, conflict, gone, notFound } from "../../../lib/errors";
 import { channelResource } from "../../organization";
 import { type ChatDeps, type ConversationRow, convTopic, lockNextSeq } from "../service";
 import { type BoardGuardCtx, readableBoard } from "./access";
+import { notifyMiniAppBoards } from "./mini-app-events";
 import { freshKeys, keyBetween, keysAfter } from "./rank";
-import { type ColumnRow, columnsOf, toBoard, toColumn } from "./service";
+import { boardWake, type ColumnRow, columnsOf, toBoard, toColumn } from "./service";
 
 /**
  * Column management (BOARD-01, D-07, D-08, P-09): the channel's owner or an admin (`channel.update`, the same decision
@@ -107,6 +108,12 @@ async function announce(tx: Tx, deps: ChatDeps, conversationId: string): Promise
     columns: (await columnsOf(tx, conversationId)).map(toColumn),
   };
   await deps.realtime.appendEvent(tx, convTopic(conversationId), EventTypes.boardUpdated, ev);
+  const column = ev.columns.find((c) => c.category === "backlog") ?? ev.columns[0];
+  await notifyMiniAppBoards(tx, deps.realtime, {
+    kind: "destination",
+    channelId: conversationId,
+    defaultColumn: column?.id ?? null,
+  });
   return ev;
 }
 
@@ -206,6 +213,21 @@ export function registerColumnRoutes(app: App, ctx: BoardGuardCtx & { deps: Chat
             updatedAt: sql`now()`,
           })
           .where(eq(boardColumns.id, column.id));
+        // Column category is part of a checked card fact. Changing it
+        // invalidates every previous fact for that column.
+        if (category !== undefined && category !== column.category) {
+          const changed = await tx
+            .update(boardCards)
+            .set({ version: sql`${boardCards.version}+1`, updatedAt: sql`now()` })
+            .where(
+              and(
+                eq(boardCards.columnId, column.id),
+                sql`exists (select 1 from ${messages} where ${messages.id}=${boardCards.messageId} and ${messages.deletedAt} is null)`,
+              ),
+            )
+            .returning({ messageId: boardCards.messageId, organizationId: boardCards.organizationId });
+          for (const card of changed) await boardWake(tx, core, card);
+        }
         const ev = await announce(tx, deps, conv.id);
         await deps.audit.record(tx, {
           action: "board.column.updated",
@@ -329,6 +351,7 @@ export function registerColumnRoutes(app: App, ctx: BoardGuardCtx & { deps: Chat
                 movedAt: sql`now()`,
               })
               .where(eq(boardCards.messageId, r.messageId));
+            await boardWake(tx, core, { organizationId: conv.organizationId, messageId: r.messageId });
           }
         }
         await tx.delete(boardColumns).where(eq(boardColumns.id, column.id));

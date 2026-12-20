@@ -97,17 +97,20 @@ function session(browser?: WorkSessionBrowserState): WorkSession {
 }
 
 describe("SessionFooter browser chip (D-19)", () => {
-  it("shows the chip next to the device details", () => {
+  it("keeps the chip between checkout type and diff totals without repeating header details", () => {
+    const current = session({ status: "off_device", live: false });
     const html = renderToStaticMarkup(
-      <SessionFooter session={session({ status: "off_device", live: false })} />,
+      <SessionFooter session={{ ...current, diffStat: { files: 1, additions: 2, deletions: 1 } }} />,
     );
     expect(text(html)).toContain("Browser off on this device");
-    const device = html.indexOf("Victor&#x27;s Mac");
+    const checkout = html.indexOf("Worktree");
     const chipAt = html.indexOf('data-testid="browser-status-chip"');
-    const branch = html.indexOf("feat/x");
-    expect(device).toBeGreaterThan(-1);
-    expect(chipAt).toBeGreaterThan(device);
-    expect(chipAt).toBeLessThan(branch);
+    const diff = html.indexOf('data-testid="footer-diffstat"');
+    expect(checkout).toBeGreaterThan(-1);
+    expect(chipAt).toBeGreaterThan(checkout);
+    expect(diff).toBeGreaterThan(chipAt);
+    expect(html).not.toContain("Victor&#x27;s Mac");
+    expect(html).not.toContain("feat/x");
   });
 
   it("shows nothing about the browser for a session DTO without the field", () => {

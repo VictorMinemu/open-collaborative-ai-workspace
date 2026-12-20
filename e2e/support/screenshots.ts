@@ -24,7 +24,6 @@ const VALUE_OPTIONS = new Set([
   "--global-timeout",
   "--output",
   "--repeat-each",
-  "-x",
   "--max-failures",
   "--shard",
   "--trace",
@@ -33,6 +32,51 @@ const VALUE_OPTIONS = new Set([
 ]);
 /** `-u` / `--update-snapshots` take an optional mode. */
 const SNAPSHOT_MODES = new Set(["all", "changed", "missing", "none"]);
+
+// These exercises use a signed, live device and cannot record page state on failure.
+const DEVICE_REVIEWS = [
+  "headless-pairing",
+  "device-trust",
+  "work-zone",
+  "work-zone-steer",
+  "work-zone-shared-devices",
+  "work-zone-host-consent",
+  "work-zone-rights",
+  "work-zone-replay",
+  "work-zone-presence",
+  "work-zone-history",
+  "work-zone-continuity",
+  "work-zone-access",
+  "work-zone-layout",
+  "work-zone-panels",
+  "work-zone-queue",
+  "work-zone-timeline",
+  "work-zone-changes",
+  "work-zone-people",
+  "work-zone-session-owners",
+  "work-zone-visibility",
+  "work-zone-mentions",
+  "work-zone-usage",
+  "work-zone-coordination",
+  "work-zone-headless-server",
+  "work-zone-browser",
+  "work-zone-controls",
+] as const;
+
+export function isDeviceReview(file: string): boolean {
+  const name = specName(file);
+  return DEVICE_REVIEWS.some((review) => review === name);
+}
+
+export function includesDeviceReview(filters: readonly string[]): boolean {
+  return (
+    !filters.length ||
+    filters.some(
+      (file) =>
+        !/^[a-z0-9-]+$/iu.test(file) || DEVICE_REVIEWS.some((review) => review.includes(file.toLowerCase())),
+    )
+  );
+}
 
 /** A spec path, file name or command-line filter reduced to the spec's bare name (`work-zone-title`). */
 export function specName(fileOrFilter: string): string {

@@ -1,6 +1,7 @@
 "use client";
 
 import { create } from "zustand";
+import { checkChatIntent } from "@/lib/secret-preflight";
 
 /**
  * Phase 07.22 (D-10, UI-SPEC R2): a first prompt whose files did not reach the new session. The New session dialog
@@ -29,6 +30,10 @@ export function handOverFirstPrompt({
   files,
   reason,
 }: FirstPromptDraft & { sessionId: string }): void {
+  if (!checkChatIntent(body)) {
+    takeFirstPromptDraft(sessionId);
+    return;
+  }
   const draft: FirstPromptDraft = { body, files: [...files], ...(reason ? { reason } : {}) };
   useFirstPromptDraft.setState((s) => ({ drafts: { ...s.drafts, [sessionId]: draft } }));
 }
@@ -41,7 +46,7 @@ export function takeFirstPromptDraft(sessionId: string): FirstPromptDraft | unde
     const { [sessionId]: _taken, ...rest } = s.drafts;
     return { drafts: rest };
   });
-  return draft;
+  return checkChatIntent(draft.body) ? draft : undefined;
 }
 
 /** UI-SPEC R2: what the session composer says when it puts a handed-over first prompt back. */
@@ -59,7 +64,7 @@ export function restoreDraft(
     toast: (message: string, reason: string | undefined) => void;
   },
 ): void {
-  if (!draft) return;
+  if (!draft || !checkChatIntent(draft.body)) return;
   sinks.setText(draft.body);
   if (draft.files.length > 0) sinks.queueFiles(draft.files);
   sinks.toast(RESTORED_FIRST_PROMPT_NOTICE, draft.reason);

@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { Spinner } from "@/components/ui/spinner";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { useInterrupt } from "@/lib/workzone-queries";
+import { type ActiveTurn, useInterrupt } from "@/lib/workzone-queries";
 
 const WORKING: ReadonlyArray<WorkSession["status"]> = ["provisioning", "running", "waiting_approval"];
 
@@ -21,10 +21,12 @@ const barButton =
 export function AgentBar({
   session,
   canInterrupt,
+  target,
   onView,
 }: {
   session: WorkSession;
   canInterrupt: boolean;
+  target?: ActiveTurn;
   onView(): void;
 }) {
   const interrupt = useInterrupt(session.id);
@@ -35,7 +37,7 @@ export function AgentBar({
     : session.status === "provisioning"
       ? "1 agent starting"
       : "1 agent working";
-  const canStop = canInterrupt && session.status !== "provisioning";
+  const canStop = canInterrupt && session.status !== "provisioning" && target;
   return (
     <div
       data-testid="agent-bar"
@@ -61,7 +63,7 @@ export function AgentBar({
           data-testid="interrupt"
           aria-label="Stop"
           disabled={interrupt.isPending}
-          onClick={() => interrupt.mutate(undefined, { onError: (err) => toast.error(errorMessage(err)) })}
+          onClick={() => interrupt.mutate(canStop, { onError: (err) => toast.error(errorMessage(err)) })}
           className={barButton}
         >
           {interrupt.isPending ? <Spinner className="size-3.5" /> : null}

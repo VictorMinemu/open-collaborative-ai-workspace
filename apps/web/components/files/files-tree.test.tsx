@@ -256,8 +256,8 @@ describe("useFilesTreeKeys", () => {
     expect(focused(tree)).toBe(`memory:${SALES.id}/`);
   });
 
-  it("Shift+F10 and the context-menu key call onMenu on a file row, nothing on a folder", () => {
-    const expanded = ["root:uploads", "group:saved"];
+  it("Shift+F10 and the context-menu key work on files and Saved folders only", () => {
+    const expanded = ["root:memory", "root:uploads", "group:saved"];
     const { tree } = coreTree(model(expanded), expanded);
     const { press, spy } = keysFor(tree);
     tree.getItemInstance(`saved:${id(40)}`).setFocused();
@@ -268,7 +268,14 @@ describe("useFilesTreeKeys", () => {
     tree.getItemInstance("saved:contracts/").setFocused();
     press("F10", { shiftKey: true });
     press("ContextMenu");
-    expect(spy.menu).toHaveBeenCalledTimes(2);
+    expect(spy.menu.mock.calls.slice(2).map(([n]) => n.id)).toEqual(["saved:contracts/", "saved:contracts/"]);
+    tree.getItemInstance(`memory:${PERSONAL.id}/`).setFocused();
+    press("F10", { shiftKey: true });
+    press("ContextMenu");
+    expect(spy.menu).toHaveBeenCalledTimes(4);
+    tree.getItemInstance("group:saved").setFocused();
+    press("ContextMenu");
+    expect(spy.menu).toHaveBeenCalledTimes(4);
   });
 
   it("Delete calls onDelete only when allowed", () => {
@@ -311,7 +318,7 @@ describe("useFilesTreeKeys", () => {
   });
 
   it("Enter opens a file and toggles a folder", () => {
-    const expanded = ["root:uploads", "group:saved"];
+    const expanded = ["root:memory", "root:uploads", "group:saved"];
     const { tree } = coreTree(model(expanded), expanded);
     const { press, spy } = keysFor(tree);
     tree.getItemInstance(`saved:${id(40)}`).setFocused();
@@ -359,6 +366,9 @@ describe("FilesTree markup", () => {
     expect(html).toContain('role="tree"');
     expect(html).toContain('aria-label="Files of Nova"');
     expect(html).toContain('data-testid="files-tree"');
+    const rows = html.match(/<div[^>]*data-testid="files-tree-row"[^>]*>/gu) ?? [];
+    expect(rows.length).toBeGreaterThan(1);
+    for (const row of rows) expect(row).toContain("max-lg:min-h-11");
     expect(html).toContain('data-testid="files-tree-row" data-root="memory" data-kind="root" data-ref=""');
     expect(html).toContain(`data-root="memory" data-kind="scope" data-ref="${PERSONAL.id}/"`);
     expect(html).toContain('data-root="sandbox" data-kind="folder" data-ref="reports/"');

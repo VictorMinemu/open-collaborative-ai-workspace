@@ -1,7 +1,14 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack, WEB_ORIGIN } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+  WEB_ORIGIN,
+} from "../../testing";
 import { startTestStorage, type TestStorage } from "../../testing-storage";
 import { unreadMentions } from "../digest/queries";
 import { createConversationAccess } from "./access";
@@ -83,6 +90,7 @@ async function events(userId: string, type: string): Promise<Json[]> {
 /** Sam posts in `conversationId` (the daily usage is cleared first: the suite delivers many turns). */
 async function samSays(conversationId: string, body: Json): Promise<Json> {
   await su.query("delete from app.agent_usage_daily");
+  await finishFixtureTurns(stack, su, conversationId);
   return ok(sam.request("POST", `/api/v1/conversations/${conversationId}/messages`, body));
 }
 

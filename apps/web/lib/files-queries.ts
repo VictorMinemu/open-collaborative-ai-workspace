@@ -22,6 +22,7 @@ import { type FileLocator, isFolderRef } from "./file-refs";
 import { useMe } from "./queries";
 import { useTopic } from "./realtime";
 import { sandboxDownloadUrl } from "./sandbox-queries";
+import { installedTransfer, linkedFileRequest, workspaceFetch } from "./workspace-transfer";
 
 /**
  * The read side of Files (07.25 D-02, D-07, D-09, D-47; UI-SPEC § 2.3, § 12, R10, R12, R13): one hook per root's data,
@@ -109,7 +110,7 @@ export function fetchSandboxText(
 export async function fetchSandboxBytes(agentId: string, path: string, signal?: AbortSignal): Promise<Blob> {
   let res: Response;
   try {
-    res = await fetch(sandboxDownloadUrl(agentId, path), { credentials: "include", signal });
+    res = await workspaceFetch(sandboxDownloadUrl(agentId, path), { credentials: "include", signal });
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     throw new ApiRequestError(0, "network_error", "Can't reach the server");
@@ -137,14 +138,14 @@ export function linkPathOf(locator: FileLocator | null): string | null {
 }
 
 /**
- * The bytes behind a link route: the API decides and audits the read and answers a presigned URL, which is fetched
- * with `credentials: "omit"` (storage never sees the app's cookies) and no referrer.
+ * The API decides the read. Only the matching Work Zone download is authenticated at redemption.
+ * Presigned storage URLs are fetched without cookies or a referrer.
  */
 export async function fetchLinkedBytes(linkPath: string, signal?: AbortSignal): Promise<Blob> {
   const link = await api.get(linkPath, { schema: AttachmentLink, signal });
   let res: Response;
   try {
-    res = await fetch(link.url, { credentials: "omit", referrerPolicy: "no-referrer", signal });
+    res = await workspaceFetch(link.url, { ...linkedFileRequest(linkPath, link.url), signal });
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     throw new ApiRequestError(0, "network_error", "Can't reach the file storage");
@@ -161,7 +162,9 @@ export function useFileLink(locator: FileLocator | null, { enabled = true } = {}
     queryKey: fileKeys.link(locator ?? { root: "attachment", agentId: null, ref: "" }),
     queryFn: ({ signal }) => api.get(path ?? "", { schema: AttachmentLink, signal }),
     enabled: enabled && path !== null,
-    staleTime: (query) => (query.state.data ? linkFreshFor(query.state.data.expiresAt) : 0),
+    staleTime: (query) =>
+      !installedTransfer() && query.state.data ? linkFreshFor(query.state.data.expiresAt) : 0,
+    ...(installedTransfer() ? { gcTime: 0 } : {}),
     retry: noRetryOn4xx,
   });
 }

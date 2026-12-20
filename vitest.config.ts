@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
+import { integrationWorkers } from "./scripts/vitest/integration-workers.ts";
 
 export default defineConfig({
   test: {
@@ -23,7 +24,14 @@ export default defineConfig({
           environment: "node",
           testTimeout: 60_000,
           hookTimeout: 180_000,
-          fileParallelism: false,
+          // Each worker slot gets one migrated PostgreSQL server for the whole run, and every file clones its template
+          // database (about 0.2 s) instead of starting a container and applying all migrations (about 6 s). Files still
+          // run in their own worker process with their own database (and their own Redis); a bounded number run at
+          // once. OCW_INTEGRATION_WORKERS=1 restores the serial order; OCW_TEST_PG_DEDICATED=1 a container per file.
+          globalSetup: ["./scripts/vitest/integration-setup.ts"],
+          maxWorkers: integrationWorkers(),
+          // A separate group, so this cap never limits the unit and web projects.
+          sequence: { groupOrder: 1 },
         },
       },
       {

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { AgentCardKind, MUTABLE_NOTICE_KINDS, NoticeKind } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestDatabase, type TestDatabase } from "./testing";
@@ -514,25 +515,9 @@ describe("skills schema (07.27 D-03, D-04, D-41, D-43, D-46, D-58, D-59)", () =>
     });
   });
 
-  it("message_cards accepts skill_draft and exactly the § 3.1 card kinds", async () => {
-    const kinds = [
-      "work_zone",
-      "approval",
-      "report",
-      "artifact",
-      "automation",
-      "deployment",
-      "pr",
-      "generic",
-      "browser",
-      "task",
-      "hr",
-      "question",
-      "profile",
-      "connector_offer",
-      "connector_setup",
-      "skill_draft",
-    ];
+  it("message_cards accepts skill_draft and exactly the current contract's card kinds", async () => {
+    const kinds = AgentCardKind.options;
+    expect(kinds).toContain("skill_draft");
     expect(await checkLiterals("app.message_cards", "message_cards_kind_check")).toEqual([...kinds].sort());
     await inTx(async (q) => {
       const card = async (kind: string) => {
@@ -555,10 +540,12 @@ describe("skills schema (07.27 D-03, D-04, D-41, D-43, D-46, D-58, D-59)", () =>
   it("notices and notice_mutes accept the four skill kinds; notices_link_check accepts the skill and skill_review links", async () => {
     const skillKinds = ["skill.offered", "skill.required", "skill.review_requested", "skill.review_decided"];
     const notices = await checkLiterals("app.notices", "notices_kind_check");
-    expect(notices).toHaveLength(23);
+    expect(notices).toContain("work_session.follow");
+    expect(notices).toEqual([...NoticeKind.options].sort());
     expect(notices).toEqual(expect.arrayContaining(skillKinds));
     const mutes = await checkLiterals("app.notice_mutes", "notice_mutes_kind_check");
-    expect(mutes).toHaveLength(18);
+    expect(mutes).toContain("work_session.follow");
+    expect(mutes).toEqual([...MUTABLE_NOTICE_KINDS].sort());
     expect(mutes).toEqual(expect.arrayContaining(skillKinds));
     await inTx(async (q) => {
       const notice = (over: Row) =>
@@ -584,7 +571,27 @@ describe("skills schema (07.27 D-03, D-04, D-41, D-43, D-46, D-58, D-59)", () =>
         /notices_link_check/,
       );
       expect(await failure(q, () => notice({ kind: "skill.expired" }))).toMatch(/notices_kind_check/);
-      for (const kind of skillKinds) {
+      const follow = {
+        kind: "work_session.follow",
+        title: "A session you follow has an update",
+        source_ref_type: "work_session_event",
+        source_ref_id: REV_ANA,
+        link_kind: "work_session",
+        link_ref_id: SK_ANA,
+        dedupe_key: `work_session.follow:mention:${REV_ANA}:${randomUUID()}`,
+      };
+      expect(await failure(q, () => notice(follow))).toBeNull();
+      for (const bad of [
+        { source: "agent" },
+        { title: "Untrusted" },
+        { body: "Untrusted" },
+        { link_kind: "skill" },
+        { source_ref_id: randomUUID() },
+        { dedupe_key: null },
+        { dedupe_key: `work_session.follow:unknown:${REV_ANA}:${randomUUID()}` },
+      ])
+        expect(await failure(q, () => notice({ ...follow, ...bad }))).toMatch(/notices_follow_check/);
+      for (const kind of [...skillKinds, "work_session.follow"]) {
         expect(
           await failure(q, () =>
             insert(q, "app.notice_mutes", { organization_id: ACME, user_id: MIA, kind }),

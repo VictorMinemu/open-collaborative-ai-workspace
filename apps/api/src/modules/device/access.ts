@@ -1,6 +1,6 @@
 import { minMode, PERMISSION_MODE_RANK, type PermissionMode } from "@ocw/contracts";
-import { deviceGrants, devices, type Tx } from "@ocw/db";
-import { eq } from "drizzle-orm";
+import { deviceGrants, devices, projects, type Tx, workSessions } from "@ocw/db";
+import { and, count, eq, isNull, ne } from "drizzle-orm";
 import {
   deviceResource,
   loadPrincipalFacts,
@@ -174,4 +174,21 @@ export async function loadDeviceAccess(tx: Tx, userId: string): Promise<DeviceAc
         userId,
       ),
   };
+}
+
+/** Archived sessions release a personal slot. The physical folder still counts against the server until expiry. */
+export async function liveScratchSessions(tx: Tx, userId: string) {
+  const [owned] = await tx
+    .select({ n: count() })
+    .from(projects)
+    .innerJoin(workSessions, eq(workSessions.projectId, projects.id))
+    .where(
+      and(
+        eq(projects.kind, "scratch"),
+        eq(projects.createdBy, userId),
+        isNull(projects.removedAt),
+        ne(workSessions.status, "archived"),
+      ),
+    );
+  return owned?.n ?? 0;
 }

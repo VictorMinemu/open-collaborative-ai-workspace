@@ -1,8 +1,7 @@
 // ocw-runtime CLI.
-//   ocw-runtime enroll [--server <url>] [--code <code>] [--name <name>]
-//                                  pair this machine (writes ~/.ocw). With --code: the code from Settings › Devices.
-//                                  Without it (07.12, D-03): prints a link and a XXXX-XXXX code to approve signed in,
-//                                  and waits. The server defaults to OCW_SERVER_URL, then the one install.sh recorded.
+//   ocw-runtime enroll [--server <url>] [--code <code>] [--name <name>] [--upgrade | --replace-lost-key | --rotate-key]
+//                                  Request approval of this machine and its protected key. Compare the code and
+//                                  checksum in Settings. The server defaults to OCW_SERVER_URL, then install.sh.
 //   ocw-runtime [run]              start the daemon (default)
 //   ocw-runtime version | --version
 //                                  print this runtime's version (the bundle's package version; 0.0.0-dev under tsx)
@@ -58,10 +57,30 @@
 //                                  remove a running daemon re-sends its slots (`reloadAccounts`). Runs as the user that
 //                                  owns the OCW home; under a system service, as that service's user.
 
+import { createHash } from "node:crypto";
+import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
-import { type DeviceHostKind, PoolLabel, RuntimeId, RuntimeUpdatesLevel } from "@ocw/contracts";
+import { basename, dirname, join, resolve } from "node:path";
+import type { LocalControlCommand } from "@ocw/contracts";
+import {
+  CLAUDE_AGENT_SDK_PACKAGE,
+  type DeviceHostKind,
+  PoolLabel,
+  RUNTIME_BUNDLE_FILE,
+  RUNTIME_EXTERNAL_LOCK_FILE,
+  RUNTIME_EXTERNAL_LOCK_ROOT,
+  RuntimeId,
+  RuntimeUpdatesLevel,
+} from "@ocw/contracts";
+import {
+  checkedCheckoutDirectory,
+  checkoutArtifactForHost,
+  installCheckoutArtifact,
+  isCheckoutStage,
+  preflightCheckoutBinding,
+  readPrivateFile,
+} from "@ocw/contracts/checkout-artifact";
 import {
   CodexLoginError,
   codexAccountSpawner,
@@ -71,8 +90,10 @@ import {
 import { CodexSlotStore } from "./accounts/codex-slots.js";
 import { BrowserInstallError, browsersRoot, installBrowser, installedBrowser } from "./browser/install.js";
 import { CFT_VERSION } from "./browser/pins.js";
+import { verifyCheckoutHelper } from "./checkout.js";
 import { detectClaudeCode } from "./claude/detect.js";
 import {
+  captureLegacyToken,
   ensureOcwHome,
   loadConfig,
   ocwHome,
@@ -82,12 +103,13 @@ import {
   resolveHostKind,
   resolveIsolatedServer,
   resolveRuntimeUpdates,
+  savedDeviceReference,
   setBrowserOptIn,
   setFullAccessOptIn,
   setIsolatedServer,
   setRuntimeUpdatesLevel,
 } from "./config.js";
-import { type ControlRequest, controlRequest, controlSocketPath } from "./control-socket.js";
+import { controlSocketPath, serviceControlClient } from "./control-socket.js";
 import { Daemon } from "./daemon.js";
 import {
   createDoctorDeps,
@@ -99,14 +121,20 @@ import {
 } from "./doctor.js";
 import { type EnrollResult, enroll } from "./enroll.js";
 import { findExecutable } from "./exec-path.js";
-import { readInstallInfo } from "./install-info.js";
+import { RuntimeInstallInfo, readInstallInfo } from "./install-info.js";
 import { createLogger, errorMessage, silentLogger } from "./logger.js";
 import { publicInstallFields, resolveInstall } from "./maintenance/install-method.js";
-import { PairingCancelledError, pairByDeviceCode } from "./pair.js";
+import { protectedRunningBuild } from "./maintenance/supervision.js";
+import { PairingCancelledError, pairByDeviceCode, rotateDeviceKey } from "./pair.js";
 import { assertProjectDirAllowed, noGitNotice } from "./project-dir.js";
 import { PROJECTS_ROOT_REFUSAL_SENTENCES, projectsRootStatus, setProjectsRoot } from "./projects-root.js";
 import { createShutdownGuard, selfUpdateExit, stopSignal } from "./service/hand-over.js";
 import { defaultServiceDeps, serviceCommand } from "./service/index.js";
+import {
+  currentLinuxService,
+  type LinuxServiceLaunch,
+  startLinuxServiceHost,
+} from "./service/linux-service-host.js";
 import { applyServiceEnv } from "./service-env.js";
 import {
   defaultSetupDeps,
@@ -117,9 +145,12 @@ import {
   type SetupArgs,
   SetupUsageError,
 } from "./setup.js";
+import { withInstallationOwner } from "./singleton.js";
 import { RUNTIME_VERSION } from "./version.js";
 
-async function viaSocket(req: ControlRequest): Promise<void> {
+const controlRequest = serviceControlClient(ocwHome());
+
+async function viaSocket(req: LocalControlCommand): Promise<void> {
   const res = await controlRequest(controlSocketPath(ocwHome()), req);
   if (!res.ok) throw new Error(res.error ?? "request failed");
   process.stdout.write(`${JSON.stringify(res.result, null, 2)}\n`);
@@ -134,7 +165,7 @@ function flag(args: string[], name: string): string | undefined {
 
 function daemonDown(err: unknown): boolean {
   const code = (err as NodeJS.ErrnoException).code;
-  return code === "ENOENT" || code === "ECONNREFUSED";
+  return code === "ENOENT";
 }
 
 const FULL_ACCESS_WARNING =
@@ -423,7 +454,7 @@ async function updates(sub: string | undefined, arg: string | undefined): Promis
   const socket = controlSocketPath(home);
   const print = (value: unknown) =>
     process.stdout.write(typeof value === "string" ? `${value}\n` : `${JSON.stringify(value, null, 2)}\n`);
-  let req: ControlRequest;
+  let req: LocalControlCommand;
   if (sub === "status") req = { cmd: "status" };
   else if (sub === "check") req = { cmd: "runtimeCheck" };
   else if (sub === "now") {
@@ -602,41 +633,58 @@ async function accountCommand(args: string[]): Promise<void> {
   return accountUsage();
 }
 
-const ENROLL_USAGE = "usage: ocw-runtime enroll [--server <url>] [--code <XXXX-XXXX>] [--name <name>]";
+const ENROLL_USAGE =
+  "usage: ocw-runtime enroll [--server <url>] [--code <XXXX-XXXX>] [--name <name>] [--upgrade | --replace-lost-key | --rotate-key]";
 
-/**
- * `enroll` (07.12, D-03): the server is `--server`, else `OCW_SERVER_URL`, else the one `install.sh` recorded. With
- * `--code` the typed-code flow (unchanged); without it, terminal pairing by device code, cancelled by Ctrl-C (exit 130).
- */
+/** Both entry points require a new Settings decision. Target IDs always come from this device's saved state. */
 async function enrollCommand(args: string[]): Promise<void> {
   const home = ocwHome();
+  const saved = await savedDeviceReference(home).catch(() => {
+    throw new Error("Check the device settings and service account.");
+  });
   const server =
-    flag(args, "server") ?? process.env.OCW_SERVER_URL ?? (await readInstallInfo(home))?.serverUrl;
-  if (!server) throw new Error(ENROLL_USAGE);
+    flag(args, "server") ??
+    process.env.OCW_SERVER_URL ??
+    saved.recordedServer ??
+    (await readInstallInfo(home))?.serverUrl;
   const code = flag(args, "code");
+  const upgrade = args.includes("--upgrade"),
+    replace = args.includes("--replace-lost-key"),
+    rotate = args.includes("--rotate-key");
+  if (
+    !server ||
+    (upgrade && replace) ||
+    (rotate && (upgrade || replace || code !== undefined)) ||
+    (!code && args.some((arg) => arg === "--code" || arg.startsWith("--code=")))
+  )
+    throw new Error(ENROLL_USAGE);
+  const retirement = upgrade
+    ? await captureLegacyToken(home, saved, process.env).catch(() => {
+        throw new Error("Check the previous device credential before upgrading.");
+      })
+    : null;
   const name = flag(args, "name");
   const print = (line: string) => process.stdout.write(`${line}\n`);
-
-  if (code) {
-    const out = await enroll({ home, serverUrl: server, code, ...(name ? { name } : {}) });
-    print(`Paired "${out.name}" with ${out.serverUrl}.`);
-    print(`Token saved to ${out.tokenPath} (0600).`);
-    if (out.webUrl) print(`Settings › Devices: ${out.webUrl}/settings/devices`);
-    print("Start the runtime with: ocw-runtime run");
-    return;
-  }
-
   const controller = new AbortController();
   const onSigint = () => controller.abort();
   process.once("SIGINT", onSigint);
   let out: EnrollResult;
   try {
-    out = await pairByDeviceCode({
+    const options = {
       home,
       serverUrl: server,
       signal: controller.signal,
+      intent: replace ? ("replace_lost_key" as const) : upgrade ? ("upgrade" as const) : ("new" as const),
       ...(name ? { name } : {}),
-    });
+    };
+    if (rotate) {
+      const changed = await rotateDeviceKey(options);
+      print(
+        `Protected device key confirmed at generation ${changed.generation}. Restart the runtime to use it.`,
+      );
+      return;
+    }
+    out = code ? await enroll({ ...options, code }) : await pairByDeviceCode(options);
   } catch (err) {
     if (err instanceof PairingCancelledError) {
       process.stderr.write(`${err.message}\n`);
@@ -652,7 +700,14 @@ async function enrollCommand(args: string[]): Promise<void> {
       ? `Paired "${out.name}" with ${out.pairedWith.organization} as ${out.pairedWith.owner}.`
       : `Paired "${out.name}" with ${out.serverUrl}.`,
   );
-  print(`Token saved to ${out.tokenPath} (0600).`);
+  print("Protected device key confirmed.");
+  if (retirement) {
+    const status = await retirement(out);
+    if (status === "external")
+      print("After a successful signed reconnect, retire the previous credential at its source.");
+    if (status === "pending")
+      print("The managed credential will be retired after a successful signed reconnect.");
+  }
   if (out.webUrl) print(`Settings › Devices: ${out.webUrl}/settings/devices`);
   print("Start the runtime with: ocw-runtime run (or install it as a service with: ocw-runtime setup)");
 }
@@ -700,7 +755,7 @@ async function doctorCommand(argv: string[]): Promise<void> {
     return;
   }
   const home = ocwHome();
-  await applyServiceEnv(home, process.env, silentLogger);
+  if (!currentLinuxService(home)) await applyServiceEnv(home, process.env, silentLogger);
   const report = await runDoctor(createDoctorDeps(home, doctorProbes(home)));
   process.stdout.write(json ? formatDoctorJson(report) : formatDoctorText(report));
   process.exitCode = doctorExitCode(report);
@@ -714,10 +769,17 @@ async function doctorCommand(argv: string[]): Promise<void> {
  */
 async function run(): Promise<void> {
   const home = ocwHome();
+  await withInstallationOwner(home, (lost) => startOwner(home, lost));
+}
+
+async function startOwner(home: string, lost: AbortSignal): Promise<void> {
+  lost.throwIfAborted();
   const level = await loadConfig(home)
     .then((c) => c.logLevel)
     .catch(() => "info" as const);
-  await applyServiceEnv(home, process.env, createLogger(level));
+  const protectedRelease = currentLinuxService(home);
+  if (!protectedRelease) await applyServiceEnv(home, process.env, createLogger(level));
+  lost.throwIfAborted();
   let current: Daemon | null = null;
   const guard = createShutdownGuard();
   const exitForUpdate = selfUpdateExit({
@@ -730,25 +792,36 @@ async function run(): Promise<void> {
   });
   // Review WR-03: the desktop app's `shutdown` control command takes the same path as SIGTERM (Windows cannot signal
   // the daemon's process tree). `shutdown` is defined below; the hook runs only once the socket answers.
-  const daemon = await Daemon.create({ exitForUpdate, requestShutdown: () => shutdown("shutdown request") });
+  const daemon = await Daemon.create({
+    home,
+    ...(protectedRelease ? { protectedRelease } : { exitForUpdate }),
+    requestShutdown: () => shutdown("shutdown request"),
+  });
   current = daemon;
   // Handlers go in before start: the control socket exists before start() resolves, and a service manager (or a
   // test) may stop the daemon in that window. A signal then waits for start to settle and stops cleanly.
   let started: Promise<void> = Promise.resolve();
-  const shutdown = (signal: string) => {
+  const shutdown = (signal: string, exitCode = 0) => {
     if (!stopSignal(guard)) return;
     process.stderr.write(`received ${signal}, stopping\n`);
     started
       .catch(() => undefined)
       .then(() => daemon.stop())
       .catch(() => undefined)
-      .finally(() => process.exit(0));
+      .finally(() => process.exit(exitCode));
     setTimeout(() => process.exit(1), 10_000).unref();
   };
   process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));
-  started = daemon.start();
-  await started;
+  lost.addEventListener("abort", () => shutdown("control lease lost", 1), { once: true });
+  try {
+    lost.throwIfAborted();
+    started = daemon.start();
+    await started;
+  } catch (error) {
+    await daemon.stop().catch(() => undefined);
+    throw error;
+  }
 }
 
 /**
@@ -843,13 +916,139 @@ async function sessionMcpCommand(): Promise<void> {
   });
 }
 
+declare const __OCW_CHECKOUT_HELPERS__: unknown[];
+declare const __OCW_CHECKOUT_SOURCE_SHA256__: string;
+
+const preflightLimit = 128 * 1024 * 1024;
+
+/** A previous updater always stages beside the recorded installation, runs npm ci, and invokes
+ * exactly `node <absolute staged bundle> version` with the new stage as its working directory. */
+function previousUpdaterStage(directory: string, digest: string) {
+  if (
+    !isCheckoutStage(directory) ||
+    process.cwd() !== directory ||
+    process.argv.length !== 3 ||
+    process.argv[1] !== join(directory, RUNTIME_BUNDLE_FILE) ||
+    process.argv[2] !== "version"
+  )
+    return false;
+  const runtime = dirname(dirname(directory));
+  const allowed = new Set([
+    RUNTIME_BUNDLE_FILE,
+    RUNTIME_EXTERNAL_LOCK_FILE,
+    "package.json",
+    "node_modules",
+    "ocw-folders",
+  ]);
+  if (readdirSync(directory).some((name) => !allowed.has(name))) return false;
+  const modules = lstatSync(join(directory, "node_modules"));
+  if (!modules.isDirectory() || modules.uid !== process.getuid?.() || modules.mode & 0o7022) return false;
+  const current = join(runtime, "current");
+  const st = lstatSync(current);
+  const old = RuntimeInstallInfo.parse(
+    JSON.parse(readPrivateFile(join(runtime, "install.json"), 65536, 0o600).toString("utf8")),
+  );
+  const target = `versions/${old.sha256.slice(0, 12)}`;
+  if (
+    !st.isSymbolicLink() ||
+    st.uid !== process.getuid?.() ||
+    readlinkSync(current) !== target ||
+    old.sha256 === digest
+  )
+    return false;
+  const previous = join(runtime, target);
+  const unchanged = checkedCheckoutDirectory(previous);
+  const bytes = readPrivateFile(join(previous, RUNTIME_BUNDLE_FILE), preflightLimit);
+  if (createHash("sha256").update(bytes).digest("hex") !== old.sha256) return false;
+  const pkg = JSON.parse(readPrivateFile(join(directory, "package.json"), 65536, 0o600).toString("utf8"));
+  const lock = JSON.parse(
+    readPrivateFile(join(directory, RUNTIME_EXTERNAL_LOCK_FILE), 16 * 1024 * 1024, 0o600).toString("utf8"),
+  );
+  const root = lock?.packages?.[""];
+  unchanged();
+  return (
+    pkg?.name === RUNTIME_EXTERNAL_LOCK_ROOT &&
+    pkg.private === true &&
+    typeof pkg.dependencies?.[CLAUDE_AGENT_SDK_PACKAGE] === "string" &&
+    lock.lockfileVersion === 3 &&
+    root?.name === RUNTIME_EXTERNAL_LOCK_ROOT &&
+    JSON.stringify(root.dependencies) === JSON.stringify(pkg.dependencies) &&
+    readlinkSync(current) === target
+  );
+}
+
+async function verifyApprovedCompanion(release: LinuxServiceLaunch) {
+  try {
+    const directory = import.meta.dirname;
+    const file = join(directory, RUNTIME_BUNDLE_FILE);
+    if (
+      typeof __OCW_CHECKOUT_HELPERS__ === "undefined" ||
+      __OCW_CHECKOUT_HELPERS__.length !== 4 ||
+      typeof __OCW_CHECKOUT_SOURCE_SHA256__ === "undefined" ||
+      release.entry !== file ||
+      !(await protectedRunningBuild(release, process.argv[1], ocwHome())) ||
+      lstatSync(file).size > preflightLimit
+    )
+      throw new Error();
+    const bundle = readFileSync(file);
+    const binding = preflightCheckoutBinding(
+      bundle,
+      __OCW_CHECKOUT_HELPERS__,
+      __OCW_CHECKOUT_SOURCE_SHA256__,
+    );
+    if (binding.sha256 !== release.sha256) throw new Error();
+    const target = checkoutArtifactForHost(bundle, binding);
+    if (!target) throw new Error();
+    await verifyCheckoutHelper(directory, target.metadata);
+    if (!release.verify()) throw new Error();
+  } catch {
+    throw new Error("checkout_unavailable");
+  }
+}
+
+/** Only an older producer may lack the companion at preflight. A version directory is immutable. */
+async function verifyServiceVersion(starting = false, release = currentLinuxService(ocwHome())) {
+  if (release) return verifyApprovedCompanion(release);
+  if (typeof __OCW_CHECKOUT_HELPERS__ === "undefined") return;
+  const directory = import.meta.dirname;
+  if (__OCW_CHECKOUT_HELPERS__.length !== 4 && !dirname(directory).endsWith("/runtime/versions")) return;
+  try {
+    const unchanged = checkedCheckoutDirectory(directory);
+    const bundle = readPrivateFile(join(directory, RUNTIME_BUNDLE_FILE), preflightLimit);
+    const binding = preflightCheckoutBinding(
+      bundle,
+      __OCW_CHECKOUT_HELPERS__,
+      __OCW_CHECKOUT_SOURCE_SHA256__,
+    );
+    const stage = isCheckoutStage(directory);
+    if (stage && starting) throw new Error();
+    if (!stage && basename(directory) !== binding.sha256.slice(0, 12)) throw new Error();
+    const missing = !lstatSync(join(directory, "ocw-checkout"), { throwIfNoEntry: false });
+    if (missing && !(stage && previousUpdaterStage(directory, binding.sha256))) throw new Error();
+    unchanged();
+    installCheckoutArtifact(directory, binding, missing ? "fresh" : "reuse");
+    unchanged();
+  } catch {
+    throw new Error("checkout_unavailable");
+  }
+}
+
+export { registerServiceControlProvider } from "./control-secret.js";
+// An embedding supervisor may register its provider synchronously when the module loads.
+// Every import still starts the requested command. There is no switch to skip main.
+export { registerPairingAuthority } from "./pair.js";
+
 async function main(argv: string[]): Promise<void> {
   const [cmd = "run", ...rest] = argv;
+  await new Promise<void>((ready) => setImmediate(ready));
+  if (await startLinuxServiceHost(argv, (release) => verifyServiceVersion(true, release))) return;
   switch (cmd) {
     case "run":
+      await verifyServiceVersion(true);
       return run();
     case "version":
     case "--version":
+      await verifyServiceVersion();
       process.stdout.write(`${RUNTIME_VERSION}\n`);
       return;
     case "detect":
@@ -916,10 +1115,30 @@ async function main(argv: string[]): Promise<void> {
       return doctorCommand(rest);
     case "account":
       return accountCommand(rest);
+    case "folder-adapter":
+      try {
+        await (await import("./local-folders/worker.js")).runFolderAdapter();
+      } catch {
+        process.exit(75);
+      }
+      return;
     case "browser-agent":
       return browserAgentCommand(rest);
     case "browser-mcp":
       return browserMcpCommand();
+    case "workspace-mcp": {
+      try {
+        if (process.stdin.isTTY || rest.length !== 0) throw Error();
+        console.log = console.error;
+        console.info = console.error;
+        const { workspaceMcpShim } = await import("./ocw-mcp/mcp-shim.js");
+        return await workspaceMcpShim({ env: process.env, stdin: process.stdin, stdout: process.stdout });
+      } catch {
+        process.stderr.write("Workspace tools unavailable.\n");
+        process.exitCode = 2;
+        return;
+      }
+    }
     case "session-mcp":
       return sessionMcpCommand();
     default:

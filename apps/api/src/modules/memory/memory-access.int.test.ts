@@ -553,6 +553,18 @@ const MEMORY_CROSS_TENANT_ROUTES: Array<{ name: string; call: (c: TestClient) =>
     call: (c) => c.request("GET", `/api/v1/memory/files/${fileOf.a}/revisions/1`),
   },
   {
+    name: "GET /memory/scopes/:scopeId/index",
+    call: (c) => c.request("GET", `/api/v1/memory/scopes/${scopeOf[A]}/index`),
+  },
+  {
+    name: "POST /memory/files/:fileId/organize",
+    call: async (c) =>
+      c.request("POST", `/api/v1/memory/files/${fileOf.a}/organize`, {
+        action: "preview",
+        expectedVersion: await versionOf(fileOf.a as string),
+      }),
+  },
+  {
     name: "GET /memory/search",
     call: (c) => c.request("GET", `/api/v1/memory/search?q=acme&scopeId=${scopeOf[A]}`),
   },

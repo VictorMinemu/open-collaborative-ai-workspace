@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "../../app";
 import { sha256Hex } from "../../lib/crypto";
 import { createEnvFileSecretStore } from "../../lib/secret-store";
-import { TestClient } from "../../testing";
+import { finishFixtureTurns, TestClient } from "../../testing";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { runQuestionExpire } from "./questions";
 
@@ -35,6 +35,7 @@ async function turnIn(
   body?: string,
 ): Promise<Json> {
   await s.su.query("delete from app.agent_usage_daily");
+  await finishFixtureTurns(s.stack, s.su, conversationId, agentId);
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
       body: body ?? `please look into it ${randomUUID().slice(0, 6)}`,

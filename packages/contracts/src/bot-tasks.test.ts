@@ -244,6 +244,8 @@ describe("07.17.1.1.2 tasks: answers and refusals (D-02, PD-08)", () => {
     no_task: "There is no task of yours in this thread. Start one with ocw_task_start first.",
     not_requester: "This task runs for another person. Only their turns can continue or finish it.",
     task_busy: "Another turn of this task is running. Answer the person; the task goes on by itself.",
+    mission_incomplete:
+      "Check each mission criterion against current evidence before finishing. Report a blocker if a check cannot be completed.",
     task_stopped:
       "This task was stopped or has ended. Do not continue it; tell the person briefly where you got to.",
     budget_turns:

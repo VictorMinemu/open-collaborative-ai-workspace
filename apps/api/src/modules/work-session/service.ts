@@ -1,25 +1,40 @@
+import { createHash, randomUUID } from "node:crypto";
 import {
   type AccountSwitchReason,
+  type AssistantResend,
+  type AssistantSegment,
   ATTACHMENT_DEFAULT_MAX_BYTES,
   type Attachment,
+  BOT_WORK_ZONE_LIMITS,
+  type CommandOutput,
+  canonicalJson,
   type DiffResultFrame,
   DiffStat,
   EffectiveSessionSettings,
+  EphemeralTypes,
   type EventFrame,
   EventTypes,
+  FolderExecution as ExecutionProof,
+  type FolderExecution,
+  type FolderExecutionPermit,
   type HelloFrame,
+  InterruptPayload,
   isFullAccessReport,
+  minMode,
   NO_GIT_WORKTREE_MESSAGE,
   onlyRelativePaths,
-  type PermissionMode,
+  PermissionMode,
   POOL_LIMITS,
   POOL_PROVIDER_OF_RUNTIME,
   PoolProvider,
-  PROMPT_FILE_FAILURE_PREFIX,
   PROMPT_FILES_UPDATE_DEVICE,
+  PromptControlTarget,
   type RuntimeId,
   RuntimeInfo,
+  type RuntimeUsageReceipt,
+  redactSecrets,
   SERVER_ONLY_SESSION_EVENTS,
+  ServerSessionAction,
   type SessionAccount,
   type SessionAccountLimitedFrame,
   type SessionBrowserGrant,
@@ -28,30 +43,42 @@ import {
   SessionTitle,
   type SessionToolsGrant,
   type SessionVisibilityKind,
+  sameFolderGeneration,
   steerSupported,
+  TERMINAL_COMMAND_BYTES,
   type TeamProjectRef,
   TITLE_PROMPT_MAX_CHARS,
   TitleFailureCode,
   type TitleResultFrame,
+  WORK_SESSION_GRAINS,
   type WorkApproval,
   type WorkBrowserApprovalRequest,
-  type WorkPrompt,
+  type WorkCheckoutDecision,
+  WorkPrompt,
   type WorkSession,
   type WorkSessionAgentRef,
-  type WorkSessionChanges,
+  WorkSessionChanges,
+  WorkSessionChangesInvalidated,
+  WorkSessionEventPayload,
   type WorkSessionStatus,
+  WorkSessionTerminal,
   type WorkSessionVisibilitySummary,
   type WorkZonePolicy,
 } from "@ocw/contracts";
 import {
   accountPoolAccounts,
   agents,
+  attachments,
+  auditEvents,
   conversations,
   deviceCommands,
   devices,
+  memoryGrowthCompletions,
   orgMembers,
   orgUnits,
   projects,
+  streamEvents,
+  streams,
   type TenantDb,
   type Tx,
   tenantOf,
@@ -59,12 +86,22 @@ import {
   workBrowsers,
   workProjectRepos,
   workPrompts,
+  workSessionAllowances,
   workSessions,
 } from "@ocw/db";
-import { and, asc, count, desc, eq, inArray, isNotNull, isNull, min, type SQL, sql } from "drizzle-orm";
+import {
+  CheckoutAdmission,
+  CheckoutConflict,
+  DEVICE_CHECKOUT_VERSION,
+  type ResumeCursor,
+  type ResumeFrame,
+} from "@ocw/protocol";
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, min, or, type SQL, sql } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
 import { z } from "zod";
+import { conflict } from "../../lib/errors";
 import type { Jobs } from "../../lib/jobs";
+import type { NoticeWriter } from "../../lib/notices";
 import type { PoolHealthEvents } from "../../lib/pool-health-events";
 import {
   type AccountPoolPort,
@@ -82,20 +119,40 @@ import {
 import { attachmentRowsForWorkPrompt, attachmentsForWorkPrompts, type ObjectStorage } from "../artifact";
 import type { AuditService } from "../audit";
 import {
+  assertCurrentDeviceAuthority,
   CommandUndeliverableError,
   type DeviceCommandRow,
   type DeviceHub,
   type DeviceRef,
   type DeviceSessionHandler,
+  isVerifiedDeviceSocket,
   lostDeviceAccess,
 } from "../device";
 import type { IdentityService } from "../identity";
+import type { FolderServices } from "../local-folders";
 import { memberDirectory, type PermissionService, type ResourceFacts, uuidArray } from "../organization";
 import type { RealtimeService } from "../realtime";
 import { bundleForSession, type SessionBundle, withSessionCreator } from "../skills";
+import {
+  type CommandAdmission,
+  commandAdmission,
+  commandAdmissionCurrent,
+  requestReattachment,
+  sessionAdmission,
+} from "./admission";
+import {
+  approvalActorState,
+  confirmRetirement,
+  pendingRetirement,
+  reconcileAllowances,
+  sameApprovalScope,
+} from "./approval-expiry";
+import { announceWorkApproval, workApprovalRecipients } from "./approval-notices";
+import { ArtifactDelivery, prepareArtifactCommand } from "./artifact-command";
+import { finalizeArtifact } from "./artifact-commit";
 import { botLayerForSession } from "./bot-profile";
 import { type BrowserAsker, browserGrantFor, browserRequestOf, browserStateOf } from "./browser-grant";
-import { type AgentControlsLayer, loadControlsContext } from "./context";
+import { type AgentControlsLayer, loadControlsContext, type SessionAgentLayer } from "./context";
 import {
   buildRuntimeControls,
   type ControlsContext,
@@ -106,8 +163,16 @@ import {
   storedSettings,
   turnMode,
 } from "./controls";
-import { type SessionFactsRow, sessionAccessSql, sessionFactsForSessions, sessionResourceOf } from "./facts";
-import { hydratePromptImages, type PromptImagesPlan, preparePromptImages } from "./images";
+import { readableSessions } from "./device-sessions";
+import { type SessionFactsRow, sessionFacts, sessionFactsForSessions, sessionResourceOf } from "./facts";
+import { allowedPromptFiles } from "./file-authority";
+import { assertFolderGeneration, folderApprovalPrompt, folderClosed, folderModeAllowed } from "./folder-gate";
+import { announceDisconnect, announceFollowUpdate } from "./follow-notices";
+import { recordCompletedFeedback } from "./growth-feedback";
+import { type ReferenceSnapshot, referenceSnapshot, validateReferences } from "./host-files";
+import { hydratePromptImages, imageIdsOf, type PromptImagesPlan, preparePromptImages } from "./images";
+import { closeLaunch, type LaunchContext, type LaunchDelivery, launchTurnAllowed } from "./launch-context";
+import { retainedTurnAllowed } from "./mcp-audience";
 import { namingRulesFor } from "./naming-rules";
 import { eachBounded, OrgQueue, type OrgQueueOptions, type OrgTask } from "./org-queue";
 import { loadWorkZonePolicy } from "./policy";
@@ -117,6 +182,14 @@ import {
   openPromptFileTransfers,
   type PromptFilesDispatchRefusal,
 } from "./prompt-files";
+import {
+  attempt as promptAttempt,
+  recordPromptTransition,
+  settleInterrupts,
+  transitionIdentity,
+} from "./prompt-identity";
+import { publishQueue, queueOrder, waitingFor } from "./queue-order";
+import { resumeScratchDeletes, scratchRecap } from "./scratch";
 import { authorMaySettle } from "./settle";
 import {
   applySkillsAck,
@@ -125,7 +198,7 @@ import {
   type SkillsRefreshMode,
   skillsPending,
 } from "./skills-refresh";
-import { ACTIVE_STATES, IN_FLIGHT, UUID_RE } from "./states";
+import { ACTIVE_STATES, IN_FLIGHT, mayTransition, UUID_RE } from "./states";
 import { decideTitleRequest, heuristicTitle, loadTitleContext } from "./title";
 import {
   type DeliverySource,
@@ -150,19 +223,6 @@ export const DELIVER_CONCURRENCY = 3;
 const SWEEP_CHUNK = 50;
 /** Shutdown: how long the background queue may drain before what still waits is dropped (07.9 fan-out). */
 export const BACKGROUND_DRAIN_MS = 5_000;
-
-/**
- * Whether facts name a seeing relation of the SQL rule (creator, device owner, viewer, or the `creator_left` state):
- * the same set `app.work_session_viewers` enumerates and the audience backstop admits (admins aside).
- */
-function seesSession(f: ResourceFacts): boolean {
-  return (
-    f.relations.has("creator") ||
-    f.relations.has("device_owner") ||
-    f.relations.has("viewer") ||
-    f.state.has("creator_left")
-  );
-}
 
 /** Why live sessions are re-checked (ADR-0012): a policy change, a member's access change, a device opt-out. */
 export type ReauthorizeReason = "policy" | "access_changed" | "device_opt_out";
@@ -230,11 +290,24 @@ type CommandAccountPlan =
   | {
       kind: "proxy";
       stored: StoredProxyAccount;
-      claims: { sessionId: string; deviceId: string; organizationId: string; runtime: RuntimeId } | null;
+      claims: {
+        sessionId: string;
+        deviceId: string;
+        organizationId: string;
+        runtime: RuntimeId;
+        owner: string;
+        epoch: string | null;
+      } | null;
     };
 
 /** What `prepareCommand` hands to `hydrateCommand` (memory only, never stored). */
 interface CommandPlan {
+  reference?: { snapshot: ReferenceSnapshot; text: string };
+  launch?: LaunchDelivery;
+  admission?: CommandAdmission;
+  refusal?: string;
+  recap?: string;
+  folder?: FolderExecutionPermit | null;
   images: PromptImagesPlan | undefined;
   account: CommandAccountPlan | undefined;
   /** 07.13 (PD-09, PD-20): the turn's browser grant, decided at send time; undefined for a device without a browser. */
@@ -280,15 +353,218 @@ function proxyAccountOf(payload: Record<string, unknown>): StoredProxyAccount | 
   return { kind, accountId, label, provider: parsed.data };
 }
 
+import {
+  bindExecution,
+  type ExecutionGrant,
+  issuedPromptJoin,
+  matchesExecution,
+  matchesExistingTurn,
+  matchesIssuedAttempt,
+  matchesIssuedCommand,
+  PromptAuthority,
+  receiveRuntimeUsage,
+  reconcileLegacyUsage,
+} from "./execution-grant";
 export type SessionRow = typeof workSessions.$inferSelect;
+type CheckoutStart = NonNullable<Parameters<DeviceSessionHandler["onEvent"]>[3]>;
 type PromptRow = typeof workPrompts.$inferSelect;
 type ApprovalRow = typeof workApprovals.$inferSelect;
+type ApprovalTurn = { promptId: string; attemptId: string; deviceId: string; deviceGeneration: number };
+function sameApprovalTurn(row: ApprovalRow, turn: ApprovalTurn | null) {
+  return (
+    !!turn &&
+    row.promptId === turn.promptId &&
+    row.attemptId === turn.attemptId &&
+    row.deviceId === turn.deviceId &&
+    row.deviceGeneration === turn.deviceGeneration &&
+    row.tool === row.request.tool &&
+    !!row.deadline &&
+    Date.parse(row.deadline) > Date.now()
+  );
+}
+
+/** Preserve tool pairing without keeping arbitrary provider identifiers, inputs or results. */
+const toolNames = new Set([
+  "Bash",
+  "Read",
+  "Write",
+  "Edit",
+  "Grep",
+  "Glob",
+  "WebSearch",
+  "WebFetch",
+  "Workspace",
+]);
+function toolKey(id: string) {
+  return /^tool_[\da-f]{32}$/.test(id)
+    ? id
+    : `tool_${createHash("sha256").update(id).digest("hex").slice(0, 32)}`;
+}
+
+/** A runtime may echo an earlier selection even on a later turn. A shared stream
+ * cannot carry a private name, even when every current subscriber could read it. */
+async function privateOutput(tx: Tx, sessionId: string) {
+  const rows = await tx
+    .select({ refs: workPrompts.hostFileRefs, status: workPrompts.status })
+    .from(workPrompts)
+    .where(
+      and(
+        eq(workPrompts.organizationId, tenantOf(tx).organizationId),
+        eq(workPrompts.workSessionId, sessionId),
+        isNotNull(workPrompts.hostFileRefs),
+        isNotNull(workPrompts.permissionMode),
+      ),
+    );
+  if (!rows.length) return null;
+  const normalize = (s: string) => s.normalize("NFKC").toLowerCase();
+  const names = new Set<string>();
+  for (const { refs } of rows)
+    for (const file of refs?.files ?? []) {
+      const name = file.path.slice(file.path.lastIndexOf("/") + 1);
+      names.add(normalize(name));
+      names.add(normalize(encodeURIComponent(name)));
+      names.add(normalize(file.identity));
+    }
+  return {
+    active: rows.some(({ status }) => status === "running" || status === "dispatched"),
+    matches: (value: string) => {
+      const text = normalize(value);
+      for (const name of names) if (text.includes(name)) return true;
+      return false;
+    },
+  };
+}
+
+async function publicOutput(
+  tx: Tx,
+  sessionId: string,
+  event: SessionEvent | AssistantSegment,
+): Promise<SessionEvent | AssistantSegment | null> {
+  if (
+    ![
+      "assistant.delta",
+      "assistant.segment",
+      "assistant.message",
+      "assistant.thinking",
+      "session.error",
+      "file.changed",
+      "command.output",
+      "runtime.thread_reset",
+    ].includes(event.type)
+  )
+    return event;
+  const hidden = await privateOutput(tx, sessionId);
+  if (!hidden) return event;
+  const { active, matches } = hidden;
+  switch (event.type) {
+    // Independent fragments can spell a name across frame boundaries. Retain the
+    // byte cursor but publish only the checked final message for these turns.
+    case "assistant.delta":
+      return active || matches(event.text) || matches(event.messageId) ? null : event;
+    case "command.output":
+      return active || matches(event.text) ? null : event;
+    case "assistant.segment":
+    case "assistant.message": {
+      const messageId = matches(event.messageId) ? toolKey(event.messageId) : event.messageId;
+      if (event.type === "assistant.segment")
+        return {
+          ...event,
+          messageId,
+          text: active || matches(event.text) ? " ".repeat(event.end - event.start) : event.text,
+        };
+      return { ...event, messageId, text: matches(event.text) ? "Output withheld." : event.text };
+    }
+    case "assistant.thinking":
+      return matches(event.text) ? { ...event, text: "" } : event;
+    case "file.changed":
+      return matches(event.path)
+        ? { type: "runtime.raw" as const, rawType: "unknown", data: { redacted: true } }
+        : event;
+    case "session.error":
+      return matches(event.message) ? { ...event, message: "Operation unavailable." } : event;
+    case "runtime.thread_reset":
+      return matches(event.projectName) ? { ...event, projectName: "Project" } : event;
+    default:
+      return event;
+  }
+}
+
+/** No protected inputs on a stream or on a historical timeline read. */
+export function sharedSessionEvent(event: SessionEvent): SessionEvent {
+  switch (event.type) {
+    case "approval.requested":
+      return {
+        type: event.type,
+        approvalId: event.approvalId,
+        tool: "a tool",
+        summary: "Waiting for an authorized participant.",
+        paths: [],
+      };
+    case "command.started":
+      return { ...event, summary: "Command started" };
+    case "tool.started":
+    case "tool.requested": {
+      const name = toolNames.has(event.name) ? event.name : "Tool";
+      return {
+        type: event.type,
+        toolUseId: toolKey(event.toolUseId),
+        name,
+        summary: event.type === "tool.started" ? "Tool started" : "Tool requested",
+      };
+    }
+    case "tool.completed":
+      return {
+        type: event.type,
+        toolUseId: toolKey(event.toolUseId),
+        ok: event.ok,
+        summary: event.ok ? "Tool completed" : "Tool failed",
+      };
+    case "runtime.raw":
+    case "command.output":
+      return { type: "runtime.raw", rawType: "unknown", data: { redacted: true } };
+    default:
+      return event;
+  }
+}
+
+interface LiveCommand {
+  sessionId: string;
+  attemptId: string;
+  offsets: Partial<Record<CommandOutput["stream"], number>>;
+  bytes: number;
+  truncated: boolean;
+}
+
+/** A sponsored turn keeps the person in user_id and identifies the bot that acted. */
+function turnActor(userId: string, agentId?: string | null) {
+  return { userId, ...(agentId ? { actorKind: "agent" as const, actorId: agentId, agentId } : {}) };
+}
+
+function turnAuthors(authorUserId: string, authorAgentId?: string | null) {
+  return { authorUserId, ...(authorAgentId ? { authorAgentId, sponsorUserId: authorUserId } : {}) };
+}
+
 /** 07.13 (PD-10): `work_approvals.request` with the optional browser part (absent on every other approval). */
 export type StoredApprovalRequest = ApprovalRow["request"] & { browser?: WorkBrowserApprovalRequest };
 
 export { ACTIVE_STATES, IN_FLIGHT } from "./states";
 
-const TERMINAL_RESTARTABLE: WorkSessionStatus[] = ["failed", "completed"];
+const detailColumns = {
+  s: workSessions,
+  projectName: projects.name,
+  projectKind: projects.kind,
+  projectExpires: projects.expiresAt,
+  projectLocalId: projects.localId,
+  deviceName: devices.name,
+  deviceStatus: devices.status,
+  deviceBrowserVersion: devices.browserVersion,
+  deviceBrowserOptIn: devices.browserOptIn,
+  deviceHostKind: devices.hostKind,
+  deviceRuntimeInfo: devices.runtimeInfo,
+  poolId: accountPoolAccounts.id,
+  poolLabel: accountPoolAccounts.label,
+  poolProvider: accountPoolAccounts.provider,
+};
 
 export const wsTopic = (sessionId: string) => `ws:${sessionId}`;
 
@@ -297,6 +573,10 @@ const pendingDeliveries = new WeakMap<object, Set<string>>();
 const iso = (v: string | null) => (v ? new Date(v).toISOString() : null);
 
 export interface WorkSessionDeps {
+  launch?: LaunchContext;
+  launchCards?: (tx: Tx, ids: string[], seq?: number) => Promise<void>;
+  artifacts?: Parameters<typeof prepareArtifactCommand>[1];
+  folders?: () => FolderServices | undefined;
   db: TenantDb;
   realtime: RealtimeService;
   audit: AuditService;
@@ -313,6 +593,7 @@ export interface WorkSessionDeps {
    * summary job in the same transaction; the job decides (consent, linked team project, new work). Null = no jobs.
    */
   jobs?: Pick<Jobs, "sendInTx"> | null;
+  notices?: NoticeWriter | undefined;
   /**
    * Phase 07.18 (D-02, D-05, PD-02, PD-06): the organization's account pool. A session on a pool-capable device starts
    * on an account the strategy chose, keeps it while it serves, and its device gets the token only in the frame sent.
@@ -342,6 +623,13 @@ export interface WorkSessionDeps {
   skillBundles?: boolean;
 }
 
+// Keep the ingress guard in sync with both API-authored runtime events and
+// server actions, which never belong to the adapter event union.
+const serverOnlyEvents = new Set<string>([
+  ...SERVER_ONLY_SESSION_EVENTS,
+  ...ServerSessionAction.options.map((option) => option.shape.type.value),
+]);
+
 /**
  * Work session domain: DTOs, the shared prompt queue ARBITER (one execution authority: a prompt is
  * dispatched only when the previous one completed) and ingestion of device events. Every state change locks
@@ -354,8 +642,33 @@ export class WorkSessionService implements DeviceSessionHandler {
    */
   readonly background: OrgQueue;
 
+  // The original verified socket object is the key. A reconnect cannot inherit live output.
+  private readonly commands = new WeakMap<DeviceRef, Map<string, LiveCommand>>();
+
   constructor(private readonly deps: WorkSessionDeps) {
     this.background = new OrgQueue({ log: deps.log, ...deps.background });
+    deps.realtime.registerEphemeralGuard("ws", EphemeralTypes.workSessionTerminal, async (auth, id, data) => {
+      const frame = WorkSessionTerminal.safeParse(data);
+      if (!frame.success || frame.data.sessionId !== id) return false;
+      const { organizationId, userId } = auth;
+      return deps.db.withTenant({ organizationId, userId }, async (tx) => {
+        const [row] = await tx
+          .select({
+            id: workSessions.id,
+            createdBy: workSessions.createdBy,
+            deviceId: workSessions.deviceId,
+            runtime: workSessions.runtime,
+          })
+          .from(workSessions)
+          .where(and(eq(workSessions.id, id), eq(workSessions.organizationId, organizationId)));
+        if (!row || row.runtime !== frame.data.origin) return false;
+        const facts = await sessionFacts(tx, userId, row);
+        const actor = { kind: "user", userId } as const;
+        for (const action of [WORK_SESSION_GRAINS.VIEW, WORK_SESSION_GRAINS.TERMINAL_VIEW] as const)
+          if (!(await deps.perms.decide(tx, actor, action, facts)).allowed) return false;
+        return true;
+      });
+    });
   }
 
   /** 07.18: the account pool `createWorkSession` selects from (null = no pool: the device's own login). */
@@ -399,7 +712,7 @@ export class WorkSessionService implements DeviceSessionHandler {
    */
   async sessionSource(tx: Tx, id: string): Promise<ShapeSource | null> {
     const [r] = await this.load(tx, eq(workSessions.id, id), null);
-    return r ? { dto: r.dto, project: r.project } : null;
+    return r ? { dto: r.dto, project: r.project, folderReserved: r.folderReserved } : null;
   }
 
   /**
@@ -417,6 +730,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     return (await this.load(tx, filter, userId)).map((r) => ({
       dto: r.dto,
       project: r.project,
+      folderReserved: r.folderReserved,
       facts: sessionResourceOf(r.facts, userId),
     }));
   }
@@ -431,67 +745,57 @@ export class WorkSessionService implements DeviceSessionHandler {
     tx: Tx,
     filter: SQL | undefined,
     userId: string | null,
-  ): Promise<Array<{ dto: WorkSession; facts: SessionFactsRow; project: SessionProject | null }>> {
-    const all = await tx
-      .select({
-        s: workSessions,
-        projectName: projects.name,
-        deviceName: devices.name,
-        deviceStatus: devices.status,
-        deviceRevoked: devices.revokedAt,
-        deviceOwner: devices.ownerUserId,
-        deviceBrowserVersion: devices.browserVersion,
-        deviceBrowserOptIn: devices.browserOptIn,
-        deviceHostKind: devices.hostKind,
-        deviceRuntimeInfo: devices.runtimeInfo,
-        unitPath: orgUnits.path,
-        access: userId === null ? sql<string[]>`'{}'::text[]` : sessionAccessSql(userId),
-        poolId: accountPoolAccounts.id,
-        poolLabel: accountPoolAccounts.label,
-        poolProvider: accountPoolAccounts.provider,
-      })
-      .from(workSessions)
-      .innerJoin(projects, eq(projects.id, workSessions.projectId))
-      .innerJoin(devices, eq(devices.id, workSessions.deviceId))
-      .leftJoin(accountPoolAccounts, eq(accountPoolAccounts.id, workSessions.poolAccountId))
-      .leftJoin(workProjectRepos, eq(workProjectRepos.projectId, workSessions.projectId))
-      .leftJoin(orgUnits, eq(orgUnits.id, workProjectRepos.unitId))
-      .where(filter)
-      .orderBy(desc(workSessions.updatedAt));
-    // Pre-narrowing (cardinality of the facts > 0): the resolver then decides on the facts of the kept rows.
-    const rows = userId === null ? all : all.filter((r) => (r.access ?? []).length > 0);
+  ): Promise<
+    Array<{
+      folderReserved: boolean;
+      dto: WorkSession;
+      facts: SessionFactsRow;
+      project: SessionProject | null;
+    }>
+  > {
+    const rows = await readableSessions(tx, userId, (audience) =>
+      tx
+        .select({ ...detailColumns, ...audience })
+        .from(workSessions)
+        .innerJoin(projects, eq(projects.id, workSessions.projectId))
+        .innerJoin(devices, eq(devices.id, workSessions.deviceId))
+        .leftJoin(accountPoolAccounts, eq(accountPoolAccounts.id, workSessions.poolAccountId))
+        .leftJoin(workProjectRepos, eq(workProjectRepos.projectId, workSessions.projectId))
+        .leftJoin(orgUnits, eq(orgUnits.id, workProjectRepos.unitId))
+        .where(filter)
+        .orderBy(desc(workSessions.updatedAt)),
+    );
     if (rows.length === 0) return [];
     const ids = rows.map((r) => r.s.id);
-    const [queued, pending, running, dir, summaries, starters, policy, openBrowsers] = await Promise.all([
-      tx
-        .select({ id: workPrompts.workSessionId, n: count() })
-        .from(workPrompts)
-        .where(and(inArray(workPrompts.workSessionId, ids), eq(workPrompts.status, "queued")))
-        .groupBy(workPrompts.workSessionId),
-      tx
-        .select({ id: workApprovals.workSessionId, n: count() })
-        .from(workApprovals)
-        .where(and(inArray(workApprovals.workSessionId, ids), eq(workApprovals.status, "pending")))
-        .groupBy(workApprovals.workSessionId),
-      tx
-        .select({ id: workPrompts.workSessionId, since: min(workPrompts.dispatchedAt) })
-        .from(workPrompts)
-        .where(and(inArray(workPrompts.workSessionId, ids), inArray(workPrompts.status, IN_FLIGHT)))
-        .groupBy(workPrompts.workSessionId),
-      memberDirectory(tx),
-      visibilitySummaries(tx, ids),
-      // 07.16 (D-06): the bots that started these sessions, by the same lookup as the prompts' bots.
-      agentRefs(
-        tx,
-        rows.flatMap((r) => (r.s.startedByAgentId ? [r.s.startedByAgentId] : [])),
-      ),
-      // 07.13 (D-19): the browser state of every session from one policy read and one read of the open pages.
-      loadWorkZonePolicy(tx),
-      tx
-        .select({ id: workBrowsers.workSessionId })
-        .from(workBrowsers)
-        .where(and(inArray(workBrowsers.workSessionId, ids), eq(workBrowsers.state, "open"))),
-    ]);
+    // Batch by session, then issue each read in order on this transaction's single connection.
+    const queued = await tx
+      .select({ id: workPrompts.workSessionId, n: count() })
+      .from(workPrompts)
+      .where(and(inArray(workPrompts.workSessionId, ids), eq(workPrompts.status, "queued")))
+      .groupBy(workPrompts.workSessionId);
+    const pending = await tx
+      .select({ id: workApprovals.workSessionId, n: count() })
+      .from(workApprovals)
+      .where(and(inArray(workApprovals.workSessionId, ids), eq(workApprovals.status, "pending")))
+      .groupBy(workApprovals.workSessionId);
+    const running = await tx
+      .select({ id: workPrompts.workSessionId, since: min(workPrompts.dispatchedAt) })
+      .from(workPrompts)
+      .where(and(inArray(workPrompts.workSessionId, ids), inArray(workPrompts.status, IN_FLIGHT)))
+      .groupBy(workPrompts.workSessionId);
+    const dir = await memberDirectory(tx);
+    const summaries = await visibilitySummaries(tx, ids);
+    // 07.16 (D-06): the bots that started these sessions, by the same lookup as the prompts' bots.
+    const starters = await agentRefs(
+      tx,
+      rows.flatMap((r) => (r.s.startedByAgentId ? [r.s.startedByAgentId] : [])),
+    );
+    // 07.13 (D-19): the browser state of every session from one policy read and one read of the open pages.
+    const policy = await loadWorkZonePolicy(tx);
+    const openBrowsers = await tx
+      .select({ id: workBrowsers.workSessionId })
+      .from(workBrowsers)
+      .where(and(inArray(workBrowsers.workSessionId, ids), eq(workBrowsers.state, "open")));
     const live = new Set(openBrowsers.map((r) => r.id));
     const q = new Map(queued.map((r) => [r.id, Number(r.n)]));
     const p = new Map(pending.map((r) => [r.id, Number(r.n)]));
@@ -501,15 +805,17 @@ export class WorkSessionService implements DeviceSessionHandler {
         s,
         projectName,
         deviceName,
+        projectKind,
+        projectExpires,
+        projectLocalId,
         deviceStatus,
         deviceRevoked,
-        deviceOwner,
+        facts,
         deviceBrowserVersion,
         deviceBrowserOptIn,
         deviceHostKind,
         deviceRuntimeInfo,
         unitPath,
-        access,
         poolId,
         poolLabel,
         poolProvider,
@@ -520,9 +826,17 @@ export class WorkSessionService implements DeviceSessionHandler {
         const dto: WorkSession = {
           id: s.id,
           conversationId: s.conversationId,
-          projectId: s.projectId,
-          projectName,
+          // The UI requires a stable grouping id. A reserved copy has only
+          // its session and must never expose a navigable project id.
+          projectId: s.folderPreparationId ? s.id : s.projectId,
+          projectName: s.folderPreparationId ? "Private folder" : projectName,
           deviceId: s.deviceId,
+          scratch:
+            projectKind === "scratch" && projectExpires
+              ? { expiresAt: new Date(projectExpires).toISOString(), deviceName }
+              : null,
+          runtimeThreadReset:
+            projectKind === "folder" && projectLocalId.startsWith("scratch_") && s.runtime === "claude-code",
           deviceName,
           deviceOnline: deviceStatus === "online" && !deviceRevoked,
           // 07.13.1.1 (PD-14): the device's self-reported host label, viewer-neutral (null = never reported).
@@ -531,8 +845,10 @@ export class WorkSessionService implements DeviceSessionHandler {
           model: s.model,
           permissionMode: s.permissionMode,
           worktree: s.worktree,
-          branch: s.branch,
+          branch: s.folderPreparationId ? null : s.branch,
           status: s.status,
+          offlineSince: iso(s.offlineSince),
+          completedAt: iso(s.completedAt),
           title: s.title,
           titleSource: s.titleSource,
           // 07.13.1.1.2 (D-01, ADR-0049): one session-level state, viewer-neutral like the title (null = not settled).
@@ -540,6 +856,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           createdBy: s.createdBy,
           createdByName: dir.get(s.createdBy)?.displayName ?? null,
           queuedCount: q.get(s.id) ?? 0,
+          queueRevision: s.queueRevision,
           pendingApprovals: p.get(s.id) ?? 0,
           lastError: s.lastError,
           settings: {
@@ -563,13 +880,16 @@ export class WorkSessionService implements DeviceSessionHandler {
           startedByAgent: agentRefOf(s.startedByAgentId, starters),
           // 07.18 (D-11, PD-19): the account's label only; null = the device's own login.
           poolAccount:
-            poolId !== null && poolLabel !== null && poolProvider !== null
+            !s.folderPreparationId && poolId !== null && poolLabel !== null && poolProvider !== null
               ? { id: poolId, label: poolLabel, provider: poolProvider }
               : null,
           // 07.13 (D-19): viewer-neutral (no host, no member), so it rides the shared `ws:` stream as is.
           browser: browserStateOf({
             policy,
-            device: { browserVersion: deviceBrowserVersion, browserOptIn: deviceBrowserOptIn },
+            device: {
+              browserVersion: s.folderPreparationId ? null : deviceBrowserVersion,
+              browserOptIn: !s.folderPreparationId && deviceBrowserOptIn,
+            },
             open: live.has(s.id),
           }),
           // 07.13.1.1.4 (D-02, D-08): the device announced steer for the session's runtime. Viewer-neutral (a capability
@@ -578,57 +898,641 @@ export class WorkSessionService implements DeviceSessionHandler {
         };
         return {
           dto,
-          project: summary?.teamProject ? { ...summary.teamProject, path: unitPath ?? [] } : null,
-          facts: {
-            createdBy: s.createdBy,
-            deviceOwnerUserId: deviceOwner,
-            deviceRevoked: deviceRevoked !== null,
-            unitPath: unitPath ?? [],
-            access: access ?? [],
-          },
+          folderReserved: !!s.folderPreparationId,
+          project:
+            !s.folderPreparationId && summary?.teamProject
+              ? { ...summary.teamProject, path: unitPath ?? [] }
+              : null,
+          facts,
         };
       },
     );
   }
 
-  async prompts(tx: Tx, sessionId: string): Promise<WorkPrompt[]> {
-    const [rows, dir] = await Promise.all([
-      tx
+  /** Bind even a bodyless human Stop to the current execution while the session
+   * is locked. A replacement is a separate prompt and cannot run on stop alone. */
+  async interrupt(
+    tx: Tx,
+    s: SessionRow,
+    userId: string,
+    expected?: { expectedActivePromptId: string; expectedAttemptId: string },
+    replacement?: PromptRow,
+  ) {
+    if (s.status !== "running" && s.status !== "waiting_approval")
+      throw conflict("Nothing is running", "not_running");
+    const [current] = await tx
+      .select()
+      .from(workPrompts)
+      .where(
+        and(
+          eq(workPrompts.organizationId, s.organizationId),
+          eq(workPrompts.workSessionId, s.id),
+          isNull(workPrompts.steeredInto),
+          inArray(workPrompts.status, IN_FLIGHT),
+        ),
+      )
+      .for("update");
+    const attemptId = current && promptAttempt(current);
+    if (
+      !current ||
+      !attemptId ||
+      !current.executionGrant ||
+      !(await matchesExistingTurn(tx, s, current, current.executionGrant)) ||
+      (expected &&
+        (expected.expectedActivePromptId.toLowerCase() !== current.id ||
+          expected.expectedAttemptId.toLowerCase() !== attemptId))
+    )
+      throw conflict("The running turn changed.", "turn_changed");
+    if (!this.controlTargets(s.deviceId))
+      throw conflict("This device cannot target a running turn.", "interrupt_unsupported");
+    const [prior] = await tx
+      .select({ id: deviceCommands.id })
+      .from(deviceCommands)
+      .where(
+        and(
+          eq(deviceCommands.organizationId, s.organizationId),
+          eq(deviceCommands.deviceId, s.deviceId),
+          eq(deviceCommands.workSessionId, s.id),
+          eq(deviceCommands.kind, "interrupt"),
+          sql`${deviceCommands.payload} #>> '{controlTarget,attemptId}'=${attemptId}`,
+          or(
+            inArray(deviceCommands.status, ["pending", "sent"]),
+            sql`${deviceCommands.payload} ? 'replacementPromptId'`,
+          ),
+        ),
+      )
+      .limit(1);
+    if (prior) throw conflict("This turn already has a stop request.", "interrupt_pending");
+    const controlTarget = { promptId: current.id, attemptId };
+    const instruction = replacement
+      ? { replacementPromptId: replacement.id, operationId: replacement.operationId }
+      : {};
+    const commandId = await this.deps.hub.enqueue(tx, {
+      deviceId: s.deviceId,
+      workSessionId: s.id,
+      kind: "interrupt",
+      payload: {
+        ...(await this.folderFields(tx, s, userId)),
+        controlTarget,
+        interruptActorId: userId,
+        ...instruction,
+      },
+    });
+    await this.expireTurnApprovals(tx, s, current.id);
+    await this.deps.audit.record(tx, {
+      action: "work_session.interrupted",
+      resourceType: "work_session",
+      resourceId: s.id,
+      sessionId: s.id,
+      deviceId: s.deviceId,
+      userId,
+      metadata: { ...controlTarget, ...instruction, commandId, requestedMode: "interrupt" },
+    });
+  }
+
+  private async expireTurnApprovals(tx: Tx, s: SessionRow, promptId?: string) {
+    const cancelled = await tx
+      .update(workApprovals)
+      .set({
+        status: "expired",
+        decision: "expired",
+        decidedAt: sql`now()`,
+        comment: promptId ? "The turn was interrupted." : null,
+      })
+      .where(
+        and(
+          eq(workApprovals.organizationId, s.organizationId),
+          eq(workApprovals.workSessionId, s.id),
+          promptId ? eq(workApprovals.promptId, promptId) : undefined,
+          eq(workApprovals.status, "pending"),
+        ),
+      )
+      .returning();
+    for (const approval of cancelled) {
+      await this.deps.audit.record(tx, {
+        action: "work_approval.expired",
+        resourceType: "work_approval",
+        resourceId: approval.id,
+        deviceId: s.deviceId,
+        sessionId: s.id,
+        metadata: promptId ? { promptId, reason: "interrupt" } : { reason: "archive" },
+      });
+      await this.emitApproval(tx, approval);
+    }
+  }
+
+  /** The original action and its recipient are rechecked before the physical
+   * write. A sent command may only ask a negotiated peer for its own receipt. */
+  private async interruptAllowed(tx: Tx, s: SessionRow, cmd: DeviceCommandRow) {
+    const target = InterruptPayload.safeParse(cmd.payload);
+    const actor = cmd.payload.interruptActorId;
+    if (
+      !target.success ||
+      typeof actor !== "string" ||
+      !UUID_RE.test(actor) ||
+      cmd.deviceId !== s.deviceId ||
+      !this.controlTargets(s.deviceId)
+    )
+      return false;
+    if (cmd.status === "sent") return true;
+    const { promptId, attemptId } = target.data.controlTarget;
+    const [current] = await tx
+      .select()
+      .from(workPrompts)
+      .where(
+        and(
+          eq(workPrompts.organizationId, s.organizationId),
+          eq(workPrompts.workSessionId, s.id),
+          eq(workPrompts.id, promptId),
+          isNull(workPrompts.steeredInto),
+        ),
+      );
+    if (
+      !current?.executionGrant ||
+      current.executionGrant.id !== attemptId ||
+      !(await matchesExistingTurn(tx, s, current, current.executionGrant)) ||
+      !(await this.allowedOnSession(tx, s, actor, "work_session.interrupt"))
+    )
+      return false;
+    if (!IN_FLIGHT.includes(current.status)) return "ended";
+    if (cmd.payload.replacementPromptId) {
+      if (
+        typeof cmd.payload.replacementPromptId !== "string" ||
+        !UUID_RE.test(cmd.payload.replacementPromptId)
+      )
+        return false;
+      const [row] = await tx
         .select()
         .from(workPrompts)
-        .where(eq(workPrompts.workSessionId, sessionId))
-        .orderBy(asc(workPrompts.position), asc(workPrompts.createdAt)),
-      memberDirectory(tx),
-    ]);
+        .where(and(waitingFor(s.organizationId, s.id), eq(workPrompts.id, cmd.payload.replacementPromptId)));
+      if (
+        row?.requestedMode !== "interrupt" ||
+        row.authorUserId !== actor ||
+        row.operationId !== cmd.payload.operationId ||
+        !current.permissionMode ||
+        !(await this.controllerAllowed(tx, s, actor, "work_session.interrupt", current.permissionMode)) ||
+        !(await this.authorTurn(tx, s, current, current.permissionMode)).ok ||
+        !(await this.authorTurn(tx, s, row, current.permissionMode)).ok
+      )
+        return false;
+    }
+    return true;
+  }
+
+  private async stopping(tx: Tx, s: SessionRow, promptId?: string) {
+    const [cmd] = await tx
+      .select({ id: deviceCommands.id })
+      .from(deviceCommands)
+      .where(
+        and(
+          eq(deviceCommands.organizationId, s.organizationId),
+          eq(deviceCommands.deviceId, s.deviceId),
+          eq(deviceCommands.workSessionId, s.id),
+          eq(deviceCommands.kind, "interrupt"),
+          promptId
+            ? and(
+                sql`${deviceCommands.payload} #>> '{controlTarget,promptId}'=${promptId}`,
+                sql`exists (select 1 from app.work_prompts active where active.organization_id=${s.organizationId}
+                   and active.work_session_id=${s.id} and active.id=${promptId}
+                   and active.execution_grant->>'id'=${deviceCommands.payload} #>> '{controlTarget,attemptId}')`,
+              )
+            : and(
+                sql`${deviceCommands.payload} ? 'controlTarget'`,
+                inArray(deviceCommands.status, ["pending", "sent"]),
+              ),
+        ),
+      )
+      .limit(1);
+    return !!cmd;
+  }
+
+  controlTargets(deviceId: string) {
+    return this.deps.hub.controlTargets(deviceId);
+  }
+
+  async prompts(
+    tx: Tx,
+    sessionId: string,
+    viewerId = tenantOf(tx).userId,
+    includeTarget = false,
+  ): Promise<WorkPrompt[]> {
+    const rows = await tx
+      .select()
+      .from(workPrompts)
+      .where(eq(workPrompts.workSessionId, sessionId))
+      .orderBy(...queueOrder());
+    const dir = await memberDirectory(tx);
     const images = await attachmentsForWorkPrompts(
       tx,
       rows.map((r) => r.id),
     );
+    const allowed =
+      viewerId && viewerId === tenantOf(tx).userId && images.size
+        ? await allowedPromptFiles(
+            tx,
+            { kind: "user", userId: viewerId },
+            WORK_SESSION_GRAINS.FILES_VIEW,
+            sessionId,
+            [...images.values()].flatMap((files) => files.map((file) => file.id)),
+          )
+        : new Set<string>();
     const bots = await promptAgents(tx, rows);
-    return rows.map((r) =>
-      toPrompt(
+    return rows.map((r) => ({
+      ...(includeTarget && r.status === "running" && !r.steeredInto
+        ? { attemptId: promptAttempt(r) ?? undefined }
+        : {}),
+      ...toPrompt(
         r,
         dir.get(r.authorUserId)?.displayName ?? null,
-        images.get(r.id) ?? [],
+        images.get(r.id)?.filter((file) => allowed.has(file.id)) ?? [],
         proposedByOf(r, bots),
         agentRefOf(r.authorAgentId, bots),
       ),
+    }));
+  }
+
+  async approvalTurn(tx: Tx, s: SessionRow, reconnect = false) {
+    if (
+      s.status !== "running" &&
+      s.status !== "waiting_approval" &&
+      !(reconnect && s.status === "host_offline")
+    )
+      return null;
+    const [active, other] = await tx
+      .select({ prompt: workPrompts, generation: devices.keyGeneration })
+      .from(workPrompts)
+      .innerJoin(
+        devices,
+        and(
+          eq(devices.id, s.deviceId),
+          eq(devices.organizationId, s.organizationId),
+          isNull(devices.revokedAt),
+        ),
+      )
+      .where(
+        and(
+          eq(workPrompts.organizationId, s.organizationId),
+          eq(workPrompts.workSessionId, s.id),
+          isNull(workPrompts.steeredInto),
+          inArray(workPrompts.status, IN_FLIGHT),
+        ),
+      )
+      .limit(2);
+    const attemptId = active && promptAttempt(active.prompt);
+    if (
+      !active ||
+      other ||
+      !active.generation ||
+      !attemptId ||
+      !active.prompt.executionGrant ||
+      !(await matchesExistingTurn(tx, s, active.prompt, active.prompt.executionGrant)) ||
+      (await this.stopping(tx, s, active.prompt.id))
+    )
+      return null;
+    return {
+      promptId: active.prompt.id,
+      attemptId,
+      deviceId: s.deviceId,
+      deviceGeneration: active.generation,
+    };
+  }
+
+  /** Run with the session locked, including on inventory, policy changes and the periodic sweep.
+   * A disconnect alone does not prove that the process holding a callback has gone away. */
+  async reconcileApprovals(tx: Tx, s: SessionRow, gone = false) {
+    const state = await reconcileAllowances(tx, this.deps, s, gone);
+    const outstanding = await tx
+      .select({ approval: workApprovals, command: deviceCommands })
+      .from(workApprovals)
+      .leftJoin(
+        deviceCommands,
+        and(
+          eq(deviceCommands.organizationId, s.organizationId),
+          eq(deviceCommands.workSessionId, s.id),
+          eq(deviceCommands.deviceId, s.deviceId),
+          eq(deviceCommands.kind, "approval.resolve"),
+          eq(deviceCommands.id, workApprovals.decisionCommandId),
+        ),
+      )
+      .where(
+        and(
+          eq(workApprovals.organizationId, s.organizationId),
+          eq(workApprovals.workSessionId, s.id),
+          or(eq(workApprovals.status, "pending"), inArray(deviceCommands.status, ["pending", "sent"])),
+        ),
+      );
+    if (!outstanding.length) return state;
+    const turn = gone || state.pending ? null : await this.approvalTurn(tx, s, true);
+    let changed = false;
+    for (const { approval, command } of outstanding) {
+      const matches = sameApprovalTurn(approval, turn);
+      if (
+        command &&
+        (!matches || (await approvalActorState(tx, this.deps.perms, s, approval)) === "revoked")
+      ) {
+        await this.deps.hub.supersedeCommands(tx, s.deviceId, [command.id], "approval_expired");
+        changed = true;
+      }
+      if (approval.status !== "pending") continue;
+      const [expired] = await tx
+        .update(workApprovals)
+        .set({ status: "expired", decision: "expired", decidedAt: sql`clock_timestamp()` })
+        .where(
+          and(
+            eq(workApprovals.organizationId, s.organizationId),
+            eq(workApprovals.workSessionId, s.id),
+            eq(workApprovals.id, approval.id),
+            eq(workApprovals.status, "pending"),
+            matches ? sql`${workApprovals.deadline}<=clock_timestamp()` : undefined,
+          ),
+        )
+        .returning();
+      if (!expired) continue;
+      changed = true;
+      await this.deps.audit.record(tx, {
+        action: "work_approval.expired",
+        actorKind: "system",
+        resourceType: "work_approval",
+        resourceId: expired.id,
+        deviceId: s.deviceId,
+        sessionId: s.id,
+        metadata: { reason: state.pending ? "withdrawn" : gone ? "restart" : "expired" },
+      });
+      await this.emitApproval(tx, expired);
+    }
+    if (changed) {
+      if (
+        !gone &&
+        !state.pending &&
+        s.status === "waiting_approval" &&
+        !(await this.hasPendingApprovals(tx, s.id))
+      )
+        await this.resumeTurnOrQueue(tx, s);
+      else await this.emitSession(tx, s.id);
+    }
+    return state;
+  }
+
+  /** Process evidence and launch the replacement under the same locks as its receipt.
+   * The device's generic ACK and terminal events cannot independently open this fence. */
+  async onApprovalRetired(
+    tx: Tx,
+    device: DeviceRef,
+    commandId: string,
+    proof: { sessionId: string; deviceGeneration: number },
+  ) {
+    const s = await this.lock(tx, proof.sessionId);
+    if (
+      !s ||
+      s.deviceId !== device.deviceId ||
+      s.organizationId !== device.organizationId ||
+      proof.deviceGeneration !== device.binding?.generation
+    )
+      return false;
+    const retirement = await pendingRetirement(tx, s);
+    if (
+      !retirement ||
+      retirement.commandId !== commandId ||
+      retirement.deviceGeneration !== proof.deviceGeneration
+    )
+      return false;
+    const [stop] = await tx
+      .select()
+      .from(deviceCommands)
+      .where(
+        and(
+          eq(deviceCommands.id, commandId),
+          eq(deviceCommands.organizationId, s.organizationId),
+          eq(deviceCommands.workSessionId, s.id),
+          eq(deviceCommands.deviceId, s.deviceId),
+          eq(deviceCommands.kind, "session.stop"),
+          eq(deviceCommands.status, "sent"),
+        ),
+      )
+      .for("update");
+    if (!stop || stop.payload.retireApprovalGeneration !== proof.deviceGeneration) return false;
+    await confirmRetirement(tx, this.deps, s, retirement, "command");
+    if (ACTIVE_STATES.includes(s.status)) {
+      await this.requeueUnstarted(tx, s);
+      await this.failInFlight(tx, s, "The runtime was retired.");
+      await this.setStatus(tx, s, "host_offline");
+      await this.restart(tx, s);
+    }
+    return true;
+  }
+
+  /** Check the committed authorization again after hydration and on the device echo.
+   * The provider sees only the one-call decision, even for a session allowance. */
+  private async approvalCommandAllowed(tx: Tx, s: SessionRow, cmd: DeviceCommandRow) {
+    const approvalId = cmd.payload.approvalId;
+    if (
+      typeof approvalId !== "string" ||
+      !UUID_RE.test(approvalId) ||
+      cmd.kind !== "approval.resolve" ||
+      cmd.workSessionId !== s.id ||
+      cmd.deviceId !== s.deviceId ||
+      cmd.organizationId !== s.organizationId ||
+      cmd.status === "failed" ||
+      cmd.error ||
+      tenantOf(tx).userId !== null
+    )
+      return false;
+    const { pending, live } = await reconcileAllowances(tx, this.deps, s);
+    if (pending) return false;
+    const [row] = await tx
+      .select()
+      .from(workApprovals)
+      .where(
+        and(
+          eq(workApprovals.organizationId, s.organizationId),
+          eq(workApprovals.workSessionId, s.id),
+          eq(workApprovals.id, approvalId),
+          eq(workApprovals.decisionCommandId, cmd.id),
+          sql`${workApprovals.deadline}>clock_timestamp()`,
+        ),
+      );
+    if (
+      !row ||
+      !sameApprovalTurn(row, await this.approvalTurn(tx, s)) ||
+      (row.decision === "deny"
+        ? cmd.payload.decision !== "deny" || row.status !== "denied"
+        : (row.decision !== "once" && row.decision !== "session") ||
+          cmd.payload.decision !== "once" ||
+          row.status !== "approved") ||
+      !(await this.approvalFilesAllowed(tx, s, row, row.decidedBy)) ||
+      (await approvalActorState(tx, this.deps.perms, s, row)) !== "current"
+    )
+      return false;
+    if (s.folderPreparationId && !(await this.commandExecution(tx, cmd))) return false;
+    return row.decision !== "session" || live.some((source) => source.approval.id === row.id);
+  }
+
+  /** The private approval record can outlive both a grant and the audience at dispatch. */
+  private async approvalFilesAllowed(tx: Tx, s: SessionRow, row: ApprovalRow, userId: string | null) {
+    const hidden = await privateOutput(tx, s.id);
+    if (!hidden?.matches(JSON.stringify(row.request))) return true;
+    return (
+      !!userId &&
+      (
+        await this.deps.perms.decide(
+          tx,
+          { kind: "user", userId },
+          WORK_SESSION_GRAINS.FILES_VIEW,
+          await sessionFacts(tx, userId, s),
+        )
+      ).allowed
     );
   }
 
-  async approvals(tx: Tx, sessionId: string): Promise<WorkApproval[]> {
-    const [rows, dir] = await Promise.all([
-      tx
-        .select()
-        .from(workApprovals)
-        .where(eq(workApprovals.workSessionId, sessionId))
-        .orderBy(asc(workApprovals.createdAt)),
-      memberDirectory(tx),
-    ]);
-    return rows.map((r) => toApproval(r, r.decidedBy ? (dir.get(r.decidedBy)?.displayName ?? null) : null));
+  /** Only the current participant's detail read can include original tool context. */
+  async approvals(tx: Tx, sessionId: string, viewerId: string): Promise<WorkApproval[]> {
+    const rows = await tx
+      .select()
+      .from(workApprovals)
+      .where(
+        and(
+          eq(workApprovals.organizationId, tenantOf(tx).organizationId),
+          eq(workApprovals.workSessionId, sessionId),
+        ),
+      )
+      .orderBy(asc(workApprovals.createdAt));
+    const pending = rows.some((r) => r.status === "pending");
+    const [s] = pending ? await tx.select().from(workSessions).where(eq(workSessions.id, sessionId)) : [];
+    const turn = s && !(await pendingRetirement(tx, s)) ? await this.approvalTurn(tx, s) : null;
+    const result: WorkApproval[] = [];
+    for (const row of rows) {
+      const eligible =
+        viewerId === tenantOf(tx).userId &&
+        row.status === "pending" &&
+        sameApprovalTurn(row, turn) &&
+        (!s?.folderPreparationId || s.createdBy === viewerId) &&
+        (await workApprovalRecipients(tx, this.deps.perms, row.id, viewerId)).includes(viewerId) &&
+        !!s &&
+        (await this.approvalFilesAllowed(tx, s, row, viewerId));
+      result.push(toApproval(row, null, eligible));
+    }
+    return result;
+  }
+
+  /** A session decision lives in the Control Plane. Each runtime gets only one authorized answer. */
+  async decideApproval(
+    tx: Tx,
+    s: SessionRow,
+    approval: ApprovalRow,
+    userId: string,
+    decision: "once" | "session" | "deny",
+    comment?: string,
+    sourceId?: string,
+  ) {
+    const caller = tenantOf(tx).userId;
+    if (sourceId ? caller !== null || decision !== "once" : caller !== userId) return null;
+    const state = await this.reconcileApprovals(tx, s);
+    if (
+      state.pending ||
+      (sourceId &&
+        !state.live.some(
+          ({ grant, approval: source }) =>
+            source.id === sourceId && grant.grantedBy === userId && sameApprovalScope(source, approval),
+        ))
+    )
+      return null;
+    const folder = await this.folderFields(tx, s, userId);
+    const folderPromptId = s.folderPreparationId ? await folderApprovalPrompt(tx, s, approval) : null;
+    if (s.folderPreparationId && (!folderPromptId || decision === "session")) throw folderClosed();
+    if (
+      approval.status !== "pending" ||
+      !sameApprovalTurn(approval, await this.approvalTurn(tx, s)) ||
+      !(await this.approvalFilesAllowed(tx, s, approval, userId))
+    )
+      return null;
+    const [row] = await tx
+      .update(workApprovals)
+      .set({
+        status: decision === "deny" ? "denied" : "approved",
+        decision,
+        decidedBy: userId,
+        comment: decision === "deny" && comment ? comment : null,
+        decidedAt: sql`clock_timestamp()`,
+      })
+      .where(
+        and(
+          eq(workApprovals.organizationId, s.organizationId),
+          eq(workApprovals.workSessionId, s.id),
+          eq(workApprovals.id, approval.id),
+          eq(workApprovals.status, "pending"),
+          sql`${workApprovals.deadline} > clock_timestamp()`,
+        ),
+      )
+      .returning();
+    if (!row) {
+      await this.reconcileApprovals(tx, s);
+      return null;
+    }
+    const decisionCommandId = await this.deps.hub.enqueue(tx, {
+      deviceId: s.deviceId,
+      workSessionId: s.id,
+      kind: "approval.resolve",
+      payload: {
+        ...folder,
+        ...(folderPromptId ? { folderPromptId } : {}),
+        approvalId: row.id,
+        decision: decision === "deny" ? "deny" : "once",
+      },
+    });
+    await tx
+      .update(workApprovals)
+      .set({ decisionCommandId })
+      .where(
+        and(
+          eq(workApprovals.organizationId, s.organizationId),
+          eq(workApprovals.workSessionId, s.id),
+          eq(workApprovals.id, row.id),
+        ),
+      );
+    if (decision === "session") {
+      await tx.insert(workSessionAllowances).values({
+        organizationId: s.organizationId,
+        workSessionId: s.id,
+        deviceId: s.deviceId,
+        deviceGeneration: row.deviceGeneration!,
+        approvalId: row.id,
+        grantedBy: userId,
+        tool: row.request.tool,
+      });
+    }
+    await this.deps.audit.record(tx, {
+      action: "work_approval.resolved",
+      resourceType: "work_approval",
+      resourceId: row.id,
+      sessionId: s.id,
+      deviceId: s.deviceId,
+      actorKind: "user",
+      actorId: userId,
+      userId,
+      result: decision === "deny" ? "denied" : "success",
+      metadata: { decision, ...(sourceId ? { sourceId } : {}) },
+    });
+    await this.emitApproval(tx, row);
+    await this.emitSession(tx, s.id);
+    return toApproval(row, null);
   }
 
   // ------------------------------------------------------------------ realtime emitters
+
+  // Only keep the IDs in batches being prepared, never a cached grant or viewer's DTO.
+  private readonly preparingDeliveries = new Set<Set<string>>();
+
+  /** An access change invalidates any older private projection before queuing a fresh read.
+   * The hook is dropped on rollback. The durable invalidation is shared and carries IDs only. */
+  async emitAccessChange(tx: Tx, sessionId: string): Promise<WorkSession | null> {
+    tenantOf(tx).afterCommit(() => {
+      for (const batch of this.preparingDeliveries) batch.delete(sessionId);
+    });
+    await this.deps.realtime.appendEvent(tx, wsTopic(sessionId), EventTypes.workSessionVisibilityChanged, {
+      workSessionId: sessionId,
+    });
+    return this.emitSession(tx, sessionId);
+  }
 
   /**
    * The session snapshot, durable on its own stream (`ws:<id>`, gated by the audience rule) and, for the session
@@ -650,15 +1554,20 @@ export class WorkSessionService implements DeviceSessionHandler {
   }
 
   private async emitSessionSnapshot(tx: Tx, dto: WorkSession): Promise<void> {
+    await this.appendSessionSnapshot(tx, dto);
+    this.deliverAfterCommit(tx, dto.id);
+  }
+
+  private async appendSessionSnapshot(tx: Tx, dto: WorkSession): Promise<void> {
     const sessionId = dto.id;
     // The shared, durable stream carries the viewer-neutral DTO (Phase 07.10, PD-03).
-    await this.deps.realtime.appendEvent(
+    const seq = await this.deps.realtime.appendEvent(
       tx,
       wsTopic(sessionId),
       EventTypes.workSessionUpdated,
       withoutViewerFields(dto),
     );
-    this.deliverAfterCommit(tx, sessionId);
+    await this.deps.launchCards?.(tx, [sessionId], seq);
   }
 
   /**
@@ -674,13 +1583,7 @@ export class WorkSessionService implements DeviceSessionHandler {
         run: async () => {
           await this.deps.db.withTenant({ organizationId, userId: null }, async (sys) => {
             const dto = await this.session(sys, sessionId);
-            if (dto)
-              await this.deps.realtime.appendEvent(
-                sys,
-                wsTopic(sessionId),
-                EventTypes.workSessionUpdated,
-                withoutViewerFields(dto),
-              );
+            if (dto) await this.appendSessionSnapshot(sys, dto);
           });
           await this.deliverNow(organizationId, [sessionId]);
         },
@@ -751,9 +1654,8 @@ export class WorkSessionService implements DeviceSessionHandler {
    * In the background queue, in a fresh read: each session's current DTO goes to the people the resolver lets read it,
    * decided exactly as the detail route decides one person (`work_session.read` on `sessionFactsForSessions`), each frame
    * shaped for its recipient (Phase 07.10, PD-03, PD-04: never one shared DTO naming a project to someone who may not
-   * see it named). Candidates are the people the SQL rule names with a seeing relation (creator, creator who left,
-   * device owner, viewer: the set `app.work_session_viewers` enumerates) and the active admins (never enumerated by the
-   * rule); module and deny rules then remove anyone they reach. Unstored (no `user:` stream lock inside the domain
+   * see it named). The resolver applies the same audience, role, module and deny rules as a detail read to
+   * each active member with session facts. Unstored (no `user:` stream lock inside the domain
    * transaction, the 07.5-16 lock-order hazard): a missed frame is covered by the list's refetch. The DTO is read before
    * its readers, so a narrowing that commits in between can only remove recipients, never show the new DTO to someone
    * it removed. Throws: the queue retries (07.9 fan-out). Sessions are decided DELIVER_BATCH at a time, each batch in
@@ -773,24 +1675,77 @@ export class WorkSessionService implements DeviceSessionHandler {
     await eachBounded(batches, DELIVER_CONCURRENCY, (batch) => this.deliverBatch(organizationId, batch));
   }
 
+  /** File access is viewer-specific. Invalidate detail only, never the shared stream. */
+  onFileAccessChanged(device: DeviceRef, sessionIds: string[]) {
+    this.background.push(device.organizationId, {
+      kind: "fileAccess",
+      ids: () => sessionIds,
+      run: async () => {
+        for (let i = 0; i < sessionIds.length; i += DELIVER_BATCH) {
+          const batch = sessionIds.slice(i, i + DELIVER_BATCH);
+          const recipients = await this.deps.db.withTenant(this.sys(device), async (tx) => {
+            const sessions = await tx
+              .select({
+                id: workSessions.id,
+                deviceId: workSessions.deviceId,
+                createdBy: workSessions.createdBy,
+              })
+              .from(workSessions)
+              .where(and(eq(workSessions.deviceId, device.deviceId), inArray(workSessions.id, batch)));
+            const members = (
+              await tx
+                .select({ userId: orgMembers.userId })
+                .from(orgMembers)
+                .where(isNull(orgMembers.deactivatedAt))
+            ).map((m) => m.userId);
+            const facts = await sessionFactsForSessions(tx, sessions, members);
+            const decider = await this.deps.perms.usersDecider(tx, members);
+            return [...facts].flatMap(([sessionId, byUser]) =>
+              decider
+                .allowed([...byUser.keys()], "work_session.read", (id) => byUser.get(id)!)
+                .map((userId) => ({ sessionId, userId })),
+            );
+          });
+          await eachBounded(recipients, PUBLISH_BATCH, ({ sessionId, userId }) =>
+            this.deps.realtime.publishEphemeral(`user:${userId}`, EventTypes.workSessionAccessChanged, {
+              sessionId,
+            }),
+          );
+        }
+      },
+    });
+  }
+
   private async deliverBatch(organizationId: string, sessionIds: readonly string[]): Promise<void> {
+    const current = new Set(sessionIds);
+    this.preparingDeliveries.add(current);
+    try {
+      await this.deliverCurrentBatch(organizationId, sessionIds, current);
+    } finally {
+      this.preparingDeliveries.delete(current);
+    }
+  }
+
+  private async deliverCurrentBatch(
+    organizationId: string,
+    sessionIds: readonly string[],
+    current: ReadonlySet<string>,
+  ): Promise<void> {
     const deliveries = await this.deps.db.withTenant({ organizationId, userId: null }, async (tx) => {
+      // A different API process may commit a restriction while this worker is preparing frames.
+      // Observe stream positions before any projection and check for later access changes in one batch.
+      const positions = await tx
+        .select({ topic: streams.id, seq: streams.lastSeq })
+        .from(streams)
+        .where(inArray(streams.id, sessionIds.map(wsTopic)));
+      const initial = new Map(positions.map(({ topic, seq }) => [topic, seq]));
       const sources = await this.load(tx, inArray(workSessions.id, [...sessionIds]), null);
       if (sources.length === 0) return [];
-      const members = (
-        await tx
-          .select({ userId: orgMembers.userId })
-          .from(orgMembers)
-          .where(isNull(orgMembers.deactivatedAt))
-      ).map((m) => m.userId);
-      const admins = new Set(
-        (
-          await tx
-            .select({ userId: orgMembers.userId })
-            .from(orgMembers)
-            .where(and(eq(orgMembers.role, "admin"), isNull(orgMembers.deactivatedAt)))
-        ).map((a) => a.userId),
-      );
+      const active = await tx
+        .select({ userId: orgMembers.userId })
+        .from(orgMembers)
+        .where(isNull(orgMembers.deactivatedAt));
+      const members = active.map((m) => m.userId);
       // Every member's audience facts on every session of the batch (one query), then the members' resolver facts and
       // the rules (once): each session is decided in memory exactly as `usersAllowed` decides it.
       const factsBySession = await sessionFactsForSessions(
@@ -800,34 +1755,44 @@ export class WorkSessionService implements DeviceSessionHandler {
       );
       const decider = await this.deps.perms.usersDecider(tx, members);
       const out: DeliverySource[] = [];
-      for (const { dto, project } of sources) {
+      for (const { dto, project, folderReserved } of sources) {
         const facts = factsBySession.get(dto.id) ?? new Map<string, ResourceFacts>();
-        const candidates = members.filter((id) => {
-          const f = facts.get(id);
-          return f !== undefined && (admins.has(id) || seesSession(f));
-        });
-        const recipients = decider.allowed(candidates, "work_session.read", (userId) => {
+        const recipients = decider.allowed([...facts.keys()], "work_session.read", (userId) => {
           const f = facts.get(userId);
           if (!f) throw new Error("session facts missing for a candidate");
           return f;
         });
-        out.push({ dto, project, recipients, facts });
+        out.push({ dto, project, recipients, facts, folderReserved });
       }
       // Phase 07.10 (PD-03, PD-04, PD-05): each recipient gets the session as they read it (its project named or
       // hidden, what in it waits on them), decided for the whole batch.
       const fields = await loadViewerFieldsForRecipients(tx, decider, out);
-      return out.map(({ dto, recipients }) => ({
-        frames: recipients.map((userId) => ({
-          userId,
-          dto: withViewerFields(dto, fields.get(dto.id)!.get(userId)!),
-        })),
-      }));
+      // Read committed sees changes even if a subscriber notification is still in transit.
+      // Ignore ordinary writes. Each access change queues its own fresh delivery after commit.
+      const cursor = sources.map(({ dto }) => {
+        const topic = wsTopic(dto.id);
+        return sql`(${topic}::text, ${initial.get(topic) ?? 0}::bigint)`;
+      });
+      const changed = await tx.execute(sql`
+        select c.topic from (values ${sql.join(cursor, sql`, `)}) as c(topic, seq)
+        where exists (select from app.stream_events e where e.stream_id=c.topic
+          and e.seq > c.seq and e.type=${EventTypes.workSessionVisibilityChanged})`);
+      const stale = new Set(changed.rows.map((r) => r.topic));
+      return out
+        .filter(({ dto }) => !stale.has(wsTopic(dto.id)))
+        .map(({ dto, recipients }) => ({
+          frames: recipients.map((userId) => ({
+            userId,
+            dto: withViewerFields(dto, fields.get(dto.id)!.get(userId)!),
+          })),
+        }));
     });
     const frames = deliveries.flatMap((d) => d.frames);
     for (let i = 0; i < frames.length; i += PUBLISH_BATCH) {
       await Promise.all(
         frames
           .slice(i, i + PUBLISH_BATCH)
+          .filter(({ dto }) => current.has(dto.id))
           .map(({ dto, userId }) =>
             this.deps.realtime.publishEphemeral(`user:${userId}`, EventTypes.workSessionUpdated, dto),
           ),
@@ -835,31 +1800,34 @@ export class WorkSessionService implements DeviceSessionHandler {
     }
   }
 
-  async emitPrompt(tx: Tx, row: PromptRow): Promise<void> {
-    const [dir, images] = await Promise.all([memberDirectory(tx), attachmentsForWorkPrompts(tx, [row.id])]);
+  async emitPrompt(tx: Tx, row: PromptRow, queueRevision?: number): Promise<void> {
+    const dir = await memberDirectory(tx);
     const bots = await promptAgents(tx, [row]);
     await this.deps.realtime.appendEvent(
       tx,
       wsTopic(row.workSessionId),
       EventTypes.promptUpdated,
-      toPrompt(
-        row,
-        dir.get(row.authorUserId)?.displayName ?? null,
-        images.get(row.id) ?? [],
-        proposedByOf(row, bots),
-        agentRefOf(row.authorAgentId, bots),
-      ),
+      sharedPrompt({
+        ...(queueRevision !== undefined ? { queueRevision } : {}),
+        ...toPrompt(
+          row,
+          dir.get(row.authorUserId)?.displayName ?? null,
+          [],
+          proposedByOf(row, bots),
+          agentRefOf(row.authorAgentId, bots),
+        ),
+      }),
     );
   }
 
   async emitApproval(tx: Tx, row: ApprovalRow): Promise<void> {
-    const dir = row.decidedBy ? await memberDirectory(tx) : null;
     await this.deps.realtime.appendEvent(
       tx,
       wsTopic(row.workSessionId),
       EventTypes.approvalUpdated,
-      toApproval(row, row.decidedBy ? (dir?.get(row.decidedBy)?.displayName ?? null) : null),
+      toApproval(row, null),
     );
+    await announceWorkApproval(tx, this.deps, row);
   }
 
   // ------------------------------------------------------------------ state machine helpers
@@ -887,21 +1855,172 @@ export class WorkSessionService implements DeviceSessionHandler {
     return cleared.length > 0;
   }
 
+  /** The locked Work Zone row chooses the binding. Admission is fenced in
+   * the same transaction as prompt expiry and the terminal notification. */
+  private async closeReserved(tx: Tx, s: SessionRow, reason: string) {
+    if (!s.folderPreparationId) return;
+    const close = this.deps.folders?.()?.closeBound;
+    if (!close) throw Error("Missing folder supervisor");
+    await close(tx, s, reason);
+    const cancelled = await tx
+      .update(workPrompts)
+      .set({ status: "cancelled", runNext: false, completedAt: sql`now()` })
+      .where(and(eq(workPrompts.workSessionId, s.id), eq(workPrompts.status, "queued")))
+      .returning();
+    for (const p of cancelled)
+      await recordPromptTransition(tx, this.deps.audit, p, s.deviceId, {
+        action: "cancelled",
+        cause: "folder_closed",
+      });
+    await publishQueue(tx, this, s, cancelled);
+  }
+
+  async finishFolder(
+    tx: Tx,
+    s: SessionRow,
+    reason: "owner" | "authority" | "offline" | "command" | "settings" | "missing",
+  ) {
+    if (!s.folderPreparationId) throw Error("Missing folder binding");
+    await this.closeReserved(tx, s, reason);
+    if (!ACTIVE_STATES.includes(s.status)) return;
+    const message = "This folder session stopped. Check its return status.";
+    await this.failInFlight(tx, s, message);
+    await this.setStatus(
+      tx,
+      s,
+      reason === "owner" ? "completed" : "failed",
+      { lastError: reason === "owner" ? null : message },
+      true,
+    );
+  }
+
   async setStatus(
     tx: Tx,
     s: SessionRow,
     status: WorkSessionStatus,
     extra: Partial<Pick<SessionRow, "lastError">> = {},
+    folderClosed = false,
+    source: "platform" | "device" | "retained" | "reopen" = "platform",
+    disconnectId?: string,
   ): Promise<void> {
+    const wasCompleted = s.status === "completed";
     const entered = s.status !== status;
-    await tx
+    if (entered && !mayTransition(s.status, status, source)) return;
+    if (!entered && (s.status === "archived" || extra.lastError === undefined)) return;
+    if (status === "archived") await this.expireTurnApprovals(tx, s);
+    if (s.taintedAt && ["failed", "completed", "archived", "host_offline"].includes(status))
+      await closeLaunch(tx, s.id);
+    if (
+      s.folderPreparationId &&
+      !folderClosed &&
+      ["failed", "completed", "archived", "host_offline"].includes(status)
+    ) {
+      await this.closeReserved(tx, s, status);
+      await this.failInFlight(tx, s, "This folder session stopped.");
+    }
+    const [changed] = await tx
       .update(workSessions)
-      .set({ status, updatedAt: sql`now()`, ...extra })
-      .where(eq(workSessions.id, s.id));
+      .set({
+        status,
+        updatedAt: sql`clock_timestamp()`,
+        // Provisioning after a park only schedules the replacement. A live
+        // inventory or launch receipt establishes the actual return.
+        ...(entered && status === "host_offline"
+          ? { offlineSince: sql`coalesce(${workSessions.offlineSince},clock_timestamp())` }
+          : status !== "host_offline" && status !== "provisioning"
+            ? { offlineSince: null }
+            : {}),
+        ...(entered && status === "completed"
+          ? { completedAt: sql`clock_timestamp()` }
+          : source === "reopen"
+            ? { completedAt: null }
+            : {}),
+        ...(s.checkoutConflict && !ACTIVE_STATES.includes(status) ? { checkoutConflict: null } : {}),
+        ...extra,
+        ...(s.mcpGeneration && status !== "running" && status !== "waiting_approval"
+          ? { mcpGeneration: null }
+          : {}),
+      })
+      .where(
+        and(
+          eq(workSessions.organizationId, s.organizationId),
+          eq(workSessions.id, s.id),
+          eq(workSessions.status, s.status),
+        ),
+      )
+      .returning({
+        offlineSince: workSessions.offlineSince,
+        completedAt: workSessions.completedAt,
+        updatedAt: workSessions.updatedAt,
+      });
+    if (!changed) throw Error("Session transition lost its lock");
+    Object.assign(s, changed, extra);
+    if (status !== "running" && status !== "waiting_approval") s.mcpGeneration = null;
     s.status = status;
+    if (!ACTIVE_STATES.includes(status)) s.checkoutConflict = null;
+    const fromDevice = source === "device" || source === "retained";
+    const terminal = fromDevice && (status === "completed" || status === "failed");
+    if (entered && (terminal || status === "host_offline")) {
+      const sourceId = terminal ? randomUUID() : disconnectId;
+      await this.deps.audit.record(tx, {
+        action: `work_session.${status}`,
+        resourceType: "work_session",
+        resourceId: s.id,
+        ...(fromDevice
+          ? { actorKind: "device" as const, actorId: s.deviceId }
+          : { actorKind: "system" as const }),
+        sessionId: s.id,
+        deviceId: s.deviceId,
+        userId: s.createdBy,
+        agentId: s.startedByAgentId,
+        result: status === "failed" ? "error" : "success",
+        metadata: sourceId ? { sourceId } : {},
+      });
+      if (terminal && sourceId)
+        await announceFollowUpdate(tx, this.deps, s.id, sourceId, {
+          event: status === "completed" ? "task_completed" : "task_failed",
+        });
+    }
+    // Only the device's locked, newly completed session can mint a receipt. Archive
+    // remains a summary trigger only. The worker independently checks consent.
+    if (
+      entered &&
+      fromDevice &&
+      status === "completed" &&
+      this.deps.jobs &&
+      !s.startedByAgentId &&
+      !tenantOf(tx).userId
+    ) {
+      const feedback = await tx.execute(sql`select from app.work_prompts p where p.work_session_id=${s.id}
+       and p.author_user_id=${s.createdBy} and p.applied_skill_version_id is not null and p.status='completed' limit 1`);
+      if (feedback.rows.length) {
+        const [receipt] = await tx
+          .insert(memoryGrowthCompletions)
+          .values({ organizationId: s.organizationId, workSessionId: s.id, lastLocalSeq: s.lastLocalSeq })
+          .onConflictDoNothing()
+          .returning({ id: memoryGrowthCompletions.id });
+        if (
+          receipt &&
+          !(await this.deps.jobs.sendInTx(tx, "memory_growth.completed", {
+            organizationId: s.organizationId,
+            workSessionId: s.id,
+            receiptId: receipt.id,
+          }))
+        )
+          throw new Error("Completion receipt could not be queued");
+      }
+    }
     // 07.6 (AUTO-06, D-06, D-07): a finished session may feed its team project's memory. Ids only; the job checks the
     // owner's consent (button or automatic preference), the 07.9 link and whether anything is new.
-    if (entered && (status === "completed" || status === "archived") && this.deps.jobs) {
+    if (
+      !s.folderPreparationId &&
+      !s.mcpBound &&
+      entered &&
+      // A completed session already scheduled this exact summary. Archiving
+      // later must not enqueue it again, even after the first job is gone.
+      (status === "completed" || (status === "archived" && !wasCompleted)) &&
+      this.deps.jobs
+    ) {
       await this.deps.jobs.sendInTx(
         tx,
         "work_session.summarize",
@@ -942,16 +2061,56 @@ export class WorkSessionService implements DeviceSessionHandler {
   }
 
   /** `session.start` payload for this session (resume when the runtime already has a session id). */
-  async startPayload(tx: Tx, s: SessionRow): Promise<Record<string, unknown>> {
+  folderGeneration(tx: Tx, s: SessionRow, actor?: string, expected?: FolderExecution) {
+    return assertFolderGeneration(tx, this.deps.folders?.(), s, actor, expected);
+  }
+
+  async folderFields(tx: Tx, s: SessionRow, actor?: string) {
+    const folderGeneration = await this.folderGeneration(tx, s, actor);
+    return folderGeneration ? { folderGeneration } : {};
+  }
+
+  /** A queue drain, hello or proxy request must stop quietly at a closed
+   * fence. Refusing to dispatch must not roll back the event that ended a turn. */
+  async folderActive(tx: Tx, s: SessionRow) {
+    return !s.folderPreparationId || !!(await this.deps.folders?.()?.execution?.(tx, s));
+  }
+
+  async startPayload(
+    tx: Tx,
+    s: SessionRow,
+    folderGeneration?: FolderExecution,
+    purpose: "admit" | "restart" = "admit",
+  ): Promise<Record<string, unknown>> {
+    if (s.folderPreparationId) {
+      await this.folderGeneration(tx, s, s.createdBy, folderGeneration);
+      const bound = ExecutionProof.safeParse(folderGeneration);
+      if (
+        !bound.success ||
+        bound.data.preparationId !== s.folderPreparationId ||
+        bound.data.ownerId !== s.createdBy ||
+        bound.data.sessionId !== s.id ||
+        bound.data.serviceDeviceId !== s.deviceId ||
+        bound.data.organizationId !== s.organizationId
+      )
+        throw new Error("Folder execution is unavailable");
+    } else if (folderGeneration) throw new Error("Unexpected folder binding");
     const [p] = await tx
-      .select({ localId: projects.localId })
+      .select({ localId: projects.localId, kind: projects.kind })
       .from(projects)
       .where(eq(projects.id, s.projectId));
     const requested = requestedSettings(s);
     const account = await this.commandAccount(tx, s);
+    if (folderGeneration && account?.kind !== "proxy")
+      throw new Error("Folder workspace account unavailable");
     const skills = await this.sessionSkills(tx, s);
     return {
+      // This server-only binding distinguishes a new admission from a pre-upgrade start or a restart.
+      ...(purpose === "admit" && !s.folderPreparationId && p?.kind === "folder"
+        ? { checkoutProjectId: s.projectId }
+        : {}),
       projectLocalId: p?.localId ?? "",
+      ...(folderGeneration ? { folderGeneration } : {}),
       runtime: s.runtime,
       permissionMode: s.permissionMode,
       ...(s.model ? { model: s.model } : {}),
@@ -1064,50 +2223,487 @@ export class WorkSessionService implements DeviceSessionHandler {
   }
 
   /** 07.27-31 (D-47): the LOCKED session's bundle re-decided (see `skills-refresh.ts` for the modes). */
-  refreshSkills(tx: Tx, s: SessionRow, mode: SkillsRefreshMode): Promise<{ changed: boolean }> {
-    return refreshSessionSkills(tx, this.skillsDeps(), s, mode);
+  async refreshSkills(tx: Tx, s: SessionRow, mode: SkillsRefreshMode): Promise<{ changed: boolean }> {
+    if (s.folderPreparationId && !(await this.folderActive(tx, s))) return { changed: false };
+    return refreshSessionSkills(tx, { ...this.skillsDeps(), ...(await this.folderFields(tx, s)) }, s, mode);
+  }
+
+  /** Restrict recovery to a person's own initial start, including after assignment. */
+  async isPersonalCheckout(tx: Tx, s: SessionRow) {
+    if (s.worktree || s.folderPreparationId || s.startedByAgentId || s.mcpBound) return false;
+    const [original] = await tx
+      .select({ id: auditEvents.id })
+      .from(auditEvents)
+      .where(
+        and(
+          eq(auditEvents.organizationId, s.organizationId),
+          eq(auditEvents.action, "work_session.created"),
+          eq(auditEvents.sessionId, s.id),
+          eq(auditEvents.deviceId, s.deviceId),
+          eq(auditEvents.userId, s.createdBy),
+          sql`${auditEvents.metadata}->>'projectId'=${s.projectId}`,
+          sql`not (${auditEvents.metadata} ?| array['startedByAgentId','proposedByAgentId','approvalId'])`,
+        ),
+      )
+      .limit(1);
+    return !!original;
+  }
+
+  async parkCheckout(tx: Tx, s: SessionRow, startCommandId: string, committed: boolean) {
+    s.checkoutConflict = {
+      startCommandId,
+      choices: committed ? ["copy", "retry", "cancel"] : ["retry", "cancel"],
+    };
+    await tx
+      .update(workSessions)
+      .set({ checkoutConflict: s.checkoutConflict })
+      .where(eq(workSessions.id, s.id));
+  }
+
+  /** A live signed writer can be outside the requester's audience. The row check under the
+   * project lock covers starts still queued for delivery. Neither check grants a physical lease. */
+  async checkoutWriter(tx: Tx, projectId: string, deviceId: string) {
+    const connection = this.deps.hub.checkoutConnection(deviceId);
+    if (!connection) return null;
+    const observed = connection.occupied(projectId);
+    if (observed) return observed;
+    const [writer] = await tx
+      .select({ id: workSessions.id })
+      .from(workSessions)
+      .where(
+        and(
+          eq(workSessions.projectId, projectId),
+          eq(workSessions.deviceId, deviceId),
+          eq(workSessions.worktree, false),
+          isNull(workSessions.folderPreparationId),
+          isNull(workSessions.checkoutConflict),
+          inArray(workSessions.status, ACTIVE_STATES),
+        ),
+      )
+      .limit(1);
+    return writer ? { committed: false } : null;
+  }
+
+  /** Reuse the arbiter's current author, attachment and model decisions before making a new writer.
+   * A missing link is a loss of authority too. The original audit contains the ordered attachment ids. */
+  async checkoutQueueReady(tx: Tx, s: SessionRow) {
+    const queued = await tx
+      .select()
+      .from(workPrompts)
+      .where(waitingFor(s.organizationId, s.id))
+      .orderBy(...queueOrder())
+      .for("update");
+    for (const p of queued) {
+      if (p.authorAgentId || p.proposedByAgentId || !(await this.authorTurn(tx, s, p)).ok) return false;
+      const [origin] = await tx
+        .select({ files: sql<unknown>`${auditEvents.metadata}->'attachmentIds'` })
+        .from(auditEvents)
+        .where(
+          and(
+            eq(auditEvents.action, "work_prompt.queued"),
+            eq(auditEvents.sessionId, s.id),
+            eq(auditEvents.resourceId, p.id),
+            eq(auditEvents.userId, p.authorUserId),
+          ),
+        )
+        .limit(1);
+      if (!origin) return false;
+      const files = await tx
+        .select()
+        .from(attachments)
+        .where(eq(attachments.workPromptId, p.id))
+        .orderBy(asc(attachments.workPromptPosition))
+        .for("share");
+      if (
+        files.some(
+          (file, i) =>
+            file.uploaderId !== p.authorUserId ||
+            file.status !== "ready" ||
+            file.conversationId !== s.conversationId ||
+            file.workPromptPosition !== i,
+        ) ||
+        JSON.stringify(files.map((f) => f.id)) !== JSON.stringify(origin.files ?? [])
+      )
+        return false;
+      if (!(await decidePromptFilesAtDispatch(tx, s, p.id, files, this.promptFileCeiling())).ok) return false;
+    }
+    return !(await this.hasInFlight(tx, s.id));
+  }
+
+  /** Consume exactly the locked marker. The same session, conversation, prompts and files keep their ids. */
+  async consumeCheckout(tx: Tx, s: SessionRow, choice: WorkCheckoutDecision["choice"]) {
+    if (!s.checkoutConflict) return false;
+    const [claimed] = await tx
+      .update(workSessions)
+      .set({ checkoutConflict: null, ...(choice === "copy" ? { worktree: true, branch: null } : {}) })
+      .where(
+        and(
+          eq(workSessions.id, s.id),
+          eq(workSessions.organizationId, s.organizationId),
+          eq(workSessions.createdBy, s.createdBy),
+          eq(workSessions.status, "provisioning"),
+          eq(workSessions.checkoutConflict, s.checkoutConflict),
+        ),
+      )
+      .returning();
+    if (!claimed) return false;
+    if (choice === "cancel") {
+      const cancelled = await tx
+        .update(workPrompts)
+        .set({ status: "cancelled", runNext: false, completedAt: sql`now()` })
+        .where(
+          and(
+            eq(workPrompts.workSessionId, s.id),
+            eq(workPrompts.status, "queued"),
+            eq(workPrompts.authorUserId, s.createdBy),
+            isNull(workPrompts.authorAgentId),
+          ),
+        )
+        .returning();
+      for (const p of cancelled)
+        await recordPromptTransition(tx, this.deps.audit, p, s.deviceId, {
+          action: "cancelled",
+          cause: "checkout_cancelled",
+        });
+      await publishQueue(tx, this, s, cancelled);
+      await this.setStatus(tx, claimed, "completed");
+    } else await this.restart(tx, claimed, "admit");
+    return true;
+  }
+
+  /** A provider thread is only meaningful on its admitted project and adapter.
+   * The device and session are locked, and the caller also rechecks live admission.
+   * A legacy session without a recorded checkout cannot supply this evidence. */
+  private async canResumeThread(tx: Tx, s: SessionRow): Promise<boolean> {
+    if (s.checkoutConflict || !CheckoutAdmission.safeParse(s.checkoutAdmission).success) return false;
+    const bound = await this.admittedProject(tx, s);
+    const runtime = z
+      .array(RuntimeInfo)
+      .safeParse(bound?.info)
+      .data?.find((r) => r.id === s.runtime);
+    return (
+      runtime?.installed === true &&
+      !runtime.unavailable &&
+      runtime.capabilities?.supportsResume === true &&
+      runtime.capabilities.supportsPermissionModes.includes(s.permissionMode)
+    );
+  }
+
+  /** A historical, acknowledged admission matching the current project registration. */
+  private async admittedProject(tx: Tx, s: SessionRow) {
+    const [bound] = await tx
+      .select({ info: devices.runtimeInfo })
+      .from(devices)
+      .innerJoin(projects, eq(projects.deviceId, devices.id))
+      .innerJoin(deviceCommands, eq(deviceCommands.deviceId, devices.id))
+      .where(
+        and(
+          eq(devices.organizationId, s.organizationId),
+          eq(devices.id, s.deviceId),
+          eq(devices.status, "online"),
+          isNull(devices.revokedAt),
+          eq(projects.organizationId, s.organizationId),
+          eq(projects.id, s.projectId),
+          eq(projects.kind, "folder"),
+          isNull(projects.removedAt),
+          isNull(projects.folderPreparationId),
+          eq(deviceCommands.organizationId, s.organizationId),
+          eq(deviceCommands.workSessionId, s.id),
+          eq(deviceCommands.kind, "session.start"),
+          eq(deviceCommands.status, "acked"),
+          sql`${deviceCommands.payload}->>'checkoutProjectId'=${projects.id}::text`,
+          sql`${deviceCommands.payload}->>'projectLocalId'=${projects.localId}`,
+          sql`${deviceCommands.payload}->>'runtime'=${s.runtime}`,
+          sql`coalesce(${deviceCommands.payload}->>'worktree','false')=${String(s.worktree)}`,
+        ),
+      )
+      .limit(1);
+    return bound;
   }
 
   /** (Re)attach the session to a runtime on its device (07.18: on an account that can serve, PD-06). */
-  async restart(tx: Tx, s: SessionRow): Promise<void> {
-    await this.ensureAccount(tx, s);
+  async restart(
+    tx: Tx,
+    s: SessionRow,
+    purpose: "admit" | "restart" | "reopen" | "retry" = "restart",
+  ): Promise<void> {
+    const source = purpose === "reopen" ? "reopen" : "platform";
+    if (s.status !== "provisioning" && !mayTransition(s.status, "provisioning", source)) return;
+    if (s.checkoutConflict || (await reconcileAllowances(tx, this.deps, s)).pending) return;
+    if ((await sessionAdmission(tx, this.deps.perms, s, s.createdBy, s.permissionMode, true)) !== "allowed") {
+      if (purpose === "admit")
+        throw conflict("The host must authorize this session.", "host_admission_required");
+      return;
+    }
+    if (
+      (purpose === "reopen" || purpose === "retry") &&
+      s.runtimeSessionId &&
+      !(await this.canResumeThread(tx, s))
+    ) {
+      // An explicit reopen or a proven pre-execution refusal may start fresh.
+      // Mere absence on a reconnect must keep its original thread parked.
+      await tx
+        .update(workSessions)
+        .set({ runtimeSessionId: null })
+        .where(and(eq(workSessions.organizationId, s.organizationId), eq(workSessions.id, s.id)));
+      s.runtimeSessionId = null;
+    }
+    const grant = await this.folderGeneration(tx, s);
+    const account = await this.ensureAccount(tx, s);
+    if (grant && (!account.ok || account.account?.kind !== "proxy")) throw folderClosed();
+    if (purpose === "admit" && !account.ok)
+      throw conflict("The checkout is unavailable.", "checkout_unavailable");
     await this.deps.hub.enqueue(tx, {
       deviceId: s.deviceId,
       workSessionId: s.id,
       kind: "session.start",
-      payload: await this.startPayload(tx, s),
+      payload: await this.startPayload(tx, s, grant, purpose === "admit" ? "admit" : "restart"),
     });
-    await this.setStatus(tx, s, "provisioning", { lastError: null });
+    await this.setStatus(tx, s, "provisioning", { lastError: null }, false, source);
+  }
+
+  /** Do not replay an old command or overtake an unresolved turn after owner review. */
+  async resumeAdmitted(tx: Tx, s: SessionRow, missingOn?: string) {
+    // Assignment can change the bundle before the host authorizes reattachment.
+    // The original configure could not be delivered. Resolve today's audience
+    // again and keep the turn gate closed until the device confirms the bundle.
+    if (s.status !== "host_offline" && skillsPending(s)) await this.refreshSkills(tx, s, "resend");
+    if (s.status === "idle") {
+      await this.tryDispatch(tx, s);
+      return;
+    }
+    if (
+      !missingOn ||
+      s.status !== "host_offline" ||
+      (await this.hasInFlight(tx, s.id)) ||
+      (await this.hasPendingApprovals(tx, s.id))
+    )
+      return;
+    // A missing, newer or disconnected link cannot inherit an older observation.
+    const [current] = await tx
+      .select({ id: devices.id })
+      .from(devices)
+      .where(
+        and(
+          eq(devices.id, s.deviceId),
+          eq(devices.status, "online"),
+          sql`encode(sha256(uuid_send(${devices.currentConnectionId})),'hex')=${missingOn}`,
+        ),
+      )
+      .for("share");
+    if (!current) return;
+    const [pending] = await tx
+      .select({ id: deviceCommands.id })
+      .from(deviceCommands)
+      .where(
+        and(
+          eq(deviceCommands.workSessionId, s.id),
+          eq(deviceCommands.kind, "session.start"),
+          inArray(deviceCommands.status, ["pending", "sent"]),
+        ),
+      )
+      .limit(1);
+    if (!pending && (!s.runtimeSessionId || (await this.canResumeThread(tx, s)))) await this.restart(tx, s);
+  }
+
+  /** Actor and sponsor decisions always resolve against separate live resources. */
+  async promptPermission(
+    tx: Tx,
+    s: SessionRow,
+    userId: string,
+    agentId: string | null | undefined,
+    action: "work_session.prompt" | "work_session.queue" | "work_session.reorder_queue",
+  ) {
+    const human = await sessionFacts(tx, userId, s);
+    const principal = agentId
+      ? { kind: "agent" as const, agentId, onBehalfOfUserId: userId }
+      : { kind: "user" as const, userId };
+    const target = agentId ? await sessionFacts(tx, userId, s, undefined, { agentId }) : human;
+    // VIEW is independent of the original PROMPT grant.
+    const view = await this.deps.perms.decide(tx, principal, "work_session.read", target, human);
+    if (!view.allowed) return view;
+    return this.deps.perms.decide(tx, principal, action, target, human);
+  }
+
+  /** A controller manipulating someone else's instruction still needs the
+   * operation and the host in their own right, at the mode they would exercise. */
+  async controllerAllowed(
+    tx: Tx,
+    s: SessionRow,
+    userId: string,
+    action:
+      | "work_session.steer"
+      | "work_session.queue"
+      | "work_session.reorder_queue"
+      | "work_session.interrupt",
+    mode: PermissionMode,
+  ) {
+    if (
+      (s.folderPreparationId && userId !== s.createdBy) ||
+      (s.mcpBound && !(await retainedTurnAllowed(tx, this.deps.perms, s, userId))) ||
+      (await sessionAdmission(tx, this.deps.perms, s, userId)) !== "allowed" ||
+      !(await this.allowedOnSession(tx, s, userId, action))
+    )
+      return false;
+    const live = await loadControlsContext(tx, this.deps.perms, {
+      deviceId: s.deviceId,
+      runtime: s.runtime,
+      userId,
+      inSession: true,
+    });
+    return !!live && highestAvailableMode(live.ctx, s.model, mode) === mode;
+  }
+
+  /** Recheck the humans responsible for the current text and its placement.
+   * Older edits that have since been replaced confer no authority. */
+  private async controllersCurrent(tx: Tx, s: SessionRow, p: PromptRow, mode: PermissionMode) {
+    const changes = await tx.execute<{ action: string; user_id: string | null }>(sql`
+      select distinct on(action) action, user_id from app.audit_events
+      where organization_id=${s.organizationId} and session_id=${s.id} and resource_id=${p.id}
+        and resource_type='work_prompt' and result='success'
+        and action in ('work_prompt.edited','work_prompt.reordered')
+      order by action,occurred_at desc,id desc`);
+    for (const change of changes.rows) {
+      const grain =
+        change.action === "work_prompt.edited" ? "work_session.queue" : "work_session.reorder_queue";
+      if (!change.user_id || !(await this.controllerAllowed(tx, s, change.user_id, grain, mode)))
+        return false;
+    }
+    return true;
+  }
+
+  /** Persist only the server's identifiers. A steer uses the active execution
+   * grant without reserving a second billable attempt. */
+  async promptAuthority(
+    tx: Tx,
+    s: SessionRow,
+    p: PromptRow,
+    grant: ExecutionGrant,
+    steer?: { into: string; controller: string },
+  ) {
+    const [host] = await tx
+      .select({ owner: devices.ownerUserId, generation: devices.keyGeneration })
+      .from(devices)
+      .where(eq(devices.id, s.deviceId));
+    if (!host) throw new Error("Missing execution host");
+    return {
+      grantId: grant.id,
+      ...(steer ? { version: p.version } : {}),
+      sessionOwner: s.createdBy,
+      deviceOwner: host.owner,
+      generation: host.generation,
+      projectId: s.projectId,
+      accountId: s.poolAccountId,
+      authorUserId: p.authorUserId,
+      authorAgentId: p.authorAgentId,
+      controller: steer?.controller ?? null,
+      into: steer?.into ?? null,
+    };
+  }
+
+  /** Only a first provisioning instruction and an immediately executable arrival
+   * can lack QUEUE. Read the creation event under the tenant transaction. */
+  async promptAction(tx: Tx, s: SessionRow, p: PromptRow, arriving?: string) {
+    const [original] = await tx
+      .select({ metadata: auditEvents.metadata })
+      .from(auditEvents)
+      .where(
+        and(
+          eq(auditEvents.action, "work_prompt.queued"),
+          eq(auditEvents.resourceId, p.id),
+          eq(auditEvents.sessionId, s.id),
+          eq(auditEvents.userId, p.authorUserId),
+        ),
+      )
+      .limit(1);
+    const mode = original?.metadata?.submission;
+    if (mode === "immediate" && (arriving === p.id || p.permissionMode !== null))
+      return WORK_SESSION_GRAINS.PROMPT;
+    if (mode === undefined && original && p.createdAt === s.createdAt && p.authorUserId === s.createdBy)
+      return WORK_SESSION_GRAINS.PROMPT;
+    return WORK_SESSION_GRAINS.QUEUE;
+  }
+
+  private async allowedOnSession(
+    tx: Tx,
+    s: SessionRow,
+    userId: string,
+    action:
+      | "work_session.prompt"
+      | "work_session.configure"
+      | "work_session.steer"
+      | "work_session.interrupt"
+      | "work_session.queue"
+      | "work_session.reorder_queue",
+  ) {
+    const facts = await sessionFacts(tx, userId, s);
+    const live = await this.deps.perms.usersDecider(tx, [userId]);
+    return (["work_session.read", action] as const).every(
+      (permission) => live.allowed([userId], permission, () => facts).length === 1,
+    );
   }
 
   /**
    * The per-author decision of one turn (P-07, D-04; 07.16 D-04, PD-07, Pitfall 10), with no write: the mode prompt `p`
    * runs in on session `s` (LOCKED), or why it may not run. The arbiter refuses and audits on `ok: false`; the steer route
-   * (07.13.1.1.4 D-01) answers `author_not_allowed` and leaves the prompt queued. `policy` is loaded once per caller.
+   * (07.13.1.1.4 D-01) answers `author_not_allowed` and leaves the prompt queued. A steer must
+   * be authorized for the exact mode already in flight, including gaps in the allowed set.
    */
   async authorTurn(
     tx: Tx,
     s: SessionRow,
     p: PromptRow,
-    policy?: WorkZonePolicy,
+    into?: PermissionMode,
+    arriving?: string,
   ): Promise<
     | { ok: true; mode: PermissionMode; policy: WorkZonePolicy }
-    | { ok: false; reason: "bot_not_allowed" | "access_revoked" | "mode_not_allowed"; policy: WorkZonePolicy }
+    | {
+        ok: false;
+        reason: "bot_not_allowed" | "access_revoked" | "mode_not_allowed";
+        policy: WorkZonePolicy;
+        awaitingReview?: true;
+      }
   > {
     // P-07: re-checked on every turn: min(session mode, the author's cap = org policy ∩ device opt-in ∩ the
     // author's device cap (floor for unlisted controllers, nothing for revoked ones) ∩ grain ∩ catalog).
-    const loaded = policy ?? (await loadWorkZonePolicy(tx));
+    const loaded = await loadWorkZonePolicy(tx);
+    if (!(await launchTurnAllowed(tx, s, p, !!into)))
+      return { ok: false, reason: "access_revoked", policy: loaded };
+    if (
+      s.folderPreparationId &&
+      (p.authorUserId !== s.createdBy || p.authorAgentId || !folderModeAllowed(s.permissionMode))
+    )
+      return { ok: false, reason: "access_revoked", policy: loaded };
+    if (s.mcpBound && !(await retainedTurnAllowed(tx, this.deps.perms, s, p.authorUserId)))
+      return { ok: false, reason: "access_revoked", policy: loaded };
     // 07.16 (D-04, PD-07, Pitfall 10): a bot's prompt (written in its sponsor's name) is re-decided against the bot's
     // live profile on every turn: no active profile for this session → refused; else its caps join the sponsor's.
     // A prompt written after outside content counts as tainted even before the session is marked (D-08).
     let agent: AgentControlsLayer | undefined;
     if (p.authorAgentId) {
       const layer = await botLayerForSession(tx, this.deps.perms, s);
-      if (!layer || layer.agentId !== p.authorAgentId) {
+      if (
+        !layer ||
+        layer.agentId !== p.authorAgentId ||
+        s.createdBy !== p.authorUserId ||
+        (p.tainted && !layer.actOnOutsideContent)
+      ) {
         return { ok: false, reason: "bot_not_allowed", policy: loaded };
       }
-      agent = p.tainted ? { ...layer, tainted: true } : layer;
+      agent = p.tainted || s.mcpTainted ? { ...layer, tainted: true } : layer;
     }
+    // Preserve the bot-specific refusal above. Every remaining author still needs the current host decision.
+    const admission = await sessionAdmission(tx, this.deps.perms, s, p.authorUserId);
+    if (admission !== "allowed")
+      return {
+        ok: false,
+        reason: "access_revoked",
+        policy: loaded,
+        ...(admission === "legacy" ? { awaitingReview: true as const } : {}),
+      };
+    const action = await this.promptAction(tx, s, p, arriving);
+    if (!(await this.promptPermission(tx, s, p.authorUserId, p.authorAgentId, action)).allowed)
+      return { ok: false, reason: p.authorAgentId ? "bot_not_allowed" : "access_revoked", policy: loaded };
     const author = await loadControlsContext(tx, this.deps.perms, {
       deviceId: s.deviceId,
       runtime: s.runtime,
@@ -1116,38 +2712,153 @@ export class WorkSessionService implements DeviceSessionHandler {
       policy: loaded,
       ...(agent ? { agent } : {}),
     });
-    const cap = author ? highestAvailableMode(author.ctx, s.model, s.permissionMode) : null;
-    const mode = turnMode(s.permissionMode, cap);
-    if (mode === null) {
+    // A redelivery or a retry cannot raise the authorization of the original turn.
+    const requested = minMode(s.permissionMode, p.permissionMode ?? s.permissionMode);
+    const ceiling = into ? minMode(requested, into) : requested;
+    const cap = author ? highestAvailableMode(author.ctx, s.model, ceiling) : null;
+    const mode = turnMode(ceiling, cap);
+    if (mode === null || (into && mode !== into)) {
       const revoked = author?.revoked === true && author.cap === null;
       return { ok: false, reason: revoked ? "access_revoked" : "mode_not_allowed", policy: loaded };
     }
+    if (!(await this.controllersCurrent(tx, s, p, mode)))
+      return { ok: false, reason: "access_revoked", policy: loaded };
     return { ok: true, mode, policy: loaded };
   }
 
+  private readonly checkingReferences = new Set<string>();
+
+  private validateReferenceSet(snapshot: ReferenceSnapshot) {
+    const { perms, hub } = this.deps;
+    return validateReferences({ core: this.deps, perms, hub }, snapshot);
+  }
+
+  /** A resume may restore an idle session without another turn event. Never wait
+   * for a host in the resume handler or in a transaction that owns the queue. */
+  async onFileResume(device: DeviceRef, sessionIds: string[]) {
+    await this.deps.db.withTenant(this.sys(device), async (tx) => {
+      await assertCurrentDeviceAuthority(tx, device);
+      const ids = await tx
+        .selectDistinct({ id: workPrompts.workSessionId })
+        .from(workPrompts)
+        .where(
+          and(
+            eq(workPrompts.executionDeviceId, device.deviceId),
+            inArray(workPrompts.workSessionId, sessionIds),
+            eq(workPrompts.status, "queued"),
+            isNotNull(workPrompts.hostFileRefs),
+          ),
+        )
+        .orderBy(asc(workPrompts.workSessionId));
+      for (const { id } of ids) {
+        const s = await this.lock(tx, id);
+        if (s?.deviceId === device.deviceId) await this.tryDispatch(tx, s);
+      }
+    });
+  }
+
+  private checkWaitingReferences(tx: Tx, s: SessionRow, snapshot: ReferenceSnapshot) {
+    const { organizationId, deviceId } = s;
+    const local = this.deps.hub.isConnectedHere(deviceId);
+    const key = [snapshot.promptId, snapshot.revision, snapshot.proof].join(":");
+    const resume = async () => {
+      if (this.checkingReferences.has(key)) return;
+      this.checkingReferences.add(key);
+      try {
+        const accepted = await this.validateReferenceSet(snapshot).catch(() => false);
+        await this.deps.db.withTenant({ organizationId, userId: null }, async (locked) => {
+          // Lock the same device before the session. A new socket owns its own resume.
+          const [host] = await locked
+            .select({ connection: devices.currentConnectionId })
+            .from(devices)
+            .where(eq(devices.id, deviceId))
+            .for("share");
+          if (host?.connection !== snapshot.connectionId) return;
+          // A disconnect retires the live lease before the grace timer parks the session.
+          // Only the confirmed replacement may continue its queue.
+          if (local && !this.deps.hub.isConnectedHere(deviceId)) return;
+          if (
+            !local &&
+            !(await this.deps.hub.sessionFileBinding(locked, this.deps.perms, {
+              deviceId,
+              sessionId: snapshot.sessionId,
+              projectId: snapshot.projectId,
+            }))
+          )
+            return;
+          const current = await this.lock(locked, snapshot.sessionId);
+          if (current?.deviceId === deviceId)
+            await this.tryDispatch(locked, current, undefined, { snapshot, accepted });
+        });
+      } finally {
+        this.checkingReferences.delete(key);
+      }
+    };
+    tenantOf(tx).afterCommit(() => {
+      setImmediate(() => {
+        void resume().catch(() => {
+          this.deps.log.warn({ sessionId: snapshot.sessionId }, "prompt file validation unavailable");
+        });
+      });
+    });
+  }
   /**
    * The arbiter. Call with the session row LOCKED. Dispatches the next queued prompt only when the session is
    * idle and nothing is in flight, so prompts from many users execute strictly one at a time, in queue order.
    */
-  async tryDispatch(tx: Tx, s: SessionRow): Promise<PromptRow | null> {
-    if (s.status !== "idle") return null;
-    const inflight = await tx
-      .select({ id: workPrompts.id })
-      .from(workPrompts)
-      .where(and(eq(workPrompts.workSessionId, s.id), inArray(workPrompts.status, IN_FLIGHT)))
-      .limit(1);
-    if (inflight.length > 0) return null;
-    let policy: WorkZonePolicy | undefined;
+  async tryDispatch(
+    tx: Tx,
+    s: SessionRow,
+    arriving?: string,
+    checked?: string | { snapshot: ReferenceSnapshot; accepted: boolean },
+  ): Promise<PromptRow | null> {
+    if (!(await this.readyForTurn(tx, s))) return null;
     let account: AccountCheck | undefined;
     let skillsChecked = false;
     for (;;) {
       const [next] = await tx
         .select()
         .from(workPrompts)
-        .where(and(eq(workPrompts.workSessionId, s.id), eq(workPrompts.status, "queued")))
-        .orderBy(asc(workPrompts.position), asc(workPrompts.createdAt))
+        .where(waitingFor(s.organizationId, s.id))
+        .orderBy(...queueOrder())
         .limit(1);
       if (!next) return null;
+
+      const decided = await this.authorTurn(tx, s, next, undefined, arriving);
+      if (!decided.ok) {
+        // A missing historical decision parks the queue. Loss of one author's
+        // rights must not strand a different eligible person behind them.
+        if (decided.awaitingReview) return null;
+        await this.refusePrompt(tx, s, next, decided.reason);
+        continue;
+      }
+      let reference: ReferenceSnapshot | null = null;
+      if (next.hostFileRefs) {
+        if (this.deps.hub.awaitingFileResume(s.deviceId)) return null;
+        reference = await referenceSnapshot(tx, this.deps, s, next);
+        if (!reference) {
+          await this.refusePrompt(tx, s, next, "file_unavailable");
+          continue;
+        }
+        // An immediate arrival has just passed the same exact lookup at the route
+        // and still holds the checked session and binding. A waiting row has not.
+        if (arriving !== next.id || checked !== reference.proof) {
+          if (
+            !checked ||
+            typeof checked === "string" ||
+            checked.snapshot.promptId !== next.id ||
+            checked.snapshot.revision !== reference.revision ||
+            checked.snapshot.version !== reference.version
+          ) {
+            this.checkWaitingReferences(tx, s, reference);
+            return null;
+          }
+          if (!checked.accepted || canonicalJson(checked.snapshot) !== canonicalJson(reference)) {
+            await this.refusePrompt(tx, s, next, "file_unavailable");
+            continue;
+          }
+        }
+      }
       if (!skillsChecked) {
         skillsChecked = true;
         // 07.27-31 (D-21, D-47): an audience change that sent no signal is caught here, before a turn starts; while
@@ -1155,21 +2866,27 @@ export class WorkSessionService implements DeviceSessionHandler {
         await this.refreshSkills(tx, s, "backstop");
         if (skillsPending(s)) return null;
       }
-      const decided = await this.authorTurn(tx, s, next, policy);
-      policy = decided.policy;
-      if (!decided.ok) {
-        await this.refusePrompt(tx, s, next, decided.reason);
-        continue;
-      }
       const mode = decided.mode;
       // D-05, P-08, ADR-0045: the model can change while a prompt with attachments waits. Images it reads go inline;
       // every other file (an image it cannot read included) goes into the working tree. A device that cannot take
       // them, or a file over a limit lowered since, refuses the prompt (audited) and the arbiter moves on.
+      const filesForPrompt = await attachmentRowsForWorkPrompt(tx, next.id);
+      if (
+        filesForPrompt.length &&
+        !(await stillShareable(
+          tx,
+          next,
+          filesForPrompt.map((file) => file.id),
+        ))
+      ) {
+        await this.refusePrompt(tx, s, next, "file_unavailable");
+        continue;
+      }
       const prepared = await decidePromptFilesAtDispatch(
         tx,
         s,
         next.id,
-        await attachmentRowsForWorkPrompt(tx, next.id),
+        filesForPrompt,
         this.promptFileCeiling(),
       );
       if (!prepared.ok) {
@@ -1181,15 +2898,33 @@ export class WorkSessionService implements DeviceSessionHandler {
       const images = prepared.inline;
       // 07.18 (PD-06, PD-16): the session's account, replaced first when it can no longer serve; none at all (fallback
       // off, or the device's own login is not signed in) refuses the turn with the no_account sentence.
-      account ??= await this.ensureAccount(tx, s);
+      account ??= await this.ensureAccount(tx, s, { authorId: next.authorUserId });
       if (!account.ok) {
         await this.refusePrompt(tx, s, next, "no_account");
         await this.setStatus(tx, s, s.status, { lastError: account.message });
         continue;
       }
+      const grant = s.folderPreparationId ? await this.deps.folders?.()?.execution?.(tx, s) : null;
+      if (
+        s.folderPreparationId &&
+        (!grant ||
+          mode === "fullAccess" ||
+          account.account?.kind !== "proxy" ||
+          images.length ||
+          prepared.files.length)
+      )
+        return null;
+      const executionGrant = await bindExecution(tx, s, next, account.account?.kind === "proxy");
       const [dispatched] = await tx
         .update(workPrompts)
-        .set({ status: "dispatched", dispatchedAt: sql`now()`, permissionMode: mode })
+        .set({
+          status: "dispatched",
+          runNext: false,
+          dispatchedAt: sql`now()`,
+          permissionMode: mode,
+          executionGrant,
+          executionMode: next.requestedMode === "interrupt" ? null : "queue",
+        })
         .where(eq(workPrompts.id, next.id))
         .returning();
       // 07.13.1.1.2 (D-03): a queued prompt that starts reopens a settled session; `setStatus` below emits it. Only on
@@ -1206,8 +2941,17 @@ export class WorkSessionService implements DeviceSessionHandler {
         kind: "prompt",
         // D-04, P-03: ids only. The hub reads the bytes after its flush transaction; nothing hydrated is stored.
         payload: {
+          ...(grant ? { folderGeneration: grant.generation } : {}),
           promptId: next.id,
-          text: next.body,
+          promptAuthority: {
+            ...(await this.promptAuthority(tx, s, next, executionGrant)),
+            ...(reference ? { reference: reference.identity } : {}),
+          },
+          ...(executionGrant.precision
+            ? { executionGrant: { id: executionGrant.id, model: executionGrant.model } }
+            : {}),
+          // A reference command is never executable as ordinary text, even after restart.
+          ...(reference ? {} : { text: next.body }),
           permissionMode: mode,
           ...(images.length > 0 ? { imageAttachmentIds: images.map((a) => a.id) } : {}),
           // ADR-0045: transfer ids, repo-relative paths, sizes and digests; the device fetches the bytes itself.
@@ -1221,14 +2965,11 @@ export class WorkSessionService implements DeviceSessionHandler {
         action: "work_prompt.dispatched",
         resourceType: "work_prompt",
         resourceId: next.id,
-        userId: next.authorUserId,
-        ...(next.authorAgentId ? { agentId: next.authorAgentId } : {}),
+        ...turnActor(next.authorUserId, next.authorAgentId),
         deviceId: s.deviceId,
         sessionId: s.id,
         metadata: {
-          promptId: next.id,
-          authorUserId: next.authorUserId,
-          ...(next.authorAgentId ? { authorAgentId: next.authorAgentId } : {}),
+          ...transitionIdentity(dispatched!),
           requestedMode: s.permissionMode,
           effectiveMode: mode,
           capped: mode !== s.permissionMode,
@@ -1237,7 +2978,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           ...(files.length > 0 ? { fileCount: files.length } : {}),
         },
       });
-      await this.emitPrompt(tx, dispatched!);
+      await publishQueue(tx, this, s, [dispatched!]);
       await this.setStatus(tx, s, "running");
       return dispatched!;
     }
@@ -1256,13 +2997,23 @@ export class WorkSessionService implements DeviceSessionHandler {
    * device's own sign-in slot, never to the device's own login. When none is left it refuses with the no-account
    * sentence and the session keeps its account (the next dispatch decides any fallback the 07.18 way).
    */
-  async ensureAccount(tx: Tx, s: SessionRow, opts: { proxyOnly?: boolean } = {}): Promise<AccountCheck> {
-    const proxyOnly = opts.proxyOnly === true;
+  async ensureAccount(
+    tx: Tx,
+    s: SessionRow,
+    opts: { proxyOnly?: boolean; authorId?: string } = {},
+  ): Promise<AccountCheck> {
+    const proxyOnly = opts.proxyOnly === true || !!s.folderPreparationId;
+    const denied = { ok: false as const, message: noAccountSentence(null) };
+    if (s.folderPreparationId && (!s.poolAccountId || !this.deps.pool || !(await this.folderActive(tx, s))))
+      return denied;
     const pool = this.deps.pool;
     if (!pool) return { ok: true, account: undefined };
     const device = await this.deviceAccountState(tx, s);
+    if (s.folderPreparationId && (!device.pool || !device.modelProxy)) return denied;
     if (!device.pool) return { ok: true, account: undefined };
     if (s.poolAccountId === null) return { ok: true, account: null };
+    if ((await sessionAdmission(tx, this.deps.perms, s, opts.authorId ?? s.createdBy)) !== "allowed")
+      return denied;
     const provider = POOL_PROVIDER_OF_RUNTIME[s.runtime];
     const now = new Date();
     const current = await pool.get(tx, s.poolAccountId);
@@ -1279,6 +3030,8 @@ export class WorkSessionService implements DeviceSessionHandler {
     ) {
       return { ok: true, account: stored };
     }
+    // Native consent pins the exact payer. A change requires another export.
+    if (s.folderPreparationId) return denied;
     // Must change. A limit (cooling, otherwise fine) says until when; anything else is "no longer available".
     const until =
       current?.cooldownUntil && new Date(current.cooldownUntil).getTime() > now.getTime()
@@ -1417,27 +3170,47 @@ export class WorkSessionService implements DeviceSessionHandler {
   ): Promise<void> {
     const [row] = await tx
       .update(workPrompts)
-      .set({ status: "failed", completedAt: sql`now()` })
-      .where(eq(workPrompts.id, p.id))
+      .set({ status: "failed", runNext: false, completedAt: sql`now()`, steeredInto: null })
+      .where(
+        and(
+          eq(workPrompts.organizationId, s.organizationId),
+          eq(workPrompts.workSessionId, s.id),
+          eq(workPrompts.id, p.id),
+          eq(workPrompts.status, p.status),
+        ),
+      )
       .returning();
+    if (!row) return;
+    if (row.tainted) await closeLaunch(tx, s.id);
     await this.deps.audit.record(tx, {
       action: "work_prompt.refused",
       resourceType: "work_prompt",
       resourceId: p.id,
-      userId: p.authorUserId,
-      ...(p.authorAgentId ? { agentId: p.authorAgentId } : {}),
+      ...turnActor(p.authorUserId, p.authorAgentId),
       deviceId: s.deviceId,
       sessionId: s.id,
       result: "denied",
       metadata: {
-        promptId: p.id,
-        authorUserId: p.authorUserId,
-        ...(p.authorAgentId ? { authorAgentId: p.authorAgentId } : {}),
+        ...transitionIdentity(row),
         requestedMode: s.permissionMode,
         reason,
       },
     });
-    if (row) await this.emitPrompt(tx, row);
+    if (row.requestedMode === "interrupt") await settleInterrupts(tx, this.deps.audit, s.id);
+    if (p.status === "queued") await publishQueue(tx, this, s, [row]);
+    else await this.emitPrompt(tx, row);
+  }
+
+  /** Retire the exact host permission through the existing stop and approval expiry path. */
+  async withdrawHostGrant(tx: Tx, s: SessionRow, ownerUserId: string) {
+    if (!ACTIVE_STATES.includes(s.status) || s.folderPreparationId) return;
+    await this.stopForAccessLoss(
+      tx,
+      [{ session: s, revoked: true }],
+      undefined,
+      "access_changed",
+      ownerUserId,
+    );
   }
 
   // ------------------------------------------------------------------ reauthorization (ADR-0012)
@@ -1457,6 +3230,10 @@ export class WorkSessionService implements DeviceSessionHandler {
     const message = `Access to ${deviceName ?? "the device"} was revoked`;
     const ids = losses.map(({ session }) => session.id);
     for (const { session: s } of losses) {
+      if (s.folderPreparationId) {
+        await this.closeReserved(tx, s, "access_loss");
+        continue;
+      }
       await this.deps.hub.enqueue(tx, {
         deviceId: s.deviceId,
         workSessionId: s.id,
@@ -1478,13 +3255,13 @@ export class WorkSessionService implements DeviceSessionHandler {
       });
     }
     if (losses.length === 1) {
-      await this.setStatus(tx, losses[0]!.session, "failed", { lastError: message });
+      await this.setStatus(tx, losses[0]!.session, "failed", { lastError: message }, true);
       return;
     }
     // Only the system sweep batches these transitions. Bot sessions use their individual control layer.
     await tx
       .update(workSessions)
-      .set({ status: "failed", updatedAt: sql`now()`, lastError: message })
+      .set({ status: "failed", offlineSince: null, updatedAt: sql`now()`, lastError: message })
       .where(inArray(workSessions.id, ids));
     const dtos = new Map(
       (await this.sessions(tx, inArray(workSessions.id, ids))).map((dto) => [dto.id, dto]),
@@ -1533,7 +3310,10 @@ export class WorkSessionService implements DeviceSessionHandler {
       ...(policy ? { policy } : {}),
       ...(layer ? { agent: layer } : {}),
     });
-    if (!creator) return unchanged;
+    if (!creator) {
+      if (s.folderPreparationId) await this.finishFolder(tx, s, "authority");
+      return unchanged;
+    }
     if (creator.cap === null) {
       const [d] = await tx.select({ name: devices.name }).from(devices).where(eq(devices.id, s.deviceId));
       await this.stopForAccessLoss(
@@ -1543,6 +3323,16 @@ export class WorkSessionService implements DeviceSessionHandler {
         reason,
         actorUserId,
       );
+      return unchanged;
+    }
+    if (s.folderPreparationId) {
+      const controls = buildRuntimeControls(s.runtime, creator.ctx, s.model);
+      if (
+        clampToControls(requestedSettings(s), controls).changed.length ||
+        !(await this.folderActive(tx, s))
+      ) {
+        await this.finishFolder(tx, s, "settings");
+      } else await this.refreshSkills(tx, s, "exact");
       return unchanged;
     }
     // 07.27-31 (D-21, D-23, D-47): every caller of a re-check (device grants, the device shared, Assign to me, bot and
@@ -1620,7 +3410,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           deviceId: s.deviceId,
           workSessionId: s.id,
           kind: "interrupt",
-          payload: {},
+          payload: { policyStop: true },
         });
         interruptSent = true;
       }
@@ -1643,7 +3433,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     tx: Tx,
     s: SessionRow,
     ctx: ControlsContext,
-    layer: AgentControlsLayer | null,
+    layer: SessionAgentLayer | null,
     reason: ReauthorizeReason,
     actor: { userId?: string },
   ): Promise<void> {
@@ -1664,7 +3454,12 @@ export class WorkSessionService implements DeviceSessionHandler {
       )
       .limit(1);
     if (!turn) return;
-    if (layer && layer.agentId === turn.authorAgentId && turn.permissionMode) {
+    if (
+      layer &&
+      layer.agentId === turn.authorAgentId &&
+      turn.permissionMode &&
+      (!turn.tainted || layer.actOnOutsideContent)
+    ) {
       const agent = turn.tainted ? { ...layer, tainted: true } : layer;
       const allowed = highestAvailableMode({ ...ctx, agent }, s.model, turn.permissionMode);
       if (allowed === turn.permissionMode) return;
@@ -1673,7 +3468,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       deviceId: s.deviceId,
       workSessionId: s.id,
       kind: "interrupt",
-      payload: {},
+      payload: { policyStop: true },
     });
     await this.deps.audit.record(tx, {
       ...actor,
@@ -1757,6 +3552,12 @@ export class WorkSessionService implements DeviceSessionHandler {
       if (denied.length)
         await this.stopForAccessLoss(tx, denied, losses?.name, scope.reason, scope.actorUserId);
     }
+    // Reader access may have changed without a new session state.
+    if (live.length)
+      await this.deps.launchCards?.(
+        tx,
+        live.map((s) => s.id),
+      );
   }
 
   /**
@@ -1831,18 +3632,21 @@ export class WorkSessionService implements DeviceSessionHandler {
     reported: string,
     via: "session.settings" | "session.started",
   ): Promise<void> {
-    await this.deps.hub.enqueue(tx, {
-      deviceId: s.deviceId,
-      workSessionId: s.id,
-      kind: "interrupt",
-      payload: {},
-    });
-    await this.deps.hub.enqueue(tx, {
-      deviceId: s.deviceId,
-      workSessionId: s.id,
-      kind: "session.stop",
-      payload: {},
-    });
+    if (s.folderPreparationId) await this.closeReserved(tx, s, "settings");
+    else {
+      await this.deps.hub.enqueue(tx, {
+        deviceId: s.deviceId,
+        workSessionId: s.id,
+        kind: "interrupt",
+        payload: { policyStop: true },
+      });
+      await this.deps.hub.enqueue(tx, {
+        deviceId: s.deviceId,
+        workSessionId: s.id,
+        kind: "session.stop",
+        payload: {},
+      });
+    }
     await this.failInFlight(tx, s, UNAUTHORIZED_MODE_ERROR);
     await this.deps.audit.record(tx, {
       action: "work_session.unauthorized_mode",
@@ -1856,7 +3660,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       result: "denied",
       metadata: { reported, authorizedMode: s.permissionMode, via },
     });
-    await this.setStatus(tx, s, "failed", { lastError: UNAUTHORIZED_MODE_ERROR });
+    await this.setStatus(tx, s, "failed", { lastError: UNAUTHORIZED_MODE_ERROR }, true);
   }
 
   private async failInFlight(tx: Tx, s: SessionRow, reason: string): Promise<void> {
@@ -1869,7 +3673,13 @@ export class WorkSessionService implements DeviceSessionHandler {
       .set({ status: "failed", completedAt: sql`now()`, steeredInto: STEERED_INTO_AT_END })
       .where(and(inArray(workPrompts.workSessionId, sessionIds), inArray(workPrompts.status, IN_FLIGHT)))
       .returning();
-    for (const p of failed) await this.emitPrompt(tx, p);
+    for (const p of failed) {
+      await recordPromptTransition(tx, this.deps.audit, p, p.executionDeviceId, {
+        action: "failed",
+        reason: "turn_lost",
+      });
+      await this.emitPrompt(tx, p);
+    }
     const expired = await tx
       .update(workApprovals)
       .set({ status: "expired", decision: "expired", decidedAt: sql`now()`, comment: reason })
@@ -1887,11 +3697,39 @@ export class WorkSessionService implements DeviceSessionHandler {
     return rows.length > 0;
   }
 
-  private async hasInFlight(tx: Tx, sessionId: string): Promise<boolean> {
+  /** With the session locked and no pending decisions, only a live turn can hold the queue. */
+  private async resumeTurnOrQueue(tx: Tx, s: SessionRow): Promise<void> {
+    if (await this.hasInFlight(tx, s.id)) {
+      await this.setStatus(tx, s, "running");
+      return;
+    }
+    await this.setStatus(tx, s, "idle");
+    await this.tryDispatch(tx, s);
+  }
+
+  /** The submitter and the arbiter share one readiness check under the session lock.
+   * A new arrival must also wait behind every already-queued author. */
+  async readyForTurn(tx: Tx, s: SessionRow, arriving = false): Promise<boolean> {
+    if (s.checkoutConflict || s.status !== "idle" || !(await this.folderActive(tx, s))) return false;
+    if ((await reconcileAllowances(tx, this.deps, s)).pending) return false;
+    if ((await this.hasInFlight(tx, s.id, arriving)) || (await this.stopping(tx, s))) return false;
+    const [host] = await tx
+      .select({ status: devices.status })
+      .from(devices)
+      .where(eq(devices.id, s.deviceId));
+    return host?.status === "online" && this.deps.hub.readyForPrompt(tx, s.deviceId, s.id);
+  }
+
+  private async hasInFlight(tx: Tx, sessionId: string, includeQueued = false): Promise<boolean> {
     const rows = await tx
       .select({ id: workPrompts.id })
       .from(workPrompts)
-      .where(and(eq(workPrompts.workSessionId, sessionId), inArray(workPrompts.status, IN_FLIGHT)))
+      .where(
+        and(
+          eq(workPrompts.workSessionId, sessionId),
+          inArray(workPrompts.status, includeQueued ? [...IN_FLIGHT, "queued"] : IN_FLIGHT),
+        ),
+      )
       .limit(1);
     return rows.length > 0;
   }
@@ -1907,17 +3745,97 @@ export class WorkSessionService implements DeviceSessionHandler {
 
   // ------------------------------------------------------------------ DeviceSessionHandler
 
-  async onHello(device: DeviceRef, hello: HelloFrame): Promise<void> {
+  async onHello(
+    device: DeviceRef,
+    hello: HelloFrame & Pick<ResumeFrame, "retained" | "retainedThrough" | "checkouts">,
+    current?: () => boolean,
+    defer?: Parameters<DeviceSessionHandler["onHello"]>[3],
+    only?: string,
+  ): Promise<ResumeCursor[]> {
+    // Replacing the link invalidates this inventory, including work done before waiting for a later row.
+    const requireCurrent = () => {
+      if (current && !current()) throw new Error("Device link replaced");
+    };
     const alive = hello.sessions ? new Set(hello.sessions) : null;
-    await this.deps.db.withTenant(this.sys(device), async (tx) => {
+    const retained = new Set(hello.retained);
+    const through = new Map(hello.retainedThrough?.map((row) => [row.sessionId, row.localSeq] as const));
+    const generations = new Map(
+      hello.checkouts?.map((row) => [row.sessionId, row.checkoutGeneration] as const),
+    );
+    return this.deps.db.withTenant(this.sys(device), async (tx) => {
+      await assertCurrentDeviceAuthority(tx, device);
+      const cursors: ResumeCursor[] = [];
+      if (!only && hello.scratch && hello.device.host === "service")
+        await resumeScratchDeletes(tx, this.deps.hub, device.deviceId);
       const rows = await tx
         .select({ id: workSessions.id })
         .from(workSessions)
-        .where(and(eq(workSessions.deviceId, device.deviceId), inArray(workSessions.status, ACTIVE_STATES)));
+        .where(
+          and(
+            eq(workSessions.deviceId, device.deviceId),
+            only ? eq(workSessions.id, only) : undefined,
+            or(
+              inArray(workSessions.status, ACTIVE_STATES),
+              retained.size ? inArray(workSessions.id, [...retained]) : undefined,
+            ),
+          ),
+        )
+        .orderBy(asc(workSessions.id));
       let policy: WorkZonePolicy | undefined;
       for (const { id } of rows) {
         const s = await this.lock(tx, id);
-        if (!s) continue;
+        requireCurrent();
+        if (!s || s.deviceId !== device.deviceId || s.organizationId !== device.organizationId) continue;
+        if (only && s.status !== "host_offline") continue;
+        if (!ACTIVE_STATES.includes(s.status)) {
+          // A final event can finish a session before its receipt reaches the daemon.
+          // Returning that session's cursor must never restart it or restore an expired folder grant.
+          if (retained.has(s.id) && !s.folderPreparationId)
+            cursors.push({ sessionId: s.id, localSeq: s.lastLocalSeq });
+          continue;
+        }
+        if (s.mcpGeneration) {
+          await tx.update(workSessions).set({ mcpGeneration: null }).where(eq(workSessions.id, s.id));
+          s.mcpGeneration = null;
+        }
+        if (s.folderPreparationId && (!(await this.folderActive(tx, s)) || !alive?.has(s.id))) {
+          await this.finishFolder(tx, s, "missing");
+          continue;
+        }
+        // A new socket by itself says nothing about an earlier process. Park
+        // before reconciling decisions so expiry cannot release a queued turn.
+        if (!alive && !s.checkoutConflict) await this.setStatus(tx, s, "host_offline");
+        const gone = alive?.has(s.id) === false;
+        const { pending } = await this.reconcileApprovals(tx, s, gone);
+        if (pending) {
+          if (!gone) {
+            if (hello.resume && hello.eventReceipts)
+              cursors.push({ sessionId: s.id, localSeq: s.lastLocalSeq });
+            continue;
+          }
+          await confirmRetirement(tx, this.deps, s, pending, "inventory");
+        }
+        // Resume receipts even when execution is parked. Never synthesize a result
+        // or requeue an uncertain turn to manufacture a new launch.
+        const consent = await sessionAdmission(tx, this.deps.perms, s, s.createdBy, s.permissionMode, true);
+        if (consent !== "allowed") {
+          if (hello.resume && hello.eventReceipts)
+            cursors.push({ sessionId: s.id, localSeq: s.lastLocalSeq });
+          if (consent === "legacy") {
+            await requestReattachment(tx, this.deps, s, alive?.has(s.id) === false);
+            if (alive?.has(s.id) && s.status === "host_offline" && !s.checkoutConflict) {
+              const status = (await this.hasPendingApprovals(tx, s.id))
+                ? "waiting_approval"
+                : (await this.hasInFlight(tx, s.id))
+                  ? "running"
+                  : "idle";
+              await this.setStatus(tx, s, status);
+            }
+          }
+          if (alive && !alive.has(s.id) && !s.checkoutConflict && s.status !== "host_offline")
+            await this.setStatus(tx, s, "host_offline");
+          continue;
+        }
         // 07.16 (D-19, PD-08): the hello rewrote the device's opt-in and isolated mark without a sweep; a bot session
         // is re-decided now (lowered, its bot turn interrupted), before anything is re-attached or dispatched.
         if (s.startedByAgentId) {
@@ -1925,77 +3843,175 @@ export class WorkSessionService implements DeviceSessionHandler {
           await this.reauthorize(tx, s, "device_opt_out", policy);
           if (!ACTIVE_STATES.includes(s.status)) continue;
         }
-        if (alive === null || alive.has(s.id)) {
+        // A restarted daemon reporting [] needs the committed sequence before the new start command too.
+        if (hello.resume && hello.eventReceipts) cursors.push({ sessionId: s.id, localSeq: s.lastLocalSeq });
+        // A missing runtime is expected while the requester is choosing how to recover.
+        if (s.checkoutConflict) continue;
+        const end = through.get(s.id);
+        if (
+          gone &&
+          retained.has(s.id) &&
+          (end === undefined || end > s.lastLocalSeq) &&
+          hello.resume &&
+          hello.eventReceipts &&
+          device.binding &&
+          defer
+        ) {
+          // An exited runtime can still own the tail of its last turn. Park it
+          // before replay so neither a turn completion nor a fresh prompt can
+          // start more work. A later socket must submit its own inventory.
+          if (s.status !== "host_offline") await this.setStatus(tx, s, "host_offline");
+          const missing = { ...hello, sessions: [], retained: [], retainedThrough: [], checkouts: [] };
+          defer(s.id, {
+            through: end,
+            finish: async () => {
+              requireCurrent();
+              await this.onHello(device, missing, current, undefined, s.id);
+            },
+          });
+          continue;
+        }
+        const generation = generations.get(s.id);
+        if (
+          generation &&
+          alive?.has(s.id) &&
+          device.binding &&
+          hello.checkout &&
+          hello.sessionFiles &&
+          hello.resume &&
+          hello.eventReceipts &&
+          !s.folderPreparationId &&
+          CheckoutAdmission.safeParse(s.checkoutAdmission).success
+        ) {
+          // Only a signed live inventory for the currently registered project can renew a lease.
+          // A retained cursor or a reopened thread is not proof of a live checkout.
+          const start = await this.currentCheckoutStart(tx, s, device);
+          // A reopen omits checkoutProjectId. Its new lease still needs the original
+          // acknowledged project binding in addition to this socket's live inventory.
+          if (
+            start &&
+            (start.status === "acked" || start.status === "sent") &&
+            (start.payload.checkoutProjectId === s.projectId ||
+              (!("checkoutProjectId" in start.payload) && (await this.admittedProject(tx, s))))
+          )
+            tenantOf(tx).afterCommit(() =>
+              this.deps.hub.confirmSessionFiles(device, s.id, s.projectId, generation),
+            );
+        }
+        if (alive?.has(s.id) && device.binding && hello.checkout && !s.worktree && !s.folderPreparationId) {
+          const committed = CheckoutAdmission.safeParse(s.checkoutAdmission).data?.kind === "commit";
+          tenantOf(tx).afterCommit(() => this.deps.hub.restoreCheckout(device, s.id, s.projectId, committed));
+        }
+        if (!alive) continue;
+        if (!alive.has(s.id)) {
+          const startQueued = await tx
+            .select({ payload: deviceCommands.payload })
+            .from(deviceCommands)
+            .where(
+              and(
+                eq(deviceCommands.organizationId, s.organizationId),
+                eq(deviceCommands.deviceId, s.deviceId),
+                eq(deviceCommands.workSessionId, s.id),
+                inArray(deviceCommands.kind, ["session.start", "scratch.create", "scratch.convert"]),
+                inArray(deviceCommands.status, ["pending", "sent"]),
+              ),
+            )
+            .limit(1);
+          if (startQueued.length > 0) {
+            const prior = startQueued[0]!.payload.resumeRuntimeSessionId;
+            if (prior && (prior !== s.runtimeSessionId || !(await this.canResumeThread(tx, s))))
+              await this.setStatus(tx, s, "host_offline");
+            else if (s.status === "host_offline") await this.setStatus(tx, s, "provisioning");
+            continue;
+          }
+        } else {
           // 07.27-31 (D-47): an acknowledgement lost with the link never strands a session: the pending bundle goes
           // again (the daemon applies it idempotently and acks).
           if (hello.skills !== undefined && skillsPending(s)) await this.refreshSkills(tx, s, "resend");
           if (s.status !== "host_offline") continue;
           if (await this.hasPendingApprovals(tx, s.id)) await this.setStatus(tx, s, "waiting_approval");
-          else if (await this.hasInFlight(tx, s.id)) await this.setStatus(tx, s, "running");
-          else {
-            await this.setStatus(tx, s, "idle");
-            await this.tryDispatch(tx, s);
-          }
+          else await this.resumeTurnOrQueue(tx, s);
           continue;
         }
-        // The device does not have this session (daemon restarted). A start already queued will attach it.
-        const startQueued = await tx
-          .select({ id: deviceCommands.id })
-          .from(deviceCommands)
-          .where(
-            and(
-              eq(deviceCommands.workSessionId, s.id),
-              eq(deviceCommands.kind, "session.start"),
-              inArray(deviceCommands.status, ["pending", "sent"]),
-            ),
-          )
-          .limit(1);
-        if (startQueued.length > 0) {
-          if (s.status === "host_offline") await this.setStatus(tx, s, "provisioning");
-          continue;
-        }
-        // 07.17.1 PD-27: a prompt the old daemon never started runs on the new one; only a running turn is lost.
         await this.requeueUnstarted(tx, s);
         await this.failInFlight(tx, s, "The device restarted");
+        if (s.runtimeSessionId && !(await this.canResumeThread(tx, s))) {
+          await this.setStatus(tx, s, "host_offline");
+          continue;
+        }
         await this.restart(tx, s);
       }
+      requireCurrent();
+      return cursors;
     });
   }
 
-  /**
-   * 07.17.1 PD-27: after a daemon restart, a prompt still `dispatched` (sent, never reported running: e.g. held at the
-   * OCW runtime self-update's gate) never started on the old daemon. It goes back to `queued` at its own place (the
-   * head of the queue) and its stale `prompt` command is closed through the device hub, so the new daemon never gets
-   * it; the arbiter dispatches the prompt once more after the `session.start` that re-attaches the session is acked.
-   * Call with the session row LOCKED, before `failInFlight` (which then fails only `running` prompts).
-   */
+  /** A dispatched turn may already have executed even without a receipt.
+   * Lock the command for this exact attempt before distinguishing unissued work
+   * from uncertain sends. An unjoined steer still follows the steer protocol.
+   * Never consume an outstanding receipt for an already completed attempt. */
   private async requeueUnstarted(tx: Tx, s: SessionRow): Promise<void> {
-    const requeued = await tx
-      .update(workPrompts)
-      .set({ status: "queued", dispatchedAt: null, steeredInto: null })
-      .where(and(eq(workPrompts.workSessionId, s.id), eq(workPrompts.status, "dispatched")))
-      .returning();
-    if (requeued.length === 0) return;
-    const stale = await tx
+    const attempts = await tx
+      .select({ command: deviceCommands.id, status: deviceCommands.status, prompt: workPrompts.id })
+      .from(deviceCommands)
+      .innerJoin(
+        workPrompts,
+        and(
+          eq(workPrompts.organizationId, deviceCommands.organizationId),
+          eq(workPrompts.workSessionId, deviceCommands.workSessionId),
+          sql`${deviceCommands.payload}->>'promptId'=${workPrompts.id}::text`,
+          eq(workPrompts.dispatchedAt, deviceCommands.createdAt),
+        ),
+      )
+      .where(
+        and(
+          eq(deviceCommands.organizationId, s.organizationId),
+          eq(deviceCommands.deviceId, s.deviceId),
+          eq(deviceCommands.workSessionId, s.id),
+          eq(deviceCommands.kind, "prompt"),
+          inArray(deviceCommands.status, ["pending", "sent"]),
+          inArray(workPrompts.status, IN_FLIGHT),
+        ),
+      )
+      .for("update");
+    // Neither a targeted interruption nor a legacy stop for the previous
+    // instance may reach its successor. A retirement has its own proof path.
+    const interrupts = await tx
       .select({ id: deviceCommands.id })
       .from(deviceCommands)
       .where(
         and(
+          eq(deviceCommands.organizationId, s.organizationId),
+          eq(deviceCommands.deviceId, s.deviceId),
           eq(deviceCommands.workSessionId, s.id),
-          eq(deviceCommands.kind, "prompt"),
+          eq(deviceCommands.kind, "interrupt"),
           inArray(deviceCommands.status, ["pending", "sent"]),
-          inArray(
-            sql`${deviceCommands.payload}->>'promptId'`,
-            requeued.map((p) => p.id),
-          ),
         ),
       );
-    await this.deps.hub.supersedeCommands(
-      tx,
-      s.deviceId,
-      stale.map((c) => c.id),
-    );
-    for (const p of requeued) await this.emitPrompt(tx, p);
+    await this.deps.hub.supersedeCommands(tx, s.deviceId, [
+      ...attempts.map((a) => a.command),
+      ...interrupts.map((c) => c.id),
+    ]);
+    const unissued = attempts.filter((a) => a.status === "pending").map((a) => a.prompt);
+    const requeued = await tx
+      .update(workPrompts)
+      .set({ status: "queued", dispatchedAt: null, steeredInto: null })
+      .where(
+        and(
+          eq(workPrompts.organizationId, s.organizationId),
+          eq(workPrompts.workSessionId, s.id),
+          eq(workPrompts.status, "dispatched"),
+          or(isNotNull(workPrompts.steeredInto), inArray(workPrompts.id, unissued)),
+        ),
+      )
+      .returning();
+    if (requeued.length === 0) return;
+    for (const p of requeued)
+      await recordPromptTransition(tx, this.deps.audit, p, s.deviceId, {
+        action: "requeued",
+        reason: "restart",
+      });
+    await publishQueue(tx, this, s, requeued);
   }
 
   /**
@@ -2015,31 +4031,185 @@ export class WorkSessionService implements DeviceSessionHandler {
         ),
       )
       .returning();
-    for (const p of requeued) await this.emitPrompt(tx, p);
+    for (const p of requeued)
+      await recordPromptTransition(tx, this.deps.audit, p, s.deviceId, {
+        action: "requeued",
+        reason: "unjoined",
+      });
+    await publishQueue(tx, this, s, requeued);
   }
 
-  async onOffline(device: DeviceRef): Promise<void> {
+  async onFolderServiceUnavailable(device: DeviceRef): Promise<void> {
+    const folders = this.deps.folders?.();
+    if (!folders?.serviceOffline) return;
+    // A capability change can happen before the new session row exists.
+    // Keep this separate from the sweep so ordinary sessions stay online.
     await this.deps.db.withTenant(this.sys(device), async (tx) => {
+      await assertCurrentDeviceAuthority(tx, device);
+      if (this.deps.hub.folderConnection(device.deviceId)?.capabilities.service) return;
+      await folders.serviceOffline?.(tx, device, "capability");
+    });
+  }
+
+  async onOffline(device: DeviceRef, parkTx?: Tx): Promise<void> {
+    const transition = async (tx: Tx) => {
       const [d] = await tx
-        .select({ revokedAt: devices.revokedAt })
+        .select({
+          revokedAt: devices.revokedAt,
+          status: devices.status,
+          owner: devices.ownerUserId,
+          connection: devices.currentConnectionId,
+        })
         .from(devices)
-        .where(eq(devices.id, device.deviceId));
+        .where(eq(devices.id, device.deviceId))
+        .for("share");
       const revoked = !d || d.revokedAt !== null;
+      // Only the park transaction retains its exact connection until the receipt.
+      // For ordinary grace, a newer hello can commit between the timer and its callback.
+      if (parkTx) {
+        if (
+          !device.binding ||
+          revoked ||
+          d?.status !== "offline" ||
+          d.connection !== device.binding.connectionId ||
+          d.owner !== device.ownerUserId
+        )
+          throw new Error("Device link replaced");
+      } else if (
+        d &&
+        (d.owner !== device.ownerUserId || (!revoked && (d.status === "online" || d.connection !== null)))
+      )
+        return;
+      // A confirmed host loss has one occurrence, shared by every parked
+      // session's durable audit record. A reconciliation park is not a loss.
+      const disconnectId = randomUUID();
+      const parked: string[] = [];
       const rows = await tx
         .select({ id: workSessions.id })
         .from(workSessions)
-        .where(and(eq(workSessions.deviceId, device.deviceId), inArray(workSessions.status, ACTIVE_STATES)));
+        .where(and(eq(workSessions.deviceId, device.deviceId), inArray(workSessions.status, ACTIVE_STATES)))
+        .orderBy(asc(workSessions.id));
       for (const { id } of rows) {
         const s = await this.lock(tx, id);
-        if (!s) continue;
+        // Expiry or a person can archive a session after the list above was read, before the lock.
+        if (!s || !ACTIVE_STATES.includes(s.status)) continue;
+        if (s.folderPreparationId) {
+          await this.finishFolder(tx, s, "offline");
+          continue;
+        }
         if (revoked) {
           await this.failInFlight(tx, s, "The device was revoked");
           await this.setStatus(tx, s, "failed", { lastError: "The device was revoked" });
-        } else if (s.status !== "host_offline") {
-          await this.setStatus(tx, s, "host_offline");
+        } else if (!s.checkoutConflict && s.status !== "host_offline") {
+          await this.setStatus(tx, s, "host_offline", {}, false, "platform", disconnectId);
+          if ((s as SessionRow).status === "host_offline") parked.push(id);
         }
       }
-    });
+      await announceDisconnect(tx, this.deps, parked, disconnectId);
+      await this.deps.folders?.()?.serviceOffline?.(tx, device);
+    };
+    return parkTx ? transition(parkTx) : this.deps.db.withTenant(this.sys(device), transition);
+  }
+
+  /** The permanent session marker is authoritative even if an old command
+   * has no generation. Never reach credential or attachment code first. */
+  async commandExecution(tx: Tx, cmd: DeviceCommandRow): Promise<FolderExecutionPermit | null | undefined> {
+    const p = cmd.payload;
+    const [s] = cmd.workSessionId
+      ? await tx.select().from(workSessions).where(eq(workSessions.id, cmd.workSessionId))
+      : [];
+    if (!s?.folderPreparationId) {
+      return p.folderGeneration !== undefined ||
+        p.folderDeadline !== undefined ||
+        (typeof p.projectLocalId === "string" && p.projectLocalId.startsWith("folder:"))
+        ? null
+        : undefined;
+    }
+    const bound = ExecutionProof.safeParse(p.folderGeneration);
+    if (
+      !bound.success ||
+      s.deviceId !== cmd.deviceId ||
+      !ACTIVE_STATES.includes(s.status) ||
+      !["session.start", "session.configure", "prompt", "interrupt", "approval.resolve"].includes(cmd.kind) ||
+      !folderModeAllowed(p.permissionMode) ||
+      !folderModeAllowed((p.settings as Record<string, unknown> | undefined)?.permissionMode) ||
+      p.files !== undefined ||
+      p.imageAttachmentIds !== undefined ||
+      p.browser !== undefined ||
+      p.sessionTools !== undefined ||
+      p.worktree ||
+      p.folderDeadline !== undefined
+    )
+      return null;
+    if (
+      cmd.kind === "session.start" &&
+      (p.projectLocalId !== `folder:${s.folderPreparationId}` ||
+        p.runtime !== s.runtime ||
+        p.model !== s.model)
+    )
+      return null;
+    const needsProxy = cmd.kind === "session.start" || (cmd.kind === "prompt" && p.delivery !== "steer");
+    if (needsProxy) {
+      const account = proxyAccountOf(p);
+      if (
+        !account ||
+        account.accountId !== s.poolAccountId ||
+        account.provider !== POOL_PROVIDER_OF_RUNTIME[s.runtime]
+      )
+        return null;
+    } else if (p.account !== undefined) return null;
+    if (cmd.kind === "prompt") {
+      if (typeof p.promptId !== "string" || !UUID_RE.test(p.promptId)) return null;
+      const [prompt] = await tx
+        .select()
+        .from(workPrompts)
+        .where(and(eq(workPrompts.id, p.promptId), eq(workPrompts.workSessionId, s.id)));
+      if (
+        !prompt ||
+        prompt.authorUserId !== s.createdBy ||
+        prompt.authorAgentId ||
+        prompt.body !== p.text ||
+        prompt.status !== "dispatched" ||
+        prompt.permissionMode !== p.permissionMode ||
+        !!prompt.steeredInto !== (p.delivery === "steer")
+      )
+        return null;
+    }
+    if (cmd.kind === "approval.resolve") {
+      if (
+        typeof p.approvalId !== "string" ||
+        !UUID_RE.test(p.approvalId) ||
+        !p.folderPromptId ||
+        (p.decision !== "once" && p.decision !== "deny")
+      )
+        return null;
+      const [a] = await tx
+        .select()
+        .from(workApprovals)
+        .where(and(eq(workApprovals.workSessionId, s.id), eq(workApprovals.id, p.approvalId)));
+      if (
+        !a ||
+        a.decision !== p.decision ||
+        a.decidedBy !== s.createdBy ||
+        a.status !== (p.decision === "deny" ? "denied" : "approved") ||
+        (await folderApprovalPrompt(tx, s, a)) !== p.folderPromptId
+      )
+        return null;
+      const facts = await sessionFacts(tx, s.createdBy, s, a.request.tool);
+      if (
+        !(
+          await this.deps.perms.decide(
+            tx,
+            { kind: "user", userId: s.createdBy },
+            "work_session.approve",
+            facts,
+          )
+        ).allowed
+      )
+        return null;
+    }
+    const permit = await this.deps.folders?.()?.execution?.(tx, s);
+    return permit && sameFolderGeneration(permit.generation, bound.data) ? permit : null;
   }
 
   /**
@@ -2047,16 +4217,61 @@ export class WorkSessionService implements DeviceSessionHandler {
    * token of the pool account a `session.start` or `prompt` names, opened from the secret store. The plan lives in
    * memory only; undefined when the stored payload is sent as is.
    */
-  async prepareCommand(tx: Tx, _device: DeviceRef, cmd: DeviceCommandRow): Promise<unknown> {
+  async prepareCommand(tx: Tx, device: DeviceRef, cmd: DeviceCommandRow): Promise<unknown> {
+    if (cmd.kind === "session.artifact.publish") {
+      if (!this.deps.artifacts) return;
+      return prepareArtifactCommand(tx, this.deps.artifacts, device, cmd);
+    }
+    // Validate the attempt and all participants before reading image data or opening a pool token.
+    let reference: CommandPlan["reference"];
+    if (cmd.kind === "prompt") {
+      try {
+        await this.modeForSend(
+          device,
+          cmd,
+          () => true,
+          tx,
+          true,
+          (snapshot, text) => {
+            reference = { snapshot, text };
+          },
+        );
+      } catch (err) {
+        if (!(err instanceof CommandUndeliverableError)) throw err;
+        return { refusal: err.reason, images: undefined, account: undefined } satisfies CommandPlan;
+      }
+    }
+    const folder = await this.commandExecution(tx, cmd);
+    if (folder !== undefined) {
+      return {
+        folder,
+        images: undefined,
+        account: folder ? await this.prepareAccount(tx, cmd) : undefined,
+      } satisfies CommandPlan;
+    }
+    const admission = await commandAdmission(tx, cmd);
+    if (admission && !admission.eligible)
+      return { admission, images: undefined, account: undefined } satisfies CommandPlan;
+    const launch = await this.deps.launch?.prepare(tx, cmd, admission);
+    if (launch === null || (launch && reference) || (cmd.payload.launchContext && !launch))
+      return { refusal: "access_revoked", images: undefined, account: undefined } satisfies CommandPlan;
     const images = await preparePromptImages(tx, cmd);
     const account = await this.prepareAccount(tx, cmd);
     const browser = await this.prepareBrowser(tx, cmd);
     const sessionTools = await this.prepareSessionTools(tx, cmd);
+    const recap =
+      cmd.kind === "prompt" && cmd.workSessionId && typeof cmd.payload.promptId === "string"
+        ? await scratchRecap(tx, cmd.workSessionId, cmd.payload.promptId)
+        : "";
     if (
       images === undefined &&
       account === undefined &&
       browser === undefined &&
-      sessionTools === undefined
+      sessionTools === undefined &&
+      !admission &&
+      !reference &&
+      !launch &&
+      !recap
     ) {
       return undefined;
     }
@@ -2065,6 +4280,10 @@ export class WorkSessionService implements DeviceSessionHandler {
       account,
       ...(browser ? { browser } : {}),
       ...(sessionTools ? { sessionTools } : {}),
+      ...(admission ? { admission } : {}),
+      ...(reference ? { reference } : {}),
+      ...(launch ? { launch } : {}),
+      ...(recap ? { recap } : {}),
     } satisfies CommandPlan;
   }
 
@@ -2170,6 +4389,9 @@ export class WorkSessionService implements DeviceSessionHandler {
     // 07.18.1 (D-02, D-04): a proxy account carries no account credential; the credential the device gets binds the
     // session, this device, the organization and the runtime, read here and minted after the commit. A stored `token`
     // form only ever names a Claude token account (PD-02), whose proxy form is the Claude one.
+    if (cmd.payload.folderGeneration && !modelProxy) {
+      return storedProxy ? { kind: "proxy", stored: storedProxy, claims: null } : undefined;
+    }
     const proxy: StoredProxyAccount | null = !modelProxy
       ? null
       : (storedProxy ?? {
@@ -2181,7 +4403,12 @@ export class WorkSessionService implements DeviceSessionHandler {
     if (proxy) {
       const [s] = cmd.workSessionId
         ? await tx
-            .select({ deviceId: workSessions.deviceId, runtime: workSessions.runtime })
+            .select({
+              deviceId: workSessions.deviceId,
+              runtime: workSessions.runtime,
+              owner: workSessions.createdBy,
+              epoch: workSessions.proxyEpoch,
+            })
             .from(workSessions)
             .where(eq(workSessions.id, cmd.workSessionId))
         : [];
@@ -2189,6 +4416,8 @@ export class WorkSessionService implements DeviceSessionHandler {
         s && cmd.workSessionId && s.deviceId === cmd.deviceId
           ? {
               sessionId: cmd.workSessionId,
+              owner: s.owner,
+              epoch: s.epoch,
               deviceId: cmd.deviceId,
               organizationId: tenantOf(tx).organizationId,
               runtime: s.runtime,
@@ -2217,7 +4446,43 @@ export class WorkSessionService implements DeviceSessionHandler {
     cmd: DeviceCommandRow,
     plan: unknown,
   ): Promise<Record<string, unknown>> {
-    const { images, account, browser, sessionTools } = plan as CommandPlan;
+    if (cmd.kind === "session.artifact.publish") {
+      if (!(plan instanceof ArtifactDelivery)) throw new CommandUndeliverableError("access_revoked");
+      return plan.hydrate();
+    }
+    const { images, account, browser, sessionTools, recap, folder, admission, reference, launch } =
+      plan as CommandPlan;
+    if (cmd.payload.launchContext && !launch) throw new CommandUndeliverableError("access_revoked");
+    if (admission && !admission.eligible) throw new CommandUndeliverableError("access_revoked");
+    const unavailable = () =>
+      new CommandUndeliverableError("folder_closed", "Folder execution is unavailable");
+    const currentPermit = async () => {
+      if (
+        !folder ||
+        browser ||
+        images ||
+        sessionTools ||
+        account?.kind === "token" ||
+        ((cmd.kind === "session.start" || (cmd.kind === "prompt" && cmd.payload.delivery !== "steer")) &&
+          account?.kind !== "proxy")
+      )
+        throw unavailable();
+      const link = this.deps.hub.folderConnection(cmd.deviceId);
+      if (!link?.proxy || !link.capabilities.service?.runtimes.includes(folder.runtime)) throw unavailable();
+      const checked = await this.deps.db.withTenant(this.sys(_device), async (tx) => {
+        await assertCurrentDeviceAuthority(tx, _device);
+        return this.commandExecution(tx, cmd);
+      });
+      if (
+        !checked ||
+        !sameFolderGeneration(checked.generation, folder.generation) ||
+        !link.current() ||
+        Date.parse(checked.deadline) <= Date.now()
+      )
+        throw unavailable();
+      return checked;
+    };
+    const permit = folder !== undefined || cmd.payload.folderGeneration ? await currentPermit() : null;
     if (account?.kind === "token" && account.token === null) {
       throw new CommandUndeliverableError(ACCOUNT_UNAVAILABLE, "The session's pool account is not available");
     }
@@ -2226,7 +4491,18 @@ export class WorkSessionService implements DeviceSessionHandler {
     if (account?.kind === "proxy" && (account.claims === null || proxyTokens === null)) {
       throw new CommandUndeliverableError(ACCOUNT_UNAVAILABLE, "The session's pool account is not available");
     }
-    const payload = images ? await hydratePromptImages(this.deps.storage ?? null, cmd, images) : cmd.payload;
+    if (launch && (reference || folder || images || recap || !this.deps.launch))
+      throw new CommandUndeliverableError("access_revoked");
+    const current = launch
+      ? await this.deps.launch!.hydrate(cmd, launch)
+      : images
+        ? await hydratePromptImages(this.deps.storage ?? null, cmd, images)
+        : cmd.payload;
+    const payload = reference
+      ? { ...current, text: reference.text }
+      : recap && typeof current.text === "string"
+        ? { ...current, text: recap + current.text }
+        : current;
     // The sent copy only: `SessionAccount` with its credential, on its way to this session's own device. 07.18 a token
     // account's setup-token; 07.18.1 (D-04) a proxy account's fresh 12-hour credential, minted for every command sent.
     let sent: SessionAccount | undefined;
@@ -2239,11 +4515,17 @@ export class WorkSessionService implements DeviceSessionHandler {
         deviceId: account.claims.deviceId,
         organizationId: account.claims.organizationId,
         runtime: account.claims.runtime,
+        epoch: account.claims.epoch,
+        owner: account.claims.owner,
       });
       sent = { ...account.stored, token: credential.token, expiresAt: credential.expiresAt };
     }
     // 07.13 (PD-09): then the turn's browser grant, and 07.13.1.1 (PD-10) its session tools grant, on the sent copy
     // only too (never written back).
+    if (permit) {
+      const current = sent ? await currentPermit() : permit;
+      return { ...payload, folderDeadline: current.deadline, ...(sent ? { account: sent } : {}) };
+    }
     if (!sent && !browser && !sessionTools) return payload;
     return {
       ...payload,
@@ -2253,18 +4535,566 @@ export class WorkSessionService implements DeviceSessionHandler {
     };
   }
 
+  /** The closure contains only the original row and its admission, never the prepared payload. */
+  admissionGuard(device: DeviceRef, cmd: DeviceCommandRow, plan: unknown) {
+    if (cmd.kind === "session.artifact.publish")
+      return plan instanceof ArtifactDelivery ? plan.guard() : undefined;
+    const { admission, refusal, reference, launch } = (plan as CommandPlan | undefined) ?? {};
+    const sessionId = cmd.workSessionId;
+    const stop = cmd.kind === "interrupt" && !!cmd.payload.controlTarget;
+    const answer = cmd.kind === "approval.resolve";
+    const privateDiff = cmd.kind === "diff.request" && cmd.payload.diffViewerId !== undefined;
+    if (
+      !sessionId ||
+      (!admission &&
+        cmd.kind !== "prompt" &&
+        cmd.kind !== "session.start" &&
+        !stop &&
+        !answer &&
+        !privateDiff)
+    )
+      return;
+    let reason = refusal ?? "access_revoked";
+    const scope = PromptAuthority.safeParse(cmd.payload.promptAuthority).data;
+    return {
+      eligible: !refusal && (!admission || admission.eligible) && !!reference === !!scope?.reference,
+      ...(reference
+        ? {
+            reference: {
+              ...reference.snapshot,
+              validate: () => this.validateReferenceSet(reference.snapshot),
+            },
+          }
+        : {}),
+      allowed: async (tx: Tx, mode: PermissionMode | undefined) => {
+        if (refusal || (admission && !admission.eligible)) return false;
+        const s = await this.lock(tx, sessionId);
+        if (
+          !s ||
+          (admission && !(await commandAdmissionCurrent(tx, this.deps.perms, cmd, s, admission, mode)))
+        )
+          return false;
+        if (privateDiff) {
+          const viewer = cmd.payload.diffViewerId;
+          if (
+            typeof viewer !== "string" ||
+            s.folderPreparationId ||
+            s.checkoutConflict ||
+            s.organizationId !== device.organizationId ||
+            s.deviceId !== device.deviceId ||
+            s.projectId !== cmd.payload.diffProjectId
+          )
+            return false;
+          const project = await this.diffProject(tx, s);
+          return (
+            !!project &&
+            project.localId === cmd.payload.projectLocalId &&
+            !(await this.diffDenial(tx, viewer, s))
+          );
+        }
+        if (answer) return this.approvalCommandAllowed(tx, s, cmd);
+        if (
+          (cmd.kind === "prompt" || cmd.kind === "session.start") &&
+          (await reconcileAllowances(tx, this.deps, s)).pending
+        )
+          return false;
+        if (stop) {
+          const allowed = await this.interruptAllowed(tx, s, cmd);
+          if (allowed === "ended") reason = "turn_ended";
+          return allowed === true;
+        }
+        if (cmd.kind !== "prompt" && cmd.kind !== "session.start" && mode === undefined) return true;
+        try {
+          if (
+            mode !==
+            (await this.modeForSend(
+              device,
+              cmd,
+              () => true,
+              tx,
+              false,
+              (current) => {
+                if (!reference || canonicalJson(reference.snapshot) !== canonicalJson(current))
+                  throw new CommandUndeliverableError("access_revoked");
+              },
+            ))
+          )
+            return false;
+          return launch
+            ? !!(await this.deps.launch?.claim(tx, cmd, launch, admission))
+            : !cmd.payload.launchContext;
+        } catch (err) {
+          if (err instanceof CommandUndeliverableError) {
+            reason = err.reason;
+            return false;
+          }
+          throw err;
+        }
+      },
+      deny: async (tx: Tx, cause?: string) => {
+        if (launch || cmd.kind === "session.start" || cmd.kind === "prompt") await closeLaunch(tx, sessionId);
+        const sent = cmd.status === "sent" && !answer && !privateDiff;
+        // A real receipt may still arrive. Consuming it or failing the session here
+        // would let the next turn overtake work the runtime may already be running.
+        const [row] = await tx
+          .update(deviceCommands)
+          .set({
+            error: sent ? "access_revoked" : (cause ?? reason),
+            ...(!sent
+              ? {
+                  status: "failed" as const,
+                  ackedAt: sql`now()`,
+                  payload: sql`${deviceCommands.payload} - 'text' - 'prompt' - 'namingRules'`,
+                }
+              : {}),
+          })
+          .where(
+            and(
+              eq(deviceCommands.id, cmd.id),
+              eq(deviceCommands.status, cmd.status),
+              eq(deviceCommands.workSessionId, sessionId),
+              eq(deviceCommands.deviceId, device.deviceId),
+            ),
+          )
+          .returning();
+        if (!row) return;
+        await this.deps.audit.record(tx, {
+          action: privateDiff
+            ? "work_session.diff_dispatch_denied"
+            : answer
+              ? "work_approval.dispatch_denied"
+              : stop
+                ? "work_session.interrupt_denied"
+                : admission
+                  ? "work_admission.dispatch_denied"
+                  : "work_prompt.dispatch_denied",
+          actorKind: "system",
+          ...(privateDiff ? { actorId: null } : {}),
+          userId:
+            privateDiff && typeof cmd.payload.diffViewerId === "string"
+              ? cmd.payload.diffViewerId
+              : (admission?.author_id ?? admission?.requester_id ?? scope?.authorUserId ?? null),
+          ...(scope?.authorAgentId ? { agentId: scope.authorAgentId } : {}),
+          resourceType: admission?.id ? "work_admission" : "work_session",
+          resourceId: admission?.id ?? sessionId,
+          sessionId,
+          deviceId: device.deviceId,
+          result: "denied",
+          metadata: {
+            commandId: cmd.id,
+            ...(admission ? { revision: admission.revision } : {}),
+            ...(scope?.controller ? { controllerId: scope.controller } : {}),
+            awaitingReceipt: sent,
+          },
+        });
+        if (!sent) return row;
+      },
+    };
+  }
+
+  /**
+   * Last server-side mode decision. A grant, a runtime report or a policy can change while
+   * files, proxy credentials and workspace tools are being prepared. Reopen the original
+   * command and lock the session after all of those awaits, even on reconnect.
+   */
+  async modeForSend(
+    device: DeviceRef,
+    cmd: DeviceCommandRow,
+    current: () => boolean,
+    locked?: Tx,
+    preparing = false,
+    captureReference?: (snapshot: ReferenceSnapshot, text: string) => void,
+  ): Promise<PermissionMode> {
+    const sessionId = cmd.workSessionId;
+    if (!sessionId || device.deviceId !== cmd.deviceId || device.organizationId !== cmd.organizationId)
+      throw new CommandUndeliverableError("access_revoked");
+    const check = async (tx: Tx) => {
+      await assertCurrentDeviceAuthority(tx, device);
+      const s = await this.lock(tx, sessionId);
+      if (!s || s.deviceId !== device.deviceId || !current())
+        throw new CommandUndeliverableError("access_revoked");
+      const [stored] = await tx
+        .select({ payload: deviceCommands.payload })
+        .from(deviceCommands)
+        .where(
+          and(
+            eq(deviceCommands.id, cmd.id),
+            eq(deviceCommands.deviceId, s.deviceId),
+            eq(deviceCommands.workSessionId, s.id),
+            eq(deviceCommands.kind, cmd.kind),
+            inArray(deviceCommands.status, ["pending", "sent"]),
+          ),
+        );
+      if (!stored) throw new CommandUndeliverableError("command_superseded");
+      if (s.folderPreparationId && !(await this.commandExecution(tx, cmd)))
+        throw new CommandUndeliverableError("folder_closed");
+      const { payload } = stored;
+      if (cmd.kind === "prompt" && canonicalJson(payload) !== canonicalJson(cmd.payload))
+        throw new CommandUndeliverableError("access_revoked");
+      const settings =
+        cmd.kind === "session.configure" ? (payload.settings as Record<string, unknown>) : undefined;
+      const requested = PermissionMode.safeParse(settings ? settings.permissionMode : payload.permissionMode);
+      if (!requested.success) throw new CommandUndeliverableError("mode_not_allowed");
+      let mode: PermissionMode;
+      let authorId = s.createdBy;
+      let authorAgentId: string | null = null;
+      let prompt: PromptRow | undefined;
+      if (cmd.kind === "prompt") {
+        const id = payload.promptId;
+        if (typeof id !== "string" || !UUID_RE.test(id) || id !== cmd.payload.promptId)
+          throw new CommandUndeliverableError("access_revoked");
+        [prompt] = await tx
+          .select()
+          .from(workPrompts)
+          .where(and(eq(workPrompts.id, id), eq(workPrompts.workSessionId, s.id)));
+        if (
+          !prompt ||
+          !IN_FLIGHT.includes(prompt.status) ||
+          !prompt.permissionMode ||
+          (!prompt.hostFileRefs && prompt.body !== cmd.payload.text) ||
+          !!prompt.steeredInto !== (payload.delivery === "steer") ||
+          !ACTIVE_STATES.includes(s.status)
+        )
+          throw new CommandUndeliverableError("command_superseded");
+        const proof = PromptAuthority.safeParse(payload.promptAuthority).data;
+        if (
+          !proof ||
+          proof.deviceOwner !== device.ownerUserId ||
+          proof.generation !== device.binding?.generation ||
+          proof.sessionOwner !== s.createdBy ||
+          proof.projectId !== s.projectId ||
+          proof.accountId !== s.poolAccountId ||
+          proof.authorUserId !== prompt.authorUserId ||
+          proof.authorAgentId !== prompt.authorAgentId ||
+          proof.into !== prompt.steeredInto ||
+          !!proof.controller !== !!prompt.steeredInto
+        )
+          throw new CommandUndeliverableError("access_revoked");
+        if (prompt.hostFileRefs || proof.reference) {
+          const reference = await referenceSnapshot(tx, this.deps, s, prompt);
+          if (
+            !reference ||
+            "text" in payload ||
+            prompt.steeredInto ||
+            proof.reference !== reference.identity ||
+            reference.connectionId !== device.binding?.connectionId ||
+            reference.keyGeneration !== device.binding.generation
+          )
+            throw new CommandUndeliverableError("access_revoked");
+          captureReference?.(reference, prompt.body);
+        }
+        let into: PermissionMode | undefined;
+        let attempt = prompt;
+        if (prompt.steeredInto) {
+          const [target] = await tx
+            .select()
+            .from(workPrompts)
+            .where(
+              and(
+                eq(workPrompts.workSessionId, s.id),
+                eq(workPrompts.id, prompt.steeredInto),
+                isNull(workPrompts.steeredInto),
+                inArray(workPrompts.status, IN_FLIGHT),
+              ),
+            );
+          const [host] = await tx
+            .select({ runtimeInfo: devices.runtimeInfo })
+            .from(devices)
+            .where(eq(devices.id, s.deviceId));
+          const bound = payload.controlTarget as { promptId?: unknown; attemptId?: unknown } | undefined;
+          if (
+            !this.controlTargets(s.deviceId) ||
+            proof.version !== prompt.version ||
+            bound?.promptId !== target?.id ||
+            bound?.attemptId !== proof.grantId
+          )
+            throw new CommandUndeliverableError("access_revoked");
+          if (!target?.permissionMode || !steerSupported(host?.runtimeInfo, s.runtime))
+            throw new CommandUndeliverableError("mode_not_allowed");
+          into = target.permissionMode;
+          if (
+            !proof.controller ||
+            !(await this.controllerAllowed(tx, s, proof.controller, "work_session.steer", into)) ||
+            !(await this.authorTurn(tx, s, target, into)).ok
+          )
+            throw new CommandUndeliverableError("access_revoked");
+          attempt = target;
+        }
+        const execution = attempt.executionGrant;
+        if (!execution || execution.id !== proof.grantId || !matchesExecution(s, attempt, execution))
+          throw new CommandUndeliverableError("access_revoked");
+        if (!into) {
+          const account = proxyAccountOf(payload) ?? tokenAccountOf(payload);
+          const report = execution.precision ? { id: execution.id, model: execution.model } : null;
+          if (
+            (account?.accountId ?? null) !== s.poolAccountId ||
+            (account?.kind === "proxy") !== (execution.authority === "proxy") ||
+            canonicalJson(payload.executionGrant ?? null) !== canonicalJson(report)
+          )
+            throw new CommandUndeliverableError("access_revoked");
+        }
+        // Called both before hydration and immediately before send, including a retried command.
+        if (payload.imageAttachmentIds !== undefined || payload.files !== undefined) {
+          const files = await attachmentRowsForWorkPrompt(tx, prompt.id);
+          const images = imageIdsOf(payload);
+          const count = images.length + (Array.isArray(payload.files) ? payload.files.length : 0);
+          if (
+            !count ||
+            files.length !== count ||
+            images.some((id) => !files.some((file) => file.id === id)) ||
+            !(await stillShareable(
+              tx,
+              prompt,
+              files.map((file) => file.id),
+            ))
+          )
+            throw new CommandUndeliverableError("access_revoked");
+        }
+        authorId = prompt.authorUserId;
+        authorAgentId = prompt.authorAgentId;
+        const decided = await this.authorTurn(
+          tx,
+          s,
+          { ...prompt, permissionMode: minMode(prompt.permissionMode, requested.data) },
+          into,
+        );
+        if (!decided.ok) throw new CommandUndeliverableError(decided.reason);
+        mode = decided.mode;
+      } else {
+        const userChange = settings && (payload.reason === "user" || payload.reason === "slash_command");
+        if (userChange) {
+          const author = payload.configurationAuthorId;
+          if (
+            typeof author !== "string" ||
+            !UUID_RE.test(author) ||
+            !(await this.allowedOnSession(tx, s, author, "work_session.configure"))
+          )
+            throw new CommandUndeliverableError("access_revoked");
+          authorId = author;
+        }
+        const bot = !userChange && s.startedByAgentId;
+        const agent = bot ? await botLayerForSession(tx, this.deps.perms, s) : undefined;
+        if (bot && !agent) throw new CommandUndeliverableError("bot_not_allowed");
+        authorAgentId = agent?.agentId ?? null;
+        const author = await loadControlsContext(tx, this.deps.perms, {
+          deviceId: s.deviceId,
+          runtime: s.runtime,
+          userId: authorId,
+          inSession: !!settings,
+          ...(agent ? { agent } : {}),
+        });
+        if (
+          !author ||
+          (!settings &&
+            !(
+              await this.deps.perms.decide(tx, { kind: "user", userId: authorId }, "device.use", author.facts)
+            ).allowed)
+        )
+          throw new CommandUndeliverableError("access_revoked");
+        const allowed = highestAvailableMode(author.ctx, s.model, minMode(s.permissionMode, requested.data));
+        if (!allowed) throw new CommandUndeliverableError("mode_not_allowed");
+        mode = allowed;
+      }
+      if (mode !== requested.data) {
+        if (preparing) return mode;
+        if (locked) throw new CommandUndeliverableError("access_revoked");
+        // Only the stored, unhydrated payload can be written back. A replay can only lower it.
+        const lowered = settings
+          ? { ...payload, settings: { ...settings, permissionMode: mode } }
+          : { ...payload, permissionMode: mode };
+        const [updated] = await tx
+          .update(deviceCommands)
+          .set({ payload: lowered })
+          .where(and(eq(deviceCommands.id, cmd.id), inArray(deviceCommands.status, ["pending", "sent"])))
+          .returning({ id: deviceCommands.id });
+        if (!updated) throw new CommandUndeliverableError("command_superseded");
+        // The final fence compares this unhydrated row with the stored value.
+        cmd.payload = lowered;
+        if (prompt) {
+          const [row] = await tx
+            .update(workPrompts)
+            .set({ permissionMode: mode })
+            .where(eq(workPrompts.id, prompt.id))
+            .returning();
+          if (row) await this.emitPrompt(tx, row);
+        }
+        await this.deps.audit.record(tx, {
+          action: prompt ? "work_prompt.mode_lowered" : "work_session.mode_lowered",
+          resourceType: prompt ? "work_prompt" : "work_session",
+          resourceId: prompt?.id ?? s.id,
+          ...turnActor(authorId, authorAgentId),
+          deviceId: s.deviceId,
+          sessionId: s.id,
+          metadata: {
+            commandId: cmd.id,
+            ...(prompt ? transitionIdentity(prompt) : {}),
+            ...turnAuthors(authorId, authorAgentId),
+            requestedMode: requested.data,
+            effectiveMode: mode,
+            capped: true,
+          },
+        });
+      }
+      if (!current()) throw new CommandUndeliverableError("command_superseded");
+      return mode;
+    };
+    return locked ? check(locked) : this.deps.db.withTenant(this.sys(device), check);
+  }
+
+  /** A typed refusal consumes the command and records its decision in one transaction.
+   * The usual failed-start path would discard work before recovery has a chance to act. */
+  async onCheckoutConflict(
+    device: DeviceRef,
+    sessionId: string,
+    grant: CheckoutStart,
+    result: CheckoutConflict,
+    current: () => boolean,
+  ): Promise<boolean> {
+    if (
+      !isVerifiedDeviceSocket(device) ||
+      !device.binding ||
+      !current() ||
+      grant.version !== DEVICE_CHECKOUT_VERSION
+    )
+      return false;
+    const outcome = CheckoutConflict.safeParse(result);
+    if (!outcome.success) return false;
+    return this.deps.db.withTenant(this.sys(device), async (tx) => {
+      await assertCurrentDeviceAuthority(tx, device);
+      const s = await this.lock(tx, sessionId);
+      if (
+        !s ||
+        !current() ||
+        s.deviceId !== device.deviceId ||
+        s.organizationId !== device.organizationId ||
+        s.status !== "provisioning" ||
+        !(await this.checkoutStart(tx, s, device, grant.startCommandId)) ||
+        !current()
+      )
+        return false;
+      const [failed] = await tx
+        .update(deviceCommands)
+        .set({ status: "failed", error: outcome.data.reason, ackedAt: sql`now()` })
+        .where(
+          and(
+            eq(deviceCommands.id, grant.startCommandId),
+            eq(deviceCommands.organizationId, s.organizationId),
+            eq(deviceCommands.deviceId, s.deviceId),
+            eq(deviceCommands.workSessionId, s.id),
+            eq(deviceCommands.kind, "session.start"),
+            inArray(deviceCommands.status, ["pending", "sent"]),
+          ),
+        )
+        .returning({ id: deviceCommands.id });
+      if (!failed) return false;
+
+      // Only a person's in-place start can offer a choice. A bot or a requested worktree
+      // retains the ordinary failed-start behavior and can never gain recovery authority.
+      const recoverable = await this.isPersonalCheckout(tx, s);
+      if (recoverable) {
+        await this.parkCheckout(tx, s, failed.id, outcome.data.committed);
+        await this.setStatus(tx, s, "provisioning", { lastError: null });
+      } else {
+        await this.failInFlight(tx, s, "The session could not start");
+        await this.setStatus(tx, s, "failed", { lastError: "The checkout is in use." });
+      }
+      await this.deps.audit.record(tx, {
+        action: "work_session.checkout_busy",
+        resourceType: "work_session",
+        resourceId: s.id,
+        actorKind: "device",
+        actorId: device.deviceId,
+        deviceId: device.deviceId,
+        userId: device.ownerUserId,
+        sessionId: s.id,
+        result: "denied",
+        metadata: { recoverable },
+      });
+      if (!current()) throw new Error("Device link replaced");
+      await assertCurrentDeviceAuthority(tx, device);
+      if (!current()) throw new Error("Device link replaced");
+      return true;
+    });
+  }
+
+  async onArtifactAccepted(organizationId: string, actorId: string, transferId: string) {
+    if (this.deps.artifacts) await finalizeArtifact(this.deps.artifacts, organizationId, actorId, transferId);
+  }
+
   async onCommandResult(
     device: DeviceRef,
     cmd: DeviceCommandRow,
     ok: boolean,
     error: string | null,
     origin: "device" | "hub" = "device",
+    receiptTx?: Tx,
   ): Promise<void> {
+    if (cmd.kind === "folder.command") {
+      if (!ok) await this.deps.folders?.()?.rejectedStage?.(device, cmd);
+      return;
+    }
     if (!cmd.workSessionId) return;
     const sessionId = cmd.workSessionId;
-    await this.deps.db.withTenant(this.sys(device), async (tx) => {
+    const apply = async (tx: Tx) => {
+      await assertCurrentDeviceAuthority(tx, device);
       const s = await this.lock(tx, sessionId);
       if (!s || s.deviceId !== device.deviceId) return;
+      if (cmd.kind === "interrupt" && cmd.payload.controlTarget) {
+        if (!ok && error !== "turn_ended" && typeof cmd.payload.replacementPromptId === "string") {
+          const [pending] = await tx
+            .select()
+            .from(workPrompts)
+            .where(
+              and(waitingFor(s.organizationId, s.id), eq(workPrompts.id, cmd.payload.replacementPromptId)),
+            );
+          if (pending?.requestedMode === "interrupt" && pending.operationId === cmd.payload.operationId)
+            await this.refusePrompt(tx, s, pending, "access_revoked");
+        }
+        await settleInterrupts(tx, this.deps.audit, s.id);
+        await this.tryDispatch(tx, s);
+        return;
+      }
+      if (cmd.kind === "scratch.delete") {
+        if (ok)
+          await tx
+            .update(projects)
+            .set({ scratchRemovedAt: sql`now()` })
+            .where(
+              and(
+                eq(projects.id, s.projectId),
+                eq(projects.kind, "scratch"),
+                eq(projects.deviceId, device.deviceId),
+                isNotNull(projects.removedAt),
+              ),
+            );
+        return;
+      }
+      if (cmd.kind === "scratch.create") {
+        if (s.status === "archived" || cmd.payload.scratchId !== s.projectId) return;
+        const [p] = await tx
+          .update(projects)
+          .set(ok ? { scratchReady: true } : { removedAt: sql`now()`, scratchRemovedAt: sql`now()` })
+          .where(
+            and(
+              eq(projects.id, s.projectId),
+              eq(projects.kind, "scratch"),
+              isNull(projects.removedAt),
+              eq(projects.scratchReady, false),
+            ),
+          )
+          .returning();
+        if (!p) return;
+        if (ok) await this.restart(tx, s);
+        else
+          await this.setStatus(tx, s, "failed", {
+            lastError: "The server couldn’t create the temporary folder.",
+          });
+        return;
+      }
+      if (s.folderPreparationId && (!ok || !(await this.folderActive(tx, s)))) {
+        if (!ok && ACTIVE_STATES.includes(s.status)) await this.finishFolder(tx, s, "command");
+        return;
+      }
       if (cmd.kind === "session.title") {
         // D-19: a title that never came is only audited; the session keeps its first line and is never failed,
         // marked with an error or delayed.
@@ -2276,6 +5106,13 @@ export class WorkSessionService implements DeviceSessionHandler {
         return;
       }
       if (cmd.kind === "session.start") {
+        if (
+          !ACTIVE_STATES.includes(s.status) ||
+          s.status === "host_offline" ||
+          s.checkoutConflict ||
+          (await pendingRetirement(tx, s))
+        )
+          return;
         if (
           !ok &&
           origin === "hub" &&
@@ -2297,7 +5134,13 @@ export class WorkSessionService implements DeviceSessionHandler {
             await tx
               .update(projects)
               .set({ git: false })
-              .where(and(eq(projects.id, s.projectId), eq(projects.deviceId, device.deviceId)));
+              .where(
+                and(
+                  eq(projects.id, s.projectId),
+                  eq(projects.deviceId, device.deviceId),
+                  isNull(projects.folderPreparationId),
+                ),
+              );
           }
           await this.failInFlight(tx, s, "The session could not start");
           await this.setStatus(tx, s, "failed", {
@@ -2305,8 +5148,9 @@ export class WorkSessionService implements DeviceSessionHandler {
               ? `${NO_GIT_WORKTREE_MESSAGE}. The project is now known to have no git: a new session there runs in the project folder, without a worktree.`
               : (error ?? "The session could not start"),
           });
-        } else if (s.status === "provisioning" || s.status === "host_offline") {
-          await this.setStatus(tx, s, "idle");
+        } else {
+          if (s.status === "provisioning") await this.setStatus(tx, s, "idle");
+          // An early idle report can precede the committed launch receipt.
           await this.tryDispatch(tx, s);
         }
         return;
@@ -2348,14 +5192,41 @@ export class WorkSessionService implements DeviceSessionHandler {
           const [author] = await tx
             .select({ userId: workPrompts.authorUserId })
             .from(workPrompts)
-            .where(eq(workPrompts.id, promptId))
+            .where(and(eq(workPrompts.id, promptId), eq(workPrompts.workSessionId, s.id)))
             .limit(1);
-          await finishPromptFiles(tx, this.deps.audit, s, cmd, ok, author?.userId ?? null);
+          if (!author) return;
+          await finishPromptFiles(tx, this.deps.audit, s, cmd, ok, author.userId);
+          // The last completion or the matching positive receipt can arrive first.
+          if (ok) {
+            await settleInterrupts(tx, this.deps.audit, s.id);
+            await this.tryDispatch(tx, s);
+          }
         }
       }
       if (cmd.kind === "prompt" && !ok) {
         const promptId = String((cmd.payload as { promptId?: unknown }).promptId ?? "");
         if (!UUID_RE.test(promptId)) return;
+        if (
+          origin === "hub" &&
+          (error === "access_revoked" || error === "mode_not_allowed" || error === "bot_not_allowed")
+        ) {
+          const [prompt] = await tx
+            .select()
+            .from(workPrompts)
+            .where(
+              and(
+                eq(workPrompts.id, promptId),
+                eq(workPrompts.workSessionId, s.id),
+                eq(workPrompts.status, "dispatched"),
+              ),
+            );
+          if (prompt) {
+            await this.refusePrompt(tx, s, prompt, error);
+            await this.afterPromptEnded(tx, s);
+          }
+          return;
+        }
+        if (origin === "hub" && error === "command_superseded") return;
         if (origin === "hub" && error === ACCOUNT_UNAVAILABLE && tokenAccountOf(cmd.payload) !== null) {
           // 07.18 (PD-02): the prompt was never sent. Back at its place in the queue, never failed; the arbiter's
           // account check moves the session to the next account before it is dispatched again. 07.18.1: a token account
@@ -2366,7 +5237,13 @@ export class WorkSessionService implements DeviceSessionHandler {
             .set({ status: "queued", dispatchedAt: null, steeredInto: null })
             .where(and(eq(workPrompts.id, promptId), inArray(workPrompts.status, IN_FLIGHT)))
             .returning();
-          if (p) await this.emitPrompt(tx, p);
+          if (p) {
+            await recordPromptTransition(tx, this.deps.audit, p, s.deviceId, {
+              action: "requeued",
+              reason: "account_unavailable",
+            });
+            await publishQueue(tx, this, s, [p]);
+          }
           await this.afterPromptEnded(tx, s);
           // 07.13.1.1.4 review IN-03: not a second dispatch. `afterPromptEnded` runs the arbiter only for a running
           // session; one already idle (it never reported the turn) still gets its queue moved here. `tryDispatch` does
@@ -2379,17 +5256,65 @@ export class WorkSessionService implements DeviceSessionHandler {
           await this.promptUndelivered(tx, s, promptId, error as UndeliveredReason, undelivered);
           return;
         }
-        // ADR-0045: a prompt file's failure names the file ("Could not copy …"); its name never reads as a lost runtime.
-        const fileFailure = (error ?? "").startsWith(PROMPT_FILE_FAILURE_PREFIX);
-        if (/not active/i.test(error ?? "") && !fileFailure && s.status !== "archived") {
-          // Daemon restarted and lost the runtime: put the prompt back at the head and re-attach.
+        // A device refusal before execution is evidence for this attempt only.
+        // Never treat a file error, a late refusal or an arbitrary error substring
+        // as proof that an existing provider thread can be safely reattached.
+        if (
+          origin === "device" &&
+          /^session (?:is )?not active(?: on this device)?$/i.test(error ?? "") &&
+          ACTIVE_STATES.includes(s.status)
+        ) {
+          const [attempt] = await tx
+            .select({ status: workPrompts.status })
+            .from(workPrompts)
+            .innerJoin(
+              deviceCommands,
+              and(
+                eq(deviceCommands.organizationId, workPrompts.organizationId),
+                eq(deviceCommands.workSessionId, workPrompts.workSessionId),
+                eq(deviceCommands.createdAt, workPrompts.dispatchedAt),
+              ),
+            )
+            .where(
+              and(
+                eq(workPrompts.organizationId, s.organizationId),
+                eq(workPrompts.workSessionId, s.id),
+                eq(workPrompts.id, promptId),
+                inArray(workPrompts.status, IN_FLIGHT),
+                eq(deviceCommands.id, cmd.id),
+                eq(deviceCommands.deviceId, s.deviceId),
+                eq(deviceCommands.kind, "prompt"),
+                sql`${deviceCommands.payload}->>'promptId'=${promptId}`,
+              ),
+            )
+            .for("update");
+          if (!attempt) return;
+          if (attempt.status === "running") {
+            // The two observations disagree. Keep later work parked until
+            // the host supplies its inventory on a new link.
+            await this.failInFlight(tx, s, "The runtime lost the running turn.");
+            await this.setStatus(tx, s, "host_offline");
+            return;
+          }
           const [p] = await tx
             .update(workPrompts)
             .set({ status: "queued", dispatchedAt: null, steeredInto: null })
-            .where(and(eq(workPrompts.id, promptId), inArray(workPrompts.status, IN_FLIGHT)))
+            .where(
+              and(
+                eq(workPrompts.organizationId, s.organizationId),
+                eq(workPrompts.workSessionId, s.id),
+                eq(workPrompts.id, promptId),
+                eq(workPrompts.status, "dispatched"),
+              ),
+            )
             .returning();
-          if (p) await this.emitPrompt(tx, p);
-          await this.restart(tx, s);
+          if (!p) return;
+          await recordPromptTransition(tx, this.deps.audit, p, s.deviceId, {
+            action: "requeued",
+            reason: "restart",
+          });
+          await publishQueue(tx, this, s, [p]);
+          if (s.status !== "host_offline") await this.restart(tx, s, "retry");
           return;
         }
         const [p] = await tx
@@ -2397,10 +5322,18 @@ export class WorkSessionService implements DeviceSessionHandler {
           .set({ status: "failed", completedAt: sql`now()`, steeredInto: STEERED_INTO_AT_END })
           .where(and(eq(workPrompts.id, promptId), inArray(workPrompts.status, IN_FLIGHT)))
           .returning();
-        if (p) await this.emitPrompt(tx, p);
+        if (p) {
+          await recordPromptTransition(tx, this.deps.audit, p, s.deviceId, {
+            action: "failed",
+            reason: "command_failed",
+          });
+          await this.emitPrompt(tx, p);
+        }
         await this.afterPromptEnded(tx, s, error);
       }
-    });
+    };
+    if (receiptTx) return apply(receiptTx);
+    await this.deps.db.withTenant(this.sys(device), apply);
   }
 
   /**
@@ -2443,12 +5376,17 @@ export class WorkSessionService implements DeviceSessionHandler {
       action: "work_prompt.refused",
       resourceType: "work_prompt",
       resourceId: p.id,
-      userId: p.authorUserId,
+      ...turnActor(p.authorUserId, p.authorAgentId),
       deviceId: s.deviceId,
       sessionId: s.id,
       result: "error",
-      metadata: { promptId: p.id, authorUserId: p.authorUserId, requestedMode: s.permissionMode, reason },
+      metadata: {
+        ...transitionIdentity(p),
+        requestedMode: s.permissionMode,
+        reason,
+      },
     });
+    if (p.requestedMode === "interrupt") await settleInterrupts(tx, this.deps.audit, s.id);
     await this.emitPrompt(tx, p);
     await this.afterPromptEnded(tx, s, message);
   }
@@ -2511,6 +5449,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     const sessionId = cmd.workSessionId;
     if (!sessionId || frame.sessionId !== sessionId) return;
     await this.deps.db.withTenant(this.sys(device), async (tx) => {
+      await assertCurrentDeviceAuthority(tx, device);
       const s = await this.lock(tx, sessionId);
       if (!s || s.deviceId !== device.deviceId) return;
       const requested = typeof cmd.payload.model === "string" ? cmd.payload.model : null;
@@ -2566,38 +5505,161 @@ export class WorkSessionService implements DeviceSessionHandler {
     });
   }
 
-  async onDiffResult(device: DeviceRef, workSessionId: string, frame: DiffResultFrame): Promise<void> {
-    await this.deps.db.withTenant(this.sys(device), async (tx) => {
-      const [s] = await tx.select().from(workSessions).where(eq(workSessions.id, workSessionId));
-      if (!s || s.deviceId !== device.deviceId) return;
-      const branch = frame.branch ?? null;
-      const files = frame.files.filter((f) => onlyRelativePaths([f.path]).length === 1);
-      // The sidebar / footer diff stat (D-17): totals of the relative-only files.
-      const diffStat: DiffStat = {
-        files: files.length,
-        additions: files.reduce((n, f) => n + f.additions, 0),
-        deletions: files.reduce((n, f) => n + f.deletions, 0),
-      };
-      const prev = DiffStat.safeParse(s.diffStat);
-      const statChanged =
-        !prev.success ||
-        prev.data.files !== diffStat.files ||
-        prev.data.additions !== diffStat.additions ||
-        prev.data.deletions !== diffStat.deletions;
-      if (branch !== s.branch || statChanged) {
-        await tx.update(workSessions).set({ branch, diffStat }).where(eq(workSessions.id, s.id));
-        await this.emitSession(tx, s.id);
-      }
-      const changes: WorkSessionChanges = {
-        files,
-        branch,
-        headSha: frame.headSha ?? null,
-        truncated: frame.truncated ?? false,
-        at: new Date().toISOString(),
-        ...(frame.git === false ? { git: false } : {}),
-      };
-      await this.deps.realtime.appendEvent(tx, wsTopic(s.id), EventTypes.workSessionChanges, changes);
+  /** Reading a conversation never grants access to its working copy. */
+  async diffDenial(tx: Tx, userId: string, s: SessionRow) {
+    const facts = await sessionFacts(tx, userId, s);
+    const actor = { kind: "user", userId } as const;
+    const read = await this.deps.perms.decide(tx, actor, "work_session.read", facts);
+    if (!read.allowed)
+      return (
+        read.denial ??
+        ({ permission: "work_session.read", layer: "role", reason: "missing_permission" } as const)
+      );
+    const diff = await this.deps.perms.decide(tx, actor, WORK_SESSION_GRAINS.DIFF_VIEW, facts);
+    if (diff.allowed) return null;
+    return (
+      diff.denial ??
+      ({ permission: WORK_SESSION_GRAINS.DIFF_VIEW, layer: "role", reason: "missing_permission" } as const)
+    );
+  }
+
+  /** A device cannot manufacture an earlier revision for a historical session. */
+  projectDiff(s: SessionRow, projectLocalId: string, frame: DiffResultFrame): DiffResultFrame | null {
+    if (
+      s.folderPreparationId ||
+      s.checkoutConflict ||
+      (frame.sessionId !== undefined && frame.sessionId !== s.id)
+    )
+      return null;
+    if (frame.projectLocalId !== undefined && frame.projectLocalId !== projectLocalId) return null;
+    const admission = CheckoutAdmission.safeParse(s.checkoutAdmission);
+    if (s.checkoutAdmission !== null && !admission.success) return null;
+    const base = admission.data;
+    if (base || frame.baseState !== undefined || frame.projectLocalId !== undefined) {
+      if (
+        frame.sessionId !== s.id ||
+        frame.projectLocalId !== projectLocalId ||
+        frame.baseState !== (base?.kind ?? "unknown") ||
+        frame.baseSha !== (base?.kind === "commit" ? base.baseSha : undefined)
+      )
+        return null;
+    }
+    // DiffResultFrame already validates Git headers and both sides of renames. Also validate hunk text
+    // on the API, even if the device did not apply its normal host-path and credential redaction.
+    if (
+      frame.files.some((file) =>
+        [file.path, file.oldPath].some((path) => path !== undefined && !onlyRelativePaths([path]).length),
+      ) ||
+      redactSecrets(frame.patch) !== frame.patch ||
+      unsafeDiffText(frame.patch)
+    )
+      return null;
+    const stat = DiffStat.safeParse(diffTotals(frame.files));
+    if (!stat.success) return null;
+    return { ...frame, sessionId: s.id };
+  }
+
+  /** A checkout must still point at the same non-folder project on this device. */
+  async diffProject(tx: Tx, s: SessionRow) {
+    const [project] = await tx
+      .select({ localId: projects.localId })
+      .from(projects)
+      .where(
+        and(
+          eq(projects.id, s.projectId),
+          eq(projects.deviceId, s.deviceId),
+          isNull(projects.folderPreparationId),
+        ),
+      )
+      .for("share");
+    return project;
+  }
+
+  async onDiffResult(
+    tx: Tx,
+    device: DeviceRef,
+    command: DeviceCommandRow,
+    frame: DiffResultFrame,
+  ): Promise<DiffResultFrame | null> {
+    const id = command.workSessionId;
+    if (!id) return null;
+    const s = await this.lock(tx, id);
+    if (!s || s.deviceId !== device.deviceId || s.organizationId !== device.organizationId) return null;
+    const project = await this.diffProject(tx, s);
+    if (!project) return null;
+    const result = this.projectDiff(s, project.localId, frame);
+    if (!result) return null;
+    const viewer = command.payload.diffViewerId;
+    if (viewer !== undefined) {
+      if (
+        typeof viewer !== "string" ||
+        command.payload.projectLocalId !== project.localId ||
+        command.payload.diffProjectId !== s.projectId
+      )
+        return null;
+      // The waiting route repeats this decision in the actual viewer's tenant before writing anything.
+      return (await this.diffDenial(tx, viewer, s)) ? null : result;
+    }
+    await this.recordDiff(tx, s, result, true);
+    return null;
+  }
+
+  async recordDiff(
+    tx: Tx,
+    s: SessionRow,
+    frame: DiffResultFrame,
+    automatic: boolean,
+  ): Promise<WorkSessionChanges> {
+    const branch = frame.branch ?? null;
+    const files = frame.files;
+    // The sidebar / footer diff stat (D-17): totals of the relative-only files.
+    const diffStat = diffTotals(files);
+    const prev = DiffStat.safeParse(s.diffStat);
+    const statChanged =
+      !prev.success ||
+      prev.data.files !== diffStat.files ||
+      prev.data.additions !== diffStat.additions ||
+      prev.data.deletions !== diffStat.deletions;
+    const changes = WorkSessionChanges.parse({
+      ...frame,
+      branch,
+      headSha: frame.headSha ?? null,
+      truncated: frame.truncated ?? false,
+      at: new Date().toISOString(),
     });
+    // A shared stream stores only the invalidation. Keep one bounded, patch-free
+    // summary on the session for authorized context and agent reads. Its seq
+    // ties it to the exact observed event. DiffStat.parse projects totals only.
+    const changed = branch !== s.branch || statChanged;
+    if (automatic) {
+      const seq = await this.deps.realtime.appendEvent(
+        tx,
+        wsTopic(s.id),
+        EventTypes.workSessionChanges,
+        WorkSessionChangesInvalidated.parse({ invalidated: true }),
+      );
+      const limit = BOT_WORK_ZONE_LIMITS.readFiles;
+      const projection = {
+        ...diffStat,
+        lastObservation: {
+          seq,
+          changes: {
+            files: files
+              .slice(0, limit)
+              .map(({ path, status, additions, deletions }) => ({ path, status, additions, deletions })),
+            branch,
+            headSha: changes.headSha,
+            at: changes.at,
+            truncated: changes.truncated || files.length > limit,
+          },
+        },
+      };
+      await tx.update(workSessions).set({ branch, diffStat: projection }).where(eq(workSessions.id, s.id));
+    } else if (changed) {
+      await tx.update(workSessions).set({ branch, diffStat }).where(eq(workSessions.id, s.id));
+    }
+    if (changed) await this.emitSession(tx, s.id);
+    return changes;
   }
 
   /**
@@ -2607,10 +5669,18 @@ export class WorkSessionService implements DeviceSessionHandler {
   async onSkillsApplied(device: DeviceRef, frame: SessionSkillsAppliedFrame): Promise<void> {
     if (!UUID_RE.test(frame.sessionId) || (frame.bundleId !== null && !UUID_RE.test(frame.bundleId))) return;
     await this.deps.db.withTenant(this.sys(device), async (tx) => {
+      await assertCurrentDeviceAuthority(tx, device);
       // RLS: another organization's session reads as missing.
       const s = await this.lock(tx, frame.sessionId);
       if (!s) return;
-      const { dispatch } = await applySkillsAck(tx, this.skillsDeps(), device, s, frame);
+      if (s.folderPreparationId && !(await this.folderActive(tx, s))) return;
+      const { dispatch } = await applySkillsAck(
+        tx,
+        { ...this.skillsDeps(), ...(await this.folderFields(tx, s)) },
+        device,
+        s,
+        frame,
+      );
       if (dispatch) await this.tryDispatch(tx, s);
     });
   }
@@ -2631,10 +5701,11 @@ export class WorkSessionService implements DeviceSessionHandler {
     const pool = this.deps.pool;
     if (!pool || !UUID_RE.test(frame.sessionId)) return;
     await this.deps.db.withTenant(this.sys(device), async (tx) => {
+      await assertCurrentDeviceAuthority(tx, device);
       const s = await this.lock(tx, frame.sessionId);
       if (!s || s.deviceId !== device.deviceId || !ACTIVE_STATES.includes(s.status)) return;
       // E11 (T-07.18-10-01): only the account this very session uses; another account, slot or organization is inert.
-      if (frame.accountId !== s.poolAccountId) return;
+      if (s.folderPreparationId || frame.accountId !== s.poolAccountId) return;
       const state = await this.deviceAccountState(tx, s);
       if (!state.pool) return;
       const provider = POOL_PROVIDER_OF_RUNTIME[s.runtime];
@@ -2714,7 +5785,6 @@ export class WorkSessionService implements DeviceSessionHandler {
         })
         .where(and(eq(workPrompts.id, p.id), inArray(workPrompts.status, IN_FLIGHT)))
         .returning();
-      if (requeued) await this.emitPrompt(tx, requeued);
       // 07.13.1.1.4 review WR-03: the prompts steered into that turn (joined or not) go back with it, each at its own
       // place behind it, and re-run on the next account after it; whatever the device then reports for them is moot.
       const steers = await tx
@@ -2728,7 +5798,13 @@ export class WorkSessionService implements DeviceSessionHandler {
           ),
         )
         .returning();
-      for (const steer of steers) await this.emitPrompt(tx, steer);
+      const returned = requeued ? [requeued, ...steers] : steers;
+      for (const row of returned)
+        await recordPromptTransition(tx, this.deps.audit, row, s.deviceId, {
+          action: "requeued",
+          reason: "account_replaced",
+        });
+      await publishQueue(tx, this, s, returned);
       await this.switchAccount(tx, s, {
         from,
         to,
@@ -2738,27 +5814,313 @@ export class WorkSessionService implements DeviceSessionHandler {
     });
   }
 
-  async onEvent(device: DeviceRef, frame: EventFrame): Promise<void> {
+  async onUsageReceipt(device: DeviceRef, r: RuntimeUsageReceipt): Promise<boolean> {
+    return this.deps.db.withTenant(this.sys(device), async (tx) => {
+      await assertCurrentDeviceAuthority(tx, device);
+      return receiveRuntimeUsage(tx, device.deviceId, r, this.deps.realtime);
+    });
+  }
+
+  /** The session is locked. Only a newly issued initial start may supply a historical base. */
+  private async checkoutStart(tx: Tx, s: SessionRow, device: DeviceRef, commandId: string): Promise<boolean> {
+    if (
+      !ACTIVE_STATES.includes(s.status) ||
+      s.folderPreparationId ||
+      s.checkoutAdmission ||
+      s.checkoutConflict ||
+      s.runtimeSessionId !== null ||
+      !UUID_RE.test(commandId)
+    )
+      return false;
+    const start = await this.currentCheckoutStart(tx, s, device);
+    if (
+      !start ||
+      start.id !== commandId ||
+      start.payload.checkoutProjectId !== s.projectId ||
+      "resumeRuntimeSessionId" in start.payload
+    )
+      return false;
+    // A legacy start may have omitted its runtime id. Its null admission stays unknown.
+    const [prior] = await tx
+      .select({ seq: streamEvents.seq })
+      .from(streamEvents)
+      .where(
+        and(
+          eq(streamEvents.organizationId, s.organizationId),
+          eq(streamEvents.streamId, wsTopic(s.id)),
+          eq(streamEvents.type, EventTypes.workSessionEvent),
+          sql`${streamEvents.payload}->'event'->>'type' = 'session.started'`,
+        ),
+      )
+      .limit(1);
+    return !prior;
+  }
+
+  private async currentCheckoutStart(tx: Tx, s: SessionRow, device: DeviceRef) {
+    // Compare the newest start only after selecting it. An older, still unacknowledged
+    // command must lose to a replacement even if the incoming id matches that older row.
+    const [start] = await tx
+      .select({
+        id: deviceCommands.id,
+        status: deviceCommands.status,
+        payload: deviceCommands.payload,
+        localId: projects.localId,
+      })
+      .from(deviceCommands)
+      .innerJoin(devices, eq(devices.id, deviceCommands.deviceId))
+      .innerJoin(projects, eq(projects.id, s.projectId))
+      .where(
+        and(
+          eq(deviceCommands.organizationId, s.organizationId),
+          eq(deviceCommands.deviceId, s.deviceId),
+          eq(deviceCommands.workSessionId, s.id),
+          eq(deviceCommands.kind, "session.start"),
+          eq(devices.organizationId, s.organizationId),
+          eq(devices.ownerUserId, device.ownerUserId),
+          isNull(devices.revokedAt),
+          eq(projects.organizationId, s.organizationId),
+          eq(projects.deviceId, s.deviceId),
+          eq(projects.kind, "folder"),
+          isNull(projects.removedAt),
+          isNull(projects.folderPreparationId),
+        ),
+      )
+      .orderBy(desc(deviceCommands.createdAt), desc(deviceCommands.id))
+      .limit(1)
+      .for("share");
+    if (
+      !start ||
+      start.status === "failed" ||
+      start.payload.projectLocalId !== start.localId ||
+      start.payload.runtime !== s.runtime ||
+      (start.payload.worktree ?? false) !== s.worktree
+    )
+      return null;
+    return start;
+  }
+
+  /** An interrupted turn can still flush its tail. The prompt and its original
+   * dispatch must agree, even if an owner changed the model for the next turn. */
+  private async assistantAttempt(
+    tx: Tx,
+    s: SessionRow,
+    device: DeviceRef,
+    attemptId: string,
+    draining = false,
+  ) {
+    if (!device.binding || (!draining && s.status !== "running" && s.status !== "waiting_approval"))
+      return false;
+    const [active, other] = await tx
+      .select({
+        prompt: workPrompts,
+        authority: sql<unknown>`${deviceCommands.payload}->'promptAuthority'`,
+        commandId: deviceCommands.id,
+      })
+      .from(workPrompts)
+      .innerJoin(deviceCommands, issuedPromptJoin(s))
+      .where(
+        and(
+          eq(workPrompts.organizationId, s.organizationId),
+          eq(workPrompts.workSessionId, s.id),
+          eq(workPrompts.status, "running"),
+          isNull(workPrompts.steeredInto),
+        ),
+      )
+      .limit(2);
+    const grant = active?.prompt.executionGrant;
+    return !!(
+      active &&
+      !other &&
+      grant &&
+      grant.id === attemptId &&
+      matchesIssuedAttempt(s, active.prompt, grant) &&
+      matchesIssuedCommand(s, active.prompt, grant, active, device.ownerUserId, device.binding.generation)
+    );
+  }
+
+  /** Caller holds the session row. Never advance a device cursor on a gap or
+   * publish the device-only segment. The final is authoritative, even if revised. */
+  private async assistantEvent(
+    tx: Tx,
+    s: SessionRow,
+    device: DeviceRef,
+    event: AssistantSegment | Extract<SessionEvent, { type: "assistant.message" | "assistant.delta" }>,
+    localSeq: number | undefined,
+    current: () => boolean,
+    requestReplay: (request: AssistantResend) => void,
+    draining: boolean,
+  ): Promise<number | undefined> {
+    const { attemptId, messageId } = event;
+    if (!attemptId || !(await this.assistantAttempt(tx, s, device, attemptId, draining))) return;
+    const topic = wsTopic(s.id);
+    const [last] = await tx
+      .select({ payload: streamEvents.payload })
+      .from(streamEvents)
+      .where(
+        and(
+          eq(streamEvents.organizationId, s.organizationId),
+          eq(streamEvents.streamId, topic),
+          eq(streamEvents.type, EventTypes.workSessionEvent),
+          sql`${streamEvents.payload}->'event'->>'attemptId' = ${attemptId}`,
+          sql`${streamEvents.payload}->'event'->>'messageId' = ${messageId}`,
+          sql`${streamEvents.payload}->'event'->>'type' in ('assistant.checkpoint','assistant.message')`,
+        ),
+      )
+      .orderBy(desc(streamEvents.seq))
+      .limit(1);
+    const prior = last && WorkSessionEventPayload.parse(last.payload).event;
+    if (!current() || (device.expiresAt !== undefined && Date.now() >= device.expiresAt)) return;
+    if (event.type === "assistant.delta") {
+      if (
+        prior?.type === "assistant.message" ||
+        event.start === undefined ||
+        event.end === undefined ||
+        (prior?.type === "assistant.checkpoint" && event.start < prior.end)
+      )
+        return;
+      const { type, ...delta } = event;
+      tenantOf(tx).afterCommit(async () => {
+        if (current()) await this.deps.realtime.publishEphemeral(topic, type, delta);
+      });
+      return;
+    }
+    if (!localSeq || localSeq < s.lastLocalSeq) return;
+    const committed =
+      event.type === "assistant.segment" ? { ...event, type: "assistant.checkpoint" as const } : event;
+    if (localSeq === s.lastLocalSeq)
+      return prior && canonicalJson(prior) === canonicalJson(committed) ? localSeq : undefined;
+    if (prior?.type === "assistant.message") return;
+    if (event.type === "assistant.segment") {
+      const start = prior?.type === "assistant.checkpoint" ? prior.end : 0;
+      if (event.start > start) {
+        requestReplay({ type: "assistant.resend", sessionId: s.id, attemptId, messageId, start });
+        return;
+      }
+      if (event.start !== start) return;
+    }
+    await this.deps.realtime.appendEvent(tx, topic, EventTypes.workSessionEvent, {
+      at: new Date().toISOString(),
+      event: committed,
+    });
+    await tx.update(workSessions).set({ lastLocalSeq: localSeq }).where(eq(workSessions.id, s.id));
+    if (!current()) throw new Error("Device link replaced");
+    return localSeq;
+  }
+
+  /** A command lives only on the link that observed its start. Reuse the same signed,
+   * active execution check as assistant ranges, without advancing either cursor for output. */
+  private async commandEvent(
+    tx: Tx,
+    s: SessionRow,
+    device: DeviceRef,
+    event: Extract<SessionEvent, { type: "command.started" | "command.output" | "command.completed" }>,
+    current: () => boolean,
+  ) {
+    const { commandId, attemptId } = event;
+    if (!attemptId || event.origin !== s.runtime || !(await this.assistantAttempt(tx, s, device, attemptId)))
+      return false;
+    const commands = this.commands.get(device) ?? new Map<string, LiveCommand>();
+    const active = commands.get(commandId);
+    if (event.type === "command.started") {
+      if (active) return false;
+      const [prior] = await tx
+        .select({ seq: streamEvents.seq })
+        .from(streamEvents)
+        .where(
+          and(
+            eq(streamEvents.organizationId, s.organizationId),
+            eq(streamEvents.streamId, wsTopic(s.id)),
+            eq(streamEvents.type, EventTypes.workSessionEvent),
+            sql`${streamEvents.payload}->'event'->>'type' = 'command.started'`,
+            sql`${streamEvents.payload}->'event'->>'commandId' = ${commandId}`,
+          ),
+        )
+        .limit(1);
+      if (prior || !current()) return false;
+      tenantOf(tx).afterCommit(async () => {
+        // Discard abandoned entries on turnover. Never evict a different session's active command.
+        for (const [key, old] of commands)
+          if (old.sessionId === s.id && old.attemptId !== attemptId) commands.delete(key);
+        if (!current() || commands.size >= 256) return;
+        commands.set(commandId, { sessionId: s.id, attemptId, offsets: {}, bytes: 0, truncated: false });
+        this.commands.set(device, commands);
+      });
+      return true;
+    }
+    if (!active || active.sessionId !== s.id || active.attemptId !== attemptId) return false;
+    if (event.type === "command.completed") {
+      tenantOf(tx).afterCommit(async () => {
+        commands.delete(commandId);
+      });
+      return true;
+    }
+    const { type: _type, ...chunk } = event;
+    const frame = WorkSessionTerminal.safeParse({ sessionId: s.id, ...chunk });
+    const bytes = Buffer.byteLength(event.text);
+    if (
+      !frame.success ||
+      active.truncated ||
+      active.bytes + bytes > TERMINAL_COMMAND_BYTES ||
+      (active.offsets[event.stream] ?? 0) !== event.offset
+    )
+      return false;
+    tenantOf(tx).afterCommit(async () => {
+      if (!current() || (device.expiresAt !== undefined && Date.now() >= device.expiresAt)) return;
+      active.offsets[event.stream] = event.offset + bytes;
+      active.bytes += bytes;
+      active.truncated = event.truncated;
+      await this.deps.realtime.publishEphemeral(
+        wsTopic(s.id),
+        EphemeralTypes.workSessionTerminal,
+        frame.data,
+      );
+    });
+    return false;
+  }
+
+  async onEvent(
+    device: DeviceRef,
+    frame: EventFrame,
+    current?: () => boolean,
+    grant?: CheckoutStart,
+    requestReplay?: (request: AssistantResend) => void,
+    replaying = false,
+  ): Promise<number | undefined> {
+    if (!isVerifiedDeviceSocket(device)) return;
+    const assistantSegments = !!requestReplay;
     const ev = frame.event;
     // 07.18 (PD-14, E12, T-07.18-10-04): only the API writes these (e.g. `account.switched`); a device's is dropped
     // before it reaches the session's stream. Logged with the session id and the type, never the event body.
-    if (SERVER_ONLY_SESSION_EVENTS.has(ev.type)) {
+    if (ev.type !== "assistant.segment" && serverOnlyEvents.has(ev.type)) {
       this.deps.log.warn(
         { workSessionId: frame.sessionId, type: ev.type },
         "dropped a server-only session event sent by a device",
       );
       return;
     }
-    if (ev.type === "assistant.delta") {
+    const assistant =
+      ev.type === "assistant.segment" || ev.type === "assistant.message" || ev.type === "assistant.delta";
+    if (assistant && !!ev.attemptId !== assistantSegments) return;
+    if (ev.type === "assistant.delta" && !assistantSegments) {
       // Ephemeral: never persisted. The device link is per-device, so only this device's sessions reach here,
       // but check ownership cheaply before fan-out.
-      const owned = await this.deps.db.withTenant(this.sys(device), (tx) =>
-        tx
+      const owned = await this.deps.db.withTenant(this.sys(device), async (tx) => {
+        await assertCurrentDeviceAuthority(tx, device);
+        const rows = await tx
           .select({ id: workSessions.id })
           .from(workSessions)
-          .where(and(eq(workSessions.id, frame.sessionId), eq(workSessions.deviceId, device.deviceId))),
-      );
-      if (owned.length > 0) {
+          .where(
+            and(
+              eq(workSessions.id, frame.sessionId),
+              eq(workSessions.deviceId, device.deviceId),
+              inArray(workSessions.status, ["running", "waiting_approval"]),
+              isNull(workSessions.checkoutConflict),
+              sql`(not ${workSessions.mcpBound} or ${workSessions.mcpGeneration} is not null)`,
+            ),
+          );
+        return rows.length > 0 && !!(await publicOutput(tx, frame.sessionId, ev));
+      });
+      if (owned && (!current || current())) {
         await this.deps.realtime.publishEphemeral(wsTopic(frame.sessionId), "assistant.delta", {
           messageId: ev.messageId,
           text: ev.text,
@@ -2766,17 +6128,155 @@ export class WorkSessionService implements DeviceSessionHandler {
       }
       return;
     }
-    await this.deps.db.withTenant(this.sys(device), async (tx) => {
+    return this.deps.db.withTenant(this.sys(device), async (tx) => {
+      await assertCurrentDeviceAuthority(tx, device);
       const s = await this.lock(tx, frame.sessionId);
-      if (!s || s.deviceId !== device.deviceId) return;
+      if (current && !current()) return;
+      // A blocked event can outlive its JWT even while its row lock is valid.
+      if (device.expiresAt !== undefined && Date.now() >= device.expiresAt) return;
+      if (!s || s.deviceId !== device.deviceId || s.organizationId !== device.organizationId) return;
+      if (
+        s.checkoutConflict ||
+        (frame.localSeq !== undefined &&
+          frame.localSeq <= s.lastLocalSeq &&
+          !(assistant && assistantSegments))
+      )
+        return;
+      const ev = await publicOutput(tx, s.id, frame.event);
+      if (!ev) return;
+      // A retained runtime is absent. Only its sequenced output, original
+      // prompt transitions and terminal report can complete the parked turn.
+      // This path never reattaches a writer or accepts fresh requests.
+      const draining =
+        replaying &&
+        !!device.binding &&
+        s.status === "host_offline" &&
+        frame.localSeq !== undefined &&
+        !s.folderPreparationId;
+      if (replaying && !draining) return;
+      if (
+        draining &&
+        ev.type !== "prompt.started" &&
+        ev.type !== "prompt.completed" &&
+        ev.type !== "assistant.segment" &&
+        ev.type !== "assistant.message" &&
+        ev.type !== "session.state"
+      )
+        return;
+      if (
+        ev.type !== "prompt.completed" &&
+        (!ACTIVE_STATES.includes(s.status) ||
+          (s.status === "host_offline" && !draining) ||
+          (await pendingRetirement(tx, s)))
+      )
+        return;
+      if (
+        draining &&
+        ev.type === "assistant.message" &&
+        !assistantSegments &&
+        !(await this.hasInFlight(tx, s.id))
+      )
+        return;
+      if (ev.type === "session.started" && ev.runtime !== undefined && ev.runtime !== s.runtime) return;
+      // State observations from a retained turn can close its local log.
+      // Validate against the queue, but never announce an absent writer.
+      const observed =
+        draining &&
+        ev.type === "session.state" &&
+        (ev.status === "idle" || ev.status === "running" || ev.status === "waiting_approval");
+      if (ev.type === "session.state" && !(await this.acceptDeviceState(tx, s, ev.status, observed))) return;
+      // A late generation may close its turn, but can no longer append content or approvals.
+      if (
+        s.mcpBound &&
+        !s.mcpGeneration &&
+        ev.type !== "prompt.completed" &&
+        ev.type !== "session.state" &&
+        ev.type !== "session.started" &&
+        ev.type !== "session.settings"
+      )
+        return;
+      if (s.folderPreparationId) {
+        if (!ACTIVE_STATES.includes(s.status)) return;
+        if (!(await this.folderActive(tx, s))) {
+          await this.finishFolder(tx, s, "authority");
+          if (current && !current()) throw new Error("Device link replaced");
+          return;
+        }
+        if (ev.type === "approval.requested" && ev.browser) return;
+      }
+      if (
+        ev.type === "assistant.segment" ||
+        ev.type === "assistant.delta" ||
+        (ev.type === "assistant.message" && assistantSegments)
+      )
+        return current && requestReplay
+          ? this.assistantEvent(tx, s, device, ev, frame.localSeq, current, requestReplay, draining)
+          : undefined;
+      if (ev.type === "command.started" || ev.type === "command.completed" || ev.type === "command.output") {
+        if (!current || !(await this.commandEvent(tx, s, device, ev, current))) return;
+      }
+      if (ev.type === "approval.requested" && (await this.reconcileApprovals(tx, s)).pending) return;
+      const target = ev.type === "approval.requested" ? await this.approvalTurn(tx, s) : null;
+      if (
+        ev.type === "approval.requested" &&
+        (!ev.tool.trim() || !target || device.binding?.generation !== target.deviceGeneration)
+      )
+        return;
+      const issued =
+        ev.type === "prompt.started" || ev.type === "prompt.completed" || ev.type === "prompt.steered"
+          ? await this.acceptPromptEvent(tx, s, ev)
+          : true;
+      if (!issued) return;
+      if (ev.type === "approval.resolved" && !(await this.acceptApprovalOutcome(tx, s, ev))) return;
+      if (ev.type === "prompt.steered" && !(await this.joinSteer(tx, s, ev))) return;
+      if (ev.type === "session.started" && (ev.checkout !== undefined || ev.startCommandId !== undefined)) {
+        const observation = CheckoutAdmission.safeParse(ev.checkout);
+        if (
+          !observation.success ||
+          frame.localSeq === undefined ||
+          !current?.() ||
+          grant?.version !== DEVICE_CHECKOUT_VERSION ||
+          !ev.startCommandId ||
+          ev.startCommandId !== grant.startCommandId ||
+          (ev.runtime !== undefined && ev.runtime !== s.runtime) ||
+          !(await this.checkoutStart(tx, s, device, ev.startCommandId)) ||
+          !current()
+        )
+          return;
+        if (!(await this.fullAccessReportAllowed(tx, s, ev.permissionMode))) {
+          await this.failUnauthorizedMode(tx, device, s, ev.permissionMode!, "session.started");
+          if (!current()) throw new Error("Device link replaced");
+          return;
+        }
+        await tx
+          .update(workSessions)
+          .set({ checkoutAdmission: observation.data })
+          .where(and(eq(workSessions.id, s.id), isNull(workSessions.checkoutAdmission)));
+        const generation = ev.checkoutGeneration;
+        if (generation)
+          tenantOf(tx).afterCommit(() =>
+            this.deps.hub.confirmSessionFiles(device, s.id, s.projectId, generation),
+          );
+        await this.deps.audit.record(tx, {
+          action: "work_session.checkout_admitted",
+          resourceType: "work_session",
+          resourceId: s.id,
+          actorKind: "device",
+          actorId: device.deviceId,
+          deviceId: device.deviceId,
+          sessionId: s.id,
+          userId: device.ownerUserId,
+          metadata: { kind: observation.data.kind },
+        });
+      }
+      // Only admitted events advance the cursor. An ignored report cannot hide a later legitimate event.
       if (frame.localSeq !== undefined) {
-        // Offline-log replay de-duplication.
-        if (frame.localSeq <= s.lastLocalSeq) return;
         await tx.update(workSessions).set({ lastLocalSeq: frame.localSeq }).where(eq(workSessions.id, s.id));
         s.lastLocalSeq = frame.localSeq;
       }
-      // 07.13.1.1.4 (D-03, T-07.13.1.1.4-02-02): a join is stored only when the API made it.
-      if (ev.type === "prompt.steered" && !(await this.joinSteer(tx, s, ev))) return;
+      // A launch ACK can reach us before its initial idle frame. Return that
+      // frame's committed cursor without producing another transition.
+      if (observed || (ev.type === "session.state" && ev.status === s.status)) return frame.localSeq;
       const event = normalizeEvent(
         ev.type === "prompt.started"
           ? await this.startedEvent(tx, s, ev)
@@ -2788,10 +6288,179 @@ export class WorkSessionService implements DeviceSessionHandler {
       );
       await this.deps.realtime.appendEvent(tx, wsTopic(s.id), EventTypes.workSessionEvent, {
         at: new Date().toISOString(),
-        event,
+        event: sharedSessionEvent(event),
       });
-      await this.apply(tx, device, s, event);
+      await this.apply(tx, device, s, event, issued === true ? undefined : issued, target);
+      if (current && !current()) throw new Error("Device link replaced");
+      return frame.localSeq;
     });
+  }
+
+  /** Only an issued turn can advance the cursor. A pool limit requeues its author
+   * before the old turn ends, so accept that completion to release the account switch. */
+  private async acceptPromptEvent(
+    tx: Tx,
+    s: SessionRow,
+    ev: Extract<SessionEvent, { type: "prompt.started" | "prompt.completed" | "prompt.steered" }>,
+  ): Promise<boolean | ExecutionGrant> {
+    if (!UUID_RE.test(ev.promptId)) return false;
+    const [command] = await tx
+      .select({
+        status: deviceCommands.status,
+        id: deviceCommands.id,
+        payload: deviceCommands.payload,
+        prompt: workPrompts,
+      })
+      .from(workPrompts)
+      .innerJoin(
+        deviceCommands,
+        and(
+          eq(deviceCommands.organizationId, workPrompts.organizationId),
+          eq(deviceCommands.workSessionId, workPrompts.workSessionId),
+          eq(deviceCommands.deviceId, s.deviceId),
+          eq(deviceCommands.kind, "prompt"),
+          sql`${deviceCommands.payload}->>'promptId'=${workPrompts.id}::text`,
+        ),
+      )
+      .where(
+        and(
+          eq(workPrompts.id, ev.promptId),
+          eq(workPrompts.workSessionId, s.id),
+          eq(workPrompts.organizationId, s.organizationId),
+          or(
+            and(
+              ev.type !== "prompt.completed"
+                ? eq(workPrompts.status, "dispatched")
+                : inArray(workPrompts.status, IN_FLIGHT),
+              eq(workPrompts.dispatchedAt, deviceCommands.createdAt),
+            ),
+            ev.type === "prompt.completed"
+              ? and(eq(workPrompts.status, "queued"), sql`${workPrompts.accountSwitches}>0`)
+              : undefined,
+          ),
+        ),
+      )
+      .orderBy(desc(deviceCommands.createdAt))
+      .limit(1)
+      .for("share", { of: deviceCommands });
+    if (!command || (command.status !== "sent" && command.status !== "acked")) return false;
+    const p = command.prompt;
+    if (ev.type === "prompt.completed") return true;
+    if (!p.steeredInto) return ev.type === "prompt.started" && command.payload.delivery !== "steer";
+    // A prompt ID survives account replacement. The immutable issued command
+    // binds this particular dispatch to the host, author, version and attempt.
+    const proof = PromptAuthority.safeParse(command.payload.promptAuthority).data;
+    const bound = PromptControlTarget.safeParse(command.payload.controlTarget).data;
+    if (
+      !proof?.controller ||
+      proof.version !== p.version ||
+      proof.into !== p.steeredInto ||
+      proof.projectId !== s.projectId ||
+      proof.sessionOwner !== s.createdBy ||
+      proof.accountId !== s.poolAccountId ||
+      proof.authorUserId !== p.authorUserId ||
+      p.authorAgentId !== null ||
+      proof.authorAgentId !== null ||
+      command.payload.delivery !== "steer" ||
+      bound?.promptId !== p.steeredInto ||
+      bound.attemptId !== proof.grantId ||
+      (ev.type === "prompt.steered" && ev.intoPromptId !== p.steeredInto)
+    )
+      return false;
+    const [head] = await tx
+      .select({ parent: workPrompts })
+      .from(workPrompts)
+      .innerJoin(
+        devices,
+        and(
+          eq(devices.id, s.deviceId),
+          eq(devices.organizationId, s.organizationId),
+          eq(devices.ownerUserId, proof.deviceOwner),
+          eq(devices.keyGeneration, proof.generation),
+        ),
+      )
+      .where(
+        and(
+          eq(workPrompts.organizationId, s.organizationId),
+          eq(workPrompts.workSessionId, s.id),
+          eq(workPrompts.id, p.steeredInto),
+          isNull(workPrompts.steeredInto),
+        ),
+      );
+    const prior = head?.parent.executionGrant;
+    if (!head || !prior || prior.id !== proof.grantId || !matchesExecution(s, head.parent, prior))
+      return false;
+    if (ev.type === "prompt.steered") return true;
+    if (IN_FLIGHT.includes(head.parent.status)) return false;
+    // The adapter reported an independent turn. Only now may this distinct
+    // command reserve a usage attempt. Joined messages never reach this point.
+    return bindExecution(tx, s, p, prior.authority === "proxy", {
+      id: command.id,
+      precision: prior.precision,
+    });
+  }
+
+  /** With this device's session locked, serialize an outcome with the human decision and any prior report. */
+  private async acceptApprovalOutcome(
+    tx: Tx,
+    s: SessionRow,
+    ev: Extract<SessionEvent, { type: "approval.resolved" }>,
+  ): Promise<boolean> {
+    const [approval] = await tx
+      .select()
+      .from(workApprovals)
+      .where(
+        and(
+          eq(workApprovals.organizationId, s.organizationId),
+          eq(workApprovals.workSessionId, s.id),
+          eq(workApprovals.id, ev.approvalId),
+        ),
+      )
+      .for("update");
+    if (!approval || (ev.promptId && ev.promptId.toLowerCase() !== approval.promptId)) return false;
+
+    if (!sameApprovalTurn(approval, await this.approvalTurn(tx, s))) return false;
+    if (s.folderPreparationId && !(await folderApprovalPrompt(tx, s, approval))) return false;
+    // A device can safely close its pending callback. It cannot originate a positive outcome.
+    if (approval.status === "pending") return ev.decision === "deny" || ev.decision === "expired";
+    if (!approval.decisionCommandId || (ev.decision !== "once" && ev.decision !== "deny")) return false;
+    const [issued] = await tx
+      .select()
+      .from(deviceCommands)
+      .where(
+        and(
+          eq(deviceCommands.id, approval.decisionCommandId),
+          eq(deviceCommands.organizationId, s.organizationId),
+          eq(deviceCommands.deviceId, s.deviceId),
+          eq(deviceCommands.workSessionId, s.id),
+          eq(deviceCommands.kind, "approval.resolve"),
+          inArray(deviceCommands.status, ["sent", "acked"]),
+        ),
+      );
+    if (
+      !issued ||
+      issued.payload.approvalId !== approval.id ||
+      issued.payload.decision !== ev.decision ||
+      !(await this.approvalCommandAllowed(tx, s, issued))
+    )
+      return false;
+
+    // A fresh sequence number is insufficient proof of a fresh outcome. Use the existing durable event as
+    // the receipt under this same row lock, including for peers that omit localSeq.
+    const [reported] = await tx
+      .select({ seq: streamEvents.seq })
+      .from(streamEvents)
+      .where(
+        and(
+          eq(streamEvents.organizationId, s.organizationId),
+          eq(streamEvents.streamId, wsTopic(s.id)),
+          eq(streamEvents.type, EventTypes.workSessionEvent),
+          sql`${streamEvents.payload}->'event'->>'type' = 'approval.resolved'`,
+          sql`lower(${streamEvents.payload}->'event'->>'approvalId') = ${approval.id}`,
+        ),
+      )
+      .limit(1);
+    return !reported;
   }
 
   /**
@@ -2808,17 +6477,18 @@ export class WorkSessionService implements DeviceSessionHandler {
     if (UUID_RE.test(ev.promptId) && UUID_RE.test(ev.intoPromptId)) {
       const [p] = await tx
         .update(workPrompts)
-        .set({ status: "running" })
+        .set({ status: "running", executionMode: "steer" })
         .where(
           and(
             eq(workPrompts.id, ev.promptId),
             eq(workPrompts.workSessionId, s.id),
             eq(workPrompts.steeredInto, ev.intoPromptId),
-            inArray(workPrompts.status, IN_FLIGHT),
+            eq(workPrompts.status, "dispatched"),
           ),
         )
         .returning();
       if (p) {
+        await recordPromptTransition(tx, this.deps.audit, p, s.deviceId, { action: "joined", device: true });
         await this.emitPrompt(tx, p);
         return true;
       }
@@ -2908,7 +6578,14 @@ export class WorkSessionService implements DeviceSessionHandler {
     return p ? ev : unknown;
   }
 
-  private async apply(tx: Tx, device: DeviceRef, s: SessionRow, ev: SessionEvent): Promise<void> {
+  private async apply(
+    tx: Tx,
+    device: DeviceRef,
+    s: SessionRow,
+    ev: SessionEvent,
+    ownTurn: ExecutionGrant | undefined,
+    target: ApprovalTurn | null,
+  ): Promise<void> {
     switch (ev.type) {
       case "session.started": {
         if (!(await this.fullAccessReportAllowed(tx, s, ev.permissionMode))) {
@@ -2937,7 +6614,9 @@ export class WorkSessionService implements DeviceSessionHandler {
           await this.failUnauthorizedMode(tx, device, s, reported.permissionMode!, "session.settings");
           return;
         }
-        await this.storeEffective(tx, s, reported, true);
+        // A late report of the running turn's bypass still drives the badge. It cannot confirm a pending downgrade.
+        const settled = s.permissionMode === "fullAccess" || !isFullAccessReport(reported.permissionMode);
+        await this.storeEffective(tx, s, reported, settled);
         return;
       }
       case "session.state":
@@ -2947,7 +6626,7 @@ export class WorkSessionService implements DeviceSessionHandler {
         // 07.13.1.1.4 review IN-08: a steer that starts as its own turn is a turn (D-04): its mode is audited as
         // `work_prompt.dispatched`, like every turn the arbiter sends.
         const [before] = await tx
-          .select({ steeredInto: workPrompts.steeredInto })
+          .select({ steeredInto: workPrompts.steeredInto, status: workPrompts.status })
           .from(workPrompts)
           .where(
             and(
@@ -2959,7 +6638,13 @@ export class WorkSessionService implements DeviceSessionHandler {
         // 07.13.1.1.4 (D-03): a steered prompt that starts as its own turn (it could not join) is steered no more.
         const [p] = await tx
           .update(workPrompts)
-          .set({ status: "running", steeredInto: null })
+          .set({
+            status: "running",
+            runNext: false,
+            steeredInto: null,
+            ...(ownTurn ? { executionGrant: ownTurn } : {}),
+            executionMode: sql`case when ${workPrompts.requestedMode}='interrupt' then 'interrupt' else 'queue' end`,
+          })
           .where(
             and(
               eq(workPrompts.id, ev.promptId),
@@ -2968,18 +6653,24 @@ export class WorkSessionService implements DeviceSessionHandler {
             ),
           )
           .returning();
-        if (p) await this.emitPrompt(tx, p);
+        if (p) {
+          await recordPromptTransition(tx, this.deps.audit, p, s.deviceId, {
+            action: "started",
+            device: true,
+          });
+          if (before?.status === "queued") await publishQueue(tx, this, s, [p]);
+          else await this.emitPrompt(tx, p);
+        }
         if (p && before?.steeredInto && p.permissionMode) {
           await this.deps.audit.record(tx, {
             action: "work_prompt.dispatched",
             resourceType: "work_prompt",
             resourceId: p.id,
-            userId: p.authorUserId,
+            ...turnActor(p.authorUserId, p.authorAgentId),
             deviceId: s.deviceId,
             sessionId: s.id,
             metadata: {
-              promptId: p.id,
-              authorUserId: p.authorUserId,
+              ...transitionIdentity(p),
               requestedMode: s.permissionMode,
               effectiveMode: p.permissionMode,
               capped: p.permissionMode !== s.permissionMode,
@@ -3005,14 +6696,30 @@ export class WorkSessionService implements DeviceSessionHandler {
             ),
           )
           .returning();
-        if (p) await this.emitPrompt(tx, p);
+        if (p) {
+          await recordPromptTransition(tx, this.deps.audit, p, s.deviceId, { action: status, device: true });
+          await reconcileLegacyUsage(tx, s, p, ev.usage, this.deps.realtime);
+          await recordCompletedFeedback(tx, this.deps.perms, s, p);
+          await this.emitPrompt(tx, p);
+          if (status === "completed")
+            await announceFollowUpdate(tx, this.deps, s.id, p.id, { event: "prompt_completed" });
+        }
+        if (p) await settleInterrupts(tx, this.deps.audit, s.id);
+        if (
+          !ACTIVE_STATES.includes(s.status) ||
+          s.status === "host_offline" ||
+          (await pendingRetirement(tx, s))
+        )
+          return;
+        if (p) await this.reconcileApprovals(tx, s);
         await this.afterPromptEnded(tx, s);
+        if (s.folderPreparationId) return;
         // Refresh the Changes panel after every turn.
         await this.deps.hub.enqueue(tx, {
           deviceId: s.deviceId,
           workSessionId: s.id,
           kind: "diff.request",
-          payload: {},
+          payload: { diffConnectionId: device.binding?.connectionId ?? null },
         });
         return;
       }
@@ -3026,10 +6733,14 @@ export class WorkSessionService implements DeviceSessionHandler {
           paths: ev.paths,
           ...(browser ? { browser } : {}),
         };
+        if (!target) return;
         const [row] = await tx
           .insert(workApprovals)
           .values({
             id: ev.approvalId,
+            ...target,
+            tool: ev.tool,
+            deadline: sql`clock_timestamp()+interval '10 minutes'`,
             organizationId: device.organizationId,
             workSessionId: s.id,
             request,
@@ -3046,30 +6757,61 @@ export class WorkSessionService implements DeviceSessionHandler {
           deviceId: device.deviceId,
           sessionId: s.id,
           // 07.13: the origin (`scheme://host:port`) only, never a path or page content.
-          metadata: { tool: ev.tool, paths: ev.paths, ...(browser ? { origin: browser.origin } : {}) },
+          metadata: s.folderPreparationId
+            ? { privateFolder: true }
+            : (await privateOutput(tx, s.id))?.matches(ev.tool + (browser?.origin ?? ""))
+              ? { tool: "Tool" }
+              : { tool: ev.tool, ...(browser ? { origin: browser.origin } : {}) },
         });
+        if (!s.folderPreparationId) {
+          const { live } = await reconcileAllowances(tx, this.deps, s);
+          const match = live.find(({ approval }) => sameApprovalScope(approval, row));
+          if (
+            match &&
+            (await workApprovalRecipients(tx, this.deps.perms, row.id, match.grant.grantedBy)).includes(
+              match.grant.grantedBy,
+            ) &&
+            (await this.decideApproval(
+              tx,
+              s,
+              row,
+              match.grant.grantedBy,
+              "once",
+              undefined,
+              match.approval.id,
+            ))
+          )
+            return;
+        }
         await this.emitApproval(tx, row);
         if (s.status !== "waiting_approval") await this.setStatus(tx, s, "waiting_approval");
         else await this.emitSession(tx, s.id);
         return;
       }
       case "approval.resolved": {
-        // Decided on the device (timeout → expired, interrupt → deny): close it if still pending.
-        const status = ev.decision === "expired" ? "expired" : ev.decision === "deny" ? "denied" : "approved";
-        const [row] = await tx
-          .update(workApprovals)
-          .set({ status, decision: ev.decision, decidedAt: sql`now()` })
-          .where(
-            and(
-              eq(workApprovals.id, ev.approvalId),
-              eq(workApprovals.workSessionId, s.id),
-              eq(workApprovals.status, "pending"),
-            ),
-          )
-          .returning();
-        if (row) await this.emitApproval(tx, row);
+        // The device can close a pending request safely. It never writes an approval or edits a human decision.
+        let row: ApprovalRow | undefined;
+        if (ev.decision === "expired" || ev.decision === "deny") {
+          [row] = await tx
+            .update(workApprovals)
+            .set({
+              status: ev.decision === "expired" ? "expired" : "denied",
+              decision: ev.decision,
+              decidedAt: sql`now()`,
+            })
+            .where(
+              and(
+                eq(workApprovals.organizationId, s.organizationId),
+                eq(workApprovals.id, ev.approvalId),
+                eq(workApprovals.workSessionId, s.id),
+                eq(workApprovals.status, "pending"),
+              ),
+            )
+            .returning();
+          if (row) await this.emitApproval(tx, row);
+        }
         if (s.status === "waiting_approval" && !(await this.hasPendingApprovals(tx, s.id))) {
-          await this.setStatus(tx, s, (await this.hasInFlight(tx, s.id)) ? "running" : "idle");
+          await this.resumeTurnOrQueue(tx, s);
         } else if (row) {
           await this.emitSession(tx, s.id);
         }
@@ -3122,48 +6864,55 @@ export class WorkSessionService implements DeviceSessionHandler {
     await this.emitSession(tx, s.id);
   }
 
-  private async applyDeviceState(tx: Tx, s: SessionRow, status: WorkSessionStatus): Promise<void> {
-    if (s.status === "archived") return;
+  /** Evaluate the device edge while locked and before the timeline or cursor is advanced. */
+  private async acceptDeviceState(
+    tx: Tx,
+    s: SessionRow,
+    status: WorkSessionStatus,
+    observationOnly: boolean,
+  ) {
+    if (
+      !observationOnly &&
+      status !== s.status &&
+      !mayTransition(s.status, status, s.status === "host_offline" ? "retained" : "device")
+    )
+      return false;
     switch (status) {
       case "idle":
-        if (s.status === "provisioning" || s.status === "host_offline") {
-          await this.setStatus(tx, s, "idle");
-          await this.tryDispatch(tx, s);
-        } else if (
-          (s.status === "running" || s.status === "waiting_approval") &&
-          !(await this.hasInFlight(tx, s.id)) &&
-          !(await this.hasPendingApprovals(tx, s.id))
-        ) {
-          await this.setStatus(tx, s, "idle");
-          await this.tryDispatch(tx, s);
-        }
-        return;
+        return !(await this.hasInFlight(tx, s.id)) && !(await this.hasPendingApprovals(tx, s.id));
       case "running":
-        if (s.status === "waiting_approval" && (await this.hasPendingApprovals(tx, s.id))) return;
-        if (s.status !== "running" && !TERMINAL_RESTARTABLE.includes(s.status))
-          await this.setStatus(tx, s, "running");
-        return;
+        return (await this.hasInFlight(tx, s.id)) && !(await this.hasPendingApprovals(tx, s.id));
       case "waiting_approval":
-        if (s.status !== "waiting_approval") await this.setStatus(tx, s, "waiting_approval");
-        return;
-      case "failed":
+        return this.hasPendingApprovals(tx, s.id);
       case "completed":
-        // A session the server already failed (access revoked, unauthorized mode) stays failed with its reason
-        // when the device then reports the stopped session as ended.
-        if (s.status === "failed" && status === "completed") return;
-        // 07.13.1.1.4 review WR-01: a steer the runtime never took (still `dispatched`, no join) is not lost with it.
-        await this.requeueUnjoinedSteers(tx, s);
-        await this.failInFlight(tx, s, status === "failed" ? "The session failed" : "The session ended");
-        await this.setStatus(tx, s, status);
-        return;
+      case "failed":
+        return status !== s.status;
       default:
-        return;
+        return false;
     }
+  }
+
+  private async applyDeviceState(tx: Tx, s: SessionRow, status: WorkSessionStatus): Promise<void> {
+    if (status === "failed" || status === "completed") {
+      await this.requeueUnjoinedSteers(tx, s);
+      await this.failInFlight(tx, s, status === "failed" ? "The session failed" : "The session ended");
+    }
+    await this.setStatus(tx, s, status, {}, false, s.status === "host_offline" ? "retained" : "device");
+    if (status === "idle") await this.tryDispatch(tx, s);
   }
 }
 
 /** Server-side defence in depth: only repo-relative paths are stored and fanned out. */
 export function normalizeEvent(ev: SessionEvent): SessionEvent {
+  if (ev.type === "session.started") {
+    const {
+      checkout: _checkout,
+      startCommandId: _commandId,
+      checkoutGeneration: _generation,
+      ...visible
+    } = ev;
+    return visible;
+  }
   if (ev.type === "approval.requested") {
     // 07.13 (T-07.13-07-05): a browser part that does not parse never reaches the stream or the table.
     const { browser: hint, ...rest } = ev;
@@ -3216,6 +6965,32 @@ function agentRefOf(agentId: string | null, names: AgentNames): WorkSessionAgent
     : null;
 }
 
+const SharedPrompt = WorkPrompt.omit({
+  hostFileRefs: true,
+  attachments: true,
+  originSource: true,
+  originDeviceId: true,
+  clientKind: true,
+  operationId: true,
+});
+
+/** Only the public prompt shape can enter live delivery or replay. Unknown legacy metadata stays out. */
+export function sharedPrompt(payload: unknown) {
+  const parsed = SharedPrompt.safeParse(payload);
+  return parsed.success ? { ...parsed.data, originDeviceId: null } : {};
+}
+
+async function stillShareable(tx: Tx, prompt: PromptRow, fileIds: string[]) {
+  const allowed = await allowedPromptFiles(
+    tx,
+    { kind: "user", userId: prompt.authorUserId },
+    WORK_SESSION_GRAINS.FILES_SHARE,
+    prompt.workSessionId,
+    fileIds,
+  );
+  return fileIds.every((id) => allowed.has(id));
+}
+
 export function toPrompt(
   r: PromptRow,
   authorName: string | null,
@@ -3231,6 +7006,15 @@ export function toPrompt(
     authorUserId: r.authorUserId,
     authorName,
     originDeviceId: r.originDeviceId,
+    originSource: r.originSource,
+    clientKind: r.clientKind,
+    operationId: r.operationId,
+    executionDeviceId: r.executionDeviceId,
+    requestedMode: r.requestedMode,
+    executionMode: r.executionMode,
+    version: r.version,
+    priority: r.priority,
+    runNext: r.runNext,
     body: r.body,
     status: r.status,
     position: r.position,
@@ -3245,6 +7029,24 @@ export function toPrompt(
     // 07.13.1.1.4 (D-01, D-03): the in-flight prompt this one was steered into (null for every other prompt).
     steeredInto: r.steeredInto,
   };
+}
+
+function diffTotals(files: DiffResultFrame["files"]): DiffStat {
+  return {
+    files: files.length,
+    additions: files.reduce((n, f) => n + f.additions, 0),
+    deletions: files.reduce((n, f) => n + f.deletions, 0),
+  };
+}
+
+function unsafeDiffText(patch: string) {
+  for (const line of patch.split("\n")) {
+    // Git headers were validated by the wire schema, including /dev/null operands.
+    if (/^(?:--- |\+\+\+ |Binary files )/.test(line)) continue;
+    const body = line.replace(/^(?:[+ -]|@@+)/, "");
+    if (/(^|[\s"'=:([>])(?:file:\/+|[A-Za-z]:[\\/]|\\\\(?=[^\\/\s])|\/(?![/*\s]))/i.test(body)) return true;
+  }
+  return false;
 }
 
 /**
@@ -3289,22 +7091,25 @@ async function visibilitySummaries(
   return out;
 }
 
-export function toApproval(r: ApprovalRow, decidedByName: string | null): WorkApproval {
+export function toApproval(r: ApprovalRow, decidedByName: string | null, canDecide = false): WorkApproval {
   const browser = browserRequestOf((r.request as StoredApprovalRequest).browser);
   return {
     id: r.id,
     workSessionId: r.workSessionId,
-    request: {
-      tool: r.request.tool,
-      summary: r.request.summary,
-      paths: onlyRelativePaths(r.request.paths ?? []),
-      ...(browser ? { browser } : {}),
-    },
+    canDecide,
+    request: canDecide
+      ? {
+          tool: r.request.tool,
+          summary: r.request.summary,
+          paths: onlyRelativePaths(r.request.paths ?? []),
+          ...(browser ? { browser } : {}),
+        }
+      : { tool: "a tool", summary: "Waiting for an authorized participant.", paths: [] },
     status: r.status,
     decidedBy: r.decidedBy,
     decidedByName,
     decision: r.decision,
-    comment: r.comment,
+    comment: null,
     createdAt: new Date(r.createdAt).toISOString(),
     decidedAt: iso(r.decidedAt),
   };

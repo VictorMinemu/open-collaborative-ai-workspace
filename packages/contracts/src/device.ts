@@ -1,13 +1,13 @@
 import { z } from "zod";
 import { AccountPoolPreview } from "./account-pool";
 import { Id, IsoDateTime } from "./common";
+import { DeviceGrantStartResponse, NewDeviceGrantRequest } from "./device-pairing";
 import { Permission } from "./permissions";
 import { DeviceRuntimeCompatibility, DeviceRuntimeMaintenance } from "./runtime-maintenance";
-import { PermissionMode, RuntimeId } from "./session-events";
+import { PermissionMode, RuntimeId, WorkSessionStatus } from "./session-events";
 import { RepoTeamProject } from "./work-projects";
 
-export const DevicePlatform = z.enum(["darwin", "linux", "win32"]);
-export type DevicePlatform = z.infer<typeof DevicePlatform>;
+export { DevicePlatform } from "./device-pairing";
 /**
  * How the daemon runs (07.16, D-03, PD-18): `service` = a headless daemon run by systemd or launchd (ADR-0033);
  * `desktop` = supervised by the desktop app. Reported by the device only (`DeviceInfo.host` on the Device Link hello);
@@ -27,15 +27,53 @@ export type DeviceStatus = z.infer<typeof DeviceStatus>;
  */
 export const DEVICE_STEER_VERSION = 1;
 
-export const RuntimeInfo = z.object({
-  id: RuntimeId,
-  installed: z.boolean(),
-  version: z.string().nullable(),
-  /** Logged in with the user's own subscription (Claude Pro/Max, ChatGPT). */
-  loggedIn: z.boolean(),
-  /** 07.13.1.1.4 (D-02): the adapter can steer a running turn; absent = it cannot, or an older daemon. */
-  steer: z.literal(DEVICE_STEER_VERSION).optional(),
+/** Only effective, serializable features. Account handling and version predicates stay on the host. */
+export const RuntimeCapabilities = z.strictObject({
+  supportsSteer: z.boolean(),
+  supportsResume: z.boolean(),
+  supportsPermissionModes: z
+    .array(PermissionMode)
+    .max(PermissionMode.options.length)
+    .refine((modes) => new Set(modes).size === modes.length),
+  supportsImages: z.boolean(),
 });
+export type RuntimeCapabilities = z.infer<typeof RuntimeCapabilities>;
+
+export const CODEX_SANDBOX_UNAVAILABLE_MESSAGE = "The Codex sandbox is unavailable on this device.";
+export const WINDOWS_WRITER_UNAVAILABLE_MESSAGE =
+  "To prevent conflicting edits, Windows devices can’t host sessions yet. Choose a Mac or Linux device.";
+
+export const RuntimeInfo = z
+  .object({
+    id: RuntimeId,
+    installed: z.boolean(),
+    version: z.string().nullable(),
+    /** Logged in with the user's own subscription (Claude Pro/Max, ChatGPT). */
+    loggedIn: z.boolean(),
+    /** No diagnostics, account information or device paths. An absent reason preserves legacy discovery. */
+    unavailable: z.literal("sandbox_unavailable").optional(),
+    /** 07.13.1.1.4 (D-02): the adapter can steer a running turn; absent = it cannot, or an older daemon. */
+    steer: z.literal(DEVICE_STEER_VERSION).optional(),
+    capabilities: RuntimeCapabilities.optional(),
+  })
+  .refine(
+    (info) =>
+      !info.capabilities ||
+      (info.installed && info.capabilities.supportsSteer === (info.steer === DEVICE_STEER_VERSION)),
+    "An installed runtime must report consistent steering support",
+  )
+  .refine(
+    (info) =>
+      !info.unavailable ||
+      (info.id === "codex" &&
+        info.installed &&
+        !info.steer &&
+        (!info.capabilities ||
+          (!info.capabilities.supportsResume &&
+            !info.capabilities.supportsImages &&
+            info.capabilities.supportsPermissionModes.length === 0))),
+    "An unavailable Codex sandbox cannot advertise execution capabilities",
+  );
 export type RuntimeInfo = z.infer<typeof RuntimeInfo>;
 
 /** Who a device is shared with (P-06): a member or an org unit (stable ids, principle 11). */
@@ -65,7 +103,10 @@ export const DeviceProjectCreate = z.object({
 });
 export type DeviceProjectCreate = z.infer<typeof DeviceProjectCreate>;
 
-export const Device = z.object({
+const deviceFields = z.object({
+  scratchEnabled: z.boolean().optional(),
+  scratchCount: z.number().int().min(0).optional(),
+  supportsScratch: z.boolean().optional(),
   id: Id,
   ownerUserId: Id,
   ownerName: z.string().nullable(),
@@ -96,6 +137,9 @@ export const Device = z.object({
   runtimes: z.array(RuntimeInfo),
   daemonVersion: z.string().nullable(),
   projectCount: z.number().int().nonnegative(),
+  /** GET /devices only. Both fields describe this viewer's readable sessions, never the host's total. */
+  activeSessions: z.array(z.strictObject({ id: Id, status: WorkSessionStatus })).optional(),
+  activeSessionCount: z.number().int().nonnegative().optional(),
   revokedAt: IsoDateTime.nullable(),
   createdAt: IsoDateTime,
   /** Permissions the caller holds on this resource, decided by the API resolver (UI gating only). */
@@ -123,6 +167,10 @@ export const Device = z.object({
   /** 07.18.1 (D-02): the device's app announced `hello.modelProxy`. Absent on older payloads (= false). */
   modelProxy: z.boolean().optional(),
 });
+export const Device = deviceFields.refine(
+  (device) => device.activeSessionCount === device.activeSessions?.length,
+  "Inconsistent visible session count",
+);
 export type Device = z.infer<typeof Device>;
 
 /** `POST /api/v1/devices/token`: a 10-minute device JWT exchanged for the long-lived device token (D-03). */
@@ -133,6 +181,7 @@ export const DeviceList = z.object({ devices: z.array(Device) });
 export type DeviceList = z.infer<typeof DeviceList>;
 
 export const UpdateDeviceRequest = z.object({
+  scratchEnabled: z.boolean().optional(),
   name: z.string().trim().min(1).max(80).optional(),
   shared: z.boolean().optional(),
   shareMaxMode: PermissionMode.optional(),
@@ -161,34 +210,22 @@ export const CreateEnrollmentResponse = z.object({
 });
 export type CreateEnrollmentResponse = z.infer<typeof CreateEnrollmentResponse>;
 
-export const EnrollDeviceRequest = z.object({
-  code: z.string().trim().min(4).max(32),
-  name: z.string().trim().min(1).max(80),
-  platform: DevicePlatform,
-});
+/** A code issued by a signed-in owner. The separate display code uses the RFC pairing alphabet. */
+export const TypedEnrollmentCode = z
+  .string()
+  .trim()
+  .regex(/^[a-z0-9]{4}[- ]?[a-z0-9]{4}$/iu);
+export const EnrollDeviceRequest = NewDeviceGrantRequest.extend({ code: TypedEnrollmentCode });
 export type EnrollDeviceRequest = z.infer<typeof EnrollDeviceRequest>;
 
-export const EnrollDeviceResponse = z.object({
-  deviceId: Id,
-  organizationId: Id,
-  /** Returned exactly once; the API stores only its sha256. */
-  deviceToken: z.string(),
-  // Phase 07.12 (D-06): filled by the API for both pairing paths (typed code and device code) since 07.12; older APIs
-  // omit them. The runtime keeps them in runtime.json so `setup` and `doctor` can say which device this is, where its
-  // Settings › Devices page is and whom it was paired with.
-  /** The device's name as stored (the approver may have changed the proposed one). */
-  name: z.string().max(80).optional(),
-  /** The workspace's web origin (`OCW_PUBLIC_WEB_URL`), for the Settings › Devices link. */
-  webUrl: z.url().optional(),
-  /** The organization the device now belongs to. */
-  organizationName: z.string().max(200).optional(),
-  /** The member who owns the device (who created the code or approved the pairing). */
-  ownerName: z.string().max(200).optional(),
-});
+/** The owner still has to review this key. Completion returns the bound ID through the shared grant API. */
+export const EnrollDeviceResponse = DeviceGrantStartResponse;
 export type EnrollDeviceResponse = z.infer<typeof EnrollDeviceResponse>;
 
 /** A repository registered by a device. No absolute path ever (AGENTS principle 7). */
 export const Project = z.object({
+  kind: z.enum(["folder", "scratch"]).optional(),
+  expiresAt: IsoDateTime.nullable().optional(),
   id: Id,
   deviceId: Id,
   deviceName: z.string(),
@@ -218,5 +255,15 @@ export const Project = z.object({
 });
 export type Project = z.infer<typeof Project>;
 
-export const ProjectList = z.object({ projects: z.array(Project) });
+export const SCRATCH_LIMITS = { perPerson: 5, perDevice: 200, defaultDays: 14, recapBytes: 8192 } as const;
+export const ScratchBlock = z.object({
+  devices: z.array(
+    z.object({ id: Id, name: z.string(), online: z.boolean(), supported: z.boolean(), full: z.boolean() }),
+  ),
+  days: z.number().int().min(1).max(90),
+  live: z.number().int().min(0),
+  cap: z.number().int().positive(),
+});
+export type ScratchBlock = z.infer<typeof ScratchBlock>;
+export const ProjectList = z.object({ projects: z.array(Project), scratch: ScratchBlock.optional() });
 export type ProjectList = z.infer<typeof ProjectList>;

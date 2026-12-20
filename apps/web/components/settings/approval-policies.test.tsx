@@ -3,16 +3,25 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { McpToolsList } from "@/components/mcp/mcp-tools-list";
-import { approvalPolicyKeys, effectiveRowMode } from "@/lib/approval-policy-queries";
+import { approvalPolicyKeys, effectiveRowMode, normalizeDraft } from "@/lib/approval-policy-queries";
 import { historyAction } from "./policy-history-sheet";
-import { type Person, PolicyRuleFields } from "./policy-rule-dialog";
-import { ModeChip, ToolPolicyRow } from "./tool-policy-group";
+import { type Person, PolicyRuleFields, reviewPolicyVersion } from "./policy-rule-dialog";
+import { groupMeta, ModeChip, ToolPolicyRow } from "./tool-policy-group";
 
 /**
  * Settings › Approval policies (07.5-09, APPROVE-01, P-04, UI-SPEC Surface 4): which rule carries a row's mode, the
  * inherited strictness a unit cannot relax, the mode chips, the rule dialog's states and the "Needs approval" chip in
  * Settings › MCP servers. Pure rendering of the API's page (static markup in node); the API decides every write.
  */
+
+it("describes the Mini apps group without referring to keychain or connector authority", () => {
+  expect(
+    groupMeta({
+      source: { kind: "mini_app", name: "Mini apps", id: null, safeName: null },
+      tools: [{ name: "ocw_app_change", sideEffecting: true }],
+    }),
+  ).toBe("Mini apps · 1 tool");
+});
 
 const SAFE = "m1a2b3c4d";
 const ECHO = `${SAFE}__echo`;
@@ -63,6 +72,19 @@ function page(over: Partial<ToolApprovalPolicyPage> = {}): ToolApprovalPolicyPag
 
 const salesPage = (over: Partial<ToolApprovalPolicyPage> = {}) =>
   page({ scope: { unitId: SALES, label: "Sales" }, ...over });
+
+describe("saving approval durations", () => {
+  it("explicitly clears stale repeat permissions after a change of decider and back", () => {
+    const assigned = normalizeDraft({
+      mode: "always",
+      approverKind: "admins",
+      approverUserIds: [],
+      reusableScopes: ["always"],
+    });
+    expect(assigned.reusableScopes).toBeUndefined();
+    expect(normalizeDraft({ ...assigned, approverKind: "requester" }).reusableScopes).toEqual([]);
+  });
+});
 
 describe("effectiveRowMode", () => {
   it("a row without any rule never asks and has no source", () => {
@@ -145,6 +167,36 @@ describe("effectiveRowMode", () => {
   });
 });
 
+describe("reviewing conflicting policy edits", () => {
+  it("pins the displayed revision and keeps unsaved quorum edits separate from the current policy", () => {
+    const edits = {
+      mode: "always" as const,
+      approverKind: "admins" as const,
+      approverUserIds: [],
+      quorum: {
+        version: 1 as const,
+        groups: [{ seats: 2, selectors: [{ kind: "org_role" as const, role: "lead" as const }] }],
+      },
+    };
+    const current = rule({ approverKind: "requester", version: 9, reusableScopes: ["task"] });
+    const row = effectiveRowMode(page({ policies: [current] }), WRITE);
+    const reviewed = reviewPolicyVersion(row, false, edits);
+    expect(reviewed.existing).toEqual(current);
+    expect(reviewed.base).toEqual({
+      mode: "always",
+      approverKind: "requester",
+      approverUserIds: [],
+      reusableScopes: ["task"],
+    });
+    expect(reviewed.previous).toEqual(edits);
+    expect(reviewPolicyVersion(row, false, reviewed.base).previous).toBeNull();
+    const gone = reviewPolicyVersion(effectiveRowMode(page(), WRITE), false, edits);
+    expect(gone.existing).toBeNull();
+    expect(gone.base.mode).toBe("never");
+    expect(gone.previous).toEqual(edits);
+  });
+});
+
 describe("ToolPolicyRow and ModeChip", () => {
   it("an inherited Always row shows the chip, 'from Organization' and an aria-disabled Edit described by the reason", () => {
     const upper = { ...rule({ toolPattern: WRITE, mode: "always" }), scopeLabel: "Organization" };
@@ -165,6 +217,10 @@ describe("ToolPolicyRow and ModeChip", () => {
     expect(edit[0]).toContain('aria-disabled="true"');
     const describedBy = edit[0]?.match(/aria-describedby="([^"]+)"/)?.[1] ?? "";
     expect(describedBy).not.toBe("");
+    // The inherited explanation is the disabled edit control's accessible
+    // description. The still-available local action must be a separate control.
+    expect(html).toContain("A unit can only add approvals.</p>");
+    expect(html).toContain(">Require additional reviewers</button>");
     expect(html).toMatch(
       new RegExp(
         `id="${describedBy}"[^>]*>The organization already asks every time\\. A unit can only add approvals\\.`,
@@ -229,6 +285,24 @@ const inputOf = (html: string, id: string) =>
   html.match(new RegExp(`data-testid="${id}"[^>]*><input[^>]*>`))?.[0] ?? "";
 
 describe("PolicyRuleFields", () => {
+  it("keeps delegated changes one-use even when the requester would be selected", () => {
+    const form = fields({
+      delegated: true,
+      draft: { mode: "always", approverKind: "requester", approverUserIds: [] },
+    });
+    expect(form).toContain("The requester must approve each change");
+    expect(form).not.toContain("Allow longer approvals");
+    expect(form).not.toContain("policy-mode-when_tainted");
+  });
+  it("shows duration opt-ins only for a rule requiring the asker's explicit approval", () => {
+    const first = { mode: "always" as const, approverKind: "requester" as const, approverUserIds: [] };
+    expect(fields({ draft: first })).toContain("Allow longer approvals");
+    expect(fields({ draft: { ...first, reusableScopes: ["hour"] } })).toMatch(
+      /data-testid="policy-duration-hour"[^>]*checked|checked[^>]*data-testid="policy-duration-hour"/,
+    );
+    expect(fields({ draft: { ...first, approverKind: "admins" } })).not.toContain("Allow longer approvals");
+    expect(fields({ draft: { ...first, mode: "when_tainted" } })).not.toContain("Allow longer approvals");
+  });
   it("Never ask disables Who approves with the reason", () => {
     const html = fields();
     expect(tagOf(html, "policy-approvers")).toContain("disabled");

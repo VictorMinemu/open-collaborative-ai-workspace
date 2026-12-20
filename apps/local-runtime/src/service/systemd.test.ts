@@ -81,6 +81,25 @@ describe("renderSystemdUnit, user scope (07.12, D-04, PD-11)", () => {
     path: "/usr/local/bin:/usr/bin:/bin",
   });
 
+  it("refuses credentials assembled from untrusted unit inputs", () => {
+    const input = {
+      scope: "user" as const,
+      nodePath: "/usr/bin/node",
+      bundlePath: "/srv/runtime/current/ocw-runtime.mjs",
+      workingDirectory: "/srv/runtime",
+      path: "/usr/bin",
+    };
+    const credential = {
+      reference: "untrusted\nEnvironment=VALUE",
+      manager: "systemd-user" as const,
+      uid: 1501,
+      account: "runtime",
+      kind: "systemd-encrypted" as const,
+    };
+    expect(() =>
+      renderSystemdUnit({ ...input, signer: { credential, account: "runtime", uid: 1501 } }),
+    ).toThrow("Protected device key unavailable");
+  });
   it("equals the snapshot", () => {
     expect(unit).toBe(USER_UNIT);
   });

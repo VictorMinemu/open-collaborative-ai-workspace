@@ -188,7 +188,9 @@ export async function main(argv, deps = {}) {
   fromFile(
     run,
     "pg_restore",
-    asMigrator("pg_restore", ["--exit-on-error", "--single-transaction"]),
+    // Bootstrap owns pgvector. Even older archives can contain COMMENT ON EXTENSION vector,
+    // which the migrator cannot replay. Keep ownership, grants and data checks intact.
+    asMigrator("pg_restore", ["--exit-on-error", "--single-transaction", "--no-comments"]),
     path.join(dir, DB_DUMP),
     { env: pgEnv },
   );

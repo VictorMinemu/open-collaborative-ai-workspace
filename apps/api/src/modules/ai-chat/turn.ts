@@ -20,9 +20,9 @@ import {
   type Tx,
 } from "@ocw/db";
 import { type ModelMessage, type StopCondition, stepCountIs, type ToolSet } from "ai";
-import { and, asc, desc, eq, inArray, isNull, lt } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { ObjectStorage } from "../artifact";
-import { aiAccessSql } from "../chat";
+import { aiAccessSql, isWorkCardNotice } from "../chat";
 import { loadAiChatPolicy, type ResolvedModel } from "../model-gateway";
 import { orgResource, type PermissionService } from "../organization";
 import { scopedSources, type WebAccess, type WebSearchScope } from "../web-research";
@@ -320,8 +320,15 @@ async function participantsOf(
     .from(conversationMembers)
     .where(eq(conversationMembers.conversationId, conversationId));
   const othersWrote = rows.some((r) => r.authorId !== null && r.authorId !== ownerUserId);
+  // A transfer destination never becomes a personal chat, even if all grants have since been withdrawn.
+  const transferred =
+    (await tx.execute(sql`select app.transfer_untrusted(${conversationId}) as transferred`)).rows[0]
+      ?.transferred === true;
   const multiplayer =
-    grant !== undefined || members.some((m) => !(m.kind === "user" && m.id === ownerUserId)) || othersWrote;
+    transferred ||
+    grant !== undefined ||
+    members.some((m) => !(m.kind === "user" && m.id === ownerUserId)) ||
+    othersWrote;
   const names = new Map<string, string>();
   const agentsById = new Map<string, AgentInfo>();
   if (!multiplayer) return { participants: undefined, names, agentsById };
@@ -403,7 +410,7 @@ async function participantsOf(
 
   const humanMembers = members.filter((m) => m.kind === "user").length;
   // D-06 (06-12): a persona reads the whole chat, so an agent member counts as sharing (no personal instructions).
-  const shared = grant !== undefined || humanMembers > 1 || memberAgentIds.length > 0;
+  const shared = transferred || grant !== undefined || humanMembers > 1 || memberAgentIds.length > 0;
   return {
     participants: { roster, respondingTo, shared },
     names,
@@ -422,12 +429,13 @@ export async function loadTurn(
     .where(eq(messages.id, generation.assistantMessageId))
     .limit(1);
   if (!assistant) throw new Error("assistant message missing");
-  const rows = await tx
+  const history = await tx
     .select({
       id: messages.id,
       authorKind: messages.authorKind,
       authorId: messages.authorId,
       createdAt: messages.createdAt,
+      transferred: sql<boolean>`app.transfer_untrusted(${messages.conversationId},${messages.id})`,
       body: messages.body,
       status: messages.status,
       deletedAt: messages.deletedAt,
@@ -443,6 +451,9 @@ export async function loadTurn(
     )
     .orderBy(asc(messages.seq));
 
+  // Multiplayer carries recent access notices in the model context. Work
+  // notices belong only to history. Keep human messages with the same text.
+  const rows = history.filter((row) => !isWorkCardNotice(row));
   const assistantIds = rows.filter((r) => r.authorKind === "agent").map((r) => r.id);
   const statuses = new Map<string, AiGenerationStatus>();
   if (assistantIds.length) {
@@ -472,6 +483,7 @@ export async function loadTurn(
       status: r.status,
       generationStatus: model ? (statuses.get(r.id) ?? null) : null,
       deleted: r.deletedAt !== null,
+      ...(r.transferred ? { outsideContent: true } : {}),
     };
     if (r.authorKind === "system") return { ...base, kind: "notice" };
     // Read by the multiplayer format only (P-06): the solo prompt ignores author and time.

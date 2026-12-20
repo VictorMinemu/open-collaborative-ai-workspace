@@ -32,6 +32,8 @@ const ALLOWED_DIFFERENCES = {
   // 07.13.1.1.5 (D-10): Settings › Dictation offers no Self-hosted Whisper in e2e.
   OCW_WHISPER_URL: "the runner never inherits the demo's whisper profile; CI's fresh .env has none",
   OCW_WHISPER_MODEL: "as OCW_WHISPER_URL",
+  OCW_INCOGNITO_REVIEWS:
+    "the local runner clears operator reviews and the fresh test workspace starts without reviews",
   OCW_S3_PORT:
     "CI uses its compose Garage (keys and port NN04 from `pnpm setup:env --ports NN`); the runner its own on :4292",
   OCW_S3_ENDPOINT: "as OCW_S3_PORT",
@@ -86,16 +88,42 @@ function defaultMode(script) {
   return script.slice(0, start) + (next === -1 ? "" : script.slice(next));
 }
 
+/** The default stack and the sandbox proof opt out of the private fixture modes.
+ * Match their complete top-level guards. Keep any else branch, and never exclude
+ * a variable by name, so moving an export into the default setup fails parity. */
+function withoutOptInFixtures(script) {
+  const common = [];
+  let privateBranch = false;
+  for (const raw of script.split("\n")) {
+    if (privateBranch) {
+      if (raw === "fi" || raw === "else") privateBranch = false;
+      continue;
+    }
+    if (
+      raw === 'if [ "$background_proof" -eq 1 ]; then' ||
+      raw === 'if [ "$messaging" = 1 ]; then' ||
+      (raw.startsWith('if [[ "${OCW_CHMU_') && raw.endsWith(" ]]; then"))
+    ) {
+      privateBranch = true;
+      continue;
+    }
+    common.push(raw);
+  }
+  assert.equal(privateBranch, false, "unterminated fixture branch");
+  return common.join("\n");
+}
+
 /**
  * Every `OCW_*` the runner exports in its default mode, with its value (later exports win, as in bash). `consts`
  * overrides the script's constants (a CI stack's fake port).
  */
 function runnerExports(script, { sandbox = false, consts = {} } = {}) {
-  const vars = { ...constants(script), ...consts };
+  const ordinary = withoutOptInFixtures(script);
+  const vars = { ...constants(ordinary), ...consts };
   // Mirror the one arithmetic expression in the runner. The Bash test below checks the real calculation.
   vars.TEI_PORT ??= String(Number(vars.FAKE_PORT) + 5);
   const out = {};
-  for (const raw of (sandbox ? script : defaultMode(script)).split("\n")) {
+  for (const raw of (sandbox ? ordinary : defaultMode(ordinary)).split("\n")) {
     const line = raw.trim();
     if (!line.startsWith("export ")) continue;
     const re = /([A-Z_][A-Z0-9_]*)=("(?:[^"\\]|\\.)*"|'[^']*'|[^\s]*)/gu;
@@ -180,6 +208,63 @@ function parityProblems(script, yaml, allowed = ALLOWED_DIFFERENCES) {
 // ---------------------------------------------------------------- tests
 
 describe("e2e env parity: scripts/e2e-isolated.sh (default mode) ↔ .woodpecker/e2e.yaml", () => {
+  it("keeps opt-in fixture exports out of both shared stacks and still catches a leaked export", () => {
+    for (const sandbox of [true, false]) {
+      const vars = runnerExports(RUNNER, { sandbox });
+      for (const name of [
+        "OCW_MESSAGING_TEST_URL",
+        "OCW_JOBS_WORKER",
+        "OCW_E2E_MESSAGING_RUN",
+        "OCW_MOCK_MODEL_BASE_URL",
+        "OCW_BUNDLED_PLUGINS",
+        "OCW_APP_VIEWER_ORIGIN",
+      ])
+        assert.equal(vars[name], undefined, name);
+      assert.equal(vars.OCW_INCOGNITO_REVIEWS, "");
+      assert.equal(vars.OCW_WHISPER_URL, "");
+    }
+    assert.match(
+      parityProblems(`${RUNNER}\nexport OCW_MESSAGING_TEST_URL=http://unexpected\n`, CI).join("\n"),
+      /OCW_MESSAGING_TEST_URL is exported/u,
+    );
+  });
+
+  it("selects protected chat fixtures from the arguments left after the runner parses flags", () => {
+    const slice = RUNNER.slice(
+      RUNNER.indexOf("keep_db=0;"),
+      RUNNER.indexOf("# ---------------------------------------------------------------- lock"),
+    );
+    const setup = RUNNER.slice(
+      RUNNER.indexOf('export OCW_INCOGNITO_REVIEWS=""'),
+      RUNNER.indexOf("# The AI chat specs send"),
+    );
+    const script = [
+      slice,
+      "API_PORT=5290",
+      "TEI_PORT=5296",
+      "FAKE_MODEL_CAPTURE_DIR=fake",
+      setup,
+      `echo "\${OCW_APP_VIEWER_ORIGIN:-none} \${OCW_WHISPER_URL:-none} \${FAKE_MODEL_CAPTURE_DIR:-none}"`,
+    ].join("\n");
+    for (const [spec, expected] of [
+      ["chmu-agent-entries", "http://viewer.localhost:5290 none fake"],
+      ["chmu-private", "none http://127.0.0.1:5296 none"],
+      ["chmu-operator", "none none none"],
+      ["agent-chats", "none none fake"],
+    ]) {
+      const result = spawnSync(
+        "bash",
+        ["-euc", script, "preflight", "--rebuild-web", `e2e/tests/${spec}.spec.ts`],
+        {
+          env: { PATH: process.env.PATH, OCW_E2E_ENV_FILE: "package.json" },
+          encoding: "utf8",
+        },
+      );
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout.trim(), expected);
+    }
+  });
+
   it("parses the runner's exports with their values", () => {
     const r = runnerExports(RUNNER);
     assert.equal(r.OCW_MODEL_PROVIDER, "mock");
@@ -499,7 +584,7 @@ describe("07.28 web fixtures and TEI", () => {
         check < RUNNER.indexOf("DROP DATABASE IF EXISTS") &&
         check < RUNNER.indexOf("src/migrate-cli.ts"),
     );
-    assert.match(RUNNER, /up -d --wait --no-recreate postgres redis/u);
+    // Exercise the real Compose argument list with the stopped-service stub below.
     // Run only the variable setup and preflight with a shell stub. No locks, cleanup traps or lifecycle commands.
     const section = (from, to) => {
       const start = RUNNER.indexOf(from);
@@ -509,14 +594,18 @@ describe("07.28 web fixtures and TEI", () => {
     };
     const preflight = [
       section("E2E_DB=ocw_e2e", "# ---------------------------------------------------------------- lock"),
+      "private_keys=0",
       section("project_compose()", "storage_started=0"),
       `docker() {
         [[ "$1" = compose && "$2" = --env-file && "$3" = "$PWD/env file" ]] || exit 10
         [[ "$COMPOSE_PROJECT_NAME" = selected && "$STORAGE_PROJECT" = selected-e2e-storage ]] || exit 11
         [[ "$DATABASE_URL" = postgres://localhost:5202/ocw_e2e && "$REDIS_URL" = redis://localhost:5203/9 ]] || exit 12
         case "$4" in
-          ps) echo running ;;
-          exec) echo "$OCW_EMBEDDINGS_URL $OCW_RERANKER_URL" >&2 ;;
+          ps) : ;;
+          up) [[ "$*" = "compose --env-file $PWD/env file up -d --wait --no-recreate postgres redis" ]] || exit 14
+              started=yes ;;
+          exec) [[ "$started" = yes ]] || exit 15
+                echo "$OCW_EMBEDDINGS_URL $OCW_RERANKER_URL" >&2 ;;
           *) exit 13 ;;
         esac
       }`,

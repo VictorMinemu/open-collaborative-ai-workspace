@@ -64,7 +64,7 @@ export function createWorkBrowserModule(
   const deviceHandler: DeviceBrowserHandler = {
     onBrowserEvent: onBrowserEvent(core),
     // MD-01: the device's pages reconciled with what its hello says it holds.
-    onHello: onDeviceHello(core, deps.hub),
+    onHello: onDeviceHello(core),
     // 07.13-17 (D-24, D-32, PD-16, P7): decided by the API, answered on the requesting socket only.
     onSignInLoad: onSignInLoad(core, perms, (organizationId, sessionId, userId) =>
       live?.onSignInLoaded(organizationId, sessionId, userId),
@@ -77,7 +77,7 @@ export function createWorkBrowserModule(
       const frame = decodeWorkBrowserFrame(bytes);
       if (!frame) return;
       if (!(await sessionDevice(device, frame.sessionId))) return;
-      hubNow.onFrame(device.organizationId, frame);
+      await hubNow.onFrame(device, frame);
     },
     // 07.13-18 (D-20): the masking hint goes to the lease holder's socket only; a frame naming a session that does not
     // run on the sending device, or a lease that is not the page's current one, reaches nobody.
@@ -85,7 +85,7 @@ export function createWorkBrowserModule(
       const hubNow = live;
       if (!hubNow) return;
       if (!(await sessionDevice(device, frame.sessionId))) return;
-      await hubNow.onFocus(device.organizationId, frame);
+      await hubNow.onFocus(device, frame);
     },
   };
   return {

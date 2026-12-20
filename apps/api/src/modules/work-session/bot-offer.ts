@@ -7,7 +7,7 @@ import {
   type TurnWorkZone,
 } from "@ocw/contracts";
 import { botWorkSessions, projects, type Tx, workSessions } from "@ocw/db";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { orgResource, type PermissionService } from "../organization";
 import { loadBotProfile, profileStatus } from "./bot-profile";
 import { loadControlsContext } from "./context";
@@ -94,7 +94,13 @@ export async function workZoneOfferFor(
       : await tx
           .select({ id: projects.id, name: projects.name })
           .from(projects)
-          .where(inArray(projects.id, status.projectIds))
+          .where(
+            and(
+              eq(projects.kind, "folder"),
+              isNull(projects.folderPreparationId),
+              inArray(projects.id, status.projectIds),
+            ),
+          )
           .orderBy(asc(projects.name), asc(projects.id));
   const shown = listed.slice(0, BOT_WORK_ZONE_LIMITS.turnProjects);
 
@@ -102,7 +108,7 @@ export async function workZoneOfferFor(
     .select({ id: workSessions.id, status: workSessions.status, projectName: projects.name })
     .from(botWorkSessions)
     .innerJoin(workSessions, eq(workSessions.id, botWorkSessions.workSessionId))
-    .innerJoin(projects, eq(projects.id, workSessions.projectId))
+    .innerJoin(projects, and(isNull(projects.folderPreparationId), eq(projects.id, workSessions.projectId)))
     .where(
       and(
         eq(botWorkSessions.agentId, p.agentId),

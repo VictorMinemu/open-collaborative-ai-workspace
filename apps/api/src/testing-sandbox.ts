@@ -10,7 +10,7 @@ import {
 } from "../../../infra/fake-model/fake-sandboxd.mjs";
 import type { BrowserBudgets, SandboxBudgets } from "./modules/agent-channel";
 import { type PassResult, pushPolicy } from "./modules/sandbox";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "./testing";
+import { finishFixtureTurns, startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "./testing";
 
 /**
  * Shared fixture of the bot sandbox integration tests (07.8-05; later 10, 11, 14, 18): the full API on real PostgreSQL
@@ -262,6 +262,7 @@ async function prepare(
     agentId = scout.id,
     opts: TurnOpts = {},
   ): Promise<Json> => {
+    await finishFixtureTurns(stack, su, conversationId, agentId);
     const msg = await ok(
       who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
         body: opts.body ?? `please run it ${randomUUID().slice(0, 6)}`,

@@ -1,0 +1,46 @@
+# Append the viewer block and shared snippet to the bundled Caddyfile.
+# Replace the host placeholders with dedicated DNS names on separate sites.
+# Append the second site only when public sharing has been explicitly enabled.
+# Keep workspace cookies host-only. Caddy replaces untrusted X-Forwarded-*.
+(mini-app-upstream) {
+	reverse_proxy api:4000 {
+		header_up -Forwarded
+		header_down -Set-Cookie
+		header_down -Location
+	}
+}
+
+{$OCW_APP_VIEWER_HOST} {
+	import tls-{$OCW_PROXY_TLS:auto}
+	@viewer {
+		method GET
+		path /api/v1/mini-apps/viewer/abi-1
+	}
+	handle @viewer {
+		import mini-app-upstream
+	}
+	handle {
+		respond 404
+	}
+}
+
+{$OCW_APP_PUBLIC_HOST} {
+	import tls-{$OCW_PROXY_TLS:auto}
+	@shell {
+		method GET
+		path /p
+	}
+	@action {
+		method POST
+		path /p/action
+	}
+	handle @shell {
+		import mini-app-upstream
+	}
+	handle @action {
+		import mini-app-upstream
+	}
+	handle {
+		respond 404
+	}
+}

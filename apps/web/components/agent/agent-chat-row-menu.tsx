@@ -5,8 +5,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Ellipsis } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type RefObject, useRef, useState } from "react";
+import { TransferDialog } from "@/components/sharing/transfer-dialog";
 import { buttonVariants } from "@/components/ui/button";
 import { useIsDesktop } from "@/hooks/use-media-query";
+import type { TransferMode } from "@/lib/transfer-queries";
 import { cn } from "@/lib/utils";
 import {
   AgentChatMenu,
@@ -25,7 +27,7 @@ import { agentChatPath, chatTitle } from "./model";
 export const AGENT_ROW_MENU_BUTTON_CLASS = cn(
   buttonVariants({ variant: "ghost", size: "icon-xs" }),
   "mr-1 shrink-0 text-muted-foreground data-popup-open:bg-accent max-lg:size-11",
-  "lg:opacity-0 lg:group-focus-within/row:opacity-100 lg:group-hover/row:opacity-100 lg:data-popup-open:opacity-100",
+  "lg:opacity-0 lg:group-focus-within/row:opacity-100 lg:group-hover/row:opacity-100 lg:data-popup-open:opacity-100 pointer-coarse:opacity-100 motion-reduce:transition-none",
 );
 
 /**
@@ -62,12 +64,14 @@ export function AgentChatRowMenu({
   const qc = useQueryClient();
   const router = useRouter();
   const desktop = useIsDesktop();
+  const [transfer, setTransfer] = useState<TransferMode | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
   // Where archiving the open chat took the person (Undo returns only from there).
   const archivedTo = useRef<string | null>(null);
 
   const { items, actions } = useAgentChatMenuItems(chat, {
+    onTransfer: chat.canTransfer ? (mode) => requestAnimationFrame(() => setTransfer(mode)) : undefined,
     onRename,
     // After the menu closed and returned focus to this button, so the picker keeps focus.
     onEmoji: () => requestAnimationFrame(() => setPickerOpen(true)),
@@ -91,6 +95,14 @@ export function AgentChatRowMenu({
 
   return (
     <>
+      {transfer && chat.canTransfer ? (
+        <TransferDialog
+          key={chat.id}
+          mode={transfer}
+          source={{ kind: "conversation", conversationId: chat.id }}
+          onClose={() => setTransfer(null)}
+        />
+      ) : null}
       <AgentChatMenu
         chat={chat}
         items={items}
@@ -98,6 +110,7 @@ export function AgentChatRowMenu({
         onOpenChange={onOpenChange}
         prefix="agent-row"
         testId="agent-chat-row-menu"
+        sheetReturnFocus={buttonRef}
         trigger={
           <button
             ref={buttonRef}

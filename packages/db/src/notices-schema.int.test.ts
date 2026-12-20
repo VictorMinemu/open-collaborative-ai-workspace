@@ -946,7 +946,7 @@ async function insertNotice(
   return res.rows as Array<{ id: string; silent: boolean }>;
 }
 
-/** A notice of `kind` with no agent and no link, from the kind's own source (contracts). */
+/** Use the contract source and the minimum required provenance for each kind. */
 const bareNotice = (kind: NoticeKind): Partial<NoticeArgs> => ({
   kind,
   source: CONTRACT_NOTICE_KINDS[kind].source,
@@ -954,6 +954,16 @@ const bareNotice = (kind: NoticeKind): Partial<NoticeArgs> => ({
   body: null,
   linkKind: null,
   linkConversation: null,
+  ...(kind === "work_session.follow"
+    ? {
+        title: "A session you follow has an update",
+        linkKind: "work_session",
+        linkRef: randomUUID(),
+        refType: "work_session_event",
+        refId: TURN,
+        dedupe: `work_session.follow:mention:${TURN}:${randomUUID()}`,
+      }
+    : {}),
 });
 
 /** The quoted literals of a CHECK constraint's definition, sorted (`notices_kind_check` → its kinds). */

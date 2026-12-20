@@ -1,5 +1,13 @@
-import { ApiError } from "@ocw/contracts";
+import {
+  ApiError,
+  INSTALLED_WORKSPACE_ORIGIN,
+  WorkspaceAuthRequest,
+  WorkspaceRequest,
+  type WorkspaceViewer,
+  workspaceOperation,
+} from "@ocw/contracts";
 import { getRuntimeConfig } from "./config";
+import { trackWorkWrite, workDenialMessage } from "./work-session-rights";
 
 /** Anything with a Zod-style `parse` (every schema exported by @ocw/contracts). */
 export interface Schema<T> {
@@ -77,10 +85,79 @@ interface RawRequestOptions<T> {
   signal?: AbortSignal;
 }
 
+/** Installed requests fail locally when the operation or its input is unavailable. */
+function invalidWorkspaceRequest() {
+  return new ApiRequestError(
+    400,
+    "invalid_workspace_request",
+    "The desktop app couldn't prepare this request.",
+  );
+}
+
+/** Keep the client query default for transport failures. Retrying the same rejected input cannot help. */
+export function retryInstalledQuery(failureCount: number, error: unknown): boolean {
+  if (
+    isApiError(error) &&
+    (error.code === "unsupported_workspace_operation" || error.code === "invalid_workspace_request")
+  )
+    return false;
+  return failureCount < 3;
+}
+
+function prepareWorkspaceRequest(
+  method: string,
+  path: string,
+  outgoing: Outgoing,
+  viewer: WorkspaceViewer | undefined,
+): WorkspaceRequest {
+  const op = workspaceOperation(method, path);
+  if (
+    (outgoing.body !== undefined && typeof outgoing.body !== "string") ||
+    (!op &&
+      !WorkspaceAuthRequest.options.some(
+        ({ shape }) => shape.method.value === method && shape.path.value === path,
+      ))
+  )
+    throw new ApiRequestError(
+      405,
+      "unsupported_workspace_operation",
+      "This action isn't available in the desktop app.",
+    );
+  try {
+    return WorkspaceRequest.parse({
+      method,
+      path,
+      ...(op?.scope === "member" ? { viewer } : {}),
+      ...(outgoing.body === undefined
+        ? {}
+        : { contentType: outgoing.contentType, body: JSON.parse(outgoing.body) }),
+    });
+  } catch {
+    throw invalidWorkspaceRequest();
+  }
+}
+
+async function transport<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    throw new ApiRequestError(0, "network_error", "Can't reach the server");
+  }
+}
+
 async function request<T>(method: string, path: string, opts: RequestOptions<T> = {}): Promise<T> {
-  const outgoing: Outgoing =
-    opts.body !== undefined ? { body: JSON.stringify(opts.body), contentType: "application/json" } : {};
-  return send(method, path, outgoing, opts.schema, opts.signal);
+  let outgoing: Outgoing = {};
+  if (opts.body !== undefined) {
+    try {
+      outgoing = { body: JSON.stringify(opts.body), contentType: "application/json" };
+    } catch (err) {
+      if (getRuntimeConfig().workspace) throw invalidWorkspaceRequest();
+      throw err;
+    }
+  }
+  const result = send(method, path, outgoing, opts.schema, opts.signal);
+  return method === "GET" ? result : trackWorkWrite(path, result);
 }
 
 /** One call: the same errors and parsing for JSON bodies and raw ones (`api.postRaw`). */
@@ -91,19 +168,33 @@ async function send<T>(
   schema: Schema<T> | undefined,
   signal: AbortSignal | undefined,
 ): Promise<T> {
-  const { apiUrl } = getRuntimeConfig();
+  const { apiUrl, workspace } = getRuntimeConfig();
   let res: Response;
-  try {
-    res = await fetch(`${apiUrl}${path}`, {
-      method,
-      credentials: "include",
-      headers: outgoing.contentType !== undefined ? { "content-type": outgoing.contentType } : undefined,
-      body: outgoing.body,
-      signal,
-    });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError") throw err;
-    throw new ApiRequestError(0, "network_error", "Can't reach the server");
+  if (workspace) {
+    signal?.throwIfAborted();
+    if (apiUrl !== INSTALLED_WORKSPACE_ORIGIN) throw invalidWorkspaceRequest();
+    const input = prepareWorkspaceRequest(method, path, outgoing, workspace.viewer);
+    const reply = await transport(() => workspace.request(input));
+    signal?.throwIfAborted();
+    res = Response.json(reply.data, { status: reply.status });
+  } else {
+    res = await transport(() =>
+      fetch(`${apiUrl}${path}`, {
+        method,
+        credentials: "include",
+        ...(path.startsWith("/api/v1/messaging/") ||
+        path.startsWith("/api/v1/me/meetings/") ||
+        path === "/api/v1/devices/enrollments" ||
+        path === "/api/v1/devices/enroll" ||
+        path === "/api/v1/devices/pairings" ||
+        path.startsWith("/api/v1/devices/pairings/")
+          ? { cache: "no-store" as const, redirect: "error" as const, referrerPolicy: "no-referrer" as const }
+          : {}),
+        headers: outgoing.contentType !== undefined ? { "content-type": outgoing.contentType } : undefined,
+        body: outgoing.body,
+        signal,
+      }),
+    );
   }
 
   const text = await res.text();
@@ -121,7 +212,11 @@ async function send<T>(
     const parsed = ApiError.safeParse(json);
     if (parsed.success) {
       const { code, message, details } = parsed.data.error;
-      throw new ApiRequestError(res.status, code, message, details);
+      const refusal =
+        res.status === 403 && method !== "GET"
+          ? workDenialMessage(path, (json as { error: { denialId?: unknown } }).error.denialId)
+          : undefined;
+      throw new ApiRequestError(res.status, code, refusal ?? message, details);
     }
     // better-auth style `{ message, code }` bodies.
     const loose = json as { message?: unknown; code?: unknown } | null;

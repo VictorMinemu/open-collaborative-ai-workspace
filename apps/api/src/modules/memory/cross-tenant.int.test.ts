@@ -222,6 +222,22 @@ const CASES: Case[] = [
       }),
   },
   {
+    route: "GET /api/v1/memory/scopes/:scopeId/index",
+    name: "listing the folder index of Sam's private memory",
+    status: 404,
+    call: () => eve.request("GET", `/api/v1/memory/scopes/${a.privateScope}/index`),
+  },
+  {
+    route: "POST /api/v1/memory/files/:fileId/organize",
+    name: "previewing an organization change to a Ventas memory file",
+    status: 404,
+    call: async () =>
+      eve.request("POST", `/api/v1/memory/files/${a.ventasFile}/organize`, {
+        action: "preview",
+        expectedVersion: await version(a.ventasFile),
+      }),
+  },
+  {
     route: "GET /api/v1/memory/search",
     name: "searching inside a Ventas scope id",
     status: 404,
@@ -263,6 +279,17 @@ const CASES: Case[] = [
     status: 404,
     code: "approval_not_found",
     call: () => eve.request("GET", `/api/v1/approvals/${a.approvalId}`),
+  },
+  {
+    route: "POST /api/v1/approvals/:id/feedback",
+    name: "reporting feedback on a Ventas approval with its real hash",
+    status: 404,
+    code: "approval_not_found",
+    call: () =>
+      eve.request("POST", `/api/v1/approvals/${a.approvalId}/feedback`, {
+        actionHash: a.actionHash,
+        kind: "edited",
+      }),
   },
   {
     route: "POST /api/v1/approvals/:id/decision",

@@ -14,6 +14,7 @@ import {
   bodyChunks,
   encodeExcludesModelProxy,
   MODEL_PROXY_PATH,
+  modelProxyAnonymousVerdict,
   modelProxyNotFoundVerdict,
   modelProxyRouteVerdict,
   putRuntimeFileBody,
@@ -233,6 +234,30 @@ describe("modelProxyRouteVerdict", () => {
       "",
     ]) {
       assert.deepEqual(modelProxyRouteVerdict({ ...PROXY_401, body }), { ok: false, reason: "not_proxy" });
+    }
+  });
+});
+
+describe("modelProxyAnonymousVerdict", () => {
+  const response = {
+    status: 401,
+    headers: { "cache-control": "no-store" },
+    body: { error: { code: "invalid_api_key", type: "invalid_request_error", message: "Sign in required" } },
+  };
+  it("requires the uncompressed OpenAI refusal before route dispatch", () => {
+    assert.deepEqual(modelProxyAnonymousVerdict(response), { ok: true, reason: "proxy_401" });
+    for (const changed of [
+      { status: 200 },
+      { status: 404, body: { error: { code: "not_found" } } },
+      { status: null },
+      { headers: { "cache-control": "no-store", "content-encoding": "gzip" } },
+      { headers: {} },
+      { headers: { "cache-control": "public" } },
+      { body: { error: { code: "invalid_api_key" } } },
+      { body: { error: { type: "authentication_error" } } },
+      { body: "<html>Not Found</html>" },
+    ]) {
+      assert.equal(modelProxyAnonymousVerdict({ ...response, ...changed }).ok, false);
     }
   });
 });

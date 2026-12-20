@@ -612,6 +612,70 @@ describe("guard: CODEOWNERS", () => {
       assert.match(failures.join("\n"), new RegExp(file.replaceAll(".", "\\.")));
   });
 
+  it("keeps memory review consent, attributable sources, billing and every decision behind ownership", () => {
+    const files = [
+      "apps/api/src/modules/memory-growth/worker.ts",
+      "apps/api/src/modules/memory-growth/guard.ts",
+      "apps/api/src/modules/memory-growth/claims.ts",
+      "apps/api/src/modules/memory-growth/settings.ts",
+      "apps/api/src/modules/chat/learning-origin.ts",
+      "apps/api/src/modules/work-session/growth-feedback.ts",
+      "apps/api/src/modules/memory/approval-kind.ts",
+      "apps/api/src/modules/memory/profile-kind.ts",
+      "apps/api/src/modules/skills/save-kind.ts",
+      "apps/api/src/modules/skills/publish-kind.ts",
+      "apps/api/src/modules/automation/approval-kind.ts",
+      "apps/api/src/modules/memory-growth/test-routes.ts",
+      "apps/api/src/lib/jobs.ts",
+      "apps/api/src/core.ts",
+      "apps/api/src/modules/ai-chat/usage.ts",
+      "apps/api/src/modules/model-gateway/index.ts",
+      "packages/db/drizzle/20261212185519_memory_growth/migration.sql",
+      "packages/contracts/src/learning-origin.ts",
+      "packages/contracts/src/learning.ts",
+      "packages/contracts/src/memory-growth.ts",
+    ];
+    const areas = REQUIRED_AREAS.filter((a) => a.area.startsWith("memory growth: "));
+    assert.deepEqual(areas.map((a) => a.file).sort(), files.toSorted());
+    const missing = lintCodeowners("", files, areas);
+    assert.equal(missing.length, files.length);
+    const covered = files.map((file) => `/${file} @VictorMinemu`).join("\n");
+    assert.deepEqual(lintCodeowners(covered, files, areas), []);
+    for (const file of files) {
+      const errors = lintCodeowners(`${covered}\n/${file}\n`, files, areas);
+      assert.ok(
+        errors.some((message) => message.includes(file) && message.includes("has no owner")),
+        file,
+      );
+    }
+  });
+
+  it("keeps mobile delivery and the protected acceptance checks under owner review", () => {
+    const files = [
+      "apps/mobile/package.manifest.json",
+      "packages/contracts/src/native-notices.ts",
+      "apps/api/src/modules/notice/installation-routes.ts",
+      "apps/api/src/modules/notice/native-delivery.ts",
+      "apps/api/src/modules/notice/native-push.ts",
+      "scripts/chmu-package-audit.mjs",
+      "scripts/chmu-evidence.mjs",
+      "scripts/chmu-privacy.mjs",
+      "scripts/chmu-agent-gate.mjs",
+      "e2e/support/chmu-reporter.ts",
+      "apps/desktop/e2e/chmu-agent.ts",
+    ];
+    const areas = REQUIRED_AREAS.filter((a) => a.area.startsWith("mobile: "));
+    assert.deepEqual(areas.map((a) => a.file).sort(), files.toSorted());
+    const owners = readFileSync(path.join(HERE, "../../.github/CODEOWNERS"), "utf8");
+    const missing = (text) => lintCodeowners(text, files, areas).filter((f) => f.startsWith("required area"));
+    assert.deepEqual(missing(owners), []);
+    for (const file of files) {
+      const failures = missing(`${owners}\n/${file}\n`);
+      assert.equal(failures.length, 1);
+      assert.ok(failures[0].includes(file));
+    }
+  });
+
   it("the shipped .github/CODEOWNERS passes against the repository", () => {
     const res = guard(["--only", "codeowners"]);
     assert.equal(res.status, 0, res.out);
@@ -626,5 +690,46 @@ describe("guard: the repository", () => {
       res.out,
       /exception: @anthropic-ai\/claude-agent-sdk \(owner-confirmed 2026-11-05 for the desktop app release, ADR-0034\)/,
     );
+  });
+});
+
+describe("guard: mini app isolation", () => {
+  it("permits bounded port messages and text rendering alongside the separate Files viewer", () => {
+    put(
+      "apps/api/src/modules/mini-apps/viewer-runtime.mjs",
+      `
+      el.textContent=label;
+      parent.postMessage(hello, origin, [port]);
+      port.postMessage(reply);
+    `,
+    );
+    put(
+      "apps/web/components/mini-apps/mini-app-frame.tsx",
+      `export const frame = <iframe sandbox="allow-scripts" src={viewer}/>;`,
+    );
+    put(
+      "apps/web/components/files/html-preview.tsx",
+      `export const frame = <iframe sandbox="allow-scripts" src={signedPreview}/>;`,
+    );
+    const result = semgrep();
+    assert.equal(result.status, 0, result.out);
+  });
+  it("refuses direct HTML sinks and wildcard frame messages in either renderer", () => {
+    put("apps/api/src/modules/mini-apps/viewer-runtime.mjs", "el.innerHTML = content;\n");
+    put(
+      "apps/web/components/mini-apps/mini-app-frame.tsx",
+      "window.parent.postMessage(data, '*', [port]);\n",
+    );
+    put("apps/web/lib/mini-app-channel.ts", "peer.postMessage(reply, { targetOrigin: '*' });\n");
+    const result = semgrep();
+    assert.notEqual(result.status, 0, result.out);
+    for (const name of [
+      "ocw.mini-app-render",
+      "ocw.mini-app-target",
+      "viewer-runtime.mjs",
+      "mini-app-frame.tsx",
+      "mini-app-channel.ts",
+    ])
+      assert.ok(result.out.includes(name), result.out);
   });
 });

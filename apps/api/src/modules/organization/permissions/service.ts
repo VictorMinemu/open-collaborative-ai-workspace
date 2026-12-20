@@ -1,4 +1,4 @@
-import { type AuthzDenial, type MyPermissions, Permission } from "@ocw/contracts";
+import { type AuthzDenial, WORK_SESSION_GRAINS as G, type MyPermissions, Permission } from "@ocw/contracts";
 import { orgMembers, type TenantCtx, type TenantDb, type Tx } from "@ocw/db";
 import { isNull } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
@@ -15,6 +15,7 @@ import {
   type ResourceFacts,
   type RuleFact,
   resolveEffectivePermissions,
+  reviewLaunchDownload,
 } from "./resolve";
 
 export type { PrincipalRef } from "./facts";
@@ -30,6 +31,8 @@ export interface DecideOptions {
 
 /** Decisions over preloaded people (`PermissionService.usersDecider`). */
 export interface UsersDecider {
+  /** Eligibility for launch review only. Never sufficient to issue a file link. */
+  reviewLaunchDownload(userId: string, resource: ResourceFacts): boolean;
   /**
    * The people (sorted user ids) among `candidates` who hold `permission`, each on their own `resourceFor(userId)`: what
    * `usersAllowed` returns for these candidates. Deactivated members, ids outside the tenant and ids the decider was not
@@ -84,6 +87,7 @@ export interface PermissionService {
     items: readonly T[],
     permission: Permission,
     toResource: (item: T) => ResourceFacts,
+    onBehalfOfResource?: (item: T) => ResourceFacts,
   ): Promise<T[]>;
   /**
    * The people (sorted user ids) who hold `permission`, each on their own `resourceFor(userId)` (relations differ per
@@ -186,25 +190,36 @@ export function principalTenant(req: FastifyRequest): TenantCtx {
 
 /** Stateless; create one per module (`createPermissionService(core)`). */
 export function createPermissionService(deps: PermissionDeps): PermissionService {
+  function representedUser(load: (ref: PrincipalRef) => Promise<PrincipalFacts>, ref: PrincipalRef) {
+    return ref.kind === "agent" && ref.onBehalfOfUserId
+      ? load({ kind: "user", userId: ref.onBehalfOfUserId })
+      : undefined;
+  }
+
   async function onBehalfOf(
     load: (ref: PrincipalRef) => Promise<PrincipalFacts>,
     ref: PrincipalRef,
     resource: ResourceFacts,
     onBehalfOfResource: ResourceFacts | undefined,
   ): Promise<OnBehalfOf | undefined> {
-    if (ref.kind !== "agent" || !ref.onBehalfOfUserId) return undefined;
-    const principal = await load({ kind: "user", userId: ref.onBehalfOfUserId });
-    return { principal, resource: onBehalfOfResource ?? resource };
+    const principal = await representedUser(load, ref);
+    return principal ? { principal, resource: onBehalfOfResource ?? resource } : undefined;
   }
 
-  /** Principal facts, rules and the on-behalf-of human for this request (memoised per request). */
-  async function requestFacts(req: FastifyRequest, tx: Tx, resource: ResourceFacts, opts: DecideOptions) {
+  /** Download redemption must see changes since preview, even in the same request. */
+  async function requestFacts(
+    req: FastifyRequest,
+    tx: Tx,
+    resource: ResourceFacts,
+    opts: DecideOptions,
+    fresh = false,
+  ) {
     markDecided(req);
     const ref = opts.as ?? principalOf(req);
-    const load = (r: PrincipalRef) => principalFacts(req, tx, r);
+    const load = (r: PrincipalRef) => (fresh ? loadPrincipalFacts(tx, r) : principalFacts(req, tx, r));
     // Sequential on purpose: every load shares the transaction's single connection.
     const p = await load(ref);
-    const rules = await requestRules(req, tx);
+    const rules = await (fresh ? loadRules(tx) : requestRules(req, tx));
     const obo = await onBehalfOf(load, ref, resource, opts.onBehalfOfResource);
     return { p, rules, obo };
   }
@@ -216,7 +231,7 @@ export function createPermissionService(deps: PermissionDeps): PermissionService
     resource: ResourceFacts,
     opts: DecideOptions,
   ) {
-    const { p, rules, obo } = await requestFacts(req, tx, resource, opts);
+    const { p, rules, obo } = await requestFacts(req, tx, resource, opts, permission === G.FILES_DOWNLOAD);
     return decideFacts(p, resource, rules, permission, obo);
   }
 
@@ -250,18 +265,22 @@ export function createPermissionService(deps: PermissionDeps): PermissionService
         markDecided(req);
         return [];
       }
-      const ref = principalOf(req);
-      const p = await principalFacts(req, tx, ref);
-      const rules = await requestRules(req, tx);
-      markDecided(req);
+      const { p, rules } = await requestFacts(req, tx, orgResource(), {}, permission === G.FILES_DOWNLOAD);
       return items.filter((item) => decideFacts(p, toResource(item), rules, permission).allowed);
     },
 
-    async filterFor(tx, principal, items, permission, toResource) {
+    async filterFor(tx, principal, items, permission, toResource, onBehalfOfResource) {
       if (items.length === 0) return [];
       const p = await loadPrincipalFacts(tx, principal);
       const rules = await loadRules(tx);
-      return items.filter((item) => decideFacts(p, toResource(item), rules, permission).allowed);
+      const human = await representedUser((ref) => loadPrincipalFacts(tx, ref), principal);
+      return items.filter((item) => {
+        const resource = toResource(item);
+        const obo = human
+          ? { principal: human, resource: onBehalfOfResource?.(item) ?? resource }
+          : undefined;
+        return decideFacts(p, resource, rules, permission, obo).allowed;
+      });
     },
 
     async usersAllowed(tx, { candidates, permission, resourceFor }) {
@@ -283,6 +302,10 @@ export function createPermissionService(deps: PermissionDeps): PermissionService
         userIds.length === 0 ? new Map() : await loadPrincipalFactsMany(tx, userIds);
       const rules: RuleFact[] = people.size === 0 ? [] : await loadRules(tx);
       return {
+        reviewLaunchDownload(userId, resource) {
+          const person = people.get(userId);
+          return !!person && !person.deactivated && reviewLaunchDownload(person, resource, rules);
+        },
         allowed(candidates, permission, resourceFor) {
           // Over the loaded people (ids as the database prints them), as `usersAllowed` always iterated.
           const wanted = new Set(candidates.map((id) => id.toLowerCase()));
@@ -297,7 +320,13 @@ export function createPermissionService(deps: PermissionDeps): PermissionService
     },
 
     async viewerCan(req, tx, resource, candidates) {
-      const { p, rules, obo } = await requestFacts(req, tx, resource, {});
+      const { p, rules, obo } = await requestFacts(
+        req,
+        tx,
+        resource,
+        {},
+        candidates.includes(G.FILES_DOWNLOAD),
+      );
       return candidates.filter((perm) => decideFacts(p, resource, rules, perm, obo).allowed);
     },
 
@@ -312,7 +341,14 @@ export function createPermissionService(deps: PermissionDeps): PermissionService
       if (decideFacts(p, userResource(ref.userId, ref.userId), rules, "account.manage").allowed) {
         held.add("account.manage");
       }
-      return { role: p.orgRole, permissions: Permission.options.filter((perm) => held.has(perm)) };
+      return {
+        role: p.orgRole,
+        permissions: Permission.options.filter((perm) => held.has(perm)),
+        ...(p.orgRole === "admin" && held.has("mcp.manage") ? { externalMcpAdmin: true as const } : {}),
+        ...(canControlDelegation(p, rules, ref.userId, "rule.manage")
+          ? { publicFileAdmin: true as const }
+          : {}),
+      };
     },
 
     requirePermission(permission) {
@@ -334,6 +370,7 @@ export async function recordAuthzDenial(
   deps: PermissionDeps,
   req: FastifyRequest,
   err: AuthzDeniedError,
+  work?: { sessionId: string; denialId: string; deviceId: string | null },
 ): Promise<void> {
   let ctx: TenantCtx;
   try {
@@ -356,11 +393,17 @@ export async function recordAuthzDenial(
     await deps.db.withTenant(ctx, (tx) =>
       deps.audit.record(tx, {
         action: "authz.denied",
-        resourceType: "route",
-        resourceId: req.routeOptions.url ?? req.url,
+        resourceType: work ? "work_session" : "route",
+        resourceId: work?.sessionId ?? req.routeOptions.url ?? req.url,
         result: "denied",
         ...actor,
+        ...(work && req.auth
+          ? { sessionId: work.sessionId, deviceId: work.deviceId, clientKind: req.auth.clientKind }
+          : {}),
         metadata: {
+          ...(work && req.auth
+            ? { authenticationSessionId: req.auth.sessionId, denialId: work.denialId }
+            : {}),
           permission: denial.permission,
           layer: denial.layer,
           reason: denial.reason,
@@ -373,4 +416,29 @@ export async function recordAuthzDenial(
   } catch (error) {
     req.log.warn({ err: error }, "could not audit an authorization denial");
   }
+}
+
+/** Sensitive controllers must still hold both their direct role and the resolved grain.
+ * No viewer relation or approval supplies either of these facts. */
+export async function delegationController(
+  tx: Tx,
+  userId: string,
+  grain: "rule.manage" | "tool_approval.manage" = "rule.manage",
+) {
+  const principal = await loadPrincipalFacts(tx, { kind: "user", userId });
+  return canControlDelegation(principal, await loadRules(tx), userId, grain);
+}
+
+function canControlDelegation(
+  principal: PrincipalFacts,
+  rules: RuleFact[],
+  userId: string,
+  grain: "rule.manage" | "tool_approval.manage",
+) {
+  return (
+    principal.orgRole === "admin" &&
+    !principal.deactivated &&
+    decideFacts(principal, orgResource(), rules, grain).allowed &&
+    decideFacts(principal, userResource(userId, userId), rules, "account.manage").allowed
+  );
 }

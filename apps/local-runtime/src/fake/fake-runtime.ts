@@ -1,3 +1,6 @@
+import { OcwMcpCall } from "@ocw/contracts";
+import { workspaceToolState } from "../ocw-mcp/tools.js";
+import type { WorkspaceMcpHandle } from "../runtime.js";
 // FakeRuntime: a deterministic AgentRuntime for end-to-end tests and offline demos. Enabled only with
 // OCW_RUNTIME_FAKE=1. It never talks to a model: it streams canned text, reads a file, asks for approval
 // before writing one (unless the session is in plan mode, or acceptEdits/auto), and honours interrupt.
@@ -142,6 +145,7 @@ interface FakeSession {
   browser: SessionBrowserTools | null;
   /** 07.13.1.1: the session's `ocw_session` tools, when the daemon handed them. */
   sessionTools: SessionToolsHandle | null;
+  workspaceMcp: WorkspaceMcpHandle | null;
 }
 
 /** 07.13.1.1.6 (D-03): the fake's one thought per turn (the web's latest-thought line). */
@@ -266,9 +270,11 @@ export class FakeRuntime implements AgentRuntime {
   private readonly allowFullAccess: () => boolean;
   private readonly echoPrompt = process.env.OCW_RUNTIME_FAKE_ECHO === "1";
   private readonly holdFile = process.env.OCW_RUNTIME_FAKE_HOLD_FILE || null;
+  private readonly replayDir = process.env.OCW_RUNTIME_FAKE_REPLAY_DIR || null;
   /** 07.13.1.1.6 (e2e only): a steer sent while the turn is held joins when the hold releases. */
   private readonly steerAtStep = process.env.OCW_RUNTIME_FAKE_STEER_AT_STEP === "1";
   private readonly limitPrefix = process.env.OCW_RUNTIME_FAKE_LIMIT_PREFIX || null;
+  private readonly legacyWorkspace = process.env.OCW_RUNTIME_FAKE_LEGACY_WORKSPACE === "1";
   private readonly noProxy = process.env.OCW_RUNTIME_FAKE_NO_PROXY === "1";
   /** How many retired sessions were woken by a prompt or settings change (07.11 D-03a; tests read it). */
   wakeUps = 0;
@@ -299,6 +305,7 @@ export class FakeRuntime implements AgentRuntime {
 
   get capabilities(): RuntimeCapabilities {
     return {
+      workspaceMcp: () => !this.legacyWorkspace,
       supportsSteer: true,
       supportsResume: true,
       supportsPermissionModes: [
@@ -413,6 +420,7 @@ export class FakeRuntime implements AgentRuntime {
       onAccountSignal: o.onAccountSignal ?? (() => undefined),
       browser: o.browser ?? null,
       sessionTools: o.sessionTools ?? null,
+      workspaceMcp: o.workspaceMcp ?? null,
     };
     // The fake's models accept images (PD-23).
     o.browser?.setImageInput(true);
@@ -557,8 +565,7 @@ export class FakeRuntime implements AgentRuntime {
   }
 
   /** OCW_RUNTIME_FAKE_HOLD_FILE: wait (still "running") until the file exists or the turn is interrupted. */
-  private async holdUntilReleased(s: FakeSession) {
-    const file = this.holdFile;
+  private async holdUntilReleased(s: FakeSession, file = this.holdFile) {
     if (!file) return;
     s.held = true;
     try {
@@ -575,6 +582,35 @@ export class FakeRuntime implements AgentRuntime {
     } finally {
       s.held = false;
     }
+  }
+
+  // Only the isolated test host supplies the directory and barrier files. The prompt
+  // cannot select a file or alter how many events the optional long window produces.
+  private async replayAnswer(s: FakeSession, dir: string, messageId: string) {
+    const turn = s.turns;
+    const prefix = "Café 🪷";
+    const suffix = " is ready.";
+    if (s.aborted) return;
+    this.emit(s, { type: "assistant.delta", messageId, text: prefix });
+    await this.holdUntilReleased(s, join(dir, `advance-${turn}`));
+    if (s.aborted) return;
+    const longWindow = await access(join(dir, `window-${turn}`)).then(
+      () => true,
+      () => false,
+    );
+    if (longWindow) {
+      // Advance past the 1,500-event detail window on the ordinary signed link.
+      // Empty diagnostics avoid creating a settings change and a list refresh per event.
+      for (let i = 0; i < 1501; i++) {
+        if (s.aborted) return;
+        this.emit(s, { type: "runtime.raw", rawType: "fixture.tick", data: {} });
+        if (i % 25 === 24) await sleep(1);
+      }
+    }
+    if (s.aborted) return;
+    this.emit(s, { type: "assistant.delta", messageId, text: suffix });
+    await this.holdUntilReleased(s, join(dir, `complete-${turn}`));
+    if (!s.aborted) this.emit(s, { type: "assistant.message", messageId, text: prefix + suffix });
   }
 
   private async askApproval(
@@ -700,6 +736,32 @@ export class FakeRuntime implements AgentRuntime {
     if (!s.aborted) await this.stream(s, `${prompt.promptId}-session`, `Session:\n\n${out.join("\n")}\n`);
   }
 
+  /** A synthetic turn uses the production relay and emits operation and state only. */
+  private async runWorkspaceLines(s: FakeSession, prompt: PromptPayload) {
+    for (const [i, line] of prompt.text.split("\n").entries()) {
+      if (s.aborted) return;
+      if (!line.startsWith("workspace ")) continue;
+      let value: unknown;
+      try {
+        value = JSON.parse(line.slice(10));
+      } catch {
+        continue;
+      }
+      const parsed = OcwMcpCall.safeParse(value);
+      if (!parsed.success) continue;
+      const toolUseId = `${prompt.promptId}-workspace-${i}`;
+      this.emit(s, {
+        type: "tool.started",
+        toolUseId,
+        name: `mcp__ocw__${parsed.data.name}`,
+        summary: "Workspace",
+      });
+      const result = await s.workspaceMcp?.snapshot()?.invoke(parsed.data);
+      const ok = result?.status === "ok";
+      this.emit(s, { type: "tool.completed", toolUseId, ok, summary: workspaceToolState(ok, result) });
+    }
+  }
+
   /**
    * ADR-0045: the footer's `Files: <path> (<n> bytes), …` for the note the daemon appended, each size read from the
    * working tree (`missing` when the file is not there), so end-to-end tests see the files landed before the turn.
@@ -772,64 +834,78 @@ export class FakeRuntime implements AgentRuntime {
       if (mode === "fullAccess" && !this.allowFullAccess()) {
         throw new RuntimeError("Full access is not enabled on this device", "permission_mode_rejected");
       }
-      await this.stream(s, `${pid}-intro`, "I'll start by reading the project README to get oriented. ");
-      // 07.13.1.1.6 (D-03): one finished thought per turn, before its first tool.
-      if (!s.aborted) this.emit(s, { type: "assistant.thinking", promptId: pid, text: FAKE_THINKING_TEXT });
-      await sleep(this.delayMs);
-      if (!s.aborted) {
-        const readId = `${pid}-read`;
-        this.emit(s, { type: "tool.started", toolUseId: readId, name: "Read", summary: "README.md" });
+      if (this.replayDir) {
+        s.steerOpen = false;
+        await this.replayAnswer(s, this.replayDir, `${pid}-replay`);
+      } else {
+        await this.stream(s, `${pid}-intro`, "I'll start by reading the project README to get oriented. ");
+        // 07.13.1.1.6 (D-03): one finished thought per turn, before its first tool.
+        if (!s.aborted) this.emit(s, { type: "assistant.thinking", promptId: pid, text: FAKE_THINKING_TEXT });
         await sleep(this.delayMs);
-        const readme = await readFile(join(s.cwd, "README.md"), "utf8").catch(() => "(no README.md)");
-        this.emit(s, {
-          type: "tool.completed",
-          toolUseId: readId,
-          ok: true,
-          summary: "README.md",
-          output: readme.split("\n").slice(0, 12).join("\n"),
-        });
-      }
-      const target = `notes/ocw-change-${turn}.md`;
-      if (!s.aborted && mode !== "plan") await this.holdUntilReleased(s);
-      // 07.13.1.1.6: the held step ended; the steers that waited for it join now, in order (interrupted: they end below).
-      if (!s.aborted) {
-        for (const waiting of s.waitingSteers.splice(0)) {
-          s.steered.push(waiting);
-          this.emit(s, { type: "prompt.steered", promptId: waiting.promptId, intoPromptId: pid });
-        }
-      }
-      if (!s.aborted && mode !== "plan") {
-        const { outcome, comment } = await this.askApproval(s, mode, "Write", `Create ${target}`, [target]);
-        if (s.aborted) {
-          // fallthrough to the interrupted completion below
-        } else if (outcome === "once" || outcome === "session") {
-          const writeId = `${pid}-write`;
-          this.emit(s, { type: "tool.started", toolUseId: writeId, name: "Write", summary: target });
-          await mkdir(join(s.cwd, "notes"), { recursive: true });
-          await writeFile(join(s.cwd, target), `# Change ${turn}\n\n${prompt.text}\n`);
+        if (!s.aborted) {
+          const readId = `${pid}-read`;
+          this.emit(s, { type: "tool.started", toolUseId: readId, name: "Read", summary: "README.md" });
           await sleep(this.delayMs);
-          this.emit(s, { type: "tool.completed", toolUseId: writeId, ok: true, summary: `Wrote ${target}` });
+          const readme = await readFile(join(s.cwd, "README.md"), "utf8").catch(() => "(no README.md)");
+          this.emit(s, {
+            type: "tool.completed",
+            toolUseId: readId,
+            ok: true,
+            summary: "README.md",
+            output: readme.split("\n").slice(0, 12).join("\n"),
+          });
+        }
+        const target = `notes/ocw-change-${turn}.md`;
+        // A synthetic workspace command may wait on the same fixture barrier
+        // before touching the relay, including in a no-write plan turn.
+        if (!s.aborted && (mode !== "plan" || /^workspace /mu.test(prompt.text)))
+          await this.holdUntilReleased(s);
+        // 07.13.1.1.6: the held step ended; the steers that waited for it join now, in order (interrupted: they end below).
+        if (!s.aborted) {
+          for (const waiting of s.waitingSteers.splice(0)) {
+            s.steered.push(waiting);
+            this.emit(s, { type: "prompt.steered", promptId: waiting.promptId, intoPromptId: pid });
+          }
+        }
+        if (!s.aborted && mode !== "plan") {
+          const { outcome, comment } = await this.askApproval(s, mode, "Write", `Create ${target}`, [target]);
+          if (s.aborted) {
+            // fallthrough to the interrupted completion below
+          } else if (outcome === "once" || outcome === "session") {
+            const writeId = `${pid}-write`;
+            this.emit(s, { type: "tool.started", toolUseId: writeId, name: "Write", summary: target });
+            await mkdir(join(s.cwd, "notes"), { recursive: true });
+            await writeFile(join(s.cwd, target), `# Change ${turn}\n\n${prompt.text}\n`);
+            await sleep(this.delayMs);
+            this.emit(s, {
+              type: "tool.completed",
+              toolUseId: writeId,
+              ok: true,
+              summary: `Wrote ${target}`,
+            });
+            await this.stream(
+              s,
+              `${pid}-done`,
+              `Done. I created \`${target}\` with your request:\n\n> ${prompt.text.split("\n")[0]}\n\n- Read \`README.md\` for context\n- Wrote **1 file**${footer()}\n`,
+            );
+          } else {
+            await this.stream(
+              s,
+              `${pid}-done`,
+              `Understood, I won't write \`${target}\`.${comment ? ` Your note: _${comment}_` : ""}${footer()}`,
+            );
+          }
+        } else if (!s.aborted) {
           await this.stream(
             s,
-            `${pid}-done`,
-            `Done. I created \`${target}\` with your request:\n\n> ${prompt.text.split("\n")[0]}\n\n- Read \`README.md\` for context\n- Wrote **1 file**${footer()}\n`,
-          );
-        } else {
-          await this.stream(
-            s,
-            `${pid}-done`,
-            `Understood, I won't write \`${target}\`.${comment ? ` Your note: _${comment}_` : ""}${footer()}`,
+            `${pid}-plan`,
+            `Here is my plan (plan mode, no changes made):\n\n1. Read the README\n2. Make the change: _${prompt.text.split("\n")[0]}_\n3. Run the tests${footer()}\n`,
           );
         }
-      } else if (!s.aborted) {
-        await this.stream(
-          s,
-          `${pid}-plan`,
-          `Here is my plan (plan mode, no changes made):\n\n1. Read the README\n2. Make the change: _${prompt.text.split("\n")[0]}_\n3. Run the tests${footer()}\n`,
-        );
+        if (!s.aborted) await this.runBrowserLines(s, prompt);
+        if (!s.aborted) await this.runSessionLines(s, prompt);
+        if (!s.aborted) await this.runWorkspaceLines(s, prompt);
       }
-      if (!s.aborted) await this.runBrowserLines(s, prompt);
-      if (!s.aborted) await this.runSessionLines(s, prompt);
     } catch (err) {
       isError = true;
       this.emit(s, { type: "session.error", message: err instanceof Error ? err.message : String(err) });

@@ -1,22 +1,6 @@
-# Releases. A vX.Y.Z tag builds the desktop app on macOS, Windows and Linux runners and publishes a GitHub release with
-# the apps, the server installer and their SHA-256 checksums; the notes come from docs/releases/<tag>.md (else GitHub's
-# generated notes). A tag with a suffix (v0.2.0-rc.1) is published as a pre-release, which `ocw upgrade` never picks by
-# itself. The release stays a draft until every build is uploaded and SHA256SUMS covers them all.
-# Pull requests touching the desktop app, the daemon or this file build the apps too, check their update manifests and
-# run the update e2e (nothing is uploaded).
-# No build is signed yet: macOS gets an ad-hoc signature (no Developer ID, no notarization) and Windows none (the
-# release notes say how to open them).
-# The build names every file with its release name and writes the update manifests (latest-mac.yml, latest.yml,
-# latest-linux.yml) the desktop app's updater reads (07.13.1, D-03); this workflow uploads them unrenamed, with the mac
-# zip and the blockmaps, so every manifest points at a file of the same release. A manifest check
-# (apps/desktop/scripts/check-update-manifest.mjs: sha512, size, version, app-update.yml, on macOS the zip's seal) gates
-# every runner, for pull requests and tags. Only a tag's build sets the release-build flag, the one build that may turn
-# the updater on (D-02). Jobs that can write releases check out without persisting the token in .git/config. Turning on
-# GitHub immutable releases (published assets can no longer be replaced) is the owner's repository setting.
-# workflow_dispatch rebuilds and re-uploads an existing tag, only from v0.5.2 on: an older tag's electron-builder
-# config has neither the release names nor the update manifests, so `prepare` refuses it (scripts/release-tag.mjs,
-# review WR-06). `publish` marks a release "Latest" only when it is stable and at least as new as the current latest,
-# so a rebuild of an older tag never moves /releases/latest back.
+# Pull requests exercise ordinary builds on hosted machines. Protected stable
+# tags use fresh role-specific runners. Each environment must independently
+# authorize the immutable revisions. There is no public staging channel.
 name: release
 
 on:
@@ -30,96 +14,89 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "An existing release tag to rebuild and publish (vX.Y.Z)"
+        description: "An existing stable release tag to build and verify (vX.Y.Z)"
         required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref }}
+  group: release-${{ github.event_name == 'pull_request' && github.ref || 'publication' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
 
 jobs:
-  # Opens the release as a draft (or reuses an existing one) and uploads the server installer.
   prepare:
-    name: draft release
-    if: github.event_name != 'pull_request'
+    name: verify protected source
+    if: >-
+      github.event_name != 'pull_request' &&
+      github.repository == 'VictorMinemu/open-collaborative-ai-workspace' &&
+      github.ref_protected &&
+      ((github.event_name == 'push' && github.ref_type == 'tag') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      contents: write
+    outputs:
+      revision: ${{ steps.source.outputs.commit }}
     steps:
-      - name: Check the tag
+      - name: Require a stable version supported by the signed format
         run: |
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "not a release tag: $TAG"; exit 1; }
-      # Pinned to commit SHAs: these jobs can publish releases.
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Stable release required"; exit 3; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ env.TAG }}
-          persist-credentials: false
-          sparse-checkout: |
-            docs/releases
-            scripts/install.sh
-            apps/local-runtime/package.json
-            scripts/check-runtime-version.mjs
-          sparse-checkout-cone-mode: false
-      # Review WR-06: the tag decisions come from this workflow's own commit (an older tag does not have the script).
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+          ref: ${{ github.workflow_sha }}
           path: gate
           persist-credentials: false
-          sparse-checkout: scripts/release-tag.mjs
+          sparse-checkout: |
+            scripts/release-tag.mjs
+            scripts/check-runtime-version.mjs
           sparse-checkout-cone-mode: false
-      # A rebuild only from v0.5.2 on: an older tag has neither the release names nor the update manifests.
       - name: Refuse a rebuild of a tag before v0.5.2
         if: github.event_name == 'workflow_dispatch'
         run: node gate/scripts/release-tag.mjs dispatch "$TAG"
-      # The runtime's version follows the release (ADR-0040 § 13, D-10): a tag that disagrees publishes nothing.
-      - name: Check the runtime version
-        run: node scripts/check-runtime-version.mjs "$TAG"
-      - name: Draft the release and upload install.sh
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: source
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          path: source
+          persist-credentials: false
+          sparse-checkout: apps/local-runtime/package.json
+          sparse-checkout-cone-mode: false
+      - name: Match the immutable target and daemon version
         env:
-          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ steps.source.outputs.commit }}
         run: |
           set -euo pipefail
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            args=(--draft --verify-tag --title "OCW $TAG")
-            if [[ -f "docs/releases/$TAG.md" ]]; then args+=(--notes-file "docs/releases/$TAG.md"); else args+=(--generate-notes); fi
-            if [[ "$TAG" == *-* ]]; then args+=(--prerelease); fi
-            gh release create "$TAG" "${args[@]}"
-          fi
-          gh release upload "$TAG" scripts/install.sh --clobber
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$GITHUB_SHA" == "$REVISION" ]]
+          node gate/scripts/check-runtime-version.mjs "$TAG" --package source/apps/local-runtime/package.json
 
   desktop:
-    name: desktop app (${{ matrix.name }})
+    name: ordinary desktop (${{ matrix.name }})
     needs: prepare
-    # Pull requests skip `prepare` and only build.
-    if: ${{ !cancelled() && needs.prepare.result != 'failure' }}
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.prepare.result == 'success') }}
+    env:
+      OCW_RELEASE_BUILD: "0"
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS arm64, os: macos-15, platform: macos-arm64 }
-          - { name: Windows x64, os: windows-2025, platform: windows-x64 }
-          - { name: Linux x64, os: ubuntu-24.04, platform: linux-x64 }
+          - { name: macOS arm64, os: macos-15 }
+          - { name: Windows x64, os: windows-2025 }
+          - { name: Linux x64, os: ubuntu-24.04 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    permissions:
-      contents: write # the upload step only; pull requests from forks get a read-only token anyway
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG && format('refs/tags/{0}', env.TAG) || github.ref }}
-          # This job holds contents: write and runs install scripts; gh reads GH_TOKEN, never git's credentials.
+          ref: ${{ needs.prepare.outputs.revision || github.sha }}
           persist-credentials: false
-          # .planning/ is most of the tree and no build reads it.
           sparse-checkout: |
             /*
             !/.planning/
@@ -134,24 +111,33 @@ jobs:
         if: env.TAG != ''
         working-directory: apps/desktop
         run: npm pkg set version="${TAG#v}"
-      - name: Build the app
+      - name: Fetch only the ordinary target's pinned public Node archive
+        run: |
+          node --input-type=module -e '
+            import {appendFileSync,mkdtempSync,writeFileSync} from "node:fs";
+            import {createHash} from "node:crypto";
+            import {join} from "node:path";
+            import {runtimeInput} from "./apps/desktop/scripts/runtime-inputs.mjs";
+            const pin=runtimeInput(process.platform, process.arch);
+            if(pin.version!=="24.22.1" || process.versions.node!==pin.version) process.exit(3);
+            const response=await fetch("https://nodejs.org/dist/v24.22.1/"+pin.archive,{redirect:"error"});
+            if(!response.ok) process.exit(3);
+            const bytes=Buffer.from(await response.arrayBuffer());
+            if(bytes.length!==pin.archiveBytes || createHash("sha256").update(bytes).digest("hex")!==pin.archiveSha256) process.exit(1);
+            const archives=mkdtempSync(join(process.env.RUNNER_TEMP,"ocw-ordinary-"));
+            writeFileSync(join(archives,pin.archive),bytes,{flag:"wx"});
+            appendFileSync(process.env.GITHUB_ENV,"OCW_NODE_ARCHIVES="+archives+"\n");
+          '
+      - name: Ordinary build without publisher credentials
         env:
-          # Only a release tag's build may turn the desktop updater on (D-02); pull requests build with it off.
-          OCW_RELEASE_BUILD: ${{ env.TAG != '' && '1' || '0' }}
-          # electron-builder skips signing on pull requests; the macOS build is only ever ad-hoc signed (identity "-",
-          # no secret), so a pull request signs it too and the update manifest check sees the bundle a release ships.
           CSC_FOR_PULL_REQUEST: "true"
         run: pnpm --filter @ocw/desktop package
-      - name: Check that the packaged daemon runs
-        run: node apps/desktop/scripts/check-package.mjs
-      # A tag checks against its own version; a pull request against the package's. A tag's build must also carry the
-      # release-build flag in its packaged app.asar (review WR-05): a lost OCW_RELEASE_BUILD would ship an app whose
-      # updater is off, and every device would stay on it.
+      - run: node apps/desktop/scripts/check-package.mjs
       - name: Check the update manifests
         run: |
           set -euo pipefail
           if [[ -n "$TAG" ]]; then
-            node apps/desktop/scripts/check-update-manifest.mjs --version "${TAG#v}" --release-build
+            node apps/desktop/scripts/check-update-manifest.mjs --version "${TAG#v}"
           else
             node apps/desktop/scripts/check-update-manifest.mjs
           fi
@@ -170,68 +156,270 @@ jobs:
             display="xvfb-run -a"
           fi
           $display pnpm --filter @ocw/desktop test:update
-      # The files exactly as built: the manifests name them, so a rename would break every update. An unmatched
-      # pattern stays literal and `cp` fails the step.
-      - name: Collect the release files
-        run: |
-          set -euo pipefail
-          mkdir -p out
-          cd apps/desktop/release
-          case "${{ matrix.platform }}" in
-            macos-arm64)
-              files=(OCW-v*-macos-arm64.dmg OCW-v*-macos-arm64.zip OCW-v*-macos-arm64.zip.blockmap latest-mac.yml) ;;
-            windows-x64)
-              files=(OCW-v*-windows-x64-setup.exe OCW-v*-windows-x64-setup.exe.blockmap latest.yml) ;;
-            linux-x64)
-              files=(OCW-v*-linux-x86_64.AppImage OCW-v*-linux-amd64.deb latest-linux.yml) ;;
-          esac
-          cp -- "${files[@]}" ../../../out/
-          ls -l ../../../out
-      # No workflow artifact: on a public repository it would be a second, unreviewed download channel. A pull request
-      # only proves the apps build and their daemon runs; a tag publishes them through the draft release.
-      - name: Upload to the draft release
-        if: env.TAG != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" out/* --clobber
 
-  # Checksums over everything uploaded, then the draft goes public.
-  publish:
-    name: publish release
-    needs: desktop
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: write
+  seal:
+    name: protected native build (${{ matrix.platform }}-${{ matrix.arch }})
+    needs: [prepare, desktop]
+    if: >-
+      github.event_name != 'pull_request' && needs.prepare.result == 'success' &&
+      needs.desktop.result == 'success'
+    environment: desktop-release-signing
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: darwin, arch: arm64, runner: ocw-sign-macos-arm64 }
+          - { platform: win32, arch: x64, runner: ocw-sign-windows-x64 }
+          - { platform: linux, arch: x64, runner: ocw-sign-linux-x64 }
+    runs-on: [self-hosted, "${{ matrix.runner }}"]
+    timeout-minutes: 90
+    env:
+      OCW_RELEASE_BUILD: "1"
+      OCW_RELEASE_TARGET: ${{ matrix.platform }}
+      OCW_RELEASE_REVISION: ${{ needs.prepare.outputs.revision }}
+    defaults:
+      run:
+        shell: bash
     steps:
-      # Review WR-06: whether this release may become "Latest" (this workflow's own commit, not the tag's).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: gate
+          ref: ${{ needs.prepare.outputs.revision }}
           persist-credentials: false
-          sparse-checkout: scripts/release-tag.mjs
+      - name: Verify the preprovisioned toolchain and protected release policy
+        run: |
+          set -euo pipefail
+          [[ "$(node -p 'process.versions.node')" == "$(cat .nvmrc)" && "$(pnpm --version)" == 12.8.1 ]]
+          pnpm install --offline --frozen-lockfile --ignore-scripts
+          node apps/desktop/scripts/release-gate.mjs --preflight
+      - name: Use the checked stable version
+        working-directory: apps/desktop
+        run: npm pkg set version="${TAG#v}"
+      - name: Produce and independently inspect the sealed package
+        run: |
+          set -euo pipefail
+          pnpm --filter @ocw/desktop package
+          node apps/desktop/scripts/check-package.mjs
+          node apps/desktop/scripts/check-update-manifest.mjs --version "${TAG#v}" --release-build
+      - name: Exercise installation logic without a served release
+        run: |
+          set -euo pipefail
+          node apps/desktop/scripts/installed-upgrade.mjs --dry-run
+          node apps/desktop/scripts/installed-recovery.mjs --dry-run
+      - name: Commit the exact files to authenticated private storage
+        run: node apps/desktop/scripts/release-gate.mjs --stage
+
+  publish:
+    name: attest draft and publish
+    needs: [prepare, seal]
+    if: >-
+      github.event_name != 'pull_request' && needs.prepare.result == 'success' &&
+      needs.seal.result == 'success'
+    permissions:
+      contents: write
+    environment: desktop-release-publication
+    outputs:
+      release_id: ${{ steps.publish.outputs.release_id }}
+      available: ${{ steps.publish.outputs.available }}
+    runs-on: [self-hosted, ocw-publish-linux-x64]
+    timeout-minutes: 45
+    env:
+      OCW_RELEASE_REVISION: ${{ needs.prepare.outputs.revision }}
+    steps:
+      # The verifier comes from the protected workflow revision even on a
+      # dispatch. The selected release contributes only the notes and installer.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Read and check all three private deliveries
+        run: |
+          set -euo pipefail
+          [[ "$(node -p 'process.versions.node')" == "$(cat .nvmrc)" && "$(pnpm --version)" == 12.8.1 ]]
+          pnpm install --offline --frozen-lockfile --ignore-scripts
+          node apps/desktop/scripts/release-gate.mjs --collect > "$RUNNER_TEMP/names"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.revision }}
+          path: source
+          persist-credentials: false
+          sparse-checkout: |
+            docs/releases
+            scripts/install.sh
           sparse-checkout-cone-mode: false
-      - name: SHA256SUMS and publish
+      - name: Create the draft and download its complete inventory
+        id: draft
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # Marked "Latest" only when it is stable and at least as new as the current latest release: rebuilding an
-          # older tag must never move /releases/latest (what every device's updater reads) back to it.
+          [[ "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" == "$OCW_RELEASE_REVISION" ]]
+          [[ -f source/scripts/install.sh && ! -L source/scripts/install.sh ]]
+          cp -- source/scripts/install.sh out/install.sh
+          mapfile -t assets < "$RUNNER_TEMP/names"
+          (( ${#assets[@]} == 16 ))
+          assets+=(install.sh)
+          (cd out && sha256sum -- "${assets[@]}" > SHA256SUMS)
+          assets+=(SHA256SUMS)
+          printf '%s\n' "${assets[@]}" | LC_ALL=C sort > "$RUNNER_TEMP/expected"
+          args=(--draft --verify-tag --title "OCW $TAG")
+          if [[ -f "source/docs/releases/$TAG.md" ]]; then
+            [[ ! -L "source/docs/releases/$TAG.md" ]]
+            args+=(--notes-file "source/docs/releases/$TAG.md")
+          else
+            args+=(--generate-notes)
+          fi
+          # Refuse existing releases and drafts. Never replace an asset.
+          gh release create "$TAG" "${args[@]}"
+          draft="$(gh release view "$TAG" --json databaseId,isDraft,isPrerelease --jq 'select(.isDraft and (.isPrerelease|not)) | .databaseId')"
+          [[ "$draft" =~ ^[1-9][0-9]*$ ]]
+          (cd out && gh release upload "$TAG" "${assets[@]}")
+          inventory() {
+            gh api "repos/$GH_REPO/releases/$draft" --jq 'select(.draft and (.prerelease|not)) | .assets[] | [.name,.id,.size,.state] | @tsv' | LC_ALL=C sort
+          }
+          inventory > "$RUNNER_TEMP/staged"
+          cut -f1 "$RUNNER_TEMP/staged" | cmp - "$RUNNER_TEMP/expected"
+          mkdir received
+          gh release download "$TAG" --dir received
+          cmp out/SHA256SUMS received/SHA256SUMS
+          (cd received && sha256sum --check --strict SHA256SUMS)
+          printf 'id=%s\n' "$draft" >> "$GITHUB_OUTPUT"
+      - name: Independently compare downloaded bytes with the private deliveries
+        run: node apps/desktop/scripts/release-gate.mjs --verify-draft
+      - name: Publish only the reviewed immutable inventory
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DRAFT_ID: ${{ steps.draft.outputs.id }}
+        run: |
+          set -euo pipefail
+          draft="$DRAFT_ID"
+          [[ "$draft" =~ ^[1-9][0-9]*$ ]]
           if ! current="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>latest.err)"; then
-            grep -q 'HTTP 404' latest.err || { cat latest.err; exit 1; }
+            grep -q 'HTTP 404' latest.err || exit 1
             current=""
           fi
-          mark="$(node gate/scripts/release-tag.mjs latest "$TAG" "$current")"
-          mkdir files && cd files
-          gh release download "$TAG" --pattern 'OCW-*' --pattern 'latest*.yml' --pattern 'install.sh'
-          sha256sum -- * > SHA256SUMS
-          cat SHA256SUMS
-          gh release upload "$TAG" SHA256SUMS --clobber
-          if [[ "$TAG" == *-* ]]; then
-            gh release edit "$TAG" --draft=false --prerelease
-          else
-            gh release edit "$TAG" --draft=false --latest="$mark"
+          mark="$(node scripts/release-tag.mjs latest "$TAG" "$current")"
+          [[ "$mark" == true || "$mark" == false ]]
+          [[ "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" == "$OCW_RELEASE_REVISION" ]]
+          [[ "$(gh release view "$TAG" --json databaseId --jq .databaseId)" == "$draft" ]]
+          gh api "repos/$GH_REPO/releases/$draft" --jq 'select(.draft and (.prerelease|not)) | .assets[] | [.name,.id,.size,.state] | @tsv' | LC_ALL=C sort | cmp - "$RUNNER_TEMP/staged"
+          gh release edit "$TAG" --draft=false --latest="$mark"
+          # A published historical tag is never a served upgrade candidate.
+          available=false
+          if [[ "$mark" == true ]]; then
+            served="$(gh api "repos/$GH_REPO/releases/latest" --jq 'select(.immutable and (.draft|not) and (.prerelease|not)) | .id')"
+            [[ "$served" == "$draft" ]] || exit 3
+            available=true
           fi
+          printf 'available=%s\nrelease_id=%s\n' "$available" "$draft" >> "$GITHUB_OUTPUT"
+
+  installed:
+    name: signed installed transition (${{ matrix.platform }}-${{ matrix.arch }})
+    needs: [prepare, publish]
+    if: >-
+      github.event_name != 'pull_request' && needs.prepare.result == 'success' &&
+      needs.publish.result == 'success' && needs.publish.outputs.available == 'true'
+    environment: desktop-installed-observation
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: darwin, arch: arm64, runner: ocw-installed-macos-arm64 }
+          - { platform: win32, arch: x64, runner: ocw-installed-windows-x64 }
+          - { platform: linux, arch: x64, runner: ocw-installed-linux-x64 }
+    runs-on: [self-hosted, "${{ matrix.runner }}"]
+    timeout-minutes: 75
+    env:
+      OCW_RELEASE_REVISION: ${{ needs.prepare.outputs.revision }}
+      OCW_RELEASE_TARGET: ${{ matrix.platform }}
+      OCW_RELEASE_ID: ${{ needs.publish.outputs.release_id }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Observe the served release in fresh, isolated OS accounts
+        run: |
+          set -euo pipefail
+          [[ "$(node -p 'process.versions.node')" == "$(cat .nvmrc)" && "$(pnpm --version)" == 12.8.1 ]]
+          pnpm install --offline --frozen-lockfile --ignore-scripts
+          node apps/desktop/scripts/release-gate.mjs --qualify
+
+  qualification:
+    name: require all protected installed observations
+    needs: [prepare, publish, installed]
+    if: >-
+      always() && github.event_name != 'pull_request' &&
+      needs.prepare.result == 'success' && needs.publish.result == 'success'
+    environment: desktop-release-review
+    runs-on: [self-hosted, ocw-review-linux-x64]
+    timeout-minutes: 45
+    env:
+      OCW_RELEASE_REVISION: ${{ needs.prepare.outputs.revision }}
+      OCW_RELEASE_ID: ${{ needs.publish.outputs.release_id }}
+      OBSERVED: ${{ needs.installed.result }}
+      AVAILABLE: ${{ needs.publish.outputs.available }}
+    steps:
+      - name: Refuse an unserved version or missing platform
+        run: '[[ "$AVAILABLE" == true && "$OBSERVED" == success ]] || exit 3'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Independently verify the three immutable results
+        run: |
+          set -euo pipefail
+          [[ "$(node -p 'process.versions.node')" == "$(cat .nvmrc)" && "$(pnpm --version)" == 12.8.1 ]]
+          pnpm install --offline --frozen-lockfile --ignore-scripts
+          node apps/desktop/scripts/release-gate.mjs --confirm
+
+  # Operators opt in only after installing the independent observation providers.
+  work-zone-signed-acceptance:
+    name: verify Work Zone on the installed release (${{ matrix.platform }}-${{ matrix.arch }})
+    needs: [prepare, publish, installed, qualification]
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected &&
+      github.repository == 'VictorMinemu/open-collaborative-ai-workspace' &&
+      vars.OCW_WORK_ZONE_SIGNED_ACCEPTANCE == '1' &&
+      needs.prepare.result == 'success' && needs.publish.result == 'success' &&
+      needs.publish.outputs.available == 'true' &&
+      needs.installed.result == 'success' && needs.qualification.result == 'success'
+    environment: work-zone-signed-acceptance
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: darwin, arch: arm64, runner: ocw-installed-macos-arm64 }
+          - { platform: win32, arch: x64, runner: ocw-installed-windows-x64 }
+          - { platform: linux, arch: x64, runner: ocw-installed-linux-x64 }
+    runs-on: [self-hosted, "${{ matrix.runner }}"]
+    timeout-minutes: 75
+    env:
+      OCW_RELEASE_REVISION: ${{ needs.prepare.outputs.revision }}
+      OCW_RELEASE_TARGET: ${{ matrix.platform }}
+      OCW_RELEASE_ID: ${{ needs.publish.outputs.release_id }}
+      OCW_WORK_ZONE_SIGNED_ACCEPTANCE: ${{ vars.OCW_WORK_ZONE_SIGNED_ACCEPTANCE }}
+      INSTALLED: ${{ needs.installed.result }}
+      QUALIFIED: ${{ needs.qualification.result }}
+      AVAILABLE: ${{ needs.publish.outputs.available }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Check both scenarios against the verified installation
+        run: |
+          set -euo pipefail
+          [[ "$(node -p 'process.versions.node')" == "$(cat .nvmrc)" && "$(pnpm --version)" == 12.8.1 ]]
+          pnpm install --offline --frozen-lockfile --ignore-scripts
+          node scripts/gate/artifact-acceptance.mjs --signed

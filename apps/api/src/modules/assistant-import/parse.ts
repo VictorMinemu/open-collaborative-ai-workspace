@@ -3,10 +3,10 @@ import { existsSync, mkdtempSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { FastifyBaseLogger } from "fastify";
 import { z } from "zod";
+import { prepareZipWorker } from "../../lib/zip-worker";
 
 /**
  * Phase 07.26 (AGS4-02, D-14, D-15, D-59): the reader of an export from another assistant (ChatGPT, Claude, IDEM).
@@ -158,7 +158,7 @@ export interface ParseExportOptions {
   /** The reader script; tests point it at hostile workers. Defaults to `import-worker.mjs` next to this file. */
   workerUrl?: URL;
   /**
-   * The shared ZIP reader the worker imports (07.27, D-52); defaults to `zip-core.mjs` next to this file. The child
+   * The shared ZIP reader the worker imports (07.27, D-52); defaults to the standalone contracts core. The child
    * may read exactly the worker and this file, nothing else.
    */
   coreUrl?: URL;
@@ -190,7 +190,6 @@ const WorkerAnswer = z.discriminatedUnion("ok", [
 ]);
 
 const DEFAULT_WORKER = new URL("./import-worker.mjs", import.meta.url);
-const DEFAULT_CORE = new URL("./zip-core.mjs", import.meta.url);
 const SEMI_SPACE_MB = 16;
 const RSS_POLL_MS = process.platform === "linux" ? 20 : 50;
 
@@ -302,9 +301,10 @@ export async function parseExport(
   let gone: Promise<void> = Promise.resolve();
   let timer: NodeJS.Timeout | undefined;
   let poll: NodeJS.Timeout | undefined;
+  let worker: ReturnType<typeof prepareZipWorker> | undefined;
   try {
-    const script = realpathSync(fileURLToPath(opts.workerUrl ?? DEFAULT_WORKER));
-    const core = realpathSync(fileURLToPath(opts.coreUrl ?? DEFAULT_CORE));
+    worker = prepareZipWorker(DEFAULT_WORKER, opts);
+    const { script, core } = worker;
     const { command, args } = commandLine(script, [script, core], caps, bytes.byteLength);
     const c = spawn(command, args, {
       cwd: workDir(),
@@ -379,7 +379,11 @@ export async function parseExport(
     clearInterval(poll);
     if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     await gone;
-    release();
+    try {
+      worker?.close();
+    } finally {
+      release();
+    }
   }
 }
 

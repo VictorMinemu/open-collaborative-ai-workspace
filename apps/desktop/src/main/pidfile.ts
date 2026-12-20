@@ -1,116 +1,337 @@
-// Pidfile for the daemon the desktop app spawned (`<OCW_HOME>/desktop-daemon.pid`). On start we
-// reap a daemon left behind by a previous app instance that crashed or was force-quit, so there
-// is never more than one supervised daemon (ADR-0005: "reaps child process groups on start").
-
-import { execFile } from "node:child_process";
-import { readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+// Main-process ownership. A PID is a veto on launch, never permission to
+// control a process. Positive authority always comes from a fresh local proof.
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import type { LocalControlAuthority } from "@ocw/contracts/local-control-proof";
 import { z } from "zod";
+import {
+  assertControlPresent,
+  reserveInstallation,
+  unixControlHome,
+} from "../../../local-runtime/src/singleton.js";
+import { DaemonStatusPayload } from "../shared/ipc";
+import {
+  authenticatedControlStatus,
+  ControlAbsent,
+  ControlRefused,
+  controlSocketPath,
+} from "./control-client";
 
-const PidfileSchema = z.object({ pid: z.number().int().positive(), startedAt: z.string() });
-export type Pidfile = z.infer<typeof PidfileSchema>;
+const pid = z.int().positive().max(0x7fffffff);
+const legacy = z.strictObject({ pid, startedAt: z.iso.datetime() });
+const receipt = legacy.extend({ phase: z.enum(["claim", "daemon"]), instanceId: z.uuid() });
+const record = z.union([receipt, legacy]);
+type RecordFile = z.infer<typeof record>;
+const scopeSchema = z.strictObject({
+  installationId: z.uuid(),
+  generation: z.int().positive(),
+  deviceId: z.uuid().nullable(),
+  deviceGeneration: z.int().positive().nullable(),
+  appVersion: z.string().min(1).max(64),
+});
+export type DesktopScope = z.infer<typeof scopeSchema>;
+const status = DaemonStatusPayload.extend({
+  desktopOwner: scopeSchema.extend({ pid, role: z.literal("supervised"), protocol: z.literal(1) }),
+});
+export type VerifiedDaemon = DesktopScope & { pid: number; instanceId: string };
+export type OwnerProbe =
+  | { state: "running"; owner: VerifiedDaemon; report: DaemonStatusPayload; previousEnrollment?: true }
+  | { state: "absent" | "unavailable" | "locked" | "external" | "starting" };
 
-export function pidfilePath(ocwHome: string): string {
-  return join(ocwHome, "desktop-daemon.pid");
+const unknown = () => new Error("Runtime ownership unavailable");
+const unix = process.platform !== "win32";
+
+export function pidfilePath(home: string) {
+  return join(home, "desktop-daemon.pid");
+}
+function directory(path: string) {
+  if (unix) return unixControlHome(controlSocketPath(dirname(path)));
+  controlSocketPath(dirname(path));
+  return lstatSync(dirname(path), { bigint: true });
+}
+function privateEntry(stat: ReturnType<typeof directory>) {
+  if (
+    !stat.isFile() ||
+    stat.nlink !== 1n ||
+    stat.size > 2048n ||
+    (unix && (stat.uid !== BigInt(process.getuid!()) || (stat.mode & 0o7777n) !== 0o600n))
+  )
+    throw unknown();
 }
 
-export async function writePidfile(path: string, pid: number): Promise<void> {
-  const body: Pidfile = { pid, startedAt: new Date().toISOString() };
-  await writeFile(path, `${JSON.stringify(body)}\n`, { mode: 0o600 });
-}
-
-export async function readPidfile(path: string): Promise<Pidfile | null> {
+/** Preserve unreadable and ambiguous records. The legacy record can only
+ * block startup while its PID might be alive. It cannot authorize adoption. */
+export function readPidfile(path: string): RecordFile | null {
+  if (!lstatSync(dirname(path), { throwIfNoEntry: false })) return null;
+  const root = directory(path);
+  const before = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!before) return null;
+  privateEntry(before);
+  const fd = openSync(path, constants.O_RDONLY | (unix ? constants.O_NONBLOCK | constants.O_NOFOLLOW : 0));
   try {
-    return PidfileSchema.parse(JSON.parse(await readFile(path, "utf8")));
-  } catch {
-    return null;
+    const current = fstatSync(fd, { bigint: true });
+    privateEntry(current);
+    const parent = directory(path);
+    if (
+      before.ino !== current.ino ||
+      before.dev !== current.dev ||
+      parent.ino !== root.ino ||
+      parent.dev !== root.dev
+    )
+      throw unknown();
+    return record.parse(JSON.parse(readFileSync(fd, "utf8")));
+  } finally {
+    closeSync(fd);
   }
 }
 
-export async function removePidfile(path: string): Promise<void> {
-  await rm(path, { force: true });
+function same(a: RecordFile | null, b: RecordFile | null) {
+  return isDeepStrictEqual(a, b);
 }
-
-/** Remove the pidfile only if it still points at `pid` (a newer daemon may have replaced it). */
-export async function removePidfileIfOwner(path: string, pid: number | undefined): Promise<void> {
-  const file = await readPidfile(path);
-  if (file && pid !== undefined && file.pid === pid) await removePidfile(path);
-}
-
-export interface ReapDeps {
-  isAlive: (pid: number) => boolean;
-  /** Command line of a process, or null if unknown. */
-  commandOf: (pid: number) => Promise<string | null>;
-  killGroup: (pid: number, signal: NodeJS.Signals) => void;
-  sleep: (ms: number) => Promise<void>;
-}
-
-export const defaultReapDeps: ReapDeps = {
-  isAlive: (pid) => {
+function replace(path: string, before: RecordFile | null, after: z.infer<typeof receipt>) {
+  const root = directory(path);
+  const temp = join(dirname(path), `desktop-pid-${randomUUID()}`);
+  const body = `${JSON.stringify(receipt.parse(after))}\n`;
+  writeFileSync(temp, body, { mode: 0o600, flag: "wx" });
+  try {
+    const parent = directory(path);
+    if (parent.ino !== root.ino || parent.dev !== root.dev || !same(before, readPidfile(path)))
+      throw unknown();
+    renameSync(temp, path);
+  } catch (error) {
+    // Never remove a changed entry, even in the installation's private directory.
     try {
-      process.kill(pid, 0);
+      if (same(readPidfile(temp), after)) unlinkSync(temp);
+    } catch {}
+    throw error;
+  }
+}
+
+/** Only used to veto the launching shell's deferred, one-shot handoff.
+ * A receipt alone can neither adopt a process nor authorize a command. */
+export function hasLaunchReceipt(home: string, instanceId: string, id: number) {
+  try {
+    const file = readPidfile(pidfilePath(home));
+    return (
+      !!file &&
+      "instanceId" in file &&
+      file.phase === "daemon" &&
+      file.pid === id &&
+      file.instanceId === instanceId
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function processState(id: number) {
+  try {
+    process.kill(pid.parse(id), 0);
+    return "live";
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH" ? "dead" : "unknown";
+  }
+}
+function matches(a: DesktopScope, b: DesktopScope) {
+  return (
+    a.installationId === b.installationId &&
+    a.generation === b.generation &&
+    a.appVersion === b.appVersion &&
+    a.deviceId === b.deviceId &&
+    a.deviceGeneration === b.deviceGeneration
+  );
+}
+function pointsAt(file: RecordFile | null, owner: VerifiedDaemon) {
+  return (
+    !!file &&
+    "instanceId" in file &&
+    file.phase === "daemon" &&
+    file.pid === owner.pid &&
+    file.instanceId === owner.instanceId
+  );
+}
+interface Inputs {
+  home: string;
+  control: LocalControlAuthority["control"];
+  scope: () => DesktopScope | null;
+}
+
+export class DesktopOwnership {
+  private readonly file: string;
+  private readonly socket: string;
+  private launched: VerifiedDaemon | undefined;
+  constructor(private readonly deps: Inputs) {
+    this.file = pidfilePath(deps.home);
+    this.socket = controlSocketPath(deps.home);
+  }
+
+  private current(): DesktopScope | null {
+    const scope = scopeSchema.safeParse(this.deps.scope());
+    const control = this.deps.control();
+    if (
+      !scope.success ||
+      control?.kind !== "desktop-control-v1" ||
+      control.installationId !== scope.data.installationId ||
+      control.generation !== scope.data.generation
+    )
+      return null;
+    return scope.data;
+  }
+
+  /** Retirement may target the positively verified pre-pairing instance only
+   * while the same protected installation and application still authorize it. */
+  async probe(previous?: VerifiedDaemon, retiring = false): Promise<OwnerProbe> {
+    try {
+      const before = this.current();
+      if (!before) return { state: "locked" };
+      const file = readPidfile(this.file);
+      if (previous && !pointsAt(file, previous)) return { state: "unavailable" };
+      // A fast approval can finish before the first poll. The launching
+      // shell also knows the exact public identity it handed to this PID.
+      const prior = previous ?? (this.launched && pointsAt(file, this.launched) ? this.launched : undefined);
+      const expected = prior && retiring ? prior : before;
+      if (
+        expected.installationId !== before.installationId ||
+        expected.generation !== before.generation ||
+        expected.appVersion !== before.appVersion
+      )
+        return { state: "unavailable" };
+      const expectedId = file && "instanceId" in file ? file.instanceId : undefined;
+      let answer: Awaited<ReturnType<typeof authenticatedControlStatus>>;
+      try {
+        answer = await authenticatedControlStatus(
+          {
+            control: this.deps.control,
+            ...(expectedId ? { instanceId: expectedId } : {}),
+          },
+          this.socket,
+          5000,
+        );
+      } catch (error) {
+        if (!same(file, readPidfile(this.file))) return { state: "unavailable" };
+        const live = file ? processState(file.pid) : null;
+        if (error instanceof ControlAbsent) {
+          if (live === "live") return { state: previous ? "unavailable" : "starting" };
+          if (live !== "unknown") return { state: "absent" };
+        }
+        if (error instanceof ControlRefused && live === "dead" && expectedId) return { state: "absent" };
+        // A private, witnessed endpoint with no desktop receipt belongs outside
+        // this supervisor. This classification never grants control or reports it online.
+        if (unix && !file && !previous && !(error instanceof ControlRefused)) {
+          assertControlPresent(this.socket);
+          return { state: "external" };
+        }
+        return { state: "unavailable" };
+      }
+      if (!file) return { state: "external" };
+      const now = this.current();
+      if (!now) return { state: "locked" };
+      const { desktopOwner: meta, ...report } = status.parse(answer.result);
+      const owner = { ...expected, pid: meta.pid, instanceId: answer.instanceId };
+      if (
+        !same(file, readPidfile(this.file)) ||
+        !pointsAt(file, owner) ||
+        !matches(now, before) ||
+        !matches(meta, expected) ||
+        (previous && !matches(previous, expected)) ||
+        report.paired !== (meta.deviceId !== null) ||
+        processState(meta.pid) !== "live"
+      )
+        return { state: "unavailable" };
+      return {
+        state: "running",
+        owner,
+        report,
+        ...(!matches(expected, before) ? { previousEnrollment: true as const } : {}),
+      };
+    } catch {
+      return { state: "unavailable" };
+    }
+  }
+
+  /** The launcher briefly reserves the daemon's native installation lease.
+   * A live receipt bridges release to child acquisition, including the gap
+   * before the child can accept authenticated commands. No startup sweeps run. */
+  async claim(
+    spawn: (instanceId: string) => { readonly pid?: number | undefined },
+    allowed: () => boolean,
+  ): Promise<boolean> {
+    const instanceId = randomUUID();
+    const marker = {
+      phase: "claim" as const,
+      pid: process.pid,
+      instanceId,
+      startedAt: new Date().toISOString(),
+    };
+    let before: DesktopScope | null;
+    let prior: RecordFile | null;
+    try {
+      before = this.current();
+      if (!before || !allowed()) return false;
+      prior = readPidfile(this.file);
+      if (prior && processState(prior.pid) !== "dead") return false;
+      const lease = await reserveInstallation(this.deps.home);
+      try {
+        lease.check();
+        const now = this.current();
+        if (!allowed() || !now || !matches(now, before) || (prior && processState(prior.pid) !== "dead"))
+          return false;
+        lease.check();
+        replace(this.file, prior, marker);
+      } finally {
+        await lease.close();
+      }
+    } catch {
+      return false;
+    }
+    let launched = false;
+    try {
+      const now = this.current();
+      if (!allowed() || !now || !matches(before, now) || !same(marker, readPidfile(this.file))) return false;
+      const child = spawn(instanceId);
+      if (child.pid === undefined) return true;
+      launched = true;
+      replace(this.file, marker, { ...marker, phase: "daemon", pid: child.pid });
+      this.launched = { ...now, pid: child.pid, instanceId };
       return true;
-    } catch (err) {
-      return (err as NodeJS.ErrnoException).code === "EPERM";
+    } finally {
+      if (!launched && same(readPidfile(this.file), marker)) unlinkSync(this.file);
     }
-  },
-  commandOf: (pid) =>
-    new Promise((resolve) => {
-      execFile("ps", ["-o", "command=", "-p", String(pid)], { timeout: 3000 }, (err, stdout) =>
-        resolve(err ? null : String(stdout).trim() || null),
-      );
-    }),
-  killGroup: (pid, signal) => {
+  }
+
+  /** A verified exit and native lease release must agree. Never unlink a
+   * successor's receipt or turn a lost control reply into a stop. */
+  async retire(owner?: VerifiedDaemon): Promise<boolean> {
     try {
-      process.kill(-pid, signal);
+      const file = readPidfile(this.file);
+      if ((owner && !pointsAt(file, owner)) || (file && processState(file.pid) !== "dead")) return false;
+      const lease = await reserveInstallation(this.deps.home);
+      try {
+        lease.check();
+        if (!same(file, readPidfile(this.file))) return false;
+        if (file) {
+          if (processState(file.pid) !== "dead") return false;
+          lease.check();
+          unlinkSync(this.file);
+        }
+        return true;
+      } finally {
+        await lease.close();
+      }
     } catch {
-      process.kill(pid, signal);
-    }
-  },
-  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-};
-
-/** Daemon processes look like `<node or Electron> …/ocw-runtime run`. */
-export function looksLikeDaemon(command: string | null): boolean {
-  return command !== null && /ocw-runtime/.test(command);
-}
-
-export type ReapResult = "none" | "stale-file" | "not-ours" | "reaped";
-
-/**
- * If the pidfile points at a live process that is our daemon, terminate its process group
- * (SIGTERM, then SIGKILL after `graceMs`). Never kills a recycled pid running something else.
- */
-export async function reapStaleDaemon(
-  path: string,
-  deps: ReapDeps = defaultReapDeps,
-  graceMs = 3000,
-): Promise<ReapResult> {
-  const file = await readPidfile(path);
-  if (!file) return "none";
-  const { pid } = file;
-  if (!deps.isAlive(pid)) {
-    await removePidfile(path);
-    return "stale-file";
-  }
-  if (!looksLikeDaemon(await deps.commandOf(pid))) {
-    await removePidfile(path);
-    return "not-ours";
-  }
-  try {
-    deps.killGroup(pid, "SIGTERM");
-  } catch {
-    // raced with exit
-  }
-  const step = 100;
-  for (let waited = 0; waited < graceMs && deps.isAlive(pid); waited += step) await deps.sleep(step);
-  if (deps.isAlive(pid)) {
-    try {
-      deps.killGroup(pid, "SIGKILL");
-    } catch {
-      // raced with exit
+      return false;
     }
   }
-  await removePidfile(path);
-  return "reaped";
 }

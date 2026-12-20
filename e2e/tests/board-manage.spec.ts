@@ -1,5 +1,5 @@
 import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
-import { expectNoSeriousA11y } from "../support/a11y";
+import { expectNoSeriousA11y, waitForTransitions } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs } from "../support/actors";
 import {
   apiCard,
@@ -310,7 +310,7 @@ test("390: the + tab adds a column full screen, ⋯ on the active-column row, de
   await plus.click();
   const dialog = page.getByTestId("column-settings");
   await expect(dialog).toBeVisible();
-  await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => null))));
+  await waitForTransitions(dialog);
   const box = await dialog.boundingBox();
   expect(box?.width).toBe(390);
   expect(box?.height).toBe(844);
@@ -354,7 +354,7 @@ test("390: the + tab adds a column full screen, ⋯ on the active-column row, de
   await expect(del).toContainText("It holds 2 cards.");
   await del.getByTestId("column-move-to").click();
   await page.getByRole("option", { name: "Done" }).click();
-  await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => null))));
+  await waitForTransitions(del);
   await bothThemes(page, "board-column-delete-390");
   await expectNoSeriousA11y(page, '[data-testid="delete-column"]');
   await del.getByTestId("delete-column-submit").click();
@@ -670,7 +670,7 @@ test("390: the card strip wraps with 44 px controls; Edit card is full screen", 
   await strip.getByTestId("card-strip-edit").click();
   const editor = page.getByTestId("card-edit");
   await expect(editor).toBeVisible();
-  await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => null))));
+  await waitForTransitions(editor);
   const box = await editor.boundingBox();
   expect(box?.width).toBe(390);
   expect(box?.height).toBe(844);

@@ -1,21 +1,30 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempDisposableSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkSchema, createTenantDb, localMigrations } from "@ocw/db";
-import { bootstrapRoles, JOB_QUEUE_NAMES, runMigrations } from "@ocw/db/migrate";
+import { MUTABLE_NOTICE_KINDS, NoticeKind, WorkSessionDetail } from "@ocw/contracts";
+import { checkSchema, createTenantDb, localMigrations, type TenantDb } from "@ocw/db";
+import { bootstrapRoles, JOB_QUEUE_NAMES, MIGRATIONS_DIR, runMigrations } from "@ocw/db/migrate";
 import { POSTGRES_TEST_IMAGE, startAllOrNone } from "@ocw/db/testing";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { RedisContainer, type StartedRedisContainer } from "@testcontainers/redis";
+import { sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app";
 import { loadEnv } from "./config/env";
 import { open } from "./lib/crypto";
+import { createAuth } from "./modules/identity";
 import { moduleStateOf } from "./modules/organization/module-access";
 import { loadPrincipalFacts, loadRules } from "./modules/organization/permissions/facts";
-import { orgResource, unitResource } from "./modules/organization/permissions/policy";
+import { orgResource, unitResource, workSessionResource } from "./modules/organization/permissions/policy";
 import { decide } from "./modules/organization/permissions/resolve";
+import { TestClient, type TestStack } from "./testing";
+import { FakeDevice, pairTestDevice } from "./testing-device";
+import { deviceBarrier } from "./testing-work-session-core";
 
 /**
  * SELF-03 / D-06 / D-18 (plan 07-02): N-1 → N upgrade. N-1 is the Phase 5 merge `3bbcbd9`; its schema and synthetic
@@ -142,6 +151,27 @@ const BOOTSTRAP = "20261211172926_bootstrap";
  */
 const SKILLS = "20261212185517_skills";
 const SEARCH = "20261212185518_search";
+const MEMORY_GROWTH = "20261212185519_memory_growth";
+const BACKGROUND = "20261212185522_background";
+const LOCAL_FOLDERS = "20261212185526_local_folders";
+const KEYS = "20261216073500_keys";
+const APPROVAL_CONSENT = "20261213195747_approval_consent";
+const FILES_ACTIVITY = "20261214230000_files_activity";
+const CHAT_ERGONOMICS = "20261215073300_chat_ergonomics";
+const MINI_APPS = "20261216073700_mini_apps";
+const DELEGATION_SHARING = "20261216073800_delegation_sharing";
+const CHAT_MEETINGS_USAGE = "20261216073900_chat_meetings_usage";
+const DEVICE_IDENTITY = "20261216080000_device_identity";
+const WORK_CHECKOUT = "20261216090000_work_checkout";
+const WORK_ADMISSION = "20261216100000_work_admission";
+const WORK_PARTICIPANTS = "20261216101000_work_participants";
+const WORK_PROMPT_IDENTITY = "20261216102000_work_prompt_identity";
+const WORK_FOLLOW = "20261216103000_work_follow";
+const WORK_ARCHIVE = "20261216104000_work_archive";
+const WORK_PROMPT_REFERENCES = "20261216110000_work_prompt_references";
+const ARTIFACT_POLICY = "20261216120000_artifact_policy";
+const SESSION_ARTIFACTS = "20261216121000_session_artifacts";
+const WORK_LAUNCH = "20261216122000_work_launch";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -150,6 +180,7 @@ const POST_MIGRATE = join(
 const TEST_KEY_B64 = Buffer.alloc(32, 7).toString("base64");
 const SECRET_PLAINTEXT = "sk-upgrade-baseline-fake-provider-key";
 /** HEAD's migrations after 3bbcbd9, in order. */
+const MESSAGING = "20261216073400_messaging";
 const HEAD_ONLY = [
   "20261007073058_multiplayer_ai",
   "20261007163629_work_prompt_images",
@@ -224,6 +255,28 @@ const HEAD_ONLY = [
   BOOTSTRAP,
   SKILLS,
   SEARCH,
+  MEMORY_GROWTH,
+  BACKGROUND,
+  LOCAL_FOLDERS,
+  APPROVAL_CONSENT,
+  FILES_ACTIVITY,
+  CHAT_ERGONOMICS,
+  MESSAGING,
+  KEYS,
+  MINI_APPS,
+  DELEGATION_SHARING,
+  CHAT_MEETINGS_USAGE,
+  DEVICE_IDENTITY,
+  WORK_CHECKOUT,
+  WORK_ADMISSION,
+  WORK_PARTICIPANTS,
+  WORK_PROMPT_IDENTITY,
+  WORK_FOLLOW,
+  WORK_ARCHIVE,
+  WORK_PROMPT_REFERENCES,
+  ARTIFACT_POLICY,
+  SESSION_ARTIFACTS,
+  WORK_LAUNCH,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -264,6 +317,49 @@ function dumpCopies(dump: string): Map<string, { columns: string[]; rows: string
 
 const COPIES = dumpCopies(DUMP);
 
+it("the launch source ceiling intersects creator, administrator and host while keeping ordinary sessions", () => {
+  for (const role of ["creator", "admin", "device_owner"] as const) {
+    const principal = {
+      kind: "user" as const,
+      id: ADA_ADMIN,
+      orgRole: role === "admin" ? ("admin" as const) : ("developer" as const),
+      deactivated: false,
+      memberUnitPaths: [],
+      leadOfUnitIds: new Set<string>(),
+    };
+    const target = (access: string[]) =>
+      workSessionResource(
+        {
+          createdBy: role === "creator" ? ADA_ADMIN : MAX_MEMBER,
+          deviceOwnerUserId: role === "device_owner" ? ADA_ADMIN : MAX_MEMBER,
+          deviceRevoked: false,
+          sessionId: N1_SESSION,
+          access,
+          unitPath: [],
+        },
+        ADA_ADMIN,
+      );
+    const old = target([role]);
+    expect(decide(principal, old, [], "work_session.read").allowed).toBe(true);
+    expect(decide(principal, old, [], "work_session.prompt").allowed).toBe(true);
+    const denied = target(["launch_blocked"]);
+    expect(decide(principal, denied, [], "work_session.read").allowed).toBe(false);
+    const readOnly = target([role, "launch_bound", "work_session.read"]);
+    expect(decide(principal, readOnly, [], "work_session.read").allowed).toBe(true);
+    expect(decide(principal, readOnly, [], "work_session.prompt").allowed).toBe(false);
+    if (role === "creator") {
+      const retained = target([
+        role,
+        "launch_bound",
+        "launch_owner",
+        "work_session.read",
+        "work_session.prompt",
+      ]);
+      expect(decide(principal, retained, [], "work_session.archive").allowed).toBe(true);
+    }
+  }
+});
+
 describe("N-1 golden dump (3bbcbd9)", () => {
   it("names its git ref and regeneration command in the header", () => {
     const header = DUMP.split("\n").slice(0, 5).join("\n");
@@ -292,11 +388,347 @@ describe("N-1 golden dump (3bbcbd9)", () => {
   });
 });
 
+// These are fresh principals. Keep the golden dump's denied users and memberships untouched.
+// Every fixture row below uses columns that already existed at the checkout tip.
+const oldInstant = "2026-10-06T09:41:00.000Z";
+const oldStates = ["archived", "completed", "host_offline", "running"] as const;
+
+async function checkoutFolder(
+  db: TenantDb,
+  organizationId: string,
+  userId: string,
+  device: string,
+  folder: string,
+) {
+  const service = randomUUID();
+  const preparation = randomUUID();
+  const project = randomUUID();
+  const session = randomUUID();
+  const conversation = randomUUID();
+  await db.withTenant({ organizationId, userId }, async (tx) => {
+    await tx.execute(sql`insert into app.devices(id,organization_id,owner_user_id,name,platform,token_hash,host_kind)
+      values (${service},${organizationId},${userId},'Service','linux',${randomUUID()},'service')`);
+    await tx.execute(sql`insert into app.local_folders(id,organization_id,owner_user_id,device_id,alias,nonce)
+      values (${folder},${organizationId},${userId},${device},'Private',uuidv7())`);
+    await tx.execute(sql`insert into app.local_folder_leases(organization_id,owner_user_id,folder_id,
+        origin_device_id,service_device_id,service_owner_id,preparation_id,generation,revision,start_id,baseline,runtime,model)
+      values (${organizationId},${userId},${folder},${device},${service},${userId},${preparation},
+        1,1,uuidv7(),repeat('a',64),'codex','test')`);
+    await tx.execute(sql`update app.local_folder_leases set phase='staged',dispatched_at=now(),frozen_at=now(),stage_id=uuidv7()
+      where preparation_id=${preparation}`);
+    await tx.execute(sql`insert into app.projects(id,organization_id,device_id,local_id,name,created_by,folder_preparation_id,git)
+      values (${project},${organizationId},${service},${`folder:${preparation}`},'Private folder',${userId},${preparation},false)`);
+    await tx.execute(sql`insert into app.local_folder_projects(organization_id,owner_user_id,folder_id,origin_device_id,
+        service_device_id,preparation_id,generation,project_id)
+      values (${organizationId},${userId},${folder},${device},${service},${preparation},1,${project})`);
+    await tx.execute(sql`insert into app.conversations(id,organization_id,kind,name)
+      values (${conversation},${organizationId},'work_session','Private')`);
+    await tx.execute(sql`insert into app.work_sessions(id,organization_id,conversation_id,device_id,project_id,created_by,
+        title,visibility,runtime,model,folder_preparation_id)
+      values (${session},${organizationId},${conversation},${service},${project},${userId},
+        'Private','owner','codex','test',${preparation})`);
+  });
+  return { session, project, preparation };
+}
+
+async function checkoutTenant(prior: pg.Pool, auth: ReturnType<typeof createAuth>, db: TenantDb) {
+  const org = randomUUID();
+  await prior.query("insert into auth.organization(id,name,slug) values ($1,'Work upgrade',$2)", [org, org]);
+  async function person(name: string) {
+    const credentials = { email: `${randomUUID()}@example.test`, password: randomUUID() };
+    const { user } = await auth.api.signUpEmail({ body: { name, ...credentials } });
+    await prior.query("insert into auth.member(organization_id,user_id,role) values ($1,$2,'member')", [
+      org,
+      user.id,
+    ]);
+    await prior.query(
+      "insert into app.org_members(organization_id,user_id,display_name,email,role) values ($1,$2,$3,$4,'developer')",
+      [org, user.id, name, credentials.email],
+    );
+    return { id: user.id, credentials };
+  }
+
+  const owner = await person("Host");
+  const reader = await person("Reader");
+  const device = randomUUID();
+  const project = randomUUID();
+  const folder = randomUUID();
+  const sessions = {
+    archived: randomUUID(),
+    completed: randomUUID(),
+    host_offline: randomUUID(),
+    running: randomUUID(),
+  };
+  await prior.query(
+    "insert into app.devices(id,organization_id,owner_user_id,name,platform,token_hash,shared) values ($1,$2,$3,'Host','darwin',$4,true)",
+    [device, org, owner.id, randomUUID()],
+  );
+  await prior.query(
+    "insert into app.projects(id,organization_id,device_id,local_id,name) values ($1,$2,$3,'repo','Work upgrade')",
+    [project, org, device],
+  );
+  await prior.query("insert into app.work_zone_policies(organization_id,updated_by) values ($1,$2)", [
+    org,
+    owner.id,
+  ]);
+  const reserved = await checkoutFolder(db, org, owner.id, device, folder);
+  for (const state of oldStates) {
+    const id = sessions[state];
+    const conversation = randomUUID();
+    await prior.query(
+      "insert into app.conversations(id,organization_id,kind,name) values ($1,$2,'work_session','Work upgrade')",
+      [conversation, org],
+    );
+    await prior.query(
+      `insert into app.work_sessions(id,organization_id,conversation_id,project_id,device_id,created_by,
+        title,status,visibility,runtime_session_id,last_local_seq,checkout_admission,settled_at,updated_at,created_at)
+       values ($1,$2,$3,$4,$5,$6,'Work upgrade',$7,'people',$8,7,$9,$10,$11,$11::timestamptz-interval '1 hour')`,
+      [
+        id,
+        org,
+        conversation,
+        project,
+        device,
+        owner.id,
+        state,
+        randomUUID(),
+        { kind: "commit", baseSha: "c".repeat(40) },
+        state === "completed" ? oldInstant : null,
+        oldInstant,
+      ],
+    );
+    await prior.query(
+      `insert into app.audit_events(organization_id,occurred_at,actor_kind,actor_id,user_id,device_id,
+         session_id,resource_type,resource_id,action,result)
+       values ($1,$2,'user',$3,$3,$4,$5,'work_session',$5,'work_session.created','success')`,
+      [org, oldInstant, owner.id, device, id],
+    );
+  }
+  // The same reader kept the archived conversation but lost the completed one.
+  for (const id of [sessions.archived, sessions.completed]) {
+    await prior.query(
+      `insert into app.work_session_grants(organization_id,work_session_id,subject_kind,subject_id,granted_by)
+       values ($1,$2,'user',$3,$4)`,
+      [org, id, reader.id, owner.id],
+    );
+  }
+  const beforeRevocation = await db.withTenant({ organizationId: org, userId: reader.id }, async (tx) =>
+    (await tx.execute("select id from app.work_sessions order by id")).rows.map((row) => row.id),
+  );
+  expect(beforeRevocation).toEqual([sessions.archived, sessions.completed].sort());
+  await prior.query(
+    "update app.work_session_grants set revoked_at=now(),revoked_by=$1 where organization_id=$2 and work_session_id=$3",
+    [owner.id, org, sessions.completed],
+  );
+  // Interleave insertion order and position. The old approval has a decision but no scoped attempt.
+  await prior.query(
+    `insert into app.work_prompts(organization_id,work_session_id,author_user_id,body,position,status,created_at,completed_at)
+      values ($1,$2,$3,'Later',8,'queued',$5,null), ($1,$2,$3,'Cancelled',4,'cancelled',$5,$5),
+        ($1,$2,$3,'Earlier',6,'queued',$5,null), ($1,$2,$3,'Active',5,'running',$5,null),
+        ($1,$2,$3,'Failed',1,'failed',$5,$5), ($1,$4,$3,'Finished',1,'completed',$5,$5)`,
+    [org, sessions.running, owner.id, sessions.archived, oldInstant],
+  );
+  await prior.query(
+    `insert into app.work_approvals(organization_id,work_session_id,prompt_id,request,status,decision,decided_by,decided_at,created_at)
+     select organization_id,work_session_id,id,$2,'approved','session',$3,$4,$4 from app.work_prompts
+     where organization_id=$1 and status='completed'`,
+    [org, { tool: "Read", summary: "Prior decision", paths: [] }, owner.id, oldInstant],
+  );
+  await prior.query(
+    `insert into app.work_approvals(organization_id,work_session_id,prompt_id,request)
+     select organization_id,work_session_id,id,$2 from app.work_prompts where organization_id=$1 and status='running'`,
+    [org, { tool: "Read", summary: "Waiting", paths: [] }],
+  );
+  await prior.query(
+    `insert into app.device_commands(organization_id,device_id,work_session_id,kind,status,acked_at,created_at)
+     values ($1,$2,$3,'session.start','acked',$4,$4)`,
+    [org, device, sessions.host_offline, oldInstant],
+  );
+  const stream = `ws:${sessions.archived}`;
+  const event = { type: "assistant.message", messageId: "prior", text: `answer-${org}` };
+  await prior.query("insert into app.streams(id,organization_id,last_seq) values ($1,$2,1)", [stream, org]);
+  await prior.query(
+    `insert into app.stream_events(stream_id,seq,organization_id,type,payload,created_at)
+      values ($1,1,$2,'work_session.event',$3,$4)`,
+    [stream, org, { at: oldInstant, event }, oldInstant],
+  );
+  return { org, owner, reader, device, folder, reserved, sessions, event };
+}
+type CheckoutTenant = Awaited<ReturnType<typeof checkoutTenant>>;
+
+// Compare all pre-existing fields, including PostgreSQL timestamp precision, ids and JSON payloads.
+// Hash on the server so a failed comparison never prints participant content.
+async function checkoutFacts(prior: pg.Pool, org: string) {
+  const existing = {
+    work_sessions: ["offline_since", "completed_at", "queue_revision"],
+    work_zone_policies: [
+      "completed_archive_days",
+      "artifact_storage_mode",
+      "artifact_retention_days",
+      "artifact_policy_revision",
+      "artifact_disabled_revision",
+    ],
+    work_prompts: [
+      "host_file_refs",
+      "origin_source",
+      "client_kind",
+      "operation_id",
+      "execution_device_id",
+      "requested_mode",
+      "execution_mode",
+      "version",
+      "priority",
+      "run_next",
+    ],
+    work_approvals: [
+      "attempt_id",
+      "device_id",
+      "device_generation",
+      "tool",
+      "deadline",
+      "decision_command_id",
+    ],
+    device_commands: [],
+    work_session_grants: [],
+    local_folders: [],
+    local_folder_leases: [],
+    local_folder_projects: [],
+    projects: [],
+    streams: [],
+    stream_events: [],
+    audit_events: [],
+  };
+  const digests = new Map<string, string>();
+  for (const [table, added] of Object.entries(existing)) {
+    const { rows } = await prior.query<{ count: number; digest: string }>(
+      `select count(*)::int as count, encode(sha256(convert_to(jsonb_agg(row_data order by row_data)::text,'utf8')),'hex') as digest
+       from (select to_jsonb(t) - $2::text[] as row_data from app.${table} t where organization_id=$1) history`,
+      [org, added],
+    );
+    expect(rows[0]!.count, table).toBeGreaterThan(0);
+    digests.set(table, rows[0]!.digest);
+  }
+  return digests;
+}
+
+async function checkoutAccess(db: TenantDb, t: CheckoutTenant, other: CheckoutTenant) {
+  const visible = (userId: string | null) =>
+    db.withTenant({ organizationId: t.org, userId }, async (tx) =>
+      (await tx.execute("select id from app.work_sessions order by id")).rows.map((row) => row.id),
+    );
+  const all = [...Object.values(t.sessions), t.reserved.session].sort();
+  expect(await visible(t.owner.id)).toEqual(all);
+  expect(await visible(null)).toEqual(all);
+  expect(await visible(t.reader.id)).toEqual([t.sessions.archived]);
+  expect(await visible(other.owner.id)).toEqual([]);
+  const folders = (userId: string | null) =>
+    db.withTenant(
+      { organizationId: t.org, userId },
+      async (tx) =>
+        (
+          await tx.execute(`select f.id,l.session_id from app.local_folders f
+        join app.local_folder_leases l on l.folder_id=f.id and l.organization_id=f.organization_id`)
+        ).rows,
+    );
+  expect(await folders(t.owner.id)).toEqual([{ id: t.folder, session_id: t.reserved.session }]);
+  expect(await folders(t.reader.id)).toEqual([]);
+  expect(await folders(null)).toEqual([]);
+  expect(await folders(other.owner.id)).toEqual([]);
+}
+
+async function checkRecoveredWorkspace(stack: TestStack, t: CheckoutTenant, other: CheckoutTenant) {
+  async function signIn(person: CheckoutTenant["owner"]) {
+    const client = new TestClient(stack.baseUrl);
+    expect((await client.request("POST", "/api/auth/sign-in/email", person.credentials)).status).toBe(200);
+    return client;
+  }
+  const owner = await signIn(t.owner);
+  const reader = await signIn(t.reader);
+  const root = "/api/v1/work-sessions/";
+  const detail = async (who: TestClient, id: string) => {
+    const response = await who.request("GET", root + id);
+    expect(response.status).toBe(200);
+    return WorkSessionDetail.parse(response.body);
+  };
+  for (const state of oldStates) {
+    const { session, following } = await detail(owner, t.sessions[state]);
+    expect(session).toMatchObject({ status: state, offlineSince: null, completedAt: null, queueRevision: 1 });
+    expect(following).toBe(false);
+  }
+  const archived = await detail(reader, t.sessions.archived);
+  expect(archived.events).toEqual([{ seq: 1, at: oldInstant, event: t.event }]);
+  expect(archived.lastSeq).toBe(1);
+  expect(archived.approvals).toMatchObject([{ status: "approved", decision: "session" }]);
+  const active = await detail(owner, t.sessions.running);
+  expect(active.approvals).toMatchObject([{ status: "pending", canDecide: false }]);
+  expect(active.prompts.filter((p) => p.status === "queued").map((p) => p.position)).toEqual([6, 8]);
+  for (const prompt of active.prompts)
+    expect(prompt).toMatchObject({
+      originSource: "unknown",
+      originDeviceId: null,
+      clientKind: null,
+      operationId: null,
+      version: 1,
+      priority: "normal",
+      runNext: false,
+    });
+  const privateView = await detail(owner, t.reserved.session);
+  expect(privateView.session).toMatchObject({
+    projectName: "Private folder",
+    projectId: t.reserved.session,
+    branch: null,
+  });
+  expect(JSON.stringify(privateView)).not.toContain(t.reserved.project);
+  expect(JSON.stringify(privateView)).not.toContain(t.reserved.preparation);
+  for (const hidden of [
+    t.sessions.completed,
+    t.reserved.session,
+    other.sessions.archived,
+    other.reserved.session,
+  ]) {
+    const response = await reader.request("GET", root + hidden);
+    expect(response.status).toBe(404);
+    expect(JSON.stringify(response.body)).not.toContain(hidden);
+  }
+  const pairing = await pairTestDevice(stack, owner, "Host", "darwin", t.device);
+  expect(pairing.deviceId).toBe(t.device);
+  const parked = t.sessions.host_offline;
+  // Opening a signed socket cannot invent an inventory or redeliver the old acknowledged start.
+  for (const inventory of [undefined, [parked, t.sessions.running]]) {
+    const peer = await FakeDevice.connect(stack.baseUrl, pairing.token, inventory, { recovery: true });
+    try {
+      await deviceBarrier(peer);
+      expect((await detail(owner, parked)).session.status).toBe(inventory ? "idle" : "host_offline");
+      expect(peer.pending("session.start")).toHaveLength(0);
+      expect(peer.pending("prompt")).toHaveLength(0);
+      expect((await detail(reader, t.sessions.archived)).events).toEqual(archived.events);
+    } finally {
+      await peer.close();
+    }
+  }
+}
+
 describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
   let pgc: StartedPostgreSqlContainer;
   let redis: StartedRedisContainer;
   let urls: { superuser: string; migrator: string; app: string; auth: string };
   let before: Map<string, number>;
+  let originalAuditIds: string[];
+
+  function upgradeEnv(app: string, auth: string) {
+    return loadEnv({
+      NODE_ENV: "test",
+      LOG_LEVEL: "silent",
+      DATABASE_URL: app,
+      AUTH_DATABASE_URL: auth,
+      REDIS_URL: redis.getConnectionUrl(),
+      BETTER_AUTH_SECRET: "upgrade-test-better-auth-secret-0123456789",
+      OCW_SETUP_TOKEN: "upgrade-test-setup-token",
+      OCW_ENCRYPTION_KEY: TEST_KEY_B64,
+      OCW_PUBLIC_WEB_URL: "http://localhost:3999",
+      OCW_PUBLIC_API_URL: "http://localhost:4999",
+    });
+  }
 
   async function counts(): Promise<Map<string, number>> {
     const c = new pg.Client({ connectionString: urls.migrator }); // the migrator role sees every row: real row counts
@@ -406,6 +838,19 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         "insert into app.work_prompts (id, organization_id, work_session_id, author_user_id, body, position) values ($1, $2, $3, $4, 'Fix the build', 1)",
         [N1_PROMPT, ORG_A, N1_SESSION, ADA_ADMIN],
       );
+      // An existing device keeps its id, grants, pending command and pre-identity pairing code.
+      await seed.query(
+        "insert into app.device_grants (organization_id, device_id, principal_kind, principal_id, max_mode, created_by, revoked_at, revoked_by) values ($1,$2,'user',$3,'plan',$4,now(),$4)",
+        [ORG_A, N1_DEVICE, MAX_MEMBER, ADA_ADMIN],
+      );
+      await seed.query(
+        "insert into app.device_commands (organization_id, device_id, work_session_id, kind) values ($1,$2,$3,'session.start')",
+        [ORG_A, N1_DEVICE, N1_SESSION],
+      );
+      await seed.query(
+        "insert into app.device_enrollments (code_hash, organization_id, user_id, expires_at) values ('upgrade-pending',$1,$2, now() + interval '5 minutes')",
+        [ORG_A, ADA_ADMIN],
+      );
       await seed.query(
         "insert into app.agent_tool_calls (id, organization_id, event_id, agent_id, user_id, tool, source_kind, target, decision, status) values ($1, $2, $3, $4, $5, 'web_search', 'builtin', 'example.test', 'allowed', 'ok')",
         [N1_TOOL_CALL, ORG_A, "aaaaaaaa-0000-4000-8000-000000000903", HELPER_BOT, MAX_MEMBER],
@@ -503,6 +948,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         "insert into app.messages (id, organization_id, conversation_id, seq, author_kind, author_id, body, status, created_at) values ($1, $3, $4, 1, 'user', $5, 'Plan my week', 'sent', '2026-10-06 09:40:00+00'), ($2, $3, $4, 2, 'agent', $6, 'Here is a plan', 'completed', $7)",
         [N1_DM_FIRST, N1_DM_SECOND, ORG_A, N1_PERSONAL_DM, MAX_MEMBER, N1_PERSONAL_BOT, N1_DM_SECOND_AT],
       );
+      originalAuditIds = (
+        await seed.query<{ id: string }>("select id from app.audit_events order by id")
+      ).rows.map((r) => r.id);
     } finally {
       await seed.end();
     }
@@ -519,6 +967,16 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
   });
 
   it("is behind by exactly HEAD_ONLY's migrations before the upgrade", async () => {
+    const legacy = new pg.Client({ connectionString: urls.app });
+    await legacy.connect();
+    try {
+      const available = await legacy.query(
+        "select has_function_privilege(current_user, 'app.lookup_device_token(text)', 'EXECUTE') as present",
+      );
+      expect(available.rows).toEqual([{ present: true }]);
+    } finally {
+      await legacy.end();
+    }
     const res = await checkSchema(urls.migrator);
     expect(res).toEqual({ status: "behind", pending: HEAD_ONLY, unknown: [], modified: [] });
     // N-1 had no read grant for ocw_app: an N-1 database is "never migrated" to the guard until `migrate` runs.
@@ -526,6 +984,1341 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     // Phase 07.6: N-1 has no job runtime.
     expect(await pgbossQueues()).toBeNull();
   });
+
+  async function atCheckout(
+    name:
+      | "checkout_upgrade"
+      | "admission_upgrade"
+      | "artifact_policy_upgrade"
+      | "session_artifact_upgrade"
+      | "work_launch_upgrade",
+    tip = WORK_CHECKOUT,
+  ) {
+    // Clone the populated N-1 fixture before HEAD advances it, leaving the other upgrade assertions independent.
+    const fork = (connection: string, database: string = name) => {
+      const url = new URL(connection);
+      url.pathname = `/${database}`;
+      return url.href;
+    };
+    const root = new pg.Client({ connectionString: fork(urls.superuser, "postgres") });
+    await root.connect();
+    try {
+      await root.query(`create database ${name} owner ocw_migrator template ocw`);
+    } finally {
+      await root.end();
+    }
+    using previous = mkdtempDisposableSync(join(tmpdir(), "ocw-checkout-"));
+    for (const { name } of localMigrations()) {
+      if (name > tip) continue;
+      mkdirSync(join(previous.path, name));
+      copyFileSync(join(MIGRATIONS_DIR, name, "migration.sql"), join(previous.path, name, "migration.sql"));
+    }
+    const prior = new pg.Pool({ connectionString: fork(urls.migrator), max: 1 });
+    try {
+      await migrate(drizzle({ client: prior }), { migrationsFolder: previous.path });
+      return { fork, prior };
+    } catch (error) {
+      await prior.end();
+      throw error;
+    }
+  }
+
+  it("the accepted checkout tip upgrades through the Work Session migrations twice", async () => {
+    const { fork, prior } = await atCheckout("checkout_upgrade");
+    const db = createTenantDb(fork(urls.app));
+    const authPool = new pg.Pool({ connectionString: fork(urls.auth) });
+    try {
+      // Only install the grants shipped before admission. The real migrator runs the complete script twice.
+      await prior.query(readFileSync(POST_MIGRATE, "utf8").split("-- ADR-0085.")[0]!);
+      const chain = [WORK_ADMISSION, WORK_PARTICIPANTS, WORK_PROMPT_IDENTITY, WORK_FOLLOW, WORK_ARCHIVE];
+      expect(
+        HEAD_ONLY.slice(HEAD_ONLY.indexOf(WORK_CHECKOUT) + 1, HEAD_ONLY.indexOf(WORK_ARCHIVE) + 1),
+      ).toEqual(chain);
+      expect((await checkSchema(fork(urls.app))).pending.slice(0, 5)).toEqual(chain);
+      const env = upgradeEnv(fork(urls.app), fork(urls.auth));
+      const auth = createAuth(env, drizzle({ client: authPool }));
+      const first = await checkoutTenant(prior, auth, db);
+      const second = await checkoutTenant(prior, auth, db);
+      const pairs = [
+        [first, second],
+        [second, first],
+      ] as const;
+      const baseline = await prior.query(
+        "select array_agg(distinct status order by status) as states from app.work_sessions where status=any($1) group by organization_id",
+        [oldStates],
+      );
+      expect(baseline.rows).toEqual([{ states: oldStates }, { states: oldStates }]);
+      const protectedSessions = await prior.query(
+        `select l.organization_id from app.local_folder_leases l join app.work_sessions s
+           on (s.organization_id,s.id,s.folder_preparation_id)=(l.organization_id,l.session_id,l.preparation_id)
+         where l.phase='executing' and s.visibility='owner' order by l.organization_id`,
+      );
+      expect(protectedSessions.rows.map((row) => row.organization_id)).toEqual(
+        [first.org, second.org].sort(),
+      );
+      const before = new Map<string, Awaited<ReturnType<typeof checkoutFacts>>>();
+      for (const [t, other] of pairs) {
+        await checkoutAccess(db, t, other);
+        before.set(t.org, await checkoutFacts(prior, t.org));
+      }
+      for (const pass of [1, 2]) {
+        await runMigrations({ migratorUrl: fork(urls.migrator), log: () => {} });
+        expect((await checkSchema(fork(urls.app))).status, `pass ${pass}`).toBe("ok");
+        const history = await prior.query(
+          "select name,hash from drizzle.__drizzle_migrations where name >= $1 order by id",
+          [WORK_CHECKOUT],
+        );
+        expect(history.rows).toEqual(localMigrations().filter((m) => m.name >= WORK_CHECKOUT));
+        for (const [t, other] of pairs) {
+          expect(await checkoutFacts(prior, t.org)).toEqual(before.get(t.org));
+          await checkoutAccess(db, t, other);
+          for (const table of [
+            "work_host_grants",
+            "work_session_admissions",
+            "work_session_participants",
+            "work_session_follows",
+            "work_prompt_operations",
+            "work_prompt_revisions",
+            "work_session_allowances",
+            "work_session_retirements",
+          ]) {
+            expect(
+              (await prior.query(`select 1 from app.${table} where organization_id=$1`, [t.org])).rows,
+              table,
+            ).toEqual([]);
+          }
+          const missing = await prior.query(
+            `select (select count(*)::int from app.work_sessions where organization_id=$1 and
+                (queue_revision<>1 or offline_since is not null or completed_at is not null)) as clocks,
+             (select count(*)::int from app.work_zone_policies where organization_id=$1 and completed_archive_days is not null) as policy,
+             (select count(*)::int from app.work_prompts where organization_id=$1 and
+                (origin_source<>'unknown' or num_nonnulls(operation_id,client_kind,execution_device_id,requested_mode,execution_mode)>0
+                  or version<>1 or priority<>'normal' or run_next or host_file_refs is not null)) as identity,
+             (select count(*)::int from app.work_approvals where organization_id=$1 and
+               num_nonnulls(attempt_id,device_id,device_generation,tool,deadline,decision_command_id)>0) as approvals`,
+            [t.org],
+          );
+          expect(missing.rows).toEqual([{ clocks: 0, policy: 0, identity: 0, approvals: 0 }]);
+        }
+      }
+      const built = await buildApp(env, { logger: false });
+      try {
+        const baseUrl = await built.app.listen({ host: "127.0.0.1", port: 0 });
+        const stack: TestStack = {
+          baseUrl,
+          built,
+          env,
+          redis,
+          stop: () => built.close(),
+          db: {
+            container: pgc,
+            appUrl: fork(urls.app),
+            authUrl: fork(urls.auth),
+            migratorUrl: fork(urls.migrator),
+            superuserUrl: fork(urls.superuser),
+            stop: async () => {
+              await pgc.stop();
+            },
+          },
+        };
+        for (const [t, other] of pairs) await checkRecoveredWorkspace(stack, t, other);
+      } finally {
+        await built.close();
+      }
+    } finally {
+      await db.close();
+      await authPool.end();
+      await prior.end();
+    }
+  }, 180_000);
+
+  it("legacy sharing preserves read access but authorizes no new launch", async () => {
+    const { fork, prior } = await atCheckout("admission_upgrade");
+    const db = createTenantDb(fork(urls.app));
+    try {
+      const approval = randomUUID(),
+        folder = randomUUID();
+      await prior.query("update app.devices set shared=true where id=$1", [N1_DEVICE]);
+      await prior.query("update app.work_sessions set status='running' where id=$1", [N1_SESSION]);
+      await prior.query(
+        "insert into app.work_approvals(id,organization_id,work_session_id,prompt_id,request) values($1,$2,$3,$4,$5)",
+        [approval, ORG_A, N1_SESSION, N1_PROMPT, { tool: "Read", summary: "Review", paths: [] }],
+      );
+      await prior.query(
+        "insert into app.local_folders(id,organization_id,owner_user_id,device_id,alias,nonce,revoked_at) values($1,$2,$3,$4,'Private',uuidv7(),now())",
+        [folder, ORG_A, ADA_ADMIN, N1_DEVICE],
+      );
+      await runMigrations({ migratorUrl: fork(urls.migrator), log: () => {} });
+      const read = (userId: string, query: string, organizationId = ORG_A) =>
+        db.withTenant({ organizationId, userId }, async (tx) => (await tx.execute(query)).rows);
+      const check = async () => {
+        expect(
+          await read(
+            ADA_ADMIN,
+            `select d.shared, d.key_generation, s.status, s.offline_since, s.completed_at, p.id as prompt, a.id as approval, a.status as decision
+          from app.work_sessions s join app.devices d on d.id=s.device_id
+          join app.work_prompts p on p.work_session_id=s.id join app.work_approvals a on a.prompt_id=p.id
+          where s.id='${N1_SESSION}'`,
+          ),
+        ).toEqual([
+          {
+            shared: true,
+            key_generation: 0,
+            status: "running",
+            offline_since: null,
+            completed_at: null,
+            prompt: N1_PROMPT,
+            approval,
+            decision: "pending",
+          },
+        ]);
+        expect(await read(MAX_MEMBER, "select id from app.work_sessions")).toEqual([{ id: N1_SESSION }]);
+        expect(
+          await read(ADA_ADMIN, "select id from app.local_folders where revoked_at is not null"),
+        ).toEqual([{ id: folder }]);
+        expect(await read(MAX_MEMBER, "select id from app.local_folders")).toEqual([]);
+        expect(
+          (
+            await prior.query(
+              "select id from app.work_host_grants union all select id from app.work_session_admissions",
+            )
+          ).rows,
+        ).toEqual([]);
+        const policies = await prior.query(`select c.relname, c.relforcerowsecurity as forced, p.polname
+          from pg_class c join pg_policy p on c.oid=p.polrelid
+          where c.relname in ('work_host_grants','work_session_admissions') and not p.polpermissive order by c.relname`);
+        expect(policies.rows).toEqual([
+          { relname: "work_host_grants", forced: true, polname: "host_grant_owner" },
+          { relname: "work_session_admissions", forced: true, polname: "admission_requester" },
+        ]);
+      };
+      await check();
+      await prior.query(readFileSync(POST_MIGRATE, "utf8"));
+      await check();
+      const request = randomUUID(),
+        reserved = randomUUID();
+      // A synthetic generation is supplied on this private row only. No live authorization exists on a legacy host.
+      await read(
+        MAX_MEMBER,
+        `insert into app.work_session_admissions
+        (id,organization_id,session_id,requester_id,owner_user_id,device_id,key_generation,project_id,runtime,permission_mode,operation_id,fingerprint,intent)
+        values ('${request}','${ORG_A}','${reserved}','${MAX_MEMBER}','${ADA_ADMIN}','${N1_DEVICE}',1,'${N1_PROJECT}','claude-code','plan',uuidv7(),repeat('a',64),'{"visibility":{"kind":"project"}}')`,
+      );
+      const privateRead = "select id,session_id,state,revision from app.work_session_admissions";
+      expect(await read(MAX_MEMBER, privateRead)).toEqual([
+        { id: request, session_id: reserved, state: "pending", revision: 1 },
+      ]);
+      expect(await read(ADA_ADMIN, privateRead)).toEqual([]);
+      expect(await read(BEA_ADMIN, privateRead, ORG_B)).toEqual([]);
+      expect(await read(MAX_MEMBER, privateRead, ORG_B)).toEqual([]);
+      expect((await db.pool.query(privateRead)).rows).toEqual([]);
+      expect(await read(MAX_MEMBER, `select id from app.work_sessions where id='${reserved}'`)).toEqual([]);
+      expect(await read(ADA_ADMIN, "select * from app.work_host_requests()")).toEqual([]);
+      expect(
+        await read(
+          ADA_ADMIN,
+          `select has_table_privilege(current_user,'app.work_session_admissions','DELETE') as deletable,
+        has_table_privilege(current_user,'app.work_host_grants','DELETE') as removable`,
+        ),
+      ).toEqual([{ deletable: false, removable: false }]);
+      await expect(
+        prior.query("update app.work_session_admissions set requester_id=$1 where id=$2", [
+          BEA_ADMIN,
+          request,
+        ]),
+      ).rejects.toMatchObject({ code: "23503" });
+      await expect(
+        prior.query(
+          "update app.work_session_admissions set state='activated',activated_session_id=$1,intent=null where id=$2",
+          [N1_SESSION, request],
+        ),
+      ).rejects.toMatchObject({ code: "23514" });
+      expect(HEAD_ONLY.indexOf(WORK_ADMISSION)).toBe(HEAD_ONLY.indexOf(WORK_CHECKOUT) + 1);
+      const snapshot = (name: string) =>
+        JSON.parse(readFileSync(join(MIGRATIONS_DIR, name, "snapshot.json"), "utf8"));
+      expect(snapshot(WORK_ADMISSION).prevIds).toEqual([snapshot(WORK_CHECKOUT).id]);
+    } finally {
+      await db.close();
+      await prior.end();
+    }
+  }, 180_000);
+
+  it("unchanged users keep the same audience through upgrade", async () => {
+    const fork = (connection: string, name = "participants_upgrade") => {
+      const url = new URL(connection);
+      url.pathname = `/${name}`;
+      return url.href;
+    };
+    const root = new pg.Client({ connectionString: fork(urls.superuser, "postgres") });
+    await root.connect();
+    try {
+      await root.query("create database participants_upgrade owner ocw_migrator template ocw");
+    } finally {
+      await root.end();
+    }
+    using previous = mkdtempDisposableSync(join(tmpdir(), "ocw-participants-"));
+    for (const { name } of localMigrations()) {
+      if (name > WORK_ADMISSION) continue;
+      mkdirSync(join(previous.path, name));
+      copyFileSync(join(MIGRATIONS_DIR, name, "migration.sql"), join(previous.path, name, "migration.sql"));
+    }
+    const prior = new pg.Pool({ connectionString: fork(urls.migrator), max: 1 });
+    const db = createTenantDb(fork(urls.app));
+    const read = (userId: string, query: string, organizationId = ORG_A) =>
+      db.withTenant({ organizationId, userId }, async (tx) => (await tx.execute(query)).rows);
+    const unit = randomUUID();
+    try {
+      await migrate(drizzle({ client: prior }), { migrationsFolder: previous.path });
+      // Replay the previous grants and policies on a populated predecessor, before the additive migration.
+      const post = readFileSync(POST_MIGRATE, "utf8");
+      await prior.query(post.split("-- Phase 10-06 participant ceilings")[0]!);
+      await prior.query(
+        "insert into app.org_units (organization_id,id,kind,name,path) values ($1,$2,'project','Upgrade',array[$2::uuid])",
+        [ORG_A, unit],
+      );
+      await prior.query(
+        "insert into app.work_project_repos (organization_id,project_id,device_id,unit_id,linked_by) values ($1,$2,$3,$4,$5)",
+        [ORG_A, N1_PROJECT, N1_DEVICE, unit, ADA_ADMIN],
+      );
+      await prior.query("update app.work_sessions set created_by=$1,visibility='project' where id=$2", [
+        MAX_MEMBER,
+        N1_SESSION,
+      ]);
+      const joinProject = () =>
+        prior.query(
+          "insert into app.unit_memberships (organization_id,unit_id,user_id,role) values ($1,$2,$3,'member')",
+          [ORG_A, unit, MAX_MEMBER],
+        );
+      await joinProject();
+      const sealed = randomUUID();
+      await prior.query(
+        "insert into app.work_sessions (id,organization_id,conversation_id,project_id,device_id,title,created_by,visibility,mcp_bound) values ($1,$2,$3,$4,$5,'Sealed',$6,'project',true)",
+        [sealed, ORG_A, N1_SESSION_CONV, N1_PROJECT, N1_DEVICE, MAX_MEMBER],
+      );
+      await prior.query(
+        "insert into app.workspace_mcp_audience (organization_id,work_session_id,user_id) values ($1,$2,$3)",
+        [ORG_A, sealed, ADA_ADMIN],
+      );
+      const audience = async () => {
+        const access = (id: string, org = ORG_A, session = N1_SESSION) =>
+          read(
+            id,
+            `select app.work_session_access('${session}','${id}') as rights,
+                 exists(select from app.work_sessions where id='${session}') as visible`,
+            org,
+          );
+        const member = await access(MAX_MEMBER);
+        const owner = await access(ADA_ADMIN);
+        const foreign = await access(BEA_ADMIN, ORG_B);
+        await prior.query("delete from app.unit_memberships where unit_id=$1 and user_id=$2", [
+          unit,
+          MAX_MEMBER,
+        ]);
+        const departed = await access(MAX_MEMBER);
+        await joinProject();
+        const blocked = await access(MAX_MEMBER, ORG_A, sealed);
+        const retained = await access(ADA_ADMIN, ORG_A, sealed);
+        return { member, owner, foreign, departed, blocked, retained };
+      };
+      const before = await audience();
+      expect(before).toEqual({
+        member: [{ rights: ["creator", "viewer"], visible: true }],
+        owner: [{ rights: ["device_owner", "admin"], visible: true }],
+        foreign: [{ rights: [], visible: false }],
+        departed: [{ rights: ["creator_left"], visible: true }],
+        blocked: [{ rights: ["mcp_blocked"], visible: false }],
+        retained: [{ rights: ["mcp_bound", "device_owner", "admin"], visible: true }],
+      });
+      const upgrade = () => runMigrations({ migratorUrl: fork(urls.migrator), log: () => {} });
+      await upgrade();
+      const history = "select template, revision from app.work_session_participants order by revision";
+      expect(await read(ADA_ADMIN, history)).toEqual([]);
+      expect(await audience()).toEqual(before);
+      const insert = `insert into app.work_session_participants
+        (organization_id,work_session_id,principal_kind,principal_id,template,assigned_by,revision)
+        values ($1,$2,'user',$3,'viewer',$4,1)`;
+      const values = [ORG_A, N1_SESSION, MAX_MEMBER, ADA_ADMIN];
+      for (const position of [2, 3]) {
+        const invalid = [...values];
+        invalid[position] = BEA_ADMIN;
+        await expect(prior.query(insert, invalid)).rejects.toMatchObject({ code: "23503" });
+      }
+      await expect(prior.query(insert, [ORG_B, N1_SESSION, BEA_ADMIN, BEA_ADMIN])).rejects.toMatchObject({
+        code: "23503",
+      });
+      await prior.query(insert, values);
+      await expect(prior.query(insert.replace("$4,1", "$4,2"), values)).rejects.toMatchObject({
+        code: "23505",
+      });
+      const current = `select app.work_session_template('${N1_SESSION}','user','${MAX_MEMBER}') as template`;
+      const check = async () => {
+        expect(await read(ADA_ADMIN, current)).toEqual([{ template: "viewer" }]);
+        expect(await read(MAX_MEMBER, history)).toEqual([{ template: "viewer", revision: 1 }]);
+        expect(await read(BEA_ADMIN, history, ORG_B)).toEqual([]);
+        expect(await read(BEA_ADMIN, current, ORG_B)).toEqual([{ template: null }]);
+        expect(
+          await read(
+            ADA_ADMIN,
+            `select relforcerowsecurity as forced, relrowsecurity as enabled,
+          has_table_privilege(current_user,oid,'DELETE') as deletable,
+          has_column_privilege(current_user,oid,'template','UPDATE') as mutable
+          from pg_class where oid='app.work_session_participants'::regclass`,
+          ),
+        ).toEqual([{ forced: true, enabled: true, deletable: false, mutable: false }]);
+        expect(await audience()).toEqual(before);
+      };
+      await check();
+      await upgrade();
+      await check();
+      await prior.query("update app.work_sessions set mcp_bound=true where id=$1", [N1_SESSION]);
+      expect(await read(MAX_MEMBER, history)).toEqual([]);
+      const snapshot = (name: string) =>
+        JSON.parse(readFileSync(join(MIGRATIONS_DIR, name, "snapshot.json"), "utf8"));
+      expect(snapshot(WORK_PARTICIPANTS).prevIds).toEqual([snapshot(WORK_ADMISSION).id]);
+    } finally {
+      await db.close();
+      await prior.end();
+    }
+  }, 180_000);
+
+  it("a pending legacy prompt keeps its original order and unknown origin", async () => {
+    const fork = (connection: string, name = "prompt_upgrade") => {
+      const url = new URL(connection);
+      url.pathname = `/${name}`;
+      return url.href;
+    };
+    const root = new pg.Client({ connectionString: fork(urls.superuser, "postgres") });
+    await root.connect();
+    try {
+      await root.query("create database prompt_upgrade owner ocw_migrator template ocw");
+    } finally {
+      await root.end();
+    }
+    using previous = mkdtempDisposableSync(join(tmpdir(), "ocw-prompt-"));
+    for (const { name } of localMigrations()) {
+      if (name > WORK_PARTICIPANTS) continue;
+      mkdirSync(join(previous.path, name));
+      copyFileSync(join(MIGRATIONS_DIR, name, "migration.sql"), join(previous.path, name, "migration.sql"));
+    }
+    const prior = new pg.Pool({ connectionString: fork(urls.migrator), max: 1 });
+    const db = createTenantDb(fork(urls.app));
+    const read = (userId: string, query: string, organizationId = ORG_A) =>
+      db.withTenant({ organizationId, userId }, async (tx) => (await tx.execute(query)).rows);
+    const history = `select w.id,w.work_session_id,w.author_user_id,w.position,w.status,w.created_at::text,
+      w.dispatched_at::text,w.body,w.learning_input,w.execution_grant,a.status as approval,
+      (select count(*)::int from app.stream_events e where e.organization_id=w.organization_id
+       and e.stream_id='ws:'||w.work_session_id::text and e.seq=1) as cursor
+      from app.work_prompts w left join app.work_approvals a on a.organization_id=w.organization_id and a.prompt_id=w.id
+      order by w.position`;
+    const tenants = [
+      [ORG_A, ADA_ADMIN, N1_SESSION],
+      [ORG_B, BEA_ADMIN, randomUUID()],
+    ] as const;
+    try {
+      await migrate(drizzle({ client: prior }), { migrationsFolder: previous.path });
+      await prior.query(readFileSync(POST_MIGRATE, "utf8").split("-- Phase 10-11 prompt identity")[0]!);
+      const session = tenants[1][2];
+      const host = randomUUID(),
+        project = randomUUID(),
+        conversation = randomUUID();
+      await prior.query(
+        "insert into app.devices(id,organization_id,owner_user_id,name,platform,token_hash) values ($1,$2,$3,'Upgrade','darwin',$4)",
+        [host, ORG_B, BEA_ADMIN, randomUUID()],
+      );
+      await prior.query(
+        "insert into app.projects(id,organization_id,device_id,local_id,name) values($1,$2,$3,'repo','Repo')",
+        [project, ORG_B, host],
+      );
+      await prior.query(
+        "insert into app.conversations(id,organization_id,kind,name) values($1,$2,'work_session','Upgrade')",
+        [conversation, ORG_B],
+      );
+      await prior.query(
+        "insert into app.work_sessions(id,organization_id,conversation_id,project_id,device_id,title,created_by) values($1,$2,$3,$4,$5,'Upgrade',$6)",
+        [session, ORG_B, conversation, project, host, BEA_ADMIN],
+      );
+      await prior.query(
+        "insert into app.stream_events (stream_id,seq,organization_id,type,payload) values($1,1,$2,'work_session.updated','{}')",
+        [`ws:${session}`, ORG_B],
+      );
+      await prior.query(
+        "insert into app.work_prompts(organization_id,work_session_id,author_user_id,body,position) values($1,$2,$3,'Initial',1)",
+        [ORG_B, session, BEA_ADMIN],
+      );
+      const before = new Map<string, unknown>();
+      for (const [org, user, id] of tenants) {
+        const attempt = randomUUID();
+        await prior.query(
+          "insert into app.work_prompts(id,organization_id,work_session_id,author_user_id,body,position,status,dispatched_at) values($1,$2,$3,$4,'Interrupted',0,'failed',now())",
+          [attempt, org, id, user],
+        );
+        await prior.query(
+          "insert into app.work_prompts(organization_id,work_session_id,author_user_id,body,position) values($1,$2,$3,'Waiting',5)",
+          [org, id, user],
+        );
+        await prior.query(
+          "update app.work_prompts set body='Revised' where organization_id=$1 and work_session_id=$2 and position=1",
+          [org, id],
+        );
+        await prior.query(
+          "insert into app.work_approvals(organization_id,work_session_id,prompt_id,request) select $1,$2,id,$3 from app.work_prompts where organization_id=$1 and work_session_id=$2 and position=1",
+          [org, id, { tool: "Read", summary: "Pending", paths: [] }],
+        );
+        const rows = await read(user, history, org);
+        expect(rows).toMatchObject([
+          { position: 0, status: "failed", cursor: 1 },
+          { position: 1, approval: "pending", body: "Revised" },
+          { position: 5, status: "queued" },
+        ]);
+        before.set(org, rows);
+      }
+      for (let pass = 0; pass < 2; pass++) {
+        await runMigrations({ migratorUrl: fork(urls.migrator), log: () => {} });
+        for (const [org, user, id] of tenants) {
+          // A previous reader can still project the original shape after the upgrade.
+          expect(await read(user, history, org)).toEqual(before.get(org));
+          expect(
+            await read(
+              user,
+              `select p.origin_device_id,p.origin_source,p.client_kind,p.execution_device_id,
+            p.operation_id,p.requested_mode,p.execution_mode,p.version,p.priority,p.run_next,s.queue_revision
+            from app.work_prompts p join app.work_sessions s on s.id=p.work_session_id and s.organization_id=p.organization_id`,
+              org,
+            ),
+          ).toEqual(
+            Array.from({ length: 3 }, () => ({
+              origin_device_id: null,
+              origin_source: "unknown",
+              client_kind: null,
+              execution_device_id: null,
+              operation_id: null,
+              requested_mode: null,
+              execution_mode: null,
+              version: 1,
+              priority: "normal",
+              run_next: false,
+              queue_revision: 1,
+            })),
+          );
+          expect(
+            await read(
+              user,
+              "select attempt_id,device_generation,tool,deadline,decision_command_id from app.work_approvals",
+              org,
+            ),
+          ).toEqual([
+            {
+              attempt_id: null,
+              device_generation: null,
+              tool: null,
+              deadline: null,
+              decision_command_id: null,
+            },
+          ]);
+          const protectedFields = {
+            work_prompts: [
+              "id",
+              "organization_id",
+              "work_session_id",
+              "author_user_id",
+              "author_agent_id",
+              "proposed_by_agent_id",
+              "origin_device_id",
+              "origin_source",
+              "client_kind",
+              "execution_device_id",
+              "operation_id",
+              "requested_mode",
+              "created_at",
+              "tainted",
+            ],
+            work_approvals: [
+              "id",
+              "organization_id",
+              "work_session_id",
+              "prompt_id",
+              "attempt_id",
+              "device_id",
+              "device_generation",
+              "tool",
+              "deadline",
+              "request",
+              "created_at",
+            ],
+          };
+          for (const [table, fields] of Object.entries(protectedFields)) {
+            expect(
+              await read(
+                user,
+                `select has_table_privilege(current_user,'app.${table}','UPDATE') as wide, current_user::text as role`,
+                org,
+              ),
+            ).toEqual([{ wide: false, role: "ocw_app" }]);
+            for (const col of fields) {
+              expect(
+                await read(
+                  user,
+                  `select has_column_privilege(current_user,'app.${table}','${col}','UPDATE') as allowed`,
+                  org,
+                ),
+                col,
+              ).toEqual([{ allowed: false }]);
+              await expect(
+                read(user, `update app.${table} set ${col}=${col} where work_session_id='${id}'`, org),
+                col,
+              ).rejects.toMatchObject({ cause: { code: "42501" } });
+            }
+          }
+          expect(
+            await read(
+              user,
+              `update app.work_prompts set body='Edited',priority='high',run_next=true where work_session_id='${id}' and position=5 returning priority,run_next`,
+              org,
+            ),
+          ).toEqual([{ priority: "high", run_next: true }]);
+          expect(
+            await read(
+              user,
+              `update app.work_prompts set body='Waiting',priority='normal',run_next=false where work_session_id='${id}' and position=5 returning priority,run_next`,
+              org,
+            ),
+          ).toEqual([{ priority: "normal", run_next: false }]);
+          for (const name of [
+            "work_prompt_operations",
+            "work_prompt_revisions",
+            "work_session_allowances",
+            "work_session_retirements",
+          ]) {
+            expect(await read(user, `select count(*)::int as n from app.${name}`, org)).toEqual([{ n: 0 }]);
+            expect(
+              await read(
+                user,
+                `select c.relrowsecurity and c.relforcerowsecurity as forced,
+              exists(select from pg_policy p where p.polrelid=c.oid and not p.polpermissive) as restricted,
+              has_table_privilege(current_user,c.oid,'DELETE') as deletable from pg_class c where c.oid='app.${name}'::regclass`,
+                org,
+              ),
+            ).toEqual([{ forced: true, restricted: true, deletable: false }]);
+          }
+          expect(
+            await read(user, `select 1 from app.work_prompts where work_session_id<>'${id}'`, org),
+          ).toEqual([]);
+          await expect(
+            read(
+              user,
+              `update app.work_prompts set operation_id=uuidv7() where work_session_id='${id}'`,
+              org,
+            ),
+          ).rejects.toThrow();
+          await expect(
+            read(
+              user,
+              `update app.work_prompts set run_next=true where status='queued' and work_session_id='${id}'`,
+              org,
+            ),
+          ).rejects.toThrow();
+          await expect(
+            read(user, `update app.work_prompts set priority='urgent' where work_session_id='${id}'`, org),
+          ).rejects.toThrow();
+        }
+      }
+      const snapshot = (name: string) =>
+        JSON.parse(readFileSync(join(MIGRATIONS_DIR, name, "snapshot.json"), "utf8"));
+      expect(snapshot(WORK_PROMPT_IDENTITY).prevIds).toEqual([snapshot(WORK_PARTICIPANTS).id]);
+      // The previous FK cleanup remains possible even though app code cannot change provenance.
+      const transient = randomUUID();
+      await prior.query(
+        "insert into app.work_prompts(id,organization_id,work_session_id,author_user_id,body,position) values($1,$2,$3,$4,'Transient',7)",
+        [transient, ORG_B, session, BEA_ADMIN],
+      );
+      await prior.query(
+        "insert into app.work_prompt_revisions(organization_id,work_session_id,prompt_id,version,queue_revision,actor_user_id,body,position,priority,run_next) values($1,$2,$3,1,1,$4,'Prior',7,'normal',false)",
+        [ORG_B, session, transient, BEA_ADMIN],
+      );
+      await prior.query("delete from app.work_prompts where organization_id=$1 and id=$2", [
+        ORG_B,
+        transient,
+      ]);
+      expect(
+        (await prior.query("select 1 from app.work_prompt_revisions where prompt_id=$1", [transient]))
+          .rowCount,
+      ).toBe(0);
+    } finally {
+      await db.close();
+      await prior.end();
+    }
+  }, 180_000);
+
+  it("opening or participating never creates a subscription during a populated follow upgrade", async () => {
+    const fork = (connection: string, name = "follow_upgrade") => {
+      const url = new URL(connection);
+      url.pathname = `/${name}`;
+      return url.href;
+    };
+    const root = new pg.Client({ connectionString: fork(urls.superuser, "postgres") });
+    await root.connect();
+    try {
+      await root.query("create database follow_upgrade owner ocw_migrator template ocw");
+    } finally {
+      await root.end();
+    }
+    using previous = mkdtempDisposableSync(join(tmpdir(), "ocw-follow-"));
+    for (const { name } of localMigrations()) {
+      if (name > WORK_PROMPT_IDENTITY) continue;
+      mkdirSync(join(previous.path, name));
+      copyFileSync(join(MIGRATIONS_DIR, name, "migration.sql"), join(previous.path, name, "migration.sql"));
+    }
+    const prior = new pg.Pool({ connectionString: fork(urls.migrator), max: 1 });
+    const db = createTenantDb(fork(urls.app));
+    const read = (userId: string, query: string, organizationId = ORG_A) =>
+      db.withTenant({ organizationId, userId }, async (tx) => (await tx.execute(query)).rows);
+    try {
+      await migrate(drizzle({ client: prior }), { migrationsFolder: previous.path });
+      await prior.query(readFileSync(POST_MIGRATE, "utf8").split("-- Phase 10-21 private follows")[0]!);
+      await prior.query("update app.work_sessions set offline_since=now() where id=$1", [N1_SESSION]);
+      await prior.query(
+        "insert into app.person_preferences (organization_id,user_id,digest_enabled,digest_time) values ($1,$2,true,'07:45')",
+        [ORG_A, ADA_ADMIN],
+      );
+      await prior.query(
+        "insert into app.notice_mutes (organization_id,user_id,kind) values ($1,$2,'task.finished')",
+        [ORG_A, ADA_ADMIN],
+      );
+      await prior.query(
+        "insert into app.notices (organization_id,user_id,kind,source,title) values ($1,$2,'reminder','reminder','Reminder')",
+        [ORG_A, ADA_ADMIN],
+      );
+      const history = `select app.work_session_access(s.id, '${ADA_ADMIN}') as rights,
+        s.offline_since::text, p.digest_enabled,p.digest_time,m.kind,n.id,n.title
+        from app.work_sessions s cross join app.person_preferences p cross join app.notice_mutes m
+        cross join app.notices n where m.kind='task.finished' and n.kind='reminder'`;
+      const baseline = await read(ADA_ADMIN, history);
+      expect(baseline).toEqual([
+        expect.objectContaining({
+          digest_enabled: true,
+          digest_time: "07:45",
+          offline_since: expect.any(String),
+        }),
+      ]);
+      const follow = "select user_id,revision,epoch from app.work_session_follows";
+      const insert = `insert into app.work_session_follows (organization_id,work_session_id,user_id)
+        values ('${ORG_A}','${N1_SESSION}','${ADA_ADMIN}')`;
+      for (let pass = 0; pass < 2; pass++) {
+        await runMigrations({ migratorUrl: fork(urls.migrator), log: () => {} });
+        expect(await read(ADA_ADMIN, history)).toEqual(baseline);
+        expect(
+          await read(
+            ADA_ADMIN,
+            `select relforcerowsecurity as forced,relrowsecurity as enabled,
+          has_table_privilege(current_user,oid,'DELETE') as deletable,
+          has_table_privilege(current_user,oid,'TRUNCATE') as truncatable,
+          has_column_privilege(current_user,oid,'user_id','UPDATE') as transferable,
+          has_table_privilege(current_user,'app.notices','INSERT') as direct
+          from pg_class where oid='app.work_session_follows'::regclass`,
+          ),
+        ).toEqual([
+          {
+            forced: true,
+            enabled: true,
+            deletable: false,
+            truncatable: false,
+            transferable: false,
+            direct: false,
+          },
+        ]);
+        for (const [constraint, kinds] of [
+          ["notices_kind_check", NoticeKind.options],
+          ["notice_mutes_kind_check", MUTABLE_NOTICE_KINDS],
+        ] as const) {
+          const { rows } = await prior.query<{ def: string }>(
+            "select pg_get_constraintdef(oid) as def from pg_constraint where conname=$1",
+            [constraint],
+          );
+          expect(rows).toHaveLength(1);
+          expect([...rows[0]!.def.matchAll(/'([^']*)'/g)].map((m) => m[1]).sort()).toEqual([...kinds].sort());
+        }
+        if (pass === 0) {
+          expect((await prior.query(follow)).rows).toEqual([]);
+          await expect(read(MAX_MEMBER, insert)).rejects.toMatchObject({ cause: { code: "42501" } });
+          await expect(prior.query(insert.replace(ADA_ADMIN, BEA_ADMIN))).rejects.toMatchObject({
+            code: "23503",
+          });
+          await expect(
+            prior.query(insert.replace(ORG_A, ORG_B).replace(ADA_ADMIN, BEA_ADMIN)),
+          ).rejects.toMatchObject({ code: "23503" });
+          await read(ADA_ADMIN, insert);
+        }
+        expect(await read(MAX_MEMBER, follow)).toEqual([]);
+        expect(await read(BEA_ADMIN, follow, ORG_B)).toEqual([]);
+        expect(
+          await read(
+            MAX_MEMBER,
+            "update app.work_session_follows set revoked_at=clock_timestamp() returning user_id",
+          ),
+        ).toEqual([]);
+        const current = await read(ADA_ADMIN, follow);
+        expect(current).toEqual([{ user_id: ADA_ADMIN, revision: 1, epoch: expect.any(String) }]);
+        const source = randomUUID();
+        const notice = `select silent from app.insert_notice('${ADA_ADMIN}','work_session.follow','system',
+          null,'work_session_event','${source}','A session you follow has an update',null,
+          'work_session',null,'${N1_SESSION}','work_session.follow:mention:${source}:${current[0]!.epoch}')`;
+        if (pass === 0) {
+          expect(await read(ADA_ADMIN, notice)).toEqual([{ silent: true }]);
+          expect(await read(ADA_ADMIN, notice)).toEqual([]);
+          await read(
+            ADA_ADMIN,
+            `insert into app.notice_mutes (organization_id,user_id,kind) values ('${ORG_A}','${ADA_ADMIN}','work_session.follow')`,
+          );
+        } else {
+          expect(await read(ADA_ADMIN, notice)).toEqual([]);
+        }
+        expect(await read(MAX_MEMBER, "select id from app.notices where kind='work_session.follow'")).toEqual(
+          [],
+        );
+      }
+      const snapshot = (name: string) =>
+        JSON.parse(readFileSync(join(MIGRATIONS_DIR, name, "snapshot.json"), "utf8"));
+      expect(snapshot(WORK_FOLLOW).prevIds).toEqual([snapshot(WORK_PROMPT_IDENTITY).id]);
+    } finally {
+      await db.close();
+      await prior.end();
+    }
+  }, 180_000);
+
+  it("unknown historical completion never starts an archive clock", async () => {
+    const fork = (connection: string, name = "archive_upgrade") => {
+      const url = new URL(connection);
+      url.pathname = `/${name}`;
+      return url.href;
+    };
+    const root = new pg.Client({ connectionString: fork(urls.superuser, "postgres") });
+    await root.connect();
+    try {
+      await root.query("create database archive_upgrade owner ocw_migrator template ocw");
+    } finally {
+      await root.end();
+    }
+    using previous = mkdtempDisposableSync(join(tmpdir(), "ocw-archive-"));
+    for (const { name } of localMigrations()) {
+      if (name > WORK_FOLLOW) continue;
+      mkdirSync(join(previous.path, name));
+      copyFileSync(join(MIGRATIONS_DIR, name, "migration.sql"), join(previous.path, name, "migration.sql"));
+    }
+    const prior = new pg.Pool({ connectionString: fork(urls.migrator), max: 1 });
+    const db = createTenantDb(fork(urls.app));
+    const read = (organizationId: string, userId: string, query: string) =>
+      db.withTenant({ organizationId, userId }, async (tx) => (await tx.execute(query)).rows);
+    try {
+      await migrate(drizzle({ client: prior }), { migrationsFolder: previous.path });
+      await prior.query(readFileSync(POST_MIGRATE, "utf8").split("-- Phase 10-25 completed archive")[0]!);
+      await prior.query(
+        "insert into app.work_zone_policies(organization_id, updated_by, scratch_retention_days) values ($1, $2, 9)",
+        [ORG_B, BEA_ADMIN],
+      );
+      // The baseline predates completed_at. Both of its other dates deliberately look old.
+      await prior.query(
+        "update app.work_sessions set status='completed', settled_at=now()-interval '35 days', updated_at=now()-interval '31 days' where id=$1",
+        [N1_SESSION],
+      );
+      for (const status of ["completed", "failed", "host_offline", "idle"]) {
+        const conversation = randomUUID();
+        await prior.query(
+          "insert into app.conversations (id, organization_id, kind, name) values ($1,$2,'work_session','Private')",
+          [conversation, ORG_A],
+        );
+        await prior.query(
+          `insert into app.work_sessions (organization_id, conversation_id, project_id, device_id, created_by,
+             status, visibility, title, completed_at, offline_since, settled_at)
+           values ($1,$2,$3,$4,$5,$6,'owner','Private',
+             case when $6='completed' then now()-interval '12 days' end,
+             case when $6='host_offline' then now()-interval '11 days' end,
+             case when $6='idle' then now()-interval '10 days' end)`,
+          [ORG_A, conversation, N1_PROJECT, N1_DEVICE, ADA_ADMIN, status],
+        );
+      }
+      const history = `select id, organization_id, created_by, status, visibility, completed_at::text,
+          offline_since::text, settled_at::text, updated_at::text from app.work_sessions order by id`;
+      const before = await read(ORG_A, ADA_ADMIN, history);
+      expect(before).toHaveLength(5);
+      expect(before).toContainEqual(
+        expect.objectContaining({ id: N1_SESSION, status: "completed", completed_at: null }),
+      );
+      expect(before).toContainEqual(
+        expect.objectContaining({
+          status: "completed",
+          visibility: "owner",
+          completed_at: expect.any(String),
+        }),
+      );
+      expect(before).toContainEqual(
+        expect.objectContaining({ status: "host_offline", offline_since: expect.any(String) }),
+      );
+      expect(before).toContainEqual(
+        expect.objectContaining({ status: "idle", settled_at: expect.any(String), completed_at: null }),
+      );
+      const policies =
+        "select organization_id, updated_by, scratch_retention_days, allow_full_access, completed_archive_days from app.work_zone_policies";
+      for (let pass = 0; pass < 2; pass++) {
+        await runMigrations({ migratorUrl: fork(urls.migrator), log: () => {} });
+        expect(await read(ORG_A, ADA_ADMIN, history)).toEqual(before);
+        expect(await read(ORG_B, BEA_ADMIN, history)).toEqual([]);
+        expect(await read(ORG_A, ADA_ADMIN, policies)).toEqual([
+          {
+            organization_id: ORG_A,
+            updated_by: ADA_ADMIN,
+            scratch_retention_days: 14,
+            allow_full_access: true,
+            completed_archive_days: null,
+          },
+        ]);
+        expect(await read(ORG_B, BEA_ADMIN, policies)).toEqual([
+          {
+            organization_id: ORG_B,
+            updated_by: BEA_ADMIN,
+            scratch_retention_days: 9,
+            allow_full_access: false,
+            completed_archive_days: pass === 0 ? null : 7,
+          },
+        ]);
+        if (pass === 0) {
+          expect(
+            await read(
+              ORG_B,
+              BEA_ADMIN,
+              "update app.work_zone_policies set completed_archive_days=7 returning organization_id",
+            ),
+          ).toEqual([{ organization_id: ORG_B }]);
+        }
+      }
+      const snapshot = (name: string) =>
+        JSON.parse(readFileSync(join(MIGRATIONS_DIR, name, "snapshot.json"), "utf8"));
+      expect(snapshot(WORK_ARCHIVE).prevIds).toEqual([snapshot(WORK_FOLLOW).id]);
+    } finally {
+      await db.close();
+      await prior.end();
+    }
+  }, 180_000);
+
+  it("a populated Phase 10 queue retains ordered attachments and edit authority across host references", async () => {
+    const fork = (connection: string, database = "prompt_references_upgrade") => {
+      const url = new URL(connection);
+      url.pathname = `/${database}`;
+      return url.href;
+    };
+    const root = new pg.Client({ connectionString: fork(urls.superuser, "postgres") });
+    await root.connect();
+    try {
+      await root.query("create database prompt_references_upgrade owner ocw_migrator template ocw");
+    } finally {
+      await root.end();
+    }
+    using previous = mkdtempDisposableSync(join(tmpdir(), "ocw-queue-"));
+    for (const { name } of localMigrations()) {
+      if (name > WORK_ARCHIVE) continue;
+      mkdirSync(join(previous.path, name));
+      copyFileSync(join(MIGRATIONS_DIR, name, "migration.sql"), join(previous.path, name, "migration.sql"));
+    }
+    const prior = new pg.Pool({ connectionString: fork(urls.migrator), max: 1 });
+    const app = createTenantDb(fork(urls.app));
+    const owner = { organizationId: ORG_A, userId: ADA_ADMIN };
+    const foreign = { organizationId: ORG_B, userId: BEA_ADMIN };
+    const read = (statement: ReturnType<typeof sql>, actor = owner) =>
+      app.withTenant(actor, async (tx) => (await tx.execute(statement)).rows);
+    try {
+      await migrate(drizzle({ client: prior }), { migrationsFolder: previous.path });
+      await prior.query(readFileSync(POST_MIGRATE, "utf8"));
+      const revised = randomUUID();
+      const operation = randomUUID();
+      const attachment = randomUUID();
+      await read(sql`insert into app.work_prompts
+        (id,organization_id,work_session_id,author_user_id,body,position,priority,operation_id,
+          requested_mode,execution_device_id,origin_source,client_kind)
+        values (${revised},${ORG_A},${N1_SESSION},${ADA_ADMIN},'Check @example.test',3,'high',${operation},
+          'queue',${N1_DEVICE},'web','web')`);
+      await prior.query(
+        `insert into app.attachments
+          (id,organization_id,conversation_id,work_prompt_id,work_prompt_position,uploader_id,
+          filename,declared_type,content_type,size_bytes,status)
+         values ($1,$2,$3,$4,0,$5,'example.txt','text/plain','text/plain',12,'ready')`,
+        [attachment, ORG_A, N1_SESSION_CONV, revised, ADA_ADMIN],
+      );
+      const history = sql`select p.id, p.work_session_id, p.author_user_id, p.body, p.position, p.version,
+        p.status, p.origin_source, p.operation_id, p.priority, p.run_next, p.created_at::text,
+        a.id as attachment, a.work_prompt_position
+        from app.work_prompts p left join app.attachments a on a.work_prompt_id=p.id
+        where p.work_session_id=${N1_SESSION} and p.position <= 3 order by p.position,p.id`;
+      const before = await read(history);
+      expect(before).toMatchObject([
+        { id: N1_PROMPT, position: 1, body: "Fix the build" },
+        {
+          id: revised,
+          author_user_id: ADA_ADMIN,
+          body: "Check @example.test",
+          operation_id: operation,
+          position: 3,
+          status: "queued",
+          priority: "high",
+          attachment,
+          work_prompt_position: 0,
+        },
+      ]);
+      expect((await checkSchema(fork(urls.app))).pending[0]).toBe(WORK_PROMPT_REFERENCES);
+      const refs = {
+        checkoutGeneration: randomUUID(),
+        files: [
+          {
+            path: "docs/Review 文.md",
+            identity: "a".repeat(43),
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          },
+        ],
+      };
+      for (const pass of [1, 2]) {
+        await runMigrations({ migratorUrl: fork(urls.migrator), log: () => {} });
+        expect((await checkSchema(fork(urls.app))).status).toBe("ok");
+        expect(await read(history)).toEqual(before);
+        expect(await read(history, foreign)).toEqual([]);
+        expect(await read(sql`select host_file_refs from app.work_prompts where position <= 3`)).toEqual([
+          { host_file_refs: null },
+          { host_file_refs: null },
+        ]);
+        if (pass === 1) {
+          await read(sql`insert into app.work_prompts
+            (organization_id,work_session_id,author_user_id,body,position,host_file_refs)
+            values (${ORG_A},${N1_SESSION},${ADA_ADMIN},'Selected',4,${JSON.stringify(refs)}::jsonb)`);
+          await read(sql`insert into app.work_prompts
+            (organization_id,work_session_id,author_user_id,body,position)
+            values (${ORG_A},${N1_SESSION},${ADA_ADMIN},'Older writer',5)`);
+        }
+        const mixed = sql`select position,body,host_file_refs from app.work_prompts
+          where work_session_id=${N1_SESSION} and position>=4 order by position`;
+        expect(await read(mixed)).toEqual([
+          { position: 4, body: "Selected", host_file_refs: refs },
+          { position: 5, body: "Older writer", host_file_refs: null },
+        ]);
+        expect(await read(mixed, foreign)).toEqual([]);
+      }
+      expect(
+        await read(sql`update app.work_prompts set body='Revised',version=version+1
+        where id=${revised} returning author_user_id,operation_id,body,version,host_file_refs`),
+      ).toEqual([
+        {
+          author_user_id: ADA_ADMIN,
+          operation_id: operation,
+          body: "Revised",
+          version: 2,
+          host_file_refs: null,
+        },
+      ]);
+      await expect(
+        read(sql`update app.work_prompts set operation_id=uuidv7() where id=${revised}`),
+      ).rejects.toMatchObject({ cause: { code: "42501" } });
+      const snapshot = (name: string) =>
+        JSON.parse(readFileSync(join(MIGRATIONS_DIR, name, "snapshot.json"), "utf8"));
+      expect(snapshot(WORK_PROMPT_REFERENCES).prevIds).toEqual([snapshot(WORK_ARCHIVE).id]);
+      expect(HEAD_ONLY.indexOf(WORK_PROMPT_REFERENCES)).toBe(HEAD_ONLY.indexOf(WORK_ARCHIVE) + 1);
+    } finally {
+      await app.close();
+      await prior.end();
+    }
+  }, 180_000);
+
+  it("keeps artifact persistence disabled on a populated upgrade and older policy writes", async () => {
+    const { fork, prior } = await atCheckout("artifact_policy_upgrade", WORK_PROMPT_REFERENCES);
+    const db = createTenantDb(fork(urls.app));
+    const owner = { organizationId: ORG_A, userId: ADA_ADMIN };
+    const foreign = { organizationId: ORG_B, userId: BEA_ADMIN };
+    const read = (statement: ReturnType<typeof sql>, actor = owner) =>
+      db.withTenant(actor, async (tx) => (await tx.execute(statement)).rows);
+    try {
+      await prior.query(readFileSync(POST_MIGRATE, "utf8").split("-- Phase 12-05 artifact policy")[0]!);
+      const legacy = sql`select organization_id,updated_by,allow_full_access,completed_archive_days,scratch_retention_days,
+        bot_file_max_bytes::text,bot_sessions_max from app.work_zone_policies`;
+      const baseline = await read(legacy);
+      expect(baseline).toHaveLength(1);
+      const protectedFacts = sql`select (select count(*)::int from app.attachments) as attachments,
+        (select count(*)::int from app.secrets) as secrets,
+        (select count(*)::int from app.secrets where kind='session_artifact_key') as artifact_keys`;
+      const facts = await read(protectedFacts);
+      expect(facts).toEqual([
+        { attachments: expect.any(Number), secrets: expect.any(Number), artifact_keys: 0 },
+      ]);
+      const values = sql`select artifact_storage_mode,artifact_retention_days,artifact_policy_revision from app.work_zone_policies`;
+      const defaults = {
+        artifact_storage_mode: "disabled",
+        artifact_retention_days: 30,
+        artifact_policy_revision: 1,
+      };
+      for (let pass = 0; pass < 2; pass++) {
+        await runMigrations({ migratorUrl: fork(urls.migrator), log: () => {} });
+        expect(await read(values)).toEqual([defaults]);
+        expect(await read(legacy)).toEqual(baseline);
+        expect(await read(protectedFacts)).toEqual(facts);
+        if (pass === 0) {
+          expect(await read(values, foreign)).toEqual([]);
+          await read(
+            sql`insert into app.work_zone_policies(organization_id,scratch_retention_days) values(${ORG_B},9)`,
+            foreign,
+          );
+          expect(await read(values, foreign)).toEqual([defaults]);
+          expect(
+            await read(
+              sql`update app.work_zone_policies set artifact_storage_mode='enabled',artifact_policy_revision=2
+          where organization_id=${ORG_A} returning organization_id`,
+              foreign,
+            ),
+          ).toEqual([]);
+          await read(
+            sql`update app.work_zone_policies set artifact_storage_mode='encrypted_only',
+            artifact_retention_days=7,artifact_policy_revision=2`,
+            foreign,
+          );
+          await read(sql`update app.work_zone_policies set scratch_retention_days=8`, foreign);
+        }
+        expect(await read(values, foreign)).toEqual([
+          {
+            artifact_storage_mode: "encrypted_only",
+            artifact_retention_days: 7,
+            artifact_policy_revision: 2,
+          },
+        ]);
+      }
+      expect(await read(legacy, foreign)).toEqual([
+        expect.objectContaining({
+          organization_id: ORG_B,
+          scratch_retention_days: 8,
+          completed_archive_days: null,
+        }),
+      ]);
+      for (const change of [
+        sql`artifact_retention_days=0,artifact_policy_revision=2`,
+        sql`artifact_retention_days=3651,artifact_policy_revision=2`,
+        sql`artifact_storage_mode='other',artifact_policy_revision=2`,
+        sql`artifact_policy_revision=0`,
+        sql`artifact_policy_revision=2`,
+        sql`artifact_storage_mode='enabled'`,
+        sql`artifact_storage_mode='enabled',artifact_policy_revision=3`,
+        sql`artifact_disabled_revision=1`,
+      ])
+        await expect(read(sql`update app.work_zone_policies set ${change}`)).rejects.toMatchObject({
+          cause: { code: "23514" },
+        });
+      for (const change of [
+        sql`artifact_storage_mode=null`,
+        sql`artifact_retention_days=null`,
+        sql`artifact_policy_revision=null`,
+        sql`artifact_disabled_revision=null`,
+      ])
+        await expect(read(sql`update app.work_zone_policies set ${change}`)).rejects.toMatchObject({
+          cause: { code: "23502" },
+        });
+      expect(await read(values)).toEqual([defaults]);
+      await expect(read(sql`delete from app.work_zone_policies`)).rejects.toMatchObject({
+        cause: { code: "42501" },
+      });
+      await expect(
+        read(
+          sql`update app.work_zone_policies set artifact_storage_mode='disabled',artifact_policy_revision=3`,
+          foreign,
+        ),
+      ).rejects.toMatchObject({ cause: { code: "23514" } });
+      await read(
+        sql`update app.work_zone_policies set artifact_storage_mode='disabled',artifact_policy_revision=3,artifact_disabled_revision=3`,
+        foreign,
+      );
+      await read(
+        sql`update app.work_zone_policies set artifact_storage_mode='enabled',artifact_policy_revision=4`,
+        foreign,
+      );
+      expect(await read(sql`select artifact_disabled_revision from app.work_zone_policies`, foreign)).toEqual(
+        [{ artifact_disabled_revision: 3 }],
+      );
+      const sealedKind = (
+        kind: string,
+      ) => sql`insert into app.secrets(organization_id,name,kind,ciphertext,iv,tag)
+        values (${ORG_A},'Test kind',${kind},'fixture','fixture','fixture') returning kind`;
+      await expect(read(sealedKind("unknown_artifact_key"))).rejects.toMatchObject({
+        cause: { code: "23514" },
+      });
+      expect(await read(sealedKind("session_artifact_key"))).toEqual([{ kind: "session_artifact_key" }]);
+      expect(
+        await read(sql`select kind from app.secrets where kind='session_artifact_key'`, foreign),
+      ).toEqual([]);
+      const snapshot = (name: string) =>
+        JSON.parse(readFileSync(join(MIGRATIONS_DIR, name, "snapshot.json"), "utf8"));
+      expect(snapshot(ARTIFACT_POLICY).prevIds).toEqual([snapshot(WORK_PROMPT_REFERENCES).id]);
+      expect(HEAD_ONLY.indexOf(ARTIFACT_POLICY)).toBe(HEAD_ONLY.indexOf(WORK_PROMPT_REFERENCES) + 1);
+    } finally {
+      await db.close();
+      await prior.end();
+    }
+  }, 180_000);
+
+  it("preserves old file transfers and rejects duplicate artifact operations after a populated upgrade", async () => {
+    const { fork, prior } = await atCheckout("session_artifact_upgrade", ARTIFACT_POLICY);
+    const attachment = randomUUID();
+    const legacy = randomUUID();
+    const transfer = randomUUID();
+    const operation = randomUUID();
+    const actor = { organizationId: ORG_A, userId: ADA_ADMIN };
+    const db = createTenantDb(fork(urls.app));
+    try {
+      await prior.query(readFileSync(POST_MIGRATE, "utf8").split("-- Phase 12-09 session artifacts")[0]!);
+      await prior.query(
+        `insert into app.attachments
+        (id,organization_id,conversation_id,work_prompt_id,work_prompt_position,uploader_id,
+        filename,declared_type,content_type,size_bytes,status)
+        values ($1,$2,$3,$4,0,$5,'notes.txt','text/plain','text/plain',12,'ready')`,
+        [attachment, ORG_A, N1_SESSION_CONV, N1_PROMPT, ADA_ADMIN],
+      );
+      await prior.query(
+        `insert into app.bot_work_session_files
+        (id,organization_id,work_session_id,work_prompt_id,device_id,conversation_id,direction,
+         attachment_id,max_bytes,limit_source,path_length,status,expires_at)
+        values ($1,$2,$3,$4,$5,$6,'to_device',$7,1024,'server',9,'pending',now()+interval '1 hour')`,
+        [legacy, ORG_A, N1_SESSION, N1_PROMPT, N1_DEVICE, N1_SESSION_CONV, attachment],
+      );
+      const priorRows = async () =>
+        (
+          await prior.query(
+            `select to_jsonb(f) as transfer,to_jsonb(a) as attachment
+        from app.bot_work_session_files f join app.attachments a on a.id=f.attachment_id
+        and a.organization_id=f.organization_id where f.id=$1`,
+            [legacy],
+          )
+        ).rows;
+      const before = await priorRows();
+      expect(before).toHaveLength(1);
+      const add = async (id: string) =>
+        prior.query(
+          `insert into app.session_artifact_transfers
+        (id,organization_id,work_session_id,device_id,project_id,actor_id,operation_id,request_hash,recipient_ids,
+        checkout_generation,device_generation,connection_id,selection,source,policy_revision,retention_days,
+        expires_at,retire_at)
+        values ($1,$2,$3,$4,$5,$6,$7,repeat('a',64),array[$6::uuid],uuidv7(),1,uuidv7(),
+        jsonb_build_object('path','notes.txt','identity',repeat('a',43),'expiresAt',now()+interval '5 minutes'),
+        '{}'::jsonb,2,30,now()+interval '5 minutes',now()+interval '30 days')`,
+          [id, ORG_A, N1_SESSION, N1_DEVICE, N1_PROJECT, ADA_ADMIN, operation],
+        );
+      for (let pass = 0; pass < 2; pass++) {
+        await runMigrations({ migratorUrl: fork(urls.migrator), log: () => {} });
+        expect(await priorRows()).toEqual(before);
+        if (pass === 0) await add(transfer);
+        await expect(
+          prior.query(
+            "update app.session_artifact_transfers set retire_at=retire_at+interval '1 second' where id=$1",
+            [transfer],
+          ),
+        ).rejects.toMatchObject({ code: "23514" });
+        expect(
+          (
+            await prior.query(
+              `select kind from app.session_artifact_cleanup where transfer_id=$1 order by kind`,
+              [transfer],
+            )
+          ).rows,
+        ).toEqual([{ kind: "candidate" }, { kind: "staging" }]);
+        expect(
+          (
+            await prior.query(`select state from app.session_artifact_shares where transfer_id=$1`, [
+              transfer,
+            ])
+          ).rows,
+        ).toEqual([{ state: "pending" }]);
+        await expect(add(randomUUID())).rejects.toMatchObject({
+          code: "23505",
+          constraint: "session_artifact_transfers_operation_uq",
+        });
+        expect((await prior.query("select id from app.session_artifact_transfers")).rows).toEqual([
+          { id: transfer },
+        ]);
+        await db.withTenant(actor, async (tx) => {
+          const privilege = await tx.execute(sql`select current_user as role,
+            has_table_privilege(current_user,'app.session_artifacts','UPDATE,DELETE,TRUNCATE') as editable,
+            has_table_privilege(current_user,'app.session_artifact_transfers','DELETE,TRUNCATE') as removable`);
+          expect(privilege.rows).toEqual([{ role: "ocw_app", editable: false, removable: false }]);
+        });
+      }
+      const snapshot = (name: string) =>
+        JSON.parse(readFileSync(join(MIGRATIONS_DIR, name, "snapshot.json"), "utf8"));
+      expect(snapshot(SESSION_ARTIFACTS).prevIds).toEqual([snapshot(ARTIFACT_POLICY).id]);
+      expect(HEAD_ONLY.indexOf(SESSION_ARTIFACTS)).toBe(HEAD_ONLY.indexOf(ARTIFACT_POLICY) + 1);
+    } finally {
+      await db.close();
+      await prior.end();
+    }
+  }, 180_000);
+
+  it("keeps real work-zone agent cards and grants separate from private human launch reviews", async () => {
+    const { fork, prior } = await atCheckout("work_launch_upgrade", SESSION_ARTIFACTS);
+    const db = createTenantDb(fork(urls.app));
+    try {
+      await prior.query(readFileSync(POST_MIGRATE, "utf8").split("-- Phase 12-12 human launch")[0]!);
+      await prior.query(
+        `insert into app.message_cards(message_id,organization_id,conversation_id,agent_id,kind,title,status,platform_owned)
+        values ($1,$2,$3,$4,'work_zone','Work update','running',true)`,
+        [N1_DM_SECOND, ORG_A, N1_PERSONAL_DM, N1_PERSONAL_BOT],
+      );
+      const previous = async () =>
+        (
+          await prior.query(
+            `select to_jsonb(c) as card,m.author_kind,m.author_id,
+        (select jsonb_agg(to_jsonb(g) order by g.principal_kind,g.principal_id) from app.device_grants g where device_id=$2) as grants
+        from app.message_cards c join app.messages m on m.id=c.message_id where m.id=$1`,
+            [N1_DM_SECOND, N1_DEVICE],
+          )
+        ).rows;
+      const before = await previous();
+      expect(before).toMatchObject([
+        {
+          author_kind: "agent",
+          author_id: N1_PERSONAL_BOT,
+          card: { kind: "work_zone", agent_id: N1_PERSONAL_BOT },
+          grants: expect.any(Array),
+        },
+      ]);
+      for (let pass = 0; pass < 2; pass++) {
+        await runMigrations({ migratorUrl: fork(urls.migrator), log: () => {} });
+        expect(await previous()).toEqual(before);
+        await expect(
+          prior.query("update app.message_cards set agent_id=null where message_id=$1", [N1_DM_SECOND]),
+        ).rejects.toMatchObject({ code: "23502" });
+        const rows = await prior.query(
+          `select c.relname,c.relrowsecurity and c.relforcerowsecurity as guarded,
+          exists(select from pg_policy p where p.polrelid=c.oid and not p.polpermissive) as restricted
+          from pg_class c where c.relnamespace='app'::regnamespace and c.relname=any($1) order by 1`,
+          [
+            [
+              "work_launch_reviews",
+              "work_launch_origins",
+              "work_result_cards",
+              "work_launch_readers",
+              "work_launch_follows",
+            ],
+          ],
+        );
+        expect(rows.rows).toHaveLength(5);
+        expect(rows.rows.every((row) => row.guarded && row.restricted)).toBe(true);
+        await db.withTenant({ organizationId: ORG_A, userId: ADA_ADMIN }, async (tx) => {
+          const privileges = await tx.execute(sql`select current_user as role,
+             has_table_privilege(current_user,'app.work_launch_origins','INSERT,UPDATE,DELETE,TRUNCATE') as forge,
+             has_table_privilege(current_user,'app.work_result_cards','INSERT,UPDATE,DELETE,TRUNCATE') as post,
+             has_table_privilege(current_user,'app.work_launch_reviews','UPDATE,DELETE,TRUNCATE') as replace,
+             (select count(*)::int from app.work_launch_reviews) as imported`);
+          expect(privileges.rows).toEqual([
+            { role: "ocw_app", forge: false, post: false, replace: false, imported: 0 },
+          ]);
+        });
+      }
+      const snapshot = (name: string) =>
+        JSON.parse(readFileSync(join(MIGRATIONS_DIR, name, "snapshot.json"), "utf8"));
+      expect(snapshot(WORK_LAUNCH).prevIds).toEqual([snapshot(SESSION_ARTIFACTS).id]);
+      expect(HEAD_ONLY.indexOf(WORK_LAUNCH)).toBe(HEAD_ONLY.indexOf(SESSION_ARTIFACTS) + 1);
+    } finally {
+      await db.close();
+      await prior.end();
+    }
+  }, 180_000);
 
   describe("after HEAD's migrations", () => {
     beforeAll(async () => {
@@ -535,6 +2328,116 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         passwords: PW,
         log: () => {},
       });
+    });
+
+    it("leaves the pre-checkout session unknown and protects its first admitted revision", async () => {
+      expect(HEAD_ONLY.indexOf(WORK_CHECKOUT)).toBe(HEAD_ONLY.indexOf(DEVICE_IDENTITY) + 1);
+      const db = createTenantDb(urls.app);
+      try {
+        const read = (organizationId: string) =>
+          db.withTenant(
+            { organizationId },
+            async (tx) =>
+              (
+                await tx.execute(
+                  `select checkout_admission, checkout_conflict from app.work_sessions where id='${N1_SESSION}'`,
+                )
+              ).rows,
+          );
+        expect(await read(ORG_A)).toEqual([{ checkout_admission: null, checkout_conflict: null }]);
+        expect(await read(ORG_B)).toEqual([]);
+        // Exercise the upgraded table without inventing persistent history in the N-1 fixture.
+        const rollback = new Error("rollback");
+        await expect(
+          db.withTenant({ organizationId: ORG_A }, async (tx) => {
+            const updated =
+              await tx.execute(`update app.work_sessions set checkout_admission='{"kind":"unborn"}'
+            where id='${N1_SESSION}' returning checkout_admission`);
+            expect(updated.rows).toEqual([{ checkout_admission: { kind: "unborn" } }]);
+            const title = await tx.execute(
+              `update app.work_sessions set title='New title' where id='${N1_SESSION}' returning title`,
+            );
+            expect(title.rows).toEqual([{ title: "New title" }]);
+            throw rollback;
+          }),
+        ).rejects.toBe(rollback);
+        expect(await read(ORG_A)).toEqual([{ checkout_admission: null, checkout_conflict: null }]);
+      } finally {
+        await db.close();
+      }
+    });
+
+    it("keeps an upgraded device unbound with its old code, relationships and tenant boundary intact", async () => {
+      expect(HEAD_ONLY.indexOf(DEVICE_IDENTITY)).toBe(HEAD_ONLY.indexOf(CHAT_MEETINGS_USAGE) + 1);
+      const db = createTenantDb(urls.app);
+      try {
+        const verifySurface = async () => {
+          const r = await db.pool.query(
+            "select to_regprocedure('app.lookup_device_token(text)') as obsolete",
+          );
+          expect(r.rows).toEqual([{ obsolete: null }]);
+          await expect(
+            db.pool.query("select * from app.lookup_device_token($1::text)", ["synthetic"]),
+          ).rejects.toMatchObject({ code: "42883" });
+          expect(await db.lookups.deviceEnrollmentByCodeHash("upgrade-pending")).toMatchObject({
+            organizationId: ORG_A,
+            userId: ADA_ADMIN,
+            consumedAt: null,
+          });
+        };
+        await verifySurface();
+        const again = new pg.Client({ connectionString: urls.migrator });
+        await again.connect();
+        try {
+          await again.query(readFileSync(POST_MIGRATE, "utf8"));
+        } finally {
+          await again.end();
+        }
+        await verifySurface();
+        const read = (organizationId: string) =>
+          db.withTenant({ organizationId }, async (tx) => {
+            const result = await tx.execute(`
+            select d.id, d.identity_state, d.key_generation, d.public_key, d.key_fingerprint, d.current_connection_id,
+                   d.enrollment_recovery_id, d.token_hash = 'upgrade-device-token-hash' as legacy_hash_unchanged,
+                   p.id as project, s.id as session, q.id as prompt, g.principal_id, g.max_mode, g.revoked_at is not null as grant_revoked, c.status,
+                   e.intent, e.approval_id, e.consumed_at
+              from app.devices d
+              join app.projects p on p.device_id = d.id
+              join app.work_sessions s on s.device_id = d.id and s.project_id = p.id
+              join app.work_prompts q on q.work_session_id = s.id
+              join app.device_grants g on g.device_id = d.id
+              join app.device_commands c on c.device_id = d.id and c.work_session_id = s.id
+              join app.device_enrollments e on e.organization_id = d.organization_id and e.user_id = d.owner_user_id
+             where e.code_hash = 'upgrade-pending'`);
+            return result.rows;
+          });
+        expect(await read(ORG_A)).toEqual([
+          {
+            id: N1_DEVICE,
+            identity_state: "unbound",
+            key_generation: 0,
+            public_key: null,
+            key_fingerprint: null,
+            current_connection_id: null,
+            enrollment_recovery_id: null,
+            legacy_hash_unchanged: true,
+            project: N1_PROJECT,
+            session: N1_SESSION,
+            prompt: N1_PROMPT,
+            principal_id: MAX_MEMBER,
+            max_mode: "plan",
+            grant_revoked: true,
+            status: "pending",
+            intent: "legacy",
+            approval_id: null,
+            consumed_at: null,
+          },
+        ]);
+        expect(await read(ORG_B)).toEqual([]);
+        expect((await db.pool.query("select id from app.devices")).rows).toEqual([]);
+      } finally {
+        await db.close();
+      }
     });
 
     it("the HEAD baseline upgrades on the new image with no collation version mismatch", async () => {
@@ -561,9 +2464,34 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     it("the seed sets first_engine searxng exactly where the bot policy chose searxng", async () => {
       expect(
         localMigrations()
-          .slice(-2)
+          .slice(85)
           .map((m) => m.name),
-      ).toEqual([SKILLS, SEARCH]);
+      ).toEqual([
+        SKILLS,
+        SEARCH,
+        MEMORY_GROWTH,
+        BACKGROUND,
+        LOCAL_FOLDERS,
+        APPROVAL_CONSENT,
+        FILES_ACTIVITY,
+        CHAT_ERGONOMICS,
+        MESSAGING,
+        KEYS,
+        MINI_APPS,
+        DELEGATION_SHARING,
+        CHAT_MEETINGS_USAGE,
+        DEVICE_IDENTITY,
+        WORK_CHECKOUT,
+        WORK_ADMISSION,
+        WORK_PARTICIPANTS,
+        WORK_PROMPT_IDENTITY,
+        WORK_FOLLOW,
+        WORK_ARCHIVE,
+        WORK_PROMPT_REFERENCES,
+        ARTIFACT_POLICY,
+        SESSION_ARTIFACTS,
+        WORK_LAUNCH,
+      ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();
       try {
@@ -618,6 +2546,20 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       );
     });
 
+    it("does not enroll anyone and keeps historical messages and prompts unclassified", async () => {
+      const client = new pg.Client({ connectionString: urls.migrator });
+      await client.connect();
+      try {
+        const counts = await client.query(`select
+          (select count(*)::int from app.memory_growth_settings) as settings,
+          (select count(*)::int from app.messages where learning_input is not null) as messages,
+          (select count(*)::int from app.work_prompts where learning_input is not null or applied_skill_version_id is not null) as prompts`);
+        expect(counts.rows).toEqual([{ settings: 0, messages: 0, prompts: 0 }]);
+      } finally {
+        await client.end();
+      }
+    });
+
     it("is ok for the API's own role", async () => {
       expect(await checkSchema(urls.app)).toEqual({ status: "ok", pending: [], unknown: [], modified: [] });
     });
@@ -638,8 +2580,43 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       }
     });
 
-    it("keeps every seeded row", async () => {
-      expect(await counts()).toEqual(before);
+    it("keeps every seeded row and audits only the six new Bots denials", async () => {
+      const c = new pg.Client({ connectionString: urls.migrator });
+      await c.connect();
+      try {
+        const retained = await c.query<{ id: string }>(
+          "select id from app.audit_events where id = any($1::uuid[]) order by id",
+          [originalAuditIds],
+        );
+        expect(retained.rows.map((r) => r.id)).toEqual(originalAuditIds);
+        const added = await c.query(
+          `select r.subject_kind, r.permission
+           from app.audit_events e join app.permission_rules r
+             on e.resource_id=r.id::text and e.organization_id=r.organization_id
+           where e.id <> all($1::uuid[]) and e.organization_id=$2
+             and e.actor_kind='system' and e.actor_id is null
+             and e.resource_type='permission_rule' and e.action='permission_rule.created' and e.result='success'
+             and e.metadata->>'module'='bots' and e.metadata->>'via'='module_access_backfill'
+             and e.metadata->'rule'->>'id'=e.resource_id
+             and e.metadata->'rule'->>'permission'=r.permission
+             and r.effect='deny' and r.created_by is null
+           order by r.subject_kind, r.permission`,
+          [originalAuditIds, ORG_A],
+        );
+        expect(added.rows).toEqual(
+          ["everyone", "user"].flatMap((subject_kind) =>
+            ["bot.delegate_configure", "bot.delegate_create", "bot.delegate_propose"].map((permission) => ({
+              subject_kind,
+              permission,
+            })),
+          ),
+        );
+        const expected = new Map(before);
+        expected.set("app.audit_events", originalAuditIds.length + added.rows.length);
+        expect(await counts()).toEqual(expected);
+      } finally {
+        await c.end();
+      }
     });
 
     it("turns every restored conversation into a text conversation (Phase 07.1 D-01)", async () => {
@@ -771,7 +2748,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
           // 5 + 1 duplicate per subject at N-1, plus the 2 added by 07.4-14, the 2 added by 07.6-01 and the
           // `agent.message` row added by 07.7-02 for each subject (22); plus the Work Zone-off rows of the team (4 + 1
           // duplicate) and of Ada (4) seeded at N-1, and the `work_project.create` row 07.22-01b adds to each (11).
-          rows: 33,
+          // 07.38 completes the two previously disabled Bots sets with three direct delegation denials each.
+          rows: 39,
         });
         expect(await view(ORG_B, BEA_ADMIN)).toEqual({
           everyone: "custom",
@@ -799,7 +2777,22 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
           expect(await n()).toBe(before);
           // 07.7-02 (ADR-0027): `agent.message` is denied for org A's everyone and for Max in person, by an authorless
           // deny row without tool or folder; Bea's custom set gets none. The backfill never writes an allow row. (The
-          // resolver view above reads `off` for the 10-pattern Bots catalog once 07.7-01's grain is merged.)
+          // resolver view above reads `off` for the full Bots catalog, including 07.38's three narrow rights.)
+          const delegation = await c.query(
+            "select organization_id,subject_kind,subject_id,permission,effect,created_by from app.permission_rules where permission like 'bot.delegate_%' order by subject_kind,permission",
+          );
+          expect(delegation.rows).toEqual(
+            ["everyone", "user"].flatMap((subject_kind) =>
+              ["bot.delegate_configure", "bot.delegate_create", "bot.delegate_propose"].map((permission) => ({
+                organization_id: ORG_A,
+                subject_kind,
+                subject_id: subject_kind === "everyone" ? null : MAX_MEMBER,
+                permission,
+                effect: "deny",
+                created_by: null,
+              })),
+            ),
+          );
           const consults = await c.query(
             "select organization_id, scope_unit_id, subject_kind, subject_id, effect, tool, path_prefix, created_by from app.permission_rules where permission = 'agent.message' order by subject_kind",
           );
@@ -1236,7 +3229,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       // 07.20's code-review migrations, 07.21's hr_onboarding (with its code-review index), 07.18.1's model_proxy and
       // 07.22's work_zone_for_everyone with its Work Zone-off backfill, 07.23's agent_section, 07.24's
       // approvals_notices, 07.25's files and 07.26's bootstrap follow it (the cases below).
-      expect(HEAD_ONLY.at(-17)).toBe("20261208001641_hr_time");
+      expect(HEAD_ONLY[56]).toBe("20261208001641_hr_time");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1337,7 +3330,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       expect(localMigrations().map((m) => m.name)).toContain("20261208232113_model_proxy");
       // 07.22's work_zone_for_everyone, its Work Zone-off backfill, 07.23's agent_section, 07.24's approvals_notices,
       // 07.25's files and 07.26's bootstrap follow it (the cases below).
-      expect(HEAD_ONLY.at(-9)).toBe("20261208232113_model_proxy");
+      expect(HEAD_ONLY[64]).toBe("20261208232113_model_proxy");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1383,7 +3376,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       // 07.22's two migrations, 07.23's agent_section, 07.24's approvals_notices, 07.25's files and 07.26's bootstrap
       // follow.
       expect(localMigrations().map((m) => m.name)).toContain("20261208173310_hr_profile_confirms_uq");
-      expect(HEAD_ONLY.slice(-11, -9)).toEqual([
+      expect(HEAD_ONLY.slice(62, 64)).toEqual([
         "20261208151805_hr_onboarding",
         "20261208173310_hr_profile_confirms_uq",
       ]);
@@ -1493,7 +3486,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     it("applies the Work Zone for everyone migration, opens two empty tables, and keeps every policy, device and project setting with the new defaults (Phase 07.22, D-04, D-06, D-14, D-17, D-21)", async () => {
       // 07.22-01b's data-only Work Zone-off backfill follows it (the next case), then 07.23's agent_section, 07.24's
       // approvals_notices, 07.25's files and 07.26's bootstrap.
-      expect(HEAD_ONLY.at(-8)).toBe("20261209015605_work_zone_for_everyone");
+      expect(HEAD_ONLY[65]).toBe("20261209015605_work_zone_for_everyone");
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1576,8 +3569,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("completes the old Work Zone-off rule sets at org, unit and person scope, so Work Zone reads off and project creation is denied there; a custom set is untouched (Phase 07.22, 07.22-01b, D-01, ADR-0024)", async () => {
-      expect(localMigrations().at(-7)?.name).toBe(WORK_ZONE_BACKFILL);
-      expect(HEAD_ONLY.at(-7)).toBe(WORK_ZONE_BACKFILL);
+      expect(localMigrations()[80]?.name).toBe(WORK_ZONE_BACKFILL);
+      expect(HEAD_ONLY[66]).toBe(WORK_ZONE_BACKFILL);
       const db = createTenantDb(urls.app, { max: 1 });
       try {
         const view = (organizationId: string, userId: string) =>
@@ -1654,8 +3647,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("applies the Agent section migration before 07.24's: the personal agent's DM becomes its first chat, its owner's alone, the team bot's DM does not, and every existing turn, message, automation, member and agent keeps its meaning; post-migrate re-runs idempotently (Phase 07.23, D-02, D-05, D-07, D-08, D-15)", async () => {
-      expect(localMigrations().at(-6)?.name).toBe(AGENT_SECTION);
-      expect(HEAD_ONLY.at(-6)).toBe(AGENT_SECTION);
+      expect(localMigrations()[81]?.name).toBe(AGENT_SECTION);
+      expect(HEAD_ONLY[67]).toBe(AGENT_SECTION);
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1795,8 +3788,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("applies the approvals and notices migration before 07.25's: every automation and proposal keeps its meaning (cron, not ended, no instant, no model, its action), the four new tables start empty and nothing uses the new values; post-migrate re-runs idempotently (Phase 07.24, D-05, D-10, D-13, D-16, D-26)", async () => {
-      expect(localMigrations().at(-5)?.name).toBe(APPROVALS_NOTICES);
-      expect(HEAD_ONLY.at(-5)).toBe(APPROVALS_NOTICES);
+      expect(localMigrations()[82]?.name).toBe(APPROVALS_NOTICES);
+      expect(HEAD_ONLY[68]).toBe(APPROVALS_NOTICES);
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -1958,8 +3951,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("applies the files migration before 07.26's: the two new tables start empty, every existing attachment keeps working as a browser upload (no copy marker, never swept as a copy) and a 07.24-shaped upload stores none; post-migrate re-runs idempotently (Phase 07.25, D-07, D-20, D-33, D-38)", async () => {
-      expect(localMigrations().at(-4)?.name).toBe(FILES);
-      expect(HEAD_ONLY.at(-4)).toBe(FILES);
+      expect(localMigrations()[83]?.name).toBe(FILES);
+      expect(HEAD_ONLY[69]).toBe(FILES);
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -2026,8 +4019,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("applies the bootstrap migration: the five new tables start empty, every existing memory file and revision reads outside_content false, the eight 07.26 queues exist, post-migrate re-runs idempotently (Phase 07.26, D-17, D-38)", async () => {
-      expect(localMigrations().at(-3)?.name).toBe(BOOTSTRAP);
-      expect(HEAD_ONLY.at(-3)).toBe(BOOTSTRAP);
+      expect(localMigrations()[84]?.name).toBe(BOOTSTRAP);
+      expect(HEAD_ONLY[70]).toBe(BOOTSTRAP);
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -2128,9 +4121,40 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       }
     });
 
+    it("adds Files and activity without exposing a scratch folder or changing an existing connection", async () => {
+      expect(localMigrations()[91]?.name).toBe("20261214230000_files_activity");
+      const c = new pg.Client({ connectionString: urls.migrator });
+      await c.connect();
+      try {
+        for (const table of [
+          "saved_file_revisions",
+          "file_renditions",
+          "connector_member_notes",
+          "mcp_server_audiences",
+          "work_project_proposals",
+        ]) {
+          expect((await c.query(`select count(*)::int as n from app.${table}`)).rows[0].n).toBe(0);
+        }
+        expect(
+          (
+            await c.query(
+              "select id from app.connector_connections where not is_default or aad_form <> 1 or label_key=''",
+            )
+          ).rowCount,
+        ).toBe(0);
+        expect((await c.query("select id from app.devices where scratch_enabled")).rowCount).toBe(0);
+        expect(
+          (await c.query("select id from app.projects where kind<>'folder' or expires_at is not null"))
+            .rowCount,
+        ).toBe(0);
+      } finally {
+        await c.end();
+      }
+    });
+
     it("applies the skills migration before unified search: the sixteen new tables start empty, existing messages read invoked_skill and system_event null, devices read skills_version null, the five 07.27 queues exist, post-migrate re-runs idempotently (Phase 07.27, D-38, D-41)", async () => {
-      expect(localMigrations().at(-2)?.name).toBe(SKILLS);
-      expect(HEAD_ONLY.at(-2)).toBe(SKILLS);
+      expect(localMigrations()[85]?.name).toBe(SKILLS);
+      expect(HEAD_ONLY[71]).toBe(SKILLS);
       const TABLES = [
         "conversation_compactions",
         "skill_bundles",
@@ -2506,18 +4530,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
     });
 
     it("boots the API against the upgraded database: /health 200", async () => {
-      const env = loadEnv({
-        NODE_ENV: "test",
-        LOG_LEVEL: "silent",
-        DATABASE_URL: urls.app,
-        AUTH_DATABASE_URL: urls.auth,
-        REDIS_URL: redis.getConnectionUrl(),
-        BETTER_AUTH_SECRET: "upgrade-test-better-auth-secret-0123456789",
-        OCW_SETUP_TOKEN: "upgrade-test-setup-token",
-        OCW_ENCRYPTION_KEY: TEST_KEY_B64,
-        OCW_PUBLIC_WEB_URL: "http://localhost:3999",
-        OCW_PUBLIC_API_URL: "http://localhost:4999",
-      });
+      const env = upgradeEnv(urls.app, urls.auth);
       const built = await buildApp(env, { logger: false });
       try {
         // Ready starts the job runtime as ocw_app (Phase 07.6): a missing or older pgboss schema would reject here.

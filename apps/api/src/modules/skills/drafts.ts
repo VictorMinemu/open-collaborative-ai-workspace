@@ -27,6 +27,7 @@ import { canonicalHash } from "../../lib/canonical-json";
 import { HttpError } from "../../lib/errors";
 import { isSkillMaintainer } from "./access";
 import { listSkillVersionFiles } from "./files";
+import { growthVersionPair } from "./growth-manifests";
 import type { SkillsCtx } from "./index";
 import { createSkillVersion } from "./store";
 
@@ -144,7 +145,7 @@ export function isBinaryDraftText(text: string): boolean {
  */
 export async function checkSkillDraftLimits(
   tx: Tx,
-  p: { eventId: string; askerUserId: string },
+  p: { eventId: string | null; askerUserId: string },
 ): Promise<null | "skill_draft_turn_limit" | "skill_draft_daily_limit"> {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`ocw:skill_draft:${p.askerUserId}`}))`);
   const res = await tx.execute(sql`
@@ -216,8 +217,15 @@ export async function liveBlockOf(
   return null;
 }
 
-export interface StageSkillDraftInput {
-  eventId: string;
+export type StageSkillDraftInput = (
+  | { eventId: string; origin?: never }
+  | {
+      eventId: null;
+      origin: { kind: "memory_review"; suggestionId: string };
+      inReplyToMessageId: null;
+      tainted: false;
+    }
+) & {
   agentId: string;
   askerUserId: string;
   conversationId: string;
@@ -231,7 +239,7 @@ export interface StageSkillDraftInput {
    */
   skillId: string | null;
   draft: PreparedSkillDraft;
-}
+};
 
 /**
  * D-11, D-12: stages one draft for the asker and posts its `skill_draft` card through a `skill.save` request (card
@@ -259,6 +267,7 @@ export async function stageSkillDraft(
       agentId: input.agentId,
       conversationId: input.conversationId,
       eventId: input.eventId,
+      growthSuggestionId: input.origin?.suggestionId ?? null,
       skillId: input.skillId,
       baseVersionId,
       payload,
@@ -381,10 +390,13 @@ async function versionRefOf(tx: Tx, versionId: string): Promise<SkillVersionRef 
  */
 export async function draftCurrentAndNext(
   tx: Tx,
-  draft: Pick<SkillDraftRow, "skillId" | "baseVersionId" | "payload">,
+  draft: Pick<SkillDraftRow, "skillId" | "baseVersionId" | "payload"> & {
+    growthSuggestionId?: string | null;
+  },
 ): Promise<{ current: SkillVersionRef | null; next: string; changedFiles: number | null }> {
   if (!draft.skillId || !draft.baseVersionId) return { current: null, next: "1.0.0", changedFiles: null };
   const current = await versionRefOf(tx, draft.baseVersionId);
+  if (draft.growthSuggestionId && current) return { current, next: nextSemver(current), changedFiles: 1 };
   const payload = payloadOf(draft);
   const prepared = payload
     ? await prepareSkillDraft({ ...payload, changelog: payload.changelog ?? undefined })
@@ -431,7 +443,16 @@ export async function saveDraftAsVersion(
   if (!latest || latest !== draft.baseVersionId) return { ok: false, code: "skill_draft_stale" };
   const fresh = await prepareSkillDraft({ ...payload, changelog: payload.changelog });
   if (!fresh || fresh.prepared.blocked) return { ok: false, code: "skill_blocked" };
-  const { prepared } = fresh;
+  const prepared = draft.growthSuggestionId
+    ? (
+        await growthVersionPair(tx, ctx, {
+          skillId: draft.skillId,
+          baseVersionId: latest,
+          body: payload.body,
+        })
+      )?.candidate
+    : fresh.prepared;
+  if (!prepared) return { ok: false, code: "skill_draft_stale" };
   let versionId: string;
   try {
     ({ versionId } = await createSkillVersion(tx, ctx, {

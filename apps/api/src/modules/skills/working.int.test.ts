@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { TestClient } from "../../testing";
+import { finishFixtureTurns, type TestClient } from "../../testing";
 import {
   type CanarySkills,
   fails,
@@ -126,6 +126,7 @@ async function cell(path: string, body: unknown): Promise<Res> {
 /** Nova stages an update draft of `skillId` for Ana through the real cell route, after outside content if `tainted`. */
 async function stageUpdateDraft(skillId: string, name: string, body: string, tainted: boolean) {
   await s.su.query("delete from app.agent_usage_daily");
+  await finishFixtureTurns(s.stack, s.su, chatId);
   const msg = await ok(
     s.ana.request("POST", `/api/v1/conversations/${chatId}/messages`, {
       body: `update the skill ${randomUUID().slice(0, 6)}`,
@@ -564,6 +565,7 @@ describe("a version holding a secret and a program (D-28, D-34)", () => {
     // A key can reach a working copy only through a draft (PUT refuses it); Nova's draft carries one in a script.
     const key = ["AK", "IA", "R7NB", "Q3XM", "V8LC", "2KTD"].join("");
     await s.su.query("delete from app.agent_usage_daily");
+    await finishFixtureTurns(s.stack, s.su, chatId);
     const msg = await ok(
       s.ana.request("POST", `/api/v1/conversations/${chatId}/messages`, {
         body: `update the skill ${randomUUID().slice(0, 6)}`,

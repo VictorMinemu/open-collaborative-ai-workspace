@@ -3,7 +3,10 @@
 FROM node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205
 WORKDIR /app
 COPY --chown=root:root infra/fake-model/server.mjs ./server.mjs
+COPY --chown=root:root infra/fake-model/fake-memory-growth.mjs ./fake-memory-growth.mjs
+COPY --chown=root:root infra/fake-model/fake-background.mjs ./fake-background.mjs
 COPY --chown=root:root infra/fake-model/fake-mcp.mjs ./fake-mcp.mjs
+COPY --chown=root:root infra/fake-model/fake-meetings.mjs ./fake-meetings.mjs
 COPY --chown=root:root infra/fake-model/fake-clawhub.mjs ./fake-clawhub.mjs
 COPY --chown=root:root infra/fake-model/fake-responses.mjs ./fake-responses.mjs
 COPY --chown=root:root infra/fake-model/fake-web.mjs ./fake-web.mjs

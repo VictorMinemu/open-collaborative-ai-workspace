@@ -138,7 +138,7 @@ export function registerBotWorkSessionRoutes(
   const perms = createPermissionService(core);
   const access = createConversationAccess(core);
 
-  const { auditRefusal, refuseBeforeClaim, claim } = createWorkSessionCalls(core);
+  const { auditRefusal, refuseBeforeClaim, claim, claimAction } = createWorkSessionCalls(core);
 
   /** The audit of a prompt or stop answer from `bots`: its success action, or the refusal. */
   async function recordControl<A extends { kind: string }>(
@@ -254,17 +254,18 @@ export function registerBotWorkSessionRoutes(
           }
 
           // D-08: the flag claims the side-effecting start on a tainted turn (audited `outsideContent: true`).
-          const refused = await claim(tx, {
+          const action = await claimAction(tx, {
             cell,
             turn,
             call,
             ...(turn.tainted ? { outsideContent: true } : {}),
           });
-          if (refused) return refused;
+          if (!("actionId" in action)) return action;
 
           const readers = await conversationAudience(tx, turn);
           const judged = await judgedConversationId(tx, turn.conversationId);
           const answer = await workSession.bots.start(tx, {
+            actionId: action.actionId,
             turn,
             profile,
             status,
@@ -449,16 +450,17 @@ export function registerBotWorkSessionRoutes(
 
           // With the flag, a tainted turn's prompt is claimed (`outsideContent`), queued `tainted` and marks the
           // session (sticky, E12).
-          const refused = await claim(tx, {
+          const action = await claimAction(tx, {
             cell,
             turn,
             call,
             ...(exempt ? { sessionOutputExempt: true } : {}),
             ...(turn.tainted ? { outsideContent: true } : {}),
           });
-          if (refused) return refused;
+          if (!("actionId" in action)) return action;
 
           const answer = await workSession.bots.prompt(tx, {
+            actionId: action.actionId,
             turn,
             profile,
             workSessionId: body.workSessionId,

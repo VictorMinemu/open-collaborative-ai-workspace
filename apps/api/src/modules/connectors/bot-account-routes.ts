@@ -5,12 +5,14 @@ import {
   ConnectSecretRequest,
   ConnectStartResponse,
   Id,
+  SetConnectorApproval,
 } from "@ocw/contracts";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
 import type { PermissionService } from "../organization";
+import { saveConnectorApproval } from "../tool-approval";
 import {
   botAccountSetup,
   connectBotSecret,
@@ -118,6 +120,35 @@ export function registerBotAccountRoutes(app: App, core: Core, deps: { perms: Pe
           serverId: req.params.serverId,
         }),
       );
+    },
+  );
+
+  app.put(
+    "/agents/:id/connectors/:serverId/approval",
+    {
+      ...limited("bot-approval-preference"),
+      schema: {
+        tags,
+        params: BotServerParams,
+        body: SetConnectorApproval,
+        response: { 200: BotConnectorSetup },
+      },
+    },
+    async (req) => {
+      markDecided(req);
+      const userId = authOf(req).userId;
+      const target = { agentId: req.params.id, serverId: req.params.serverId };
+      return core.db.withTenant(tenant(req), async (tx) => {
+        const sheet = await botAccountSetup(tx, perms, { viewerId: userId, ...target });
+        await saveConnectorApproval(
+          tx,
+          core.audit,
+          { userId, ...target },
+          sheet.preferences?.find((s) => s.tool === req.body.tool),
+          req.body,
+        );
+        return botAccountSetup(tx, perms, { viewerId: userId, ...target });
+      });
     },
   );
 

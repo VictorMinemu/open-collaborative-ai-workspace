@@ -28,7 +28,7 @@ import {
   uidKey,
   withMailbox,
 } from "./imap";
-import { parseMail } from "./mail-parse";
+import { parseMail, privateMailEnvelope } from "./mail-parse";
 
 /**
  * Mail triggers (07.6-11; AUTO-02, D-02, D-07, R3, R8, P-09, P-17; research Pattern 5). One mailbox per mail
@@ -363,6 +363,12 @@ export async function pollMailbox(
       const address = check.creds.username.includes("@") ? check.creds.username : "";
       parsed = [];
       for (const fetched of read.mails) {
+        // No MIME decoding, event, transcript or downstream work for private
+        // service deliveries. The read cursor still advances over their UIDs.
+        if (privateMailEnvelope(fetched.source)) {
+          fetched.source.fill(0);
+          continue;
+        }
         parsed.push({ uid: fetched.uid, mail: await parseMail(fetched.source, { mailboxAddress: address }) });
       }
       outcome = { ok: true, read, count: 0, skipped: 0, duplicates: 0, notStored: 0 };

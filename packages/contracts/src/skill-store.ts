@@ -712,6 +712,7 @@ export type SkillReviewStatus = z.infer<typeof SkillReviewStatus>;
  */
 export const SkillReviewView = z.strictObject({
   id: Id,
+  growthSuggestionId: Id.optional(),
   skillId: Id,
   title: Title,
   name: StoreSkillName,
@@ -1072,6 +1073,8 @@ export const SessionSkillsView = z.strictObject({
         title: Title,
         scope: SkillScope,
         version: z.string().min(1).max(32),
+        /** Only the creator sees this after its exact bundle was applied. */
+        feedbackVersionId: Id.optional(),
         required: z.boolean(),
       }),
     )

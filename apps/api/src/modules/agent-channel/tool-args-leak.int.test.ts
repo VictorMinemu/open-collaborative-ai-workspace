@@ -3,7 +3,7 @@ import { WS_AUTH_PROTOCOL_PREFIX, WS_PROTOCOL } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { sha256Hex } from "../../lib/crypto";
-import { type TestClient, WEB_ORIGIN } from "../../testing";
+import { finishFixtureTurns, type TestClient, WEB_ORIGIN } from "../../testing";
 import {
   assertNoGlobalFetch,
   type ConnectorsStack,
@@ -87,6 +87,7 @@ async function turnOf(
   opts: { mention?: string; agentId?: string; org?: string } = {},
 ): Promise<Json> {
   const agentId = opts.agentId ?? keeperId;
+  await finishFixtureTurns(s.stack, s.su, conversationId);
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
       body: `${opts.mention ? `@${opts.mention} ` : ""}please do it ${randomUUID().slice(0, 6)}`,
@@ -365,6 +366,16 @@ let summaryId = "";
 let notedId = "";
 
 describe("the scenario: an unruled call, a ruled DM call approved and re-run, a ruled channel call", () => {
+  it("does not retain a refused app change on a turn without an offer", async () => {
+    const ev = await turnOf(dana, danaDm);
+    const response = await cell("/mini-apps/change", {
+      eventId: ev.eventId,
+      scope: { appId: randomUUID(), releaseId: randomUUID(), generation: 1, digest: "1".repeat(64) },
+      call: { op: "ocw.db.create", alias: "visits", values: { site: S1 } },
+    });
+    expect(response.body).toMatchObject({ ok: false, code: "app_unavailable" });
+  });
+
   it("unruled echo with arguments sent anyway (a misbehaving cell) → allowed exactly as today", async () => {
     await clearRules();
     const ev = await turnOf(dana, danaDm);

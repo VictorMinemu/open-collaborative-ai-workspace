@@ -26,12 +26,13 @@ export interface SessionStore {
   /** Deletes every session of `userId` (except one, if given); returns the deleted ids. */
   deleteAllForUser(userId: string, opts?: { exceptSessionId?: string }): Promise<string[]>;
   /** The session exists and has not expired. */
-  isActive(sessionId: string): Promise<boolean>;
+  isActive(sessionId: string, owner?: { userId: string; organizationId: string }): Promise<boolean>;
 }
 
 /** The columns read from the adapter; anything else on the row is never selected into a record. */
 interface SessionRow {
   id: string;
+  activeOrganizationId?: string | null;
   userId: string;
   clientKind?: string | null;
   clientLabel?: string | null;
@@ -100,12 +101,16 @@ export function createSessionStore(auth: Auth): SessionStore {
       return ids;
     },
 
-    async isActive(sessionId) {
+    async isActive(sessionId, owner) {
       const row = await (await adapter()).findOne<SessionRow>({
         model: "session",
         where: [{ field: "id", value: sessionId }],
       });
-      return !!row && new Date(row.expiresAt).getTime() > Date.now();
+      return (
+        !!row &&
+        new Date(row.expiresAt).getTime() > Date.now() &&
+        (!owner || (row.userId === owner.userId && row.activeOrganizationId === owner.organizationId))
+      );
     },
   };
 }

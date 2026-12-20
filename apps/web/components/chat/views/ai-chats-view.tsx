@@ -1,7 +1,7 @@
 "use client";
 
 import type { AiChatSummary } from "@ocw/contracts";
-import { Archive, Ellipsis, Sparkles, SquarePen } from "lucide-react";
+import { Archive, Ellipsis, LockKeyhole, Sparkles, SquarePen } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { AiChatMenu, AiChatStandardItems, AiChatTitleInput } from "@/components/ai-chat/ai-chat-header";
@@ -81,6 +81,17 @@ export function AiChatsView() {
           </>
         }
       />
+      <div className="mx-auto flex w-full max-w-3xl px-2 pt-2 sm:px-4">
+        <Link
+          href="/chat/ai/incognito"
+          prefetch={false}
+          data-testid="ai-new-incognito"
+          className={buttonVariants({ variant: "outline", className: "min-h-11" })}
+        >
+          <LockKeyhole aria-hidden />
+          New incognito chat
+        </Link>
+      </div>
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
         {nothingAtAll ? (
           <EmptyState

@@ -5,12 +5,14 @@ import {
   AgentCardConnectorSetup,
   AgentCardInput,
   AgentCardKind,
+  AgentCardPatch,
   AgentCardProfileView,
   CONNECTOR_OFFER_STATES,
   ConnectorOfferCandidate,
   PLATFORM_OWNED_CARD_KINDS,
   PROFILE_CARD_STATES,
   QuestionCardPayload,
+  WorkCardInvalidation,
 } from "./agent-cards";
 
 const QUESTION = "8f14e45f-ceea-4e67-a0b2-1c2d3e4f5a6b";
@@ -60,6 +62,10 @@ describe("07.26 platform cards (D-34, D-55)", () => {
     "connector_offer",
     "connector_setup",
     "skill_draft",
+    "work_project",
+    "work_project_update",
+    "mini_app_draft",
+    "mini_app",
   ];
   const POSTABLE = [
     "work_zone",
@@ -123,7 +129,7 @@ describe("07.26 platform cards (D-34, D-55)", () => {
 
   it("every platform-owned kind — browser, task, hr, question, profile, connector_offer, connector_setup — is excluded from AgentCardInput", () => {
     // 07.27 appended skill_draft after the three 07.26 kinds.
-    expect(AgentCardKind.options.slice(-4, -1)).toEqual(["profile", "connector_offer", "connector_setup"]);
+    expect(AgentCardKind.options.slice(-8, -5)).toEqual(["profile", "connector_offer", "connector_setup"]);
     expect([...AgentCardKind.options].sort()).toEqual([...PLATFORM, ...POSTABLE].sort());
     for (const kind of PLATFORM) {
       expect(AgentCardInput.safeParse({ ...input, kind }).success, kind).toBe(false);
@@ -147,6 +153,24 @@ describe("07.26 platform cards (D-34, D-55)", () => {
     expect(posted).not.toHaveProperty("connectorSetup");
   });
 
+  it("only the server view marks the writing-style source, and only on the style section", () => {
+    expect(AgentCardProfileView.parse(profile)).not.toHaveProperty("origin");
+    const learned = {
+      ...profile,
+      origin: "memory_review",
+      agentName: null,
+      sections: { howToTalkToYou: "Briefly." },
+    };
+    expect(AgentCardProfileView.parse(learned)).toEqual(learned);
+    for (const invalid of [
+      { ...learned, origin: "turn" },
+      { ...learned, agentName: "Rename" },
+      { ...learned, sections: profile.sections },
+      { ...learned, tainted: true },
+    ]) {
+      expect(AgentCardProfileView.safeParse(invalid).success).toBe(false);
+    }
+  });
   it("a profile view refusal is either {kind:'secret', section, lines} or {kind:'size', bytes} and never carries text", () => {
     const secret = { kind: "secret", section: "toolsYouUse", lines: [2, 3] };
     const size = { kind: "size", bytes: 4_300 };
@@ -263,10 +287,78 @@ describe("07.26 platform cards (D-34, D-55)", () => {
 
 describe("07.27 skill_draft card (D-11, D-47)", () => {
   it("skill_draft is platform-owned and excluded from AgentCardInput", () => {
-    expect(AgentCardKind.options.at(-1)).toBe("skill_draft");
+    expect(AgentCardKind.options.at(-5)).toBe("skill_draft");
     expect(PLATFORM_OWNED_CARD_KINDS).toContain("skill_draft");
-    expect(PLATFORM_OWNED_CARD_KINDS.at(-1)).toBe("skill_draft");
+    expect(PLATFORM_OWNED_CARD_KINDS.at(-5)).toBe("skill_draft");
     expect(AgentCardInput.safeParse({ ...input, kind: "skill_draft" }).success).toBe(false);
     expect(AgentCardInput.safeParse(input).success).toBe(true);
+  });
+});
+
+it("refuses agent-authored project approvals", () => {
+  for (const kind of ["work_project", "work_project_update"]) {
+    expect(AgentCardKind.options).toContain(kind);
+    expect(AgentCardInput.safeParse({ ...input, kind }).success).toBe(false);
+  }
+});
+
+describe("a projected human Work Zone notice", () => {
+  const identity = {
+    initiatorId: QUESTION,
+    generation: "8f14e45f-ceea-4e67-a0b2-1c2d3e4f5a6c",
+    sessionId: "8f14e45f-ceea-4e67-a0b2-1c2d3e4f5a6d",
+  };
+  const launch = { ...identity, kind: "launch" };
+  const result = { ...identity, kind: "result", artifactId: QUESTION, artifactVersion: 1 };
+  const card = {
+    kind: "work_zone",
+    title: "Session",
+    actions: [],
+    status: "running",
+    fields: [],
+    version: 1,
+    updatedAt: "2026-12-16T10:00:00.000Z",
+    decision: null,
+    platformOwned: true,
+    workCard: launch,
+  };
+
+  it("accepts only the matching platform-owned response and closed binding", () => {
+    expect(AgentCard.parse(card).workCard).toEqual(launch);
+    expect(AgentCard.parse({ ...card, kind: "artifact", workCard: result }).workCard).toEqual(result);
+    for (const fields of [
+      { platformOwned: false },
+      { platformOwned: undefined },
+      { kind: "artifact" },
+      { kind: "report" },
+      { workCard: { ...launch, kind: "unknown" } },
+      { workCard: { ...launch, generation: undefined } },
+      { workCard: { ...launch, url: "not a reference" } },
+      { workCard: { ...launch, initiatorId: null } },
+      { kind: "artifact", workCard: { ...result, artifactVersion: 0 } },
+      { kind: "artifact", workCard: { ...result, artifactId: undefined } },
+      { actions: [{ kind: "approve", label: "Approve" }] },
+    ])
+      expect(AgentCard.safeParse({ ...card, ...fields }).success).toBe(false);
+  });
+
+  it("limits the shared invalidation to a message identifier", () => {
+    expect(WorkCardInvalidation.parse({ messageId: QUESTION })).toEqual({ messageId: QUESTION });
+    for (const extra of [launch, result, { status: "running" }, { title: "A label" }])
+      expect(WorkCardInvalidation.safeParse({ messageId: QUESTION, ...extra }).success).toBe(false);
+  });
+
+  it("never accepts a binding from a new agent card or its patch", () => {
+    for (const [kind, workCard] of [
+      ["work_zone", launch],
+      ["artifact", result],
+    ] as const) {
+      const posted = AgentCardInput.parse({ ...input, kind, platformOwned: true, workCard });
+      expect(posted).toEqual({ ...input, kind });
+      expect(
+        AgentCardPatch.parse({ expectedVersion: 1, status: "running", workCard, platformOwned: true }),
+      ).toEqual({ expectedVersion: 1, status: "running" });
+      expect(AgentCardPatch.safeParse({ expectedVersion: 1, workCard }).success).toBe(false);
+    }
   });
 });

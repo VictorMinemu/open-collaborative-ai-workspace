@@ -24,9 +24,8 @@ import {
   SESSION_SETTLED_TEXT,
   type SessionToolsGrant,
 } from "@ocw/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  type ControlRequest,
   ControlRequestSchema,
   ControlSocketServer,
   controlRequest,
@@ -34,6 +33,7 @@ import {
 } from "../control-socket.js";
 import { Daemon } from "../daemon.js";
 import { silentLogger } from "../logger.js";
+import { testControlHost } from "../testing-control.js";
 import {
   createSessionMcpServer,
   fetchSessionTools,
@@ -55,6 +55,7 @@ const TOKEN_HEX = /^[0-9a-f]{64}$/;
 const RENAME_ONLY = [{ name: "rename" as const, description: "Rename this session." }];
 const BOTH = [...RENAME_ONLY, { name: "settle" as const, description: "Settle this session." }];
 
+testControlHost().install();
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn();
@@ -96,11 +97,24 @@ async function relayBehindSocket(): Promise<{ home: string; relay: SessionToolRe
     timeoutMs: 1_000,
   });
   const socket = controlSocketPath(home);
-  const control = new ControlSocketServer(socket, async (req: ControlRequest) => {
-    if (req.cmd === "sessionToolList") return relay.shimList(req);
-    if (req.cmd === "sessionToolCall") return relay.shimCall(req);
-    throw new Error("unsupported");
-  });
+  const authority = {
+    kind: "desktop-control-v1" as const,
+    installationId: randomUUID(),
+    generation: 1,
+    token: randomBytes(32).toString("hex"),
+  };
+  const control = ControlSocketServer.daemon(
+    socket,
+    { control: () => authority },
+    {
+      management: async () => ({ paired: false }),
+      tools: async (req, signal) => {
+        if (req.cmd === "sessionToolList") return relay.shimList(req, signal);
+        if (req.cmd === "sessionToolCall") return relay.shimCall(req, signal);
+        throw new Error("unsupported");
+      },
+    },
+  );
   await control.listen();
   cleanups.push(async () => {
     await relay.stop();
@@ -122,6 +136,22 @@ async function link(server: ReturnType<typeof createSessionMcpServer>): Promise<
 }
 
 describe("ocw-runtime session-mcp: a Codex-style client renames through the shim and the control socket (tracer)", () => {
+  it("adds a fresh request id for each list operation without a management credential", async () => {
+    const home = scratchHome(),
+      socket = controlSocketPath(home);
+    const ids = new Set<string>();
+    const control = new ControlSocketServer(socket, async (req) => {
+      if (req.cmd !== "sessionToolList") throw Error();
+      if (typeof req.id === "string") ids.add(req.id);
+      return RENAME_ONLY;
+    });
+    await control.listen();
+    cleanups.push(() => control.close());
+    const cfg = { socket, session: randomUUID(), token: randomBytes(32).toString("hex") };
+    await expect(fetchSessionTools(cfg)).resolves.toEqual(RENAME_ONLY);
+    await expect(fetchSessionTools(cfg)).resolves.toEqual(RENAME_ONLY);
+    expect(ids.size).toBe(2);
+  });
   it("lists one rename tool with the daemon's description and relays a call inside a turn", async () => {
     const { home, relay, socket } = await relayBehindSocket();
     const sid = randomUUID();
@@ -150,7 +180,10 @@ describe("ocw-runtime session-mcp: a Codex-style client renames through the shim
     expect(tools[0]?.inputSchema.properties).toHaveProperty("title");
     expect(client.getServerVersion()?.name).toBe("ocw_session");
 
+    const spy = vi.spyOn(relay.forSession(sid), "call");
     const res = await client.callTool({ name: "rename", arguments: { title: "Fix login redirect" } });
+    expect(spy.mock.calls[0]?.[2]).toBeInstanceOf(AbortSignal);
+    spy.mockRestore();
     expect(res.isError).toBe(false);
     expect(textOf(res)).toBe('Renamed the session to "Fix login redirect".');
     // The relay's own rule holds through the shim: once per turn.
@@ -349,7 +382,6 @@ describe("the daemon answers the two requests only through the relay's token che
     const daemon = await Daemon.create({
       home,
       env: { CODEX_HOME: join(home, "codex-default") },
-      token: null,
       config: { serverUrl: "http://127.0.0.1:9" },
       runtimes: [],
       logger: silentLogger,

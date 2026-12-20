@@ -3,7 +3,9 @@ import { MAX_TOOL_CALLS_PER_TURN, MAX_WEB_CALLS_PER_TURN, type TurnToolFlags } f
 import { agentChainHops, agentChains, agentToolCalls, agentTurns, conversations, type Tx } from "@ocw/db";
 import { and, eq, isNull, lt, lte, type SQL, sql } from "drizzle-orm";
 import type { Core } from "../../core";
+import { conflict } from "../../lib/errors";
 import { BOT_TURN_KINDS, createConversationAccess } from "../chat";
+import type { PreparedApproval } from "../tool-approval";
 import type { CellPrincipal } from "./auth";
 
 /**
@@ -31,10 +33,15 @@ export const cellAuditBase = (cell: CellPrincipal) => ({
   sessionId: `cell:${cell.credentialId}`,
 });
 
-// 07.28. Separate read budgets. Research turns claim their own task-wide budget in the route.
-const WEB_SEARCHES_PER_TURN = 5;
-const WEB_PAGES_PER_TURN = 10;
-const SEARCH_CALLS_PER_TURN = 10;
+import {
+  chargeParent,
+  lockToolTask,
+  overSharedBudget,
+  promoteTaskMark,
+  SEARCH_CALLS_PER_TURN,
+  WEB_PAGES_PER_TURN,
+  WEB_SEARCHES_PER_TURN,
+} from "./private-budget";
 
 export async function claimToolCall(
   tx: Tx,
@@ -69,6 +76,7 @@ export async function claimToolCall(
      * still apply, and untrusted output still taints the turn afterwards; every other call of the turn is unchanged.
      */
     grantApprovalId?: string | null;
+    prepared?: PreparedApproval | undefined;
     /**
      * 07.15 D-17 (PD-06): a file read (`ocw_attachment_read`) is counted on the turn's own attachment counters instead
      * of the cap of 8: the conditional UPDATE checks `attachment_reads < maxReads` and `attachment_chars < maxChars`
@@ -101,6 +109,26 @@ export async function claimToolCall(
   const legacyWeb = p.web && !separateBudget;
   const taints = flags.untrustedOutput || webRead;
   let reason = p.reason;
+  const debit = {
+    ordinary: !uncapped && !p.attachmentRead,
+    count: p.countCall !== false,
+    web: legacyWeb,
+    webSearch: !!p.webSearch,
+    searchCall: !!p.searchCall,
+    ...(p.webPage !== undefined ? { webPage: p.webPage } : {}),
+  };
+  let parent: AgentTurnRow | null = null;
+  if (!reason && turn.privateKind) {
+    if (
+      turn.privateKind === "helper" &&
+      p.cell.privateTurn?.eventId === turn.eventId &&
+      !p.attachmentRead &&
+      !p.outsideContent
+    )
+      parent = (await core.guardPrivateTurn?.(tx, turn, p.tool)) ?? null;
+    if (!parent) reason = "turn_stopped";
+    else if (overSharedBudget(parent, debit)) reason = "cap_reached";
+  } else if (!reason && turn.taskId && turn.backgroundScopeHash) await lockToolTask(tx, turn.eventId);
   if (
     p.webPage !== undefined &&
     (!Number.isInteger(p.webPage) || p.webPage < 1 || p.webPage > WEB_PAGES_PER_TURN)
@@ -133,6 +161,9 @@ export async function claimToolCall(
         ? eq(agentTurns.sessionOutputRead, false)
         : undefined,
     ];
+    // Re-read the last conditional claim under the turn lock. Spend before this call's untrusted
+    // output changes the source context. Any failed write rolls the entire transaction back.
+    const spent = p.grantApprovalId && (await consumeForClaim(tx, conditions, p.prepared, p.grantApprovalId));
     const updated = await tx
       .update(agentTurns)
       .set({
@@ -147,7 +178,10 @@ export async function claimToolCall(
       })
       .where(and(...conditions))
       .returning({ eventId: agentTurns.eventId });
+    if (updated.length > 0 && parent) await chargeParent(tx, parent, debit);
     if (updated.length > 0 && taints) await taintReturnTurns(tx, turn.eventId);
+    if (!!spent !== (!!p.grantApprovalId && updated.length > 0))
+      throw conflict("Review changed.", "approval_used");
     if (updated.length === 0) {
       // Nothing updated: say why from a fresh read (only on the denial path).
       const [after] = await tx
@@ -182,8 +216,7 @@ export async function claimToolCall(
       target: p.target,
       decision: reason ? "denied" : "allowed",
       reason,
-      // The consumed grant stays bound to this call even on a refusal (the grant is never given back).
-      approvalId: p.grantApprovalId ?? null,
+      approvalId: reason ? null : (p.grantApprovalId ?? null),
     })
     .returning({ id: agentToolCalls.id });
   if (!row) throw new Error("agent_tool_calls insert failed");
@@ -206,7 +239,10 @@ export async function claimToolCall(
       target: p.target,
       reason,
       ...p.metadata,
-      ...(p.grantApprovalId ? { approvalId: p.grantApprovalId, grant: true } : {}),
+      // Correlate both denied attempts and completed claims without logging the reviewed arguments.
+      eventId: turn.eventId,
+      ...(p.prepared ? { callId: row.id } : {}),
+      ...(!reason && p.grantApprovalId ? { approvalId: p.grantApprovalId, grant: true } : {}),
       ...(p.outsideContent ? { outsideContent: true } : {}),
     },
   });
@@ -228,6 +264,7 @@ const LATE_TAINT_MAX_STEPS = 10;
  * the sandbox claim, the memory, board and consult routes), so the cell's local guard needs no new signal.
  */
 export async function taintReturnTurns(tx: Tx, eventId: string): Promise<void> {
+  await promoteTaskMark(tx, eventId, "tainted");
   await markReturnTurns(tx, eventId, "tainted");
 }
 
@@ -237,6 +274,7 @@ export async function taintReturnTurns(tx: Tx, eventId: string): Promise<void> {
  * per-thread OpenClaw session, which now holds the output. Only `session_output_read` is set (it is not a taint).
  */
 export async function markSessionOutputRead(tx: Tx, eventId: string): Promise<void> {
+  await promoteTaskMark(tx, eventId, "sessionOutputRead");
   await tx.update(agentTurns).set({ sessionOutputRead: true }).where(eq(agentTurns.eventId, eventId));
   await markReturnTurns(tx, eventId, "session_output_read");
 }
@@ -307,9 +345,17 @@ export async function finishToolCall(
     .set({
       status: p.status,
       durationMs: Math.max(0, Math.trunc(p.durationMs)),
-      completedAt: new Date().toISOString(),
+      // The effect ledger compares this to a later PostgreSQL timestamp.
+      // Host clock skew must never decide whether the evidence is valid.
+      completedAt: sql`clock_timestamp()`,
     })
-    .where(and(eq(agentToolCalls.id, p.callId), eq(agentToolCalls.decision, "allowed")))
+    .where(
+      and(
+        eq(agentToolCalls.id, p.callId),
+        eq(agentToolCalls.decision, "allowed"),
+        isNull(agentToolCalls.completedAt),
+      ),
+    )
     .returning();
   if (!call) return;
   await core.audit.record(tx, {
@@ -335,11 +381,16 @@ export async function liveTurn(
   tx: Tx,
   core: Core,
   p: { eventId: string; agentId: string },
+  lock?: "update",
 ): Promise<AgentTurnRow | null> {
-  const [turn] = await tx.select().from(agentTurns).where(eq(agentTurns.eventId, p.eventId));
+  // Launch, Stop and activity all take the parent task before the turn.
+  await lockToolTask(tx, p.eventId);
+  const query = tx.select().from(agentTurns).where(eq(agentTurns.eventId, p.eventId));
+  const [turn] = lock === "update" ? await query.for("update") : await query;
   if (!turn || turn.agentId !== p.agentId) return null;
   // 07.23 (D-09): a person stopped this turn; it is no longer live for any route (the claim re-checks it race-free).
-  if (turn.stoppedAt) return null;
+  if (turn.stoppedAt || turn.privateKind === "review" || (turn.privateKind && turn.doneAt)) return null;
+  if (turn.privateKind === "helper" && !(await core.guardPrivateTurn?.(tx, turn))) return null;
   // A thread is read through its channel or DM (single-level threads).
   const [conv] = await tx
     .select({ id: conversations.id, kind: conversations.kind, parent: conversations.parentConversationId })
@@ -354,4 +405,23 @@ export async function liveTurn(
     kinds: BOT_TURN_KINDS,
   });
   return readable ? turn : null;
+}
+
+/** The locked turn still satisfies the exact predicate that the following UPDATE uses. */
+export async function consumeForClaim(
+  tx: Tx,
+  conditions: Array<SQL | undefined>,
+  prepared: PreparedApproval | undefined,
+  approvalId: string,
+) {
+  const [canClaim] = await tx
+    .select({ id: agentTurns.eventId })
+    .from(agentTurns)
+    .where(and(...conditions))
+    .for("update");
+  if (!canClaim) return false;
+  const used = await prepared?.consume(tx);
+  if (used?.kind !== "grant" || used.approvalId !== approvalId)
+    throw conflict("The reviewed action changed.", "approval_used");
+  return true;
 }

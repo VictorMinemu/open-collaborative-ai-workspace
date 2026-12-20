@@ -3,6 +3,8 @@
 import type { ApprovalSummary, InboxItem, InboxWhere } from "@ocw/contracts";
 import {
   ArrowUpRight,
+  FolderPlus,
+  FolderSync,
   Globe,
   Hand,
   IdCard,
@@ -21,6 +23,7 @@ import Link from "next/link";
 import { type ReactNode, useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { expiringMinutes } from "@/components/approvals/approval-review";
+import { QuorumProgress } from "@/components/approvals/quorum-progress";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { QuestionCard } from "@/components/chat/question-card";
@@ -47,6 +50,8 @@ export function kindMeta(kind: string): { label: string; icon: LucideIcon } {
   if (kind === "tool.call") return { label: "Action", icon: Hand };
   if (kind === "memory.write") return { label: "Memory", icon: NotebookPen };
   if (kind === "automation.create") return { label: "Automation", icon: Workflow };
+  if (kind === "work_project.create") return { label: "Project", icon: FolderPlus };
+  if (kind === "work_project.update") return { label: "Project", icon: FolderSync };
   if (kind === "work_zone.start") return { label: "Work Zone", icon: SquareTerminal };
   if (kind === "question") return { label: "Question", icon: MessageCircleQuestionMark };
   // 07.26 (D-61, UI-SPEC § 2.5, § 7.5).
@@ -119,7 +124,9 @@ function itemFacts(item: InboxItem) {
   return {
     id: a.id,
     kind: a.kind,
-    title: h?.title ?? "Approval request",
+    title: a.subagent
+      ? `${a.subagent.name} requested ${h?.title ?? "an approval"}`
+      : (h?.title ?? "Approval request"),
     context: h?.context ?? null,
     agent:
       a.requestedBy.agentId && agentName ? { id: a.requestedBy.agentId, name: agentName, color: null } : null,
@@ -373,6 +380,7 @@ export function ApprovalItem({
           </div>
         )}
 
+        {item.type === "approval" ? <QuorumProgress value={item.approval.quorum} /> : null}
         <ItemChips chips={facts.chips} approvalId={item.type === "approval" ? item.approval.id : null} />
 
         {settled && outcome ? (

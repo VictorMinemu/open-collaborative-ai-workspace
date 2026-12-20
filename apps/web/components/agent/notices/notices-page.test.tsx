@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { toast } from "sonner";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { agentKeys } from "@/lib/agent-queries";
+import type * as ApiModule from "@/lib/api";
 import { ApiRequestError, api } from "@/lib/api";
 import {
   noticeErrorText,
@@ -22,7 +23,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(nav.search),
 }));
 vi.mock("@/lib/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api")>();
+  const actual = await importOriginal<typeof ApiModule>();
   return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
 });
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
@@ -135,6 +136,9 @@ describe("NoticesPage: tabs (UI-SPEC § 6.1)", () => {
     const snoozed = notice(1, { state: "snoozed", snoozedUntil: at(60 * 21) });
     const out = render("snoozed", { data: [snoozed] });
     expect(out).toContain('data-testid="notices-tabs"');
+    const tabs = out.match(/<button[^>]*role="tab"[^>]*>/g) ?? [];
+    expect(tabs).toHaveLength(3);
+    for (const tab of tabs) expect(tab).toContain("max-lg:min-h-11");
     expect(out).toMatch(/<button[^>]*aria-selected="true"[^>]*data-value="snoozed"/);
     expect(out).toContain(`data-id="${snoozed.id}"`);
     expect(out).toContain('aria-label="Snoozed notices"');

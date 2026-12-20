@@ -13,6 +13,7 @@ import {
   WORK_PROJECT_LIMITS,
   type WorkProjectPerson,
   WorkProjectSearchQuery,
+  type WorkSessionChanges,
   type WorkSessionViewer,
   type WorkSessionViewerState,
   WorkSessionVisibilityChangedEvent,
@@ -34,8 +35,9 @@ import {
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
+import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
-import { badRequest, HttpError, notFound } from "../../lib/errors";
+import { badRequest, conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import { deviceFacts, loadDeviceAccess } from "../device";
 import {
   AuthzDeniedError,
@@ -43,10 +45,12 @@ import {
   type PermissionService,
   type ResourceFacts,
 } from "../organization";
-import { sessionFacts, sessionFactsForUsers } from "./facts";
+import { checkMcpChange, draftDeviceViewers, sessionFacts, sessionFactsForUsers } from "./facts";
 import { sessionNotFound } from "./hidden";
+import { reviewedHandoff } from "./launch-context";
+import { narrowMcpAudience } from "./mcp-audience";
 import { assignedTeams, defaultVisibilityOf, projectFacts, subtreeMemberCounts } from "./projects";
-import { type SessionRow, type WorkSessionService, wsTopic } from "./service";
+import type { SessionRow, WorkSessionService } from "./service";
 import { projectNamedFor } from "./viewer-fields";
 
 /**
@@ -71,6 +75,24 @@ const PreviewQuery = z.object({ kind: SessionVisibilityKind, teamIds: IdList, us
 
 /** A session the caller may not know about reads exactly like a missing one (routes.ts uses the same text). */
 const SESSION_NOT_FOUND = "Work session not found";
+/** A long-running diff cannot use the original request's cached permission rules after the device responds. */
+export async function assertDiffVisible(req: FastifyRequest, tx: Tx, svc: WorkSessionService, s: SessionRow) {
+  markDecided(req);
+  const denial = await svc.diffDenial(tx, authOf(req).userId, s);
+  if (denial) throw new AuthzDeniedError(denial, { hideAs404: true, message: SESSION_NOT_FOUND });
+  if (s.folderPreparationId || s.checkoutConflict) throw notFound("Diff unavailable");
+}
+
+/** Only the asking viewer gets the checkout projection. Never publish a patch or a durable cross-viewer frame. */
+export function publishRequestedChanges(core: Core, tx: Tx, sessionId: string, changes: WorkSessionChanges) {
+  const ctx = tenantOf(tx);
+  if (!ctx.userId) throw new Error("Diff viewer missing");
+  const topic = `user:${ctx.userId}`;
+  ctx.afterCommit(() =>
+    core.realtime.publishEphemeral(topic, EventTypes.workSessionChanges, { sessionId, ...changes }),
+  );
+}
+
 const PROJECT_NOT_FOUND = "Project not found";
 /** A person whose member row is gone (left the organization); never an id or an e-mail. */
 const FORMER_MEMBER = "Former member";
@@ -79,6 +101,7 @@ const FORMER_MEMBER = "Former member";
 
 /** The repository a session runs on (or a new one would): its device and the team project it is linked to. */
 export interface AudienceTarget {
+  scratch?: boolean;
   projectId: string;
   device: typeof devices.$inferSelect;
   /** The team project (an org unit of kind `project`); null = a personal repository. */
@@ -87,7 +110,11 @@ export interface AudienceTarget {
 }
 
 /** The repository `projectId` of the caller's tenant (RLS), or null. */
-export async function audienceTarget(tx: Tx, projectId: string): Promise<AudienceTarget | null> {
+export async function audienceTarget(
+  tx: Tx,
+  projectId: string,
+  preparationId?: string,
+): Promise<AudienceTarget | null> {
   const [row] = await tx
     .select({
       p: projects,
@@ -100,11 +127,19 @@ export async function audienceTarget(tx: Tx, projectId: string): Promise<Audienc
     .innerJoin(devices, eq(devices.id, projects.deviceId))
     .leftJoin(workProjectRepos, eq(workProjectRepos.projectId, projects.id))
     .leftJoin(orgUnits, eq(orgUnits.id, workProjectRepos.unitId))
-    .where(eq(projects.id, projectId))
+    .where(
+      and(
+        eq(projects.id, projectId),
+        preparationId
+          ? eq(projects.folderPreparationId, preparationId)
+          : isNull(projects.folderPreparationId),
+      ),
+    )
     .limit(1);
   if (!row) return null;
   return {
     projectId: row.p.id,
+    scratch: row.p.kind === "scratch",
     device: row.d,
     unit:
       row.unitId !== null && row.unitName !== null && row.unitPath !== null
@@ -170,10 +205,16 @@ export async function applyAudience(
   actorUserId: string,
 ): Promise<{ changed: boolean; from: SessionVisibilityKind }> {
   const [s] = await tx
-    .select({ visibility: workSessions.visibility, createdBy: workSessions.createdBy })
+    .select({
+      visibility: workSessions.visibility,
+      createdBy: workSessions.createdBy,
+      folder: workSessions.folderPreparationId,
+    })
     .from(workSessions)
     .where(eq(workSessions.id, sessionId));
   if (!s) throw new Error("applyAudience: unknown session");
+  if (s.folder && input.kind !== "owner")
+    throw forbidden("This folder has a fixed audience.", "folder_private");
   const want = grantsFor(input, s.createdBy);
   const active = await tx
     .select({
@@ -223,7 +264,7 @@ export type DraftSession = Pick<SessionRow, "id" | "createdBy" | "deviceId">;
  * one SQL rule (validation of a new audience, the people who could be picked, the draft preview) without a second
  * copy of it. Nothing is published or audited from inside.
  */
-async function withDraft<T>(
+export async function withDraft<T>(
   tx: Tx,
   target: AudienceTarget,
   ownerUserId: string,
@@ -261,6 +302,18 @@ async function withDraft<T>(
     },
     () => false,
   );
+}
+
+// An editor may manage another person's session. Only the current actor can insert a draft
+// under the user policy. Use project visibility to ask the SQL rule about eligibility
+// before selecting people. The draft's creator relation never qualifies a candidate.
+function withEligibilityDraft<T>(
+  tx: Tx,
+  target: AudienceTarget,
+  ownerUserId: string,
+  inspect: (sp: Tx, draft: DraftSession) => Promise<T>,
+) {
+  return withDraft(tx, target, tenantOf(tx).userId ?? ownerUserId, { kind: "project" }, inspect);
 }
 
 // ---------------------------------------------------------------- validation
@@ -319,7 +372,7 @@ export async function checkAudience(
     const ids = input.userIds.filter((id) => id !== ownerUserId);
     if (ids.length === 0) return null;
     // The draft's facts per person (facts.ts, the one builder): `viewer` = the rule lets them see it.
-    const seeing = await withDraft(tx, target, ownerUserId, { kind: "people", userIds: ids }, (sp, d) =>
+    const seeing = await withEligibilityDraft(tx, target, ownerUserId, (sp, d) =>
       sessionFactsForUsers(sp, d, ids),
     );
     const outside = ids.filter((id) => !seeing.get(id)?.relations.has("viewer"));
@@ -595,11 +648,7 @@ async function searchPeople(
     );
     ids = (res.rows as Array<{ user_id: string }>).map((r) => r.user_id);
   } else {
-    ids = await withDraft(tx, target, ownerUserId, { kind: "project" }, async (sp, d) => {
-      const res = await sp.execute(sql`
-        select user_id::text as user_id from app.work_session_viewers(${d.id}::uuid) where reason = 'device'`);
-      return (res.rows as Array<{ user_id: string }>).map((r) => r.user_id);
-    });
+    ids = await withEligibilityDraft(tx, target, ownerUserId, draftDeviceViewers);
   }
   const dir = await memberDirectory(tx);
   const needle = q ? fold(q) : "";
@@ -676,7 +725,8 @@ export function registerVisibilityRoutes(
   async function starterTarget(req: FastifyRequest, tx: Tx, projectId: string): Promise<AudienceTarget> {
     const { userId } = authOf(req);
     const target = await audienceTarget(tx, projectId);
-    if (!target || target.removed || target.device.revokedAt !== null) throw notFound(PROJECT_NOT_FOUND);
+    if (!target || target.scratch || target.removed || target.device.revokedAt !== null)
+      throw notFound(PROJECT_NOT_FOUND);
     const access = await loadDeviceAccess(tx, userId);
     await assertHidden(req, tx, "device.use", deviceFacts(target.device, userId, access), PROJECT_NOT_FOUND);
     if (target.unit) {
@@ -719,12 +769,22 @@ export function registerVisibilityRoutes(
         const { s, facts } = await readable(req, tx, req.params.id, true);
         // The creator, a project lead (ADR-0024 as implemented) or an admin; a creator who left is `left_project`.
         await perms.assertCan(req, tx, "work_session.visibility", facts);
-        await validateAudience(tx, await requireTarget(tx, s.projectId), input, s.createdBy);
+        if (s.folderPreparationId) throw forbidden("This folder has a fixed audience.", "folder_private");
+        if (facts.sessionSourcePermissions && (await reviewedHandoff(tx, s.id)))
+          throw forbidden("The reviewed audience is fixed.", "launch_bound");
+        const target = await requireTarget(tx, s.projectId);
+        if (target.scratch && input.kind !== "owner")
+          throw conflict("Temporary folders stay private.", "scratch_private");
+        await validateAudience(tx, target, input, s.createdBy);
+        if (s.mcpBound && !(await checkMcpChange(tx, s, input)))
+          throw audienceError(refusal("audience_outside_project", []));
 
         const before = (await readers(tx, perms, s)).map((r) => r.userId);
         const { changed, from } = await applyAudience(tx, s.id, input, auth.userId);
         let removed: string[] = [];
         if (changed) {
+          if (s.mcpBound) await narrowMcpAudience(tx, perms, s);
+          // Decide against the final audience, including retained sources and the user's own ceiling.
           const still = await stillReading(tx, perms, s, before);
           removed = before.filter((id) => !still.has(id));
           await core.audit.record(tx, {
@@ -743,10 +803,7 @@ export function registerVisibilityRoutes(
               removedCount: removed.length,
             },
           });
-          await core.realtime.appendEvent(tx, wsTopic(s.id), EventTypes.workSessionVisibilityChanged, {
-            workSessionId: s.id,
-          });
-          await svc.emitSession(tx, s.id);
+          await svc.emitAccessChange(tx, s.id);
           // After commit, in order with the organization's deliveries (07.9 fan-out).
           svc.notifyRemovedAfterCommit(tx, s.id, removed);
         }

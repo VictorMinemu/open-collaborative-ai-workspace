@@ -538,6 +538,17 @@ describe("buildTurnView › steers waiting and the turn's own mark", () => {
     expect(buildTurnView(doneTurn, prompts).waiting.map((p) => p.id)).toEqual([P2, P3]);
   });
 
+  it("shows a receipt once when it overtakes the dispatched queue snapshot", () => {
+    const prompts = [prompt(P1), steering(P2, at(5)), steering(P3, at(9))];
+    const events = [started(), toolStart("t1", "Bash")];
+    const pending = buildTurnView(turnOf(events, prompts), prompts);
+    expect(pending.waiting.map((p) => p.id)).toEqual([P2, P3]);
+
+    const received = buildTurnView(turnOf([...events, steered(P2)], prompts), prompts);
+    expect(received.steers.map((item) => item.promptId)).toEqual([P2]);
+    expect(received.waiting.map((p) => p.id)).toEqual([P3]);
+  });
+
   it("a steer run as its own turn is marked Ran as the next turn", () => {
     const prompts = [prompt(P1, { status: "completed" })];
     const view = buildTurnView(turnOf([started(P1, { fromSteer: true }), completed()], prompts), prompts);
@@ -596,6 +607,19 @@ describe("steer texts", () => {
 });
 
 describe("queued prompts in the chat (D-01)", () => {
+  it("orders the waiting subset by the server pin, priority, position, time and stable ID", () => {
+    const queued = (id: string, position: number, over: Partial<WorkPrompt> = {}) =>
+      prompt(id, { status: "queued", createdAt: at(1), position, ...over });
+    const rows = [
+      queued("low", 1, { priority: "low" }),
+      queued("normal", 2),
+      queued("z", 8, { priority: "high" }),
+      queued("a", 8, { priority: "high" }),
+      queued("pin", 9, { priority: "low", runNext: true }),
+      queued("joined", 0, { steeredInto: P1 }),
+    ];
+    expect(queuedPrompts(rows).map((p) => p.id)).toEqual(["pin", "a", "z", "normal", "low"]);
+  });
   it("keeps only queued prompts, never steering ones, in the Queue panel's order", () => {
     const prompts = [
       prompt("b", { status: "queued", position: 2, createdAt: at(1) }),

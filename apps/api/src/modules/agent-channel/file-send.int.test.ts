@@ -10,7 +10,7 @@ import {
 } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
-import { type TestClient, WEB_ORIGIN } from "../../testing";
+import { finishFixtureTurns, type TestClient, WEB_ORIGIN } from "../../testing";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { startTestStorage, type TestStorage } from "../../testing-storage";
 
@@ -42,6 +42,7 @@ async function turnIn(
   body?: string,
 ): Promise<Json> {
   await s.su.query("delete from app.agent_usage_daily");
+  await finishFixtureTurns(s.stack, s.su, conversationId);
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
       body: body ?? `send me the report ${randomUUID().slice(0, 6)}`,

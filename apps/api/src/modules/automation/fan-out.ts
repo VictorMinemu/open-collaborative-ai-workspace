@@ -181,23 +181,19 @@ export function createAutomationFanOut(core: Core, deps: { perms: PermissionServ
       const post = async (itemId: string, item: AgentChannelConversationOpenItem): Promise<string> => {
         if (a.targetKind === "board") {
           if (!conv) throw new Error("fan-out: the board conversation is gone");
-          const made = await createBoardCard(
-            tx,
-            { audit: core.audit, realtime: core.realtime },
-            {
-              conv,
-              author: { kind: "agent", id: a.agentId, onBehalfOfUserId: a.runAsUserId },
-              input: {
-                // D-15: a typed title (the board's number prefix applies); defused, so it mentions nobody.
-                title: defuseMentions(oneLine(item.title)).slice(0, AGENT_CARD_TITLE_MAX),
-                description: boardDescription(defuseMentions(item.body)).description,
-                ...(a.boardColumnId ? { columnId: a.boardColumnId } : {}),
-                clientMessageId: `board:item:${itemId}`,
-              },
-              clientKind: "agent",
-              perms: deps.perms,
+          const made = await createBoardCard(tx, core, {
+            conv,
+            author: { kind: "agent", id: a.agentId, onBehalfOfUserId: a.runAsUserId },
+            input: {
+              // D-15: a typed title (the board's number prefix applies); defused, so it mentions nobody.
+              title: defuseMentions(oneLine(item.title)).slice(0, AGENT_CARD_TITLE_MAX),
+              description: boardDescription(defuseMentions(item.body)).description,
+              ...(a.boardColumnId ? { columnId: a.boardColumnId } : {}),
+              clientMessageId: `board:item:${itemId}`,
             },
-          );
+            clientKind: "agent",
+            perms: deps.perms,
+          });
           if (made.created) {
             // Observers (notifications) as for any agent post; never `@channel`, never a bot wake.
             await core.chatEvents.messagePosted(tx, {

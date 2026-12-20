@@ -1,8 +1,11 @@
 "use client";
 
+import { Hand } from "lucide-react";
 import type { Typer } from "@/components/chat/typing";
 import { type TurnStopTarget, turnEnded, turnStopShown, useTurnStops } from "@/lib/agent-queries";
+import { useLiveTurns } from "@/lib/chat-queries";
 import { cn } from "@/lib/utils";
+import { ElapsedTimer } from "./elapsed-timer";
 import { agentColorVar } from "./model";
 import { TurnStopButton } from "./turn-stop-button";
 
@@ -73,14 +76,22 @@ export function TurnActivityLine({
   variant: TurnActivityVariant;
   className?: string;
 }) {
+  const live = useLiveTurns(conversationId, threadRootId);
   const stops = useTurnStops();
-  const turn = activityTurn(
+  const typing = activityTurn(
     typers,
     stops,
     { conversationId, threadRootId, agentName: agent.name },
     Date.now(),
   );
+  const active = live.find((t) => !turnEnded(stops, t.eventId) && (!typing || typing.eventId === t.eventId));
+  const turn =
+    typing ??
+    (active ? { eventId: active.eventId, conversationId, threadRootId, agentName: agent.name } : null);
   if (!turn) return null;
+  const current = active?.activity.current;
+  const phrase = current === "waiting for an answer" ? "waiting for your answer" : current;
+  const label = phrase ? `${phrase.charAt(0).toUpperCase()}${phrase.slice(1)}…` : "Working…";
   const entry = stops[turn.eventId];
   const stopped = entry?.phase === "stopped";
   const offerStop = canStop || !!entry;
@@ -90,6 +101,7 @@ export function TurnActivityLine({
       role="status"
       aria-live="polite"
       data-testid="agent-activity"
+      data-verb={active?.activity.steps.at(-1)?.verb}
       data-variant={variant}
       data-event-id={turn.eventId}
       className={cn(FRAME[variant], className)}
@@ -97,14 +109,19 @@ export function TurnActivityLine({
       {variant === "inline" ? <span aria-hidden>·</span> : null}
       {stopped ? null : (
         <>
-          {variant === "inline" ? null : (
+          {phrase === "waiting for approval" ? (
+            <Hand aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+          ) : variant === "inline" ? null : (
             <span
               aria-hidden
               style={{ backgroundColor: agentColorVar(agent.color) }}
               className="size-1.5 shrink-0 animate-pulse rounded-full motion-reduce:animate-none"
             />
           )}
-          <span className="truncate">Working…</span>
+          <span className="truncate" title={label}>
+            {label}
+          </span>
+          {active ? <ElapsedTimer startedAt={active.startedAt} /> : null}
         </>
       )}
       {offerStop ? (

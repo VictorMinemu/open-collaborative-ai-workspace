@@ -128,6 +128,7 @@ describe("the target line reads Asks in: «chat» or a new chat with <agent>", (
     const send = tagOf(html, "ask-send");
     expect(send).toContain('aria-label="Send question"');
     expect(send).toContain("disabled");
+    expect(send).toContain("max-lg:size-11");
     // N1: one file, one question; no attach, mention or dictation here.
     expect(html).not.toContain("Attach files");
     expect(html).not.toContain("Mention someone");

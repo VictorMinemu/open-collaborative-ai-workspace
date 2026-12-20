@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { resolveOcwAccount } from "./account.js";
 import {
@@ -18,6 +19,7 @@ import {
   WORK_SESSION_REQUEST_TIMEOUT_MS,
 } from "./api-client.js";
 import { chunkText } from "./bridge.js";
+import { withPrivateTurn } from "./turn-auth.js";
 
 function scriptedFetch(responses: Array<{ status: number; body?: unknown }>) {
   const calls: Array<{ url: string; init: RequestInit }> = [];
@@ -1555,4 +1557,92 @@ describe("search and research client budgets", () => {
       timeout.mockRestore();
     }
   });
+});
+
+it("refuses private calls outside the bound lane and checks the sole admission response against the event", async () => {
+  const { fetchImpl, calls } = scriptedFetch([
+    { status: 200, body: { ok: true, status: "unresolved" } },
+    { status: 502, body: { error: "private sentinel" } },
+  ]);
+  const client = createAgentChannelClient({
+    apiUrl: "http://api:4000",
+    token: () => "test",
+    fetch: fetchImpl,
+  });
+  const binding = {
+    agentId: randomUUID(),
+    eventId: randomUUID(),
+    connectionId: randomUUID(),
+    laneId: randomUUID(),
+  };
+  const event = {
+    ...binding,
+    type: "agent.helper.v1" as const,
+    seq: 1,
+    cellId: randomUUID(),
+    organizationId: randomUUID(),
+  };
+  const result = {
+    agentId: event.agentId,
+    eventId: event.eventId,
+    status: "unresolved" as const,
+    claims: [],
+  };
+  await expect(client.privateAdmit(binding)).rejects.toThrow();
+  await expect(client.subagentResult(result)).rejects.toThrow();
+  await withPrivateTurn(event, async () => {
+    await expect(client.subagentResult({ ...result, agentId: randomUUID() })).rejects.toThrow();
+    await expect(client.privateAdmit({ ...binding, laneId: randomUUID() })).rejects.toThrow();
+    await expect(
+      client.subagentList({ eventId: binding.eventId, agentId: binding.agentId }),
+    ).rejects.toThrow();
+    await expect(client.privateAdmit({ ...binding, connectionId: randomUUID() })).rejects.toThrow();
+    expect(calls).toHaveLength(0);
+    expect(await client.subagentResult(result)).toEqual({ ok: true, status: "unresolved" });
+    const headers = new Headers(calls[0]?.init.headers);
+    expect(headers.get("x-ocw-private-lane")).toBe(binding.laneId);
+    expect(headers.get("x-ocw-private-connection")).toBe(binding.connectionId);
+    await expect(client.privateAdmit(binding)).rejects.not.toThrow("private sentinel");
+  });
+  expect(calls).toHaveLength(2);
+});
+
+it("posts mini app operations only to the three cell routes, with no implicit retry or arbitrary result fields", async () => {
+  const eventId = "0199a6f0-0000-7000-8000-00000000e027";
+  const scope = { appId: eventId, releaseId: eventId, digest: "f".repeat(64), generation: 1 };
+  const { fetchImpl, calls } = scriptedFetch([
+    {
+      status: 200,
+      body: { ok: true, kind: "reference", messageId: eventId, appId: eventId, releaseId: eventId },
+    },
+    { status: 200, body: { ok: true, page: { kind: "page", rows: [] } } },
+    {
+      status: 200,
+      body: { ok: true, receipt: { kind: "saved", id: eventId, version: 1, unexpected: true } },
+    },
+    { status: 503 },
+  ]);
+  const client = createAgentChannelClient({
+    apiUrl: "http://api",
+    token: () => "synthetic",
+    fetch: fetchImpl,
+  });
+  expect((await client.appDraft({ eventId, kind: "reference", scope })).ok).toBe(true);
+  expect(
+    (await client.appQuery({ eventId, scope, call: { op: "ocw.db.query", alias: "visits", query: {} } })).ok,
+  ).toBe(true);
+  const change = {
+    eventId,
+    scope,
+    call: { op: "ocw.db.create" as const, alias: "visits", values: { site: "Demo" } },
+  };
+  await expect(client.appChange(change)).rejects.toThrow();
+  await expect(client.appChange(change)).rejects.toThrow();
+  expect(calls.map((r) => r.url)).toEqual(
+    ["draft", "query", "change", "change"].map((path) => "http://api/agent-channel/v1/mini-apps/" + path),
+  );
+  for (const { init } of calls) {
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body)).eventId).toBe(eventId);
+  }
 });

@@ -460,7 +460,7 @@ export type LiveStateFrame = z.infer<typeof LiveStateFrame>;
 export const LiveServerFrame = z.union([
   LiveStateFrame,
   z.strictObject({ type: z.literal("viewerCan"), watch: z.boolean(), control: z.boolean() }),
-  z.strictObject({ type: z.literal("lease"), expiresAt: IsoDateTime }),
+  z.strictObject({ type: z.literal("lease"), expiresAt: IsoDateTime, privateId: Id.optional() }),
   /** The focused field is password-like: the client shows the masking hint (never the value). */
   z.strictObject({ type: z.literal("focus"), sensitive: z.boolean() }),
   /**
@@ -534,7 +534,7 @@ const LiveResizeFrame = z
 
 /** Client → server JSON text frames: the lease (take, release, keep), resize (R10) and input. A closed union. */
 export const LiveClientFrame = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("take") }),
+  z.strictObject({ type: z.literal("take"), privateVersion: z.literal(1).optional() }),
   z.strictObject({ type: z.literal("release") }),
   z.strictObject({ type: z.literal("keep") }),
   LiveResizeFrame,

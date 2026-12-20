@@ -1,6 +1,11 @@
 "use client";
 
-import { isAgentCardRoute, type MemberAccountShare, type MemberConnector } from "@ocw/contracts";
+import {
+  ConnectorSheet,
+  isAgentCardRoute,
+  type MemberAccountShare,
+  type MemberConnector,
+} from "@ocw/contracts";
 import {
   CircleAlert,
   CircleCheck,
@@ -8,6 +13,7 @@ import {
   CircleX,
   ExternalLink,
   Info,
+  Lock,
   MoreHorizontal,
   Plug,
   Plus,
@@ -22,6 +28,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
+import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Dialog,
@@ -40,7 +47,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { useIsDesktop } from "@/hooks/use-media-query";
-import { errorMessage, isApiError } from "@/lib/api";
+import { api, errorMessage, isApiError } from "@/lib/api";
 import { useDms } from "@/lib/chat-queries";
 import {
   type ConnectorDisplayStatus,
@@ -55,6 +62,7 @@ import {
   type PendingShare,
   rememberConnectReturn,
   rememberPendingShare,
+  selectedShareAccount,
   takeConnectReturn,
   takePendingShare,
   useConnect,
@@ -65,6 +73,7 @@ import {
   useSharePreview,
   useShares,
 } from "@/lib/connector-queries";
+import { useConnectorSheet } from "@/lib/connector-sheet-queries";
 import { useDesktop } from "@/lib/desktop";
 import { useVaultItem } from "@/lib/keychain-queries";
 import { useCan } from "@/lib/permissions";
@@ -100,7 +109,7 @@ type Banner =
 
 /** Query parameters that describe a one-time arrival, removed from the URL once read. */
 const ARRIVAL_PARAMS = ["connected", "error", "connect", "proposals"] as const;
-const SHARE_PARAMS = ["share", "key", "connector"] as const;
+const SHARE_PARAMS = ["share", "key", "connector", "account"] as const;
 
 /**
  * Where an arrival points (07.26 R17): `?connector=<id>` highlights that row unless it came back from a sign-in
@@ -145,7 +154,7 @@ export function ConnectionsSettings() {
   const [keyDialog, setKeyDialog] = useState<{ connector: MemberConnector; mode: "add" | "replace" } | null>(
     null,
   );
-  const [toDisconnect, setToDisconnect] = useState<MemberConnector | null>(null);
+  const [toDisconnect, setToDisconnect] = useState<(MemberConnector & { accountIds: string[] }) | null>(null);
   const [highlightRef, setHighlightRef] = useState<string | null>(null);
   const [highlightShare, setHighlightShare] = useState<string | null>(null);
   const [share, setShare] = useState<PendingShare | null>(null);
@@ -189,7 +198,13 @@ export function ConnectionsSettings() {
     if (params.get("connect")) setAutoConnect(params.get("connect"));
     const shareParam = params.get("share");
     if (shareParam && !connected) {
-      setShare({ share: shareParam, connector: params.get("connector"), key: params.get("key") });
+      const account = params.get("account");
+      setShare({
+        share: shareParam,
+        connector: params.get("connector"),
+        key: params.get("key"),
+        ...(account === null ? {} : { account }),
+      });
     }
     for (const p of ARRIVAL_PARAMS) if (params.get(p) !== null) drop.push(p);
     if (drop.length > 0) replaceParams(drop);
@@ -207,7 +222,9 @@ export function ConnectionsSettings() {
     if (highlight) setHighlightRef(highlight);
   }, [connectorParam]);
 
-  const connectors = q.data?.connectors ?? [];
+  const connectors = [...(q.data?.connectors ?? [])].sort(
+    (a, b) => Number(a.usable === false) - Number(b.usable === false),
+  );
   const oauth = q.data?.oauth ?? { oauthAvailable: false };
   /**
    * Connecting is denied (Bots off, or a `connector.connect` deny rule; WINDOWS #196): the API lists only the member's
@@ -255,7 +272,12 @@ export function ConnectionsSettings() {
     if (!highlighted) return;
     const row = document.querySelector<HTMLElement>(`[data-testid="connector-row-${highlighted}"]`);
     row?.scrollIntoView({ block: "center", behavior: "auto" });
-    row?.querySelector<HTMLElement>("[data-primary], button, a[href]")?.focus({ preventScroll: true });
+    // The details link comes first in the DOM. Prefer an enabled action on arrival.
+    const action =
+      row?.querySelector<HTMLElement>("[data-primary]:not(:disabled)") ??
+      row?.querySelector<HTMLButtonElement>("button:enabled") ??
+      row?.querySelector<HTMLAnchorElement>("a[href]");
+    action?.focus({ preventScroll: true });
     const clear = () => setHighlightRef(null);
     const t = window.setTimeout(() => {
       window.addEventListener("pointerdown", clear, { once: true });
@@ -272,6 +294,14 @@ export function ConnectionsSettings() {
   const shareConnector = share?.connector
     ? connectors.find((c) => sameConnector(c, share.connector ?? ""))
     : null;
+  const accountId = share?.account;
+  const sheet = useConnectorSheet(
+    accountId !== undefined && !share?.key && shareConnector ? shareConnector.serverId : "",
+  );
+  const account =
+    accountId !== undefined && shareConnector
+      ? selectedShareAccount(shareConnector.serverId, accountId, sheet.data)
+      : undefined;
   const vaultItem = useVaultItem(share?.key ?? null);
   const preview = useSharePreview(share && !share.key && !share.connector ? null : (share?.share ?? null));
   const closeShare = () => {
@@ -280,7 +310,7 @@ export function ConnectionsSettings() {
   };
   let request: ShareRequest | null = null;
   if (share && q.data && shares.data) {
-    if (share.key && vaultItem.data && vaultItem.data.scope === "personal") {
+    if (accountId === undefined && share.key && vaultItem.data && vaultItem.data.scope === "personal") {
       request = {
         conversationId: share.share,
         resourceKind: "vault_item",
@@ -288,13 +318,21 @@ export function ConnectionsSettings() {
         resourceName: vaultItem.data.name,
         connected: true,
       };
-    } else if (!share.key && shareConnector) {
+    } else if (
+      !share.key &&
+      shareConnector &&
+      (accountId === undefined || (account?.status === "connected" && !sheet.isError))
+    ) {
       request = {
         conversationId: share.share,
         resourceKind: "connector",
-        resourceId: shareConnector.serverId,
-        resourceName: shareConnector.name,
-        connected: shareConnector.status === "connected",
+        resourceId: account?.id ?? shareConnector.defaultAccountId ?? shareConnector.serverId,
+        resourceName: account
+          ? `${shareConnector.name} (${account.label})`
+          : shareConnector.accountCount && shareConnector.accountCount > 1
+            ? shareConnector.name + " (default account)"
+            : shareConnector.name,
+        connected: (account?.status ?? shareConnector.status) === "connected",
       };
     }
   }
@@ -311,7 +349,7 @@ export function ConnectionsSettings() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: closeShare and labelOf read current state
   useEffect(() => {
     if (!share || !q.data || !shares.data) return;
-    const id = `${share.share}:${share.connector ?? ""}:${share.key ?? ""}`;
+    const id = JSON.stringify([share.share, share.connector, share.key, share.account]);
     if (shareSettled.current === id) return;
     if (withdrawOnly) {
       shareSettled.current = id;
@@ -323,7 +361,13 @@ export function ConnectionsSettings() {
       closeShare();
       return;
     }
-    const unknownResource = share.key ? vaultItem.isError : !shareConnector;
+    if (share.account !== undefined && shareConnector && !share.key && sheet.isPending) return;
+    const unknownResource =
+      share.account !== undefined
+        ? !!share.key || sheet.isError || account?.status !== "connected"
+        : share.key
+          ? vaultItem.isError
+          : !shareConnector;
     if (unknownResource || (!share.key && !share.connector)) {
       shareSettled.current = id;
       closeShare();
@@ -350,6 +394,9 @@ export function ConnectionsSettings() {
     q.data,
     shares.data,
     vaultItem.isError,
+    account?.status,
+    sheet.isPending,
+    sheet.isError,
     shareConnector,
     preview.isError,
     preview.data,
@@ -398,10 +445,29 @@ export function ConnectionsSettings() {
     void startConnect(shareConnector);
   }
 
+  async function askToDisconnect(c: MemberConnector) {
+    // Only the unavailable row offers to remove every account. Resolve the ids before asking.
+    if (c.usable !== false && c.defaultAccountId) {
+      setToDisconnect({ ...c, accountIds: [c.defaultAccountId] });
+      return;
+    }
+    try {
+      const sheet = await api.get("/api/v1/connectors/" + c.serverId, { schema: ConnectorSheet });
+      if (sheet.usable !== (c.usable !== false) || !sheet.accounts.length) {
+        await q.refetch();
+        return;
+      }
+      const accountIds = sheet.accounts.filter((a) => !sheet.usable || a.isDefault).map((a) => a.id);
+      if (accountIds.length) setToDisconnect({ ...c, accountIds, accountCount: sheet.accounts.length });
+    } catch (err) {
+      toast.error(errorMessage(err));
+    }
+  }
+
   async function confirmDisconnect() {
     if (!toDisconnect) return;
     try {
-      await disconnect.mutateAsync(toDisconnect.serverId);
+      await disconnect.mutateAsync(toDisconnect);
       toast.success(`${toDisconnect.name} disconnected`);
       setToDisconnect(null);
     } catch (err) {
@@ -503,7 +569,7 @@ export function ConnectionsSettings() {
               else void startConnect(c);
             }}
             onReplace={() => setKeyDialog({ connector: c, mode: "replace" })}
-            onDisconnect={() => setToDisconnect(c)}
+            onDisconnect={() => void askToDisconnect(c)}
           />
         ))}
       </ul>
@@ -511,7 +577,9 @@ export function ConnectionsSettings() {
   }
 
   const disconnectShares = toDisconnect
-    ? activeShares.filter((s) => s.resourceKind === "connector" && s.resourceId === toDisconnect.serverId)
+    ? activeShares.filter(
+        (s) => s.resourceKind === "connector" && toDisconnect.accountIds.includes(s.resourceId),
+      )
     : [];
 
   return (
@@ -755,6 +823,57 @@ function ConnectorRow({
   onDisconnect: () => void;
 }) {
   const nameId = `connector-name-${c.serverId}`;
+  const href = "/connectors/" + c.serverId;
+  if (c.usable === false) {
+    const count = c.accountCount ?? 1;
+    return (
+      <li
+        className="flex min-w-0 items-center gap-3 px-4 py-3"
+        data-testid={"connector-row-" + c.serverId}
+        data-status="not_available"
+      >
+        <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-lg border bg-muted/40">
+          <Lock className="size-4 text-muted-foreground" />
+        </span>
+        <div className="min-w-0 flex-1 text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              className="inline-flex min-w-11 max-w-full items-center break-all font-semibold text-sm hover:underline max-lg:min-h-11"
+              href={href}
+            >
+              {c.name}
+            </Link>
+            <Badge variant="outline">Not available</Badge>
+          </div>
+          <p className="mt-1 text-xs">
+            An admin changed who can use it. Your {count === 1 ? "account is" : count + " accounts are"} kept.
+          </p>
+        </div>
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                aria-label={"Actions for " + c.name}
+                variant="ghost"
+                size="icon-sm"
+                className="max-lg:size-11"
+              />
+            }
+          >
+            <MoreHorizontal />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem className="max-lg:min-h-11" render={<Link href={href} />}>
+              Open connector page
+            </DropdownMenuItem>
+            <DropdownMenuItem className="max-lg:min-h-11" variant="destructive" onClick={onDisconnect}>
+              Remove accounts
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </li>
+    );
+  }
   // In the desktop app the provider's sign-in must run where the member is signed in to the web app: the system
   // browser (Pitfall 7). The link opens this page there, which starts the flow once (`?connect=`).
   const handOff = desktopApp && view.primary?.kind === "connect" && !view.primary.disabled;
@@ -872,10 +991,18 @@ function ConnectorRow({
           <Plug className="size-4" />
         </span>
         <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-baseline gap-x-2">
-            <span id={nameId} className="truncate font-semibold text-sm">
-              {c.name}
-            </span>
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+            <Link
+              id={nameId}
+              className="inline-flex min-w-11 max-w-full items-center font-semibold text-sm hover:underline max-lg:min-h-11"
+              data-testid="connector-page-link"
+              href={href}
+            >
+              <span className="truncate">{c.name}</span>
+            </Link>
+            {c.accountCount && c.accountCount > 1 ? (
+              <span className="shrink-0 text-muted-foreground text-xs">{c.accountCount} accounts</span>
+            ) : null}
             <span className="shrink-0 text-muted-foreground text-xs">
               <span aria-hidden className="md:hidden">
                 ·{" "}
@@ -994,12 +1121,20 @@ function DisconnectDialog({
               <span className="mb-1 flex size-10 items-center justify-center rounded-xl border border-destructive/25 bg-destructive/10 text-destructive shadow-xs">
                 <Unplug className="size-5" strokeWidth={1.75} aria-hidden />
               </span>
-              <DialogTitle>Disconnect {c.name}?</DialogTitle>
+              <DialogTitle>
+                {c.usable === false
+                  ? `Remove your ${c.name} accounts?`
+                  : c.accountCount && c.accountCount > 1
+                    ? `Disconnect your default ${c.name} account?`
+                    : `Disconnect ${c.name}?`}
+              </DialogTitle>
               <DialogDescription render={<div />} className="grid gap-2">
                 <p>
-                  {key
-                    ? `Bots can no longer act with your ${c.name} account. Your key is deleted from this workspace.`
-                    : `Bots can no longer act with your ${c.name} account. Your sign-in is revoked at ${c.name} and removed from this workspace.`}
+                  {c.usable === false
+                    ? `You can't use ${c.accountCount === 1 ? "this account" : "these " + c.accountCount + " accounts"} now. Removing them is permanent, even if an admin restores your access.`
+                    : key
+                      ? `Bots can no longer act with your ${c.name} account. Your key is deleted from this workspace.`
+                      : `Bots can no longer act with your ${c.name} account. Your sign-in is revoked at ${c.name} and removed from this workspace.`}
                 </p>
                 {sharedIn ? <p data-testid="connections-disconnect-shares">{sharedIn}</p> : null}
               </DialogDescription>
@@ -1022,7 +1157,7 @@ function DisconnectDialog({
                 data-testid="connections-disconnect-confirm"
               >
                 {pending ? <Spinner /> : null}
-                Disconnect
+                {c.usable === false ? "Remove" : "Disconnect"}
               </Button>
             </DialogFooter>
           </>

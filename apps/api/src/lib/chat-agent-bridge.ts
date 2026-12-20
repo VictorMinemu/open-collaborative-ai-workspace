@@ -8,6 +8,7 @@ import type {
   AgentCardResearch,
   AgentCardTaskLink,
   ApprovalRequestStatus,
+  ApprovalScope,
   ApprovalSummary,
   BotTaskWakeReason,
   QuestionAnswerRequest,
@@ -376,6 +377,11 @@ export const CARD_VIEW_FIELDS = {
   connector_setup: "connectorSetup",
   // Phase 07.27 (D-11): the skill draft card, viewed only by the person the draft was made for.
   skill_draft: "skillDraft",
+  mini_app_draft: "miniAppDraft",
+  mini_app: "miniApp",
+  work_project: "workProject",
+  work_project_update: "workProjectUpdate",
+  automation: "automationReview",
 } as const;
 export type CardViewKind = keyof typeof CARD_VIEW_FIELDS;
 export type CardViewField = (typeof CARD_VIEW_FIELDS)[CardViewKind];
@@ -458,7 +464,7 @@ interface LinkedCardBase {
 
 /**
  * Phase 07.5 (UI-SPEC R6, R7, R9): what a kind with a `link` hook adds (the request's kind, expiry and use time, plus
- * the kind's own fields). Every reader gets the same values, so they may ride realtime events; never an argument value.
+ * the kind's own fields). Only an explicit viewer on a REST read may receive an account fact.
  */
 export type LinkedCardInfo = LinkedCardBase &
   Partial<
@@ -467,9 +473,11 @@ export type LinkedCardInfo = LinkedCardBase &
       | "kind"
       | "expiresAt"
       | "usedAt"
+      | "privateReview"
       | "display"
       | "useBy"
       | "waitingFor"
+      | "account"
       | "actionFields"
       | "deviceId"
       | "resultRoute"
@@ -481,8 +489,13 @@ export type LinkedCardInfo = LinkedCardBase &
 
 /** Registered by the approval module: chat asks it about cards that mirror an approval. */
 export interface LinkedCards {
+  canReview?(tx: Tx, messageIds: readonly string[], viewer: string): Promise<Set<string>>;
   /** The approval of each linked card among `messageIds` (cards that mirror none are absent). */
-  linkOf(tx: Tx, messageIds: readonly string[]): Promise<Map<string, LinkedCardInfo>>;
+  linkOf(
+    tx: Tx,
+    messageIds: readonly string[],
+    viewerId?: string | null,
+  ): Promise<Map<string, LinkedCardInfo>>;
   /** The linked cards among `messageIds` whose approval `userId` may decide now (the kind's live rule). */
   canDecide(tx: Tx, messageIds: readonly string[], userId: string): Promise<Set<string>>;
   /** Decides the approval a card mirrors, in the caller's transaction (the primitive's decision, then the mirror). */
@@ -494,6 +507,7 @@ export interface LinkedCards {
       outcome: "approved" | "denied";
       actionHash: string;
       note?: string | undefined;
+      scope?: ApprovalScope | undefined;
     },
   ): Promise<ApprovalSummary>;
 }
@@ -549,6 +563,9 @@ export interface ChatAgentBridge {
   agentTyping: AgentTyping;
   onCardAction(handler: CardActionHandler): void;
   emitCardAction(tx: Tx, action: CardAction, after: AfterCommit): Promise<void>;
+  /** A readable agent message received a negative reaction from a person. No new turn is emitted. */
+  onNegativeAgentReaction(handler: (tx: Tx, messageId: string, agentId: string) => Promise<void>): void;
+  observeNegativeAgentReaction(tx: Tx, messageId: string, agentId: string): Promise<void>;
   registerLinkedCards(provider: LinkedCards): void;
   /** The registered provider, or null (then no card is linked and nothing is decided through it). */
   linkedCards(): LinkedCards | null;
@@ -582,6 +599,7 @@ export function createChatAgentBridge(): ChatAgentBridge {
   let poster: AgentPoster | undefined;
   let posterIn: AgentPosterIn | undefined;
   let linked: LinkedCards | null = null;
+  let negativeReaction: ((tx: Tx, messageId: string, agentId: string) => Promise<void>) | undefined;
   let signIns: SignInCards | null = null;
   let tasks: TaskCards | null = null;
   let compact: CompactCommandHandler | null = null;
@@ -629,6 +647,12 @@ export function createChatAgentBridge(): ChatAgentBridge {
     },
     async emitCardAction(tx, action, after) {
       for (const h of cardHandlers) await h(tx, action, after);
+    },
+    onNegativeAgentReaction(handler) {
+      negativeReaction = handler;
+    },
+    async observeNegativeAgentReaction(tx, messageId, agentId) {
+      await negativeReaction?.(tx, messageId, agentId);
     },
     registerLinkedCards(provider) {
       linked = provider;

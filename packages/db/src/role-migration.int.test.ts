@@ -112,6 +112,9 @@ describe("role_values + role_check migrations", () => {
       await su.query(roleValues);
       expect(await snapshot()).toEqual(first);
 
+      // The real upgrades run in separate migrations. Drain deferred work from
+      // the membership writes before the test adds a constraint to that table.
+      await su.query("set constraints all immediate");
       await su.query(roleCheck);
       for (const legacy of ["owner", "member", "superadmin"]) {
         await su.query("savepoint s");

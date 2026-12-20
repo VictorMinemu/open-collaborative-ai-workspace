@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RUNTIME_ROUTES, RuntimeDistManifest } from "@ocw/contracts";
+import { pathToFileURL } from "node:url";
+import { type CheckoutArtifact, RUNTIME_ROUTES, RuntimeDistManifest } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, type TestStack } from "../../testing";
 import { writeRuntimeDist } from "../../testing-runtime-dist";
@@ -174,6 +175,104 @@ describe("runtime distribution routes (07.12-06, D-01, D-13, PD-05)", () => {
     for (const route of ROUTES) expect(stack.built.authz.routes.get(`GET ${route}`)).toBe("public");
   });
 });
+
+// These are deterministic parser vectors. Only independently reviewed binaries may enter the image build.
+it("serves the four selected targets from a synthetic Linux x64 build with the existing folder header", async () => {
+  const scripts = join(import.meta.dirname, "../../../../local-runtime");
+  const { validateServiceInputs } = (await import(
+    pathToFileURL(join(scripts, "scripts/checkout-matrix.mjs")).href
+  )) as {
+    validateServiceInputs: (
+      input: unknown,
+      review: unknown,
+    ) => Array<{ metadata: CheckoutArtifact; bytes: string }>;
+  };
+  const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+  const sourceSha256 = hash(await readFile(join(scripts, "native/checkout/main.c")));
+  const targets = ["darwin/arm64", "darwin/x64", "linux/arm64", "linux/x64"];
+  const reviewed: Record<string, string> = {};
+  const vectors = targets.map((target, i) => {
+    const [platform, arch] = target.split("/");
+    const binary = Buffer.alloc(256);
+    if (platform === "linux") {
+      binary.set([0x7f, 69, 76, 70, 2, 1]);
+      binary.writeUInt16LE(3, 16);
+      binary.writeUInt16LE(arch === "arm64" ? 183 : 62, 18);
+    } else {
+      binary.writeUInt32LE(0xfeedfacf);
+      binary.writeUInt32LE(arch === "arm64" ? 0x0100000c : 0x01000007, 4);
+      binary.writeUInt32LE(2, 12);
+    }
+    binary.write(`OCW_CHECKOUT_V1:${target.replace("/", ":")}:${sourceSha256}`, 96);
+    binary[255] = i;
+    reviewed[target] = hash(binary);
+    return {
+      platform,
+      arch,
+      protocol: 1,
+      basename: "ocw-checkout",
+      format: platform === "linux" ? "elf64" : "mach-o64",
+      license: "AGPL-3.0-only",
+      sourceSha256,
+      bytes: binary.length,
+      sha256: hash(binary),
+      base64: binary.toString("base64"),
+    };
+  });
+  expect(typeof validateServiceInputs).toBe("function");
+  const artifacts = validateServiceInputs(
+    { version: 1, targets: vectors },
+    { sourceSha256, targets: reviewed },
+  );
+  expect(new Set(artifacts.map((a) => a.metadata.sha256)).size).toBe(4);
+  const payload = {
+    source: manifest.source,
+    sourceSha256,
+    license: "AGPL-3.0-only",
+    purpose: "service",
+    artifacts,
+  };
+  const folderLine = "// OCW_FOLDER_HELPERS_V1 []";
+  const dir = await mkdtemp(join(tmpdir(), "checkout-service-"));
+  const bundle = Buffer.from(
+    [
+      "// ocw-runtime Linux x64 OCW_CHECKOUT_REQUIRED_V1",
+      "// commonjs",
+      folderLine,
+      `// OCW_CHECKOUT_HELPERS_V1 ${JSON.stringify(payload)}`,
+      "// fixture",
+      "",
+    ].join("\n"),
+  );
+  const { manifest: m } = await writeRuntimeDist(dir, { bundle });
+  await writeFile(
+    join(dir, "manifest.json"),
+    JSON.stringify({ ...m, folderHelpers: [], checkoutHelpers: artifacts.map((a) => a.metadata) }),
+  );
+  const host = await startTestStack({ env: { OCW_TRUST_PROXY: "1", OCW_RUNTIME_DIST_DIR: dir } });
+  const fetch = (url: string) =>
+    host.built.app.inject({ method: "GET", url, headers: { "x-forwarded-for": nextIp() } });
+  try {
+    const version = await fetch(RUNTIME_ROUTES.version);
+    expect(version.statusCode).toBe(200);
+    const served = RuntimeDistManifest.parse(version.json());
+    const file = await fetch(RUNTIME_ROUTES.bundle);
+    expect(file.statusCode).toBe(200);
+    expect(hash(file.rawPayload)).toBe(served.sha256);
+    const lines = file.body.split("\n", 4);
+    expect(lines[2]).toBe(folderLine);
+    const received = JSON.parse(lines[3]!.slice("// OCW_CHECKOUT_HELPERS_V1 ".length));
+    for (const [i, target] of targets.entries()) {
+      expect(served.checkoutHelpers?.[i]?.sha256).toBe(reviewed[target]);
+      expect(received.artifacts[i].metadata).toEqual(served.checkoutHelpers?.[i]);
+      expect(hash(Buffer.from(received.artifacts[i].bytes, "base64"))).toBe(reviewed[target]);
+    }
+    expect((await fetch(RUNTIME_ROUTES.bundleSha256)).body).toBe(`${served.sha256}  ocw-runtime.mjs\n`);
+  } finally {
+    await host.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 60000);
 
 /**
  * 07.17.1-03 (D-03, PD-16): the lockfile route on its own stack over a dist written by `writeRuntimeDist`. The body is

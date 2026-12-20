@@ -172,6 +172,7 @@ function basicKey(patch: Partial<VaultItem> = {}): VaultItem {
     allowedPathPrefix: null,
     tokenUrl: null,
     hasValue: true,
+    revision: 1,
     valueUpdatedAt: ago(60),
     agentIds: [],
     createdAt: ago(60),
@@ -1001,6 +1002,17 @@ describe("Model per automation, only where the API takes one (07.24 D-15, D-24; 
       dmDelivery: "new_chat",
       ...i,
     });
+
+  it("sends named tools only from a human's schedule, never a reminder, proposal or inbound trigger", () => {
+    const preapprovedTools = ["m1a2b3c4d__write_note"];
+    expect(request({ preapprovedTools }).preapprovedTools).toEqual(preapprovedTools);
+    expect(request({ preapprovedTools: [] })).not.toHaveProperty("preapprovedTools");
+    expect(request({ preapprovedTools, action: "reminder" })).not.toHaveProperty("preapprovedTools");
+    expect(request({ preapprovedTools, fromApprovalId: BOT })).not.toHaveProperty("preapprovedTools");
+    expect(request({ preapprovedTools, trigger: { kind: "webhook" } })).not.toHaveProperty(
+      "preapprovedTools",
+    );
+  });
 
   it("with the flag off there is no Model section anywhere and no request carries a model", () => {
     for (const personal of [true, false])

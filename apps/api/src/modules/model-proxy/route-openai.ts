@@ -69,7 +69,7 @@ export function registerOpenaiProxyRoutes(app: App, core: Core, deps: ProxyAuthD
           proxyRefusal("openai", 400, "invalid_request_error", "The request body must be JSON."),
         );
       }
-      const usage = generation ? proxyUsageSink(core, caller, "openai") : undefined;
+      const usage = generation ? proxyUsageSink(deps, caller, "openai") : undefined;
       return forwardUpstream({
         egress,
         provider: "openai",

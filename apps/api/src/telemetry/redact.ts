@@ -17,12 +17,15 @@ type AnyValue = LogAttributes[string];
 export const MAX_MESSAGE_LENGTH = 512;
 
 /** Any key that looks like it carries a credential or user content. */
-const SENSITIVE_KEY = /token|secret|password|authorization|cookie|prompt/i;
+const SENSITIVE_KEY =
+  /token|secret|password|authorization|cookie|prompt|username|mailbox|profile[_-]?config|credential|challenge|enrollment|code[_-]?verifier|private[_-]?key|api[_-]?key|x[-_]ocw[-_](?:confirmation|import)|(?:^|[._-])(?:totp|otp|passcode|nonce)(?:$|[._-])/i;
+const HEADER_VALUE = /\b(?:Bearer|Basic)\s+[a-zA-Z0-9._~+/=-]+/giu;
+const PRIVATE_ASSIGNMENT =
+  /\b(?:code_verifier|client_secret|access_token|refresh_token|id_token|password|authorization_code)=[^&\s"'<>]+/giu;
 /** URL attributes that carry the raw path with its query string (instrumentation-http, old and stable semconv). */
 const DROPPED_KEYS = new Set(["url.query", "url.full", "http.target", "http.url"]);
 /** Free-text attributes that may quote paths or user input. */
 const MESSAGE_KEYS = new Set(["exception.message"]);
-const PATH_KEYS = new Set(["exception.stacktrace"]);
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** A root only matches as a whole path prefix: `/app` must not eat `/approvals`. */
@@ -39,19 +42,23 @@ const HOST_ROOTS = (() => {
   return roots;
 })();
 
+// Bot API authentication is in a path segment. Scrub before URL processing, including nested URL encoding.
+function redactBotPath(value: string) {
+  return value.replace(/bot[0-9]{4,16}(?::|%(?:25)*3a)[a-z0-9_-]+/gi, "bot[redacted]");
+}
 /** `/path?query` → `/path` (the query of a request path never leaves the process). */
 const QUERY_AFTER_PATH = /(\/[^\s?#"'<>]*)\?[^\s"'<>]*/g;
 
 /** `GET:/x?token=…` → `GET:/x`: drops the query string after any path in free text. */
 export function stripQueryStrings(value: string): string {
-  return value.replace(QUERY_AFTER_PATH, "$1");
+  return redactBotPath(value).replace(QUERY_AFTER_PATH, "$1");
 }
 
 /** Strip absolute host paths and query strings from free text (messages, stack traces, log bodies). */
 export function scrubString(value: string): string {
   let out = value;
   for (const [re, label] of HOST_ROOTS) out = out.replace(re, label);
-  return stripQueryStrings(out);
+  return stripQueryStrings(out).replace(HEADER_VALUE, "[redacted]").replace(PRIVATE_ASSIGNMENT, "[redacted]");
 }
 
 const cap = (s: string) => (s.length > MAX_MESSAGE_LENGTH ? `${s.slice(0, MAX_MESSAGE_LENGTH - 1)}…` : s);
@@ -61,39 +68,70 @@ const cap = (s: string) => (s.length > MAX_MESSAGE_LENGTH ? `${s.slice(0, MAX_ME
  * sensitive-looking keys are dropped, exception messages are scrubbed and capped, stack traces lose host paths.
  */
 export function redactAttributes(attrs: Attributes): Attributes {
+  if (isPrivate(attrs)) {
+    const code = attrs["http.response.status_code"];
+    return typeof code === "number" && Number.isInteger(code) && code >= 100 && code < 600
+      ? { "http.response.status_code": code }
+      : {};
+  }
   const out: Attributes = {};
   for (const [key, value] of Object.entries(attrs)) {
     if (DROPPED_KEYS.has(key) || SENSITIVE_KEY.test(key)) continue;
     if (key === "url.path") {
       const route = attrs["http.route"];
-      if (typeof route === "string" && route) out[key] = route;
+      if (typeof route === "string" && route) out[key] = scrubString(route);
       continue;
     }
     if (typeof value === "string" && MESSAGE_KEYS.has(key)) out[key] = cap(scrubString(value));
-    else if (typeof value === "string" && PATH_KEYS.has(key)) out[key] = scrubString(value);
+    else if (typeof value === "string") out[key] = scrubString(value);
+    else if (Array.isArray(value) && value.every((v) => typeof v === "string"))
+      out[key] = value.map((v) => scrubString(v));
     else out[key] = value as AttributeValue;
   }
   return out;
 }
 
+function isPrivate(attrs: Attributes) {
+  return ["http.route", "url.path", "http.target", "url.full"].some(
+    (k) =>
+      typeof attrs[k] === "string" &&
+      (attrs[k].includes("/me/incognito") ||
+        attrs[k].includes("/me/meetings") ||
+        attrs[k].includes("/native-notices")),
+  );
+}
+
 function redactEvent(event: TimedEvent): TimedEvent {
-  return event.attributes ? { ...event, attributes: redactAttributes(event.attributes) } : event;
+  return {
+    ...event,
+    name: scrubString(event.name),
+    ...(event.attributes ? { attributes: redactAttributes(event.attributes) } : {}),
+  };
 }
 
 function redactSpan(span: ReadableSpan): ReadableSpan {
   const { status } = span;
+  const hidden = isPrivate(span.attributes);
   // An explicit copy: ReadableSpan implementations keep spanContext() on the prototype.
   return {
-    name: span.name,
+    name: hidden ? "incognito" : scrubString(span.name),
     kind: span.kind,
     spanContext: () => span.spanContext(),
     ...(span.parentSpanContext ? { parentSpanContext: span.parentSpanContext } : {}),
     startTime: span.startTime,
     endTime: span.endTime,
-    status: status.message === undefined ? status : { ...status, message: cap(scrubString(status.message)) },
+    status: hidden
+      ? { code: status.code }
+      : status.message === undefined
+        ? status
+        : { ...status, message: cap(scrubString(status.message)) },
     attributes: redactAttributes(span.attributes),
-    links: span.links,
-    events: span.events.map(redactEvent),
+    links: hidden
+      ? []
+      : span.links.map((link) =>
+          link.attributes ? { ...link, attributes: redactAttributes(link.attributes) } : link,
+        ),
+    events: hidden ? [] : span.events.map(redactEvent),
     duration: span.duration,
     ended: span.ended,
     resource: span.resource,
@@ -147,7 +185,7 @@ function redactLogRecord(record: ReadableLogRecord): ReadableLogRecord {
     ...(record.severityText !== undefined ? { severityText: record.severityText } : {}),
     ...(record.severityNumber !== undefined ? { severityNumber: record.severityNumber } : {}),
     ...(record.body !== undefined ? { body: redactLogValue(record.body) } : {}),
-    ...(record.eventName !== undefined ? { eventName: record.eventName } : {}),
+    ...(record.eventName !== undefined ? { eventName: scrubString(record.eventName) } : {}),
     resource: record.resource,
     instrumentationScope: record.instrumentationScope,
     attributes: redactLogValue(record.attributes) as LogAttributes,

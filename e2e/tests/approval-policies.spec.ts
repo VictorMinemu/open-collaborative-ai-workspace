@@ -1,4 +1,4 @@
-import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
+import { type APIRequestContext, expect, type Page } from "@playwright/test";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, openAs } from "../support/actors";
 import {
@@ -10,6 +10,7 @@ import {
   seedApprovalPeople,
   setApprovalPolicy,
 } from "../support/approvals";
+import { test } from "../support/keys-test";
 import {
   captureReview,
   expectNoSidewaysScroll,
@@ -58,7 +59,7 @@ async function expandGroup(page: Page, name: string) {
   await expect(header).toHaveAttribute("aria-expanded", "true");
 }
 
-test.beforeAll(async () => {
+test.beforeAll(async ({ privateOutput: _privateOutput }) => {
   admin = await apiAs(ADMIN);
   ({ safeName } = await seedApprovalMcp(admin));
   await seedApprovalPeople(admin);
@@ -68,7 +69,7 @@ test.beforeEach(async () => {
   await clearApprovalPolicies(admin);
 });
 
-test.afterAll(async () => {
+test.afterAll(async ({ privateOutput: _privateOutput }) => {
   await clearApprovalPolicies(admin);
   await admin.dispose();
 });
@@ -200,6 +201,19 @@ test("lead: only the units they lead; the organization's Always is read-only; we
     await expect(page.getByTestId("policy-dialog")).toHaveCount(0);
   }
 
+  // A unit can add reviewers without unlocking or weakening the inherited rule.
+  const additional = write.getByRole("button", { name: "Require additional reviewers" });
+  await expect(additional).toBeEnabled();
+  await additional.click();
+  const inherited = page.getByTestId("policy-dialog");
+  await expect(inherited.getByTestId("policy-mode-always").locator("input")).toBeChecked();
+  await expect(inherited.getByTestId("policy-mode-when_tainted").locator("input")).toBeDisabled();
+  await expect(inherited.getByTestId("policy-mode-never").locator("input")).toBeDisabled();
+  await expect(inherited.getByText("Require multiple reviewers", { exact: true })).toBeVisible();
+  await inherited.getByRole("button", { name: "Cancel" }).click();
+  await expect(inherited).toBeHidden();
+  await expect(additional).toBeFocused();
+
   // ---- Web requests asks after outside content upstairs: Never ask is disabled with the reason
   let dialog = await openRule(page, "ocw_http_request");
   await expect(dialog.getByTestId("policy-mode-when_tainted").locator("input")).toBeChecked();
@@ -288,14 +302,28 @@ test("admin: a concurrent change shows the conflict with Reload; Remove asks fir
   await expect(second.getByTestId("policy-error")).toHaveText(
     /Someone changed this rule while you were editing\. Reload to see it\./,
   );
+  await expect(second.getByTestId("policy-save")).toBeDisabled();
+  await expect(second.getByTestId("policy-reload")).toHaveAccessibleName("Review updated policy");
   await second.getByTestId("policy-reload").click();
   await expect(second.getByTestId("policy-error")).toHaveCount(0);
   await expect(second.getByTestId("policy-mode-always").locator("input")).toBeChecked();
   await expect(second.getByTestId("policy-approvers-requester").locator("input")).toBeChecked();
+  await expect(second.getByTestId("policy-mode-always").locator("input")).toBeFocused();
+  await expect(second.getByTestId("policy-save")).toBeDisabled();
+  await second.getByRole("button", { name: "Restore my edits" }).click();
+  await expect(second.getByTestId("policy-mode-when_tainted").locator("input")).toBeChecked();
+  await expect(second.getByTestId("policy-mode-when_tainted").locator("input")).toBeFocused();
+  await expect(second.getByTestId("policy-approvers-admins").locator("input")).toBeChecked();
+  await expect(second.getByTestId("policy-save")).toBeEnabled();
+  // No automatic reapplication. Cancel the restored draft and confirm the winning edit remains.
+  await second.getByRole("button", { name: "Cancel" }).click();
+  await expect(second).toBeHidden();
   await other.close();
 
   // ---- Remove rule asks first (Cancel focused), then the row falls back to Never ask
   const dialog = await openRule(page, serverPattern());
+  await expect(dialog.getByTestId("policy-mode-always").locator("input")).toBeChecked();
+  await expect(dialog.getByTestId("policy-approvers-requester").locator("input")).toBeChecked();
   await dialog.getByTestId("policy-remove").click();
   const confirm = page.getByTestId("policy-remove-dialog");
   await expect(confirm).toContainText("Remove this rule?");

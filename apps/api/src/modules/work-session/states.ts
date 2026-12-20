@@ -1,4 +1,4 @@
-import type { WorkSessionStatus } from "@ocw/contracts";
+import type { WorkSessionLifecycle, WorkSessionStatus } from "@ocw/contracts";
 import type { workPrompts } from "@ocw/db";
 
 /**
@@ -14,6 +14,39 @@ export const ACTIVE_STATES: WorkSessionStatus[] = [
   "waiting_approval",
   "host_offline",
 ];
+
+/** Drafts live in host admission, never on the link or in an active session row.
+ * Explicitly reopening a terminal session is a controller action. A device may
+ * report completion or failure, but it cannot park, archive, or reopen work. */
+type Source = "admission" | "platform" | "device" | "retained" | "reopen";
+type Edges = Partial<Record<Source, readonly WorkSessionStatus[]>>;
+const end = ["completed", "failed"] as const;
+const close = [...end, "host_offline", "archived"] as const;
+const terminal = { platform: ["archived"], reopen: ["provisioning"] } as const;
+const transitions: Record<WorkSessionLifecycle, Edges> = {
+  draft: { admission: ["provisioning"] },
+  provisioning: { platform: ["idle", "running", ...close], device: ["idle", "running", ...end] },
+  idle: { platform: ["provisioning", "running", ...close], device: ["running", ...end] },
+  running: {
+    platform: ["provisioning", "waiting_approval", "idle", ...close],
+    device: ["waiting_approval", "idle", ...end],
+  },
+  waiting_approval: {
+    platform: ["provisioning", "running", "idle", ...close],
+    device: ["running", "idle", ...end],
+  },
+  host_offline: {
+    platform: ["provisioning", "idle", "running", "waiting_approval", ...end, "archived"],
+    retained: end,
+  },
+  completed: terminal,
+  failed: terminal,
+  archived: {},
+};
+
+export function mayTransition(from: WorkSessionLifecycle, to: WorkSessionStatus, source: Source) {
+  return transitions[from][source]?.includes(to) === true;
+}
 
 /** A turn the device holds: sent, or running. Assign to me (07.13.1.1) reads it for the confirm dialog. */
 export const IN_FLIGHT: (typeof workPrompts.$inferSelect)["status"][] = ["dispatched", "running"];

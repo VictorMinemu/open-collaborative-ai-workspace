@@ -2,10 +2,12 @@ import { readFileSync } from "node:fs";
 import type { SandboxdInfo } from "@ocw/contracts";
 import { z } from "zod";
 import { createBrowsers } from "./browser";
+import { createConverter } from "./convert";
 import { createDocker } from "./docker";
 import { createEgress } from "./egress-attach";
 import { createEvents } from "./events";
 import { createFiles } from "./files";
+import { createMessagingBroker } from "./messaging";
 import { createPackages, dockerPackageRunner, type RegistryConfig, registryConfig, runEnv } from "./packages";
 import { createQuota } from "./quota";
 import { createSandboxes, ownContainerId, ownLabelRefusal, startupRefusal } from "./sandboxes";
@@ -39,6 +41,11 @@ import { createSweeper, SWEEP_INTERVAL_MS } from "./sweeper";
  *                             and ClawHub hosts); fake registries in tests. Package runs need the egress image.
  */
 const Env = z.object({
+  OCW_SANDBOX_URL: z.string().optional(),
+  OCW_MESSAGING_TOKEN: z.string().max(512).optional(),
+  OCW_MESSAGING_TOKEN_FILE: z.string().max(4096).optional(),
+  OCW_MESSAGING_IMAGE: z.string().max(180).optional(),
+  OCW_MESSAGING_URL: z.enum(["", "http://sandboxd:8090"]).optional(),
   OCW_SANDBOX_TOKEN: z.string().min(32, "OCW_SANDBOX_TOKEN must be at least 32 characters"),
   OCW_SANDBOX_NAMESPACE: z
     .string()
@@ -67,6 +74,26 @@ async function main() {
     process.exit(1);
   }
   const env = parsed.data;
+  const messagingOnly = !!env.OCW_MESSAGING_URL && !env.OCW_SANDBOX_URL;
+  let messageSecret = env.OCW_MESSAGING_TOKEN;
+  if (env.OCW_MESSAGING_URL) {
+    try {
+      if (!messageSecret && env.OCW_MESSAGING_TOKEN_FILE)
+        messageSecret = readFileSync(env.OCW_MESSAGING_TOKEN_FILE, "utf8").trim();
+      if (
+        !messageSecret ||
+        messageSecret.length < 32 ||
+        messageSecret.length > 512 ||
+        messageSecret === env.OCW_SANDBOX_TOKEN ||
+        !env.OCW_MESSAGING_IMAGE ||
+        !env.OCW_SANDBOX_EGRESS_IMAGE
+      )
+        throw new Error();
+    } catch {
+      writeLog({ level: "error", msg: "invalid messaging configuration" });
+      process.exit(1);
+    }
+  }
 
   let seccompProfile: string | null = null;
   if (env.OCW_SANDBOX_BRW_SECCOMP) {
@@ -119,6 +146,7 @@ async function main() {
         docker,
         ns: env.OCW_SANDBOX_NAMESPACE,
         image: env.OCW_SANDBOX_EGRESS_IMAGE,
+        messaging: !!env.OCW_MESSAGING_URL,
         onEvent: (event) => events.emit(event),
         registries: registries.registries,
       })
@@ -166,12 +194,13 @@ async function main() {
       writeLog({ level: "error", msg: "refusing to start", reason: refusal });
       process.exit(1);
     }
-    try {
-      const adopted = await sandboxes.reconcile();
-      writeLog({ level: "info", msg: "reconciled", namespace: env.OCW_SANDBOX_NAMESPACE, ...adopted });
-    } catch {
-      writeLog({ level: "warn", msg: "reconcile failed" });
-    }
+    if (!messagingOnly)
+      try {
+        const adopted = await sandboxes.reconcile();
+        writeLog({ level: "info", msg: "reconciled", namespace: env.OCW_SANDBOX_NAMESPACE, ...adopted });
+      } catch {
+        writeLog({ level: "warn", msg: "reconcile failed" });
+      }
   }
 
   // Sandbox packages (07.8-17): review and installer containers from the `sbx` image, through the egress proxy.
@@ -183,7 +212,7 @@ async function main() {
     image: env.OCW_SANDBOX_SBX_IMAGE,
     env: runEnv(registries),
   });
-  if (info) {
+  if (info && !messagingOnly) {
     // 07.8-28 (WINDOWS #260): a run lives within one process; what a crashed process left of its runs goes now.
     try {
       const swept = await runner.sweepOrphans?.();
@@ -209,7 +238,31 @@ async function main() {
         error: err instanceof Error ? err.name : "unknown",
       }),
   });
+  const messaging =
+    env.OCW_MESSAGING_URL && env.OCW_MESSAGING_IMAGE && messageSecret && egress
+      ? createMessagingBroker({
+          docker,
+          ns: env.OCW_SANDBOX_NAMESPACE,
+          image: env.OCW_MESSAGING_IMAGE,
+          token: messageSecret,
+          runtime: () => sandboxes.dockerRuntime(),
+          egress,
+        })
+      : null;
+  const quarantine = () => writeLog({ level: "warn", msg: "messaging worker quarantined" });
+  if (messaging) await messaging.sweep().catch(quarantine);
+  const collect = messaging
+    ? setInterval(() => void messaging.sweep().catch(quarantine), 30000).unref()
+    : null;
   const server = createServer({
+    convert: createConverter({
+      docker,
+      ns: env.OCW_SANDBOX_NAMESPACE,
+      image: env.OCW_SANDBOX_SBX_IMAGE,
+      sandboxes,
+    }),
+    messaging,
+    messagingOnly,
     token: env.OCW_SANDBOX_TOKEN,
     sandboxes,
     files,
@@ -224,12 +277,17 @@ async function main() {
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : env.OCW_SANDBOXD_PORT;
     writeLog({ level: "info", msg: "listening", host: env.OCW_SANDBOXD_HOST, port, bootId: events.bootId });
+    if (messagingOnly) return;
     sweeper.start();
     browsers.start();
     stopWatching = sandboxes.watch();
   });
 
-  const shutdown = () => {
+  const shutdown = async () => {
+    if (collect) clearInterval(collect);
+    const limit = setTimeout(() => process.exit(1), 9000).unref();
+    await messaging?.close().catch(quarantine);
+    clearTimeout(limit);
     sweeper.stop();
     browsers.stop();
     egress?.close();
@@ -242,4 +300,7 @@ async function main() {
   process.on("SIGINT", shutdown);
 }
 
-void main();
+void main().catch(() => {
+  writeLog({ level: "error", msg: "broker startup failed" });
+  process.exit(1);
+});

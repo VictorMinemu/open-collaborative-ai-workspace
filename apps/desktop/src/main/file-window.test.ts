@@ -1,5 +1,5 @@
 // 07.25 (D-24, D-48): "Open in window" for one file on the desktop app. The renderer passes only an agent id, a root
-// and a root-relative ref; the main process builds the same-origin URL itself and keeps one window per file. Tested
+// and a root-relative ref; the main process builds the installed destination itself and keeps one window per file. Tested
 // without Electron: the window factory is injected.
 import { describe, expect, it, vi } from "vitest";
 import type { ChatWindowHandle } from "./chat-window";
@@ -11,41 +11,55 @@ const FILE_ID = "3e1f5d7c-9a10-4b6f-8a4e-6a1d4c7e9a2b";
 const ORIGIN = "https://ocw.example.com";
 
 describe("fileWindowUrl", () => {
+  it("accepts only an opaque, positive-version Shared projection on the configured origin", () => {
+    const shared = { root: "shared", itemId: FILE_ID, generation: 3, version: 9 };
+    expect(fileWindowUrl(ORIGIN, shared)).toBe(`/agent/files/shared/${FILE_ID}/3/9?window=1`);
+    for (const patch of [
+      { agentId: AGENT },
+      { version: 0 },
+      { generation: "3" },
+      { ref: "other" },
+      { itemId: "private" },
+      { version: 2147483648 },
+      { root: "saved" },
+    ])
+      expect(fileWindowUrl(ORIGIN, { ...shared, ...patch })).toBeNull();
+  });
   it("builds the agent files path in window mode with each segment encoded", () => {
     expect(fileWindowUrl(ORIGIN, { agentId: AGENT, root: "sandbox", ref: "reports/q 3.html" })).toBe(
-      `${ORIGIN}/agent/${AGENT}/files/sandbox/reports/q%203.html?window=1`,
+      `/agent/${AGENT}/files/sandbox/reports/q%203.html?window=1`,
     );
     expect(
       fileWindowUrl(ORIGIN, { agentId: AGENT, root: "memory", ref: `${OTHER_AGENT}/notes/plan.md` }),
-    ).toBe(`${ORIGIN}/agent/${AGENT}/files/memory/${OTHER_AGENT}/notes/plan.md?window=1`);
+    ).toBe(`/agent/${AGENT}/files/memory/${OTHER_AGENT}/notes/plan.md?window=1`);
     expect(fileWindowUrl(ORIGIN, { agentId: AGENT, root: "saved", ref: FILE_ID })).toBe(
-      `${ORIGIN}/agent/${AGENT}/files/saved/${FILE_ID}?window=1`,
+      `/agent/${AGENT}/files/saved/${FILE_ID}?window=1`,
     );
     // Characters that would change the URL's meaning stay inside their segment.
     expect(fileWindowUrl(ORIGIN, { agentId: AGENT, root: "sandbox", ref: "a%2Fb/c&d=e;f.html" })).toBe(
-      `${ORIGIN}/agent/${AGENT}/files/sandbox/a%252Fb/c%26d%3De%3Bf.html?window=1`,
+      `/agent/${AGENT}/files/sandbox/a%252Fb/c%26d%3De%3Bf.html?window=1`,
     );
   });
 
   it("maps the attachment root to uploads", () => {
     expect(fileWindowUrl(ORIGIN, { agentId: AGENT, root: "attachment", ref: FILE_ID })).toBe(
-      `${ORIGIN}/agent/${AGENT}/files/uploads/${FILE_ID}?window=1`,
+      `/agent/${AGENT}/files/uploads/${FILE_ID}?window=1`,
     );
     expect(fileWindowUrl(ORIGIN, { agentId: AGENT, root: "uploads", ref: FILE_ID })).toBe(
-      `${ORIGIN}/agent/${AGENT}/files/uploads/${FILE_ID}?window=1`,
+      `/agent/${AGENT}/files/uploads/${FILE_ID}?window=1`,
     );
   });
 
   it("writes the agent id in lowercase", () => {
     expect(fileWindowUrl(ORIGIN, { agentId: AGENT.toUpperCase(), root: "sandbox", ref: "a.md" })).toBe(
-      `${ORIGIN}/agent/${AGENT}/files/sandbox/a.md?window=1`,
+      `/agent/${AGENT}/files/sandbox/a.md?window=1`,
     );
   });
 
   it("drops the origin's path, query and fragment", () => {
     for (const origin of [`${ORIGIN}/`, `${ORIGIN}/some/path`, `${ORIGIN}/app?x=1#frag`]) {
       expect(fileWindowUrl(origin, { agentId: AGENT, root: "sandbox", ref: "a.md" })).toBe(
-        `${ORIGIN}/agent/${AGENT}/files/sandbox/a.md?window=1`,
+        `/agent/${AGENT}/files/sandbox/a.md?window=1`,
       );
     }
   });
@@ -138,7 +152,7 @@ describe("createFileWindows: one window per file (D-24)", () => {
     const { fileWindows, create } = registry();
     expect(fileWindows.open(REPORT)).toEqual({ ok: true, focused: false });
     expect(create).toHaveBeenCalledTimes(1);
-    expect(create).toHaveBeenCalledWith(`${ORIGIN}/agent/${AGENT}/files/sandbox/reports/q3.html?window=1`);
+    expect(create).toHaveBeenCalledWith(`/agent/${AGENT}/files/sandbox/reports/q3.html?window=1`);
   });
 
   it("a second open of the same file focuses it (any agent id letter case, attachment = uploads)", () => {

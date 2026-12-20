@@ -51,6 +51,7 @@ import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type App, type Core, tenant } from "../../core";
 import { badRequest, conflict, notFound } from "../../lib/errors";
+import { organizationAccessChanged } from "./access-changes";
 import type { OrganizationDeps } from "./index";
 import { orgResource, unitResource } from "./permissions/policy";
 import { type PermissionService, principalOf } from "./permissions/service";
@@ -388,6 +389,8 @@ export async function unitsChanged(
   unitId: string,
   action: string,
 ): Promise<void> {
+  if (action === "members" || action === "moved" || action === "deleted")
+    await organizationAccessChanged(core, tx, { unitId });
   await core.realtime.appendEvent(tx, orgTopic(tenantOf(tx).organizationId), EventTypes.unitsUpdated, {
     unitId,
     action,

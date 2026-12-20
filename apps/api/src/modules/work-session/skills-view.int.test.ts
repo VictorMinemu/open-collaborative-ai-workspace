@@ -41,7 +41,7 @@ let S: string;
 let B1: SkillsField;
 
 async function connectWithSkills(deviceToken: string): Promise<FakeDevice> {
-  const dev = await FakeDevice.open(s.stack.baseUrl, await FakeDevice.exchange(s.stack.baseUrl, deviceToken));
+  const dev = await FakeDevice.openPaired(s.stack.baseUrl, deviceToken);
   dev.send({
     type: "hello",
     protocolVersion: 1,
@@ -169,6 +169,7 @@ describe("GET /work-sessions/:id/skills (R18, U-24)", () => {
     expect(mine.skills).toEqual([
       {
         id: canaries.company.skillId,
+        feedbackVersionId: canaries.company.versionId,
         title: "canary-company",
         scope: "org",
         version: "1.0.0",
@@ -176,12 +177,20 @@ describe("GET /work-sessions/:id/skills (R18, U-24)", () => {
       },
       {
         id: canaries.personal.skillId,
+        feedbackVersionId: canaries.personal.versionId,
         title: "canary-personal",
         scope: "personal",
         version: "1.0.0",
         required: false,
       },
-      { id: canaries.team.skillId, title: "canary-team", scope: "unit", version: "1.0.0", required: true },
+      {
+        id: canaries.team.skillId,
+        feedbackVersionId: canaries.team.versionId,
+        title: "canary-team",
+        scope: "unit",
+        version: "1.0.0",
+        required: true,
+      },
     ]);
 
     const older = await startOn(s.ana, old, oldNotesId);

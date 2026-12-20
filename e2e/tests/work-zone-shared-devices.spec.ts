@@ -1,5 +1,6 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { test } from "../support/keys-test";
 import {
   openNewSession,
   pickAgentModel,
@@ -9,16 +10,18 @@ import {
   typeFirstPrompt,
 } from "../support/new-session";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
+import { authorizeProjectLaunch } from "../support/work-zone-projects";
 import { ADMIN, shot } from "./env";
 
 /**
  * Shared devices (Phase 03.2 Plan 05, D-05, D-06, WZC-05) with the REAL daemon in fake-runtime mode: the owner
  * shares a device with Sam capped at Edit without asking from Settings › Devices (a new grant starts on Ask first);
  * Sam starts a session on it (New session through `support/new-session.ts`, 07.22) with
- * no acceptance step and gets the first assistant message; the owner removes Sam and Sam's session stops. Device
+ * prior host consent and gets the first assistant message. The owner removes Sam and Sam's session stops. Device
  * cards say whose subscription runs the sessions and show the device's Full access opt-in read-only.
  */
 
+test.use({ trace: "off", screenshot: "off", video: "off" });
 test.describe.configure({ mode: "serial" });
 
 async function signIn(page: Page) {
@@ -108,7 +111,9 @@ test("Shared devices: the owner shares with Sam at a cap, Sam starts a session, 
     await fullAccess.scrollIntoViewIfNeeded();
     await bothThemes(page, `wz-device-settings-${tag}`);
 
-    // ---- Sam sees the device's project and starts a session on it, no acceptance step
+    // The owner also approves this project and mode. Removing device access must
+    // still end the session while that separate host grant remains in place.
+    await authorizeProjectLaunch(adminApi, device, "claude-code", "acceptEdits");
     sam = await openAs(browser, SAM, info.project.name);
     await sam.page.goto(`${BASE_URL}/settings/devices`);
     const samCard = sam.page.getByTestId("device-card").filter({ hasText: deviceName });
@@ -116,6 +121,7 @@ test("Shared devices: the owner shares with Sam at a cap, Sam starts a session, 
       `Claude Code runs on ${ADMIN.name}'s Claude login`,
     );
     await expect(samCard.getByTestId("device-sharing")).toHaveCount(0);
+    await expect(samCard.getByTestId("revoke-device")).toHaveCount(0);
     await openNewSession(sam.page);
     await pickFolder(sam.page, `shared-${tag}`);
     await pickAgentModel(sam.page, "claude-code");

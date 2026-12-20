@@ -1,21 +1,31 @@
 "use client";
 
-import { STEER_FILES_NOTE, type WorkPrompt, type WorkSession } from "@ocw/contracts";
+import { STEER_FILES_NOTE, type WorkPrompt, type WorkSession, type WorkSessionDetail } from "@ocw/contracts";
 import { type ReactNode, useEffect, useState } from "react";
-import { toast } from "sonner";
+import { ROW_BUTTON } from "@/components/common/row-button";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip } from "@/components/ui/tooltip";
-import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { useSteerPrompt, useUpdatePrompt } from "@/lib/workzone-queries";
-import { PromptMeta, PromptThumbs } from "./queue-panel";
+import { queueRow, queueTarget } from "./prompt-state";
+import {
+  canEditPrompt,
+  PromptMeta,
+  PromptThumbs,
+  QueuePriority,
+  queueLabel,
+  useQueueChanges,
+  useQueueEditor,
+} from "./queue-panel";
+
+export { queuedActions, steerQueued } from "./queue-panel";
+
 import {
   firstSteerable,
+  isSteerKey,
   STEER_TOOLTIP,
   type SteerAvailability,
-  silentSteerFailure,
   steerAvailability,
   steerShortcutLabel,
 } from "./steer";
@@ -27,81 +37,28 @@ import { QUEUED_SHOWN, queuedPrompts, queuePositionLabel, showAllQueuedLabel } f
  * The same mutations, bodies and toasts as the Queue panel (which stays), so the API decides every call again.
  */
 
-/** A steer mutation (`useSteerPrompt`): only what this file calls. */
-interface SteerMutation {
-  mutate(id: string, options: { onError: (err: Error) => void }): void;
-}
-/** A queue update (`useUpdatePrompt`): only what this file calls. */
-interface UpdateMutation {
-  mutate(
-    body: { id: string; body: string } | { id: string; status: "cancelled" },
-    options: { onError: (err: Error) => void },
-  ): void;
-}
-
-/**
- * Steers one queued prompt as the Queue panel does (review IN-04): the races the composer keeps silent (the turn ended,
- * the prompt left the queue) stay silent, the prompt simply runs next; any other refusal toasts the API's sentence.
- */
-export function steerQueued(steer: SteerMutation, id: string): void {
-  steer.mutate(id, {
-    onError: (err) => {
-      if (!silentSteerFailure(err)) toast.error(errorMessage(err));
-    },
-  });
-}
-
-/** The inline row's actions, with the Queue panel's bodies and toasts. */
-export function queuedActions({ steer, update }: { steer: SteerMutation; update: UpdateMutation }) {
-  const act = (body: Parameters<UpdateMutation["mutate"]>[0]) =>
-    update.mutate(body, { onError: (err) => toast.error(errorMessage(err)) });
-  return {
-    steer: (id: string) => steerQueued(steer, id),
-    edit: (id: string, body: string) => act({ id, body }),
-    remove: (id: string) => act({ id, status: "cancelled" }),
-  };
-}
-
 /** A key typed into a field belongs to it (the composer has its own ⌘/Ctrl+Shift+Enter). */
 function editable(target: EventTarget | null): boolean {
   const el = target as { tagName?: string; isContentEditable?: boolean } | null;
   if (!el) return false;
-  return el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable === true;
-}
-
-const DIALOG = '[role="dialog"], [role="alertdialog"], [aria-modal="true"]';
-
-/** Review IN-03: focus sits in a dialog, or a modal is open over the session (Assign, Rename…). */
-function inDialog(target: EventTarget | null): boolean {
-  const el = target as { closest?: (selector: string) => unknown } | null;
-  if (typeof el?.closest === "function" && el.closest(DIALOG)) return true;
-  return typeof document !== "undefined" && document.querySelector('[aria-modal="true"]') !== null;
-}
-
-/**
- * D-01: ⌘/Ctrl+Shift+Enter outside an editable field, not handled already, and never behind a dialog (review IN-03):
- * steer the first steerable queued prompt.
- */
-export function isWindowSteerShortcut(e: KeyboardEvent): boolean {
   return (
-    e.key === "Enter" &&
-    e.shiftKey &&
-    (e.metaKey || e.ctrlKey) &&
-    !e.isComposing &&
-    !e.defaultPrevented &&
-    !editable(e.target) &&
-    !inDialog(e.target)
+    el.tagName === "INPUT" ||
+    el.tagName === "TEXTAREA" ||
+    el.tagName === "SELECT" ||
+    el.isContentEditable === true
   );
 }
 
-/** The row's small text buttons: 44 × 44 below 1024 px (padding, not visual size), compact on desktop. */
-const ROW_BUTTON =
-  "inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-md px-2 font-medium text-[12px] text-muted-foreground outline-none transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:opacity-60 lg:min-h-0 lg:min-w-0 lg:py-0.5";
+export function isWindowSteerShortcut(e: KeyboardEvent): boolean {
+  return isSteerKey(e) && !editable(e.target);
+}
 
 /** One queued bubble, hookless: its state (editing, the draft) comes from `QueuedBubble`. */
 export function QueuedBubbleView({
   prompt: p,
   position,
+  canEdit,
+  canCancel,
   steer,
   steerTooltip,
   steerPending,
@@ -113,10 +70,22 @@ export function QueuedBubbleView({
   onSave,
   onSteer,
   onRemove,
+  priority,
+  pending = false,
+  conflict = false,
+  canRetry = false,
+  canShowReferences = false,
 }: {
+  priority?: ReactNode;
+  pending?: boolean;
+  conflict?: boolean;
+  canRetry?: boolean;
+  canShowReferences?: boolean;
   prompt: WorkPrompt;
   /** Its number in queue order, from 1 (as the Queue panel counts). */
   position: number;
+  canEdit: boolean;
+  canCancel: boolean;
   steer: SteerAvailability;
   steerTooltip: string;
   steerPending: boolean;
@@ -132,38 +101,67 @@ export function QueuedBubbleView({
   return (
     <div
       data-testid="timeline-queued"
+      tabIndex={-1}
+      role="group"
+      aria-label={queueLabel(p, position)}
       data-prompt-id={p.id}
-      className="flex flex-col items-end gap-1.5 pl-8 sm:pl-20"
+      className="flex min-w-0 flex-col items-end gap-1.5 rounded-md pl-8 focus-visible:ring-2 focus-visible:ring-ring sm:pl-20"
     >
       <PromptMeta p={p} />
-      <PromptThumbs p={p} />
-      {editing ? (
+      <PromptThumbs p={p} canShowReferences={canShowReferences} />
+      {editing && canEdit ? (
         <form
-          className="grid w-full gap-2"
+          className="grid w-full grid-cols-[minmax(0,1fr)] gap-2"
+          aria-label={`Edit ${queueLabel(p, position)}`}
           onSubmit={(e) => {
             e.preventDefault();
-            if (draft.trim()) onSave(draft.trim());
-            onCancelEdit();
+            if (!pending && !conflict && draft.trim()) onSave(draft.trim());
           }}
         >
+          {conflict ? (
+            <div className="grid gap-1 text-sm">
+              <p>Review the current prompt before trying again.</p>
+              <p className="whitespace-pre-wrap break-words">{p.body}</p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="justify-self-end max-lg:min-h-11"
+                data-testid="timeline-edit"
+                disabled={pending || !canRetry}
+                onClick={onStartEdit}
+              >
+                Retry edit
+              </Button>
+            </div>
+          ) : null}
           <Textarea
+            key={String(conflict)}
             value={draft}
+            disabled={pending}
             onChange={(e) => onDraft(e.target.value)}
             rows={3}
             autoFocus
             aria-label="Edit prompt"
           />
-          <div className="flex justify-end gap-1.5">
+          <div className="flex flex-wrap justify-end gap-1.5">
             <Button
               type="button"
               size="sm"
               variant="ghost"
+              disabled={pending}
               onClick={onCancelEdit}
               className="max-lg:min-h-11"
             >
               Cancel
             </Button>
-            <Button type="submit" size="sm" className="max-lg:min-h-11">
+            <Button
+              type="submit"
+              size="sm"
+              className="max-lg:min-h-11"
+              aria-description={queueLabel(p, position)}
+              disabled={pending || conflict || !draft.trim()}
+            >
               Save
             </Button>
           </div>
@@ -173,6 +171,7 @@ export function QueuedBubbleView({
           <div className="max-w-full whitespace-pre-wrap break-words rounded-2xl border border-muted-foreground/40 border-dashed px-3.5 py-2.5 text-[14.5px] text-muted-foreground leading-relaxed">
             {p.body}
           </div>
+          {priority}
           <div
             data-testid="timeline-queued-actions"
             className="-mt-1 flex flex-wrap items-center justify-end gap-x-0.5 text-[12px] text-muted-foreground"
@@ -185,7 +184,7 @@ export function QueuedBubbleView({
                 <button
                   type="button"
                   data-testid="timeline-steer"
-                  disabled={steerPending}
+                  disabled={pending || steerPending}
                   onClick={onSteer}
                   className={cn(ROW_BUTTON, "text-primary hover:text-primary")}
                 >
@@ -202,17 +201,30 @@ export function QueuedBubbleView({
                 {STEER_FILES_NOTE}
               </span>
             ) : null}
-            <button type="button" data-testid="timeline-edit" onClick={onStartEdit} className={ROW_BUTTON}>
-              Edit
-            </button>
-            <button
-              type="button"
-              data-testid="timeline-remove"
-              onClick={onRemove}
-              className={cn(ROW_BUTTON, "hover:text-destructive")}
-            >
-              Remove
-            </button>
+            {canEdit ? (
+              <button
+                type="button"
+                data-testid="timeline-edit"
+                aria-label={`Edit ${queueLabel(p, position)}`}
+                disabled={pending}
+                onClick={onStartEdit}
+                className={ROW_BUTTON}
+              >
+                Edit
+              </button>
+            ) : null}
+            {canCancel ? (
+              <button
+                type="button"
+                data-testid="timeline-remove"
+                aria-label={`Remove ${queueLabel(p, position)}`}
+                disabled={pending}
+                onClick={onRemove}
+                className={cn(ROW_BUTTON, "hover:text-destructive")}
+              >
+                Remove
+              </button>
+            ) : null}
           </div>
         </>
       )}
@@ -220,25 +232,55 @@ export function QueuedBubbleView({
   );
 }
 
-function QueuedBubble(
-  props: Omit<
-    Parameters<typeof QueuedBubbleView>[0],
-    "editing" | "draft" | "onDraft" | "onStartEdit" | "onCancelEdit"
-  >,
-) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(props.prompt.body);
+function QueuedBubble({
+  p,
+  session,
+  decisions,
+  position,
+  changes,
+  reveal,
+  canPrompt,
+}: {
+  p: WorkPrompt;
+  session: WorkSession;
+  decisions: WorkSessionDetail["promptActions"];
+  position: number;
+  changes: ReturnType<typeof useQueueChanges>;
+  reveal: () => void;
+  canPrompt: boolean;
+}) {
+  const { actions, pending, steeringId } = changes;
+  const grant = queueRow(p, session.queueRevision, decisions);
+  const editor = useQueueEditor(p, session, decisions, actions, "timeline");
+  const availability = steerAvailability({
+    session,
+    prompt: p,
+    canPrompt: canPrompt && !!grant,
+    granted: !!grant?.rights.steer,
+  });
   return (
     <QueuedBubbleView
-      {...props}
-      editing={editing}
-      draft={draft}
-      onDraft={setDraft}
+      {...editor}
       onStartEdit={() => {
-        setDraft(props.prompt.body);
-        setEditing(true);
+        reveal();
+        editor.onStartEdit();
       }}
-      onCancelEdit={() => setEditing(false)}
+      prompt={p}
+      position={position}
+      pending={pending}
+      priority={<QueuePriority inline {...{ p, position, session, decisions, actions, pending }} />}
+      canEdit={canEditPrompt(p, grant?.rights)}
+      canShowReferences={!!grant}
+      canCancel={!!grant?.rights.cancel}
+      steer={availability}
+      steerTooltip={STEER_TOOLTIP(steerShortcutLabel())}
+      steerPending={steeringId === p.id}
+      onSteer={() => {
+        if (grant && !pending && availability === "steer") actions.steer(grant.target);
+      }}
+      onRemove={() => {
+        if (grant?.rights.cancel) actions.remove(grant.target);
+      }}
     />
   );
 }
@@ -274,58 +316,70 @@ export function QueuedListView({
   );
 }
 
-/**
- * D-01: the queued prompts at the end of the chat, in queue order. ⌘/Ctrl+Shift+Enter outside a field steers the first
- * one that may be steered (the composer handles the key itself while it has focus).
- */
+/** End of chat. The composer handles the shortcut itself while it has focus. */
 export function QueuedBubbles({
   session,
   prompts,
   canPrompt,
+  promptActions,
   defaultShowAll = false,
 }: {
   session: WorkSession;
   prompts: readonly WorkPrompt[];
-  /** The viewer may prompt the session (`work_session.prompt`): Steer needs it too. */
   canPrompt: boolean;
+  promptActions?: WorkSessionDetail["promptActions"];
   defaultShowAll?: boolean;
 }) {
-  const steer = useSteerPrompt(session.id);
-  const update = useUpdatePrompt(session.id);
   const [showAll, setShowAll] = useState(defaultShowAll);
-  const actions = queuedActions({ steer, update });
   const queued = queuedPrompts(prompts);
-  const shortcut = steerShortcutLabel();
+  // Preserve an open editor and the focus destination even if the row moves
+  // outside the first three after another controller changes the order.
+  const reveal = () => setShowAll(true);
+  const changes = useQueueChanges(session, queued, promptActions, reveal);
+  const { pending, actions, message, container } = changes;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!isWindowSteerShortcut(e)) return;
-      const first = firstSteerable({ session, prompts, canPrompt });
-      if (!first) return;
+      if (pending || !isWindowSteerShortcut(e)) return;
+      const first = firstSteerable({
+        session,
+        prompts,
+        promptActions,
+        canPrompt,
+      });
+      const target = first && queueTarget(first, session.queueRevision);
+      if (!target) return;
       e.preventDefault();
-      steerQueued(steer, first.id);
+      actions.steer(target);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [session, prompts, canPrompt, steer]);
+  }, [session, prompts, canPrompt, actions, pending, promptActions]);
 
-  if (queued.length === 0) return null;
+  if (!queued.length && !message && !pending) return null;
   const shown = showAll ? queued : queued.slice(0, QUEUED_SHOWN);
   return (
-    <QueuedListView count={queued.length} showAll={showAll} onShowAll={() => setShowAll(true)}>
-      {shown.map((p, i) => (
-        <QueuedBubble
-          key={p.id}
-          prompt={p}
-          position={i + 1}
-          steer={steerAvailability({ session, prompt: p, canPrompt })}
-          steerTooltip={STEER_TOOLTIP(shortcut)}
-          steerPending={steer.isPending && steer.variables === p.id}
-          onSteer={() => actions.steer(p.id)}
-          onSave={(body) => actions.edit(p.id, body)}
-          onRemove={() => actions.remove(p.id)}
-        />
-      ))}
-    </QueuedListView>
+    <div ref={container} className="min-w-0">
+      <h3 data-queue-heading="" tabIndex={-1} className="sr-only focus:not-sr-only">
+        Queued prompts
+      </h3>
+      <span role="status" aria-atomic="true" className="sr-only">
+        {message}
+      </span>
+      <QueuedListView count={queued.length} showAll={showAll} onShowAll={() => setShowAll(true)}>
+        {shown.map((p, i) => (
+          <QueuedBubble
+            key={p.id}
+            p={p}
+            position={i + 1}
+            session={session}
+            decisions={promptActions}
+            changes={changes}
+            reveal={reveal}
+            canPrompt={canPrompt}
+          />
+        ))}
+      </QueuedListView>
+    </div>
   );
 }

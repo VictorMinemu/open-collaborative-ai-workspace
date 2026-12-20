@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Project } from "./device";
+import { DeviceToServerFrame, DiffResultFrame } from "./device-link";
 import { SERVER_ONLY_SESSION_EVENTS, SessionEvent } from "./session-events";
 import { SessionVisibilityKind, WORK_PROJECT_LIMITS } from "./work-projects";
 import {
@@ -9,6 +10,7 @@ import {
   AssignWorkSessionResult,
   AudiencePeople,
   AudiencePreview,
+  CreatePromptRequest,
   CreateWorkSessionRequest,
   SessionAudienceInput,
   UpdateWorkSessionRequest,
@@ -19,7 +21,9 @@ import {
   WorkSessionAgentRef,
   WorkSessionAssign,
   WorkSessionAttention,
+  WorkSessionChanges,
   WorkSessionDetail,
+  WorkSessionDiff,
   WorkSessionOrigin,
   WorkSessionRemovedEvent,
   WorkSessionVisibilityChangedEvent,
@@ -31,6 +35,179 @@ const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(1
 const ids = (count: number, from = 1) => Array.from({ length: count }, (_, i) => uuid(from + i));
 const [a, b, c] = ids(3);
 const now = "2026-10-22T10:00:00.000Z";
+
+it("accepts an omitted mode or explicit queue and rejects unsupported prompt modes", () => {
+  const body = "Review the change";
+  expect(CreatePromptRequest.parse({ body })).toEqual({ body });
+  expect(CreatePromptRequest.parse({ body, requestedMode: "queue" })).toEqual({
+    body,
+    requestedMode: "queue",
+  });
+  for (const requestedMode of ["interrupt", "steer", "", null, 1]) {
+    expect(CreatePromptRequest.safeParse({ body, requestedMode }).success).toBe(false);
+  }
+});
+
+it("requires a complete target for a privileged prompt and never trusts a client capability", () => {
+  const body = "Review the change";
+  const target = {
+    body,
+    operationId: a,
+    requestedMode: "steer",
+    expectedActivePromptId: b,
+    expectedAttemptId: c,
+    expectedQueueRevision: 1,
+  };
+  expect(CreatePromptRequest.parse(target)).toEqual(target);
+  expect(CreatePromptRequest.parse({ ...target, requestedMode: "interrupt" })).toEqual({
+    ...target,
+    requestedMode: "interrupt",
+  });
+  for (const invalid of [
+    { operationId: undefined },
+    { expectedActivePromptId: undefined },
+    { expectedAttemptId: undefined },
+    { expectedQueueRevision: undefined },
+    { expectedQueueRevision: 0 },
+    { supportsSteer: true },
+    { controlTarget: {} },
+    { requestedMode: "queue" },
+    { attachmentIds: [a] },
+    { authorAgentId: a },
+    { attemptId: a },
+    { delivery: "steer" },
+  ]) {
+    expect(CreatePromptRequest.safeParse({ ...target, ...invalid }).success).toBe(false);
+  }
+});
+
+describe("checkout projections", () => {
+  const file = { path: "src/new.txt", oldPath: "src/old.txt", status: "renamed", additions: 0, deletions: 0 };
+  const minimal = { files: [file], truncated: false, branch: "main", headSha: "abc123" };
+  const patch =
+    "diff --git a/src/old.txt b/src/new.txt\nsimilarity index 100%\nrename from src/old.txt\nrename to src/new.txt\n";
+  for (const [label, schema, legacy] of [
+    ["DiffResultFrame", DiffResultFrame, { ...minimal, type: "diff.result", requestId: uuid(10), patch }],
+    [
+      "DeviceToServerFrame",
+      DeviceToServerFrame,
+      { ...minimal, type: "diff.result", requestId: uuid(10), patch },
+    ],
+    ["WorkSessionChanges", WorkSessionChanges, { ...minimal, at: now }],
+    ["WorkSessionDiff", WorkSessionDiff, { ...minimal, patch, generatedAt: now }],
+  ] as const) {
+    it(`preserves legacy data and independently pinned and current digests for ${label}`, () => {
+      expect(schema.parse(legacy)).toEqual(legacy);
+      expect(schema.safeParse({ ...legacy, headSha: "/local/path" }).success).toBe(false);
+      for (const length of [40, 64]) {
+        const modern = {
+          ...legacy,
+          branch: null,
+          projectLocalId: "lp_project",
+          baseState: "commit",
+          baseSha: "a".repeat(length),
+          headSha: "b".repeat(length),
+          dirty: true,
+        };
+        expect(schema.parse(modern)).toEqual(modern);
+        for (const invalid of [
+          { baseSha: "a".repeat(length - 1) },
+          { baseSha: "A".repeat(length) },
+          { baseSha: undefined },
+          { headSha: "abc123" },
+          { baseState: "unborn" },
+          { baseState: "unknown" },
+          { baseState: "non_git" },
+          { baseState: undefined },
+          { projectLocalId: "../project" },
+          { projectLocalId: "https://origin.invalid" },
+          { projectLocalId: "C:\\project" },
+          { branch: "/host/branch" },
+          { branch: "../../outside" },
+          { dirty: false },
+          { git: false },
+        ])
+          expect(schema.safeParse({ ...modern, ...invalid }).success).toBe(false);
+      }
+      for (const baseState of ["unknown", "unborn", "non_git"]) {
+        const empty = {
+          ...legacy,
+          files: [],
+          baseState,
+          branch: null,
+          headSha: null,
+          dirty: false,
+          git: baseState !== "non_git",
+          ...("patch" in legacy ? { patch: "" } : {}),
+        };
+        expect(schema.parse(empty)).toEqual(empty);
+      }
+    });
+    it(`checks both paths even in a truncated dirty response for ${label}`, () => {
+      const next = { ...legacy, baseState: "unknown", dirty: true, headSha: null, truncated: true };
+      for (const unsafe of [
+        "/host/item",
+        "C:\\outside",
+        "//remote/share",
+        "src/../../private",
+        "~/key",
+        "danger\nnext",
+        "file\u0000",
+        "a\\b",
+        "a//b",
+        "a/./b",
+      ]) {
+        for (const key of ["path", "oldPath"]) {
+          expect(schema.safeParse({ ...next, files: [{ ...file, [key]: unsafe }] }).success).toBe(false);
+        }
+      }
+      const trimmed = { ...next, files: [], ...("patch" in legacy ? { patch: "" } : {}) };
+      expect(schema.parse(trimmed)).toEqual(trimmed);
+    });
+  }
+
+  it("removes legacy unsafe entries at decode without forwarding either side of a rename", () => {
+    const incoming = {
+      ...minimal,
+      type: "diff.result",
+      requestId: uuid(11),
+      patch,
+      files: [file, { ...file, path: "/host/file" }, { ...file, oldPath: "../old" }],
+    };
+    const safe = { ...incoming, files: [file], dirty: true, truncated: true };
+    expect(DiffResultFrame.parse(incoming)).toEqual(safe);
+    expect(DeviceToServerFrame.parse(incoming)).toEqual(safe);
+  });
+
+  it("rejects unsafe patch headers in both on-demand responses and transport frames", () => {
+    for (const head of [
+      "diff --git a/src/x b/../../hidden",
+      "diff --git /root/x b/src/x",
+      'diff --git "a/../private" "b/x"',
+      "--- /host/a",
+      "+++ C:\\outside",
+      "rename from ../outside",
+      "rename to /host/file",
+      "copy from /host/file",
+      "copy to ../../hidden",
+      "Binary files /host/a and b/x differ",
+      "diff --cc ../other",
+      "Index: ~/other",
+      "diff --git\ta/path b/../../private",
+      "rename from\t/home/private",
+      "---\t/host/private",
+      "+++\t/host/private",
+      "copy to /host/private\r",
+      "diff --git a/path b/path /host/private",
+    ]) {
+      const unsafe = { ...minimal, patch: `${head}\n` };
+      expect(WorkSessionDiff.safeParse({ ...unsafe, generatedAt: now }).success).toBe(false);
+      expect(DiffResultFrame.safeParse({ ...unsafe, type: "diff.result", requestId: uuid(12) }).success).toBe(
+        false,
+      );
+    }
+  });
+});
 
 /** A `work_session.updated` payload as the API sent it before 07.9 (no visibility, no team project). */
 const oldSession = {

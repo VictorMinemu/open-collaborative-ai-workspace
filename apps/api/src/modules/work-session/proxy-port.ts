@@ -5,7 +5,7 @@ import {
   type RuntimeId,
 } from "@ocw/contracts";
 import { devices, type Tx, workPrompts, workSessions } from "@ocw/db";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import {
   type AccountPoolPort,
   markLimited,
@@ -16,6 +16,7 @@ import {
   storedSessionAccount,
   usableFor,
 } from "../account-pool";
+import { executionModel, matchesExecution } from "./execution-grant";
 import type { SessionRow, WorkSessionService } from "./service";
 import { ACTIVE_STATES } from "./states";
 
@@ -36,6 +37,7 @@ export interface ProxySession {
    * session's running prompt, else the owner (`requesterOf`).
    */
   requesterUserId: string;
+  execution?: { id: string; payerId: string; model: string } | undefined;
   poolAccountId: string;
   account: PoolAccountRow | null;
   usable: boolean;
@@ -93,30 +95,45 @@ export interface ModelProxySessionPort {
   limited(tx: Tx, input: ProxyLimitedInput): Promise<ProxyEnsureResult>;
 }
 
-/**
- * The person a proxied model request of a session is done for (D-10, ADR-0018's "the asker pays" rule, recorded here):
- * the author of the session's newest prompt that is `dispatched` or `running` (a member's prompt in a shared session
- * is theirs), else the session's owner (`created_by`). Null only when the session is not visible in this tenant.
+/** One checked out prompt owns a turn. A joining steer is not another payer.
+ * Pre-upgrade prompts without a snapshot are valid only when they are unambiguous.
  */
-export async function requesterOf(tx: Tx, sessionId: string): Promise<string | null> {
-  const [prompt] = await tx
-    .select({ authorUserId: workPrompts.authorUserId })
+async function executionOf(
+  tx: Tx,
+  s: Pick<SessionRow, "id" | "runtime" | "createdBy" | "model" | "deviceId">,
+) {
+  const rows = await tx
+    .select()
     .from(workPrompts)
     .where(
-      and(eq(workPrompts.workSessionId, sessionId), inArray(workPrompts.status, ["dispatched", "running"])),
+      and(
+        eq(workPrompts.workSessionId, s.id),
+        inArray(workPrompts.status, ["dispatched", "running"]),
+        isNull(workPrompts.steeredInto),
+      ),
     )
-    .orderBy(
-      desc(sql`coalesce(${workPrompts.dispatchedAt}, ${workPrompts.createdAt})`),
-      desc(workPrompts.position),
-    )
-    .limit(1);
-  if (prompt) return prompt.authorUserId;
-  const [session] = await tx
-    .select({ createdBy: workSessions.createdBy })
-    .from(workSessions)
-    .where(eq(workSessions.id, sessionId))
-    .limit(1);
-  return session?.createdBy ?? null;
+    .limit(2);
+  if (rows.length > 1) return null;
+  const p = rows[0];
+  if (!p) {
+    // Startup traffic is owned by the session creator. An expired dispatch grant
+    // cannot revert to startup when the CLI sends a late generating request.
+    const [ended] = await tx
+      .select({ id: workPrompts.id })
+      .from(workPrompts)
+      .where(and(eq(workPrompts.workSessionId, s.id), isNotNull(workPrompts.executionGrant)))
+      .limit(1);
+    return ended ? null : { id: s.id, payerId: s.createdBy, model: executionModel(s.model) };
+  }
+  const g = p.executionGrant;
+  if (!g) return { id: p.id, payerId: p.authorUserId, model: executionModel(s.model) };
+  if (!matchesExecution(s, p, g) || g.authority !== "proxy") return null;
+  return { id: g.id, payerId: g.payerId, model: g.model };
+}
+export async function requesterOf(tx: Tx, sessionId: string): Promise<string | null> {
+  const [session] = await tx.select().from(workSessions).where(eq(workSessions.id, sessionId));
+  if (!session) return null;
+  return (await executionOf(tx, session))?.payerId ?? null;
 }
 
 const SESSION_NOT_ACTIVE = "This session is no longer active.";
@@ -126,7 +143,7 @@ export const MOVED_TO_DEVICE_LOGIN =
   "The pool account is no longer available for this session; its next turn runs on this device's own sign-in.";
 
 export function createModelProxySessionPort(
-  svc: Pick<WorkSessionService, "lock" | "ensureAccount">,
+  svc: Pick<WorkSessionService, "lock" | "ensureAccount"> & Partial<Pick<WorkSessionService, "folderActive">>,
   pool: AccountPoolPort,
   ports: PoolHealthPorts,
 ): ModelProxySessionPort {
@@ -157,7 +174,10 @@ export function createModelProxySessionPort(
           deviceId: workSessions.deviceId,
           runtime: workSessions.runtime,
           createdBy: workSessions.createdBy,
+          model: workSessions.model,
+          epoch: workSessions.proxyEpoch,
           poolAccountId: workSessions.poolAccountId,
+          folderPreparationId: workSessions.folderPreparationId,
           modelProxy: devices.modelProxyVersion,
         })
         .from(workSessions)
@@ -167,6 +187,8 @@ export function createModelProxySessionPort(
       if (
         !row ||
         !ACTIVE_STATES.includes(row.status) ||
+        (row.epoch ?? null) !== (claims.epoch ?? null) ||
+        (claims.owner !== undefined && claims.owner !== row.createdBy) ||
         row.deviceId !== claims.dev ||
         row.runtime !== claims.rt ||
         row.poolAccountId === null ||
@@ -174,6 +196,17 @@ export function createModelProxySessionPort(
       ) {
         return null;
       }
+      if (row.folderPreparationId) {
+        const session = await svc.lock(tx, row.id);
+        if (
+          !session ||
+          session.poolAccountId !== row.poolAccountId ||
+          !(await svc.folderActive?.(tx, session))
+        )
+          return null;
+      }
+      const execution = await executionOf(tx, row);
+      if (!execution) return null;
       const provider = POOL_PROVIDER_OF_RUNTIME[row.runtime];
       const account = await pool.get(tx, row.poolAccountId);
       const { scope } = await pool.policy(tx, provider);
@@ -193,7 +226,8 @@ export function createModelProxySessionPort(
         deviceId: row.deviceId,
         runtime: row.runtime,
         createdBy: row.createdBy,
-        requesterUserId: (await requesterOf(tx, row.id)) ?? row.createdBy,
+        requesterUserId: execution.payerId,
+        execution,
         poolAccountId: row.poolAccountId,
         account,
         usable,

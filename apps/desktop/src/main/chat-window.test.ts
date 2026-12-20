@@ -1,5 +1,5 @@
 // 07.23 (D-06, D-18): "Open in a window" on the desktop app. The renderer passes only a conversation id; the main
-// process builds the same-origin URL itself and keeps one window per chat. Tested without Electron: the window
+// process builds the installed destination itself and keeps one window per chat. Tested without Electron: the window
 // factory is injected.
 import { describe, expect, it, vi } from "vitest";
 import { CHAT_WINDOW_OPTIONS, type ChatWindowHandle, chatWindowUrl, createChatWindows } from "./chat-window";
@@ -8,10 +8,8 @@ const ID = "0b6f2a4e-6a1d-4c7e-9a2b-3f1e5d7c9a10";
 const OTHER = "7d3c1b2a-0e9f-4a8b-8c7d-6e5f4a3b2c1d";
 
 describe("chatWindowUrl", () => {
-  it("builds the fixed agent chat path on the web origin, in window mode", () => {
-    expect(chatWindowUrl("https://ocw.example.com", ID)).toBe(
-      `https://ocw.example.com/agent/c/${ID}?window=1`,
-    );
+  it("builds the fixed agent chat path in the installed workspace, in window mode", () => {
+    expect(chatWindowUrl("https://ocw.example.com", ID)).toBe(`/agent/c/${ID}?window=1`);
   });
 
   it("normalises an origin with a trailing slash, a path, a query or a fragment to the origin", () => {
@@ -20,15 +18,13 @@ describe("chatWindowUrl", () => {
       "https://ocw.example.com/some/path",
       "https://ocw.example.com/app?x=1#frag",
     ]) {
-      expect(chatWindowUrl(origin, ID)).toBe(`https://ocw.example.com/agent/c/${ID}?window=1`);
+      expect(chatWindowUrl(origin, ID)).toBe(`/agent/c/${ID}?window=1`);
     }
-    expect(chatWindowUrl("http://localhost:3000", ID)).toBe(`http://localhost:3000/agent/c/${ID}?window=1`);
+    expect(chatWindowUrl("http://localhost:3000", ID)).toBe(`/agent/c/${ID}?window=1`);
   });
 
   it("writes the id in lowercase", () => {
-    expect(chatWindowUrl("https://ocw.example.com", ID.toUpperCase())).toBe(
-      `https://ocw.example.com/agent/c/${ID}?window=1`,
-    );
+    expect(chatWindowUrl("https://ocw.example.com", ID.toUpperCase())).toBe(`/agent/c/${ID}?window=1`);
   });
 
   it("is null with no configured origin, an unreadable one or a non-web scheme", () => {
@@ -111,7 +107,7 @@ describe("createChatWindows: one window per chat (D-18)", () => {
     const { chatWindows, create } = registry();
     expect(chatWindows.open(ID)).toEqual({ ok: true, focused: false });
     expect(create).toHaveBeenCalledTimes(1);
-    expect(create).toHaveBeenCalledWith(`https://ocw.example.com/agent/c/${ID}?window=1`);
+    expect(create).toHaveBeenCalledWith(`/agent/c/${ID}?window=1`);
   });
 
   it("focuses the open window for the same chat instead of making a second one (any letter case)", () => {

@@ -1,3 +1,11 @@
+export {
+  type McpSearchDeps,
+  type McpSearchPlan,
+  mcpExcerpt,
+  prepareMcpSearch,
+  searchForMcp,
+} from "./mcp-search";
+
 import {
   AgentChatSearchQuery,
   AgentChatSearchResponse,
@@ -37,6 +45,7 @@ import {
   searchPeople,
 } from "./service";
 import { registerSearchSettingsRoutes } from "./settings-routes";
+import { registerSharedIndex } from "./shared-index";
 
 export { enqueueSearchEmbed } from "./embed-jobs";
 export { conversationSnippets } from "./history";
@@ -56,6 +65,9 @@ export {
   searchPeople,
   snippetRanges,
 } from "./service";
+export { projectReadable, readableShared } from "./shared-candidates";
+export { handleSharedIndex } from "./shared-index";
+export { messageVersion } from "./sources";
 
 /** The four kind routes and both admin routes use the same user-scoped limiter as the palette. */
 export interface SearchRouteDeps {
@@ -151,6 +163,7 @@ export function createSearchModule(
       const routes = { core, memory: deps.memory, labelOf, preHandler, embeddings, reranker };
       registerSearchEmbedJobs(core, embeddings);
       registerSearchDocumentJobs(core, deps.storage, embeddings);
+      registerSharedIndex(core, deps.storage, embeddings);
       registerSearchKindRoutes(app, routes);
       registerSearchSettingsRoutes(app, routes);
 
@@ -322,3 +335,5 @@ export function createSearchModule(
     },
   };
 }
+
+export { type MeetingEvidence, meetingEvidence, meetingEvidenceCurrent } from "./meeting-evidence";

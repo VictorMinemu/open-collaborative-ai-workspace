@@ -14,11 +14,12 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { conflict, HttpError, notFound } from "../../lib/errors";
 import {
+  assertCurrentDeviceAuthority,
   type DeviceCommandRow,
   type DeviceHub,
-  type DeviceRef,
   deviceFacts,
   loadDeviceAccess,
+  type VerifiedDeviceSocket,
 } from "../device";
 import { createPermissionService } from "../organization";
 import { setCredentialHealth } from "./health";
@@ -111,52 +112,126 @@ export function createDeviceSignIns(core: Core, hub?: DeviceHub) {
     return parse(await redis.get(endKey(org, flow.id))) ?? flow;
   }
 
-  async function writeActive(org: string, rec: SignInRecord): Promise<void> {
+  // Serialize with start and cancel, across API processes. A prior read or a
+  // late device frame is never an unconditional replacement of the active key.
+  function lockFlow(tx: Tx, org: string, deviceId: string) {
+    return tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${`account_pool_sign_in:${org}:${deviceId}`}, 0))`,
+    );
+  }
+
+  function flowTtl(rec: SignInRecord) {
     const until = Math.max(
       rec.expiresAt ? new Date(rec.expiresAt).getTime() : 0,
       new Date(rec.startedAt).getTime() + POOL_LIMITS.signInCodeTtlMs,
     );
-    const ttl = Math.ceil((until - Date.now()) / 1000) + 60;
+    return Math.max(60, Math.ceil((until - Date.now()) / 1000) + 60);
+  }
+
+  async function writeActive(org: string, rec: SignInRecord) {
     await redis.set(deviceSignInKey(org, rec.deviceId), JSON.stringify(rec), {
-      expiration: { type: "EX", value: Math.max(ttl, 60) },
+      expiration: { type: "EX", value: flowTtl(rec) },
     });
   }
 
-  /** Claims the end of a flow (only the first caller wins) and stores its final state. */
-  async function claimEnd(org: string, final: SignInRecord): Promise<boolean> {
-    const won = await redis.set(endKey(org, final.id), JSON.stringify(final), { EX: END_TTL_S, NX: true });
-    if (won !== "OK") return false;
-    await redis.set(deviceSignInKey(org, final.deviceId), JSON.stringify(final), {
-      expiration: { type: "EX", value: END_TTL_S },
+  async function currentFlow(tx: Tx, org: string, expected: SignInRecord, device?: VerifiedDeviceSocket) {
+    if (device && (device.deviceId !== expected.deviceId || device.organizationId !== org))
+      throw new AlreadyEnded();
+    await lockFlow(tx, org, expected.deviceId);
+    if (device) await assertCurrentDeviceAuthority(tx, device);
+    const raw = await redis.get(deviceSignInKey(org, expected.deviceId));
+    const rec = parse(raw);
+    if (
+      !raw ||
+      !isActive(rec) ||
+      rec.id !== expected.id ||
+      rec.deviceId !== expected.deviceId ||
+      rec.startedBy !== expected.startedBy ||
+      rec.slotId !== expected.slotId ||
+      rec.startedAt !== expected.startedAt ||
+      rec.reconnect !== expected.reconnect ||
+      rec.label !== expected.label ||
+      (await redis.exists(endKey(org, rec.id)))
+    )
+      throw new AlreadyEnded();
+    return { rec, raw };
+  }
+
+  // Check the exact value and publish both terminal records in one Redis
+  // operation. Never recreate a key that expired while the write was in flight.
+  async function updateFlow(org: string, raw: string, rec: SignInRecord): Promise<boolean> {
+    const active = isActive(rec);
+    return (
+      (await redis.eval(
+        `if redis.call('GET',KEYS[1]) ~= ARGV[1] or redis.call('EXISTS',KEYS[2]) == 1 then return 0 end
+       if ARGV[4] == 'end' then
+         if not redis.call('SET',KEYS[2],ARGV[2],'EX',ARGV[3],'NX') then return 0 end
+       end
+       redis.call('SET',KEYS[1],ARGV[2],'EX',ARGV[3])
+       return 1`,
+        {
+          keys: [deviceSignInKey(org, rec.deviceId), endKey(org, rec.id)],
+          arguments: [
+            raw,
+            JSON.stringify(rec),
+            String(active ? flowTtl(rec) : END_TTL_S),
+            active ? "progress" : "end",
+          ],
+        },
+      )) === 1
+    );
+  }
+
+  async function notify(org: string, deviceId: string, device?: VerifiedDeviceSocket): Promise<void> {
+    // Admins use the owning GET to read the change. Only the device id is public.
+    const publish = () =>
+      core.realtime.publishEphemeral(`org:${org}`, DEVICE_SIGN_IN_SIGNAL, { deviceId }).catch(() => {});
+    if (!device) return publish();
+    const { delivery } = await core.db.withTenant({ organizationId: org, userId: null }, async (tx) => {
+      await assertCurrentDeviceAuthority(tx, device);
+      return { delivery: publish() };
     });
-    return true;
+    await delivery;
   }
 
-  async function notify(org: string, deviceId: string): Promise<void> {
-    // Only that it changed: admins refetch the code over the authenticated GET.
-    await core.realtime.publishEphemeral(`org:${org}`, DEVICE_SIGN_IN_SIGNAL, { deviceId }).catch(() => {});
+  async function progress(device: VerifiedDeviceSocket, previous: SignInRecord, next: SignInRecord) {
+    const org = device.organizationId;
+    try {
+      await core.db.withTenant({ organizationId: org, userId: previous.startedBy }, async (tx) => {
+        const { raw, rec } = await currentFlow(tx, org, previous, device);
+        if (raw !== JSON.stringify(previous) || aged(rec) !== null) throw new AlreadyEnded();
+        await assertCurrentDeviceAuthority(tx, device);
+        if (!(await updateFlow(org, raw, next))) throw new AlreadyEnded();
+      });
+    } catch (err) {
+      if (err instanceof AlreadyEnded) return;
+      throw err;
+    }
+    await notify(org, device.deviceId, device);
   }
 
-  /**
-   * Ends a flow: the database writes and audit of `build` and the claim commit together; a flow another path ended
-   * first changes nothing (false).
-   */
   async function finish(
     org: string,
     rec: SignInRecord,
     build: (tx: Tx) => Promise<SignInRecord>,
     actor: TenantCtx = { organizationId: org, userId: rec.startedBy },
+    device?: VerifiedDeviceSocket,
+    expiration?: PoolSignInErrorCode,
   ): Promise<boolean> {
     try {
       await core.db.withTenant(actor, async (tx) => {
+        const current = await currentFlow(tx, org, rec, device);
+        // A fresh code may have advanced the same flow since lazy expiry.
+        if (expiration && aged(current.rec) !== expiration) throw new AlreadyEnded();
         const final = await build(tx);
-        if (!(await claimEnd(org, final))) throw new AlreadyEnded();
+        if (device) await assertCurrentDeviceAuthority(tx, device);
+        if (!(await updateFlow(org, current.raw, final))) throw new AlreadyEnded();
       });
     } catch (err) {
       if (err instanceof AlreadyEnded) return false;
       throw err;
     }
-    await notify(org, rec.deviceId);
+    await notify(org, rec.deviceId, device);
     return true;
   }
 
@@ -164,92 +239,118 @@ export function createDeviceSignIns(core: Core, hub?: DeviceHub) {
     org: string,
     rec: SignInRecord,
     code: PoolSignInErrorCode,
+    device?: VerifiedDeviceSocket,
     message = MESSAGES[code],
+    expiry = false,
   ): Promise<boolean> {
-    return finish(org, rec, async (tx) => {
-      await core.audit.record(tx, {
-        action: "account_pool.sign_in_failed",
-        resourceType: "account_pool",
-        result: "error",
-        deviceId: rec.deviceId,
-        metadata: { provider: "chatgpt", deviceId: rec.deviceId, slotId: rec.slotId, label: rec.label, code },
-      });
-      return {
-        ...rec,
-        state: "error",
-        verificationUrl: null,
-        userCode: null,
-        expiresAt: null,
-        error: { code, message },
-      };
-    });
-  }
-
-  /** The slot is signed in: it joins the pool as an enabled account of this device (origin admin, PD-11). */
-  async function complete(org: string, rec: SignInRecord, planType: string | null): Promise<void> {
-    try {
-      await finish(org, rec, async (tx) => {
-        const [existing] = await tx
-          .select()
-          .from(accountPoolAccounts)
-          .where(
-            and(
-              eq(accountPoolAccounts.kind, "device_slot"),
-              eq(accountPoolAccounts.deviceId, rec.deviceId),
-              eq(accountPoolAccounts.slotId, rec.slotId),
-              isNull(accountPoolAccounts.removedAt),
-            ),
-          );
-        const row: PoolAccountRow =
-          existing ??
-          (await insertPoolAccount(tx, core.audit, {
-            provider: "chatgpt",
-            kind: "device_slot",
-            label: rec.label,
-            origin: "admin",
-            enabled: true,
-            deviceId: rec.deviceId,
-            slotId: rec.slotId,
-            planType,
-          }));
-        // 07.13.1.1.1 (D-08): a slot signed in again is usable again (reason cleared, the refresh time, admins told).
-        if (existing) {
-          await setCredentialHealth(
-            tx,
-            core,
-            existing,
-            { state: "ok", source: "device", refreshedAt: new Date() },
-            { deviceId: rec.deviceId },
-          );
-        }
+    return finish(
+      org,
+      rec,
+      async (tx) => {
         await core.audit.record(tx, {
-          action: "account_pool.signed_in",
-          resourceType: "account_pool_account",
-          resourceId: row.id,
+          action: "account_pool.sign_in_failed",
+          resourceType: "account_pool",
+          result: "error",
           deviceId: rec.deviceId,
           metadata: {
             provider: "chatgpt",
             deviceId: rec.deviceId,
             slotId: rec.slotId,
             label: rec.label,
-            planType: row.planType,
+            code,
           },
         });
         return {
           ...rec,
-          state: "connected",
+          state: "error",
           verificationUrl: null,
           userCode: null,
           expiresAt: null,
-          error: null,
-          accountId: row.id,
+          error: { code, message },
         };
-      });
+      },
+      undefined,
+      device,
+      expiry ? code : undefined,
+    );
+  }
+
+  /** The slot is signed in: it joins the pool as an enabled account of this device (origin admin, PD-11). */
+  async function complete(
+    device: VerifiedDeviceSocket,
+    rec: SignInRecord,
+    planType: string | null,
+  ): Promise<void> {
+    const org = device.organizationId;
+    try {
+      await finish(
+        org,
+        rec,
+        async (tx) => {
+          const [existing] = await tx
+            .select()
+            .from(accountPoolAccounts)
+            .where(
+              and(
+                eq(accountPoolAccounts.kind, "device_slot"),
+                eq(accountPoolAccounts.deviceId, rec.deviceId),
+                eq(accountPoolAccounts.slotId, rec.slotId),
+                isNull(accountPoolAccounts.removedAt),
+              ),
+            );
+          const row: PoolAccountRow =
+            existing ??
+            (await insertPoolAccount(tx, core.audit, {
+              provider: "chatgpt",
+              kind: "device_slot",
+              label: rec.label,
+              origin: "admin",
+              enabled: true,
+              deviceId: rec.deviceId,
+              slotId: rec.slotId,
+              planType,
+            }));
+          // 07.13.1.1.1 (D-08): a slot signed in again is usable again (reason cleared, the refresh time, admins told).
+          if (existing) {
+            await setCredentialHealth(
+              tx,
+              core,
+              existing,
+              { state: "ok", source: "device", refreshedAt: new Date() },
+              { deviceId: rec.deviceId },
+            );
+          }
+          await core.audit.record(tx, {
+            action: "account_pool.signed_in",
+            resourceType: "account_pool_account",
+            resourceId: row.id,
+            deviceId: rec.deviceId,
+            metadata: {
+              provider: "chatgpt",
+              deviceId: rec.deviceId,
+              slotId: rec.slotId,
+              label: rec.label,
+              planType: row.planType,
+            },
+          });
+          return {
+            ...rec,
+            state: "connected",
+            verificationUrl: null,
+            userCode: null,
+            expiresAt: null,
+            error: null,
+            accountId: row.id,
+          };
+        },
+        undefined,
+        device,
+      );
     } catch (err) {
       // The pool filled up while the code was shown: the sign-in ends with the cap's sentence. The slot stays on the
       // device and is reported (disabled, PD-11) once the pool has room.
       if (err instanceof HttpError && err.code === "too_many_accounts") {
-        await fail(org, rec, "failed", err.message.slice(0, 300));
+        await fail(org, rec, "failed", device, err.message.slice(0, 300));
         return;
       }
       throw err;
@@ -269,12 +370,16 @@ export function createDeviceSignIns(core: Core, hub?: DeviceHub) {
   }
 
   /** The device's flow as it is now; an aged one is ended (and audited) once. */
-  async function load(org: string, deviceId: string): Promise<SignInRecord | null> {
+  async function load(
+    org: string,
+    deviceId: string,
+    device?: VerifiedDeviceSocket,
+  ): Promise<SignInRecord | null> {
     const rec = await read(org, deviceId);
     if (!isActive(rec)) return rec;
     const code = aged(rec);
     if (code === null) return rec;
-    await fail(org, rec, code);
+    await fail(org, rec, code, device, undefined, true);
     return read(org, deviceId);
   }
 
@@ -405,9 +510,7 @@ export function createDeviceSignIns(core: Core, hub?: DeviceHub) {
       // organization's), signed in again under its own slot id and label: no full-pool refusal, no new row.
       const again = body.accountId ? await liveSlot(tx, body.accountId, d.id) : null;
       await refuseDevice(tx, d);
-      await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${`account_pool_sign_in:${org}:${d.id}`}, 0))`,
-      );
+      await lockFlow(tx, org, d.id);
       const cur = await read(org, d.id);
       if (isActive(cur) && aged(cur) === null) return cur;
       if (!again) await refuseFullPool(tx, d.id);
@@ -452,16 +555,16 @@ export function createDeviceSignIns(core: Core, hub?: DeviceHub) {
   }
 
   /** `account.login` progress from the device the link authenticated; another device's or a stale flow: nothing. */
-  async function onAccountLogin(device: DeviceRef, frame: AccountLoginFrame): Promise<void> {
+  async function onAccountLogin(device: VerifiedDeviceSocket, frame: AccountLoginFrame): Promise<void> {
     const org = device.organizationId;
-    const rec = await load(org, device.deviceId);
+    const rec = await load(org, device.deviceId, device);
     if (!isActive(rec) || rec.id !== frame.requestId || rec.slotId !== frame.slotId) return;
     switch (frame.phase) {
       case "code": {
         if (!frame.verificationUrl || !frame.userCode) return;
         const cap = new Date(rec.startedAt).getTime() + POOL_LIMITS.signInCodeTtlMs;
         const reported = frame.expiresAt ? new Date(frame.expiresAt).getTime() : cap;
-        await writeActive(org, {
+        await progress(device, rec, {
           ...rec,
           state: "pending",
           verificationUrl: frame.verificationUrl,
@@ -469,15 +572,14 @@ export function createDeviceSignIns(core: Core, hub?: DeviceHub) {
           expiresAt: new Date(Math.min(reported, cap)).toISOString(),
           error: null,
         });
-        await notify(org, device.deviceId);
         return;
       }
       case "completed":
-        return complete(org, rec, frame.planType?.trim().toLowerCase() || null);
+        return complete(device, rec, frame.planType?.trim().toLowerCase() || null);
       case "failed": {
         const code = frame.error?.code ?? "failed";
         // The device's own message is never shown: the sentence comes from the code (A-08: `unsupported`).
-        await fail(org, rec, code === "cell_offline" ? "failed" : code);
+        await fail(org, rec, code === "cell_offline" ? "failed" : code, device);
         return;
       }
     }
@@ -485,18 +587,24 @@ export function createDeviceSignIns(core: Core, hub?: DeviceHub) {
 
   /** The device's ack of its `account.login` command: ok completes a flow whose `completed` frame was missed. */
   async function onCommandResult(
-    device: DeviceRef,
+    device: VerifiedDeviceSocket,
     command: DeviceCommandRow,
     ok: boolean,
     error: string | null,
   ): Promise<void> {
     if (command.kind !== "account.login") return;
     const org = device.organizationId;
-    const rec = await load(org, device.deviceId);
-    if (!isActive(rec) || rec.id !== command.id) return;
-    if (ok) return complete(org, rec, null);
+    const rec = await load(org, device.deviceId, device);
+    if (
+      !isActive(rec) ||
+      rec.id !== command.id ||
+      command.deviceId !== device.deviceId ||
+      command.payload.slotId !== rec.slotId
+    )
+      return;
+    if (ok) return complete(device, rec, null);
     // A daemon without the account commands acks them `invalid command frame` (device-link.ts CommandKind).
-    await fail(org, rec, error === OLD_DAEMON_ACK ? "runtime_too_old" : "failed");
+    await fail(org, rec, error === OLD_DAEMON_ACK ? "runtime_too_old" : "failed", device);
   }
 
   /**

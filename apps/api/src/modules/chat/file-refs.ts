@@ -1,18 +1,23 @@
 import {
   type AboutFile,
   FILE_SENTENCES,
+  FILE_SHARE_LIMITS,
   type FileRef,
   isFlatKind,
   type Message,
   type MessageFileRefView,
+  type PostMessageRequest,
+  SharedFileRef,
 } from "@ocw/contracts";
-import { messageFileRefs, messages, type TenantDb, type Tx, tenantOf } from "@ocw/db";
-import { eq, inArray } from "drizzle-orm";
+import { conversationMembers, messageFileRefs, messages, type TenantDb, type Tx, tenantOf } from "@ocw/db";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
 import type { FileCopySource, FileDescription, FileRefResolver, FileViewer } from "../../lib/file-refs";
 import { createCopiedAttachment, type ObjectStorage } from "../artifact";
-import type { ConversationRow } from "./service";
+import { lockDelegationEpoch } from "../organization";
+import type { ConversationRow, MessageRow } from "./service";
+import { plainTransfers } from "./transfer-rendering";
 
 /**
  * Phase 07.25-29 (D-19, D-20, D-30, D-44; ADR-0061): the file a question is about. A person's post (a message, or the
@@ -215,6 +220,106 @@ export async function prepareFileRef(
   }
 }
 
+/** A Shared pointer is never a copy, AboutFile, raw file name or model input.
+ * The sender and every current human need the exact projection. New readers
+ * are checked again at display time. Open audiences are not bounded reviews. */
+export async function checkSharedPointer(
+  tx: Tx,
+  core: Core,
+  conv: ConversationRow,
+  userId: string,
+  ref: SharedFileRef,
+) {
+  const viewer = tenantOf(tx);
+  if (
+    !core.fileRefs?.resolveSharedItem ||
+    viewer.userId !== userId ||
+    !viewer.sessionId ||
+    (conv.kind === "channel" && conv.visibility !== "private") ||
+    (await tx.execute(sql`select app.lock_review_session() as live`)).rows[0]?.live !== true
+  )
+    throw fileNotFound();
+  const roster = await tx
+    .select({ id: conversationMembers.memberId })
+    .from(conversationMembers)
+    .where(and(eq(conversationMembers.conversationId, conv.id), eq(conversationMembers.memberKind, "user")))
+    .orderBy(conversationMembers.memberId)
+    .limit(FILE_SHARE_LIMITS.people + 1)
+    .for("share");
+  if (roster.length > FILE_SHARE_LIMITS.people || !roster.some((m) => m.id === userId)) throw fileNotFound();
+  await lockDelegationEpoch(
+    tx,
+    roster.map((m) => m.id),
+  );
+  for (const { id } of roster) {
+    const file = await core.fileRefs.resolveSharedItem(
+      { organizationId: viewer.organizationId, userId: id },
+      ref,
+      userId === id ? tx : undefined,
+    );
+    if (!file) throw fileNotFound();
+  }
+}
+
+/** A retry cannot attach, remove or swap a pointer. Compare the stored coordinate,
+ * even if its current projection is unavailable. Never return it from this check. */
+export async function matchesSharedRetry(
+  tx: Tx,
+  existing: Pick<MessageRow, "id" | "body" | "threadId">,
+  request: PostMessageRequest,
+) {
+  const [pointer] = await tx
+    .select({
+      itemId: messageFileRefs.sharedItemId,
+      generation: messageFileRefs.sharedGeneration,
+      version: messageFileRefs.sharedVersion,
+    })
+    .from(messageFileRefs)
+    .where(and(eq(messageFileRefs.messageId, existing.id), eq(messageFileRefs.root, "shared")))
+    .limit(1);
+  const ref = request.sharedRef;
+  if (!pointer || !ref) return !pointer && !ref;
+  return (
+    pointer.itemId === ref.itemId &&
+    pointer.generation === ref.generation &&
+    pointer.version === ref.version &&
+    existing.body === request.body &&
+    existing.threadId === (request.threadRootId ?? null)
+  );
+}
+
+export async function writeSharedPointer(
+  tx: Tx,
+  messageId: string,
+  conversationId: string,
+  createdBy: string,
+  ref: SharedFileRef,
+) {
+  await tx.insert(messageFileRefs).values({
+    organizationId: tenantOf(tx).organizationId,
+    messageId,
+    conversationId,
+    createdBy,
+    root: "shared",
+    name: "Shared file",
+    sharedItemId: ref.itemId,
+    sharedGeneration: ref.generation,
+    sharedVersion: ref.version,
+  });
+}
+
+export function storedSharedPointer(
+  row: Pick<FileRefRecord, "root" | "sharedItemId" | "sharedGeneration" | "sharedVersion">,
+) {
+  const p = SharedFileRef.safeParse({
+    root: row.root,
+    itemId: row.sharedItemId,
+    version: row.sharedVersion,
+    generation: row.sharedGeneration,
+  });
+  return p.success ? p.data : null;
+}
+
 /** Records a question's reference, in the message's transaction (one row per message: `message_file_refs_message_uq`). */
 export async function writeMessageFileRef(
   tx: Tx,
@@ -253,6 +358,8 @@ type FileRefRecord = typeof messageFileRefs.$inferSelect;
  */
 function openableRefs(row: FileRefRecord): FileRef[] {
   switch (row.root) {
+    case "shared":
+      return [];
     case "saved":
       return row.savedFileId && row.attachmentId
         ? [
@@ -282,12 +389,19 @@ export async function messageFileRefsFor(
   refs: FileRefResolver,
   viewer: FileViewer,
   messageIds: readonly string[],
+  pointers?: Map<string, SharedFileRef>,
 ): Promise<Map<string, MessageFileRefView>> {
   const views = new Map<string, MessageFileRefView>();
   const ids = [...new Set(messageIds)];
   if (ids.length === 0) return views;
   const rows = await tx.select().from(messageFileRefs).where(inArray(messageFileRefs.messageId, ids));
   for (const row of rows) {
+    if (row.root === "shared") {
+      const ref = storedSharedPointer(row);
+      if (ref && pointers && tenantOf(tx).sessionId && (await refs.resolveSharedItem?.(viewer, ref, tx)))
+        pointers.set(row.messageId, ref);
+      continue;
+    }
     let view: MessageFileRefView = { readable: false };
     for (const ref of openableRefs(row)) {
       const d = await refs.describe(viewer, ref, { version: false });
@@ -320,9 +434,13 @@ export async function withFileRefs(
   const live = list.filter((m) => !m.deletedAt).map((m) => m.id);
   if (!refs || live.length === 0) return list;
   const viewer = { organizationId: tenantOf(tx).organizationId, userId: viewerId };
-  const views = await messageFileRefsFor(tx, refs, viewer, live);
-  if (views.size === 0) return list;
-  return list.map((m) => {
+  const shared = new Map<string, SharedFileRef>();
+  const views = await messageFileRefsFor(tx, refs, viewer, live, shared);
+  const rendered = await plainTransfers(tx, list);
+  if (views.size === 0 && shared.size === 0) return rendered;
+  return rendered.map((m) => {
+    const sharedRef = m.deletedAt ? undefined : shared.get(m.id);
+    if (sharedRef) return { ...m, sharedRef };
     const fileRef = m.deletedAt ? undefined : views.get(m.id);
     return fileRef ? { ...m, fileRef } : m;
   });

@@ -34,7 +34,7 @@ import { HttpError, notFound } from "../../lib/errors";
 import { findBot, loadBotFacts } from "../bot-capabilities";
 import { loadDeviceAccess } from "../device";
 import { agentResource, orgResource, type PermissionService } from "../organization";
-import { type AgentControlsLayer, loadControlsContext } from "./context";
+import { type AgentControlsLayer, loadControlsContext, type SessionAgentLayer } from "./context";
 import { buildRuntimeControls, catalogFor } from "./controls";
 import { loadWorkZonePolicy, serverFileMaxBytes } from "./policy";
 import { mayCreate, mayStartIn, mayUse } from "./proposals";
@@ -217,6 +217,8 @@ export async function profileStatus(
             and(
               inArray(projects.id, profile.projectIds),
               eq(projects.deviceId, device.id),
+              eq(projects.kind, "folder"),
+              isNull(projects.folderPreparationId),
               isNull(projects.removedAt),
             ),
           )
@@ -261,14 +263,27 @@ export function profileScopeRefusal(
 export async function botLayerForSession(
   tx: Tx,
   perms: PermissionService,
-  s: BotSessionScope & { id: string; startedByAgentId: string | null; taintedAt: string | Date | null },
-): Promise<AgentControlsLayer | null> {
+  s: BotSessionScope & {
+    id: string;
+    createdBy: string;
+    startedByAgentId: string | null;
+    taintedAt: string | Date | null;
+  },
+): Promise<SessionAgentLayer | null> {
   if (!s.startedByAgentId) return null;
   const profile = await loadBotProfile(tx, s.startedByAgentId);
-  if (!profile || profile.deviceId !== s.deviceId) return null;
+  if (!profile?.enabled || profile.deviceId !== s.deviceId || profile.sponsorUserId !== s.createdBy)
+    return null;
   const status = await profileStatus(tx, perms, profile);
   if (!status.active || profileScopeRefusal(profile, status, s)) return null;
-  return { ...status.layer, tainted: s.taintedAt !== null };
+  const tainted = s.taintedAt !== null;
+  return {
+    ...status.layer,
+    tainted,
+    actOnOutsideContent: profile.actOnOutsideContent,
+    // A clean follow-up in a tainted session can still run below Full access after the flag is withdrawn.
+    allowFullAccess: status.layer.allowFullAccess && (!tainted || profile.actOnOutsideContent),
+  };
 }
 
 // ---------------------------------------------------------------- save-time validation (PD-04)
@@ -318,7 +333,13 @@ async function validateProfile(
   const rows = await tx
     .select({ id: projects.id, deviceId: projects.deviceId, removedAt: projects.removedAt })
     .from(projects)
-    .where(inArray(projects.id, body.projectIds));
+    .where(
+      and(
+        eq(projects.kind, "folder"),
+        isNull(projects.folderPreparationId),
+        inArray(projects.id, body.projectIds),
+      ),
+    );
   for (const id of body.projectIds) {
     const p = rows.find((r) => r.id === id);
     if (!p || p.removedAt !== null || p.deviceId !== d.id) {
@@ -459,7 +480,13 @@ async function profileView(
       : await tx
           .select({ id: projects.id, name: projects.name })
           .from(projects)
-          .where(inArray(projects.id, profile.projectIds))
+          .where(
+            and(
+              eq(projects.kind, "folder"),
+              isNull(projects.folderPreparationId),
+              inArray(projects.id, profile.projectIds),
+            ),
+          )
           .orderBy(asc(projects.name), asc(projects.id));
   const status = await profileStatus(tx, perms, profile);
   const person = (id: string) => ({ id, displayName: (names.get(id) ?? "Former member").slice(0, 200) });

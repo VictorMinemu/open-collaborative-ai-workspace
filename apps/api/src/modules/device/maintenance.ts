@@ -34,7 +34,6 @@ import { memberDirectory, type PermissionService } from "../organization";
 import type { RealtimeService } from "../realtime";
 import { loadDeviceAccess } from "./access";
 import type { DeviceHub, DeviceRef } from "./hub";
-import { deviceFacts } from "./routes";
 
 /**
  * Runtime CLI maintenance on the Control Plane (Phase 07.11, D-05, D-06, D-11, ADR-0032; PD-04, PD-05, PD-06, PD-08).
@@ -707,12 +706,8 @@ export function registerDeviceMaintenanceRoutes(
     const query = tx.select().from(devices).where(eq(devices.id, deviceId));
     const [row] = lock ? await query.for("update") : await query;
     if (!row || row.revokedAt) throw notFound("Device not found");
-    await perms.assertCan(
-      req,
-      tx,
-      "device.maintain",
-      deviceFacts(row, userId, await loadDeviceAccess(tx, userId)),
-    );
+    const access = await loadDeviceAccess(tx, userId);
+    await perms.assertCan(req, tx, "device.maintain", access.facts(row));
     return row;
   }
 

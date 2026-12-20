@@ -598,6 +598,28 @@ describe("fake MCP server: streamable HTTP", () => {
     return new Promise((r) => server.close(r));
   });
 
+  it("the two ledger accounts isolate sessions and expose only the selected account suffix", async () => {
+    const ledger = base + "/ledger";
+    const home = "faw-demo-2701";
+    const work = "faw-demo-8844";
+    const { session, res } = await initialize(ledger, { token: home });
+    assert.equal(res.status, 200);
+    const msg = {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "list_invoices", arguments: {} },
+    };
+    const answer = await (await rpc(ledger, msg, { session, token: home })).json();
+    assert.equal(answer.result.content[0].text, "Invoices for account 2701");
+    assert.equal((await rpc(ledger, msg, { session, token: work })).status, 404);
+    assert.equal((await initialize(ledger, { token: "unknown" })).res.status, 401);
+    const second = await initialize(ledger, { token: work });
+    assert.equal(second.res.status, 200);
+    const reply = await (await rpc(ledger, msg, { session: second.session, token: work })).json();
+    assert.equal(reply.result.content[0].text, "Invoices for account 8844");
+  });
+
   it("initialize negotiates the protocol version and issues a session id", async () => {
     const { res, body, session } = await initialize(base);
     assert.equal(res.status, 200);
@@ -1398,7 +1420,7 @@ describe("Anthropic upstream under a setup-token (07.18.1-02)", () => {
   });
 });
 
-describe("[[echo-model]] (07.24-05: a turn proves which model served it)", () => {
+describe("Local model and activity directives in the current human turn", () => {
   let server;
   let base;
   before(async () => {
@@ -1422,6 +1444,41 @@ describe("[[echo-model]] (07.24-05: a turn proves which model served it)", () =>
       headers: { "content-type": "application/json", "x-api-key": "k", "anthropic-version": "2023-06-01" },
       body: JSON.stringify({ max_tokens: 64, ...body }),
     });
+  it("emits the synthetic activity label once and only on the requested streaming turn", async () => {
+    const previous = { role: "user", content: "[[activity-label]] Check projects" };
+    const readDeltas = async (messages) => {
+      const response = await openAI({ model: "mock-1", stream: true, messages });
+      assert.equal(response.status, 200);
+      return (await response.text())
+        .split("\n")
+        .filter((line) => line.startsWith("data: {"))
+        .flatMap((line) => JSON.parse(line.slice(6)).choices.map((choice) => choice.delta));
+    };
+    const deltas = await readDeltas([previous, { role: "user", content: ctx }]);
+    assert.deepEqual(
+      deltas.filter((delta) => delta.reasoning_content),
+      [{ reasoning_content: "Checking available project locations." }],
+    );
+    assert.ok(!deltas.some((delta) => delta.content?.includes("Checking available project locations.")));
+    const next = await readDeltas([
+      previous,
+      { role: "assistant", content: "Done" },
+      { role: "user", content: "Now list invoices" },
+      { role: "user", content: ctx },
+    ]);
+    assert.ok(next.every((delta) => !("reasoning_content" in delta)));
+  });
+  it("keeps the OpenAI activity label out of the Anthropic stream without interrupting it", async () => {
+    const response = await anthropic({
+      model: "mock-1",
+      stream: true,
+      messages: [{ role: "user", content: "[[activity-label]] Check projects" }],
+    });
+    assert.equal(response.status, 200);
+    const stream = await response.text();
+    assert.doesNotMatch(stream, /reasoning_content|Checking available project locations\./);
+    assert.match(stream, /event: message_stop/);
+  });
   const openAIStreamText = async (res) =>
     (await res.text())
       .split("\n")

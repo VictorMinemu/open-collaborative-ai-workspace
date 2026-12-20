@@ -269,8 +269,10 @@ export function useAttachmentQueue(
 export function AttachmentTray({
   queue,
   refusalOf,
+  onRemoved,
 }: {
   queue: AttachmentQueue;
+  onRemoved?: () => void;
   refusalOf?: (item: QueueItem) => string | null;
 }) {
   if (queue.items.length === 0) return null;
@@ -285,7 +287,10 @@ export function AttachmentTray({
           key={item.localId}
           item={item}
           refusal={item.status === "error" ? null : (refusalOf?.(item) ?? null)}
-          onRemove={() => queue.remove(item.localId)}
+          onRemove={() => {
+            queue.remove(item.localId);
+            onRemoved?.();
+          }}
           onRetry={() => queue.retry(item.localId)}
         />
       ))}
@@ -337,8 +342,8 @@ function RemoveButton({
         "inline-flex shrink-0 items-center justify-center rounded-full outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/40",
         // Phones: a 44 px touch target (the floating one grows and reaches out over the thumbnail).
         floating
-          ? "absolute top-1 right-1 size-5 bg-black/60 text-white hover:bg-black/80 max-md:size-8 max-md:after:absolute max-md:after:-inset-1.5"
-          : "size-6 text-muted-foreground hover:bg-accent hover:text-foreground max-md:size-11",
+          ? "absolute top-1 right-1 size-5 bg-black/60 text-white hover:bg-black/80 max-lg:size-8 max-lg:after:absolute max-lg:after:-inset-1.5"
+          : "size-6 text-muted-foreground hover:bg-accent hover:text-foreground max-lg:size-11",
       )}
     >
       <X className={floating ? "size-3" : "size-3.5"} strokeWidth={2.5} />
@@ -428,7 +433,7 @@ function TrayItem({
           aria-label={`Retry ${item.name}`}
           data-testid="attachment-retry"
           onClick={onRetry}
-          className="inline-flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 max-md:size-11"
+          className="inline-flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:size-11"
         >
           <RotateCw className="size-3.5" />
         </button>

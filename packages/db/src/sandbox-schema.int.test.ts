@@ -699,20 +699,22 @@ describe("deletions", () => {
       [o.id, o.scout, o.helper, id],
     );
     await db.query("delete from app.agents where id = $1", [o.scout]);
-    const left = async (agent: string) =>
-      Object.fromEntries(
-        await Promise.all(
-          [
-            "bot_sandboxes",
-            "sandbox_usage_daily",
-            "browser_contexts",
-            "browser_sessions",
-            "browser_signin_requests",
-            "bot_turn_activity",
-            "sandbox_package_installs",
-          ].map(async (t) => [t, await count(`app.${t} where agent_id = $1`, [agent])]),
-        ),
-      );
+    const left = async (agent: string) => {
+      const remaining: Record<string, number> = {};
+      // All counts use the same PostgreSQL client.
+      for (const table of [
+        "bot_sandboxes",
+        "sandbox_usage_daily",
+        "browser_contexts",
+        "browser_sessions",
+        "browser_signin_requests",
+        "bot_turn_activity",
+        "sandbox_package_installs",
+      ]) {
+        remaining[table] = await count(`app.${table} where agent_id = $1`, [agent]);
+      }
+      return remaining;
+    };
     expect(await left(o.scout)).toEqual({
       bot_sandboxes: 0,
       sandbox_usage_daily: 0,

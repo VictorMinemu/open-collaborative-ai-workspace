@@ -5,6 +5,9 @@ import { createPermissionService, type PermissionService } from "../organization
 import { createSandboxdClient, type SandboxdClient, withPolicyRecovery } from "./client";
 import { createSandboxEventsConsumer, type SandboxEventsConsumer } from "./events";
 import { createPersonFiles, type SandboxPersonFiles } from "./person-files";
+
+export { filesBotFor } from "./files";
+
 import { registerSandboxPeopleRoutes } from "./routes";
 import {
   type Availability,
@@ -171,3 +174,4 @@ export function createSandboxModule(
     },
   };
 }
+export { privateBrowserStep } from "./client";

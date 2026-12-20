@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { BUILTIN_TOOLS, SEARCH_TOOL_FLAGS, SEARCH_TOOL_NAMES, TASK_TOOL_NAMES } from "@ocw/contracts";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
+import { finishFixtureTurns } from "../../testing";
 import {
   CELL_TOKEN,
   clearRules,
@@ -39,6 +40,7 @@ async function addRule(p: { scopeUnitId: string | null; pattern: string; mode: "
 
 /** `who` writes in `conversationId`; returns Keeper's delivered `agent.mention.v1` payload (its turn). */
 async function turnOf(who: TestClient, conversationId: string): Promise<Json> {
+  await finishFixtureTurns(f.stack, f.su, conversationId);
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
       body: `note this ${randomUUID().slice(0, 6)}`,
@@ -159,10 +161,18 @@ describe("turn flags for tools with an approval rule (07.5-11, D-01)", () => {
       expect(ev.turn.tools).toContain(name);
       expect(ev.turn.toolFlags[name]).toEqual(SEARCH_TOOL_FLAGS);
     }
+    // A mission proposal only drafts a plan. Execution requires the person's separate decision.
+    expect(ev.turn.tools).toContain(BUILTIN_TOOLS.missionPropose);
+    expect(ev.turn.toolFlags[BUILTIN_TOOLS.missionPropose]).toEqual({
+      sideEffecting: false,
+      untrustedOutput: false,
+    });
     const taskTools = new Set<string>([
+      BUILTIN_TOOLS.missionPropose,
       ...SEARCH_TOOL_NAMES,
       ...TASK_TOOL_NAMES,
       BUILTIN_TOOLS.ask,
+      BUILTIN_TOOLS.react,
       BUILTIN_TOOLS.fileSend,
       BUILTIN_TOOLS.skillRead,
       BUILTIN_TOOLS.connectorFind,

@@ -1,9 +1,14 @@
 import {
   type ApprovableGroup,
+  BUILTIN_TOOLS,
   type ConnectorAuthMode,
+  DELEGATE_TOOL,
   Id,
   isApprovableTool,
   isPerMemberMode,
+  QuorumAmountDescriptor,
+  QuorumPolicy,
+  type ReusableScope,
   strictestMode,
   TOOL_APPROVAL_LIMITS,
   type ToolApprovalHistory,
@@ -13,20 +18,23 @@ import {
   ToolPattern,
 } from "@ocw/contracts";
 import {
+  adaptiveRules,
   agents,
   auditEvents,
   mcpServers,
+  mcpServerTools,
   orgMembers,
   orgUnits,
   type Tx,
   tenantOf,
   toolApprovalPolicies,
 } from "@ocw/db";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { badRequest, conflict, HttpError, notFound } from "../../lib/errors";
 import type { AuditService } from "../audit";
 import { loadPrincipalFacts } from "../organization";
+import { connectorSetting, personalGate, personalRulesFor } from "./personal";
 import { type ApprovalFacts, type PolicyRow, type ResolvedApproval, resolveToolApproval } from "./resolve";
 
 /**
@@ -37,6 +45,8 @@ import { type ApprovalFacts, type PolicyRow, type ResolvedApproval, resolveToolA
 
 /** A stored rule with what the settings page shows about it. */
 export interface StoredPolicy extends PolicyRow {
+  source?: QuorumAmountDescriptor;
+  reusableScopes: ReusableScope[];
   version: number;
   updatedAt: Date;
   updatedById: string | null;
@@ -76,34 +86,53 @@ function expressible(r: { toolPattern: string; mode: string; approverKind: strin
   );
 }
 
-async function loadStored(tx: Tx, ids?: readonly string[]): Promise<StoredPolicy[]> {
+async function loadStored(tx: Tx, ids?: readonly string[], userId?: string): Promise<StoredPolicy[]> {
   const rows = await tx
     .select({
       id: toolApprovalPolicies.id,
       scopeUnitId: toolApprovalPolicies.scopeUnitId,
+      scopeUserId: toolApprovalPolicies.scopeUserId,
       scopePath: orgUnits.path,
       toolPattern: toolApprovalPolicies.toolPattern,
       mode: toolApprovalPolicies.mode,
       approverKind: toolApprovalPolicies.approverKind,
       approverUserIds: toolApprovalPolicies.approverUserIds,
+      reusableScopes: toolApprovalPolicies.reusableScopes,
+      quorum: toolApprovalPolicies.quorum,
       version: toolApprovalPolicies.version,
       updatedAt: toolApprovalPolicies.updatedAt,
       updatedById: toolApprovalPolicies.updatedBy,
     })
     .from(toolApprovalPolicies)
     .leftJoin(orgUnits, eq(orgUnits.id, toolApprovalPolicies.scopeUnitId))
-    .where(ids ? inArray(toolApprovalPolicies.id, [...ids]) : undefined)
+    .where(
+      ids
+        ? inArray(toolApprovalPolicies.id, [...ids])
+        : or(
+            isNull(toolApprovalPolicies.scopeUserId),
+            userId ? eq(toolApprovalPolicies.scopeUserId, userId) : undefined,
+          ),
+    )
     .orderBy(asc(toolApprovalPolicies.toolPattern), asc(toolApprovalPolicies.id));
-  return rows.filter(expressible).map((r) => ({
-    ...r,
-    scopePath: r.scopePath ?? [],
-    updatedAt: new Date(r.updatedAt),
-  }));
+  return rows.filter(expressible).map(({ quorum, ...r }) => {
+    const parsed =
+      quorum === null
+        ? null
+        : QuorumPolicy.extend({ source: QuorumAmountDescriptor.optional() }).parse(quorum);
+    const { source, ...policy } = parsed ?? {};
+    return {
+      ...r,
+      ...(parsed ? { quorum: QuorumPolicy.parse(policy) } : {}),
+      ...(source ? { source } : {}),
+      scopePath: r.scopePath ?? [],
+      updatedAt: new Date(r.updatedAt),
+    };
+  });
 }
 
 /** Every rule of the organization with its scope path (one query). */
-export async function loadToolApprovalPolicies(tx: Tx): Promise<StoredPolicy[]> {
-  return loadStored(tx);
+export async function loadToolApprovalPolicies(tx: Tx, userId?: string): Promise<StoredPolicy[]> {
+  return loadStored(tx, undefined, userId);
 }
 
 /** One rule by id, or null (another organization's id is simply not found). */
@@ -216,6 +245,8 @@ export async function toPolicyDtos(tx: Tx, rows: readonly StoredPolicy[]): Promi
       mode: r.mode,
       approverKind: r.approverKind,
       approverUserIds: [...r.approverUserIds],
+      ...(r.quorum ? { quorum: r.quorum } : {}),
+      ...(r.reusableScopes?.length ? { reusableScopes: r.reusableScopes } : {}),
       version: r.version,
       updatedAt: r.updatedAt.toISOString(),
       updatedBy: r.updatedById && name ? { id: r.updatedById, displayName: name } : null,
@@ -227,12 +258,13 @@ export async function toPolicyDtos(tx: Tx, rows: readonly StoredPolicy[]): Promi
 
 /**
  * The tools a rule can name, grouped by source (UI-SPEC Surface 4): one group per org MCP server, one per per-member
- * connector, one "Plugins" group for approved plugin tools and the fixed "Web requests" group. Every tool passes
+ * connector, one "Plugins" group for approved plugin tools and the fixed Web requests and configured Mini apps groups. Every tool passes
  * `isApprovableTool`, so web tools and the other `ocw_` built-ins never appear.
  */
 export async function approvableCatalog(
   tx: Tx,
   sources: readonly CatalogSourceLike[],
+  miniAppsAvailable = false,
 ): Promise<ApprovableGroup[]> {
   const mcpIds = sources.filter((s) => s.sourceKind === "mcp").map((s) => s.sourceId);
   const safe = mcpIds.length
@@ -279,6 +311,15 @@ export async function approvableCatalog(
     source: { kind: "http", id: null, name: HTTP_LABEL, safeName: null },
     tools: [{ name: HTTP_TOOL, sideEffecting: true }],
   });
+  fixed.push({
+    source: { kind: "delegation", id: null, name: "Delegated bot changes", safeName: null },
+    tools: [{ name: DELEGATE_TOOL, sideEffecting: true }],
+  });
+  if (miniAppsAvailable)
+    fixed.push({
+      source: { kind: "mini_app", id: null, name: "Mini apps", safeName: null },
+      tools: [{ name: BUILTIN_TOOLS.appChange, sideEffecting: true }],
+    });
   return [...groups.slice(0, GROUPS_MAX - fixed.length), ...fixed];
 }
 
@@ -286,6 +327,7 @@ export async function approvableCatalog(
 
 /** Metadata of every `tool_approval_policy.*` audit row: ids, pattern, mode and approvers, never anything else. */
 export function policyAudit(r: {
+  reusableScopes?: readonly ReusableScope[];
   id: string;
   scopeUnitId: string | null;
   toolPattern: string;
@@ -295,6 +337,7 @@ export function policyAudit(r: {
 }) {
   return {
     policyId: r.id,
+    ...(r.reusableScopes?.length ? { reusableScopes: r.reusableScopes } : {}),
     scopeUnitId: r.scopeUnitId,
     toolPattern: r.toolPattern,
     mode: r.mode,
@@ -304,6 +347,9 @@ export function policyAudit(r: {
 }
 
 export interface PolicyInput {
+  quorum?: QuorumPolicy;
+  reusableScopes?: readonly ReusableScope[];
+  scopeUserId?: string;
   scopeUnitId: string | null;
   toolPattern: string;
   mode: ToolApprovalMode;
@@ -318,26 +364,40 @@ export async function insertPolicy(
   actorUserId: string,
   input: PolicyInput,
 ): Promise<StoredPolicy> {
+  await lockPolicyWrite(tx);
   const [row] = await tx
     .insert(toolApprovalPolicies)
     .values({
       organizationId: tenantOf(tx).organizationId,
       scopeUnitId: input.scopeUnitId,
+      scopeUserId: input.scopeUserId,
       toolPattern: input.toolPattern,
       mode: input.mode,
+      quorum: input.quorum ?? null,
       approverKind: input.approverKind,
       approverUserIds: [...input.approverUserIds],
+      reusableScopes: [...(input.reusableScopes ?? [])],
       createdBy: actorUserId,
       updatedBy: actorUserId,
     })
     .returning({ id: toolApprovalPolicies.id });
   if (!row) throw new Error("policy insert returned nothing");
-  await audit.record(tx, {
-    action: "tool_approval_policy.created",
-    resourceType: "tool_approval_policy",
-    resourceId: row.id,
-    metadata: policyAudit({ id: row.id, ...input }),
-  });
+  await audit.record(
+    tx,
+    input.scopeUserId
+      ? {
+          action: "tool_approval.personal_rule_set",
+          resourceType: "tool_approval_policy",
+          resourceId: row.id,
+          metadata: { policyId: row.id, userId: input.scopeUserId },
+        }
+      : {
+          action: "tool_approval_policy.created",
+          resourceType: "tool_approval_policy",
+          resourceId: row.id,
+          metadata: policyAudit({ id: row.id, ...input }),
+        },
+  );
   const stored = await findPolicy(tx, row.id);
   if (!stored) throw new Error("policy vanished after insert");
   return stored;
@@ -363,7 +423,7 @@ export async function approvalFactsFor(tx: Tx, s: ApprovalSubject): Promise<Appr
     .where(eq(agents.id, s.agentId))
     .limit(1);
   const human = await loadPrincipalFacts(tx, { kind: "user", userId: s.userId });
-  return { agentUnitPath: agent?.path ?? null, humanUnitPaths: human.memberUnitPaths };
+  return { humanUserId: s.userId, agentUnitPath: agent?.path ?? null, humanUnitPaths: human.memberUnitPaths };
 }
 
 /**
@@ -378,20 +438,64 @@ export async function approvalModesFor(
   const out = new Map<string, "always" | "when_tainted">();
   const approvable = tools.filter(isApprovableTool);
   if (approvable.length === 0) return out;
-  const rows = await loadToolApprovalPolicies(tx);
-  if (rows.length === 0) return out;
+  const rows = await loadToolApprovalPolicies(tx, s.userId);
+  const personal = await personalRulesFor(tx, s, approvable);
   const facts = await approvalFactsFor(tx, s);
   for (const tool of approvable) {
     const r = resolveToolApproval(rows, facts, tool);
-    if (r && r.mode !== "never") out.set(tool, r.mode);
+    if (personalGate(personal.get(tool))) out.set(tool, "always");
+    else if (r && r.mode !== "never") out.set(tool, r.mode);
+  }
+  if (approvable.some((name) => name.endsWith("__read_record"))) {
+    const enrolled = await tx
+      .select({ name: mcpServerTools.openclawName })
+      .from(adaptiveRules)
+      .innerJoin(mcpServerTools, eq(mcpServerTools.serverId, adaptiveRules.installationId))
+      .where(
+        and(
+          eq(adaptiveRules.agentId, s.agentId),
+          eq(adaptiveRules.requesterId, s.userId),
+          isNotNull(adaptiveRules.enrolledAt),
+          isNull(adaptiveRules.endedAt),
+          eq(mcpServerTools.name, "read_record"),
+          inArray(mcpServerTools.openclawName, approvable),
+        ),
+      );
+    // Keep asking during a hold, and keep sending arguments while a rule is active.
+    for (const row of enrolled) out.set(row.name, "always");
   }
   return out;
+}
+
+/** The cell needs the arguments of every guarded operation, even when eligible repeats are
+ * allowed. The sheet describes what the human will actually be asked, separately from that flag. */
+export async function connectorApprovalSettings(tx: Tx, s: ApprovalSubject, tools: readonly string[]) {
+  const personal = await personalRulesFor(tx, s, tools);
+  const rows = await loadToolApprovalPolicies(tx, s.userId);
+  const facts = await approvalFactsFor(tx, s);
+  const always: string[] = [];
+  const afterOutside: string[] = [];
+  const deciders = new Map<string, "asker" | "admin">();
+  const preferences = tools.flatMap((tool) => {
+    const rule = isApprovableTool(tool) ? resolveToolApproval(rows, facts, tool) : null;
+    const own = personal.get(tool);
+    const setting = connectorSetting(tool, own, rule?.mode === "always");
+    const personalAsk = personalGate(own) && !(own?.preference === "allow" && setting?.mayAllow);
+    if (rule?.mode === "always" || personalAsk) always.push(tool);
+    else if (rule?.mode === "when_tainted") afterOutside.push(tool);
+    if (rule && rule.mode !== "never" && (rule.mode === "always" || !personalAsk)) {
+      deciders.set(tool, rule.approverKind === "requester" ? "asker" : "admin");
+    } else if (personalAsk) deciders.set(tool, "asker");
+    return setting ? [setting] : [];
+  });
+  const first = always[0] ?? afterOutside[0];
+  return { preferences, always, afterOutside, approver: first ? (deciders.get(first) ?? null) : null };
 }
 
 /** The effective rule for one call (the gate's call-time re-decision, 07.5-07), or null. */
 export async function resolveFor(tx: Tx, s: ApprovalSubject, tool: string): Promise<ResolvedApproval | null> {
   if (!isApprovableTool(tool)) return null;
-  const rows = await loadToolApprovalPolicies(tx);
+  const rows = await loadToolApprovalPolicies(tx, s.userId);
   if (rows.length === 0) return null;
   return resolveToolApproval(rows, await approvalFactsFor(tx, s), tool);
 }
@@ -457,7 +561,14 @@ export async function guarded<T>(fn: () => Promise<T>): Promise<T> {
     if (err instanceof HttpError) throw err;
     const pg = pgError(err);
     if (!pg && !(err instanceof Error && err.name === "DrizzleQueryError")) throw err;
-    if (pg?.code === "23505" && pg.constraint === "tool_approval_policies_scope_pattern_uq") {
+    if (
+      pg?.code === "23505" &&
+      [
+        "tool_approval_policies_shared_pattern_uq",
+        "tool_approval_policies_personal_pattern_uq",
+        "tool_approval_policies_scope_pattern_uq",
+      ].includes(pg.constraint ?? "")
+    ) {
       throw conflict("A rule for this tool already exists in this scope", "policy_exists");
     }
     if (pg?.code === "23503" && pg.constraint === "tool_approval_policies_unit_fk") {
@@ -479,12 +590,15 @@ export async function updatePolicy(
   actorUserId: string,
   current: StoredPolicy,
   expectedVersion: number,
-  next: Pick<PolicyInput, "mode" | "approverKind" | "approverUserIds">,
+  next: Pick<PolicyInput, "quorum" | "mode" | "approverKind" | "approverUserIds" | "reusableScopes">,
 ): Promise<StoredPolicy | null> {
+  await lockPolicyWrite(tx);
   const [row] = await tx
     .update(toolApprovalPolicies)
     .set({
       mode: next.mode,
+      quorum: next.quorum ?? null,
+      reusableScopes: [...(next.reusableScopes ?? [])],
       approverKind: next.approverKind,
       approverUserIds: [...next.approverUserIds],
       version: sql`${toolApprovalPolicies.version} + 1`,
@@ -494,12 +608,22 @@ export async function updatePolicy(
     .where(and(eq(toolApprovalPolicies.id, current.id), eq(toolApprovalPolicies.version, expectedVersion)))
     .returning({ id: toolApprovalPolicies.id });
   if (!row) return null;
-  await audit.record(tx, {
-    action: "tool_approval_policy.updated",
-    resourceType: "tool_approval_policy",
-    resourceId: current.id,
-    metadata: policyAudit({ ...current, ...next }),
-  });
+  await audit.record(
+    tx,
+    current.scopeUserId
+      ? {
+          action: "tool_approval.personal_rule_set",
+          resourceType: "tool_approval_policy",
+          resourceId: row.id,
+          metadata: { policyId: row.id, userId: current.scopeUserId },
+        }
+      : {
+          action: "tool_approval_policy.updated",
+          resourceType: "tool_approval_policy",
+          resourceId: current.id,
+          metadata: policyAudit({ ...current, ...next }),
+        },
+  );
   return findPolicy(tx, current.id);
 }
 
@@ -510,17 +634,28 @@ export async function deletePolicy(
   current: StoredPolicy,
   expectedVersion: number,
 ): Promise<boolean> {
+  await lockPolicyWrite(tx);
   const [row] = await tx
     .delete(toolApprovalPolicies)
     .where(and(eq(toolApprovalPolicies.id, current.id), eq(toolApprovalPolicies.version, expectedVersion)))
     .returning({ id: toolApprovalPolicies.id });
   if (!row) return false;
-  await audit.record(tx, {
-    action: "tool_approval_policy.deleted",
-    resourceType: "tool_approval_policy",
-    resourceId: current.id,
-    metadata: policyAudit(current),
-  });
+  await audit.record(
+    tx,
+    current.scopeUserId
+      ? {
+          action: "tool_approval.personal_rule_set",
+          resourceType: "tool_approval_policy",
+          resourceId: row.id,
+          metadata: { policyId: row.id, userId: current.scopeUserId },
+        }
+      : {
+          action: "tool_approval_policy.deleted",
+          resourceType: "tool_approval_policy",
+          resourceId: current.id,
+          metadata: policyAudit(current),
+        },
+  );
   return true;
 }
 
@@ -611,4 +746,10 @@ export async function policyHistory(
   });
   const last = page.at(-1);
   return { items, nextCursor: rows.length > page.length && last ? encodeCursor(last.id) : null };
+}
+
+async function lockPolicyWrite(tx: Tx) {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${`tool-policy:${tenantOf(tx).organizationId}`},0))`,
+  );
 }

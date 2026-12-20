@@ -16,7 +16,7 @@ import {
 } from "../support/layout";
 import { asSuperuser } from "../support/superuser";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
-import { shareDevice } from "../support/work-zone-projects";
+import { authorizeProjectLaunch, shareDevice } from "../support/work-zone-projects";
 import { ADMIN } from "./env";
 
 /**
@@ -87,6 +87,8 @@ async function startSession(api: APIRequestContext, projectId: string, title: st
     projectId,
     runtime: "claude-code",
     permissionMode: "plan",
+    // The sidebar keeps several live sessions open on the same repository.
+    worktree: true,
     title,
   });
   sessionIds.push(s.id);
@@ -206,6 +208,7 @@ test.beforeAll(async () => {
   await startSession(pia, piaScratch.projectId, T.scratch);
   await shareDevice(pia, piaLinked.deviceId, adminId);
   await link(U.vault, piaLinked.projectId);
+  await authorizeProjectLaunch(pia, piaLinked, "claude-code", "plan");
   T.onDevice = `Rotate the signing keys ${run}`;
   S.onDevice = await startSession(admin, piaLinked.projectId, T.onDevice);
 });

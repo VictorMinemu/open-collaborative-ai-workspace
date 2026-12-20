@@ -13,7 +13,7 @@ import PostalMime from "postal-mime";
  *   `Precedence: bulk | junk | list`.
  */
 
-export type MailSkipReason = "auto_submitted" | "bulk" | "self" | "own_header";
+export type MailSkipReason = "private_signin" | "auto_submitted" | "bulk" | "self" | "own_header";
 
 export interface ParsedMail {
   messageId: string | null;
@@ -201,7 +201,25 @@ export function htmlToText(html: string): string {
 // ---------------------------------------------------------------- parse
 
 /** Parses one mail source (already capped by the fetch at 256 KiB). Never throws on malformed MIME. */
+/** The fixture service has a reserved sender and header family. A stale,
+ * malformed, forwarded or repeated event is still private, even if the
+ * recipient revoked access or its short-lived receipt has been retired. */
+export function privateMailEnvelope(source: Buffer) {
+  return /(?:^|[\r\n])(?:x-ocw-(?:signin|delivery|issued|proof)\s*:|(?:resent-)?from\s*:[^\r\n]*service@signin\.ocw\.test\b)/i.test(
+    source.toString("latin1"),
+  );
+}
 export async function parseMail(source: Buffer, ctx: { mailboxAddress: string }): Promise<ParsedMail> {
+  if (privateMailEnvelope(source))
+    return {
+      messageId: null,
+      subject: "",
+      from: null,
+      fromAddress: null,
+      text: "",
+      threadKey: null,
+      skipReason: "private_signin",
+    };
   let email: Awaited<ReturnType<typeof PostalMime.parse>>;
   try {
     email = await PostalMime.parse(source, { maxNestingDepth: 32, maxPartCount: 200 });

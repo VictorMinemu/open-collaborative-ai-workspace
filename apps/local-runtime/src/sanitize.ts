@@ -25,7 +25,7 @@ function stripTrailingSlash(p: string): string {
 export function contain(text: string, roots: readonly string[], home: string = homedir()): string {
   if (!text) return text;
   let out = text;
-  const sorted = [...new Set(roots.filter((r) => r && r.startsWith("/")).map(stripTrailingSlash))].sort(
+  const sorted = [...new Set(roots.filter((r) => r?.startsWith("/")).map(stripTrailingSlash))].sort(
     (a, b) => b.length - a.length,
   );
   for (const root of sorted) {
@@ -54,7 +54,10 @@ export function sanitizeString(text: string, roots: readonly string[], home?: st
 export function sanitizeValue<T>(value: T, roots: readonly string[], home?: string): T {
   const walk = (v: unknown, depth: number): unknown => {
     if (typeof v === "string") return sanitizeString(v, roots, home);
-    if (depth > 32 || v === null || typeof v !== "object") return v;
+    if (v === null || typeof v !== "object") return v;
+    // Never return an unvisited object. A deeply nested raw event could
+    // otherwise carry unsanitised strings out of the runtime verbatim.
+    if (depth > 32) return null;
     if (Array.isArray(v)) return v.map((x) => walk(x, depth + 1));
     const out: Record<string, unknown> = {};
     for (const [k, x] of Object.entries(v as Record<string, unknown>)) out[k] = walk(x, depth + 1);
@@ -135,4 +138,10 @@ export function truncateBytes(text: string, maxBytes: number): { text: string; t
   if (buf.byteLength <= maxBytes) return { text, truncated: false };
   const kept = buf.subarray(0, maxBytes).toString("utf8").replace(/�$/, "");
   return { text: `${kept}\n…[truncated ${buf.byteLength - maxBytes} bytes]`, truncated: true };
+}
+
+/** Private workspace calls are rejected as a whole if containment or redaction
+ * would change a field. Never silently alter an approved operation. */
+export function unchangedBySanitizer(value: unknown, roots: readonly string[]): boolean {
+  return JSON.stringify(value) === JSON.stringify(sanitizeValue(value, roots));
 }

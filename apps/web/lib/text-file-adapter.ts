@@ -2,6 +2,8 @@ import {
   MEMORY_LIMITS,
   type MemoryFile,
   MemoryFile as MemoryFileSchema,
+  memoryRootUsage,
+  memorySplitPreview,
   PROFILE_FILE_NAME,
   type ProfileSaveRequest,
   ProfileSaveResponse,
@@ -59,6 +61,7 @@ export interface TextWriteResult<V = unknown> {
   version: TextVersion;
   /** The root's own record of the saved file (memory: the `MemoryFile`). */
   value?: V;
+  continuation?: { scopeId: string; path: string };
 }
 
 export interface TextWriteInput {
@@ -119,6 +122,8 @@ export interface TextEditorWords {
   warnBody: string;
   saveAnyway: string;
   size: (bytes: number) => string;
+  sizeLabel?: string;
+  sizeNotice?: (bytes: number) => string;
   /** The size turns red near the root's limit. */
   nearFull: (bytes: number) => boolean;
   saveFailed: (name: string) => string;
@@ -184,6 +189,7 @@ export interface DraftView {
   draft: TextDraft | null;
   pending: DraftPending | null;
   update: (content: string) => void;
+  setPreview: (key: string, open: boolean) => void;
   clear: () => void;
   guard: (leave: () => void, stay?: () => void) => void;
   answer: (discard: boolean) => void;
@@ -206,10 +212,11 @@ export interface TextFileAdapter<V = unknown> {
   testIds?: Partial<TextEditorTestIds>;
   /** "markdown" (default): sans, no line numbers; "plain": mono with line numbers. */
   language?: TextLanguage;
-  /** Only memory: its own store, guarded by its shell. Without it the engine uses `useFileDraft` and asks itself. */
+  /** The Memory page supplies a store guarded by its shell. Files uses the editor's own question. */
   drafts?: TextDraftPort;
   /** Masked samples in the secret strip: honoured only on `refuse` roots (memory); `warn` roots show lines only. */
   showSamples?: boolean;
+  splitPreview?: (text: string) => ReturnType<typeof memorySplitPreview>;
 }
 
 export const wordsOf = (adapter: Pick<TextFileAdapter, "words">): TextEditorWords => ({
@@ -305,6 +312,25 @@ export async function saveDraft<V>(
 
 // ---------------------------------------------------------------- memory (07.25-08, D-08, D-26)
 
+export function memoryMeter(bytes: number) {
+  const capacity = MEMORY_LIMITS.turnFileBytes;
+  const fmt = (n: number) => n.toLocaleString("en-US");
+  return `${fmt(bytes)} of ${fmt(capacity)} bytes · ${fmt(Math.max(0, capacity - bytes))} left`;
+}
+
+export function memoryNotice(bytes: number) {
+  switch (memoryRootUsage("MEMORY.md", bytes)?.status) {
+    case "near":
+      return "Main memory is nearly full.";
+    case "full":
+      return "Main memory is full.";
+    case "overflow":
+      return "The rest will move to Topics when you save.";
+    default:
+      return "";
+  }
+}
+
 /** Memory's own sentences on the shared editor (UI-SPEC R8, R9): exactly what its editor said before 07.25. */
 const MEMORY_WORDS: Partial<TextEditorWords> = {
   editorLabel: (path) => `Markdown source of ${path}`,
@@ -379,10 +405,12 @@ function memoryDrafts(file: Pick<MemoryFile, "id" | "scopeId" | "path">): TextDr
  * after a write keeps running; `read()` fetches the current file for the conflict diff and caches it.
  */
 export function memoryAdapter({
+  host = "memory",
   file,
   update,
   queryClient,
 }: {
+  host?: "memory" | "files";
   file: Pick<MemoryFile, "id" | "scopeId" | "path">;
   update: (v: { fileId: string; content: string; expectedVersion: number }) => Promise<MemoryFile>;
   queryClient: QueryClient;
@@ -392,8 +420,17 @@ export function memoryAdapter({
     secrets: "refuse",
     language: "markdown",
     showSamples: true,
-    drafts: memoryDrafts(file),
-    words: MEMORY_WORDS,
+    ...(host === "memory" ? { drafts: memoryDrafts(file) } : {}),
+    splitPreview: memoryRootUsage(file.path, 0) ? (text) => memorySplitPreview(file.path, text) : undefined,
+    words: memoryRootUsage(file.path, 0)
+      ? {
+          ...MEMORY_WORDS,
+          sizeLabel: "Main memory usage",
+          size: memoryMeter,
+          nearFull: (bytes) => memoryRootUsage(file.path, bytes)?.status !== "normal",
+          sizeNotice: memoryNotice,
+        }
+      : MEMORY_WORDS,
     testIds: MEMORY_TEST_IDS,
     async read() {
       try {
@@ -409,7 +446,16 @@ export function memoryAdapter({
     async write({ text, baseVersion }) {
       try {
         const saved = await update({ fileId: file.id, content: text, expectedVersion: Number(baseVersion) });
-        return { text: saved.content, version: saved.version, value: saved };
+        const topic =
+          saved.content !== text && memorySplitPreview(file.path, text)
+            ? saved.references?.find((ref) => ref.kind === "continuation")
+            : undefined;
+        return {
+          text: saved.content,
+          version: saved.version,
+          value: saved,
+          ...(topic ? { continuation: { scopeId: saved.scopeId, path: topic.path } } : {}),
+        };
       } catch (err) {
         throw memorySaveError(err);
       }
@@ -674,6 +720,7 @@ export function profileCardAdapter({
   cardBaseVersion,
   agentName,
   queryClient,
+  styleOnly = false,
 }: {
   approvalId: string;
   /** The owner's personal scope with the agent; null when it is not known yet (nothing saved there). */
@@ -682,6 +729,8 @@ export function profileCardAdapter({
   cardText: string;
   /** The `PROFILE.md` version the card was written on (`view.baseVersion`; null = none yet). */
   cardBaseVersion: number | null;
+  /** A review covers one section on a specific base. It can never replace the full file. */
+  styleOnly?: boolean;
   agentName: string;
   queryClient: QueryClient;
 }): TextFileAdapter<ProfileSaveResponse> {
@@ -723,6 +772,19 @@ export function profileCardAdapter({
         );
         return { text, version: saved.version, value: saved };
       } catch (err) {
+        if (styleOnly && isApiError(err)) {
+          if (err.status === 404 || (err.status === 409 && err.code === "memory_version_conflict")) {
+            throw new TextSaveError({
+              kind: "invalid",
+              message: "This suggestion is unavailable. Keep your edits and check for a new review.",
+            });
+          }
+          if (err.code === "invalid_review")
+            throw new TextSaveError({
+              kind: "invalid",
+              message: "Keep the How to talk to you heading and edit only the text below it.",
+            });
+        }
         throw profileSaveError(err);
       }
     },

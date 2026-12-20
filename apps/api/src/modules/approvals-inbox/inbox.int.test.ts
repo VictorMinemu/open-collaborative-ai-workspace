@@ -382,7 +382,9 @@ describe("tracer: Sam sees exactly the requests he decides (Task 1, D-01, D-02)"
       "GET /api/v1/approvals",
       "GET /api/v1/approvals/:id",
       "POST /api/v1/approvals/:id/decision",
+      "POST /api/v1/approvals/:id/feedback",
     ]);
+    expect(f.stack.built.authz.routes.get("POST /api/v1/approvals/:id/feedback")).toBe("user");
   });
 
   it("another organization's requests never appear, even of a kind anyone may decide", async () => {

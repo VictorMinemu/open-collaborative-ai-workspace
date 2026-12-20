@@ -1,9 +1,18 @@
 "use client";
 
 import type { WorkSession } from "@ocw/contracts";
-import { Archive, CircleCheckBig, type LucideIcon, PencilLine, Undo2, UserRoundCheck } from "lucide-react";
+import {
+  Archive,
+  CircleCheckBig,
+  type LucideIcon,
+  MessageCircleQuestionMark,
+  PencilLine,
+  Undo2,
+  UserRoundCheck,
+} from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { toast } from "sonner";
+import { useAskMyAgent } from "@/components/chat/ask-my-agent";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { errorMessage } from "@/lib/api";
 import { useSettleSession } from "@/lib/workzone-queries";
@@ -13,6 +22,7 @@ import { ArchiveSessionDialog } from "./archive-dialog";
 import { menuEntries, SETTLE_COPY, type SessionAction, type SessionMenu } from "./model";
 
 const ICON: Record<SessionAction, LucideIcon> = {
+  ask: MessageCircleQuestionMark,
   rename: PencilLine,
   assign: UserRoundCheck,
   settle: CircleCheckBig,
@@ -65,9 +75,11 @@ export function SessionMenuItems({
  * list of rows runs no assign preview it never needs.
  */
 export function useSessionActions(
-  session: Pick<WorkSession, "id" | "title" | "createdByName">,
+  session: Pick<WorkSession, "id" | "title" | "createdByName"> &
+    Partial<Pick<WorkSession, "createdBy" | "projectId">>,
   opts: { onArchived?: () => void; onRenamed?: (session: WorkSession) => void } = {},
 ): { onSelect: (action: SessionAction) => void; dialogs: ReactNode } {
+  const ask = useAskMyAgent();
   const settle = useSettleSession(session.id);
   const [dialog, setDialog] = useState<"assign" | "rename" | "archive" | null>(null);
   const [used, setUsed] = useState<{ assign: boolean; rename: boolean; archive: boolean }>({
@@ -78,6 +90,9 @@ export function useSessionActions(
 
   const onSelect = (action: SessionAction) => {
     switch (action) {
+      case "ask":
+        ask?.({ ref: { kind: "work_session", sessionId: session.id }, label: session.title });
+        return;
       case "rename":
       case "assign":
       case "archive":

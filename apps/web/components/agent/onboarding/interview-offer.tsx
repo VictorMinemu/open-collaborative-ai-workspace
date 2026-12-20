@@ -10,7 +10,7 @@ import { browserLocale, useOnboardingAction, useOnboardingPending } from "@/lib/
 /** The interview strips' shared words and classes (UI-SPEC § 1.2, § 1.3, § 9). */
 export const OFFLINE_TEXT = "You're offline. Try again when you're back online.";
 export const STRIP_FRAME =
-  "flex min-h-9 items-center gap-2 rounded-lg border bg-muted/40 px-3 py-1.5 text-[13px] max-lg:min-h-11";
+  "flex min-h-9 min-w-0 flex-wrap items-center gap-2 rounded-lg border bg-muted/40 px-3 py-1.5 text-[13px] max-lg:min-h-11";
 /** `Button size="xs"` of the UI-SPEC: the app's Button has no xs size, so sm at the xs height (44 px below 1024). */
 export const STRIP_BUTTON = "h-7 px-2.5 text-xs max-lg:h-11";
 
@@ -62,7 +62,7 @@ export function InterviewOffer({ agentId, onSettled }: { agentId: string; onSett
           A few questions, then a profile only you see.
         </span>
       </p>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex max-w-full flex-wrap items-center gap-1">
         <Button
           size="sm"
           className={STRIP_BUTTON}

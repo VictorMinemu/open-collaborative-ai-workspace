@@ -72,7 +72,7 @@ export function registerAnthropicProxyRoutes(app: App, core: Core, deps: ProxyAu
           proxyRefusal("anthropic", 400, "invalid_request_error", "The request body must be JSON."),
         );
       }
-      const usage = generation ? proxyUsageSink(core, caller, "anthropic") : undefined;
+      const usage = generation ? proxyUsageSink(deps, caller, "anthropic") : undefined;
       return forwardUpstream({
         egress,
         provider: "anthropic",

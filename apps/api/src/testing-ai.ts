@@ -148,6 +148,7 @@ export async function subscribeTopic(
   baseUrl: string,
   client: TestClient,
   topic: string,
+  afterSeq?: number,
 ): Promise<ConvSubscription> {
   const token = await client.token();
   const socket = new WebSocket(
@@ -161,7 +162,7 @@ export async function subscribeTopic(
     socket.once("open", resolve);
     socket.once("error", reject);
   });
-  socket.send(JSON.stringify({ op: "sub", topic }));
+  socket.send(JSON.stringify({ op: "sub", topic, afterSeq }));
   const waitFor = async (pred: () => boolean, timeoutMs = 10_000) => {
     const until = Date.now() + timeoutMs;
     while (!pred()) {
@@ -196,11 +197,12 @@ export async function subscribeTopic(
 export async function startSecondInstance(
   stack: TestStack,
   env: Partial<TestStack["env"]> = {},
+  logStream?: { write(message: string): void },
 ): Promise<{ built: BuiltApp; baseUrl: string; stop(): Promise<void> }> {
   const built = await buildApp(
     { ...stack.env, ...env },
     {
-      logger: false,
+      ...(logStream ? { logger: true, logStream } : { logger: false }),
       secretStore: createEnvFileSecretStore({ ...process.env }),
     },
   );

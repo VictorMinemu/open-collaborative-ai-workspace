@@ -535,6 +535,9 @@ describe("capabilities in the cell (D-08 layer 1, D-09)", () => {
         "ocw_board_card",
         "ocw_work_zone_projects",
         "ocw_start_work_zone",
+        "ocw_work_project_targets",
+        "ocw_work_project_create",
+        "ocw_work_project_update",
         "ocw_automation_propose",
         "ocw_record_update",
         "ocw_consult_agent",
@@ -548,18 +551,32 @@ describe("capabilities in the cell (D-08 layer 1, D-09)", () => {
         "ocw_conversation_open",
         "ocw_chat_open",
         "ocw_ask",
+        "ocw_react",
         "ocw_notice",
         "ocw_file_send",
+        "ocw_context_read",
         "ocw_profile_propose",
         "ocw_skill_read",
         "ocw_connector_find",
         "ocw_skill_draft",
+        "ocw_delegate_bot",
+        "ocw_app_draft",
+        "ocw_app_query",
+        "ocw_app_change",
         "ocw_reminder_create",
         "ocw_reminder_list",
         "ocw_reminder_cancel",
         "ocw_task_start",
         "ocw_task_continue",
         "ocw_task_finish",
+        "ocw_local_folder",
+        "ocw_mission_propose",
+        "ocw_mission_progress",
+        "ocw_subagent_launch",
+        "ocw_subagent_list",
+        "ocw_subagent_send",
+        "ocw_subagent_stop",
+        "ocw_subagent_result",
         "ocw_search",
         "ocw_recall",
         "ocw_memory_search",
@@ -713,11 +730,12 @@ describe("capabilities in the cell (D-08 layer 1, D-09)", () => {
     expect(plan.webSearchProvider).toBeNull();
     expect(plan.changed).toBe(false);
     const draft: MutableConfig = {
+      agents: { defaults: { reasoningDefault: "on" } },
       tools: { profile: "minimal", web: { search: { enabled: false } } },
     };
     const original = structuredClone(draft);
     applyPlanToDraft(draft, { ...plan, webSearchProvider: "searxng" });
-    expect(draft).toEqual(original);
+    expect(draft).toEqual({ ...original, agents: { defaults: { reasoningDefault: "on" } } });
 
     // Already set → nothing to do; provider plugin not loaded in this cell → keep the current one.
     expect(
@@ -905,6 +923,28 @@ describe("dangerous-tool parity (contracts ↔ render-config ↔ reconciler)", (
     expect(sorted(render.DANGEROUS_TOOLS)).toEqual(sorted(contracts.DANGEROUS_TOOL_NAMES));
     expect(sorted(DANGEROUS_TOOLS)).toEqual(sorted(contracts.DANGEROUS_TOOL_NAMES));
     const builtins = Object.values(contracts.BUILTIN_TOOLS);
+    expect(allowedAgentTools(builtins)).toEqual(builtins);
+    const probes = [
+      "runShell",
+      "local__execute",
+      "files.write",
+      "browser_control",
+      "gateway_manage",
+      "sessions_send",
+      "agents_list",
+      "ocw_subagent_send",
+      "ocw_browser_open",
+      "ocw_file_send",
+      "ocw_sandbox_exec",
+      "config_set",
+      "echo",
+      "write_note",
+      "web_search",
+      "ocw_memory_search",
+      "ocw_search",
+      "ocw_react",
+    ];
+    expect(allowedAgentTools(probes)).toEqual(probes.filter((n) => !contracts.isDangerousToolName(n)));
     for (const list of [render.DANGEROUS_TOOLS, [...DANGEROUS_TOOLS], [...contracts.DANGEROUS_TOOL_NAMES]]) {
       expect(list.some((t) => t.includes("*"))).toBe(false);
       for (const b of builtins) expect(list).not.toContain(b);

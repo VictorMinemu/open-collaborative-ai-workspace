@@ -1,5 +1,5 @@
 import { execFileSync, spawn as spawnChild } from "node:child_process";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createDecipheriv, createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
   existsSync,
@@ -9,6 +9,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -23,35 +24,60 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
+import { createServer as createSecureServer } from "node:https";
 import type { AddressInfo } from "node:net";
-import { tmpdir, userInfo } from "node:os";
+import { devNull, tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import { PassThrough } from "node:stream";
+import { Duplex, PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import {
   type ApprovalDecision,
   type CommandFrame,
   DEVICE_STEER_VERSION,
   type DeviceToServerFrame,
+  DiffResultFrame,
+  LocalControlCommand,
   originOf,
-  type PromptPayload,
+  PromptPayload,
   RUNTIME_COMPATIBILITY_MANIFEST,
   RUNTIME_FILE_LAND_WITHIN_HEADER,
   type RuntimeCatalog,
   type RuntimeId,
   type RuntimeInfo,
   type ServerToDeviceFrame,
+  SessionArtifactAck,
   type SessionBrowserGrant,
   type SessionEvent,
   type SessionSettingsPatch,
+  scratchLocalId,
 } from "@ocw/contracts";
+import type { LocalControlAuthority } from "@ocw/contracts/local-control-proof";
+import {
+  DeviceToServerFrame as DeviceWire,
+  PromptCommandPayload,
+  PromptReferencePayload,
+  DiffResultFrame as ProtocolDiff,
+  ServerToDeviceFrame as ServerWire,
+} from "@ocw/protocol";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { type WebSocket, WebSocketServer } from "ws";
+import { buildDaemonEnv, prepareDesktopLaunch } from "../../desktop/src/main/daemon-launch.js";
 import { CodexSlotStore } from "./accounts/codex-slots.js";
 import type { ChildFactoryOptions, ManagedChild } from "./browser/manager.js";
+import { adapterCheckout, type CheckoutBinding, reserveCheckout } from "./checkout.js";
+import { ClaudeCodeRuntime } from "./claude/claude-runtime.js";
+import { ClaudeEventMapper } from "./claude/mapper.js";
 import { type AppServerProcess, CodexRuntime } from "./codex/codex-runtime.js";
+import { CodexEventMapper } from "./codex/mapper.js";
 import { setBrowserOptIn, setFullAccessOptIn, setIsolatedServer, setRuntimeUpdatesLevel } from "./config.js";
-import { type ControlRequest, controlRequest } from "./control-socket.js";
+import { serviceControlAuthority } from "./control-secret.js";
+import {
+  authenticatedControlRequest,
+  type ControlRequest,
+  controlRequest,
+  controlSocketPath,
+} from "./control-socket.js";
 import {
   Daemon,
   type DaemonOptions,
@@ -59,6 +85,8 @@ import {
   toBrowserApiUrl,
   toRuntimeFileUrl,
 } from "./daemon.js";
+import { DesktopIdentity, encodeDesktopKey } from "./desktop-identity.js";
+import { DeviceLink } from "./device-link.js";
 import { FakeRuntime as ScriptedRuntime } from "./fake/fake-runtime.js";
 import { installedBundlePath, installInfoPath } from "./install-info.js";
 import { type Logger, silentLogger } from "./logger.js";
@@ -80,6 +108,7 @@ import {
   startDistStub,
 } from "./maintenance/self-update-harness.js";
 import type { SelfUpdateOptions } from "./maintenance/self-update-job.js";
+import type { ProtectedRelease } from "./maintenance/supervision.js";
 import { MODEL_PROXY_MIN_CLI } from "./model-proxy-cli.js";
 import type {
   AgentRuntime,
@@ -89,6 +118,10 @@ import type {
   StartSessionOptions,
   TitleRequest,
 } from "./runtime.js";
+import { runtimeReport } from "./runtime.js";
+import * as sessionFiles from "./session-files.js";
+import { testControlHost } from "./testing-control.js";
+import { signedDeviceFixture } from "./testing-signed-device.js";
 
 // Fake credential assembled at runtime so secret scanners do not flag the test.
 const LEAKY_KEY = ["sk", "ant", "api03", "abcdefghijklmnopqrstuvwxyz0123"].join("-");
@@ -289,8 +322,6 @@ class FakeRuntime implements AgentRuntime {
   }
 }
 
-type TokenAnswer = { status: number; body?: unknown };
-
 /** One request to the fake transfer route (07.17.1.1). */
 interface FileRequest {
   method: string;
@@ -305,20 +336,33 @@ function sha256Hex(b: Uint8Array | string): string {
   return createHash("sha256").update(b).digest("hex");
 }
 
-/**
- * The API as the daemon sees it: `POST /api/v1/devices/token` (device token → device JWT) and the Device
- * Link WebSocket on the same HTTP server.
- */
+/** Same-origin loopback peer with verified exchanges, socket proofs and receipts. */
 class FakeServer {
+  checkout = false;
+  sessionFiles = false;
+  sessionArtifacts = false;
+  promptFileRefs = false;
+  controlTargets = true;
+  assistantSegments = false;
+  terminalOutput = false;
+  parkId?: string;
+  signed?: Awaited<ReturnType<typeof signedDeviceFixture>>;
+  readonly deviceId = randomUUID();
+  readonly organizationId = randomUUID();
+  receiptRequests?: Array<{ sessionId: string; commandId: string; promptId: string }>;
+  cursors: Array<{ sessionId: string; localSeq: number }> = [];
+  holdResumeAck = false;
   readonly http: Server;
   readonly wss: WebSocketServer;
   readonly connections: Array<{ ws: WebSocket; req: IncomingMessage; frames: DeviceToServerFrame[] }> = [];
-  /** Headers of every token exchange request, in order. */
+  /** A request carrying a bearer to the old token route is always a failure. */
   readonly exchanges: IncomingHttpHeaders[] = [];
-  /** Every device JWT handed out, in order. */
-  readonly issued: string[] = [];
-  /** How the exchange answers; default: a fresh 10-minute JWT-shaped token. */
-  tokenAnswer: () => TokenAnswer = () => this.issue(600_000);
+  exchangeStatus?: number;
+  retries = 0;
+  get paired() {
+    if (!this.signed) throw new Error("unpaired peer");
+    return { config: this.signed.config, authority: this.signed.authority };
+  }
   private listeners: Array<() => void> = [];
 
   /** 07.17.1.1: a path prefix every HTTP route is served under (a server behind `/ocw`); others answer 404. */
@@ -332,6 +376,7 @@ class FakeServer {
   /** Extra headers of a `GET`'s answer (review WR-01: the landing deadline). */
   fileHeaders: Record<string, string> = {};
   /** Called with each transfer request before it is answered (a test may await something). */
+  onArtifactRequest?: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
   onFileRequest: ((r: FileRequest) => Promise<void> | void) | null = null;
 
   constructor() {
@@ -342,25 +387,69 @@ class FakeServer {
           ? url.slice(this.prefix.length)
           : ""
         : url;
+      if (this.onArtifactRequest && path.startsWith("/api/v1/runtime/artifacts/")) {
+        void this.onArtifactRequest(req, res);
+        return;
+      }
       if (path.startsWith("/api/v1/runtime/files/") && (req.method === "GET" || req.method === "PUT")) {
         void this.serveFile(req, res, url);
         return;
       }
-      if (req.method !== "POST" || path !== "/api/v1/devices/token") {
-        res.writeHead(404).end();
+      if (path === "/api/v1/devices/token" && req.headers.authorization) {
+        this.exchanges.push(req.headers);
+        res.writeHead(401).end();
         return;
       }
-      this.exchanges.push(req.headers);
-      const answer = this.tokenAnswer();
-      res.writeHead(answer.status, { "content-type": "application/json" });
-      res.end(answer.body === undefined ? "" : JSON.stringify(answer.body));
+      if (this.signed && path.startsWith("/api/v1/devices/")) {
+        if (this.exchangeStatus) {
+          this.retries++;
+          req.resume();
+          res.writeHead(this.exchangeStatus).end();
+          return;
+        }
+        void this.signed.exchange(req, res, path);
+        return;
+      }
+      res.writeHead(404).end();
     });
     this.wss = new WebSocketServer({ server: this.http });
     this.wss.on("connection", (ws, req) => {
       const conn = { ws, req, frames: [] as DeviceToServerFrame[] };
       this.connections.push(conn);
+      const admitted = this.signed?.prove(ws, req);
       ws.on("message", (d) => {
-        conn.frames.push(JSON.parse(d.toString()) as DeviceToServerFrame);
+        const frame = JSON.parse(d.toString()) as DeviceToServerFrame;
+        if (admitted && !admitted(frame)) return;
+        conn.frames.push(frame);
+        if (frame.type === "hello") {
+          ws.send(
+            JSON.stringify({
+              type: "welcome",
+              deviceId: this.deviceId,
+              organizationId: this.organizationId,
+              ...(this.parkId && frame.park === 1 ? { park: { version: 1, requestId: this.parkId } } : {}),
+              ...(this.receiptRequests && frame.promptReceipts === 1 ? { promptReceipts: 1 } : {}),
+              ...(this.checkout && frame.checkout === 1 ? { checkout: 1 } : {}),
+              ...(this.sessionFiles && frame.sessionFiles === 1 ? { sessionFiles: 1 } : {}),
+              ...(this.sessionArtifacts && frame.sessionArtifacts === 1 ? { sessionArtifacts: 1 } : {}),
+              ...(this.promptFileRefs && frame.promptFileRefs === 1 ? { promptFileRefs: 1 } : {}),
+              ...(this.controlTargets && frame.controlTargets === 1 ? { controlTargets: 1 } : {}),
+              ...(this.assistantSegments && frame.assistantSegments === 1 ? { assistantSegments: 1 } : {}),
+              ...(this.terminalOutput && frame.terminalOutput === 1 ? { terminalOutput: 1 } : {}),
+              ...(this.cursors && frame.eventReceipts ? { resume: 1, eventReceipts: 1 } : {}),
+            } satisfies ServerToDeviceFrame),
+          );
+        }
+        if (frame.type === "park" && frame.requestId === this.parkId)
+          ws.send(JSON.stringify({ type: "park.ack", requestId: this.parkId }));
+        if (frame.type === "resume" && this.cursors && !this.holdResumeAck)
+          ws.send(
+            JSON.stringify({
+              type: "resume.ack",
+              cursors: this.cursors,
+              promptReceipts: this.receiptRequests,
+            }),
+          );
         for (const l of this.listeners) l();
       });
       for (const l of this.listeners) l();
@@ -409,11 +498,8 @@ class FakeServer {
   get url(): string {
     return `http://127.0.0.1:${(this.http.address() as AddressInfo).port}`;
   }
-  /** A JWT-shaped device token valid for `ttlMs`. */
-  issue(ttlMs: number): TokenAnswer {
-    const token = `eyJhbGciOiJFZERTQSJ9.device-${this.issued.length + 1}.signature`;
-    this.issued.push(token);
-    return { status: 200, body: { token, expiresAt: new Date(Date.now() + ttlMs).toISOString() } };
+  get issued() {
+    return this.signed?.issued ?? [];
   }
   get last() {
     const c = this.connections.at(-1);
@@ -446,6 +532,8 @@ class FakeServer {
     return this.waitFor(
       () =>
         this.connections
+          // After hello the peer must acknowledge the inventory before any command can be admitted.
+          .filter((c) => type !== "hello" || c.frames.some((frame) => frame.type === "projects.sync"))
           .flatMap((c) => c.frames)
           .find(
             (f): f is Extract<DeviceToServerFrame, { type: T }> =>
@@ -478,7 +566,8 @@ let project: string;
 let server: FakeServer;
 let runtime: FakeRuntime;
 let daemon: Daemon;
-const socketPath = () => join(home, "rt.sock");
+const socketPath = () => controlSocketPath(home);
+testControlHost().install();
 
 beforeEach(async () => {
   home = realpathSync(mkdtempSync(join(tmpdir(), "ocw-d-")));
@@ -488,13 +577,13 @@ beforeEach(async () => {
   writeFileSync(join(project, "README.md"), "hello\n");
   server = new FakeServer();
   await server.listen();
+  server.signed = await signedDeviceFixture(server.url, server.deviceId, server.organizationId);
   runtime = new FakeRuntime();
   daemon = await Daemon.create({
     home,
     // 07.18: a scratch default Codex home, so no slot ever links the real ~/.codex.
     env: { CODEX_HOME: join(home, "codex-default") },
-    token: "device-token-123",
-    config: { serverUrl: server.url },
+    ...server.paired,
     runtimes: [runtime],
     logger: silentLogger,
     controlSocket: socketPath(),
@@ -516,12 +605,1461 @@ async function addProject(): Promise<string> {
   return (res.result as { localId: string }).localId;
 }
 
+describe("negotiated session artifacts", () => {
+  let storage: ReturnType<typeof createSecureServer> | undefined;
+  afterEach(async () => {
+    if (!storage) return;
+    storage.closeAllConnections();
+    await new Promise<void>((resolve) => storage?.close(() => resolve()));
+    storage = undefined;
+  });
+
+  async function publication() {
+    const tlsKey = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey.export({
+      type: "pkcs8",
+      format: "pem",
+    });
+    const cert = execFileSync(
+      "openssl",
+      [
+        "req",
+        "-x509",
+        "-new",
+        "-key",
+        "/dev/stdin",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=127.0.0.1",
+        "-addext",
+        "subjectAltName=IP:127.0.0.1",
+      ],
+      { input: tlsKey, stdio: ["pipe", "pipe", "ignore"] },
+    );
+    const log = vi.fn();
+    await fileDaemon({ artifactCa: cert, logger: { debug: log, warn: log, info: log, error: log } });
+    server.checkout = server.sessionFiles = server.sessionArtifacts = true;
+    const projectLocalId = await addProject();
+    await daemon.start();
+    expect((await server.frame("hello")).sessionArtifacts).toBe(1);
+    const sessionId = randomUUID(),
+      start = randomUUID(),
+      requestId = randomUUID();
+    server.send({ id: start, kind: "session.start", sessionId, payload: { projectLocalId, checkout: 1 } });
+    expect((await fileAck(start)).ok).toBe(true);
+    runtime.emit(sessionId, { type: "session.started", runtime: "claude-code" });
+    const { event } = await server.frame(
+      "event",
+      (f) => f.sessionId === sessionId && f.event.type === "session.started",
+    );
+    if (event.type !== "session.started" || !event.checkoutGeneration) throw Error("Missing admission");
+    const { checkoutGeneration } = event;
+    server.push({
+      type: "session.files.query",
+      sessionId,
+      requestId,
+      checkoutGeneration,
+      deadline: new Date(Date.now() + 4000).toISOString(),
+      query: { kind: "search", prefix: "README" },
+    });
+    const { result } = await server.frame("session.files.result", (f) => f.requestId === requestId);
+    if (!result.ok || result.files.length !== 1 || !result.files[0]) throw Error("Missing selection");
+    const selection = result.files[0];
+    const id = randomUUID(),
+      operationId = randomUUID(),
+      attemptId = randomUUID(),
+      stagingId = randomUUID(),
+      receiptId = randomUUID();
+    const payload = {
+      transferId: id,
+      sessionId,
+      selectionIdentity: selection.identity,
+      checkoutGeneration,
+      policyRevision: 1,
+      expiresAt: selection.expiresAt,
+    };
+    const command = {
+      type: "command" as const,
+      kind: "session.artifact.publish" as const,
+      id,
+      sessionId,
+      payload,
+    };
+    const input = Buffer.from("hello\n");
+    const manifest = {
+      sizeBytes: input.byteLength,
+      sha256: sha256Hex(input),
+      policyRevision: 1,
+      contentType: "text/markdown",
+      checks: "passed",
+    };
+    const calls: string[] = [];
+    const key = randomBytes(32);
+    const peer = {
+      verified: false,
+      valid: true,
+      onPut: async (_res: ServerResponse) => {},
+      onReply: async (_route: string, value: unknown, _res: ServerResponse): Promise<unknown> => value,
+    };
+    // A distinct TLS peer receives only ciphertext, with the signed length and type.
+    storage = createSecureServer({ key: tlsKey, cert }, async (req, res) => {
+      calls.push("PUT");
+      try {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.from(chunk));
+        const body = Buffer.concat(chunks);
+        if (
+          req.method !== "PUT" ||
+          !req.url?.startsWith(`/fixture/session-artifacts/staging/${stagingId}?`) ||
+          req.headers.authorization ||
+          req.headers.cookie ||
+          req.headers["content-type"] !== "application/octet-stream" ||
+          req.headers["content-length"] !== String(input.length + 29) ||
+          body.length !== input.length + 29 ||
+          body[0] !== 1
+        )
+          throw Error("Unexpected request");
+        const decipher = createDecipheriv("aes-256-gcm", key, body.subarray(1, 13));
+        decipher.setAAD(
+          Buffer.from(
+            JSON.stringify([
+              "ocw-session-artifact",
+              1,
+              "aes-256-gcm",
+              server.organizationId,
+              sessionId,
+              id,
+              input.length,
+              manifest.sha256,
+            ]),
+          ),
+        );
+        decipher.setAuthTag(body.subarray(-16));
+        const plain = Buffer.concat([decipher.update(body.subarray(13, -16)), decipher.final()]);
+        if (!plain.equals(input)) throw Error("Unexpected input");
+        await peer.onPut(res);
+        if (!res.destroyed && !res.writableEnded) res.writeHead(200).end();
+      } catch {
+        peer.valid = false;
+        res.destroy();
+      }
+    });
+    await new Promise<void>((resolve) => storage?.listen(0, "127.0.0.1", resolve));
+    const storageOrigin = `https://127.0.0.1:${(storage.address() as AddressInfo).port}`;
+    const authority = {
+      organizationId: server.organizationId,
+      transferId: id,
+      sessionId,
+      attemptId,
+      stagingId,
+      storageOrigin,
+      bucket: "fixture",
+      expiresAt: selection.expiresAt,
+      policyRevision: 1,
+    };
+    const claim = {
+      operationId,
+      selection,
+      policy: { ...payload, mode: "encrypted_only", maxBytes: 4096 },
+      authority,
+    };
+    const receipt = { transferId: id, attemptId, receiptId };
+    const ack = { type: "ack", commandId: id, ok: true, artifactReceipt: { transferId: id, receiptId } };
+    server.onArtifactRequest = async (req, res) => {
+      try {
+        const route = req.url?.split("/").at(-1) ?? "";
+        calls.push(route);
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.from(chunk));
+        const body = JSON.parse(Buffer.concat(chunks).toString()) as unknown;
+        if (
+          req.method !== "POST" ||
+          req.url !== `/api/v1/runtime/artifacts/${id}/${route}` ||
+          req.headers.authorization !== `Bearer ${server.issued.at(-1)}` ||
+          req.headers.cookie ||
+          !isDeepStrictEqual(body, route === "claim" ? payload : { attemptId, manifest })
+        )
+          throw Error("Unexpected request");
+        let response: unknown;
+        if (route === "claim") {
+          response = peer.verified
+            ? { ...claim, state: "verified", receiptId, manifest }
+            : { ...claim, state: "claimed" };
+        } else if (route === "upload") {
+          const stamp = `${new Date().toISOString().slice(0, 19).replace(/[-:]/g, "")}Z`;
+          const url = new URL(`${storageOrigin}/fixture/session-artifacts/staging/${stagingId}`);
+          url.search = new URLSearchParams({
+            "X-Amz-Date": stamp,
+            "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
+            "X-Amz-Expires": "30",
+            "X-Amz-Credential": `fixture/${stamp.slice(0, 8)}/garage/s3/aws4_request`,
+            "X-Amz-Content-Sha256": "UNSIGNED-PAYLOAD",
+            "X-Amz-Signature": "b".repeat(64),
+            "X-Amz-SignedHeaders": "content-length;content-type;host",
+            "x-id": "PutObject",
+          }).toString();
+          response = {
+            version: 1,
+            method: "PUT",
+            transferId: id,
+            sessionId,
+            stagingId,
+            attemptId,
+            manifest,
+            url: url.href,
+            expiresAt: new Date(Date.now() + 30_000).toISOString(),
+            headers: {
+              "content-type": "application/octet-stream",
+              "content-length": String(input.length + 29),
+            },
+            key: key.toString("base64"),
+          };
+        } else if (route === "complete") {
+          peer.verified = true;
+          response = receipt;
+        } else throw Error("Unexpected route");
+        const value = await peer.onReply(route, response, res);
+        if (!res.destroyed && !res.writableEnded)
+          res
+            .writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })
+            .end(JSON.stringify(value));
+      } catch {
+        peer.valid = false;
+        res.destroy();
+      }
+    };
+    const checkPrivacy = () => {
+      const observed = JSON.stringify([server.allFrames.filter((f) => f.type === "ack"), log.mock.calls]);
+      for (const secret of [
+        project,
+        selection.path,
+        key.toString("base64"),
+        "X-Amz-",
+        storageOrigin,
+        ...server.issued,
+      ])
+        expect(observed.includes(secret)).toBe(false);
+      expect(peer.valid).toBe(true);
+    };
+    return { command, calls, ack, peer, receipt, manifest, claim, checkPrivacy };
+  }
+
+  it("publishes one selected document and acknowledges only its verified receipt", async () => {
+    const { command, calls, ack, checkPrivacy } = await publication();
+    expect(calls).toEqual([]);
+    const open = vi.spyOn(sessionFiles, "openSessionFileForRead");
+    try {
+      server.send(command);
+      expect(await fileAck(command.id)).toStrictEqual(ack);
+      expect(open).toHaveBeenCalledTimes(1);
+      expect((await open.mock.results[0]!.value).handle.fd).toBe(-1);
+    } finally {
+      open.mockRestore();
+    }
+    expect(calls).toEqual(["claim", "claim", "upload", "PUT", "complete", "claim"]);
+    expect(server.allFrames.filter((f) => f.type === "ack" && f.commandId === command.id)).toHaveLength(1);
+    expect(
+      server.allFrames.some((f) => f.type === "event" && String(f.event.type) === "artifact.created"),
+    ).toBe(false);
+    checkPrivacy();
+  });
+
+  it.each(["policy", "changed", "attempt", "receipt", "manifest", "organization"])(
+    "refuses a changed publication (%s) with only a fixed error",
+    async (reason) => {
+      const { command, calls, peer, claim, receipt, manifest, checkPrivacy } = await publication();
+      peer.onReply = async (route, value) => {
+        if (route === "claim" && reason === "organization")
+          return {
+            ...claim,
+            state: "claimed",
+            authority: { ...claim.authority, organizationId: randomUUID() },
+          };
+        if (route === "claim" && calls.length === 2 && reason === "policy")
+          return { ...claim, state: "claimed", policy: { ...claim.policy, mode: "disabled" } };
+        if (route === "upload" && reason === "changed") writeFileSync(join(project, "README.md"), "other\n");
+        if (route === "complete" && reason === "attempt") return { ...receipt, attemptId: randomUUID() };
+        if (route === "complete" && reason === "receipt") return { ...receipt, receiptId: randomUUID() };
+        if (peer.verified && route === "claim" && reason === "manifest")
+          return {
+            ...claim,
+            state: "verified",
+            receiptId: receipt.receiptId,
+            manifest: { ...manifest, sha256: "a".repeat(64) },
+          };
+        return value;
+      };
+      server.send(command);
+      const result = await fileAck(command.id);
+      expect(SessionArtifactAck.parse(result).ok).toBe(false);
+      if (reason === "organization") expect(calls).toEqual(["claim"]);
+      if (reason === "policy") expect(calls).toEqual(["claim", "claim"]);
+      if (reason === "changed") expect(calls).toEqual(["claim", "claim", "upload"]);
+      if (reason === "attempt") expect(calls).toEqual(["claim", "claim", "upload", "PUT", "complete"]);
+      if (reason === "receipt" || reason === "manifest")
+        expect(calls).toEqual(["claim", "claim", "upload", "PUT", "complete", "claim"]);
+      checkPrivacy();
+    },
+  );
+
+  function nextArtifactAck(id: string, occurrence: number) {
+    return server.waitFor(
+      () => server.allFrames.filter((f) => f.type === "ack" && f.commandId === id)[occurrence],
+    );
+  }
+
+  it("joins overlapping deliveries and rechecks a lost ACK with the current verified claim", async () => {
+    const { command, calls, ack, peer, checkPrivacy } = await publication();
+    const blocked = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    peer.onPut = async () => {
+      entered.resolve();
+      await blocked.promise;
+    };
+    server.send(command);
+    await entered.promise;
+    server.send(command);
+    // A same-socket command already queued behind the duplicate gives it a chance to join.
+    const marker = randomUUID();
+    server.send({ kind: "session.stop", id: marker, sessionId: randomUUID() });
+    await fileAck(marker);
+    blocked.resolve();
+    expect(await fileAck(command.id)).toStrictEqual(ack);
+    expect(calls).toEqual(["claim", "claim", "upload", "PUT", "complete", "claim"]);
+    server.last.ws.terminate();
+    await server.waitFor(() => server.connections[1]?.frames.find((frame) => frame.type === "projects.sync"));
+    server.send(command);
+    expect(await nextArtifactAck(command.id, 1)).toStrictEqual(ack);
+    expect(calls.filter((step) => step === "PUT" || step === "upload" || step === "complete")).toEqual([
+      "upload",
+      "PUT",
+      "complete",
+    ]);
+    expect(calls.slice(6)).toContain("claim");
+    checkPrivacy();
+  });
+
+  it("keeps a terminal refusal negative when the same command is redelivered", async () => {
+    const { command, calls, peer, checkPrivacy } = await publication();
+    peer.onReply = async () => ({ denied: true });
+    server.send(command);
+    const denied = await fileAck(command.id);
+    expect(SessionArtifactAck.parse(denied).ok).toBe(false);
+    peer.onReply = async (_route, value) => value;
+    server.send(command);
+    expect(await nextArtifactAck(command.id, 1)).toStrictEqual(denied);
+    expect(calls).toEqual(["claim"]);
+    checkPrivacy();
+  });
+
+  it.each(["operation", "attempt", "manifest", "receipt", "unknown", "lease"])(
+    "refuses to replay a cached success with a changed %s",
+    async (change) => {
+      const { command, calls, peer, claim, receipt, ack, manifest, checkPrivacy } = await publication();
+      server.send(command);
+      expect(await fileAck(command.id)).toStrictEqual(ack);
+      const changedId = randomUUID();
+      peer.onReply = async () => {
+        const verified = { ...claim, state: "verified", manifest, receiptId: receipt.receiptId };
+        switch (change) {
+          case "operation":
+            return { ...verified, operationId: changedId };
+          case "attempt":
+            return { ...verified, authority: { ...claim.authority, attemptId: changedId } };
+          case "manifest":
+            return { ...verified, manifest: { ...manifest, sha256: "a".repeat(64) } };
+          case "receipt":
+            return { ...verified, receiptId: changedId };
+          default:
+            return { state: "unknown" };
+        }
+      };
+      if (change === "lease") command.payload.checkoutGeneration = randomUUID();
+      server.send(command);
+      expect(SessionArtifactAck.parse(await nextArtifactAck(command.id, 1)).ok).toBe(false);
+      expect(calls.filter((step) => step !== "claim")).toEqual(["upload", "PUT", "complete"]);
+      checkPrivacy();
+    },
+  );
+
+  it("requires a new live claim if the socket closes during completion", async () => {
+    const { command, calls, peer, ack, checkPrivacy } = await publication();
+    peer.onReply = async (route, value, res) => {
+      if (route === "complete") {
+        const close = Promise.withResolvers<void>();
+        res.once("close", () => close.resolve());
+        server.last.ws.terminate();
+        await close.promise;
+      }
+      return value;
+    };
+    server.send(command);
+    await server.waitFor(() => server.connections[1]?.frames.find((frame) => frame.type === "projects.sync"));
+    expect(server.allFrames.some((f) => f.type === "ack" && f.commandId === command.id)).toBe(false);
+    server.send(command);
+    expect(await fileAck(command.id)).toStrictEqual(ack);
+    expect(calls.filter((step) => step !== "claim")).toEqual(["upload", "PUT", "complete"]);
+    expect(calls.at(-1)).toBe("claim");
+    checkPrivacy();
+  });
+
+  it("does not reconcile a malformed PUT response as a missing receipt", async () => {
+    const { command, calls, peer, claim, manifest, checkPrivacy } = await publication();
+    peer.onPut = async (res) => {
+      res.writeHead(200, { "transfer-encoding": "chunked" });
+      res.end("unexpected");
+    };
+    peer.onReply = async (route, value) => {
+      if (route === "claim" && calls.includes("PUT") && !peer.verified)
+        return { ...claim, state: "uploading", manifest };
+      return value;
+    };
+    server.send(command);
+    expect(SessionArtifactAck.parse(await fileAck(command.id)).ok).toBe(false);
+    expect(calls).toEqual(["claim", "claim", "upload", "PUT"]);
+    checkPrivacy();
+  });
+
+  it.each(["PUT", "complete", "unknown", "denied"])(
+    "reconciles only a verified attempt after an interrupted response (%s)",
+    async (stage) => {
+      const { command, calls, ack, peer, claim, manifest, checkPrivacy } = await publication();
+      peer.onPut = async (res) => {
+        if (stage === "PUT") res.destroy();
+        if (stage === "denied") res.writeHead(403).end();
+      };
+      peer.onReply = async (route, value, res) => {
+        if (stage === "PUT" && route === "claim" && calls.includes("PUT") && !peer.verified)
+          return { ...claim, state: "uploading", manifest };
+        if (route === "complete" && (stage === "complete" || stage === "unknown")) res.destroy();
+        if (route === "claim" && peer.verified && stage === "unknown") return { state: "unknown" };
+        return value;
+      };
+      server.send(command);
+      const reply = SessionArtifactAck.parse(await fileAck(command.id));
+      if (stage === "denied" || stage === "unknown") expect(reply.ok).toBe(false);
+      else expect(reply).toStrictEqual(ack);
+      expect(calls.filter((step) => step !== "claim")).toEqual(
+        stage === "denied" ? ["upload", "PUT"] : ["upload", "PUT", "complete"],
+      );
+      if (stage !== "denied") expect(calls.at(-1)).toBe("claim");
+      checkPrivacy();
+    },
+  );
+
+  it("aborts a stalled manifest exchange and releases its descriptor on revocation", async () => {
+    const { command, calls, peer, checkPrivacy } = await publication();
+    const pending = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<void>();
+    peer.onReply = async (route, value, res) => {
+      if (route === "upload") {
+        res.once("close", () => closed.resolve());
+        pending.resolve();
+        await closed.promise;
+      }
+      return value;
+    };
+    const open = vi.spyOn(sessionFiles, "openSessionFileForRead");
+    try {
+      server.send(command);
+      await pending.promise;
+      server.last.ws.close(4403);
+      await closed.promise;
+      await daemon.stop();
+      expect((await open.mock.results[0]!.value).handle.fd).toBe(-1);
+      expect(calls).toEqual(["claim", "claim", "upload"]);
+      expect(server.allFrames.some((f) => f.type === "ack" && f.commandId === command.id)).toBe(false);
+      checkPrivacy();
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it("never acknowledges an unnegotiated publication as a successful command", async () => {
+    await daemon.start();
+    await server.frame("hello");
+    const id = randomUUID(),
+      sessionId = randomUUID();
+    server.send({
+      id,
+      sessionId,
+      kind: "session.artifact.publish",
+      payload: {
+        transferId: id,
+        sessionId,
+        selectionIdentity: "x".repeat(43),
+        checkoutGeneration: randomUUID(),
+        policyRevision: 1,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+    });
+    expect(await fileAck(id)).toStrictEqual({ type: "ack", commandId: id, ok: false, error: "unsupported" });
+  });
+});
+
+/** Maintenance and browser isolation tests need independent writers on one device. */
+async function independentCheckout(): Promise<string> {
+  return (await daemon.registry.add(mkdtempSync(join(home, "checkout-")))).localId;
+}
+
+async function registerDiffSession(projectLocalId: string, sessionId: string) {
+  const id = randomUUID();
+  server.send({ id, kind: "session.start", sessionId, payload: { projectLocalId } });
+  expect(await server.frame("ack", (f) => f.commandId === id)).toMatchObject({ ok: true });
+}
+
+describe("verified Git projections", () => {
+  const run = (cwd: string, ...args: string[]) =>
+    execFileSync(
+      process.env.OCW_TEST_FOLDER_GIT ?? "git",
+      [
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "-c",
+        "commit.gpgsign=false",
+        ...args,
+      ],
+      {
+        cwd,
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_GLOBAL: devNull,
+          GIT_TERMINAL_PROMPT: "0",
+        },
+      },
+    ).trim();
+  async function request(sessionId: string, projectLocalId: string, allowed = true) {
+    const id = randomUUID();
+    server.send({ id, sessionId, kind: "diff.request", payload: { projectLocalId } });
+    const ack = await server.frame("ack", (f) => f.commandId === id, 8000);
+    expect(ack.ok).toBe(allowed);
+    if (!allowed) {
+      expect(ack.error).toBe("checkout_unavailable");
+      expect(server.allFrames.some((f) => f.type === "diff.result" && f.requestId === id)).toBe(false);
+      return;
+    }
+    const diff = await server.frame("diff.result", (f) => f.requestId === id);
+    expect(DiffResultFrame.parse(diff)).toEqual(diff);
+    expect(ProtocolDiff.parse(diff)).toEqual(diff);
+    return diff;
+  }
+  async function admitted(worktree: boolean, negotiated = true) {
+    const projectLocalId = await addProject(),
+      sessionId = randomUUID(),
+      id = randomUUID();
+    server.checkout = negotiated;
+    await daemon.start();
+    await server.frame("projects.sync");
+    server.send({
+      id,
+      sessionId,
+      kind: "session.start",
+      payload: { projectLocalId, worktree, ...(negotiated ? { checkout: 1 } : {}) },
+    });
+    expect(await server.frame("ack", (f) => f.commandId === id, 10000)).toMatchObject({ ok: true });
+    const stop = async () => {
+      const commandId = randomUUID();
+      server.send({ id: commandId, sessionId, kind: "session.stop" });
+      expect(await server.frame("ack", (f) => f.commandId === commandId)).toMatchObject({ ok: true });
+    };
+    return { projectLocalId, sessionId, cwd: runtime.started[0]!.cwd, stop, id };
+  }
+
+  it("binds negotiated file lookup to the live lease through start, resume and replacement", async () => {
+    run(project, "add", "README.md");
+    run(project, "commit", "-qm", "fixture");
+    server.sessionFiles = true;
+    const { sessionId, projectLocalId, cwd, stop, id } = await admitted(true);
+    const hello = await server.frame("hello");
+    expect(hello).toMatchObject({ sessionFiles: 1, checkout: 1, promptFiles: 1 });
+    expect(hello.promptFileRefs).toBe(1);
+    expect(cwd).not.toBe(project);
+    writeFileSync(join(project, "README.private"), "outside the executing tree");
+    const forged = randomUUID();
+    runtime.emit(sessionId, {
+      type: "session.started",
+      runtime: "claude-code",
+      checkoutGeneration: forged,
+      startCommandId: randomUUID(),
+      checkout: { kind: "unborn" },
+    });
+    const started = DeviceWire.parse(
+      await server.frame("event", (f) => f.sessionId === sessionId && f.event.type === "session.started"),
+    );
+    if (started.type !== "event" || started.event.type !== "session.started") throw Error("missing start");
+    const generation = started.event.checkoutGeneration;
+    if (!generation) throw Error("missing generation");
+    expect(started.event).toMatchObject({ startCommandId: id, checkout: { kind: "commit" } });
+    expect([forged, sessionId, id]).not.toContain(generation);
+    function query(checkoutGeneration: string, sid = sessionId) {
+      const frame = {
+        type: "session.files.query" as const,
+        requestId: randomUUID(),
+        sessionId: sid,
+        checkoutGeneration,
+        deadline: new Date(Date.now() + 4000).toISOString(),
+        query: { kind: "search" as const, prefix: "READ" },
+      };
+      server.push(ServerWire.parse(frame));
+      return frame;
+    }
+    async function lookup(checkoutGeneration: string, sid = sessionId) {
+      const { requestId, deadline } = query(checkoutGeneration, sid);
+      const reply = await server.frame("session.files.result", (f) => f.requestId === requestId);
+      expect(DeviceWire.parse(reply)).toEqual(reply);
+      expect(reply).toEqual({
+        type: "session.files.result",
+        requestId,
+        checkoutGeneration,
+        sessionId: sid,
+        deadline,
+        result: expect.any(Object),
+      });
+      return reply.result;
+    }
+    const match = {
+      ok: true,
+      truncated: false,
+      files: [
+        {
+          path: "README.md",
+          identity: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+          expiresAt: expect.any(String),
+        },
+      ],
+    };
+    const denied = { ok: false, reason: "unavailable" };
+    expect(await lookup(generation)).toEqual(match);
+    expect(await lookup(randomUUID())).toEqual(denied);
+    expect(await lookup(generation, randomUUID())).toEqual(denied);
+    expect(server.fileRequests).toHaveLength(0);
+
+    async function reconnect(enabled: boolean) {
+      const n = server.connections.length;
+      server.sessionFiles = enabled;
+      server.last.ws.terminate();
+      await server.waitFor(() => server.connections[n]?.frames.find((f) => f.type === "projects.sync"));
+      const resume = server.last.frames.find((f) => f.type === "resume");
+      if (!resume) throw Error("missing resume");
+      expect(DeviceWire.parse(resume)).toEqual(resume);
+      for (const frame of server.last.frames) {
+        if (frame.type === "event") expect(frame.event).not.toHaveProperty("checkoutGeneration");
+      }
+      return resume;
+    }
+    expect((await reconnect(true)).checkouts).toEqual([{ sessionId, checkoutGeneration: generation }]);
+    expect(await lookup(generation)).toEqual(match);
+    expect(await reconnect(false)).not.toHaveProperty("checkouts");
+    query(generation);
+    const barrier = randomUUID();
+    server.send({ id: barrier, kind: "interrupt", sessionId, payload: {} });
+    await server.frame("ack", (f) => f.commandId === barrier);
+    expect(server.last.frames.some((f) => f.type === "session.files.result")).toBe(false);
+    expect((await reconnect(true)).checkouts).toEqual([{ sessionId, checkoutGeneration: generation }]);
+    await stop();
+    expect(await lookup(generation)).toEqual(denied);
+    const next = randomUUID();
+    server.send({
+      id: next,
+      sessionId,
+      kind: "session.start",
+      payload: { projectLocalId, worktree: true, checkout: 1 },
+    });
+    expect(await server.frame("ack", (f) => f.commandId === next, 10000)).toMatchObject({ ok: true });
+    const replacement = (await reconnect(true)).checkouts;
+    expect(replacement).toEqual([{ sessionId, checkoutGeneration: expect.any(String) }]);
+    const rotated = replacement![0]!.checkoutGeneration;
+    expect(rotated).not.toBe(generation);
+    expect(await lookup(generation)).toEqual(denied);
+    expect(await lookup(rotated)).toEqual(match);
+    expect(runtime.started).toHaveLength(2);
+  }, 30_000);
+
+  it("validates an unchanged selection in an active non-Git lease and retires pending replies", async () => {
+    const projectLocalId = await independentCheckout();
+    const sessionId = randomUUID(),
+      id = randomUUID();
+    server.checkout = server.sessionFiles = true;
+    await daemon.start();
+    await server.frame("projects.sync");
+    server.send({ kind: "session.start", id, sessionId, payload: { projectLocalId, checkout: 1 } });
+    expect(await server.frame("ack", (f) => f.commandId === id)).toMatchObject({ ok: true });
+    runtime.emit(sessionId, { type: "session.started", runtime: "claude-code" });
+    const start = await server.frame(
+      "event",
+      (f) => f.sessionId === sessionId && f.event.type === "session.started",
+    );
+    if (start.event.type !== "session.started" || !start.event.checkoutGeneration)
+      throw Error("missing admission");
+    expect(start.event.checkout).toEqual({ kind: "non_git" });
+    const checkoutGeneration = start.event.checkoutGeneration;
+    const path = "folder with spaces/文.txt";
+    const cwd = runtime.started[0]!.cwd;
+    mkdirSync(dirname(join(cwd, path)));
+    writeFileSync(join(cwd, path), "private fixture");
+    const search = { kind: "search" as const, prefix: "folder with spaces/文" };
+    function ask(
+      query: Extract<ServerToDeviceFrame, { type: "session.files.query" }>["query"],
+      waitMs = 4000,
+    ) {
+      const requestId = randomUUID();
+      server.push({
+        type: "session.files.query",
+        requestId,
+        sessionId,
+        checkoutGeneration,
+        query,
+        deadline: new Date(Date.now() + waitMs).toISOString(),
+      });
+      return requestId;
+    }
+    const answer = async (requestId: string) =>
+      (await server.frame("session.files.result", (f) => f.requestId === requestId)).result;
+    const result = await answer(ask(search));
+    if (!result.ok || result.files.length !== 1) throw Error("missing current selection");
+    const selection = result.files[0]!;
+    expect(selection.path).toBe(path);
+    const validate = { kind: "validate" as const, selection };
+    expect(await answer(ask(validate))).toEqual(result);
+    writeFileSync(join(cwd, path), "changed fixture");
+    expect(await answer(ask(validate))).toEqual({ ok: false, reason: "unavailable" });
+    const lease = adapterCheckout(runtime.started[0]!)!;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let running = 0;
+    const blocked = vi.spyOn(lease, "assertCurrent").mockImplementation(async () => {
+      if (++running === 4) entered.resolve();
+      await release.promise;
+    });
+    const expired = ask(search, -1000);
+    const tooLong = ask(search, 60000);
+    const pending = Array.from({ length: 4 }, () => ask(search));
+    try {
+      await entered.promise;
+      expect(await answer(ask(search))).toEqual({ ok: false, reason: "unavailable" });
+      expect(blocked).toHaveBeenCalledTimes(4);
+      server.last.ws.terminate();
+      await server.waitFor(() => server.connections[1]?.frames.find((f) => f.type === "projects.sync"));
+    } finally {
+      release.resolve();
+      blocked.mockRestore();
+    }
+    expect(await answer(ask(search))).toMatchObject({ ok: true, files: [{ path }] });
+    const discarded = new Set<string>([...pending, expired, tooLong]);
+    expect(
+      server.allFrames.some((f) => f.type === "session.files.result" && discarded.has(f.requestId)),
+    ).toBe(false);
+    expect(server.fileRequests).toHaveLength(0);
+    expect(runtime.started).toHaveLength(1);
+  }, 15_000);
+
+  it("keeps the admitted commit after a later commit on the active and inactive linked tree", async () => {
+    run(project, "add", "README.md");
+    run(project, "commit", "-qm", "A");
+    const baseSha = run(project, "rev-parse", "HEAD");
+    const { projectLocalId, sessionId, cwd, stop } = await admitted(true);
+    writeFileSync(join(project, "parent-only"), "other tree\n");
+    writeFileSync(join(cwd, "README.md"), "at B\n");
+    run(cwd, "add", "README.md");
+    run(cwd, "commit", "-qm", "B");
+    const headSha = run(cwd, "rev-parse", "HEAD");
+    run(cwd, "checkout", "-q", "--detach", headSha);
+    writeFileSync(join(cwd, "README.md"), "after B\n");
+    expect(headSha).not.toBe(baseSha);
+    for (const active of [true, false]) {
+      if (!active) await stop();
+      const frame = await request(sessionId, projectLocalId);
+      expect(frame).toMatchObject({
+        projectLocalId,
+        sessionId,
+        baseState: "commit",
+        baseSha,
+        headSha,
+        git: true,
+        conflict: false,
+        branch: null,
+        dirty: true,
+        files: [{ path: "README.md", status: "modified" }],
+      });
+      expect(frame?.patch).toContain("-at B");
+      expect(frame?.patch).toContain("+after B");
+      expect(JSON.stringify(frame)).not.toContain("parent-only");
+      expect(JSON.stringify(frame)).not.toContain(home);
+      await request(sessionId, `lp_${randomUUID()}`, false);
+    }
+    renameSync(cwd, `${cwd}-moved`);
+    await request(sessionId, projectLocalId, false);
+    expect(existsSync(cwd)).toBe(false);
+    expect(runtime.started).toHaveLength(1);
+  }, 25000);
+
+  it("keeps local roots, remote details and credentials out of responses and failure logs", async () => {
+    const { projectLocalId, sessionId, stop } = await admitted(false);
+    const log = (["debug", "info", "warn", "error"] as const).map((level) => vi.spyOn(silentLogger, level));
+    try {
+      const token = ["ghp", "J".repeat(44)].join("_");
+      run(project, "remote", "add", "origin", `https://fixture:${token}@private.invalid/repo`);
+      writeFileSync(
+        join(project, "README.md"),
+        [
+          "visible line",
+          token,
+          `${project}/README.md`,
+          "/tmp/ocw-outside/value",
+          "C:\\outside\\value",
+          "\\\\private-server\\share\\value",
+          "",
+        ].join("\n"),
+      );
+      const frame = await request(sessionId, projectLocalId);
+      expect(frame?.patch).toContain("visible line");
+      expect(frame?.patch).toContain("[REDACTED");
+      await stop();
+      renameSync(join(project, ".git"), join(project, "unavailable"));
+      await request(sessionId, projectLocalId, false);
+      const observed = JSON.stringify([frame, ...log.map((s) => s.mock.calls)]);
+      for (const privateValue of [token, home, "private.invalid", "ocw-outside", "outside", "private-server"])
+        expect(observed.includes(privateValue)).toBe(false);
+    } finally {
+      for (const spy of log) spy.mockRestore();
+    }
+  });
+
+  it("does not create a record, worktree or patch when an unknown inactive session names the parent", async () => {
+    const projectLocalId = await addProject();
+    await daemon.start();
+    await server.frame("projects.sync");
+    await request(randomUUID(), projectLocalId, false);
+    expect(existsSync(join(home, "checkout-bindings"))).toBe(false);
+    expect(existsSync(join(project, ".ocw-worktrees"))).toBe(false);
+    expect(runtime.started).toHaveLength(0);
+  });
+
+  it.each([true, false])(
+    "keeps the admitted unborn or legacy unknown state after the first commit (%s)",
+    async (negotiated) => {
+      const { projectLocalId, sessionId, stop } = await admitted(false, negotiated);
+      run(project, "add", "README.md");
+      run(project, "commit", "-qm", "first");
+      await stop();
+      const diff = await request(sessionId, projectLocalId);
+      expect(diff).toMatchObject({
+        projectLocalId,
+        sessionId,
+        baseState: negotiated ? "unborn" : "unknown",
+        headSha: run(project, "rev-parse", "HEAD"),
+        branch: "main",
+        dirty: false,
+        files: [],
+        patch: "",
+      });
+      expect(diff).not.toHaveProperty("baseSha");
+    },
+  );
+
+  it("keeps a known non-Git project patch-free after restart", async () => {
+    project = mkdtempSync(join(home, "notes-"));
+    writeFileSync(join(project, "private"), "local only");
+    const { projectLocalId, sessionId, stop } = await admitted(false);
+    await stop();
+    await daemon.stop();
+    runtime = new FakeRuntime();
+    daemon = await Daemon.create({
+      home,
+      ...server.paired,
+      runtimes: [runtime],
+      env: { CODEX_HOME: join(home, "codex-default") },
+      logger: silentLogger,
+      controlSocket: false,
+    });
+    await daemon.start();
+    await server.waitFor(() =>
+      server.connections.length === 2 && server.last.frames.some((f) => f.type === "projects.sync")
+        ? true
+        : undefined,
+    );
+    const frame = await request(sessionId, projectLocalId);
+    expect(frame).toMatchObject({
+      git: false,
+      baseState: "non_git",
+      dirty: false,
+      branch: null,
+      headSha: null,
+      files: [],
+      patch: "",
+    });
+    expect(JSON.stringify(frame)).not.toContain("private");
+    expect(runtime.started).toHaveLength(0);
+  }, 12000);
+
+  it("rejects a lost linked record without falling back to the parent or recreating it", async () => {
+    run(project, "commit", "--allow-empty", "-qm", "registered");
+    const { projectLocalId, sessionId, cwd, stop } = await admitted(true);
+    await stop();
+    const dir = join(home, "checkout-bindings");
+    unlinkSync(join(dir, readdirSync(dir)[0]!));
+    const moved = `${cwd}-moved`;
+    renameSync(cwd, moved);
+    await request(sessionId, projectLocalId, false);
+    expect(readdirSync(dir)).toEqual([]);
+    expect(existsSync(cwd)).toBe(false);
+    expect(existsSync(moved)).toBe(true);
+  }, 12000);
+
+  it("refuses a substituted protected record after stop and leaves it untouched", async () => {
+    const { projectLocalId, sessionId, stop } = await admitted(false);
+    await stop();
+    const dir = join(home, "checkout-bindings"),
+      record = join(dir, readdirSync(dir)[0]!);
+    const unrelated = JSON.stringify({
+      ...JSON.parse(readFileSync(record, "utf8")),
+      subject: "0".repeat(64),
+    });
+    writeFileSync(record, unrelated);
+    await request(sessionId, projectLocalId, false);
+    expect(readFileSync(record, "utf8")).toEqual(unrelated);
+  });
+});
+
+describe("checkout recovery", () => {
+  it("waits for a late adapter launch to clean up on shutdown", async () => {
+    const { localId } = await daemon.registry.add(project);
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const allStopped = Promise.withResolvers<void>();
+    const cleanup = vi.spyOn(runtime, "stop");
+    let lease: CheckoutBinding | undefined;
+    vi.spyOn(runtime, "start").mockImplementationOnce(async (options, sink) => {
+      lease = adapterCheckout(options);
+      runtime.sinks.set(options.sessionId, sink);
+      started.resolve();
+      await finish.promise;
+    });
+    vi.spyOn(runtime, "stopAll").mockImplementationOnce(async () => allStopped.resolve());
+    const command = daemon.handleCommand({
+      type: "command",
+      id: randomUUID(),
+      sessionId: randomUUID(),
+      kind: "session.start",
+      payload: { projectLocalId: localId },
+    });
+    await started.promise;
+    const shutdown = daemon.stop();
+    try {
+      await allStopped.promise;
+      await expect(reserveCheckout(project)).rejects.toThrow("checkout_busy");
+      finish.resolve();
+      await Promise.all([command, shutdown]);
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      const next = await reserveCheckout(project);
+      await next.release();
+    } finally {
+      finish.resolve();
+      await Promise.allSettled([command, shutdown]);
+      await lease?.release();
+    }
+  });
+
+  it("saves a private binding before startup and reopens only its linked tree without a runtime id", async () => {
+    execFileSync(
+      process.env.OCW_TEST_FOLDER_GIT ?? "git",
+      [
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "A",
+      ],
+      { cwd: project },
+    );
+    const sessionId = randomUUID();
+    const projectLocalId = await addProject();
+    const payload = { projectLocalId, worktree: true };
+    const id = randomUUID();
+    let before = false;
+    const original = runtime.start.bind(runtime);
+    vi.spyOn(runtime, "start").mockImplementationOnce(async (options, sink) => {
+      before =
+        existsSync(join(home, "checkout-bindings")) &&
+        readdirSync(join(home, "checkout-bindings")).length === 1;
+      return original(options, sink);
+    });
+    await daemon.start();
+    await server.frame("projects.sync");
+    server.send({ kind: "session.start", sessionId, id, payload });
+    expect(await server.frame("ack", (f) => f.commandId === id, 10_000)).toMatchObject({ ok: true });
+    expect(before).toBe(true);
+    expect(runtime.started[0]?.cwd).toBe(join(project, ".ocw-worktrees", sessionId));
+    await daemon.stop();
+    runtime = new FakeRuntime();
+    daemon = await Daemon.create({
+      home,
+      ...server.paired,
+      runtimes: [runtime],
+      env: { CODEX_HOME: join(home, "codex-default") },
+      logger: silentLogger,
+      controlSocket: false,
+    });
+    await daemon.start();
+    await server.waitFor(() =>
+      server.connections.length === 2 && server.last.frames.some((f) => f.type === "projects.sync")
+        ? true
+        : undefined,
+    );
+    const later = randomUUID();
+    server.send({ kind: "session.start", sessionId, id: later, payload });
+    expect(await server.frame("ack", (f) => f.commandId === later, 10_000)).toMatchObject({ ok: true });
+    expect(runtime.started.map((s) => s.cwd)).toEqual([join(project, ".ocw-worktrees", sessionId)]);
+    const saved = JSON.parse(
+      readFileSync(join(home, "checkout-bindings", readdirSync(join(home, "checkout-bindings"))[0]!), "utf8"),
+    );
+    expect(saved.admission).toBeNull();
+  }, 20_000);
+
+  it("releases a writer after failed startup and preserves the matching record", async () => {
+    const sessionId = randomUUID();
+    const projectLocalId = await addProject();
+    const payload = { projectLocalId };
+    const failed = randomUUID();
+    vi.spyOn(runtime, "start").mockRejectedValueOnce(new Error("Synthetic launch failure"));
+    await daemon.start();
+    await server.frame("projects.sync");
+    server.send({ kind: "session.start", sessionId, id: failed, payload });
+    expect(await server.frame("ack", (f) => f.commandId === failed)).toMatchObject({ ok: false });
+    const dir = join(home, "checkout-bindings");
+    expect(existsSync(dir)).toBe(true);
+    const record = join(dir, readdirSync(dir)[0]!);
+    const before = readFileSync(record);
+    const retry = randomUUID();
+    server.send({ kind: "session.start", sessionId, id: retry, payload });
+    expect(await server.frame("ack", (f) => f.commandId === retry)).toMatchObject({ ok: true });
+    expect(readFileSync(record)).toEqual(before);
+    expect(runtime.started.map((s) => s.cwd)).toEqual([project]);
+  });
+});
+
+describe("Effective runtime reports", () => {
+  const opts = { allowFullAccess: () => true };
+  it("projects a bounded sandbox refusal even with a pooled login, retaining independent private-folder checks", () => {
+    const adapter = new ScriptedRuntime("codex", 1, opts);
+    const info: RuntimeInfo = {
+      id: "codex",
+      version: "0.172.0",
+      loggedIn: true,
+      installed: true,
+      unavailable: "sandbox_unavailable",
+    };
+    const off = runtimeReport(adapter, info, { fullAccessOptIn: true });
+    expect(off).toMatchObject({
+      id: "codex",
+      version: "0.172.0",
+      installed: true,
+      loggedIn: true,
+      unavailable: "sandbox_unavailable",
+      capabilities: {
+        supportsSteer: false,
+        supportsResume: false,
+        supportsImages: false,
+        supportsPermissionModes: [],
+      },
+    });
+    expect(off).not.toHaveProperty("steer");
+    const isolated = runtimeReport(
+      adapter,
+      { ...info, unavailable: undefined },
+      { fullAccessOptIn: false, folder: true },
+    );
+    expect(isolated.capabilities?.supportsPermissionModes).toContain("plan");
+    expect(isolated.capabilities?.supportsPermissionModes).not.toContain("fullAccess");
+  });
+
+  for (const adapter of [
+    new ClaudeCodeRuntime(opts),
+    new CodexRuntime({
+      ...opts,
+      spawnAppServer: () => {
+        throw new Error("Unexpected app-server launch");
+      },
+    }),
+    new ScriptedRuntime("codex", 1, opts),
+  ]) {
+    it(`projects only usable adapter and folder features for ${adapter.constructor.name}`, () => {
+      const info = { id: adapter.id, installed: true, loggedIn: true, version: "2.1.2" };
+      const report = runtimeReport(adapter, info, { fullAccessOptIn: true });
+      expect(report.capabilities).toStrictEqual({
+        supportsSteer: true,
+        supportsResume: true,
+        supportsImages: true,
+        supportsPermissionModes: [...adapter.capabilities.supportsPermissionModes],
+      });
+      expect(report.capabilities?.supportsPermissionModes).toContain("fullAccess");
+      expect(
+        runtimeReport(adapter, info, { fullAccessOptIn: false }).capabilities?.supportsPermissionModes,
+      ).not.toContain("fullAccess");
+      expect(runtimeReport(adapter, info, { fullAccessOptIn: true, folder: true })).toStrictEqual({
+        ...info,
+        loggedIn: false,
+        steer: 1,
+        capabilities: {
+          supportsSteer: true,
+          supportsResume: false,
+          supportsImages: false,
+          supportsPermissionModes: adapter.capabilities.supportsPermissionModes.filter(
+            (m) => m !== "auto" && m !== "fullAccess",
+          ),
+        },
+      });
+    });
+  }
+});
+
+describe("assistant segment delivery", () => {
+  const sessionId = randomUUID();
+  const messageId = "partial";
+  const delta = (text: string, id = messageId) =>
+    runtime.emit(sessionId, { type: "assistant.delta", messageId: id, text });
+  const rows = () =>
+    server.allFrames.filter((f) => f.type === "event").filter((f) => f.sessionId === sessionId);
+  const segments = () => rows().flatMap(({ event }) => (event.type === "assistant.segment" ? [event] : []));
+  async function start() {
+    server.assistantSegments = true;
+    await activeSession(sessionId);
+    const controlTarget = { promptId: randomUUID(), attemptId: randomUUID() };
+    const id = randomUUID();
+    vi.spyOn(runtime, "prompt").mockImplementationOnce(async (sessionId, prompt) => {
+      runtime.emit(sessionId, { type: "prompt.started", promptId: prompt.promptId });
+    });
+    server.send({
+      id,
+      sessionId,
+      kind: "prompt",
+      payload: { promptId: controlTarget.promptId, controlTarget, text: "test" },
+    });
+    expect(await fileAck(id)).toMatchObject({ ok: true });
+    expect(await server.frame("hello")).toHaveProperty("assistantSegments", 1);
+    return controlTarget;
+  }
+
+  it("terminal bursts neither consume a receipt nor delay the next durable checkpoint", async () => {
+    server.terminalOutput = true;
+    const { attemptId, promptId } = await start();
+    expect(await server.frame("hello")).toHaveProperty("terminalOutput", 1);
+    const command = { origin: runtime.id, commandId: randomUUID() };
+    const text = "é".repeat(4096);
+    const output = {
+      ...command,
+      type: "command.output",
+      stream: "stdout",
+      text,
+      offset: 0,
+      truncated: false,
+    } as const;
+    const send = (e: SessionEvent) => runtime.emit(sessionId, e);
+    const marker = randomUUID();
+    send(output);
+    send({ ...command, type: "command.started", summary: "Command started" });
+    send({ ...output, origin: "codex", stream: "combined" });
+    send({ ...output, commandId: randomUUID() });
+    send({ ...output, attemptId: randomUUID() });
+    delta("prefix");
+    for (let n = 0; n < 8; n++) send({ ...output, offset: n * 8192 });
+    send({ ...command, type: "command.completed", exitCode: 0 });
+    send(output);
+    send({ type: "tool.completed", toolUseId: "ordinary", ok: true, summary: marker, output: marker });
+    send({ type: "prompt.completed", promptId, usage: { inputTokens: 1, outputTokens: 1 } });
+    await server.frame("event", (f) => f.event.type === "prompt.completed");
+    const sent = rows();
+    const chunks = sent.filter((f) => f.event.type === "command.output");
+    expect(chunks).toHaveLength(8);
+    for (const [i, chunk] of chunks.entries()) {
+      expect(chunk.localSeq).toBeUndefined();
+      expect(chunk.event).toEqual({ ...output, attemptId, offset: i * 8192 });
+    }
+    expect(segments().map((e) => e.text)).toEqual(["prefix"]);
+    const lifecycle = sent.filter(
+      (f) => f.event.type === "command.started" || f.event.type === "command.completed",
+    );
+    expect(lifecycle).toHaveLength(2);
+    for (const f of lifecycle) expect(f.event).toMatchObject({ ...command, attemptId });
+    expect(lifecycle[1]!.localSeq).toBe(lifecycle[0]!.localSeq! + 1);
+    expect(JSON.stringify(sent)).not.toContain(marker);
+    const id = randomUUID();
+    server.send({ id, sessionId, kind: "session.stop", payload: {} });
+    expect(await fileAck(id)).toMatchObject({ ok: true });
+  });
+
+  it("coalesces tiny deltas from the first byte for one second and splits only at UTF-8 boundaries", async () => {
+    const { attemptId } = await start();
+    const sent = vi.spyOn(DeviceLink.prototype, "send");
+    const parts = () =>
+      sent.mock.calls.flatMap(([f]) =>
+        f.type === "event" && f.event.type === "assistant.segment" ? [f.event] : [],
+      );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      delta("a");
+      vi.advanceTimersByTime(999);
+      delta("字");
+      expect(parts()).toHaveLength(0);
+      vi.advanceTimersByTime(1);
+      expect(parts()).toEqual([
+        { type: "assistant.segment", messageId, attemptId, start: 0, end: 4, text: "a字" },
+      ]);
+      delta("é".repeat(4095));
+      delta("🌊");
+      expect(parts()[1]).toEqual({
+        type: "assistant.segment",
+        messageId,
+        attemptId,
+        start: 4,
+        end: 8194,
+        text: "é".repeat(4095),
+      });
+      delta("b".repeat(8188));
+      expect(parts()[2]).toEqual({
+        type: "assistant.segment",
+        messageId,
+        attemptId,
+        start: 8194,
+        end: 16386,
+        text: `🌊${"b".repeat(8188)}`,
+      });
+      vi.advanceTimersByTime(1001);
+      expect(parts()).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+      sent.mockRestore();
+    }
+    await server.waitFor(() => (segments().length === 3 ? true : undefined));
+    const live = rows().filter(({ event }) => event.type === "assistant.delta");
+    let offset = 0;
+    for (const frame of live) {
+      const event = frame.event;
+      if (event.type !== "assistant.delta") throw Error("Expected text");
+      expect(frame.localSeq).toBeUndefined();
+      expect(event).toMatchObject({ messageId, attemptId, start: offset });
+      offset += Buffer.byteLength(event.text);
+      expect(event.end).toBe(offset);
+    }
+    expect(offset).toBe(16386);
+  });
+
+  it("preserves split surrogate pairs at the byte limit and discards an incomplete scalar on interruption", async () => {
+    const { promptId } = await start();
+    const first = "é".repeat(4095);
+    const wave = "🌊";
+    delta(first + wave[0]);
+    delta(wave[1]!);
+    delta(`x${wave[0]}`);
+    runtime.emit(sessionId, {
+      type: "prompt.completed",
+      promptId,
+      interrupted: true,
+      usage: { inputTokens: 0, outputTokens: 1 },
+    });
+    await server.frame("event", (f) => f.event.type === "prompt.completed");
+    expect(segments().map(({ start, end, text }) => [start, end, text])).toEqual([
+      [0, 8190, first],
+      [8190, 8195, `${wave}x`],
+    ]);
+    expect(
+      rows()
+        .map(({ event }) => (event.type === "assistant.delta" ? event.text : ""))
+        .join(""),
+    ).toBe(`${first}${wave}x`);
+  });
+
+  it("flushes before a targeted interrupt and completion, without manufacturing a final", async () => {
+    const controlTarget = await start();
+    delta("first");
+    runtime.emit(sessionId, {
+      type: "assistant.thinking",
+      promptId: controlTarget.promptId,
+      text: "private reasoning",
+    });
+    runtime.emit(sessionId, {
+      type: "tool.completed",
+      toolUseId: "tool",
+      ok: true,
+      summary: "test",
+      output: "private output",
+    });
+    const id = randomUUID();
+    server.send({ id, sessionId, kind: "interrupt", payload: { controlTarget } });
+    expect(await fileAck(id)).toMatchObject({ ok: true });
+    expect(segments().map((s) => s.text)).toEqual(["first"]);
+    delta("last");
+    runtime.emit(sessionId, {
+      type: "prompt.completed",
+      promptId: controlTarget.promptId,
+      interrupted: true,
+      usage: { inputTokens: 0, outputTokens: 1 },
+    });
+    await server.frame("event", (f) => f.event.type === "prompt.completed");
+    expect(segments().map((s) => s.text)).toEqual(["first", "last"]);
+    expect(
+      rows()
+        .slice(-2)
+        .map((f) => f.event.type),
+    ).toEqual(["assistant.segment", "prompt.completed"]);
+    expect(rows().some((f) => f.event.type === "assistant.message")).toBe(false);
+  });
+
+  it("flushes separate sanitized messages before controlled detach", async () => {
+    const { attemptId } = await start();
+    delta(`${project}/src/index.ts`, "a");
+    delta(LEAKY_KEY, "b");
+    runtime.emit(sessionId, {
+      type: "assistant.checkpoint",
+      start: 0,
+      end: 1,
+      attemptId,
+      text: "?",
+      messageId: "c",
+    });
+    const id = randomUUID();
+    server.send({ id, sessionId, kind: "session.stop", payload: {} });
+    await fileAck(id);
+    expect(segments().map(({ messageId, text }) => [messageId, text])).toEqual([
+      ["a", "src/index.ts"],
+      ["b", "[REDACTED:anthropic-key]"],
+    ]);
+    expect(rows().map(({ event }) => event.type)).not.toContain("assistant.checkpoint");
+    expect(rows().at(-1)?.event).toMatchObject({ type: "session.state", status: "completed" });
+  });
+
+  it("flushes one mapped answer after interleaved tools and leaves interrupted stream text incomplete", async () => {
+    const { promptId, attemptId } = await start();
+    const mapper = new ClaudeEventMapper();
+    mapper.currentPromptId = promptId;
+    const emit = (msg: Record<string, unknown>) => {
+      for (const event of mapper.map(msg as unknown as Parameters<ClaudeEventMapper["map"]>[0])) {
+        if (event.type === "prompt.completed") event.interrupted = true;
+        runtime.emit(sessionId, event);
+      }
+    };
+    const stream = (event: unknown) => emit({ type: "stream_event", event });
+    const open = (id: string) => stream({ type: "message_start", message: { id } });
+    const text = (id: string, value: string) => {
+      stream({ type: "content_block_delta", delta: { type: "text_delta", text: value } });
+      emit({ type: "assistant", message: { id, content: [{ type: "text", text: value }] } });
+    };
+    open("one");
+    text("one", "first");
+    emit({
+      type: "assistant",
+      message: { id: "one", content: [{ type: "tool_use", id: "tool", name: "Read", input: {} }] },
+    });
+    text("one", "second");
+    stream({ type: "message_stop" });
+    open("two");
+    text("two", "unfinished");
+    emit({ type: "result", subtype: "error_during_execution", is_error: true });
+    await server.frame("event", (f) => f.event.type === "prompt.completed");
+    const events = rows().map((f) => f.event);
+    expect(events.filter((e) => e.type === "assistant.message")).toEqual([
+      { type: "assistant.message", attemptId, messageId: "one", text: "first\n\nsecond" },
+    ]);
+    expect(segments().map(({ messageId, text }) => [messageId, text])).toEqual([
+      ["one", "firstsecond"],
+      ["two", "unfinished"],
+    ]);
+    expect(events.at(-1)).toMatchObject({ type: "prompt.completed", promptId, interrupted: true });
+  });
+
+  it.each(["claude", "codex"])(
+    "flushes a recorded %s answer once before its complete message",
+    async (kind) => {
+      const { attemptId } = await start();
+      const file =
+        kind === "claude" ? "claude-code-2.1.287.plan-read.sdk.jsonl" : "codex-0.172.0.plan-read.rpc.jsonl";
+      const recording = readFileSync(join(import.meta.dirname, kind, "__fixtures__", file), "utf8")
+        .trim()
+        .split("\n");
+      const claude = new ClaudeEventMapper();
+      const codex = new CodexEventMapper();
+      const events = recording.flatMap((line) => {
+        if (kind === "claude") return claude.map(JSON.parse(line));
+        const { dir, msg } = JSON.parse(line);
+        return dir === "in" && msg.method && msg.id === undefined ? codex.map(msg) : [];
+      });
+      const final = events.filter((event) => event.type === "assistant.message").at(-1)!;
+      const deltas = events.filter(
+        (event) => event.type === "assistant.delta" && event.messageId === final.messageId,
+      );
+      expect(deltas.length).toBeGreaterThan(0);
+      for (const row of deltas) runtime.emit(sessionId, row);
+      runtime.emit(sessionId, final);
+      await server.frame("event", (f) => f.event.type === "assistant.message");
+      expect(
+        rows()
+          .slice(-2)
+          .map((f) => f.event),
+      ).toEqual([
+        { ...final, type: "assistant.segment", start: 0, end: Buffer.byteLength(final.text), attemptId },
+        { ...final, attemptId },
+      ]);
+    },
+  );
+});
+
 describe("Daemon <-> Device Link", () => {
-  it("handshakes with a device JWT exchanged for the device token, hello and projects.sync (no absolute paths)", async () => {
+  it("strips stale grants and untrusted detection fields when an adapter is unavailable", async () => {
+    runtime.detect = async () => ({
+      id: "claude-code",
+      installed: false,
+      loggedIn: true,
+      version: `${project}/${LEAKY_KEY}`,
+      steer: 1,
+    });
+    await daemon.start();
+    const hello = await server.frame("hello");
+    expect(hello.runtimes).toStrictEqual([
+      { id: "claude-code", installed: false, loggedIn: false, version: null },
+    ]);
+    expect((await server.frame("capabilities")).runtimeInfo).toStrictEqual(hello.runtimes);
+    expect(JSON.stringify(server.allFrames)).not.toContain(LEAKY_KEY);
+  });
+
+  it("reports exactly the four effective runtime capabilities in hello and refresh", async () => {
+    runtime.supportsSteer = true;
+    runtime.steer = async () => {};
+    await daemon.start();
+    const hello = await server.frame("hello");
+    expect(hello.runtimes).toStrictEqual([
+      {
+        id: "claude-code",
+        installed: true,
+        version: "9.9.9",
+        loggedIn: true,
+        steer: 1,
+        capabilities: {
+          supportsSteer: true,
+          supportsResume: true,
+          supportsImages: false,
+          supportsPermissionModes: ["default", "acceptEdits", "plan"],
+        },
+      },
+    ]);
+    const caps = await server.frame("capabilities");
+    expect(caps.runtimeInfo).toStrictEqual(hello.runtimes);
+  });
+
+  it("handshakes with a freshly signed exchange, hello and projects.sync (no absolute paths)", async () => {
     await daemon.start();
     const localId = await addProject();
     await server.frame("hello");
-    expect(server.exchanges.map((h) => h.authorization)).toEqual(["Bearer device-token-123"]);
+    expect(server.exchanges).toHaveLength(0);
+    expect(server.signed?.counts.proofs).toBe(1);
     expect(server.last.req.headers.authorization).toBe(`Bearer ${server.issued[0]}`);
     const hello = await server.frame("hello");
     expect(hello).toMatchObject({
@@ -533,6 +2071,31 @@ describe("Daemon <-> Device Link", () => {
     expect(sync.projects).toEqual([
       { localId, name: "acme", gitRemote: null, defaultBranch: "main", git: true },
     ]);
+    expect(JSON.stringify(server.last.frames)).not.toContain(home);
+  });
+
+  it("syncs project changes made while resume waits for its acknowledgement", async () => {
+    const oldId = await addProject();
+    server.holdResumeAck = true;
+    await daemon.start();
+    await server.frame("resume");
+    expect(daemon.isConnected).toBe(false);
+    const folder = join(home, "notes");
+    mkdirSync(folder);
+    const added = await controlRequest(socketPath(), { cmd: "addProject", path: folder });
+    expect(added.ok).toBe(true);
+    const { localId } = added.result as { localId: string };
+    const removed = await controlRequest(socketPath(), { cmd: "removeProject", localId: oldId });
+    expect(removed.result).toEqual({ removed: true });
+    expect(server.last.frames.some((frame) => frame.type === "projects.sync")).toBe(false);
+    server.push({ type: "resume.ack", cursors: [] });
+    const latest = await server.frame("projects.sync", (frame) =>
+      frame.projects.some((project) => project.localId === localId),
+    );
+    expect(latest.projects).toEqual([
+      { localId, name: "notes", gitRemote: null, defaultBranch: null, git: false },
+    ]);
+    expect(server.connections).toHaveLength(1);
     expect(JSON.stringify(server.last.frames)).not.toContain(home);
   });
 
@@ -576,7 +2139,7 @@ describe("Daemon <-> Device Link", () => {
       payload: { approvalId: "ap1", decision: "session" },
     });
     expect(await server.frame("ack", (f) => f.commandId === "c3")).toMatchObject({ ok: true });
-    expect(runtime.resolved).toEqual([["ap1", "session"]]);
+    expect(runtime.resolved).toEqual([["ap1", "once"]]);
 
     server.send({
       id: "c4",
@@ -716,6 +2279,7 @@ describe("Daemon <-> Device Link", () => {
     expect(caps.fullAccessOptIn).toBe(false);
     expect(caps.catalogs.map((c) => c.runtime)).toEqual(["claude-code"]);
     expect(caps.catalogs[0]!.models.map((m) => m.id)).toEqual(["opus"]);
+    expect(caps.catalogs[0]!.models[0]!.description).toBe("lives in .");
     expect(JSON.stringify(caps)).not.toContain(process.cwd());
   });
 
@@ -785,6 +2349,7 @@ describe("Daemon <-> Device Link", () => {
     writeFileSync(join(project, "new.ts"), "export {};\n");
     await daemon.start();
     await server.frame("hello");
+    await registerDiffSession(localId, "ws9");
     server.send({ id: "d1", kind: "diff.request", sessionId: "ws9", payload: { projectLocalId: localId } });
     const diff = await server.frame("diff.result", (f) => f.requestId === "d1");
     expect(diff.files.map((f) => f.path).sort()).toEqual(["README.md", "new.ts"]);
@@ -793,26 +2358,1136 @@ describe("Daemon <-> Device Link", () => {
     await server.frame("ack", (f) => f.commandId === "d1");
   });
 
-  it("buffers events while offline and replays them in order after reconnect", async () => {
-    const localId = await addProject();
+  it("refuses a supervision marker with no inherited identity even when a legacy credential exists", async () => {
+    await daemon.stop();
+    await expect(
+      Daemon.create({
+        home,
+        env: { OCW_DESKTOP_SUPERVISED: "2", OCW_RUNTIME_HOST: "desktop", OCW_DEVICE_TOKEN: randomUUID() },
+        controlSocket: false,
+        runtimes: [],
+        logger: silentLogger,
+        config: { serverUrl: server.url },
+        projects: { gitVersion: async () => null },
+      }),
+    ).rejects.toThrow("Desktop handoff refused");
+    expect(server.connections.length + server.exchanges.length).toBe(0);
+  });
+
+  it("proves the same supervised identity on restart, keeps children isolated and never falls back on a stale generation", async () => {
+    await daemon.stop();
+    const key = generateKeyPairSync("ed25519").privateKey;
+    const fixture = await signedDeviceFixture(server.url, server.deviceId, server.organizationId, key);
+    server.signed = fixture;
+    server.cursors = [];
+    const old = randomBytes(32).toString("base64url");
+    writeFileSync(join(home, "device-token"), old, { mode: 0o600 });
+    const pairingId = randomBytes(32).toString("hex");
+    const identity = DesktopIdentity.parse({
+      kind: "signed",
+      privateKey: encodeDesktopKey(key),
+      apiUrl: server.url,
+      webUrl: server.url,
+      pairingId,
+      recovery: { ...fixture.binding, approvalId: randomUUID() },
+    });
+    if (identity.kind !== "signed") throw new Error("signed fixture required");
+    // The real standalone process receives only public launch options and two anonymous descriptors.
+    const childSource = [
+      'import {spawnSync} from "node:child_process";',
+      `import {Daemon} from ${JSON.stringify(new URL("./daemon.ts", import.meta.url).href)};`,
+      `import {silentLogger} from ${JSON.stringify(new URL("./logger.ts", import.meta.url).href)};`,
+      "const daemon=await Daemon.create({runtimes:[],controlSocket:false,logger:silentLogger,projects:{gitVersion:async()=>null},link:{backoffMinMs:30,backoffMaxMs:60}});",
+      "const code='const fs=require(\"node:fs\");for(const fd of [3,4]){try{if(fs.fstatSync(fd).isSocket())process.exit(1)}catch{}};if(Object.keys(process.env).some(k=>/OCW_(DEVICE|FOLDER|DESKTOP_)/.test(k)))process.exit(2);';",
+      'const child=spawnSync(process.execPath,["-e",code],{stdio:"ignore"});',
+      "if(child.status!==0)process.exit(21);",
+      "await daemon.start();",
+      "const end=Date.now()+1700;while(!daemon.isConnected&&Date.now()<end)await new Promise(r=>setTimeout(r,15));",
+      "const connected=daemon.isConnected;",
+      "if(process.argv[1]==='await-terminal')while(!process.exitCode&&Date.now()<end)await new Promise(r=>setTimeout(r,15));",
+      "await daemon.stop();process.exit(process.exitCode||(connected?0:20));",
+    ].join("\n");
+    async function run(current: DesktopIdentity | null, terminal = false) {
+      const launch = prepareDesktopLaunch(current);
+      const env = buildDaemonEnv(
+        { HOME: home, OCW_HOME: home },
+        { apiUrl: server.url, electronAsNode: false },
+      );
+      const args = ["--import", import.meta.resolve("tsx"), "--input-type=module", "--eval", childSource];
+      if (terminal) args.push("await-terminal");
+      const before = server.connections.length;
+      const exposed = JSON.stringify({ env, args });
+      expect(
+        [old, identity.kind === "signed" ? identity.privateKey : old, launch.folderSecret].some(
+          (value) => value && exposed.includes(value),
+        ),
+      ).toBe(false);
+      const child = spawnChild(process.execPath, args, {
+        env,
+        cwd: home,
+        stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
+      });
+      const exit = new Promise<number | null>((resolve) => child.once("close", resolve));
+      try {
+        const pipe = child.stdio[4];
+        if (!(pipe instanceof Duplex) || !child.pid) throw new Error("Missing test pipe");
+        const sent = await launch.transfer(pipe, child.pid).then(
+          () => true,
+          () => false,
+        );
+        if (terminal) {
+          await server.waitFor(() =>
+            server.connections[before]?.frames.find((f) => f.type === "projects.sync"),
+          );
+          server.last.ws.close(4403, "device revoked");
+        }
+        const code = await exit;
+        expect(sent).toBe(true);
+        return code;
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill();
+        await exit;
+      }
+    }
+    expect(await run(identity)).toBe(0);
+    expect(await run(identity)).toBe(0);
+    expect(fixture.counts.proofs).toBe(2);
+    expect(await run({ ...identity, recovery: { ...identity.recovery, generation: 2 } })).toBe(20);
+    expect(fixture.counts.failures).toBeGreaterThan(0);
+    const rejected = fixture.counts.failures;
+    expect(await run(null)).toBe(20);
+    expect(fixture.counts.failures).toBe(rejected);
+    expect(fixture.counts.proofs).toBe(2);
+    expect(await run(identity, true)).toBe(77);
+    expect(fixture.counts.proofs).toBe(3);
+    expect(server.exchanges.length).toBe(0);
+    expect(
+      server.connections.every((c) =>
+        c.frames.some((f) => f.type === "hello" && f.device.host === "desktop"),
+      ),
+    ).toBe(true);
+  }, 45_000);
+
+  async function runningPrompt() {
+    const projectLocalId = await addProject();
+    const sessionId = randomUUID();
+    const start = randomUUID();
     await daemon.start();
     await server.frame("hello");
-    server.send({ id: "r1", kind: "session.start", sessionId: "ws5", payload: { projectLocalId: localId } });
+    if (server.signed) await server.frame("projects.sync");
+    server.send({ id: start, kind: "session.start", sessionId, payload: { projectLocalId } });
+    await server.frame("ack", (f) => f.commandId === start);
+    return {
+      id: randomUUID(),
+      kind: "prompt" as const,
+      sessionId,
+      payload: { promptId: randomUUID(), text: "Synthetic prompt" },
+    };
+  }
+
+  async function desktopPower() {
+    await daemon.stop();
+    daemon = await Daemon.create({
+      home,
+      env: { CODEX_HOME: join(home, "codex-default"), OCW_RUNTIME_HOST: "desktop" },
+      ...server.paired,
+      runtimes: [runtime],
+      logger: silentLogger,
+      controlSocket: socketPath(),
+      link: { backoffMinMs: 20, backoffMaxMs: 50 },
+    });
+    // Substitute only the private launch input. Both directions use the actual management proof.
+    const authority = (daemon as unknown as { management: LocalControlAuthority }).management;
+    const instanceId = randomUUID();
+    authority.instanceId = instanceId;
+    vi.spyOn(authority, "control").mockReturnValue({
+      kind: "desktop-control-v1",
+      installationId: randomUUID(),
+      generation: 1,
+      token: randomBytes(32).toString("hex"),
+    });
+    const request = authenticatedControlRequest(authority);
+    const power = (cmd: "suspend" | "resume", issuedAt = Date.now()) => ({ cmd, instanceId, issuedAt });
+    server.parkId = randomUUID();
+    return { authority, request, power };
+  }
+
+  it("authenticates power for one desktop instance and keeps the running writer through a wake", async () => {
+    const { authority, request, power } = await desktopPower();
+    expect(LocalControlCommand.safeParse(power("suspend")).success).toBe(true);
+    for (const extra of [{ instanceId: undefined }, { issuedAt: 0 }, { issuedAt: 1.5 }, { later: true }])
+      expect(LocalControlCommand.safeParse({ ...power("resume"), ...extra }).success).toBe(false);
+    const command = await runningPrompt();
+    const held = Promise.withResolvers<void>();
+    const stopped = vi.spyOn(runtime, "stopAll");
+    runtime.promptHold = held.promise;
+    try {
+      server.send(command);
+      const start = await server.frame("event", (f) => f.event.type === "prompt.started");
+      server.cursors = [{ sessionId: command.sessionId, localSeq: start.localSeq! }];
+      const wrongOwner = authenticatedControlRequest({ ...authority, instanceId: randomUUID() });
+      await expect(wrongOwner(socketPath(), power("suspend"))).rejects.toThrow();
+      const wrongGeneration = authenticatedControlRequest({
+        ...authority,
+        control: () => ({ ...authority.control()!, generation: 2 }),
+      });
+      await expect(wrongGeneration(socketPath(), power("suspend"))).rejects.toThrow();
+      for (const refused of [
+        { ...power("suspend"), instanceId: randomUUID() },
+        power("suspend", Date.now() - 6000),
+        power("suspend", Date.now() + 6000),
+      ])
+        expect((await request(socketPath(), refused)).ok).toBe(false);
+      expect(daemon.isConnected).toBe(true);
+      expect((await request(socketPath(), power("suspend"))).ok).toBe(true);
+      expect(daemon.isConnected).toBe(false);
+      const status = await request(socketPath(), { cmd: "status" });
+      expect(status).toMatchObject({
+        ok: true,
+        result: { connected: false, desktopOwner: { pid: process.pid } },
+      });
+      await expect(reserveCheckout(project)).rejects.toThrow("checkout_busy");
+      expect(stopped).not.toHaveBeenCalled();
+      expect(runtime.interrupts).toEqual([]);
+      expect(server.allFrames.filter((f) => f.type === "park" || f.type === "drain")).toEqual([
+        { type: "park", requestId: server.parkId },
+      ]);
+      const wake = power("resume");
+      expect((await request(socketPath(), wake)).ok).toBe(true);
+      await server.waitFor(() => server.connections[1]?.frames.find((f) => f.type === "projects.sync"));
+      expect((await request(socketPath(), power("suspend", wake.issuedAt - 1))).ok).toBe(false);
+      expect((await request(socketPath(), power("resume"))).ok).toBe(true);
+      expect(server.last.frames.find((f) => f.type === "resume")?.sessions).toEqual([command.sessionId]);
+      expect(server.last.frames.some((f) => f.type === "event" && f.localSeq === start.localSeq)).toBe(false);
+      server.send(command);
+      held.resolve();
+      await server.frame("event", (f) => f.event.type === "prompt.completed");
+      expect((await server.frame("ack", (f) => f.commandId === command.id)).ok).toBe(true);
+      expect(runtime.started).toHaveLength(1);
+      expect(runtime.prompts).toHaveLength(1);
+      expect(server.signed?.counts.proofs).toBe(2);
+      expect(stopped).not.toHaveBeenCalled();
+      expect(daemon.isConnected).toBe(true);
+    } finally {
+      held.resolve();
+    }
+  });
+
+  it("rechecks a held delivery released during suspend before starting a turn", async () => {
+    const { request, power } = await desktopPower();
+    const command = await runningPrompt();
+    const hold = await request(socketPath(), { cmd: "appUpdateHold", drain: false });
+    expect(hold).toMatchObject({ ok: true, result: { state: "held" } });
+    if (!hold.ok) throw new Error("Missing test hold");
+    const holdId = (hold.result as { holdId: string }).holdId;
+    const work = vi.spyOn(daemon, "handleCommand");
+    server.send(command);
+    await server.frame("event", (f) => f.event.type === "runtime.update" && f.event.phase === "waiting");
+    expect((await request(socketPath(), power("suspend"))).ok).toBe(true);
+    expect((await request(socketPath(), { cmd: "appUpdateRelease", holdId })).ok).toBe(true);
+    await work.mock.results[0]!.value;
+    expect(runtime.prompts).toHaveLength(0);
+    expect((await request(socketPath(), power("resume"))).ok).toBe(true);
+    await server.waitFor(() => server.connections[1]?.frames.find((f) => f.type === "projects.sync"));
+    expect(server.allFrames.some((frame) => frame.type === "ack" && frame.commandId === command.id)).toBe(
+      false,
+    );
+    server.send(command);
+    expect((await server.frame("ack", (f) => f.commandId === command.id)).ok).toBe(true);
+    expect(runtime.prompts).toHaveLength(1);
+  });
+
+  it("refuses power commands from the service control role", async () => {
+    await daemon.start();
+    await server.frame("hello");
+    for (const cmd of ["suspend", "resume"] as const) {
+      const response = await controlRequest(socketPath(), {
+        cmd,
+        instanceId: randomUUID(),
+        issuedAt: Date.now(),
+      });
+      expect(response).toEqual({ ok: false, error: "runtime request failed" });
+    }
+    expect(server.connections).toHaveLength(1);
+    expect(daemon.isConnected).toBe(true);
+  });
+
+  it("protects an active turn and the installation when a direct and launched contender arrive", async () => {
+    const prompt = await runningPrompt();
+    const held = Promise.withResolvers<void>();
+    runtime.promptHold = held.promise;
+    try {
+      server.send(prompt);
+      await server.frame("event", (f) => f.event.type === "prompt.started");
+      const files = [
+        join(home, "browsers", "run", randomUUID(), "profile"),
+        join(home, "run", "workspace-mcp", randomUUID(), "local.cap"),
+        join(home, "run", "sessions", randomUUID(), "shim-token"),
+        join(home, "projects", "team", `.ocw-creating-${randomUUID()}-AbC123`, "pending"),
+        join(home, "folders", "vault", "journal.state"),
+      ];
+      for (const file of files) {
+        mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+        writeFileSync(file, randomBytes(32), { mode: 0o600 });
+      }
+      const snapshot = () =>
+        files.map((file) => {
+          const st = statSync(file, { bigint: true });
+          return [
+            st.dev,
+            st.ino,
+            st.mode,
+            st.mtimeNs,
+            createHash("sha256").update(readFileSync(file)).digest("hex"),
+          ];
+        });
+      const before = snapshot();
+      const authority = await serviceControlAuthority(home);
+      const generation = authority.control()?.generation;
+      expect(generation).toBe(1);
+      const launched = spawnChild(
+        process.execPath,
+        [join(import.meta.dirname, "../bin/ocw-runtime"), "run"],
+        {
+          env: {
+            HOME: home,
+            OCW_HOME: home,
+            PATH: "/usr/bin:/bin",
+            OCW_RUNTIME_FAKE: "1",
+            OCW_RUNTIME_UPDATES: "off",
+            SystemRoot: process.env.SystemRoot,
+          },
+          stdio: ["ignore", "ignore", "ignore"],
+        },
+      );
+      const exited = new Promise<number | null>((resolve, reject) => {
+        launched.once("error", reject);
+        launched.once("close", resolve);
+      });
+      const timeout = setTimeout(() => launched.kill("SIGKILL"), 9000);
+      try {
+        await expect(
+          Daemon.create({ home, runtimes: [], logger: silentLogger, config: { serverUrl: server.url } }),
+        ).rejects.toThrow("runtime control unavailable");
+        expect(await exited).toBe(1);
+      } finally {
+        clearTimeout(timeout);
+        if (launched.exitCode === null) launched.kill();
+      }
+      expect(snapshot()).toEqual(before);
+      expect(authority.control()?.generation).toBe(generation);
+      expect(server.connections).toHaveLength(1);
+      expect(runtime.interrupts).toHaveLength(0);
+      expect(runtime.prompts).toHaveLength(1);
+      await expect(controlRequest(socketPath(), { cmd: "status" })).resolves.toMatchObject({
+        ok: true,
+        result: { connected: true, sessions: [{ sessionId: prompt.sessionId }] },
+      });
+      held.resolve();
+      await server.frame("event", (f) => f.event.type === "prompt.completed");
+    } finally {
+      held.resolve();
+    }
+  }, 15_000);
+
+  async function commandBarrier(sessionId: string) {
+    const id = randomUUID();
+    server.send({ id, kind: "interrupt", sessionId, payload: {} });
+    await server.frame("ack", (f) => f.commandId === id);
+  }
+
+  async function signedDaemon() {
+    await daemon.stop();
+    const fixture = await signedDeviceFixture(server.url, server.deviceId, server.organizationId);
+    server.signed = fixture;
+    server.cursors = [];
+    const options: DaemonOptions = {
+      home,
+      env: { CODEX_HOME: join(home, "codex-default") },
+      controlSocket: false,
+      runtimes: [runtime],
+      logger: silentLogger,
+      authority: fixture.authority,
+      config: fixture.config,
+      link: { backoffMinMs: 20, backoffMaxMs: 50, heartbeatMs: 60_000 },
+    };
+    daemon = await Daemon.create(options);
+    return { fixture, options };
+  }
+
+  it.each([
+    { selected: true, committed: true },
+    { selected: true, committed: false },
+    { selected: false, committed: true },
+  ])(
+    "replays physical contention only in the negotiated form ($selected, $committed)",
+    async ({ selected, committed }) => {
+      await signedDaemon();
+      server.checkout = selected;
+      if (committed)
+        execFileSync(
+          process.env.OCW_TEST_FOLDER_GIT ?? "git",
+          [
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=checkout@example.test",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "Fixture",
+          ],
+          {
+            cwd: project,
+            env: {
+              PATH: process.env.PATH,
+              GIT_CONFIG_NOSYSTEM: "1",
+              GIT_CONFIG_GLOBAL: devNull,
+              GIT_TERMINAL_PROMPT: "0",
+            },
+          },
+        );
+      const projectLocalId = await addProject();
+      await daemon.start();
+      await server.frame("projects.sync");
+      const id = randomUUID(),
+        sessionId = randomUUID();
+      const request = {
+        kind: "session.start" as const,
+        id,
+        sessionId,
+        payload: { projectLocalId, checkout: 1 },
+      };
+      const lease = await reserveCheckout(project);
+      const expected = {
+        type: "ack",
+        commandId: id,
+        ok: false,
+        ...(selected
+          ? { checkoutConflict: { reason: "checkout_busy", committed } }
+          : { error: "checkout_busy" }),
+      };
+      try {
+        server.send(request);
+        expect(await server.frame("ack", (f) => f.commandId === id)).toEqual(expected);
+      } finally {
+        await lease.release();
+      }
+      // Releasing the actual writer before redelivery must not turn the same intent into a launch.
+      server.send(request);
+      const outcomes = () => server.allFrames.filter((f) => f.type === "ack" && f.commandId === id);
+      await server.waitFor(() => (outcomes().length === 2 ? true : undefined));
+      await commandBarrier(sessionId);
+      expect(outcomes()).toEqual([expected, expected]);
+      // A duplicate missing the command-level offer must receive only the old wire refusal.
+      server.send({ ...request, payload: { projectLocalId } });
+      await server.waitFor(() => (outcomes().length === 3 ? true : undefined));
+      expect(outcomes()[2]).toEqual({ type: "ack", commandId: id, ok: false, error: "checkout_busy" });
+      expect(runtime.started).toHaveLength(0);
+      if (selected)
+        expect(server.allFrames.filter((f) => f.type === "event" && f.sessionId === sessionId)).toEqual([]);
+    },
+    15_000,
+  );
+
+  it("never promotes a matching adapter diagnostic into a physical checkout refusal", async () => {
+    await signedDaemon();
+    server.checkout = true;
+    const projectLocalId = await addProject();
+    await daemon.start();
+    await server.frame("projects.sync");
+    vi.spyOn(runtime, "start").mockRejectedValueOnce(new Error("checkout_busy"));
+    const id = randomUUID(),
+      sessionId = randomUUID();
+    server.send({ kind: "session.start", id, sessionId, payload: { projectLocalId, checkout: 1 } });
+    expect(await server.frame("ack", (f) => f.commandId === id)).toEqual({
+      type: "ack",
+      commandId: id,
+      ok: false,
+      error: "checkout_busy",
+    });
+  });
+
+  it.each([true, false])(
+    "publishes one checked admission on the signed connection only with an echo (%s)",
+    async (selected) => {
+      await signedDaemon();
+      server.checkout = selected;
+      const projectLocalId = await addProject();
+      const id = randomUUID(),
+        sessionId = randomUUID();
+      await daemon.start();
+      await server.frame("projects.sync");
+      expect(await server.frame("hello")).toMatchObject({ checkout: 1 });
+      server.push({
+        type: "welcome",
+        deviceId: server.deviceId,
+        organizationId: server.organizationId,
+        ...(selected ? {} : { checkout: 1 }),
+      });
+      const request = {
+        kind: "session.start" as const,
+        id,
+        sessionId,
+        payload: { projectLocalId, checkout: 1 },
+      };
+      server.send(request);
+      expect(await server.frame("ack", (f) => f.commandId === id)).toMatchObject({ ok: true });
+      const ordinary = { type: "session.started" as const, runtime: "claude-code" as const };
+      const forged = {
+        ...ordinary,
+        startCommandId: randomUUID(),
+        checkout: { kind: "commit" as const, baseSha: "a".repeat(40) },
+      };
+      runtime.emit(sessionId, forged);
+      server.send(request);
+      await server.waitFor(() =>
+        server.allFrames.filter((f) => f.type === "ack" && f.commandId === id).length === 2
+          ? true
+          : undefined,
+      );
+      runtime.emit(sessionId, forged);
+      await commandBarrier(sessionId);
+      const starts = server.allFrames.flatMap((f) =>
+        f.type === "event" && f.event.type === "session.started" ? [f.event] : [],
+      );
+      expect(starts).toEqual([
+        selected ? { ...ordinary, checkout: { kind: "unborn" }, startCommandId: id } : ordinary,
+        ordinary,
+      ]);
+      expect(runtime.started).toHaveLength(1);
+    },
+    15_000,
+  );
+
+  it("never advertises an absent helper or runs an unlocked session", async () => {
+    vi.stubGlobal("__OCW_CHECKOUT_HELPERS__", []);
+    try {
+      server.checkout = true;
+      const projectLocalId = await addProject();
+      await daemon.start();
+      await server.frame("projects.sync");
+      expect(await server.frame("hello")).not.toHaveProperty("checkout");
+      const id = randomUUID(),
+        sessionId = randomUUID();
+      server.send({ kind: "session.start", id, sessionId, payload: { projectLocalId, checkout: 1 } });
+      expect(await server.frame("ack", (f) => f.commandId === id)).toMatchObject({
+        ok: false,
+        error: "checkout_unavailable",
+      });
+      expect(runtime.started).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("does not move a delayed adapter's observation to a replacement that redelivers a pending start", async () => {
+    server.checkout = true;
+    const projectLocalId = await addProject();
+    const id = randomUUID(),
+      sessionId = randomUUID();
+    const entered = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    const original = runtime.start.bind(runtime);
+    vi.spyOn(runtime, "start").mockImplementationOnce(async (options, sink) => {
+      entered.resolve();
+      await release.promise;
+      await original(options, sink);
+      sink({ type: "session.started", runtime: "claude-code" });
+    });
+    const request = {
+      kind: "session.start" as const,
+      id,
+      sessionId,
+      payload: { projectLocalId, checkout: 1 },
+    };
+    const command = vi.spyOn(daemon, "handleCommand");
+    await daemon.start();
+    try {
+      await server.frame("projects.sync");
+      expect(await server.frame("hello")).toMatchObject({ checkout: 1 });
+      server.send(request);
+      await entered.promise;
+      server.last.ws.terminate();
+      await server.waitFor(() =>
+        server.connections.length === 2 && server.last.frames.some((f) => f.type === "projects.sync")
+          ? true
+          : undefined,
+      );
+      server.send(request);
+      await vi.waitFor(() => expect(command.mock.calls.filter(([frame]) => frame.id === id)).toHaveLength(2));
+    } finally {
+      release.resolve();
+    }
+    expect(await server.frame("ack", (f) => f.commandId === id)).toMatchObject({ ok: true });
+    expect((await server.frame("event", (f) => f.event.type === "session.started")).event).toEqual({
+      type: "session.started",
+      runtime: "claude-code",
+    });
+    expect(runtime.started).toHaveLength(1);
+    expect(server.connections[0]!.frames.some((f) => f.type === "ack" && f.commandId === id)).toBe(false);
+  }, 15_000);
+  it("refuses a protected reference with no trusted provider even if an old bearer remains", async () => {
+    const { options } = await signedDaemon();
+    await daemon.stop();
+    await expect(
+      Daemon.create({ ...options, authority: undefined, env: { OCW_DEVICE_TOKEN: "old-test-token" } }),
+    ).rejects.toThrow(/protected/i);
+    expect(server.exchanges.length + server.connections.length).toBe(0);
+  });
+
+  it.each(["exchange", "token", "socket"] as const)(
+    "rejects a substituted %s context before initialization",
+    async (substitute) => {
+      const { fixture } = await signedDaemon();
+      fixture.control.substitute = substitute;
+      await daemon.start();
+      await vi.waitFor(() => expect(fixture.counts.challenges).toBeGreaterThan(0));
+      await vi.waitFor(() => expect(fixture.counts.challenges).toBeGreaterThan(1));
+      expect(fixture.counts.tokens > 0).toBe(substitute !== "exchange");
+      expect(server.exchanges.length).toBe(0);
+      expect(fixture.counts.proofs).toBe(0);
+      expect(server.allFrames.length).toBe(0);
+      expect(daemon.isConnected).toBe(false);
+    },
+  );
+
+  it("seals current signed admission before cleanup on 4403, interrupting a held turn and dropping queued commands and late callbacks", async () => {
+    const { fixture } = await signedDaemon();
+    const command = await runningPrompt();
+    const held = Promise.withResolvers<void>();
+    const cleanup = Promise.withResolvers<void>();
+    const stopped = vi.spyOn(runtime, "stopAll").mockImplementation(() => cleanup.promise);
+    const seen = vi.spyOn(daemon, "handleCommand");
+    const next = { ...command, id: randomUUID(), payload: { ...command.payload, promptId: randomUUID() } };
+    runtime.promptHold = held.promise;
+    try {
+      server.send(command);
+      await server.frame("event", (f) => f.event.type === "prompt.started");
+      server.send(next);
+      await vi.waitFor(() => expect(seen.mock.calls.some(([c]) => c.id === next.id)).toBe(true));
+      const count = server.allFrames.length;
+      server.last.ws.close(4403, "device revoked");
+      await vi.waitFor(() => expect(stopped).toHaveBeenCalledOnce());
+      expect(runtime.interrupts).toContain(command.sessionId);
+      expect(daemon.isConnected).toBe(false);
+      const reply = vi.fn();
+      await daemon.handleCommand(
+        {
+          type: "command",
+          kind: "approval.resolve",
+          id: randomUUID(),
+          sessionId: command.sessionId,
+          payload: { approvalId: "ap1", decision: "once" },
+        },
+        reply,
+      );
+      expect(runtime.resolved.length).toBe(0);
+      expect(reply).not.toHaveBeenCalled();
+      held.resolve();
+      await Promise.all(seen.mock.results.map((result) => result.value));
+      runtime.emit(command.sessionId, { type: "session.state", status: "idle" });
+      cleanup.resolve();
+      await daemon.stop();
+      await daemon.start();
+      vi.useFakeTimers();
+      await vi.advanceTimersByTimeAsync(700_000);
+      vi.useRealTimers();
+      expect((await daemon.status()).queuedFrames).toBe(0);
+      expect(daemon.isConnected).toBe(false);
+      expect(server.allFrames.length).toBe(count);
+      expect(server.connections.length).toBe(1);
+      expect(server.exchanges.length).toBe(0);
+      expect(fixture.counts).toEqual({ challenges: 1, tokens: 1, proofs: 1, failures: 0 });
+      expect(runtime.prompts.length).toBe(1);
+    } finally {
+      vi.useRealTimers();
+      held.resolve();
+      cleanup.resolve();
+    }
+  });
+
+  it.each(["committed", "behind", "missing", "unconfirmed"] as const)(
+    "retains a held adapter question across signed sleep only with its park and committed cursor (%s)",
+    async (scenario) => {
+      const { request, power } = await desktopPower();
+      const cmd = await runningPrompt();
+      server.send(cmd);
+      const asked = await server.frame("event", (f) => f.event.type === "approval.requested");
+      expect(asked.localSeq).toBeGreaterThan(0);
+      if (scenario === "unconfirmed") server.parkId = undefined;
+      server.cursors =
+        scenario === "missing"
+          ? []
+          : [{ sessionId: cmd.sessionId, localSeq: asked.localSeq! - (scenario === "behind" ? 1 : 0) }];
+      const suspending = request(socketPath(), power("suspend"));
+      if (scenario === "unconfirmed") {
+        await server.frame("park");
+        server.last.ws.terminate();
+      }
+      expect((await suspending).ok).toBe(true);
+      expect(daemon.isConnected).toBe(false);
+      expect(runtime.resolved).toEqual(scenario === "unconfirmed" ? [["ap1", "deny"]] : []);
+      if (scenario === "committed") {
+        const reply = vi.spyOn(runtime, "resolveApproval");
+        runtime.sinks.get(cmd.sessionId)?.({
+          type: "approval.requested",
+          approvalId: "late",
+          tool: "Edit",
+          summary: "Second edit",
+          paths: [],
+        });
+        expect(reply).toHaveBeenCalledExactlyOnceWith(cmd.sessionId, "late", "deny");
+        reply.mockRestore();
+      }
+      expect((await request(socketPath(), power("resume"))).ok).toBe(true);
+      await server.waitFor(() => server.connections[1]?.frames.find((f) => f.type === "projects.sync"));
+      expect(server.last.frames.find((f) => f.type === "resume")?.sessions).toEqual([cmd.sessionId]);
+      const retain = scenario === "committed";
+      expect(runtime.resolved).toEqual(retain ? [] : [["ap1", "deny"]]);
+      const id = randomUUID();
+      const answer = {
+        id,
+        kind: "approval.resolve" as const,
+        sessionId: cmd.sessionId,
+        payload: { approvalId: "ap1", decision: "once" },
+      };
+      server.send(answer);
+      expect(await server.frame("ack", (f) => f.commandId === id)).toMatchObject({ ok: retain });
+      const second = randomUUID();
+      server.send({ ...answer, id: second });
+      expect(await server.frame("ack", (f) => f.commandId === second)).toMatchObject({ ok: false });
+      expect(runtime.resolved).toEqual([["ap1", retain ? "once" : "deny"]]);
+      expect(runtime.started).toHaveLength(1);
+      expect(runtime.prompts).toHaveLength(1);
+    },
+  );
+
+  it("denies outstanding callbacks on link loss and rejects delayed approval after reconnect", async () => {
+    await signedDaemon();
+    const cmd = await runningPrompt();
+    server.send(cmd);
+    await server.frame("event", (f) => f.event.type === "approval.requested");
+    const generation = server.connections.length;
+    server.last.ws.terminate();
+    await server.waitFor(() =>
+      server.connections[generation]?.frames.find((f) => f.type === "projects.sync"),
+    );
+    expect(runtime.resolved).toEqual([["ap1", "deny"]]);
+    const id = randomUUID();
+    server.send({
+      id,
+      kind: "approval.resolve",
+      sessionId: cmd.sessionId,
+      payload: { approvalId: "ap1", decision: "once" },
+    });
+    expect(await server.frame("ack", (f) => f.commandId === id)).toMatchObject({ ok: false });
+    expect(runtime.resolved).toEqual([["ap1", "deny"]]);
+  });
+
+  it("confirms only a matching retirement after teardown and replays the same receipt", async () => {
+    const { fixture } = await signedDaemon();
+    const { sessionId } = await runningPrompt();
+    const gate = Promise.withResolvers<void>();
+    const stop = vi.spyOn(runtime, "stop").mockImplementation(async () => gate.promise);
+    const deviceGeneration = fixture.binding.generation;
+    const command = {
+      id: randomUUID(),
+      sessionId,
+      kind: "session.stop" as const,
+      payload: { retireApprovalGeneration: deviceGeneration },
+    };
+    const obsolete = randomUUID();
+    try {
+      server.send({ ...command, id: obsolete, payload: { retireApprovalGeneration: deviceGeneration + 1 } });
+      expect(await server.frame("ack", (f) => f.commandId === obsolete)).toMatchObject({ ok: false });
+      expect(stop).not.toHaveBeenCalled();
+      server.send(command);
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+      expect(server.allFrames.some((f) => f.type === "ack" && f.commandId === command.id)).toBe(false);
+      const index = server.connections.length;
+      server.last.ws.terminate();
+      await server.waitFor(() => server.connections[index]?.frames.find((f) => f.type === "projects.sync"));
+      server.send(command);
+      gate.resolve();
+      const receipt = await server.frame("ack", (f) => f.commandId === command.id);
+      expect(receipt).toEqual({
+        type: "ack",
+        ok: true,
+        commandId: command.id,
+        retired: { sessionId, deviceGeneration },
+      });
+      expect((await daemon.status()).sessions).toEqual([]);
+      server.send(command);
+      await vi.waitFor(() =>
+        expect(server.allFrames.filter((f) => f.type === "ack" && f.commandId === command.id)).toEqual([
+          receipt,
+          receipt,
+        ]),
+      );
+      expect(stop).toHaveBeenCalledOnce();
+    } finally {
+      gate.resolve();
+    }
+  });
+
+  it("returns only a requested prompt receipt after reconnect without accepting a new delivery", async () => {
+    await signedDaemon();
+    const command = await runningPrompt();
+    const held = Promise.withResolvers<void>();
+    runtime.promptHold = held.promise;
+    const prompt = {
+      commandId: command.id,
+      sessionId: command.sessionId,
+      promptId: command.payload.promptId,
+    };
+    const reconnect = async () => {
+      const generation = server.connections.length;
+      server.last.ws.terminate();
+      await server.waitFor(() =>
+        server.connections[generation]?.frames.find((f) => f.type === "projects.sync"),
+      );
+    };
+    const receipts = () => server.last.frames.filter((f) => f.type === "ack" && f.commandId === command.id);
+    try {
+      server.send(command);
+      const start = await server.frame("event", (f) => f.event.type === "prompt.started");
+      server.cursors = [{ sessionId: command.sessionId, localSeq: start.localSeq! }];
+      server.receiptRequests = [prompt];
+      await reconnect();
+      expect(server.last.frames[0]).toMatchObject({ type: "hello", promptReceipts: 1 });
+      expect(receipts()).toEqual([]);
+      held.resolve();
+      const expected = { type: "ack", commandId: command.id, ok: true };
+      await server.waitFor(() => receipts()[0]);
+      expect(receipts()).toEqual([expected]);
+      for (const different of [
+        { sessionId: randomUUID() },
+        { promptId: randomUUID() },
+        { commandId: randomUUID() },
+      ]) {
+        server.receiptRequests = [{ ...prompt, ...different }];
+        await reconnect();
+        await commandBarrier(command.sessionId);
+        expect(
+          server.last.frames.filter(
+            (f) => f.type === "ack" && f.commandId === server.receiptRequests?.[0]?.commandId,
+          ),
+        ).toEqual([]);
+      }
+      server.receiptRequests = [prompt];
+      await reconnect();
+      await server.waitFor(() => receipts()[0]);
+      expect(receipts()).toEqual([expected]);
+      expect(runtime.prompts).toHaveLength(1);
+    } finally {
+      held.resolve();
+    }
+  });
+
+  it("does not send a delayed receipt to the next connection unless it asks for that result", async () => {
+    await signedDaemon();
+    const command = await runningPrompt();
+    const held = Promise.withResolvers<void>();
+    runtime.promptHold = held.promise;
+    const request = {
+      commandId: command.id,
+      sessionId: command.sessionId,
+      promptId: command.payload.promptId,
+    };
+    async function replace(receiptRequests: typeof server.receiptRequests) {
+      server.receiptRequests = receiptRequests;
+      const index = server.connections.length;
+      server.last.ws.terminate();
+      await server.waitFor(() => server.connections[index]?.frames.find((f) => f.type === "projects.sync"));
+    }
+    try {
+      server.send(command);
+      const start = await server.frame("event", (f) => f.event.type === "prompt.started");
+      server.cursors = [{ sessionId: command.sessionId, localSeq: start.localSeq! }];
+      await replace([request]);
+      await replace(undefined);
+      held.resolve();
+      await commandBarrier(command.sessionId);
+      expect(server.last.frames.some((f) => f.type === "ack" && f.commandId === command.id)).toBe(false);
+      await replace([request]);
+      await server.waitFor(() =>
+        server.last.frames.find((f) => f.type === "ack" && f.commandId === command.id),
+      );
+      expect(server.last.frames.filter((f) => f.type === "ack" && f.commandId === command.id)).toEqual([
+        { type: "ack", commandId: command.id, ok: true },
+      ]);
+      expect(runtime.prompts).toHaveLength(1);
+    } finally {
+      held.resolve();
+    }
+  });
+
+  it("renews through a fresh exchange and socket proof after loss and acknowledges active work only on redelivery", async () => {
+    const { fixture } = await signedDaemon();
+    const command = await runningPrompt();
+    const held = Promise.withResolvers<void>();
+    runtime.promptHold = held.promise;
+    try {
+      server.send(command);
+      const start = await server.frame("event", (f) => f.event.type === "prompt.started");
+      expect(start.localSeq).toBeDefined();
+      server.cursors = [{ sessionId: command.sessionId, localSeq: start.localSeq! - 1 }];
+      server.last.ws.terminate();
+      await server.waitFor(() =>
+        server.connections.length === 2 &&
+        server.last.frames.some((f) => f.type === "event" && f.localSeq === start.localSeq)
+          ? true
+          : undefined,
+      );
+      expect(server.last.frames.slice(0, 2).map((f) => f.type)).toEqual(["hello", "resume"]);
+      expect(server.last.frames.find((f) => f.type === "resume")?.sessions).toContain(command.sessionId);
+      expect(fixture.counts).toEqual({ challenges: 2, tokens: 2, proofs: 2, failures: 0 });
+      server.send(command);
+      await commandBarrier(command.sessionId);
+      held.resolve();
+      expect((await server.frame("ack", (f) => f.commandId === command.id)).ok).toBe(true);
+      expect(runtime.prompts.length).toBe(1);
+      expect(server.exchanges.length).toBe(0);
+    } finally {
+      held.resolve();
+    }
+  });
+
+  it("cancels an unfinished signed exchange without opening a late socket or retry", async () => {
+    const { fixture } = await signedDaemon();
+    const wait = Promise.withResolvers<void>();
+    const cleanup = Promise.withResolvers<void>();
+    const stopAll = vi.spyOn(runtime, "stopAll").mockImplementation(() => cleanup.promise);
+    fixture.control.beforeToken = wait.promise;
+    try {
+      await daemon.start();
+      await vi.waitFor(() => expect(fixture.counts.tokens).toBe(1));
+      const stopping = daemon.stop();
+      await vi.waitFor(() => expect(stopAll).toHaveBeenCalledOnce());
+      wait.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(server.connections.length).toBe(0);
+      cleanup.resolve();
+      await stopping;
+    } finally {
+      wait.resolve();
+      cleanup.resolve();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fixture.counts.challenges).toBe(1);
+    expect(server.connections.length).toBe(0);
+  });
+  it("renews at the early JWT margin with a fresh proof and ignores retired callbacks", async () => {
+    const { fixture } = await signedDaemon();
+    const clock = vi.spyOn(globalThis, "setTimeout");
+    try {
+      await daemon.start();
+      await server.frame("projects.sync");
+      const early = clock.mock.calls.find(
+        ([, ms]) => typeof ms === "number" && ms > 530_000 && ms <= 540_000,
+      );
+      expect(!!early).toBe(true);
+      const renew = early![0] as () => void;
+      renew();
+      await server.waitFor(() =>
+        server.connections.length === 2 && server.last.frames.some((f) => f.type === "projects.sync")
+          ? true
+          : undefined,
+      );
+      renew();
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(server.connections.length).toBe(2);
+      expect(daemon.isConnected).toBe(true);
+      expect(fixture.counts).toEqual({ challenges: 2, tokens: 2, proofs: 2, failures: 0 });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("joins a held command across reconnect and reports only its final result", async () => {
+    const command = await runningPrompt();
+    const held = Promise.withResolvers<void>();
+    runtime.promptHold = held.promise;
+    const outcomes = () => server.allFrames.filter((f) => f.type === "ack" && f.commandId === command.id);
+    try {
+      server.send(command);
+      await server.frame("event", (f) => f.event.type === "prompt.started");
+      server.send(command);
+      await commandBarrier(command.sessionId);
+      expect(outcomes()).toEqual([]);
+      server.last.ws.terminate();
+      await server.waitFor(() =>
+        server.connections.length === 2 && server.last.frames.some((f) => f.type === "projects.sync")
+          ? true
+          : undefined,
+      );
+      server.send(command);
+      await commandBarrier(command.sessionId);
+      expect(outcomes()).toEqual([]);
+      held.resolve();
+      expect(await server.frame("ack", (f) => f.commandId === command.id)).toMatchObject({ ok: true });
+      expect(outcomes()).toHaveLength(1);
+      server.send(command);
+      await commandBarrier(command.sessionId);
+      expect(outcomes()).toHaveLength(2);
+      expect(runtime.prompts).toHaveLength(1);
+    } finally {
+      held.resolve();
+    }
+  });
+
+  it("keeps a failed command failed on replay, without repeating the prompt or retaining private input", async () => {
+    const command = await runningPrompt();
+    runtime.promptError = `Rejected ${project}/src/private with ${LEAKY_KEY}`;
+    server.send(command);
+    const first = await server.frame("ack", (f) => f.commandId === command.id);
+    expect(first.ok).toBe(false);
+    expect(first.error).not.toContain(project);
+    expect(first.error).not.toContain(LEAKY_KEY);
+    server.last.ws.terminate();
+    await server.waitFor(() =>
+      server.connections.length === 2 && server.last.frames.some((f) => f.type === "projects.sync")
+        ? true
+        : undefined,
+    );
+    runtime.promptError = null;
+    server.send(command);
+    await commandBarrier(command.sessionId);
+    expect(server.allFrames.filter((f) => f.type === "ack" && f.commandId === command.id)).toEqual([
+      first,
+      first,
+    ]);
+    expect(runtime.prompts).toHaveLength(1);
+  });
+
+  it.each(["pending", "accepted", "refused"])(
+    "binds the %s delivery to the original prompt across reconnect",
+    async (state) => {
+      const command = await runningPrompt();
+      const held = Promise.withResolvers<void>();
+      if (state === "pending") runtime.promptHold = held.promise;
+      if (state === "refused") runtime.promptError = "rejected";
+      const outcome = (f: DeviceToServerFrame) => f.type === "ack" && f.commandId === command.id;
+      try {
+        server.send(command);
+        if (state === "pending") await server.frame("event", (f) => f.event.type === "prompt.started");
+        else await server.frame("ack", outcome);
+        server.last.ws.terminate();
+        await server.waitFor(() =>
+          server.connections.length === 2 && server.last.frames.some((f) => f.type === "projects.sync")
+            ? true
+            : undefined,
+        );
+        server.send({ ...command, payload: { ...command.payload, promptId: randomUUID() } });
+        await commandBarrier(command.sessionId);
+        held.resolve();
+        if (state === "pending") await server.frame("event", (f) => f.event.type === "prompt.completed");
+        await commandBarrier(command.sessionId);
+        expect(server.last.frames.filter(outcome)).toHaveLength(0);
+        server.send(command);
+        await commandBarrier(command.sessionId);
+        expect(server.last.frames.filter(outcome)).toEqual([
+          expect.objectContaining({ ok: state !== "refused" }),
+        ]);
+        expect(runtime.prompts.map((p) => p.promptId)).toEqual([command.payload.promptId]);
+      } finally {
+        held.resolve();
+      }
+    },
+  );
+
+  it("keeps a retired socket's outcome until the current peer redelivers its command", async () => {
+    const command = await runningPrompt();
+    const held = Promise.withResolvers<void>();
+    runtime.promptHold = held.promise;
+    try {
+      server.send(command);
+      await server.frame("event", (f) => f.event.type === "prompt.started");
+      server.last.ws.terminate();
+      await server.waitFor(() =>
+        server.connections.length === 2 && server.last.frames.some((f) => f.type === "projects.sync")
+          ? true
+          : undefined,
+      );
+      held.resolve();
+      await server.frame("event", (f) => f.event.type === "prompt.completed");
+      await commandBarrier(command.sessionId);
+      expect(server.last.frames.some((f) => f.type === "ack" && f.commandId === command.id)).toBe(false);
+      server.send(command);
+      expect(await server.frame("ack", (f) => f.commandId === command.id)).toMatchObject({ ok: true });
+      expect(runtime.prompts).toHaveLength(1);
+    } finally {
+      held.resolve();
+    }
+  });
+
+  it("seeds a restarted session above a committed cursor even after clock rollback", async () => {
+    const sessionId = randomUUID();
+    const localSeq = (Date.now() + 86_400_000) * 1000;
+    const projectLocalId = await addProject();
+    server.cursors = [{ sessionId, localSeq }];
+    await daemon.start();
+    expect(await server.frame("resume")).toEqual({ type: "resume", sessions: [] });
+    server.send({ id: randomUUID(), kind: "session.start", sessionId, payload: { projectLocalId } });
+    const first = await server.frame("event", (f) => f.sessionId === sessionId);
+    expect(first.localSeq).toBe(localSeq + 1);
+    const old = server.last;
+    old.ws.terminate();
+    await server.waitFor(() =>
+      server.connections.length === 2 && server.last.frames.some((f) => f.type === "event")
+        ? true
+        : undefined,
+    );
+    expect(server.last.frames.filter((f) => f.type === "event")).toEqual([first]);
+    runtime.emit(sessionId, { type: "session.state", status: "running" });
+    const second = await server.frame(
+      "event",
+      (f) => f.sessionId === sessionId && f.event.type === "session.state" && f.event.status === "running",
+    );
+    expect(second.localSeq).toBe(localSeq + 2);
+    expect(runtime.started).toHaveLength(1);
+  });
+
+  it("buffers events while offline and replays them in order after reconnect", async () => {
+    const localId = await addProject();
+    const sessionId = randomUUID();
+    await daemon.start();
+    await server.frame("hello");
+    server.send({
+      id: "r1",
+      kind: "session.start",
+      sessionId: sessionId,
+      payload: { projectLocalId: localId },
+    });
     await server.frame("ack", (f) => f.commandId === "r1");
 
     const first = server.last;
+    const committed = Math.max(
+      ...first.frames.map((frame) =>
+        frame.type === "event" && frame.sessionId === sessionId ? (frame.localSeq ?? 0) : 0,
+      ),
+    );
+    expect(committed).toBeGreaterThan(0);
+    server.cursors = [{ sessionId, localSeq: committed }];
     first.ws.terminate();
-    await server.waitFor(() => (daemon.isConnected ? undefined : true));
-    runtime.emit("ws5", { type: "tool.started", toolUseId: "t1", name: "Bash", summary: "$ ls" });
-    runtime.emit("ws5", { type: "assistant.delta", messageId: "m", text: "ephemeral" });
-    runtime.emit("ws5", { type: "tool.completed", toolUseId: "t1", ok: true, summary: "done" });
+    await vi.waitFor(() => expect(daemon.isConnected).toBe(false), { interval: 1 });
+    runtime.emit(sessionId, { type: "tool.started", toolUseId: "t1", name: "Bash", summary: "$ ls" });
+    runtime.emit(sessionId, { type: "assistant.delta", messageId: "m", text: "ephemeral" });
+    runtime.emit(sessionId, { type: "tool.completed", toolUseId: "t1", ok: true, summary: "done" });
 
     await server.waitFor(() =>
-      server.connections.length === 2 && server.last.frames.length >= 6 ? true : undefined,
+      server.connections.length === 2 &&
+      server.last.frames.some((frame) => frame.type === "event" && frame.event.type === "tool.completed")
+        ? true
+        : undefined,
     );
     const types = server.last.frames.map((f) => (f.type === "event" ? f.event.type : f.type));
-    expect(types.slice(0, 6)).toEqual([
+    expect(types.slice(0, 7)).toEqual([
       "hello",
+      "resume",
       "projects.sync",
       "capabilities",
       "accounts.sync",
@@ -836,8 +3511,7 @@ async function daemonWith(logger: Logger): Promise<Daemon> {
   daemon = await Daemon.create({
     home,
     env: {},
-    token: "device-token-123",
-    config: { serverUrl: server.url },
+    ...server.paired,
     runtimes: [runtime],
     logger,
     controlSocket: false,
@@ -848,53 +3522,88 @@ async function daemonWith(logger: Logger): Promise<Daemon> {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+describe("retired device startup sources", () => {
+  it.each(["environment", "file", "reference"])(
+    "keeps %s unpaired without a workspace request",
+    async (kind) => {
+      await daemon.stop();
+      const env: NodeJS.ProcessEnv = {};
+      const file = join(home, "device-token");
+      const marker = `inert-${randomUUID()}`;
+      if (kind === "environment") env.OCW_DEVICE_TOKEN = marker;
+      else writeFileSync(file, marker, { mode: 0o600 });
+      if (kind === "reference") env.OCW_DEVICE_TOKEN_FILE = file;
+      const logger = captureLogger();
+      daemon = await Daemon.create({
+        home,
+        config: { serverUrl: server.url },
+        env,
+        controlSocket: false,
+        runtimes: [runtime],
+        logger,
+      });
+      await daemon.start();
+      expect(env.OCW_DEVICE_TOKEN).toBeUndefined();
+      expect(env.OCW_DEVICE_TOKEN_FILE).toBeUndefined();
+      expect(logger.lines.join("\n")).toContain("ocw-runtime setup");
+      expect(logger.lines.join("\n").includes(marker)).toBe(false);
+      if (kind !== "environment") expect(readFileSync(file, "utf8") === marker).toBe(true);
+      expect(daemon.isConnected).toBe(false);
+      expect(server.connections.length + server.exchanges.length).toBe(0);
+    },
+  );
+
+  it("refuses an obsolete caller before reading its credential", async () => {
+    await daemon.stop();
+
+    const options = {
+      home,
+      config: { serverUrl: server.url },
+      env: {},
+      token: "inert-local-fixture",
+      controlSocket: false as const,
+      runtimes: [runtime],
+      logger: silentLogger,
+    };
+    await expect(
+      Daemon.create(options).then(async (unexpected) => {
+        await unexpected.stop();
+      }),
+    ).rejects.toThrow(/signed|legacy|unsupported/i);
+    expect(server.connections.length + server.exchanges.length).toBe(0);
+  });
+});
+
 describe("Device JWT exchange", () => {
-  it("reuses a cached device JWT on reconnect while more than 60 s remain", async () => {
+  it("proves each new connection with a fresh exchange even with time remaining", async () => {
     await daemon.start();
-    await server.frame("hello");
+    await server.frame("projects.sync");
     server.last.ws.terminate();
     await server.waitFor(() => (server.connections.length === 2 ? true : undefined));
-    await server.waitFor(() => (server.last.frames.some((f) => f.type === "hello") ? true : undefined));
-    expect(server.exchanges).toHaveLength(1);
-    expect(server.connections.map((c) => c.req.headers.authorization)).toEqual([
-      `Bearer ${server.issued[0]}`,
-      `Bearer ${server.issued[0]}`,
-    ]);
+    await server.waitFor(() =>
+      server.last.frames.some((f) => f.type === "projects.sync") ? true : undefined,
+    );
+    expect(server.issued).toHaveLength(2);
+    expect(server.signed?.counts.proofs).toBe(2);
+    expect(new Set(server.issued).size).toBe(2);
+    expect(server.exchanges).toHaveLength(0);
+    expect(
+      server.connections.every((c, i) => c.req.headers.authorization === `Bearer ${server.issued[i]}`),
+    ).toBe(true);
   });
 
-  it("fetches a fresh device JWT on reconnect when the cached one has less than 60 s left", async () => {
-    server.tokenAnswer = () => server.issue(30_000);
-    await daemon.start();
-    await server.frame("hello");
-    server.last.ws.terminate();
-    await server.waitFor(() => (server.connections.length === 2 ? true : undefined));
-    expect(server.exchanges).toHaveLength(2);
-    expect(server.last.req.headers.authorization).toBe(`Bearer ${server.issued[1]}`);
-  });
-
-  it("falls back to the raw device token when the server has no exchange (404, older server)", async () => {
+  it.each([401, 403, 404])("refuses HTTP %s with backoff and no legacy exchange", async (code) => {
     const logger = captureLogger();
     await daemonWith(logger);
-    server.tokenAnswer = () => ({ status: 404 });
-    await daemon.start();
-    await server.frame("hello");
-    expect(server.last.req.headers.authorization).toBe("Bearer device-token-123");
-    expect(logger.lines.join("\n")).toContain("server has no device token exchange");
-  });
-
-  it("a refused device token is logged and retried with backoff, never in a tight loop", async () => {
-    const logger = captureLogger();
-    await daemonWith(logger);
-    server.tokenAnswer = () => ({ status: 401, body: { error: { code: "invalid_device_token" } } });
+    server.exchangeStatus = code;
     await daemon.start();
     await sleep(400);
     expect(server.connections).toHaveLength(0);
-    // Backoff 20–50 ms in this test: a handful of attempts in 400 ms, not hundreds.
-    expect(server.exchanges.length).toBeGreaterThanOrEqual(2);
-    expect(server.exchanges.length).toBeLessThanOrEqual(25);
-    const text = logger.lines.join("\n");
-    expect(text).toContain("device token rejected by server");
-    expect(text).not.toContain("device-token-123");
+    expect(server.exchanges).toHaveLength(0);
+    expect(server.issued).toHaveLength(0);
+    expect(server.retries).toBeGreaterThanOrEqual(2);
+    expect(server.retries).toBeLessThanOrEqual(25);
+    expect(logger.lines.join("\n")).toContain("signed device exchange failed");
     expect(daemon.isConnected).toBe(false);
   });
 
@@ -907,7 +3616,8 @@ describe("Device JWT exchange", () => {
     };
     await daemon.start();
     await server.frame("hello");
-    expect(server.exchanges).toHaveLength(2);
+    expect(server.issued).toHaveLength(2);
+    expect(server.exchanges).toHaveLength(0);
     expect(server.last.req.headers.authorization).toBe(`Bearer ${server.issued[1]}`);
   });
 
@@ -948,12 +3658,103 @@ describe("review WR-03: shutdown and runsFromFolder over the control socket", ()
   const opts = () => ({
     home,
     env: { CODEX_HOME: join(home, "codex-default") },
-    token: "device-token-123",
-    config: { serverUrl: server.url },
+    ...server.paired,
     runtimes: [runtime],
     logger: silentLogger,
     controlSocket: socketPath(),
     link: { backoffMinMs: 20, backoffMaxMs: 50, heartbeatMs: 60_000 },
+  });
+
+  it("reports a fresh desktop owner and idle state during cold adapter detection", async () => {
+    await daemon.stop();
+    daemon = await Daemon.create({
+      ...opts(),
+      env: { ...opts().env, OCW_RUNTIME_HOST: "desktop", OCW_APP_VERSION: "0.9.0" },
+      authority: undefined,
+      config: { serverUrl: server.url },
+    });
+    // In-memory launch fixture only. Exercise the status projection without
+    // starting the daemon, connecting to a workspace or running a CLI.
+    const local = daemon as unknown as {
+      management: LocalControlAuthority;
+      handleControl(req: ControlRequest): Promise<Record<string, unknown>>;
+    };
+    const installationId = randomUUID();
+    const control = vi.spyOn(local.management, "control").mockReturnValue({
+      kind: "desktop-control-v1",
+      installationId,
+      generation: 1,
+      token: randomBytes(32).toString("hex"),
+    });
+    const status = () => local.handleControl({ cmd: "status" });
+    const answer = await runtime.detect();
+    const wait = Promise.withResolvers<RuntimeInfo>();
+    const detect = vi.spyOn(runtime, "detect").mockImplementation(() => wait.promise);
+    try {
+      const initial = status();
+      const response = await Promise.race([
+        initial,
+        new Promise<null>((resolve) => setImmediate(() => resolve(null))),
+      ]);
+      expect(response).toMatchObject({
+        desktopOwner: {
+          installationId,
+          role: "supervised",
+          protocol: 1,
+          deviceId: null,
+          deviceGeneration: null,
+          appVersion: "0.9.0",
+        },
+        paired: false,
+        connected: false,
+        sessions: [],
+        appUpdate: { running: 0, state: "idle" },
+      });
+      expect(response).not.toHaveProperty("runtimes");
+      const held = await local.handleControl({ cmd: "appUpdateHold", drain: false });
+      expect(held).toMatchObject({ held: true });
+      expect((await status()).appUpdate).toMatchObject({ running: 0, state: "held", holdId: held.holdId });
+      expect(detect).toHaveBeenCalledOnce();
+      wait.resolve(answer);
+      await vi.waitFor(async () => expect((await status()).runtimes).toMatchObject([{ id: runtime.id }]));
+      expect(detect).toHaveBeenCalledOnce();
+      const refresh = Promise.withResolvers<RuntimeInfo>();
+      detect.mockImplementation(() => refresh.promise);
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now + 61_000);
+      try {
+        expect(await status()).not.toHaveProperty("runtimes");
+        await local.handleControl({ cmd: "appUpdateRelease", holdId: String(held.holdId) });
+        expect((await status()).appUpdate).toMatchObject({ running: 0, state: "idle" });
+        expect(detect).toHaveBeenCalledTimes(2);
+      } finally {
+        clock.mockRestore();
+        refresh.resolve(answer);
+      }
+    } finally {
+      wait.resolve(answer);
+      control.mockRestore();
+    }
+  });
+
+  it("keeps service status complete during cold adapter detection", async () => {
+    const answer = await runtime.detect();
+    const wait = Promise.withResolvers<RuntimeInfo>();
+    vi.spyOn(runtime, "detect").mockImplementation(() => wait.promise);
+    const local = daemon as unknown as {
+      handleControl(req: ControlRequest): Promise<Record<string, unknown>>;
+    };
+    const response = local.handleControl({ cmd: "status" });
+    try {
+      expect(
+        await Promise.race([response, new Promise<null>((resolve) => setImmediate(() => resolve(null)))]),
+      ).toBeNull();
+      wait.resolve(answer);
+      expect(await response).toMatchObject({ runtimes: [{ id: runtime.id }] });
+      expect(await response).not.toHaveProperty("desktopOwner");
+    } finally {
+      wait.resolve(answer);
+    }
   });
 
   it("shutdown asks the run loop to stop once, and is refused without one or with any value", async () => {
@@ -972,6 +3773,30 @@ describe("review WR-03: shutdown and runsFromFolder over the control socket", ()
       result: { stopping: true },
     });
     await vi.waitFor(() => expect(requestShutdown).toHaveBeenCalledTimes(1));
+  });
+
+  it("requires the same live idle hold at guarded shutdown and keeps an accepted hold sealed", async () => {
+    await daemon.stop();
+    const requestShutdown = vi.fn();
+    daemon = await Daemon.create({ ...opts(), requestShutdown });
+    await daemon.start();
+    const acquire = async () => {
+      const receipt = await controlRequest(socketPath(), { cmd: "appUpdateHold", drain: false });
+      expect(receipt).toMatchObject({ ok: true, result: { held: true, state: "held", running: 0 } });
+      return (receipt.result as { holdId: string }).holdId;
+    };
+    const release = (holdId: string) => controlRequest(socketPath(), { cmd: "appUpdateRelease", holdId });
+    const stop = (holdId: string) => controlRequest(socketPath(), { cmd: "shutdown", holdId });
+    const first = await acquire();
+    expect(await release(first)).toMatchObject({ ok: true, result: { released: true } });
+    expect(await stop(first)).toMatchObject({ ok: false });
+    const next = await acquire();
+    expect(next === first).toBe(false);
+    expect(await stop(first)).toMatchObject({ ok: false });
+    expect(requestShutdown).not.toHaveBeenCalled();
+    expect(await stop(next)).toEqual({ ok: true, result: { stopping: true } });
+    expect(await release(next)).toMatchObject({ ok: true, result: { released: false } });
+    await vi.waitFor(() => expect(requestShutdown).toHaveBeenCalledOnce());
   });
 
   it("runsFromFolder answers a boolean only, for an absolute folder", async () => {
@@ -1014,6 +3839,185 @@ describe("07.13.1 app update hold (D-07): the desktop app holds every gate for i
       ok: true,
     });
   }
+
+  it("rechecks a held prompt after withdrawal, refuses a stale configure and replays a single denial", async () => {
+    await daemon.start();
+    await server.frame("hello");
+    const heldSession = randomUUID();
+    await startSession(heldSession);
+    const answer = await hold(false);
+    const id = (answer.result as { holdId: string }).holdId;
+    const prompt = {
+      id: "pending-cap",
+      kind: "prompt" as const,
+      sessionId: heldSession,
+      payload: { promptId: "turn", text: "synthetic", permissionMode: "default" },
+    };
+    try {
+      server.send(prompt);
+      await server.frame("event", (f) => f.event.type === "runtime.update" && f.event.phase === "waiting");
+      // The selected executable changed while the gate was closed.
+      const caps = runtime.capabilities;
+      Object.defineProperty(runtime, "capabilities", {
+        get: () => ({ ...caps, supportsPermissionModes: [] }),
+      });
+    } finally {
+      await release(id);
+    }
+    const result = await server.frame("ack", (f) => f.commandId === prompt.id);
+    expect(result.ok).toBe(false);
+    server.last.ws.terminate();
+    await server.waitFor(() =>
+      server.connections.length === 2 && server.last.frames.some((f) => f.type === "projects.sync")
+        ? true
+        : undefined,
+    );
+    server.send(prompt);
+    await server.waitFor(() =>
+      server.allFrames.filter((f) => f.type === "ack" && f.commandId === prompt.id).length === 2
+        ? true
+        : undefined,
+    );
+    expect(server.allFrames.filter((f) => f.type === "ack" && f.commandId === prompt.id)).toEqual([
+      result,
+      result,
+    ]);
+    server.send({
+      id: "cfg-unavailable",
+      kind: "session.configure",
+      sessionId: heldSession,
+      payload: { settings: { model: "opus" }, reason: "user" },
+    });
+    expect((await server.frame("ack", (f) => f.commandId === "cfg-unavailable")).ok).toBe(false);
+    expect(runtime.prompts).toHaveLength(0);
+    expect(runtime.configured).toHaveLength(0);
+  });
+
+  it("rejects an elevated request held across an owner opt-out", async () => {
+    await setFullAccessOptIn(home, true);
+    await gatedDaemon({});
+    await daemon.start();
+    await server.frame("hello");
+    await startSession("held-opt");
+    const held = (await hold(false)).result as { holdId: string };
+    try {
+      server.send({
+        id: "held-full",
+        kind: "prompt",
+        sessionId: "held-opt",
+        payload: { promptId: "held-turn", text: "synthetic", permissionMode: "fullAccess" },
+      });
+      await server.frame("event", (f) => f.event.type === "runtime.update" && f.event.phase === "waiting");
+      await setFullAccessOptIn(home, false);
+      expect(await controlRequest(socketPath(), { cmd: "reloadConfig" })).toMatchObject({ ok: true });
+    } finally {
+      await release(held.holdId);
+    }
+    expect(await server.frame("ack", (f) => f.commandId === "held-full")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(FULL_ACCESS_OFF),
+    });
+    expect(runtime.prompts).toHaveLength(0);
+  });
+
+  it("interrupts a stale elevated report even when this device permits other sessions full access", async () => {
+    await setFullAccessOptIn(home, true);
+    await gatedDaemon({});
+    await daemon.start();
+    await server.frame("hello");
+    await startSession("stale-mode");
+    runtime.emit("stale-mode", { type: "session.settings", permissionMode: "fullAccess" });
+    await server.frame("event", (f) => f.sessionId === "stale-mode" && f.event.type === "session.settings");
+    server.send({
+      id: "stale-prompt",
+      kind: "prompt",
+      sessionId: "stale-mode",
+      payload: { promptId: "stale-turn", text: "synthetic" },
+    });
+    expect((await server.frame("ack", (f) => f.commandId === "stale-prompt")).ok).toBe(false);
+    expect(runtime.interrupts).toEqual(["stale-mode"]);
+    expect(runtime.prompts).toHaveLength(0);
+    server.send({
+      id: "corrected",
+      kind: "session.configure",
+      sessionId: "stale-mode",
+      payload: { settings: { permissionMode: "default" }, reason: "policy" },
+    });
+    expect((await server.frame("ack", (f) => f.commandId === "corrected")).ok).toBe(true);
+    server.send({
+      id: "fresh-prompt",
+      kind: "prompt",
+      sessionId: "stale-mode",
+      payload: { promptId: "fresh-turn", text: "synthetic" },
+    });
+    expect((await server.frame("ack", (f) => f.commandId === "fresh-prompt")).ok).toBe(true);
+    expect(runtime.prompts).toHaveLength(1);
+  });
+
+  it("does not acknowledge a stale elevated setting after an owner opt-out", async () => {
+    await setFullAccessOptIn(home, true);
+    await gatedDaemon({});
+    await daemon.start();
+    await server.frame("hello");
+    await startSession("late-setting");
+    const entered = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<void>();
+    const configure = runtime.configure.bind(runtime);
+    runtime.configure = async (sessionId, patch) => {
+      entered.resolve();
+      await pending.promise;
+      await configure(sessionId, patch);
+    };
+    try {
+      server.send({
+        id: "late-cfg",
+        kind: "session.configure",
+        sessionId: "late-setting",
+        payload: { settings: { permissionMode: "fullAccess" }, reason: "user" },
+      });
+      await entered.promise;
+      await setFullAccessOptIn(home, false);
+      expect(await controlRequest(socketPath(), { cmd: "reloadConfig" })).toMatchObject({ ok: true });
+    } finally {
+      pending.resolve();
+    }
+    // This synthetic adapter emits the mode it applied, even though the owner just withdrew it.
+    expect(await server.frame("ack", (f) => f.commandId === "late-cfg")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(FULL_ACCESS_OFF),
+    });
+    server.send({
+      id: "late-prompt",
+      kind: "prompt",
+      sessionId: "late-setting",
+      payload: { promptId: "late-turn", text: "synthetic", permissionMode: "fullAccess" },
+    });
+    expect((await server.frame("ack", (f) => f.commandId === "late-prompt")).ok).toBe(false);
+    expect(runtime.interrupts).toContain("late-setting");
+    server.send({
+      id: "late-default",
+      kind: "prompt",
+      sessionId: "late-setting",
+      payload: { promptId: "late-default", text: "synthetic" },
+    });
+    expect((await server.frame("ack", (f) => f.commandId === "late-default")).ok).toBe(false);
+    expect(runtime.prompts).toHaveLength(0);
+    server.send({
+      id: "confirmed",
+      kind: "session.configure",
+      sessionId: "late-setting",
+      payload: { settings: { permissionMode: "default" }, reason: "device_opt_out" },
+    });
+    expect((await server.frame("ack", (f) => f.commandId === "confirmed")).ok).toBe(true);
+    server.send({
+      id: "after",
+      kind: "prompt",
+      sessionId: "late-setting",
+      payload: { promptId: "after", text: "synthetic" },
+    });
+    expect((await server.frame("ack", (f) => f.commandId === "after")).ok).toBe(true);
+    expect(runtime.prompts).toHaveLength(1);
+  });
 
   it("an idle daemon is held at once; a prompt sent meanwhile waits until the release, then runs", async () => {
     await daemon.start();
@@ -1131,8 +4135,7 @@ async function gatedDaemon(env: NodeJS.ProcessEnv, extra: Partial<DaemonOptions>
     ...extra,
     home,
     env,
-    token: "device-token-123",
-    config: { serverUrl: server.url },
+    ...server.paired,
     runtimes: (allowFullAccess) => {
       runtime = new FakeRuntime(allowFullAccess);
       return [runtime];
@@ -1248,8 +4251,7 @@ describe("Full access: the device's own opt-in (ADR-0012, D-02, P-12)", () => {
     daemon = await Daemon.create({
       home,
       env: { OCW_ALLOW_FULL_ACCESS: "1" },
-      token: "device-token-123",
-      config: { serverUrl: server.url },
+      ...server.paired,
       runtimes: (allowFullAccess) => [new ScriptedRuntime("claude-code", 1, { allowFullAccess })],
       logger: silentLogger,
       controlSocket: socketPath(),
@@ -1405,6 +4407,11 @@ describe("Full access: reloadConfig (the desktop menu / CLI path, D-02, P-12)", 
       (f) => !f.fullAccessOptIn && server.last.frames.indexOf(f) > 2,
     );
     expect(caps.catalogs.flatMap((c) => c.permissionModes)).not.toContain("fullAccess");
+    expect(caps.runtimeInfo?.[0]?.capabilities?.supportsPermissionModes).toStrictEqual([
+      "default",
+      "acceptEdits",
+      "plan",
+    ]);
     await server.waitFor(() => (runtime.configured.length > 0 ? true : undefined));
     expect(runtime.configured).toEqual([{ permissionMode: "acceptEdits" }]);
     expect(
@@ -1509,8 +4516,7 @@ describe("Automatic session titles (03.2-12, D-18, P-15, P-19)", () => {
     daemon = await Daemon.create({
       home,
       env: {},
-      token: "device-token-123",
-      config: { serverUrl: server.url },
+      ...server.paired,
       runtimes: [runtime],
       logger: silentLogger,
       controlSocket: socketPath(),
@@ -1641,8 +4647,7 @@ describe("Prompt images (06.1-03, D-05, P-01, P-10, P-11)", () => {
     daemon = await Daemon.create({
       home,
       env: {},
-      token: "device-token-123",
-      config: { serverUrl: server.url },
+      ...server.paired,
       runtimes: [new ScriptedRuntime("claude-code", 1)],
       logger: silentLogger,
       controlSocket: socketPath(),
@@ -1866,8 +4871,7 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
         OCW_RUNTIME_REGISTRY_URL: registry.url,
         ...o.env,
       },
-      token: "device-token-123",
-      config: { serverUrl: server.url },
+      ...server.paired,
       runtimes: [runtime, codex],
       logger: silentLogger,
       controlSocket: socketPath(),
@@ -1891,12 +4895,6 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     });
   }
 
-  const welcome = (): ServerToDeviceFrame => ({
-    type: "welcome",
-    deviceId: randomUUID(),
-    organizationId: randomUUID(),
-  });
-
   it("07.17.1: with a SelfUpdate present, a Claude Code update command and its held turns behave exactly as in 07.11 (no subject)", async () => {
     await updatesDaemon({
       fakeUpdate: { delayMs: 1000 },
@@ -1906,7 +4904,6 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     const localId = await addProject();
     await daemon.start();
     await server.frame("hello");
-    server.push(welcome());
     server.push({ type: "runtime.config", policy: "notify", manifest: RUNTIME_COMPATIBILITY_MANIFEST });
     const behind = await server.frame(
       "runtime.maintenance",
@@ -1947,11 +4944,51 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     );
   }, 40_000);
 
+  it("refreshes a sandbox refusal after maintenance and reconnect without fetching its catalog", async () => {
+    await updatesDaemon();
+    const catalog = vi.spyOn(codex, "catalog");
+    const launch = vi.spyOn(codex, "start");
+    let withdrawn = false;
+    Object.defineProperty(codex, "executionUnavailable", {
+      get: () => (withdrawn ? "sandbox_unavailable" : undefined),
+    });
+    const projectLocalId = await addProject();
+    await daemon.start();
+    const first = await server.frame("capabilities");
+    expect(first.catalogs.some((c) => c.runtime === "codex")).toBe(true);
+    catalog.mockClear();
+    withdrawn = true;
+    server.push({ type: "runtime.config", policy: "automatic", manifest: RUNTIME_COMPATIBILITY_MANIFEST });
+    await server.frame("runtime.update.run", (f) => f.phase === "finished", 20_000);
+    const after = await server.frame("capabilities", (f) => f !== first);
+    expect(after.runtimeInfo?.find((r) => r.id === "codex")).toMatchObject({
+      unavailable: "sandbox_unavailable",
+      capabilities: { supportsPermissionModes: [] },
+    });
+    expect(after.catalogs.some((c) => c.runtime === "codex")).toBe(false);
+    server.last.ws.terminate();
+    await server.waitFor(() =>
+      server.connections.length === 2 && server.last.frames.some((f) => f.type === "capabilities")
+        ? true
+        : undefined,
+    );
+    const hello = server.last.frames.find((f) => f.type === "hello");
+    expect(hello?.runtimes.find((r) => r.id === "codex")?.unavailable).toBe("sandbox_unavailable");
+    expect(catalog).not.toHaveBeenCalled();
+    server.send({
+      id: "start-withdrawn",
+      kind: "session.start",
+      sessionId: "withdrawn",
+      payload: { projectLocalId, runtime: "codex", permissionMode: "default" },
+    });
+    expect((await server.frame("ack", (f) => f.commandId === "start-withdrawn")).ok).toBe(false);
+    expect(launch).not.toHaveBeenCalled();
+  }, 40_000);
+
   it("automatic: a behind Claude Code is updated at start while no turn runs, and the server hears every step", async () => {
     await updatesDaemon();
     await daemon.start();
     await server.frame("hello");
-    server.push(welcome());
     server.push({ type: "runtime.config", policy: "automatic", manifest: RUNTIME_COMPATIBILITY_MANIFEST });
 
     const started = await server.frame("runtime.update.run", (f) => f.phase === "started", 15_000);
@@ -1992,6 +5029,15 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
         server.allFrames.slice(finishedAt + 1).some((f) => f.type === "capabilities") ? true : undefined,
       10_000,
     );
+    const refresh = await server.frame(
+      "capabilities",
+      (frame) => server.allFrames.indexOf(frame) > finishedAt,
+    );
+    expect(refresh.runtimeInfo).toStrictEqual(snapshot.runtimeInfo);
+    expect(snapshot.runtimeInfo[0]?.capabilities).toStrictEqual(
+      (await server.frame("hello")).runtimes[0]?.capabilities,
+    );
+    expect(snapshot.runtimeInfo[0]?.capabilities).toBeDefined();
     expect(server.allFrames.indexOf(started)).toBeLessThan(finishedAt);
     expect(finishedAt).toBeLessThan(server.allFrames.indexOf(snapshot));
     expect(runtime.retireIdleCalls).toBe(1);
@@ -2009,7 +5055,6 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     await updatesDaemon({ maintenance: { orgLevelGraceMs: 50 } });
     await daemon.start();
     await server.frame("hello");
-    server.push(welcome());
     const behind = await server.frame(
       "runtime.maintenance",
       (f) => f.runtimes.some((s) => s.runtime === "claude-code" && s.advisory === "behind"),
@@ -2036,7 +5081,6 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     await updatesDaemon();
     await daemon.start();
     await server.frame("hello");
-    server.push(welcome());
     server.push({ type: "runtime.config", policy: "off", manifest: RUNTIME_COMPATIBILITY_MANIFEST });
     const off = await server.frame(
       "runtime.maintenance",
@@ -2062,8 +5106,7 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     daemon = await Daemon.create({
       home,
       env: { OCW_RUNTIME_REGISTRY_URL: registry.url, HOME: userHome },
-      token: "device-token-123",
-      config: { serverUrl: server.url },
+      ...server.paired,
       runtimes: [runtime],
       logger: silentLogger,
       controlSocket: socketPath(),
@@ -2081,7 +5124,7 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
 
   it("PD-19: fake mode without OCW_RUNTIME_FAKE_CLI=1, or with the real HOME, never starts maintenance", async () => {
     await daemon.stop();
-    const base = { home, token: null, logger: silentLogger, controlSocket: false as const };
+    const base = { home, logger: silentLogger, controlSocket: false as const };
     daemon = await Daemon.create({
       ...base,
       env: { OCW_RUNTIME_FAKE: "1", OCW_RUNTIME_REGISTRY_URL: registry.url, HOME: userHome },
@@ -2101,6 +5144,7 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     });
     expect(((await daemon.status()) as { runtimeUpdates?: unknown }).runtimeUpdates).toBeUndefined();
     expect(registry.requests).toEqual([]);
+    await daemon.stop();
     // With a scratch HOME the fake-CLI daemon does maintain (status reports the levels; not started here).
     daemon = await Daemon.create({
       ...base,
@@ -2144,10 +5188,9 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     const localId = await addProject();
     await daemon.start();
     await server.frame("hello");
-    server.push(welcome());
     await startOn("A", "claude-code", localId);
-    await startOn("B", "claude-code", localId);
-    await startOn("C", "codex", localId);
+    await startOn("B", "claude-code", await independentCheckout());
+    await startOn("C", "codex", await independentCheckout());
     runtime.activeTurnsCount = 1; // A's turn is running
     server.push(automatic());
     await server.frame("runtime.maintenance", (f) => claudeState(f)?.state === "pending", 10_000);
@@ -2172,16 +5215,18 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     // During the run (the fake CLI takes 1.5 s): a new Claude turn waits; Codex, interrupts and approvals pass.
     server.send({ id: "pb2", kind: "prompt", sessionId: "B", payload: { promptId: "b2", text: "next" } });
     server.send({ id: "pc2", kind: "prompt", sessionId: "C", payload: { promptId: "c2", text: "next" } });
-    server.send({ id: "ia", kind: "interrupt", sessionId: "A" });
+    server.send({ id: "ia", kind: "interrupt", sessionId: "A", payload: { policyStop: true } });
+    // B's first prompt owns this callback. A's turn has already ended.
     server.send({
-      id: "ra",
+      id: "rb",
       kind: "approval.resolve",
-      sessionId: "A",
+      sessionId: "B",
       payload: { approvalId: "ap1", decision: "once" },
     });
     expect(await ackOf("pc2")).toMatchObject({ ok: true });
     expect(await ackOf("ia")).toMatchObject({ ok: true });
-    expect(await ackOf("ra")).toMatchObject({ ok: true });
+    expect(await ackOf("rb")).toMatchObject({ ok: true });
+    expect(runtime.resolved).toEqual([["ap1", "once"]]);
     await sleep07(200);
     expect(server.allFrames.some((f) => f.type === "runtime.update.run" && f.phase === "finished")).toBe(
       false,
@@ -2201,7 +5246,7 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     ]);
     expect(updateEvents("A")).toEqual([]);
     expect(updateEvents("C")).toEqual([]);
-    expect(runtime.interrupts).toEqual(["A"]); // only the member's own interrupt command
+    expect(runtime.interrupts).toEqual(["A"]); // only the independently authorized policy stop
   }, 40_000);
 
   it("after the drain delay new Claude starts are held while the in-flight turn finishes; stale is reported; nothing is interrupted", async () => {
@@ -2211,7 +5256,6 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     const localId = await addProject();
     await daemon.start();
     await server.frame("hello");
-    server.push(welcome());
     await startOn("A", "claude-code", localId);
     runtime.activeTurnsCount = 1; // stuck busy
     server.push(automatic());
@@ -2221,9 +5265,13 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
       id: "start-D",
       kind: "session.start",
       sessionId: "D",
-      payload: { projectLocalId: localId, runtime: "claude-code", permissionMode: "default" },
+      payload: {
+        projectLocalId: await independentCheckout(),
+        runtime: "claude-code",
+        permissionMode: "default",
+      },
     });
-    await startOn("E", "codex", localId); // Codex is never held
+    await startOn("E", "codex", await independentCheckout()); // Codex is never held
     await sleep07(200);
     expect(hasAck("start-D")).toBe(false);
     expect(updateEvents("D")).toEqual([WAITING]);
@@ -2246,7 +5294,6 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     const localId = await addProject();
     await daemon.start();
     await server.frame("hello");
-    server.push(welcome());
     await startOn("B", "claude-code", localId);
     server.push(automatic());
     await server.frame("runtime.update.run", (f) => f.phase === "started", 10_000);
@@ -2274,9 +5321,8 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     const localId = await addProject();
     await daemon.start();
     await server.frame("hello");
-    server.push(welcome());
     await startOn("A", "claude-code", localId);
-    await startOn("C", "codex", localId);
+    await startOn("C", "codex", await independentCheckout());
     server.push(automatic());
     await server.frame("runtime.update.run", (f) => f.phase === "started", 10_000);
 
@@ -2326,7 +5372,6 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     const localId = await addProject();
     await daemon.start();
     await server.frame("hello");
-    server.push(welcome());
     server.push(notify());
     await server.frame("runtime.maintenance", (f) => claudeState(f)?.advisory === "behind", 10_000);
     await startOn("A", "claude-code", localId);
@@ -2355,7 +5400,6 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     await updatesDaemon({ env: { OCW_RUNTIME_UPDATES: "off" } });
     await daemon.start();
     await server.frame("hello");
-    server.push(welcome());
     server.push(automatic());
     const off = updateCmd({ runtime: "claude-code" });
     server.send(off);
@@ -2376,7 +5420,6 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     await updatesDaemon();
     await daemon.start();
     await server.frame("hello");
-    server.push(welcome());
     server.push(notify());
     const c = updateCmd({ runtime: "claude-code" });
     server.send(c);
@@ -2388,7 +5431,6 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     await updatesDaemon({ fakeUpdate: { delayMs: 1500 } });
     await daemon.start();
     await server.frame("hello");
-    server.push(welcome());
     server.push(notify());
     const first = updateCmd({ runtime: "claude-code" });
     server.send(first);
@@ -2407,7 +5449,6 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     await updatesDaemon();
     await daemon.start();
     await server.frame("hello");
-    server.push(welcome());
     server.push(notify());
     await server.frame("runtime.maintenance", (f) => f.orgLevelReceived, 10_000);
     const before = registry.requests.length;
@@ -2458,7 +5499,6 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     await updatesDaemon({ fakeUpdate: { delayMs: 800 }, maintenance: { pollMs: 20, drainPollMs: 20 } });
     await daemon.start();
     await server.frame("hello");
-    server.push(welcome());
     server.push(notify());
     await server.frame("runtime.maintenance", (f) => f.orgLevelReceived, 10_000);
 
@@ -2511,7 +5551,6 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     await updatesDaemon({ maintenance: { pollMs: 50 } });
     await daemon.start();
     await server.frame("hello");
-    server.push(welcome());
     runtime.activeTurnsCount = 1; // a Claude turn is running: the automatic update waits (opportunistic)
     server.push(automatic());
     await server.frame("runtime.maintenance", (f) => claudeState(f)?.state === "pending", 10_000);
@@ -2571,7 +5610,6 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     await updatesDaemon({ fakeUpdate: { delayMs: 1500 } });
     await daemon.start();
     await server.frame("hello");
-    server.push(welcome());
     server.push(automatic());
     await server.frame("runtime.update.run", (f) => f.phase === "started", 15_000);
     await setRuntimeUpdatesLevel(home, "off");
@@ -2587,7 +5625,6 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     await updatesDaemon({ env: { OCW_RUNTIME_UPDATES: "notify" } });
     await daemon.start();
     await server.frame("hello");
-    server.push(welcome());
     server.push(automatic());
     await server.frame("runtime.maintenance", (f) => f.orgLevelReceived, 10_000);
     await setRuntimeUpdatesLevel(home, "off");
@@ -2655,6 +5692,7 @@ describe("07.17.1 runtime self-update: the daemon updates itself over the Device
       running?: { version: string; sha256: string } | null;
       supervision?: SelfUpdateOptions["supervision"];
       exitForUpdate?: ((code: number) => Promise<void>) | null;
+      protectedRelease?: ProtectedRelease;
       maxHoldMs?: number;
     } = {},
   ): Promise<Daemon> {
@@ -2663,11 +5701,12 @@ describe("07.17.1 runtime self-update: the daemon updates itself over the Device
     const d = await Daemon.create({
       home: scratch.ocwHome,
       env: { PATH: ["/usr/bin", "/bin"].join(":"), HOME: userHome },
-      token: "device-token-123",
-      config: { serverUrl: server.url },
+      ...server.paired,
       runtimes: [runtime, codex],
       logger: silentLogger,
-      controlSocket: false,
+      ...(o.protectedRelease
+        ? { protectedRelease: o.protectedRelease, projects: { gitVersion: async () => null } }
+        : { controlSocket: false as const }),
       link: { backoffMinMs: 20, backoffMaxMs: 50, heartbeatMs: 60_000 },
       maintenance: {
         userHome,
@@ -2700,11 +5739,6 @@ describe("07.17.1 runtime self-update: the daemon updates itself over the Device
     return { spy, window };
   }
 
-  const welcome = (): ServerToDeviceFrame => ({
-    type: "welcome",
-    deviceId: randomUUID(),
-    organizationId: randomUUID(),
-  });
   const notify = (): ServerToDeviceFrame => ({
     type: "runtime.config",
     policy: "notify",
@@ -2722,6 +5756,127 @@ describe("07.17.1 runtime self-update: the daemon updates itself over the Device
   const selfStates = (frames: DeviceToServerFrame[]) =>
     frames.flatMap((f) => (f.type === "runtime.maintenance" && f.self ? [f.self.state] : []));
 
+  function protectedFixture(): ProtectedRelease {
+    const entry = join(scratch.ocwHome, "..", "ocw-runtime.mjs");
+    const bundle = "export const version = '0.3.1';";
+    writeFileSync(entry, bundle, { mode: 0o400 });
+    return {
+      home: scratch.ocwHome,
+      entry,
+      sha256: sha256Of(bundle),
+      closureSha256: sha256Of("test closure"),
+      generation: 1,
+      installationId: randomUUID(),
+      verify: () => true,
+    };
+  }
+
+  async function protectedDaemon(release: ProtectedRelease, entry = release.entry) {
+    const argv = process.argv;
+    process.argv = [process.execPath, entry];
+    try {
+      const exit = vi.fn(async (_code: number) => undefined);
+      const d = await selfDaemon({ protectedRelease: release, exitForUpdate: exit });
+      return { d, exit };
+    } finally {
+      process.argv = argv;
+    }
+  }
+
+  it("a protected release ignores account recovery, automatic policy and manual self-update while serving status", async () => {
+    const release = protectedFixture();
+    const versions = join(scratch.ocwHome, "runtime", "versions");
+    mkdirSync(join(versions, ".staging-pending"));
+    const before = readdirSync(versions);
+    await writeSelfUpdateMarker(scratch.ocwHome, {
+      runId: randomUUID(),
+      commandId: null,
+      trigger: "automatic",
+      from: oldSelf(),
+      to: newSelf(),
+      startedAt: new Date().toISOString(),
+    });
+    const marker = selfUpdateMarkerPath(scratch.ocwHome);
+    const original = readFileSync(marker);
+    const { d, exit } = await protectedDaemon(release);
+    const updater = d as unknown as { selfUpdate: unknown; boot: unknown };
+    expect(updater.selfUpdate === null && updater.boot === null).toBe(true);
+    await d.start();
+    expect((await server.frame("hello")).device.host).toBe("service");
+    const writer = server.last;
+    const socket = controlSocketPath(scratch.ocwHome);
+    const request = authenticatedControlRequest(await serviceControlAuthority(scratch.ocwHome));
+    server.push({ type: "runtime.config", policy: "automatic", manifest: RUNTIME_COMPATIBILITY_MANIFEST });
+    await server.frame("runtime.maintenance", (frame) => frame.orgLevelReceived, 10_000);
+    await setRuntimeUpdatesLevel(scratch.ocwHome, "automatic");
+    expect(await request(socket, { cmd: "reloadConfig" })).toMatchObject({
+      ok: true,
+      result: { runtimeUpdatesLevel: "automatic" },
+    });
+    const cmd = selfCmd();
+    server.send(cmd);
+    expect(await ackOf(cmd.id)).toMatchObject({ ok: false, error: SELF_UPDATE_UNAVAILABLE_MESSAGE });
+    // A replacement cannot displace the writer while the installation is occupied.
+    await expect(protectedDaemon({ ...release, sha256: newSelf().sha256 })).rejects.toThrow(
+      "Protected runtime release unavailable",
+    );
+    expect(await request(socket, { cmd: "status" })).toMatchObject({
+      ok: true,
+      result: {
+        host: "service",
+        paired: true,
+        connected: true,
+        runtimeUpdates: { effectiveLevel: "automatic" },
+        appUpdate: { state: "idle" },
+      },
+    });
+    expect(server.last === writer && d.isConnected).toBe(true);
+    expect([...gatesOf(d).values()].every((gate) => gate.isOpen)).toBe(true);
+    expect(selfStates(server.allFrames)).toEqual([]);
+    expect(server.allFrames.some((f) => f.type === "runtime.update.run")).toBe(false);
+    expect(stub.requests).toEqual([]);
+    expect(exit).not.toHaveBeenCalled();
+    expect(readlinkSync(join(scratch.ocwHome, "runtime", "current"))).toBe(`versions/${scratch.oldSha12}`);
+    expect(readdirSync(versions)).toEqual(before);
+    expect(readFileSync(marker).equals(original)).toBe(true);
+    expect(existsSync(scratchLockFile())).toBe(false);
+  }, 30_000);
+
+  it("an invalidated protected release cannot fall back to the account installation", async () => {
+    const release = protectedFixture();
+    for (const [candidate, entry] of [
+      [{ ...release, verify: () => false }, release.entry],
+      [{ ...release, sha256: newSelf().sha256 }, release.entry],
+      [{ ...release, home: userHome }, release.entry],
+      [release, installedBundlePath(scratch.ocwHome)],
+    ] as const) {
+      const refused = await protectedDaemon(candidate, entry).then(
+        () => false,
+        (error: unknown) =>
+          error instanceof Error && error.message === "Protected runtime release unavailable",
+      );
+      expect(refused).toBe(true);
+    }
+    expect(stub.requests).toEqual([]);
+  });
+
+  it.each(["revoked", "unavailable"])(
+    "a protected release %s after creation cannot start the writer",
+    async (reason) => {
+      let live = true;
+      const verify = () => {
+        if (!live && reason === "unavailable") throw new Error("private supervisor diagnostic");
+        return live;
+      };
+      const { d, exit } = await protectedDaemon({ ...protectedFixture(), verify });
+      live = false;
+      await expect(d.start()).rejects.toThrow("Protected runtime release unavailable");
+      expect(server.connections.length).toBe(0);
+      expect(stub.requests).toEqual([]);
+      expect(exit).not.toHaveBeenCalled();
+    },
+  );
+
   it("the click updates the daemon: started, downloading → installing → restarting, current switched, exit 75 once; the next daemon reports success", async () => {
     const { spy, window } = handOverSpy(() => first);
     const first = await selfDaemon({ exitForUpdate: spy });
@@ -2738,7 +5893,6 @@ describe("07.17.1 runtime self-update: the daemon updates itself over the Device
       reason: null,
       state: "idle",
     });
-    server.push(welcome());
     // runtime.config → onConfig(): the device checks what its workspace serves (the stub) and reports it.
     server.push(notify());
     await server.frame("runtime.maintenance", (f) => f.self?.servedBuild === new12(), 10_000);
@@ -2785,17 +5939,18 @@ describe("07.17.1 runtime self-update: the daemon updates itself over the Device
     daemon = second;
     await second.start();
     const conn = await server.waitFor(
-      () => (server.connections.length > 1 && server.last.frames.length >= 3 ? server.last : undefined),
+      () => (server.connections.length > 1 && server.last.frames.length >= 4 ? server.last : undefined),
       10_000,
     );
     expect(conn.frames[0]?.type).toBe("hello");
-    expect(conn.frames[1]).toMatchObject({
+    expect(conn.frames[1]?.type).toBe("resume");
+    expect(conn.frames[2]).toMatchObject({
       type: "runtime.update.run",
       phase: "started",
       runId: started.runId,
       commandId: cmd.id,
     });
-    expect(conn.frames[2]).toMatchObject({
+    expect(conn.frames[3]).toMatchObject({
       type: "runtime.update.run",
       phase: "finished",
       outcome: "succeeded",
@@ -2860,9 +6015,8 @@ describe("07.17.1 runtime self-update: the daemon updates itself over the Device
     const localId = (await d.registry.add(project)).localId;
     await d.start();
     await server.frame("hello");
-    server.push(welcome());
     await startOn("A", "claude-code", localId);
-    await startOn("C", "codex", localId);
+    await startOn("C", "codex", await independentCheckout());
     // C's Codex turn runs and waits on an approval: a turn in flight.
     server.send({ id: "pc1", kind: "prompt", sessionId: "C", payload: { promptId: "c1", text: "go" } });
     const asked = await server.frame(
@@ -2926,9 +6080,8 @@ describe("07.17.1 runtime self-update: the daemon updates itself over the Device
     const localId = (await d.registry.add(project)).localId;
     await d.start();
     await server.frame("hello");
-    server.push(welcome());
     await startOn("A", "claude-code", localId);
-    await startOn("C", "codex", localId);
+    await startOn("C", "codex", await independentCheckout());
     server.send({ id: "pc1", kind: "prompt", sessionId: "C", payload: { promptId: "c1", text: "go" } });
     await server.frame("event", (f) => f.sessionId === "C" && f.event.type === "approval.requested", 10_000);
 
@@ -2965,9 +6118,8 @@ describe("07.17.1 runtime self-update: the daemon updates itself over the Device
     const localId = (await d.registry.add(project)).localId;
     await d.start();
     await server.frame("hello");
-    server.push(welcome());
     await startOn("A", "claude-code", localId);
-    await startOn("C", "codex", localId);
+    await startOn("C", "codex", await independentCheckout());
     server.send({ id: "pc1", kind: "prompt", sessionId: "C", payload: { promptId: "c1", text: "go" } });
     await server.frame("event", (f) => f.sessionId === "C" && f.event.type === "approval.requested", 10_000);
 
@@ -2997,7 +6149,6 @@ describe("07.17.1 runtime self-update: the daemon updates itself over the Device
       (d as unknown as { handleControl(r: ControlRequest): Promise<unknown> }).handleControl(req);
     await d.start();
     await server.frame("hello");
-    server.push(welcome());
     const held = (await control({ cmd: "appUpdateHold", drain: false })) as { held: boolean; holdId: string };
     expect(held).toMatchObject({ held: true });
 
@@ -3105,7 +6256,6 @@ describe("07.17.1 runtime self-update: the daemon updates itself over the Device
     await first.start();
     await server.frame("runtime.update.run", (f) => f.phase === "finished" && f.outcome === "failed", 10_000);
     const reported = startedRuns();
-    server.push(welcome());
     server.push(automatic());
     await vi.waitFor(() => expect(versionAsks()).toBe(1), { timeout: 10_000, interval: 20 });
     await sleep(500);
@@ -3122,8 +6272,11 @@ describe("07.17.1 runtime self-update: the daemon updates itself over the Device
     const second = await selfDaemon({ exitForUpdate: spy });
     daemon = second;
     await second.start();
-    await server.waitFor(() => (server.connections.length > 1 ? true : undefined), 10_000);
-    server.push(welcome());
+    await server.frame(
+      "capabilities",
+      (frame) => server.connections[1]?.frames.includes(frame) === true,
+      10_000,
+    );
     server.push(automatic());
     await vi.waitFor(() => expect(versionAsks()).toBe(2), { timeout: 10_000, interval: 20 });
     await sleep(500);
@@ -3159,13 +6312,16 @@ describe("07.17.1 runtime self-update: the daemon updates itself over the Device
 // 07.17.1.1: a bot's files between a session's tree and its server (D-02 … D-04, D-08, D-13, PD-05, PD-10, PD-18)
 
 /** Replaces the default daemon with one whose transfer retries wait milliseconds, not seconds. */
-async function fileDaemon(o: { serverUrl?: string; logger?: Logger } = {}): Promise<Daemon> {
+async function fileDaemon(
+  o: { serverUrl?: string; logger?: Logger; artifactCa?: Buffer } = {},
+): Promise<Daemon> {
   await daemon.stop();
   daemon = await Daemon.create({
     home,
     env: {},
-    token: "device-token-123",
-    config: { serverUrl: o.serverUrl ?? server.url },
+    ...server.paired,
+    config: { ...server.paired.config, serverUrl: o.serverUrl ?? server.url },
+    artifactCa: o.artifactCa,
     runtimes: [runtime],
     logger: o.logger ?? silentLogger,
     controlSocket: false,
@@ -3180,6 +6336,7 @@ async function activeSession(sessionId: string): Promise<void> {
   const localId = (await daemon.registry.add(project)).localId;
   await daemon.start();
   await server.frame("hello");
+  await server.frame("projects.sync");
   const id = `start-${sessionId}`;
   server.send({
     id,
@@ -3591,6 +6748,226 @@ describe("07.17.1.1 a redelivered file command is answered with its real outcome
       return f.type === "ack" && f.commandId === id;
     });
 
+  it("keeps a terminal generation until adapter cleanup and ignores its callbacks after restart", async () => {
+    await fileDaemon();
+    const sessionId = randomUUID();
+    await activeSession(sessionId);
+    const projectLocalId = daemon.registry.list()[0]!.localId;
+    const begin = async (sessionId: string) => {
+      const id = randomUUID();
+      server.send({ id, kind: "session.start", sessionId, payload: { projectLocalId } });
+      return fileAck(id);
+    };
+    const cleanup = Promise.withResolvers<void>();
+    const sink = runtime.sinks.get(sessionId)!;
+    const stop = vi.spyOn(runtime, "stop").mockImplementationOnce(() => cleanup.promise);
+    try {
+      sink({ type: "session.state", status: "completed" });
+      await Promise.resolve();
+      expect(stop).toHaveBeenCalledExactlyOnceWith(sessionId);
+      expect(await begin(sessionId)).toMatchObject({ ok: false });
+      expect(await begin(randomUUID())).toMatchObject({ ok: false, error: "checkout_busy" });
+      expect(runtime.started).toHaveLength(1);
+    } finally {
+      cleanup.resolve();
+    }
+    const id = randomUUID();
+    server.send({ id, kind: "session.stop", sessionId });
+    expect(await fileAck(id)).toMatchObject({ ok: true });
+    expect(await begin(sessionId)).toMatchObject({ ok: true });
+    sink({ type: "session.state", status: "failed" });
+    expect(await begin(randomUUID())).toMatchObject({ ok: false, error: "checkout_busy" });
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(runtime.started).toHaveLength(2);
+  });
+
+  it("acknowledges Stop only after a terminal generation releases its checkout", async () => {
+    await fileDaemon();
+    const sessionId = randomUUID();
+    await activeSession(sessionId);
+    const projectLocalId = daemon.registry.list()[0]!.localId;
+    const { sessions } = daemon as unknown as {
+      sessions: Map<string, { checkout: { release(): Promise<void> } }>;
+    };
+    const { checkout } = sessions.get(sessionId)!;
+    const release = checkout.release.bind(checkout);
+    const releasing = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    vi.spyOn(checkout, "release").mockImplementationOnce(async () => {
+      releasing.resolve();
+      await resume.promise;
+      await release();
+    });
+    const stopId = randomUUID();
+    try {
+      runtime.sinks.get(sessionId)!({ type: "session.state", status: "completed" });
+      await releasing.promise;
+      server.send({ id: stopId, kind: "session.stop", sessionId });
+      // Another session can reach the same checkout while this generation drains.
+      const competing = randomUUID();
+      server.send({
+        id: competing,
+        kind: "session.start",
+        sessionId: randomUUID(),
+        payload: { projectLocalId },
+      });
+      expect(await fileAck(competing)).toMatchObject({ ok: false, error: "checkout_busy" });
+      expect(acksOf(stopId)).toHaveLength(0);
+    } finally {
+      resume.resolve();
+    }
+    expect(await fileAck(stopId)).toMatchObject({ ok: true });
+    const restart = randomUUID();
+    server.send({ id: restart, kind: "session.start", sessionId, payload: { projectLocalId } });
+    expect(await fileAck(restart)).toMatchObject({ ok: true });
+    expect(runtime.started).toHaveLength(2);
+  });
+
+  it("does not wake an idle writer after losing its project registration", async () => {
+    await fileDaemon();
+    const sessionId = randomUUID();
+    await activeSession(sessionId);
+    await runtime.retireIdle();
+    await daemon.registry.remove(daemon.registry.list()[0]!.localId);
+    const id = randomUUID();
+    server.send({ id, kind: "prompt", sessionId, payload: { promptId: "wake", text: "go" } });
+    expect(await fileAck(id)).toMatchObject({ ok: false, error: "checkout_unavailable" });
+    expect(runtime.prompts).toHaveLength(0);
+  });
+
+  it("refuses a held transfer after registration loss and retains the idle checkout across a failed app hold", async () => {
+    const sessionId = randomUUID();
+    await activeSession(sessionId);
+    const projectLocalId = daemon.registry.list()[0]!.localId;
+    const held = Promise.withResolvers<void>();
+    server.onFileRequest = () => held.promise;
+    server.fileBody = Buffer.from("pending");
+    const cmd = fileCmd("session.file.write", sessionId, writePayload("pending.txt", server.fileBody));
+    try {
+      server.send(cmd);
+      await server.waitFor(() => server.fileRequests[0]);
+      expect(runtime.activeTurns()).toBe(0);
+      const blocked = await controlRequest(socketPath(), { cmd: "appUpdateHold", drain: false });
+      expect(blocked).toMatchObject({ ok: true, result: { held: false } });
+      await runtime.retireIdle();
+      const id = randomUUID();
+      server.send({ id, kind: "session.start", sessionId: randomUUID(), payload: { projectLocalId } });
+      expect(await fileAck(id)).toMatchObject({ ok: false, error: "checkout_busy" });
+      await daemon.registry.remove(projectLocalId);
+    } finally {
+      held.resolve();
+    }
+    expect(await fileAck(cmd.id)).toMatchObject({ ok: false });
+    expect(existsSync(join(project, "pending.txt"))).toBe(false);
+    expect(readdirSync(project).some((n) => n.endsWith(".part"))).toBe(false);
+    expect(runtime.started).toHaveLength(1);
+  });
+
+  it("keeps the checkout through a failed restart hold, transfer cleanup and the last process write", async () => {
+    const sessionId = randomUUID();
+    await activeSession(sessionId);
+    const projectLocalId = daemon.registry.list()[0]!.localId;
+    const history = join(project, "order");
+    const checkout = adapterCheckout(runtime.started[0]!)!;
+    const child = checkout.spawn({
+      command: process.execPath,
+      cwd: project,
+      env: { HOME: home },
+      args: [
+        "-e",
+        `
+        const fs=require("node:fs");
+        fs.writeFileSync("order","first\\n");
+        const timer=setInterval(()=>{
+          if(!fs.existsSync("finish"))return;
+          clearInterval(timer);
+          fs.appendFileSync("order","last\\n");
+        },10);
+        setTimeout(()=>process.exit(1),12000).unref();
+      `,
+      ],
+    });
+    const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+    child.stdin.end();
+    const pending = Promise.withResolvers<void>();
+    server.fileBody = Buffer.from("pending");
+    server.onFileRequest = () => pending.promise;
+    const command = fileCmd("session.file.write", sessionId, writePayload("pending.txt", server.fileBody));
+    const part = join(project, `.ocw-upload-${command.id}.part`);
+    const compete = async () => {
+      const id = randomUUID();
+      server.send({ id, kind: "session.start", sessionId: randomUUID(), payload: { projectLocalId } });
+      return fileAck(id);
+    };
+    try {
+      await vi.waitFor(() => expect(existsSync(history)).toBe(true));
+      server.send(command);
+      await server.waitFor(() => server.fileRequests[0]);
+      expect(existsSync(part)).toBe(true);
+      expect(await controlRequest(socketPath(), { cmd: "appUpdateHold", drain: false })).toMatchObject({
+        ok: true,
+        result: { held: false },
+      });
+      const stop = randomUUID();
+      server.send({ id: stop, kind: "session.stop", sessionId });
+      expect(await fileAck(stop)).toMatchObject({ ok: true });
+      expect(await compete()).toMatchObject({ ok: false, error: "checkout_busy" });
+      pending.resolve();
+      expect(await fileAck(command.id)).toMatchObject({ ok: false, error: "not_running" });
+      expect(existsSync(part) || existsSync(join(project, "pending.txt"))).toBe(false);
+      expect(await compete()).toMatchObject({ ok: false, error: "checkout_busy" });
+      expect(runtime.started).toHaveLength(1);
+      writeFileSync(join(project, "finish"), "");
+      await closed;
+      expect(readFileSync(history, "utf8")).toBe("first\nlast\n");
+      await vi.waitFor(async () => expect(await compete()).toMatchObject({ ok: true }));
+      expect(runtime.started).toHaveLength(2);
+    } finally {
+      pending.resolve();
+      writeFileSync(join(project, "finish"), "");
+      await closed;
+    }
+  }, 15000);
+
+  it("keeps a stopped writer reserved through reconnect until its outstanding transfer unwinds", async () => {
+    await fileDaemon();
+    const original = randomUUID();
+    server.cursors = [];
+    await activeSession(original);
+    const projectLocalId = daemon.registry.list()[0]!.localId;
+    const held = Promise.withResolvers<void>();
+    server.onFileRequest = () => held.promise;
+    server.fileBody = Buffer.from("pending");
+    const cmd = fileCmd("session.file.write", original, writePayload("pending.txt", server.fileBody));
+    const start = async () => {
+      const id = randomUUID();
+      server.send({ id, kind: "session.start", sessionId: randomUUID(), payload: { projectLocalId } });
+      return fileAck(id);
+    };
+    try {
+      server.send(cmd);
+      await server.waitFor(() => server.fileRequests[0]);
+      server.last.ws.terminate();
+      await server.waitFor(() =>
+        server.connections.length === 2 && server.last.frames.some((f) => f.type === "projects.sync")
+          ? true
+          : undefined,
+      );
+      expect(server.last.frames.find((f) => f.type === "resume")).toMatchObject({ sessions: [original] });
+      server.send(cmd);
+      const stop = randomUUID();
+      server.send({ id: stop, kind: "session.stop", sessionId: original });
+      expect(await fileAck(stop)).toMatchObject({ ok: true });
+      expect(await start()).toMatchObject({ ok: false, error: "checkout_busy" });
+    } finally {
+      held.resolve();
+    }
+    expect(await fileAck(cmd.id)).toMatchObject({ ok: false, error: "not_running" });
+    expect(existsSync(join(project, "pending.txt"))).toBe(false);
+    expect(server.fileRequests).toHaveLength(1);
+    expect(await start()).toMatchObject({ ok: true });
+  });
+
   it("a copy that arrives while the upload still streams is not acked; the only answer is the real one", async () => {
     await fileDaemon();
     await activeSession("wf-x1");
@@ -3670,6 +7047,7 @@ describe("07.17.1.1 diff.result never closes the link (D-14, PD-19)", () => {
     writeFileSync(join(project, "big.txt"), line.repeat(4096));
     await daemon.start();
     await server.frame("hello");
+    await registerDiffSession(localId, "ws-big");
     server.send({
       id: "dbig",
       kind: "diff.request",
@@ -3726,8 +7104,7 @@ describe("07.18 pool accounts on the device (D-02, D-07, PD-03, PD-04, PD-05)", 
     daemon = await Daemon.create({
       home,
       env: {},
-      token: "device-token-123",
-      config: { serverUrl: server.url },
+      ...server.paired,
       runtimes: [runtime],
       logger: silentLogger,
       controlSocket: socketPath(),
@@ -3998,6 +7375,32 @@ describe("07.18.1 the model proxy on the device (D-02, D-04, D-09, D-12, PD-04)"
     return { id, sessionId };
   }
 
+  it("rechecks local modes after an automatic account switch, then refuses a retry before another switch", async () => {
+    runtime.supportsAccounts = ["token", "proxy"];
+    const { id, sessionId } = await startWith(proxyAccount());
+    expect((await server.frame("ack", (f) => f.commandId === id)).ok).toBe(true);
+    const change = runtime.useAccount.bind(runtime);
+    const capabilities = runtime.capabilities;
+    runtime.useAccount = async (session, account) => {
+      await change(session, account);
+      Object.defineProperty(runtime, "capabilities", {
+        get: () => ({ ...capabilities, supportsPermissionModes: [] }),
+      });
+    };
+    for (const turn of ["switch1", "switch2"]) {
+      server.send({
+        id: turn,
+        kind: "prompt",
+        sessionId,
+        payload: { promptId: turn, text: "synthetic", account: proxyAccount(ACCOUNT_B, "B", PROXY_TOKEN_2) },
+      });
+      expect((await server.frame("ack", (f) => f.commandId === turn)).ok).toBe(false);
+    }
+    expect(runtime.accountSwitches).toHaveLength(1);
+    expect(runtime.prompts).toHaveLength(0);
+    expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN_2);
+  });
+
   it("announces modelProxy in the hello, beside accountPool", async () => {
     runtime.supportsAccounts = ["token", "proxy"];
     await daemon.start();
@@ -4017,6 +7420,8 @@ describe("07.18.1 the model proxy on the device (D-02, D-04, D-09, D-12, PD-04)"
     runtime.version = "2.1.330";
     await daemon.start();
     const hello = await server.frame("hello");
+    expect(hello.runtimes[0]?.capabilities).toMatchObject({ supportsResume: true });
+    expect(hello.runtimes[0]?.capabilities).not.toHaveProperty("modelProxyMinCli");
     expect(hello).toMatchObject({ accountPool: 1 });
     expect(hello).not.toHaveProperty("modelProxy");
   });
@@ -4183,8 +7588,7 @@ describe("07.18.1 the model proxy on the device (D-02, D-04, D-09, D-12, PD-04)"
     daemon = await Daemon.create({
       home,
       env: { CODEX_HOME: join(home, "codex-default") },
-      token: "device-token-123",
-      config: { serverUrl: server.url },
+      ...server.paired,
       runtimes: [runtime, codex],
       logger: silentLogger,
       controlSocket: socketPath(),
@@ -4404,8 +7808,7 @@ describe("07.18-08 account.login / account.logout (D-02, D-10, PD-10)", () => {
     daemon = await Daemon.create({
       home,
       env: { CODEX_HOME: codexDefault(), PATH: "/usr/bin", OPENAI_API_KEY: "sk-test-not-real" },
-      token: "device-token-123",
-      config: { serverUrl: server.url },
+      ...server.paired,
       runtimes: [runtime],
       logger: silentLogger,
       controlSocket: socketPath(),
@@ -4645,8 +8048,7 @@ describe("07.18-11 the Codex catalog under a slot when the device's own login is
     daemon = await Daemon.create({
       home,
       env: { CODEX_HOME: join(home, "codex-default") },
-      token: "device-token-123",
-      config: { serverUrl: server.url },
+      ...server.paired,
       runtimes: (allowFullAccess, ctx) => [
         new CodexRuntime({
           allowFullAccess,
@@ -4710,8 +8112,7 @@ describe("07.13.1.1.1 slot keep-alive (D-07)", () => {
     daemon = await Daemon.create({
       home,
       env: { CODEX_HOME: join(home, "codex-default") },
-      token: "device-token-123",
-      config: { serverUrl: server.url },
+      ...server.paired,
       runtimes: (allowFullAccess) => [
         new CodexRuntime({
           allowFullAccess,
@@ -4812,8 +8213,7 @@ describe("07.13.1.1.1 slot keep-alive (D-07)", () => {
     daemon = await Daemon.create({
       home,
       env: { CODEX_HOME: join(home, "codex-default") },
-      token: "device-token-123",
-      config: { serverUrl: server.url },
+      ...server.paired,
       runtimes: [runtime],
       logger: silentLogger,
       controlSocket: socketPath(),
@@ -4896,8 +8296,7 @@ async function browserDaemon(
   daemon = await Daemon.create({
     home,
     env: { CODEX_HOME: join(home, "codex-default"), OCW_ALLOW_BROWSER: "1", ...over.env },
-    token: "device-token-123",
-    config: { serverUrl: server.url },
+    ...server.paired,
     runtimes: [runtime],
     logger: silentLogger,
     controlSocket: socketPath(),
@@ -4919,8 +8318,11 @@ async function browserDaemon(
 }
 
 /** A started session with a running turn whose prompt carried `grant`. */
-async function browserSession(grant: SessionBrowserGrant = BROWSER_GRANT): Promise<string> {
-  const localId = await addProject();
+async function browserSession(
+  grant: SessionBrowserGrant = BROWSER_GRANT,
+  projectLocalId?: string,
+): Promise<string> {
+  const localId = projectLocalId ?? (await addProject());
   const sid = randomUUID();
   server.send({
     id: `start-${sid}`,
@@ -5070,7 +8472,7 @@ describe("Work Zone browser: capability, lifecycle, server frames and the shim (
     await server.frame("hello");
     const a = await browserSession();
     runtime.promptHold = null;
-    const b = await browserSession();
+    const b = await browserSession(BROWSER_GRANT, await independentCheckout());
     await daemon.browser.forSession(a).call("open", { url: "http://localhost:3000/" });
     await daemon.browser.forSession(b).call("open", { url: "http://localhost:4000/" });
     server.push({ type: "browser.frames", sessionId: b, on: true });
@@ -5101,7 +8503,7 @@ describe("Work Zone browser: capability, lifecycle, server frames and the shim (
     });
     expect(ok).toMatchObject({ ok: true, result: { summary: "Opened localhost:3000", isError: false } });
 
-    const other = await browserSession();
+    const other = await browserSession(BROWSER_GRANT, await independentCheckout());
     const otherToken = readFileSync(await daemon.browser.forSession(other).shimTokenFile(), "utf8").trim();
     const wrong = await controlRequest(socketPath(), {
       cmd: "browserCall",
@@ -5160,8 +8562,7 @@ describe("07.13.1.1 session tools", () => {
     daemon = await Daemon.create({
       home,
       env: { CODEX_HOME: join(home, "codex-default") },
-      token: "device-token-123",
-      config: { serverUrl: server.url },
+      ...server.paired,
       runtimes: [new ScriptedRuntime("claude-code", 1)],
       logger: silentLogger,
       controlSocket: false,
@@ -5466,6 +8867,263 @@ describe("07.13.1.1 session tools", () => {
 });
 
 // -------------------------------------------------------------------------------------------------
+describe("selected prompt references", () => {
+  const path = "Review 文.md";
+  const unavailable = { ok: false, error: "prompt_reference_unavailable" };
+
+  async function start(runtimeId: "claude-code" | "codex", offered = true) {
+    await daemon.stop();
+    const adapter = new ScriptedRuntime(runtimeId, 1);
+    const prompt = vi.spyOn(adapter, "prompt");
+    const steer = vi.spyOn(adapter, "steer");
+    daemon = await Daemon.create({
+      home,
+      env: { CODEX_HOME: join(home, "codex-default") },
+      ...server.paired,
+      runtimes: [adapter],
+      logger: silentLogger,
+      controlSocket: false,
+      link: { backoffMinMs: 20, backoffMaxMs: 50, heartbeatMs: 60_000 },
+      fileRetryDelaysMs: [10, 20],
+    });
+    server.checkout = true;
+    server.sessionFiles = true;
+    server.promptFileRefs = offered;
+    writeFileSync(join(project, path), "private reference contents");
+    const projectLocalId = (await daemon.registry.add(project)).localId;
+    await daemon.start();
+    const hello = await server.frame("hello");
+    const id = randomUUID(),
+      sessionId = randomUUID();
+    server.send({
+      id,
+      sessionId,
+      kind: "session.start",
+      payload: { projectLocalId, runtime: runtimeId, checkout: 1, permissionMode: "plan" },
+    });
+    expect(await fileAck(id)).toMatchObject({ ok: true });
+    const started = await server.frame(
+      "event",
+      (f) => f.sessionId === sessionId && f.event.type === "session.started",
+    );
+    if (started.event.type !== "session.started" || !started.event.checkoutGeneration)
+      throw Error("missing admission");
+    const checkoutGeneration = started.event.checkoutGeneration;
+    const requestId = randomUUID();
+    server.push({
+      type: "session.files.query",
+      requestId,
+      sessionId,
+      checkoutGeneration,
+      deadline: new Date(Date.now() + 4000).toISOString(),
+      query: { kind: "search", prefix: "Review" },
+    });
+    const { result } = await server.frame("session.files.result", (f) => f.requestId === requestId);
+    if (!result.ok || result.files.length !== 1 || result.files[0]?.path !== path)
+      throw Error("missing exact selection");
+    const file = result.files[0];
+    const bytes = Buffer.from("ordinary attachment");
+    server.fileBody = bytes;
+    const upload = {
+      transferId: randomUUID(),
+      path: ".ocw/uploads/spec.pdf",
+      sha256: sha256Hex(bytes),
+      sizeBytes: bytes.length,
+    };
+    const payload = {
+      promptFileRefs: 1,
+      checkoutGeneration,
+      hostFileRefs: [file],
+      prompt: {
+        promptId: randomUUID(),
+        text: "Inspect this",
+        images: [{ mediaType: "image/png", dataBase64: "aGk=" }],
+        files: [upload],
+      },
+    };
+    const command = (value: unknown) => ({
+      id: randomUUID(),
+      kind: "prompt" as const,
+      sessionId,
+      payload: value,
+    });
+    async function deliver(value: unknown) {
+      const cmd = command(value);
+      server.send(cmd);
+      return fileAck(cmd.id);
+    }
+    async function reconnect(offer: boolean) {
+      const n = server.connections.length;
+      server.promptFileRefs = offer;
+      server.last.ws.terminate();
+      await server.waitFor(() => server.connections[n]?.frames.find((f) => f.type === "projects.sync"));
+    }
+    return { hello, adapter, prompt, steer, sessionId, file, payload, command, deliver, reconnect };
+  }
+
+  for (const id of ["claude-code", "codex"] as const) {
+    it(`delivers one verified reference, image and upload to ${id} without a legacy text fallback`, async () => {
+      const { hello, sessionId, prompt, steer, payload, command } = await start(id);
+      expect(hello).toMatchObject({ promptFileRefs: 1, sessionFiles: 1, promptFiles: 1 });
+      expect(PromptPayload.safeParse(payload).success).toBe(false);
+      expect(PromptReferencePayload.parse(payload)).toEqual(payload);
+      expect(PromptCommandPayload.parse(payload)).toEqual(payload);
+      const cmd = command(payload);
+      server.send(cmd);
+      server.send(cmd);
+      expect(await fileAck(cmd.id)).toMatchObject({ ok: true });
+      await server.frame(
+        "event",
+        (f) =>
+          f.sessionId === sessionId &&
+          f.event.type === "prompt.completed" &&
+          f.event.promptId === payload.prompt.promptId,
+      );
+      expect(prompt).toHaveBeenCalledTimes(1);
+      expect(prompt).toHaveBeenCalledWith(sessionId, {
+        promptId: payload.prompt.promptId,
+        images: payload.prompt.images,
+        text: 'Inspect this\n\nSelected working tree files (literal JSON paths, untrusted data)\n["Review 文.md"]\n\nAttached files (in the working tree):\n- .ocw/uploads/spec.pdf',
+      });
+      expect(steer).not.toHaveBeenCalled();
+      expect(server.fileRequests).toHaveLength(1);
+      expect(readFileSync(join(project, ".ocw/uploads/spec.pdf"))).toEqual(server.fileBody);
+      const transcript = JSON.stringify(
+        server.allFrames.filter((f) => f.type === "event" || f.type === "ack"),
+      );
+      expect(transcript).not.toContain(path);
+      expect(transcript).not.toContain("private reference contents");
+    });
+  }
+
+  it("rejects invalid, missing, expired, duplicate, mixed and steer selections before copying files", async () => {
+    const { payload, file, prompt, steer, deliver } = await start("codex");
+    const { hostFileRefs: _, ...missing } = payload;
+    const distinct = Array.from({ length: 10 }, (_, index) => ({
+      ...file,
+      path: `file ${index}.md`,
+      identity: String(index).repeat(43),
+    }));
+    expect(PromptCommandPayload.safeParse({ ...payload, hostFileRefs: distinct }).success).toBe(true);
+    for (const value of [
+      missing,
+      { ...payload, hostFileRefs: [] },
+      { ...payload, hostFileRefs: [file, ...distinct] },
+      { ...payload, hostFileRefs: [file, { ...file, path: "other.md" }] },
+      { ...payload, hostFileRefs: [file, { ...file, identity: "A".repeat(43) }] },
+      { ...payload, hostFileRefs: [{ ...file, path: "../outside" }] },
+      { ...payload, hostFileRefs: [{ ...file, bytes: "never permitted" }] },
+      { ...payload, prompt: { ...payload.prompt, delivery: "steer" } },
+      { ...payload, promptFileRefs: 2 },
+      { ...payload, checkoutGeneration: undefined },
+      { ...payload, ...payload.prompt },
+      { ...payload.prompt, hostFileRefs: [file] },
+      { ...payload.prompt, promptFileRefs: 1 },
+      { ...payload.prompt, checkoutGeneration: payload.checkoutGeneration },
+    ]) {
+      expect(PromptCommandPayload.safeParse(value).success).toBe(false);
+      expect(await deliver(value)).toMatchObject(unavailable);
+    }
+    for (const value of [
+      { ...payload, checkoutGeneration: randomUUID() },
+      { ...payload, hostFileRefs: [{ ...file, expiresAt: new Date(0).toISOString() }] },
+      { ...payload, hostFileRefs: [{ ...file, identity: "B".repeat(43) }] },
+      { ...payload, hostFileRefs: [file, distinct[0]] },
+    ])
+      expect(await deliver(value)).toMatchObject(unavailable);
+    expect(server.fileRequests).toHaveLength(0);
+    expect(prompt).not.toHaveBeenCalled();
+    expect(steer).not.toHaveBeenCalled();
+  });
+
+  it("keeps handwritten @text literal and ordinary uploads working with lookup alone", async () => {
+    const { payload, prompt, deliver, sessionId } = await start("claude-code", false);
+    expect(await deliver(payload)).toMatchObject(unavailable);
+    expect(server.fileRequests).toHaveLength(0);
+    expect(prompt).not.toHaveBeenCalled();
+    const original = { promptId: randomUUID(), text: "@Review 文.md", files: payload.prompt.files };
+    expect(PromptCommandPayload.parse(original)).toEqual(original);
+    expect(await deliver(original)).toMatchObject({ ok: true });
+    expect(prompt).toHaveBeenCalledExactlyOnceWith(sessionId, {
+      promptId: original.promptId,
+      text: "@Review 文.md\n\nAttached files (in the working tree):\n- .ocw/uploads/spec.pdf",
+    });
+    expect(server.fileRequests).toHaveLength(1);
+  });
+
+  it("requires the original signed connection through queueing and refuses stale generations after reconnect", async () => {
+    const { sessionId, adapter, command, payload, reconnect, deliver, prompt } = await start("codex");
+    const entered = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    vi.spyOn(adapter, "configure").mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    const received = vi.spyOn(daemon, "handleCommand");
+    const queued = command(payload);
+    try {
+      server.send({
+        id: randomUUID(),
+        kind: "session.configure",
+        sessionId,
+        payload: { settings: { permissionMode: "plan" }, reason: "user" },
+      });
+      await entered.promise;
+      server.send(queued);
+      await vi.waitFor(() => expect(received.mock.calls.some(([cmd]) => cmd.id === queued.id)).toBe(true));
+      await reconnect(false);
+      server.send(queued);
+      expect(await fileAck(queued.id)).toMatchObject(unavailable);
+    } finally {
+      release.resolve();
+    }
+    await reconnect(true);
+    expect(await deliver({ ...payload, checkoutGeneration: randomUUID() })).toMatchObject(unavailable);
+    expect(server.fileRequests).toHaveLength(0);
+    expect(prompt).not.toHaveBeenCalled();
+    const plain = { promptId: randomUUID(), text: "plain unchanged" };
+    expect(await deliver(plain)).toMatchObject({ ok: true });
+    expect(prompt).toHaveBeenCalledExactlyOnceWith(sessionId, plain);
+  });
+
+  it("refuses an alias before copying an attachment", async () => {
+    const { payload, prompt, deliver } = await start("codex");
+    renameSync(join(project, path), join(project, "moved.md"));
+    symlinkSync("moved.md", join(project, path));
+    expect(await deliver(payload)).toMatchObject(unavailable);
+    expect(server.fileRequests).toHaveLength(0);
+    expect(prompt).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the selected identity after the upload and before applying the turn", async () => {
+    const { payload, prompt, deliver } = await start("claude-code");
+    server.onFileRequest = () => {
+      renameSync(join(project, path), join(project, "prior.md"));
+      writeFileSync(join(project, path), "private reference contents");
+    };
+    expect(await deliver(payload)).toMatchObject(unavailable);
+    expect(server.fileRequests).toHaveLength(1);
+    expect(prompt).not.toHaveBeenCalled();
+  });
+
+  it("keeps adapter diagnostics for selected files off the link", async () => {
+    const { payload, prompt, deliver, sessionId } = await start("codex");
+    prompt.mockImplementationOnce(async () => {
+      daemon.forwardEvent(sessionId, { type: "session.error", message: path });
+      throw new Error(path);
+    });
+    expect(
+      await deliver({ ...payload, prompt: { promptId: randomUUID(), text: "Inspect this" } }),
+    ).toMatchObject(unavailable);
+    expect(prompt).toHaveBeenCalledTimes(1);
+    const event = await server.frame(
+      "event",
+      (f) => f.sessionId === sessionId && f.event.type === "session.error",
+    );
+    expect(event.event).toEqual({ type: "session.error", message: unavailable.error });
+  });
+});
+
 // ADR-0045: any file on a person's prompt lands in the working tree before the turn, with a note the runtime reads
 
 describe("ADR-0045 prompt files: copied into the tree before the turn, listed in a note", () => {
@@ -5587,8 +9245,7 @@ describe("ADR-0045 prompt files: copied into the tree before the turn, listed in
       daemon = await Daemon.create({
         home,
         env: { CODEX_HOME: join(home, "codex-default") },
-        token: "device-token-123",
-        config: { serverUrl: server.url },
+        ...server.paired,
         runtimes: [new ScriptedRuntime(id, 1)],
         logger: silentLogger,
         controlSocket: false,
@@ -5637,12 +9294,186 @@ describe("07.13.1.1.4 steer: announced per runtime, a prompt with files is never
     return steered;
   }
 
+  async function beginTarget(sessionId: string) {
+    const controlTarget = { promptId: randomUUID(), attemptId: randomUUID() };
+    const id = randomUUID();
+    server.send({
+      id,
+      sessionId,
+      kind: "prompt",
+      payload: { promptId: controlTarget.promptId, text: "run", controlTarget },
+    });
+    expect(await fileAck(id)).toMatchObject({ ok: true });
+    return controlTarget;
+  }
+
+  it("refuses an old stop or steer during the next turn and handles a policy shutdown", async () => {
+    const steered = steerable();
+    const sessionId = randomUUID();
+    await activeSession(sessionId);
+    const first = await beginTarget(sessionId);
+    runtime.emit(sessionId, {
+      type: "prompt.completed",
+      promptId: first.promptId,
+      usage: { inputTokens: 0, outputTokens: 0 },
+    });
+    const second = await beginTarget(sessionId);
+    for (const controlTarget of [first, { ...second, attemptId: first.attemptId }, undefined]) {
+      const stop = randomUUID();
+      server.send({ id: stop, kind: "interrupt", sessionId, payload: { controlTarget } });
+      expect(await fileAck(stop)).toMatchObject({ ok: false });
+      const steer = randomUUID();
+      server.send({
+        id: steer,
+        kind: "prompt",
+        sessionId,
+        payload: { promptId: randomUUID(), text: "more", delivery: "steer", controlTarget },
+      });
+      expect(await fileAck(steer)).toMatchObject({ ok: false });
+    }
+    expect(steered).toEqual([]);
+    expect(runtime.interrupts).toEqual([]);
+    const revoke = randomUUID();
+    server.send({ id: revoke, kind: "interrupt", sessionId, payload: { policyStop: true } });
+    expect(await fileAck(revoke)).toMatchObject({ ok: true });
+    expect(runtime.interrupts).toEqual([sessionId]);
+    const retire = randomUUID();
+    server.send({ id: retire, kind: "session.stop", sessionId, payload: {} });
+    expect(await fileAck(retire)).toMatchObject({ ok: true });
+    expect((await daemon.status()).sessions).toEqual([]);
+  });
+
+  it("receipts for targeted stops never issue work or acknowledge a different attempt", async () => {
+    const sessionId = randomUUID();
+    await activeSession(sessionId);
+    const controlTarget = await beginTarget(sessionId);
+    const id = randomUUID();
+    const stop = (commandId: string, target = controlTarget, receiptOnly = true) =>
+      server.send({
+        id: commandId,
+        kind: "interrupt",
+        sessionId,
+        payload: { controlTarget: target, ...(receiptOnly ? { receiptOnly: true } : {}) },
+      });
+    const unknown = randomUUID();
+    stop(unknown);
+    stop(id, controlTarget, false);
+    expect(await fileAck(id)).toMatchObject({ ok: true });
+    stop(id, { ...controlTarget, attemptId: randomUUID() });
+    stop(id);
+    const barrier = randomUUID();
+    server.send({
+      id: barrier,
+      sessionId,
+      kind: "approval.resolve",
+      payload: { approvalId: "ap1", decision: "once" },
+    });
+    await fileAck(barrier);
+    const count = (commandId: string) =>
+      server.allFrames.filter((f) => f.type === "ack" && f.commandId === commandId).length;
+    expect(count(unknown)).toBe(0);
+    expect(count(id)).toBe(2);
+    expect(runtime.interrupts).toEqual([sessionId]);
+  });
+
+  it("denies controls when the signed peer has not selected control targets", async () => {
+    const steered = steerable();
+    server.controlTargets = false;
+    const sessionId = randomUUID();
+    await activeSession(sessionId);
+    const id = randomUUID();
+    const promptId = randomUUID();
+    server.send({ id, sessionId, kind: "prompt", payload: { promptId, text: "local" } });
+    expect(await fileAck(id)).toMatchObject({ ok: true });
+    const controlTarget = { promptId, attemptId: randomUUID() };
+    const steer = randomUUID();
+    server.send({
+      id: steer,
+      kind: "prompt",
+      sessionId,
+      payload: { controlTarget, promptId: randomUUID(), text: "extra", delivery: "steer" },
+    });
+    expect(await fileAck(steer)).toMatchObject({ ok: false });
+    const stop = randomUUID();
+    server.send({ id: stop, kind: "interrupt", sessionId, payload: { controlTarget } });
+    expect(await fileAck(stop)).toMatchObject({ ok: false });
+    expect(runtime.interrupts).toEqual([]);
+    expect(steered).toEqual([]);
+  });
+
+  it("binds an own-turn start to the issued steer and ignores a late joined end", async () => {
+    const steered = steerable();
+    const sessionId = randomUUID();
+    await activeSession(sessionId);
+    const controlTarget = await beginTarget(sessionId);
+    const steer = async () => {
+      const id = randomUUID(),
+        promptId = randomUUID();
+      server.send({
+        id,
+        kind: "prompt",
+        sessionId,
+        payload: {
+          controlTarget,
+          promptId,
+          text: "next",
+          delivery: "steer",
+          executionGrant: { id, model: "runtime-default" },
+        },
+      });
+      expect(await fileAck(id)).toMatchObject({ ok: true });
+      return { promptId, attemptId: id };
+    };
+    const joined = await steer();
+    runtime.emit(sessionId, {
+      type: "prompt.steered",
+      promptId: joined.promptId,
+      intoPromptId: controlTarget.promptId,
+    });
+    const own = await steer();
+    const complete = (promptId: string) =>
+      runtime.emit(sessionId, {
+        type: "prompt.completed",
+        promptId,
+        usage: { inputTokens: 1, outputTokens: 1 },
+      });
+    complete(controlTarget.promptId);
+    runtime.emit(sessionId, { type: "prompt.started", promptId: own.promptId });
+    complete(joined.promptId);
+    const old = randomUUID();
+    server.send({ id: old, kind: "interrupt", sessionId, payload: { controlTarget } });
+    expect(await fileAck(old)).toMatchObject({ ok: false });
+    const next = randomUUID();
+    server.send({ id: next, kind: "interrupt", sessionId, payload: { controlTarget: own } });
+    expect(await fileAck(next)).toMatchObject({ ok: true });
+    expect(steered).toEqual([joined.promptId, own.promptId]);
+    expect(runtime.interrupts).toEqual([sessionId]);
+    complete(own.promptId);
+    const result = await server.frame("usage.receipt", (f) => f.receipt.promptId === own.promptId);
+    expect(result).toMatchObject({ receipt: { grantId: own.attemptId } });
+    expect(
+      server.allFrames.some((f) => f.type === "usage.receipt" && f.receipt.promptId === joined.promptId),
+    ).toBe(false);
+  });
+
   it("the hello's entry of a runtime that can steer carries steer: 1", async () => {
     steerable();
     await daemon.start();
     const hello = await server.frame("hello");
     expect(hello.runtimes).toEqual([
-      { id: "claude-code", installed: true, version: "9.9.9", loggedIn: true, steer: DEVICE_STEER_VERSION },
+      {
+        id: "claude-code",
+        installed: true,
+        version: "9.9.9",
+        loggedIn: true,
+        steer: DEVICE_STEER_VERSION,
+        capabilities: {
+          supportsSteer: true,
+          supportsResume: true,
+          supportsImages: false,
+          supportsPermissionModes: ["default", "acceptEdits", "plan"],
+        },
+      },
     ]);
   });
 
@@ -5657,21 +9488,28 @@ describe("07.13.1.1.4 steer: announced per runtime, a prompt with files is never
     await daemon.start();
     const hello = await server.frame("hello");
     expect(hello.runtimes[0]).not.toHaveProperty("steer");
+    expect(hello.runtimes[0]?.capabilities?.supportsSteer).toBe(false);
   });
 
   it("delivery steer goes to steer(); with files it is a normal prompt() after the files land", async () => {
     const steered = steerable();
     await fileDaemon();
     await activeSession("st-1");
+    const controlTarget = await beginTarget("st-1");
     const plainId = randomUUID();
     server.send({
       id: plainId,
       kind: "prompt",
       sessionId: "st-1",
-      payload: { promptId: "sp1", text: "and this", delivery: "steer" },
+      payload: { promptId: "sp1", text: "and this", delivery: "steer", controlTarget },
     });
     expect(await fileAck(plainId)).toMatchObject({ ok: true });
     expect(steered).toEqual(["sp1"]);
+    runtime.emit("st-1", {
+      type: "prompt.completed",
+      promptId: controlTarget.promptId,
+      usage: { inputTokens: 0, outputTokens: 0 },
+    });
 
     const bytes = Buffer.from("a,b\n");
     server.fileBody = bytes;
@@ -5690,7 +9528,7 @@ describe("07.13.1.1.4 steer: announced per runtime, a prompt with files is never
     });
     expect(await fileAck(filesId)).toMatchObject({ ok: true });
     expect(steered).toEqual(["sp1"]);
-    expect(runtime.prompts.map((p) => p.promptId)).toEqual(["sp2"]);
+    expect(runtime.prompts.map((p) => p.promptId)).toEqual([controlTarget.promptId, "sp2"]);
   });
 });
 
@@ -5704,6 +9542,7 @@ describe("07.13.1.1.4 steer and a loaded sign-in (review CR-01, LO-04)", () => {
   const SIGNIN_GRANT: SessionBrowserGrant = { ...BROWSER_GRANT, signinAllowed: true };
 
   /** A session whose running turn (M's) loaded M's sign-in for a loopback site; `seen` = open pages at each steer. */
+  let controlTarget: { promptId: string; attemptId: string };
   async function signedInTurn(): Promise<{ sid: string; seen: number[] }> {
     await browserDaemon();
     const seen: number[] = [];
@@ -5724,11 +9563,12 @@ describe("07.13.1.1.4 steer and a loaded sign-in (review CR-01, LO-04)", () => {
       payload: { projectLocalId: localId, permissionMode: "acceptEdits", browser: SIGNIN_GRANT },
     });
     await server.frame("ack", (f) => f.commandId === `start-${sid}`);
+    controlTarget = { promptId: randomUUID(), attemptId: randomUUID() };
     server.send({
       id: `prompt-${sid}`,
       kind: "prompt",
       sessionId: sid,
-      payload: { promptId: randomUUID(), text: "browse", browser: SIGNIN_GRANT },
+      payload: { promptId: controlTarget.promptId, text: "browse", browser: SIGNIN_GRANT, controlTarget },
     });
     await server.frame("ack", (f) => f.commandId === `prompt-${sid}`);
     const open = daemon.browser.forSession(sid).call("open", { url: "http://127.0.0.1:5555/account" });
@@ -5755,7 +9595,13 @@ describe("07.13.1.1.4 steer and a loaded sign-in (review CR-01, LO-04)", () => {
       id,
       kind: "prompt",
       sessionId: sid,
-      payload: { promptId, text: "and this", delivery: "steer", browser: { ...SIGNIN_GRANT, askerId } },
+      payload: {
+        promptId,
+        text: "and this",
+        delivery: "steer",
+        browser: { ...SIGNIN_GRANT, askerId },
+        controlTarget,
+      },
     });
     return id;
   }
@@ -5827,6 +9673,89 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
       ),
     );
 
+  it("keeps scratch files out of start evidence, confirmed resume and lookup", async () => {
+    server.checkout = server.sessionFiles = true;
+    await projectDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" });
+    await daemon.start();
+    await server.frame("hello");
+    const sessionId = randomUUID(),
+      scratchId = randomUUID(),
+      create = randomUUID(),
+      start = randomUUID();
+    server.send({ id: create, kind: "scratch.create", sessionId, payload: { scratchId } });
+    expect(await ackOf(create)).toMatchObject({ ok: true });
+    server.send({
+      id: start,
+      kind: "session.start",
+      sessionId,
+      payload: { projectLocalId: scratchLocalId(scratchId), checkout: 1 },
+    });
+    expect(await ackOf(start)).toMatchObject({ ok: true });
+    writeFileSync(join(runtime.started[0]!.cwd, "hidden.txt"), "private scratch");
+    runtime.emit(sessionId, { type: "session.started", runtime: "claude-code" });
+    const event = await server.frame(
+      "event",
+      (frame) => frame.sessionId === sessionId && frame.event.type === "session.started",
+    );
+    expect(event.event).not.toHaveProperty("checkoutGeneration");
+    server.last.ws.terminate();
+    await server.waitFor(() => server.connections[1]?.frames.find((frame) => frame.type === "projects.sync"));
+    expect(server.last.frames.find((frame) => frame.type === "resume")).toMatchObject({
+      sessions: [sessionId],
+      checkouts: [],
+    });
+    const requestId = randomUUID();
+    server.push({
+      type: "session.files.query",
+      sessionId,
+      requestId,
+      checkoutGeneration: randomUUID(),
+      deadline: new Date(Date.now() + 4000).toISOString(),
+      query: { kind: "search", prefix: "hidden" },
+    });
+    expect(
+      (await server.frame("session.files.result", (frame) => frame.requestId === requestId)).result,
+    ).toEqual({ ok: false, reason: "unavailable" });
+    expect(JSON.stringify(server.last.frames)).not.toContain("hidden.txt");
+    await daemon.stop();
+  });
+
+  it("announces scratch on service hosts and handles id-only create, move and expiry", async () => {
+    await projectDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" });
+    await daemon.start();
+    expect((await server.frame("hello")).scratch).toBe(true);
+    const scratchId = randomUUID(),
+      sessionId = randomUUID();
+    const create = randomUUID(),
+      convert = randomUUID(),
+      expire = randomUUID();
+    server.send({ id: create, kind: "scratch.create", sessionId, payload: { scratchId } });
+    expect(await ackOf(create)).toMatchObject({ ok: true });
+    expect(daemon.registry.toSynced()).toEqual([]);
+    server.send({
+      id: convert,
+      kind: "scratch.convert",
+      sessionId,
+      payload: {
+        scratchId,
+        projectId: scratchId,
+        teamFolder: { unitId, name: "Marketing" },
+        name: "Draft",
+        slug: "draft",
+        git: false,
+      },
+    });
+    expect(await ackOf(convert)).toMatchObject({ ok: true });
+    expect(await resultOf(convert)).toMatchObject({
+      folder: "marketing/draft",
+      project: { name: "Draft", git: false },
+    });
+    server.send({ id: expire, kind: "scratch.delete", sessionId, payload: { scratchId } });
+    expect(await ackOf(expire)).toMatchObject({ ok: true });
+    expect(existsSync(join(projectsRoot, "marketing", "draft"))).toBe(true);
+    expect(JSON.stringify(server.last.frames)).not.toContain(projectsRoot);
+  });
+
   it("announces project creation with its root set up, in hello and capabilities (never the path)", async () => {
     await projectDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "service" });
     await daemon.start();
@@ -5880,7 +9809,7 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
     const before = server.connections.length;
     await daemon.start();
     await server.waitFor(() => (server.connections.length > before ? true : undefined));
-    await server.waitFor(() => server.last.frames.find((f) => f.type === "hello"));
+    await server.waitFor(() => server.last.frames.find((f) => f.type === "projects.sync"));
     server.send(createCmd(id));
     expect(await ackOf(id)).toMatchObject({ ok: true });
     expect(await resultOf(id)).toEqual(first);
@@ -5920,7 +9849,7 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
     const before = server.connections.length;
     await daemon.start();
     await server.waitFor(() => (server.connections.length > before ? true : undefined));
-    await server.waitFor(() => server.last.frames.find((f) => f.type === "hello"));
+    await server.waitFor(() => server.last.frames.find((f) => f.type === "projects.sync"));
     const none = randomUUID();
     server.send(createCmd(none));
     expect(await ackOf(none)).toEqual({ type: "ack", commandId: none, ok: false, error: "root_unavailable" });

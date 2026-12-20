@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { Id, IsoDateTime } from "./common";
 import { McpHeaderName } from "./mcp";
+import { privateAction } from "./private-action";
 
 /**
  * Agent keychain (Phase 07.4, D-04; CONN-05). A vault item is a personal or unit secret (an API key, a username and
@@ -153,6 +154,7 @@ const HttpsUrl = z
 // ---------------------------------------------------------------- items (responses carry no secret)
 
 export const VaultItem = z.object({
+  revision: z.number().int().positive(),
   id: Id,
   scope: VaultScope,
   /** Unit items: the unit (null = the whole organization). Personal items: null. */
@@ -202,6 +204,7 @@ export const VaultOAuthSecret = z.object({
 });
 
 const createCommon = {
+  agentIds: z.array(Id).max(VAULT_LIMITS.agents).optional(),
   scope: VaultScope,
   unitId: Id.nullable().optional(),
   name: VaultName,
@@ -259,7 +262,9 @@ export type CreateVaultItemRequest = z.infer<typeof CreateVaultItemRequest>;
  * `PATCH /api/v1/keychain/:id`: any subset; `secret`, when present, replaces the stored value and must be of the
  * item's kind (the API checks). Kind and scope never change.
  */
-export const UpdateVaultItemRequest = z.object({
+export const UpdateVaultItemRequest = z.strictObject({
+  expectedRevision: z.number().int().positive().optional(),
+  agentIds: z.array(Id).max(VAULT_LIMITS.agents).optional(),
   name: VaultName.optional(),
   injection: VaultInjection.optional(),
   allowedHosts: AllowedHosts.optional(),
@@ -276,7 +281,10 @@ export const UpdateVaultItemRequest = z.object({
 export type UpdateVaultItemRequest = z.infer<typeof UpdateVaultItemRequest>;
 
 /** `PUT /api/v1/keychain/:id/agents`: the bots that may use the key (each still decided per turn). */
-export const SetVaultItemAgentsRequest = z.object({ agentIds: z.array(Id).max(VAULT_LIMITS.agents) });
+export const SetVaultItemAgentsRequest = z.object({
+  expectedRevision: z.number().int().positive().optional(),
+  agentIds: z.array(Id).max(VAULT_LIMITS.agents),
+});
 export type SetVaultItemAgentsRequest = z.infer<typeof SetVaultItemAgentsRequest>;
 
 /** `GET|PUT /api/v1/keychain/private-hosts`: private-network hosts keychain requests may reach (org policy, R5). */
@@ -290,3 +298,38 @@ export const AgentVaultKey = z.object({
   allowedHosts: z.array(z.string()).max(VAULT_LIMITS.hosts),
 });
 export type AgentVaultKey = z.infer<typeof AgentVaultKey>;
+
+const sortedUnique = (values: readonly string[]) => [...new Set(values)].sort();
+
+/** The secret, username and client identity never enter a public confirmation, including its digest. */
+export function vaultCreateAction(input: unknown) {
+  const v = CreateVaultItemRequest.parse(input);
+  return privateAction("key.create", null, 0, {
+    scope: v.scope,
+    unitId: v.unitId ?? null,
+    name: v.name,
+    kind: v.kind,
+    injection: v.injection,
+    hosts: sortedUnique(v.allowedHosts),
+    prefix: v.allowedPathPrefix ?? null,
+    agents: sortedUnique(v.agentIds ?? []),
+    ...(v.kind === "oauth" ? { tokenUrl: v.tokenUrl, oauthScope: v.oauthScope ?? null } : {}),
+  });
+}
+
+export function vaultUpdateAction(id: string, revision: number, input: unknown) {
+  const v = UpdateVaultItemRequest.parse(input);
+  return privateAction("key.update", id, revision, {
+    ...(v.name === undefined ? {} : { name: v.name }),
+    ...(v.injection ? { injection: v.injection } : {}),
+    ...(v.allowedHosts ? { hosts: sortedUnique(v.allowedHosts) } : {}),
+    ...(v.allowedPathPrefix === undefined ? {} : { prefix: v.allowedPathPrefix }),
+    ...(v.agentIds ? { agents: sortedUnique(v.agentIds) } : {}),
+    ...(v.tokenUrl ? { tokenUrl: v.tokenUrl } : {}),
+    replace: v.secret?.kind ?? null,
+    ...(v.secret?.kind === "oauth" ? { oauthScope: v.secret.scope ?? null } : {}),
+  });
+}
+
+export const vaultAgentsAction = (id: string, revision: number, agentIds: readonly string[]) =>
+  privateAction("key.agents", id, revision, { agents: sortedUnique(agentIds) });

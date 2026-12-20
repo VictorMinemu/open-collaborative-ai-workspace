@@ -131,8 +131,8 @@ export interface LiveViewDeps {
  * socket, not only when it was offered: a frame that waited behind a slow write while the page turned private is
  * dropped, never written.
  */
-export class FrameSlot {
-  private pending: Uint8Array | null = null;
+export class FrameSlot<Frame extends object = Uint8Array> {
+  private pending: Frame | null = null;
   private writing = false;
   sent = 0;
   dropped = 0;
@@ -143,10 +143,10 @@ export class FrameSlot {
       open(): boolean;
       /** The privacy filter's answer for this viewer now (absent: always). */
       allowed?(): boolean;
-      write(frame: Uint8Array, done: () => void): void;
+      write(frame: Frame, done: (sent?: boolean) => void): void;
     },
   ) {}
-  offer(frame: Uint8Array): void {
+  offer(frame: Frame): void {
     if (this.pending) this.dropped++;
     this.pending = frame;
     this.pump();
@@ -165,9 +165,10 @@ export class FrameSlot {
     this.pending = null;
     this.writing = true;
     this.maxBuffered = Math.max(this.maxBuffered, this.sink.bufferedAmount);
-    this.sink.write(frame, () => {
+    this.sink.write(frame, (sent = true) => {
       this.writing = false;
-      this.sent++;
+      if (sent) this.sent++;
+      else this.dropped++;
       this.pump();
     });
   }
@@ -220,6 +221,8 @@ interface ContextView {
 }
 
 interface LocalLease {
+  privateId: string | null;
+  generation: string | null;
   viewer: Viewer;
   expiresAtMs: number;
   lastKeepMs: number;
@@ -260,7 +263,13 @@ export interface LiveViewStats {
   }>;
 }
 
+export interface PrivateTab {
+  active(generation: string | null): boolean;
+  suspend(generation: string, deadline: number): boolean;
+  renew(deadline: number): void;
+}
 export interface LiveViewHub {
+  privateTab(auth: AuthContext, ctxId: string, leaseId: string): PrivateTab | null;
   /** Ends idle leases (10 minutes without input) and warns their controller at 9 minutes. */
   sweep(nowMs?: number): Promise<void>;
   /** Sends every open viewer its current state frame again (the client's liveness signal). */
@@ -643,6 +652,11 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
       };
     }
     // 07.8-22: the requester's name travels with the page only, never to a viewer the page is withheld from.
+    if (row.privateGeneration || w.lease?.generation) {
+      if (w.lease?.viewer === v)
+        return { frame: { ...base, state: "controlling", controller: "self" }, frames: false, close: null };
+      return { frame: { ...base, state: "private", privateReason: "takeover" }, frames: false, close: null };
+    }
     const page = {
       host: row.host,
       secure: row.secure,
@@ -742,12 +756,20 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
    * either says no is dropped for that viewer.
    */
   function mayReceive(v: Viewer): boolean {
-    return !v.closed && v.frames && stateOf(v).frames;
+    return (
+      !v.closed &&
+      !v.watched.lease?.generation &&
+      !v.watched.view?.row.privateGeneration &&
+      v.frames &&
+      stateOf(v).frames
+    );
   }
 
   function wantsUpstream(w: Watched): boolean {
     return (
       !!deps.client &&
+      !w.lease?.generation &&
+      !w.view?.row.privateGeneration &&
       !!w.view &&
       w.view.row.closedAt === null &&
       // A viewer whose answer is held stays subscribed: the page needs no new stream once the resolver answered.
@@ -918,7 +940,7 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
     await takeoverIn(w, false).catch(() => {});
   }
 
-  async function onTake(v: Viewer): Promise<void> {
+  async function onTake(v: Viewer, privateVersion?: 1): Promise<void> {
     const w = v.watched;
     if (w.lease?.viewer === v && !w.lease.ending) {
       sendJson(v, { type: "lease", expiresAt: new Date(w.lease.expiresAtMs).toISOString() });
@@ -943,6 +965,8 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
     }
     const now = Date.now();
     w.lease = {
+      privateId: privateVersion === 1 ? randomUUID() : null,
+      generation: null,
       viewer: v,
       expiresAtMs: Date.parse(taken.lease.expiresAt),
       lastKeepMs: now,
@@ -974,7 +998,12 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
     ).catch((err: unknown) =>
       log.warn({ contextId: w.contextId, error: name(err) }, "sign-in baseline failed"),
     );
-    sendJson(v, { type: "lease", expiresAt: taken.lease.expiresAt });
+    if (w.lease?.viewer !== v || w.lease.ending || v.closed) return;
+    sendJson(v, {
+      type: "lease",
+      expiresAt: taken.lease.expiresAt,
+      ...(w.lease.privateId ? { privateId: w.lease.privateId } : {}),
+    });
     await announce(core.bus, w.orgId, w.contextId);
     refresh(w);
   }
@@ -1005,6 +1034,22 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
       closed = ended?.closed ?? null;
       return ended;
     };
+    if (lease.generation) {
+      await core.db.withTenant(tenant, async (tx) => {
+        const latest = await contextById(tx, w.contextId);
+        if (latest?.privateGeneration !== lease.generation) return;
+        const row = await closeContext(tx, w.contextId, "takeover_abandoned");
+        if (row) {
+          await auditClosed(tx, core, row, "takeover_abandoned");
+          closed = row;
+        }
+      });
+      if (w.lease === lease) w.lease = null;
+      if (closed) await afterEnded(w, closed);
+      await announce(core.bus, w.orgId, w.contextId);
+      refresh(w);
+      return;
+    }
     await takeoverOff(w);
     try {
       if (reason === "released") {
@@ -1036,7 +1081,7 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
   async function onKeep(v: Viewer, nowMs = Date.now()): Promise<void> {
     const w = v.watched;
     const lease = w.lease;
-    if (!lease || lease.viewer !== v || lease.ending) return;
+    if (!lease || lease.viewer !== v || lease.ending || lease.generation) return;
     const { auth } = v;
     const kept = await core.db.withTenant(
       { organizationId: auth.organizationId, userId: auth.userId },
@@ -1057,7 +1102,8 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
   function onInput(v: Viewer, event: LiveInputFrame): void {
     const w = v.watched;
     const lease = w.lease;
-    if (!lease || lease.viewer !== v || lease.ending || !w.view || !leaseLive(w.view.row)) return;
+    if (!lease || lease.viewer !== v || lease.ending || lease.generation || !w.view || !leaseLive(w.view.row))
+      return;
     if (w.inputs.length >= INPUT_QUEUE_MAX) return;
     w.inputs.push(event);
     const now = Date.now();
@@ -1072,7 +1118,7 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
     if (w.flushing) return;
     w.flushing = true;
     try {
-      while (w.inputs.length && deps.client && w.view && w.lease) {
+      while (w.inputs.length && deps.client && w.view && w.lease && !w.lease.generation) {
         const lease = w.lease;
         const events = w.inputs.splice(0, INPUT_BATCH_MAX);
         if (!lease.inputMarked && events.some(entersSomething)) {
@@ -1199,9 +1245,10 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
     } catch {
       return;
     }
+    if (v.watched.lease?.generation && frame.type !== "release") return;
     switch (frame.type) {
       case "take":
-        return onTake(v);
+        return onTake(v, frame.privateVersion);
       case "release":
         if (v.watched.lease?.viewer === v) await endLease(v.watched, "released");
         return;
@@ -1329,6 +1376,47 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
   );
 
   return {
+    privateTab(auth, contextId, leaseId) {
+      const w = watched.get(`${auth.organizationId}:${contextId}`);
+      const lease = w?.lease;
+      if (
+        !w ||
+        !lease ||
+        lease.privateId !== leaseId ||
+        lease.viewer.auth.sessionId !== auth.sessionId ||
+        lease.viewer.auth.userId !== auth.userId ||
+        lease.viewer.auth.organizationId !== auth.organizationId
+      )
+        return null;
+      const active = (generation: string | null) =>
+        watched.get(`${auth.organizationId}:${contextId}`) === w &&
+        w.lease === lease &&
+        !lease.ending &&
+        !lease.viewer.closed &&
+        !w.lost &&
+        lease.viewer.socket.readyState === lease.viewer.socket.OPEN &&
+        lease.expiresAtMs > Date.now() &&
+        lease.generation === generation;
+      return {
+        active,
+        suspend(generation, deadline) {
+          if (!active(null) || lease.inputMarked || w.flushing || w.inputs.length) return false;
+          lease.generation = generation;
+          lease.expiresAtMs = deadline;
+          for (const viewer of w.viewers) {
+            viewer.frames = false;
+            viewer.pending = false;
+            viewer.slot.clear();
+          }
+          w.inputs = [];
+          syncUpstream(w);
+          return true;
+        },
+        renew(deadline) {
+          if (w.lease === lease && lease.generation) lease.expiresAtMs = deadline;
+        },
+      };
+    },
     sweep,
     heartbeat,
     stats() {

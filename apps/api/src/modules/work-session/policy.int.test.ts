@@ -3,6 +3,7 @@ import { BOT_FILE_LIMITS, DEFAULT_CLONE_HOSTS, DEFAULT_WORK_ZONE_POLICY } from "
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import { startSecondInstance } from "../../testing-ai";
 import { eventually, type FakeDevice } from "../../testing-device";
 import {
   CLAUDE_CATALOG,
@@ -14,7 +15,10 @@ import {
   startSession,
 } from "../../testing-workzone";
 import {
+  type ArtifactStorageCheck,
+  artifactPolicyChannel,
   cloneHostRefused,
+  decideArtifactStorage,
   knownModels,
   loadWorkZonePolicy,
   saveWorkZonePolicy,
@@ -919,5 +923,429 @@ describe("07.22: the Git sites members may copy a new project from (D-06)", () =
     expect((await put({ allowedCloneHosts: ["github.com", "gitlab.com"] })).status).toBe(200);
     expect(await stored(orgB)).toEqual(["git.theta.test"]);
     expect((await read(orgB)).allowedCloneHosts).toEqual(["git.theta.test"]);
+  });
+});
+
+it("save and clear completed archive age without altering unrelated policy", async () => {
+  const url = "/api/v1/work-zone-policy";
+  const history = async () =>
+    (
+      await su.query(
+        `select metadata from app.audit_events where organization_id=$1 and action='work_zone_policy.updated'
+        and metadata->'changed' ? 'completedArchiveDays' order by occurred_at`,
+        [orgId],
+      )
+    ).rows;
+  const before = (await admin.request("GET", url)).body!;
+  expect(before.completedArchiveDays).toBeNull();
+  expect((await put({ completedArchiveDays: 3 }, dana)).status).toBe(403);
+  for (const invalid of [0, -1, 3651, 1.5, "14", true]) {
+    expect((await put({ completedArchiveDays: invalid })).status).toBe(400);
+  }
+  expect(await history()).toEqual([]);
+  const saved = await put({ completedArchiveDays: 3650 });
+  expect(saved.status).toBe(200);
+  expect(saved.body).toMatchObject({ ...before, updatedAt: expect.any(String), completedArchiveDays: 3650 });
+  expect((await put({ completedArchiveDays: 3650 })).status).toBe(200);
+  // An older client only knows about the independent scratch retention policy.
+  const keep = await put({ scratchRetentionDays: 8 });
+  expect(keep.status).toBe(200);
+  expect(keep.body).toMatchObject({ scratchRetentionDays: 8, completedArchiveDays: 3650 });
+  expect((await admin.request("GET", url)).body!.completedArchiveDays).toBe(3650);
+  expect((await put({ completedArchiveDays: null })).status).toBe(200);
+  expect((await admin.request("GET", url)).body).toMatchObject({
+    ...before,
+    updatedAt: expect.any(String),
+    scratchRetentionDays: 8,
+    completedArchiveDays: null,
+  });
+  const change = { metadata: { changed: ["completedArchiveDays"] } };
+  expect(await history()).toEqual([change, change]);
+});
+
+it("an overlapping older client cannot turn archiving back on after a disable", async () => {
+  expect((await put({ completedArchiveDays: 14 })).status).toBe(200);
+  const holder = new pg.Client({ connectionString: stack.db.superuserUrl });
+  await holder.connect();
+  let older: ReturnType<typeof put> | undefined;
+  try {
+    await holder.query("begin");
+    const blockedBy = (await holder.query("select pg_backend_pid() as pid")).rows[0].pid;
+    const changed = await holder.query(
+      "update app.work_zone_policies set completed_archive_days=null where organization_id=$1 returning organization_id",
+      [orgId],
+    );
+    expect(changed.rows).toEqual([{ organization_id: orgId }]);
+    older = put({ scratchRetentionDays: 22 });
+    await eventually(
+      async () =>
+        (
+          await su.query(
+            "select 1 from pg_stat_activity where datname=current_database() and usename='ocw_app' and $1=any(pg_blocking_pids(pid))",
+            [blockedBy],
+          )
+        ).rows.length === 1,
+    );
+    await holder.query("commit");
+    const res = await older;
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ scratchRetentionDays: 22, completedArchiveDays: null });
+    expect((await admin.request("GET", "/api/v1/work-zone-policy")).body!.completedArchiveDays).toBeNull();
+  } finally {
+    await holder.end();
+    await older;
+  }
+});
+
+describe("artifact storage policy", () => {
+  const url = "/api/v1/work-zone-policy";
+  const current = async (client = admin) => {
+    const result = await client.request("GET", url);
+    expect(result.status).toBe(200);
+    return result.body!;
+  };
+  const revision = (n: number) => ({ expectedArtifactPolicyRevision: n });
+  const trail = async () =>
+    (
+      await su.query(
+        `select actor_kind,actor_id,user_id,resource_id,metadata from app.audit_events
+   where organization_id=$1 and action='work_zone_policy.updated' and metadata->'changed' ?| array['artifactStorageMode','artifactRetentionDays']
+   order by occurred_at,id`,
+        [orgId],
+      )
+    ).rows;
+  const ownerId = async () =>
+    String(
+      (
+        await su.query("select user_id from app.org_members where organization_id=$1 and role='admin'", [
+          orgId,
+        ])
+      ).rows[0].user_id,
+    );
+  it("requires an explicit opt-in and revision before storing any Work Zone artifact", async () => {
+    const before = await current();
+    expect(before).toMatchObject({
+      artifactStorageMode: "disabled",
+      artifactRetentionDays: 30,
+      artifactPolicyRevision: 1,
+    });
+    const result = await put({ ...revision(1), artifactStorageMode: "enabled", artifactRetentionDays: 7 });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      ...before,
+      updatedAt: expect.any(String),
+      artifactStorageMode: "enabled",
+      artifactRetentionDays: 7,
+      artifactPolicyRevision: 2,
+    });
+    const saved = await current();
+    expect(saved).toEqual(result.body);
+    expect(
+      (await put({ ...revision(2), artifactStorageMode: "enabled", artifactRetentionDays: 7 })).body,
+    ).toEqual(saved);
+    const actor = await ownerId();
+    expect(await trail()).toEqual([
+      {
+        actor_kind: "user",
+        actor_id: actor,
+        user_id: actor,
+        resource_id: orgId,
+        metadata: { changed: ["artifactStorageMode", "artifactRetentionDays"] },
+      },
+    ]);
+  });
+
+  it("rejects unversioned, invalid, foreign and non-admin edits before changing anything", async () => {
+    const before = await current();
+    const audit = await trail();
+    const valid = { ...revision(2), artifactStorageMode: "encrypted_only" };
+    for (const patch of [
+      { artifactRetentionDays: 30 },
+      { artifactStorageMode: "enabled" },
+      revision(2),
+      { ...valid, artifactStorageMode: null },
+      { ...valid, artifactStorageMode: "automatic" },
+      { ...valid, artifactStorageMode: "encrypted-only" },
+      { ...valid, organizationId: randomUUID() },
+      { ...valid, artifactPolicyRevision: 3 },
+      { ...valid, artifactDisabledRevision: 1 },
+      ...[null, 0, -1, 3651, 1.5, "30", true].map((artifactRetentionDays) => ({
+        ...valid,
+        artifactRetentionDays,
+      })),
+      ...[null, 0, -1, 2_147_483_648, 1.5, "2", true].map((expectedArtifactPolicyRevision) => ({
+        ...valid,
+        expectedArtifactPolicyRevision,
+      })),
+    ])
+      expect((await put(patch)).status).toBe(400);
+    expect((await put(valid, dana)).status).toBe(403);
+    expect(await current()).toEqual(before);
+    expect(await trail()).toEqual(audit);
+  });
+
+  it("keeps old clients and custom retention changes independent and requires protection", async () => {
+    const original = await current();
+    const actor = { organizationId: orgId, userId: await ownerId() };
+    const decision = (check: ArtifactStorageCheck) =>
+      stack.built.core.db.withTenant(actor, (tx) => decideArtifactStorage(tx, check));
+    const pending = { kind: "pending", sensitive: false, protectedStorage: true, policyRevision: 2 } as const;
+    expect(await decision(pending)).toMatchObject({
+      allowed: true,
+      mode: "enabled",
+      revision: 2,
+      retentionDays: 7,
+    });
+    for (const fields of [
+      { protectedStorage: false },
+      { sensitive: true },
+      { policyRevision: 1 },
+      { policyRevision: 3 },
+    ])
+      expect(await decision({ ...pending, ...fields })).toStrictEqual({ allowed: false });
+    const changed = await put({ ...revision(2), artifactStorageMode: "encrypted_only" });
+    expect(changed.body).toMatchObject({
+      ...original,
+      updatedAt: expect.any(String),
+      artifactStorageMode: "encrypted_only",
+      artifactPolicyRevision: 3,
+    });
+    expect(await decision(pending)).toStrictEqual({ allowed: false });
+    const day = 86400000;
+    const publishedAt = new Date(Date.now() - day);
+    const stored = {
+      ...pending,
+      kind: "stored",
+      formatVerified: true,
+      keyVerified: true,
+      publishedAt,
+      expiresAt: new Date(publishedAt.getTime() + 90 * day),
+    } as const;
+    for (const fields of [
+      { protectedStorage: false },
+      { sensitive: true },
+      { formatVerified: false },
+      { keyVerified: false },
+    ])
+      expect(await decision({ ...stored, ...fields })).toStrictEqual({ allowed: false });
+    const shortened = new Date(publishedAt.getTime() + 7 * day);
+    expect(await decision(stored)).toMatchObject({
+      allowed: true,
+      mode: "encrypted_only",
+      expiresAt: shortened,
+    });
+    expect(await decision({ ...stored, expiresAt: new Date(0) })).toStrictEqual({ allowed: false });
+    expect(await decision({ ...stored, publishedAt: new Date(Date.now() - 8 * day) })).toStrictEqual({
+      allowed: false,
+    });
+    let rev = 3;
+    for (const days of [30, 90, 13, 1, 3650]) {
+      const saved = await put({ ...revision(rev), artifactRetentionDays: days });
+      rev++;
+      expect(saved.status).toBe(200);
+      expect(saved.body).toMatchObject({
+        artifactRetentionDays: days,
+        artifactPolicyRevision: rev,
+        artifactStorageMode: "encrypted_only",
+      });
+      expect((await put({ scratchRetentionDays: 11 })).body).toMatchObject({
+        artifactRetentionDays: days,
+        artifactPolicyRevision: rev,
+        artifactStorageMode: "encrypted_only",
+        scratchRetentionDays: 11,
+      });
+      if (days === 30)
+        expect(await decision({ ...stored, expiresAt: shortened })).toMatchObject({
+          allowed: true,
+          expiresAt: shortened,
+        });
+      if (days === 1) expect(await decision(stored)).toStrictEqual({ allowed: false });
+    }
+  });
+
+  it("notifies a second API only after commit and keeps a disabled generation retired", async () => {
+    const second = await startSecondInstance(stack);
+    try {
+      const peer = new TestClient(second.baseUrl);
+      peer.cookies = new Map(admin.cookies);
+      const before = await current(peer);
+      const rev = Number(before.artifactPolicyRevision);
+      const events: unknown[] = [];
+      const unsubscribe = await second.built.core.bus.subscribe(artifactPolicyChannel(orgId), (message) =>
+        events.push(JSON.parse(message)),
+      );
+      try {
+        const actor = { organizationId: orgId, userId: await ownerId() };
+        const check = (policyRevision: number) =>
+          second.built.core.db.withTenant(actor, (tx) =>
+            decideArtifactStorage(tx, {
+              kind: "pending",
+              sensitive: false,
+              protectedStorage: true,
+              policyRevision,
+            }),
+          );
+        expect(await check(rev)).toMatchObject({ allowed: true });
+        const disabled = await put({ ...revision(rev), artifactStorageMode: "disabled" });
+        expect(disabled.status).toBe(200);
+        await eventually(async () => events.length === 1);
+        expect(events).toEqual([{ revision: rev + 1, disabledRevision: rev + 1, cleanup: true }]);
+        expect(await current(peer)).toMatchObject({
+          artifactStorageMode: "disabled",
+          artifactPolicyRevision: rev + 1,
+        });
+        expect(await check(rev + 1)).toEqual({ allowed: false });
+        const unchanged = await put({ ...revision(rev + 1), artifactStorageMode: "disabled" });
+        expect(unchanged.body).toEqual(disabled.body);
+        const stale = await put(
+          { ...revision(rev), artifactStorageMode: "enabled", scratchRetentionDays: 33 },
+          peer,
+        );
+        expect([stale.status, errorCode(stale)]).toEqual([409, "artifact_policy_changed"]);
+        expect(await current()).toEqual(disabled.body);
+        const next = await put({ ...revision(rev + 1), artifactStorageMode: "enabled" }, peer);
+        expect(next.body).toMatchObject({ artifactStorageMode: "enabled", artifactPolicyRevision: rev + 2 });
+        await eventually(async () => events.length === 2);
+        expect(events[1]).toMatchObject({ revision: rev + 2, disabledRevision: rev + 1 });
+        expect(await check(rev + 2)).toMatchObject({ allowed: true });
+        expect(await check(rev)).toEqual({ allowed: false });
+        const stored = await second.built.core.db.withTenant(actor, (tx) =>
+          decideArtifactStorage(tx, {
+            kind: "stored",
+            sensitive: false,
+            protectedStorage: true,
+            policyRevision: rev,
+            formatVerified: true,
+            keyVerified: true,
+            publishedAt: new Date(Date.now() - 1000),
+            expiresAt: new Date(Date.now() + 60000),
+          }),
+        );
+        expect(stored).toEqual({ allowed: false });
+      } finally {
+        await unsubscribe();
+      }
+    } finally {
+      await second.stop();
+    }
+  }, 90000);
+
+  it("serializes concurrent first edits and preserves other tenants", async () => {
+    const b = { organizationId: randomUUID(), userId: randomUUID() };
+    await su.query("insert into auth.organization(id,name,slug) values ($1,'Fixture',$2)", [
+      b.organizationId,
+      b.organizationId,
+    ]);
+    await su.query("insert into auth.user(id,name,email) values ($1,'Admin',$2)", [
+      b.userId,
+      `${b.userId}@example.test`,
+    ]);
+    await su.query(
+      "insert into app.org_members(organization_id,user_id,display_name,role) values ($1,$2,'Admin','admin')",
+      [b.organizationId, b.userId],
+    );
+    const { db } = stack.built.core;
+    const options = { serverFileMaxBytes: SERVER_MAX };
+    const before = await current();
+    expect(await db.withTenant(b, (tx) => loadWorkZonePolicy(tx))).toMatchObject({
+      artifactStorageMode: "disabled",
+      artifactRetentionDays: 30,
+      artifactPolicyRevision: 1,
+      updatedAt: null,
+    });
+    const winner = await Promise.allSettled([
+      db.withTenant(b, (tx) =>
+        saveWorkZonePolicy(tx, { ...revision(1), artifactStorageMode: "enabled" }, b.userId, options),
+      ),
+      db.withTenant(b, (tx) =>
+        saveWorkZonePolicy(tx, { ...revision(1), artifactStorageMode: "encrypted_only" }, b.userId, options),
+      ),
+    ]);
+    expect(winner.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const failure = winner.find((r) => r.status === "rejected");
+    expect(failure?.reason).toMatchObject({ code: "artifact_policy_changed", statusCode: 409 });
+    const saved = await db.withTenant(b, (tx) => loadWorkZonePolicy(tx));
+    expect(saved).toMatchObject({
+      artifactPolicyRevision: 2,
+      artifactStorageMode: expect.stringMatching(/^(enabled|encrypted_only)$/),
+    });
+    const outsider = await ownerId();
+    await expect(
+      db.withTenant({ ...b, userId: outsider }, (tx) =>
+        saveWorkZonePolicy(tx, { ...revision(2), artifactStorageMode: "disabled" }, outsider, options),
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      db.withTenant(b, (tx) =>
+        saveWorkZonePolicy(tx, { ...revision(2), artifactStorageMode: "disabled" }, outsider, options),
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(await db.withTenant(b, (tx) => loadWorkZonePolicy(tx))).toEqual(saved);
+    expect(await current()).toEqual(before);
+  });
+
+  it("revalidates explicit denials after a save waits for the policy row", async () => {
+    const before = await current();
+    const oldAudit = await trail();
+    const rule = randomUUID();
+    const actor = await ownerId();
+    const holder = new pg.Client({ connectionString: stack.db.superuserUrl });
+    await holder.connect();
+    let blocked: ReturnType<typeof put> | undefined;
+    try {
+      await holder.query("begin");
+      const locked = await holder.query(
+        "select pg_backend_pid() as pid from app.work_zone_policies where organization_id=$1 for update",
+        [orgId],
+      );
+      blocked = put({
+        ...revision(Number(before.artifactPolicyRevision)),
+        artifactStorageMode: "disabled",
+        scratchRetentionDays: 43,
+      });
+      await eventually(
+        async () =>
+          (
+            await su.query(
+              "select 1 from pg_stat_activity where datname=current_database() and usename='ocw_app' and $1=any(pg_blocking_pids(pid))",
+              [locked.rows[0].pid],
+            )
+          ).rows.length === 1,
+      );
+      await holder.query(
+        "insert into app.permission_rules(id,organization_id,subject_kind,subject_id,permission,effect) values($1,$2,'user',$3,'work_zone.manage','deny')",
+        [rule, orgId, actor],
+      );
+      await holder.query("commit");
+      expect((await blocked).status).toBe(403);
+      expect((await admin.request("GET", url)).status).toBe(403);
+    } finally {
+      await holder.end();
+      await blocked;
+      await su.query("delete from app.permission_rules where id=$1 and organization_id=$2", [rule, orgId]);
+    }
+    expect(await current()).toEqual(before);
+    expect(await trail()).toEqual(oldAudit);
+  });
+
+  it("commits concurrent unrelated controls without restoring a stale artifact policy", async () => {
+    const before = await current();
+    const rev = Number(before.artifactPolicyRevision);
+    const [disable, unrelated] = await Promise.all([
+      put({ ...revision(rev), artifactStorageMode: "disabled" }),
+      put({ scratchRetentionDays: 17 }),
+    ]);
+    expect([disable.status, unrelated.status]).toEqual([200, 200]);
+    const final = await current();
+    expect(final).toMatchObject({
+      ...before,
+      updatedAt: expect.any(String),
+      scratchRetentionDays: 17,
+      artifactStorageMode: "disabled",
+      artifactPolicyRevision: rev + 1,
+    });
+    const stale = await put({ ...revision(rev), artifactStorageMode: "enabled", scratchRetentionDays: 22 });
+    expect(stale.status).toBe(409);
+    expect(await current()).toEqual(final);
   });
 });

@@ -29,6 +29,8 @@ import { agentResource, browserContextResource, type PermissionService } from ".
 import type { SandboxdClient } from "../sandbox";
 import { auditClosed, closeContext } from "./contexts";
 import { registerConversationBrowsers } from "./conversation-browsers";
+import type { LiveViewHub } from "./live-view";
+import { registerProfileRoutes } from "./profile-routes";
 import { listMine, revoke } from "./sessions";
 import { announce, leaseLive } from "./takeover";
 
@@ -52,6 +54,8 @@ const STOPPED = ["kill_switch", "module_off", "crashed"] as const;
 const BrowserTabQuery = z.object({ cursor: z.string().max(200).optional() });
 
 export interface BrowserRouteDeps {
+  mail?: import("../automation").SignInMail;
+  hub?: LiveViewHub;
   core: Core;
   perms: PermissionService;
   access: ConversationAccess;
@@ -110,6 +114,7 @@ export function registerBrowserRoutes(app: App, deps: BrowserRouteDeps): void {
   const user = { config: { authz: "user" as const }, preHandler: [core.identity.requireUser] };
   // 07.8-26: the conversation header's live chip.
   registerConversationBrowsers(app, { core, perms, access });
+  registerProfileRoutes(app, deps);
 
   app.get(
     "/browser-sessions",

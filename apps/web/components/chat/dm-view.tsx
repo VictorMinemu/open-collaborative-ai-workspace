@@ -22,6 +22,7 @@ import { useBotCapabilities, useBotMemories } from "@/lib/capability-queries";
 import { isBotDm, isGroupDm, isHumanDm, useDms } from "@/lib/chat-queries";
 import { isPermalinkId, legacyDmRedirect, parsePermalink } from "@/lib/permalink";
 import { useMe } from "@/lib/queries";
+import { useOfferContext } from "@/lib/use-open-context";
 import { cn } from "@/lib/utils";
 import type { MentionCandidate } from "./composer";
 import { ConversationNotifyMenu } from "./conversation-notify-menu";
@@ -183,6 +184,13 @@ function DmConversation({
   const bot = dm && isBotDm(dm) ? dm.counterpart : undefined;
   const person = dm && isHumanDm(dm) ? dm.counterpart : undefined;
   const group = dm && isGroupDm(dm) ? dm.counterpart : undefined;
+  useOfferContext(
+    "channel",
+    conversationId,
+    dm && !dms.isError
+      ? `Chat with ${group ? `${group.members.length + 1} people` : (bot?.name ?? person?.name ?? "someone")}`
+      : null,
+  );
   const directory = useOrgDirectory();
   // In a group, @mentions offer its members only: a team bot there answers only when mentioned (D-06).
   const groupCandidates = useMemo<MentionCandidate[]>(

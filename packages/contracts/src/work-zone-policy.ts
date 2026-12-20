@@ -42,12 +42,30 @@ export const CloneHostList = z
   .max(WORK_PROJECT_LIMITS.cloneHostsMax)
   .refine((hosts) => new Set(hosts).size === hosts.length, { message: "duplicate_clone_host" });
 
+/** ADR-0095. Both persistence modes require protected storage. */
+export const ArtifactStorageMode = z.enum(["disabled", "enabled", "encrypted_only"]);
+export type ArtifactStorageMode = z.infer<typeof ArtifactStorageMode>;
+export const ArtifactRetentionDays = z.int().min(1).max(3650);
+export const ArtifactPolicyRevision = z.int().min(1).max(2_147_483_647);
+export const DEFAULT_ARTIFACT_POLICY = {
+  artifactStorageMode: "disabled",
+  artifactRetentionDays: 30,
+  artifactPolicyRevision: 1,
+} as const;
+
 /**
  * Organization Work Zone policy (Phase 03.2, D-02, D-11; ADR-0012). One row per organization
  * (`app.work_zone_policies`); an absent row means `DEFAULT_WORK_ZONE_POLICY`. Its restriction always wins
  * (Org ∩ … ∩ Device): it caps every session setting a controller may pick and every turn's mode.
  */
 export const WorkZonePolicy = z.object({
+  /** Older servers omit these fields. An absent decision never authorizes storage. */
+  artifactStorageMode: ArtifactStorageMode.optional(),
+  artifactRetentionDays: ArtifactRetentionDays.optional(),
+  artifactPolicyRevision: ArtifactPolicyRevision.optional(),
+  /** A missing field belongs to an older server. Null explicitly disables automatic archiving. */
+  completedArchiveDays: z.number().int().min(1).max(3650).nullable().optional(),
+  scratchRetentionDays: z.number().int().min(1).max(90).optional(),
   /** Modes controllers may pick; `fullAccess` is never listed here, it has its own switch. */
   allowedPermissionModes: z
     .array(PermissionMode.exclude(["fullAccess"]))
@@ -109,6 +127,9 @@ export type WorkZonePolicy = z.infer<typeof WorkZonePolicy>;
 
 /** Defaults when an organization has no `work_zone_policies` row (D-02, D-11). */
 export const DEFAULT_WORK_ZONE_POLICY: Omit<WorkZonePolicy, "updatedAt"> = {
+  ...DEFAULT_ARTIFACT_POLICY,
+  completedArchiveDays: null,
+  scratchRetentionDays: 14,
   allowedPermissionModes: ["plan", "default", "acceptEdits", "auto"],
   allowFullAccess: false,
   allowedModels: { "claude-code": [], codex: [] },
@@ -120,8 +141,18 @@ export const DEFAULT_WORK_ZONE_POLICY: Omit<WorkZonePolicy, "updatedAt"> = {
   allowedCloneHosts: [...DEFAULT_CLONE_HOSTS],
 };
 
-/** `PUT /api/v1/work-zone-policy`: any subset. */
-export const UpdateWorkZonePolicyRequest = WorkZonePolicy.omit({ updatedAt: true }).partial();
+/** Only intentional artifact edits compare a revision. The server owns the persisted revision. */
+export const UpdateWorkZonePolicyRequest = z
+  .strictObject({
+    ...WorkZonePolicy.omit({ updatedAt: true, artifactPolicyRevision: true }).partial().shape,
+    expectedArtifactPolicyRevision: ArtifactPolicyRevision.optional(),
+  })
+  .refine(
+    (patch) =>
+      (patch.artifactStorageMode !== undefined || patch.artifactRetentionDays !== undefined) ===
+      (patch.expectedArtifactPolicyRevision !== undefined),
+    { path: ["expectedArtifactPolicyRevision"], message: "artifact_policy_revision_required" },
+  );
 export type UpdateWorkZonePolicyRequest = z.infer<typeof UpdateWorkZonePolicyRequest>;
 
 const KnownModel = z.object({ id: z.string(), displayName: z.string() });

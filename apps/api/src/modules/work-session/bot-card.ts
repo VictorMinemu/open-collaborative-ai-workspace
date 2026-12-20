@@ -11,7 +11,7 @@ import {
   workSessionStepLabel,
 } from "@ocw/contracts";
 import { devices, projects, type Tx } from "@ocw/db";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 
 /**
  * Phase 07.16 (D-12, PD-12; ADR-0031): the live card of a bot-started session, composed by the server. It is posted in
@@ -57,7 +57,9 @@ export async function composeWorkSessionCard(
   const [project] = await tx
     .select({ name: projects.name })
     .from(projects)
-    .where(eq(projects.id, s.projectId))
+    .where(
+      and(eq(projects.kind, "folder"), isNull(projects.folderPreparationId), eq(projects.id, s.projectId)),
+    )
     .limit(1);
   const [device] = await tx
     .select({ name: devices.name })

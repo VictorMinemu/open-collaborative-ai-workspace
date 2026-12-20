@@ -1,17 +1,51 @@
 **/node_modules
 **/.next
+**/.next-e2e
+**/.expo
+**/.pnpm-store
+**/.cache
+**/*.tsbuildinfo
 **/.turbo
 **/dist
 **/coverage
 .git
-.env
-.env.*
+**/.env
+**/.env.*
 !.env.example
+**/*.key
+**/*.pem
+# Local mobile signing, provisioning and service configuration
+**/*.p8
+**/*.p12
+**/*.pfx
+**/*.keystore
+**/*.jks
+**/*.mobileprovision
+apps/mobile/credentials.json
+apps/mobile/**/key.properties
+apps/mobile/**/local.properties
+apps/mobile/**/google-services.json
+apps/mobile/**/GoogleService-Info.plist
 .planning
 docs
-e2e/test-results
-e2e/playwright-report
+# Keep local recordings, profiles and private test output outside every COPY stage.
+**/.auth
+**/.playwright-mcp
+**/test-results
+**/playwright-report
+**/tmp
+apps/api/eval-out/
+e2e/native/
+apps/api/src/testing-native-*.ts
 **/*.log
 # `pnpm ocw` default directories: *_FILE secrets and backup archives never enter an image.
 secrets/
 backups/
+# The disposable OAuth proof cannot ship with a self-hosted installation.
+apps/api/src/testing-mcp-issuer.ts
+apps/api/src/testing-mcp-client.ts
+apps/api/src/testing-mcp-profile.ts
+apps/api/src/testing-external-mcp.ts
+infra/keys-issuer/
+apps/api/src/testing-mcp-links.ts
+apps/api/src/testing-mcp-tools.ts

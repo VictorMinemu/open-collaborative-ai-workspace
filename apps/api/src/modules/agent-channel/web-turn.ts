@@ -7,6 +7,7 @@ import { audienceOf } from "../ai-chat";
 import { currentTurn, isOrganizationHrAgent } from "../bot-capabilities";
 import type { PermissionService } from "../organization";
 import { liveTurn } from "./claim";
+import { lockToolTask } from "./private-budget";
 
 export function webOff() {
   return forbidden(WEB_RESEARCH_REFUSAL_SENTENCES.web_research_off, "web_research_off");
@@ -20,6 +21,7 @@ export async function currentWebTurn(
   perms: PermissionService,
   p: { agentId: string; eventId: string; userId: string; tool: string },
 ) {
+  await lockToolTask(tx, p.eventId);
   const [row] = await tx
     .select({ done: agentTurns.doneAt, stopped: agentTurns.stoppedAt })
     .from(agentTurns)

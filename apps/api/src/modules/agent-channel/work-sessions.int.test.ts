@@ -5,6 +5,7 @@ import {
   BOT_WORK_SESSION_SENTENCES,
   type BotWorkZoneProfileInput,
   BUILTIN_TOOLS,
+  WORK_SESSION_GRAINS as G,
   NO_GIT_WORKTREE_MESSAGE,
   type TurnToolFlags,
   WORK_SESSION_CARD_LABELS,
@@ -13,8 +14,15 @@ import { agentTurns, type Tx } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
+import { grantSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
@@ -264,6 +272,7 @@ beforeAll(async () => {
   // The admin gives Atlas its profile (he becomes its sponsor); the device allows Atlas with Full access.
   await createBotProfile(victor, atlasId, profile());
   await grantBotConsent(victor, serverId, atlasId, { allowFullAccess: true });
+  await grantSessionActions(victor, { agentId: atlasId }, [G.VIEW, G.PROMPT]);
 }, 180_000);
 
 afterAll(async () => {
@@ -739,6 +748,7 @@ describe("the audience is the server's: readers of the conversation ∩ people o
     expect(await audienceOf(inProject.workSessionId)).toEqual({ kind: "people", userIds: [anaId] });
     // billing-api is a personal repository of Víctor's unshared server: only he may use it, so only he sees it.
     await quiesce();
+    await finishFixtureTurns(stack, su, anaDmId, atlasId);
     const outside = await started(await askAtlas(ana, anaDmId));
     expect(await audienceOf(outside.workSessionId)).toEqual({ kind: "owner", userIds: [] });
   });
@@ -829,10 +839,12 @@ describe("the claim's outside-content and session-output options (D-08, D-20, PD
     expect(await claimOn(eventId, BUILTIN_TOOLS.workZoneProjects, READ_ONLY)).toMatchObject({
       allowed: true,
     });
-    // A person's one-use grant lifts it exactly as it lifts the taint (ADR-0026).
-    expect(
-      await claimOn(eventId, BUILTIN_TOOLS.memorySave, SIDE, { grantApprovalId: randomUUID() }),
-    ).toMatchObject({ allowed: true });
+    // Only a prepared one-use grant can lift it. An ID alone cannot consume the approval.
+    const before = await turnRow(eventId);
+    await expect(
+      claimOn(eventId, BUILTIN_TOOLS.memorySave, SIDE, { grantApprovalId: randomUUID() }),
+    ).rejects.toMatchObject({ statusCode: 409, code: "approval_used" });
+    expect(await turnRow(eventId)).toEqual(before);
     // The turn's own taint is untouched: only the session-output flag refuses.
     expect(await turnRow(eventId)).toMatchObject({ tainted: false, session_output_read: true });
   });

@@ -1,3 +1,5 @@
+import { OCW_MCP_SERVER } from "@ocw/contracts";
+import { workspaceToolLabel, workspaceToolState } from "../ocw-mcp/tools.js";
 // Maps `codex app-server` notifications to the Unified Session Event Protocol. Pure and stateful
 // per session; tested against recorded fixtures. Output is NOT sanitised yet (the daemon does it).
 
@@ -24,6 +26,7 @@ import {
   RENAME_STARTED_SUMMARY,
   sessionToolStartedSummary,
 } from "../session-tools/tools.js";
+import { observedCommand, terminalChunks } from "../terminal.js";
 import type { AgentMessageDeltaNotification } from "./generated/v2/AgentMessageDeltaNotification.js";
 import type { ApprovalsReviewer } from "./generated/v2/ApprovalsReviewer.js";
 import type { AskForApproval } from "./generated/v2/AskForApproval.js";
@@ -205,6 +208,7 @@ export function toolNameForItem(item: ThreadItem): string | null {
     case "fileChange":
       return "Edit";
     case "mcpToolCall":
+      if (item.server === OCW_MCP_SERVER) return workspaceToolLabel(`mcp__ocw__${item.tool}`);
       return `mcp__${item.server}__${item.tool}`;
     case "dynamicToolCall":
       return item.tool;
@@ -237,6 +241,7 @@ export function summarizeItem(item: ThreadItem): string {
       return `Edit ${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ` (+${paths.length - 5} more)` : ""}`;
     }
     case "mcpToolCall":
+      if (item.server === OCW_MCP_SERVER) return "Workspace";
       return `${item.server}.${item.tool} ${clip(JSON.stringify(item.arguments ?? {}), 200)}`;
     case "dynamicToolCall":
       return `${item.tool} ${clip(JSON.stringify(item.arguments ?? {}), 200)}`;
@@ -259,17 +264,6 @@ function completion(item: ThreadItem): { ok: boolean; summary: string; output?: 
   const session = sessionItem(item);
   if (session) return sessionCompletion(session);
   switch (item.type) {
-    case "commandExecution": {
-      const ok = item.status === "completed" && (item.exitCode === null || item.exitCode === 0);
-      const exit = item.exitCode === null ? item.status : `exit ${item.exitCode}`;
-      const out: { ok: boolean; summary: string; output?: string } = {
-        ok,
-        summary: `$ ${clip(item.command, 200)} (${exit})`,
-      };
-      if (item.aggregatedOutput)
-        out.output = truncateBytes(item.aggregatedOutput, TOOL_OUTPUT_READ_MAX_BYTES).text;
-      return out;
-    }
     case "fileChange": {
       const ok = item.status === "completed";
       const diff = item.changes.map((c) => c.diff).join("\n");
@@ -282,6 +276,13 @@ function completion(item: ThreadItem): { ok: boolean; summary: string; output?: 
     }
     case "mcpToolCall": {
       const ok = item.error === null && item.status === "completed";
+      if (item.server === OCW_MCP_SERVER) {
+        const payload: unknown = item.result?.structuredContent;
+        const completed =
+          ok &&
+          (!payload || typeof payload !== "object" || !("status" in payload) || payload.status === "ok");
+        return { ok: completed, summary: workspaceToolState(completed, payload) };
+      }
       const body = item.error ? JSON.stringify(item.error) : JSON.stringify(item.result ?? null);
       return {
         ok,
@@ -343,6 +344,10 @@ export class CodexEventMapper {
   /** Items seen in `item/started`, so approvals can show file lists. */
   readonly items = new Map<string, ThreadItem>();
   private readonly usageByTurn = new Map<string, Usage>();
+  private readonly commands = new Map<
+    string,
+    { commandId: string; promptId: string; threadId: string; turnId: string }
+  >();
   private lastContextWindow: number | null = null;
 
   map(n: JsonRpcNotification): SessionEvent[] {
@@ -359,13 +364,75 @@ export class CodexEventMapper {
         return p.delta ? [{ type: "assistant.delta", messageId: p.itemId, text: p.delta }] : [];
       }
       case "item/started": {
-        const { item } = n.params as ItemStartedNotification;
+        const { item, threadId, turnId } = n.params as ItemStartedNotification;
+        if (item.type === "commandExecution") {
+          if (
+            !this.currentPromptId ||
+            typeof item.id !== "string" ||
+            !item.id ||
+            typeof threadId !== "string" ||
+            !threadId ||
+            typeof turnId !== "string" ||
+            !turnId ||
+            (this.currentTurnId && this.currentTurnId !== turnId) ||
+            item.status !== "inProgress" ||
+            (item.source !== "agent" && item.source !== "unifiedExecStartup") ||
+            typeof item.command !== "string" ||
+            !item.command.trim() ||
+            this.items.has(item.id) ||
+            this.commands.has(item.id) ||
+            this.commands.size >= 256
+          )
+            return [];
+          const start = observedCommand("codex");
+          this.commands.set(item.id, {
+            commandId: start.commandId,
+            promptId: this.currentPromptId,
+            threadId,
+            turnId,
+          });
+          this.items.set(item.id, item);
+          return [start];
+        }
+        // An identifier reused for another kind no longer identifies a command.
+        this.commands.delete(item.id);
         this.items.set(item.id, item);
         const name = toolNameForItem(item);
         return name ? [{ type: "tool.started", toolUseId: item.id, name, summary: summarizeItem(item) }] : [];
       }
       case "item/completed": {
-        const { item } = n.params as ItemCompletedNotification;
+        const { item, threadId, turnId } = n.params as ItemCompletedNotification;
+        if (item.type === "commandExecution") {
+          const active = this.commands.get(item.id);
+          const start = this.items.get(item.id);
+          if (
+            !active ||
+            start?.type !== "commandExecution" ||
+            start.source !== item.source ||
+            active.promptId !== this.currentPromptId ||
+            active.threadId !== threadId ||
+            active.turnId !== turnId ||
+            (this.currentTurnId && this.currentTurnId !== turnId) ||
+            (item.status !== "completed" && item.status !== "failed" && item.status !== "declined") ||
+            (item.exitCode !== null &&
+              (!Number.isInteger(item.exitCode) || item.exitCode < -2147483648 || item.exitCode > 2147483647))
+          )
+            return [];
+          this.commands.delete(item.id);
+          this.items.delete(item.id);
+          const { commandId } = active;
+          const result =
+            (item.status === "completed" || item.status === "failed") &&
+            typeof item.aggregatedOutput === "string"
+              ? terminalChunks(commandId, { origin: "codex", combined: item.aggregatedOutput })
+              : [];
+          const ok = item.status === "completed" && (item.exitCode === null || item.exitCode === 0);
+          return [
+            ...result,
+            { type: "command.completed", commandId, origin: "codex", exitCode: item.exitCode, ok },
+          ];
+        }
+        this.commands.delete(item.id);
         this.items.delete(item.id);
         if (item.type === "agentMessage") {
           return item.text ? [{ type: "assistant.message", messageId: item.id, text: item.text }] : [];
@@ -425,6 +492,8 @@ export class CodexEventMapper {
         if (turn.status === "failed") completed.isError = true;
         if (turn.status === "interrupted") completed.interrupted = true;
         out.push(completed);
+        for (const id of this.commands.keys()) this.items.delete(id);
+        this.commands.clear();
         this.usageByTurn.delete(turn.id);
         this.currentPromptId = null;
         this.currentTurnId = null;

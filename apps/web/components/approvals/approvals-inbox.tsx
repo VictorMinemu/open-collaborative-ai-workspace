@@ -29,7 +29,6 @@ import {
   countLabel,
   proposalAge,
   useApproval,
-  useApprovalLiveUpdates,
   useApprovals,
   usePendingActionApprovalCount,
   usePendingApprovalCount,
@@ -70,7 +69,7 @@ const KIND_LABEL: Record<ApprovalsKind, string> = { all: "All", action: "Actions
 /** The `kinds` filter each value asks the API for (never `memory.write`). */
 const KIND_FILTER: Record<ApprovalsKind, string> = {
   all: ACTION_KINDS,
-  action: "tool.call",
+  action: "tool.call,agent.delegate_change",
   work_zone: "work_zone.start",
 };
 const PAGE_SIZE = 30;
@@ -552,7 +551,6 @@ export function ApprovalsShell() {
   const kind = parseKind(search.get("kind"));
   const id = params.id ? decodeURIComponent(params.id) : null;
   const me = useMe({ enabled: false }).data?.user.id ?? null;
-  useApprovalLiveUpdates();
   // Device presence on the org stream keeps the Work Zone review's device state live (UI-SPEC R9), and the rows'
   // device chips with it: a device that goes offline or comes back re-reads the lists.
   useWorkZoneOrgSync();

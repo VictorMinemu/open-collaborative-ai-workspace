@@ -102,18 +102,24 @@ export async function postTaskCard(
   tx: Tx,
   core: Core,
   task: TaskCardFacts & { id: string; agentId: string; conversationId: string; requesterUserId: string },
-  turn: Pick<AgentTurnRow, "messageId">,
+  turn: Pick<AgentTurnRow, "messageId"> | { rootMessageId: string | null },
 ): Promise<string> {
-  const [asked] = await tx
-    .select({ threadId: messages.threadId })
-    .from(messages)
-    .where(eq(messages.id, turn.messageId))
-    .limit(1);
+  const [asked] =
+    "messageId" in turn
+      ? await tx
+          .select({ threadId: messages.threadId })
+          .from(messages)
+          .where(eq(messages.id, turn.messageId))
+          .limit(1)
+      : [];
   const card = composeTaskCard(task);
   const posted = await core.chatAgent.postAgentMessageIn(tx, {
     agentId: task.agentId,
     conversationId: task.conversationId,
-    threadRootId: asked?.threadId ?? turn.messageId,
+    threadRootId: "messageId" in turn ? (asked?.threadId ?? turn.messageId) : turn.rootMessageId,
+    ...("rootMessageId" in turn
+      ? { origin: { kind: "task" as const, refId: task.id, turnEventId: null } }
+      : {}),
     body: card.title,
     idempotencyKey: `task:${task.id}`,
     onBehalfOfUserId: task.requesterUserId,
@@ -171,6 +177,7 @@ export function taskLinkOf(row: BotTaskRow, requesterName: string): AgentCardTas
   return {
     kind: row.kind ?? "task",
     taskId: row.id,
+    ...(row.missionAttached || row.helpersAttached ? { background: true as const } : {}),
     status: row.status,
     outcome: row.outcome ?? null,
     turnsUsed: row.turnsUsed,

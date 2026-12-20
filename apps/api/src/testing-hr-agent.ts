@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { expect } from "vitest";
 import { localTimeToInstant } from "./modules/hr/time-zone";
-import type { TestClient } from "./testing";
+import { finishFixtureTurns, type TestClient } from "./testing";
 import { setupAdmin } from "./testing-dictation";
 import {
   acceptInvite,
@@ -204,6 +204,7 @@ export async function startHrAgentStack(): Promise<HrAgentStack> {
     const turnOf = async (who: TestClient, conversationId: string, forAgent: string, body?: string) => {
       // Many turns per suite: today's usage is cleared so the daily limit never bites.
       await su.query("delete from app.agent_usage_daily");
+      await finishFixtureTurns(stack, su, conversationId);
       const msg = await req(who, "POST", `/conversations/${conversationId}/messages`, {
         body: body ?? `a question ${randomUUID().slice(0, 6)}`,
       });

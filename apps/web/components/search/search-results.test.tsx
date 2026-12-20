@@ -2,10 +2,17 @@ import type { SearchMessageHit } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
+import type * as SheetModule from "@/components/ui/sheet";
 import { ApiRequestError } from "@/lib/api";
 import { queryKeys } from "@/lib/queries";
 import { SEARCH_KIND_ORDER, type SearchKind } from "@/lib/search-model";
-import { type SearchFilters, searchKeys, searchKindOptions } from "@/lib/search-queries";
+import {
+  type SearchFilters,
+  searchKeys,
+  searchKindOptions,
+  useSearchHistoryOwner,
+} from "@/lib/search-queries";
+import { shareScopeKey } from "@/lib/shared-visibility";
 import { nextKind } from "./kind-chips";
 import { boardChannels, CustomRangeDialog } from "./search-filters";
 import { hrefFor, SearchPageView } from "./search-results";
@@ -41,7 +48,10 @@ const message = (n: number): SearchMessageHit => ({
   snippet: `Hi ${n}`,
 });
 
+const reader = { organization: { id: "company" }, user: { id: "self" }, sessionId: "session" };
+const scope = shareScopeKey(reader.organization.id, reader.user.id, reader.sessionId, 0);
 function render(client: QueryClient, params = "q=hi") {
+  client.setQueryData(queryKeys.me, reader);
   nav.params = new URLSearchParams(params);
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
@@ -50,10 +60,40 @@ function render(client: QueryClient, params = "q=hi") {
   );
 }
 
+it("requires a live reader for history without storing the session in its key", () => {
+  const client = new QueryClient();
+  function HistoryOwner() {
+    return <span>{useSearchHistoryOwner() ?? "unavailable"}</span>;
+  }
+  function current() {
+    return renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <HistoryOwner />
+      </QueryClientProvider>,
+    );
+  }
+  client.setQueryData(queryKeys.me, { user: reader.user, organization: reader.organization });
+  expect(current()).toContain("unavailable");
+  client.setQueryData(queryKeys.me, reader);
+  const first = current();
+  expect(first).toContain("company");
+  expect(first).toContain("self");
+  expect(first).not.toContain(reader.sessionId);
+  client.setQueryData(queryKeys.me, { ...reader, sessionId: "later" });
+  expect(current()).toEqual(first);
+  client.setQueryData(queryKeys.me, { ...reader, user: { id: "other" } });
+  expect(current()).not.toEqual(first);
+  client.setQueryData(queryKeys.me, { ...reader, organization: { id: "elsewhere" } });
+  expect(current()).not.toEqual(first);
+  client.clear();
+});
+
 it("starts with Messages, a single tab stop and a server cursor after the first twenty results", () => {
   const client = new QueryClient();
-  client.setQueryData(searchKeys.messages({ q: "hi" }), {
-    pages: [{ hits: Array.from({ length: 20 }, (_, i) => message(i)), nextCursor: "after-20" }],
+  client.setQueryData(searchKindOptions("messages", { q: "hi" }, scope).queryKey, {
+    pages: [
+      { kind: "messages", hits: Array.from({ length: 20 }, (_, i) => message(i)), nextCursor: "after-20" },
+    ],
     pageParams: [null],
   });
   const html = render(client);
@@ -89,7 +129,7 @@ it.each(SEARCH_KIND_ORDER)(
       });
     });
     const client = new QueryClient();
-    await client.fetchInfiniteQuery(searchKindOptions(kind, allFilters));
+    await client.fetchInfiniteQuery(searchKindOptions(kind, allFilters, scope));
     expect(calls).toHaveLength(1);
     const url = calls[0];
     expect(url?.pathname).toBe(`/api/v1/search/${kind === "ai_chats" ? "ai-chats" : kind}`);
@@ -112,7 +152,10 @@ it("uses the opaque server cursor unchanged and stops at the last page", async (
     return json({ hits: [], nextCursor: calls.length === 1 ? "opaque/+=value" : null, meaning: true });
   });
   const client = new QueryClient();
-  const result = await client.fetchInfiniteQuery({ ...searchKindOptions("cards", { q: "hi" }), pages: 3 });
+  const result = await client.fetchInfiniteQuery({
+    ...searchKindOptions("cards", { q: "hi" }, scope),
+    pages: 3,
+  });
   expect(calls).toHaveLength(2);
   expect(calls[1]?.searchParams.get("cursor")).toBe("opaque/+=value");
   expect(result.pages).toHaveLength(2);
@@ -127,13 +170,37 @@ function seeded(
   more = false,
 ) {
   const client = new QueryClient();
-  client.setQueryData(searchKeys.kind(kind, filters), {
+  const key: readonly unknown[] = searchKindOptions(kind, filters, scope).queryKey;
+  client.setQueryData(key, {
     pages: [{ kind, hits, meaning, nextCursor: more ? "next" : null }],
     pageParams: [null],
   });
-  client.setQueryData(queryKeys.me, { user: { id: "self" } });
   return render(client, hrefFor(filters, kind));
 }
+
+it("never reuses a file hit after a workspace, viewer, session or visibility change", () => {
+  const client = new QueryClient();
+  const filters = { q: "hi" };
+  const original = ["workspace", "self", "current", 0];
+  const key = (scope: (string | number)[]) =>
+    searchKindOptions("files", filters, JSON.stringify(scope)).queryKey;
+  client.setQueryData(key(original), {
+    pages: [
+      {
+        kind: "files",
+        hits: [{ id: "f", source: "saved", name: "report.txt", type: "text/plain", createdAt: stamp }],
+        meaning: false,
+        nextCursor: null,
+      },
+    ],
+    pageParams: [null],
+  });
+  expect(client.getQueryData(key(original))).toBeDefined();
+  for (const [index, changed] of ["other-workspace", "other-viewer", "next-session", 1].entries()) {
+    expect(client.getQueryData(key(original.with(index, changed)))).toBeUndefined();
+  }
+  expect(client.getQueryData(searchKeys.kind("files", filters))).toBeUndefined();
+});
 
 it("keeps the active chip and filters interactive while just the results load", () => {
   const html = render(new QueryClient(), "q=hi&kind=files");
@@ -253,7 +320,7 @@ it("shows Message for other people, an openable bot, and direct links for channe
 
 vi.mock("@/components/work-zone/control-surface", () => ({ useSheetSurface: () => nav.sheet }));
 vi.mock("@/components/ui/sheet", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/components/ui/sheet")>();
+  const actual = await importOriginal<typeof SheetModule>();
   return { ...actual, SheetContent: ({ side }: { side: string }) => <div data-sheet-side={side} /> };
 });
 it("uses the bottom sheet for a custom date range on narrow screens", () => {
@@ -266,7 +333,7 @@ it("reports a rate limit without clearing the URL or search field", async () => 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
   await client
     .fetchQuery({
-      queryKey: searchKeys.kind("memory", { q: "hi" }),
+      queryKey: searchKindOptions("memory", { q: "hi" }, scope).queryKey,
       queryFn: () => Promise.reject(new ApiRequestError(429, "limited", "internal")),
     })
     .catch(() => {});
@@ -297,7 +364,7 @@ it("does not make a blank result or a count for a file without a destination", a
     }),
   );
   const client = new QueryClient();
-  await client.fetchInfiniteQuery(searchKindOptions("files", { q: "hi" }));
+  await client.fetchInfiniteQuery(searchKindOptions("files", { q: "hi" }, scope));
   const html = render(client, "q=hi&kind=files");
   expect(html).toContain("No files match");
   expect(html).not.toContain("search-count");

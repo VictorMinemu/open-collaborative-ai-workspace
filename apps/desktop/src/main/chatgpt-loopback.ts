@@ -132,8 +132,14 @@ function listen(server: Server, port: number): Promise<number> {
  * cancelled first. `allowLoopbackAuthorize` lets dev/test builds open an http://127.0.0.1 authorize page (the fake).
  */
 export async function prepareChatgptLoopback(
-  opts: { preferredPort?: number; timeoutMs?: number; allowLoopbackAuthorize?: boolean } = {},
+  opts: {
+    active?: () => boolean;
+    preferredPort?: number;
+    timeoutMs?: number;
+    allowLoopbackAuthorize?: boolean;
+  } = {},
 ): Promise<{ flowToken: string; port: number }> {
+  if (opts.active && !opts.active()) throw new Error("Workspace changed");
   if (pending) finish(pending, { ok: false, reason: "cancelled" });
   const server = createServer();
   server.maxHeadersCount = 50;
@@ -143,8 +149,12 @@ export async function prepareChatgptLoopback(
   try {
     port = await listen(server, opts.preferredPort ?? CHATGPT_LOOPBACK_PORT);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "EADDRINUSE") throw err;
+    if ((err as NodeJS.ErrnoException).code !== "EADDRINUSE" || (opts.active && !opts.active())) throw err;
     port = await listen(server, 0);
+  }
+  if (opts.active && !opts.active()) {
+    server.close();
+    throw new Error("Workspace changed");
   }
   const flow: PendingFlow = {
     token: randomBytes(32).toString("base64url"),

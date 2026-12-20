@@ -38,7 +38,7 @@ import {
   generationDto,
   parseModelRef,
 } from "./dto";
-import { consumeGeneration, refuseOverLimit } from "./limits";
+import { consumeGeneration, privateRunning, refuseOverLimit } from "./limits";
 import type { RunLoop } from "./run-loop";
 import { backendClassOf } from "./usage";
 
@@ -94,7 +94,12 @@ export async function isMultiplayer(tx: Tx, conversationId: string): Promise<boo
       ),
     )
     .limit(1);
-  return other !== undefined;
+  // A reviewed invitation stays isolated from personal defaults after the last grant is withdrawn.
+  return (
+    other !== undefined ||
+    (await tx.execute(sql`select app.transfer_untrusted(${conversationId}) as transferred`)).rows[0]
+      ?.transferred === true
+  );
 }
 
 interface PendingRow {
@@ -286,12 +291,12 @@ async function startNextIn(
       .select({ n: sql<number>`count(*)::int` })
       .from(aiGenerations)
       .where(and(eq(aiGenerations.requesterUserId, requester), eq(aiGenerations.status, "running")));
-    if ((live?.n ?? 0) >= policy.concurrentGenerationsPerUser)
+    if ((live?.n ?? 0) + (await privateRunning(tx, requester)) >= policy.concurrentGenerationsPerUser)
       return { generation: null, changed, busy: false };
 
     // The daily cap of the requester (05-08): refused → skipped, audited like a refused send.
     const limit = { userId: requester, backendClass: backendClassOf(resolved.ref.backend) };
-    const counted = await consumeGeneration(tx, { ...limit, policy });
+    const counted = await consumeGeneration(tx, { ...limit, policy, notices: core.notices });
     if (!counted.ok) {
       await refuseOverLimit(core, tx, counted, limit, { userId: requester });
       await skipAuthor(core, tx, conversationId, requester, "daily_limit_reached");

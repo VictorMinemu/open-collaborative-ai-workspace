@@ -106,6 +106,7 @@ export async function runSessionCommand(
 
   const s = await deps.lockedFor(req, tx, sessionId, "work_session.prompt");
   if (disposition.kind === "passthrough") {
+    // Use the same locked arbiter decision as POST /prompts, including QUEUE when waiting.
     const prompt = await deps.submitPrompt(req, tx, s, text);
     return { kind: "prompt", command, notice: `/${command} sent to ${RUNTIME_LABEL[s.runtime]}`, prompt };
   }

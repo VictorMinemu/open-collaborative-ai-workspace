@@ -37,7 +37,7 @@ import {
   type TurnToolFlags,
 } from "@ocw/contracts";
 import { agentToolCalls, agentTurns, type Tx, withSavepoint } from "@ocw/db";
-import { and, eq, lt, type SQL, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, type SQL, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import type { z } from "zod";
 import type { App, Core } from "../../core";
@@ -72,7 +72,14 @@ import { recordStep, type StepOutcomeInput, stepFor } from "./activity";
 import { attachmentAuditFields, attachmentForTurn } from "./attachment-access";
 import { type CellPrincipal, cellOf } from "./auth";
 import { noTrigger } from "./cards";
-import { type AgentTurnRow, auditUnknownTurn, cellAuditBase, liveTurn, taintReturnTurns } from "./claim";
+import {
+  type AgentTurnRow,
+  auditUnknownTurn,
+  cellAuditBase,
+  consumeForClaim,
+  liveTurn,
+  taintReturnTurns,
+} from "./claim";
 import { linkTaskProcess } from "./task-process-wakes";
 import { APPROVAL_MESSAGES, approvalDetails, approvalVerdict, type ToolApprovalGate } from "./tool-calls";
 
@@ -336,7 +343,7 @@ export async function decideSandboxCall(
     p.kind,
   );
   if (!available.ok) return refuse(available.reason);
-  if (!turn.tools.includes(p.tool)) return refuse("policy_changed");
+  if (turn.privateKind || !turn.tools.includes(p.tool)) return refuse("policy_changed");
   if (!deps.configured) return refuse("service_unavailable");
 
   // The turn row, locked: the per-turn budget (the claim below re-checks it in its UPDATE) and its member data.
@@ -356,7 +363,7 @@ export async function decideSandboxCall(
   if (locked.sandboxCalls >= MAX_SANDBOX_CALLS_PER_TURN) return refuse("budget_exhausted");
 
   // D-13 (P-18): once a member's sign-in was used in this turn, a command that can reach the internet waits for the
-  // requester's own approval, every time, for 15 minutes (`withFloor`: the requester alone decides, whatever 07.5 rule
+  // requester's own approval, every time, for 15 minutes (`withFloor`: the requester confirms independently of any quorum that
   // applies). The organization's shell egress is read from its settings now, never from the request, and is part of
   // the canonical action, so a grant given under `allowlist` never serves a call under `public`. Egress `off` is exempt.
   let args = p.args;
@@ -376,17 +383,16 @@ export async function decideSandboxCall(
   const cap = await reserveSandbox(tx, { agentId: turn.agentId }, container, { dryRun: true });
   if (!cap.ok) return refuse(cap.reason);
 
-  const verdict = approvalVerdict(
-    await deps.toolApproval.approvalForCall(tx, {
-      turn: { eventId: turn.eventId, agentId: turn.agentId },
-      tool: p.tool,
-      args,
-      toolCallId: p.toolCallId,
-      source: { kind: "builtin", id: null, target },
-      ...(approval?.floor ? { floor: approval.floor } : {}),
-      ...(approval?.pendingTtlMs !== undefined ? { pendingTtlMs: approval.pendingTtlMs } : {}),
-    }),
-  );
+  const prepared = await deps.toolApproval.prepareApprovalForCall(tx, {
+    turn: { eventId: turn.eventId, agentId: turn.agentId },
+    tool: p.tool,
+    args,
+    toolCallId: p.toolCallId,
+    source: { kind: "builtin", id: null, target },
+    ...(approval?.floor ? { floor: approval.floor } : {}),
+    ...(approval?.pendingTtlMs !== undefined ? { pendingTtlMs: approval.pendingTtlMs } : {}),
+  });
+  const verdict = approvalVerdict(prepared.outcome);
   if (verdict.reason) {
     return refuse(verdict.reason, { details: approvalDetails(verdict), metadata: verdict.metadata });
   }
@@ -397,11 +403,14 @@ export async function decideSandboxCall(
   // The claim: the budget and the taint in ONE conditional UPDATE (race-free on the row lock).
   const conditions: Array<SQL | undefined> = [
     eq(agentTurns.eventId, turn.eventId),
+    isNull(agentTurns.stoppedAt),
     lt(agentTurns.sandboxCalls, MAX_SANDBOX_CALLS_PER_TURN),
     flags.sideEffecting && !verdict.grantApprovalId ? eq(agentTurns.tainted, false) : undefined,
     // 07.16 D-20 (PD-15): after a Work Zone session read no other side effect (the claim's rule; a grant lifts it).
     flags.sideEffecting && !verdict.grantApprovalId ? eq(agentTurns.sessionOutputRead, false) : undefined,
   ];
+  const spent =
+    verdict.grantApprovalId && (await consumeForClaim(tx, conditions, prepared, verdict.grantApprovalId));
   const updated = await tx
     .update(agentTurns)
     .set({
@@ -411,6 +420,8 @@ export async function decideSandboxCall(
     .where(and(...conditions))
     .returning({ eventId: agentTurns.eventId });
   // CR-A-01 follow-up: the turn's live return turns are tainted with it (claim.ts, `taintReturnTurns`).
+  if (!!spent !== (!!verdict.grantApprovalId && updated.length > 0))
+    throw new HttpError(409, "approval_used", "Review changed.");
   if (updated.length > 0 && flags.untrustedOutput) await taintReturnTurns(tx, turn.eventId);
   if (updated.length === 0) {
     const [after] = await tx
@@ -979,6 +990,7 @@ export function registerSandboxRoutes(
             "exec",
             {
               target,
+              turnId: body.eventId,
               argv: body.argv,
               cwd: body.cwd ?? "",
               timeoutMs: (body.timeoutSeconds ?? DEFAULT_EXEC_TIMEOUT_SECONDS) * 1000,
@@ -1024,7 +1036,7 @@ export function registerSandboxRoutes(
         call: (client, target) =>
           client.call(
             "process",
-            { target, processId: body.processId, action: body.action },
+            { target, turnId: body.eventId, processId: body.processId, action: body.action },
             { timeoutMs: SANDBOX_LIMITS.execYieldMs + EXEC_ANSWER_MARGIN_MS },
           ),
         finish: async (_tx, result) => ({
@@ -1086,6 +1098,7 @@ export function registerSandboxRoutes(
         call: (client, target) =>
           client.call("filesWrite", {
             target,
+            turnId: body.eventId,
             path: body.path,
             content: body.content,
             encoding: "utf8",
@@ -1140,7 +1153,7 @@ export function registerSandboxRoutes(
         call: async (client, target) => {
           // A folder goes only with `recursive`: without it, the path must be a file.
           if (!recursive) await assertFile(client, target, body.path);
-          return client.call("filesDelete", { target, path: body.path, recursive });
+          return client.call("filesDelete", { target, turnId: body.eventId, path: body.path, recursive });
         },
         finish: async (_tx, result) => ({
           response: result,
@@ -1264,6 +1277,7 @@ export function registerSandboxRoutes(
           }
           return client.call("filesImport", {
             target,
+            turnId: body.eventId,
             path: body.path ?? importPathOf(row),
             data: Buffer.from(bytes).toString("base64"),
             overwrite: false,

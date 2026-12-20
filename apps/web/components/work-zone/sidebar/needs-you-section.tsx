@@ -8,6 +8,7 @@ import { sectionItemClass } from "@/components/shell/section-sidebar";
 import { SidebarSectionHeader } from "@/components/shell/sidebar-section-header";
 import { sessionLabels } from "@/lib/session-visibility";
 import { cn } from "@/lib/utils";
+import { useSessionFolderLabel } from "../../local-folders/folder-status-provider";
 import { ROW_LINK_RESERVE, ROW_SLOT_STEP_ASIDE, SessionRowActions } from "../session-actions/row-actions";
 import { VisibilityMarker, VisibilitySrSuffix } from "../visibility/visibility-marker";
 import type { NeedsReason, NeedsYouModel } from "./model";
@@ -65,6 +66,7 @@ export function BadgeSessionRow({
   now: number;
   testId: string;
 }) {
+  const folderLabel = useSessionFolderLabel(s.id);
   const { srSuffix } = sessionLabels(s, viewerId);
   return (
     <SessionRowActions session={s} viewerId={viewerId} now={now}>
@@ -73,7 +75,7 @@ export function BadgeSessionRow({
         data-testid={testId}
         data-status={s.status}
         aria-current={active ? "page" : undefined}
-        aria-label={`${s.title}, ${right.label ?? right.text}, in ${place}${srSuffix}`}
+        aria-label={`${s.title}, ${right.label ?? right.text}, ${folderLabel ? folderLabel + ", " : ""}in ${place}${srSuffix}`}
         title={`${s.title} · ${place}`}
         className={cn(sectionItemClass(active), "gap-2 max-md:h-11", ROW_LINK_RESERVE)}
       >
@@ -97,7 +99,7 @@ export function BadgeSessionRow({
           )}
         >
           {right.icon}
-          {right.text}
+          {folderLabel ?? right.text}
         </span>
       </Link>
     </SessionRowActions>

@@ -8,6 +8,16 @@ import { EXTRACT_LIMITS } from "./limits";
 import { pdfText } from "./pdf";
 import { attachmentKindOf, cutChars, decodeText } from "./text";
 
+/** Portable originals require a complete, strict UTF-8 text document. The
+ * permissive encodings, partial excerpts and PDF layers used for chat cannot
+ * establish that every byte of a private archive entry has been inspected. */
+export function inspectableText(name: string, type: string, bytes: Uint8Array) {
+  if (attachmentKindOf({ filename: name, contentType: type, declaredType: type }) !== "text") return null;
+  const decoded = decodeText(bytes, { complete: true });
+  if (decoded?.encoding !== "utf-8" || decoded.text.includes("\u0000")) return null;
+  return decoded.text;
+}
+
 /**
  * Why a stored file could not be read for a bot (a subset of `AttachmentReadRefusal`, kept local: 04 needs nothing
  * from 01; 08 assigns it to the contract type, so the typecheck catches any drift).

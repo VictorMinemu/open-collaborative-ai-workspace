@@ -1,10 +1,12 @@
 "use client";
 
+import type { ApprovalScope } from "@ocw/contracts";
 import {
   APPROVAL_NOTE_MAX,
   type ApprovalDetail,
   type ApprovalOrigin,
   type ApprovalRequestStatus,
+  MINI_APP_APPROVAL_KINDS,
   type ToolCallApprovalView,
   type WorkZoneProposalView as WorkZoneProposal,
 } from "@ocw/contracts";
@@ -29,8 +31,16 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
+import {
+  ApprovalDuration,
+  ApprovalPrediction,
+  approvalReceipt,
+  scopeRequest,
+} from "@/components/approvals/approval-duration";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { EmptyState } from "@/components/common/empty-state";
+import { useFolderReview } from "@/components/local-folders/folder-write-review";
+import { MiniAppApprovalView } from "@/components/mini-apps/mini-app-approval";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Dialog,
@@ -39,22 +49,29 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { isApiError } from "@/lib/api";
+import { isProtectedReview } from "@/lib/approval-cache";
 import {
   decisionDate,
   MEMORY_KINDS,
   proposalAge,
   useApproval,
   useDecideApproval,
+  useReviewUpdates,
 } from "@/lib/approval-queries";
 import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { useDevices } from "@/lib/workzone-queries";
+import { ApprovalOutcomeReport } from "./approval-permissions";
+import { DelegatedChangeActions, DelegatedChangeView } from "./delegated-change";
+import { LookupReview } from "./lookup-review";
+import { matchesPrivateReview, QuorumProgress, type ReviewPointer } from "./quorum-progress";
 import { browserNotUsedText, shortToolName, ToolCallView, waitingFor } from "./tool-call-view";
 import {
   type DeviceStateKind,
@@ -302,14 +319,47 @@ export interface ApprovalReviewProps {
 
 export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: ApprovalReviewProps) {
   const q = useApproval(id);
+  useReviewUpdates(q.data, q.refetch);
   const router = useRouter();
   const back = stacked && onBack ? <BackBar onBack={onBack} /> : null;
   const memory = q.data?.kind === MEMORY_KINDS;
+  const protectedReview = isProtectedReview(q.data);
+  const shown = useRef<string | null>(null);
+  const recovery = useRef<HTMLDivElement>(null);
+  // A live refresh hides protected details immediately. If access has gone,
+  // the confirmation's trigger is gone too. Recover only the review that
+  // was actually on screen and never take focus from the inbox or search.
+  useEffect(() => {
+    if (shown.current !== id) shown.current = null;
+    // A vote can replace an authorization read while the detail is hidden.
+    if (q.isPending || q.isFetching || q.isPaused) return;
+    const lost = q.isError && shown.current === id;
+    shown.current = q.isSuccess && protectedReview ? id : null;
+    if (!lost) return;
+    const heading = recovery.current?.querySelector("h2");
+    if (!heading) return;
+    if (document.activeElement === document.body) {
+      heading.tabIndex = -1;
+      heading.focus();
+    } else {
+      announce(heading.textContent ?? "This approval is unavailable.");
+    }
+  }, [announce, id, protectedReview, q.isError, q.isPending, q.isFetching, q.isPaused, q.isSuccess]);
   // A memory proposal is reviewed in Memory (UI-SPEC R1): its own inbox, scope tree and diff.
   useEffect(() => {
     if (memory) router.replace(`/memory/proposals/${encodeURIComponent(id)}`);
   }, [memory, id, router]);
 
+  if (q.isPaused && (!q.data || protectedReview)) {
+    return (
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {back}
+        <p className="p-4 text-sm" role="status">
+          Reconnect to review this request.
+        </p>
+      </div>
+    );
+  }
   if (q.isPending || memory) {
     return (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -322,9 +372,10 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
     const missing = isApiError(q.error, 404) || isApiError(q.error, 400);
     return (
       <div
+        ref={recovery}
         data-testid="approval-review"
         data-state={missing ? "not-found" : "error"}
-        className="flex min-h-0 min-w-0 flex-1 flex-col"
+        className="flex min-h-0 min-w-0 flex-1 flex-col [&_h2:focus-visible]:rounded-sm [&_h2:focus-visible]:outline-2 [&_h2:focus-visible]:outline-ring"
       >
         {back}
         {missing ? (
@@ -349,6 +400,45 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
   }
   const detail = q.data;
   const refetch = () => q.refetch();
+  if (detail.view.type === "adaptive" || detail.view.type === "delegation") {
+    if (q.isFetching)
+      return (
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {back}
+          <ReviewSkeleton />
+        </div>
+      );
+    const { view } = detail;
+    const lookup = view.type === "adaptive";
+    const state =
+      detail.status !== "pending" ? "decided" : detail.viewerCan.includes("decide") ? "decide" : "waiting";
+    return (
+      <ReviewFrame
+        key={detail.actionHash}
+        detail={detail}
+        title={lookup ? "Review lookup" : "Review bot change"}
+        back={back}
+        meta={<p className="text-muted-foreground text-xs">{lookup ? "Independent review" : "Once only"}</p>}
+        testId={lookup ? "adaptive-lookup-review" : "delegated-change-review"}
+        footer={
+          <FooterBar stacked={stacked} state={state}>
+            <DelegatedChangeActions detail={detail} refetch={q.refetch} announce={announce} />
+          </FooterBar>
+        }
+      >
+        {lookup ? <LookupReview review={view.review} /> : <DelegatedChangeView review={view.review} />}
+      </ReviewFrame>
+    );
+  }
+  if (MINI_APP_APPROVAL_KINDS.some((kind) => kind === detail.kind)) {
+    return (
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {back}
+        <MiniAppApprovalView key={detail.id} detail={detail} refetch={refetch} announce={announce} />
+      </div>
+    );
+  }
+  if (detail.quorum) return <QuorumReview key={detail.id} detail={detail} back={back} refetch={refetch} />;
   if (detail.view.type === "work_zone_proposal") {
     return (
       <WorkZoneReview
@@ -480,6 +570,12 @@ function ReviewFrame({
   testId: string;
   headingRef?: React.Ref<HTMLHeadingElement>;
 }) {
+  // These read-only summaries have no focusable content. Their controls stay
+  // in the persistent footer, so keyboard users need a tab stop to scroll.
+  const scrollAccess =
+    detail.view.type === "adaptive" || detail.view.type === "delegation"
+      ? { role: "region", "aria-label": title, tabIndex: 0 }
+      : {};
   return (
     <div
       data-testid={testId}
@@ -489,7 +585,11 @@ function ReviewFrame({
       className="flex min-h-0 min-w-0 flex-1 flex-col"
     >
       {back}
-      <div className="min-h-0 flex-1 overflow-y-auto" data-testid="approval-scroll">
+      <div
+        {...scrollAccess}
+        className="min-h-0 flex-1 overflow-y-auto focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        data-testid="approval-scroll"
+      >
         <article className={REVIEW_COLUMN}>
           <header className="grid min-w-0 gap-2">
             <div className="flex min-w-0 items-start justify-between gap-3">
@@ -501,13 +601,15 @@ function ReviewFrame({
               >
                 {title}
               </h1>
-              <ApprovalPill
-                kind={detail.kind}
-                status={detail.status}
-                useBy={detail.headline?.useBy ?? null}
-                className="mt-0.5"
-                announce
-              />
+              {detail.quorum ? null : (
+                <ApprovalPill
+                  kind={detail.kind}
+                  status={detail.status}
+                  useBy={detail.headline?.useBy ?? null}
+                  className="mt-0.5"
+                  announce
+                />
+              )}
             </div>
             {meta}
           </header>
@@ -1065,6 +1167,9 @@ const timeOf = (iso: string) => timeFmt.format(new Date(iso));
 export function runsWithText(view: ToolCallApprovalView, meId: string | null): string {
   const mine = meId !== null && view.requestedFor.id === meId;
   const requester = view.requestedFor.displayName;
+  if (mine && view.account && "name" in view.account)
+    return "It runs with your account «" + view.account.name + "».";
+  if (mine && view.account && "removed" in view.account) return "This account was removed.";
   switch (view.source.account) {
     case "requester":
       return mine ? "It runs with your account." : `It runs with ${requester}'s account.`;
@@ -1099,6 +1204,7 @@ function ToolCallReview({
   const status = detail.status;
   const bot = view.agent.displayName;
   const canDecide = detail.viewerCan.includes("decide");
+  const folder = useFolderReview(detail, view, me);
 
   // A decision made elsewhere (the card, another tab, another approver) arrives live: say so politely.
   const lastStatus = useRef(status);
@@ -1123,19 +1229,28 @@ function ToolCallReview({
     return () => window.clearTimeout(t);
   }, [deadline, refetch]);
 
-  const confirm = async (outcome: "approved" | "denied", note: string) => {
+  const confirm = async (outcome: "approved" | "denied", note: string, scope: ApprovalScope) => {
+    if (outcome === "approved" && folder.blocked) {
+      setAsking(null);
+      return;
+    }
     decidedHere.current = true;
     try {
       const result = await decide.mutateAsync({
         id: detail.id,
         outcome,
         actionHash: detail.actionHash,
+        ...scopeRequest(outcome, scope),
         ...(note.trim() ? { note: note.trim() } : {}),
       });
       setAsking(null);
       setNotice(null);
       const said =
-        result.status === "denied" ? `Denied. ${bot} won't run it.` : `Approved. ${bot} runs it once.`;
+        result.status === "denied"
+          ? `Denied. ${bot} won't run it.`
+          : scope === "once"
+            ? `Approved. ${bot} runs it once.`
+            : approvalReceipt(scope);
       if (result.status === "denied") toast(said);
       else toast.success(said);
       announce(said);
@@ -1185,6 +1300,7 @@ function ToolCallReview({
         }
         footer={
           <ToolCallFooter
+            approvalBlocked={folder.blocked}
             detail={detail}
             view={view}
             stacked={stacked}
@@ -1194,25 +1310,33 @@ function ToolCallReview({
           />
         }
       >
+        {detail.subagent ? <p className="text-sm font-medium">Requested by {detail.subagent.name}</p> : null}
+        <ApprovalPrediction shadow={detail.shadow} />
         <ToolCallView
+          folderReview={folder.content}
           view={view}
           meId={me}
           expiresAt={detail.status === "pending" ? detail.expiresAt : null}
         />
+        {me === view.requestedFor.id && status === "applied" ? (
+          <ApprovalOutcomeReport detail={detail} />
+        ) : null}
       </ReviewFrame>
       <ConfirmAction
-        outcome={asking}
+        scopes={view.folder ? [] : detail.reusableScopes}
+        outcome={status === "pending" && !(asking === "approved" && folder.blocked) ? asking : null}
         view={view}
         meId={me}
         busy={decide.isPending}
         onCancel={() => setAsking(null)}
-        onConfirm={(o, note) => void confirm(o, note)}
+        onConfirm={(o, note, scope) => void confirm(o, note, scope)}
       />
     </>
   );
 }
 
 function ToolCallFooter({
+  approvalBlocked,
   detail,
   view,
   stacked,
@@ -1220,6 +1344,7 @@ function ToolCallFooter({
   meId,
   onAsk,
 }: {
+  approvalBlocked: boolean;
   detail: ApprovalDetail;
   view: ToolCallApprovalView;
   stacked: boolean;
@@ -1243,10 +1368,11 @@ function ToolCallFooter({
           </Button>
           <Button
             data-testid="approval-approve"
+            disabled={approvalBlocked}
             className={cn("max-lg:h-11", stacked && "flex-1")}
             onClick={() => onAsk("approved")}
           >
-            <Check /> Approve…
+            <Check /> {view.folder ? "Approve once" : "Approve…"}
           </Button>
         </div>
       </FooterBar>
@@ -1333,6 +1459,7 @@ function ToolCallFooter({
 
 function ConfirmAction({
   outcome,
+  scopes,
   view,
   meId,
   busy,
@@ -1340,12 +1467,14 @@ function ConfirmAction({
   onConfirm,
 }: {
   outcome: "approved" | "denied" | null;
+  scopes: ApprovalDetail["reusableScopes"];
   view: ToolCallApprovalView;
   meId: string | null;
   busy: boolean;
   onCancel: () => void;
-  onConfirm: (outcome: "approved" | "denied", note: string) => void;
+  onConfirm: (outcome: "approved" | "denied", note: string, scope: ApprovalScope) => void;
 }) {
+  const [scope, setScope] = useState<ApprovalScope>("once");
   const noteId = useId();
   const cancelRef = useRef<HTMLButtonElement>(null);
   const [note, setNote] = useState("");
@@ -1353,6 +1482,7 @@ function ConfirmAction({
   useEffect(() => {
     if (outcome) {
       setShown(outcome);
+      setScope("once");
       setNote("");
     }
   }, [outcome]);
@@ -1368,12 +1498,19 @@ function ConfirmAction({
           <DialogTitle>{approving ? "Approve this action?" : "Deny this action?"}</DialogTitle>
           <DialogDescription>
             {approving
-              ? `${bot} can run ${tool} once, with exactly these values, within 15 minutes. ${runsWithText(view, meId)}`
+              ? view.folder
+                ? `${bot} may make only the reviewed change to ${view.folder.call.path}.`
+                : scope === "once"
+                  ? `${bot} can run ${tool} once, with exactly these values, within 15 minutes. ${runsWithText(view, meId)}`
+                  : `${bot} can repeat ${tool} with exactly these values. ${runsWithText(view, meId)}`
               : mine
                 ? `${bot} won't run it.`
                 : `${bot} won't run it. ${view.requestedFor.displayName} sees that you denied it.`}
           </DialogDescription>
         </DialogHeader>
+        {approving ? (
+          <ApprovalDuration busy={busy} scopes={scopes} value={scope} onChange={setScope} />
+        ) : null}
         <div className="grid gap-2">
           <Label htmlFor={noteId}>Note (optional)</Label>
           <Textarea
@@ -1409,10 +1546,10 @@ function ConfirmAction({
             className="max-lg:h-11"
             disabled={busy}
             data-testid="approval-confirm-submit"
-            onClick={() => onConfirm(shown, note)}
+            onClick={() => onConfirm(shown, note, scope)}
           >
             {busy ? <Spinner /> : approving ? <Check /> : <X />}
-            {approving ? "Approve" : "Deny"}
+            {approving ? (view.folder ? "Approve once" : "Approve") : "Deny"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -1436,4 +1573,157 @@ export function MemoryKindRedirect() {
     if (id && kind && kind !== MEMORY_KINDS) router.replace(`/approvals/${encodeURIComponent(id)}`);
   }, [id, kind, router]);
   return null;
+}
+
+/** One public commitment per decision, shared by the review reached from the card and the inbox. */
+function QuorumReview({
+  detail,
+  back,
+  refetch,
+}: {
+  detail: ApprovalDetail;
+  back: ReactNode;
+  refetch: () => Promise<unknown>;
+}) {
+  const vote = useDecideApproval();
+  const active = useRef(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [feedback, setFeedback] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+  const progress = detail.quorum;
+  const pending = progress?.state === "pending";
+  useEffect(() => {
+    if (!pending) return;
+    const left = Date.parse(detail.expiresAt) - Date.now();
+    const id = window.setTimeout(() => void refetch(), Math.max(1000, left + 100));
+    return () => window.clearTimeout(id);
+  }, [pending, detail.expiresAt, refetch]);
+  const canVote = pending && progress.canDecide && detail.viewerCan.includes("decide");
+  const choose = async (outcome: "approved" | "denied") => {
+    if (active.current || !canVote) return;
+    active.current = true;
+    setRefreshing(true);
+    setFeedback("");
+    try {
+      const result = await vote.mutateAsync({ id: detail.id, actionHash: detail.actionHash, outcome });
+      setFeedback(
+        result.status === "pending"
+          ? "Your decision was recorded. Other requirements are still pending."
+          : "Decision recorded.",
+      );
+    } catch (error) {
+      setFeedback(
+        isApiError(error, 409)
+          ? "This review changed. Check the current result."
+          : "The decision could not be confirmed. Check the current result.",
+      );
+    } finally {
+      try {
+        await refetch();
+      } finally {
+        setRefreshing(false);
+        active.current = false;
+        heading.current?.focus();
+      }
+    }
+  };
+  const busy = refreshing || vote.isPending;
+  return (
+    <ReviewFrame
+      detail={detail}
+      headingRef={heading}
+      title={detail.headline?.title ?? "Review an action"}
+      back={back}
+      testId="approval-review"
+      meta={
+        <time dateTime={detail.expiresAt} className="text-muted-foreground text-xs">
+          {pending ? expiresIn(detail.expiresAt) : "Review closed"}
+        </time>
+      }
+      footer={
+        canVote ? (
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button
+              className="min-h-11"
+              variant="outline"
+              disabled={busy}
+              onClick={() => void choose("denied")}
+            >
+              <X />
+              Reject
+            </Button>
+            <Button className="min-h-11" disabled={busy} onClick={() => void choose("approved")}>
+              {busy ? <Spinner /> : <Check />}
+              {progress.requesterConfirmation ? "Confirm" : "Approve"}
+            </Button>
+          </div>
+        ) : null
+      }
+    >
+      {detail.headline?.tags.map((tag) => (
+        <p key={tag.label} className="text-sm">
+          {tag.label}
+        </p>
+      ))}
+      <QuorumProgress value={progress} />
+      <p className="text-muted-foreground text-sm">
+        Authorization allows one use of the reviewed action. The action can still be stopped before it runs.
+      </p>
+      <p role="status" className="text-sm">
+        {feedback}
+      </p>
+    </ReviewFrame>
+  );
+}
+
+/** Keep summary cards free of inline decisions. The private review uses the same
+ * detail, one-use mutation and conflict handling as the full approval page. */
+export function PrivateQuorumReview({
+  pointer,
+  label,
+  onActive,
+}: {
+  pointer: ReviewPointer;
+  label: string;
+  onActive?: ((active: boolean) => void) | undefined;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        onActive?.(next);
+      }}
+    >
+      <DialogTrigger
+        render={
+          <Button
+            size="sm"
+            variant="outline"
+            className="max-lg:h-11 max-sm:w-full"
+            data-testid="private-quorum-open"
+          />
+        }
+      >
+        {label}
+        <ArrowRight />
+      </DialogTrigger>
+      <DialogContent className="h-[min(38rem,90dvh)] sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Review this action</DialogTitle>
+          <DialogDescription>Only your own decision is recorded.</DialogDescription>
+        </DialogHeader>
+        {open ? <CurrentPrivateReview pointer={pointer} /> : null}
+      </DialogContent>
+    </Dialog>
+  );
+}
+function CurrentPrivateReview({ pointer }: { pointer: ReviewPointer }) {
+  const review = useApproval(pointer.id);
+  const detail = review.data;
+  if (review.isPending || (review.isFetching && !review.isFetchedAfterMount)) return <ReviewSkeleton />;
+  if (review.isError || !detail?.quorum || !matchesPrivateReview(pointer, detail))
+    return <p role="status">This review is no longer available. Refresh your approvals.</p>;
+  return <QuorumReview detail={detail} back={null} refetch={review.refetch} />;
 }

@@ -1,15 +1,88 @@
-import type { MemoryToolScope } from "@ocw/contracts";
-import { memoryFiles, type Tx } from "@ocw/db";
+import { BUILTIN_TOOLS, FILE_SHARE_LIMITS, type MemoryToolScope, type SharedFile } from "@ocw/contracts";
+import { memoryFiles, type Tx, tenantOf } from "@ocw/db";
 import { and, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
-import { BOT_TURN_KINDS, createConversationAccess } from "../chat";
+import { agentFactsOf, BOT_TURN_KINDS, createConversationAccess, loadDirectory } from "../chat";
 import type { MemoryService } from "../memory";
-import { type ReadableSet, readableSet, type SearchHit } from "../search";
+import { agentResource, createPermissionService } from "../organization";
+import { projectReadable, type ReadableSet, readableSet, readableShared, type SearchHit } from "../search";
 import type { AgentTurnRow } from "./claim";
 import { conversationAudience, isOneHumanDm } from "./memory-files";
 
 type Turn = Pick<AgentTurnRow, "conversationId" | "userId" | "agentId">;
 const ids = (values: readonly string[]) => sql`${`{${values.join(",")}}`}::uuid[]`;
+
+type Readers = { userIds: string[]; unbounded: boolean };
+/** Search is the sole bot tool allowed to receive the approved Saved projection.
+ * Keep attachments (including a saved upload) on their original thread and memory
+ * on its own scope and folder path. A user's Editor role never authorizes a bot. */
+async function sharedForSearch(
+  tx: Tx,
+  core: Core,
+  turn: Turn,
+  audience: Readers,
+  just?: readonly SharedFile[],
+) {
+  const { organizationId, userId } = tenantOf(tx);
+  const { agentId } = turn;
+  const resolve = core.fileRefs?.resolveSharedItem;
+  const readers = new Set(audience.userIds);
+  if (
+    !resolve ||
+    !userId ||
+    turn.userId !== userId ||
+    audience.unbounded ||
+    !readers.has(userId) ||
+    readers.size > FILE_SHARE_LIMITS.people ||
+    just?.length === 0
+  )
+    return [];
+  const bot = (await loadDirectory(tx)).agents.get(agentId);
+  if (bot?.status !== "ready") return [];
+  const perms = createPermissionService(core);
+  for (const id of readers) {
+    const resource = agentResource(agentFactsOf(bot), id);
+    if (
+      !(await perms.decide(tx, { kind: "user", userId: id }, "bot.read", resource)).allowed ||
+      !(
+        await perms.decide(tx, { kind: "agent", agentId, onBehalfOfUserId: id }, "bot.tool.use", {
+          ...resource,
+          tool: BUILTIN_TOOLS.search,
+        })
+      ).allowed
+    )
+      return [];
+  }
+  const approved: SharedFile[] = [];
+  const candidates = just ?? (await readableShared(tx, core, userId, { authoredOnly: true }));
+  files: for (const file of candidates) {
+    for (const id of readers) {
+      const item = await resolve({ organizationId, userId: id }, file.ref, id === userId ? tx : undefined);
+      if (item?.root !== "saved") continue files;
+    }
+    approved.push(file);
+  }
+  return approved;
+}
+export async function checkSharedResults(
+  tx: Tx,
+  core: Core,
+  turn: Turn,
+  readable: ReadableSet,
+  hits: SearchHit[],
+) {
+  const returned = new Set(hits.flatMap((h) => (h.details.sharedRef ? [h.details.sharedRef.itemId] : [])));
+  if (!returned.size) return hits;
+  const allowed = await sharedForSearch(
+    tx,
+    core,
+    turn,
+    await conversationAudience(tx, turn),
+    (readable.sharedFiles ?? []).filter((f) => returned.has(f.ref.itemId)),
+  );
+  const ids = new Set(allowed.map((f) => f.ref.itemId));
+  return hits.filter((hit) => !hit.details.sharedRef || ids.has(hit.id));
+}
 
 /** Produce two disjoint sets before any ranking. Only a count may be taken over the audience difference. */
 export async function audienceFilter(
@@ -17,7 +90,7 @@ export async function audienceFilter(
   core: Core,
   memory: MemoryService,
   turn: Turn,
-  options: { includeMemory: boolean; scopes?: readonly MemoryToolScope[] },
+  options: { includeShared?: boolean; includeMemory: boolean; scopes?: readonly MemoryToolScope[] },
 ): Promise<{ readable: ReadableSet; hidden: ReadableSet }> {
   const { userId, agentId } = turn;
   const own = await readableSet(tx, core, { userId, memory, includeMemory: options.includeMemory });
@@ -75,7 +148,13 @@ export async function audienceFilter(
     }
   }
   return {
-    readable: { ...own, conversationIds, memoryFileIds: permitted, ownerUserId: solo ? userId : null },
+    readable: {
+      ...own,
+      conversationIds,
+      memoryFileIds: permitted,
+      ownerUserId: solo ? userId : null,
+      ...(options.includeShared ? projectReadable(await sharedForSearch(tx, core, turn, audience)) : {}),
+    },
     hidden: { ...own, conversationIds: excluded, memoryFileIds: withheld, ownerUserId: solo ? null : userId },
   };
 }
@@ -96,7 +175,8 @@ export async function hitTaints(
     union all
     select 1 from app.messages m left join app.agent_turns t
       on t.organization_id=m.organization_id and t.event_id=m.turn_event_id
-    where m.id=any(${ids(messages)}) and (m.origin_kind in ('automation_item','import') or t.tainted)
+    where m.id=any(${ids(messages)}) and (m.origin_kind in ('automation_item','import') or t.tainted
+      or app.transfer_untrusted(m.conversation_id,coalesce(m.thread_id,m.id)))
     limit 1`);
   return rows.rows.length > 0;
 }

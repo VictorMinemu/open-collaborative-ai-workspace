@@ -73,6 +73,7 @@ export {
   getPoolAccount,
   noAccountSentence,
   type PoolConsumer,
+  previewProxyAccount,
   type SelectAccountInput,
   type SelectAccountResult,
   type StoredSessionAccount,

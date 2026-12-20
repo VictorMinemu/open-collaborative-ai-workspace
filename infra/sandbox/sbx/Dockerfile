@@ -62,8 +62,8 @@ RUN chmod 0755 /opt/ocw-tools \
 # defence in depth).
 RUN groupadd --gid 10001 ocw \
  && useradd --uid 10001 --gid 10001 --home-dir /workspace --no-create-home --shell /bin/sh ocw \
- && mkdir -p /workspace /opt/ocw-packages /staging \
- && chown 10001:10001 /workspace /opt/ocw-packages /staging \
+ && mkdir -p /workspace /opt/ocw-packages /staging /snap \
+ && chown 10001:10001 /workspace /opt/ocw-packages /staging /snap \
  && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
  && test -z "$(find / -xdev -type f -perm /6000 -print -quit)"
 
@@ -71,6 +71,7 @@ RUN groupadd --gid 10001 ocw \
 # only way it touches workspace files (realpath-confined to /workspace, run as 10001; never the archive API).
 COPY --chmod=0755 ocw-run /usr/local/bin/ocw-run
 COPY --chmod=0755 ocw-files /usr/local/bin/ocw-files
+COPY --chmod=0755 ocw-convert ocw-snap /usr/local/bin/
 
 # `ocw-extract` (07.17.1.1.1, D-04, D-11, PD-06): the package, byte-compiled at build (the root is read-only at run
 # time), and its isolated launcher (`python3 -I`, a fixed sys.path entry), both root-owned and read-only for the bot.

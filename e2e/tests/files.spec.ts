@@ -20,6 +20,7 @@ import {
   samApi,
   updateChat,
 } from "../support/agent-section";
+import { expectAgentShortcuts } from "../support/agent-shortcuts";
 import { ANA } from "../support/approvals-notices";
 import { freshPersonalBot } from "../support/bot-tools";
 import { memoryScopes, putMemoryFile } from "../support/memory";
@@ -29,7 +30,7 @@ import { ADMIN } from "./env";
 
 /**
  * Files end to end (07.25, AGS3-01, AGS3-07; D-01, D-02, D-04, D-40). The web tracer of the phase: Sam opens his agent's
- * fourth fixed entry, Files, walks the Memory root to a Markdown file of his private scope with Nova and it opens rendered
+ * fixed Files entry, walks the Memory root to a Markdown file of his private scope with Nova and it opens rendered
  * at a stable URL, with Edit and the Ask composer; a reload opens the same file, and a ref that names nothing shows the
  * one "This file isn't available" state. On the phone project the same journey drills down one level per screen with
  * back links that name their parent (never the browser history). Plan 35 extends this file with the other roots.
@@ -107,18 +108,11 @@ test("Sam opens Files from Nova's fixed entries, expands Memory and a Markdown f
 
   const { context, page } = await openAs(browser, SAM, info.project.name);
   try {
-    // ---- The fourth fixed entry, after Approvals, Notices and Scheduled, opens Nova's Files page
+    // ---- The Files shortcut opens Nova's Files page
     await page.goto(`${BASE_URL}/agent/${nova.id}`);
     // A wide screen opens the agent's newest chat first (07.23); the entry is pressed once that has happened.
     if (!mobile) await expect(page).toHaveURL(new RegExp(`/agent/${nova.id}/c/`), { timeout: 15_000 });
-    const entries = page.getByTestId("agent-fixed-entries").locator('[data-testid^="agent-entry-"]');
-    await expect(entries).toHaveCount(4, { timeout: 15_000 });
-    expect(await entries.evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")))).toEqual([
-      "agent-entry-approvals",
-      "agent-entry-notices",
-      "agent-entry-scheduled",
-      "agent-entry-files",
-    ]);
+    await expectAgentShortcuts(page, nova.id);
     const entry = page.getByTestId("agent-entry-files");
     await expect(entry).toHaveAccessibleName("Files");
     await entry.click();
@@ -357,7 +351,7 @@ async function sandboxModuleOff(userId: string): Promise<string[]> {
 }
 
 test.describe("roots and their rules", () => {
-  test("Sam sees Memory, Sandbox and Uploads; the Sandbox root is absent with the module off; Ana sees none of Sam's agent or files", async ({
+  test("Sam sees file and card roots, loses Sandbox with its module off, and keeps agent files private from Ana", async ({
     browser,
   }, info) => {
     test.setTimeout(240_000);
@@ -382,17 +376,20 @@ test.describe("roots and their rules", () => {
         await reviewScreen(page, "0725-fixed-entries");
       }
 
-      // ---- Three roots, in their order: Memory, Sandbox (running: no badge), Uploads
+      // File roots and the three read-only card roots share one ordered navigation list.
       const roots = page.locator(
         mobile
           ? '[data-testid="files-level-row"][data-kind="root"]'
           : '[data-testid="files-tree-row"][data-kind="root"]',
       );
-      await expect(roots).toHaveCount(3, { timeout: 15_000 });
+      await expect(roots).toHaveCount(6, { timeout: 15_000 });
       expect(await roots.evaluateAll((els) => els.map((e) => e.getAttribute("data-root")))).toEqual([
         "memory",
         "sandbox",
         "uploads",
+        "automation",
+        "connector",
+        "skill-card",
       ]);
       if (!mobile) await expect(treeNode(page, "sandbox", "root", "")).toHaveAccessibleName("Sandbox");
 
@@ -657,11 +654,14 @@ test.describe("sandbox folders and name search", () => {
         await page.getByRole("link", { name: "Back to Files", exact: true }).click();
         await expect(page).toHaveURL(`${BASE_URL}${filesUrl(w.nova.id)}`);
       } else {
-        // ---- A deep link to the CSV reveals its folder (sizes on the rows) and opens it as text
+        // ---- A deep link to the CSV reveals its folder (sizes on the rows) and opens in a table
         await page.goto(`${BASE_URL}${filesUrl(w.nova.id, "sandbox", "reports/sales.csv")}`);
         const viewer = page.getByTestId("file-viewer");
-        await expect(viewer).toHaveAttribute("data-type", "text", { timeout: 15_000 });
+        await expect(viewer).toHaveAttribute("data-type", "table", { timeout: 15_000 });
+        await expect(viewer.getByTestId("table-grid")).toContainText("1450");
+        await viewer.getByTestId("file-mode-source").click();
         await expect(viewer).toContainText("aug,1450");
+        await viewer.getByTestId("file-mode-table").click();
         await expect(treeNode(page, "sandbox", "folder", "reports/")).toHaveAttribute(
           "aria-expanded",
           "true",
@@ -755,8 +755,10 @@ test.describe("the tree by keyboard", () => {
       // ---- Home / End: the first and the last visible rows
       await page.keyboard.press("Home");
       await expect(memory).toBeFocused();
+      const skills = treeNode(page, "skill-card", "root", "");
+      await expect(skills).toBeVisible({ timeout: 15_000 });
       await page.keyboard.press("End");
-      await expect(saved).toBeFocused();
+      await expect(skills).toBeFocused();
 
       // ---- Type-ahead: "s" from In chats jumps to the next row starting with s (Saved)
       await inChats.focus();

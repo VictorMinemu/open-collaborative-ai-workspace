@@ -88,7 +88,107 @@ export type BundledPackage = z.infer<typeof BundledPackage>;
  * re-hashes it before embedding it in `install.sh`). `bundled` never names the SDK. `source` points at the corresponding
  * source (AGPL).
  */
+export const FolderArtifact = z.strictObject({
+  platform: z.enum(["darwin", "linux"]),
+  arch: z.enum(["arm64", "x64"]),
+  protocol: z.literal(1),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+});
+export type FolderArtifact = z.infer<typeof FolderArtifact>;
+export const FolderArtifacts = z
+  .array(FolderArtifact)
+  .max(4)
+  .refine((items) =>
+    items.every((a, i) => {
+      const prev = items[i - 1];
+      return !prev || prev.platform + "/" + prev.arch < a.platform + "/" + a.arch;
+    }),
+  );
+/** Checked independently of the folder companion. Windows is a desktop target only. */
+export const CheckoutArtifact = z
+  .strictObject({
+    platform: z.enum(["darwin", "linux", "win32"]),
+    arch: z.enum(["arm64", "x64"]),
+    protocol: z.literal(1),
+    basename: z.enum(["ocw-checkout", "ocw-checkout.exe"]),
+    bytes: z.int().min(64).max(1048576),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  })
+  .refine((m) => m.basename === (m.platform === "win32" ? "ocw-checkout.exe" : "ocw-checkout"));
+export type CheckoutArtifact = z.infer<typeof CheckoutArtifact>;
+export const CheckoutArtifacts = z
+  .array(CheckoutArtifact)
+  .min(1)
+  .max(4)
+  .refine((items) =>
+    items.every((item, i) => {
+      const previous = items[i - 1];
+      return (
+        (items.length === 1 || item.platform !== "win32") &&
+        (!previous || `${previous.platform}/${previous.arch}` < `${item.platform}/${item.arch}`)
+      );
+    }),
+  );
+
+/** Verify the machine and executable type without loading native code. Callers separately check SHA-256. */
+export function matchesCheckoutExecutable(
+  bytes: Uint8Array,
+  metadata: CheckoutArtifact,
+  sourceSha256: string,
+): boolean {
+  if (
+    bytes.length !== metadata.bytes ||
+    bytes.length < 64 ||
+    bytes.length > 1048576 ||
+    !/^[a-f0-9]{64}$/.test(sourceSha256)
+  )
+    return false;
+  const { platform, arch } = metadata;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const u32 = (pos: number) => view.getUint32(pos, true);
+  const u16 = (pos: number) => view.getUint16(pos, true);
+  const arm = arch === "arm64";
+  switch (platform) {
+    case "darwin":
+      if (u32(0) !== 0xfeedfacf || u32(4) !== (arm ? 0x0100000c : 0x01000007) || u32(12) !== 2) return false;
+      break;
+    case "linux":
+      if (
+        u32(0) !== 0x464c457f ||
+        bytes[4] !== 2 ||
+        bytes[5] !== 1 ||
+        ![2, 3].includes(u16(16)) ||
+        u16(18) !== (arm ? 183 : 62)
+      )
+        return false;
+      break;
+    case "win32": {
+      const at = u32(60);
+      if (
+        u16(0) !== 0x5a4d ||
+        at + 26 > bytes.length ||
+        u32(at) !== 0x4550 ||
+        u16(at + 4) !== (arm ? 0xaa64 : 0x8664) ||
+        u16(at + 24) !== 0x20b
+      )
+        return false;
+      break;
+    }
+  }
+  const signature = new TextEncoder().encode(`OCW_CHECKOUT_V1:${platform}:${arch}:${sourceSha256}`);
+  for (
+    let i = bytes.indexOf(79);
+    i !== -1 && i + signature.length <= bytes.length;
+    i = bytes.indexOf(79, i + 1)
+  ) {
+    if (signature.every((ch, j) => ch === bytes[i + j])) return true;
+  }
+  return false;
+}
+
 export const RuntimeDistManifest = z.strictObject({
+  checkoutHelpers: CheckoutArtifacts.optional(),
+  folderHelpers: FolderArtifacts.optional(),
   version: z.string().max(64).regex(BUNDLE_VERSION_RE),
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
   bytes: z.number().int().positive(),

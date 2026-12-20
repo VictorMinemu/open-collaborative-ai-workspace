@@ -592,7 +592,14 @@ export type AiMyUsageReportQuery = z.infer<typeof AiMyUsageReportQuery>;
  * What a usage record paid for: an AI chat answer, its automatic title, and (Phase 07.6, P-16) a digest's summary or a
  * Work Zone session's memory summary. Only `chat` records count as answers.
  */
-export const AiUsageKind = z.enum(["chat", "title", "digest", "session_summary"]);
+export const AiUsageKind = z.enum([
+  "chat",
+  "title",
+  "digest",
+  "session_summary",
+  "memory_review",
+  "skill_evaluation",
+]);
 export type AiUsageKind = z.infer<typeof AiUsageKind>;
 
 export const AiUsageReportRow = BackendTotals.extend({

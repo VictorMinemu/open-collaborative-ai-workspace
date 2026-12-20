@@ -72,6 +72,18 @@ async function deliveredFor(messageId: string): Promise<Json> {
 
 /** Sam posts `body` in `conversationId` (the daily usage is cleared first: the suite delivers many turns). */
 async function post(conversationId: string, body: string): Promise<string> {
+  // Each fixture prompt below is a separate turn. Complete the previous delivery through the cell route.
+  const active = await su.query<{ event_id: string }>(
+    "select event_id from app.agent_turns where conversation_id=$1 and agent_id=$2 and done_at is null and stopped_at is null",
+    [conversationId, botId],
+  );
+  for (const turn of active.rows) {
+    const result = await plugin.request<Json>("POST", `/turns/${turn.event_id}/done`, {
+      agentId: botId,
+      outcome: "replied",
+    });
+    expect(result.status).toBe(200);
+  }
   await su.query("delete from app.agent_usage_daily");
   const msg = await ok(sam.request("POST", `/api/v1/conversations/${conversationId}/messages`, { body }));
   return msg.id as string;
@@ -273,6 +285,7 @@ describe("tracer: a second chat with the personal agent is delivered like the DM
     const dmFirst = await post(dmId, "my private note");
     const dmMention = await deliveredFor(dmFirst);
     expect(dmMention.conversation).toMatchObject({ id: dmId, kind: "dm" });
+    expect(dmMention.turn.tools).not.toContain("ocw_mission_propose");
     expect(dmMention.thread.rootMessageId).toBe(dmFirst);
     const dmSecond = await post(dmId, "and another");
     const dmHistory = historyTexts(await deliveredFor(dmSecond));
@@ -288,6 +301,8 @@ describe("tracer: a second chat with the personal agent is delivered like the DM
   });
 
   it("agent_turns keeps the real kind and the agent chat turn gets exactly the DM turn's tools", async () => {
+    // Compare two ordinary turns. The first DM remains an interview until the owner ends it.
+    await ok(sam.request("POST", `/api/v1/agents/${botId}/onboarding`, { action: "skip" }));
     const chatMsg = await post(chatId, "What is next?");
     const dmMsg = await post(dmId, "What is next?");
     const turns = (
@@ -300,7 +315,7 @@ describe("tracer: a second chat with the personal agent is delivered like the DM
     const dmTurn = turns.find((t) => t.message_id === dmMsg);
     expect(chatTurn).toMatchObject({ conversation_kind: "agent_chat", user_id: samId });
     expect(dmTurn).toMatchObject({ conversation_kind: "dm", user_id: samId });
-    expect(chatTurn?.tools.length).toBeGreaterThan(0);
+    expect(chatTurn?.tools).toContain("ocw_mission_propose");
     expect(chatTurn?.tools).toEqual(dmTurn?.tools);
     expect(chatTurn?.tool_flags).toEqual(dmTurn?.tool_flags);
   });

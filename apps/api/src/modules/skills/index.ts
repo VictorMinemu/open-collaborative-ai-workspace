@@ -5,6 +5,8 @@ import { createPermissionService, type PermissionService } from "../organization
 import { registerBotSkillRoutes } from "./bot-routes";
 import { registerSkillDraftCardView } from "./card-view";
 import { registerSkillDraftUserRoutes } from "./draft-routes";
+import { registerGrowthExampleRoutes } from "./growth-example-routes";
+import { registerGrowthReviewRoutes } from "./growth-review-routes";
 import { registerSkillImportRoutes } from "./import/routes";
 import { registerSkillJobs } from "./jobs";
 import { registerSkillApprovalKinds } from "./kinds";
@@ -36,6 +38,7 @@ export {
   bundleForSession,
   bundleObjectKey,
   bundleSkillIds,
+  deviceBundleSource,
   loadBundle,
   type SessionBundle,
   type SessionSkillSet,
@@ -70,6 +73,16 @@ export {
   type SkillVersionFile,
   skillTextPage,
 } from "./files";
+export { stageGrowthSkillDraft, stageGrowthSkillUpdate } from "./growth-drafts";
+export { growthExamples } from "./growth-examples";
+export { growthVersionPair } from "./growth-manifests";
+export {
+  type GrowthPublication,
+  type GrowthTargetRef,
+  growthReviewTargets,
+  prepareGrowthReview,
+  stageGrowthPublication,
+} from "./growth-review";
 export { handleSkillImportParse } from "./import/jobs";
 export { registerSkillImportRoutes } from "./import/routes";
 export {
@@ -179,6 +192,8 @@ export function createSkillsModule(
       registerSkillWorkingRoutes(app, ctx);
       registerSkillShareRoutes(app, ctx);
       registerSkillReviewRoutes(app, ctx);
+      registerGrowthExampleRoutes(app, ctx);
+      registerGrowthReviewRoutes(app, ctx);
       registerSkillReviewLookupRoutes(app, ctx);
       registerSkillDraftUserRoutes(app, ctx);
       registerBotSkillRoutes(app, ctx);
@@ -208,3 +223,6 @@ export function systemSkills(): Promise<SystemSkills> {
   }
   return loading;
 }
+
+export { ownedSkillExport } from "./export-owned";
+export { skillCardFiles } from "./files-card";

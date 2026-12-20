@@ -68,6 +68,17 @@ describe("MonthProgressView", () => {
     expect(t).toContain("Problem: IBAN rejected");
   });
 
+  it("distinguishes live payment progress from the confirmed route with the same name", () => {
+    const html = render();
+    expect(confirmedProgress.routes).not.toHaveLength(0);
+    for (const route of confirmedProgress.routes) {
+      const id = `hr-progress-route-${route.routeId}-heading`;
+      expect(html).toContain(`aria-labelledby="${id}"`);
+      const heading = html.split(`id="${id}"`)[1]?.split("</h2>")[0];
+      expect(heading).toContain(`Payment progress for ${route.name}`);
+    }
+  });
+
   it("never puts the funding in the payouts table (D-05)", () => {
     const html = render();
     const provider = html.match(

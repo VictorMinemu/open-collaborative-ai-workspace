@@ -15,19 +15,25 @@ import {
   startToolApprovalFixture,
   stopToolApprovalFixture,
   storedAction,
+  TOOL,
 } from "../../testing-tool-approvals";
 
 /**
- * The member-session floor of `approvalForCall` (07.8, D-11, D-13; 07.8-14 broken window 7, ADR-0029): an action that
- * runs with a member's own signed-in session is decided by that member alone. A 07.5 policy that applies keeps its
- * stricter mode, but its approvers (admins, unit leads, named people) never decide in the member's place and cannot
- * relax the floor. Without the floor, 07.5 is unchanged. Real PostgreSQL + Redis with the 07.2 primitive.
+ * ADR-0071 retains the member's personal decision under ADR-0029 and separately
+ * requires the policy reviewer. Neither confirmation can stand in for the other.
+ * The control without a personal floor still uses the policy's normal route.
  */
 
 let f: Fixture;
 
 beforeAll(async () => {
   f = await startToolApprovalFixture();
+  // A governed MCP action binds the actual catalog entry at proposal and at claim.
+  await f.su.query(
+    `insert into app.mcp_server_tools(server_id, organization_id, name, openclaw_name, input_schema)
+     values($1, $2, $3, $4, $5) on conflict(server_id, name) do nothing`,
+    [f.notesId, f.orgA, TOOL.split("__")[1], TOOL, { type: "object" }],
+  );
 }, 180_000);
 
 afterAll(async () => {
@@ -56,53 +62,47 @@ const POLICIES = (): PolicyCase[] => [
   { name: "users", rule: { approverKind: "users", approverUserIds: [f.victorId] }, other: f.victor },
 ];
 
-describe("the member-session floor: the requesting member alone decides, whatever the 07.5 policy says", () => {
+describe("the member-session floor and organization review", () => {
   for (const name of ["admins", "unit_leads", "users"] as const) {
-    it(`a \`${name}\` policy applies: the policy's approver cannot decide; only the member's approval is a grant`, async () => {
+    it(`a \`${name}\` policy needs an independent review and the member's own approval`, async () => {
       const p = POLICIES().find((x) => x.name === name);
       if (!p) throw new Error(name);
       await setRule(f, { mode: "always", ...p.rule });
       const turn = await seedTurn(f);
-
-      const first = await callFor(f, turn, { action: "click", signedIn: true }, { floor: "always" });
+      const request = () => callFor(f, turn, { action: "click", signedIn: true }, { floor: "always" });
+      const first = await request();
       expect(first).toMatchObject({
         kind: "required",
         created: true,
-        waitingFor: "Waiting for Sam Lee to approve",
+        waitingFor: "the required reviewers",
         requesterName: "Sam Lee",
       });
       const id = requiredId(first);
       expect((await storedAction(f, id)).requester_decides).toBe(true);
+      const holder = await view(f.sam, id);
+      expect(holder.viewerCan).toContain("decide");
+      const reviewer = await view(p.other, id);
+      expect(reviewer.viewerCan).toContain("decide");
+      expect(reviewer.view).toMatchObject({ type: "fields", fields: [] });
+      expect(JSON.stringify(reviewer)).not.toContain("signedIn");
+      expect((await f.dana.request("GET", `/api/v1/approvals/${id}`)).status).toBe(404);
 
-      // The policy's approver: not a decider, and the request does not even show to them.
-      const refused = await decideAs(f, p.other, id, "approved");
-      expect(refused.status).toBe(404);
-      expect((await p.other.request("GET", `/api/v1/approvals/${id}`)).status).toBe(404);
-      expect(await approvalRow(f, id)).toMatchObject({ status: "pending", decided_by: null });
-
-      // Still waiting: the same call again is the same request, never a grant.
-      const again = await seedTurn(f);
-      expect(await callFor(f, again, { action: "click", signedIn: true }, { floor: "always" })).toMatchObject(
-        {
-          kind: "required",
-          approvalId: id,
-          created: false,
-        },
-      );
-
-      // The member reads it as theirs to decide (the policy still shows, it set the mode) and approves.
-      const v = await view(f.sam, id);
-      expect(v.view.approverLabel).toBe("Waiting for Sam Lee to approve");
-      expect(v.viewerCan).toEqual(["decide"]);
-      const approved = await decideAs(f, f.sam, id, "approved");
-      expect(approved.status, JSON.stringify(approved.body)).toBe(200);
-      expect((await approvalRow(f, id)).decided_by).toBe(f.samId);
-
-      const rerun = await seedTurn(f);
-      expect(await callFor(f, rerun, { action: "click", signedIn: true }, { floor: "always" })).toEqual({
-        kind: "grant",
-        approvalId: id,
+      const ownerFirst = name === "unit_leads";
+      const [a, b] = ownerFirst ? ([f.sam, p.other] as const) : ([p.other, f.sam] as const);
+      expect((await decideAs(f, a, id, "approved")).status).toBe(200);
+      expect(await approvalRow(f, id)).toMatchObject({
+        status: "pending",
+        decided_by: null,
+        consumed_at: null,
       });
+      expect(await request()).toMatchObject({ kind: "required", approvalId: id, created: false });
+      expect((await decideAs(f, b, id, "approved")).status).toBe(200);
+      expect(await approvalRow(f, id)).toMatchObject({
+        status: "approved",
+        decided_by: ownerFirst ? f.martaId : f.samId,
+      });
+      expect(await request()).toEqual({ kind: "grant", approvalId: id });
+      expect(await request()).toMatchObject({ kind: "refused" });
     });
   }
 
@@ -152,7 +152,7 @@ describe("the member-session floor: the requesting member alone decides, whateve
     expect(floored).toMatchObject({
       kind: "required",
       created: true,
-      waitingFor: "Waiting for Sam Lee to approve",
+      waitingFor: "the required reviewers",
     });
     const flooredId = requiredId(floored);
     expect(flooredId).not.toBe(plain);

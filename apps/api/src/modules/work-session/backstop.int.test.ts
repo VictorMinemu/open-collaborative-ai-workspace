@@ -8,6 +8,7 @@ import { eventually, type FakeDevice } from "../../testing-device";
 import {
   connectWithProject,
   createTeamProject,
+  grantWorkHost,
   invite,
   linkRepo,
   pairDevice,
@@ -223,6 +224,12 @@ describe("an owner transfer cannot be reclaimed through the database (07.13.1.1 
     );
     try {
       await shareDevice(gus, paired.deviceId, piaId);
+      await grantWorkHost(stack, gus, {
+        deviceId: paired.deviceId,
+        projectId: connected.projectId,
+        runtime: "claude-code",
+        maxMode: "default",
+      });
       const id = await startSession(pia, connected.device, connected.projectId, { title: "Pia's infra" });
       await setAudience(pia, id, { kind: "owner" });
       const res = await gus.request("POST", `/api/v1/work-sessions/${id}/assign`);

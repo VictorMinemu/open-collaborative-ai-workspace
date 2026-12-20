@@ -17,10 +17,10 @@ export interface StoredDock {
   autoCollapsed: boolean;
 }
 
-/** Pins `chatId` to the right from the Agent section: the header's button from 1024 px, the chat menu's item below. */
+/** Pins `chatId` to the right from the Agent section: the header's button from 768 px, the chat menu's item below. */
 export async function pinToRight(page: Page, agentId: string, chatId: string): Promise<void> {
   await page.goto(`${BASE_URL}/agent/${agentId}/c/${chatId}`);
-  if ((page.viewportSize()?.width ?? 1440) >= 1024) {
+  if ((page.viewportSize()?.width ?? 1440) >= 768) {
     const pin = page.getByTestId("agent-pin-right");
     await expect(pin).toHaveAttribute("aria-pressed", "false");
     await pin.click();

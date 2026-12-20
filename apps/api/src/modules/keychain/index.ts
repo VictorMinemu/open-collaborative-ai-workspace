@@ -1,8 +1,11 @@
+export { invalidateUseBindings } from "./revision";
+
 import type { ApiModule, Core } from "../../core";
 import { createPermissionService } from "../organization";
 import { type KeychainDeps, registerKeychainRoutes } from "./routes";
 
 export { clientCredentialsToken, forgetClientCredentialsToken } from "./client-credentials";
+export type { ImportDeps } from "./import";
 export {
   buildInjectionHeader,
   hostAllowed,
@@ -12,10 +15,12 @@ export {
   sanitizeModelHeaders,
   secretParts,
 } from "./inject";
+export { claimSignInKey, signInKeyAuthority } from "./mail-use";
 export type { KeychainDeps } from "./routes";
 export {
   type BasicCredentials,
   basicCredentialsFor,
+  basicItemAccess,
   type EffectiveVaultItem,
   effectiveVaultItems,
   findVaultItemByHandle,
@@ -45,3 +50,12 @@ export function createKeychainModule(core: Core, deps: KeychainDeps = {}): ApiMo
     },
   };
 }
+
+export {
+  claimKeyUse,
+  currentKeyUse,
+  finishKeyUse,
+  keyReturnFor,
+  lockKeyUseSources,
+  prepareKeyUse,
+} from "./key-use";

@@ -1,4 +1,15 @@
-import type { FileRef, FileRoot } from "@ocw/contracts";
+import type {
+  CardFile,
+  CardFileRef,
+  CardListEntry,
+  CardRoot,
+  FileRef,
+  FileRoot,
+  SharedFile,
+  SharedFileRef,
+} from "@ocw/contracts";
+import type { Tx } from "@ocw/db";
+import type { FastifyRequest } from "fastify";
 
 /**
  * Phase 07.25 (D-02, D-20, D-44; ADR-0061): the seam every Files reader goes through to name and read one file, like
@@ -31,6 +42,8 @@ export interface FileDescription {
    * sandbox download limit, whose bytes are never fetched to hash them, or one described with `{ version: false }`.
    */
   version: string | null;
+  /** Content digest when the owner could resolve it without reading beyond a requested bound. */
+  sha256?: string;
   /** The bot whose sandbox holds the file (`sandbox` root); null for the other roots. */
   agentId: string | null;
   /**
@@ -59,7 +72,28 @@ export interface FileCopySource {
   copiedFromKind: "attachment" | "saved";
 }
 
+export interface FileCardResolver {
+  list: (req: FastifyRequest, agentId: string, root: CardRoot) => Promise<CardListEntry[]>;
+  card: (req: FastifyRequest, ref: CardFileRef) => Promise<CardFile>;
+  text: (req: FastifyRequest, ref: CardFileRef) => Promise<string>;
+}
+
+/** Server-only coordinates for an approved projection. Serialize only the file field. */
+export type SharedItem = {
+  file: SharedFile;
+  issuerId: string;
+  grantId: string;
+  digest: string;
+  sourceId: string;
+  bytes: { kind: "object"; key: string } | { kind: "text"; content: string };
+  root: "saved" | "attachment" | "memory";
+};
 export interface FileRefResolver {
+  /** Opaque member projection only. The optional transaction must already be this viewer's transaction. */
+  resolveSharedItem?(viewer: FileViewer, ref: SharedFileRef, tx?: Tx): Promise<SharedItem | null>;
+  cards?: FileCardResolver;
+  /** An explicit hand-off can keep a shared memory link only if the selected agent and its requester can both read it. */
+  describeForBot?(viewer: FileViewer, agentId: string, ref: FileRef): Promise<FileDescription | null>;
   /**
    * The file's facts as `viewer`, or null when it is missing or unreadable (the same null). `{ version: false }`: the
    * caller needs no version (07.25-29: a message list deciding who may open a question's file), so a sandbox file is
@@ -73,7 +107,7 @@ export interface FileRefResolver {
   readBytes(
     viewer: FileViewer,
     ref: FileRef,
-    opts: { maxBytes: number },
+    opts: { maxBytes: number; signal?: AbortSignal },
   ): Promise<{ bytes: Buffer; description: FileDescription } | "too_large" | null>;
   /** Where a server-side copy of the file starts, or null (missing, unreadable, or a memory or sandbox ref). */
   copySource(viewer: FileViewer, ref: FileRef): Promise<FileCopySource | null>;

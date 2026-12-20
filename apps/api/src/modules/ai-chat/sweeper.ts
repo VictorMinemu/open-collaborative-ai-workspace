@@ -45,6 +45,7 @@ export function createGenerationSweeper(
       ]);
       if (!lock.rows[0]?.ok) return 0;
       try {
+        await client.query("select app.expire_chmu($1)", [SWEEP_BATCH]);
         const before = new Date(now().getTime() - AI_STALE_AFTER_MS);
         const stale = await client.query<{ id: string; organization_id: string }>(
           "select id, organization_id from app.stale_ai_generations($1, $2)",

@@ -5,7 +5,6 @@ import {
   expect,
   type Locator,
   type Page,
-  test,
 } from "@playwright/test";
 import {
   FAKE_MCP_REGISTRY_RECORDS,
@@ -37,6 +36,8 @@ import type {
   SimulatedCall,
   TurnToolRequest,
 } from "../support/fake-cell-plugin";
+import { test } from "../support/keys-test";
+import { confirmChange, markerAbsent } from "../support/owner-actions";
 import { ADMIN } from "./env";
 
 /**
@@ -560,9 +561,12 @@ test("the key variant: Add a key opens the keychain dialog prefilled with Nova c
     });
 
     // A fake key, assembled at run time (never a real one, never in the file).
-    await dialog.getByTestId("vault-value").fill(["hk", "e2e", randomUUID().replaceAll("-", "")].join("_"));
+    const key = ["hk", "e2e", randomUUID().replaceAll("-", "")].join("_");
+    await dialog.getByTestId("vault-value").fill(key);
     await dialog.getByTestId("vault-save").click();
+    await confirmChange(page, ANA.password);
     await expect(dialog).toBeHidden();
+    await markerAbsent(page, key);
     await expect(toastWith(page, "Key added. Nova can use it now.")).toBeVisible(WAIT);
     await expect(card.getByTestId("connector-offer")).toHaveAttribute("data-state", "key_added");
     await expect(card.getByTestId("connector-offer-line")).toContainText(

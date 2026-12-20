@@ -14,7 +14,7 @@ import { ALEX } from "../support/chat";
 import { ADMIN, shot } from "../tests/env";
 
 /**
- * Acceptance Scenario B, steps 1–4 (PRD §110; step 5, the Work Zone, is MVP 2), on the compose stack an operator runs
+ * Acceptance Scenario B, steps 1–4 (PRD §110) and the protected Work Zone continuation on the Compose stack
  * (SELF-07, D-09, D-18): production images (NODE_ENV=production), behind Caddy on one HTTPS origin, realtime over
  * wss through the proxy. Víctor creates a private AI chat, shares it with Alex, both write in real time and the model
  * answers each of them by name. The model is the organization's mock (OCW_MODEL_PROVIDER=mock, the fake model in
@@ -41,15 +41,40 @@ const PARTICIPANTS = `(participants: ${ALEX.name}, ${VICTOR.name})`;
 const widthOf = (project: string) => (project === "mobile" ? "390" : "1440");
 
 let admin: APIRequestContext;
+let disposed = false;
+let protectedRun: boolean | undefined;
+let viewerId: string;
+
+async function scenarioBProfile(env: NodeJS.ProcessEnv, args: string[]) {
+  // Ordinary B1–B4 never load the protected extension, even for discovery.
+  if (
+    !Object.keys(env).some((key) => key.startsWith("OCW_ART_") && env[key] !== undefined) &&
+    !args.some((arg) => /\b(?:B5|return)\b/iu.test(arg))
+  )
+    return false;
+  const { checkArtifactArgs, assertArtifactProof } = await import("../support/artifact-proof.ts");
+  if (!checkArtifactArgs("compose", env, args)) throw new Error("Incomplete Compose selection");
+  assertArtifactProof("compose", env);
+  if (env.OCW_MODEL_PROVIDER !== "mock" || ADMIN.name !== VICTOR.name || ADMIN.email === ALEX.email)
+    throw new Error("Invalid Scenario B setup");
+  return true;
+}
 
 test.beforeAll(async () => {
+  const at = process.argv.indexOf("test");
+  protectedRun = await scenarioBProfile(process.env, at === -1 ? [] : process.argv.slice(at + 1));
+});
+
+test.beforeAll(async () => {
+  if (protectedRun === undefined) throw new Error("Scenario B profile was not checked");
   admin = await apiAs(ADMIN);
-  await ensureMember(admin, VICTOR, "admin");
-  await ensureMember(admin, ALEX, "developer");
+  // The protected workspace already has Víctor as its sole administrator. Keep that identity from B1.
+  if (!protectedRun) await ensureMember(admin, VICTOR, "admin");
+  viewerId = await ensureMember(admin, ALEX, "developer");
 });
 
 test.afterAll(async () => {
-  await admin?.dispose();
+  if (!disposed) await admin?.dispose();
 });
 
 /** Opens the chat header menu and the share dialog. */
@@ -85,14 +110,17 @@ test("Scenario B 1–4 through Caddy: Víctor shares a private AI chat with Alex
   browser,
   baseURL,
 }, info) => {
-  test.setTimeout(240_000);
+  test.setTimeout(protectedRun ? 540_000 : 240_000);
   const project = info.project.name;
   const mobile = project === "mobile";
   const w = widthOf(project);
   expect(baseURL, "the gate runs the stack behind the HTTPS proxy").toMatch(/^https:\/\//);
-  const owner = await openAs(browser, VICTOR, project);
-  const grantee = await openAs(browser, ALEX, project);
+  const owner = await openAs(browser, protectedRun ? ADMIN : VICTOR, project);
+  let grantee: Awaited<ReturnType<typeof openAs>> | undefined;
+  let cleanupFailed = false;
+  let evidence: Awaited<ReturnType<typeof import("../support/scenario-b.ts").continueScenarioB>> | undefined;
   try {
+    grantee = await openAs(browser, ALEX, project);
     // 1. Víctor's private chat on the organization's mock model, answered to him alone.
     const page = owner.page;
     await openNewAiChat(page);
@@ -152,8 +180,32 @@ test("Scenario B 1–4 through Caddy: Víctor shares a private AI chat with Alex
     await alex.mouse.move(0, 0);
     await shot(page, `scenario-b-5-answers-victor-${w}`);
     await shot(alex, `scenario-b-5-answers-alex-${w}`);
+    if (protectedRun) {
+      expect(await stillSameDocument(page)).toBe(true);
+      expect(await stillSameDocument(alex)).toBe(true);
+      const { continueScenarioB } = await import("../support/scenario-b.ts");
+      evidence = await continueScenarioB({
+        admin,
+        info,
+        owner: page,
+        grantee: alex,
+        viewerId,
+        chatId,
+        replies: [SOLO_REPLY, toAlex, toVictor],
+      });
+    }
   } finally {
-    await owner.context.close();
-    await grantee.context.close();
+    const closed = await Promise.allSettled([owner.context.close(), grantee?.context.close()]);
+    cleanupFailed = closed.some((result) => result.status === "rejected");
+  }
+  if (cleanupFailed) throw new Error("Scenario B cleanup failed");
+  if (protectedRun) {
+    if (!evidence) throw new Error("Scenario B did not finish");
+    await admin.dispose();
+    disposed = true;
+    const { recordArtifactJourney } = await import(
+      new URL("../../scripts/gate/artifact-acceptance.mjs", import.meta.url).href
+    );
+    recordArtifactJourney(info, { ...evidence, cleanup: true });
   }
 });

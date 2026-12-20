@@ -4,6 +4,7 @@ import {
   type AgentChannelServerFrame,
   cellTopic,
   type DurableFrame,
+  type PrivateTurns,
 } from "@ocw/contracts";
 import type { FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
@@ -11,7 +12,14 @@ import { markDecided } from "../../authz";
 import type { App, Core } from "../../core";
 import type { PermissionService } from "../organization";
 import type { CellAuth, CellPrincipal } from "./auth";
+import type { ExternalConnections } from "./external";
 import type { CellPresence } from "./presence";
+import {
+  bindPrivateConnection,
+  maySendPrivateFrame,
+  type PrivateBinding,
+  privateFrame,
+} from "./private-capabilities";
 
 const HEARTBEAT_MS = 20_000;
 
@@ -34,6 +42,7 @@ export function registerCellGateway(
   auth: CellAuth,
   presence: CellPresence,
   perms: PermissionService,
+  external: ExternalConnections,
 ) {
   app.get(
     `${AGENT_CHANNEL_BASE_PATH}/ws`,
@@ -82,6 +91,12 @@ export function registerCellGateway(
       let generation = 0;
       let stopListening: (() => Promise<void>) | null = null;
       let alive = true;
+      let binding: PrivateBinding | null = null;
+      let offered = false;
+      let privateAfter = Number.MAX_SAFE_INTEGER;
+      let outbound = Promise.resolve();
+      let subscriptions = Promise.resolve();
+      let detach: (() => void) | undefined;
 
       const send = (frame: AgentChannelServerFrame) => {
         if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(frame));
@@ -91,6 +106,36 @@ export function registerCellGateway(
         return null;
       });
 
+      // One ordered exit for history, events buffered during replay and live
+      // events. Never serialize an assignment into another socket's buffer.
+      const enqueue = (gen: number, event: DurableFrame) => {
+        outbound = outbound
+          .then(async () => {
+            if (gen !== generation || socket.readyState !== socket.OPEN) return;
+            const frame = withSeq(event);
+            if (privateFrame(frame)) {
+              const active = binding;
+              if (
+                !active ||
+                frame.seq <= privateAfter ||
+                !(await maySendPrivateFrame({ core, perms }, cell, active, frame)) ||
+                !(await active.current()) ||
+                active !== binding ||
+                gen !== generation
+              )
+                return;
+            }
+            send(frame);
+          })
+          .catch(() => {
+            req.log.warn("Cell delivery withheld");
+          });
+      };
+      const release = () => {
+        const old = binding;
+        binding = null;
+        void old?.release().catch(() => {});
+      };
       const heartbeat = setInterval(() => {
         if (!alive) {
           socket.terminate();
@@ -102,9 +147,11 @@ export function registerCellGateway(
       }, HEARTBEAT_MS);
       socket.on("pong", () => {
         alive = true;
+        void binding?.touch().catch(() => {});
       });
 
-      const subscribe = async (afterSeq: number | undefined) => {
+      const subscribe = async (afterSeq: number | undefined, offer?: PrivateTurns) => {
+        if (socket.readyState !== socket.OPEN) return;
         const gen = ++generation;
         await stopListening?.();
         phase = "replaying";
@@ -114,15 +161,34 @@ export function registerCellGateway(
           if (phase === "replaying") buffer.push(frame);
           else if (frame.seq > lastSent) {
             lastSent = frame.seq;
-            send(withSeq(frame));
+            enqueue(gen, frame);
           }
         });
         if (gen !== generation) return;
 
+        if (!offer || offer.connectionId !== binding?.offer.connectionId) release();
+        const before =
+          (offer && !offered) || afterSeq === undefined
+            ? await core.db.withTenant(ctx, (tx) => core.realtime.lastSeq(tx, topic))
+            : 0;
+        if (gen !== generation) return;
+        if (offer && !offered) {
+          offered = true;
+          const c = await conn;
+          if (c && gen === generation) {
+            const lease = await bindPrivateConnection(core, cell, c.id, offer).catch(() => null);
+            if (gen !== generation) {
+              await lease?.release();
+              return;
+            }
+            binding = lease;
+            privateAfter = before;
+          }
+        }
         let replayLast = 0;
         if (afterSeq === undefined) {
           // Live only: never re-deliver history to a plugin that has no cursor.
-          replayLast = await core.db.withTenant(ctx, (tx) => core.realtime.lastSeq(tx, topic));
+          replayLast = before;
           lastSent = replayLast;
         } else {
           lastSent = afterSeq;
@@ -135,19 +201,22 @@ export function registerCellGateway(
           } else {
             for (const ev of replay.events) {
               lastSent = ev.seq;
-              send(withSeq(ev));
+              enqueue(gen, ev);
             }
           }
         }
         for (const ev of buffer.sort((a, b) => a.seq - b.seq)) {
           if (ev.seq > lastSent) {
             lastSent = ev.seq;
-            send(withSeq(ev));
+            enqueue(gen, ev);
           }
         }
         buffer = [];
         phase = "live";
-        send({ op: "subscribed", topic, lastSeq: Math.max(lastSent, replayLast) });
+        const lastSeq = Math.max(lastSent, replayLast);
+        outbound = outbound.then(() => {
+          if (gen === generation) send({ op: "subscribed", topic, lastSeq });
+        });
       };
 
       // Attach synchronously so early frames are never dropped (Pitfall 8).
@@ -173,14 +242,24 @@ export function registerCellGateway(
             message: "This token may only subscribe to its own cell topic",
           });
         }
-        subscribe(frame.afterSeq).catch((err: unknown) => {
-          req.log.error({ err }, "cell subscribe failed");
-          send({ op: "err", code: "subscribe_failed", topic });
-        });
+        detach?.();
+        detach = frame.external
+          ? external.attach(frame.external.connectionId, cell, () => socket.readyState === socket.OPEN)
+          : undefined;
+        const caps = frame.caps;
+        void conn.then((c) => c?.subscribed(caps)).catch(() => {});
+        subscriptions = subscriptions
+          .then(() => subscribe(frame.afterSeq, frame.privateTurns))
+          .catch((err: unknown) => {
+            req.log.error({ err }, "cell subscribe failed");
+            send({ op: "err", code: "subscribe_failed", topic });
+          });
       });
 
       socket.on("close", () => {
+        detach?.();
         clearInterval(heartbeat);
+        release();
         generation++;
         void stopListening?.();
         void conn.then((c) => c?.disconnect()).catch(() => {});

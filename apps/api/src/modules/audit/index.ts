@@ -46,7 +46,9 @@ export function toAuditRow(
   return {
     organizationId,
     actorKind: e.actorKind ?? (userId ? "user" : "system"),
-    actorId: e.actorId ?? userId ?? null,
+    // Scheduled actions run in a user's tenant transaction. The beneficiary
+    // belongs in user_id even when the actor is explicitly the system.
+    actorId: e.actorKind === "system" && e.actorId === null ? null : (e.actorId ?? userId),
     agentId: e.agentId ?? null,
     userId: userId ?? null,
     deviceId: e.deviceId ?? null,

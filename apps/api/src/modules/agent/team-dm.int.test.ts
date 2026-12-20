@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "../../testing";
 
 /**
  * 03.1-02 (SC2, D-03/D-04, T-03.1-02-04/07): any member opens a private chat with a team bot they may use;
@@ -133,6 +139,7 @@ describe("team bot DMs: one private chat per member", () => {
       alex.request("POST", `/api/v1/conversations/${alexDm}/messages`, { body: "alex's private question" }),
     );
     const samFirst = await ok(sam.request("POST", `/api/v1/conversations/${samDm}/messages`, { body: "hi" }));
+    await finishFixtureTurns(stack, su, samDm);
     const samSecond = await ok(
       sam.request("POST", `/api/v1/conversations/${samDm}/messages`, { body: "status?" }),
     );

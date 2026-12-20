@@ -13,7 +13,7 @@ import {
 } from "@ocw/contracts";
 import { aiChats, type TenantDb, type Tx } from "@ocw/db";
 import { tool } from "ai";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { ObjectStorage } from "../artifact";
 import {
@@ -28,6 +28,7 @@ import {
 } from "../skills";
 import { chatTools, isShared } from "./dto";
 import { audienceOf } from "./members";
+import { asRequester } from "./requester";
 
 /**
  * Phase 07.27-15 (D-21, D-25, D-31, D-33, D-37, D-54, D-56, D-61; ADR-0019): skills in AI chats. With the chat's Skills
@@ -97,23 +98,6 @@ export async function aiChatSkillsOn(tx: Tx, conversationId: string): Promise<bo
     .where(eq(aiChats.conversationId, conversationId))
     .limit(1);
   return chat ? chatTools(chat.tools).skills === true : null;
-}
-
-/**
- * Runs `fn` with `app.user_id` set to `userId` (transaction-local), then restores the previous value: the requester's own
- * view of the skills (the restrictive personal-owner policies), the same lens `memory/access.ts withPersonalOwner` uses.
- * The run loop's turn transaction is user-less; a request transaction already is the viewer's (then nothing changes).
- */
-async function asRequester<T>(tx: Tx, userId: string, fn: () => Promise<T>): Promise<T> {
-  const res = await tx.execute(sql`select current_setting('app.user_id', true) as uid`);
-  const previous = ((res.rows[0] as { uid: string | null } | undefined)?.uid ?? "") as string;
-  if (previous === userId) return fn();
-  await tx.execute(sql`select set_config('app.user_id', ${userId}, true)`);
-  try {
-    return await fn();
-  } finally {
-    await tx.execute(sql`select set_config('app.user_id', ${previous}, true)`);
-  }
 }
 
 /**

@@ -131,6 +131,15 @@ describe("job runtime (pg-boss, 07.6-03)", () => {
         "select count(*)::int as n from pgboss.queue where name not like '\\_\\_pgboss%'",
       );
       expect(q?.n).toBe(JOB_QUEUE_NAMES.length);
+      const growth = await query<{ name: string }>(
+        tdb.superuserUrl,
+        "select name from pgboss.queue where name like 'memory_growth.%' order by name",
+      );
+      expect(growth.map((r) => r.name)).toEqual([
+        "memory_growth.completed",
+        "memory_growth.run",
+        "memory_growth.tick",
+      ]);
     });
   });
 
@@ -144,6 +153,7 @@ describe("job runtime (pg-boss, 07.6-03)", () => {
         ctxs.push(ctx);
       });
       jobs.schedule("automation.tick", "* * * * *");
+      jobs.schedule("memory_growth.tick", "*/15 * * * *");
       await jobs.start();
 
       const organizationId = randomUUID();

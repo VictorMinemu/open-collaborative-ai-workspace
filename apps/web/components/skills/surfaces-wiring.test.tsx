@@ -975,10 +975,13 @@ describe("SessionFooter shows SkillsChip after the browser chip (D-23, D-24, UI-
     expect(chip).toBeGreaterThan(browser);
     expect(tagOf(html, "session-skills-chip")).toContain('data-state="loaded"');
     expect(text(html.slice(html.indexOf(">", chip) + 1))).toMatch(/^2 skills/);
-    // The rest of the footer is as before: device, diffstat, branch, in that order after the chip.
-    expect(html.indexOf("Ana&#x27;s Mac")).toBeLessThan(browser);
+    // Checkout, Browser, Skills, diff totals. The host and branch belong to the session header.
+    const checkout = html.indexOf("Worktree");
+    expect(checkout).toBeGreaterThan(-1);
+    expect(checkout).toBeLessThan(browser);
     expect(html.indexOf('data-testid="footer-diffstat"')).toBeGreaterThan(chip);
-    expect(html.indexOf("feat/x")).toBeGreaterThan(chip);
+    expect(html).not.toContain("Ana&#x27;s Mac");
+    expect(html).not.toContain("feat/x");
   });
 
   it("an older runtime reads Skills off; none, or not loaded yet, shows no chip", () => {

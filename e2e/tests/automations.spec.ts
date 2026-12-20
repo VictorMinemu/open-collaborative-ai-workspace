@@ -554,7 +554,31 @@ test("needs attention: the owner reads why and resumes; delete asks first and re
     );
     await expect(banner.getByTestId("automation-banner-resume")).toBeVisible();
     await review(page, '[data-testid="automation-editor"]', "automation-needs-attention", w);
-    await banner.getByTestId("automation-banner-resume").click();
+    // A failed delivery stays paused until its original audience is available again.
+    const resume = banner.getByTestId("automation-banner-resume");
+    const refusal = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === `/api/v1/automations/${broken.id}/resume`,
+    );
+    await resume.click();
+    const blocked = await refusal;
+    expect(blocked.status()).toBe(409);
+    expect(await blocked.json()).toMatchObject({ error: { code: "recovery_required" } });
+    await expect(
+      page.getByText("This automation still needs attention. Check its source before resuming.", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    const paused = await getAutomation(admin, broken.id);
+    expect(paused.status).toBe("needs_attention");
+    await addBot(admin, lonely.id, scoutId);
+    expect(await getAutomation(admin, broken.id)).toMatchObject({
+      status: "needs_attention",
+      version: paused.version,
+      lastRun: paused.lastRun,
+    });
+    await resume.click();
     await expect(page.getByText(/Resumed “Ops digest”\. Next run /)).toBeVisible();
     await expect(sheet.getByTestId("automation-status-banner")).toHaveCount(0);
     await expect.poll(async () => (await getAutomation(admin, broken.id)).status).toBe("active");

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   BOT_TASK_ACTIVE,
   BOT_TASK_LIMITS,
@@ -38,6 +38,8 @@ import { agentResource, channelResource, type PermissionService } from "../organ
 import { loadWebResearchSettings } from "../web-research";
 import type { AgentTurnRow } from "./claim";
 import { closeInterruptedResearch } from "./research-delivery";
+import { helperBarrier } from "./subagent-queue";
+import { stopHelpers } from "./subagent-stop";
 import { postTaskCard, refreshTaskCard, taskMaxHours } from "./task-card";
 import { taskThreadKey } from "./task-offer";
 import { judgedConversationId } from "./work-session-calls";
@@ -200,12 +202,12 @@ export async function auditTaskRefused(
 }
 
 /** PD-09: the organization's task lock, taken before anything a start reads (two starts cannot both pass the cap). */
-async function lockOrganizationTasks(tx: Tx): Promise<void> {
+export async function lockOrganizationTasks(tx: Tx): Promise<void> {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`bot_tasks:${orgOf(tx)}`}, 0))`);
 }
 
 /** The bot's active task in one thread (the key of `bot_tasks_one_active_idx`), or null. */
-async function activeTaskIn(
+export async function activeTaskIn(
   tx: Tx,
   p: { agentId: string; conversationId: string; threadRootId: string | null },
 ): Promise<BotTaskRow | null> {
@@ -239,32 +241,58 @@ export type StartTaskResult =
 export async function startTask(
   tx: Tx,
   core: Core,
-  p: {
-    turn: AgentTurnRow;
-    goal: string;
-    auditBase: TaskAuditBase;
-    research?: { depth: ResearchDepth; question: string };
-  },
+  p:
+    | {
+        turn: AgentTurnRow;
+        goal: string;
+        auditBase: TaskAuditBase;
+        research?: { depth: ResearchDepth; question: string };
+      }
+    | {
+        mission: {
+          agentId: string;
+          conversationId: string;
+          threadRootId: string | null;
+          tainted: boolean;
+          maxTurns: number;
+          maxHours: number;
+        };
+        goal: string;
+        research?: never;
+      },
 ): Promise<StartTaskResult> {
-  const { turn } = p;
   await lockOrganizationTasks(tx);
-  const [asked] = await tx
-    .select({ threadId: messages.threadId })
-    .from(messages)
-    .where(eq(messages.id, turn.messageId))
-    .limit(1);
-  const threadRootId = taskThreadKey(turn.conversationKind, asked?.threadId ?? turn.messageId);
-  const where = { agentId: turn.agentId, conversationId: turn.conversationId, threadRootId };
+  const origin = "turn" in p ? p.turn : p.mission;
+  const { agentId, conversationId } = origin;
+  const userId = "turn" in p ? p.turn.userId : tenantOf(tx).userId;
+  if (!userId) return { ok: false, code: "policy_off", task: null };
+  const id = randomUUID();
+  const eventId = "turn" in p ? p.turn.eventId : taskEventId(id, 0);
+  let threadRootId: string | null;
+  if ("turn" in p) {
+    const { turn } = p;
+    const [asked] = await tx
+      .select({ threadId: messages.threadId })
+      .from(messages)
+      .where(eq(messages.id, turn.messageId))
+      .limit(1);
+    threadRootId = taskThreadKey(turn.conversationKind, asked?.threadId ?? turn.messageId);
+  } else threadRootId = p.mission.threadRootId;
+  const where = { agentId, conversationId, threadRootId };
   const active = await activeTaskIn(tx, where);
   if (active) return { ok: false, code: "task_active", task: active };
 
   const [agent] = await tx
     .select({ scope: agents.scope, capabilities: agents.capabilities })
     .from(agents)
-    .where(eq(agents.id, turn.agentId))
+    .where(and(eq(agents.id, agentId), isNull(agents.deletedAt), sql`${agents.status}<>'disabled'`))
     .limit(1);
   const policy = agent ? await loadTaskPolicy(tx, agent) : null;
-  if (!policy?.enabled) return { ok: false, code: "policy_off", task: null };
+  if (
+    !policy?.enabled ||
+    ("mission" in p && (p.mission.maxHours !== policy.maxHours || p.mission.maxTurns !== policy.maxTurns))
+  )
+    return { ok: false, code: "policy_off", task: null };
   const [count] = await tx
     .select({ n: sql<number>`count(*)::int` })
     .from(botTasks)
@@ -279,13 +307,14 @@ export async function startTask(
   const [inserted] = await tx
     .insert(botTasks)
     .values({
-      organizationId: turn.organizationId,
-      agentId: turn.agentId,
-      conversationId: turn.conversationId,
+      ...("mission" in p ? { id, waitSeq: 1, missionAttached: true, tainted: p.mission.tainted } : {}),
+      organizationId: orgOf(tx),
+      agentId,
+      conversationId,
       threadRootId,
-      requesterUserId: turn.userId,
-      startedEventId: turn.eventId,
-      currentEventId: turn.eventId,
+      requesterUserId: userId,
+      startedEventId: eventId,
+      currentEventId: eventId,
       status: "running",
       kind: p.research ? "research" : "task",
       goal: p.goal,
@@ -302,10 +331,11 @@ export async function startTask(
     .returning();
   if (!inserted) return { ok: false, code: "task_active", task: await activeTaskIn(tx, where) };
 
-  await tx
-    .update(agentTurns)
-    .set({ taskId: inserted.id })
-    .where(and(eq(agentTurns.organizationId, orgOf(tx)), eq(agentTurns.eventId, turn.eventId)));
+  if ("turn" in p)
+    await tx
+      .update(agentTurns)
+      .set({ taskId: inserted.id })
+      .where(and(eq(agentTurns.organizationId, orgOf(tx)), eq(agentTurns.eventId, eventId)));
   if (p.research && limits) {
     await tx.insert(researchRuns).values({
       organizationId: inserted.organizationId,
@@ -319,7 +349,12 @@ export async function startTask(
       maxMinutes: minutes,
     });
   }
-  const cardMessageId = await postTaskCard(tx, core, inserted, turn);
+  const cardMessageId = await postTaskCard(
+    tx,
+    core,
+    inserted,
+    "turn" in p ? p.turn : { rootMessageId: threadRootId },
+  );
   const [task] = await tx
     .update(botTasks)
     .set({ cardMessageId })
@@ -335,8 +370,8 @@ export async function startTask(
     core,
     "bot.task_started",
     task,
-    { eventId: turn.eventId, turnsUsed: task.turnsUsed, maxTurns: task.maxTurns },
-    { auditBase: p.auditBase },
+    { eventId, turnsUsed: task.turnsUsed, maxTurns: task.maxTurns },
+    "turn" in p ? { auditBase: p.auditBase } : { actorUserId: userId },
   );
   return { ok: true, task };
 }
@@ -575,6 +610,16 @@ export async function finishTask(
     auditBase?: TaskAuditBase;
   },
 ): Promise<BotTaskRow | null> {
+  if (p.outcome === "done" && (await helperBarrier(tx, task)) === "open") return null;
+  if (task.missionAttached && p.outcome === "done") {
+    if (
+      task.kind !== "task" ||
+      p.turn.eventId !== task.currentEventId ||
+      new Date(task.deadlineAt) <= new Date() ||
+      !(await core.missionCommands?.complete(tx, task.id))
+    )
+      return null;
+  }
   return endTask(tx, core, task, {
     status: p.outcome === "done" ? "done" : "failed",
     outcome: p.outcome,
@@ -651,6 +696,7 @@ async function endTask(
     )
     .returning();
   if (!row) return null;
+  await stopHelpers(tx, core, row);
   const dir = await loadDirectory(tx);
   if (row.kind === "research" && p.action === "bot.task_stopped") {
     await closeInterruptedResearch(tx, core, row, p.outcome, p.byUserId ?? null);

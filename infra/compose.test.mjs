@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { parseEnvText } from "../scripts/ocw/env-file.mjs";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PROJECT = `ocw-gate-config-${process.pid}`;
@@ -85,6 +86,49 @@ function config(vars, opts) {
   assert.equal(res.status, 0, res.stderr);
   return JSON.parse(res.stdout);
 }
+
+it("keeps both optional disclosure settings unset in a fresh setup so isolated overrides survive", () => {
+  const template = readFileSync(path.join(ROOT, ".env.example"), "utf8");
+  const defaults = parseEnvText(template);
+  for (const key of ["OCW_INVENTORY_ENDPOINTS", "OCW_PUBLIC_FILE_ORIGIN"]) {
+    assert.ok(template.includes(`# ${key}=`), key);
+    assert.equal(defaults.has(key), false, key);
+  }
+});
+
+describe("compose.yaml: reviewed inventory adapters", () => {
+  it("keeps the lookup allowlist empty by default and passes it to the API alone", needsDocker, () => {
+    const key = "OCW_INVENTORY_ENDPOINTS";
+    const endpoints = "https://stock.example/mcp,https://inventory.example/warehouse/mcp";
+    assert.equal(config(REQUIRED).services.api.environment[key], "");
+    const rendered = config({ ...REQUIRED, [key]: endpoints });
+    for (const [name, service] of Object.entries(rendered.services)) {
+      assert.equal(service.environment?.[key], name === "api" ? endpoints : undefined, name);
+    }
+  });
+});
+
+describe("compose.yaml: isolated file delivery", () => {
+  it(
+    "leaves public links off by default and passes the exact isolated origins only as configured",
+    needsDocker,
+    () => {
+      const key = "OCW_PUBLIC_FILE_ORIGIN";
+      assert.equal(config(REQUIRED).services.api.environment[key], "");
+      const origins = {
+        OCW_FILE_PREVIEW_ORIGIN: "https://preview.files.example",
+        OCW_APP_VIEWER_ORIGIN: "https://viewer.apps.example",
+        OCW_APP_PUBLIC_ORIGIN: "https://public.apps.example",
+        OCW_PUBLIC_FILE_ORIGIN: "https://files.download.example",
+      };
+      const rendered = config({ ...REQUIRED, ...origins });
+      for (const [name, value] of Object.entries(origins))
+        assert.equal(rendered.services.api.environment[name], value, name);
+      assert.equal(rendered.services.web.environment[key], undefined);
+      assert.equal(rendered.services.openclaw.environment[key], undefined);
+    },
+  );
+});
 
 describe("compose.yaml: required secrets fail fast (FOUND-06)", () => {
   for (const name of Object.keys(REQUIRED)) {
@@ -168,6 +212,22 @@ describe("compose.yaml: isolation knobs (D-18)", () => {
     }
     assert.equal(dflt.services.api.ports[0].published, "4000");
     assert.equal(dflt.services.web.ports[0].published, "3000");
+  });
+
+  it("sends optional native notification signer references only to the API", needsDocker, () => {
+    const refs = {
+      OCW_NATIVE_APNS: JSON.stringify({ provider: "file", path: "/run/secrets/native-apns" }),
+      OCW_NATIVE_FCM: JSON.stringify({ provider: "openbao", mount: "kv", path: "mobile", field: "fcm" }),
+    };
+    const off = config(REQUIRED).services;
+    const configured = config({ ...REQUIRED, ...refs }).services;
+    for (const [key, ref] of Object.entries(refs)) {
+      assert.equal(off.api.environment[key], "", key);
+      assert.equal(configured.api.environment[key], ref, key);
+      for (const [name, service] of Object.entries(configured)) {
+        if (name !== "api") assert.equal(service.environment?.[key], undefined, name);
+      }
+    }
   });
 
   it(
@@ -415,6 +475,8 @@ describe("07.28 search infrastructure", () => {
         assert.ok(read(file).includes(pg.image), file);
       }
       assert.ok(pg.volumes.some((v) => v.source === "pgdata" && v.target === "/var/lib/postgresql"));
+      // A full restore replaces all workspace schemas, including the jobs schema, on one server.
+      assert.deepEqual(pg.command, ["postgres", "-c", "max_locks_per_transaction=256"]);
     },
   );
 
@@ -501,3 +563,29 @@ describe("07.28 search infrastructure", () => {
     }
   });
 });
+
+it(
+  "passes optional mini app origins through at runtime with public access off by default",
+  needsDocker,
+  () => {
+    for (const vars of [
+      {},
+      {
+        OCW_APP_VIEWER_ORIGIN: "https://viewer.test",
+        OCW_APP_PUBLIC_ORIGIN: "https://public.test",
+        OCW_APP_PUBLIC_ENABLED: "on",
+        OCW_S3_PUBLIC_URL: "https://store.test",
+      },
+    ]) {
+      const services = config({ ...REQUIRED, ...vars }).services;
+      for (const service of ["api", "web"]) {
+        const env = services[service].environment;
+        assert.equal(env.OCW_APP_VIEWER_ORIGIN, vars.OCW_APP_VIEWER_ORIGIN ?? "");
+        assert.equal(env.OCW_APP_PUBLIC_ORIGIN, vars.OCW_APP_PUBLIC_ORIGIN ?? "");
+        assert.equal(env.OCW_S3_PUBLIC_URL, vars.OCW_S3_PUBLIC_URL ?? "http://localhost:3900");
+      }
+      assert.equal(services.api.environment.OCW_APP_PUBLIC_ENABLED, vars.OCW_APP_PUBLIC_ENABLED ?? "off");
+      assert.equal(services.web.environment.OCW_APP_PUBLIC_ENABLED, undefined);
+    }
+  },
+);

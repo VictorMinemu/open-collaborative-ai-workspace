@@ -189,6 +189,11 @@ if (MODEL_PER_AUTOMATION_ENABLED) {
       const [ev] = (await runEvents(runId)) as [Json];
       expect(ev.agent.id).toBe(samBot);
       expect(ev.model).toEqual(HAIKU);
+      const ledger = await s.su.query(
+        "select model_ref,model_choice from app.agent_turns where event_id=$1",
+        [ev.eventId],
+      );
+      expect(ledger.rows).toEqual([{ model_ref: `${HAIKU.provider}/${HAIKU.modelId}`, model_choice: null }]);
     });
 
     it("an update to another allowed model stores it; `model: null` goes back to the agent's model", async () => {
@@ -377,6 +382,19 @@ describe("a model the organization removed stops the run, with no fallback (D-15
       const [audit] = audits as [Json];
       expect(audit).toMatchObject({ agent_id: samBot, user_id: s.samId });
       expect(audit.metadata).toEqual({ automationId, runId, trigger: "manual", reason: "model_not_allowed" });
+      const refused = await s.su.query(
+        "select id,body,title from app.notices where user_id=$1 and dedupe_key=$2",
+        [s.samId, `run:${runId}:model`],
+      );
+      expect(refused.rows).toHaveLength(1);
+      const notice = refused.rows[0];
+      expect(notice.body).toBe("Choose an allowed model in Scheduled before the next run.");
+      expect(JSON.stringify(notice)).not.toContain(HAIKU.modelId);
+      expect(notice.title).not.toContain("Model checked at fire");
+      const noticePath = `/api/v1/me/notices/${notice.id}`;
+      for (const other of [s.alex, s.victor, s.eve]) {
+        expect((await other.request("GET", noticePath)).status).toBe(404);
+      }
       // The stored choice is kept: the owner picks another (never silently replaced).
       expect(await row(automationId)).toMatchObject({ model_provider: "anthropic", model_id: HAIKU.modelId });
     } finally {

@@ -1,7 +1,13 @@
 import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "../../testing";
 import { consumeTurn, limitNotice, nextResetAt, usageOf, utcDay } from "./index";
 
 /**
@@ -88,8 +94,10 @@ const turnsToday = async (agentId: string) =>
     ).rows[0].n,
   );
 
-const say = (c: TestClient, conversationId: string, body: string) =>
-  ok(c.request("POST", `/api/v1/conversations/${conversationId}/messages`, { body }));
+const say = async (c: TestClient, conversationId: string, body: string) => {
+  if (conversationId === samDmId) await finishFixtureTurns(stack, su, conversationId);
+  return ok(c.request("POST", `/api/v1/conversations/${conversationId}/messages`, { body }));
+};
 
 beforeAll(async () => {
   stack = await startTestStack({ env: { OCW_CELL_TOKEN: CELL_TOKEN, OCW_MODEL_PROVIDER: "mock" } });
@@ -199,15 +207,26 @@ describe("a personal bot at its daily limit (DM)", () => {
 describe("concurrency", () => {
   it("20 parallel messages against a limit of 5 deliver exactly 5 turns", async () => {
     await ok(alex.request("PATCH", `/api/v1/agents/${alexBotId}/capabilities`, { dailyLimit: 5 }));
+    // The daily budget is shared by every chat with the bot. Separate conversations race for it without queuing.
     const results = await Promise.all(
       Array.from({ length: 20 }, (_, i) =>
-        alex.request("POST", `/api/v1/conversations/${alexDmId}/messages`, { body: `burst ${i}` }),
+        i === 0
+          ? alex.request("POST", `/api/v1/conversations/${alexDmId}/messages`, { body: `burst ${i}` })
+          : alex.request("POST", `/api/v1/agents/${alexBotId}/chats`, { body: `burst ${i}` }),
       ),
     );
     expect(results.map((r) => r.status)).toEqual(Array(20).fill(200));
     expect(await cellEvents(alexBotId)).toHaveLength(5);
     expect(await turnsToday(alexBotId)).toBe(5);
-    expect(await botMessages(alexBotId, alexDmId)).toHaveLength(15);
+    const ids = results.map((r, i) => (i === 0 ? alexDmId : ((r.body as Json).chat.id as string)));
+    expect(new Set(ids).size).toBe(20);
+    const notices = await su.query<{ conversation_id: string }>(
+      `select conversation_id from app.messages
+        where author_kind = 'agent' and author_id = $1 and conversation_id = any($2::uuid[])`,
+      [alexBotId, ids],
+    );
+    expect(notices.rows).toHaveLength(15);
+    expect(new Set(notices.rows.map((row) => row.conversation_id)).size).toBe(15);
     expect(await limitAudits(alexBotId)).toHaveLength(15);
   });
 });

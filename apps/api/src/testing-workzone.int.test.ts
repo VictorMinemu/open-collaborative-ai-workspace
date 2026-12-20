@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "./testing";
-import { FakeDevice } from "./testing-device";
+import { eventually, FakeDevice } from "./testing-device";
+import { coreEffects, deviceBarrier, grantSessionActions, sessionView } from "./testing-work-session-core";
 import {
   createTeamProject,
   invite,
@@ -11,6 +12,7 @@ import {
   pairDevice,
   shareDevice,
   startSession,
+  workPromptIntent,
 } from "./testing-workzone";
 
 /**
@@ -265,4 +267,136 @@ describe("shareDevice", () => {
     );
     expect(grants.rows).toEqual([{ max_mode: "plan" }]);
   });
+});
+
+it("N minus one reads survive while unsafe old effects are refused", async () => {
+  const launch = {
+    operationId: randomUUID(),
+    projectId: notesId,
+    permissionMode: "plan",
+    visibility: { kind: "owner" },
+  };
+  const started = await ana.request("POST", "/api/v1/work-sessions", launch);
+  expect(started.status).toBe(200);
+  const id = started.body!.id as string;
+  const path = `/api/v1/work-sessions/${id}`;
+  const start = await device.command("session.start", id);
+  expect(start.payload).toMatchObject({ projectLocalId: "lp_notes", permissionMode: "plan" });
+  expect(start.payload.checkout).toBeUndefined();
+  device.ack(start.id);
+  device.event(id, { type: "session.started", runtime: "claude-code", runtimeSessionId: randomUUID() });
+  device.event(id, { type: "session.state", status: "idle" });
+  await eventually(async () => (await sessionView(ana, id)).session.status === "idle");
+
+  // Bypass only the fixture's automatic operation ID. An older client can still read this
+  // session, but its unversioned action must leave the session and the host unchanged.
+  const before = await sessionView(ana, id);
+  const effects = await coreEffects(stack, orgId, id);
+  const message = { body: "Review the plan" };
+  expect(await ana.rawRequest("POST", `${path}/prompts`, message)).toMatchObject({
+    status: 409,
+    body: { error: { code: "refresh_required" } },
+  });
+  await deviceBarrier(device);
+  const pending = await sessionView(ana, id);
+  expect(pending.prompts).toEqual([]);
+  expect(pending.session.queueRevision).toBe(before.session.queueRevision);
+  expect(await coreEffects(stack, orgId, id)).toEqual(effects);
+  expect(device.pending("prompt").filter((c) => c.sessionId === id)).toHaveLength(0);
+
+  const intent = await workPromptIntent(ana, id, message);
+  const sent = await intent.send();
+  expect(sent.status).toBe(200);
+  const promptId = sent.body!.id as string;
+  const command = await device.command("prompt", id);
+  expect(command.payload.promptId).toBe(promptId);
+  expect(await intent.send()).toMatchObject({ status: 200, body: { id: promptId } });
+  device.ack(command.id);
+  device.emitTurn(id, { promptId, text: "Reviewed" });
+  await eventually(async () => (await sessionView(ana, id)).prompts[0]?.status === "completed");
+  await deviceBarrier(device);
+  expect(device.pending("prompt").filter((c) => c.sessionId === id)).toHaveLength(0);
+  const { commands } = await coreEffects(stack, orgId, id);
+  expect(commands.map((c) => [c.id, c.status, c.prompt])).toEqual([
+    [start.id, "acked", null],
+    [command.id, "acked", promptId],
+  ]);
+
+  // Older readers use the original session and prompt fields without a queue revision.
+  const read = await ana.rawRequest("GET", path);
+  expect(read.status).toBe(200);
+  expect(read.body).toMatchObject({
+    session: {
+      id,
+      createdBy: anaId,
+      permissionMode: "plan",
+      fullAccess: false,
+      visibility: { kind: "owner" },
+    },
+    prompts: [{ id: promptId, authorUserId: anaId, status: "completed" }],
+  });
+});
+
+it("uses one operation per authenticated intent and captures current revisions only once", async () => {
+  const id = await startSession(ana, device, notesId);
+  const path = `/api/v1/work-sessions/${id}/prompts`;
+  const intent = await workPromptIntent(ana, id, { body: "Start work" });
+  expect(intent.body).toEqual({ body: "Start work", operationId: intent.mutation.operationId });
+  const started = await intent.send();
+  expect(started.status).toBe(200);
+  expect((await intent.send()).body?.id).toBe(started.body?.id);
+
+  await grantSessionActions(admin, anaId, ["work_session.queue"]);
+  const spy = vi.spyOn(ana, "rawRequest");
+  try {
+    const submission = Object.freeze({ body: "New task" });
+    const result = await ana.request("POST", path, submission);
+    expect(result.status).toBe(200);
+    expect((await ana.request("POST", path, submission)).body?.id).toBe(result.body?.id);
+    const rowPath = `${path}/${result.body?.id}`;
+    const detail = await ana.request("GET", `/api/v1/work-sessions/${id}`);
+    const revision = (detail.body!.session as { queueRevision: number }).queueRevision;
+    const edit = Object.freeze({ body: "Edited" });
+    const opts = { headers: { "x-test-intent": "retained" } };
+    expect((await ana.request("PATCH", rowPath, edit, opts)).status).toBe(200);
+    expect((await ana.request("PATCH", rowPath, edit, opts)).status).toBe(200);
+    const writes = spy.mock.calls.filter(([m]) => m === "PATCH");
+    expect(writes).toHaveLength(2);
+    expect(writes[0]).toEqual([
+      "PATCH",
+      rowPath,
+      {
+        ...edit,
+        operationId: expect.any(String),
+        expectedVersion: result.body?.version,
+        expectedQueueRevision: revision,
+      },
+      opts,
+    ]);
+    expect(writes[1]).toEqual(writes[0]);
+    const stale = { ...edit, operationId: randomUUID(), expectedVersion: 1, expectedQueueRevision: revision };
+    expect((await ana.request("PATCH", rowPath, stale)).status).toBe(409);
+    expect(spy.mock.calls.at(-1)?.[2]).toEqual(stale);
+    for (const invalid of [{ body: "" }, { body: "bad", unexpected: true }]) {
+      expect((await ana.request("PATCH", rowPath, invalid)).status).toBe(400);
+      expect(spy.mock.calls.at(-1)?.[2]).toEqual(invalid);
+    }
+    const partial = { body: "bad", expectedVersion: 1 };
+    expect((await ana.request("PATCH", rowPath, partial)).body?.error).toMatchObject({
+      code: "refresh_required",
+    });
+    expect(spy.mock.calls.at(-1)?.[2]).toEqual(partial);
+    await ana.request("POST", path, submission, { noCookies: true });
+    expect(spy.mock.calls.at(-1)?.[2]).toEqual(submission);
+    expect((await ana.request("DELETE", rowPath)).status).toBe(403);
+    await grantSessionActions(admin, anaId, ["work_session.cancel"]);
+    expect((await ana.request("DELETE", rowPath)).status).toBe(200);
+    expect(spy.mock.calls.at(-1)?.[2]).toMatchObject({
+      operationId: expect.any(String),
+      expectedVersion: 2,
+      expectedQueueRevision: revision + 1,
+    });
+  } finally {
+    spy.mockRestore();
+  }
 });

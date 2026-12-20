@@ -447,7 +447,10 @@ async function linkedRepos(tx: Tx, unitId: string): Promise<WorkProjectRepo[]> {
   const rows = await tx
     .select({ p: projects, d: devices })
     .from(workProjectRepos)
-    .innerJoin(projects, eq(projects.id, workProjectRepos.projectId))
+    .innerJoin(
+      projects,
+      and(isNull(projects.folderPreparationId), eq(projects.id, workProjectRepos.projectId)),
+    )
     .innerJoin(devices, eq(devices.id, workProjectRepos.deviceId))
     .where(eq(workProjectRepos.unitId, unitId))
     .orderBy(asc(sql`lower(${projects.name})`), asc(projects.id));
@@ -679,7 +682,13 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
           .innerJoin(devices, eq(devices.id, projects.deviceId))
           .leftJoin(workProjectRepos, eq(workProjectRepos.projectId, projects.id))
           .where(
-            and(isNull(devices.revokedAt), isNull(projects.removedAt), isNull(workProjectRepos.projectId)),
+            and(
+              isNull(devices.revokedAt),
+              eq(projects.kind, "folder"),
+              isNull(projects.folderPreparationId),
+              isNull(projects.removedAt),
+              isNull(workProjectRepos.projectId),
+            ),
           )
           .orderBy(asc(sql`lower(${projects.name})`), asc(projects.id));
         const access = await loadDeviceAccess(tx, userId);
@@ -983,27 +992,7 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
           );
           throw new Error("assignableBy and the resolver disagree");
         }
-        try {
-          await tx.insert(workProjectTeams).values({
-            organizationId: tenantOf(tx).organizationId,
-            projectUnitId: project.unit.id,
-            teamUnitId: team.id,
-            assignedBy: userId,
-          });
-        } catch (err) {
-          const { code, constraint } = pgError(err);
-          if (code === "23505") throw conflict("This team is already assigned", "team_already_assigned");
-          if (constraint === "work_project_teams_not_self_ck") throw invalidTeamKind();
-          if (code === "23503") throw notFound("Unit not found", "unit_not_found");
-          throw err;
-        }
-        await core.audit.record(tx, {
-          action: "work_project.team_assigned",
-          resourceType: "org_unit",
-          resourceId: project.unit.id,
-          metadata: { teamId: team.id },
-        });
-        await projectChanged(core, tx, project.unit.id);
+        await assignProjectTeam(tx, core, userId, project, team);
         return projectDetail(req, tx, perms, project);
       }),
   );
@@ -1058,7 +1047,14 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
           .innerJoin(devices, eq(devices.id, projects.deviceId))
           .leftJoin(workProjectRepos, eq(workProjectRepos.projectId, projects.id))
           .leftJoin(orgUnits, eq(orgUnits.id, workProjectRepos.unitId))
-          .where(and(isNull(devices.revokedAt), isNull(projects.removedAt)))
+          .where(
+            and(
+              isNull(devices.revokedAt),
+              eq(projects.kind, "folder"),
+              isNull(projects.folderPreparationId),
+              isNull(projects.removedAt),
+            ),
+          )
           .orderBy(
             asc(sql`lower(${devices.name})`),
             asc(devices.id),
@@ -1128,9 +1124,16 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
           .select({ p: projects, d: devices })
           .from(projects)
           .innerJoin(devices, eq(devices.id, projects.deviceId))
-          .where(eq(projects.id, req.body.projectId))
+          .where(
+            and(
+              eq(projects.kind, "folder"),
+              isNull(projects.folderPreparationId),
+              eq(projects.id, req.body.projectId),
+            ),
+          )
           .limit(1);
-        if (!repo) throw notFound("Repository not found", "project_not_found");
+        if (!repo || repo.p.kind === "scratch" || repo.p.removedAt)
+          throw notFound("Repository not found", "project_not_found");
         // D-10, T-07.9-04-02: linking someone's repository opens its sessions to the project; it needs using the device.
         await perms.assertCan(
           req,
@@ -1138,30 +1141,7 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
           "device.use",
           deviceFacts(repo.d, userId, await loadDeviceAccess(tx, userId)),
         );
-        try {
-          await tx.insert(workProjectRepos).values({
-            organizationId: tenantOf(tx).organizationId,
-            projectId: repo.p.id,
-            deviceId: repo.d.id,
-            unitId: project.unit.id,
-            linkedBy: userId,
-          });
-        } catch (err) {
-          const { code } = pgError(err);
-          if (code === "23505") {
-            throw conflict("This repository is already linked to a team project", "repo_already_linked");
-          }
-          if (code === "23503") throw notFound("Repository not found", "project_not_found");
-          throw err;
-        }
-        await core.audit.record(tx, {
-          action: "work_project.repo_linked",
-          resourceType: "org_unit",
-          resourceId: project.unit.id,
-          deviceId: repo.d.id,
-          metadata: { projectId: repo.p.id, deviceId: repo.d.id },
-        });
-        await projectChanged(core, tx, project.unit.id);
+        await linkProjectFolder(tx, core, userId, project, repo);
         return projectDetail(req, tx, perms, project);
       }),
   );
@@ -1199,4 +1179,144 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
         return projectDetail(req, tx, perms, project);
       }),
   );
+}
+
+async function assignProjectTeam(
+  tx: Tx,
+  core: Core,
+  userId: string,
+  project: LoadedProject,
+  team: { id: string },
+) {
+  try {
+    await tx.insert(workProjectTeams).values({
+      organizationId: tenantOf(tx).organizationId,
+      projectUnitId: project.unit.id,
+      teamUnitId: team.id,
+      assignedBy: userId,
+    });
+  } catch (err) {
+    const { code, constraint } = pgError(err);
+    if (code === "23505") throw conflict("This team is already assigned", "team_already_assigned");
+    if (constraint === "work_project_teams_not_self_ck") throw invalidTeamKind();
+    if (code === "23503") throw notFound("Unit not found", "unit_not_found");
+    throw err;
+  }
+  await core.audit.record(tx, {
+    action: "work_project.team_assigned",
+    resourceType: "org_unit",
+    resourceId: project.unit.id,
+    metadata: { teamId: team.id },
+  });
+  await projectChanged(core, tx, project.unit.id);
+}
+
+async function linkProjectFolder(
+  tx: Tx,
+  core: Core,
+  userId: string,
+  project: LoadedProject,
+  repo: { p: { id: string }; d: { id: string } },
+) {
+  try {
+    await tx.insert(workProjectRepos).values({
+      organizationId: tenantOf(tx).organizationId,
+      projectId: repo.p.id,
+      deviceId: repo.d.id,
+      unitId: project.unit.id,
+      linkedBy: userId,
+    });
+  } catch (err) {
+    const { code } = pgError(err);
+    if (code === "23505") {
+      throw conflict("This repository is already linked to a team project", "repo_already_linked");
+    }
+    if (code === "23503") throw notFound("Repository not found", "project_not_found");
+    throw err;
+  }
+  await core.audit.record(tx, {
+    action: "work_project.repo_linked",
+    resourceType: "org_unit",
+    resourceId: project.unit.id,
+    deviceId: repo.d.id,
+    metadata: { projectId: repo.p.id, deviceId: repo.d.id },
+  });
+  await projectChanged(core, tx, project.unit.id);
+}
+
+/** The same membership, device and unit facts as the two interactive routes. Approval apply checks
+ * them again and uses the identical link / assign writers, including audit and subscription invalidation. */
+export async function projectUpdateTarget(
+  tx: Tx,
+  core: Core,
+  perms: PermissionService,
+  userId: string,
+  input: { projectUnitId: string } & (
+    | { action: "link_folder"; folderProjectId: string }
+    | { action: "assign_team"; teamUnitId: string }
+  ),
+  write?: { kind: "update" | "creation"; projectName: string; targetName: string },
+) {
+  if (tenantOf(tx).userId !== userId) return null;
+  const project = await loadProject(tx, userId, input.projectUnitId);
+  if (!project || (await isProjectArchived(tx, project.unit.id))) return null;
+  const principal = { kind: "user" as const, userId };
+  const projectName = { id: project.unit.id, name: project.unit.name };
+  if (write && write.projectName !== projectName.name) return null;
+  if (input.action === "link_folder") {
+    if (!(await perms.decide(tx, principal, "work_project.manage", project.facts)).allowed) return null;
+    const [repo] = await tx
+      .select({ p: projects, d: devices })
+      .from(projects)
+      .innerJoin(devices, eq(devices.id, projects.deviceId))
+      .where(eq(projects.id, input.folderProjectId));
+    if (
+      !repo ||
+      repo.p.kind === "scratch" ||
+      repo.p.removedAt ||
+      !(
+        await perms.decide(
+          tx,
+          principal,
+          "device.use",
+          deviceFacts(repo.d, userId, await loadDeviceAccess(tx, userId)),
+        )
+      ).allowed
+    )
+      return null;
+    const [linked] = await tx
+      .select({ id: workProjectRepos.unitId })
+      .from(workProjectRepos)
+      .where(eq(workProjectRepos.projectId, repo.p.id));
+    if (linked) return null;
+    if (write && (write.kind !== "update" || write.targetName !== repo.p.name)) return null;
+    if (write) await linkProjectFolder(tx, core, userId, project, repo);
+    return { project: projectName, target: { id: repo.p.id, name: repo.p.name } };
+  }
+  const [team] = await tx.select().from(orgUnits).where(eq(orgUnits.id, input.teamUnitId)).for("share");
+  if (!team || team.kind === "project" || (write && write.targetName !== team.name)) return null;
+  const parent = (await perms.decide(tx, principal, "work_project.manage", parentResource(project.unit)))
+    .allowed;
+  // The initial audience belongs to creation (07.22 D-15). An agent's later update
+  // always requires management on both units, even if the person created the project.
+  const creator =
+    write?.kind === "creation" &&
+    project.unit.createdBy === userId &&
+    project.unit.viewerIsMember &&
+    (await perms.decide(tx, principal, "unit.members.manage", projectUnitResource(project.unit, userId)))
+      .allowed;
+  if (
+    !(parent && (await perms.decide(tx, principal, "work_project.manage", unitResource(team))).allowed) &&
+    !(creator && (await perms.decide(tx, principal, "work_project.create", unitResource(team))).allowed)
+  )
+    return null;
+  const [assigned] = await tx
+    .select({ id: workProjectTeams.teamUnitId })
+    .from(workProjectTeams)
+    .where(
+      and(eq(workProjectTeams.projectUnitId, project.unit.id), eq(workProjectTeams.teamUnitId, team.id)),
+    );
+  if (assigned) return null;
+  if (write) await assignProjectTeam(tx, core, userId, project, team);
+  return { project: projectName, target: { id: team.id, name: team.name } };
 }

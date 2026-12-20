@@ -1,13 +1,16 @@
 "use client";
 
 import {
+  ApprovePairingRequest,
   AssignPreview,
   AssignWorkSessionResult,
-  CreateEnrollmentResponse,
   type CreatePromptRequest,
   type CreateWorkSessionRequest,
+  CreateWorkSessionResult,
+  DenyPairingRequest,
   DeviceList,
   EventTypes,
+  MeResponse,
   normalizeUserCode,
   Ok,
   PairingRequestView,
@@ -15,6 +18,7 @@ import {
   type ResolveApprovalRequest,
   RuntimeControls,
   type RuntimeId,
+  type ScratchConvertRequest,
   SessionCommandResult,
   SessionControls,
   type SessionSettingsPatch,
@@ -23,22 +27,45 @@ import {
   type UpdatePromptRequest,
   type UpdateWorkZoneUserPreferencesRequest,
   WorkApproval,
+  type WorkAssistantPrefix,
+  WorkCheckoutConflict,
+  WorkCheckoutDecision,
+  type WorkHistoryHit,
+  WorkHistoryPage,
+  WorkPermissionDenied,
+  WorkProjectCreation,
   WorkPrompt,
   WorkSession,
+  WorkSessionAccessChanged,
   WorkSessionDetail,
   WorkSessionDiff,
   WorkSessionList,
   WorkSessionRemovedEvent,
+  WorkTranscriptPage,
   WorkZoneUserPreferences,
 } from "@ocw/contracts";
-import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import type { ConnectionStatus, TopicFrame } from "@ocw/realtime-client";
+import {
+  type Query,
+  type QueryClient,
+  skipToken,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import { api, isApiError } from "./api";
-import { useMe } from "./queries";
+import { hostAvailable } from "@/components/work-zone/meta";
+import { ApiRequestError, api, isApiError } from "./api";
+import { takeFirstPromptDraft, useFirstPromptDraft } from "./first-prompt-draft";
+import type { TranscriptRead } from "./live-answers";
+import { queryKeys, signedInMe, useMe } from "./queries";
 import { useRealtimeStatus, useTopic } from "./realtime";
+import { oncePerClient, refreshAfterReplay } from "./replay-refresh";
+import { needsWorkNotice, WORK_DENIED } from "./work-session-rights";
 
 export const wzKeys = {
+  history: ["wz", "history"] as const,
   devices: ["wz", "devices"] as const,
   projects: ["wz", "projects"] as const,
   sessions: ["wz", "sessions"] as const,
@@ -53,12 +80,107 @@ export const wzKeys = {
 
 // ---- devices & projects ----
 
+/** Keep the established invalidation prefix. A second login must perform its own read. */
+export const deviceListKey = (organization: string, user: string, session: string) =>
+  [...wzKeys.devices, organization, user, session] as const;
+
+function deviceKey(me: MeResponse | null) {
+  return me?.organization?.id && me.user?.id && me.sessionId
+    ? deviceListKey(me.organization.id, me.user.id, me.sessionId)
+    : null;
+}
+
+function currentDeviceKey(qc: QueryClient) {
+  const state = qc.getQueryState<MeResponse>(queryKeys.me);
+  return deviceKey(state ? signedInMe(state) : null);
+}
+
+function sameDeviceViewer(qc: QueryClient, key: ReturnType<typeof deviceKey>) {
+  const live = currentDeviceKey(qc);
+  return !!key && !!live && key.every((part, i) => part === live[i]);
+}
+
+export function useViewerDevices(qc: QueryClient) {
+  const me = signedInMe(
+    useQuery(
+      {
+        queryKey: queryKeys.me,
+        enabled: false,
+        queryFn: ({ signal }) => api.get("/api/v1/me", { schema: MeResponse, signal }),
+      },
+      qc,
+    ),
+  );
+  const key = deviceKey(me);
+  return useQuery(
+    {
+      queryKey: key ?? [...wzKeys.devices, "unavailable"],
+      enabled: key !== null,
+      queryFn: async ({ signal }) => {
+        const list = await api.get("/api/v1/devices", { schema: DeviceList, signal });
+        if (signal.aborted || !sameDeviceViewer(qc, key)) throw new Error("Device list unavailable");
+        return list;
+      },
+      select: (d) => (key ? d.devices : undefined),
+      gcTime: 0,
+      staleTime: 0,
+      retry: false,
+    },
+    qc,
+  );
+}
+
 export function useDevices() {
-  return useQuery({
-    queryKey: wzKeys.devices,
-    queryFn: ({ signal }) => api.get("/api/v1/devices", { schema: DeviceList, signal }),
-    select: (d) => d.devices,
-  });
+  return useViewerDevices(useQueryClient());
+}
+
+// A permission event can arrive during the first GET, with no previous data to invalidate.
+// Abort it immediately. Only the active observers need one new read after a replay burst.
+const pendingViewerReads = new WeakMap<QueryClient, Set<Query>>();
+function scheduleViewerRead(qc: QueryClient, query: Query) {
+  if (!query.isActive()) return;
+  let pending = pendingViewerReads.get(qc);
+  if (!pending) {
+    pending = new Set();
+    pendingViewerReads.set(qc, pending);
+    queueMicrotask(() => {
+      const reads = pendingViewerReads.get(qc);
+      pendingViewerReads.delete(qc);
+      if (reads)
+        void qc.refetchQueries({
+          type: "active",
+          predicate: (q) => reads.has(q) && q.state.fetchStatus === "idle",
+        });
+    });
+  }
+  pending.add(query);
+}
+
+export function resetDeviceViews(qc: QueryClient, scope: "all" | "sessions" = "all") {
+  for (const query of qc.getQueryCache().findAll({ queryKey: wzKeys.devices })) {
+    const key = query.queryKey;
+    const list = qc.getQueryData<DeviceList>(key);
+    if (scope === "sessions" && list) {
+      void qc.cancelQueries({ queryKey: key, exact: true });
+      qc.setQueryData<DeviceList>(key, {
+        devices: list.devices.map(
+          ({ activeSessions: _sessions, activeSessionCount: _count, ...device }) => device,
+        ),
+      });
+    } else {
+      query.reset();
+    }
+    // Clear obsolete values immediately, then group reads across browser tasks.
+    // A replacement sign-in or a new observer must never run the previous read.
+    refreshAfterReplay(qc, { queryKey: key, exact: true });
+  }
+}
+
+/** Detail otherwise has infinite freshness. Enter through the regular audited GET once. */
+export function prepareDeviceSession(qc: QueryClient, id: string) {
+  const queryKey = wzKeys.session(id);
+  qc.removeQueries({ queryKey, exact: true, type: "inactive" });
+  void qc.resetQueries({ queryKey, exact: true, type: "active" });
 }
 
 export function useProjects() {
@@ -69,56 +191,124 @@ export function useProjects() {
   });
 }
 
-export function useCreateEnrollment() {
-  return useMutation({
-    mutationFn: () => api.post("/api/v1/devices/enrollments", { body: {}, schema: CreateEnrollmentResponse }),
-  });
-}
-
-// ---- terminal pairing (07.12, D-03): the owner looks up, approves or denies what a server asked for ----
-
-/**
- * The pending request behind a user code (`POST /devices/pairings/lookup`, `device.pair`). Keyed by the canonical code;
- * off for anything that is not a well-formed code. Never retried or refetched on its own: the three routes share a
- * budget of 10 calls a minute per member, and a decided request answers 404.
- */
-export function usePairingLookup(userCode: string | null, enabled = true) {
-  const canonical = userCode ? normalizeUserCode(userCode) : null;
+/** The same cached response as useProjects, with the private reservation limits and eligible servers. */
+export function useScratchBlock() {
   return useQuery({
-    queryKey: ["wz", "pairing", canonical] as const,
-    queryFn: ({ signal }) =>
-      api.post("/api/v1/devices/pairings/lookup", {
-        body: { userCode: canonical },
-        schema: PairingRequestView,
+    queryKey: wzKeys.projects,
+    queryFn: ({ signal }) => api.get("/api/v1/projects", { schema: ProjectList, signal }),
+    select: (d) => d.scratch,
+  });
+}
+
+export function useConvertScratch(id: string) {
+  return useMutation({
+    mutationFn: (body: ScratchConvertRequest) =>
+      api.post(`/api/v1/work-sessions/${id}/convert`, { body, schema: WorkProjectCreation }),
+  });
+}
+
+/** Keep pairing codes and proofs out of the query and mutation caches. The response and the
+ * one-use decision live only in the open dialog and are bound to the original sign-in. */
+export async function requestPairingReview(qc: QueryClient, code: string, signal: AbortSignal) {
+  const key = currentDeviceKey(qc);
+  const userCode = normalizeUserCode(code);
+  const current = () => !signal.aborted && sameDeviceViewer(qc, key);
+  function stale(): never {
+    throw new ApiRequestError(404, "pairing_not_found", "Pairing unavailable");
+  }
+  if (!key || !userCode || !current()) return stale();
+  const request = PairingRequestView.parse(
+    await api.post("/api/v1/devices/pairings/lookup", {
+      body: { userCode },
+      schema: PairingRequestView,
+      signal,
+    }),
+  );
+  const { review } = request;
+  const live = (time: number) => current() && Date.parse(request.expiresAt) > time;
+  if (!live(Date.now()) || normalizeUserCode(request.userCode) !== userCode) return stale();
+  if (review) {
+    if (
+      review.ownerUserId !== key[3] ||
+      review.organizationId !== key[2] ||
+      review.machine.name !== request.name ||
+      review.machine.platform !== request.platform ||
+      review.machine.runtimeVersion !== request.runtimeVersion
+    )
+      return stale();
+    Object.freeze(review.machine);
+    Object.freeze(review);
+  }
+  Object.freeze(request);
+  // The scoped list provides an additional live owner and target check. Key state and generation
+  // are deliberately private. The API reconstructs that part under lock on every decision.
+  const available = (time: number) => {
+    if (!live(time)) return false;
+    if (!review || review.intent === "new") return true;
+    const list = qc.getQueryState<DeviceList>(key);
+    return (
+      !list?.error &&
+      !!list?.data?.devices.some(
+        (d) =>
+          !d.revokedAt &&
+          d.id === review.deviceId &&
+          d.ownerUserId === review.ownerUserId &&
+          d.name === review.targetName,
+      )
+    );
+  };
+  let used = false;
+  async function decide(action: "approve" | "deny", name?: string) {
+    if (used || !available(Date.now())) return stale();
+    used = true;
+    const body = { userCode, ...(review ? { review } : {}) };
+    if (action === "approve") {
+      await api.post("/api/v1/devices/pairings/approve", {
+        body: ApprovePairingRequest.parse({ ...body, name: name?.trim() }),
+        schema: Ok,
         signal,
-      }),
-    enabled: enabled && canonical !== null,
-    retry: false,
-    staleTime: Number.POSITIVE_INFINITY,
-    gcTime: 0,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
-  });
+      });
+    } else {
+      await api.post("/api/v1/devices/pairings/deny", {
+        body: DenyPairingRequest.parse(body),
+        schema: Ok,
+        signal,
+      });
+    }
+    if (!key || !current()) return stale();
+    void qc.invalidateQueries({ queryKey: key, exact: true });
+  }
+  return { request, available, decide };
 }
+type Review = Awaited<ReturnType<typeof requestPairingReview>>;
 
-/** Approves a pending pairing under the name the owner chose; the server picks up its token on its next poll. */
-export function useApprovePairing() {
+/** A close, retry, permission change or sign-out aborts both the lookup and a pending response. */
+export function usePairingLookup(code: string | null) {
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (body: { userCode: string; name: string }) =>
-      api.post("/api/v1/devices/pairings/approve", { body, schema: Ok }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: wzKeys.devices }),
-  });
-}
-
-/** Denies a pending pairing; the polling server gets `access_denied`. */
-export function useDenyPairing() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (body: { userCode: string }) =>
-      api.post("/api/v1/devices/pairings/deny", { body, schema: Ok }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: wzKeys.devices }),
-  });
+  const [state, setState] = useState<{ code: string; data?: Review; error?: ApiRequestError } | null>(null);
+  useEffect(() => {
+    setState(null);
+    if (!code) return;
+    const controller = new AbortController();
+    void requestPairingReview(qc, code, controller.signal).then(
+      (data) => {
+        if (!controller.signal.aborted) setState({ code, data });
+      },
+      (err) => {
+        if (!controller.signal.aborted)
+          setState({
+            code,
+            error: new ApiRequestError(
+              isApiError(err) ? err.status : 400,
+              "pairing_failed",
+              "Pairing unavailable",
+            ),
+          });
+      },
+    );
+    return () => controller.abort();
+  }, [qc, code]);
+  return state?.code === code ? state : null;
 }
 
 export function useUpdateDevice() {
@@ -126,7 +316,11 @@ export function useUpdateDevice() {
   return useMutation({
     mutationFn: ({ id, ...body }: UpdateDeviceRequest & { id: string }) =>
       api.patch(`/api/v1/devices/${id}`, { body, schema: Ok }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: wzKeys.devices }),
+    onSuccess: () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: wzKeys.projects }),
+        qc.invalidateQueries({ queryKey: wzKeys.devices }),
+      ]),
   });
 }
 
@@ -152,24 +346,40 @@ export function setDeviceProjectCreateMutation(qc: QueryClient) {
         schema: Ok,
       }),
     onMutate: async ({ id, enabled }: SetDeviceProjectCreateVariables) => {
-      await qc.cancelQueries({ queryKey: wzKeys.devices });
-      const previous = qc.getQueryData<DeviceList>(wzKeys.devices);
+      const key = currentDeviceKey(qc);
+      if (!key) throw new Error("Device list unavailable");
+      await qc.cancelQueries({ queryKey: key, exact: true });
+      if (!sameDeviceViewer(qc, key)) throw new Error("Device list unavailable");
+      const previous = qc.getQueryData<DeviceList>(key);
+      let optimistic: DeviceList | undefined;
       if (previous) {
-        qc.setQueryData<DeviceList>(wzKeys.devices, {
+        optimistic = qc.setQueryData<DeviceList>(key, {
           ...previous,
           devices: previous.devices.map((d) =>
             d.id === id && d.projectCreate ? { ...d, projectCreate: { ...d.projectCreate, enabled } } : d,
           ),
         });
       }
-      return { previous };
+      return { key, previous, optimistic };
     },
     onError: (
       _err: unknown,
       _vars: SetDeviceProjectCreateVariables,
-      ctx: { previous: DeviceList | undefined } | undefined,
+      ctx:
+        | {
+            key: NonNullable<ReturnType<typeof deviceKey>>;
+            previous: DeviceList | undefined;
+            optimistic: DeviceList | undefined;
+          }
+        | undefined,
     ) => {
-      if (ctx?.previous) qc.setQueryData(wzKeys.devices, ctx.previous);
+      if (
+        ctx?.previous &&
+        ctx.optimistic &&
+        sameDeviceViewer(qc, ctx.key) &&
+        qc.getQueryData(ctx.key) === ctx.optimistic
+      )
+        qc.setQueryData(ctx.key, ctx.previous);
       toast.error(DEVICE_PROJECT_CREATE_TOASTS.failed);
     },
     onSuccess: (_ok: Ok, { name, enabled }: SetDeviceProjectCreateVariables) => {
@@ -188,8 +398,11 @@ export function useRevokeDevice() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api.del(`/api/v1/devices/${id}`, { schema: Ok }),
+    onError: (error) => {
+      if (isApiError(error, 401) || isApiError(error, 403) || isApiError(error, 404)) resetDeviceViews(qc);
+    },
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: wzKeys.devices });
+      resetDeviceViews(qc);
       void qc.invalidateQueries({ queryKey: wzKeys.projects });
       void qc.invalidateQueries({ queryKey: wzKeys.sessions });
     },
@@ -202,31 +415,612 @@ export function useWorkSessions() {
   return useQuery({
     queryKey: wzKeys.sessions,
     queryFn: ({ signal }) => api.get("/api/v1/work-sessions", { schema: WorkSessionList, signal }),
-    select: (d) => d.sessions,
+    select: (d) => d.sessions.map(withoutCheckout),
   });
 }
 
-export function useWorkSession(id: string, opts: { enabled?: boolean } = {}) {
-  return useQuery({
-    enabled: opts.enabled ?? true,
-    queryKey: wzKeys.session(id),
-    queryFn: ({ signal }) => api.get(`/api/v1/work-sessions/${id}`, { schema: WorkSessionDetail, signal }),
-    staleTime: Number.POSITIVE_INFINITY,
-    refetchOnWindowFocus: false,
+/** Only a detail GET can populate the decision. Shared snapshots and lists never carry it forward. */
+export function withoutSessionDiff(session: WorkSession): WorkSession {
+  return { ...session, branch: null, diffStat: null };
+}
+
+/** Keep the live conversation while the next viewer decision is in flight. */
+export function withoutSessionRights(session: WorkSession): WorkSession {
+  const { attention: _attention, ...safe } = withoutSessionDiff(withoutCheckout(session));
+  return { ...safe, viewerCan: [], canRename: false, canArchive: false, pendingApprovals: 0 };
+}
+
+function clearSessionListRow(qc: QueryClient, id: string, mode: "refresh" | "removed" | "diff" | "offline") {
+  const key = wzKeys.sessions;
+  const query = qc.getQueryCache().find({ queryKey: key, exact: true });
+  if (!query) return;
+  void qc.cancelQueries({ queryKey: key, exact: true });
+  qc.setQueryData<WorkSessionList>(
+    key,
+    (old) =>
+      old && {
+        ...old,
+        sessions: old.sessions.flatMap((item) => {
+          if (item.id !== id) return [item];
+          if (mode === "removed") return [];
+          if (mode !== "diff") return [withoutSessionRights(item)];
+          return [
+            {
+              ...withoutSessionDiff(item),
+              viewerCan: item.viewerCan?.filter((p) => p !== "work_session.diff_view"),
+            },
+          ];
+        }),
+      },
+  );
+  if (mode === "refresh" || mode === "diff") scheduleViewerRead(qc, query);
+}
+
+function withoutCheckout(session: WorkSession): WorkSession {
+  if (!session.checkoutConflict) return session;
+  const { checkoutConflict: _choice, ...plain } = session;
+  return plain;
+}
+
+type SessionRead = TranscriptRead & {
+  checkoutReader?: { viewer: string; owner: string };
+  /** UI intent only. The matching detail must grant access before displaying any changes. */
+  checkingChanges?: true;
+};
+
+export function checkoutViewer(me: MeResponse | null) {
+  const key = deviceKey(me);
+  return key ? JSON.stringify(key) : null;
+}
+
+export function currentCheckoutViewer(qc: QueryClient) {
+  const state = qc.getQueryState<MeResponse>(queryKeys.me);
+  return checkoutViewer(state ? signedInMe(state) : null);
+}
+
+/** A session uses one generation per signed-in reader. A login can change twice
+ * without a sign-out screen, so equality with the original account is not enough. */
+export interface WorkSessionScope {
+  id: string;
+  viewer: string | null;
+  generation: number;
+  login: number;
+  signal: AbortSignal;
+  current(): boolean;
+}
+
+interface SessionAccess {
+  viewer: string | null;
+  generation: number;
+  login: number;
+  active: Map<string, { scope: WorkSessionScope; controller: AbortController }>;
+}
+
+const accessByClient = new WeakMap<QueryClient, SessionAccess>();
+
+function retireScope(access: SessionAccess, id: string, reason: "refresh" | "removed" | "viewer") {
+  const entry = access.active.get(id);
+  if (!entry) return;
+  access.active.delete(id);
+  entry.controller.abort(reason);
+}
+
+function sessionAccess(qc: QueryClient) {
+  const existing = accessByClient.get(qc);
+  if (existing) return existing;
+  const access: SessionAccess = {
+    viewer: currentCheckoutViewer(qc),
+    generation: 0,
+    login: 0,
+    active: new Map(),
+  };
+  accessByClient.set(qc, access);
+  const cache = qc.getQueryCache();
+  const failed = new WeakMap<Query, number>();
+  // The listener has the same lifetime as this cache. No component needs a
+  // second realtime subscription, and dormant details are covered as well.
+  cache.subscribe((event) => {
+    if (event.type !== "updated" && event.type !== "removed") return;
+    const key = event.query.queryKey;
+    // The query reports an error only after exhausting its retries. Preserve
+    // the mounted conversation, but withdraw every decision and selection
+    // before the next user action. A definitive refusal already removed data.
+    if (key[0] === "wz" && key[1] === "session" && key.length === 3 && typeof key[2] === "string") {
+      const id = key[2];
+      if (event.type === "removed") retireScope(access, id, "refresh");
+      else if (event.action.type === "error" && event.query.state.data && event.query.isActive()) {
+        failed.set(event.query, access.login);
+        resetSessionRights(qc, id, "refresh", "failed");
+      } else if (
+        event.action.type === "success" &&
+        !event.action.manual &&
+        failed.get(event.query) === access.login
+      ) {
+        // A retry can keep existing observers mounted. Read their withdrawn
+        // controls only after this login has confirmed access again.
+        failed.delete(event.query);
+        for (const queryKey of [wzKeys.sessions, ...sessionDependents(id)]) {
+          for (const query of cache.findAll({ queryKey })) scheduleViewerRead(qc, query);
+        }
+      }
+      return;
+    }
+    if (key.length !== 1 || key[0] !== queryKeys.me[0]) return;
+    const viewer = currentCheckoutViewer(qc);
+    if (viewer === access.viewer) return;
+    access.viewer = viewer;
+    access.login++;
+    for (const id of [...access.active.keys()]) retireScope(access, id, "viewer");
+    pendingViewerReads.delete(qc);
+    pendingNotices.delete(qc);
+    deciding.delete(qc);
+    useFirstPromptDraft.setState({ drafts: {} });
+    clearSessionMutations(qc);
+    for (const query of cache.getAll()) {
+      const [area, kind] = query.queryKey;
+      if (area !== "wz" && !(area === "work-memory" && kind === "session")) continue;
+      query.reset();
+      if (!query.getObserversCount()) cache.remove(query);
+      else if (viewer && (kind === "sessions" || kind === "projects")) scheduleViewerRead(qc, query);
+    }
   });
+  return access;
+}
+
+export function workSessionScope(qc: QueryClient, id: string): WorkSessionScope {
+  const access = sessionAccess(qc);
+  const active = access.active.get(id);
+  if (active) return active.scope;
+  const controller = new AbortController();
+  const { viewer } = access;
+  const scope = {
+    id,
+    viewer,
+    login: access.login,
+    generation: ++access.generation,
+    signal: controller.signal,
+    current: () => !controller.signal.aborted && viewer === currentCheckoutViewer(qc),
+  };
+  access.active.set(id, { scope, controller });
+  return scope;
+}
+
+/** Panel reads and transient controls can use the same cancellation signal as
+ * the active view, including in the gap before the next React commit. */
+export function useWorkSessionScope(id: string) {
+  const qc = useQueryClient();
+  const read = useCallback(() => workSessionScope(qc, id), [qc, id]);
+  const { signal } = read();
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      signal.addEventListener("abort", notify, { once: true });
+      return () => signal.removeEventListener("abort", notify);
+    },
+    [signal],
+  );
+  return useSyncExternalStore(subscribe, read, read);
+}
+
+// History never appears in the route, query keys, persistent state or background refreshes.
+// A disabled observer displays only the result of explicit requests from this login.
+const historyKey = (viewer: string | null, id?: string) =>
+  [...wzKeys.history, viewer, id ?? "search"] as const;
+
+function clearHistory(qc: QueryClient, id?: string) {
+  for (const query of qc.getQueryCache().findAll({ queryKey: wzKeys.history })) {
+    const target = query.queryKey[3];
+    if (id && target !== "search" && target !== id) continue;
+    query.reset();
+    if (!query.getObserversCount()) qc.removeQueries({ queryKey: query.queryKey, exact: true });
+  }
+}
+
+function requireHistoryViewer(qc: QueryClient, viewer: string | null, signal?: AbortSignal) {
+  if (!viewer || signal?.aborted || viewer !== currentCheckoutViewer(qc))
+    throw new Error("History unavailable");
+}
+
+export async function fetchWorkHistory(qc: QueryClient, q: string, more = false) {
+  const viewer = currentCheckoutViewer(qc);
+  requireHistoryViewer(qc, viewer);
+  const queryKey = historyKey(viewer);
+  const previous = more ? qc.getQueryData<WorkHistoryPage>(queryKey) : undefined;
+  if (more && !previous?.nextCursor) throw new Error("History unavailable");
+  if (!more) clearHistory(qc, "search");
+  return qc.fetchQuery({
+    queryKey,
+    retry: false,
+    gcTime: 0,
+    staleTime: 0,
+    networkMode: "always",
+    queryFn: async ({ signal }) => {
+      const params = new URLSearchParams({ q });
+      if (previous?.nextCursor) params.set("cursor", previous.nextCursor);
+      const page = await api.get(`/api/v1/work-sessions/history?${params}`, {
+        schema: WorkHistoryPage,
+        signal,
+      });
+      requireHistoryViewer(qc, viewer, signal);
+      return previous ? { ...page, items: [...previous.items, ...page.items] } : page;
+    },
+  });
+}
+
+type HistoryStep = "before" | "after" | { match: string };
+
+export async function fetchWorkTranscript(qc: QueryClient, id: string, step: HistoryStep) {
+  const viewer = currentCheckoutViewer(qc);
+  requireHistoryViewer(qc, viewer);
+  const queryKey = historyKey(viewer, id);
+  const previous = typeof step === "string" ? qc.getQueryData<WorkTranscriptPage>(queryKey) : undefined;
+  const direction = typeof step === "string" ? step : "before";
+  const cursor = typeof step === "string" ? previous?.[direction] : step.match;
+  if (!cursor) throw new Error("History unavailable");
+  if (!previous) clearHistory(qc);
+  return qc.fetchQuery({
+    queryKey,
+    retry: false,
+    // Opening a result starts its read before the session route mounts.
+    gcTime: 30_000,
+    staleTime: 0,
+    networkMode: "always",
+    queryFn: async ({ signal }) => {
+      const params = new URLSearchParams({ [direction]: cursor });
+      const page = await api.get(`/api/v1/work-sessions/${id}/transcript?${params}`, {
+        schema: WorkTranscriptPage,
+        signal,
+      });
+      requireHistoryViewer(qc, viewer, signal);
+      if (
+        page.sessionId !== id ||
+        !page.items.length ||
+        (previous
+          ? page.lastSeq !== previous.lastSeq || page.matchSeq !== null
+          : page.matchSeq !== page.items.at(-1)?.seq)
+      )
+        throw new Error("History unavailable");
+      const first = direction === "before" ? page : previous;
+      const last = direction === "before" ? previous : page;
+      const items = [...(first?.items ?? []), ...(last?.items ?? [])];
+      if (items.some(({ seq }, index) => seq > page.lastSeq || (index > 0 && items[index - 1]!.seq >= seq)))
+        throw new Error("History unavailable");
+      return {
+        ...page,
+        items,
+        matchSeq: previous?.matchSeq ?? page.matchSeq,
+        before: first ? first.before : page.before,
+        after: last ? last.after : page.after,
+      };
+    },
+  });
+}
+
+function useHistoryResult<T>(id?: string) {
+  const qc = useQueryClient();
+  const viewer = checkoutViewer(signedInMe(useMe({ enabled: false })));
+  const result = useQuery<T>({ queryKey: historyKey(viewer, id), queryFn: skipToken, gcTime: 0 });
+  useEffect(
+    () => () => {
+      // A strict-mode remount or another observer can still own the same read.
+      queueMicrotask(() => {
+        const key = historyKey(viewer, id);
+        const query = qc.getQueryCache().find({ queryKey: key, exact: true });
+        if (query && !query.getObserversCount()) qc.removeQueries({ queryKey: key, exact: true });
+      });
+    },
+    [qc, viewer, id],
+  );
+  return {
+    qc,
+    viewer,
+    pending: result.isFetching,
+    error: result.isError,
+    data: result.isError ? undefined : result.data,
+  };
+}
+
+export function useWorkHistory() {
+  const { qc, ...result } = useHistoryResult<WorkHistoryPage>();
+  return {
+    ...result,
+    search: (q: string, more = false) => void fetchWorkHistory(qc, q, more).catch(() => {}),
+    clear: () => clearHistory(qc, "search"),
+    open: (hit: WorkHistoryHit) => {
+      if (
+        !result.viewer ||
+        currentCheckoutViewer(qc) !== result.viewer ||
+        !qc.getQueryData<WorkHistoryPage>(historyKey(result.viewer))?.items.includes(hit)
+      )
+        return false;
+      void fetchWorkTranscript(qc, hit.sessionId, { match: hit.cursor }).catch(() => {});
+      return true;
+    },
+  };
+}
+
+export function useWorkTranscript(id: string) {
+  const { qc, ...result } = useHistoryResult<WorkTranscriptPage>(id);
+  return {
+    ...result,
+    load: (direction: "before" | "after") => void fetchWorkTranscript(qc, id, direction).catch(() => {}),
+    close: () => clearHistory(qc, id),
+  };
+}
+
+function pendingCheckout(session: WorkSession, id: string) {
+  return (
+    session.id === id &&
+    session.status === "provisioning" &&
+    session.id !== session.projectId &&
+    session.deviceOnline &&
+    !session.worktree &&
+    !session.folderStatus &&
+    !session.scratch
+  );
+}
+
+export function authorizedCheckout(detail: SessionRead | undefined, id: string, viewer: string | null) {
+  const session = detail?.session;
+  if (
+    !session ||
+    !pendingCheckout(session, id) ||
+    !viewer ||
+    detail.checkoutReader?.viewer !== viewer ||
+    detail.checkoutReader.owner !== session.createdBy ||
+    detail.viewerState === "left_project" ||
+    !detail.viewerCan?.includes("work_session.prompt")
+  )
+    return null;
+  return WorkCheckoutConflict.safeParse(session.checkoutConflict).data ?? null;
+}
+
+function clearCheckout(qc: QueryClient, id: string) {
+  const queryKey = wzKeys.session(id);
+  const detail = qc.getQueryData<SessionRead>(queryKey);
+  if (!detail?.session?.checkoutConflict) return;
+  const { checkoutReader: _reader, ...rest } = detail;
+  qc.setQueryData<SessionRead>(queryKey, { ...rest, session: withoutCheckout(detail.session) });
+}
+
+/** Invalidate only pending starts. Session updates can announce contention but never supply an offer. */
+export function resetCheckoutViews(
+  qc: QueryClient,
+  id: string | undefined,
+  mode: "refresh" | "clear",
+  notice?: WorkSession,
+) {
+  const matches = id ? { queryKey: wzKeys.session(id), exact: true } : { queryKey: ["wz", "session"] };
+  for (const query of qc.getQueryCache().findAll(matches)) {
+    const key = query.queryKey;
+    const sessionId = key[2];
+    if (typeof sessionId !== "string" || key.length !== 3) continue;
+    const detail = qc.getQueryData<SessionRead>(key);
+    if (detail && detail.session?.status !== "provisioning" && !detail.session?.checkoutConflict) continue;
+    // The same pending start can emit an update after its detail is already visible.
+    // Keep the authorized panel mounted and disable its actions during the fresh read.
+    if (
+      mode === "refresh" &&
+      notice &&
+      pendingCheckout(notice, sessionId) &&
+      notice.createdBy === detail?.session.createdBy &&
+      notice.projectId === detail.session.projectId &&
+      notice.deviceId === detail.session.deviceId &&
+      query.isActive() &&
+      authorizedCheckout(detail, sessionId, currentCheckoutViewer(qc))
+    ) {
+      void qc.invalidateQueries({ queryKey: key, exact: true });
+      continue;
+    }
+    void qc.cancelQueries({ queryKey: key, exact: true });
+    clearCheckout(qc, sessionId);
+    void qc.invalidateQueries({ queryKey: key, exact: true, refetchType: "none" });
+    if (mode === "refresh") scheduleViewerRead(qc, query);
+  }
+}
+
+export function workSessionOptions(qc: QueryClient, id: string) {
+  return {
+    queryKey: wzKeys.session(id),
+    // A gap in provisional bytes can require a reset even when the committed cut is unchanged.
+    structuralSharing: false,
+    queryFn: async ({ signal }: { signal: AbortSignal }): Promise<SessionRead> => {
+      const scope = workSessionScope(qc, id);
+      const viewer = scope.viewer;
+      try {
+        const read = async (cursor?: string) => {
+          const path = `/api/v1/work-sessions/${id}${cursor ? `?checkpointCursor=${encodeURIComponent(cursor)}` : ""}`;
+          const page = await api.get(path, { schema: WorkSessionDetail, signal });
+          if (signal.aborted || !scope.current() || page.session.id !== id)
+            throw new Error("Session unavailable");
+          return page;
+        };
+        const first = await read();
+        let detail: TranscriptRead = first;
+        let page = first.assistantPrefixes;
+        if (page?.nextCursor) {
+          // Each page moves strictly backward within the original cut. Never install a
+          // partial read or mix the viewer decisions and events from different pages.
+          const pages: WorkAssistantPrefix[][] = [];
+          const seen = new Set<string>();
+          while (page?.nextCursor) {
+            const before = page.items[0]?.firstSeq;
+            if (!before || seen.has(page.nextCursor)) throw new Error("Invalid checkpoint cursor");
+            seen.add(page.nextCursor);
+            const older = await read(page.nextCursor);
+            page = older.assistantPrefixes;
+            if (
+              older.lastSeq !== first.lastSeq ||
+              !page?.items.length ||
+              page.items.some((row) => row.lastSeq >= before)
+            )
+              throw new Error("Invalid checkpoint page");
+            pages.push(page.items);
+          }
+          detail = { ...first, earlierPrefixes: pages.reverse().flat() };
+        }
+        if (!detail.session.checkoutConflict) return detail;
+        if (viewer && detail.session.createdBy === qc.getQueryData<MeResponse>(queryKeys.me)?.user.id) {
+          const bound = { ...detail, checkoutReader: { viewer, owner: detail.session.createdBy } };
+          if (authorizedCheckout(bound, id, viewer)) return bound;
+        }
+        return { ...detail, session: withoutCheckout(detail.session) };
+      } catch (error) {
+        if (
+          !signal.aborted &&
+          scope.current() &&
+          (isApiError(error, 401) || isApiError(error, 403) || isApiError(error, 404))
+        ) {
+          resetSessionRights(qc, id, "removed", "refused");
+          resetDeviceViews(qc, "sessions");
+        }
+        throw error;
+      }
+    },
+  };
+}
+
+export function useWorkSession(id: string, opts: { enabled?: boolean } = {}) {
+  const qc = useQueryClient();
+  return useQuery({
+    ...workSessionOptions(qc, id),
+    enabled: opts.enabled ?? true,
+    staleTime: Number.POSITIVE_INFINITY,
+    refetchOnMount: (query) => (query.state.data?.session.status === "provisioning" ? "always" : true),
+    refetchOnWindowFocus: (query) => {
+      const data = query.state.data;
+      return data && !data.rightsPending && (data.session.status === "provisioning" || data.sessionUsage)
+        ? "always"
+        : false;
+    },
+  });
+}
+
+/** Wait for the current viewer's replacement if a newer frame cancels this
+ * GET. A cached or invalidated snapshot alone cannot confirm a lost reply. */
+async function refreshedSession(qc: QueryClient, id: string, current: () => boolean) {
+  const queryKey = wzKeys.session(id);
+  const query = qc.getQueryCache().find<SessionRead>({ queryKey, exact: true });
+  if (!query) return "denied" as const;
+  const before = query.state.dataUpdateCount;
+  let read = qc.fetchQuery({ ...workSessionOptions(qc, id), retry: false, staleTime: 0 });
+  for (;;) {
+    try {
+      await read;
+    } catch (cause) {
+      if (query.state.fetchStatus !== "fetching" || query.promise === read) throw cause;
+    }
+    if (!current() || qc.getQueryState(queryKey) !== query.state) return "denied" as const;
+    if (query.state.fetchStatus !== "fetching" || !query.promise || query.promise === read) break;
+    read = query.promise;
+  }
+  const { data: detail, status, error: readError, fetchStatus, dataUpdateCount, isInvalidated } = query.state;
+  if (status === "error") throw readError;
+  if (!detail || fetchStatus !== "idle" || isInvalidated || dataUpdateCount <= before)
+    return "unknown" as const;
+  return detail;
+}
+
+const deciding = new WeakMap<QueryClient, Set<string>>();
+type CheckoutResult = "accepted" | "cancelled" | "waiting" | "denied" | "unknown" | "pending";
+
+/** Creation, uploads and first prompt have already happened. Never repeat them to reconcile a lost reply. */
+export async function decideCheckout(
+  qc: QueryClient,
+  id: string,
+  input: WorkCheckoutDecision,
+): Promise<CheckoutResult> {
+  const scope = workSessionScope(qc, id);
+  const viewer = scope.viewer;
+  const queryKey = wzKeys.session(id);
+  const cached = qc.getQueryState<SessionRead>(queryKey);
+  const offer = authorizedCheckout(cached?.data, id, viewer);
+  const decision = WorkCheckoutDecision.safeParse(input).data;
+  if (
+    !decision ||
+    !offer ||
+    cached?.isInvalidated ||
+    cached?.status !== "success" ||
+    cached.fetchStatus !== "idle" ||
+    decision.attemptId !== offer.attemptId ||
+    !offer.choices.some((c) => c === decision.choice)
+  )
+    return "denied";
+  const active = deciding.get(qc) ?? new Set<string>();
+  if (active.has(id)) return "pending";
+  deciding.set(qc, active);
+  active.add(id);
+  const current = () => {
+    const session = qc.getQueryData<SessionRead>(queryKey)?.session;
+    return scope.current() && session?.id === id && session.createdBy === cached.data?.session.createdBy;
+  };
+  const refresh = () => void qc.invalidateQueries({ queryKey: wzKeys.sessions });
+  try {
+    let result: WorkSession;
+    try {
+      result = await api.post(`/api/v1/work-sessions/${id}/checkout`, {
+        body: decision,
+        schema: WorkSession,
+        signal: scope.signal,
+      });
+    } catch (error) {
+      if (!current()) return "denied";
+      await qc.cancelQueries({ queryKey, exact: true });
+      if (!current()) return "denied";
+      clearCheckout(qc, id);
+      refresh();
+      if (isApiError(error, 401) || isApiError(error, 403) || isApiError(error, 404)) return "denied";
+      // Another window can consume the same offer. Ask for this viewer's current state once.
+      try {
+        const detail = await refreshedSession(qc, id, current);
+        if (typeof detail === "string") return detail;
+        if (detail.session.createdBy !== qc.getQueryData<MeResponse>(queryKeys.me)?.user.id) return "denied";
+        if (authorizedCheckout(detail, id, viewer)) return "waiting";
+        result = detail.session;
+      } catch (readError) {
+        return isApiError(readError, 401) || isApiError(readError, 403) || isApiError(readError, 404)
+          ? "denied"
+          : "unknown";
+      }
+      return decision.choice === "cancel" && result.status === "completed" && !result.worktree
+        ? "cancelled"
+        : "accepted";
+    }
+    if (
+      !current() ||
+      result.id !== id ||
+      result.createdBy !== qc.getQueryData<MeResponse>(queryKeys.me)?.user.id
+    )
+      return "denied";
+    clearCheckout(qc, id);
+    refresh();
+    void qc.invalidateQueries({ queryKey, exact: true });
+    return decision.choice === "cancel" && result.status === "completed" ? "cancelled" : "accepted";
+  } finally {
+    active.delete(id);
+  }
 }
 
 export function useCreateWorkSession() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: CreateWorkSessionRequest) =>
-      api.post("/api/v1/work-sessions", { body, schema: WorkSession }),
-    onSuccess: () => {
-      // The API may have recorded the start mode as the person's last used one (07.13.1.1.3 D-03).
-      void qc.invalidateQueries({ queryKey: wzKeys.preferences });
-      return qc.invalidateQueries({ queryKey: wzKeys.sessions });
+    gcTime: 0,
+    mutationFn: async (body: CreateWorkSessionRequest) => {
+      const viewer = currentCheckoutViewer(qc);
+      if (!viewer) throw new Error("Sign in to start a session.");
+      const result = await api.post("/api/v1/work-sessions", { body, schema: CreateWorkSessionResult });
+      if (currentCheckoutViewer(qc) !== viewer) throw new Error("This workspace changed.");
+      return result;
+    },
+    onSuccess: (result) => {
+      if ("id" in result) return refreshAfterStart(qc);
     },
   });
+}
+
+export function refreshAfterStart(qc: QueryClient) {
+  void qc.invalidateQueries({ queryKey: wzKeys.projects });
+  void qc.invalidateQueries({ queryKey: wzKeys.preferences });
+  return qc.invalidateQueries({ queryKey: wzKeys.sessions });
 }
 
 /**
@@ -265,39 +1059,199 @@ export function useSaveWorkZonePreferences() {
 }
 
 /** Queues a prompt; `attachmentIds` are the session composer's uploaded images (06.1), in tray order. */
-export function useQueuePrompt(sessionId: string) {
-  return useMutation({
-    mutationFn: ({ body, attachmentIds }: CreatePromptRequest) =>
-      api.post(`/api/v1/work-sessions/${sessionId}/prompts`, {
-        body: attachmentIds?.length ? { body, attachmentIds } : { body },
-        schema: WorkPrompt,
-      }),
+export type ActiveTurn = { expectedActivePromptId: string; expectedAttemptId: string };
+export function activeTurn(prompts: readonly WorkPrompt[]): ActiveTurn | undefined {
+  const active = prompts.filter((p) => p.status === "running" && !p.steeredInto);
+  const row = active[0];
+  return active.length === 1 && row?.attemptId
+    ? { expectedActivePromptId: row.id, expectedAttemptId: row.attemptId }
+    : undefined;
+}
+
+type PromptIntent = CreatePromptRequest & { operationId: string };
+/** An uncertain response may be retried, but never against a successor turn or a newer revision. */
+export function preparePrompt(
+  input: Omit<CreatePromptRequest, "operationId">,
+  previous?: PromptIntent,
+): PromptIntent {
+  if (
+    previous &&
+    previous.body === input.body &&
+    (previous.requestedMode ?? "queue") === (input.requestedMode ?? "queue") &&
+    previous.hostFileRefs?.checkoutGeneration === input.hostFileRefs?.checkoutGeneration &&
+    JSON.stringify(previous.hostFileRefs?.handles) === JSON.stringify(input.hostFileRefs?.handles) &&
+    JSON.stringify(previous.learningInput) === JSON.stringify(input.learningInput) &&
+    JSON.stringify(previous.attachmentIds ?? []) === JSON.stringify(input.attachmentIds ?? [])
+  )
+    return previous;
+  return { ...input, operationId: crypto.randomUUID() };
+}
+
+export type QueueOperation = {
+  id: string;
+  operationId: string;
+  expectedVersion: number;
+  expectedQueueRevision: number;
+};
+const promptKey = (id: string) => [...wzKeys.session(id), "prompt"] as const;
+
+function clearSessionMutations(qc: QueryClient, id?: string) {
+  const cache = qc.getMutationCache();
+  for (const mutation of cache.getAll()) {
+    const [area, kind, key, session] = mutation.options.mutationKey ?? [];
+    if (area !== "wz") continue;
+    if ((kind === "session" && (!id || key === id)) || (kind === "follow" && (!id || session === id)))
+      cache.remove(mutation);
+  }
+}
+
+/** A restored grant can start a new action but cannot accept a reply from the old one. */
+function sessionAction<Input, Output>(
+  qc: QueryClient,
+  id: string,
+  action: string,
+  send: (input: Input, signal: AbortSignal) => Promise<Output>,
+  apply: (result: Output) => void | Promise<void>,
+) {
+  const scope = workSessionScope(qc, id);
+  return {
+    mutationKey: [...wzKeys.session(id), action, scope.generation],
+    gcTime: 0,
+    networkMode: "always" as const,
+    retry: false,
+    mutationFn: async (input: Input) => {
+      if (!scope.current() || qc.getQueryData<SessionRead>(wzKeys.session(id))?.rightsPending)
+        throw new Error("Session unavailable");
+      const result = await send(input, scope.signal);
+      if (!scope.current()) throw new Error("Session unavailable");
+      return result;
+    },
+    onSuccess: (result: Output) => {
+      if (scope.current()) return apply(result);
+    },
+  };
+}
+
+// Retries reuse the intent object. Give each pending send its own cancellation target.
+const claimedMutations = new WeakSet<object>();
+
+function sessionMutation<Input, Output>(
+  qc: QueryClient,
+  sessionId: string,
+  send: (input: Input, signal: AbortSignal) => Promise<Output>,
+) {
+  const scope = workSessionScope(qc, sessionId);
+  const mutationKey = [...promptKey(sessionId), scope.generation];
+  const refresh = () => {
+    if (scope.current()) void qc.invalidateQueries({ queryKey: wzKeys.session(sessionId), exact: true });
+  };
+  return {
+    mutationKey,
+    // Never park a write for automatic delivery on reconnect. The caller owns the intent.
+    networkMode: "always" as const,
+    retry: false,
+    gcTime: 0,
+    mutationFn: async (input: Input) => {
+      if (!scope.current() || qc.getQueryData<SessionRead>(wzKeys.session(sessionId))?.rightsPending)
+        throw new Error("Session unavailable");
+      const cache = qc.getMutationCache();
+      const current = cache.find({
+        mutationKey,
+        status: "pending",
+        predicate: (m) => m.state.variables === input && !claimedMutations.has(m),
+      });
+      if (!current) throw new Error("Session unavailable");
+      claimedMutations.add(current);
+      const controller = new AbortController();
+      // Logout clears the mutation cache. A read revocation removes just this session's intents.
+      const unsubscribe = cache.subscribe((event) => {
+        if (event.type === "removed" && event.mutation === current) controller.abort();
+      });
+      try {
+        const result = await send(input, AbortSignal.any([controller.signal, scope.signal]));
+        if (controller.signal.aborted || !scope.current()) throw new Error("Session unavailable");
+        return result;
+      } finally {
+        unsubscribe();
+      }
+    },
+    onSuccess: refresh,
+    onError: (error: unknown) => {
+      if (isApiError(error, 409) || isApiError(error, 403) || isApiError(error, 404)) refresh();
+    },
+  };
+}
+/** A selection is bound to one live checkout, not just a URL or a project. */
+export function promptFileCheckout(detail: SessionRead | undefined, session: WorkSession | undefined) {
+  if (
+    !session ||
+    !detail ||
+    detail.rightsPending ||
+    detail.viewerState === "left_project" ||
+    detail.session.id !== session.id ||
+    detail.session.deviceId !== session.deviceId ||
+    detail.session.projectId !== session.projectId ||
+    session.status === "archived" ||
+    !hostAvailable(session) ||
+    !hostAvailable(detail.session) ||
+    !detail.viewerCan?.includes("work_session.prompt") ||
+    !detail.fileAccess?.sessionFiles ||
+    !detail.fileAccess.promptFileRefs
+  )
+    return;
+  return detail.fileAccess.checkoutGeneration;
+}
+
+export function queuePromptOptions(qc: QueryClient, sessionId: string) {
+  return sessionMutation(qc, sessionId, async (body: PromptIntent, signal) => {
+    if (body.hostFileRefs) {
+      const detail = qc.getQueryData<SessionRead>(wzKeys.session(sessionId));
+      if (
+        !currentCheckoutViewer(qc) ||
+        detail?.session.id !== sessionId ||
+        promptFileCheckout(detail, detail.session) !== body.hostFileRefs.checkoutGeneration
+      )
+        throw new Error("Session unavailable");
+    }
+    return api.post(`/api/v1/work-sessions/${sessionId}/prompts`, { body, schema: WorkPrompt, signal });
   });
+}
+
+export function useQueuePrompt(sessionId: string) {
+  return useMutation(queuePromptOptions(useQueryClient(), sessionId));
 }
 
 export function useUpdatePrompt(sessionId: string) {
-  return useMutation({
-    mutationFn: ({ id, ...body }: UpdatePromptRequest & { id: string }) =>
-      api.patch(`/api/v1/work-sessions/${sessionId}/prompts/${id}`, { body, schema: Ok }),
-  });
+  return useMutation(
+    sessionMutation(
+      useQueryClient(),
+      sessionId,
+      ({ id, ...body }: QueueOperation & UpdatePromptRequest, signal) =>
+        api.patch(`/api/v1/work-sessions/${sessionId}/prompts/${id}`, { body, schema: Ok, signal }),
+    ),
+  );
 }
 
-/**
- * 07.13.1.1.4 (D-01, D-08, ADR-0051): steers a queued prompt into the running turn. 200 = the prompt, `dispatched` with
- * `steeredInto`; 409 = one of the `SteerRefusal` codes with its fixed sentence (the prompt stays queued). The live
- * stream carries the change to every viewer.
- */
+/** Steer a queued row only at the revision that the viewer acted on. */
 export function useSteerPrompt(sessionId: string) {
-  return useMutation({
-    mutationFn: (id: string) =>
-      api.post(`/api/v1/work-sessions/${sessionId}/prompts/${id}/steer`, { body: {}, schema: WorkPrompt }),
-  });
+  return useMutation(
+    sessionMutation(useQueryClient(), sessionId, ({ id, ...body }: QueueOperation, signal) =>
+      api.post(`/api/v1/work-sessions/${sessionId}/prompts/${id}/steer`, {
+        body,
+        schema: WorkPrompt,
+        signal,
+      }),
+    ),
+  );
 }
 
+export function interruptOptions(qc: QueryClient, sessionId: string) {
+  return sessionMutation(qc, sessionId, (body: ActiveTurn, signal) =>
+    api.post(`/api/v1/work-sessions/${sessionId}/interrupt`, { body, schema: Ok, signal }),
+  );
+}
 export function useInterrupt(sessionId: string) {
-  return useMutation({
-    mutationFn: () => api.post(`/api/v1/work-sessions/${sessionId}/interrupt`, { body: {}, schema: Ok }),
-  });
+  return useMutation(interruptOptions(useQueryClient(), sessionId));
 }
 
 /** What the caller may pick in this session (catalog ∩ policy ∩ device ∩ grain), decided by the API (D-08). */
@@ -330,14 +1284,19 @@ export function useRuntimeControls(deviceId: string | null | undefined, runtime:
 /** Change the session's settings; the device applies them before the next turn (D-07, D-14). */
 export function useUpdateSessionSettings(sessionId: string) {
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (body: SessionSettingsPatch) =>
-      api.patch(`/api/v1/work-sessions/${sessionId}/settings`, { body, schema: WorkSession }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: wzKeys.preferences });
-      return qc.invalidateQueries({ queryKey: wzKeys.controls(sessionId) });
-    },
-  });
+  return useMutation(
+    sessionAction(
+      qc,
+      sessionId,
+      "settings",
+      (body: SessionSettingsPatch, signal) =>
+        api.patch(`/api/v1/work-sessions/${sessionId}/settings`, { body, schema: WorkSession, signal }),
+      () => {
+        void qc.invalidateQueries({ queryKey: wzKeys.preferences });
+        return qc.invalidateQueries({ queryKey: wzKeys.controls(sessionId) });
+      },
+    ),
+  );
 }
 
 /**
@@ -346,33 +1305,96 @@ export function useUpdateSessionSettings(sessionId: string) {
  */
 export function useSessionCommand(sessionId: string) {
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (text: string) =>
-      api.post(`/api/v1/work-sessions/${sessionId}/commands`, {
-        body: { text },
-        schema: SessionCommandResult,
-      }),
-    onSuccess: (result) => {
-      if (result.kind !== "settings") return;
-      void qc.invalidateQueries({ queryKey: wzKeys.controls(sessionId) });
-      void qc.invalidateQueries({ queryKey: wzKeys.preferences });
-    },
-  });
+  return useMutation(
+    sessionAction(
+      qc,
+      sessionId,
+      "command",
+      (text: string, signal) =>
+        api.post(`/api/v1/work-sessions/${sessionId}/commands`, {
+          body: { text },
+          schema: SessionCommandResult,
+          signal,
+        }),
+      (result) => {
+        if (result.kind !== "settings") return;
+        void qc.invalidateQueries({ queryKey: wzKeys.controls(sessionId) });
+        void qc.invalidateQueries({ queryKey: wzKeys.preferences });
+      },
+    ),
+  );
+}
+
+export function approvalOptions(qc: QueryClient, sessionId: string) {
+  return sessionMutation(qc, sessionId, ({ id, ...body }: ResolveApprovalRequest & { id: string }, signal) =>
+    api.post(`/api/v1/work-sessions/${sessionId}/approvals/${id}`, { body, schema: WorkApproval, signal }),
+  );
 }
 
 export function useResolveApproval(sessionId: string) {
-  return useMutation({
-    mutationFn: ({ id, ...body }: ResolveApprovalRequest & { id: string }) =>
-      api.post(`/api/v1/work-sessions/${sessionId}/approvals/${id}`, { body, schema: WorkApproval }),
-  });
+  return useMutation(approvalOptions(useQueryClient(), sessionId));
+}
+
+export function archiveSessionOptions(qc: QueryClient, sessionId: string) {
+  const scope = workSessionScope(qc, sessionId);
+  const queryKey = wzKeys.session(sessionId);
+  const sameLogin = () =>
+    scope.login === sessionAccess(qc).login && scope.viewer === currentCheckoutViewer(qc);
+  const watching = () => qc.getQueryCache().find({ queryKey, exact: true })?.isActive();
+
+  return {
+    // Archiving freezes files. Its access event can retire the request before the
+    // response arrives. Keep only this observer through refreshes of the same login.
+    mutationKey: [...queryKey, "archive", scope.login],
+    gcTime: 0,
+    networkMode: "always" as const,
+    retry: false,
+    mutationFn: async (_input: void) => {
+      if (!scope.viewer || !scope.current() || qc.getQueryData<SessionRead>(queryKey)?.rightsPending)
+        throw new Error("Session unavailable");
+      try {
+        await api.post(`/api/v1/work-sessions/${sessionId}/archive`, {
+          body: {},
+          schema: Ok,
+          signal: scope.signal,
+        });
+        if (scope.current()) return "archived" as const;
+      } catch (error) {
+        if (scope.current()) throw error;
+        if (error instanceof ApiRequestError && error.status > 0) throw new Error("Session unavailable");
+      }
+
+      // Never retry the write or trust a stale receipt. Join the replacement
+      // detail read and report only the state the current viewer can confirm.
+      if (
+        scope.signal.reason !== "refresh" ||
+        !sameLogin() ||
+        !watching() ||
+        qc.getQueryData<SessionRead>(queryKey)?.session.id !== sessionId
+      )
+        throw new Error("Session unavailable");
+      // GET enforces read access separately from the optional actions in viewerCan.
+      const reader = workSessionScope(qc, sessionId);
+      const fresh = await refreshedSession(qc, sessionId, reader.current);
+      if (
+        typeof fresh === "string" ||
+        !reader.current() ||
+        !watching() ||
+        fresh.rightsPending ||
+        fresh.session.id !== sessionId ||
+        fresh.session.status !== "archived"
+      )
+        throw new Error("Session unavailable");
+      return "observed" as const;
+    },
+    onSuccess: () => {
+      if (sameLogin()) void qc.invalidateQueries({ queryKey: wzKeys.sessions });
+    },
+  };
 }
 
 export function useArchiveSession(sessionId: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: () => api.post(`/api/v1/work-sessions/${sessionId}/archive`, { body: {}, schema: Ok }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: wzKeys.sessions }),
-  });
+  return useMutation(archiveSessionOptions(useQueryClient(), sessionId));
 }
 
 // ---- owner and title (07.13.1.1: Assign to me on servers, manual rename) ----
@@ -416,15 +1438,22 @@ function upsertListSession(qc: QueryClient, session: WorkSession): void {
  * live view is re-seeded with every event since it loaded) and the list, which shows the new owner at once.
  */
 export function assignSessionOptions(qc: QueryClient, sessionId: string) {
-  return {
-    mutationFn: () =>
-      api.post(`/api/v1/work-sessions/${sessionId}/assign`, { body: {}, schema: AssignWorkSessionResult }),
-    onSuccess: (result: AssignWorkSessionResult) => {
+  return sessionAction<void, AssignWorkSessionResult>(
+    qc,
+    sessionId,
+    "assign",
+    (_, signal) =>
+      api.post(`/api/v1/work-sessions/${sessionId}/assign`, {
+        body: {},
+        schema: AssignWorkSessionResult,
+        signal,
+      }),
+    (result) => {
       upsertListSession(qc, result.session);
       void qc.invalidateQueries({ queryKey: wzKeys.session(sessionId), exact: true });
       void qc.invalidateQueries({ queryKey: wzKeys.sessions });
     },
-  };
+  );
 }
 
 export function useAssignSession(sessionId: string) {
@@ -439,11 +1468,14 @@ export function useAssignSession(sessionId: string) {
  * re-seed the live view from the snapshot it loaded and drop the events received since.
  */
 export function renameSessionOptions(qc: QueryClient, sessionId: string) {
-  return {
-    mutationFn: (title: string) =>
-      api.patch(`/api/v1/work-sessions/${sessionId}`, { body: { title }, schema: WorkSession }),
-    onSuccess: (session: WorkSession) => upsertListSession(qc, session),
-  };
+  return sessionAction(
+    qc,
+    sessionId,
+    "rename",
+    (title: string, signal) =>
+      api.patch(`/api/v1/work-sessions/${sessionId}`, { body: { title }, schema: WorkSession, signal }),
+    (session) => upsertListSession(qc, session),
+  );
 }
 
 export function useRenameSession(sessionId: string) {
@@ -460,15 +1492,18 @@ export function useRenameSession(sessionId: string) {
  * frame) and every open view takes `settledAt` from its `ws:` stream. Settling never stops a turn or archives.
  */
 export function settleSessionOptions(qc: QueryClient, sessionId: string) {
-  return {
-    /** `true` settles, `false` moves the session back to active. */
-    mutationFn: (settled: boolean) =>
+  return sessionAction(
+    qc,
+    sessionId,
+    "settle",
+    (settled: boolean, signal) =>
       api.post(`/api/v1/work-sessions/${sessionId}/${settled ? "settle" : "unsettle"}`, {
         body: {},
         schema: WorkSession,
+        signal,
       }),
-    onSuccess: (session: WorkSession) => upsertListSession(qc, session),
-  };
+    (session) => upsertListSession(qc, session),
+  );
 }
 
 /** `mutate(true)` settles, `mutate(false)` moves the session back to active. */
@@ -477,15 +1512,101 @@ export function useSettleSession(sessionId: string) {
   return useMutation(settleSessionOptions(qc, sessionId));
 }
 
-export function useDiff(sessionId: string, enabled: boolean) {
-  return useQuery({
-    queryKey: wzKeys.diff(sessionId),
-    queryFn: ({ signal }) =>
-      api.get(`/api/v1/work-sessions/${sessionId}/diff`, { schema: WorkSessionDiff, signal }),
-    enabled,
+/** The session prefix supports revocation. The suffix isolates the organization, user and particular sign-in. */
+export function diffOptions(
+  qc: QueryClient,
+  sessionId: string,
+  enabled: boolean,
+  viewer = currentDeviceKey(qc),
+) {
+  const queryKey = [
+    ...wzKeys.diff(sessionId),
+    ...(viewer?.slice(wzKeys.devices.length) ?? ["unavailable"]),
+  ] as const;
+  return {
+    queryKey,
+    enabled: enabled && viewer !== null,
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      // A failed refetch normally retains the previous result. A patch cannot survive a new authorization attempt.
+      const query = qc.getQueryCache().find({ queryKey, exact: true });
+      if (query?.state.data !== undefined)
+        query.setState({ data: undefined, dataUpdatedAt: 0, status: "pending", error: null });
+      const scope = workSessionScope(qc, sessionId);
+      const current = () => !signal.aborted && scope.current() && sameDeviceViewer(qc, viewer);
+      if (!current()) throw new Error("Changes unavailable");
+      const diff = await api.get(`/api/v1/work-sessions/${sessionId}/diff`, {
+        schema: WorkSessionDiff,
+        signal,
+      });
+      if (!current()) throw new Error("Changes unavailable");
+      return diff;
+    },
+    gcTime: 0,
+    staleTime: 0,
     retry: false,
-    staleTime: 30_000,
-  });
+  };
+}
+
+/** A membership or policy event can leave the conversation readable. Cancel
+ * the previous read synchronously, preserve the editor and get fresh rights
+ * before a mounted panel can receive private output. A refused patch affects only its own grain. */
+function clearGitDecisions(qc: QueryClient, mode: "clear" | "refresh" | "removed", id?: string) {
+  resetDiffViews(qc, id, mode === "removed" ? "removed" : "clear");
+  for (const query of qc.getQueryCache().findAll({ queryKey: id ? wzKeys.session(id) : ["wz", "session"] })) {
+    const key = query.queryKey;
+    if (key.length !== 3 || typeof key[2] !== "string") continue;
+    const current = qc.getQueryData<SessionRead>(key);
+    if (!current?.session || current.session.status === "provisioning" || current.session.checkoutConflict)
+      continue;
+    const match = { queryKey: key, exact: true };
+    // An earlier access change may already have cleared every action. When a
+    // late diff refusal cancels its replacement read, finish checking the other
+    // rights. An offline session has no in-flight read to resume.
+    const interrupted = current.rightsPending && query.state.fetchStatus === "fetching";
+    void qc.cancelQueries(match);
+    const retain = (permission: string) =>
+      permission !== "work_session.diff_view" &&
+      (id !== undefined || permission !== "work_session.terminal_view");
+    qc.setQueryData<SessionRead>(key, {
+      ...current,
+      checkingChanges: mode === "refresh" ? true : undefined,
+      viewerCan: current.viewerCan?.filter(retain),
+      session: {
+        ...withoutSessionDiff(current.session),
+        viewerCan: current.session.viewerCan?.filter(retain),
+      },
+    });
+    if (mode === "refresh") refreshAfterReplay(qc, match);
+    else if (interrupted) scheduleViewerRead(qc, query);
+  }
+}
+
+/** Drop both live and dormant patches immediately. Cancel before requesting any replacement. */
+export function resetDiffViews(
+  qc: QueryClient,
+  sessionId?: string,
+  action: "clear" | "refresh" | "removed" = "clear",
+) {
+  const queryKey = sessionId ? wzKeys.diff(sessionId) : ["wz", "diff"];
+  for (const query of qc.getQueryCache().findAll({ queryKey })) {
+    pendingViewerReads.get(qc)?.delete(query);
+    query.reset();
+    if (!query.getObserversCount()) {
+      qc.removeQueries({ queryKey: query.queryKey, exact: true });
+    } else if (action === "removed") {
+      // Hide even an automatic summary while the stream's revocation is in flight.
+      query.setState({
+        status: "error",
+        error: new ApiRequestError(404, "not_found", "Changes unavailable"),
+      });
+    } else if (action === "refresh") scheduleViewerRead(qc, query);
+  }
+}
+
+export function useDiff(sessionId: string, enabled: boolean) {
+  const qc = useQueryClient();
+  const viewer = deviceKey(signedInMe(useMe({ enabled: false })));
+  return useQuery(diffOptions(qc, sessionId, enabled, viewer));
 }
 
 /**
@@ -509,7 +1630,7 @@ export function applySessionFrame(
   if (frame.type !== EventTypes.workSessionUpdated) return old;
   const parsed = WorkSession.safeParse(frame.data);
   if (!parsed.success) return old;
-  const next = parsed.data;
+  const next = withoutCheckout(parsed.data);
   const current = old.sessions.find((s) => s.id === next.id);
   if (current && current.updatedAt > next.updatedAt) return old;
   const others = old.sessions.filter((s) => s.id !== next.id);
@@ -529,7 +1650,7 @@ export function applySessionFrame(
  * when the project is named); `attention` on its own. Every other field always comes from `next`. Pure.
  */
 export function mergeSessionSnapshot(prev: WorkSession, next: WorkSession): WorkSession {
-  const out: WorkSession = { ...next };
+  const out: WorkSession = { ...withoutSessionDiff(withoutCheckout(next)) };
   if (!("teamProject" in next) && !("teamProjectHidden" in next)) {
     if ("teamProject" in prev) out.teamProject = prev.teamProject;
     if ("teamProjectHidden" in prev) out.teamProjectHidden = prev.teamProjectHidden;
@@ -537,6 +1658,7 @@ export function mergeSessionSnapshot(prev: WorkSession, next: WorkSession): Work
   if (!("attention" in next) && "attention" in prev) out.attention = prev.attention;
   if (!("canRename" in next) && "canRename" in prev) out.canRename = prev.canRename;
   if (!("canArchive" in next) && "canArchive" in prev) out.canArchive = prev.canArchive;
+  if (!("viewerCan" in next) && prev.viewerCan) out.viewerCan = prev.viewerCan;
   return out;
 }
 
@@ -561,40 +1683,266 @@ export function sessionListStale(frame: { type: string; data: unknown }, userId:
   return data?.userId === userId;
 }
 
+const pendingNotices = new WeakMap<QueryClient, Set<{ id: string; denialId: string }>>();
+
+/** Closed views have no session subscription, but their detail otherwise stays fresh indefinitely. */
+function discardClosedViews(qc: QueryClient, id?: string) {
+  qc.removeQueries({
+    queryKey: ["wz"],
+    predicate: (query) => {
+      const [, kind, session] = query.queryKey;
+      return (
+        query.getObserversCount() === 0 &&
+        (!id || session === id) &&
+        (kind === "session" || kind === "diff" || (kind === "controls" && session !== "runtime"))
+      );
+    },
+  });
+}
+
+function sessionDependents(id: string) {
+  return [wzKeys.controls(id), ["wz", "visibility", id], ["work-memory", "session", id]];
+}
+
+/** Drop dependent state before any replacement read. A late response cannot restore old actions. */
+export function resetSessionRights(
+  qc: QueryClient,
+  id: string,
+  mode: "refresh" | "removed",
+  read: "normal" | "offline" | "refused" | "failed" = "normal",
+) {
+  retireScope(sessionAccess(qc), id, read === "refused" ? "viewer" : mode);
+  clearHistory(qc, id);
+  clearSessionMutations(qc, id);
+  if (mode === "removed") takeFirstPromptDraft(id);
+  const notices = pendingNotices.get(qc);
+  if (notices) for (const item of notices) if (item.id === id) notices.delete(item);
+  resetDiffViews(qc, id, mode === "removed" ? "removed" : "clear");
+  clearSessionListRow(qc, id, read === "offline" || read === "failed" ? "offline" : mode);
+  for (const queryKey of [wzKeys.session(id), ...sessionDependents(id)]) {
+    for (const query of qc.getQueryCache().findAll({ queryKey })) {
+      pendingViewerReads.get(qc)?.delete(query);
+      const key = query.queryKey;
+      const isDetail = key[0] === "wz" && key[1] === "session" && key.length === 3;
+      if (isDetail && read === "refused") {
+        // Let the rejecting fetch report its actual error. Resetting here
+        // would cancel that promise and replace the refusal with cancellation.
+        query.setState({ data: undefined, dataUpdatedAt: 0 });
+        continue;
+      }
+      if (mode === "refresh" && query.isActive() && isDetail) {
+        const cached = qc.getQueryData<SessionRead>(key);
+        if (cached?.session?.id === id) {
+          // Read access survived. Keep the editor and its unsent draft mounted but revoke every
+          // dependent decision before the next frame or the next user input can apply.
+          if (read !== "failed") void qc.cancelQueries({ queryKey: key, exact: true });
+          const {
+            assign: _assign,
+            checkoutReader: _offer,
+            workspaceMcpStatus: _tools,
+            following: _following,
+            origin: _origin,
+            sessionUsage: _usage,
+            fileAccess: _fileAccess,
+            ...rest
+          } = cached;
+          const pending: SessionRead = {
+            ...rest,
+            rightsPending: true,
+            checkingChanges: read === "normal" ? true : undefined,
+            earlierPrefixes: undefined,
+            assistantPrefixes: undefined,
+            events: cached.events?.filter(({ event }) => event.type !== "assistant.checkpoint") ?? [],
+            promptActions: undefined,
+            prompts: (cached.prompts ?? []).map(
+              ({ attemptId: _attempt, hostFileRefs: _refs, ...prompt }) => ({
+                ...prompt,
+                attachments: [],
+              }),
+            ),
+            viewerCan: [],
+            approvals: [],
+            session: withoutSessionRights(cached.session),
+          };
+          // Preserve the failure and its retry action until a new read succeeds.
+          if (read === "failed") query.setState({ data: pending });
+          else qc.setQueryData<SessionRead>(key, pending);
+          if (read === "normal") scheduleViewerRead(qc, query);
+          continue;
+        }
+      }
+      query.reset();
+      if (!query.getObserversCount()) qc.removeQueries({ queryKey: query.queryKey, exact: true });
+      else if (mode === "refresh" && read === "normal") scheduleViewerRead(qc, query);
+      else if (mode === "removed" && isDetail) {
+        // The user topic can report removal while the first detail is still on the wire.
+        // There is no session subscription yet to provide a revocation or a safe title.
+        query.setState({
+          status: "error",
+          error: new ApiRequestError(404, "not_found", "Session not found"),
+        });
+      }
+    }
+  }
+}
+
+/** Private frames carry no replacement grants. Scope both the frame and any deferred notice to this login. */
+export async function onWorkRightsFrame(
+  qc: QueryClient,
+  viewer: string | null,
+  frame: TopicFrame,
+  announce: (text: string) => void,
+) {
+  const me = qc.getQueryData<MeResponse>(queryKeys.me);
+  if (!viewer || viewer !== currentCheckoutViewer(qc) || !me || frame.topic !== topic("user", me.user.id))
+    return;
+  if (frame.type === EventTypes.workSessionUpdated) {
+    const session = WorkSession.safeParse(frame.data);
+    if (session.success) {
+      clearHistory(qc, session.data.id);
+      discardClosedViews(qc, session.data.id);
+      resetCheckoutViews(qc, session.data.id, "refresh", session.data);
+    }
+    return;
+  }
+  if (frame.type === EventTypes.workSessionRemoved) {
+    const removed = WorkSessionRemovedEvent.safeParse(frame.data);
+    if (removed.success) resetSessionRights(qc, removed.data.id, "removed");
+    return;
+  }
+  if (frame.op !== "eph") return;
+  if (frame.type === EventTypes.workSessionAccessChanged) {
+    const event = WorkSessionAccessChanged.safeParse(frame.data);
+    if (event.success) resetSessionRights(qc, event.data.sessionId, "refresh");
+    return;
+  }
+  if (frame.type !== EventTypes.permissionDenied) return;
+  const event = WorkPermissionDenied.safeParse(frame.data);
+  if (!event.success) return;
+  const { sessionId: id, denialId } = event.data;
+  const notices = pendingNotices.get(qc);
+  if (notices && [...notices].some((n) => n.id === id && n.denialId === denialId)) return;
+  // A refused automatic diff read must never schedule itself again.
+  if (event.data.action === "work_session.diff_view") {
+    clearGitDecisions(qc, "removed", id);
+    clearSessionListRow(qc, id, "diff");
+  } else resetSessionRights(qc, id, "refresh");
+  const pending = pendingNotices.get(qc) ?? new Set();
+  pendingNotices.set(qc, pending);
+  const item = { id, denialId };
+  pending.add(item);
+  const scope = workSessionScope(qc, id);
+  const show = await needsWorkNotice(event.data);
+  if (pending.delete(item) && show && scope.current()) announce(WORK_DENIED);
+}
+
+function resetOpenSessions(qc: QueryClient, read: "normal" | "offline") {
+  clearHistory(qc);
+  discardClosedViews(qc);
+  resetDiffViews(qc);
+  for (const query of qc.getQueryCache().findAll({ queryKey: ["wz", "session"] })) {
+    const id = query.queryKey[2];
+    if (typeof id === "string" && query.queryKey.length === 3) resetSessionRights(qc, id, "refresh", read);
+  }
+}
+
+const firstWorkOrgDelivery = oncePerClient();
+
+export function onWorkZoneOrgFrame(qc: QueryClient, userId: string | null, frame: TopicFrame) {
+  const changed = sessionListStale(frame, userId);
+  if ((!changed && frame.type !== EventTypes.projectUpdated) || !firstWorkOrgDelivery(qc, frame)) return;
+  if (
+    frame.type === EventTypes.projectUpdated ||
+    frame.type === EventTypes.workProjectUpdated ||
+    frame.type === EventTypes.deviceUpdated
+  ) {
+    refreshAfterReplay(qc, { queryKey: wzKeys.projects });
+  }
+  if (frame.type === EventTypes.deviceUpdated) {
+    refreshAfterReplay(qc, { queryKey: ["wz", "device-runtime-updates"] });
+  }
+  if (changed) {
+    clearHistory(qc);
+    discardClosedViews(qc);
+    resetCheckoutViews(qc, undefined, "refresh");
+    clearGitDecisions(qc, "refresh");
+    resetDeviceViews(qc);
+    // An audience change can remove sessions. Drop the old list before waiting
+    // for a replacement and ignore patches until the authoritative read returns.
+    qc.getQueryCache().find({ queryKey: wzKeys.sessions, exact: true })?.reset();
+    refreshAfterReplay(qc, { queryKey: wzKeys.sessions, exact: true });
+  } else if (frame.type === EventTypes.projectUpdated) {
+    refreshAfterReplay(qc, { queryKey: wzKeys.devices });
+  }
+}
+
+export function workSessionConnectionLost(status: ConnectionStatus) {
+  return status === "reconnecting" || status === "closed";
+}
+
+export function syncWorkSessionConnection(qc: QueryClient, status: ConnectionStatus, wasDown: boolean) {
+  if (workSessionConnectionLost(status)) {
+    resetOpenSessions(qc, "offline");
+    qc.getQueryCache().find({ queryKey: wzKeys.sessions, exact: true })?.reset();
+    resetDeviceViews(qc);
+    return true;
+  }
+  if (status === "open" && wasDown) {
+    resetOpenSessions(qc, "normal");
+    resetDeviceViews(qc);
+    void qc.invalidateQueries({ queryKey: wzKeys.sessions });
+    return false;
+  }
+  return wasDown;
+}
+
 /**
  * Keep device, project and session lists live. The org stream carries ids only (devices, projects, units, rules,
  * team projects), so it only says when to refetch; the sessions themselves arrive on the member's own `user:` topic
  * (D-08). Ephemeral frames are not replayed, so a reconnect refetches the list.
  */
 export function useWorkZoneOrgSync() {
-  const me = useMe({ enabled: false });
+  const me = signedInMe(useMe({ enabled: false }));
   const qc = useQueryClient();
-  const orgId = me.data?.organization.id ?? null;
-  const userId = me.data?.user.id ?? null;
-  useTopic(orgId ? topic("org", orgId) : null, (frame) => {
-    if (frame.type === EventTypes.projectUpdated || frame.type === EventTypes.workProjectUpdated) {
-      void qc.invalidateQueries({ queryKey: wzKeys.projects });
-      void qc.invalidateQueries({ queryKey: wzKeys.devices });
-    }
-    if (frame.type === EventTypes.deviceUpdated) {
-      void qc.invalidateQueries({ queryKey: wzKeys.devices });
-      void qc.invalidateQueries({ queryKey: wzKeys.projects });
-      // 07.11: an open runtime-update history follows the device's runs (only active queries refetch).
-      void qc.invalidateQueries({ queryKey: ["wz", "device-runtime-updates"] });
-    }
-    if (sessionListStale(frame, userId)) void qc.invalidateQueries({ queryKey: wzKeys.sessions });
-  });
-  useTopic(userId ? topic("user", userId) : null, (frame) => {
-    if (frame.type !== EventTypes.workSessionUpdated && frame.type !== EventTypes.workSessionRemoved) return;
-    qc.setQueryData<WorkSessionList>(wzKeys.sessions, (old) => applySessionFrame(old, frame));
-  });
+  const viewer = checkoutViewer(me);
+  useEffect(() => {
+    sessionAccess(qc);
+  }, [qc]);
+  const orgId = me?.organization?.id ?? null;
+  const userId = me?.user?.id ?? null;
+  const refresh = () => {
+    if (!viewer || viewer !== currentCheckoutViewer(qc)) return;
+    resetOpenSessions(qc, "normal");
+    resetDeviceViews(qc);
+    void qc.invalidateQueries({ queryKey: wzKeys.sessions });
+    void qc.invalidateQueries({ queryKey: wzKeys.projects });
+  };
+  useTopic(
+    orgId ? topic("org", orgId) : null,
+    (frame) => {
+      if (viewer && viewer === currentCheckoutViewer(qc)) onWorkZoneOrgFrame(qc, userId, frame);
+    },
+    undefined,
+    refresh,
+    { onRevoked: refresh },
+  );
+  useTopic(
+    userId ? topic("user", userId) : null,
+    (frame) => {
+      if (!viewer || viewer !== currentCheckoutViewer(qc)) return;
+      void onWorkRightsFrame(qc, viewer, frame, (text) => toast.error(text));
+      if (frame.type !== EventTypes.workSessionUpdated && frame.type !== EventTypes.workSessionRemoved)
+        return;
+      resetDeviceViews(qc, "sessions");
+      qc.setQueryData<WorkSessionList>(wzKeys.sessions, (old) => applySessionFrame(old, frame));
+    },
+    undefined,
+    refresh,
+    { onRevoked: refresh },
+  );
   const status = useRealtimeStatus();
   const wasDown = useRef(false);
   useEffect(() => {
-    if (status === "reconnecting") wasDown.current = true;
-    if (status === "open" && wasDown.current) {
-      wasDown.current = false;
-      void qc.invalidateQueries({ queryKey: wzKeys.sessions });
-    }
+    wasDown.current = syncWorkSessionConnection(qc, status, wasDown.current);
   }, [status, qc]);
 }

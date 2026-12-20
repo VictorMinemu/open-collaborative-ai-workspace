@@ -1,13 +1,18 @@
 import { z } from "zod";
 import { AgentScope, AgentStatus, ModelProviderKind } from "./agent";
 import { TurnConsult } from "./agent-chains";
+import { BACKGROUND_TOOLS, TurnMission } from "./background-tasks";
+import { CONTEXT_REFS_MAX } from "./bot-chat";
 import { BOT_TASK_LIMITS, TurnTask } from "./bot-tasks";
 import { TurnWorkZone } from "./bot-work-zone";
 import { Id, IsoDateTime } from "./common";
 import { MemberAccountResourceKind } from "./connectors";
-import { MEMORY_LIMITS, MemoryPath, MemoryScopeKind } from "./memory";
+import { FolderRights, localFolderCall } from "./local-folders";
+import { MEMORY_LIMITS, MemoryPath, MemoryReferences, MemoryScopeKind } from "./memory";
+import { MINI_APP_TOOL_NAMES, type MiniAppToolName } from "./mini-app-tools";
 import { Permission } from "./permissions";
 import { SANDBOX_LIMITS } from "./sandbox";
+import { DELEGATE_TOOL } from "./tool-approvals";
 
 /**
  * Bot capabilities (Phase 3.1, D-06 … D-08; BOT-04, BOT-05, BOT-10). Defined ONCE here; the API computes
@@ -173,6 +178,7 @@ export type BotPolicy = z.infer<typeof BotPolicy>;
  */
 export const BotPolicyView = BotPolicy.extend({
   availableSearchProviders: z.array(SearchProvider),
+  miniAppsAvailable: z.boolean().optional(),
 });
 export type BotPolicyView = z.infer<typeof BotPolicyView>;
 
@@ -315,6 +321,14 @@ export const BotCapabilityView = z.object({
    * after the platform tools), so the sheet can say so instead of the bot failing silently. Absent on older payloads.
    */
   toolsOverLimit: z.number().int().nonnegative().optional(),
+  /** A snapshot of the viewer's eligible platform actions. No editable grant or app data. */
+  miniApps: z
+    .strictObject({
+      available: z.boolean(),
+      tools: z.array(z.enum(MINI_APP_TOOL_NAMES)).max(MINI_APP_TOOL_NAMES.length),
+      approval: z.enum(["always", "when_tainted"]).nullable(),
+    })
+    .optional(),
 });
 export type BotCapabilityView = z.infer<typeof BotCapabilityView>;
 
@@ -449,6 +463,8 @@ export type TurnWithheld = z.infer<typeof TurnWithheld>;
  * `content` is cut to `MEMORY_LIMITS.turnFileBytes` UTF-8 bytes, with `truncated` set.
  */
 export const TurnMemoryFile = z.object({
+  references: MemoryReferences.optional(),
+  overflow: z.boolean().optional(),
   scopeKind: MemoryScopeKind,
   scopeId: Id,
   path: MemoryPath,
@@ -676,7 +692,16 @@ export const TurnImportReview = z.strictObject({
 });
 export type TurnImportReview = z.infer<typeof TurnImportReview>;
 
+export const TurnConnectorNote = z.strictObject({
+  serverId: Id,
+  serverName: z.string().min(1).max(200),
+  text: z.string().min(1).max(2048),
+});
+export type TurnConnectorNote = z.infer<typeof TurnConnectorNote>;
 export const TurnContext = z.object({
+  delegationVersion: z.number().int().positive().optional(),
+  privateBotChat: z.boolean().optional(),
+  connectorNotes: z.array(TurnConnectorNote).max(8).optional(),
   tools: z.array(z.string()).max(TURN_TOOLS_MAX + TURN_CONNECTOR_TOOLS_MAX),
   toolFlags: z.record(z.string(), TurnToolFlags),
   memory: z.array(MemoryItem).max(50),
@@ -723,12 +748,15 @@ export const TurnContext = z.object({
    * the file limit. Absent on older payloads and for every bot without a profile (BWZ-06).
    */
   workZone: TurnWorkZone.optional(),
+  /** The union of the currently usable rights, without folder or device identifiers. */
+  localFolder: z.strictObject({ rights: FolderRights }).optional(),
   /**
    * Phase 07.17.1.1.2 (D-02, PD-07, PD-16): present on every turn of the bot in a thread with its active task (its own
    * turns of the task, and any other turn there, which may only read it): goal, notes, budget, times, the wait and the
    * background commands that ended. Absent on older payloads, without an active task and in AI chats (D-10).
    */
   task: TurnTask.optional(),
+  mission: TurnMission.optional(),
   /** 07.26 (D-03): present only on the owner's interview turns while the onboarding row is `running`. */
   onboarding: TurnOnboardingBlock.optional(),
   /**
@@ -788,6 +816,9 @@ export const BUILTIN_TOOLS = {
    * on; `ocw_start_work_zone` proposes a session (project, device, prompt, runtime; never a mode) as a card the human
    * starts. Offered only when the turn's human holds `work_session.create`; never approvable (their own flow).
    */
+  workProjectTargets: "ocw_work_project_targets",
+  workProjectCreate: "ocw_work_project_create",
+  workProjectUpdate: "ocw_work_project_update",
   workZoneProjects: "ocw_work_zone_projects",
   startWorkZone: "ocw_start_work_zone",
   /**
@@ -867,6 +898,7 @@ export const BUILTIN_TOOLS = {
    * the work. Turn-scoped (never in `GET /cell`), self-validated in the cell, never approvable (not in
    * `APPROVABLE_BUILTINS`). Team bots keep `ocw_conversation_open`.
    */
+  delegateBot: DELEGATE_TOOL,
   chatOpen: "ocw_chat_open",
   /**
    * 07.24 (D-10, D-11, D-31): ask the turn's human one question with 2–6 options through `POST /questions`, which
@@ -877,6 +909,7 @@ export const BUILTIN_TOOLS = {
    * Turn-scoped (never in `GET /cell`), self-validated in the cell, never approvable (not in `APPROVABLE_BUILTINS`).
    */
   ask: "ocw_ask",
+  react: "ocw_react",
   /**
    * 07.24 (D-05, D-31): a personal bot tells its owner something that needs no reply, as an `agent` notice, through
    * `POST /notices`, which decides (personal bots, owner turns only, 20 a day per bot), applies the owner's mute and
@@ -890,6 +923,8 @@ export const BUILTIN_TOOLS = {
    * turn. Turn-scoped, self-validated in the cell, never approvable.
    */
   fileSend: "ocw_file_send",
+  /** Every operation is decided in the Agent Channel against an explicit desktop grant. */
+  localFolder: "ocw_local_folder",
   /**
    * 07.26 D-06: a personal agent proposes its owner's profile (seven fixed sections, at most 4 KiB) as a platform
    * `profile` card through `POST /profile/propose`, decided by the API (personal agents, owner turns only, the
@@ -907,6 +942,10 @@ export const BUILTIN_TOOLS = {
    * asker saves or discards (`skill.save`). Turn-scoped, never approvable.
    */
   skillDraft: "ocw_skill_draft",
+  appDraft: MINI_APP_TOOL_NAMES[0],
+  appQuery: MINI_APP_TOOL_NAMES[1],
+  appChange: MINI_APP_TOOL_NAMES[2],
+  contextRead: "ocw_context_read",
   /**
    * 07.26 D-25, D-26: searches the organization catalog, the curated OCW directory and the official MCP registry for
    * the asker, and may post a platform `connector_offer` card (or the Connect / Set up card). The model sees only
@@ -935,6 +974,13 @@ export const BUILTIN_TOOLS = {
   taskStart: "ocw_task_start",
   taskContinue: "ocw_task_continue",
   taskFinish: "ocw_task_finish",
+  missionPropose: BACKGROUND_TOOLS[0],
+  missionProgress: BACKGROUND_TOOLS[1],
+  subagentLaunch: BACKGROUND_TOOLS[2],
+  subagentList: BACKGROUND_TOOLS[3],
+  subagentSend: BACKGROUND_TOOLS[4],
+  subagentStop: BACKGROUND_TOOLS[5],
+  subagentResult: BACKGROUND_TOOLS[6],
   /**
    * 07.19 (D-30, D-36, ADR-0054): the HR agent's tools, offered by `turnPolicy` only when the turn's agent is the
    * organization's HR agent (`hr_settings.agent_id`). Each `POST /agent-channel/v1/hr/<verb>` re-decides the turn, the
@@ -1121,6 +1167,7 @@ export const CONVERSATION_OPEN_FLAGS: TurnToolFlags = { untrustedOutput: false, 
  * 07.23 (D-03): opening a chat posts a message the owner reads, so it is side-effecting; the answer is the platform's
  * own chat id, never outside content.
  */
+export const DELEGATE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 export const CHAT_OPEN_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 
 /** 07.23 (D-03, D-12): what the model is told about `ocw_chat_open` (the plugin registers the tool with it). */
@@ -1170,6 +1217,13 @@ export const PROFILE_PROPOSE_FLAGS: TurnToolFlags = { untrustedOutput: false, si
 export const SKILL_READ_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: false };
 /** 07.27 (D-11): drafting posts the `skill_draft` card the asker decides; the answer is the platform's own ids. */
 export const SKILL_DRAFT_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+
+/** Only the dedicated Agent Channel routes can authorize these operations. */
+export const MINI_APP_TOOL_FLAGS: Readonly<Record<MiniAppToolName, TurnToolFlags>> = {
+  [BUILTIN_TOOLS.appDraft]: { untrustedOutput: false, sideEffecting: true },
+  [BUILTIN_TOOLS.appQuery]: { untrustedOutput: true, sideEffecting: false },
+  [BUILTIN_TOOLS.appChange]: { untrustedOutput: false, sideEffecting: true },
+};
 /**
  * 07.26 (D-25, D-26): a find may post a connector card, so it is side-effecting; the answer carries only trusted or
  * pattern-checked fields, never a registry publisher's free text.
@@ -1208,6 +1262,16 @@ export const REMINDER_TOOL_DESCRIPTIONS = {
  */
 export const ATTACHMENT_READ_FLAGS: TurnToolFlags = { untrustedOutput: true, sideEffecting: false };
 
+export const WORK_PROJECT_TOOL_NAMES = [
+  BUILTIN_TOOLS.workProjectTargets,
+  BUILTIN_TOOLS.workProjectCreate,
+  BUILTIN_TOOLS.workProjectUpdate,
+] as const;
+export const WORK_PROJECT_TOOL_FLAGS: Record<(typeof WORK_PROJECT_TOOL_NAMES)[number], TurnToolFlags> = {
+  [BUILTIN_TOOLS.workProjectTargets]: { untrustedOutput: false, sideEffecting: false },
+  [BUILTIN_TOOLS.workProjectCreate]: { untrustedOutput: false, sideEffecting: true },
+  [BUILTIN_TOOLS.workProjectUpdate]: { untrustedOutput: false, sideEffecting: true },
+};
 export const MAX_TOOL_CALLS_PER_TURN = 8;
 export const MAX_WEB_CALLS_PER_TURN = 5;
 
@@ -1246,16 +1310,24 @@ export type BrowserToolName = (typeof BROWSER_TOOL_NAMES)[number];
  * limit.
  */
 export const TURN_PLATFORM_RESERVE =
+  MINI_APP_TOOL_NAMES.length +
+  WORK_PROJECT_TOOL_NAMES.length +
   SANDBOX_TOOL_NAMES.length +
   BROWSER_TOOL_NAMES.length +
   WORK_SESSION_TOOL_NAMES.length +
   TASK_TOOL_NAMES.length +
+  // Keep the full platform registry reserved across ordinary and private lanes.
+  BACKGROUND_TOOLS.length +
   3 +
   // 07.24 D-19, D-31: question, notice and reminder tools.
   ASK_NOTICE_REMINDER_TOOL_NAMES.length +
+  1 + // 07.31 B6: ocw_react
   1 + // 07.25 D-46: ocw_file_send
+  1 + // ADR-0072: ocw_local_folder
   SEARCH_TOOL_RESERVE +
   RESEARCH_TOOL_RESERVE +
+  1 + // 07.38: ocw_delegate_bot, a proposal only
+  1 + // 07.33 D-22: ocw_context_read
   BOOTSTRAP_TOOL_NAMES.length; // 07.26 D-36 + 07.27 D-11: profile propose, skill read, connector find, skill draft
 
 /** The most turn tools once the bot's MCP and plugin tools are added: the rest of `TURN_TOOLS_MAX` is reserved. */
@@ -1447,4 +1519,21 @@ export function isDangerousToolName(name: string, host: ToolHost = "cell"): bool
   if (!confined && has(FS_WORDS) && has(FS_MUTATIONS)) return true;
   if (has(CONFIG_WORDS) && has(CONFIG_MUTATIONS)) return true;
   return false;
+}
+
+export const CONTEXT_READ_TOOL_NAME = BUILTIN_TOOLS.contextRead;
+export const CONTEXT_READ_FLAGS: TurnToolFlags = { untrustedOutput: true, sideEffecting: false };
+export function offersContextRead(mention: { aboutContext?: readonly unknown[] | undefined }) {
+  const count = mention.aboutContext?.length ?? 0;
+  return count > 0 && count <= CONTEXT_REFS_MAX;
+}
+
+// The generic gate has no parsed parameters. Only the scoped route may relax
+// the side-effect flag, and only after accepting one complete read operation.
+export const LOCAL_FOLDER_FLAGS: TurnToolFlags = { sideEffecting: true, untrustedOutput: true };
+export function localFolderFlags(raw: unknown): TurnToolFlags {
+  const parsed = localFolderCall.safeParse(raw);
+  return parsed.success && parsed.data.op !== "write"
+    ? { sideEffecting: false, untrustedOutput: true }
+    : LOCAL_FOLDER_FLAGS;
 }

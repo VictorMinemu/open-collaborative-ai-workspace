@@ -509,6 +509,6 @@ describe("register-full wires the HR family next to the task tools", () => {
       () => null,
     );
     for (const name of HR_TOOL_NAMES) expect(names).toContain(name);
-    expect(names.indexOf("ocw_hr_me")).toBe(names.indexOf("ocw_task_finish") + 1);
+    expect(names.indexOf("ocw_hr_me")).toBe(names.indexOf("ocw_subagent_result") + 1);
   });
 });

@@ -1,11 +1,34 @@
-import { createHash, randomUUID } from "node:crypto";
-import { WS_AUTH_PROTOCOL_PREFIX, WS_PROTOCOL } from "@ocw/contracts";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import {
+  EventTypes,
+  WORK_SESSION_GRAINS as G,
+  WorkPrompt,
+  WS_AUTH_PROTOCOL_PREFIX,
+  WS_PROTOCOL,
+} from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack, WEB_ORIGIN } from "./testing";
-import { eventually, FakeDevice, sleep } from "./testing-device";
-import { createTeamProject, linkRepo } from "./testing-workzone";
+import { type ConvSubscription, subscribeTopic } from "./testing-ai";
+import { eventually, FakeDevice, registerTestDevice, sleep } from "./testing-device";
+import { pairSignedDevice } from "./testing-device-grant";
+import { moveToNewOrganization } from "./testing-dictation";
+import {
+  coreEffects,
+  deviceBarrier,
+  grantSessionActions,
+  sessionView,
+  submitPrompt,
+  workSessionCore,
+} from "./testing-work-session-core";
+import {
+  createTeamProject,
+  grantWorkHost,
+  invite as inviteWithId,
+  linkRepo,
+  pairDevice,
+} from "./testing-workzone";
 
 /**
  * Work Zone integration: pairing, Device Link auth, command queue (ack + at-least-once redelivery), event
@@ -22,6 +45,7 @@ let alex: TestClient;
 let dana: TestClient;
 let stan: TestClient;
 let deviceToken: string;
+let consumedBootstrap: string;
 let projectId: string;
 let device: FakeDevice;
 const projectLocalId = "lp_demo";
@@ -119,13 +143,23 @@ afterAll(async () => {
   delete process.env.OCW_DEVICE_OFFLINE_GRACE_MS;
 });
 
-async function newSession(body: Record<string, unknown> = {}, as: TestClient = admin) {
-  const res = await as.request("POST", "/api/v1/work-sessions", { projectId, ...body });
+async function newSession(body: Record<string, unknown> = {}, as: TestClient = admin, checkout = false) {
+  const res = await as.request("POST", "/api/v1/work-sessions", {
+    operationId: randomUUID(),
+    projectId,
+    ...body,
+  });
   expect(res.status, JSON.stringify(res.body)).toBe(200);
   const id = res.body!.id as string;
   const start = await device.command("session.start", id);
   device.ack(start.id);
-  device.event(id, { type: "session.started", runtime: "claude-code", runtimeSessionId: `rt-${id}` });
+  if (checkout) expect(start.payload.checkout).toBe(1);
+  device.event(id, {
+    type: "session.started",
+    runtime: "claude-code",
+    runtimeSessionId: `rt-${id}`,
+    ...(checkout ? { startCommandId: start.id, checkout: { kind: "commit", baseSha: "a".repeat(40) } } : {}),
+  });
   device.event(id, { type: "session.state", status: "idle" });
   await eventually(async () => (await status(id)) === "idle");
   return { id, start };
@@ -148,7 +182,10 @@ async function detail(id: string, as: TestClient = admin) {
 
 /** Ask the fake device to request approvals for `tools` inside a running prompt. */
 async function requestApprovals(sessionId: string, tools: string[]) {
-  await admin.request("POST", `/api/v1/work-sessions/${sessionId}/prompts`, { body: "needs tools" });
+  await admin.request("POST", `/api/v1/work-sessions/${sessionId}/prompts`, {
+    operationId: randomUUID(),
+    body: "needs tools",
+  });
   const cmd = await device.command("prompt", sessionId);
   device.ack(cmd.id);
   device.event(sessionId, { type: "prompt.started", promptId: cmd.payload.promptId });
@@ -197,7 +234,7 @@ async function finishPrompt(sessionId: string, cmd: { id: string; payload: Recor
 }
 
 describe("device pairing", () => {
-  it("enrolls with a one-time 10-minute code and stores only the token hash", async () => {
+  it("binds a signed device from a one-time 10-minute code without storing a token", async () => {
     const res = await admin.request("POST", "/api/v1/devices/enrollments");
     expect(res.status).toBe(200);
     const code = res.body!.code as string;
@@ -207,32 +244,31 @@ describe("device pairing", () => {
     expect(expiresIn).toBeLessThanOrEqual(10 * 60_000);
 
     const anon = new TestClient(stack.baseUrl);
-    const bad = await anon.request("POST", "/api/v1/devices/enroll", {
-      code: "ZZZZ-ZZZZ",
-      name: "x",
-      platform: "darwin",
-    });
-    expect(bad.status).toBe(400);
-
-    // Case and separators do not matter (typed by hand).
-    const ok = await anon.request("POST", "/api/v1/devices/enroll", {
-      code: code.toLowerCase().replace("-", " "),
+    const candidate = {
       name: "Víctor's MacBook",
       platform: "darwin",
-    });
-    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
-    deviceToken = ok.body!.deviceToken as string;
-    expect(deviceToken).toMatch(/^ocwd_/);
+      public_key: generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x,
+      client_id: "ocw-runtime",
+      intent: "new",
+    };
+    const start = (value: string) =>
+      anon.request("POST", "/api/v1/devices/enroll", { ...candidate, code: value });
+    expect((await start("ZZZZ-ZZZZ")).status).toBe(400);
 
-    const reuse = await anon.request("POST", "/api/v1/devices/enroll", {
-      code,
-      name: "y",
-      platform: "linux",
+    // The typed code starts review. Only signed completion yields the persistent ID.
+    const signed = await pairSignedDevice(stack, admin, undefined, {
+      name: candidate.name,
+      platform: "darwin",
+      typedCode: code.toLowerCase().replace("-", " "),
     });
-    expect(reuse.status).toBe(410);
-
-    const rows = await su.query("select token_hash from app.devices where id = $1", [ok.body!.deviceId]);
-    expect(rows.rows[0].token_hash).toBe(createHash("sha256").update(deviceToken).digest("hex"));
+    deviceToken = registerTestDevice(stack, signed).token;
+    consumedBootstrap = signed.bootstrap;
+    expect((await start(code)).status).toBe(410);
+    const rows = await su.query(
+      "select identity_state,token_hash is null as retired from app.devices where id=$1",
+      [signed.claims.deviceId],
+    );
+    expect(rows.rows).toEqual([{ identity_state: "bound", retired: true }]);
     const audit = await su.query("select action from app.audit_events where action like 'device.%'");
     expect(audit.rows.map((r) => r.action)).toEqual(
       expect.arrayContaining(["device.enrollment_created", "device.enrolled"]),
@@ -243,28 +279,21 @@ describe("device pairing", () => {
     await su.query(
       "update app.device_enrollments set expires_at = now() - interval '1 minute' where consumed_at is null",
     );
-    const expired = await anon.request("POST", "/api/v1/devices/enroll", {
-      code: old.body!.code,
-      name: "z",
-      platform: "darwin",
-    });
+    const expired = await start(old.body!.code as string);
     expect(expired.status).toBe(410);
   });
 
-  it("exchanges the device token for a 10-minute device JWT; wrong tokens and JWTs are refused", async () => {
-    const res = await fetch(`${stack.baseUrl}/api/v1/devices/token`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${deviceToken}` },
-    });
-    expect(res.status).toBe(200);
-    expect(res.headers.get("cache-control")).toBe("no-store");
-    const body = (await res.json()) as { token: string; expiresAt: string };
+  it("exchanges signed device proof for a ten-minute grant and rejects the spent enrollment grant", async () => {
+    await expect(FakeDevice.exchange(stack.baseUrl, consumedBootstrap)).rejects.toThrow("HTTP 401");
+    // The helper requires a successful, non-cacheable response on both requests.
+    const body = await FakeDevice.signedGrant(stack.baseUrl, deviceToken);
+    await expect(FakeDevice.exchange(stack.baseUrl, consumedBootstrap)).rejects.toThrow("HTTP 401");
     expect(body.token.split(".")).toHaveLength(3);
     const ttl = new Date(body.expiresAt).getTime() - Date.now();
     expect(ttl).toBeGreaterThan(590_000);
     expect(ttl).toBeLessThanOrEqual(601_000);
     await expect(FakeDevice.exchange(stack.baseUrl, "ocwd_not-a-real-token")).rejects.toThrow("HTTP 401");
-    // Only the long-lived device credential mints device JWTs: neither a device JWT nor a user JWT does.
+    // A previously issued grant cannot replace a new proof.
     await expect(FakeDevice.exchange(stack.baseUrl, body.token)).rejects.toThrow("HTTP 401");
     await expect(FakeDevice.exchange(stack.baseUrl, await admin.token())).rejects.toThrow("HTTP 401");
     const noAuth = await fetch(`${stack.baseUrl}/api/v1/devices/token`, { method: "POST" });
@@ -275,6 +304,7 @@ describe("device pairing", () => {
     await expect(FakeDevice.open(stack.baseUrl, "ocwd_not-a-real-token")).rejects.toThrow("HTTP 401");
     await expect(FakeDevice.open(stack.baseUrl, "a.b.c")).rejects.toThrow("HTTP 401");
 
+    // Reconnect the same device whose upgrade and grant were verified above.
     device = await FakeDevice.connect(stack.baseUrl, deviceToken);
     device.send({
       type: "projects.sync",
@@ -349,6 +379,10 @@ describe("work sessions", () => {
       deviceId: host!.id,
       linkedBy: adminId,
     });
+    // The two authors may wait behind each other, edit and reorder. The host also
+    // cancels waiting work and reads Git changes. No implicit grants through roles.
+    await grantSessionActions(admin, adminId, [G.PROMPT, G.QUEUE, G.CANCEL, G.DIFF_VIEW], unitId);
+    await grantSessionActions(admin, idOf("alex@example.test"), [G.PROMPT, G.QUEUE, G.REORDER_QUEUE], unitId);
   });
 
   it("rejects runtimes that are not signed in on the device", async () => {
@@ -361,15 +395,27 @@ describe("work sessions", () => {
     const { id, start } = await newSession({ title: "Arbiter", permissionMode: "plan" });
     expect(start.payload).toMatchObject({ projectLocalId, runtime: "claude-code", permissionMode: "plan" });
 
-    const a1 = await admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "A1" });
+    const a1 = await admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, {
+      operationId: randomUUID(),
+      body: "A1",
+    });
     expect(a1.status).toBe(200);
-    expect((await alex.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "B1" })).status).toBe(
-      200,
-    );
-    await Promise.all([
-      admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "A2" }),
-      alex.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "B2" }),
+    expect(
+      (
+        await alex.request("POST", `/api/v1/work-sessions/${id}/prompts`, {
+          operationId: randomUUID(),
+          body: "B1",
+        })
+      ).status,
+    ).toBe(200);
+    const waiting = await Promise.all([
+      admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, { operationId: randomUUID(), body: "A2" }),
+      alex.request("POST", `/api/v1/work-sessions/${id}/prompts`, { operationId: randomUUID(), body: "B2" }),
     ]);
+    for (const answer of waiting) {
+      expect(answer.status).toBe(200);
+      expect(WorkPrompt.parse(answer.body).status).toBe("queued");
+    }
 
     const order: string[] = [];
     for (let i = 0; i < 4; i++) {
@@ -395,35 +441,66 @@ describe("work sessions", () => {
 
   it("shared queue: reorder, edit and cancel while a prompt runs", async () => {
     const { id } = await newSession({ title: "Queue" });
-    await admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "first" });
+    await admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, {
+      operationId: randomUUID(),
+      body: "first",
+    });
     const running = await device.command("prompt", id);
-    const x = await admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "X" });
-    const y = await alex.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "Y" });
-    const z = await alex.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "Z" });
-    const xid = x.body!.id as string;
+    const x = await admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, {
+      operationId: randomUUID(),
+      body: "X",
+    });
+    const y = await alex.request("POST", `/api/v1/work-sessions/${id}/prompts`, {
+      operationId: randomUUID(),
+      body: "Y",
+    });
+    const z = await alex.request("POST", `/api/v1/work-sessions/${id}/prompts`, {
+      operationId: randomUUID(),
+      body: "Z",
+    });
+    for (const answer of [x, y, z]) {
+      expect(answer.status).toBe(200);
+      expect(WorkPrompt.parse(answer.body).status).toBe("queued");
+    }
+    const xid = WorkPrompt.parse(x.body).id;
+    const path = (pid: string) => `/api/v1/work-sessions/${id}/prompts/${pid}`;
+    const current = async (caller: TestClient, pid: string) => {
+      const { session, prompts } = await sessionView(caller, id);
+      return {
+        operationId: randomUUID(),
+        expectedVersion: prompts.find((p) => p.id === pid)!.version!,
+        expectedQueueRevision: session.queueRevision!,
+      };
+    };
+    const beforeRefresh = await sessionView(admin, id);
+    expect(await admin.rawRequest("PATCH", path(xid), { body: "Unversioned" })).toMatchObject({
+      status: 409,
+      body: { error: { code: "refresh_required" } },
+    });
+    const unchanged = await sessionView(admin, id);
+    expect(unchanged.session.queueRevision).toBe(beforeRefresh.session.queueRevision);
+    expect(unchanged.prompts).toEqual(beforeRefresh.prompts);
+    const zid = WorkPrompt.parse(z.body).id;
+    const yid = WorkPrompt.parse(y.body).id;
+    expect((await alex.request("PATCH", path(zid), { ...(await current(alex, zid)), index: 0 })).status).toBe(
+      200,
+    );
+    expect((await admin.request("DELETE", path(yid), await current(admin, yid))).status).toBe(200);
+    const before = await sessionView(alex, id);
     expect(
-      (
-        await alex.request("PATCH", `/api/v1/work-sessions/${id}/prompts/${z.body!.id as string}`, {
-          index: 0,
-        })
-      ).status,
-    ).toBe(200);
+      (await alex.request("PATCH", path(xid), { ...(await current(alex, xid)), body: "X edited" })).status,
+    ).toBe(403);
+    const after = await sessionView(alex, id);
+    expect(after.session.queueRevision).toBe(before.session.queueRevision);
+    expect(after.prompts).toEqual(before.prompts);
     expect(
-      (await admin.request("DELETE", `/api/v1/work-sessions/${id}/prompts/${y.body!.id as string}`)).status,
-    ).toBe(200);
-    expect(
-      (await alex.request("PATCH", `/api/v1/work-sessions/${id}/prompts/${xid}`, { body: "X edited" }))
-        .status,
+      (await admin.request("PATCH", path(xid), { ...(await current(admin, xid)), body: "X edited" })).status,
     ).toBe(200);
     // Running prompts cannot be edited.
+    const runningId = String(running.payload.promptId);
     expect(
-      (
-        await admin.request(
-          "PATCH",
-          `/api/v1/work-sessions/${id}/prompts/${running.payload.promptId as string}`,
-          { body: "no" },
-        )
-      ).status,
+      (await admin.request("PATCH", path(runningId), { ...(await current(admin, runningId)), body: "no" }))
+        .status,
     ).toBe(409);
 
     await finishPrompt(id, running);
@@ -439,7 +516,10 @@ describe("work sessions", () => {
 
   it("approvals are decided exactly once, by an allowed user, and relayed to the device", async () => {
     const { id } = await newSession({ title: "Approvals" });
-    await admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "edit a file" });
+    await admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, {
+      operationId: randomUUID(),
+      body: "edit a file",
+    });
     const cmd = await device.command("prompt", id);
     device.ack(cmd.id);
     device.event(id, { type: "prompt.started", promptId: cmd.payload.promptId });
@@ -517,6 +597,7 @@ describe("work sessions", () => {
     try {
       // Alex creates the session on the admin's shared device: Alex = creator, admin = device owner,
       // Dana = an admin with neither relation.
+      await grantWorkHost(stack, admin, { deviceId, projectId, runtime: "claude-code", maxMode: "default" });
       const { id } = await newSession({ title: "Relations" }, alex);
       const { cmd, ids } = await requestApprovals(id, ["Edit", "Edit", "Edit", "Bash", "Read"]);
       const [byCreator, byOwner, byAdmin, bash, read] = ids as [string, string, string, string, string];
@@ -577,7 +658,10 @@ describe("work sessions", () => {
 
   it("redelivers unacked commands after a reconnect, and never acked ones", async () => {
     const { id } = await newSession({ title: "Redelivery" });
-    await admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "long task" });
+    await admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, {
+      operationId: randomUUID(),
+      body: "long task",
+    });
     const cmd = await device.command("prompt", id);
     device.ack(cmd.id);
     device.event(id, { type: "prompt.started", promptId: cmd.payload.promptId });
@@ -604,10 +688,17 @@ describe("work sessions", () => {
   });
 
   it("host offline: queued prompts wait for the device; a restarted daemon re-attaches with resume", async () => {
-    const { id } = await newSession({ title: "Offline" });
+    await device.close();
+    device = await FakeDevice.connect(stack.baseUrl, deviceToken, [], { recovery: true });
+    await deviceBarrier(device);
+    // Other tests keep sessions on the main checkout. This writer owns a separate worktree.
+    const { id } = await newSession({ title: "Offline", worktree: true }, admin, true);
     await device.close();
     await eventually(async () => (await status(id)) === "host_offline");
-    await alex.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "while offline" });
+    await alex.request("POST", `/api/v1/work-sessions/${id}/prompts`, {
+      operationId: randomUUID(),
+      body: "while offline",
+    });
     expect(await status(id)).toBe("host_offline");
 
     // Same daemon comes back (session still alive on it): the queued prompt is dispatched.
@@ -623,13 +714,17 @@ describe("work sessions", () => {
 
     // Daemon restarts (session gone): the in-flight prompt fails and the session is resumed.
     await device.close();
-    device = await FakeDevice.connect(stack.baseUrl, deviceToken, []);
+    device = await FakeDevice.connect(stack.baseUrl, deviceToken, [], { recovery: true });
     const start = await device.command("session.start", id);
     expect(start.payload).toMatchObject({ resumeRuntimeSessionId: `rt-${id}` });
     expect(await status(id)).toBe("provisioning");
     expect((await detail(id)).prompts[0]!.status).toBe("failed");
     device.ack(start.id);
     await eventually(async () => (await status(id)) === "idle");
+    // The following cases exercise the original legacy device.
+    await device.close();
+    device = await FakeDevice.connect(stack.baseUrl, deviceToken, [id]);
+    await deviceBarrier(device);
   });
 
   it("relays a diff request to the device and back (repo-relative paths only)", async () => {
@@ -792,16 +887,9 @@ describe("devices and Work Zone on the permission resolver", () => {
 
   it("devices: a developer pairs; update is owner-only, revoke is owner or admin; viewerCan per device", async () => {
     // Alex (developer, like an MVP 0 member) pairs a device of their own.
-    const code = await alex.request("POST", "/api/v1/devices/enrollments");
-    expect(code.status).toBe(200);
-    const paired = await new TestClient(stack.baseUrl).request("POST", "/api/v1/devices/enroll", {
-      code: code.body!.code,
-      name: "Alex's Linux",
-      platform: "linux",
-    });
-    expect(paired.status).toBe(200);
-    const alexDeviceId = paired.body!.deviceId as string;
-    const alexDevice = await FakeDevice.connect(stack.baseUrl, paired.body!.deviceToken as string);
+    const paired = await pairDevice(stack, alex, "Alex's Linux", "linux");
+    const alexDeviceId = paired.deviceId;
+    const alexDevice = await FakeDevice.connect(stack.baseUrl, paired.token);
     alexDevice.send({
       type: "projects.sync",
       projects: [{ localId: "lp_alex", name: "alex-repo", gitRemote: null, defaultBranch: "main" }],
@@ -883,11 +971,65 @@ describe("devices and Work Zone on the permission resolver", () => {
     });
   });
 
+  it("rejects supplied prompt identity and records a mobile login without a host origin", async () => {
+    const mobile = new TestClient(stack.baseUrl);
+    const login = await mobile.request(
+      "POST",
+      "/api/auth/sign-in/email",
+      { email: ADMIN.email, password: ADMIN.password },
+      { headers: { "x-ocw-client": "mobile" } },
+    );
+    expect(login.status).toBe(200);
+    const { id } = await newSession({ title: "Mobile" }, mobile);
+    const path = `/api/v1/work-sessions/${id}/prompts`;
+    const input = { operationId: randomUUID(), body: randomUUID() };
+    const host = (await sessionView(mobile, id)).session.deviceId;
+    for (const claim of [
+      { deviceId: host },
+      { originDeviceId: host },
+      { originSource: "verified_device" },
+      { executionDeviceId: host },
+      { authorUserId: randomUUID() },
+      { clientKind: "desktop" },
+      { executionMode: "steer" },
+    ]) {
+      expect((await mobile.request("POST", path, { ...input, ...claim })).status).toBe(400);
+    }
+    expect(
+      (
+        await mobile.request("POST", "/api/v1/work-sessions", {
+          projectId,
+          prompt: input.body,
+          originDeviceId: host,
+        })
+      ).status,
+    ).toBe(400);
+    expect((await sessionView(mobile, id)).prompts).toEqual([]);
+    const submitted = await mobile.request("POST", path, input, { headers: { "x-ocw-client": "desktop" } });
+    expect(submitted.status).toBe(200);
+    expect(submitted.body).toMatchObject({
+      clientKind: "mobile",
+      originDeviceId: null,
+      originSource: "mobile",
+      executionDeviceId: host,
+    });
+    await finishPrompt(id, await device.command("prompt", id));
+    await eventually(async () => (await status(id)) === "idle");
+  });
+
   it("sessions and prompts from the desktop app are audited with client kind desktop", async () => {
     const desktop = await desktopSignIn(ADMIN.email, ADMIN.password);
     const { id } = await newSession({ title: "From desktop" }, desktop);
-    const queued = await desktop.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "hi" });
+    const queued = await desktop.request("POST", `/api/v1/work-sessions/${id}/prompts`, {
+      operationId: randomUUID(),
+      body: "hi",
+    });
     expect(queued.status).toBe(200);
+    expect(queued.body).toMatchObject({
+      clientKind: "desktop",
+      originSource: "unpaired",
+      originDeviceId: null,
+    });
     const cmd = await device.command("prompt", id);
     const rows = (
       await su.query(
@@ -908,16 +1050,20 @@ describe("devices and Work Zone on the permission resolver", () => {
 
 describe("tenant isolation", () => {
   it("another organization's devices, projects and sessions are invisible and untouchable", async () => {
-    const orgB = randomUUID();
-    const userB = randomUUID();
+    const { userId: userB, client: ownerB } = await inviteWithId(
+      stack,
+      admin,
+      "other-owner@example.test",
+      "B Owner",
+      "developer",
+    );
+    const orgB = await moveToNewOrganization(su, userB, "admin");
     const devB = randomUUID();
     const projB = randomUUID();
     const convB = randomUUID();
     const wsB = randomUUID();
     const tokenB = `ocwd_${randomUUID()}`;
     const q = (t: string, v: unknown[]) => su.query(t, v);
-    await q("insert into auth.organization (id, name, slug) values ($1, 'Other', $2)", [orgB, `o-${orgB}`]);
-    await q("insert into auth.user (id, name, email) values ($1, 'B', $2)", [userB, `${userB}@b.test`]);
     await q(
       "insert into app.devices (id, organization_id, owner_user_id, name, platform, token_hash, shared, status, runtime_info) values ($1, $2, $3, 'B mac', 'darwin', $4, true, 'online', '[]')",
       [devB, orgB, userB, createHash("sha256").update(tokenB).digest("hex")],
@@ -983,31 +1129,227 @@ describe("tenant isolation", () => {
     }>;
     const target = aSessions[0]!.id;
     const before = (await detail(target)).events.length;
-    const intruder = await FakeDevice.connect(stack.baseUrl, tokenB);
-    intruder.event(target, { type: "assistant.message", messageId: "x", text: "injected" });
-    intruder.event(target, { type: "session.state", status: "failed" });
-    await sleep(400);
-    const after = await detail(target);
-    expect(after.events.length).toBe(before);
-    expect(after.session.status).not.toBe("failed");
-    await intruder.close();
+    // A live peer in the other tenant must still be unable to affect our session.
+    await expect(FakeDevice.exchange(stack.baseUrl, tokenB)).rejects.toThrow("HTTP 401");
+    const pairedB = await pairDevice(stack, ownerB, "B mac", "darwin", devB);
+    expect(pairedB.deviceId).toBe(devB);
+    const setActive = (active: boolean) =>
+      q(
+        "update app.org_members set deactivated_at=case when $3 then null else now() end where organization_id=$1 and user_id=$2",
+        [orgB, userB, active],
+      );
+    expect((await setActive(false)).rowCount).toBe(1);
+    try {
+      await expect(FakeDevice.exchange(stack.baseUrl, pairedB.token)).rejects.toThrow("HTTP 401");
+    } finally {
+      expect((await setActive(true)).rowCount).toBe(1);
+    }
+    const intruder = await FakeDevice.connect(stack.baseUrl, pairedB.token);
+    try {
+      intruder.event(target, { type: "assistant.message", messageId: "x", text: "injected" });
+      intruder.event(target, { type: "session.state", status: "failed" });
+      await sleep(400);
+      const after = await detail(target);
+      expect(after.events.length).toBe(before);
+      expect(after.session.status).not.toBe("failed");
+    } finally {
+      await intruder.close();
+    }
   });
 });
 
 describe("revocation", () => {
   it("revoking a device closes its socket and fails its sessions", async () => {
     const { id } = await newSession({ title: "Revoke" });
+    const priorAccess = await FakeDevice.exchange(stack.baseUrl, deviceToken);
     const devices = (await admin.request("GET", "/api/v1/devices")).body!.devices as Array<{ id: string }>;
     expect((await admin.request("DELETE", `/api/v1/devices/${devices[0]!.id}`)).status).toBe(200);
     await eventually(async () => device.closed);
     await eventually(async () => (await status(id)) === "failed");
-    await expect(FakeDevice.open(stack.baseUrl, deviceToken)).rejects.toThrow("HTTP 401");
+    await expect(FakeDevice.open(stack.baseUrl, priorAccess)).rejects.toThrow("HTTP 401");
     await expect(FakeDevice.exchange(stack.baseUrl, deviceToken)).rejects.toThrow("HTTP 401");
     const audit = await su.query(
       "select count(*)::int as n from app.audit_events where action = 'device.revoked' and resource_id = $1",
       [devices[0]!.id],
     );
     expect(audit.rows[0].n).toBe(1);
+  });
+});
+
+describe("signed queue arbitration", () => {
+  let core: Awaited<ReturnType<typeof workSessionCore>>;
+  beforeAll(async () => {
+    const desktop = await desktopSignIn(ADMIN.email, ADMIN.password);
+    core = await workSessionCore(stack, admin, su, desktop);
+  }, 45000);
+  afterAll(async () => {
+    await core?.device.close();
+  });
+  it("holds the second author through an early finish and late acknowledgement", async () => {
+    const desktop = core.host.client;
+    const { device: peer, host, teammate, organizationId, foreignOrg, deviceId } = core;
+    const release = Promise.withResolvers<void>();
+    const viewers: ConvSubscription[] = [];
+    try {
+      const { id, command: start } = await core.start();
+      const topic = `ws:${id}`;
+      const effects = () => coreEffects(stack, organizationId, id);
+      const checkpoint = async (idOfCommand: string, status: string) =>
+        eventually(async () => {
+          const state = await effects();
+          return state.commands.some((row) => row.id === idOfCommand && row.status === status) && state;
+        });
+      for (const client of [desktop, teammate.client, core.denied.client, core.outsider.client]) {
+        viewers.push(await subscribeTopic(stack.baseUrl, client, topic));
+      }
+      expect(viewers.map((v) => v.outcome)).toEqual(["subscribed", "subscribed", "error", "error"]);
+      expect(await coreEffects(stack, foreignOrg, id)).toEqual({ commands: [], actors: [], usage: 0 });
+      peer.ack(start.id);
+      peer.event(id, { type: "session.started", runtime: "claude-code", runtimeSessionId: randomUUID() });
+      peer.event(id, { type: "session.state", status: "idle" });
+      await checkpoint(start.id, "acked");
+      const a = await submitPrompt(desktop, id);
+      const first = await peer.command("prompt", id);
+      expect(first.payload.promptId).toBe(a);
+      const b = await submitPrompt(teammate.client, id);
+      const receipt = release.promise.then(() => peer.ack(first.id));
+      peer.emitTurn(id, { promptId: a, text: "Finished" });
+      // The server enqueues the diff in the completion transaction. Seeing it
+      // proves the first turn committed, even with the command receipt held.
+      const diff = await peer.command("diff.request", id);
+      peer.ack(diff.id);
+      const early = await checkpoint(first.id, "sent");
+      expect(early.commands.map((c) => c.id)).toEqual([start.id, first.id]);
+      expect(early.usage).toBe(1);
+      expect(peer.pending("prompt")).toHaveLength(0);
+      for (const client of [desktop, teammate.client]) {
+        const current = await sessionView(client, id);
+        expect(current.prompts.map((p) => [p.id, p.authorUserId, p.status])).toEqual([
+          [a, host.userId, "completed"],
+          [b, teammate.userId, "queued"],
+        ]);
+      }
+      release.resolve();
+      await receipt;
+      const second = await peer.command("prompt", id);
+      expect(second.id).not.toBe(first.id);
+      expect(second.payload.promptId).toBe(b);
+      peer.ack(first.id);
+      peer.ack(second.id);
+      await checkpoint(second.id, "acked");
+      peer.emitTurn(id, { promptId: b, text: "Finished" });
+      await peer.command("diff.request", id);
+      const final = await effects();
+      expect(final.commands.map((c) => [c.id, c.status, c.prompt])).toEqual([
+        [start.id, "acked", null],
+        [first.id, "acked", a],
+        [second.id, "acked", b],
+      ]);
+      expect(final.usage).toBe(2);
+      expect(final.actors).toHaveLength(4);
+      for (const [prompt, author, client] of [
+        [a, host.userId, "desktop"],
+        [b, teammate.userId, "web"],
+      ] as const) {
+        expect(final.actors).toContainEqual(
+          expect.objectContaining({
+            action: "work_prompt.queued",
+            author,
+            prompt,
+            client,
+            device: deviceId,
+            result: "success",
+          }),
+        );
+        expect(final.actors).toContainEqual(
+          expect.objectContaining({
+            action: "work_prompt.dispatched",
+            author,
+            prompt,
+            device: deviceId,
+            result: "success",
+          }),
+        );
+      }
+      for (const sub of viewers.slice(0, 2)) {
+        const updates = () => sub.durable(EventTypes.promptUpdated).map((f) => WorkPrompt.parse(f.data));
+        await sub.waitFor(() => updates().some((p) => p.id === b && p.status === "completed"));
+        expect(
+          updates()
+            .filter((p) => p.status === "completed")
+            .map((p) => [p.id, p.authorUserId]),
+        ).toEqual([
+          [a, host.userId],
+          [b, teammate.userId],
+        ]);
+        const positions = sub.durable().map((f) => f.seq);
+        expect(positions).toEqual([...new Set(positions)].sort((x, y) => x - y));
+      }
+      expect(viewers.slice(2).flatMap((v) => v.durable())).toHaveLength(0);
+      expect(await coreEffects(stack, foreignOrg, id)).toEqual({ commands: [], actors: [], usage: 0 });
+      expect(peer.pending("prompt")).toHaveLength(0);
+    } finally {
+      release.resolve();
+      for (const sub of viewers) sub.close();
+    }
+  }, 45000);
+
+  it("waits for the committed start and holds a receipt that precedes the turn end", async () => {
+    const { device: peer, host, teammate, organizationId } = core;
+    const { id, command: start } = await core.start();
+    const effects = () => coreEffects(stack, organizationId, id);
+    peer.event(id, { type: "session.started", runtime: "claude-code", runtimeSessionId: randomUUID() });
+    peer.event(id, { type: "session.state", status: "idle" });
+    await eventually(async () => (await sessionView(host.client, id)).session.status === "idle");
+    const a = await submitPrompt(host.client, id);
+    expect((await effects()).commands.map((c) => c.id)).toEqual([start.id]);
+    peer.ack(start.id);
+    const first = await peer.command("prompt", id);
+    expect(first.payload.promptId).toBe(a);
+    const b = await submitPrompt(teammate.client, id);
+    peer.ack(first.id);
+    await eventually(async () =>
+      (await effects()).commands.some((c) => c.id === first.id && c.status === "acked"),
+    );
+    expect((await effects()).commands.map((c) => c.id)).toEqual([start.id, first.id]);
+    expect((await sessionView(host.client, id)).prompts.map((p) => p.status)).toEqual([
+      "dispatched",
+      "queued",
+    ]);
+    peer.emitTurn(id, { promptId: a, text: "Finished" });
+    const second = await peer.command("prompt", id);
+    expect(second.payload.promptId).toBe(b);
+    peer.ack(second.id);
+    peer.emitTurn(id, { promptId: b, text: "Finished" });
+    await eventually(async () => (await effects()).usage === 2);
+    expect((await effects()).commands.map((c) => c.id)).toEqual([start.id, first.id, second.id]);
+  });
+
+  it("does not turn an early completion followed by refusal into a successful command", async () => {
+    const { device: peer, host, teammate, organizationId } = core;
+    const { id, command: start } = await core.start();
+    const effects = () => coreEffects(stack, organizationId, id);
+    peer.ack(start.id);
+    const a = await submitPrompt(host.client, id);
+    const first = await peer.command("prompt", id);
+    expect(first.payload.promptId).toBe(a);
+    const b = await submitPrompt(teammate.client, id);
+    peer.emitTurn(id, { promptId: a, text: "Finished" });
+    await peer.command("diff.request", id);
+    peer.ack(first.id, false, "refused");
+    peer.ack(first.id);
+    await deviceBarrier(peer);
+    const end = await effects();
+    expect(end.commands.map((c) => [c.id, c.status])).toEqual([
+      [start.id, "acked"],
+      [first.id, "failed"],
+    ]);
+    expect(end.usage).toBe(1);
+    expect((await sessionView(teammate.client, id)).prompts.map((p) => [p.id, p.status])).toEqual([
+      [a, "completed"],
+      [b, "queued"],
+    ]);
+    expect(peer.pending("prompt").filter((c) => c.sessionId === id)).toHaveLength(0);
   });
 });
 

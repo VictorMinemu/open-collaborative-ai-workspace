@@ -27,6 +27,7 @@ import {
   logicalToolOf,
   type ToolGuard,
 } from "./tool-guard.js";
+import { inToolTurn } from "./turn-auth.js";
 
 /**
  * The per-member connector and keychain tools (07.4 D-02, D-07, C-01). OpenClaw plugin tool names are static (declared in
@@ -84,6 +85,11 @@ type ApprovalRefusalCode = Exclude<AgentChannelToolRefusal, keyof typeof REFUSAL
 
 /** What the model reads for each refusal code (the API's reason, never its details); approval codes: below. */
 export const REFUSAL_SENTENCE = {
+  account_not_found: "That account is unavailable. Use a name from ocw_connector_list.",
+  account_choice_required: "Ask the person to choose an account with ocw_ask, then use the name they choose.",
+  account_not_applicable: "This tool uses a fixed account. Omit account.",
+  connector_unavailable: "This connector is unavailable to the person who asked.",
+
   unknown_turn: "This conversation turn is no longer active.",
   not_in_turn: "That tool is not available on this turn.",
   policy_changed: "The workspace no longer allows that tool here.",
@@ -94,6 +100,10 @@ export const REFUSAL_SENTENCE = {
   not_connected: NOT_CONNECTED,
   needs_reconnect: NEEDS_RECONNECT,
   handle_not_allowed: "That key is not available to you here.",
+  key_use_pending: "Waiting for the owner to review this request in Keychain. Stop here.",
+  key_use_declined: "The owner declined this key use. Stop here.",
+  key_use_unavailable: "This key use is no longer available. Stop here.",
+  key_use_unknown: "The result is uncertain. Do not repeat the operation. The owner must check its status.",
   host_not_allowed: "That key may not be sent to this host.",
   egress_refused: "The workspace refused to contact that address.",
   upstream_error: "The service returned an error. Try again later.",
@@ -146,7 +156,11 @@ export function refusalOf(error: unknown, approval?: ApprovalContext): { code: s
     }
     if (isRefusal(error.code) && error.code in REFUSAL_SENTENCE) {
       const code = error.code as keyof typeof REFUSAL_SENTENCE;
-      return { code, text: REFUSAL_SENTENCE[code] };
+      const options = error.accounts?.map((name) => oneLine(name, 60)).join(", ");
+      return {
+        code,
+        text: REFUSAL_SENTENCE[code] + (options ? " Available accounts include " + options + "." : ""),
+      };
     }
     if (error.status === 403 && error.code === "no_trigger") {
       return { code: "unknown_turn", text: REFUSAL_SENTENCE.unknown_turn };
@@ -203,7 +217,7 @@ async function run<T>(
   approvalTool: string = name,
 ): Promise<ConnectorToolResult> {
   try {
-    const r = await call();
+    const r = await inToolTurn(t, call);
     // A connector's or a remote host's output is untrusted: the turn is read-only from here on (the gate already marked
     // it when the call was allowed; this keeps the tool honest when it runs without the gate).
     if (untrustedOutput) t.tainted = true;
@@ -236,6 +250,12 @@ function callTool(deps: Deps, ctx: ConnectorToolContext): OpenClawAgentTool {
           type: "string",
           pattern: CONNECTOR_SAFE_NAME.source,
           description: "The connector id from ocw_connector_list, e.g. m1a2b3c4d.",
+        },
+        account: {
+          type: "string",
+          maxLength: 60,
+          description:
+            "Name from the connector list or default. If a choice is required, ask the person with ocw_ask.",
         },
         tool: {
           type: "string",
@@ -285,6 +305,8 @@ function callTool(deps: Deps, ctx: ConnectorToolContext): OpenClawAgentTool {
               eventId: t.eventId,
               agentId: t.agentId,
               connector: named.connector,
+              ...(typeof p.account === "string" ? { account: p.account } : {}),
+              ...(_toolCallId ? { toolCallId: _toolCallId } : {}),
               tool: named.tool,
               arguments: args as Record<string, unknown>,
             },
@@ -352,6 +374,11 @@ export function renderConnectorList(r: AgentChannelConnectorListResponse): strin
             ? " — more tools than listed (search them with query)"
             : "";
       lines.push(`- ${oneLine(c.name, 80)} [${c.connector}] — ${status}${count}`);
+      if (c.accounts?.length)
+        lines.push(
+          "  Accounts " +
+            c.accounts.map((a) => oneLine(a.name, 60) + (a.default ? " (default)" : "")).join(", "),
+        );
       for (const tool of c.tools) {
         const description = oneLine(tool.description, 300);
         // A schema the listing left out is never shown as "no arguments" (`{}`).
@@ -437,6 +464,12 @@ function listTool(deps: Deps, ctx: ConnectorToolContext): OpenClawAgentTool {
           maxLength: CONNECTOR_LIST_LIMITS.queryChars,
           description: "Text to search for in the tools' names and descriptions (case-insensitive).",
         },
+        account: {
+          type: "string",
+          maxLength: 60,
+          description:
+            "Name from the connector list or default. If a choice is required, ask the person with ocw_ask.",
+        },
         tool: {
           type: "string",
           minLength: 1,
@@ -475,7 +508,7 @@ export function httpRequestOf(
   p: Record<string, unknown>,
 ): { request: AgentChannelHttpRequest } | { error: string } {
   const handle = typeof p.handle === "string" ? p.handle.trim() : "";
-  if (!VAULT_HANDLE.test(handle)) {
+  if (!VAULT_HANDLE.test(handle) && !CONNECTOR_SAFE_NAME.test(handle)) {
     return { error: "handle must be a key handle from ocw_connector_list, like k_abcdefgh23." };
   }
   const method = typeof p.method === "string" ? p.method.trim().toUpperCase() : "";
@@ -519,6 +552,7 @@ export function httpRequestOf(
       eventId: t.eventId,
       agentId: t.agentId,
       handle,
+      ...(typeof p.account === "string" ? { account: p.account } : {}),
       method: method as AgentChannelHttpMethod,
       url,
       ...(headers ? { headers } : {}),
@@ -552,10 +586,17 @@ function httpTool(deps: Deps, ctx: ConnectorToolContext): OpenClawAgentTool {
       type: "object",
       additionalProperties: false,
       properties: {
+        account: {
+          type: "string",
+          maxLength: 60,
+          description:
+            "Account name for a connector tools/call request, or default. Never use it with a key.",
+        },
         handle: {
           type: "string",
-          pattern: VAULT_HANDLE.source,
-          description: "The key's handle from ocw_connector_list.",
+          pattern: `(?:${VAULT_HANDLE.source}|${CONNECTOR_SAFE_NAME.source})`,
+          description:
+            "Use the key handle from ocw_connector_list. A connector handle accepts only a JSON-RPC tools/call POST to its registered endpoint without extra headers.",
         },
         method: { type: "string", enum: [...HTTP_METHODS] },
         url: { type: "string", maxLength: HTTP_TOOL_LIMITS.urlChars, description: "An http(s) URL." },
@@ -578,7 +619,11 @@ function httpTool(deps: Deps, ctx: ConnectorToolContext): OpenClawAgentTool {
         name,
         deps,
         t,
-        () => client.httpRequest(built.request, signal),
+        () =>
+          client.httpRequest(
+            { ...built.request, ...(_toolCallId ? { toolCallId: _toolCallId } : {}) },
+            signal,
+          ),
         (r) => answer(renderHttpResponse(r), r.status < 400),
       );
     },

@@ -2,8 +2,11 @@ import {
   type AgentChannelSandboxDeleteResponse,
   type AgentChannelSandboxReadResponse,
   type AgentChannelSandboxWriteResponse,
+  FILES_CHUNK_BYTES,
   SANDBOX_LIMITS,
   type SandboxdFilePathRequest,
+  type SandboxdFilesChunk,
+  type SandboxdFilesChunkAnswer,
   type SandboxdFilesDelete,
   type SandboxdFilesDownload,
   type SandboxdFilesList,
@@ -20,6 +23,7 @@ import {
   SandboxFilePath,
 } from "@ocw/contracts";
 import { type RunOptions, type RunResult, SandboxdFailure, type Sandboxes } from "./sandboxes";
+import { createSnapshots } from "./snapshots";
 import { OCW_FILES } from "./spec";
 
 export { OCW_FILES };
@@ -51,14 +55,16 @@ export interface FilesQuota {
 }
 
 export interface FilesDeps {
-  sandboxes: Pick<Sandboxes, "workspace" | "run" | "withFileLock">;
+  sandboxes: Pick<Sandboxes, "workspace" | "run" | "withFileLock"> & Partial<Pick<Sandboxes, "runSnapshot">>;
   quota: FilesQuota;
 }
 
 export interface Files {
+  snapshots: ReturnType<typeof createSnapshots>;
   list(input: SandboxdFilesList): Promise<SandboxFileList>;
   stat(input: SandboxdFilePathRequest): Promise<SandboxFileEntry>;
   read(input: SandboxdFilesRead): Promise<AgentChannelSandboxReadResponse>;
+  chunk(input: SandboxdFilesChunk): Promise<SandboxdFilesChunkAnswer>;
   /** With `ifSha`, replaces the file only when its bytes still hash to it (`version_conflict` otherwise). */
   write(input: SandboxdFilesWrite): Promise<AgentChannelSandboxWriteResponse>;
   /** The sha256 of a regular file's bytes: the version a person's conditional write carries. */
@@ -225,7 +231,46 @@ export function createFiles(deps: FilesDeps): Files {
     return { path, size: Number.isFinite(size) && size >= 0 ? size : bytes.length };
   }
 
+  async function sha(target: SandboxdTarget, path: string) {
+    const res = await helper(target, ["sha", path], { maxStdout: 128 }, newCommandFailure("sha"));
+    const digest = res.stdout.toString("latin1").trim();
+    if (!SHA256_HEX.test(digest)) throw helperFailure(HELPER_EXIT.failed);
+    return digest;
+  }
+  const snapshots = createSnapshots(sandboxes, {
+    async sha(target, path) {
+      try {
+        return await sha(target, path);
+      } catch (err) {
+        if (err instanceof SandboxdFailure && err.code === "not_found") return null;
+        throw err;
+      }
+    },
+    replace: (target, path, bytes, ifSha) =>
+      writeBytes(target, path, bytes, ifSha ? "overwrite" : "create", undefined, ifSha ?? undefined),
+    async remove(target, path, ifSha) {
+      await helper(target, ["rm-if", path, "0", ifSha], {}, newCommandFailure("write"));
+      await quota.afterChange(target);
+    },
+    async move(target, path, old, ifSha) {
+      await helper(target, ["mv-if", path, old, ifSha], {}, newCommandFailure("mv"));
+    },
+  });
+
+  function capture<T>(
+    input: { turnId?: string | undefined; target: SandboxdTarget; path: string },
+    act: () => Promise<T>,
+  ) {
+    const { turnId, path, target } = input;
+    if (!turnId) return act();
+    return sandboxes.withFileLock(target, async () => {
+      await snapshots.keep(target, turnId, [path]);
+      return act();
+    });
+  }
+
   return {
+    snapshots,
     async list(input) {
       const max = SANDBOX_LIMITS.listMaxEntries;
       const res = await helper(input.target, ["list", input.path, input.hidden ? "1" : "0", String(max)], {
@@ -258,6 +303,18 @@ export function createFiles(deps: FilesDeps): Files {
       return entry;
     },
 
+    async chunk(input) {
+      const limit = Math.min(input.length, FILES_CHUNK_BYTES);
+      const res = await helper(input.target, ["read", input.path, String(input.offset), String(limit)], {
+        maxStdout: limit + 64,
+      });
+      const newline = res.stdout.indexOf(0x0a);
+      const size = Number(res.stdout.subarray(0, newline).toString("ascii"));
+      if (newline < 1 || !Number.isSafeInteger(size) || size < 0 || res.overflow)
+        throw helperFailure(HELPER_EXIT.failed);
+      return { size, data: res.stdout.subarray(newline + 1, newline + 1 + limit).toString("base64") };
+    },
+
     async read(input) {
       const limit = Math.min(input.limit, SANDBOX_LIMITS.readMaxBytes);
       const res = await helper(input.target, ["read", input.path, String(input.offset), String(limit)], {
@@ -281,31 +338,26 @@ export function createFiles(deps: FilesDeps): Files {
       const bytes = decodeContent(input.content, input.encoding);
       if (bytes.length > SANDBOX_LIMITS.writeMaxBytes) throw tooLarge();
       const { ifSha } = input;
-      if (ifSha === undefined) return writeBytes(input.target, input.path, bytes, input.mode);
+      if (ifSha === undefined)
+        return capture(input, () => writeBytes(input.target, input.path, bytes, input.mode));
       // The contract allows a version only with `overwrite`; refused here too, never written another way.
       if (input.mode !== "overwrite")
         throw new SandboxdFailure("invalid_request", 400, "a version needs mode overwrite");
-      return sandboxes.withFileLock(input.target, () =>
-        writeBytes(input.target, input.path, bytes, "overwrite", undefined, ifSha),
-      );
+      return sandboxes.withFileLock(input.target, async () => {
+        if (input.turnId) await snapshots.keep(input.target, input.turnId, [input.path]);
+        return writeBytes(input.target, input.path, bytes, "overwrite", undefined, ifSha);
+      });
     },
 
     async sha(input) {
-      return sandboxes.withFileLock(input.target, async () => {
-        const res = await helper(
-          input.target,
-          ["sha", input.path],
-          { maxStdout: 128 },
-          newCommandFailure("sha"),
-        );
-        const sha256 = res.stdout.toString("latin1").trim();
-        if (!SHA256_HEX.test(sha256)) throw helperFailure(HELPER_EXIT.failed);
-        return { sha256 };
-      });
+      return sandboxes.withFileLock(input.target, async () => ({
+        sha256: await sha(input.target, input.path),
+      }));
     },
 
     async move(input) {
       return sandboxes.withFileLock(input.target, async () => {
+        if (input.turnId) await snapshots.keep(input.target, input.turnId, [input.from, input.to], true);
         const res = await helper(
           input.target,
           ["mv", input.from, input.to],
@@ -320,21 +372,25 @@ export function createFiles(deps: FilesDeps): Files {
     },
 
     async remove(input) {
-      const res = await helper(input.target, ["rm", input.path, input.recursive ? "1" : "0"]);
-      const deleted = Number.parseInt(res.stdout.toString("utf8").trim(), 10);
-      await quota.afterChange(input.target);
-      return { path: input.path, deleted: Number.isFinite(deleted) && deleted >= 0 ? deleted : 1 };
+      return capture(input, async () => {
+        const res = await helper(input.target, ["rm", input.path, input.recursive ? "1" : "0"]);
+        const deleted = Number.parseInt(res.stdout.toString("utf8").trim(), 10);
+        await quota.afterChange(input.target);
+        return { path: input.path, deleted: Number.isFinite(deleted) && deleted >= 0 ? deleted : 1 };
+      });
     },
 
     async upload(input) {
       const bytes = Buffer.from(input.data, "base64");
       if (bytes.length > SANDBOX_LIMITS.uploadMaxBytes) throw tooLarge();
-      return writeBytes(
-        input.target,
-        input.path,
-        bytes,
-        input.overwrite ? "overwrite" : "create",
-        TRANSFER_TIMEOUT_MS,
+      return capture(input, () =>
+        writeBytes(
+          input.target,
+          input.path,
+          bytes,
+          input.overwrite ? "overwrite" : "create",
+          TRANSFER_TIMEOUT_MS,
+        ),
       );
     },
 

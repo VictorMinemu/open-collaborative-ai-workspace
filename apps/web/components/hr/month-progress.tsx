@@ -236,7 +236,7 @@ function RouteProgress({
   const received = route.received;
   return (
     <HrSection
-      title={route.name}
+      title={`Payment progress for ${route.name}`}
       description={routeKindLabel(route.kind)}
       testId={`hr-progress-route-${route.routeId}`}
       bodyClassName="grid gap-4 p-4 sm:p-5"

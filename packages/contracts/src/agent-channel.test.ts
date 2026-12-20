@@ -684,3 +684,37 @@ describe("conversation compaction (07.27 D-32, D-53)", () => {
     ).toBe(false);
   });
 });
+
+import { AgentExternalEvent, ExternalClaim, ExternalGenerate } from "./agent-channel";
+
+it("uses a separate strict external envelope without contact, author, model or recipient fields", () => {
+  const id = "06f88ec5-32c5-45bf-b35f-b99a28ca973f";
+  const event = {
+    version: 1,
+    organizationId: id,
+    cellId: id,
+    agentId: id,
+    eventId: id,
+    generationId: id,
+    profileId: id,
+    threadId: id,
+    linkId: id,
+    inputId: id,
+    profileRevision: 1,
+    assignment: 1,
+    expiresAt: "2026-12-12T00:00:00Z",
+  };
+  expect(AgentChannelEventTypes.external).toBe("agent.external.v1");
+  expect(AgentExternalEvent.parse(event)).toEqual(event);
+  const claim = { version: 1, connectionId: id, eventId: id, agentId: id, generationId: id };
+  const generate = { version: 1, connectionId: id, operationId: id };
+  for (const [schema, data] of [
+    [AgentExternalEvent, event],
+    [ExternalClaim, claim],
+    [ExternalGenerate, generate],
+  ] as const) {
+    expect(schema.safeParse(data).success).toBe(true);
+    for (const key of ["text", "recipient", "userId", "model", "tool", "prompt"])
+      expect(schema.safeParse({ ...data, [key]: id }).success).toBe(false);
+  }
+});

@@ -14,6 +14,7 @@ import { MessageAttachments } from "@/components/chat/attachments/attachment-gri
 import { Lightbox } from "@/components/chat/attachments/lightbox";
 import { BotBadge, PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { Markdown } from "@/components/markdown/markdown";
+import { ReviewedFiles } from "@/components/sharing/reviewed-files";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useCopy } from "@/hooks/use-copy";
 import { footerParts, formatUsage, payerLabel, usageTitle } from "@/lib/ai-format";
@@ -75,6 +76,19 @@ export function AiMessage({
   /** A streaming render counts as live (false for a replay ahead of the page's first snapshot). */
   live?: boolean;
 }) {
+  if (message.authorKind === "system" && message.card?.workCard) {
+    return (
+      <div data-testid="ai-message" data-role="system" data-message-id={message.id}>
+        <AgentCardView
+          workMessage={message}
+          aiSource
+          messageId={message.id}
+          card={message.card}
+          summary={message.body}
+        />
+      </div>
+    );
+  }
   if (message.authorKind === "system") return <NoticeRow message={message} text={text} />;
   if (message.authorKind !== "agent") return <UserTurn message={message} text={text} />;
   // An agent persona of the chat (06-10) speaks as itself, like a Phase 4 bot message, never with the model footer.
@@ -319,6 +333,9 @@ function UserTurn({ message, text }: { message: Message; text: string }) {
         <div className="max-w-full whitespace-pre-wrap break-words rounded-[20px] bg-muted px-4 py-2.5 text-[15px] leading-6">
           {text}
         </div>
+      ) : null}
+      {message.plainText && !message.deletedAt ? (
+        <ReviewedFiles id={message.id} conversationId={message.conversationId} />
       ) : null}
       {people.multiplayer && message.aiAddressing ? (
         <AddressingLine addressing={message.aiAddressing} />

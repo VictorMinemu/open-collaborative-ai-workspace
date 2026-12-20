@@ -98,6 +98,7 @@ function item(over: Partial<VaultItem> = {}): VaultItem {
     injection: { header: "X-Api-Key", scheme: "raw" },
     tokenUrl: null,
     agentIds: [ATLAS],
+    revision: 1,
     valueUpdatedAt: "2026-11-03T09:00:00.000Z",
     ...over,
   } as VaultItem;

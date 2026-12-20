@@ -268,7 +268,7 @@ export function ProposalReview({ id, stacked, onBack, inboxHref, announce }: Pro
     // 07.5's `tool_call` / `work_zone_proposal` views belong to `/approvals`; here they fall back to the title only.
     <FieldsReview
       detail={detail}
-      title={detail.view.title}
+      title={"title" in detail.view ? detail.view.title : "Review this request in Approvals"}
       fields={detail.view.type === "fields" ? detail.view.fields : []}
       back={back}
     />
@@ -348,6 +348,27 @@ export function highlightRanges(view: Pick<MemoryProposalView, "spans" | "findin
   return [...view.spans.map(({ start, end }) => ({ start, end })), ...fallback];
 }
 
+export const STALE_MEMORY_COPY = "This change is out of date. Review a new proposal.";
+type OffsetRange = { start: number; end: number };
+/** Detector offsets address the unsplit text. Translate each highlight into the corresponding pane. */
+export function proposalDiffs(
+  view: Pick<MemoryProposalView, "path" | "base" | "proposed" | "spill">,
+  ranges: readonly OffsetRange[],
+) {
+  const parts = [
+    { path: view.path, base: view.base ?? "", proposed: view.proposed },
+    ...(view.spill ? [{ path: view.spill.path, base: "", proposed: view.spill.content }] : []),
+  ];
+  return parts.map((part, i) => {
+    const offset = i === 0 ? 0 : view.proposed.length;
+    const highlights = ranges.flatMap((r) => {
+      const start = Math.max(0, r.start - offset);
+      const end = Math.min(part.proposed.length, r.end - offset);
+      return start < end ? [{ start, end }] : [];
+    });
+    return { ...part, highlights };
+  });
+}
 type Notice = { kind: "changed" } | { kind: "error"; text: string };
 
 function FactCell({
@@ -418,10 +439,15 @@ function MemoryProposalReview({
   const ContextIcon = contextIcon(detail.headline?.context);
   const requester = detail.headline?.requester ?? `${bot} for ${person}`;
   const privateScope = isPrivateScope(view.scope.kind);
-  const mayDecide = detail.viewerCan.includes("decide") && status === "pending";
+  const mayDecide = !view.stale && detail.viewerCan.includes("decide") && status === "pending";
   const blocked = view.findings.some((f) => f.severity === "block");
   const findings = listedFindings(view.findings);
-  const highlights = useMemo(() => highlightRanges(view), [view]);
+  const unbroken = view.proposed + (view.spill?.content ?? "");
+  const diffs = useMemo(
+    () => proposalDiffs(view, highlightRanges({ ...view, proposed: unbroken })),
+    [view, unbroken],
+  );
+  const focusParts = focus ? proposalDiffs(view, focus.ranges) : [];
 
   // A decision made elsewhere (the chat card, another reviewer) arrives live: say so politely.
   const lastStatus = useRef(status);
@@ -445,7 +471,7 @@ function MemoryProposalReview({
 
   const onFinding = (f: SensitiveFinding) => {
     const spans = view.spans.filter((s) => s.kind === f.kind).map(({ start, end }) => ({ start, end }));
-    const ranges = spans.length > 0 ? spans : lineRanges(view.proposed, f.lines);
+    const ranges = spans.length > 0 ? spans : lineRanges(unbroken, f.lines);
     setFocus((prev) => ({ line: f.lines[0] ?? 1, ranges, nonce: (prev?.nonce ?? 0) + 1 }));
   };
 
@@ -654,22 +680,45 @@ function MemoryProposalReview({
               <Counts added={view.linesAdded} removed={view.linesRemoved} />
               {view.op === "create" ? <span className="text-muted-foreground text-xs">New file</span> : null}
             </div>
-            <div className="overflow-hidden rounded-lg border">
-              <MemoryDiff
-                before={{ label: diffBefore, doc: view.base ?? "" }}
-                after={{ label: "Proposed", doc: view.proposed }}
-                label={
-                  view.op === "create"
-                    ? `New file ${view.path}`
-                    : `Changes from version ${view.baseVersion ?? 1} to the proposed text`
-                }
-                summary={`${view.linesAdded} ${view.linesAdded === 1 ? "line" : "lines"} added, ${view.linesRemoved} removed`}
-                highlights={highlights}
-                focus={focus}
-                layout={view.op === "create" ? "unified" : "auto"}
-                className="max-h-[32rem]"
-              />
-            </div>
+            {view.stale ? (
+              <p role="status" className="text-destructive text-sm">
+                {STALE_MEMORY_COPY}
+              </p>
+            ) : null}
+            {diffs.map((part, i) => {
+              const next = view.op === "create" || i > 0;
+              const ranges = focusParts[i]?.highlights ?? [];
+              const current =
+                focus && ranges.length
+                  ? {
+                      ...focus,
+                      ranges,
+                      line:
+                        i === 0 ? focus.line : Math.max(1, focus.line - view.proposed.split("\n").length + 1),
+                    }
+                  : null;
+              return (
+                <div key={part.path} className="grid min-w-0 gap-1.5">
+                  {view.spill ? <h3 className="break-all font-medium text-sm">{part.path}</h3> : null}
+                  <div className="overflow-hidden rounded-lg border">
+                    <MemoryDiff
+                      before={{ label: next ? "New file" : diffBefore, doc: part.base }}
+                      after={{ label: "Proposed", doc: part.proposed }}
+                      label={
+                        next
+                          ? `New file ${part.path}`
+                          : `Changes from version ${view.baseVersion ?? 1} to the proposed text`
+                      }
+                      summary={`${view.linesAdded} ${view.linesAdded === 1 ? "line" : "lines"} added, ${view.linesRemoved} removed`}
+                      highlights={part.highlights}
+                      focus={current}
+                      layout={next ? "unified" : "auto"}
+                      className="max-h-[32rem]"
+                    />
+                  </div>
+                </div>
+              );
+            })}
           </section>
         </article>
       </div>

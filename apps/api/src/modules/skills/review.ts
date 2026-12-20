@@ -95,6 +95,7 @@ export async function withSkillRequester<T>(
 /** One `app.skill_reviews` row. */
 export interface SkillReviewRow {
   id: string;
+  growthSuggestionId?: string | null;
   skillId: string;
   versionId: string;
   kind: "publish" | "promote";
@@ -115,6 +116,7 @@ export interface SkillReviewRow {
 
 type RawReview = {
   id: string;
+  growth_suggestion_id: string | null;
   skill_id: string;
   version_id: string;
   kind: "publish" | "promote";
@@ -136,9 +138,9 @@ type RawReview = {
 const iso = (v: string | Date) => new Date(v).toISOString();
 
 /** The review `id`, as the transaction's current `app.user_id` reads it (RLS); null when hidden or unknown. */
-async function readReview(tx: Tx, id: string): Promise<SkillReviewRow | null> {
+export async function readReview(tx: Tx, id: string): Promise<SkillReviewRow | null> {
   const res = await tx.execute(sql`
-    select id, skill_id, version_id, kind, target_scope, target_unit_id, manifest_sha256, status, requested_by,
+    select id,growth_suggestion_id, skill_id, version_id, kind, target_scope, target_unit_id, manifest_sha256, status, requested_by,
            decided_by, self_reviewed, read_scripts, reason, approval_request_id, expires_at, decided_at, created_at
       from app.skill_reviews
      where id = ${id}::uuid`);
@@ -146,6 +148,7 @@ async function readReview(tx: Tx, id: string): Promise<SkillReviewRow | null> {
   if (!r) return null;
   return {
     id: r.id,
+    growthSuggestionId: r.growth_suggestion_id,
     skillId: r.skill_id,
     versionId: r.version_id,
     kind: r.kind,
@@ -531,6 +534,7 @@ async function startReview(
     kind: SkillReviewRow["kind"];
     target: ReviewTarget;
     findings: readonly SkillFinding[];
+    growthSuggestionId?: string;
   },
 ): Promise<{ reviewId: string; selfReview: boolean }> {
   const { actorUserId, skill, version, kind, target } = p;
@@ -539,6 +543,11 @@ async function startReview(
   if (pending.rows.length > 0) throw pendingRefusal();
 
   const deciders = await reviewDeciders(tx, ctx.perms, target);
+  if (p.growthSuggestionId) {
+    if (!deciders.length) throw skillNotFound();
+    for (const userId of deciders)
+      if (!(await skillAccess(tx, { skillId: skill.id, userId }))) throw skillNotFound();
+  }
   const selfReview = deciders.length === 1 && deciders[0] === actorUserId;
 
   const { organizationId } = tenantOf(tx);
@@ -551,10 +560,10 @@ async function startReview(
           await sp.execute(sql`
             insert into app.skill_reviews
               (organization_id, skill_id, version_id, kind, target_scope, target_unit_id, manifest_sha256, requested_by,
-               findings, expires_at)
+               growth_suggestion_id, findings, expires_at)
             values (${organizationId}::uuid, ${skill.id}::uuid, ${version.id}::uuid, ${kind}, ${target.scope},
                     ${target.unit?.id ?? null}::uuid, ${version.manifestSha256}, ${actorUserId}::uuid,
-                    ${JSON.stringify(findingCounts(p.findings))}::jsonb,
+                    ${p.growthSuggestionId ?? null},${JSON.stringify(findingCounts(p.findings))}::jsonb,
                     now() + make_interval(days => ${STORE_SKILL_LIMITS.reviewDays}))
             returning id, skill_id, expires_at`)
         ).rows[0] as RawReview | undefined,
@@ -663,13 +672,22 @@ export async function requestPublish(
 export async function requestPromote(
   tx: Tx,
   ctx: SkillsCtx,
-  input: { actorUserId: string; skillId: string; seq: number },
+  input: { actorUserId: string; skillId: string; seq: number; growthSuggestionId?: string },
 ): Promise<{ reviewId: string; selfReview: boolean }> {
   const skill = await maintainedSkill(ctx, tx, input.actorUserId, input.skillId);
   if (skill.scope === "personal") throw skillInvalid("A personal skill's versions are stable when saved");
   const version = await readVersion(tx, { skillId: skill.id, seq: input.seq });
   if (!version) throw skillInvalid("That version does not exist");
   if (version.id === skill.stableVersionId) throw skillInvalid("That version is already stable");
+  if (
+    !input.growthSuggestionId &&
+    (
+      await tx.execute(
+        sql`select 1 from app.skill_reviews where version_id=${version.id} and growth_suggestion_id is not null limit 1`,
+      )
+    ).rows.length
+  )
+    throw conflict("This comparison needs a new review.");
   const target =
     skill.scope === "org"
       ? ({ scope: "org", unit: null } as ReviewTarget)
@@ -684,6 +702,7 @@ export async function requestPromote(
     skill,
     version,
     kind: "promote",
+    ...(input.growthSuggestionId ? { growthSuggestionId: input.growthSuggestionId } : {}),
     target,
     findings,
   });
@@ -742,6 +761,12 @@ async function visibleReview(
   }
   const review = await reviewOfRequest(tx, request);
   if (!review) throw skillNotFound();
+  if (
+    review.growthSuggestionId &&
+    review.status === "pending" &&
+    !(await ctx.core.growthGuard?.improvements.publication(tx, review, false))
+  )
+    throw skillNotFound();
   return { request, review, mayDecide: viewerCan.includes("decide") && review.status === "pending" };
 }
 
@@ -971,6 +996,8 @@ export async function applyReview(
   const review = await reviewOfRequest(tx, row);
   if (!review) return { ok: false, code: "skill_review_gone" };
   if (review.status !== "pending") return { ok: false, code: "skill_review_decided" };
+  if (review.growthSuggestionId && !(await ctx.core.growthGuard?.improvements.publication(tx, review, true)))
+    return { ok: false, code: "skill_review_stale" };
   const target = await targetOfReview(tx, review);
   if (!target) return { ok: false, code: "skill_review_gone" };
   const selfReviewed = deciderUserId === review.requestedBy;
@@ -1016,6 +1043,8 @@ export async function applyReview(
     },
   );
   if ("ok" in moved) return moved;
+  if (review.growthSuggestionId)
+    await ctx.core.growthGuard?.settle(tx, review.growthSuggestionId, row.id, "applied");
   const skill = moved;
 
   await ctx.core.audit.record(tx, {
@@ -1078,6 +1107,13 @@ export async function settleReview(
     return (await readSkill(tx, review.skillId))?.title ?? "";
   });
   if (title === null) return;
+  if (review.growthSuggestionId)
+    await ctx.core.growthGuard?.settle(
+      tx,
+      review.growthSuggestionId,
+      row.id,
+      row.status === "denied" ? "declined" : "stale",
+    );
   await ctx.core.audit.record(tx, {
     action: "skill.reviewed",
     resourceType: SKILL_REVIEW_RESOURCE,
@@ -1204,6 +1240,9 @@ async function headerOf(
     title: facts.skill.title,
     name: facts.skill.name,
     version: { seq: facts.version.seq, version: facts.version.semver },
+    ...(review.growthSuggestionId && review.status === "pending"
+      ? { growthSuggestionId: review.growthSuggestionId }
+      : {}),
     kind: review.kind,
     target: {
       kind: review.targetScope,

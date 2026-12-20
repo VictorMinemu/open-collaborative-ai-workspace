@@ -177,11 +177,11 @@ export function ModelField({
             placeholder={value ? labelOf(value) : options[0]?.label}
             aria-invalid={!!shown}
             aria-describedby={describedBy(id, shown, HINT)}
-            className="max-md:h-11"
+            className="max-lg:h-11"
           />
           <SelectContent>
             {options.map((o) => (
-              <SelectItem key={o.value} value={o.value} className="max-md:min-h-11">
+              <SelectItem key={o.value} value={o.value} className="max-lg:min-h-11">
                 <span className="flex w-full items-center justify-between gap-3">
                   <span>{o.label}</span>
                   {o.caption ? <span className="text-muted-foreground text-xs">{o.caption}</span> : null}

@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createConnection } from "node:net";
+import { setTimeout as sleep } from "node:timers/promises";
 import { GenericContainer, type StartedTestContainer, Wait } from "testcontainers";
 import type { TestClient } from "./testing";
 
@@ -19,6 +21,28 @@ export interface TestStorage {
   stop(): Promise<void>;
 }
 
+/** Whether a loopback port accepts a connection. */
+function accepts(port: number): Promise<boolean> {
+  const socket = createConnection({ host: "127.0.0.1", port, timeout: 2_000 });
+  return new Promise<boolean>((resolve) => {
+    socket.once("connect", () => resolve(true));
+    socket.once("timeout", () => resolve(false));
+    socket.once("error", () => resolve(false));
+  }).finally(() => socket.destroy());
+}
+
+/**
+ * Garage's ready log covers the container only. Under load the engine can publish the mapped port a moment later,
+ * and a presigned PUT then meets ECONNREFUSED. Wait (bounded) until the published port answers.
+ */
+async function publishedPort(port: number): Promise<void> {
+  const deadline = Date.now() + 15_000;
+  while (!(await accepts(port))) {
+    if (Date.now() > deadline) throw new Error("The published Garage port is unreachable");
+    await sleep(100);
+  }
+}
+
 /** A throwaway Garage (`--single-node --default-bucket`) with random keys, for integration tests. */
 export async function startTestStorage(): Promise<TestStorage> {
   const accessKeyId = `GK${randomBytes(12).toString("hex")}`;
@@ -35,7 +59,14 @@ export async function startTestStorage(): Promise<TestStorage> {
     .withExposedPorts(3900)
     .withWaitStrategy(Wait.forLogMessage(/S3 API server listening/))
     .start();
-  const endpoint = `http://127.0.0.1:${container.getMappedPort(3900)}`;
+  const port = container.getMappedPort(3900);
+  try {
+    await publishedPort(port);
+  } catch (err) {
+    await container.stop().catch(() => {});
+    throw err;
+  }
+  const endpoint = `http://127.0.0.1:${port}`;
   return {
     env: {
       OCW_S3_ENDPOINT: endpoint,

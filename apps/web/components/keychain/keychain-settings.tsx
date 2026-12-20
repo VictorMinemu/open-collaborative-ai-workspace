@@ -45,6 +45,8 @@ import { errorMessage, isApiError } from "@/lib/api";
 import { connectionDate } from "@/lib/connections-format";
 import { useDeleteVaultItem, useKeychain } from "@/lib/keychain-queries";
 import { cn, relativeTime } from "@/lib/utils";
+import { KeyUsePanel } from "./key-use-panel";
+import { SignInProfiles } from "./signin-profiles";
 import { kindLabel, looksPrivate, type VaultDialogMode, VaultItemDialog } from "./vault-item-dialog";
 
 /** 44 px touch targets below `md` (UI-SPEC: every control at 390). */
@@ -226,6 +228,8 @@ export function KeychainSettings() {
         use is audited without the value.
       </p>
 
+      <KeyUsePanel />
+      <SignInProfiles />
       <BrowserSessionsSection />
       <WorkSignInsSection />
 

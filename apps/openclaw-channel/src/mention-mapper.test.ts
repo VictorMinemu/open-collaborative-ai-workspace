@@ -3117,6 +3117,18 @@ describe("bootstrap blocks (07.26 D-03, D-04, D-18, D-22, D-53): the interview, 
     }
   });
 
+  it("renders connector notes as labelled data only with both private signals", () => {
+    const connectorNotes = [{ serverId: "a", serverName: "Ledger", text: "Item numbers use the AC prefix." }];
+    for (const kind of ["dm", "agent_chat", "channel", "ai_chat"] as const) {
+      for (const privateBotChat of [false, true]) {
+        const m = mapMention(inKind(kind, turn({ privateBotChat, connectorNotes })), BOT);
+        const blocks = ofType(m, "connector_notes");
+        if (privateBotChat && (kind === "dm" || kind === "agent_chat"))
+          expect(blocks[0]?.payload).toMatchObject({ untrusted: true, notes: connectorNotes });
+        else expect(blocks).toHaveLength(0);
+      }
+    }
+  });
   it("the skills list renders in every kind of conversation, names sanitised, and not at all when empty or absent", () => {
     for (const kind of ["dm", "agent_chat", "channel", "ai_chat"] as const) {
       const m = mapMention(inKind(kind, turn({ skills })), BOT);
@@ -3189,5 +3201,72 @@ describe("bootstrap blocks (07.26 D-03, D-04, D-18, D-22, D-53): the interview, 
       "import_review",
       "memory_file",
     ]);
+  });
+});
+it("carries the human's current reactions as bounded feedback linked only to bot lines in visible history", () => {
+  const messageId = "0199a6f0-0000-7000-8000-00000000a001";
+  const reactedAt = "2026-12-13T00:00:00.000Z";
+  const input = { messageId, direction: "down" as const, reactedAt };
+  const event = mention({
+    threadHistory: [
+      {
+        id: messageId,
+        author: { kind: "agent", id: BOT.id, displayName: BOT.displayName },
+        text: "Draft",
+        createdAt: reactedAt,
+      },
+    ],
+    reactionSignals: [input, { ...input, messageId: "0199a6f0-0000-7000-8000-00000000a002" }],
+  });
+  const mapped = mapMention(event, BOT);
+  const block = mapped.contextBlocks.find((b) => b.type === "reaction_feedback");
+  expect(block?.payload).toEqual({ signals: [input], untrusted: true });
+  expect(block?.label).toMatch(/feedback/i);
+});
+
+describe("private OCW prompts", () => {
+  it("keeps a model and effort only on a direct turn", () => {
+    const model = { provider: "fake", modelId: "model-x" };
+    const event = mention({ model, effort: "high" });
+    expect(mapMention(event, BOT)).not.toHaveProperty("model");
+    expect(mapMention({ ...event, conversation: { ...event.conversation, kind: "dm" } }, BOT)).toMatchObject({
+      model,
+      effort: "high",
+    });
+  });
+  it("blocks inline directives and leaves ordinary paths alone", () => {
+    const event = mention();
+    const body = mapMention(
+      { ...event, message: { ...event.message, text: "/queue steer /think high /model x /repo/file" } },
+      BOT,
+    ).body;
+    expect(body).not.toMatch(/\/(queue|think|model)\b/u);
+    expect(body).toContain("/repo/file");
+  });
+  it("carries an untrusted reference label and tool only when the user attached a reference", () => {
+    const event = mention();
+    const configured = { ...BOT, capabilities: { tools: ["ocw_agent_card"] } };
+    const turn = {
+      tools: ["ocw_context_read"],
+      toolFlags: { ocw_context_read: { untrustedOutput: true, sideEffecting: false } },
+      memory: [],
+      now: null,
+      maxToolCalls: 8,
+      maxWebCalls: 5,
+    };
+    const direct = mention({ turn, conversation: { ...event.conversation, kind: "dm" } });
+    expect(mapMention(direct, configured).allowedTools).not.toContain("ocw_context_read");
+    const mapped = mapMention(
+      { ...direct, aboutContext: [{ ordinal: 1, kind: "thread", label: "<x> /queue x" }] },
+      configured,
+    );
+    expect(mapped.allowedTools).toContain("ocw_context_read");
+    const blocks = mapped.contextBlocks.filter((b) => b.label === "Attached context");
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]?.payload).toMatchObject({
+      untrusted: true,
+      refs: [{ ordinal: 1, kind: "thread", readWith: { tool: "ocw_context_read", arguments: { ref: 1 } } }],
+    });
+    expect(JSON.stringify(blocks)).not.toMatch(/<x>|\/queue/u);
   });
 });

@@ -37,6 +37,7 @@ import type { PermissionService } from "../organization";
 import type { BotProfileRow } from "./bot-profile";
 import { type BotWorkSessionRow, botSessionLoad, lockBot, refusedAnswer } from "./bot-sessions";
 import { sessionFacts } from "./facts";
+import { type CheckTransfer, canMoveBotFile } from "./file-authority";
 import { loadBotFileLimit } from "./policy";
 import type { SessionRow, WorkSessionService } from "./service";
 
@@ -82,9 +83,10 @@ async function selectFor(
   const query = tx
     .select({ row: botWorkSessionFiles, expired: sql<boolean>`${botWorkSessionFiles.expiresAt} <= now()` })
     .from(botWorkSessionFiles)
-    .where(eq(botWorkSessionFiles.id, p.id))
+    .innerJoin(workSessions, eq(workSessions.id, botWorkSessionFiles.workSessionId))
+    .where(and(eq(botWorkSessionFiles.id, p.id), isNull(workSessions.folderPreparationId)))
     .limit(1);
-  const [found] = lock ? await query.for("update") : await query;
+  const [found] = lock ? await query.for("update", { of: botWorkSessionFiles }) : await query;
   return found ?? null;
 }
 
@@ -178,6 +180,7 @@ export interface OwnSession {
 }
 
 export interface BotFilesDeps {
+  checkTransfer: CheckTransfer;
   core: Pick<Core, "log">;
   hub: Pick<DeviceHub, "enqueue" | "waitForFileAck" | "subscribeFileAck">;
   svc: Pick<WorkSessionService, "lock">;
@@ -329,7 +332,8 @@ export function createBotFiles(deps: BotFilesDeps): BotFiles {
     await lockBot(tx, turn.agentId);
     const s = await svc.lock(tx, own.session.id);
     // Hidden from the sponsor (the audience backstop): the sponsor may not act on it.
-    if (!s) return refusedAnswer("not_allowed");
+    if (!s || s.folderPreparationId || (s.mcpBound && direction === "from_device"))
+      return refusedAnswer("not_allowed");
     if (
       s.startedByAgentId !== turn.agentId ||
       own.bot.agentId !== turn.agentId ||
@@ -560,6 +564,14 @@ export function createBotFiles(deps: BotFilesDeps): BotFiles {
     // `streaming` (the GET never finished) or `pending` (never fetched) did not move, whatever the device said.
     const moved = row.status === "streamed";
     if (moved && typeof path === "string") {
+      if (
+        !WorkSessionFilePath.safeParse(path).success ||
+        workSessionFilePathRefusal(path) !== null ||
+        !(await deps.checkTransfer(tx, row, row.sizeBytes))
+      ) {
+        await fail("not_allowed");
+        return { answer: refusedAnswer("not_allowed"), audit };
+      }
       if (row.direction === "to_device") {
         await markTransfer(tx, row.id, { status: "done", completedAt: new Date().toISOString() });
         core.log.debug({ transferId: row.id, code: "uploaded" }, "bot file move finished");
@@ -577,9 +589,18 @@ export function createBotFiles(deps: BotFilesDeps): BotFiles {
           status: attachments.status,
         })
         .from(attachments)
-        .where(eq(attachments.id, row.attachmentId))
+        .where(
+          and(
+            eq(attachments.id, row.attachmentId),
+            eq(attachments.conversationId, row.conversationId),
+            eq(attachments.eventId, row.eventId!),
+            eq(attachments.uploaderId, row.agentId!),
+            isNull(attachments.messageId),
+            isNull(attachments.purgedAt),
+          ),
+        )
         .limit(1);
-      if (att && att.status === "pending") {
+      if (att && att.status === "pending" && att.sizeBytes === row.sizeBytes) {
         await markTransfer(tx, row.id, { status: "done", completedAt: new Date().toISOString() });
         core.log.debug({ transferId: row.id, code: "downloaded" }, "bot file move finished");
         return {
@@ -644,6 +665,10 @@ export function createBotFiles(deps: BotFilesDeps): BotFiles {
         )
         .limit(1);
       if (busy) return refusedAnswer("session_busy");
+      if (
+        !(await canMoveBotFile(tx, s, p.turn.agentId, p.own.bot.sponsorUserId, "to_device", p.attachment.id))
+      )
+        return refusedAnswer("not_allowed");
       const over = await budgetRefusal(tx, p, s, "to_device");
       if (over) return over;
       await insertRow(
@@ -688,6 +713,11 @@ export function createBotFiles(deps: BotFilesDeps): BotFiles {
       const decided = await decideSession(tx, p, "from_device");
       if ("kind" in decided) return decided;
       const s = decided.session;
+      const attachmentId = randomUUID();
+      if (
+        !(await canMoveBotFile(tx, s, p.turn.agentId, p.own.bot.sponsorUserId, "from_device", attachmentId))
+      )
+        return refusedAnswer("not_allowed");
       const over = await budgetRefusal(tx, p, s, "from_device");
       if (over) return over;
       // PD-17: the attachment's id is chosen now; the device's PUT stores the bytes under it.
@@ -695,7 +725,7 @@ export function createBotFiles(deps: BotFilesDeps): BotFiles {
         tx,
         p,
         s,
-        { direction: "from_device", attachmentId: randomUUID(), sizeBytes: null, sha256: null },
+        { direction: "from_device", attachmentId, sizeBytes: null, sha256: null },
         p.limit.bytes,
       );
       const payload: SessionFileReadPayload = SessionFileReadPayloadSchema.parse({

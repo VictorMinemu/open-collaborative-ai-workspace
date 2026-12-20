@@ -1,0 +1,6 @@
+# The parent image is built from the worker's real runtime stage, offline.
+ARG WORKER
+FROM ${WORKER}
+COPY --chmod=0444 fixture.crt /app/fixture.crt
+COPY --chmod=0444 peer.mjs /app/worker.mjs
+ENV NODE_EXTRA_CA_CERTS=/app/fixture.crt

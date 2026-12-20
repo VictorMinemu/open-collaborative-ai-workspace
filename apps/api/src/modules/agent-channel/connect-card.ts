@@ -1,8 +1,50 @@
 import { AgentCardInput, isAgentCardRoute, isDirectKind } from "@ocw/contracts";
-import { agents, conversations, messages } from "@ocw/db";
-import { eq } from "drizzle-orm";
+import { agents, agentTurns, conversations, messages } from "@ocw/db";
+import { and, eq, isNull } from "drizzle-orm";
 import type { Core } from "../../core";
+import type { PostAgentMessageInput } from "../../lib/chat-agent-bridge";
 import type { AgentTurnRow } from "./claim";
+
+// A connector may finish after the turn was stopped. Lock and re-read the
+// actual ledger row in the posting transaction, including for setup and offer
+// cards. A copy of a private row with its kind omitted grants no authority.
+export async function postConnectorTurnCard(
+  core: Core,
+  organizationId: string,
+  turn: AgentTurnRow,
+  input: PostAgentMessageInput,
+): Promise<boolean> {
+  if (
+    turn.privateKind ||
+    turn.organizationId !== organizationId ||
+    input.agentId !== turn.agentId ||
+    input.conversationId !== turn.conversationId ||
+    input.onBehalfOfUserId !== turn.userId ||
+    input.inReplyToMessageId !== turn.messageId ||
+    input.threadRootId !== turn.messageId
+  )
+    return false;
+  return core.db.withTenant({ organizationId, userId: turn.userId }, async (tx) => {
+    const [current] = await tx
+      .select({ eventId: agentTurns.eventId })
+      .from(agentTurns)
+      .where(
+        and(
+          eq(agentTurns.eventId, turn.eventId),
+          eq(agentTurns.agentId, turn.agentId),
+          eq(agentTurns.userId, turn.userId),
+          eq(agentTurns.conversationId, turn.conversationId),
+          eq(agentTurns.messageId, turn.messageId),
+          isNull(agentTurns.privateKind),
+          isNull(agentTurns.stoppedAt),
+        ),
+      )
+      .for("share");
+    if (!current) return false;
+    await core.chatAgent.postAgentMessageIn(tx, input);
+    return true;
+  });
+}
 
 /**
  * The "Connect your account" card (07.4-12; CONN-04, SC2; 07.4-UI-SPEC § 5, R8): when a member asks a bot to use a
@@ -99,6 +141,7 @@ export async function postConnectCard(
   },
 ): Promise<void> {
   const { turn } = p;
+  if (turn.privateKind) return;
   try {
     const ctx = { organizationId: p.organizationId, userId: turn.userId };
     const facts = await core.db.withTenant(ctx, async (tx) => {
@@ -132,7 +175,7 @@ export async function postConnectCard(
       connectorName: p.server.name,
       target: connectTarget(p.server.id, route),
     });
-    await core.chatAgent.postAgentMessage(ctx, {
+    await postConnectorTurnCard(core, p.organizationId, turn, {
       agentId: turn.agentId,
       conversationId: turn.conversationId,
       // Flat conversations (DMs, group DMs, AI chats) ignore it; a channel turn answers in the asker's thread.

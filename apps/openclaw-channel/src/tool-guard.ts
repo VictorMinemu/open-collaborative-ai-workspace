@@ -1,8 +1,10 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/channel-core";
+import { activityReporter } from "./activity-reporter.js";
 import {
   type AgentChannelToolCallRequest,
   ATTACHMENT_READ_LIMITS,
   ATTACHMENT_READ_SENTENCES,
+  BACKGROUND_TOOLS,
   BOT_TASK_SENTENCES,
   BOT_WORK_SESSION_SENTENCES,
   CONFINED_TOOL_FLAGS,
@@ -12,6 +14,9 @@ import {
   HR_TOOL_SENTENCES,
   type HrToolName,
   isConfinedTool,
+  LOCAL_FOLDER_TOOL,
+  localFolderCall,
+  type PrivateEvent,
   SANDBOX_LIMITS,
   SEARCH_ROUTES,
   TOOL_APPROVAL_LIMITS,
@@ -27,20 +32,27 @@ import { automationTaintedSentence } from "./automation-tool.js";
 import { REFUSAL_SENTENCE } from "./connector-tools.js";
 // consult-tool.ts imports from this module too; the sentence is only called while a call runs (as automation-tool.ts).
 import { consultTaintedSentence } from "./consult-tool.js";
+import { delegationAllowed } from "./delegation-caller.js";
 import { openClawAgentIdFor } from "./mention-mapper.js";
 // record-tool.ts imports from this module too; the sentence is only called while a call runs (see the note there).
 import { recordTaintedSentence } from "./record-tool.js";
+import { privateSessionKey } from "./subagent-lane.js";
+import { currentPrivateEvent, inToolTurn } from "./turn-auth.js";
 // Only depends on the protocol, safe to read while work-session-tools.ts imports this module.
 import {
   ASK_TOOL,
   BOARD_TOOL_NAME,
   CHAT_OPEN_TOOL,
   CONNECTOR_FIND_TOOL_NAME,
+  CONTEXT_READ_TOOL_NAME,
   CONVERSATION_OPEN_TOOL,
+  DELEGATE_TOOL_NAME,
   FILE_SEND_TOOL,
   HR_TOOL_NAMES,
+  MINI_APP_TOOL_NAMES,
   NOTICE_TOOL,
   PROFILE_TOOL_NAME,
+  REACT_TOOL,
   REMINDER_CANCEL_TOOL,
   REMINDER_CREATE_TOOL,
   REMINDER_LIST_TOOL,
@@ -122,6 +134,8 @@ import { workZoneTaintedSentence } from "./work-zone-tools.js";
 
 /** 07.17.1.1.2 (PD-17): what this turn's task calls achieved (each set only by a successful answer). */
 export type TaskTurnOutcome = {
+  /** A helper was actually launched. The task may yield without a reply or another scheduling call. */
+  delegated?: true;
   started: boolean;
   continued: boolean;
   finished: boolean;
@@ -137,6 +151,8 @@ const noTaskOutcome = (): TaskTurnOutcome => ({
 });
 
 export interface ActiveTurn {
+  privateEvent?: PrivateEvent;
+  privateReported?: boolean;
   eventId: string;
   agentId: string;
   /** The OCW conversation (OpenClaw's `nativeChannelId`): secondary lookup for tool factories. */
@@ -180,6 +196,8 @@ export interface ActiveTurn {
    * gate). Above zero, the model ran: the bridge never dispatches the turn again (a retry would re-run its tools).
    */
   toolCallsSeen: number;
+  /** Paired in authorization order for older hosts that omit call ids. Scoped to one turn. */
+  pending: Pending[];
 }
 
 /** Code review WR-06: refused calls of one task tool a turn may make before its slot stays taken. */
@@ -232,15 +250,19 @@ const SEARCH_CALLERS: ReadonlySet<string> = new Set(Object.keys(SEARCH_ROUTES));
  * `policy_changed`. `ocw_memory_list` / `ocw_memory_read` change nothing and go through the generic gate.
  */
 const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
+  LOCAL_FOLDER_TOOL,
   ...SEARCH_CALLERS,
   // 07.26 (D-08, D-17, D-22, D-36): `/profile/propose`, `/skills/read` and `/connectors/find` re-decide the turn, the
   // tool on it, the audience, the taint and their own caps; asking `/tool-calls` too would count each call twice.
+  DELEGATE_TOOL_NAME,
   PROFILE_TOOL_NAME,
   SKILL_TOOL_NAME,
+  CONTEXT_READ_TOOL_NAME,
   CONNECTOR_FIND_TOOL_NAME,
   // 07.27 (D-11): `/skills/draft` re-decides the turn, the tool on it, the asker, the scanner, 1 a turn and 10 a day,
   // claims the call and audits it; never `/tool-calls` (it would count twice).
   SKILL_DRAFT_TOOL_NAME,
+  ...MINI_APP_TOOL_NAMES,
   "ocw_memory_save",
   "ocw_memory_write",
   "ocw_memory_propose",
@@ -249,7 +271,10 @@ const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
   "ocw_connector_call",
   "ocw_http_request",
   "ocw_work_zone_projects",
+  "ocw_work_project_targets",
   "ocw_start_work_zone",
+  "ocw_work_project_create",
+  "ocw_work_project_update",
   // 07.6: `/automations/propose` and `/records/update` re-decide the turn, the tool on it, the taint and (for a record
   // update) the 07.5 approval themselves.
   "ocw_automation_propose",
@@ -272,6 +297,7 @@ const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
   // and 5 per conversation; `/notices` the personal bot, the owner turn and 20 a day. Both claim the call and audit it;
   // never `/tool-calls` (it would count twice).
   ASK_TOOL,
+  REACT_TOOL,
   NOTICE_TOOL,
   // 07.25 (D-06, D-46): `/files/send` re-decides the turn, the tool on it, the caps (5 a turn, 50 a day, 10 files a
   // message) and the file, claims the call and audits it; never `/tool-calls` (it would count twice, and the name and
@@ -284,6 +310,7 @@ const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
   // 07.17.1.1.2 (PD-08): `/tasks/start|continue|finish` re-decide the turn, the tool on it, the task, the requester,
   // the policy and the budgets, claim the call (not counted) and audit it; never `/tool-calls`.
   ...TASK_TOOL_NAMES,
+  ...BACKGROUND_TOOLS,
   // 07.19 (D-30, PD-19): `/hr/<verb>` re-decides the turn, the tool on it, the HR agent, the asker's rights and the
   // audience, claims the call on its own per-turn bound and audits it; never `/tool-calls`.
   ...HR_TOOL_NAMES,
@@ -398,6 +425,7 @@ const CHAT_OPEN_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: 
  */
 const ASK_NOTICE_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
   [ASK_TOOL]: { untrustedOutput: false, sideEffecting: true },
+  [REACT_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [NOTICE_TOOL]: { untrustedOutput: false, sideEffecting: true },
 };
 /**
@@ -426,7 +454,9 @@ const REMINDER_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
  * (skill-tool.ts); a `toSandbox` read is side-effecting (`callFlags`). A turn's flags only add restrictions.
  */
 const PROFILE_SKILL_FIND_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
+  [DELEGATE_TOOL_NAME]: { untrustedOutput: false, sideEffecting: true },
   [PROFILE_TOOL_NAME]: { untrustedOutput: false, sideEffecting: true },
+  [CONTEXT_READ_TOOL_NAME]: { untrustedOutput: true, sideEffecting: false },
   [SKILL_TOOL_NAME]: { untrustedOutput: false, sideEffecting: false },
   [CONNECTOR_FIND_TOOL_NAME]: { untrustedOutput: false, sideEffecting: true },
   [SKILL_DRAFT_TOOL_NAME]: { untrustedOutput: false, sideEffecting: true },
@@ -439,7 +469,7 @@ const ATTACHMENT_READ_FLAGS: TurnToolFlags = { untrustedOutput: true, sideEffect
  * 07.6 (D-04, D-07): side-effecting whatever flags a turn carries, but, unlike `ALWAYS_SIDE_EFFECTING`, a turn's 07.5
  * approval policy still lets a tainted turn's call reach its route, which decides (a person may approve the write).
  */
-const SIDE_EFFECTING_WITH_APPROVAL: ReadonlySet<string> = new Set(["ocw_record_update"]);
+const SIDE_EFFECTING_WITH_APPROVAL: ReadonlySet<string> = new Set(["ocw_record_update", "ocw_app_change"]);
 /**
  * 07.1-13 / 07.17 (D-06): the board tool is side-effecting whatever flags a turn carries (changing shared board work
  * after untrusted content is the injection the taint rule exists for) and never approvable, but it is no longer
@@ -456,9 +486,12 @@ const BOARD_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true
  * D-02): outside content must never schedule work that runs as a person, whatever a turn's approval flag says.
  */
 const ALWAYS_SIDE_EFFECTING: ReadonlySet<string> = new Set([
+  "ocw_app_draft",
   "ocw_memory_save",
   "ocw_memory_write",
   "ocw_start_work_zone",
+  "ocw_work_project_create",
+  "ocw_work_project_update",
   "ocw_automation_propose",
   // 07.7 (ADR-0027): validated by `/consultations`; a consult after untrusted content is the injection the taint rule
   // exists for.
@@ -478,20 +511,19 @@ const HTTP_READ_FLAGS: TurnToolFlags = { untrustedOutput: true, sideEffecting: f
 const HTTP_WRITE_FLAGS: TurnToolFlags = { untrustedOutput: true, sideEffecting: true };
 const HTTP_READ_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD"]);
 
-type Pending = { callId: string; tool: string; startedAt: number };
+type Pending = { key?: string; callId: string; tool: string; startedAt: number };
 /** 07.5: the params the API checked for an allowed flagged call, until the pin hands them to OpenClaw (or the turn ends). */
 type Pinned = { session: string; params: Record<string, unknown> };
 
 export type ToolGuardState = {
   turns: Map<string, ActiveTurn>;
-  pending: Map<string, Pending>;
-  /** Keyed by `pinKey(session, toolCallId)`. */
+  /** Pending calls and pins share the authenticated turn and run key. */
   pinned: Map<string, Pinned>;
   client: AgentChannelClient | null;
 };
 
 export function createToolGuardState(): ToolGuardState {
-  return { turns: new Map(), pending: new Map(), pinned: new Map(), client: null };
+  return { turns: new Map(), pinned: new Map(), client: null };
 }
 
 function block(reason: string): ToolBlock {
@@ -499,7 +531,27 @@ function block(reason: string): ToolBlock {
 }
 
 const keyOf = (sessionKey: string | undefined) => (sessionKey ?? "").trim().toLowerCase();
-const pinKey = (session: string, toolCallId: string) => `${session}\u0000${toolCallId}`;
+/** The provider's call ID is local to one run. A late result has to
+ * match the session, active event, run, tool and call before touching
+ * another entry. JSON encoding preserves boundaries in provider IDs. */
+function callKey(t: ActiveTurn, event: ToolCallEvent, ctx: ToolCallContext) {
+  const session = keyOf(ctx.sessionKey);
+  const id = event.toolCallId ?? ctx.toolCallId;
+  if (!session || !id || (event.toolCallId && ctx.toolCallId && event.toolCallId !== ctx.toolCallId)) return;
+  if (ctx.agentId && ctx.agentId.toLowerCase() !== openClawAgentIdFor(t.agentId)) return;
+  if (event.runId && ctx.runId && event.runId !== ctx.runId) return;
+  const run = event.runId || ctx.runId;
+  const ambient = currentPrivateEvent();
+  if (ambient && ambient.eventId !== t.privateEvent?.eventId) return;
+  if (t.privateEvent && ((!run && !ambient) || session !== keyOf(privateSessionKey(t.privateEvent)))) return;
+  return JSON.stringify([
+    session,
+    t.eventId,
+    run ?? null,
+    canonicalToolName(t.turn.tools, event.toolName),
+    id,
+  ]);
+}
 
 /** The turn's own spelling of a tool name OpenClaw reports case-folded; the reported name when none matches. */
 export function canonicalToolName(turnTools: readonly string[], reported: string): string {
@@ -536,6 +588,28 @@ function callFlags(
   tool: string,
   params: Record<string, unknown> | undefined,
 ): TurnToolFlags | ToolBlock {
+  if (tool === LOCAL_FOLDER_TOOL) {
+    const offer = t.turn.localFolder;
+    const invalid = () => block("This local folder operation is unavailable.");
+    if (!offer?.rights.length) return invalid();
+    if (offer.approved) {
+      if (!offer.rights.includes("write") || !params || Object.keys(params).length) return invalid();
+      return { untrustedOutput: false, sideEffecting: true };
+    }
+    const call = localFolderCall.safeParse(params);
+    if (!call.success || ("folderId" in call.data && !offer.rights.includes(call.data.op))) return invalid();
+    // Write receipts taint on return. The server rechecks taint at permit time.
+    return { untrustedOutput: call.data.op !== "write", sideEffecting: call.data.op === "write" };
+  }
+  if (tool === "ocw_app_query") return { untrustedOutput: true, sideEffecting: false };
+  if (tool === "ocw_app_draft" || tool === "ocw_app_change") {
+    const flag = t.turn.toolFlags[tool];
+    return {
+      sideEffecting: true,
+      untrustedOutput: flag?.untrustedOutput === true,
+      ...(tool === "ocw_app_change" && flag?.approval ? { approval: flag.approval } : {}),
+    };
+  }
   if (SEARCH_CALLERS.has(tool)) {
     // The API checks the live turn and taints it on the actual result. These calls cannot accept a grant.
     return { untrustedOutput: false, sideEffecting: t.turn.toolFlags[tool]?.sideEffecting === true };
@@ -813,6 +887,220 @@ export function createToolGuard(
     for (const [k, pin] of state.pinned) if (pin.session === session) state.pinned.delete(k);
   };
 
+  const reporter = activityReporter(deps.client);
+  async function authorize(
+    event: ToolCallEvent,
+    ctx: ToolCallContext,
+    ledger: { id?: string; waiting?: boolean },
+  ): Promise<ToolBlock | undefined> {
+    const t = state.turns.get(keyOf(ctx.sessionKey));
+    if (!t) return block(`Tool ${event.toolName} blocked: no active OCW turn for this session.`);
+    const key = callKey(t, event, ctx);
+    if (
+      t.privateReported ||
+      (t.privateEvent && !key) ||
+      (key && (t.pending.some((call) => call.key === key) || state.pinned.has(key)))
+    ) {
+      return block("The tool is not bound to this run.");
+    }
+    // Code review WR-01: the model produced a call, so this turn ran (allowed or not, it is never re-dispatched).
+    t.toolCallsSeen++;
+    // OpenClaw hands the hook a lower-cased policy name (`normalizeToolPolicyName`), while MCP tools keep the
+    // server's casing (`m…__getFile`): resolve to the turn's exact name, the one the API decides on.
+    const tool = canonicalToolName(t.turn.tools, event.toolName);
+    if (tool === DELEGATE_TOOL_NAME && (!ctx.agentId || !delegationAllowed(t)))
+      return block("This turn cannot request a team bot change.");
+    if (ctx.agentId && ctx.agentId.toLowerCase() !== openClawAgentIdFor(t.agentId)) {
+      return block(`Tool ${tool} blocked: the session belongs to another bot.`);
+    }
+    if (!t.turn.tools.includes(tool)) return block(`Tool ${tool} is not allowed on this turn.`);
+    const delivered = callFlags(t, tool, event.params);
+    if ("block" in delivered) return delivered;
+    const flags =
+      ALWAYS_SIDE_EFFECTING.has(tool) || SIDE_EFFECTING_WITH_APPROVAL.has(tool)
+        ? { ...delivered, sideEffecting: true }
+        : delivered;
+    const web = WEB_TOOLS.has(tool);
+    // 07.8: the confined tools have their own budget (D-11 F-7); the API counts and refuses `budget_exhausted` too.
+    const confined = isConfinedTool(tool);
+    const maxConfined = t.turn.maxSandboxCalls ?? SANDBOX_LIMITS.callsPerTurn;
+    if (confined && t.sandboxCalls >= maxConfined) {
+      return block(
+        `Tool ${tool} blocked: this turn reached its limit of ${maxConfined} sandbox and browser calls.`,
+      );
+    }
+    // 07.15 (D-17, Pitfall 2): reads have their own budget; the API counts and refuses `cap_reached` too.
+    const attachmentRead = tool === ATTACHMENT_READ_TOOL;
+    const maxReads = t.turn.maxAttachmentReads ?? ATTACHMENT_READ_LIMITS.readsPerTurn;
+    if (attachmentRead && t.attachmentReads >= maxReads) {
+      return block(ATTACHMENT_READ_SENTENCES.cap_reached);
+    }
+    // 07.17.1.1.2 (D-13): the task tools are not counted, so a turn that used its 8 calls can still continue.
+    const taskTool = TASK_TOOLS.has(tool);
+    // 07.19 (PD-19): nor are the HR tools; the API bounds them per turn (`HR_TOOL_LIMITS.callsPerTurn`).
+    const hrTool = HR_TOOLS.has(tool);
+    // 07.26 (D-22): nor is a skill read; the route caps it per turn (`SKILL_LIMITS.readsPerTurn`, 10). 07.27 (D-11):
+    // nor is a skill draft; the route allows one per turn (and the tool refuses a second one locally).
+    const separatelyCapped =
+      tool === CONTEXT_READ_TOOL_NAME || tool === SKILL_TOOL_NAME || tool === SKILL_DRAFT_TOOL_NAME;
+    // Search and research tools have their own per-turn, per-page and per-task budgets.
+    const counted =
+      !confined &&
+      !attachmentRead &&
+      !taskTool &&
+      !hrTool &&
+      !separatelyCapped &&
+      !SEARCH_CALLERS.has(tool) &&
+      tool !== "ocw_subagent_result";
+    if (counted && t.calls >= t.turn.maxToolCalls) {
+      return block(`Tool ${tool} blocked: the turn reached its limit of ${t.turn.maxToolCalls} tool calls.`);
+    }
+    if (web && t.webCalls >= t.turn.maxWebCalls) {
+      return block(`Tool ${tool} blocked: the turn reached its limit of ${t.turn.maxWebCalls} web calls.`);
+    }
+    // 07.5 (D-04): a tool with an approval policy is decided by the API after taint (a person approves, or a grant
+    // is used); the memory tools keep their local block whatever a turn says, and the board, session and open tools
+    // are never approvable (their flags carry no approval: `callFlags`).
+    const approval =
+      ALWAYS_SIDE_EFFECTING.has(tool) || WORK_SESSION_TOOLS.has(tool) ? undefined : flags.approval;
+    const taintedBlock = (): ToolBlock => {
+      // 07.5-10: the proposal's refusal is the UI-SPEC sentence the model relays (R10).
+      if (tool === "ocw_start_work_zone") return block(workZoneTaintedSentence(t.requesterName));
+      // 07.6: the UI-SPEC's model-facing sentence for a proposal after outside content.
+      if (tool === "ocw_automation_propose") return block(automationTaintedSentence(t.requesterName));
+      if (tool === "ocw_record_update") return block(recordTaintedSentence(t.requesterName));
+      // 07.7: the consult route's own sentence for a tainted turn.
+      if (tool === "ocw_consult_agent") return block(consultTaintedSentence(t.requesterName));
+      // 07.8: `ocw_sandbox_share` (and an act the API flags) reads the 07.4 sentence its route would answer.
+      if (confined) return block(REFUSAL_SENTENCE.tainted);
+      // 07.19: `ocw_hr_ask` reads the sentence its route would answer (`tainted`).
+      if (hrTool) return block(HR_TOOL_SENTENCES.tainted);
+      return block(
+        `Tool ${tool} blocked: this turn is read-only after untrusted content (web or tool output) was read.`,
+      );
+    };
+    if (flags.sideEffecting && !approval) {
+      // 07.16 (D-20): after a session's output only prompt and stop act; start reads the route's own sentence.
+      // 07.17 (D-12): the board routes decide that rule for the board tool.
+      if (
+        t.sessionOutputRead &&
+        !SESSION_OUTPUT_EXEMPT.has(tool) &&
+        !ROUTE_DECIDES_SESSION_OUTPUT.has(tool)
+      ) {
+        if (tool === WORK_SESSION_START_TOOL) return block(BOT_WORK_SESSION_SENTENCES.session_output);
+        return taintedBlock();
+      }
+      // 07.16 (D-08): start, prompt and stop reach their routes, which decide outside content themselves; so do the
+      // 07.17 open tool (D-05) and the board tool (D-06).
+      if (t.tainted && !ROUTE_DECIDES_TAINT.has(tool)) return taintedBlock();
+    }
+    const selfValidated = confined || SELF_VALIDATED_TOOLS.has(tool);
+    // The arguments a flagged call is decided on (the API canonicalizes them; the connector tools send their own).
+    const sentence = { tool, requesterName: t.requesterName };
+    const approvalArgs =
+      approval && (!selfValidated || tool === "ocw_app_change") ? (event.params ?? {}) : undefined;
+    // The id the approved params are pinned under (Pitfall 3): without one the pin cannot hold, so the call is blocked.
+    const callId = event.toolCallId ?? ctx.toolCallId;
+    if (tool === LOCAL_FOLDER_TOOL) {
+      if (!key || !callId || callId.length > 200 || !event.params)
+        return block(APPROVAL_SENTENCES.no_call_id(sentence));
+      state.pinned.set(key, {
+        session: keyOf(ctx.sessionKey),
+        params: structuredClone(event.params),
+      });
+    }
+    if (approvalArgs) {
+      const bytes = jsonBytes(approvalArgs);
+      if (bytes === undefined) return block(APPROVAL_SENTENCES.arguments_invalid(sentence));
+      if (bytes > TOOL_APPROVAL_LIMITS.argumentsBytes)
+        return block(APPROVAL_SENTENCES.too_large_local(sentence));
+      if (!callId || !key) return block(APPROVAL_SENTENCES.no_call_id(sentence));
+    }
+    // 07.17.1.1.2 (T-07.17.1.1.2-05-02): once each per turn, reserved before the tool runs so two concurrent calls
+    // cannot both pass; the tool frees the slot when its call did not succeed.
+    if (taskTool) {
+      if (t.taskCalls.has(tool)) return block(BOT_TASK_SENTENCES.once_per_turn);
+      t.taskCalls.add(tool);
+    }
+    // Count before awaiting the API so concurrent calls of one turn can never exceed the caps.
+    if (confined) t.sandboxCalls++;
+    else if (attachmentRead) t.attachmentReads++;
+    else if (counted) t.calls++;
+    if (web) t.webCalls++;
+
+    if (!selfValidated) {
+      const client = deps.client();
+      if (!client) return block(`Tool ${tool} blocked: the OCW tool gate is not connected (fail closed).`);
+      let decision: Awaited<ReturnType<AgentChannelClient["authorizeToolCall"]>>;
+      const timeout = AbortSignal.timeout(timeoutMs);
+      const signal = ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, timeout]) : timeout;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        decision = await Promise.race([
+          inToolTurn(t, () =>
+            client.authorizeToolCall(
+              {
+                eventId: t.eventId,
+                agentId: t.agentId,
+                tool,
+                ...(callId ? { toolCallId: callId.slice(0, 200) } : {}),
+                params: pickParams(event.params),
+                argsBytes: argsBytes(event.params),
+                // D-01: only a flagged tool's arguments ever leave the cell (structural: no key otherwise).
+                ...(approvalArgs ? { arguments: approvalArgs } : {}),
+              },
+              signal,
+              timeoutMs,
+            ),
+          ),
+          // Belt and braces: a client that ignores the signal still cannot hold the call open.
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error("tool gate timeout")), timeoutMs + 50);
+          }),
+        ]);
+      } catch (error) {
+        log().warn?.(
+          `tool gate: ${tool} for ${t.eventId} blocked, API unavailable (${error instanceof Error ? error.name : "error"})`,
+        );
+        return block(`Tool ${tool} blocked: the OCW tool gate did not answer (fail closed).`);
+      } finally {
+        clearTimeout(timer);
+      }
+      ledger.id = decision.callId;
+      ledger.waiting = decision.reason === "approval_required" || decision.reason === "approval_pending";
+      if (!decision.allowed) {
+        log().info?.(`tool gate: ${tool} for ${t.eventId} denied (${decision.reason ?? "denied"})`);
+        if (isApprovalRefusal(decision.reason)) {
+          return block(
+            APPROVAL_SENTENCES[decision.reason]({
+              tool,
+              waitingFor: decision.approval?.waitingFor,
+              requesterName: approvalLabel(decision.approval?.requesterName) ?? t.requesterName,
+              denial: decision.denial,
+            }),
+          );
+        }
+        return block(`Tool ${tool} blocked by the workspace policy (${decision.reason ?? "denied"}).`);
+      }
+      if (
+        state.turns.get(keyOf(ctx.sessionKey)) !== t ||
+        ctx.abortSignal?.aborted ||
+        (key && t.pending.some((call) => call.key === key))
+      )
+        return block("The workspace turn has ended.");
+      t.pending.push({ key, callId: decision.callId, tool, startedAt: Date.now() });
+    }
+    if (approvalArgs && key) {
+      // Dedicated app changes also pin the exact input, without a second claim.
+      if (state.pinned.has(key)) return block(APPROVAL_SENTENCES.arguments_invalid(sentence));
+      state.pinned.set(key, {
+        session: keyOf(ctx.sessionKey),
+        params: structuredClone(approvalArgs),
+      });
+    }
+    if (flags.untrustedOutput) t.tainted = true;
+    return undefined;
+  }
   return {
     timeoutMs,
 
@@ -822,6 +1110,7 @@ export function createToolGuard(
       t: {
         eventId: string;
         agentId: string;
+        privateEvent?: PrivateEvent;
         turn: TurnContext;
         conversationId?: string;
         threadRootId?: string | null;
@@ -834,8 +1123,19 @@ export function createToolGuard(
       signal?: AbortSignal,
     ): void {
       const key = keyOf(sessionKey);
+      if (
+        t.privateEvent &&
+        (keyOf(privateSessionKey(t.privateEvent)) !== key ||
+          t.privateEvent.eventId !== t.eventId ||
+          t.privateEvent.agentId !== t.agentId)
+      )
+        throw new Error("Private turn mismatch");
+      if (!t.privateEvent && key.includes(":ocw:private:")) throw new Error("Missing private turn");
+      dropPins(key);
+      state.turns.delete(key);
+      if (signal?.aborted) return;
       const { tainted, ...rest } = t;
-      state.turns.set(key, {
+      const active: ActiveTurn = {
         ...rest,
         connectorTools: t.connectorTools ?? [],
         calls: 0,
@@ -848,7 +1148,10 @@ export function createToolGuard(
         taskCalls: new Set(),
         taskRefusals: new Map(),
         toolCallsSeen: 0,
-      });
+        pending: [],
+      };
+      state.turns.set(key, active);
+      if (!active.privateEvent) reporter.begin(active);
       signal?.addEventListener(
         "abort",
         () => {
@@ -862,8 +1165,9 @@ export function createToolGuard(
     },
 
     /** Ends the session's turn: any later call for it is blocked, and its unused pins are dropped. */
-    endTurn(sessionKey: string): void {
+    endTurn(sessionKey: string, eventId?: string): void {
       const key = keyOf(sessionKey);
+      if (eventId && state.turns.get(key)?.eventId !== eventId) return;
       state.turns.delete(key);
       dropPins(key);
     },
@@ -916,194 +1220,39 @@ export function createToolGuard(
         !ctx.agentId || ctx.agentId.toLowerCase() === openClawAgentIdFor(t.agentId);
       if (ctx.sessionKey?.trim()) {
         const t = state.turns.get(keyOf(ctx.sessionKey));
+        const current = currentPrivateEvent();
+        if (current && current.eventId !== t?.privateEvent?.eventId) return;
         return t && sameBot(t) ? t : undefined;
       }
-      if (!ctx.nativeChannelId) return undefined;
+      if (!ctx.nativeChannelId || currentPrivateEvent()) return undefined;
       const hits = [...state.turns.values()].filter(
         (t) => t.conversationId === ctx.nativeChannelId && sameBot(t),
       );
-      return hits.length === 1 ? hits[0] : undefined;
+      return hits.length === 1 && !hits[0]?.privateEvent ? hits[0] : undefined;
     },
 
-    async beforeToolCall(event: ToolCallEvent, ctx: ToolCallContext): Promise<ToolBlock | undefined> {
+    async beforeToolCall(event: ToolCallEvent, ctx: ToolCallContext) {
       const t = state.turns.get(keyOf(ctx.sessionKey));
-      if (!t) return block(`Tool ${event.toolName} blocked: no active OCW turn for this session.`);
-      // Code review WR-01: the model produced a call, so this turn ran (allowed or not, it is never re-dispatched).
-      t.toolCallsSeen++;
-      // OpenClaw hands the hook a lower-cased policy name (`normalizeToolPolicyName`), while MCP tools keep the
-      // server's casing (`m…__getFile`): resolve to the turn's exact name, the one the API decides on.
-      const tool = canonicalToolName(t.turn.tools, event.toolName);
-      if (ctx.agentId && ctx.agentId.toLowerCase() !== openClawAgentIdFor(t.agentId)) {
-        return block(`Tool ${tool} blocked: the session belongs to another bot.`);
+      const ledger: { id?: string; waiting?: boolean } = {};
+      const denied = await authorize(event, ctx, ledger);
+      if (
+        t &&
+        !t.privateEvent &&
+        (!ctx.agentId || ctx.agentId.toLowerCase() === openClawAgentIdFor(t.agentId))
+      ) {
+        const tool = canonicalToolName(t.turn.tools, event.toolName);
+        if (t.turn.tools.includes(tool) && !isConfinedTool(tool))
+          reporter.start(t, tool, event.toolCallId ?? ctx.toolCallId, !!denied, ledger.id, ledger.waiting);
       }
-      if (!t.turn.tools.includes(tool)) return block(`Tool ${tool} is not allowed on this turn.`);
-      const delivered = callFlags(t, tool, event.params);
-      if ("block" in delivered) return delivered;
-      const flags =
-        ALWAYS_SIDE_EFFECTING.has(tool) || SIDE_EFFECTING_WITH_APPROVAL.has(tool)
-          ? { ...delivered, sideEffecting: true }
-          : delivered;
-      const web = WEB_TOOLS.has(tool);
-      // 07.8: the confined tools have their own budget (D-11 F-7); the API counts and refuses `budget_exhausted` too.
-      const confined = isConfinedTool(tool);
-      const maxConfined = t.turn.maxSandboxCalls ?? SANDBOX_LIMITS.callsPerTurn;
-      if (confined && t.sandboxCalls >= maxConfined) {
-        return block(
-          `Tool ${tool} blocked: this turn reached its limit of ${maxConfined} sandbox and browser calls.`,
-        );
-      }
-      // 07.15 (D-17, Pitfall 2): reads have their own budget; the API counts and refuses `cap_reached` too.
-      const attachmentRead = tool === ATTACHMENT_READ_TOOL;
-      const maxReads = t.turn.maxAttachmentReads ?? ATTACHMENT_READ_LIMITS.readsPerTurn;
-      if (attachmentRead && t.attachmentReads >= maxReads) {
-        return block(ATTACHMENT_READ_SENTENCES.cap_reached);
-      }
-      // 07.17.1.1.2 (D-13): the task tools are not counted, so a turn that used its 8 calls can still continue.
-      const taskTool = TASK_TOOLS.has(tool);
-      // 07.19 (PD-19): nor are the HR tools; the API bounds them per turn (`HR_TOOL_LIMITS.callsPerTurn`).
-      const hrTool = HR_TOOLS.has(tool);
-      // 07.26 (D-22): nor is a skill read; the route caps it per turn (`SKILL_LIMITS.readsPerTurn`, 10). 07.27 (D-11):
-      // nor is a skill draft; the route allows one per turn (and the tool refuses a second one locally).
-      const skillRead = tool === SKILL_TOOL_NAME || tool === SKILL_DRAFT_TOOL_NAME;
-      // The search and research routes own their per-turn, per-page and per-task budgets.
-      const counted =
-        !confined && !attachmentRead && !taskTool && !hrTool && !skillRead && !SEARCH_CALLERS.has(tool);
-      if (counted && t.calls >= t.turn.maxToolCalls) {
-        return block(
-          `Tool ${tool} blocked: the turn reached its limit of ${t.turn.maxToolCalls} tool calls.`,
-        );
-      }
-      if (web && t.webCalls >= t.turn.maxWebCalls) {
-        return block(`Tool ${tool} blocked: the turn reached its limit of ${t.turn.maxWebCalls} web calls.`);
-      }
-      // 07.5 (D-04): a tool with an approval policy is decided by the API after taint (a person approves, or a grant
-      // is used); the memory tools keep their local block whatever a turn says, and the board, session and open tools
-      // are never approvable (their flags carry no approval: `callFlags`).
-      const approval =
-        ALWAYS_SIDE_EFFECTING.has(tool) || WORK_SESSION_TOOLS.has(tool) ? undefined : flags.approval;
-      const taintedBlock = (): ToolBlock => {
-        // 07.5-10: the proposal's refusal is the UI-SPEC sentence the model relays (R10).
-        if (tool === "ocw_start_work_zone") return block(workZoneTaintedSentence(t.requesterName));
-        // 07.6: the UI-SPEC's model-facing sentence for a proposal after outside content.
-        if (tool === "ocw_automation_propose") return block(automationTaintedSentence(t.requesterName));
-        if (tool === "ocw_record_update") return block(recordTaintedSentence(t.requesterName));
-        // 07.7: the consult route's own sentence for a tainted turn.
-        if (tool === "ocw_consult_agent") return block(consultTaintedSentence(t.requesterName));
-        // 07.8: `ocw_sandbox_share` (and an act the API flags) reads the 07.4 sentence its route would answer.
-        if (confined) return block(REFUSAL_SENTENCE.tainted);
-        // 07.19: `ocw_hr_ask` reads the sentence its route would answer (`tainted`).
-        if (hrTool) return block(HR_TOOL_SENTENCES.tainted);
-        return block(
-          `Tool ${tool} blocked: this turn is read-only after untrusted content (web or tool output) was read.`,
-        );
-      };
-      if (flags.sideEffecting && !approval) {
-        // 07.16 (D-20): after a session's output only prompt and stop act; start reads the route's own sentence.
-        // 07.17 (D-12): the board routes decide that rule for the board tool.
-        if (
-          t.sessionOutputRead &&
-          !SESSION_OUTPUT_EXEMPT.has(tool) &&
-          !ROUTE_DECIDES_SESSION_OUTPUT.has(tool)
-        ) {
-          if (tool === WORK_SESSION_START_TOOL) return block(BOT_WORK_SESSION_SENTENCES.session_output);
-          return taintedBlock();
-        }
-        // 07.16 (D-08): start, prompt and stop reach their routes, which decide outside content themselves; so do the
-        // 07.17 open tool (D-05) and the board tool (D-06).
-        if (t.tainted && !ROUTE_DECIDES_TAINT.has(tool)) return taintedBlock();
-      }
-      const selfValidated = confined || SELF_VALIDATED_TOOLS.has(tool);
-      // The arguments a flagged call is decided on (the API canonicalizes them; the connector tools send their own).
-      const sentence = { tool, requesterName: t.requesterName };
-      const approvalArgs = approval && !selfValidated ? (event.params ?? {}) : undefined;
-      // The id the approved params are pinned under (Pitfall 3): without one the pin cannot hold, so the call is blocked.
-      const callId = event.toolCallId ?? ctx.toolCallId;
-      if (approvalArgs) {
-        const bytes = jsonBytes(approvalArgs);
-        if (bytes === undefined) return block(APPROVAL_SENTENCES.arguments_invalid(sentence));
-        if (bytes > TOOL_APPROVAL_LIMITS.argumentsBytes)
-          return block(APPROVAL_SENTENCES.too_large_local(sentence));
-        if (!callId) return block(APPROVAL_SENTENCES.no_call_id(sentence));
-      }
-      // 07.17.1.1.2 (T-07.17.1.1.2-05-02): once each per turn, reserved before the tool runs so two concurrent calls
-      // cannot both pass; the tool frees the slot when its call did not succeed.
-      if (taskTool) {
-        if (t.taskCalls.has(tool)) return block(BOT_TASK_SENTENCES.once_per_turn);
-        t.taskCalls.add(tool);
-      }
-      // Count before awaiting the API so concurrent calls of one turn can never exceed the caps.
-      if (confined) t.sandboxCalls++;
-      else if (attachmentRead) t.attachmentReads++;
-      else if (counted) t.calls++;
-      if (web) t.webCalls++;
-
-      if (!selfValidated) {
-        const client = deps.client();
-        if (!client) return block(`Tool ${tool} blocked: the OCW tool gate is not connected (fail closed).`);
-        let decision: Awaited<ReturnType<AgentChannelClient["authorizeToolCall"]>>;
-        const timeout = AbortSignal.timeout(timeoutMs);
-        const signal = ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, timeout]) : timeout;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          decision = await Promise.race([
-            client.authorizeToolCall(
-              {
-                eventId: t.eventId,
-                agentId: t.agentId,
-                tool,
-                ...(approvalArgs && callId
-                  ? { toolCallId: callId.slice(0, 200) }
-                  : event.toolCallId
-                    ? { toolCallId: event.toolCallId.slice(0, 200) }
-                    : {}),
-                params: pickParams(event.params),
-                argsBytes: argsBytes(event.params),
-                // D-01: only a flagged tool's arguments ever leave the cell (structural: no key otherwise).
-                ...(approvalArgs ? { arguments: approvalArgs } : {}),
-              },
-              signal,
-              timeoutMs,
-            ),
-            // Belt and braces: a client that ignores the signal still cannot hold the call open.
-            new Promise<never>((_resolve, reject) => {
-              timer = setTimeout(() => reject(new Error("tool gate timeout")), timeoutMs + 50);
-            }),
-          ]);
-        } catch (error) {
-          log().warn?.(
-            `tool gate: ${tool} for ${t.eventId} blocked, API unavailable (${error instanceof Error ? error.name : "error"})`,
-          );
-          return block(`Tool ${tool} blocked: the OCW tool gate did not answer (fail closed).`);
-        } finally {
-          clearTimeout(timer);
-        }
-        if (!decision.allowed) {
-          log().info?.(`tool gate: ${tool} for ${t.eventId} denied (${decision.reason ?? "denied"})`);
-          if (isApprovalRefusal(decision.reason)) {
-            return block(
-              APPROVAL_SENTENCES[decision.reason]({
-                tool,
-                waitingFor: decision.approval?.waitingFor,
-                requesterName: approvalLabel(decision.approval?.requesterName) ?? t.requesterName,
-                denial: decision.denial,
-              }),
-            );
-          }
-          return block(`Tool ${tool} blocked by the workspace policy (${decision.reason ?? "denied"}).`);
-        }
-        if (event.toolCallId) {
-          state.pending.set(event.toolCallId, { callId: decision.callId, tool, startedAt: Date.now() });
-        }
-        if (approvalArgs && callId) {
-          // A copy: what the API checked, whatever happens later to the event's object.
-          state.pinned.set(pinKey(keyOf(ctx.sessionKey), callId), {
-            session: keyOf(ctx.sessionKey),
-            params: structuredClone(approvalArgs),
-          });
-        }
-      }
-      if (flags.untrustedOutput) t.tainted = true;
-      return undefined;
+      return denied;
+    },
+    reasoning(sessionKey: string, text: string) {
+      const t = state.turns.get(keyOf(sessionKey));
+      if (t && !t.privateEvent) reporter.reasoning(t, text);
+    },
+    async flushActivity(sessionKey: string) {
+      const t = state.turns.get(keyOf(sessionKey));
+      if (t && !t.privateEvent) await reporter.flush(t);
     },
 
     /**
@@ -1115,33 +1264,47 @@ export function createToolGuard(
     pinParams(event: ToolCallEvent, ctx: ToolCallContext): { params: Record<string, unknown> } | undefined {
       const callId = event.toolCallId ?? ctx.toolCallId;
       if (!callId) return undefined;
-      const key = pinKey(keyOf(ctx.sessionKey), callId);
+      const t = state.turns.get(keyOf(ctx.sessionKey));
+      const key = t && callKey(t, event, ctx);
+      if (!key) return;
       const pin = state.pinned.get(key);
       if (!pin) return undefined;
       state.pinned.delete(key);
       return { params: structuredClone(pin.params) };
     },
 
-    async afterToolCall(event: ToolCallEvent, _ctx: ToolCallContext): Promise<void> {
-      const id = event.toolCallId;
-      const pending = id ? state.pending.get(id) : undefined;
-      if (!id || !pending) return;
-      state.pending.delete(id);
+    async afterToolCall(event: ToolCallEvent, ctx: ToolCallContext): Promise<void> {
+      const id = event.toolCallId ?? ctx.toolCallId;
+      const active = state.turns.get(keyOf(ctx.sessionKey));
+      if (!active || (ctx.agentId && ctx.agentId.toLowerCase() !== openClawAgentIdFor(active.agentId)))
+        return;
+      const tool = canonicalToolName(active.turn.tools, event.toolName);
+      const t = active;
+      const key = callKey(t, event, ctx);
+      if (!key && (id || t.privateEvent || currentPrivateEvent())) return;
+      if (!active.privateEvent) reporter.end(active, event, tool, id);
+      if (key) state.pinned.delete(key);
+      const index = active.pending.findIndex((call) => call.key === key && call.tool === tool);
+      if (index === -1) return;
+      const [pending] = active.pending.splice(index, 1);
+      if (!pending) return;
       const client = deps.client();
       if (!client) return;
       const failed = event.error !== undefined && event.error !== null && event.error !== "";
-      const facts = failed ? {} : resultFacts(event.result);
+      const facts = failed || t.privateEvent ? {} : resultFacts(event.result);
       const durationMs =
         typeof event.durationMs === "number" && Number.isFinite(event.durationMs) && event.durationMs >= 0
           ? Math.round(event.durationMs)
           : Date.now() - pending.startedAt;
-      await client.reportToolCallResult(pending.callId, {
-        status: failed ? "error" : "ok",
-        ...(facts.resultCount !== undefined ? { resultCount: facts.resultCount } : {}),
-        ...(facts.provider ? { provider: facts.provider } : {}),
-        ...(facts.finalUrl ? { finalUrl: facts.finalUrl } : {}),
-        durationMs,
-      });
+      await inToolTurn(t, () =>
+        client.reportToolCallResult(pending.callId, {
+          status: failed ? "error" : "ok",
+          ...(facts.resultCount !== undefined ? { resultCount: facts.resultCount } : {}),
+          ...(facts.provider ? { provider: facts.provider } : {}),
+          ...(facts.finalUrl ? { finalUrl: facts.finalUrl } : {}),
+          durationMs,
+        }),
+      );
     },
   };
 }

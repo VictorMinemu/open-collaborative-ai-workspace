@@ -4,7 +4,31 @@
 // cut at the last newline that fits, then, when the file list alone does not fit, the list is cut too, and the frame
 // says `truncated: true`. The web already shows a truncated diff as such.
 
-import type { DiffResultFrame } from "@ocw/contracts";
+import {
+  DIFF_FILE_LIMIT,
+  DiffBranch,
+  DiffFile,
+  type DiffResultFrame,
+  matchingCheckoutProjection,
+  safeDiffHeaders,
+} from "@ocw/contracts";
+import { sanitizeString, sanitizeValue } from "./sanitize.js";
+
+/** Redact complete secrets before any cut. Scrub absolute operands from hunk
+ * text as well as known workspace roots, without rewriting Git header paths. */
+export function sanitizeDiffPatch(patch: string, roots: readonly string[] = []) {
+  if (!safeDiffHeaders(patch)) throw new Error("checkout_unavailable");
+  const safe = sanitizeString(patch, roots);
+  return safe.replace(
+    /^(?!\+\+\+ |--- )([+ -]|@@+)(.*)$/gm,
+    (_line, sign: string, body: string) =>
+      sign +
+      body.replace(
+        /(^|[\s"'=:([>])(?:file:\/+|[A-Za-z]:[\\/]|\\\\(?=[^\\/\s])|\/(?![/*\s]))[^\s"'<>)]*/gi,
+        "$1[host-path]",
+      ),
+  );
+}
 
 /** Room kept under the limit for anything the transport adds around the JSON text. */
 export const DIFF_FRAME_HEADROOM_BYTES = 4096;
@@ -43,13 +67,25 @@ function cutPatch(patch: string, allowed: number): string {
  * otherwise with the patch cut at a newline and, if still over, the longest prefix of `files` that fits, and
  * `truncated: true`.
  */
-export function boundDiffFrame(frame: DiffResultFrame, maxBytes: number): DiffResultFrame {
+export function boundDiffFrame(raw: DiffResultFrame, maxBytes: number): DiffResultFrame {
+  if (
+    (raw.branch !== undefined && !DiffBranch.safeParse(raw.branch).success) ||
+    !matchingCheckoutProjection(raw) ||
+    raw.files.some((file) => !DiffFile.safeParse(file).success)
+  )
+    throw new Error("checkout_unavailable");
+  const frame = { ...sanitizeValue({ ...raw, patch: "" }, []), patch: sanitizeDiffPatch(raw.patch) };
+  if (frame.files.length > DIFF_FILE_LIMIT) {
+    frame.files = frame.files.slice(0, DIFF_FILE_LIMIT);
+    frame.truncated = true;
+  }
   const budget = maxBytes - DIFF_FRAME_HEADROOM_BYTES;
   if (serialisedBytes(frame) <= budget) return frame;
   const marked: DiffResultFrame = { ...frame, truncated: true };
   const overhead = serialisedBytes({ ...marked, patch: "" });
   const cut: DiffResultFrame = { ...marked, patch: cutPatch(frame.patch, budget - overhead) };
   if (serialisedBytes(cut) <= budget) return cut;
+  if (serialisedBytes({ ...cut, files: [] }) > budget) throw new Error("checkout_unavailable");
   let lo = 0;
   let hi = frame.files.length;
   while (lo < hi) {

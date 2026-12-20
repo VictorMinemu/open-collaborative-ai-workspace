@@ -28,6 +28,7 @@ import {
   MODEL_PER_AUTOMATION_ENABLED,
   onceInstant,
   REMINDER_CAP_PER_BOT,
+  type ScheduledToolChoices,
   type SchedulePreviewRequest,
   type SchedulePreviewResponse,
   scheduleTimeCheck,
@@ -50,9 +51,10 @@ import { and, asc, count, desc, eq, gte, inArray, isNull, ne, or, sql } from "dr
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import type { ApprovalService } from "../approval";
-import { effectiveDailyLimit, loadPolicy, readCapabilities } from "../bot-capabilities";
+import { currentTurnTools, effectiveDailyLimit, loadPolicy, readCapabilities } from "../bot-capabilities";
 import type { ConversationAccess } from "../chat";
 import type { PermissionService } from "../organization";
+import { replaceScheduledConsent, scheduledChoices, scheduledSelections } from "../tool-approval";
 import {
   type AutomationActor,
   canCreate,
@@ -72,10 +74,12 @@ import {
   type TriggerAdapter,
   type TriggerDeps,
 } from "./actions";
-import { AUTOMATION_CREATE_KIND, closeDraft } from "./approval-kind";
+import { AUTOMATION_CREATE_KIND, automationCreateKind, closeDraft } from "./approval-kind";
 import { escalationFor, escalationNotAllowed, validateEscalation } from "./escalation";
+import { checkEditedAutomation } from "./growth-drafts";
 import { mailTrigger } from "./mailboxes";
 import { checkAutomationModel, storedModel } from "./model";
+import { bindReviewedRoutine, checkRoutineEdit, reviewedRoutine } from "./routines";
 import {
   endReasonOf,
   firstRunAt,
@@ -156,6 +160,7 @@ export interface AutomationService {
   list(tx: Tx, actor: AutomationActor, q: AutomationListQuery): Promise<AutomationList>;
   runs(tx: Tx, actor: AutomationActor, id: string, q: AutomationRunListQuery): Promise<AutomationRunList>;
   options(tx: Tx, actor: AutomationActor): Promise<AutomationOptions>;
+  toolChoices(tx: Tx, actor: AutomationActor, agentId: string): Promise<ScheduledToolChoices>;
   targetOptions(tx: Tx, actor: AutomationActor, agentId: string): Promise<AutomationTargetOptions>;
   preview(tx: Tx, input: SchedulePreviewRequest): Promise<SchedulePreviewResponse>;
   caps(tx: Tx): Promise<AutomationCaps>;
@@ -477,6 +482,7 @@ function inboundOf(row: AutomationRow): AutomationInbound | null {
 const utcMidnight = (now = new Date()) =>
   new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
 
+import { checkResume } from "./recovery";
 export function createAutomationService(
   core: Core,
   perms: PermissionService,
@@ -490,6 +496,38 @@ export function createAutomationService(
   /** R3: the endpoint or mailbox behind a webhook or mail trigger lives and dies with its automation, in its tx. */
   const adapterOf = (kind: "webhook" | "mail"): TriggerAdapter<unknown> =>
     kind === "webhook" ? webhookTrigger : mailTrigger;
+
+  async function offeredTools(
+    tx: Tx,
+    actor: AutomationActor,
+    agentId: string,
+    conversationId: string | null = null,
+  ) {
+    const turn = await currentTurnTools(
+      tx,
+      perms,
+      {
+        agentId,
+        humanUserId: actor.userId,
+        conversationId,
+        conversationKind: conversationId ? "channel" : "dm",
+      },
+      core.env,
+    );
+    return scheduledChoices(tx, { agentId, userId: actor.userId }, turn.tools);
+  }
+
+  async function saveSelections(
+    tx: Tx,
+    actor: AutomationActor,
+    row: AutomationRow,
+    names: readonly string[],
+  ) {
+    if (!actor.req || actor.userId !== row.runAsUserId)
+      throw new HttpError(400, "invalid_preapproval", "Choose tools directly when you edit a schedule");
+    const choices = names.length ? await offeredTools(tx, actor, row.agentId, row.conversationId) : [];
+    await replaceScheduledConsent(tx, core.audit, row, names, choices);
+  }
 
   async function loadCaps(tx: Tx): Promise<AutomationCaps> {
     const [row] = await tx
@@ -826,6 +864,10 @@ export function createAutomationService(
           .groupBy(automationRuns.automationId)
       ).map((r) => [r.automationId, Number(r.n)]),
     );
+    const selections = await scheduledSelections(
+      tx,
+      rows.filter((row) => row.runAsUserId === viewer.userId).map((row) => row.id),
+    );
     const creates = rows.some((r) => r.runAsUserId === viewer.userId) && (await canCreate(perms, tx, viewer));
     const readable = new Map<string, boolean>();
 
@@ -880,6 +922,7 @@ export function createAutomationService(
       const last = lastRuns.get(row.id);
       out.push({
         id: row.id,
+        ...(owner && selections.has(row.id) ? { preapprovedTools: selections.get(row.id) } : {}),
         name: row.name,
         actionKind: row.actionKind,
         agent: { id: row.agentId, displayName: botName, personal: bot?.scope === "personal" },
@@ -956,7 +999,17 @@ export function createAutomationService(
       return { ok: true, next: nextRuns(input, new Date(), 3).map((d) => d.toISOString()) };
     },
 
+    async toolChoices(tx, actor, agentId) {
+      if (!(await canCreate(perms, tx, actor))) throw notAllowed();
+      const target = await decideTarget(tx, perms, { userId: actor.userId, agentId, target: { kind: "dm" } });
+      if (!target.ok) throw notFound();
+      const choices = await offeredTools(tx, actor, agentId);
+      return { tools: choices.map(({ tool, connector }) => ({ tool, connector })) };
+    },
+
     async create(tx, actor, input, opts = {}) {
+      if (input.preapprovedTools?.length && (opts.fromApproval || input.fromApprovalId || !actor.req))
+        throw new HttpError(400, "invalid_preapproval", "Choose tools directly when you edit a schedule");
       // 07.24 (D-16): the request's action (a reminder), unless the caller's own kind decides it (the digest).
       const actionKind = opts.actionKind ?? input.actionKind ?? "agent_turn";
       if (!(await canCreate(perms, tx, actor))) throw notAllowed();
@@ -999,6 +1052,13 @@ export function createAutomationService(
           tx,
           { id: fromApprovalId, kind: AUTOMATION_CREATE_KIND, userId: actor.userId },
           async (row) => {
+            const suggestionId = await checkEditedAutomation(
+              tx,
+              core,
+              automationCreateKind({ core, perms, service }),
+              row,
+              edited,
+            );
             const created = await service.create(tx, actor, edited, {
               fromApproval: { approvalId: row.id, edited: true },
             });
@@ -1007,10 +1067,14 @@ export function createAutomationService(
               automationId: created.automation.id,
               edited: true,
             });
+            if (suggestionId) await core.growthGuard?.settle(tx, suggestionId, row.id, "applied");
             return created;
           },
         );
       }
+      const routine = opts.fromApproval
+        ? await reviewedRoutine(tx, core, opts.fromApproval.approvalId, input)
+        : null;
       const trigger = input.trigger;
       if (
         input.fanOut?.enabled &&
@@ -1113,6 +1177,8 @@ export function createAutomationService(
           .returning(),
       );
       const created = row as AutomationRow;
+      if (input.preapprovedTools?.length) await saveSelections(tx, actor, created, input.preapprovedTools);
+      if (routine) await bindReviewedRoutine(tx, routine, created.id);
       // The trigger's own entity, in this transaction: a refusal there leaves no automation behind.
       const made =
         trigger.kind === "schedule"
@@ -1174,6 +1240,7 @@ export function createAutomationService(
       // 07.24 (D-26): before any change; pause, resume and delete still work on an ended automation.
       if (before.endedAt !== null) throw automationEnded();
       if (before.version !== input.expectedVersion) throw versionConflict();
+      await checkRoutineEdit(tx, id, input);
       // 07.17 (PD-05): the resulting row decides, so a fan-out automation never moves to a trigger or a target where
       // outside content arrives with the run (and the database check is never the one to refuse). 07.24 (D-16): a
       // reminder's own refusal says why first.
@@ -1362,6 +1429,10 @@ export function createAutomationService(
         ...(decided.conversationId !== before.conversationId ? { runLogMessageId: null } : {}),
       });
       // R3: the trigger's entity changes with the automation, in this transaction.
+      // An edit invalidates the previous standing order. A human may choose the tools again here.
+      if (input.preapprovedTools !== undefined || (await scheduledSelections(tx, [after.id])).has(after.id)) {
+        await saveSelections(tx, actor, after, input.preapprovedTools ?? []);
+      }
       let made: { webhookSecret?: string } = {};
       if (trigger && trigger.kind !== before.triggerKind) {
         if (before.triggerKind !== "schedule")
@@ -1449,6 +1520,7 @@ export function createAutomationService(
       await owned(tx, actor, id, "Only its owner can resume an automation");
       const row = await locked(tx, id);
       if (row.status === "active") return service.toDto(tx, row, actor);
+      await checkResume(tx, core, perms, row);
       // The instants missed while paused are not run: the next one is after now. 07.24 (D-26): an ended automation
       // stays ended (no next run); one whose schedule has no instant left (a once whose time passed while paused, an
       // end date gone by) ends now, like the tick would.

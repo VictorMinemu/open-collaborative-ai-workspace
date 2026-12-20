@@ -336,7 +336,7 @@ describe("members: directory, profiles, deactivation (ORG-04, ORG-06)", () => {
     expect((await admin.request("POST", `/api/v1/members/${randomUUID()}/deactivate`)).status).toBe(404);
   });
 
-  it("two admins deactivating each other at once leave exactly one active admin (409 last_admin under the lock)", async () => {
+  it("two admins deactivating each other leave one active admin and recheck the losing member under the lock", async () => {
     // Leave exactly two active admins: the original and a fresh one.
     const directory = (await admin.request("GET", "/api/v1/members")).body!.members as Array<{
       userId: string;
@@ -350,35 +350,47 @@ describe("members: directory, profiles, deactivation (ORG-04, ORG-06)", () => {
     }
     const other = await join("admin");
 
-    // Hold the admin rows so both requests pass authorization and then queue on the last-admin lock.
+    // The first request waits for a member row. The other waits for the
+    // delegation policy lock held by the first, before reading its own rights.
     const holder = new pg.Client({ connectionString: stack.db.superuserUrl });
     await holder.connect();
-    await holder.query("begin");
-    await holder.query(
-      "select user_id from app.org_members where organization_id = $1 and role = 'admin' and deactivated_at is null for update",
-      [orgId],
-    );
-    const pending = Promise.all([
-      admin.request("POST", `/api/v1/members/${other.userId}/deactivate`),
-      other.client.request("POST", `/api/v1/members/${adminId}/deactivate`),
-    ]);
-    const waiting = async () =>
-      Number(
-        (
-          await su.query(
-            "select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and query ilike '%org_members%for update%'",
-          )
-        ).rows[0].n,
+    const race = async () => {
+      await holder.query("begin");
+      const { rows } = await holder.query<{ pid: number }>("select pg_backend_pid() as pid");
+      await holder.query(
+        "select user_id from app.org_members where organization_id = $1 and role = 'admin' and deactivated_at is null for update",
+        [orgId],
       );
-    for (let i = 0; i < 200 && (await waiting()) < 2; i++) await new Promise((r) => setTimeout(r, 25));
-    expect(await waiting()).toBe(2);
-    await holder.query("commit");
-    await holder.end();
-
-    const [a, b] = await pending;
+      const pending = Promise.all([
+        admin.request("POST", `/api/v1/members/${other.userId}/deactivate`),
+        other.client.request("POST", `/api/v1/members/${adminId}/deactivate`),
+      ]);
+      const waiting = async () =>
+        (
+          await su.query<{ n: number }>(
+            `with recursive blocked(pid) as (
+             select $1::int
+             union
+             select a.pid from pg_stat_activity a join blocked b on b.pid = any(pg_blocking_pids(a.pid))
+               where a.datname = current_database() and a.wait_event_type = 'Lock'
+           )
+           select count(*)::int as n from blocked where pid <> $1`,
+            [rows[0]!.pid],
+          )
+        ).rows[0]!.n;
+      try {
+        for (let i = 0; i < 200 && (await waiting()) < 2; i++) await new Promise((r) => setTimeout(r, 25));
+        expect(await waiting()).toBe(2);
+      } finally {
+        await holder.query("rollback");
+      }
+      return pending;
+    };
+    const [a, b] = await race().finally(() => holder.end());
     const loser = [a, b].find((r) => r.status !== 200);
-    expect([a.status, b.status].sort()).toEqual([200, 409]);
-    expect(loser!.body).toMatchObject({ error: { code: "last_admin" } });
+    // The losing administrator is now inactive. The fresh permission check runs before last_admin.
+    expect([a.status, b.status].sort()).toEqual([200, 403]);
+    expect(loser!.body).toMatchObject({ error: { code: "forbidden" } });
     const active = await su.query(
       "select user_id from app.org_members where organization_id = $1 and role = 'admin' and deactivated_at is null",
       [orgId],

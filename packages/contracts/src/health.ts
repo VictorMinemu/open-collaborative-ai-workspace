@@ -10,5 +10,6 @@ export const HealthResponse = z.object({
    * `scheme://host[:port]`), or null on the default single-domain install. The desktop app learns it only here.
    */
   filePreviewOrigin: z.string().nullable(),
+  appViewerOrigin: z.string().nullable().optional(),
 });
 export type HealthResponse = z.infer<typeof HealthResponse>;

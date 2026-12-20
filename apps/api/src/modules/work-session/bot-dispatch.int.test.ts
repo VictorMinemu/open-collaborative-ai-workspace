@@ -1,21 +1,32 @@
 import { randomUUID } from "node:crypto";
-import { type BotWorkZoneProfileInput, isExposed, type RuntimeCatalog } from "@ocw/contracts";
-import type { Tx } from "@ocw/db";
+import {
+  type BotWorkZoneProfileInput,
+  WORK_SESSION_GRAINS as G,
+  isExposed,
+  RUNTIME_BYPASS_LITERALS,
+  type RuntimeCatalog,
+} from "@ocw/contracts";
+import { type Tx, workPrompts } from "@ocw/db";
+import { eq } from "drizzle-orm";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { HttpError } from "../../lib/errors";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice, type Frame, sleep } from "../../testing-device";
+import { grantSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
   connectWithProject,
   createBotProfile,
   grantBotConsent,
+  grantWorkHost,
   invite,
   pairDevice,
   settled,
+  shareDevice,
   startSession,
+  workPromptIntent,
 } from "../../testing-workzone";
 import { createPermissionService } from "../organization";
 import { loadBotProfile, profileStatus } from "./bot-profile";
@@ -166,7 +177,8 @@ const agentPrompt = (sessionId: string, agentId: string, body: string, tainted =
   });
 
 async function prompt(as: TestClient, sessionId: string, body: string): Promise<string> {
-  return (await ok(as.request("POST", `/api/v1/work-sessions/${sessionId}/prompts`, { body }))).id as string;
+  const intent = await workPromptIntent(as, sessionId, { body });
+  return (await ok(intent.send())).id as string;
 }
 
 /** Ack a dispatched prompt and mark its turn started on the device (the session is `running`). */
@@ -218,7 +230,7 @@ async function promptRow(id: string) {
 async function auditOf(action: string, where: { promptId?: string; sessionId?: string }) {
   return (
     await su.query(
-      `select result, metadata, user_id, actor_id, device_id, session_id from app.audit_events where action = $1
+      `select result, metadata, user_id, actor_kind, actor_id, agent_id, organization_id, occurred_at, device_id, session_id from app.audit_events where action = $1
          and ($2::text is null or metadata->>'promptId' = $2) and ($3::text is null or session_id = $3)
        order by occurred_at`,
       [action, where.promptId ?? null, where.sessionId ?? null],
@@ -229,6 +241,16 @@ async function auditOf(action: string, where: { promptId?: string; sessionId?: s
 /** Commands the device got for `sessionId` and did not consume yet. */
 const pendingFor = (device: FakeDevice, kind: string, sessionId: string) =>
   device.pending(kind).filter((f) => f.sessionId === sessionId);
+
+/** Keep the developer as sponsor. The separate outside-content grant belongs to an administrator. */
+async function approveOutsideContent(agentId: string) {
+  await su.query(
+    `update app.bot_work_zone_profiles set act_on_outside_content=true,
+        act_on_outside_content_by=(select user_id from app.org_members where organization_id=$1 and role='admin' limit 1),
+        act_on_outside_content_at=now() where organization_id=$1 and agent_id=$2`,
+    [orgId, agentId],
+  );
+}
 
 async function putPolicy(body: Record<string, unknown>) {
   await ok(victor.request("PUT", "/api/v1/work-zone-policy", body));
@@ -338,8 +360,13 @@ beforeAll(async () => {
   await createBotProfile(sam, scoutId, scoutProfile());
   await grantBotConsent(sam, macId, scoutId, { allowFullAccess: false });
   await createBotProfile(sam, rexId, rexProfile({ maxMode: "fullAccess" }));
+  await approveOutsideContent(rexId);
   await grantBotConsent(sam, serverId, rexId, { allowFullAccess: true });
 
+  // Personal repositories have no project unit. Grant only the exact action to each real actor.
+  for (const user of [samId, danaId]) await grantSessionActions(victor, user, [G.QUEUE]);
+  await grantSessionActions(victor, { agentId: scoutId }, [G.VIEW, G.PROMPT, G.QUEUE]);
+  await grantSessionActions(victor, { agentId: rexId }, [G.VIEW, G.PROMPT]);
   human = await startSession(sam, mac, billingId, { title: "Sam's own", permissionMode: "fullAccess" });
   await settled(stack, orgId);
 }, 180_000);
@@ -476,22 +503,26 @@ function complete(device: FakeDevice, sessionId: string, promptId: string) {
  * While Sam's own turn runs, the bot queues a prompt and Dana queues one after it; then the profile stops working
  * (`breakIt`). When Sam's turn ends, the bot's prompt is refused `bot_not_allowed` (failed, never sent) and Dana's runs.
  */
-async function refusedWhileInactive(breakIt: () => Promise<void>, restore: () => Promise<void>) {
-  const sid = await botSession(scoutId, mac, billingId, macId, "default");
+async function refusedWhileInactive(
+  breakIt: () => Promise<void>,
+  restore: () => Promise<void>,
+  { peer, projectId, hostId } = { peer: mac, projectId: billingId, hostId: macId },
+) {
+  const sid = await botSession(scoutId, peer, projectId, hostId, "default");
   const sams = await prompt(sam, sid, "mine first");
-  const running = (await mac.command("prompt", sid)) as Cmd;
+  const running = (await peer.command("prompt", sid)) as Cmd;
   expect(running.payload.promptId).toBe(sams);
-  start(mac, running);
+  start(peer, running);
   const bots = await agentPrompt(sid, scoutId, "the bot's next step");
   const danas = await prompt(dana, sid, "then mine");
   await breakIt();
   try {
-    complete(mac, sid, sams);
-    const cmd = (await mac.command("prompt", sid)) as Cmd;
+    complete(peer, sid, sams);
+    const cmd = (await peer.command("prompt", sid)) as Cmd;
     expect(cmd.payload).toMatchObject({ promptId: danas, permissionMode: "default" });
     expect(await promptRow(bots)).toMatchObject({ status: "failed", permission_mode: null });
     const [refused] = await auditOf("work_prompt.refused", { promptId: bots });
-    expect(refused).toMatchObject({ result: "denied", user_id: samId, session_id: sid, device_id: macId });
+    expect(refused).toMatchObject({ result: "denied", user_id: samId, session_id: sid, device_id: hostId });
     expect(refused!.metadata).toMatchObject({
       promptId: bots,
       authorUserId: samId,
@@ -499,13 +530,93 @@ async function refusedWhileInactive(breakIt: () => Promise<void>, restore: () =>
       reason: "bot_not_allowed",
     });
     expect(await auditOf("work_prompt.dispatched", { promptId: bots })).toHaveLength(0);
-    finish(mac, cmd);
+    finish(peer, cmd);
     await idle(sid);
-    expect(mac.pending("prompt").filter((f) => (f.payload as Json).promptId === bots)).toHaveLength(0);
+    expect(peer.pending("prompt").filter((f) => (f.payload as Json).promptId === bots)).toHaveLength(0);
   } finally {
     await restore();
   }
-  await archive(mac, sid);
+  await archive(peer, sid);
+}
+
+for (const loss of ["sponsor", "agent", "profile", "policy", "consent"] as const) {
+  it("blocks a " + loss + " loss after hydrating an authorized bot turn", async () => {
+    const sid = await botSession(scoutId, mac, billingId, macId, "default");
+    const positive = await agentPrompt(sid, scoutId, "First step");
+    const live = (await mac.command("prompt", sid)) as Cmd;
+    expect(live.payload.promptId).toBe(positive);
+    expect(live.payload).not.toHaveProperty("promptAuthority");
+    finish(mac, live);
+    await idle(sid);
+    const hub = stack.built.deviceHub;
+    const send = hub.withCurrentSocket.bind(hub);
+    const entered = Promise.withResolvers<string>();
+    const held = Promise.withResolvers<void>();
+    const spy = vi.spyOn(hub, "withCurrentSocket").mockImplementation(async (...args) => {
+      const cmd = args[3];
+      if (cmd?.workSessionId === sid && cmd.kind === "prompt" && args[2]) {
+        entered.resolve(cmd.id);
+        await held.promise;
+      }
+      return send(...args);
+    });
+    const op = agentPrompt(sid, scoutId, "Second step");
+    const denyId = randomUUID();
+    const change = async (active: boolean) => {
+      if (loss === "profile")
+        return su.query(
+          "update app.bot_work_zone_profiles set enabled=$3 where organization_id=$1 and agent_id=$2",
+          [orgId, scoutId, active],
+        );
+      if (loss === "consent")
+        return su.query(
+          "update app.device_bot_consents set revoked_at=case when $4 then null else now() end where organization_id=$1 and device_id=$2 and agent_id=$3",
+          [orgId, macId, scoutId, active],
+        );
+      if (loss === "policy")
+        return su.query("update app.work_zone_policies set bot_sessions_max=$2 where organization_id=$1", [
+          orgId,
+          active ? 10 : 0,
+        ]);
+      if (active)
+        return su.query("delete from app.permission_rules where organization_id=$1 and id=$2", [
+          orgId,
+          denyId,
+        ]);
+      return su.query(
+        "insert into app.permission_rules (organization_id,id,subject_kind,subject_id,permission,effect) values($1,$2,$3,$4,'work_session.prompt','deny')",
+        [orgId, denyId, loss === "agent" ? "agent" : "user", loss === "agent" ? scoutId : samId],
+      );
+    };
+    try {
+      const commandId = await Promise.race([entered.promise, op.then(() => entered.promise)]);
+      expect((await change(false)).rowCount).toBe(1);
+      held.resolve();
+      const refused = await op;
+      await eventually(
+        async () =>
+          (await promptRow(refused)).status === "failed" || pendingFor(mac, "prompt", sid).length > 0,
+      );
+      expect(pendingFor(mac, "prompt", sid)).toHaveLength(0);
+      expect(await promptRow(refused)).toMatchObject({
+        status: "failed",
+        author_user_id: samId,
+        author_agent_id: scoutId,
+      });
+      const row = await su.query(
+        "select status,sent_at,payload ? 'text' as body from app.device_commands where organization_id=$1 and id=$2",
+        [orgId, commandId],
+      );
+      expect(row.rows).toEqual([{ status: "failed", sent_at: null, body: false }]);
+    } finally {
+      held.resolve();
+      spy.mockRestore();
+      await change(true);
+      await op;
+    }
+    await idle(sid);
+    await archive(mac, sid);
+  });
 }
 
 describe("a bot whose profile stopped working runs no further turn (Pitfall 10, E5)", () => {
@@ -527,14 +638,44 @@ describe("a bot whose profile stopped working runs no further turn (Pitfall 10, 
   });
 
   it("sponsor deactivated: the bot's queued prompt is refused bot_not_allowed; a person's after it runs", async () => {
-    await refusedWhileInactive(
-      async () => {
-        await su.query("update app.org_members set deactivated_at = now() where user_id = $1", [samId]);
-      },
-      async () => {
-        await su.query("update app.org_members set deactivated_at = null where user_id = $1", [samId]);
-      },
-    );
+    // The device must remain online when its bot's sponsor loses membership.
+    // The device owner's independent authority is required on every event.
+    const host = await pairDevice(stack, victor, "Shared workstation");
+    const { device: peer, projectId } = await connectWithProject(stack, victor, host.token, {
+      localId: "lp_shared",
+      name: "Shared workspace",
+    });
+    try {
+      peer.capabilities(FULL, true);
+      await eventually(async () => {
+        const row = await su.query("select runtime_catalog from app.devices where id=$1", [host.deviceId]);
+        return row.rows[0]?.runtime_catalog?.length === 2;
+      });
+      await shareDevice(victor, host.deviceId, samId, "acceptEdits");
+      await shareDevice(victor, host.deviceId, danaId);
+      await createBotProfile(sam, scoutId, profile(host.deviceId, projectId));
+      await grantBotConsent(victor, host.deviceId, scoutId, { allowFullAccess: false });
+      await grantWorkHost(stack, victor, {
+        deviceId: host.deviceId,
+        projectId,
+        runtime: "claude-code",
+        maxMode: "acceptEdits",
+      });
+      await refusedWhileInactive(
+        async () => {
+          await su.query("update app.org_members set deactivated_at = now() where user_id = $1", [samId]);
+        },
+        async () => {
+          await su.query("update app.org_members set deactivated_at = null where user_id = $1", [samId]);
+        },
+        { peer, projectId, hostId: host.deviceId },
+      );
+      expect(peer.closed).toBe(false);
+    } finally {
+      await peer.close();
+      await createBotProfile(sam, scoutId, scoutProfile());
+      await grantBotConsent(sam, macId, scoutId, { allowFullAccess: false });
+    }
   });
 
   it("bot disabled: the bot's queued prompt is refused bot_not_allowed; a person's after it runs", async () => {
@@ -573,7 +714,99 @@ describe("outside content never reaches Full access off an isolated server (D-08
     // Scout may now use Full access on the MacBook: the profile's max and the owner's per-bot checkbox.
     await createBotProfile(sam, scoutId, scoutProfile({ maxMode: "fullAccess" }));
     await grantBotConsent(sam, macId, scoutId, { allowFullAccess: true });
+    // Even with an administrator's outside-content grant, this desktop cannot qualify as an isolated server.
+    await approveOutsideContent(scoutId);
     await settled(stack, orgId);
+  });
+
+  it("requires all six live Full access grants for the agent and its sponsor, in their tenant", async () => {
+    const sid = await botSession(scoutId, mac, billingId, macId, "fullAccess");
+    const pid = await agentPrompt(sid, scoutId, "verify the intersection");
+    const command = (await mac.command("prompt", sid)) as Cmd;
+    expect(command.payload).toMatchObject({ promptId: pid, permissionMode: "fullAccess" });
+    finish(mac, command);
+    await idle(sid);
+    const [grain, prompt] = [randomUUID(), randomUUID()];
+    const configure = async (mask: number) => {
+      await su.query("update app.work_zone_policies set allow_full_access=$2 where organization_id=$1", [
+        orgId,
+        !!(mask & 1),
+      ]);
+      await su.query("update app.devices set full_access_opt_in=$2 where id=$1", [macId, !!(mask & 2)]);
+      await su.query("delete from app.permission_rules where id in ($1,$2)", [grain, prompt]);
+      for (const [bit, id, permission] of [
+        [4, grain, "device.full_access"],
+        [8, prompt, "work_session.prompt"],
+      ] as const) {
+        if (!(mask & bit))
+          await su.query(
+            "insert into app.permission_rules (id, organization_id, subject_kind, subject_id, permission, effect) values ($1,$2,'user',$3,$4,'deny')",
+            [id, orgId, samId, permission],
+          );
+      }
+      await su.query("update app.bot_work_zone_profiles set max_mode=$2 where agent_id=$1", [
+        scoutId,
+        mask & 16 ? "fullAccess" : "acceptEdits",
+      ]);
+      await su.query(
+        "update app.device_bot_consents set allow_full_access=$3 where device_id=$1 and agent_id=$2",
+        [macId, scoutId, !!(mask & 32)],
+      );
+    };
+    try {
+      const [p] = await asSam((tx) => tx.select().from(workPrompts).where(eq(workPrompts.id, pid)));
+      for (let mask = 0; mask < 64; mask++) {
+        await configure(mask);
+        const result = await asSam(async (tx) => svc().authorTurn(tx, (await svc().lock(tx, sid))!, p!));
+        expect(result.ok ? result.mode : null, `grants ${mask}`).toBe(
+          !(mask & 8) ? null : mask === 63 ? "fullAccess" : mask & 16 ? BELOW_FULL : "acceptEdits",
+        );
+      }
+      const s = await asSam((tx) => svc().lock(tx, sid));
+      const foreign = await stack.built.core.db.withTenant(
+        { organizationId: randomUUID(), userId: null },
+        (tx) => svc().authorTurn(tx, s!, p!),
+      );
+      expect(foreign.ok).toBe(false);
+    } finally {
+      await configure(63);
+      await archive(mac, sid);
+    }
+  }, 60_000);
+
+  it("refuses bot or elevated turns in private folders independently of Full access grants", async () => {
+    const sid = await botSession(scoutId, mac, billingId, macId, "fullAccess");
+    const pid = await agentPrompt(sid, scoutId, "verify private controls");
+    finish(mac, (await mac.command("prompt", sid)) as Cmd);
+    await idle(sid);
+    try {
+      await asSam(async (tx) => {
+        const s = (await svc().lock(tx, sid))!;
+        const [p] = await tx.select().from(workPrompts).where(eq(workPrompts.id, pid));
+        const folder = { ...s, folderPreparationId: randomUUID() };
+        const owner = { ...p!, authorAgentId: null };
+        expect((await svc().authorTurn(tx, s, p!)).ok).toBe(true);
+        expect((await svc().authorTurn(tx, folder, p!)).ok).toBe(false);
+        for (const permissionMode of ["fullAccess", "auto"] as const) {
+          expect((await svc().authorTurn(tx, { ...folder, permissionMode }, owner)).ok).toBe(false);
+        }
+        expect(await svc().authorTurn(tx, { ...folder, permissionMode: "default" }, owner)).toMatchObject({
+          ok: true,
+          mode: "default",
+        });
+        expect(
+          (
+            await svc().authorTurn(
+              tx,
+              { ...folder, permissionMode: "default" },
+              { ...owner, authorUserId: danaId },
+            )
+          ).ok,
+        ).toBe(false);
+      });
+    } finally {
+      await archive(mac, sid);
+    }
   });
 
   it("an untainted bot session on the MacBook runs the bot's turn in Full access", async () => {
@@ -581,7 +814,21 @@ describe("outside content never reaches Full access off an isolated server (D-08
     const bots = await agentPrompt(sid, scoutId, "clean the build");
     const cmd = (await mac.command("prompt", sid)) as Cmd;
     expect(cmd.payload).toMatchObject({ promptId: bots, permissionMode: "fullAccess" });
-    expect((await auditOf("work_prompt.dispatched", { promptId: bots }))[0]!.metadata).toMatchObject({
+    const [dispatched] = await auditOf("work_prompt.dispatched", { promptId: bots });
+    expect(dispatched).toMatchObject({
+      actor_kind: "agent",
+      actor_id: scoutId,
+      agent_id: scoutId,
+      user_id: samId,
+      organization_id: orgId,
+      device_id: macId,
+      session_id: sid,
+      result: "success",
+      occurred_at: expect.any(Date),
+    });
+    expect(dispatched!.metadata).toMatchObject({
+      sponsorUserId: samId,
+      requestedMode: "fullAccess",
       authorAgentId: scoutId,
       effectiveMode: "fullAccess",
       capped: false,
@@ -737,10 +984,33 @@ describe("re-authorization is agent-aware for bot sessions (E4, PD-08)", () => {
       to: "acceptEdits",
       source: "access_changed",
     });
+    const view = async () => (await ok(sam.request("GET", `/api/v1/work-sessions/${sid}`))).session;
+    // The running turn can report its old mode after the sweep. That report cannot settle the lower request.
+    const previousMode = RUNTIME_BYPASS_LITERALS[0]!;
+    mac.event(sid, { type: "session.settings", permissionMode: previousMode });
+    const late = await eventually(async () => {
+      const session = await view();
+      return session.settings.effective?.permissionMode === previousMode ? session : undefined;
+    });
     interrupted(mac, sid, pid);
     await idle(sid);
+    mac.event(sid, { type: "session.settings", permissionMode: "acceptEdits" });
+    await eventually(async () => (await view()).settings.effective?.permissionMode === "acceptEdits");
+    expect(await view()).toMatchObject({
+      fullAccess: false,
+      settings: { pending: false, requested: { permissionMode: "acceptEdits" } },
+    });
     await archive(mac, sid);
     await createBotProfile(sam, scoutId, scoutProfile({ maxMode: "fullAccess" }));
+    expect(late).toMatchObject({
+      fullAccess: true,
+      permissionMode: "acceptEdits",
+      settings: {
+        pending: true,
+        requested: { permissionMode: "acceptEdits" },
+        effective: { permissionMode: previousMode },
+      },
+    });
     await humanUntouched();
   });
 
@@ -774,7 +1044,7 @@ describe("re-authorization is agent-aware for bot sessions (E4, PD-08)", () => {
     const { sid, pid } = await runningBotTurn(rexId, server, infraId, serverId, true);
     await server.close();
     // The daemon restarts its link with its Full access opt-in still on and the isolated mark now off.
-    server = await FakeDevice.open(stack.baseUrl, await FakeDevice.exchange(stack.baseUrl, serverToken));
+    server = await FakeDevice.openPaired(stack.baseUrl, serverToken);
     server.send({
       type: "hello",
       protocolVersion: 1,

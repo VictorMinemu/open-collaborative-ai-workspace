@@ -2,7 +2,13 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "../../testing";
 import { useTestWeb } from "../../testing-web";
 
 /**
@@ -87,6 +93,7 @@ async function mentionOf(agentId: string, messageId: string): Promise<Json> {
 
 /** `c` writes in `conversationId` (mentioning `agentId` outside DMs); returns the turn delivered to the bot. */
 async function turn(c: TestClient, conversationId: string, agentId: string, text: string, mention = true) {
+  await finishFixtureTurns(stack, su, conversationId);
   const mentions = mention ? [{ kind: "agent", id: agentId }] : [];
   const msg = await ok(
     c.request("POST", `/api/v1/conversations/${conversationId}/messages`, { body: text, mentions }),
@@ -213,10 +220,14 @@ const MEMORY_DM_TOOLS = [
   "ocw_chat_open",
   // 07.24-08 (D-10, D-31): every turn with a human to ask may ask them one structured question.
   "ocw_ask",
+  "ocw_react",
   // 07.24-14 (D-05, D-31): a personal agent's turn for its owner may leave them a note in their notices.
   "ocw_notice",
   // 07.25-16 (D-06, D-46): every turn a bot delivers may hand its human a small text file of its own.
   "ocw_file_send",
+  "ocw_work_project_targets",
+  "ocw_work_project_create",
+  "ocw_work_project_update",
   // 07.26-10 (D-06, D-22, D-25): a personal agent's turn for its owner may propose their profile; every bot may read a
   // listed system skill and look for a connector.
   "ocw_profile_propose",
@@ -372,6 +383,7 @@ describe("agent reads follow the audience of the conversation (D-08, Pitfall 5)"
       "ocw_task_finish",
       // 07.24-08 (D-10, D-31): a team bot asks its turn's human too.
       "ocw_ask",
+      "ocw_react",
       // 07.25-16 (D-06, D-46): and may send them a small text file of its own.
       "ocw_file_send",
       // 07.26-10 (D-22, D-25): every bot may read a listed system skill and look for a connector.
@@ -382,6 +394,8 @@ describe("agent reads follow the audience of the conversation (D-08, Pitfall 5)"
       "ocw_search",
       "ocw_recall",
       "ocw_memory_search",
+      // The human mention can propose a mission. The group still has no personal memory.
+      "ocw_mission_propose",
     ]);
     expect(ev.turn.memory).toEqual([]);
     expect(ev.turn.memoryFiles).toBeUndefined();

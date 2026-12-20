@@ -3,8 +3,15 @@ import { AgentChannelConsultResponse, agentMessageTool } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "../../testing";
 import { invite } from "../../testing-workzone";
+import type * as OrganizationModule from "../organization";
 import type { createPermissionService as CreatePermissionService } from "../organization";
 import { buildMentionEvents } from "./mentions";
 
@@ -19,7 +26,7 @@ import { buildMentionEvents } from "./mentions";
 /** Every `agent.message` decision the permission services make (the offering's fast path is asserted on it). */
 const decisions = vi.hoisted(() => ({ agentMessage: 0 }));
 vi.mock("../organization", async (importOriginal) => {
-  const real = await importOriginal<typeof import("../organization")>();
+  const real = await importOriginal<typeof OrganizationModule>();
   const wrapped: typeof CreatePermissionService = (core) => {
     const svc = real.createPermissionService(core);
     return {
@@ -113,6 +120,7 @@ async function turnOf(
 ): Promise<Json> {
   await su.query("delete from app.agent_usage_daily");
   const botId = p.botId ?? archieId;
+  if (p.conversationId) await finishFixtureTurns(stack, su, p.conversationId);
   const msg = await ok(
     (p.as ?? victor).request("POST", `/api/v1/conversations/${p.conversationId ?? opsId}/messages`, {
       body: p.text ?? `@archie can you check the pump order with Bea? ${randomUUID().slice(0, 6)}`,

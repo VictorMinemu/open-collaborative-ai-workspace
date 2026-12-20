@@ -3,10 +3,9 @@ import { Id } from "@ocw/contracts";
 import { z } from "zod";
 import type { App, Core } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
-import type { DeviceRef } from "../device";
+import { assertCurrentDeviceAuthority, DeviceAuthorityLost, deviceJwtOnly } from "../device";
 import { createPermissionService } from "../organization";
-import { loadBundle, type SkillsModule } from "../skills";
-import { deviceJwtOnly } from "./file-transfer-routes";
+import { deviceBundleSource, loadBundle, type SkillsModule } from "../skills";
 
 const BundleParams = z.object({ bundleId: Id });
 
@@ -22,7 +21,7 @@ const storageUnavailable = () =>
  * - `onRequest`: `deviceJwtOnly`, the file transfer route's own guard (a device JWT: not revoked, `device.link`
  *   decided); a user session, a raw long-lived device token or nothing → 401;
  * - a malformed id → 400; no object storage → 503 `storage_unavailable`;
- * - then, in a tenant transaction of the device's organization without a user, `loadBundle`: the bytes only when a
+ * - in two short tenant transactions around the storage read, verify that a
  *   session of this very device carries the bundle (`work_sessions.skill_bundle_id`); another device's, another
  *   organization's (RLS), an unknown id or bytes that no longer hash to the row's sha256 → 404 `not_found`;
  * - `application/zip`, `content-length`, `cache-control: no-store` and the sha256 header. No HEAD twin, no audit row
@@ -41,7 +40,13 @@ export function registerSkillBundleRoutes(app: App, core: Core, deps: { skills: 
         onRequest: deviceOnly,
       },
       async (req, reply) => {
-        const device = req.device as DeviceRef;
+        const device = req.device;
+        const refuse = () =>
+          reply
+            .code(401)
+            .header("cache-control", "no-store")
+            .send({ error: { code: "unauthorized", message: "Invalid device token" } });
+        if (!device) return refuse();
         const { bundleId } = BundleParams.parse(req.params);
         const log = req.log;
         const storage = deps.skills.ctx.storage;
@@ -52,21 +57,42 @@ export function registerSkillBundleRoutes(app: App, core: Core, deps: { skills: 
           );
           throw storageUnavailable();
         }
-        const found = await core.db.withTenant(
-          { organizationId: device.organizationId, userId: null },
-          (tx) => loadBundle(tx, storage, bundleId, device.deviceId),
-        );
-        if (!found) {
+        const tenant = { organizationId: device.organizationId, userId: null };
+        const missing = () => {
           log.info({ bundleId, deviceId: device.deviceId, code: "not_found" }, "skill bundle refused");
-          throw notFound("Skill bundle not found");
+          return notFound("Skill bundle not found");
+        };
+        try {
+          const source = await core.db.withTenant(tenant, async (tx) => {
+            await assertCurrentDeviceAuthority(tx, device, "http");
+            const row = await deviceBundleSource(tx, bundleId, device.deviceId);
+            if (!row) throw missing();
+            await assertCurrentDeviceAuthority(tx, device, "http");
+            return row;
+          });
+          const bytes = await loadBundle(storage, source);
+          if (!bytes) throw missing();
+          await core.db.withTenant(tenant, async (tx) => {
+            await assertCurrentDeviceAuthority(tx, device, "http");
+            const current = await deviceBundleSource(tx, bundleId, device.deviceId);
+            if (!current || current.sha256 !== source.sha256 || current.object_key !== source.object_key)
+              throw missing();
+            // A wait for the session can outlast the JWT. Hand the bytes off
+            // immediately after the last check and never await the socket here.
+            await assertCurrentDeviceAuthority(tx, device, "http");
+            void reply
+              .header("content-type", "application/zip")
+              .header("cache-control", "no-store")
+              .header("content-length", String(bytes.byteLength))
+              .header(SKILL_BUNDLE_SHA256_HEADER, source.sha256)
+              .send(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+          });
+          log.info({ bundleId, deviceId: device.deviceId, code: "served" }, "skill bundle served");
+          return reply;
+        } catch (error) {
+          if (error instanceof DeviceAuthorityLost) return refuse();
+          throw error;
         }
-        log.info({ bundleId, deviceId: device.deviceId, code: "served" }, "skill bundle served");
-        return reply
-          .header("content-type", "application/zip")
-          .header("cache-control", "no-store")
-          .header("content-length", String(found.bytes.byteLength))
-          .header(SKILL_BUNDLE_SHA256_HEADER, found.sha256)
-          .send(Buffer.from(found.bytes.buffer, found.bytes.byteOffset, found.bytes.byteLength));
       },
     );
   });

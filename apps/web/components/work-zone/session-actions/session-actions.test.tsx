@@ -394,3 +394,18 @@ describe("ContextMenuContent (Base UI ContextMenu, the dropdown's look)", () => 
     expect(popup.props.className).toContain("extra");
   });
 });
+
+it("places the optional Ask action after Rename and ahead of session mutations", () => {
+  const menu = { rename: true, assign: { kind: "none" as const }, settle: null, archive: true };
+  expect(menuEntries({ ...menu, ask: true }).map((e) => (e.kind === "item" ? e.action : e.kind))).toEqual([
+    "rename",
+    "ask",
+    "separator",
+    "archive",
+  ]);
+  expect(menuEntries(menu).map((e) => (e.kind === "item" ? e.action : e.kind))).toEqual([
+    "rename",
+    "separator",
+    "archive",
+  ]);
+});

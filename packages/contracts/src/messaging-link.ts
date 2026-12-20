@@ -1,0 +1,97 @@
+import { z } from "zod";
+import { Id } from "./common";
+import { DirectText } from "./messaging";
+
+// This protocol is private to the controller and a single WhatsApp Web process.
+// The broker can relay it without interpreting content or persisting an event.
+export const MessagingLease = z.strictObject({
+  organizationId: Id,
+  linkId: Id,
+  writer: Id,
+  epoch: z.int32().positive(),
+});
+export type MessagingLease = z.infer<typeof MessagingLease>;
+export const MessagingKey = z.strictObject({
+  kind: z
+    .string()
+    .regex(/^[a-z0-9-]{1,48}$/)
+    .refine((k) => k !== "address"),
+  id: z.string().min(1).max(512),
+});
+export type MessagingKey = z.infer<typeof MessagingKey>;
+const Value = z.string().max(524288).nullable();
+export const MessagingKeyBatch = z.strictObject({
+  operation: Id,
+  revision: z.int32().positive(),
+  changes: z
+    .array(MessagingKey.extend({ value: Value }))
+    .min(1)
+    .max(1024),
+});
+export type MessagingKeyBatch = z.infer<typeof MessagingKeyBatch>;
+export const MessagingJid = z.string().regex(/^(?:[1-9]\d{3,17}@s\.whatsapp\.net|[1-9]\d{0,19}@lid)$/);
+export const MessagingPermit = z.strictObject({
+  outboxId: Id,
+  attemptId: Id,
+  linkId: Id,
+  epoch: z.int32().positive(),
+  expiresAt: z.int().positive(),
+  digest: z.string().regex(/^[0-9a-f]{64}$/),
+  peer: MessagingJid,
+  providerId: z.string().regex(/^[0-9A-F]{32}$/),
+  text: z
+    .string()
+    .min(1)
+    .max(4096)
+    .refine((s) => s.isWellFormed() && !s.includes("\0")),
+});
+export type MessagingPermit = z.infer<typeof MessagingPermit>;
+export const MessagingCloseReason = z.enum([
+  "logout",
+  "replaced",
+  "auth",
+  "lost",
+  "unavailable",
+  "offline",
+  "expired",
+  "stopped",
+  "sync",
+]);
+export type MessagingCloseReason = z.infer<typeof MessagingCloseReason>;
+export const MessagingFrameSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("ready"), available: z.boolean() }),
+  z.strictObject({ kind: z.literal("start"), revision: z.int32().nonnegative(), pairing: z.boolean() }),
+  z.strictObject({ kind: z.literal("read"), keys: z.array(MessagingKey).min(1).max(1024) }),
+  z.strictObject({ kind: z.literal("values"), values: z.array(Value).max(1024) }),
+  z.strictObject({ kind: z.literal("write"), batch: MessagingKeyBatch }),
+  z.strictObject({ kind: z.literal("committed"), revision: z.int32().positive() }),
+  z.strictObject({ kind: z.literal("qr"), value: z.string().min(1).max(4096) }),
+  z.strictObject({ kind: z.literal("identity"), identity: z.string().regex(/^[1-9]\d{3,17}$/) }),
+  z.strictObject({ kind: z.literal("drained") }),
+  z.strictObject({ kind: z.literal("syncing") }),
+  z.strictObject({
+    kind: z.literal("mapping"),
+    lid: MessagingJid.refine((value) => value.endsWith("@lid")),
+    pn: MessagingJid.refine((value) => value.endsWith("@s.whatsapp.net")),
+  }),
+  z.strictObject({
+    kind: z.literal("direct"),
+    items: z.array(DirectText).min(1).max(100),
+    more: z.literal(true).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("receipt"),
+    peer: MessagingJid,
+    providerId: z.string().regex(/^[0-9A-F]{32}$/),
+  }),
+  z.strictObject({ kind: z.literal("prepare"), outboxId: Id }),
+  z.strictObject({ kind: z.literal("prepared"), ticket: Id.nullable() }),
+  z.strictObject({ kind: z.literal("send"), ticket: Id, permit: MessagingPermit }),
+  z.strictObject({ kind: z.literal("result"), outcome: z.enum(["refused", "submitted", "unknown"]) }),
+  z.strictObject({ kind: z.literal("renew"), until: z.int().positive() }),
+  z.strictObject({ kind: z.literal("close"), reason: MessagingCloseReason }),
+  z.strictObject({ kind: z.literal("stop"), revoke: z.boolean() }),
+  z.strictObject({ kind: z.literal("stopped"), revoked: z.boolean() }),
+  z.strictObject({ kind: z.literal("ack") }),
+]);
+export type MessagingFrame = z.infer<typeof MessagingFrameSchema>;

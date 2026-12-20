@@ -236,6 +236,23 @@ describe("runtimeCardState", () => {
   const info = { id: "claude-code" as const, installed: true, version: "2.1.200", loggedIn: true };
   const ask = "ask Owen to update";
 
+  it("shows why the sandbox is unavailable even for a pooled account or an unrelated version warning", () => {
+    for (const loggedIn of [false, true]) {
+      expect(
+        runtimeCardState(
+          { ...info, id: "codex", loggedIn, unavailable: "sandbox_unavailable" },
+          "broken",
+          ask,
+          { source: "pool", ready: 1, strategy: "failover" },
+        ),
+      ).toEqual({
+        ready: false,
+        note: "The Codex sandbox is unavailable on this device.",
+        tone: "destructive",
+      });
+    }
+  });
+
   it("keeps a supported or unknown version ready with no note", () => {
     expect(runtimeCardState(info, "supported", ask)).toEqual({ ready: true, note: null, tone: "muted" });
     expect(runtimeCardState(info, undefined, ask)).toEqual({ ready: true, note: null, tone: "muted" });
@@ -692,6 +709,52 @@ describe("AccountProblemLine (UI-SPEC § 1.6: only on a problem)", () => {
  * the one `buildCreateRequest` (plan 16), with the prompt carried by `startNewSession` (plan 21).
  */
 describe("startFromDraft (the request a developer sent before)", () => {
+  it("gives the requester a keyboard action and server deadline without rendering the reserved session ID", async () => {
+    const { AdmissionPanel } = await import("./new-session/admission");
+    const receipt = {
+      requestId: LEO,
+      sessionId: PIA,
+      revision: 1,
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+      state: "pending" as const,
+    };
+    const view = (state: typeof receipt.state | "rejected" | "expired" | "promoting") =>
+      renderToStaticMarkup(
+        createElement(
+          Dialog,
+          { open: true },
+          createElement(AdmissionPanel, {
+            receipt: { ...receipt, state },
+            busy: false,
+            problem: null,
+            check: noop,
+            withdraw: noop,
+            dismiss: noop,
+          }),
+        ),
+      );
+    expect(view("pending")).toContain("Withdraw request");
+    expect(view("pending")).toContain(receipt.expiresAt);
+    expect(view("pending")).not.toContain(PIA);
+    expect(view("promoting")).not.toContain("Withdraw request");
+    expect(view("rejected")).toContain("declined");
+    expect(view("expired")).toContain("expired");
+  });
+  it("keeps the reserved ID out of both navigation and checkout while waiting for the device owner", async () => {
+    const receipt = {
+      requestId: crypto.randomUUID(),
+      sessionId: crypto.randomUUID(),
+      revision: 1,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      state: "pending" as const,
+    };
+    const { deps: d } = deps();
+    const draft = cases[0]!.draft;
+    const result = await startFromDraft(draft, [], { ...d, create: async () => receipt });
+    expect(result).toEqual({ pending: receipt, restored: false });
+    expect(result).not.toHaveProperty("checkoutPending");
+    expect(result).not.toHaveProperty("sessionId");
+  });
   /** What the pre-07.22-31 dialog sent for the same choices (copied from its `onSubmit`, key order included). */
   const oldRequest = (s: {
     projectId: string;

@@ -12,11 +12,12 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { type SessionBrowserGrant, WORK_BROWSER_REFUSAL_TEXT } from "@ocw/contracts";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { ControlSocketServer, controlSocketPath } from "../control-socket.js";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { authenticatedControlRequest, ControlSocketServer, controlSocketPath } from "../control-socket.js";
 import { silentLogger } from "../logger.js";
 import { browsersRoot } from "./install.js";
 import { BrowserManager } from "./manager.js";
+import { controlCall } from "./mcp-shim.js";
 import { TEST_BROWSER_HINT, testBrowser, testSandbox } from "./test-browser.js";
 import { startTestSite, type TestSite } from "./test-site.js";
 import { WORK_BROWSER_TOOL_TABLE } from "./tools.js";
@@ -71,10 +72,23 @@ async function daemonish(): Promise<Daemonish> {
     childEntry: [ENTRY],
     log: silentLogger,
   });
-  const control = new ControlSocketServer(controlSocketPath(home), async (req) => {
-    if (req.cmd !== "browserCall") throw new Error("unsupported");
-    return manager.shimCall(req);
-  });
+  const authority = {
+    kind: "desktop-control-v1" as const,
+    installationId: randomUUID(),
+    generation: 1,
+    token: randomBytes(32).toString("hex"),
+  };
+  const control = ControlSocketServer.daemon(
+    controlSocketPath(home),
+    { control: () => authority },
+    {
+      management: async () => ({ paired: false }),
+      tools: async (req, signal) => {
+        if (req.cmd !== "browserCall") throw new Error("unsupported");
+        return manager.shimCall(req, signal);
+      },
+    },
+  );
   await control.listen();
   return {
     home,
@@ -119,6 +133,55 @@ const textOf = (r: object): string =>
     .join("\n");
 
 describe("ocw-runtime browser-mcp: the shim never refuses on its own and never listens", () => {
+  it("correlates each browser operation on a daemon with separate management and tool routes", async () => {
+    const home = mkdtempSync(join(tmpdir(), "ocw-browser-"));
+    homes.push(home);
+    const path = controlSocketPath(home);
+    const authority = {
+      kind: "desktop-control-v1" as const,
+      installationId: randomUUID(),
+      generation: 1,
+      token: randomBytes(32).toString("hex"),
+    };
+    const ids = new Set<string>();
+    let management = 0;
+    const listener = ControlSocketServer.daemon(
+      path,
+      { control: () => authority },
+      {
+        management: async () => {
+          management++;
+          return { paired: false };
+        },
+        tools: async (req) => {
+          if (req.cmd !== "browserCall") throw Error("unexpected family");
+          if (typeof req.id === "string") ids.add(req.id);
+          return { content: [{ type: "text", text: "closed" }], isError: false };
+        },
+      },
+    );
+    await listener.listen();
+    try {
+      const session = randomUUID(),
+        token = randomBytes(32).toString("hex");
+      for (let index = 0; index < 2; index++) {
+        const answer = await controlCall(
+          path,
+          { cmd: "browserCall", session, token, tool: "close", args: {} },
+          3000,
+          undefined,
+        );
+        expect(answer).toMatchObject({ ok: true, result: { isError: false } });
+      }
+      expect(ids.size).toBe(2);
+      expect(management).toBe(0);
+      const status = await authenticatedControlRequest({ control: () => authority })(path, { cmd: "status" });
+      expect(status).toMatchObject({ ok: true, result: { paired: false } });
+      expect(management).toBe(1);
+    } finally {
+      await listener.close();
+    }
+  });
   let d: Daemonish;
   const clients: Client[] = [];
   beforeAll(async () => {
@@ -129,6 +192,20 @@ describe("ocw-runtime browser-mcp: the shim never refuses on its own and never l
   });
   afterAll(async () => {
     await d?.close();
+  });
+
+  it("forwards the local request lifetime to the live browser call", async () => {
+    const { sid, tokenFile } = await d.session();
+    const spy = vi.spyOn(d.manager.forSession(sid), "call");
+    try {
+      const { client } = await connect(shimEnv(d.home, sid, tokenFile));
+      clients.push(client);
+      await client.callTool({ name: "close", arguments: {} });
+      expect(spy.mock.calls.length).toBe(1);
+      expect(spy.mock.calls[0]?.[2]).toBeInstanceOf(AbortSignal);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("lists exactly the tool table (short names, the table's descriptions, an input schema each)", async () => {

@@ -1,5 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/channel-core";
-import { type CellSnapshot, POOL_TOKEN_ENV_PREFIX } from "./agent-channel-protocol.js";
+import { type CellSnapshot, POOL_TOKEN_ENV_PREFIX, type PrivateEvent } from "./agent-channel-protocol.js";
 import { type AgentDeleter, createAgentDeleter } from "./agent-delete.js";
 import {
   MODEL_PATCH_FAILED_REPLY,
@@ -14,7 +14,12 @@ import {
   createOpenClawPoolDriver,
   planCellAccountPool,
 } from "./cell-account-pool.js";
-import { CHANNEL_ID, type MappedMention } from "./mention-mapper.js";
+import {
+  CHANNEL_ID,
+  escapeInlineDirective,
+  type MappedMention,
+  openClawAgentIdFor,
+} from "./mention-mapper.js";
 import {
   applyPlanToDraft,
   type MutableConfig,
@@ -29,7 +34,10 @@ import {
   type SessionModelPatcher,
   turnModelRef,
 } from "./session-model.js";
+import { steerIntoRun } from "./steer.js";
+import { privateSessionKey } from "./subagent-lane.js";
 import { type TaskTurnOutcome, type ToolGuard, toolGuard } from "./tool-guard.js";
+import { withPrivateTurn } from "./turn-auth.js";
 
 /**
  * OpenClaw tracks async work with AsyncLocalStorage scopes. Our account loop inherits the scope it was
@@ -51,6 +59,7 @@ export function runDetached<T>(run: () => T): T {
  * openclaw-sdk.d.ts for why there is no `openclaw` devDependency).
  */
 export type PluginRuntimeLike = {
+  readonly version?: string;
   config: {
     current(): OpenClawConfig;
     mutateConfigFile(params: {
@@ -198,6 +207,7 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
     return sessionKeyFor(baseSessionKey, m);
   }
 
+  const running = new Map<string, { m: MappedMention; sessionKey: string; signal: AbortSignal }>();
   const port: OpenClawPort = {
     async reconcile(cell: CellSnapshot, reconcileOpts = {}) {
       const current = runtime.config.current() as MutableConfig;
@@ -288,6 +298,71 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
       return { changed: configChanged || removed > 0, results: plan.results };
     },
 
+    async steer(event) {
+      // This must bypass inLane: the turn whose injection we request still owns the lane.
+      const run = running.get(event.eventId);
+      if (!run) return "declined";
+      const { m, sessionKey, signal } = run;
+      if (
+        m.conversationKind !== "dm" ||
+        m.ocwAgentId !== event.agentId ||
+        m.conversationId !== event.conversationId ||
+        m.sender.isBot ||
+        m.sender.id !== event.author.id ||
+        signal.aborted
+      )
+        return "declined";
+      const inbound = await inboundFor(
+        {
+          ...m,
+          body: escapeInlineDirective(event.body),
+          messageId: event.messageId,
+          inboundMessageId: event.steerEventId,
+          chatWindow: [],
+          inboundHistory: [],
+          contextBlocks: [],
+          mentionedUserIds: [],
+          timestampMs: Date.now(),
+        },
+        sessionKey,
+      );
+      return runDetached(() =>
+        steerIntoRun({
+          ...inbound,
+          runtime,
+          accountId,
+          agentId: m.openClawAgentId,
+          sessionKey,
+          eventId: m.eventId,
+          activeEventId: () => guard.activeTurn(sessionKey)?.eventId,
+          signal,
+          tools: m.allowedTools,
+        }),
+      );
+    },
+
+    async inPrivateLane(event, signal, run) {
+      const key = privateSessionKey(event);
+      await inLane(key, async () => {
+        signal.throwIfAborted();
+        let used = false;
+        await run(async (mention, deliver, deadline) => {
+          if (
+            used ||
+            mention.eventId !== event.eventId ||
+            mention.ocwAgentId !== event.agentId ||
+            mention.openClawAgentId !== openClawAgentIdFor(event.agentId) ||
+            mention.conversationId !== event.laneId ||
+            !mention.model
+          )
+            throw new Error("Private dispatch refused");
+          used = true;
+          const ran = await dispatchOne(mention, key, deliver, AbortSignal.any([signal, deadline]), event);
+          if (ran.privateReported) return "reported" as const;
+        });
+      });
+    },
+
     async dispatchMention(m: MappedMention, deliver, signal) {
       // One OpenClaw session per (bot, thread) — per (bot, conversation) for a DM: OpenClaw serialises runs
       // per session lane, which gives "one generation per thread / DM" for free.
@@ -324,38 +399,10 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
     },
   };
 
-  async function dispatchOne(
-    m: MappedMention,
-    sessionKey: string,
-    deliver: (text: string) => Promise<void>,
-    signal: AbortSignal,
-  ): Promise<TurnRun> {
-    // 07.24-26 (D-15, D-24): a run with a chosen model runs on it or not at all. Its session (its own: a new chat per
-    // run) is switched before anything is dispatched; a model the snapshot lacks gets one fresh snapshot first.
-    if (m.model) {
-      const applied = await applyTurnModel({
-        model: m.model,
-        sessionKey,
-        patcher: modelPatcher,
-        refFor: async (model) => {
-          const known = refFor(m.openClawAgentId, model);
-          if (known !== null || !opts.sessionModel?.refresh) return known;
-          await opts.sessionModel.refresh().catch(() => undefined);
-          return refFor(m.openClawAgentId, model);
-        },
-      });
-      if (!applied.ok) {
-        // Ids only: never the model or the session's other parts.
-        opts.log?.warn?.(`turn ${m.eventId}: the run's model was not applied for ${m.openClawAgentId}`);
-        throw new TerminalTurnError(
-          "the run's model could not be applied",
-          MODEL_PATCH_FAILED_REPLY,
-          "model_patch_failed",
-        );
-      }
-    }
+  async function inboundFor(m: MappedMention, sessionKey: string, privateSignal?: AbortSignal) {
     const cfg = runtime.config.current();
 
+    privateSignal?.throwIfAborted();
     const ingress = await runtime.channel.inbound.ingress.resolveStable({
       channelId: CHANNEL_ID,
       accountId,
@@ -379,6 +426,7 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
       policy: { activation: { requireMention: true, allowTextCommands: false } },
       command: false,
     });
+    privateSignal?.throwIfAborted();
     if (ingress.ingress.admission !== "dispatch") {
       throw new Error(
         `OpenClaw ingress refused the turn (${ingress.ingress.reasonCode ?? ingress.ingress.admission})`,
@@ -455,6 +503,43 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
       },
     });
 
+    return { cfg, ctxPayload };
+  }
+
+  async function dispatchOne(
+    m: MappedMention,
+    sessionKey: string,
+    deliver: (text: string) => Promise<void>,
+    signal: AbortSignal,
+    privateEvent?: PrivateEvent,
+  ): Promise<TurnRun> {
+    if (privateEvent) signal.throwIfAborted();
+    // 07.24-26 (D-15, D-24): a run with a chosen model runs on it or not at all. Its session (its own: a new chat per
+    // run) is switched before anything is dispatched; a model the snapshot lacks gets one fresh snapshot first.
+    if (m.model) {
+      const applied = await applyTurnModel({
+        model: m.model,
+        sessionKey,
+        patcher: modelPatcher,
+        refFor: async (model) => {
+          const known = refFor(m.openClawAgentId, model);
+          if (known !== null || !opts.sessionModel?.refresh) return known;
+          await opts.sessionModel.refresh().catch(() => undefined);
+          return refFor(m.openClawAgentId, model);
+        },
+      });
+      if (!applied.ok) {
+        // Ids only: never the model or the session's other parts.
+        opts.log?.warn?.(`turn ${m.eventId}: the run's model was not applied for ${m.openClawAgentId}`);
+        throw new TerminalTurnError(
+          "the run's model could not be applied",
+          MODEL_PATCH_FAILED_REPLY,
+          "model_patch_failed",
+        );
+      }
+    }
+    if (privateEvent) signal.throwIfAborted();
+    const { cfg, ctxPayload } = await inboundFor(m, sessionKey, privateEvent ? signal : undefined);
     // D-08 guard 2: the run may only use `turn.tools ∩ the bot's configured tools`; OpenClaw's
     // `toolsAllow` only ever narrows the configured list. Nothing allowed → tools fully disabled.
     const allowed = m.allowedTools;
@@ -464,8 +549,10 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
     guard.beginTurn(
       sessionKey,
       {
+        ...(privateEvent ? { privateEvent } : {}),
         eventId: m.eventId,
         agentId: m.ocwAgentId,
+        ...(privateEvent ? { privateEvent } : {}),
         conversationId: m.conversationId,
         // The reply target, so `ocw_agent_card` can only post where this turn answers (06-14).
         threadRootId: m.threadRootId,
@@ -481,6 +568,8 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
       },
       signal,
     );
+    if (!privateEvent) running.set(m.eventId, { m, sessionKey, signal });
+    let privateReported = false;
     let task: TaskTurnOutcome | null = null;
     let ran = false;
     /** Code review WR-01: whether this turn's model made a tool call (read before the turn ends). */
@@ -489,18 +578,30 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
       return t?.eventId === m.eventId && t.toolCallsSeen > 0;
     };
     try {
-      await runDetached(() =>
-        runtime.channel.inbound.dispatch({
+      const dispatch = async () => {
+        if (privateEvent) signal.throwIfAborted();
+        await runtime.channel.inbound.dispatch({
           cfg,
           channel: CHANNEL_ID,
           accountId,
           route: { agentId: m.openClawAgentId, dmScope: "main", sessionKey },
           ctxPayload,
           toolsAllow: allowed,
-          replyOptions: { disableTools: allowed.length === 0, abortSignal: signal },
+          replyOptions: {
+            disableTools: allowed.length === 0,
+            // The runtime needs a separate opt-in to deliver provider summaries. Never
+            // request that lane for a shared turn, a helper or a background review.
+            reasoningPayloadsEnabled: !privateEvent && m.turn.privateBotChat === true,
+            abortSignal: signal,
+            ...(m.effort ? { thinkingLevelOverride: m.effort } : {}),
+          },
           delivery: {
             deliver: async (payload: { text?: string; isReasoning?: boolean }) => {
-              if (payload.isReasoning) return;
+              if (payload.isReasoning) {
+                if (payload.text) guard.reasoning(sessionKey, payload.text);
+                return;
+              }
+              await guard.flushActivity(sessionKey);
               const text = payload.text ?? "";
               if (text.trim()) await deliver(text);
             },
@@ -514,8 +615,11 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
               throw error instanceof Error ? error : new Error(`ocw session record failed: ${String(error)}`);
             },
           },
-        }),
-      );
+        });
+      };
+      // OpenClaw clears ambient context at dispatch. Restore only this
+      // lane's local request binding inside that boundary.
+      await runDetached(() => (privateEvent ? withPrivateTurn(privateEvent, dispatch) : dispatch()));
     } catch (error) {
       // Code review WR-01: a failure after the model already ran is never retried by the bridge.
       if (modelRan()) {
@@ -529,9 +633,11 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
       const ended = guard.activeTurn(sessionKey);
       task = ended?.eventId === m.eventId ? { ...ended.task } : null;
       ran = modelRan();
-      guard.endTurn(sessionKey);
+      privateReported = !!privateEvent && ended?.eventId === m.eventId && ended.privateReported === true;
+      if (!privateEvent) running.delete(m.eventId);
+      guard.endTurn(sessionKey, m.eventId);
     }
-    return { task, ran };
+    return { task, ran, ...(privateReported ? { privateReported } : {}) };
   }
 
   return port;

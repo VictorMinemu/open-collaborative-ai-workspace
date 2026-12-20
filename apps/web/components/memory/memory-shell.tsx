@@ -33,7 +33,9 @@ import {
   scopeNodeId,
 } from "@/lib/memory-tree";
 import { cn } from "@/lib/utils";
-import { FileSkeleton, focusHeadingNext, MemoryFile } from "./memory-file";
+import { GrowthControls } from "./growth/growth-controls";
+import { generatedFolder, MemoryIndexView } from "./growth/index-view";
+import { FileSkeleton, focusHeadingNext, MemoryFile, type MemoryFileProps } from "./memory-file";
 import {
   canWriteScope,
   MemoryActionDialogs,
@@ -270,18 +272,21 @@ export function MemoryShell({ scopeId, segments }: { scopeId?: string; segments?
 
   const file =
     showFile && fileScopeId ? (
-      <Suspense fallback={<FileSkeleton stacked={stacked} />}>
-        <MemoryFile
-          key={`${fileScopeId}:${filePath ?? ""}`}
-          scopeId={fileScopeId}
-          // A scope segment that is not an id, or a path the grammar refuses, is not found without any request.
-          path={(hasPath && !parsed?.ok) || !Id.safeParse(fileScopeId).success ? null : filePath}
-          scope={fileScope}
-          layout={layout}
-          onBack={stacked ? onBack : undefined}
-          onRevealFolder={onRevealFolder}
-        />
-      </Suspense>
+      <>
+        {fileScope && filePath && fileScope.kind === "personal" ? <GrowthControls scope={fileScope} /> : null}
+        <Suspense fallback={<FileSkeleton stacked={stacked} />}>
+          <RoutedMemoryFile
+            key={`${fileScopeId}:${filePath ?? ""}`}
+            scopeId={fileScopeId}
+            // A scope segment that is not an id, or a path the grammar refuses, is not found without any request.
+            path={(hasPath && !parsed?.ok) || !Id.safeParse(fileScopeId).success ? null : filePath}
+            scope={fileScope}
+            layout={layout}
+            onBack={stacked ? onBack : undefined}
+            onRevealFolder={onRevealFolder}
+          />
+        </Suspense>
+      </>
     ) : null;
   const overlays = (
     <>
@@ -347,6 +352,20 @@ export function MemoryShell({ scopeId, segments }: { scopeId?: string; segments?
  * Back and Forward, a search result link): when the location leaves a dirty draft's Edit, it asks now and "Keep
  * editing" returns to the draft, which survived in `useMemoryDraft`.
  */
+function RoutedMemoryFile(props: MemoryFileProps) {
+  const folder = generatedFolder(props.path, useSearchParams().get("index"));
+  return folder === null ? (
+    <MemoryFile {...props} />
+  ) : (
+    <MemoryIndexView
+      scopeId={props.scopeId}
+      folder={folder}
+      onBack={props.onBack}
+      onNavigate={focusHeadingNext}
+    />
+  );
+}
+
 function DraftGuard({ scopeId, path }: { scopeId: string | null; path: string | null }) {
   const router = useRouter();
   const search = useSearchParams();

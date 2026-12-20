@@ -5,7 +5,7 @@ import type { App } from "./core";
  * Route authorization declarations (ORG-03, research §Pattern 4). Every route declares `config.authz`:
  * `public` (no principal), or the principal kind whose request the permission resolver decides.
  */
-export type AuthzMode = "public" | "user" | "cell" | "device";
+export type AuthzMode = "public" | "user" | "cell" | "device" | "mcp";
 
 declare module "fastify" {
   interface FastifyContextConfig {
@@ -30,11 +30,11 @@ export function markDecided(req: FastifyRequest): void {
   req.authzDecided = true;
 }
 
-const DECIDED_MODES = new Set<AuthzMode>(["user", "cell", "device"]);
+const DECIDED_MODES = new Set<AuthzMode>(["user", "cell", "device", "mcp"]);
 
 /**
  * Install BEFORE any module registers routes. Records every route's declaration and checks every answer:
- * a route declared `user`, `cell` or `device` that answers 2xx without a resolver decision is recorded and
+ * a route declared `user`, `cell`, `device` or `mcp` that answers 2xx without a resolver decision is recorded and
  * logged (warn mode) or turned into a 500 (strict mode, switched on for tests in 02-15).
  */
 export function installAuthz(app: App, opts: { strict: boolean }): AuthzRegistry {

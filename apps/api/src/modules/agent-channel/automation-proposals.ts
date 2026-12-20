@@ -57,6 +57,7 @@ const REFUSAL_STATUS: Record<string, Status> = {
   schedule_too_frequent: 400,
   runs_per_day: 400,
   automation_cap: 409,
+  routine_exists: 409,
 };
 
 export type ProposalAnswer = { status: Status; body: AgentChannelAutomationProposeResponse };

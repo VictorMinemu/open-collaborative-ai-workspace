@@ -19,7 +19,9 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RuntimeDistManifest } from "@ocw/contracts";
+import { checkoutArtifactForHost } from "@ocw/contracts/checkout-artifact";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { writeRuntimeDist } from "../../testing-runtime-dist";
 import { assertScriptSafeUrl, renderInstallScript as renderWithLock } from "./install-script";
 
 /**
@@ -344,6 +346,170 @@ afterAll(async () => {
   if (root) await rm(root, { recursive: true, force: true });
 });
 
+it("keeps the published installer byte-for-byte for both earlier manifest generations", async () => {
+  const { manifest, lock } = await writeRuntimeDist(join(root, "published"));
+  const render = (m: RuntimeDistManifest) =>
+    sha256Hex(renderInstallScript({ serverUrl: "https://ocw.example.com", manifest: m, externalLock: lock }));
+  expect(render(manifest)).toBe("f777d81fccd29f2719ca2994d35ab3cde656d29bcb80d23fb29cf7925ef2c034");
+  expect(render({ ...manifest, folderHelpers: [] })).toBe(
+    "6bbf2f13d60ab3d64e5f03806a338e95610467f2ca4f7b62c90c1127415bf92a",
+  );
+});
+
+// Parser vectors only. The installer never executes the helper to verify its bytes.
+function checkoutFixture() {
+  const sourceSha256 = "e".repeat(64);
+  const artifacts = (["darwin", "linux"] as const).flatMap((platform) =>
+    (["arm64", "x64"] as const).map((arch) => {
+      const bytes = Buffer.alloc(256);
+      if (platform === "darwin") {
+        bytes.writeUInt32LE(0xfeedfacf);
+        bytes.writeUInt32LE(arch === "arm64" ? 0x0100000c : 0x01000007, 4);
+        bytes.writeUInt32LE(2, 12);
+      } else {
+        bytes.set([127, 69, 76, 70, 2, 1]);
+        bytes.writeUInt16LE(3, 16);
+        bytes.writeUInt16LE(arch === "arm64" ? 183 : 62, 18);
+      }
+      bytes.write(`OCW_CHECKOUT_V1:${platform}:${arch}:${sourceSha256}`, 96);
+      return {
+        metadata: {
+          platform,
+          arch,
+          protocol: 1 as const,
+          basename: "ocw-checkout" as const,
+          bytes: bytes.length,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+        },
+        bytes: bytes.toString("base64"),
+      };
+    }),
+  );
+  const host = artifacts.find(
+    (a) => a.metadata.platform === process.platform && a.metadata.arch === process.arch,
+  )!;
+  const payload = {
+    purpose: "service",
+    source: MANIFEST.source,
+    sourceSha256,
+    license: "AGPL-3.0-only",
+    artifacts,
+  };
+  const build = () =>
+    [
+      "// ocw-runtime OCW_CHECKOUT_REQUIRED_V1",
+      "// runtime",
+      "// OCW_FOLDER_HELPERS_V1 []",
+      `// OCW_CHECKOUT_HELPERS_V1 ${JSON.stringify(payload)}`,
+      bundleFor("0.1.0"),
+    ].join("\n");
+  const descriptor = () => ({
+    ...manifestFor(build()),
+    folderHelpers: [],
+    checkoutHelpers: artifacts.map((a) => a.metadata),
+  });
+  return { host, payload, build, descriptor };
+}
+
+it("installs exactly the current target with private execute permission and reuses unchanged bytes", async () => {
+  const c = await newCase();
+  const { host, build, descriptor } = checkoutFixture();
+  stub.bundle = build();
+  expect(checkoutArtifactForHost(Buffer.from(stub.bundle), descriptor())?.metadata).toEqual(host.metadata);
+  const script = renderInstallScript({ serverUrl: stubUrl, manifest: descriptor() });
+  const result = await install(c, script);
+  expect(result.code, result.stderr).toBe(0);
+  const helper = join(ocwRuntime(c), "current", "ocw-checkout");
+  expect(existsSync(helper)).toBe(true);
+  const st = await lstat(helper);
+  expect(st.isFile()).toBe(true);
+  expect(st.nlink).toBe(1);
+  expect(st.uid).toBe(process.getuid!());
+  expect(st.mode & 0o7777).toBe(0o500);
+  expect(await readFile(helper, "base64")).toBe(host.bytes);
+  const reuse = await install(c, script);
+  expect(reuse.code, reuse.stderr).toBe(0);
+  expect((await lstat(helper)).ino).toBe(st.ino);
+  expect(reuse.stdout).toContain("reusing it");
+  const current = await readlink(join(ocwRuntime(c), "current"));
+  const previous = await readFile(join(ocwRuntime(c), "install.json"), "utf8");
+  await chmod(helper, 0o700);
+  expect((await install(c, script)).code).not.toBe(0);
+  await writeFile(helper, "changed");
+  await chmod(helper, 0o500);
+  expect((await install(c, script)).code).not.toBe(0);
+  expect(await readFile(helper, "utf8")).toBe("changed");
+  await rm(helper);
+  expect((await install(c, script)).code).not.toBe(0);
+  expect(existsSync(helper)).toBe(false);
+  const outside = join(c.dir, "outside");
+  await writeFile(outside, Buffer.from(host.bytes, "base64"), { mode: 0o500 });
+  await symlink(outside, helper);
+  expect((await install(c, script)).code).not.toBe(0);
+  expect((await lstat(helper)).isSymbolicLink()).toBe(true);
+  expect(await readFile(outside, "base64")).toBe(host.bytes);
+  expect(await readlink(join(ocwRuntime(c), "current"))).toBe(current);
+  expect(await readFile(join(ocwRuntime(c), "install.json"), "utf8")).toBe(previous);
+}, 30000);
+
+it("keeps the previous install on missing, foreign, stale or malformed checkout data", async () => {
+  const c = await newCase();
+  stub.bundle = bundleFor("0.1.0");
+  expect(
+    (await install(c, renderInstallScript({ serverUrl: stubUrl, manifest: manifestFor(stub.bundle) }))).code,
+  ).toBe(0);
+  const current = await readlink(join(ocwRuntime(c), "current"));
+  const before = await readFile(join(ocwRuntime(c), "install.json"), "utf8");
+  for (const fault of [
+    "target",
+    "format",
+    "marker",
+    "size",
+    "digest",
+    "source",
+    "metadata",
+    "unadvertised",
+  ]) {
+    const { host, payload, build, descriptor } = checkoutFixture();
+    const native = Buffer.from(host.bytes, "base64");
+    if (fault === "target") payload.artifacts = payload.artifacts.filter((a) => a !== host);
+    if (fault === "format" || fault === "marker") {
+      native[fault === "format" ? 0 : 96] = 0;
+      host.bytes = native.toString("base64");
+      host.metadata.sha256 = createHash("sha256").update(native).digest("hex");
+    }
+    if (fault === "size") host.metadata.bytes++;
+    if (fault === "digest") host.metadata.sha256 = "f".repeat(64);
+    if (fault === "source") payload.sourceSha256 = "b".repeat(64);
+    if (fault === "unadvertised") Object.assign(payload.artifacts[0]!, { unknown: 1 });
+    stub.bundle = build();
+    const description = structuredClone(descriptor());
+    if (fault === "metadata") description.checkoutHelpers[0]!.sha256 = "1".repeat(64);
+    const script = renderInstallScript({ serverUrl: stubUrl, manifest: description });
+    expect(() => checkoutArtifactForHost(Buffer.from(stub.bundle), description), fault).toThrow();
+    const result = await install(c, script);
+    expect(result.code, fault).not.toBe(0);
+    expect(result.stderr).toContain("checkout");
+    expect(await readlink(join(ocwRuntime(c), "current"))).toBe(current);
+    expect(await readFile(join(ocwRuntime(c), "install.json"), "utf8")).toBe(before);
+    expect(existsSync(join(ocwRuntime(c), "versions", description.sha256.slice(0, 12)))).toBe(false);
+  }
+}, 30000);
+
+it("refuses a linked versions directory without writing through it", async () => {
+  const c = await newCase();
+  const { build, descriptor } = checkoutFixture();
+  stub.bundle = build();
+  const outside = join(c.dir, "outside");
+  await mkdir(outside);
+  await mkdir(ocwRuntime(c), { recursive: true, mode: 0o700 });
+  await symlink(outside, join(ocwRuntime(c), "versions"), "dir");
+  const result = await install(c, renderInstallScript({ serverUrl: stubUrl, manifest: descriptor() }));
+  expect(result.code).not.toBe(0);
+  expect(await readdir(outside)).toEqual([]);
+  expect(existsSync(join(ocwRuntime(c), "current"))).toBe(false);
+});
+
 describe("install.sh run with sh in a scratch HOME (07.12-06, D-01, D-10, PD-04, PD-19)", {
   timeout: 60_000,
 }, () => {
@@ -481,6 +647,36 @@ describe("install.sh run with sh in a scratch HOME (07.12-06, D-01, D-10, PD-04,
     expect(done.code, done.stderr).toBe(0);
     const info = JSON.parse(await readFile(join(ocwRuntime(ok), "install.json"), "utf8"));
     expect(info.serverUrl).toBe(stubUrl);
+  });
+
+  it("installs the embedded companion and refuses a corrupt copy without switching current", async () => {
+    const c = await newCase();
+    const metadata = {
+      platform: process.platform === "darwin" ? ("darwin" as const) : ("linux" as const),
+      arch: process.arch === "arm64" ? ("arm64" as const) : ("x64" as const),
+      protocol: 1 as const,
+      sha256: sha256Hex("native"),
+    };
+    const build = (body: string) =>
+      "// banner\n// runtime\n// OCW_FOLDER_HELPERS_V1 " +
+      JSON.stringify([{ metadata, bytes: Buffer.from(body).toString("base64") }]) +
+      "\n" +
+      bundleFor("0.1.0");
+    const script = () =>
+      renderInstallScript({
+        serverUrl: stubUrl,
+        manifest: { ...manifestFor(stub.bundle), folderHelpers: [metadata] },
+      });
+    stub.bundle = build("native");
+    const first = await install(c, script());
+    expect(first.code, first.stderr).toBe(0);
+    const path = join(ocwRuntime(c), "current", "ocw-folders");
+    expect(await readFile(path, "utf8")).toBe("native");
+    expect((await stat(path)).mode & 0o222).toBe(0);
+    const old = await readlink(join(ocwRuntime(c), "current"));
+    stub.bundle = build("tampered");
+    expect((await install(c, script())).code).not.toBe(0);
+    expect(await readlink(join(ocwRuntime(c), "current"))).toBe(old);
   });
 
   it("an OCW_HOME given at install is kept by the launcher (ME-02); the default adds nothing", async () => {

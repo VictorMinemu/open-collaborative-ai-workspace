@@ -13,6 +13,7 @@ import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tansta
 import { useEffect, useState } from "react";
 import { ApiRequestError, api, isApiError } from "./api";
 import { getRuntimeConfig } from "./config";
+import { installedTransfer, workspaceFetch } from "./workspace-transfer";
 
 /**
  * A bot's sandbox from its page (07.8-15; SBX-05, D-04, UI-SPEC Surface 3): the status card, folder listings, previews,
@@ -99,7 +100,7 @@ export function sandboxDownloadUrl(agentId: string, path: string): string {
 async function fetchBytes(agentId: string, path: string, signal?: AbortSignal): Promise<Blob> {
   let res: Response;
   try {
-    res = await fetch(sandboxDownloadUrl(agentId, path), { credentials: "include", signal });
+    res = await workspaceFetch(sandboxDownloadUrl(agentId, path), { credentials: "include", signal });
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     throw new ApiRequestError(0, "network_error", "Can't reach the server");
@@ -111,6 +112,16 @@ async function fetchBytes(agentId: string, path: string, signal?: AbortSignal): 
 
 /** Saves a file through the API's download route (`Content-Disposition: attachment`). */
 export async function downloadSandboxFile(agentId: string, path: string, name: string): Promise<void> {
+  if (installedTransfer()) {
+    try {
+      const saved = await workspaceFetch(sandboxDownloadUrl(agentId, path), {}, undefined, name);
+      if (saved.status !== 204) throw new Error("Download unavailable");
+      return;
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      throw error;
+    }
+  }
   const blob = await fetchBytes(agentId, path);
   const url = URL.createObjectURL(blob);
   try {
@@ -174,6 +185,19 @@ export function uploadSandboxFile(
   file: File,
   opts: { replace: boolean; onProgress: (fraction: number) => void },
 ): SandboxUpload {
+  if (installedTransfer()) {
+    const controller = new AbortController();
+    const url = `${getRuntimeConfig().apiUrl}${base(agentId)}/files/upload?${q({ path: folder, name: file.name, replace: opts.replace ? "1" : "0" })}`;
+    const promise = workspaceFetch(
+      url,
+      { method: "POST", body: file, signal: controller.signal },
+      opts.onProgress,
+    ).then(async (response) => {
+      if (!response.ok) throw new ApiRequestError(response.status, "upload_failed", "Upload failed");
+      return Uploaded.parse(await response.json());
+    });
+    return { promise, abort: () => controller.abort() };
+  }
   const xhr = new XMLHttpRequest();
   const promise = new Promise<{ path: string; size: number }>((resolve, reject) => {
     const url = `${getRuntimeConfig().apiUrl}${base(agentId)}/files/upload?${q({

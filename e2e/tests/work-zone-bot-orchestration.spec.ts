@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type APIRequestContext, expect, type Locator, type Page, request, test } from "@playwright/test";
 import type { BotWorkZoneProfileInput } from "../../packages/contracts/src/bot-work-zone.ts";
+import { WORK_SESSION_GRAINS as G } from "../../packages/contracts/src/permissions.ts";
 import { BOT_FILE_LIMITS, fileSizeLabel } from "../../packages/contracts/src/work-session-files.ts";
 import { WorkZonePolicyView } from "../../packages/contracts/src/work-zone-policy.ts";
 import { expectNoSeriousA11y } from "../support/a11y";
@@ -21,6 +22,7 @@ import { cellToken } from "../support/cell-token";
 import { freshChannel, messageRow, postAs } from "../support/chat";
 import { FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
 import { captureReview, expectNoSidewaysScroll, expectTouchTargets } from "../support/layout";
+import { grantSessionAction } from "../support/work-zone-actions";
 import {
   type FakeDeviceHandle,
   scratchReadme,
@@ -28,6 +30,7 @@ import {
   startIsolatedServer,
 } from "../support/work-zone-device";
 import {
+  authorizeProjectLaunch,
   createTeamProject,
   linkRepo,
   removeTeamProject,
@@ -114,6 +117,7 @@ let deviceName = "";
 let atlas: { id: string; name: string; username: string };
 let eng: { id: string; name: string };
 const createdBots: string[] = [];
+const actionRules: string[] = [];
 /** Atlas's idle session from "Ana asks @Atlas …" (07.17.1.1-14 moves files in and out of it). */
 let atlasSession: { sessionId: string; rootId: string; cardId: string } | null = null;
 /** Atlas's "Largest file" was changed (afterAll puts it back, PD-24). */
@@ -407,6 +411,15 @@ test.beforeAll(async ({}, info) => {
 
   atlas = await freshTeamBot(mobile ? "Atlas m" : "Atlas");
   await waitBotReady(admin, atlas.id);
+  // Ana checks the working tree herself. The transfer runs as the sponsor and agent.
+  actionRules.push(await grantSessionAction(admin, anaId, G.DIFF_VIEW));
+  const moves = [G.FILES_VIEW, G.FILES_REQUEST, G.FILES_SHARE, G.FILES_DOWNLOAD];
+  for (const action of moves) {
+    actionRules.push(await grantSessionAction(admin, adminId, action));
+  }
+  for (const action of [G.VIEW, G.PROMPT, ...moves]) {
+    actionRules.push(await grantSessionAction(admin, { agentId: atlas.id }, action));
+  }
   eng = await freshChannel(admin, [anaApi], "eng");
   await addBot(admin, eng.id, atlas.id);
   expect((await anaApi.post("/api/v1/notifications/read", { data: { all: true } })).ok()).toBe(true);
@@ -418,6 +431,10 @@ test.afterAll(async () => {
     // PD-24: Atlas's Largest file goes back to the organization's (null) before the spec removes it.
     if (fileMaxChanged && atlas && device) {
       await saveBotProfile(admin, atlas.id, profileInput(), { fileMaxBytes: null }).catch(() => undefined);
+    }
+    for (const id of actionRules.splice(0)) {
+      const deleted = await admin.delete(`/api/v1/permission-rules/${id}`);
+      expect(deleted.status(), "remove the individual Work Zone rule").toBe(200);
     }
     if (team) await removeTeamProject(admin, team).catch(() => undefined);
     for (const id of createdBots.splice(0)) await admin.delete(`/api/v1/agents/${id}`).catch(() => undefined);
@@ -960,8 +977,25 @@ test("after reading an attachment the bot only proposes: the notice on the card,
     await expect(view.getByTestId("work-zone-start")).not.toHaveAttribute("aria-disabled", "true", {
       timeout: 15_000,
     });
-    await view.getByTestId("work-zone-start").click();
-    await page.getByTestId("approval-confirm-submit").click();
+    const decide = async () => {
+      await view.getByTestId("work-zone-start").click();
+      const result = page.waitForResponse(
+        (res) =>
+          res.request().method() === "POST" &&
+          new URL(res.url()).pathname === `/api/v1/approvals/${approvalId}/decision`,
+      );
+      await page.getByTestId("approval-confirm-submit").click();
+      return result;
+    };
+    // Permission to run as the bot's sponsor never authorizes Ana's own session.
+    const refused = await decide();
+    expect(refused.status()).toBe(409);
+    expect(await refused.json()).toMatchObject({ error: { code: "host_consent_required" } });
+    if (!device) throw new Error("Missing build server");
+    await authorizeProjectLaunch(admin, device, "claude-code", "default");
+    await page.reload();
+    await expect(view.getByTestId("work-zone-prompt")).toHaveText(TAINTED_PROMPT);
+    expect((await decide()).status()).toBe(200);
     await expect(view.getByTestId("approval-status")).toHaveText("Started", { timeout: 30_000 });
     await view.getByTestId("work-zone-open-session").click();
     await expect(page).toHaveURL(/\/work-zone\/[0-9a-f-]{36}$/, { timeout: 15_000 });

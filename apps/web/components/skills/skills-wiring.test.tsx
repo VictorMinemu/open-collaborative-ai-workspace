@@ -9,13 +9,25 @@ import BuiltinRoute from "@/app/(app)/skills/builtin/[name]/page";
 import ImportRoute from "@/app/(app)/skills/import/page";
 import NewSkillRoute from "@/app/(app)/skills/new/page";
 import SkillsRoute from "@/app/(app)/skills/page";
+import type * as ApiModule from "@/lib/api";
 import { ApiRequestError, api } from "@/lib/api";
+import type * as OrgQueriesModule from "@/lib/org-queries";
+import type * as QueriesModule from "@/lib/queries";
+import type * as SkillsQueriesModule from "@/lib/skills-queries";
 import {
   installMutationOptions,
   runZipImport,
   skillQueryKeys,
   uninstallMutationOptions,
 } from "@/lib/skills-queries";
+import type * as TextFileAdapterModule from "@/lib/text-file-adapter";
+import type * as MarkSkillReviewedDialogModule from "./mark-skill-reviewed-dialog";
+import type * as NewFileDialogModule from "./new-file-dialog";
+import type * as SkillHeaderModule from "./skill-header";
+import type * as SkillListModule from "./skill-list";
+import type * as SkillPageModule from "./skill-page";
+import type * as SkillStripsModule from "./skill-strips";
+import type * as SkillsContainersModule from "./skills-containers";
 import {
   ImportSkillsContainer,
   NewSkillContainer,
@@ -77,12 +89,12 @@ vi.mock("@/lib/permissions", () => ({
   }),
 }));
 vi.mock("@/lib/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api")>();
+  const actual = await importOriginal<typeof ApiModule>();
   return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
 });
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
 vi.mock("@/lib/skills-queries", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/skills-queries")>();
+  const actual = await importOriginal<typeof SkillsQueriesModule>();
   const fake = () => ({
     mutate: vi.fn(),
     mutateAsync: vi.fn(async () => undefined),
@@ -165,7 +177,7 @@ vi.mock("@/lib/skills-queries", async (importOriginal) => {
   };
 });
 vi.mock("./skill-list", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./skill-list")>();
+  const actual = await importOriginal<typeof SkillListModule>();
   return {
     ...actual,
     SkillList: (props: Props) => {
@@ -175,14 +187,14 @@ vi.mock("./skill-list", async (importOriginal) => {
   };
 });
 vi.mock("@/lib/text-file-adapter", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/text-file-adapter")>();
+  const actual = await importOriginal<typeof TextFileAdapterModule>();
   return {
     ...actual,
     skillFileAdapter: (input: Record<string, unknown>) => ({ adapter: "skill", ...input }),
   };
 });
 vi.mock("@/lib/queries", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/queries")>();
+  const actual = await importOriginal<typeof QueriesModule>();
   return {
     ...actual,
     useMe: () => ({ data: h.data.me }),
@@ -190,11 +202,11 @@ vi.mock("@/lib/queries", async (importOriginal) => {
   };
 });
 vi.mock("@/lib/org-queries", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/org-queries")>();
+  const actual = await importOriginal<typeof OrgQueriesModule>();
   return { ...actual, useUnits: () => ({ data: h.data.units, isPending: false }) };
 });
 vi.mock("./skill-page", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./skill-page")>();
+  const actual = await importOriginal<typeof SkillPageModule>();
   const { createElement: el, Fragment } = await import("react");
   return {
     ...actual,
@@ -207,12 +219,12 @@ vi.mock("./skill-page", async (importOriginal) => {
   };
 });
 vi.mock("./skill-header", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./skill-header")>()),
+  ...(await importOriginal<typeof SkillHeaderModule>()),
   SkillHeader: h.recorder("SkillHeader"),
   stateControlOf: () => ({}),
 }));
 vi.mock("./skill-strips", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./skill-strips")>()),
+  ...(await importOriginal<typeof SkillStripsModule>()),
   SkillStrips: h.recorder("SkillStrips"),
   stripsOf: () => ({}),
 }));
@@ -240,7 +252,7 @@ vi.mock("./changes-bar", () => ({
 }));
 vi.mock("./save-version-dialog", () => ({ SaveVersionDialog: h.recorder("SaveVersionDialog") }));
 vi.mock("./new-file-dialog", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./new-file-dialog")>()),
+  ...(await importOriginal<typeof NewFileDialogModule>()),
   NewFileDialog: h.recorder("NewFileDialog"),
   UploadFileButton: h.recorder("UploadFileButton"),
 }));
@@ -255,7 +267,7 @@ vi.mock("./archive-dialog", () => ({
 }));
 vi.mock("./delete-skill-dialog", () => ({ DeleteSkillDialog: h.recorder("DeleteSkillDialog") }));
 vi.mock("./mark-skill-reviewed-dialog", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./mark-skill-reviewed-dialog")>()),
+  ...(await importOriginal<typeof MarkSkillReviewedDialogModule>()),
   MarkSkillReviewedDialog: h.recorder("MarkSkillReviewedDialog"),
 }));
 vi.mock("./stop-requiring-dialog", () => ({ StopRequiringDialog: h.recorder("StopRequiringDialog") }));
@@ -266,7 +278,7 @@ vi.mock("./import-skills-page", () => ({
 vi.mock("./import-skills-preview", () => ({ ImportSkillsPreview: h.recorder("ImportSkillsPreview") }));
 vi.mock("./import-skills-result", () => ({ ImportSkillsResult: h.recorder("ImportSkillsResult") }));
 vi.mock("@/components/skills/skills-containers", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./skills-containers")>();
+  const actual = await importOriginal<typeof SkillsContainersModule>();
   const marker =
     <P extends object>(name: string, Real: (props: P) => ReactNode) =>
     (props: P) =>
@@ -626,7 +638,7 @@ const reader = () =>
   detail({ tabs: ["overview", "files", "versions", "usage"], workingCopy: undefined }, { maintainer: false });
 
 function seedPage(d: SkillDetailView = detail()) {
-  h.data.me = { user: { id: OWNER } };
+  h.data.me = { user: { id: OWNER }, organization: { id: "ac44bc13-c0ba-4715-9e1f-c3226212c46b" } };
   h.data.detail = d;
   h.data.versions = [
     {

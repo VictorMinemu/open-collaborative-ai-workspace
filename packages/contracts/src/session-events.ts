@@ -1,9 +1,10 @@
 import { z } from "zod";
-import { Id, IsoDateTime } from "./common";
+import { Id, IsoDateTime, RelativePath } from "./common";
+import { redactSecrets } from "./sensitive-data";
 import { WorkBrowserApprovalRequest } from "./work-browser";
 
 /**
- * Unified Session Event Protocol (MVP 0 subset). Every runtime adapter maps its native events to this set
+ * Unified Session Event Protocol. Every runtime adapter maps its native events to this set
  * on the device; unknown events are forwarded as `runtime.raw`. All text passes redact() + contain()
  * before leaving the device (no secrets, no absolute paths). The server re-validates paths with
  * `RelativePath` and drops anything that is not repo-relative.
@@ -98,15 +99,142 @@ const ev = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) =>
  */
 export const ASSISTANT_THINKING_MAX_CHARS = 16_000;
 
+// Device frames already have this outer budget. Keep the same ceiling when validating an event alone.
+const eventText = z.string().max(256 * 1024);
+const hostPath = /(?:^|[\s"'=:([>])(?:\/[^/\s]|[a-zA-Z]:[\\/]|\\\\)/;
+const safeDiagnostic = (s: string) => !hostPath.test(s) && redactSecrets(s) === s;
+const diagnostic = z.string().min(1).max(4096).refine(safeDiagnostic);
+const nativeKey =
+  /^(?:__proto__|constructor|prototype|authorization|cookie|password|private[_-]?key|secret|(?:access[_-]?)?token|api[_-]?key)$/i;
+
+function safeNativeFields(value: unknown, depth = 0): boolean {
+  if (depth > 32) return false;
+  if (typeof value === "string") return safeDiagnostic(value);
+  if (value === null || typeof value === "number" || typeof value === "boolean") return true;
+  if (typeof value !== "object") return false;
+  return Object.entries(value).every(
+    ([key, v]) => !nativeKey.test(key) && safeDiagnostic(key) && safeNativeFields(v, depth + 1),
+  );
+}
+
+/** Only complete diagnostics fit this fallback. Unknown wire types never reach it. */
+export const RuntimeRawEvent = z.strictObject({
+  type: z.literal("runtime.raw"),
+  rawType: z
+    .string()
+    .regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,199}$/)
+    .refine(safeDiagnostic),
+  data: z.unknown().refine((value) => {
+    try {
+      const json = JSON.stringify(value);
+      return (
+        !!json &&
+        json.length <= 4096 &&
+        new TextEncoder().encode(json).byteLength <= 4096 &&
+        safeNativeFields(value)
+      );
+    } catch {
+      return false;
+    }
+  }),
+});
+
+/** File changes describe a session's working tree only. They contain no file handles, bytes or grants. */
+export const FileChangedEvent = z.strictObject({
+  type: z.literal("file.changed"),
+  path: RelativePath.refine((path) => !/[\p{Cc}]/u.test(path) && safeDiagnostic(path)),
+  change: z.enum(["added", "modified", "deleted"]),
+});
+
+/** One initial checkout observation. The server consumes it before publishing session.started. */
+export const CheckoutAdmission = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("commit"), baseSha: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/) }),
+  z.strictObject({ kind: z.literal("unborn") }),
+  z.strictObject({ kind: z.literal("non_git") }),
+]);
+export type CheckoutAdmission = z.infer<typeof CheckoutAdmission>;
+
+/** Random identity of one live writer lease, never a revision or a filesystem identifier. */
+export const CheckoutGeneration = z.uuid();
+export type CheckoutGeneration = z.infer<typeof CheckoutGeneration>;
+
+/** A device segment is evidence. Only the API writes the corresponding checkpoint.
+ * Offsets count UTF-8 bytes, end exclusive. PostgreSQL JSONB cannot store NUL or lone surrogates. */
+export const ASSISTANT_SEGMENT_BYTES = 8 * 1024;
+const cleanUnicode = (text: string) => !text.includes("\0") && !/\p{Surrogate}/u.test(text);
+const messageKey = z.string().min(1).max(256).refine(cleanUnicode).refine(safeDiagnostic);
+const range = {
+  attemptId: z.uuid(),
+  messageId: messageKey,
+  start: z.number().int().nonnegative(),
+  end: z.number().int().positive(),
+  text: z.string().min(1).max(ASSISTANT_SEGMENT_BYTES).refine(cleanUnicode),
+};
+function validRange(row: { start: number; end: number; text: string }) {
+  const bytes = new TextEncoder().encode(row.text).byteLength;
+  return (
+    bytes <= ASSISTANT_SEGMENT_BYTES && bytes === row.end - row.start && redactSecrets(row.text) === row.text
+  );
+}
+export const AssistantSegment = z
+  .strictObject({ type: z.literal("assistant.segment"), ...range })
+  .refine(validRange);
+export type AssistantSegment = z.infer<typeof AssistantSegment>;
+export const AssistantCheckpoint = z
+  .strictObject({ type: z.literal("assistant.checkpoint"), ...range })
+  .refine(validRange);
+export type AssistantCheckpoint = z.infer<typeof AssistantCheckpoint>;
+export const AssistantResend = z.strictObject({
+  type: z.literal("assistant.resend"),
+  sessionId: z.uuid(),
+  attemptId: range.attemptId,
+  messageId: messageKey,
+  start: range.start,
+});
+export type AssistantResend = z.infer<typeof AssistantResend>;
+
+/** A completed adapter result can be split only after redaction. The daemon adds the
+ * active attempt. Device Link and browser payloads both require that binding. */
+export const TERMINAL_CHUNK_BYTES = 8 * 1024;
+export const TERMINAL_COMMAND_BYTES = 64 * 1024;
+export const CommandOutput = z
+  .strictObject({
+    type: z.literal("command.output"),
+    commandId: Id,
+    origin: RuntimeId,
+    attemptId: Id.optional(),
+    stream: z.enum(["stdout", "stderr", "combined"]),
+    offset: z.number().int().nonnegative().lt(TERMINAL_COMMAND_BYTES),
+    text: z.string().min(1).max(TERMINAL_CHUNK_BYTES).refine(cleanUnicode).refine(safeDiagnostic),
+    truncated: z.boolean(),
+  })
+  .refine((row) => {
+    const size = new TextEncoder().encode(row.text).length;
+    return (
+      (row.origin === "codex") === (row.stream === "combined") &&
+      size <= TERMINAL_CHUNK_BYTES &&
+      row.offset + size <= TERMINAL_COMMAND_BYTES
+    );
+  });
+export type CommandOutput = z.infer<typeof CommandOutput>;
+const command = { commandId: Id, origin: RuntimeId.optional(), attemptId: Id.optional() };
+
 export const SessionEvent = z.discriminatedUnion("type", [
   ev("session.started", {
+    checkout: CheckoutAdmission.optional(),
+    checkoutGeneration: CheckoutGeneration.optional(),
+    startCommandId: z.uuid().optional(),
     runtime: RuntimeId.optional(),
     /** Runtime-native session id; the server stores it to resume after a daemon restart. */
     runtimeSessionId: z.string().max(256).optional(),
     runtimeVersion: z.string().max(64).optional(),
     model: z.string().max(200).optional(),
     permissionMode: z.string().max(32).optional(),
-  }),
+  }).refine(
+    (event) =>
+      (event.checkout === undefined) === (event.startCommandId === undefined) &&
+      (event.checkoutGeneration === undefined || event.checkout !== undefined),
+  ),
   /**
    * The effective settings the runtime applied (D-07): after a `session.configure`, after every runtime-side
    * change (Claude `system/init`, Codex `thread/settings/updated`) and at start. Values are the runtime's own
@@ -143,8 +271,36 @@ export const SessionEvent = z.discriminatedUnion("type", [
     intoPromptId: z.string().min(1).max(128),
   }),
   /** Ephemeral (never persisted with a seq). */
-  ev("assistant.delta", { messageId: z.string().max(256), text: z.string() }),
-  ev("assistant.message", { messageId: z.string().max(256), text: z.string() }),
+  z
+    .strictObject({
+      type: z.literal("assistant.delta"),
+      messageId: z.string().max(256),
+      text: eventText,
+      attemptId: range.attemptId.optional(),
+      start: range.start.optional(),
+      end: range.end.optional(),
+    })
+    .refine((row) => {
+      if (!row.attemptId) return row.start === undefined && row.end === undefined;
+      return (
+        row.start !== undefined &&
+        row.end !== undefined &&
+        messageKey.safeParse(row.messageId).success &&
+        cleanUnicode(row.text) &&
+        validRange({ start: row.start, end: row.end, text: row.text })
+      );
+    }),
+  AssistantCheckpoint,
+  z
+    .strictObject({
+      type: z.literal("assistant.message"),
+      messageId: z.string().max(256),
+      text: eventText,
+      attemptId: range.attemptId.optional(),
+    })
+    .refine(
+      (row) => !row.attemptId || (messageKey.safeParse(row.messageId).success && cleanUnicode(row.text)),
+    ),
   /**
    * 07.13.1.1.6 (D-03, ADR-0053): one finished thought of the running turn (a Claude Code thinking block, a Codex
    * reasoning summary; never raw reasoning), after `contain()`/`redact()` on the device like assistant text. Empty text
@@ -155,18 +311,36 @@ export const SessionEvent = z.discriminatedUnion("type", [
     promptId: z.string().min(1).max(128),
     text: z.string().max(ASSISTANT_THINKING_MAX_CHARS),
   }),
-  ev("tool.started", { toolUseId: z.string().max(256), name: z.string().max(200), summary: z.string() }),
+  z.strictObject({
+    type: z.literal("tool.requested"),
+    toolUseId: z.string().min(1).max(256).refine(safeDiagnostic),
+    name: z.string().min(1).max(200).refine(safeDiagnostic),
+    summary: diagnostic,
+  }),
+  ev("tool.started", { toolUseId: z.string().max(256), name: z.string().max(200), summary: eventText }),
   ev("tool.completed", {
     toolUseId: z.string().max(256),
     ok: z.boolean(),
-    summary: z.string(),
+    summary: eventText,
     /** Truncated on the device. */
     output: z.string().max(64_000).optional(),
   }),
+  z.strictObject({ type: z.literal("command.started"), ...command, summary: diagnostic }),
+  CommandOutput,
+  z
+    .strictObject({
+      type: z.literal("command.completed"),
+      ...command,
+      // A structured SDK result reports success or failure without an exit status.
+      exitCode: z.number().int().min(-2147483648).max(2147483647).nullable(),
+      ok: z.boolean().optional(),
+    })
+    .refine((row) => row.exitCode !== null || row.ok !== undefined),
+  FileChangedEvent,
   ev("approval.requested", {
     approvalId: z.uuid(),
     tool: z.string().max(200),
-    summary: z.string(),
+    summary: eventText,
     /** Repo-relative paths (the server drops anything else). */
     paths: z.array(z.string().max(1024)).max(200),
     /**
@@ -176,7 +350,13 @@ export const SessionEvent = z.discriminatedUnion("type", [
      */
     browser: WorkBrowserApprovalRequest.optional(),
   }),
-  ev("approval.resolved", { approvalId: z.uuid(), decision: ApprovalOutcome }),
+  // An adapter reports an outcome. Only the API may issue the approval.resolve command.
+  z.strictObject({
+    type: z.literal("approval.resolved"),
+    approvalId: Id,
+    decision: ApprovalOutcome,
+    promptId: Id.optional(),
+  }),
   ev("prompt.completed", {
     promptId: z.string().min(1).max(128),
     usage: Usage,
@@ -192,7 +372,7 @@ export const SessionEvent = z.discriminatedUnion("type", [
      */
     steerEnded: z.literal(true).optional(),
   }),
-  ev("session.error", { message: z.string() }),
+  ev("session.error", { message: eventText }),
   /**
    * Phase 07.11 (D-03, PD-07): emitted by the daemon to a session whose new turn waits for a runtime update on its
    * device (`waiting`, once per hold), then `done` (with the new version) or `failed` when the update ends. Persisted
@@ -225,21 +405,43 @@ export const SessionEvent = z.discriminatedUnion("type", [
    * Old webs ignore it.
    */
   ev("session.owner_changed", { fromUserId: Id, toUserId: Id }),
-  /** Unknown runtime event, forwarded as-is (sanitized). The runtime's own type travels as `rawType`. */
-  ev("runtime.raw", { rawType: z.string().max(200), data: z.unknown() }),
+  ev("runtime.thread_reset", { projectName: z.string().max(200), runtime: RuntimeId }),
+  RuntimeRawEvent,
 ]);
 export type SessionEvent = z.infer<typeof SessionEvent>;
 export type SessionEventType = SessionEvent["type"];
 export type RuntimeRawEvent = Extract<SessionEvent, { type: "runtime.raw" }>;
 
+/** These server projections are deliberately outside the device event union. Never put content in a denial. */
+const member = { sessionId: Id, userId: Id };
+const file = { ...member, fileId: Id };
+export const ServerSessionAction = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("participant.joined"), ...member }),
+  z.strictObject({ type: z.literal("participant.left"), ...member }),
+  z.strictObject({ type: z.literal("participant.typing"), ...member, typing: z.boolean() }),
+  z.strictObject({ type: z.literal("file.requested"), ...file }),
+  z.strictObject({ type: z.literal("file.shared"), ...file }),
+  z.strictObject({ type: z.literal("file.downloaded"), ...file }),
+  z.strictObject({ type: z.literal("artifact.created"), sessionId: Id, artifactId: Id }),
+  z.strictObject({ type: z.literal("session.followed"), ...member }),
+  z.strictObject({ type: z.literal("permission.denied"), ...member }),
+]);
+export type ServerSessionAction = z.infer<typeof ServerSessionAction>;
+
 /** Event types that are never persisted (ephemeral `eph` frames only). */
-export const EPHEMERAL_SESSION_EVENTS: ReadonlySet<SessionEventType> = new Set(["assistant.delta"]);
+export const EPHEMERAL_SESSION_EVENTS: ReadonlySet<SessionEventType | "participant.typing"> = new Set([
+  "assistant.delta",
+  "command.output",
+  "participant.typing",
+]);
 
 /**
  * Event types only the API writes (07.18 PD-14, 07.13.1.1 PD-04). The API appends them to `ws:<id>` itself; one a
  * device sends is dropped, so a device cannot fake an account switch or an owner change.
  */
 export const SERVER_ONLY_SESSION_EVENTS: ReadonlySet<SessionEventType> = new Set([
+  "assistant.checkpoint",
+  "runtime.thread_reset",
   "account.switched",
   "session.owner_changed",
 ]);

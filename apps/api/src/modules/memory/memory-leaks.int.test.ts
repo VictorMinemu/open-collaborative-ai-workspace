@@ -12,7 +12,14 @@ import {
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack, WEB_ORIGIN } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+  WEB_ORIGIN,
+} from "../../testing";
 
 /**
  * 07.2-15 Task 1 (MEM-07, MEM-01, SC5, D-08, T-07.2-15-01/02): one canary per memory write path travels through the
@@ -139,6 +146,7 @@ async function cell(path: string, body: unknown): Promise<{ status: number; body
 
 /** Sam writes in his DM with Scout; returns the delivered turn's event id. */
 async function turn(text: string): Promise<string> {
+  await finishFixtureTurns(stack, su, dmId);
   const msg = await ok(
     sam.request("POST", `/api/v1/conversations/${dmId}/messages`, { body: text, mentions: [] }),
   );
@@ -525,8 +533,12 @@ describe("one canary per memory write path never reaches anyone who may not read
  */
 const PERSONAL_OWNER_CALL_SITES = [
   "apps/api/src/modules/agent-channel/memory-files.ts",
+  // 07.29 D-07. An immutable reviewed association, or the member already marked inactive, for erasure only.
+  "apps/api/src/modules/memory-growth/guard.ts",
   "apps/api/src/modules/memory/access.ts",
   "apps/api/src/modules/memory/index.ts",
+  // 07.35. Recheck the recorded requester's live grant and shared note revision before apply.
+  "apps/api/src/modules/memory/mcp-review.ts",
   // 07.26-10 (D-09): the owner's profile proposal, its per-viewer card view and her save, each as that one owner.
   "apps/api/src/modules/memory/profile.ts",
   "apps/api/src/modules/memory/proposals.ts",
@@ -545,8 +557,8 @@ const PERSONAL_OWNER_RE_EXPORTS = ["apps/api/src/modules/memory/files.ts"];
  */
 const PERSONAL_OWNER_COPIES = [
   "apps/api/src/modules/agent/onboarding.ts",
-  // 07.27-15 (D-25): `asRequester`, the requester's own view of her skills in her own AI chat turn.
-  "apps/api/src/modules/ai-chat/skills.ts",
+  // 07.27 and 07.39. The run uses the recorded member's skills, limits and usage ledger.
+  "apps/api/src/modules/ai-chat/requester.ts",
   "apps/api/src/modules/skills/bundle.ts",
 ];
 

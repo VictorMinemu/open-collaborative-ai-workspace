@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AgentCardRoute } from "./agent-card-route";
+import { ApprovalScope } from "./approval-consent";
 import {
   ActionHash,
   APPROVAL_NOTE_MAX,
@@ -7,6 +8,7 @@ import {
   ApprovalNote,
   ApprovalRequestStatus,
 } from "./approvals";
+import { AutomationDraftView } from "./automations";
 import {
   AgentCardTaskLink,
   RESEARCH_END_REASONS,
@@ -18,8 +20,10 @@ import {
 import { BrowserEndReason, BrowserHost, BrowserSignInStatus } from "./browser";
 import { Id, IsoDateTime, PrincipalKind } from "./common";
 import { ProfileSectionKey, ProfileSections } from "./memory";
+import { WorkProjectCardView, WorkProjectUpdateCardView } from "./project-tools";
 import { QuestionView } from "./questions";
 import { SkillDraftCardView } from "./skill-store";
+import { ToolCallAccountFact } from "./tool-approvals";
 import { WorkZoneStartBlock } from "./work-zone-proposals";
 
 // The route primitives live in a leaf module (Phase 07.5: `tool-approvals.ts` needs `AgentCardRoute` and
@@ -72,6 +76,10 @@ export const AgentCardKind = z.enum([
   // Phase 07.27 (D-11): the platform's card for a skill a bot drafted (`ocw_skill_draft`), posted only by the server and
   // decided through the `skill.save` approval; agents never post it.
   "skill_draft",
+  "work_project",
+  "work_project_update",
+  "mini_app_draft",
+  "mini_app",
 ]);
 export type AgentCardKind = z.infer<typeof AgentCardKind>;
 
@@ -173,6 +181,9 @@ export type AgentCardBrowserAction = z.infer<typeof AgentCardBrowserAction>;
 
 /** A platform-owned card's link to its approval request (Phase 07.2, D-05, UI-SPEC R6). */
 export const AgentCardApprovalLink = z.object({
+  /** A bound account is named only in the requester’s exact REST view, never in the card event. */
+  account: ToolCallAccountFact.optional(),
+  privateReview: z.literal(true).optional(),
   id: Id,
   actionHash: ActionHash,
   status: ApprovalRequestStatus,
@@ -312,18 +323,29 @@ export type AgentCardProfileRefusal = z.infer<typeof AgentCardProfileRefusal>;
  * the proposed sections, the name the agent asked for, the state, whether the proposing turn read outside content, the
  * refusal, the `PROFILE.md` version it was written against (null = none yet), when it expires and who decided.
  */
-export const AgentCardProfileView = z.strictObject({
-  sections: ProfileSections,
-  agentName: z.string().min(1).max(40).nullable(),
-  state: ProfileCardState,
-  tainted: z.boolean(),
-  refusal: AgentCardProfileRefusal.optional(),
-  baseVersion: z.number().int().min(1).nullable(),
-  expiresAt: IsoDateTime,
-  decided: z
-    .strictObject({ by: z.string().min(1).max(200), at: IsoDateTime, edited: z.boolean() })
-    .optional(),
-});
+export const AgentCardProfileView = z
+  .strictObject({
+    /** Set only on the owner's projection of an authorized, single-section review. */
+    origin: z.literal("memory_review").optional(),
+    sections: ProfileSections,
+    agentName: z.string().min(1).max(40).nullable(),
+    state: ProfileCardState,
+    tainted: z.boolean(),
+    refusal: AgentCardProfileRefusal.optional(),
+    baseVersion: z.number().int().min(1).nullable(),
+    expiresAt: IsoDateTime,
+    decided: z
+      .strictObject({ by: z.string().min(1).max(200), at: IsoDateTime, edited: z.boolean() })
+      .optional(),
+  })
+  .refine(
+    (v) =>
+      !v.origin ||
+      (!v.tainted &&
+        v.agentName === null &&
+        Boolean(v.sections.howToTalkToYou) &&
+        Object.keys(v.sections).length === 1),
+  );
 export type AgentCardProfileView = z.infer<typeof AgentCardProfileView>;
 
 /**
@@ -401,7 +423,40 @@ export const AgentCardConnectorSetup = z.strictObject({
 });
 export type AgentCardConnectorSetup = z.infer<typeof AgentCardConnectorSetup>;
 
-export const AgentCard = z.object({
+/** These references only come from GET /cards/:id. A changed release requires
+ * a deliberate inspection before the viewer can open its replacement. */
+export const MiniAppDraftCardView = z.strictObject({ appId: Id, versionId: Id });
+export type MiniAppDraftCardView = z.infer<typeof MiniAppDraftCardView>;
+export const MiniAppCardView = z.discriminatedUnion("state", [
+  z.strictObject({ appId: Id, releaseId: Id, state: z.literal("current"), form: z.boolean() }),
+  z.strictObject({ appId: Id, releaseId: Id, state: z.literal("changed") }),
+]);
+export type MiniAppCardView = z.infer<typeof MiniAppCardView>;
+
+/** Neutral marker alongside the ordinary message in a shared stream event. */
+export const WorkCardInvalidation = z.strictObject({ messageId: Id });
+export type WorkCardInvalidation = z.infer<typeof WorkCardInvalidation>;
+
+const WorkCardIdentity = {
+  initiatorId: Id,
+  sessionId: Id,
+  generation: Id,
+};
+
+/** Only for a current viewer of a platform notice and the referenced resource.
+ * The underlying row is a system message. No agent owns or updates this card. */
+export const WorkCardProjection = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("launch"), ...WorkCardIdentity }),
+  z.strictObject({
+    kind: z.literal("result"),
+    ...WorkCardIdentity,
+    artifactId: Id,
+    artifactVersion: z.number().int().positive(),
+  }),
+]);
+export type WorkCardProjection = z.infer<typeof WorkCardProjection>;
+
+const CardShape = z.object({
   kind: AgentCardKind,
   title: z.string().trim().min(1).max(AGENT_CARD_TITLE_MAX),
   fields: z.array(AgentCardField).max(AGENT_CARD_FIELDS_MAX),
@@ -418,12 +473,14 @@ export const AgentCard = z.object({
    * `browser` card and may open the live view to sign in. `stop` (Phase 07.17.1.1.2, PD-12): the viewer may stop this
    * `task` card's task (the person it runs for, a moderator of the channel or a manager of the bot).
    */
-  viewerCan: z.array(z.enum(["follow", "decide", "sign_in", "stop"])).optional(),
+  viewerCanReview: z.literal(true).optional(),
+  viewerCan: z.array(z.enum(["follow", "decide", "sign_in", "stop", "transfer"])).optional(),
   /**
    * Phase 07.2 (D-08): composed by the server, never by an agent (an agent PATCH is refused), so a model cannot
    * rewrite findings or reader counts. Absent on older cards.
    */
   platformOwned: z.boolean().optional(),
+  workCard: WorkCardProjection.optional(),
   /** The approval this card mirrors; deciding the card decides the approval (D-05). */
   approval: AgentCardApprovalLink.nullable().optional(),
   /** Phase 07.8: the sign-in this `browser` card mirrors. Absent on every other card. */
@@ -461,6 +518,12 @@ export const AgentCard = z.object({
    * for the person the draft was made for, never by an agent; null for every other reader, absent on every other card.
    */
   skillDraft: SkillDraftCardView.nullable().optional(),
+  miniAppDraft: MiniAppDraftCardView.optional(),
+  miniApp: MiniAppCardView.optional(),
+  workProject: WorkProjectCardView.optional(),
+  workProjectUpdate: WorkProjectUpdateCardView.optional(),
+  /** Owner projection for an authorized review proposal. Never accepted from the agent. */
+  automationReview: AutomationDraftView.nullable().optional(),
   /**
    * Phase 07.6 (R1, P-12): the pill's word instead of the generic status label, and up to three notices. Honoured by the
    * API only for platform-owned cards (set through `updatePlatformCard`); absent on older cards, which render as before.
@@ -468,6 +531,19 @@ export const AgentCard = z.object({
   statusLabel: AgentCardStatusLabel.optional(),
   notices: AgentCardNotices.optional(),
 });
+export const AgentCard = CardShape.refine(
+  (card) =>
+    !card.workCard ||
+    (card.platformOwned === true &&
+      card.kind === (card.workCard.kind === "launch" ? "work_zone" : "artifact") &&
+      card.decision === null &&
+      card.actions.every(
+        (action) => action.kind === "open" || (card.workCard?.kind === "launch" && action.kind === "follow"),
+      ) &&
+      !card.approval &&
+      !card.viewerCanReview &&
+      (card.viewerCan ?? []).every((grant) => grant === "follow" && card.workCard?.kind === "launch")),
+);
 export type AgentCard = z.infer<typeof AgentCard>;
 
 /**
@@ -489,9 +565,13 @@ export const PLATFORM_OWNED_CARD_KINDS = [
   "connector_setup",
   // 07.27 (D-11, D-47): a drafted skill's card.
   "skill_draft",
+  "work_project",
+  "work_project_update",
+  "mini_app_draft",
+  "mini_app",
 ] as const satisfies readonly AgentCardKind[];
 
-export const AgentCardInput = AgentCard.pick({
+export const AgentCardInput = CardShape.pick({
   kind: true,
   title: true,
   fields: true,
@@ -530,12 +610,17 @@ export const AgentCardPatch = z
   );
 export type AgentCardPatch = z.infer<typeof AgentCardPatch>;
 
-export const AgentCardDecisionRequest = z.object({
-  outcome: z.enum(["approved", "denied"]),
-  /** Required by the server when the card mirrors an approval: the hash the decider was shown (Phase 07.2). */
-  actionHash: ActionHash.optional(),
-  note: ApprovalNote.optional(),
-});
+export const AgentCardDecisionRequest = z
+  .object({
+    outcome: z.enum(["approved", "denied"]),
+    /** Required by the server when the card mirrors an approval: the hash the decider was shown (Phase 07.2). */
+    actionHash: ActionHash.optional(),
+    note: ApprovalNote.optional(),
+    scope: ApprovalScope.optional(),
+  })
+  .refine((v) => !v.scope || v.scope === "once" || (v.outcome === "approved" && !!v.actionHash), {
+    message: "Reusable consent needs an approved action hash",
+  });
 export type AgentCardDecisionRequest = z.infer<typeof AgentCardDecisionRequest>;
 
 export const AgentCardParams = z.object({ messageId: Id });

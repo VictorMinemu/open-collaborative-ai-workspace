@@ -1,9 +1,12 @@
-import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
+import { type APIRequestContext, expect, type Locator, type Page } from "@playwright/test";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, createChannel, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
 import { FAKE_MCP_HOST, FAKE_URL, openPersonalAgentChat } from "../support/bot-tools";
 import { cellToken } from "../support/cell-token";
 import { FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
+import { allowPendingKey, localKeyCalls } from "../support/keychain-journey";
+import { test } from "../support/keys-test";
+import { createFixtureKey, grantFixtureKey, markerAbsent } from "../support/owner-actions";
 import { apiRequests, finishedBodies } from "../support/responses";
 import { asSuperuser } from "../support/superuser";
 import { ADMIN, API_URL, shot } from "./env";
@@ -141,17 +144,34 @@ function toolCallsFor(m: MentionPayload): Array<{ tool: string; args: Record<str
   return [];
 }
 
-/** Sends `text` from the open DM's composer and returns the bot's reply to it (the fake cell's next reply). */
-async function askInBrowser(page: Page, text: string): Promise<Locator> {
-  const before = plugin.replies.length;
+/** Other conversations can finish in the same cell while this browser is posting.
+ * Match only the reply to the message the server accepted in this conversation. */
+async function replyTo(conversationId: string, root: string) {
+  const matching = () =>
+    plugin.replies.find(
+      ({ mention }) => mention.conversation.id === conversationId && mention.message.id === root,
+    );
+  await plugin.waitUntil(() => Boolean(matching()), 20000);
+  const reply = matching();
+  if (!reply) throw Error("Missing correlated fixture reply");
+  return reply;
+}
+
+async function askInBrowser(page: Page, conversationId: string, text: string): Promise<Locator> {
   const box = page.getByTestId("composer");
   await box.click();
   await box.fill(text);
-  await box.press("Enter");
-  await plugin.waitUntil(() => plugin.replies.length > before, 20_000);
-  const reply = page.locator(
-    `[data-testid="message"][data-message-id="${plugin.replies.at(-1)?.messageId ?? ""}"]`,
+  const posted = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === `/api/v1/conversations/${conversationId}/messages`,
   );
+  await box.press("Enter");
+  const message = await posted;
+  expect(message.ok()).toBe(true);
+  const { id } = (await message.json()) as { id: string };
+  const { messageId } = await replyTo(conversationId, id);
+  const reply = page.locator(`[data-testid="message"][data-message-id="${messageId}"]`);
   await expect(reply).toBeVisible({ timeout: 15_000 });
   return reply;
 }
@@ -188,7 +208,7 @@ async function dmWith(api: APIRequestContext, agentId: string): Promise<string> 
   return ((await res.json()) as { id: string }).id;
 }
 
-test.beforeAll(async () => {
+test.beforeAll(async ({ privateOutput: _privateOutput }) => {
   const token = cellToken();
   test.skip(!token, "OCW_CELL_TOKEN is not configured");
   expect(FAKE_URL, "OCW_E2E_FAKE_URL (the fake OAuth MCP server) is set by scripts/e2e-isolated.sh").not.toBe(
@@ -198,11 +218,18 @@ test.beforeAll(async () => {
   samId = await ensureMember(admin, SAM, "developer");
   relayId = await ensureRelay(admin);
   await freshConnector(admin);
-  plugin = new FakeCellPlugin({ apiUrl: API_URL, token, autoAck: true, autoReply: true, toolCallsFor });
+  plugin = new FakeCellPlugin({
+    apiUrl: API_URL,
+    token,
+    autoAck: true,
+    autoReply: true,
+    autoDone: true,
+    toolCallsFor,
+  });
   await plugin.start();
 });
 
-test.afterAll(async () => {
+test.afterAll(async ({ privateOutput: _privateOutput }) => {
   await plugin?.stop();
   // Leave no member connection behind: other specs clear MCP servers without disconnecting members.
   if (admin && serverId) await admin.delete(`/api/v1/mcp-servers/${serverId}?clearConnections=true`);
@@ -221,7 +248,7 @@ test("the connect card leads each member to their own account and back; the same
     const page = me.page;
     await page.goto(`${BASE_URL}/chat/dm/${victorDm}`);
     // ---- not connected: the API refuses the call and posts the platform's card in this DM (CONN-04)
-    const refused = await askInBrowser(page, "What does the CRM say about me?");
+    const refused = await askInBrowser(page, victorDm, "What does the CRM say about me?");
     await expect(refused).toContainText("Tool ocw_connector_call: refused (not_connected)");
     const card = connectCard(page);
     await expect(card).toBeVisible({ timeout: 10_000 });
@@ -237,7 +264,7 @@ test("the connect card leads each member to their own account and back; the same
     await connectFromCard(page, victorDm);
 
     // ---- asked again, the bot answers with Víctor's own account (CONN-03)
-    const answered = await askInBrowser(page, "And now, who am I in the CRM?");
+    const answered = await askInBrowser(page, victorDm, "And now, who am I in the CRM?");
     await expect(answered).toContainText("Tool ocw_connector_call:");
     victorSubject = SUBJECT.exec((await answered.textContent()) ?? "")?.[1] ?? "";
     expect(victorSubject, "Víctor's subject").toMatch(/^sub_/);
@@ -258,12 +285,12 @@ test("the connect card leads each member to their own account and back; the same
   try {
     const page = sam.page;
     await page.goto(`${BASE_URL}/chat/dm/${samDm}`);
-    const refused = await askInBrowser(page, "Who am I in the CRM?");
+    const refused = await askInBrowser(page, samDm, "Who am I in the CRM?");
     await expect(refused).toContainText("Tool ocw_connector_call: refused (not_connected)");
     await expect(refused).not.toContainText(victorSubject);
     await expect(connectCard(page)).toBeVisible({ timeout: 10_000 });
     await connectFromCard(page, samDm);
-    const answered = await askInBrowser(page, "And now, who am I in the CRM?");
+    const answered = await askInBrowser(page, samDm, "And now, who am I in the CRM?");
     const samSubject = SUBJECT.exec((await answered.textContent()) ?? "")?.[1] ?? "";
     expect(samSubject, "Sam's subject").toMatch(/^sub_/);
     expect(samSubject).not.toBe(victorSubject);
@@ -290,16 +317,13 @@ test("a shared channel: withheld with an allow link, allowed for its readers, re
   }
   /** Víctor mentions Relay in #ops; returns the bot's reply (in the thread of his message). */
   const mention = async (text: string) => {
-    const before = plugin.replies.length;
     const posted = await admin.post(`/api/v1/conversations/${opsId}/messages`, {
       data: { body: `@relay ${text}`, mentions: [{ kind: "agent", id: relayId }] },
     });
     expect(posted.ok(), `mention Relay: ${posted.status()}`).toBe(true);
-    await plugin.waitUntil(() => plugin.replies.length > before, 20_000);
-    return {
-      root: ((await posted.json()) as { id: string }).id,
-      reply: plugin.replies.at(-1)?.messageId ?? "",
-    };
+    const root = ((await posted.json()) as { id: string }).id;
+    const reply = await replyTo(opsId, root);
+    return { root, reply: reply.messageId, mention: reply.mention };
   };
 
   const me = await openAs(browser, ADMIN, info.project.name);
@@ -307,7 +331,7 @@ test("a shared channel: withheld with an allow link, allowed for its readers, re
     const page = me.page;
     // ---- withheld here (D-03): the reply explains it and links to the share page (R7); no call was made
     const first = await mention("what does the CRM say about me?");
-    const ev = plugin.replies.at(-1)?.mention;
+    const ev = first.mention;
     expect(ev?.turn?.withheld).toEqual(
       expect.arrayContaining([
         {
@@ -407,7 +431,7 @@ test("a personal key used by handle: the provider gets it, the bot and the page 
   for (const k of keys.personal.filter((x) => x.name === "Pipeline API")) {
     expect((await admin.delete(`/api/v1/keychain/${k.id}`)).ok()).toBe(true);
   }
-  const created = await admin.post("/api/v1/keychain", {
+  const created = await createFixtureKey(admin, ADMIN.password, {
     data: {
       kind: "api_key",
       scope: "personal",
@@ -416,31 +440,55 @@ test("a personal key used by handle: the provider gets it, the bot and the page 
       allowedHosts: [FAKE_HOST],
     },
   });
-  expect(created.ok(), `create the key: ${await created.text()}`).toBe(true);
-  const key = (await created.json()) as { id: string; handle: string };
+  expect(created.ok(), "create the key").toBe(true);
+  const key = (await created.json()) as { id: string; handle: string; revision: number };
   keyHandle = key.handle;
-  const grant = await admin.put(`/api/v1/keychain/${key.id}/agents`, { data: { agentIds: [personalBotId] } });
+  const grant = await grantFixtureKey(admin, ADMIN.password, key.id, key.revision, [personalBotId]);
   expect(grant.ok(), `grant the key: ${grant.status()}`).toBe(true);
   const dm = await dmWith(admin, personalBotId);
 
   const me = await openAs(browser, ADMIN, info.project.name);
   try {
     const page = me.page;
-    const bodies = finishedBodies(page, apiRequests());
+    const bodies = process.env.OCW_KEYS_PRIVATE === "1" ? null : finishedBodies(page, apiRequests());
     // 07.23: the personal bot lives in the Agent section; its first chat is this DM.
     await openPersonalAgentChat(page, personalBotId, dm);
-    const reply = await askInBrowser(page, "Check my key against the pipeline.");
+    const before = await localKeyCalls();
+    const pending = await askInBrowser(page, dm, "Check my key against the pipeline.");
+    await expect(pending).toContainText("key_use_pending");
+    expect(await localKeyCalls()).toEqual(before);
+    const requests = plugin.grantReruns.length;
+    await allowPendingKey(admin, ADMIN.password, key.id);
+    expect(await localKeyCalls()).toEqual(before);
+
+    // Even a personal read has a second decision under the default requester policy.
+    const card = page.locator('[data-testid="agent-card"][data-kind="approval"]').last();
+    await card.getByTestId("agent-card-approve").click();
+    await page.getByTestId("agent-card-confirm-submit").click();
+    await plugin.waitUntil(() => plugin.grantReruns.length > requests, 30000);
+    expect(plugin.grantReruns.length).toBe(requests + 1);
+    expect(await localKeyCalls()).toEqual({ ...before, authorized: before.authorized + 1 });
+    const rerun = plugin.grantReruns[requests];
+    expect(rerun?.tool).toBe("ocw_http_request");
+    const answer = () =>
+      plugin.replies.find((r) => r.mention.eventId === rerun?.eventId && r.mention.conversation.id === dm);
+    await plugin.waitUntil(() => !!answer(), 20000);
+    const sent = answer();
+    if (!sent) throw Error("Missing confirmed fixture reply");
+    const reply = page.locator(
+      `[data-testid="message"][data-author-kind="agent"][data-message-id="${sent.messageId}"]`,
+    );
     // The provider authorized the call: it received the key, which the API injected server-side (SC3, CONN-05).
     await expect(reply).toContainText('Tool ocw_http_request: 200 {"authorized":true,"method":"bearer"}');
     await expect(reply).not.toContainText(KC_TOKEN);
     // The cell got only the handle; no event, reply or page response carries the key.
-    const mention = plugin.replies.at(-1)?.mention;
+    const mention = sent.mention;
     expect(mention?.turn?.tools).toContain("ocw_http_request");
     expect(JSON.stringify(plugin.events)).not.toContain(KC_TOKEN);
     expect(JSON.stringify(plugin.connectorRequests)).not.toContain(KC_TOKEN);
 
     // The chat page's bodies (only finished ones are read: support/responses.ts, 07.5-15's 180 s hang).
-    expect((await bodies()).join("\n")).not.toContain(KC_TOKEN);
+    if (bodies) expect((await bodies()).join("\n")).not.toContain(KC_TOKEN);
 
     // ---- Settings › Keychain: the row shows the use, never the value
     await page.goto(`${BASE_URL}/settings/keychain`);
@@ -452,8 +500,8 @@ test("a personal key used by handle: the provider gets it, the bot and the page 
     await noToasts(page);
     await bothThemes(page, `journey-keychain-${w}`);
     await expectNoSeriousA11y(page, '[data-testid="keychain-personal"]');
-    expect(await page.content()).not.toContain(KC_TOKEN);
-    expect((await bodies()).join("\n")).not.toContain(KC_TOKEN);
+    await markerAbsent(page, KC_TOKEN);
+    if (bodies) expect((await bodies()).join("\n")).not.toContain(KC_TOKEN);
   } finally {
     await me.context.close();
   }

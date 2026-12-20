@@ -3,9 +3,11 @@ import http from "node:http";
 import { SANDBOX_LIMITS, SANDBOXD_ROUTES, type SandboxdErrorCode, type SandboxdOp } from "@ocw/contracts";
 import type { z } from "zod";
 import { type Browsers, type FrameSink, frameWriter } from "./browser";
+import type { Converter } from "./convert";
 import type { Egress } from "./egress-attach";
 import { createEvents, EVENTS_MAX_WAIT_MS, type Events } from "./events";
 import type { Files } from "./files";
+import { type MessagingBroker, registerMessagingBroker } from "./messaging";
 import type { Packages } from "./packages";
 import { SandboxdFailure, type Sandboxes } from "./sandboxes";
 
@@ -40,6 +42,12 @@ export const IMPLEMENTED_OPS = [
   "filesImport",
   "filesSha",
   "filesMove",
+  "convert",
+  "filesChunk",
+  "snapTurns",
+  "snapChanges",
+  "snapRead",
+  "snapRestore",
   "browserEnsure",
   "contextOpen",
   "contextNavigate",
@@ -52,6 +60,7 @@ export const IMPLEMENTED_OPS = [
   "contextHold",
   "contextLock",
   "contextTakeover",
+  "contextPrivate",
   "contextResize",
   "contextFrames",
   "contextInput",
@@ -96,6 +105,12 @@ export const POLICY_GATE: Record<SandboxdOp, "run" | "policy" | "none"> = {
   // 07.25-04: a hash is a read; a move changes the workspace like a write (no new bytes, so no quota check).
   filesSha: "none",
   filesMove: "policy",
+  convert: "none",
+  filesChunk: "none",
+  snapTurns: "none",
+  snapChanges: "none",
+  snapRead: "none",
+  snapRestore: "policy",
   events: "none",
   browserEnsure: "run",
   contextOpen: "run",
@@ -110,6 +125,7 @@ export const POLICY_GATE: Record<SandboxdOp, "run" | "policy" | "none"> = {
   // Locking only narrows what an open page may do: it starts nothing, so a killed organization may still lock.
   contextLock: "none",
   contextTakeover: "run",
+  contextPrivate: "run",
   contextResize: "run",
   contextFrames: "none",
   contextInput: "run",
@@ -146,6 +162,7 @@ export const BODY_LIMITS: Partial<Record<ImplementedOp, number>> = {
   filesUpload: TRANSFER_BODY_BYTES,
   filesImport: TRANSFER_BODY_BYTES,
   filesDownload: TRANSFER_BODY_BYTES,
+  convert: base64Size(20 * 1024 * 1024) + ENVELOPE_BYTES,
   filesWrite: base64Size(SANDBOX_LIMITS.writeMaxBytes) + ENVELOPE_BYTES,
 };
 
@@ -165,9 +182,12 @@ export interface LogLine {
 }
 
 export interface ServerOptions {
+  messaging?: MessagingBroker | null;
+  messagingOnly?: boolean;
   token: string;
   sandboxes: Sandboxes;
   files: Files;
+  convert?: Converter;
   /** The event feed the sandboxes emit into (a fresh, empty one when omitted). */
   events?: Events;
   /** Each bot's browser (07.8-13); without it every browser op answers 503. */
@@ -300,6 +320,12 @@ export function createServer(options: ServerOptions): http.Server {
     filesDownload: (input) => files.download(input),
     filesImport: (input) => files.upload(input),
     // 07.25-04 (D-31): through `workspace()` like every files op, so they work asleep and never start the sbx.
+    filesChunk: (input) => files.chunk(input),
+    convert: (input) => (options.convert ? options.convert(input) : { ok: false, code: "update_pending" }),
+    snapTurns: (input) => files.snapshots.turns(input),
+    snapChanges: (input) => files.snapshots.changes(input),
+    snapRead: (input) => files.snapshots.read(input),
+    snapRestore: (input) => files.snapshots.restore(input),
     filesSha: (input) => files.sha(input),
     filesMove: (input) => files.move(input),
     browserEnsure: (input) => b().ensure(input.target),
@@ -314,6 +340,7 @@ export function createServer(options: ServerOptions): http.Server {
     contextHold: (input) => b().hold(input),
     contextLock: (input) => b().lock(input),
     contextTakeover: (input) => b().takeover(input),
+    contextPrivate: (input) => b().privateOperation(input),
     contextResize: (input) => b().resize(input),
     // A stream route: answered by `streamFrames` below, never through this JSON path.
     contextFrames: () => noBrowser(),
@@ -374,6 +401,7 @@ export function createServer(options: ServerOptions): http.Server {
   }
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
+    if (options.messaging && req.url === "/messaging/renew") return options.messaging.renewRequest(req, res);
     const started = Date.now();
     const url = new URL(req.url ?? "/", "http://sandboxd");
     const method = req.method ?? "GET";
@@ -387,7 +415,7 @@ export function createServer(options: ServerOptions): http.Server {
     }
 
     const op = findRoute(method, url.pathname);
-    if (!op) {
+    if (!op || (options.messagingOnly && op !== "info")) {
       req.resume();
       sendError(res, 404, "not_found", "no such route");
       log({ level: "info", msg: "request", status: 404, ms: Date.now() - started });
@@ -484,6 +512,7 @@ export function createServer(options: ServerOptions): http.Server {
     });
   });
   // Exec yields after at most 25 s; a process kill retries up to 5 s and then waits up to 5 s; leave room for both.
+  if (options.messaging) registerMessagingBroker(server, options.messaging);
   server.requestTimeout = 120_000;
   server.headersTimeout = 30_000;
   return server;

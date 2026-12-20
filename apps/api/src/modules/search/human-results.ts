@@ -8,6 +8,7 @@ import {
   type MemoryHit,
   type SearchMessageHit,
   type SearchQuery,
+  type SharedSearchHit,
   SNIPPET_MARK_START,
 } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
@@ -25,6 +26,7 @@ import { prepareEmbedding } from "./meaning";
 import { prepareOrder } from "./ranking";
 import { readableSet } from "./readable";
 import { aiAnswerAuthors, conversationRefs, searchMessages } from "./service";
+import { filterSharedHits } from "./shared-candidates";
 
 export async function readForRequest(
   req: FastifyRequest,
@@ -36,6 +38,7 @@ export async function readForRequest(
     userId: authOf(req).userId,
     memory: deps.memory,
     includeMemory: kinds.includes("memory"),
+    includeShared: kinds.includes("file"),
   });
   markDecided(req);
   return set;
@@ -59,7 +62,7 @@ export async function prepareHumanSearch(
         readable,
         limit: INTERNAL_SEARCH_LIMITS.rerankTop,
       });
-      return result.hits;
+      return filterSharedHits(tx, deps.core, result.hits);
     }),
   );
   return { ...input, order };
@@ -93,13 +96,15 @@ export async function presentHits(
       .map((h) => h.id),
     deps.labelOf,
   );
-  const agentId = hits.some((h) => h.kind === "file" && !h.conversationId)
+  hits = await filterSharedHits(tx, deps.core, hits);
+  const agentId = hits.some((h) => h.kind === "file" && !h.conversationId && !h.details.sharedRef)
     ? (await listPersonalAgents(tx, createPermissionService(deps.core), { userId: viewerId })).bots[0]?.id
     : undefined;
   const labels = new Map<string, string>();
   const messages: SearchMessageHit[] = [],
     cards: CardHit[] = [],
     files: FileHit[] = [],
+    sharedFiles: SharedSearchHit[] = [],
     memory: MemoryHit[] = [];
   const best = new Set(bestMatches(hits)?.map(hitKey));
   const matches: BestMatch[] = [];
@@ -135,6 +140,16 @@ export async function presentHits(
       };
       cards.push(hit);
       if (inBest) matches.push({ kind: h.kind, hit });
+    } else if (h.kind === "file" && d.sharedRef) {
+      const hit: SharedSearchHit = {
+        ref: d.sharedRef,
+        name: h.title,
+        type: d.contentType ?? "application/octet-stream",
+        snippet: excerpt,
+        updatedAt: createdAt,
+      };
+      sharedFiles.push(hit);
+      if (inBest) matches.push({ kind: "shared", hit });
     } else if (h.kind === "file") {
       const common = {
         id,
@@ -172,7 +187,7 @@ export async function presentHits(
       if (inBest) matches.push({ kind: h.kind, hit });
     }
   }
-  return { messages, cards, files, memory, bestMatches: matches.length ? matches : undefined };
+  return { messages, cards, files, sharedFiles, memory, bestMatches: matches.length ? matches : undefined };
 }
 
 export async function overviewContent(
@@ -220,6 +235,7 @@ export async function overviewContent(
     messages,
     cards: rows.cards.slice(0, limit),
     files: rows.files.slice(0, limit),
+    ...(rows.sharedFiles.length ? { sharedFiles: rows.sharedFiles.slice(0, limit) } : {}),
     memory: rows.memory.slice(0, limit),
     bestMatches: rows.bestMatches,
     meaning,
@@ -257,6 +273,7 @@ export async function searchContentPage(
       });
       return {
         messages: words.hits,
+        sharedFiles: [],
         cards: [],
         files: [],
         memory: [],

@@ -22,10 +22,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { WORK_SESSION_MCP_SERVER, WorkSessionTool } from "@ocw/contracts";
 import { z } from "zod";
-import { controlCall } from "../browser/mcp-shim.js";
 import { SHIM_TOKEN_FILE } from "../browser/shim-token.js";
 import { ocwHome } from "../config.js";
-import { controlSocketPath } from "../control-socket.js";
+import { controlSocketPath, toolControlClient } from "../control-socket.js";
 import type { SessionToolResult } from "../runtime.js";
 import { RUNTIME_VERSION } from "../version.js";
 import {
@@ -48,6 +47,7 @@ const TOKEN = /^[0-9a-f]{64}$/;
 const CALL_TIMEOUT_MS = 30_000;
 /** The tool list before serving. */
 const LIST_TIMEOUT_MS = 10_000;
+const sessionControlCall = toolControlClient("session");
 
 export class SessionMcpShimError extends Error {
   constructor(message: string) {
@@ -139,7 +139,7 @@ export function createSessionMcpServer(
       async (args: unknown, extra: { signal: AbortSignal }) => {
         let answer: { ok: boolean; result?: unknown; error?: string };
         try {
-          answer = await controlCall(
+          answer = await sessionControlCall(
             config.socket,
             { cmd: "sessionToolCall", session: config.session, token: config.token, tool: name, args },
             CALL_TIMEOUT_MS,
@@ -168,7 +168,7 @@ export function createSessionMcpServer(
 export async function fetchSessionTools(config: SessionShimConfig): Promise<ListedSessionTool[]> {
   let answer: { ok: boolean; result?: unknown; error?: string };
   try {
-    answer = await controlCall(
+    answer = await sessionControlCall(
       config.socket,
       { cmd: "sessionToolList", session: config.session, token: config.token },
       LIST_TIMEOUT_MS,

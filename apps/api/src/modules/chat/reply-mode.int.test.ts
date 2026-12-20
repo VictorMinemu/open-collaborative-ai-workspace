@@ -1,7 +1,14 @@
 import { MODULE_CATALOG } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "../../testing";
+import { removeModuleDenies } from "../../testing-module-denies";
 import { utcDay } from "../bot-capabilities";
 import { REPLY_MODE_PER_MINUTE } from "./index";
 
@@ -295,6 +302,7 @@ describe("date and time context (D-12, T-03.1-08-02)", () => {
     const dm = list.dms.find((d: Json) => d.counterpart.kind === "agent");
     const botId = dm.counterpart.id as string;
     await ok(sam.request("PATCH", `/api/v1/agents/${botId}/capabilities`, { dateTime: false }));
+    await finishFixtureTurns(stack, su, dm.id);
     await say(sam, dm.id, "and now?", { clientTimeZone: "Europe/Madrid" });
     const events = await cellEvents(botId, dm.id);
     expect(events).toHaveLength(2);
@@ -376,7 +384,7 @@ describe("Bots module off (Phase 07.3, ADR-0024)", () => {
     expect(followed).toHaveLength(1);
     expect(followed[0]).toMatchObject({ message: { id: samSay.id, author: { kind: "user", id: samId } } });
 
-    for (const id of ruleIds) await ok(admin.request("DELETE", `/api/v1/permission-rules/${id}`));
+    await removeModuleDenies(admin, orgId, ADMIN.password, ruleIds);
     ruleIds = [];
     const danaAsk = await say(dana, mentionRoom, "@other-bot and now?");
     const danaSay = await say(dana, followRoom, "deploy finished");

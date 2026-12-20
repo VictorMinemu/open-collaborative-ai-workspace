@@ -4,7 +4,7 @@ import { topicChannel } from "./service";
 
 /**
  * Presence store (RT-04, 03-01 D-02). One sorted set per (organization, topic), key
- * `ocw:presence:<orgId>:<topic>`, member `<conn>|<userId>|<state>`, score = expiry time in ms. The API instance
+ * `ocw:presence:<orgId>:<topic>`, member `<conn>|<userId>|<state>[|<work hint>]`, score = expiry time in ms. The API instance
  * that owns a connection re-scores its entries every PRESENCE_HEARTBEAT_MS; an entry whose owner died stops being
  * refreshed and is swept (and announced `offline`) by any instance that still has local subscribers on the topic.
  * The key itself expires after 2 × TTL without writes. Deltas travel on the topic's own Redis channel, so the
@@ -18,6 +18,8 @@ export interface PresenceMember {
   conn: string;
   userId: string;
   state: "online" | "away";
+  /** Only checked foreground hints live here. Follow and control are projected at read time. */
+  activity?: "typing" | "viewing_diff";
 }
 
 export interface PresenceStore {
@@ -57,12 +59,22 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STORED_STATES = ["online", "away"] as const;
 
 export const presenceKey = (orgId: string, topic: string) => `ocw:presence:${orgId}:${topic}`;
-const memberOf = (m: PresenceMember) => `${m.conn}|${m.userId}|${m.state}`;
+const memberOf = (m: PresenceMember) =>
+  `${m.conn}|${m.userId}|${m.state}${m.activity ? `|${m.activity}` : ""}`;
+const variants = (m: PresenceMember) => [
+  ...STORED_STATES.map((state) => memberOf({ conn: m.conn, userId: m.userId, state })),
+  memberOf({ ...m, state: "online", activity: "typing" }),
+  memberOf({ ...m, state: "online", activity: "viewing_diff" }),
+];
 
 function parseMember(raw: string): PresenceMember | null {
-  const [conn, userId, state, ...rest] = raw.split("|");
+  const [conn, userId, state, activity, ...rest] = raw.split("|");
   if (rest.length || !conn || !userId || !UUID.test(conn) || !UUID.test(userId)) return null;
   const s = STORED_STATES.find((x) => x === state);
+  if (activity !== undefined) {
+    if (s !== "online" || (activity !== "typing" && activity !== "viewing_diff")) return null;
+    return { conn, userId, state: s, activity };
+  }
   return s ? { conn, userId, state: s } : null;
 }
 
@@ -81,8 +93,9 @@ export function createPresenceStore(deps: {
   return {
     async join(orgId, topic, m) {
       const key = presenceKey(orgId, topic);
-      await redis
-        .multi()
+      const multi = redis.multi();
+      if (topic.startsWith("ws:")) multi.zRem(key, variants(m));
+      await multi
         .zAdd(key, { score: now() + ttl, value: memberOf(m) })
         .pExpire(key, 2 * ttl)
         .publish(topicChannel(topic), delta(topic, [{ conn: m.conn, userId: m.userId, state: m.state }]))
@@ -93,7 +106,12 @@ export function createPresenceStore(deps: {
       const key = presenceKey(orgId, topic);
       await redis
         .multi()
-        .zRem(key, memberOf({ conn, userId, state: from }))
+        .zRem(
+          key,
+          topic.startsWith("ws:")
+            ? variants({ conn, userId, state: from })
+            : memberOf({ conn, userId, state: from }),
+        )
         .zAdd(key, { score: now() + ttl, value: memberOf({ conn, userId, state: to }) })
         .pExpire(key, 2 * ttl)
         .publish(topicChannel(topic), delta(topic, [{ conn, userId, state: to }]))
@@ -104,16 +122,13 @@ export function createPresenceStore(deps: {
       const key = presenceKey(orgId, topic);
       await redis
         .multi()
-        .zRem(
-          key,
-          STORED_STATES.map((state) => memberOf({ ...m, state })),
-        )
+        .zRem(key, variants(m))
         .publish(topicChannel(topic), delta(topic, [{ conn: m.conn, userId: m.userId, state: "offline" }]))
         .exec();
     },
 
     async snapshot(orgId, topic) {
-      const raw = await redis.zRange(presenceKey(orgId, topic), "+inf", now(), {
+      const raw = await redis.zRange(presenceKey(orgId, topic), "+inf", now() + 1, {
         BY: "SCORE",
         REV: true,
         LIMIT: { offset: 0, count: PRESENCE_SNAPSHOT_LIMIT },
@@ -121,7 +136,7 @@ export function createPresenceStore(deps: {
       const out: PresenceMember[] = [];
       for (const r of raw) {
         const m = parseMember(String(r));
-        if (m) out.push(m);
+        if (m && (!m.activity || topic.startsWith("ws:"))) out.push(m);
       }
       return out;
     },

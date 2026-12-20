@@ -63,10 +63,10 @@ export function AgentWindow({ conversationId }: { conversationId: string }) {
     (agents.isError && clientError(agents.error)) ||
     (row !== null && agents.isSuccess && !agent);
 
-  const title = row && agent ? chatTitle(row) : "Agent chat";
+  const title = !unavailable && row && agent ? chatTitle(row) : "Agent chat";
   useEffect(() => {
-    if (row && agent) document.title = agentWindowTitle(row, agent.name);
-  }, [row, agent]);
+    document.title = !unavailable && row && agent ? agentWindowTitle(row, agent.name) : "Agent chat";
+  }, [row, agent, unavailable]);
 
   const markRead = useCallback(
     (seq: number) => markAgentChatRead(qc, conversationId, seq),
@@ -117,8 +117,8 @@ export function AgentWindow({ conversationId }: { conversationId: string }) {
       <main
         aria-label={title}
         data-testid="agent-window"
-        style={agent ? { borderTopColor: agentColorVar(agent.color) } : undefined}
-        className="flex h-dvh w-full min-w-0 flex-col overflow-hidden border-t-2 bg-background *:min-h-0"
+        style={!unavailable && agent ? { borderTopColor: agentColorVar(agent.color) } : undefined}
+        className="flex h-dvh w-full min-w-0 flex-col overflow-hidden border-t-2 bg-background pt-[env(safe-area-inset-top)] *:min-h-0"
       >
         {body}
         {/* 07.25 D-42: chat files open in the shared viewer here too (no dock in a window). */}

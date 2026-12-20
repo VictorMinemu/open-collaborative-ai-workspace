@@ -1,6 +1,7 @@
 import {
   AGENT_CHAT_PAGE_SIZE,
   type AgentChatListResponse,
+  AgentChatOriginKind,
   type AgentChatSummary,
   type AgentChatUpdatedEvent,
   EventTypes,
@@ -375,4 +376,36 @@ export async function readAllAgentChats(
     cleared++;
   }
   return cleared;
+}
+
+/** A schedule's destination is decided like a chat list read, including the backfilled DM. */
+export async function scheduleChat(
+  tx: Tx,
+  access: ConversationAccess,
+  params: { agentId: string; ownerUserId: string; automationId: string | null },
+) {
+  const visible = await agentConversationIds(tx, access, params);
+  if (!visible.length) return null;
+  const [row] = await tx
+    .select({ conversationId: agentChats.conversationId })
+    .from(agentChats)
+    .where(
+      and(
+        eq(agentChats.agentId, params.agentId),
+        eq(agentChats.ownerUserId, params.ownerUserId),
+        inArray(
+          agentChats.conversationId,
+          visible.map((v) => v.conversationId),
+        ),
+        params.automationId
+          ? and(
+              eq(agentChats.originKind, AgentChatOriginKind.enum.automation),
+              eq(agentChats.originRef, params.automationId),
+            )
+          : eq(agentChats.originKind, AgentChatOriginKind.enum.dm),
+      ),
+    )
+    .orderBy(desc(agentChats.createdAt))
+    .limit(1);
+  return visible.find((chat) => chat.conversationId === row?.conversationId) ?? null;
 }

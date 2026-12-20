@@ -4,7 +4,9 @@
  * seq is committed like any event (the cursor passes it once the held events complete) and a replayed one is ignored
  * like any duplicate. Driven over the fake Agent Channel API's WebSocket.
  */
+import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { type PrivateEvent, PrivateTurns } from "./agent-channel-protocol.js";
 import { createAgentChannelClient } from "./api-client.js";
 import { createMemoryCursorStore } from "./cursor-store.js";
 import { type DurableFrame, runEventStream } from "./event-stream.js";
@@ -26,14 +28,22 @@ let logs: string[];
 /** What `onControl` does (default: records the frame). */
 let onControl: (frame: DurableFrame) => Promise<void>;
 
-function start(opts: { controls?: boolean } = {}) {
+function start(
+  opts: {
+    controls?: boolean;
+    steerSupported?: boolean;
+    helper?: (event: PrivateEvent, signal: AbortSignal) => Promise<void>;
+  } = {},
+) {
   abort = new AbortController();
   const client = createAgentChannelClient({ apiUrl: api.url, token: () => api.token });
   running = runEventStream({
     wsUrl: () => client.wsUrl(),
     authHeader: () => client.authHeader(),
     topic: api.topic,
+    ...opts,
     cursor,
+    ...(opts.helper ? { privateTurns: { helper: opts.helper } } : {}),
     baseline: async () => 0,
     onEvent: (frame) => {
       started.push(frame.seq);
@@ -142,4 +152,56 @@ describe("runEventStream control fast path (07.23 D-17, Pitfall 3)", () => {
     await api.waitFor(() => started.includes(10));
     expect(controls).toEqual([]);
   });
+});
+
+it.each([true, false])(
+  "advertises live steer on subscription only when supported (%s)",
+  async (steerSupported) => {
+    start({ steerSupported });
+    await api.waitFor(() => api.subscriptions.length === 1);
+    expect(api.steerSubscriptions).toEqual([steerSupported]);
+  },
+);
+
+it("only offers active handlers and never sends a private version or wrong binding into ordinary chat", async () => {
+  const received: PrivateEvent[] = [];
+  let attached: AbortSignal | undefined;
+  start({
+    helper: async (ev, signal) => {
+      received.push(ev);
+      attached = signal;
+    },
+  });
+  await api.waitFor(() => api.subscriptions.length === 1);
+  const offered = PrivateTurns.parse(api.privateSubscriptions[0]);
+  expect(offered).toMatchObject({ helpers: true, reviews: false, version: 1 });
+  const ids = {
+    agentId: randomUUID(),
+    eventId: randomUUID(),
+    laneId: randomUUID(),
+    connectionId: offered.connectionId,
+  };
+  api.publish("agent.helper.v2", ids);
+  api.publish("agent.background.v1", ids);
+  api.publish("agent.helper.v1", { ...ids, connectionId: randomUUID() });
+  api.publish("agent.helper.v1", ids);
+  api.publish(HOLD, {});
+  await api.waitFor(() => started.length === 1);
+  expect(started).toEqual([5]);
+  expect(received).toEqual([expect.objectContaining({ ...ids, seq: 4 })]);
+  api.dropConnections();
+  await api.waitFor(() => api.subscriptions.length === 2);
+  expect(attached?.aborted).toBe(true);
+  expect(PrivateTurns.parse(api.privateSubscriptions[1]).connectionId).not.toBe(offered.connectionId);
+  expect(api.subscriptions[1]).toBe(4);
+  expect(received).toHaveLength(1);
+});
+it("without installed handlers the stream has no private capability, including on replay", async () => {
+  start();
+  await api.waitFor(() => api.subscriptions.length === 1);
+  expect(api.privateSubscriptions[0]).toBeUndefined();
+  api.publish("agent.helper.v1", { eventId: randomUUID() });
+  api.publish(HOLD, {});
+  await api.waitFor(() => started.length >= 1);
+  expect(started).toEqual([2]);
 });

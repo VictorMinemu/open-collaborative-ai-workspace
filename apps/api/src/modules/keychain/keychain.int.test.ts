@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createFakeMcpOAuth } from "../../../../../infra/fake-model/fake-mcp-oauth.mjs";
 import { egressFor } from "../../lib/egress";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import { confirmedVault } from "../../testing-vault";
 import { createPermissionService } from "../organization";
 import {
   effectiveVaultItems,
@@ -142,6 +143,7 @@ beforeAll(async () => {
   stack = await startTestStack({
     env: {
       OCW_CELL_TOKEN: CELL_TOKEN,
+      OCW_SIGNIN_RATE_LIMIT_PER_MINUTE: "120",
       OCW_MODEL_PROVIDER: "mock",
       OCW_EGRESS_TEST_HOSTS: "fake-kc=127.0.0.1",
     },
@@ -227,7 +229,10 @@ describe("a personal key: sealed to its item, granted to a bot, resolved and inj
   let item: Json;
 
   it("POST /keychain → 201 with a k_ handle and hasValue, and no value anywhere in the answer", async () => {
-    item = await ok(victor.request("POST", "/api/v1/keychain", personalKey()), 201);
+    item = await ok(
+      confirmedVault(victor, "correct-horse-battery", "POST", "/api/v1/keychain", personalKey()),
+      201,
+    );
     expect(item).toMatchObject({
       scope: "personal",
       ownerUserId: victorId,
@@ -256,7 +261,9 @@ describe("a personal key: sealed to its item, granted to a bot, resolved and inj
     expect(stored).not.toContain(Buffer.from(CANARY).toString("base64"));
     // A db reference only (D-07 item 1): a pasted `secretRef` in the body is not a field and is ignored.
     const other = await ok(
-      victor.request(
+      confirmedVault(
+        victor,
+        "correct-horse-battery",
         "POST",
         "/api/v1/keychain",
         personalKey({
@@ -274,7 +281,9 @@ describe("a personal key: sealed to its item, granted to a bot, resolved and inj
 
   it("grants it to the owner's bot; effectiveVaultItems resolves the handle and prepareInjection the header", async () => {
     const granted = await ok(
-      victor.request("PUT", `/api/v1/keychain/${item.id}/agents`, { agentIds: [victorBot] }),
+      confirmedVault(victor, "correct-horse-battery", "PUT", `/api/v1/keychain/${item.id}/agents`, {
+        agentIds: [victorBot],
+      }),
     );
     expect(granted.agentIds).toEqual([victorBot]);
     expect(await effective(victorBot, victorId)).toEqual([item.handle]);
@@ -287,7 +296,13 @@ describe("a personal key: sealed to its item, granted to a bot, resolved and inj
 
   it("a value moved onto another item does not open (AAD bound to the item id)", async () => {
     const second = await ok(
-      victor.request("POST", "/api/v1/keychain", personalKey({ name: "Second", value: CANARY_2 })),
+      confirmedVault(
+        victor,
+        "correct-horse-battery",
+        "POST",
+        "/api/v1/keychain",
+        personalKey({ name: "Second", value: CANARY_2 }),
+      ),
       201,
     );
     expect((await injectionFor(second.handle, victorId)).headerValue).toBe(`Bearer ${CANARY_2}`);
@@ -305,7 +320,13 @@ describe("a personal key: sealed to its item, granted to a bot, resolved and inj
 
   it("a non-db reference is never resolved (D-07 item 1)", async () => {
     const third = await ok(
-      victor.request("POST", "/api/v1/keychain", personalKey({ name: "Env ref", value: "unused-value" })),
+      confirmedVault(
+        victor,
+        "correct-horse-battery",
+        "POST",
+        "/api/v1/keychain",
+        personalKey({ name: "Env ref", value: "unused-value" }),
+      ),
       201,
     );
     await su.query(
@@ -331,7 +352,13 @@ describe("unit keys, permissions, private hosts and grants", () => {
       (i: Json) => i.name === "CRM",
     );
     samKey = await ok(
-      sam.request("POST", "/api/v1/keychain", personalKey({ name: "Sam CRM", value: SAM_CANARY })),
+      confirmedVault(
+        sam,
+        "another-long-password",
+        "POST",
+        "/api/v1/keychain",
+        personalKey({ name: "Sam CRM", value: SAM_CANARY }),
+      ),
       201,
     );
   });
@@ -341,11 +368,23 @@ describe("unit keys, permissions, private hosts and grants", () => {
       personalKey({ scope: "unit", unitId, name: "ERP", value: UNIT_CANARY, ...extra });
     await fails(sam.request("POST", "/api/v1/keychain", unitKey(null)), 403);
     await fails(sam.request("POST", "/api/v1/keychain", unitKey(backend)), 403);
-    backendKey = await ok(riley.request("POST", "/api/v1/keychain", unitKey(backend)), 201);
+    backendKey = await ok(
+      confirmedVault(riley, "another-long-password", "POST", "/api/v1/keychain", unitKey(backend)),
+      201,
+    );
     expect(backendKey).toMatchObject({ scope: "unit", unitId: backend, ownerUserId: null });
     await fails(riley.request("POST", "/api/v1/keychain", unitKey(frontend)), 403);
     await fails(riley.request("POST", "/api/v1/keychain", unitKey(null)), 403);
-    orgKey = await ok(victor.request("POST", "/api/v1/keychain", unitKey(null, { name: "Org ERP" })), 201);
+    orgKey = await ok(
+      confirmedVault(
+        victor,
+        "correct-horse-battery",
+        "POST",
+        "/api/v1/keychain",
+        unitKey(null, { name: "Org ERP" }),
+      ),
+      201,
+    );
     expect(orgKey).toMatchObject({ scope: "unit", unitId: null });
     // A unit id that does not exist in this organization.
     await fails(victor.request("POST", "/api/v1/keychain", unitKey(randomUUID())), 404, "unit_not_found");
@@ -463,7 +502,9 @@ describe("unit keys, permissions, private hosts and grants", () => {
       "private_host_personal",
     );
     const erp = await ok(
-      riley.request(
+      confirmedVault(
+        riley,
+        "another-long-password",
         "POST",
         "/api/v1/keychain",
         personalKey({
@@ -492,14 +533,24 @@ describe("unit keys, permissions, private hosts and grants", () => {
       404,
       "agent_not_found",
     );
-    await ok(sam.request("PUT", `/api/v1/keychain/${samKey.id}/agents`, { agentIds: [samBot] }));
-    await ok(riley.request("PUT", `/api/v1/keychain/${backendKey.id}/agents`, { agentIds: [backendBot] }));
+    await ok(
+      confirmedVault(sam, "another-long-password", "PUT", `/api/v1/keychain/${samKey.id}/agents`, {
+        agentIds: [samBot],
+      }),
+    );
+    await ok(
+      confirmedVault(riley, "another-long-password", "PUT", `/api/v1/keychain/${backendKey.id}/agents`, {
+        agentIds: [backendBot],
+      }),
+    );
     await fails(
       riley.request("PUT", `/api/v1/keychain/${backendKey.id}/agents`, { agentIds: [orgBot] }),
       403,
     );
     await ok(
-      victor.request("PUT", `/api/v1/keychain/${orgKey.id}/agents`, { agentIds: [orgBot, backendBot] }),
+      confirmedVault(victor, "correct-horse-battery", "PUT", `/api/v1/keychain/${orgKey.id}/agents`, {
+        agentIds: [orgBot, backendBot],
+      }),
     );
   });
 
@@ -597,15 +648,23 @@ describe("unit keys, permissions, private hosts and grants", () => {
       await su.query("select secret_ref, value_updated_at from app.vault_items where id = $1", [victorKey.id])
     ).rows[0];
     const renamed = await ok(
-      victor.request("PATCH", `/api/v1/keychain/${victorKey.id}`, {
+      confirmedVault(victor, "correct-horse-battery", "PATCH", `/api/v1/keychain/${victorKey.id}`, {
         name: "CRM prod",
         allowedHosts: ["api.crm.example", "*.crm.example"],
       }),
     );
     expect(renamed.valueUpdatedAt).toBe(victorKey.valueUpdatedAt);
     expect(renamed.allowedHosts).toEqual(["api.crm.example", "*.crm.example"]);
-    await ok(victor.request("PUT", `/api/v1/keychain/${victorKey.id}/agents`, { agentIds: [] }));
-    await ok(victor.request("PUT", `/api/v1/keychain/${victorKey.id}/agents`, { agentIds: [victorBot] }));
+    await ok(
+      confirmedVault(victor, "correct-horse-battery", "PUT", `/api/v1/keychain/${victorKey.id}/agents`, {
+        agentIds: [],
+      }),
+    );
+    await ok(
+      confirmedVault(victor, "correct-horse-battery", "PUT", `/api/v1/keychain/${victorKey.id}/agents`, {
+        agentIds: [victorBot],
+      }),
+    );
     expect((await ok(victor.request("GET", `/api/v1/keychain/${victorKey.id}`))).valueUpdatedAt).toBe(
       victorKey.valueUpdatedAt,
     );
@@ -617,7 +676,7 @@ describe("unit keys, permissions, private hosts and grants", () => {
       "secret_kind_mismatch",
     );
     const replaced = await ok(
-      victor.request("PATCH", `/api/v1/keychain/${victorKey.id}`, {
+      confirmedVault(victor, "correct-horse-battery", "PATCH", `/api/v1/keychain/${victorKey.id}`, {
         secret: { kind: "api_key", value: CANARY_NEW },
       }),
     );
@@ -641,10 +700,20 @@ describe("unit keys, permissions, private hosts and grants", () => {
 
   it("DELETE removes the key, its grants and its sealed value", async () => {
     const tmp = await ok(
-      sam.request("POST", "/api/v1/keychain", personalKey({ name: "Tmp", value: "tmp-value" })),
+      confirmedVault(
+        sam,
+        "another-long-password",
+        "POST",
+        "/api/v1/keychain",
+        personalKey({ name: "Tmp", value: "tmp-value" }),
+      ),
       201,
     );
-    await ok(sam.request("PUT", `/api/v1/keychain/${tmp.id}/agents`, { agentIds: [samBot] }));
+    await ok(
+      confirmedVault(sam, "another-long-password", "PUT", `/api/v1/keychain/${tmp.id}/agents`, {
+        agentIds: [samBot],
+      }),
+    );
     const ref = (await su.query("select secret_ref from app.vault_items where id = $1", [tmp.id])).rows[0]
       .secret_ref;
     await ok(sam.request("DELETE", `/api/v1/keychain/${tmp.id}`));
@@ -741,7 +810,13 @@ describe("unit keys, permissions, private hosts and grants", () => {
 
   it("every keychain route has an org-B case, and org B never reaches org A's keys", async () => {
     const eveKey = await ok(
-      eve.request("POST", "/api/v1/keychain", personalKey({ name: "Eve key", value: "eve-v" })),
+      confirmedVault(
+        eve,
+        "another-long-password",
+        "POST",
+        "/api/v1/keychain",
+        personalKey({ name: "Eve key", value: "eve-v" }),
+      ),
       201,
     );
     const before = (
@@ -778,6 +853,30 @@ describe("unit keys, permissions, private hosts and grants", () => {
           404,
           "agent_not_found",
         );
+      },
+      "POST /api/v1/keychain/import/preview": async () => {
+        await fails(eve.request("POST", "/api/v1/keychain/import/preview", {}), 415);
+      },
+      "POST /api/v1/keychain/import/confirm": async () => {
+        await fails(eve.request("POST", "/api/v1/keychain/import/confirm", { id: victorKey.id }), 415);
+      },
+      "DELETE /api/v1/keychain/import/:p": async () => {
+        await fails(eve.request("DELETE", `/api/v1/keychain/import/${victorKey.id}`), 404);
+      },
+      "GET /api/v1/keychain/uses": async () => {
+        expect((await ok(eve.request("GET", "/api/v1/keychain/uses"))).pending).toEqual([]);
+      },
+      "POST /api/v1/keychain/uses/:p/decision": async () => {
+        await fails(
+          eve.request("POST", `/api/v1/keychain/uses/${victorKey.id}/decision`, {
+            decision: "decline",
+            actionHash: "a".repeat(64),
+          }),
+          404,
+        );
+      },
+      "POST /api/v1/keychain/uses/grants/:p/revoke": async () => {
+        await fails(eve.request("POST", `/api/v1/keychain/uses/grants/${victorKey.id}/revoke`, {}), 404);
       },
       "GET /api/v1/keychain/private-hosts": async () => {
         expect(await ok(eve.request("GET", "/api/v1/keychain/private-hosts"))).toEqual({ hosts: [] });
@@ -824,7 +923,9 @@ describe("injection against the fake /kc targets, through the egress guard", () 
 
   it("an API key is sent as a bearer and authorizes", async () => {
     const key = await ok(
-      victor.request(
+      confirmedVault(
+        victor,
+        "correct-horse-battery",
         "POST",
         "/api/v1/keychain",
         personalKey({ name: "KC bearer", value: "fake-kc-token", allowedHosts: [kcHost] }),
@@ -839,7 +940,7 @@ describe("injection against the fake /kc targets, through the egress guard", () 
 
   it("a username and password key is sent as HTTP Basic and authorizes; its parts are all redactable", async () => {
     const key = await ok(
-      victor.request("POST", "/api/v1/keychain", {
+      confirmedVault(victor, "correct-horse-battery", "POST", "/api/v1/keychain", {
         scope: "personal",
         kind: "basic",
         name: "KC basic",
@@ -864,7 +965,7 @@ describe("injection against the fake /kc targets, through the egress guard", () 
 
   it("an OAuth client gets a client-credentials token once, reuses it, refetches after a rotation, and never stores it", async () => {
     const key = await ok(
-      riley.request("POST", "/api/v1/keychain", {
+      confirmedVault(riley, "another-long-password", "POST", "/api/v1/keychain", {
         scope: "unit",
         unitId: backend,
         kind: "oauth",
@@ -892,7 +993,7 @@ describe("injection against the fake /kc targets, through the egress guard", () 
 
     // A replaced client secret is a new value version: the cached token is not reused.
     await ok(
-      riley.request("PATCH", `/api/v1/keychain/${key.id}`, {
+      confirmedVault(riley, "another-long-password", "PATCH", `/api/v1/keychain/${key.id}`, {
         secret: { kind: "oauth", clientId: "kc-client", clientSecret: "kc-secret" },
       }),
     );

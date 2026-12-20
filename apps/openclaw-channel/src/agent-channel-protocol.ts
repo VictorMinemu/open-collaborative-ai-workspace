@@ -68,10 +68,24 @@
  */
 import { z } from "zod";
 
+export {
+  AgentChannelMiniAppChange,
+  AgentChannelMiniAppChangeResponse,
+  AgentChannelMiniAppDraft,
+  AgentChannelMiniAppDraftResponse,
+  AgentChannelMiniAppQuery,
+  AgentChannelMiniAppQueryResponse,
+  MINI_APP_REFUSAL_CODES,
+  MINI_APP_SENTENCES,
+  MINI_APP_TOOL_FLAGS,
+  MINI_APP_TOOL_NAMES,
+} from "./mini-app-protocol.js";
+
 export const AGENT_CHANNEL_PROTOCOL_VERSION = 1;
 export const AGENT_CHANNEL_BASE_PATH = "/agent-channel/v1";
 export const AgentChannelEventTypes = {
   mention: "agent.mention.v1",
+  external: "agent.external.v1",
   configChanged: "cell.config.changed",
   providerAuthStart: "provider.auth.start",
   providerAuthCancel: "provider.auth.cancel",
@@ -109,6 +123,8 @@ export const AgentChannelEventTypes = {
    * (built like a mention on the task card; `task` says why it came).
    */
   task: "agent.task.v1",
+  helper: "agent.helper.v1",
+  background: "agent.background.v1",
   /**
    * Phase 07.13.1.1.1 (D-06): refresh these pool profiles now through OpenClaw's own refresh and lock (the token never
    * leaves OpenClaw) and report each on `POST /pool-health` (`chatgpt`). Ids only.
@@ -120,6 +136,7 @@ export const AgentChannelEventTypes = {
    * fast path, never behind the running turns; an unknown or finished turn is a no-op. Ids only (`AgentTurnStopEvent`).
    */
   turnStop: "agent.turn_stop.v1",
+  turnSteer: "agent.turn_steer.v1",
   /**
    * Phase 07.27 (D-32, D-53; contracts `AgentChannelEventTypes.conversationCompact`): a person typed `/compact` in a
    * conversation with this bot. The cell compacts the bot's OpenClaw session for it (`sessions.compact`) and answers
@@ -131,6 +148,27 @@ export const AgentChannelEventTypes = {
 export const cellTopic = (cellId: string) => `cell:${cellId}`;
 
 const Id = z.string().min(1);
+
+export const AgentReactionSignal = z.strictObject({
+  messageId: z.uuid(),
+  direction: z.enum(["up", "down"]),
+  reactedAt: z.iso.datetime({ offset: true }),
+});
+export const ReactionEmoji = z.enum(["👍", "👎", "✅", "🙏", "❤️", "👀", "🎉"]);
+export const AgentChannelReact = z.strictObject({
+  eventId: z.uuid(),
+  agentId: z.uuid(),
+  emoji: ReactionEmoji,
+});
+export type AgentChannelReact = z.infer<typeof AgentChannelReact>;
+export const AgentChannelReactResponse = z.discriminatedUnion("ok", [
+  z.strictObject({ ok: z.literal(true) }),
+  z.strictObject({
+    ok: z.literal(false),
+    code: z.enum(["not_in_turn", "not_allowed", "tainted", "cap_reached"]),
+  }),
+]);
+export type AgentChannelReactResponse = z.infer<typeof AgentChannelReactResponse>;
 
 export const AgentChannelAuthor = z.object({
   kind: z.enum(["user", "agent", "system"]),
@@ -284,6 +322,46 @@ function memoryPathSchema<R extends { ok: true } | { ok: false; reason: string }
 
 export const MemoryPath = memoryPathSchema(parseMemoryPath);
 export const MemoryFolder = memoryPathSchema(parseMemoryFolder);
+export const MemoryReference = z
+  .strictObject({
+    kind: z.enum(["continuation", "index", "file", "person"]),
+    path: MemoryPath,
+    label: z.string().min(1).max(255),
+    personId: z.uuid().optional(),
+  })
+  .refine((value) =>
+    value.kind === "person"
+      ? value.personId !== undefined && value.path.toLowerCase() === `people/${value.personId}.md`
+      : !value.personId,
+  );
+export const MemoryReferences = z.array(MemoryReference).max(50);
+export type MemoryReferences = z.infer<typeof MemoryReferences>;
+
+export const MemoryIndexCursor = z.string().regex(/^[a-f0-9]{64}$/u);
+export const MemoryIndexEntry = z
+  .strictObject({
+    kind: z.enum(["file", "folder", "person"]),
+    path: MemoryPath,
+    label: z.string().min(1).max(255),
+    personId: z.uuid().optional(),
+  })
+  .refine((value) =>
+    value.kind === "folder"
+      ? !value.personId && /^[^/]+\/INDEX\.md$/u.test(value.path)
+      : !value.path.includes("/") &&
+        (value.kind === "person"
+          ? value.personId !== undefined && value.path.toLowerCase() === `${value.personId}.md`
+          : !value.personId),
+  );
+export type MemoryIndexEntry = z.infer<typeof MemoryIndexEntry>;
+export const MemoryIndexPage = z
+  .strictObject({
+    folder: z.union([z.literal(""), MemoryFolder]),
+    entries: z.array(MemoryIndexEntry).max(50),
+    cursor: MemoryIndexCursor.nullable(),
+  })
+  .refine((page) => new TextEncoder().encode(JSON.stringify(page)).length <= 8192);
+export type MemoryIndexPage = z.infer<typeof MemoryIndexPage>;
 
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
 export const MemoryContent = z.string().refine((s) => utf8Bytes(s) <= MEMORY_LIMITS.fileBytes, {
@@ -330,12 +408,16 @@ export const AgentChannelMemoryList = z.strictObject({
 export type AgentChannelMemoryList = z.infer<typeof AgentChannelMemoryList>;
 
 /** POST /memory/read. */
-export const AgentChannelMemoryRead = z.strictObject({
-  eventId: Id,
-  agentId: Id,
-  scope: MemoryToolScope,
-  path: MemoryPath,
-});
+export const AgentChannelMemoryRead = z
+  .strictObject({
+    eventId: Id,
+    agentId: Id,
+    scope: MemoryToolScope,
+    path: MemoryPath,
+    view: z.literal("index").optional(),
+    cursor: MemoryIndexCursor.optional(),
+  })
+  .refine((r) => (r.view === "index" ? /(?:^|\/)index\.md$/iu.test(r.path) : r.cursor === undefined));
 export type AgentChannelMemoryRead = z.infer<typeof AgentChannelMemoryRead>;
 
 /** POST /memory/write: the agent's own scopes only; `replace` names the version it read. */
@@ -387,13 +469,15 @@ export type AgentChannelMemoryListResponse = z.infer<typeof AgentChannelMemoryLi
 
 export const AgentChannelMemoryReadResponse = z.union([
   MemoryToolRefused,
-  z.object({
-    file: z.object({
-      path: z.string(),
-      version: z.number().int(),
+  z.strictObject({ index: MemoryIndexPage, outsideContent: z.literal(true).optional() }),
+  z.strictObject({
+    file: z.strictObject({
+      path: MemoryPath,
+      version: z.number().int().positive(),
       content: z.string(),
-      /** 07.26 (D-17): the file holds outside content (the route already tainted the turn). Absent = false. */
       outsideContent: z.boolean().optional(),
+      references: MemoryReferences.optional(),
+      overflow: z.boolean().optional(),
     }),
   }),
 ]);
@@ -424,6 +508,8 @@ export type AgentChannelMemoryProposeResponse = z.infer<typeof AgentChannelMemor
  * with `truncated` set. Same shape as `TurnMemoryFile` in packages/contracts/src/bot-capabilities.ts.
  */
 export const TurnMemoryFile = z.object({
+  references: MemoryReferences.optional(),
+  overflow: z.boolean().optional(),
   scopeKind: MemoryScopeKind,
   scopeId: Id,
   path: MemoryPath,
@@ -1273,6 +1359,7 @@ export const BotTaskRefusal = z.enum([
   "no_task",
   "not_requester",
   "task_busy",
+  "mission_incomplete",
   "task_stopped",
   "budget_turns",
   "budget_time",
@@ -1291,6 +1378,8 @@ export const BOT_TASK_SENTENCES: Readonly<Record<BotTaskRefusal, string>> = {
   no_task: "There is no task of yours in this thread. Start one with ocw_task_start first.",
   not_requester: "This task runs for another person. Only their turns can continue or finish it.",
   task_busy: "Another turn of this task is running. Answer the person; the task goes on by itself.",
+  mission_incomplete:
+    "Check each mission criterion against current evidence before finishing. Report a blocker if a check cannot be completed.",
   task_stopped:
     "This task was stopped or has ended. Do not continue it; tell the person briefly where you got to.",
   budget_turns: "This task used all its turns, so it stopped. Tell the person what is done and what is left.",
@@ -1355,6 +1444,118 @@ export const TaskProcessFact = z.object({
   durationMs: z.number().int().nonnegative().nullable(),
 });
 export type TaskProcessFact = z.infer<typeof TaskProcessFact>;
+
+// Transport mirror for the independently installed cell. The source and API
+// additionally enforce the complete file and sensitive-content policy.
+export const LOCAL_FOLDER_TOOL = "ocw_local_folder";
+const folderId = z.uuid();
+const folderSha = z.string().regex(/^[a-f0-9]{64}$/u);
+const folderText = (bytes: number) =>
+  z
+    .string()
+    .max(bytes)
+    .refine((value) => Buffer.byteLength(value) <= bytes && value.isWellFormed() && !value.includes("\0"));
+const folderPath = WorkSessionFilePath.refine((value) => {
+  const parts = value.split("/");
+  return (
+    value === value.normalize("NFKC") &&
+    Buffer.byteLength(value) <= 512 &&
+    parts.length <= 32 &&
+    !/[<>|"?*]/u.test(value) &&
+    parts.every(
+      (p) =>
+        Buffer.byteLength(p) <= 255 &&
+        !/^(?:\.env(?:\..*)?|\.git|\.ssh|\.ocw|\.aws|\.claude|\.codex|\.opencode|agents\.md)$/iu.test(p),
+    )
+  );
+});
+const folderRights = z
+  .array(z.enum(["list", "read", "search", "write"]))
+  .min(1)
+  .max(4)
+  .refine((v) => new Set(v).size === v.length);
+const folderTarget = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("root") }),
+  z.strictObject({ kind: z.literal("directory"), path: folderPath }),
+]);
+const folderBefore = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("absent") }),
+  z.strictObject({ kind: z.literal("existing"), sha256: folderSha }),
+]);
+export const FolderWrite = z.strictObject({
+  op: z.literal("write"),
+  folderId,
+  path: folderPath,
+  text: folderText(32768),
+  before: folderBefore,
+});
+export const localFolderCall = z.union([
+  z.strictObject({ op: z.literal("list") }),
+  z.strictObject({
+    op: z.literal("list"),
+    folderId,
+    target: folderTarget,
+    continuation: z.uuid().optional(),
+  }),
+  z.strictObject({ op: z.literal("read"), folderId, path: folderPath }),
+  z.strictObject({ op: z.literal("search"), folderId, target: folderTarget, query: folderText(128).min(1) }),
+  FolderWrite,
+]);
+export const AgentChannelFolderGrant = z.strictObject({ eventId: z.uuid(), agentId: z.uuid() });
+export type AgentChannelFolderGrant = z.infer<typeof AgentChannelFolderGrant>;
+export const AgentChannelLocalFolder = AgentChannelFolderGrant.extend({
+  toolCallId: z.string().min(1).max(200),
+  call: localFolderCall,
+});
+export type AgentChannelLocalFolder = z.infer<typeof AgentChannelLocalFolder>;
+const folderRefusal = z.enum([
+  "invalid",
+  "unsupported",
+  "conflict",
+  "missing",
+  "limit",
+  "busy",
+  "io",
+  "denied",
+  "offline",
+  "stale",
+  "cancelled",
+  "expired",
+  "review_required",
+  "stopped",
+  "changed",
+  "unavailable",
+]);
+export const AgentChannelLocalFolderResult = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("roots"),
+    folders: z
+      .array(
+        z.strictObject({
+          folderId,
+          alias: folderPath.refine((p) => p.length <= 64 && !p.includes("/")),
+          rights: folderRights,
+        }),
+      )
+      .max(100),
+  }),
+  z.strictObject({
+    kind: z.literal("list"),
+    entries: z.array(z.strictObject({ path: folderPath, directory: z.boolean() })).max(100),
+    limited: z.boolean(),
+    continuation: z.uuid().optional(),
+  }),
+  z.strictObject({ kind: z.literal("read"), path: folderPath, text: folderText(65536), sha256: folderSha }),
+  z.strictObject({
+    kind: z.literal("search"),
+    matches: z.array(z.strictObject({ path: folderPath, snippet: folderText(256) })).max(25),
+    limited: z.boolean(),
+  }),
+  z.strictObject({ kind: z.literal("write"), path: folderPath, sha256: folderSha }),
+  z.strictObject({ kind: z.literal("refused"), code: folderRefusal }),
+  z.strictObject({ kind: z.literal("approval"), approval: z.lazy(() => AgentChannelToolCallApproval) }),
+]);
+export type AgentChannelLocalFolderResult = z.infer<typeof AgentChannelLocalFolderResult>;
 
 // Search and research run only through the Agent Channel API. All identifiers are supplied by the bridge.
 export const SEARCH_ROUTES = {
@@ -1553,7 +1754,16 @@ export const TurnTask = z.object({
 });
 export type TurnTask = z.infer<typeof TurnTask>;
 
+export const TurnConnectorNote = z.strictObject({
+  serverId: Id,
+  serverName: z.string().min(1).max(200),
+  text: z.string().min(1).max(2048),
+});
+export type TurnConnectorNote = z.infer<typeof TurnConnectorNote>;
 export const TurnContext = z.object({
+  delegationVersion: z.number().int().positive().optional(),
+  privateBotChat: z.boolean().optional(),
+  connectorNotes: z.array(TurnConnectorNote).max(8).optional(),
   tools: z.array(z.string()),
   toolFlags: z.record(z.string(), TurnToolFlags).default({}),
   memory: z.array(TurnMemoryItem).default([]),
@@ -1607,11 +1817,13 @@ export const TurnContext = z.object({
    * block reads as absent (the tools then list no projects), and the API decides every call anyway.
    */
   workZone: TurnWorkZone.optional().catch(undefined),
+  localFolder: z.strictObject({ rights: folderRights }).optional().catch(undefined),
   /**
    * 07.17.1.1.2 (D-02, PD-16): the bot's active task in this thread. Informational: an invalid block reads as absent
    * (the turn is kept; the "Your task" block is then missing), and the API decides every task call from its own row.
    */
   task: TurnTask.optional().catch(undefined),
+  mission: z.lazy(() => TurnMission).optional(),
   /**
    * 07.26 (D-03): the interview block, only on the owner's interview turns. Informational: an invalid block reads as
    * absent (the turn is kept, without the interview text).
@@ -1632,7 +1844,7 @@ export const TurnContext = z.object({
   /** 07.26 (D-18): the import turn's files to review. An invalid block reads as absent (the turn is kept). */
   importReview: TurnImportReview.optional().catch(undefined),
 });
-export type TurnContext = z.infer<typeof TurnContext>;
+export type TurnContext = z.infer<typeof TurnContext> & { localFolder?: { approved?: true } | undefined };
 
 export const EMPTY_TURN: TurnContext = {
   tools: [],
@@ -1698,6 +1910,59 @@ export const AboutFile = z.discriminatedUnion("root", [
 ]);
 export type AboutFile = z.infer<typeof AboutFile>;
 
+const CONTEXT_REFS_MAX = 3;
+const CONTEXT_READ_MAX_BYTES = 32768;
+const ContextRefKind = z.enum(["channel", "thread", "work_session"]);
+const ContextReadRefusal = z.enum(["context_unreadable", "context_ref_unknown", "context_read_limit"]);
+const SteerOutcome = z.enum(["steered", "declined"]);
+const BotEffort = z.enum(["low", "medium", "high"]);
+export const AboutContext = z.strictObject({
+  ordinal: z.int().min(1).max(CONTEXT_REFS_MAX),
+  kind: ContextRefKind,
+  label: z.string().trim().min(1).max(120),
+});
+export type AboutContext = z.infer<typeof AboutContext>;
+
+/** A capability is scoped to a live subscription. Older cells omit it and the user can run a message next. */
+export const CellCaps = z.strictObject({ steer: z.literal(1).optional() });
+export const TURN_STEER_EVENT = AgentChannelEventTypes.turnSteer;
+export const AgentTurnSteerEvent = z.strictObject({
+  /** Added by the gateway after the durable event is appended. */
+  seq: z.number().int().positive().optional(),
+  eventId: z.uuid(),
+  steerEventId: z.uuid(),
+  agentId: z.uuid(),
+  conversationId: z.uuid(),
+  messageId: z.uuid(),
+  body: z.string().min(1).max(20000),
+  author: AgentChannelAuthor.extend({ kind: z.literal("user"), id: z.uuid() }),
+});
+export const AgentChannelTurnSteerReport = z.strictObject({ outcome: SteerOutcome });
+export const AgentChannelContextRead = z.strictObject({
+  eventId: z.uuid(),
+  agentId: z.uuid(),
+  ref: AboutContext.shape.ordinal,
+  before: z.int().nonnegative().optional(),
+});
+export const AgentChannelContextReadResponse = z.discriminatedUnion("ok", [
+  z.strictObject({
+    ok: z.literal(true),
+    kind: ContextRefKind,
+    label: AboutContext.shape.label,
+    text: z.string().max(CONTEXT_READ_MAX_BYTES),
+    items: z.int().nonnegative(),
+    bytes: z.int().min(0).max(CONTEXT_READ_MAX_BYTES),
+    nextBefore: z.int().nonnegative().nullable(),
+    untrusted: z.literal(true),
+  }),
+  z.strictObject({ ok: z.literal(false), code: ContextReadRefusal, sentence: z.string().max(256) }),
+]);
+export type CellCaps = z.infer<typeof CellCaps>;
+export type AgentTurnSteerEvent = z.infer<typeof AgentTurnSteerEvent>;
+export type AgentChannelTurnSteerReport = z.infer<typeof AgentChannelTurnSteerReport>;
+export type AgentChannelContextRead = z.infer<typeof AgentChannelContextRead>;
+export type AgentChannelContextReadResponse = z.infer<typeof AgentChannelContextReadResponse>;
+
 export const AgentMentionEvent = z.object({
   eventId: Id,
   seq: z.number().int().positive(),
@@ -1721,6 +1986,7 @@ export const AgentMentionEvent = z.object({
   }),
   /** Oldest first, max 50, EXCLUDES the current message. */
   threadHistory: z.array(AgentChannelHistoryEntry),
+  reactionSignals: z.array(AgentReactionSignal).max(12).optional(),
   roster: z.array(AgentChannelRosterEntry),
   /** Additive (Phase 3.1). Absent → no tools on this turn. An invalid block also means no tools. */
   turn: TurnContext.optional().catch(undefined),
@@ -1745,6 +2011,8 @@ export const AgentMentionEvent = z.object({
    * fails the event. Older events without it still parse.
    */
   aboutFile: AboutFile.optional(),
+  aboutContext: z.array(AboutContext).min(1).max(CONTEXT_REFS_MAX).optional(),
+  effort: BotEffort.optional(),
 });
 export type AgentMentionEvent = z.infer<typeof AgentMentionEvent>;
 
@@ -3106,10 +3374,246 @@ export const AgentTaskEvent = AgentMentionEvent.omit({ type: true }).extend({
   task: z.object({
     taskId: Id,
     reason: BotTaskWakeReason,
+    helpersReady: z.literal(true).optional(),
     process: TaskProcessFact.optional(),
   }),
 });
 export type AgentTaskEvent = z.infer<typeof AgentTaskEvent>;
+
+/** Mirrors the credential-free ADR-0068 wire format. The API owns policy and full input validation. */
+/** An envelope contains no assignment or authority. The admitted cell obtains fresh facts once, in its lane. */
+export const PrivateTurns = z
+  .strictObject({ version: z.literal(1), connectionId: z.uuid(), helpers: z.boolean(), reviews: z.boolean() })
+  .refine((c) => c.helpers || c.reviews);
+export type PrivateTurns = z.infer<typeof PrivateTurns>;
+const PrivateCall = { eventId: z.uuid(), agentId: z.uuid(), connectionId: z.uuid(), laneId: z.uuid() };
+const Envelope = { ...PrivateCall, seq: z.int().positive(), organizationId: z.uuid(), cellId: z.uuid() };
+export const AgentHelperEvent = z.strictObject({ ...Envelope, type: z.literal("agent.helper.v1") });
+export type AgentHelperEvent = z.infer<typeof AgentHelperEvent>;
+export const AgentBackgroundEvent = z.strictObject({ ...Envelope, type: z.literal("agent.background.v1") });
+export type AgentBackgroundEvent = z.infer<typeof AgentBackgroundEvent>;
+export const PrivateEvent = z.discriminatedUnion("type", [AgentHelperEvent, AgentBackgroundEvent]);
+export type PrivateEvent = z.infer<typeof PrivateEvent>;
+export const AgentChannelPrivateAdmit = z.strictObject(PrivateCall);
+export type AgentChannelPrivateAdmit = z.infer<typeof AgentChannelPrivateAdmit>;
+const BackgroundVersion = z.int().positive().max(2147483647);
+const backgroundText = (max: number) =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(max)
+    .refine(
+      (v) =>
+        !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(v) && !/(?:https?|file|data|javascript):|(?:^|\s)www\./iu.test(v),
+    );
+function distinctBackgroundItems(rows: readonly { id: string; label: string }[]) {
+  return (
+    new Set(rows.map((r) => r.id)).size === rows.length &&
+    new Set(rows.map((r) => r.label.normalize("NFKC").toLowerCase().replace(/\s+/g, " "))).size ===
+      rows.length
+  );
+}
+const RefRevision = z.string().regex(/^[A-Za-z0-9_.:+-]{1,128}$/);
+export const CheckedReference = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.enum(["date", "board", "message", "file"]), id: z.uuid(), version: RefRevision }),
+  z.strictObject({ kind: z.enum(["mail", "webhook"]), id: z.uuid(), version: z.uuid() }),
+  z.strictObject({
+    kind: z.literal("web"),
+    id: z.uuid(),
+    version: z.string().regex(/^S[1-9][0-9]{0,3}$/u),
+    quote: backgroundText(500),
+  }),
+]);
+export type CheckedReference = z.infer<typeof CheckedReference>;
+export const BoundedAssessment = z.strictObject({
+  items: z
+    .array(
+      z
+        .strictObject({
+          criterionId: z.uuid(),
+          outcome: z.enum(["met", "pending", "review"]),
+          references: z.array(CheckedReference).max(5),
+        })
+        .refine((i) => i.outcome !== "met" || i.references.length > 0),
+    )
+    .min(1)
+    .max(8)
+    .refine((items) => new Set(items.map((i) => i.criterionId)).size === items.length),
+});
+export const BACKGROUND_TOOLS = [
+  "ocw_mission_propose",
+  "ocw_mission_progress",
+  "ocw_subagent_launch",
+  "ocw_subagent_list",
+  "ocw_subagent_send",
+  "ocw_subagent_stop",
+  "ocw_subagent_result",
+] as const;
+export type BackgroundTool = (typeof BACKGROUND_TOOLS)[number];
+export const HelperName = backgroundText(40).refine(
+  (s) => /^[\p{L}\p{N}][\p{L}\p{N}\p{M} ._'-]*$/u.test(s),
+  "Use a short plain-text name.",
+);
+export const HelperStatus = z.enum([
+  "queued",
+  "running",
+  "waiting",
+  "approval",
+  "complete",
+  "unresolved",
+  "interrupted",
+  "expired",
+  "stopped",
+]);
+export type HelperStatus = z.infer<typeof HelperStatus>;
+export const HelperClaim = z.strictObject({
+  text: backgroundText(500),
+  references: z.array(CheckedReference).min(1).max(5),
+});
+export type HelperClaim = z.infer<typeof HelperClaim>;
+export const HelperResult = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("complete"), claims: z.array(HelperClaim).min(1).max(8) }),
+  z.strictObject({ status: z.literal("unresolved"), claims: z.array(HelperClaim).max(8) }),
+]);
+export type HelperResult = z.infer<typeof HelperResult>;
+export const MissionPlan = z.strictObject({
+  objective: backgroundText(200),
+  criteria: z
+    .array(z.strictObject({ id: z.uuid(), label: backgroundText(200) }))
+    .min(3)
+    .max(5)
+    .refine(distinctBackgroundItems, "Each criterion needs a distinct label and ID."),
+  steps: z.array(backgroundText(500)).min(1).max(12),
+  assumptions: z.array(backgroundText(500)).max(8),
+});
+export type MissionPlan = z.infer<typeof MissionPlan>;
+export const TurnMission = z.strictObject({
+  plan: MissionPlan,
+  version: BackgroundVersion,
+  step: z.int().min(1).max(12),
+  met: z.array(z.uuid()).max(5),
+});
+export type TurnMission = z.infer<typeof TurnMission>;
+const Origin = { agentId: z.uuid(), eventId: z.uuid() };
+const Command = { ...Origin, requestId: z.uuid() };
+export const AgentChannelMissionPropose = z.strictObject({ ...Command, plan: MissionPlan });
+export type AgentChannelMissionPropose = z.infer<typeof AgentChannelMissionPropose>;
+export const MissionProgress = z.strictObject({
+  expectedVersion: BackgroundVersion,
+  step: z.int().min(1).max(12),
+  criterionId: z.uuid(),
+  references: z.array(CheckedReference).min(1).max(5),
+});
+export type MissionProgress = z.infer<typeof MissionProgress>;
+export const AgentChannelMissionProgress = MissionProgress.extend(Command);
+export type AgentChannelMissionProgress = z.infer<typeof AgentChannelMissionProgress>;
+export const AgentChannelSubagentLaunch = z.strictObject({
+  ...Command,
+  name: HelperName,
+  assignment: backgroundText(500),
+  references: z.array(CheckedReference).max(5).optional(),
+});
+export type AgentChannelSubagentLaunch = z.infer<typeof AgentChannelSubagentLaunch>;
+export const AgentChannelSubagentList = z.strictObject(Origin);
+export type AgentChannelSubagentList = z.infer<typeof AgentChannelSubagentList>;
+export const AgentChannelSubagentSend = z.strictObject({
+  ...Command,
+  helperId: z.uuid(),
+  text: backgroundText(500),
+});
+export type AgentChannelSubagentSend = z.infer<typeof AgentChannelSubagentSend>;
+export const AgentChannelSubagentStop = z.strictObject({ ...Command, helperId: z.uuid() });
+export type AgentChannelSubagentStop = z.infer<typeof AgentChannelSubagentStop>;
+export const AgentChannelSubagentResult = z.discriminatedUnion("status", [
+  HelperResult.options[0].extend(Origin),
+  HelperResult.options[1].extend(Origin),
+]);
+export type AgentChannelSubagentResult = z.infer<typeof AgentChannelSubagentResult>;
+export const BackgroundDenial = z.enum([
+  "not_in_turn",
+  "unsupported",
+  "conflict",
+  "busy",
+  "limit",
+  "name_conflict",
+  "stopped",
+  "invalid_evidence",
+  "source_unavailable",
+  "interrupted",
+  "not_approved",
+  "invalid_request",
+]);
+export type BackgroundDenial = z.infer<typeof BackgroundDenial>;
+export const BACKGROUND_SENTENCES: Readonly<Record<BackgroundDenial, string>> = {
+  not_in_turn: "This action is unavailable on this turn.",
+  unsupported: "This cell does not support private work.",
+  conflict: "This changed while you were reviewing it.",
+  busy: "Another task is using this thread.",
+  limit: "This task has reached its limit.",
+  name_conflict: "This task already has a helper with that name.",
+  stopped: "This task has stopped.",
+  invalid_evidence: "The evidence could not be verified.",
+  source_unavailable: "Source unavailable",
+  interrupted: "This check was interrupted.",
+  not_approved: "This action still needs approval.",
+  invalid_request: "Check the request and try again.",
+};
+const denied = z.strictObject({ ok: z.literal(false), code: BackgroundDenial });
+const reply = <S extends z.ZodRawShape>(s: S) =>
+  z.discriminatedUnion("ok", [denied, z.strictObject({ ok: z.literal(true), ...s })]);
+const replyHelper = { helperId: z.uuid(), status: HelperStatus };
+export const AgentChannelMissionProposeResponse = reply({ missionId: z.uuid(), version: BackgroundVersion });
+export const AgentChannelMissionProgressResponse = reply({
+  version: BackgroundVersion,
+  met: z.int().min(0).max(5),
+});
+export const AgentChannelSubagentLaunchResponse = reply(replyHelper);
+export const AgentChannelSubagentListResponse = reply({
+  items: z
+    .array(z.strictObject({ ...replyHelper, name: HelperName, claims: z.array(HelperClaim).max(8) }))
+    .max(5),
+});
+export const AgentChannelSubagentSendResponse = reply(replyHelper);
+export const AgentChannelSubagentStopResponse = reply(replyHelper);
+export const AgentChannelSubagentResultResponse = reply({ status: HelperStatus });
+export const AgentChannelBackgroundResult = z.strictObject({ ...PrivateCall, assessment: BoundedAssessment });
+export type AgentChannelBackgroundResult = z.infer<typeof AgentChannelBackgroundResult>;
+export const AgentChannelBackgroundResultResponse = reply({});
+
+export const AgentChannelPrivateAdmission = z.strictObject({
+  eventId: z.uuid(),
+  agentId: z.uuid(),
+  laneId: z.uuid(),
+  model: MentionModel,
+  deadline: z.iso.datetime({ offset: true }),
+  assignment: z.string().min(1).max(2000),
+  mailbox: z.array(z.string().min(1).max(500)).max(8),
+  references: z.array(CheckedReference).max(5),
+  turn: z.strictObject({
+    tools: z.array(z.string().min(1).max(128)).max(128),
+    toolFlags: TurnContext.shape.toolFlags,
+    memory: z.array(z.never()).max(0),
+    now: z.null(),
+    tainted: z.boolean(),
+    maxToolCalls: z.int().min(0).max(8),
+    maxWebCalls: z.int().min(0).max(5),
+  }),
+  criteria: z
+    .array(z.strictObject({ id: z.uuid(), label: z.string().min(1).max(200) }))
+    .max(8)
+    .optional(),
+  pin: z
+    .strictObject({
+      tool: z.string().min(1).max(128),
+      arguments: z
+        .string()
+        .refine((v) => new TextEncoder().encode(v).byteLength <= TOOL_APPROVAL_LIMITS.argumentsBytes),
+      useBy: z.iso.datetime({ offset: true }),
+    })
+    .optional(),
+});
+export type AgentChannelPrivateAdmission = z.infer<typeof AgentChannelPrivateAdmission>;
 
 /**
  * `agent.turn_stop.v1` (07.23 D-09, D-17; contracts `AgentTurnStopCellEvent`): the stopped turn (the `eventId` of its
@@ -3300,7 +3804,16 @@ export const AgentChannelRuntimeHealReport = z.strictObject({
 export type AgentChannelRuntimeHealReport = z.infer<typeof AgentChannelRuntimeHealReport>;
 
 /** Plugin → server. `sub` without afterSeq starts LIVE (no replay). */
-export type AgentChannelClientFrame = { op: "sub"; topic: string; afterSeq?: number } | { op: "ping" };
+export type AgentChannelClientFrame =
+  | {
+      op: "sub";
+      topic: string;
+      caps?: CellCaps;
+      afterSeq?: number;
+      privateTurns?: PrivateTurns;
+      external?: { version: 1; connectionId: string };
+    }
+  | { op: "ping" };
 
 /** Server → plugin (browser envelope). */
 export const AgentChannelServerFrame = z.discriminatedUnion("op", [
@@ -3647,6 +4160,10 @@ export const AGENT_CARD_KINDS = [
   "connector_offer",
   "connector_setup",
   "skill_draft",
+  "work_project",
+  "work_project_update",
+  "mini_app_draft",
+  "mini_app",
 ] as const;
 export const AGENT_CARD_STATUSES = [
   "info",
@@ -3919,6 +4436,10 @@ export type AgentChannelPluginReport = {
 
 /** Why a connector or keychain call was refused (the API's `error.code`; the model reads a fixed sentence per code). */
 export const AGENT_CHANNEL_TOOL_REFUSALS = [
+  "account_not_found",
+  "account_choice_required",
+  "account_not_applicable",
+  "connector_unavailable",
   "unknown_turn",
   "not_in_turn",
   "policy_changed",
@@ -3929,6 +4450,10 @@ export const AGENT_CHANNEL_TOOL_REFUSALS = [
   "not_connected",
   "needs_reconnect",
   "handle_not_allowed",
+  "key_use_pending",
+  "key_use_declined",
+  "key_use_unavailable",
+  "key_use_unknown",
   "host_not_allowed",
   "egress_refused",
   "upstream_error",
@@ -4029,6 +4554,10 @@ export const AgentChannelConnectorTool = z.object({
 export type AgentChannelConnectorTool = z.infer<typeof AgentChannelConnectorTool>;
 
 export const AgentChannelConnectorEntry = z.object({
+  accounts: z
+    .array(z.object({ name: z.string().min(1).max(60), default: z.boolean() }))
+    .max(5)
+    .optional(),
   connector: z.string().regex(CONNECTOR_SAFE_NAME),
   name: z.string(),
   /** The asker's connection: `connected`, `not_connected` or `needs_reconnect` (a newer status stays a string). */
@@ -4058,6 +4587,8 @@ export type AgentChannelConnectorListResponse = z.infer<typeof AgentChannelConne
 
 /** `POST /connectors/call`: one logical tool `<connector>__<tool>` of the turn. */
 export type AgentChannelConnectorCall = {
+  account?: string;
+  toolCallId?: string;
   eventId: string;
   agentId: string;
   connector: string;
@@ -4075,6 +4606,8 @@ export type AgentChannelConnectorCallResponse = z.infer<typeof AgentChannelConne
 
 /** `POST /http-requests`: one request with a keychain handle; the API injects the secret, never the cell. */
 export type AgentChannelHttpRequest = {
+  account?: string;
+  toolCallId?: string;
   eventId: string;
   agentId: string;
   handle: string;
@@ -4175,6 +4708,7 @@ export type AgentChannelWorkZoneProposeResponse = z.infer<typeof AgentChannelWor
 
 /** `POST /automations/propose` (`ocw_automation_propose`): never a conversation id, a person or a webhook/mail trigger. */
 export type AgentChannelAutomationPropose = {
+  routineTemplate?: "morning" | "monday" | "ideas";
   eventId: string;
   agentId: string;
   name: string;
@@ -4252,7 +4786,11 @@ export type AgentChannelConsultResponse = z.infer<typeof AgentChannelConsultResp
  * (the API marks `done_at` for all turns), and `stopped` (contracts `AgentChannelTurnDone`, D-17) = a person stopped the
  * turn, never a failure.
  */
-export type AgentChannelTurnDone = { agentId: string; outcome: "replied" | "failed" | "stopped" };
+export type AgentChannelTurnDone = {
+  agentId: string;
+  usage?: AgentTurnUsage;
+  outcome: "replied" | "failed" | "stopped";
+};
 
 /**
  * A refusal answered with a non-2xx status whose body still carries the server's sentence (`{ok: false, code,
@@ -5096,3 +5634,232 @@ export const HrToolAnswer = z.discriminatedUnion("ok", [
   }),
 ]);
 export type HrToolAnswer = z.infer<typeof HrToolAnswer>;
+
+/** One bounded sum of the turn's model calls. Older cells send no usage. */
+const BotTokenCount = z.int().min(0).max(2_000_000_000);
+export const AgentAggregateUsage = z
+  .strictObject({
+    capability: z.literal("aggregate").optional(),
+    provider: z.enum([
+      "anthropic",
+      "openai",
+      "openai-codex",
+      "openai-compatible",
+      "openrouter",
+      "fake",
+      "mock",
+    ]),
+    modelId: z
+      .string()
+      .max(200)
+      .regex(/^[a-z0-9][a-z0-9_.:@+~/-]*$/iu),
+    inputTokens: BotTokenCount,
+    outputTokens: BotTokenCount,
+    cachedInputTokens: BotTokenCount,
+    reasoningTokens: BotTokenCount,
+  })
+  .refine((value) => value.cachedInputTokens <= value.inputTokens);
+
+export type AgentAggregateUsage = z.infer<typeof AgentAggregateUsage>;
+
+/** Only sent by a cell with a synchronous, independently identifiable upstream attempt.
+ * A cell claiming one call can never supply the payer, price or account.
+ */
+const usageOrdinal = z.int().min(1).max(128);
+const usageNumber = z.int().min(0).max(100_000_000);
+export const AgentUsageClaim = z.strictObject({
+  agentId: z.uuid(),
+  capability: z.literal("attempt_v1"),
+  ordinal: usageOrdinal,
+  requestKey: z.uuid(),
+  modelRef: z
+    .string()
+    .max(280)
+    .regex(/^[a-z0-9_.-]+\/[a-z0-9][a-z0-9_.:@+~/-]*$/iu),
+});
+export type AgentUsageClaim = z.infer<typeof AgentUsageClaim>;
+export const AgentUsageGrant = z.strictObject({ id: z.uuid(), grantId: z.uuid() });
+export type AgentUsageGrant = z.infer<typeof AgentUsageGrant>;
+export const AgentUsageReceipt = AgentUsageGrant.extend({
+  ordinal: usageOrdinal,
+  requestKey: z.uuid(),
+  result: z.enum(["completed", "interrupted", "failed"]),
+  evidence: z.union([
+    z
+      .strictObject({
+        coverage: z.enum(["measured", "partial"]),
+        inputTokens: usageNumber,
+        outputTokens: usageNumber,
+        cachedInputTokens: usageNumber.nullish(),
+        reasoningTokens: usageNumber.nullish(),
+      })
+      .refine((v) => (v.cachedInputTokens ?? 0) <= v.inputTokens),
+    z.strictObject({ coverage: z.literal("unavailable") }),
+  ]),
+}).refine((v) => v.result === "completed" || v.evidence.coverage !== "measured");
+export type AgentUsageReceipt = z.infer<typeof AgentUsageReceipt>;
+export const AgentTurnUsage = z.union([
+  AgentAggregateUsage,
+  z.strictObject({
+    capability: z.literal("attempt_v1"),
+    receipts: z
+      .array(AgentUsageReceipt)
+      .min(1)
+      .max(128)
+      .refine((rows) =>
+        (["ordinal", "requestKey", "id", "grantId"] as const).every(
+          (k) => new Set(rows.map((r) => r[k])).size === rows.length,
+        ),
+      ),
+  }),
+]);
+export type AgentTurnUsage = z.infer<typeof AgentTurnUsage>;
+
+export const AGENT_CHANNEL_ACTIVITY_PATH = "/turns/:eventId/activity";
+const ReportIdentity = {
+  agentId: Id,
+  toolCallId: z.string().min(1).max(200),
+  tool: z.string().min(1).max(200),
+  ledgerCallId: Id.optional(),
+};
+/** No params, free-form targets, response text or error strings on a tool report. */
+export const TurnActivityReport = z.discriminatedUnion("phase", [
+  z.strictObject({ ...ReportIdentity, phase: z.literal("start") }),
+  z.strictObject({
+    ...ReportIdentity,
+    phase: z.literal("end"),
+    outcome: z.enum(["ok", "error", "blocked", "waiting_approval"]),
+    durationMs: z.int().min(0).max(86400000),
+  }),
+  z.strictObject({
+    agentId: Id,
+    phase: z.literal("reasoning"),
+    text: z.string().min(1).max(4000),
+    durationMs: z.int().min(0).max(86400000).optional(),
+  }),
+]);
+export type TurnActivityReport = z.infer<typeof TurnActivityReport>;
+
+// 07.30. No user, path, permission mode or direct creation operation on these tools.
+export const WORK_PROJECT_TOOL_NAMES = [
+  "ocw_work_project_targets",
+  "ocw_work_project_create",
+  "ocw_work_project_update",
+] as const;
+export const WORK_PROJECT_PARAMS = {
+  targets: z.strictObject({}),
+  create: z.strictObject({
+    name: z.string().trim().min(1).max(80),
+    teamUnitId: Id,
+    deviceId: Id,
+    gitUrl: z.string().max(2048).optional(),
+    extraTeamUnitIds: z.array(Id).max(5).optional(),
+    firstPrompt: z.string().trim().min(1).max(4000).optional(),
+  }),
+  update: z.discriminatedUnion("action", [
+    z.strictObject({ projectUnitId: Id, action: z.literal("assign_team"), teamUnitId: Id }),
+    z.strictObject({ projectUnitId: Id, action: z.literal("link_folder"), folderProjectId: Id }),
+  ]),
+};
+export const WorkProjectToolAnswer = z.union([
+  z.strictObject({ refused: z.string().max(64) }),
+  z.strictObject({ approvalId: Id, created: z.boolean() }),
+  z.strictObject({
+    teams: z.array(z.strictObject({ id: Id, name: z.string().max(200) })),
+    devices: z.array(
+      z.strictObject({
+        deviceId: Id,
+        name: z.string().max(200),
+        hostKind: z.enum(["desktop", "service"]),
+        online: z.boolean(),
+        mine: z.boolean(),
+        clone: z.boolean(),
+      }),
+    ),
+  }),
+]);
+
+/** An opaque request for a single external operation, distinct from every workspace turn. */
+export const AgentExternalEvent = z.strictObject({
+  version: z.literal(1),
+  organizationId: z.uuid(),
+  cellId: z.uuid(),
+  agentId: z.uuid(),
+  eventId: z.uuid(),
+  generationId: z.uuid(),
+  profileId: z.uuid(),
+  threadId: z.uuid(),
+  linkId: z.uuid(),
+  inputId: z.uuid(),
+  profileRevision: z.int32().positive(),
+  assignment: z.int32().positive(),
+  expiresAt: z.iso.datetime({ offset: true }),
+});
+export type AgentExternalEvent = z.infer<typeof AgentExternalEvent>;
+export const ExternalClaim = z.strictObject({
+  version: z.literal(1),
+  connectionId: z.uuid(),
+  eventId: z.uuid(),
+  agentId: z.uuid(),
+  generationId: z.uuid(),
+});
+export type ExternalClaim = z.infer<typeof ExternalClaim>;
+export const ExternalClaimResult = z.discriminatedUnion("state", [
+  z.strictObject({
+    state: z.literal("claimed"),
+    operationId: z.uuid(),
+    expiresAt: z.iso.datetime({ offset: true }),
+  }),
+  z.strictObject({ state: z.enum(["busy", "finished", "stopped", "unknown"]) }),
+]);
+export type ExternalClaimResult = z.infer<typeof ExternalClaimResult>;
+export const ExternalGenerate = z.strictObject({
+  version: z.literal(1),
+  connectionId: z.uuid(),
+  operationId: z.uuid(),
+});
+export type ExternalGenerate = z.infer<typeof ExternalGenerate>;
+export const ExternalResult = z.strictObject({
+  state: z.enum(["queued", "review", "stopped", "busy", "finished", "unknown"]),
+});
+export type ExternalResult = z.infer<typeof ExternalResult>;
+
+// Mirrored from @ocw/contracts/delegation. API-only content checks also run
+// before accepting any proposal. The plugin receives no delegated credentials.
+const delegateText = (max: number) =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(max)
+    .refine((s) => !/[\p{C}\p{Zl}\p{Zp}<>]/u.test(s));
+const delegateFields = { name: delegateText(80), description: delegateText(500).nullable() };
+export const AgentChannelDelegate = z.strictObject({
+  eventId: z.uuid(),
+  agentId: z.uuid(),
+  proposal: z.discriminatedUnion("operation", [
+    z.strictObject({
+      operation: z.literal("create"),
+      unitId: z.uuid().nullable(),
+      name: delegateFields.name,
+      description: delegateFields.description.optional(),
+    }),
+    z.strictObject({
+      operation: z.literal("configure"),
+      targetId: z.uuid(),
+      changes: z
+        .strictObject(delegateFields)
+        .partial()
+        .refine((c) => c.name !== undefined || c.description !== undefined),
+    }),
+  ]),
+});
+export type AgentChannelDelegate = z.infer<typeof AgentChannelDelegate>;
+export const DelegateResult = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("proposed"), approvalId: z.uuid() }),
+  z.strictObject({
+    status: z.literal("refused"),
+    reason: z.enum(["not_allowed", "changed", "limit", "unavailable"]),
+  }),
+]);
+export type DelegateResult = z.infer<typeof DelegateResult>;

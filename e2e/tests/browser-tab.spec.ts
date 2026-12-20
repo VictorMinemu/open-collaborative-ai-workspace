@@ -1,4 +1,4 @@
-import { type APIRequestContext, type BrowserContext, expect, type Page, test } from "@playwright/test";
+import { type APIRequestContext, type BrowserContext, expect, type Page } from "@playwright/test";
 import { MODULE_CATALOG } from "../../packages/contracts/src/module-access.ts";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
@@ -7,6 +7,7 @@ import { clearSessions, openContextOf, signInThroughBot, take } from "../support
 import { cellToken } from "../support/cell-token";
 import { ALEX, freshChannel, postAs } from "../support/chat";
 import { FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
+import { test } from "../support/keys-test";
 import {
   captureReview,
   expectNoSidewaysScroll,
@@ -42,7 +43,7 @@ const open: BrowserContext[] = [];
 
 const widthOf = (project: string) => (project === "mobile" ? "390" : "1440");
 
-test.beforeAll(async () => {
+test.beforeAll(async ({ privateOutput: _privateOutput }) => {
   admin = await apiAs(ADMIN);
   samId = await ensureMember(admin, SAM, "developer");
   await ensureMember(admin, ALEX, "developer");
@@ -58,7 +59,7 @@ test.afterEach(async () => {
   for (const c of open.splice(0)) await c.close();
 });
 
-test.afterAll(async () => {
+test.afterAll(async ({ privateOutput: _privateOutput }) => {
   for (const c of open.splice(0)) await c.close();
   await cell?.stop();
   await samApi?.dispose();

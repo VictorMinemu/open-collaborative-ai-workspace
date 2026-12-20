@@ -7,9 +7,13 @@ import {
   type UpdateVaultItemRequest,
   VaultItem,
   VaultItemList,
+  vaultCreateAction,
+  vaultUpdateAction,
 } from "@ocw/contracts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { PrivateChange } from "@/components/keychain/private-confirmation";
 import { api, isApiError } from "./api";
+import { privateRequest } from "./private-actions";
 
 /**
  * Settings › Keychain (07.4-13; D-04, CONN-05; UI-SPEC § 3) and the organization's private network hosts (R5). A key's
@@ -64,36 +68,51 @@ function useInvalidate() {
   return () => void qc.invalidateQueries({ queryKey: ["keychain"] });
 }
 
-export function useCreateVaultItem() {
-  const patch = usePatchList();
-  const invalidate = useInvalidate();
-  return useMutation({
-    mutationFn: (body: CreateVaultItemRequest) => api.post("/api/v1/keychain", { body, schema: VaultItem }),
-    onSuccess: patch,
-    onSettled: invalidate,
-  });
+/** Submit once from an authenticated confirmation. Only a successful, safe DTO reaches Query. */
+export async function vaultPrivateChange(
+  editing: VaultItem | null,
+  body: CreateVaultItemRequest | UpdateVaultItemRequest,
+  saved: (item: VaultItem) => void,
+): Promise<PrivateChange> {
+  const id = editing?.id;
+  const action = editing
+    ? await vaultUpdateAction(editing.id, editing.revision, body)
+    : await vaultCreateAction(body);
+  const hosts = body.allowedHosts ?? editing?.allowedHosts ?? [];
+  const agents = body.agentIds ?? editing?.agentIds ?? [];
+  const change = editing ? ("secret" in body && body.secret ? "Replace the value of" : "Update") : "Create";
+  const account = editing?.scope ?? ("scope" in body ? body.scope : "personal");
+  return {
+    action,
+    summary: `${change} the ${account} key “${body.name ?? editing?.name}” for ${hosts.join(", ")}. ${agents.length} ${agents.length === 1 ? "agent" : "agents"} will have access.`,
+    async apply(proof, signal) {
+      const item = await privateRequest(id ? `/api/v1/keychain/${id}` : "/api/v1/keychain", VaultItem, {
+        method: id ? "PATCH" : "POST",
+        body,
+        proof,
+        signal,
+      });
+      signal.throwIfAborted();
+      saved(item);
+    },
+  };
 }
-
-export function useUpdateVaultItem() {
-  const patch = usePatchList();
-  const invalidate = useInvalidate();
-  return useMutation({
-    mutationFn: ({ id, body }: { id: string; body: UpdateVaultItemRequest }) =>
-      api.patch(`/api/v1/keychain/${id}`, { body, schema: VaultItem }),
-    onSuccess: patch,
-    onSettled: invalidate,
-  });
-}
-
-export function useSetVaultItemAgents() {
-  const patch = usePatchList();
-  const invalidate = useInvalidate();
-  return useMutation({
-    mutationFn: ({ id, agentIds }: { id: string; agentIds: string[] }) =>
-      api.put(`/api/v1/keychain/${id}/agents`, { body: { agentIds }, schema: VaultItem }),
-    onSuccess: patch,
-    onSettled: invalidate,
-  });
+export function useVaultChange() {
+  const patch = usePatchList(),
+    invalidate = useInvalidate();
+  return {
+    invalidate,
+    prepare: (
+      editing: VaultItem | null,
+      body: CreateVaultItemRequest | UpdateVaultItemRequest,
+      onDone: () => void,
+    ) =>
+      vaultPrivateChange(editing, body, (item) => {
+        patch(item);
+        invalidate();
+        onDone();
+      }),
+  };
 }
 
 export function useDeleteVaultItem() {

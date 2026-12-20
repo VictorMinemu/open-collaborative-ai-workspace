@@ -114,3 +114,21 @@ describe("card views (07.26 D-34)", () => {
     expect(bridge.cardViews().size).toBe(0);
   });
 });
+
+it("asks mini app providers only for platform-owned cards and for a named viewer", async () => {
+  const views = new Map<CardViewKind, CardViewProvider>();
+  for (const [kind, field] of [
+    ["mini_app", "miniApp"],
+    ["mini_app_draft", "miniAppDraft"],
+  ] as const) {
+    const viewsOf = vi.fn(async () => new Map([["mine", { appId: "authorized" }]]));
+    views.set(kind, { viewsOf });
+    const cards = [row("mine", kind), row("forged", kind, false)];
+    expect((await composeCardViews(tx, cards, null, views)).size).toBe(0);
+    expect(viewsOf).not.toHaveBeenCalled();
+    expect((await composeCardViews(tx, cards, "viewer", views)).get("mine")).toEqual({
+      [field]: { appId: "authorized" },
+    });
+    expect(viewsOf).toHaveBeenCalledWith(tx, ["mine"], "viewer");
+  }
+});

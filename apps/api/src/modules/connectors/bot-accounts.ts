@@ -16,9 +16,9 @@ import { type AuthContext, authOf, type Core, tenant } from "../../core";
 import { type Egress, egressFor } from "../../lib/egress";
 import { conflict, HttpError, notFound } from "../../lib/errors";
 import { findBot, loadBotFacts } from "../bot-capabilities";
-import { setOAuthStatus } from "../mcp";
+import { mcpServerUsable, setOAuthStatus } from "../mcp";
 import { agentResource, orgResource, type PermissionService } from "../organization";
-import { approvalModesFor, resolveFor } from "../tool-approval";
+import { connectorApprovalSettings } from "../tool-approval";
 import {
   accessTokenFor,
   ConnectorTokenUnavailableError,
@@ -109,7 +109,7 @@ interface BotAccountRights {
  * another organization's, or one the person may not read (someone else's personal agent); a personal agent's account is
  * its owner's alone (`bot.configure`); a team bot's needs `bot.configure` on it AND `mcp.manage`. Never throws.
  */
-async function botAccountRights(
+export async function botAccountRights(
   tx: Tx,
   perms: PermissionService,
   p: { userId: string; agentId: string },
@@ -157,7 +157,9 @@ export async function botAccountServer(
   lock = false,
 ): Promise<ServerRow> {
   const [row] = await tx.select().from(mcpServers).where(eq(mcpServers.id, serverId)).limit(1);
-  if (!row) throw notFound("Connector not found", "connector_not_found");
+  const userId = tenantOf(tx).userId;
+  if (!row || !userId || !(await mcpServerUsable(tx, serverId, userId)))
+    throw notFound("Connector not found", "connector_not_found");
   if (isOrgCredentialMode(row.authMode)) {
     throw conflict(BOT_ACCOUNT_SENTENCES.org_credential_mode, "org_credential_mode");
   }
@@ -367,7 +369,12 @@ export async function completeBotSignIn(
   const prepared = await core.db.withTenant(ctx, async (tx) => {
     const server = await perMemberServer(tx, flow.serverId);
     // A server whose URL changed since the flow started is another target: the code is never redeemed (CR-01).
-    if (server?.authMode !== "per_member_oauth" || server.url !== flow.discovered.serverUrl) return null;
+    if (
+      server?.authMode !== "per_member_oauth" ||
+      server.url !== flow.discovered.serverUrl ||
+      !(await mcpServerUsable(tx, flow.serverId, flow.userId))
+    )
+      return null;
     return {
       clientSecret: await clientSecretFor(tx, core, flow.serverId, flow.client.issuer, flow.client.clientId),
     };
@@ -393,7 +400,11 @@ export async function completeBotSignIn(
       if ((await mayNow(tx)) !== "allowed") return "forbidden" as const;
       // Held until commit: a concurrent URL or mode change waits, or has already happened and is read here.
       const server = await perMemberServer(tx, flow.serverId, true);
-      if (server?.authMode !== "per_member_oauth" || server.url !== flow.discovered.serverUrl) {
+      if (
+        server?.authMode !== "per_member_oauth" ||
+        server.url !== flow.discovered.serverUrl ||
+        !(await mcpServerUsable(tx, flow.serverId, flow.userId))
+      ) {
         return "gone" as const;
       }
       const row = await storeBotConnection(tx, core, {
@@ -480,7 +491,7 @@ async function botRowOf(tx: Tx, agentId: string, serverId: string): Promise<BotC
  * `GET /agents/:id/connectors/:serverId/setup` (D-32, UI-SPEC R18): everything the guided sheet shows, for the viewer,
  * decided now in the caller's tenant transaction. The bot must be readable (else 404 `agent_not_found`, someone else's
  * personal agent included) and the server in the organization (else 404 `connector_not_found`). The approval rules are
- * those that apply to this bot and this viewer (`approvalModesFor` on the server's tool names); the approver is the
+ * those that apply to this bot and this viewer (`connectorApprovalSettings` on the server's tool names); the approver is the
  * asker when the requester decides, an admin when named approvers do. The account choice says why a fixed account is
  * refused (D-30 for this person, or the server's mode). Parsed with the strict contract: never a URL, a secret id or a
  * value.
@@ -493,30 +504,32 @@ export async function botAccountSetup(
   const rights = await botAccountRights(tx, perms, { userId: p.viewerId, agentId: p.agentId });
   if (!rights) throw notFound("Bot not found", "agent_not_found");
   const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, p.serverId)).limit(1);
-  if (!server) throw notFound("Connector not found", "connector_not_found");
+  if (!server || !(await mcpServerUsable(tx, p.serverId, p.viewerId)))
+    throw notFound("Connector not found", "connector_not_found");
   const tools = await tx
     .select({ openclawName: mcpServerTools.openclawName })
     .from(mcpServerTools)
     .where(eq(mcpServerTools.serverId, server.id))
     .orderBy(asc(mcpServerTools.openclawName));
   const subject = { agentId: p.agentId, userId: p.viewerId };
-  const modes = await approvalModesFor(
+  const {
+    always,
+    afterOutside,
+    approver,
+    preferences: settings,
+  } = await connectorApprovalSettings(
     tx,
     subject,
     tools.map((t) => t.openclawName),
   );
-  const always: string[] = [];
-  const afterOutside: string[] = [];
-  for (const { openclawName } of tools) {
-    const mode = modes.get(openclawName);
-    if (mode === "always") always.push(openclawName);
-    else if (mode === "when_tainted") afterOutside.push(openclawName);
-  }
-  const ruled = always[0] ?? afterOutside[0];
-  const resolved = ruled ? await resolveFor(tx, subject, ruled) : null;
   const perMember = isPerMemberMode(server.authMode);
   const row = perMember ? await botRowOf(tx, p.agentId, server.id) : null;
+  const preferences =
+    rights.canConfigure && rights.bot.scope === "personal" && rights.bot.ownerUserId === p.viewerId
+      ? settings.slice(0, SHEET_RULES_MAX)
+      : undefined;
   return BotConnectorSetup.parse({
+    ...(preferences ? { preferences } : {}),
     agentId: rights.bot.id,
     agentName: rights.bot.name,
     server: {
@@ -533,7 +546,7 @@ export async function botAccountSetup(
     rules: {
       always: always.slice(0, SHEET_RULES_MAX),
       afterOutside: afterOutside.slice(0, SHEET_RULES_MAX),
-      approver: resolved ? (resolved.approverKind === "requester" ? "asker" : "admin") : null,
+      approver,
     },
     account: {
       mode: !perMember ? "organization" : row ? "fixed" : "member",

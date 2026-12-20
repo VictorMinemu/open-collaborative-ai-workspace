@@ -304,6 +304,79 @@
 /apps/api/src/modules/agent-channel/skill-draft.ts          @VictorMinemu
 /apps/api/src/modules/agent-channel/compact.ts              @VictorMinemu
 
+# Phase 07.30 (ADR-0066). The Files and Connectors directories already cover the table worker and account decisions.
+/apps/api/src/lib/bounded-child.ts                          @VictorMinemu
+/apps/api/src/lib/workbook-guard.mjs                        @VictorMinemu
+/apps/api/src/modules/agent-channel/activity-report.ts      @VictorMinemu
+/apps/api/src/modules/agent-channel/work-projects.ts        @VictorMinemu
+/apps/api/src/modules/mcp/audience.ts                       @VictorMinemu
+/apps/api/src/modules/work-session/project-kinds.ts         @VictorMinemu
+/apps/api/src/modules/work-session/project-card.ts          @VictorMinemu
+/apps/api/src/modules/work-session/scratch.ts               @VictorMinemu
+/apps/api/src/modules/work-session/scratch-expiry.ts        @VictorMinemu
+/apps/local-runtime/src/scratch.ts                          @VictorMinemu
+/apps/openclaw-channel/src/activity-reporter.ts             @VictorMinemu
+
+# Phase 07.29 (ADR-0065). Private evidence, timed reviews, model calls, changes and approvals.
+# The 07.6 and 07.26 rules above cover the job catalog and skill review handlers.
+/packages/db/drizzle/20261212185519_memory_growth/              @VictorMinemu
+/packages/contracts/src/learning*.ts                            @VictorMinemu
+/packages/contracts/src/memory*.ts                              @VictorMinemu
+/apps/api/src/core.ts                                           @VictorMinemu
+/apps/api/src/modules/memory-growth/                            @VictorMinemu
+/apps/api/src/modules/memory/                                   @VictorMinemu
+/apps/api/src/modules/chat/learning-origin.ts                   @VictorMinemu
+/apps/api/src/modules/chat/growth-delivery.ts                   @VictorMinemu
+/apps/api/src/modules/work-session/growth-feedback.ts           @VictorMinemu
+/apps/api/src/modules/automation/growth-drafts.ts               @VictorMinemu
+/apps/api/src/modules/automation/approval-kind.ts               @VictorMinemu
+/apps/api/src/modules/model-gateway/index.ts                    @VictorMinemu
+/apps/api/src/modules/ai-chat/usage.ts                          @VictorMinemu
+/apps/api/src/modules/ai-chat/build-model-messages.ts           @VictorMinemu
+/apps/api/src/modules/ai-chat/one-shot.ts                       @VictorMinemu
+/apps/api/src/modules/agent-channel/memory-files.ts             @VictorMinemu
+/apps/api/src/modules/bot-capabilities/memory.ts                @VictorMinemu
+
+
+# Phase 07.32 (ADR-0068) adds private admission, lifecycle, consent, evidence, review and recovery.
+# Existing entries cover the database, capability, connector, approval, notice and job boundaries.
+/packages/contracts/src/background*.ts                      @VictorMinemu
+/packages/contracts/src/agent-channel*.ts                   @VictorMinemu
+/packages/contracts/src/bot-tasks*.ts                       @VictorMinemu
+/apps/api/src/lib/background-*.ts                           @VictorMinemu
+/apps/api/src/modules/agent-channel/background-*.ts         @VictorMinemu
+/apps/api/src/modules/agent-channel/helper-*.ts             @VictorMinemu
+/apps/api/src/modules/agent-channel/mission-*.ts            @VictorMinemu
+/apps/api/src/modules/agent-channel/private-*.ts            @VictorMinemu
+/apps/api/src/modules/agent-channel/subagent*.ts            @VictorMinemu
+/apps/api/src/modules/agent-channel/task-offer.ts           @VictorMinemu
+/apps/api/src/modules/automation/automation-failure*.ts     @VictorMinemu
+/apps/api/src/modules/automation/failure-*.ts               @VictorMinemu
+/apps/api/src/modules/automation/follow-up-*.ts             @VictorMinemu
+/apps/api/src/modules/automation/recovery*.ts               @VictorMinemu
+/apps/api/src/modules/automation/routine*.ts                @VictorMinemu
+/apps/api/src/modules/chat/background-*.ts                  @VictorMinemu
+/apps/api/src/modules/chat/board/follow-up*.ts              @VictorMinemu
+/apps/api/src/modules/model-gateway/pulse*.ts               @VictorMinemu
+/apps/openclaw-channel/src/background-*.ts                  @VictorMinemu
+/apps/openclaw-channel/src/bridge*.ts                       @VictorMinemu
+/apps/openclaw-channel/src/event-stream*.ts                 @VictorMinemu
+/apps/openclaw-channel/src/openclaw-port*.ts                @VictorMinemu
+/apps/openclaw-channel/src/subagent*.ts                     @VictorMinemu
+/apps/openclaw-channel/src/turn-auth*.ts                    @VictorMinemu
+/apps/openclaw-channel/src/channel.ts                       @VictorMinemu
+/apps/web/components/agent/notices/recovery-*.tsx           @VictorMinemu
+/apps/web/lib/background-*.ts                               @VictorMinemu
+/apps/web/lib/notice-recovery*.ts                           @VictorMinemu
+/apps/web/lib/mission-queries*.ts                           @VictorMinemu
+/apps/web/lib/follow-up-queries*.ts                         @VictorMinemu
+/apps/web/lib/routine-queries*.ts                           @VictorMinemu
+/apps/web/lib/pulse-queries*.ts                             @VictorMinemu
+/scripts/e2e-isolated.sh                                    @VictorMinemu
+/scripts/background-*                                       @VictorMinemu
+/e2e/proof/background-*                                     @VictorMinemu
+/infra/fake-model/fake-background*.mjs                      @VictorMinemu
+
 # The guardrails themselves and the decisions they enforce.
 /.semgrep/                                         @VictorMinemu
 /scripts/guard/                                    @VictorMinemu
@@ -311,3 +384,141 @@
 /docs/adr/                                         @VictorMinemu
 
 /apps/api/src/modules/web-research/                        @VictorMinemu
+
+# Phase 07.34 (ADR-0070) covers the isolated provider, account controls, private inbox and public operation.
+/apps/messaging-whatsapp/                                   @VictorMinemu
+/apps/api/src/modules/messaging/                            @VictorMinemu
+/apps/api/src/modules/agent-channel/external*               @VictorMinemu
+/apps/api/src/modules/model-gateway/external*               @VictorMinemu
+/apps/api/src/config/messaging-tariffs.ts                   @VictorMinemu
+/packages/contracts/src/messaging*                          @VictorMinemu
+/apps/web/components/messaging/                             @VictorMinemu
+/infra/messaging/                                           @VictorMinemu
+
+# ADR-0074. Only an independently authorized human can approve a reviewed proposal.
+/apps/api/src/lib/delegation-boundary.ts                    @VictorMinemu
+/apps/api/src/lib/reviewed-inventory.ts                     @VictorMinemu
+/apps/api/src/modules/agent/delegation-*.ts                 @VictorMinemu
+/apps/api/src/modules/agent/mandate*.ts                     @VictorMinemu
+/apps/api/src/modules/agent-channel/delegation.ts           @VictorMinemu
+/apps/api/src/modules/organization/delegation-epochs.ts     @VictorMinemu
+/apps/openclaw-channel/src/delegation-*.ts                  @VictorMinemu
+/packages/contracts/src/delegation.ts                       @VictorMinemu
+/packages/contracts/src/adaptive-review.ts                  @VictorMinemu
+/packages/contracts/src/review-receipt.ts                   @VictorMinemu
+
+# A reviewed selection creates a separate conversation or thread with its own audience.
+/apps/api/src/modules/transfers/                            @VictorMinemu
+/apps/api/src/modules/chat/transfer-*.ts                    @VictorMinemu
+/apps/api/src/modules/ai-chat/transfer-source.ts            @VictorMinemu
+/apps/api/src/modules/ai-chat/invite-transfer.ts            @VictorMinemu
+/packages/contracts/src/transfers.ts                        @VictorMinemu
+
+# Agent waves. Keep each schema change with its application and privacy checks.
+/packages/db/drizzle/20261212185518_search/                    @VictorMinemu
+/packages/db/drizzle/20261212185522_background/                @VictorMinemu
+/packages/db/drizzle/20261212185526_local_folders/             @VictorMinemu
+/packages/db/drizzle/20261213195747_approval_consent/          @VictorMinemu
+/packages/db/drizzle/20261214230000_files_activity/            @VictorMinemu
+/packages/db/drizzle/20261215073300_chat_ergonomics/           @VictorMinemu
+/packages/db/drizzle/20261216073400_messaging/                 @VictorMinemu
+/packages/db/drizzle/20261216073500_keys/                      @VictorMinemu
+/packages/db/drizzle/20261216073700_mini_apps/                 @VictorMinemu
+/packages/db/drizzle/20261216073800_delegation_sharing/        @VictorMinemu
+/packages/db/drizzle/20261216073900_chat_meetings_usage/       @VictorMinemu
+
+# Workspace search, approval decisions and background activity (ADR-0064, ADR-0067 and ADR-0068).
+/apps/api/src/modules/search/                                  @VictorMinemu
+/apps/api/src/modules/agent-channel/search-tools.ts            @VictorMinemu
+/apps/api/src/modules/agent-channel/react.ts                   @VictorMinemu
+/apps/api/src/modules/agent-channel/private*                   @VictorMinemu
+/apps/api/src/modules/agent-channel/mission*                   @VictorMinemu
+/apps/api/src/modules/agent-channel/helper*                    @VictorMinemu
+/apps/api/src/modules/background/                              @VictorMinemu
+/apps/api/src/modules/chat/bot-queue*                          @VictorMinemu
+/apps/api/src/modules/chat/bot-steer*                          @VictorMinemu
+/apps/api/src/modules/agent-channel/turn-steer*                @VictorMinemu
+/apps/web/components/agent/background/                         @VictorMinemu
+/apps/web/components/approvals/                                @VictorMinemu
+/apps/openclaw-channel/src/background*                         @VictorMinemu
+/packages/contracts/src/background*                            @VictorMinemu
+/packages/contracts/src/approval-consent.ts                    @VictorMinemu
+
+# Key consent, quorum, workspace principals and desktop folder writes (ADR-0071 and ADR-0072).
+/apps/api/src/modules/identity/private-action.ts               @VictorMinemu
+/apps/api/src/modules/agent-channel/key-use*                   @VictorMinemu
+/apps/api/src/modules/ocw-mcp/                                 @VictorMinemu
+/apps/api/src/modules/work-session/mcp-*                       @VictorMinemu
+/apps/api/src/modules/local-folders/                           @VictorMinemu
+/apps/api/src/modules/agent-channel/local-folders.ts           @VictorMinemu
+/apps/local-runtime/native/folders/                            @VictorMinemu
+/apps/local-runtime/src/local-folders/                         @VictorMinemu
+/apps/web/components/keychain/                                 @VictorMinemu
+/apps/web/components/local-folders/                            @VictorMinemu
+/packages/contracts/src/folder-*                               @VictorMinemu
+/packages/contracts/src/quorum.ts                              @VictorMinemu
+/packages/contracts/src/private-action.ts                      @VictorMinemu
+
+# Mini app isolation, approvals and sharing (ADR-0073 and ADR-0074).
+/apps/api/src/modules/mini-apps/                               @VictorMinemu
+/apps/api/src/lib/mini-app-*                                   @VictorMinemu
+/apps/api/src/modules/agent-channel/mini-app*                  @VictorMinemu
+/apps/web/components/mini-apps/                                @VictorMinemu
+/apps/web/components/sharing/                                  @VictorMinemu
+/apps/api/src/modules/artifact/shareable.ts                    @VictorMinemu
+/apps/api/src/modules/memory/shareable.ts                      @VictorMinemu
+/packages/contracts/src/mini-app-*                             @VictorMinemu
+
+# Quotes, generated files, meetings, private processing and metering (ADR-0075).
+/apps/api/src/modules/chat/export*                             @VictorMinemu
+/apps/api/src/modules/meetings/                                @VictorMinemu
+/apps/api/src/modules/ai-chat/incognito*                       @VictorMinemu
+/apps/api/src/modules/ai-chat/usage*                           @VictorMinemu
+/apps/api/src/modules/ai-chat/personal-usage*                  @VictorMinemu
+/apps/api/src/modules/agent-channel/usage-claims.ts            @VictorMinemu
+/apps/local-runtime/src/usage-receipts.ts                      @VictorMinemu
+/apps/web/components/agent/meetings/                           @VictorMinemu
+/apps/web/components/agent/usage-*                             @VictorMinemu
+/apps/web/components/agent/personal-usage.tsx                  @VictorMinemu
+/apps/web/components/chat/export-dialog.tsx                    @VictorMinemu
+/apps/web/components/chat/quote-preview.tsx                    @VictorMinemu
+/packages/contracts/src/meetings.ts                            @VictorMinemu
+/packages/contracts/src/chat-export.ts                         @VictorMinemu
+/apps/mobile/                                                  @VictorMinemu
+/apps/desktop/e2e/chmu-agent.ts                                @VictorMinemu
+/packages/contracts/src/native-notices.ts                      @VictorMinemu
+/scripts/chmu-*                                                @VictorMinemu
+/e2e/support/chmu-*                                            @VictorMinemu
+
+
+# Phase 07.37 (ADR-0073). The public host, renderer and Agent Channel share one reviewed protocol.
+/apps/api/src/modules/agent-channel/mini-app*.ts          @VictorMinemu
+/apps/api/src/modules/bot-capabilities/mini-app-tools.ts  @VictorMinemu
+/apps/api/src/modules/chat/board/mini-app*.ts             @VictorMinemu
+/apps/api/src/lib/mini-app*.ts                            @VictorMinemu
+/apps/web/components/chat/mini-app-card.tsx               @VictorMinemu
+/apps/web/lib/mini-app*.ts                                @VictorMinemu
+/apps/openclaw-channel/src/mini-app*.ts                   @VictorMinemu
+/apps/desktop/src/main/security.ts                        @VictorMinemu
+/packages/contracts/src/mini-app*.ts                      @VictorMinemu
+/infra/caddy/mini-app-hosts.example.caddy                 @VictorMinemu
+
+# The Files module owns live grants. Source checks, search and anonymous delivery also affect access.
+/apps/api/src/lib/public-file-host.ts                       @VictorMinemu
+/apps/api/src/lib/share-changes.ts                          @VictorMinemu
+/apps/api/src/lib/shared-index-events.ts                    @VictorMinemu
+/apps/api/src/modules/*/shareable.ts                        @VictorMinemu
+/apps/api/src/modules/*/sharing.ts                          @VictorMinemu
+/apps/api/src/modules/search/shared-*.ts                    @VictorMinemu
+/packages/contracts/src/file-sharing.ts                     @VictorMinemu
+/packages/contracts/src/public-files.ts                     @VictorMinemu
+
+# Only independently eligible owner material may enter a portable copy.
+/apps/api/src/modules/personal-export/                      @VictorMinemu
+/apps/api/src/modules/*/export-owned.ts                     @VictorMinemu
+/apps/api/src/lib/export-origin.ts                          @VictorMinemu
+/apps/api/src/lib/zip-stream.ts                             @VictorMinemu
+/apps/api/src/lib/zip-write.ts                              @VictorMinemu
+/apps/web/lib/personal-export-download.ts                   @VictorMinemu
+/packages/contracts/src/personal-export.ts                  @VictorMinemu
+/packages/contracts/src/portable-manifest.ts                @VictorMinemu

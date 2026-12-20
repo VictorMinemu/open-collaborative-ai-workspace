@@ -1,18 +1,24 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { FastifyBaseLogger } from "fastify";
+import type { z } from "zod";
 
 export interface BoundedChildOptions {
   ms: number;
+  /** Disable core files and overwrite pipe buffers for a private, single-use parse. */
+  sensitive?: boolean;
   heapMb: number;
   rssMb: number;
   addressSpaceMb: number;
   answerMaxBytes?: number;
+  /** Workbook readers classify an empty heap abort as over budget. Other parsers report a failed extraction. */
+  emptyAbortIsTooLarge?: boolean;
   allowRead?: readonly string[];
   args?: readonly string[];
   onSpawn?: (pid: number) => void;
@@ -79,7 +85,13 @@ function commandLine(script: string, caps: BoundedChildOptions): { command: stri
   if (!PRLIMIT) return { command: process.execPath, args: node };
   return {
     command: PRLIMIT,
-    args: [`--as=${caps.addressSpaceMb * MIB}`, "--", process.execPath, ...node],
+    args: [
+      ...(caps.sensitive ? ["--core=0"] : []),
+      `--as=${caps.addressSpaceMb * MIB}`,
+      "--",
+      process.execPath,
+      ...node,
+    ],
   };
 }
 
@@ -90,6 +102,7 @@ export async function runBoundedChild(
   bytes: Uint8Array,
   opts: BoundedChildOptions,
 ): Promise<ChildResult> {
+  const chunks: Buffer[] = [];
   let child: ChildProcess | undefined;
   let gone: Promise<void> = Promise.resolve();
   let timer: NodeJS.Timeout | undefined;
@@ -115,7 +128,7 @@ export async function runBoundedChild(
     if (c.pid !== undefined) opts.onSpawn?.(c.pid);
     return await new Promise<ChildResult>((resolve) => {
       timer = setTimeout(() => resolve({ kind: "timeout" }), opts.ms);
-      const chunks: Buffer[] = [];
+
       let size = 0;
       c.stdout?.on("data", (chunk: Buffer) => {
         size += chunk.length;
@@ -131,10 +144,21 @@ export async function runBoundedChild(
         opts.log?.warn({ err: { name: err?.name } }, "bounded extractor failed");
         resolve({ kind: "failed" });
       });
-      c.once("close", (code) => {
+      c.once("close", (code, signal) => {
+        // A V8 allocation failure aborts the process without an answer.
+        if (opts.emptyAbortIsTooLarge && signal === "SIGABRT" && size === 0)
+          return resolve({ kind: "too_large" });
         if (code !== 0) return resolve({ kind: "failed" });
         try {
-          resolve({ kind: "answer", value: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
+          const buffer = Buffer.concat(chunks);
+          try {
+            const json = opts.sensitive
+              ? new TextDecoder("utf-8", { fatal: true }).decode(buffer)
+              : buffer.toString("utf8");
+            resolve({ kind: "answer", value: JSON.parse(json) });
+          } finally {
+            if (opts.sensitive) buffer.fill(0);
+          }
         } catch {
           resolve({ kind: "failed" });
         }
@@ -167,5 +191,116 @@ export async function runBoundedChild(
     clearInterval(poll);
     if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     await gone;
+    if (opts.sensitive) for (const chunk of chunks) chunk.fill(0);
   }
+}
+
+/** The `node_modules` folder holding a package directory (for a scoped package, two levels up). */
+function container(dir: string): string {
+  let at = dir;
+  while (basename(at) !== "node_modules") {
+    const up = dirname(at);
+    if (up === at) return dir;
+    at = up;
+  }
+  return at;
+}
+
+/** Node's lookup of `name` from `from`: the first `node_modules/<name>` up the tree, as a real path. */
+function findPackage(from: string, name: string): string | undefined {
+  let dir = from;
+  for (;;) {
+    const candidate = join(dir, "node_modules", name);
+    if (existsSync(join(candidate, "package.json"))) return realpathSync(candidate);
+    const up = dirname(dir);
+    if (up === dir) return undefined;
+    dir = up;
+  }
+}
+
+type ClosedPackage = "exceljs" | "pdfkit";
+const locations = new Map<ClosedPackage, { url: string; readable: string[] }>();
+/**
+ * Where an approved library is (resolved here: the child may read only its script and the folders of its dependency
+ * closure, so it cannot walk `node_modules` itself): its entry as a file URL and the `node_modules` folders that hold
+ * every package it requires (with pnpm, each package's own folder of links).
+ */
+export function boundedDependency(library: ClosedPackage): { url: string; readable: string[] } {
+  let location = locations.get(library);
+  if (!location) {
+    const entry = realpathSync(
+      library === "pdfkit"
+        ? fileURLToPath(import.meta.resolve("pdfkit"))
+        : createRequire(import.meta.url).resolve(library),
+    );
+    let root = dirname(entry);
+    while (!existsSync(join(root, "package.json"))) {
+      const parent = dirname(root);
+      if (root === parent) throw new Error("Missing bounded package metadata");
+      root = parent;
+    }
+    const seen = new Set([root]);
+    const queue = [root];
+    for (let dir = queue.shift(); dir !== undefined; dir = queue.shift()) {
+      const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as {
+        dependencies?: Record<string, string>;
+        optionalDependencies?: Record<string, string>;
+      };
+      for (const name of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies })) {
+        const found = findPackage(dir, name);
+        if (found && !seen.has(found)) {
+          seen.add(found);
+          queue.push(found);
+        }
+      }
+    }
+    location = { url: pathToFileURL(entry).href, readable: [...new Set([...seen].map(container))] };
+    locations.set(library, location);
+  }
+  return location;
+}
+
+type Bounds = { ms: number; heapMb: number; rssMb: number; addressSpaceMb: number; answerBytes: number };
+type Options<T> = {
+  script: URL;
+  args: string[];
+  input: Uint8Array;
+  answer: z.ZodType<T>;
+  caps?: Partial<Bounds>;
+  onSpawn?: ((pid: number) => void) | undefined;
+};
+type Outcome<T> = { ok: true; value: T } | { ok: false; code: "failed" | "timeout" | "too_large" | "busy" };
+
+/** Each parser owns a small FIFO. Transfer the slot directly to its next waiter, even on failure. */
+export function createBoundedReader(limits: Bounds & { concurrency: number; queue: number }) {
+  let running = 0;
+  const waiters: Array<() => void> = [];
+  async function read<T>(opts: Options<T>): Promise<Outcome<T>> {
+    if (running < limits.concurrency) running++;
+    else if (waiters.length >= limits.queue) return { ok: false, code: "busy" };
+    else await new Promise<void>((resolve) => waiters.push(resolve));
+    try {
+      const lib = boundedDependency("exceljs");
+      const caps = { ...limits, ...opts.caps };
+      const result = await runBoundedChild(opts.script, opts.input, {
+        ...caps,
+        answerMaxBytes: caps.answerBytes,
+        emptyAbortIsTooLarge: true,
+        args: [lib.url, ...opts.args],
+        allowRead: [fileURLToPath(new URL("./workbook-guard.mjs", import.meta.url)), ...lib.readable],
+        ...(opts.onSpawn ? { onSpawn: opts.onSpawn } : {}),
+      });
+      if (result.kind !== "answer") return { ok: false, code: result.kind };
+      const parsed = opts.answer.safeParse(result.value);
+      return parsed.success ? { ok: true, value: parsed.data } : { ok: false, code: "failed" };
+    } catch {
+      return { ok: false, code: "failed" };
+    } finally {
+      const next = waiters.shift();
+      if (next) next();
+      else running--;
+    }
+  }
+  read.inFlight = () => running;
+  return read;
 }

@@ -1,17 +1,55 @@
 // Type of `window.ocwDesktop` for web code that wants to feature-detect the desktop shell.
+import type { LocalSessionEditorResult } from "@ocw/contracts";
+import type {
+  FolderApplication,
+  FolderChoose,
+  FolderComparisonFileOutcome,
+  FolderComparisonOutcome,
+  FolderComparisonProof,
+  FolderComparisonRequest,
+  FolderComparisonTarget,
+  FolderCopyOutcome,
+  FolderDevice,
+  FolderExportOutcome,
+  FolderExportProof,
+  FolderExportSelection,
+  FolderInterruptOutcome,
+  FolderManage,
+  FolderOutcome,
+  FolderPreviewOutcome,
+  FolderRecoveryOutcome,
+  FolderRecoveryQuery,
+  FolderRecoveryRequest,
+  FolderSelection,
+} from "@ocw/contracts/folder-native";
 import type {
   AddProjectResult,
   ChatgptLoopbackPrepared,
   ChatgptLoopbackResult,
   DesktopStatus,
   OpenChatWindowResult,
+  OpenFileWindowArgs,
   OpenFileWindowResult,
   PublicProject,
+  SessionEditorInput,
 } from "./ipc";
 
 export interface OcwDesktopApi {
   readonly isDesktop: true;
   readonly platform: string;
+  /** Primary installed workspace only. A trusted matching button click is required for editorOpen. */
+  sessionEditor?(input: SessionEditorInput): Promise<LocalSessionEditorResult>;
+  applyFolderSelection?(input: FolderSelection): Promise<FolderApplication>;
+  stopFolderSelection?(input: FolderComparisonProof): Promise<FolderInterruptOutcome>;
+  listFolderRecovery?(input: FolderRecoveryQuery): Promise<FolderRecoveryOutcome>;
+  saveFolderRecovery?(input: FolderRecoveryRequest): Promise<FolderCopyOutcome>;
+  compareFolderResult?(input: FolderComparisonTarget): Promise<FolderComparisonOutcome>;
+  compareFolderFile?(input: FolderComparisonRequest): Promise<FolderComparisonFileOutcome>;
+  previewFolderExport?(input: FolderExportSelection): Promise<FolderPreviewOutcome>;
+  confirmFolderExport?(input: FolderExportProof): Promise<FolderExportOutcome>;
+  localFolderDevice?(): Promise<FolderDevice | null>;
+  chooseLocalFolder?(input: FolderChoose): Promise<FolderOutcome>;
+  manageLocalFolder?(input: FolderManage): Promise<FolderOutcome>;
   status(): Promise<DesktopStatus>;
   addProject(options?: { name?: string }): Promise<AddProjectResult>;
   listProjects(): Promise<PublicProject[]>;
@@ -31,9 +69,12 @@ export interface OcwDesktopApi {
    * Open (or focus) one file's own window (07.25, D-24, D-48): the route's root and root-relative ref, never a URL; the
    * main process checks them and builds the URL. Absent in desktop builds before 07.25.
    */
-  openFileWindow?(args: {
-    agentId: string;
-    root: "memory" | "sandbox" | "uploads" | "saved" | "attachment";
-    ref: string;
-  }): Promise<OpenFileWindowResult>;
+  openFileWindow?(args: OpenFileWindowArgs): Promise<OpenFileWindowResult>;
+}
+
+/** Only in the quick chat window, on its own sandboxed preload. */
+export interface OcwQuickApi {
+  openInApp(conversationId: string): Promise<void>;
+  hide(): Promise<void>;
+  setSize(size: "compact" | "expanded"): Promise<void>;
 }

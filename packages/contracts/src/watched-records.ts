@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { JsonPointer, resolveJsonPointer } from "./automations";
 import { Id, IsoDateTime } from "./common";
+import { CONNECTOR_ACCOUNTS_MAX, ConnectorAccountChoice } from "./connectors";
 
 /**
  * Watched records (Phase 07.6, AUTO-04, D-04, P-13). A board card linked to a record in an outside system (read through
@@ -126,7 +127,11 @@ export type WatchedRecordList = z.infer<typeof WatchedRecordList>;
 /** `POST /watched-records/preview` (R9): read the record once, no save, under the same share rule as a link. */
 export const PreviewWatchedRecordRequest = z.object({
   conversationId: Id,
+  /** An editor previews the existing binding without exposing its private handle on the board. */
+  watchedRecordId: Id.optional(),
   mcpServerId: Id,
+  /** Only a connection owned by the caller on this server can be selected. */
+  connectionId: Id.optional(),
   externalRef: ExternalRef,
   readTool: ToolName,
   idArg: IdArg,
@@ -155,6 +160,8 @@ export const CreateWatchedRecordRequest = z.object({
   /** A 07.1 board card (its thread root message). */
   cardMessageId: Id,
   mcpServerId: Id,
+  /** Only a connection owned by the caller on this server can be selected. */
+  connectionId: Id.optional(),
   externalRef: ExternalRef,
   readTool: ToolName,
   idArg: IdArg,
@@ -204,6 +211,26 @@ export const WatchOptionTool = z.object({
 });
 export type WatchOptionTool = z.infer<typeof WatchOptionTool>;
 
+export const WatchAccount = z.strictObject({
+  id: Id,
+  label: z.string().min(1).max(60),
+  isDefault: z.boolean(),
+  status: z.enum(["connected", "needs_reconnect"]),
+  shared: z.boolean(),
+});
+export type WatchAccount = z.infer<typeof WatchAccount>;
+
+/** An explicit choice is never replaced by a new default on refresh. */
+export function pickWatchAccount(
+  accounts: readonly WatchAccount[],
+  choice: ConnectorAccountChoice,
+  connectionId?: string,
+) {
+  if (connectionId !== undefined) return accounts.find((a) => a.id === connectionId);
+  if (choice === "ask" && accounts.length > 1) return undefined;
+  return accounts.find((a) => a.isDefault);
+}
+
 export const WatchOptionConnector = z.object({
   id: Id,
   name: z.string(),
@@ -212,6 +239,9 @@ export const WatchOptionConnector = z.object({
   connection: z.enum(["connected", "not_connected", "needs_reconnect"]).nullable(),
   /** The viewer shares this per-member connector on this board (always true for organization-secret ones). */
   shared: z.boolean(),
+  /** Only the viewer's own accounts, never copied to a card or a board event. */
+  accounts: z.array(WatchAccount).max(CONNECTOR_ACCOUNTS_MAX).optional(),
+  accountChoice: ConnectorAccountChoice.optional(),
   tools: z.array(WatchOptionTool).max(200),
 });
 export type WatchOptionConnector = z.infer<typeof WatchOptionConnector>;

@@ -101,14 +101,23 @@ describe("extractZip", () => {
   it("extracts regular files and strips the single top-level directory, keeping the executable bit", async () => {
     const s = scratch([
       { name: "chrome-headless-shell-linux64/" },
-      { name: "chrome-headless-shell-linux64/chrome-headless-shell", data: "#!/bin/sh\n", mode: 0o100755 },
+      { name: "chrome-headless-shell-linux64/chrome-headless-shell", data: "#!/bin/sh\n", mode: 0o100777 },
       { name: "chrome-headless-shell-linux64/locales/" },
-      { name: "chrome-headless-shell-linux64/locales/en-US.pak", data: "pak" },
+      { name: "chrome-headless-shell-linux64/locales/en-US.pak", data: "pak", mode: 0o100666 },
     ]);
     await expect(extractZip(s.archive, s.dest)).resolves.toEqual({ files: 2 });
     expect(readFileSync(join(s.dest, "chrome-headless-shell"), "utf8")).toBe("#!/bin/sh\n");
-    expect(statSync(join(s.dest, "chrome-headless-shell")).mode & 0o777).toBe(0o755);
-    expect(statSync(join(s.dest, "locales", "en-US.pak")).mode & 0o777).toBe(0o644);
+    // Compare exact modes under the caller's umask without changing the worker's process-wide mask.
+    for (const [file, mode] of [
+      ["chrome-headless-shell", 0o755],
+      ["locales/en-US.pak", 0o644],
+    ] as const) {
+      const reference = join(s.root, String(mode));
+      writeFileSync(reference, "", { flag: "wx", mode });
+      const actual = statSync(join(s.dest, file)).mode & 0o7777;
+      expect(actual).toBe(statSync(reference).mode & 0o7777);
+      expect(actual & 0o100).toBe(mode & 0o100);
+    }
     expect(readdirSync(s.dest).sort()).toEqual(["chrome-headless-shell", "locales"]);
   });
 

@@ -31,6 +31,7 @@ import {
   type ToolItem,
   type WorkGroup,
   workingLabel,
+  workspaceOutcome,
 } from "./timeline-model";
 
 /**
@@ -105,7 +106,7 @@ function stripToolName(name: string, summary: string): string {
   return summary.startsWith(`${name} `) ? summary.slice(name.length + 1) : summary;
 }
 
-/** D-04: one tool as a compact 32 px row (44 px below 1024, review WR-10); a click opens today's ToolCard details (input summary and output). */
+/** Compact rows show shared metadata only. Terminal output belongs to its authorized live stream. */
 export function CompactToolRow({ item, defaultOpen = false }: { item: ToolItem; defaultOpen?: boolean }) {
   const [open, setOpen] = useState(defaultOpen);
   return <CompactToolRowView item={item} open={open} onToggle={() => setOpen((v) => !v)} />;
@@ -120,8 +121,21 @@ export function CompactToolRowView({
   open: boolean;
   onToggle: () => void;
 }) {
+  const workspace = workspaceOutcome(item);
+  if (workspace)
+    return (
+      <div
+        data-testid="tool-card"
+        className="flex min-h-11 min-w-0 flex-wrap items-center gap-2 px-1.5 text-[13px] lg:min-h-8"
+      >
+        <Wrench aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="font-medium">{workspace.label}</span>
+        <span aria-live="polite" className="text-muted-foreground">
+          {workspace.status}
+        </span>
+      </div>
+    );
   const Icon = toolIcon(item.name);
-  const output = item.done?.output;
   const running = !item.done;
   const status: ReactNode = running ? (
     <Spinner className="size-3.5 shrink-0" />
@@ -154,13 +168,9 @@ export function CompactToolRowView({
           <p className="mb-1.5 whitespace-pre-wrap break-words font-mono text-[12px] text-muted-foreground">
             {item.summary}
           </p>
-          {output ? (
-            <pre className="scrollbar-thin max-h-72 overflow-auto rounded-md bg-background p-2.5 font-mono text-[12px] leading-relaxed dark:bg-black/30">
-              {output.length > 8000 ? `${output.slice(0, 8000)}\n…` : output}
-            </pre>
-          ) : (
-            <p className="text-muted-foreground text-xs">{item.done ? "No output" : "Running…"}</p>
-          )}
+          <p className="text-muted-foreground text-xs">
+            {running ? "Running…" : item.done?.ok ? "Done" : "Failed"}
+          </p>
         </div>
       ) : null}
     </div>
@@ -270,7 +280,15 @@ export function WorkGroupView({
  * D-04: what a running turn does now, at the end of its running segment: "Working for {timer}" (the only ticking
  * component), the latest thought and the latest tool as a compact row that shimmers while it runs.
  */
-export function LiveWorkBlock({ live, runtime }: { live: LiveWork; runtime?: WorkSession["runtime"] }) {
+export function LiveWorkBlock({
+  live,
+  runtime,
+  showLatest = true,
+}: {
+  live: LiveWork;
+  runtime?: WorkSession["runtime"];
+  showLatest?: boolean;
+}) {
   const now = useNow(true);
   return (
     <div data-testid="live-work" className="grid grid-cols-[minmax(0,1fr)] gap-1.5">
@@ -280,8 +298,8 @@ export function LiveWorkBlock({ live, runtime }: { live: LiveWork; runtime?: Wor
           {workingLabel(live.startedAt, now)}
         </span>
       </p>
-      {live.thought ? <ThoughtLine text={live.thought.text} live className="px-1.5" /> : null}
-      {live.tool ? <CompactToolRow item={live.tool} /> : null}
+      {showLatest && live.thought ? <ThoughtLine text={live.thought.text} live className="px-1.5" /> : null}
+      {showLatest && live.tool ? <CompactToolRow item={live.tool} /> : null}
     </div>
   );
 }

@@ -2,7 +2,16 @@
 
 import type { AiChatTools, AiModelOption, AiParticipant, SendAiMessageResponse } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { Archive, Bot, Eye, Lock, MessageCircleQuestion, Share2, SlidersHorizontal } from "lucide-react";
+import {
+  Archive,
+  Bot,
+  Download,
+  Eye,
+  Lock,
+  MessageCircleQuestion,
+  Share2,
+  SlidersHorizontal,
+} from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useMemo, useRef, useState } from "react";
@@ -10,6 +19,7 @@ import { toast } from "sonner";
 import { canStopTurn } from "@/components/agent/model";
 import { DropZone } from "@/components/chat/attachments/drop-zone";
 import { attachmentLimitsHint, type MentionCandidate } from "@/components/chat/composer";
+import { ExportDialog } from "@/components/chat/export-dialog";
 import { type Typer, TypingIndicator } from "@/components/chat/typing";
 import { dirKey, useOrgDirectory } from "@/components/chat/use-chat-directory";
 import { EmptyState } from "@/components/common/empty-state";
@@ -35,6 +45,7 @@ import {
 import { errorMessage, isApiError } from "@/lib/api";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
 import { useMe } from "@/lib/queries";
+import { requireSafeChatIntent } from "@/lib/secret-preflight";
 import { AddAgentDialog } from "./add-agent-dialog";
 import { AiChatHeader, AiChatMenuItem, AiChatPlainHeader } from "./ai-chat-header";
 import { AiComposer, type AiComposerApi, type AiSendFiles } from "./ai-composer";
@@ -113,6 +124,7 @@ function NewChat() {
   }, []);
 
   async function onSend(body: string, m: AiModelOption, tools: AiChatTools, files: AiSendFiles) {
+    requireSafeChatIntent(body);
     let res: SendAiMessageResponse | null;
     let chatId: string;
     try {
@@ -168,6 +180,7 @@ function ExistingChat({ chatId }: { chatId: string }) {
   const live = useAiChatSummary(chatId);
   // Settings saved in the chat settings sheet after the snapshot (05-11).
   const liveSettings = useAiChatSettingsLive(chatId);
+  const [exportOpen, setExportOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [addAgentOpen, setAddAgentOpen] = useState(false);
@@ -210,6 +223,7 @@ function ExistingChat({ chatId }: { chatId: string }) {
     askAi?: boolean,
   ) {
     try {
+      requireSafeChatIntent(body);
       const res = await sendAiMessage(
         chatId,
         {
@@ -295,8 +309,9 @@ function ExistingChat({ chatId }: { chatId: string }) {
   // Owner-only actions follow the server's decisions for this viewer (P-04): a grantee sees none of them.
   const canManage = detail?.viewerCan.includes("ai_chat.manage") ?? false;
   const canShare = detail?.viewerCan.includes("ai_chat.share") ?? false;
-  // A view grant reads only (P-04): no composer, no files, no regenerate. Until the detail loads, Phase 5 behaviour.
-  const canUse = detail ? detail.viewerCan.includes("ai_chat.use") : true;
+  // Replayed messages can precede the viewer's snapshot. Mounting a solo composer
+  // now would discard a draft when the shared composer takes its place.
+  const canUse = detail?.viewerCan.includes("ai_chat.use") ?? false;
   const people = { viewerId, shared: detail?.shared === true, multiplayer, nameOf };
   // Stop belongs to the running request's author and to whoever manages the chat (06-06; the API enforces it too).
   const canStop = canManage || (!!viewerId && chat.queue?.running?.requesterUserId === viewerId);
@@ -322,39 +337,44 @@ function ExistingChat({ chatId }: { chatId: string }) {
               />
             }
             extraMenuItems={
-              canManage || canShare ? (
-                <>
-                  {/* Agents join from here too while the chat is still private (06-12, AGENT-02). */}
-                  {canManage && !detail.archived ? (
-                    <AiChatMenuItem
-                      icon={<Bot />}
-                      testId="ai-chat-menu-add-agent"
-                      onSelect={() => setAddAgentOpen(true)}
-                    >
-                      Add an agent
-                    </AiChatMenuItem>
-                  ) : null}
-                  {canManage ? (
-                    <AiChatMenuItem
-                      icon={<SlidersHorizontal />}
-                      testId="ai-chat-menu-settings"
-                      onSelect={() => setSettingsOpen(true)}
-                    >
-                      Chat settings
-                    </AiChatMenuItem>
-                  ) : null}
-                  {/* People and a read-only snapshot link (05-13, 06-03), owner with ai_chat.share. */}
-                  {canShare ? (
-                    <AiChatMenuItem
-                      icon={<Share2 />}
-                      testId="ai-chat-menu-share"
-                      onSelect={() => setShareOpen(true)}
-                    >
-                      Share
-                    </AiChatMenuItem>
-                  ) : null}
-                </>
-              ) : null
+              <>
+                <AiChatMenuItem
+                  icon={<Download />}
+                  testId="ai-chat-menu-export"
+                  onSelect={() => requestAnimationFrame(() => setExportOpen(true))}
+                >
+                  Export conversation
+                </AiChatMenuItem>
+                {/* Agents join from here too while the chat is still private (06-12, AGENT-02). */}
+                {canManage && !detail.archived ? (
+                  <AiChatMenuItem
+                    icon={<Bot />}
+                    testId="ai-chat-menu-add-agent"
+                    onSelect={() => setAddAgentOpen(true)}
+                  >
+                    Add an agent
+                  </AiChatMenuItem>
+                ) : null}
+                {canManage ? (
+                  <AiChatMenuItem
+                    icon={<SlidersHorizontal />}
+                    testId="ai-chat-menu-settings"
+                    onSelect={() => setSettingsOpen(true)}
+                  >
+                    Chat settings
+                  </AiChatMenuItem>
+                ) : null}
+                {/* People and a read-only snapshot link (05-13, 06-03), owner with ai_chat.share. */}
+                {canShare ? (
+                  <AiChatMenuItem
+                    icon={<Share2 />}
+                    testId="ai-chat-menu-share"
+                    onSelect={() => setShareOpen(true)}
+                  >
+                    Share
+                  </AiChatMenuItem>
+                ) : null}
+              </>
             }
           />
         ) : (
@@ -362,6 +382,9 @@ function ExistingChat({ chatId }: { chatId: string }) {
         )
       }
     >
+      {detail ? (
+        <ExportDialog conversationId={chatId} open={exportOpen} onOpenChange={setExportOpen} />
+      ) : null}
       {detail && canManage ? (
         <ChatSettingsSheet chat={detail} open={settingsOpen} onOpenChange={setSettingsOpen} />
       ) : null}
@@ -419,15 +442,23 @@ function ExistingChat({ chatId }: { chatId: string }) {
             onStop={onStop}
           />
         ) : null}
-        {detail?.archived ? (
+        {!detail ? (
+          chat.error ? (
+            <Button variant="outline" onClick={chat.refetch}>
+              Retry loading chat
+            </Button>
+          ) : (
+            <Skeleton className="mx-4 mb-4 h-16 shrink-0" />
+          )
+        ) : detail.archived ? (
           <ArchivedNotice chatId={chatId} canUnarchive={canManage} />
         ) : !canUse ? (
           <ViewOnlyNotice owner={detail?.owner?.displayName ?? "the owner"} />
         ) : (
           <ChatComposer
             chatKey={chatId}
-            chat={detail ?? null}
-            initialTools={detail?.settings.tools}
+            chat={detail}
+            initialTools={detail.settings.tools}
             models={models.data?.models}
             preferred={preferred}
             modelsLoading={models.isPending}

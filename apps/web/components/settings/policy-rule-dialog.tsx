@@ -1,9 +1,16 @@
 "use client";
 
 import type { ToolApprovalMode, ToolApprovalPolicyPage, ToolApproverKind } from "@ocw/contracts";
-import { TOOL_APPROVAL_LIMITS } from "@ocw/contracts";
+import {
+  APPROVAL_SCOPE_LABELS,
+  DELEGATE_TOOL,
+  type OrgRole,
+  QuorumPolicy,
+  ReusableScope,
+  TOOL_APPROVAL_LIMITS,
+} from "@ocw/contracts";
 import { CircleDashed, Hand, Info, RefreshCw, Search, Trash2, TriangleAlert, X } from "lucide-react";
-import { type ReactNode, type RefObject, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 import { UserAvatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -38,6 +45,7 @@ import {
 } from "@/lib/approval-policy-queries";
 import { useMembers } from "@/lib/queries";
 import { cn } from "@/lib/utils";
+import { QuorumFields } from "./quorum-fields";
 
 /** 44 px controls below 1024 (UI-SPEC: every control in this phase). */
 const TOUCH = "max-lg:h-11";
@@ -76,6 +84,7 @@ export interface PolicyRuleTarget {
 }
 
 export interface Person {
+  role?: OrgRole;
   userId: string;
   displayName: string;
   avatarUrl: string | null;
@@ -90,8 +99,10 @@ export function initialDraft(row: RowMode, unitScope: boolean): PolicyDraft {
     !unitScope && carrier.approverKind === "unit_leads" ? "admins" : carrier.approverKind;
   return normalizeDraft({
     mode: carrier.mode,
+    ...(row.own?.quorum ? { quorum: row.own.quorum } : {}),
     approverKind: kind,
     approverUserIds: [...carrier.approverUserIds],
+    ...(carrier.reusableScopes?.length ? { reusableScopes: [...carrier.reusableScopes] } : {}),
   });
 }
 
@@ -100,10 +111,25 @@ const sameDraft = (a: PolicyDraft, b: PolicyDraft) => {
   const y = normalizeDraft(b);
   return (
     x.mode === y.mode &&
+    JSON.stringify(x.quorum) === JSON.stringify(y.quorum) &&
     x.approverKind === y.approverKind &&
+    [...(x.reusableScopes ?? [])].sort().join() === [...(y.reusableScopes ?? [])].sort().join() &&
     [...x.approverUserIds].sort().join() === [...y.approverUserIds].sort().join()
   );
 };
+
+/** Only an explicit review can replace the version used by Save or Remove.
+ * A stale draft can be restored for editing without changing the server. */
+export function reviewPolicyVersion(row: RowMode, unitScope: boolean, edits?: PolicyDraft) {
+  const base = initialDraft(row, unitScope);
+  return {
+    existing: row.own,
+    base,
+    previous: edits && !sameDraft(edits, base) ? edits : null,
+  };
+}
+
+type ReloadPolicy = () => Promise<{ data: ToolApprovalPolicyPage | undefined; isError: boolean }>;
 
 /**
  * Settings › Approval policies rule dialog (`PolicyRuleDialog`, UI-SPEC Surface 4): When to ask, Who approves, the
@@ -126,13 +152,13 @@ export function PolicyRuleDialog({
   onDone: (message: string) => void;
   finalFocus: RefObject<HTMLElement | null>;
   /** Refetches the page (the conflict notice's Reload). */
-  onReload: () => Promise<unknown>;
+  onReload: ReloadPolicy;
 }) {
   return (
     <Dialog open={target !== null} onOpenChange={(o) => !o && onClose()}>
       {target ? (
         <PolicyRuleForm
-          key={target.pattern}
+          key={`${page.scope.unitId ?? "organization"}:${target.pattern}`}
           target={target}
           page={page}
           onClose={onClose}
@@ -158,12 +184,14 @@ function PolicyRuleForm({
   onClose: () => void;
   onDone: (message: string) => void;
   finalFocus: RefObject<HTMLElement | null>;
-  onReload: () => Promise<unknown>;
+  onReload: ReloadPolicy;
 }) {
   const unitName = page.scope.unitId ? page.scope.label : null;
   const row = effectiveRowMode(page, target.pattern);
-  const [base, setBase] = useState<PolicyDraft>(() => initialDraft(row, unitName !== null));
+  const [review, setReview] = useState(() => reviewPolicyVersion(row, unitName !== null));
+  const { base, existing, previous } = review;
   const [draft, setDraft] = useState<PolicyDraft>(base);
+  const [draftVersion, setDraftVersion] = useState(0);
   const [error, setError] = useState<{ conflict: boolean; message: string } | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [reloading, setReloading] = useState(false);
@@ -171,15 +199,27 @@ function PolicyRuleForm({
   const remove = useRemoveApprovalPolicy();
   const members = useMembers();
   const firstRadio = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    if (draftVersion > 0) firstRadio.current?.focus();
+  }, [draftVersion]);
   const people: Person[] = useMemo(
     () =>
       (members.data?.members ?? [])
         .filter((m) => m.status === "active")
-        .map((m) => ({ userId: m.userId, displayName: m.displayName, avatarUrl: m.avatarUrl }))
+        .map((m) => ({ userId: m.userId, displayName: m.displayName, avatarUrl: m.avatarUrl, role: m.role }))
         .sort((a, b) => a.displayName.localeCompare(b.displayName)),
     [members.data],
   );
 
+  const descriptor = page.amountDescriptors?.find((d) =>
+    page.catalog.some(
+      (g) => g.source.id === d.serverId && `${g.source.safeName}__${d.operation}` === target.pattern,
+    ),
+  );
+  const invalidQuorum =
+    !!draft.quorum &&
+    (!QuorumPolicy.safeParse(draft.quorum).success ||
+      (!!draft.quorum.amount && draft.quorum.amount.descriptorId !== descriptor?.id));
   const changed = !sameDraft(draft, base);
   const needsPeople =
     draft.mode !== "never" && draft.approverKind === "users" && draft.approverUserIds.length === 0;
@@ -200,14 +240,14 @@ function PolicyRuleForm({
   function submit() {
     setError(null);
     save.mutate(
-      { scopeUnitId: page.scope.unitId, toolPattern: target.pattern, existing: row.own, draft },
+      { scopeUnitId: page.scope.unitId, toolPattern: target.pattern, existing, draft },
       { onSuccess: () => onDone("Rule saved"), onError: onFailure },
     );
   }
 
   function removeRule() {
-    if (!row.own) return;
-    remove.mutate(row.own, {
+    if (!existing) return;
+    remove.mutate(existing, {
       onSuccess: () => {
         setConfirmRemove(false);
         onDone("Rule removed");
@@ -222,12 +262,22 @@ function PolicyRuleForm({
   async function reload() {
     setReloading(true);
     try {
-      const next = (await onReload()) as { data?: ToolApprovalPolicyPage } | undefined;
-      const fresh = next?.data ?? page;
-      const d = initialDraft(effectiveRowMode(fresh, target.pattern), unitName !== null);
-      setBase(d);
-      setDraft(d);
+      const next = await onReload();
+      if (next.isError || !next.data || next.data.scope.unitId !== page.scope.unitId) {
+        setError({ conflict: true, message: "Could not load the current rule. Your edits are still here." });
+        return;
+      }
+      const current = reviewPolicyVersion(
+        effectiveRowMode(next.data, target.pattern),
+        unitName !== null,
+        draft,
+      );
+      setReview(current);
+      setDraft(current.base);
+      setDraftVersion((v) => v + 1);
       setError(null);
+    } catch {
+      setError({ conflict: true, message: "Could not load the current rule. Your edits are still here." });
     } finally {
       setReloading(false);
     }
@@ -246,12 +296,31 @@ function PolicyRuleForm({
           {target.sourceName} · {unitName ? `Applies in ${unitName} and its teams` : "Applies to everyone"}
         </DialogDescription>
       </DialogHeader>
-      <DialogBody className="grid flex-1 content-start gap-5">
+      <DialogBody className="grid flex-1 content-start gap-5" inert={reloading}>
+        {previous && !changed ? (
+          <div className="grid gap-2 text-sm">
+            <p role="status">
+              You’re viewing the current rule. You can restore your edits to review them before saving.
+            </p>
+            <Button
+              variant="outline"
+              className={cn("justify-self-start", TOUCH)}
+              onClick={() => {
+                setDraft(previous);
+                setReview({ ...review, previous: null });
+                setDraftVersion((v) => v + 1);
+              }}
+            >
+              Restore my edits
+            </Button>
+          </div>
+        ) : null}
         <PolicyRuleFields
+          delegated={target.pattern === DELEGATE_TOOL}
           draft={draft}
           onChange={(d) => {
             setDraft(d);
-            setError(null);
+            setError((e) => (e?.conflict ? e : null));
           }}
           unitName={unitName}
           inheritedMode={row.inheritedMode}
@@ -260,6 +329,25 @@ function PolicyRuleForm({
           peopleLoading={members.isPending}
           firstRadio={firstRadio}
         />
+        {row.inheritedScopeLabel && row.policy?.quorum ? (
+          <p className="text-muted-foreground text-xs">
+            Multiple reviewers required by {row.inheritedScopeLabel}. This requirement remains in effect.
+          </p>
+        ) : null}
+        {draft.mode === "always" ? (
+          <QuorumFields
+            key={draftVersion}
+            value={draft.quorum}
+            people={people}
+            unitId={page.scope.unitId}
+            descriptor={descriptor}
+            onChange={(quorum) => {
+              const next = { ...draft };
+              delete next.quorum;
+              setDraft(quorum ? { ...next, quorum, reusableScopes: [] } : next);
+            }}
+          />
+        ) : null}
         {error ? (
           <div
             role="alert"
@@ -278,15 +366,16 @@ function PolicyRuleForm({
                 data-testid="policy-reload"
               >
                 {reloading ? <Spinner className="size-3.5" /> : <RefreshCw />}
-                Reload
+                Review updated policy
               </Button>
             ) : null}
           </div>
         ) : null}
       </DialogBody>
       <DialogFooter>
-        {row.own ? (
+        {existing ? (
           <Button
+            disabled={!!error?.conflict || reloading || save.isPending}
             variant="ghost"
             onClick={() => setConfirmRemove(true)}
             className={cn("text-red-700 hover:text-red-800 sm:mr-auto dark:text-red-300", TOUCH)}
@@ -300,7 +389,15 @@ function PolicyRuleForm({
         </Button>
         <Button
           onClick={submit}
-          disabled={!changed || needsPeople || save.isPending}
+          disabled={
+            !changed ||
+            needsPeople ||
+            invalidQuorum ||
+            isWeaker(draft.mode, row.inheritedMode) ||
+            reloading ||
+            save.isPending ||
+            !!error?.conflict
+          }
           className={TOUCH}
           data-testid="policy-save"
         >
@@ -373,6 +470,7 @@ function RemoveRuleDialog({
  * {unit}" only on a unit scope; Specific people with search, chips and the "{n} of 20" counter).
  */
 export function PolicyRuleFields({
+  delegated = false,
   draft,
   onChange,
   unitName,
@@ -382,6 +480,7 @@ export function PolicyRuleFields({
   peopleLoading,
   firstRadio,
 }: {
+  delegated?: boolean;
   draft: PolicyDraft;
   onChange: (d: PolicyDraft) => void;
   /** null on the organization scope. */
@@ -413,9 +512,21 @@ export function PolicyRuleFields({
 
   return (
     <>
+      {delegated && (
+        <p className="text-muted-foreground text-sm">
+          The requester must approve each change. This rule can require additional reviewers. To grant a bot
+          permission to propose, create or configure a bot, review the individual permissions in{" "}
+          <a className="underline" href="/settings/bot-policy#delegated-bots">
+            Delegated bots
+          </a>
+          .
+        </p>
+      )}
       <fieldset className="grid gap-2">
-        <legend className="mb-2 font-semibold text-sm">When to ask</legend>
-        {MODES.map((m) => {
+        <legend className="mb-2 font-semibold text-sm">
+          {delegated ? "When to ask for additional review" : "When to ask"}
+        </legend>
+        {MODES.filter((m) => !delegated || m.value !== "when_tainted").map((m) => {
           const disabled = isWeaker(m.value, inheritedMode);
           const reasonId = `${uid}-mode-${m.value}-reason`;
           return (
@@ -437,7 +548,7 @@ export function PolicyRuleFields({
                     onChange(
                       m.value === "never"
                         ? { mode: "never", approverKind: "requester", approverUserIds: [] }
-                        : { ...draft, mode: m.value },
+                        : normalizeDraft({ ...draft, mode: m.value }),
                     )
                   }
                   className="mt-0.5 size-4 shrink-0 accent-primary"
@@ -449,7 +560,13 @@ export function PolicyRuleFields({
                   {MODE_LABEL[m.value]}
                 </span>
               }
-              hint={m.hint}
+              hint={
+                delegated
+                  ? m.value === "never"
+                    ? "This rule adds no reviewers. Other required approvals still apply."
+                    : "Require review on each proposal."
+                  : m.hint
+              }
               reason={disabled ? { id: reasonId, text: reason } : null}
             />
           );
@@ -480,7 +597,7 @@ export function PolicyRuleFields({
                 name={`${uid}-approvers`}
                 value={a.value}
                 checked={!never && draft.approverKind === a.value}
-                onChange={() => onChange({ ...draft, approverKind: a.value })}
+                onChange={() => onChange(normalizeDraft({ ...draft, approverKind: a.value }))}
                 className="mt-0.5 size-4 shrink-0 accent-primary"
               />
             }
@@ -500,6 +617,45 @@ export function PolicyRuleFields({
         ))}
       </fieldset>
 
+      {!draft.quorum && !delegated && draft.mode === "always" && draft.approverKind === "requester" ? (
+        <fieldset className="grid gap-2">
+          <legend className="mb-1 text-sm font-semibold">Allow longer approvals</legend>
+          <p className="text-xs leading-5 text-muted-foreground">
+            Once is always the default. Each checked option lets the requester approve exact repeats on the
+            same account. More restrictive rules and sensitive actions still require review.
+          </p>
+          <div className="divide-y rounded-lg border px-3">
+            {ReusableScope.options.map((scope) => {
+              const choices = draft.reusableScopes ?? [];
+              const checked = choices.includes(scope);
+              return (
+                <label key={scope} className="flex min-h-11 cursor-pointer items-center gap-3 py-2 text-sm">
+                  <input
+                    type="checkbox"
+                    className="size-4 shrink-0 accent-primary"
+                    data-testid={`policy-duration-${scope}`}
+                    checked={checked}
+                    onChange={() =>
+                      onChange({
+                        ...draft,
+                        reusableScopes: checked ? choices.filter((v) => v !== scope) : [...choices, scope],
+                      })
+                    }
+                  />
+                  <span>
+                    {APPROVAL_SCOPE_LABELS[scope]}
+                    {scope === "task" ? (
+                      <span className="block text-xs text-muted-foreground">
+                        Also permits choosing this tool on a scheduled task.
+                      </span>
+                    ) : null}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
+      ) : null}
       {!never && draft.approverKind !== "requester" ? (
         <p className="flex items-start gap-1.5 text-muted-foreground text-xs" data-testid="policy-four-eyes">
           <Info className="mt-px size-3.5 shrink-0" aria-hidden />

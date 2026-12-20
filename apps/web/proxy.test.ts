@@ -44,6 +44,10 @@ describe("frameSrcPolicy", () => {
       "javascript:alert(1)",
       "data:text/html,x",
       "ftp://files.example.com",
+      "https://*.example",
+      "https://bad.example,other",
+      "https://bad.example;",
+      "https://user@api.example",
       "/api",
     ]) {
       expect(frameSrcPolicy({ apiUrl: "https://api.example.com", previewOrigin: bad }), bad).toBe(
@@ -66,17 +70,56 @@ describe("frameSrcPolicy", () => {
 });
 
 describe("proxy", () => {
-  it("passes the request through with exactly the frame-src header, read from the environment on every request", () => {
+  it("allows a private export form at the configured API path even after client navigation", () => {
+    vi.stubEnv("OCW_S3_PUBLIC_URL", "https://storage.example.com");
+    vi.stubEnv("OCW_FILE_PREVIEW_ORIGIN", "https://preview.example.com");
+    for (const api of ["https://api.example.com", "http://127.0.0.1:6990", "http://localhost:4000"]) {
+      vi.stubEnv("OCW_PUBLIC_API_URL", api + "/");
+      for (const page of ["/settings/profile", "/chat"]) {
+        expect(
+          policyOf(page)
+            ?.split("; ")
+            .filter((s) => s.startsWith("form-action")),
+        ).toEqual(["form-action 'self' " + api + "/api/v1/me/exports/"]);
+      }
+    }
+  });
+
+  it("keeps forms same-origin when the API cannot receive a private download", () => {
+    for (const api of [
+      "",
+      "not a url",
+      "http://remote.example",
+      "https://x@api.example",
+      "https://api.example/sub",
+      "https://api.example?query",
+      "https://api.example#fragment",
+      "https://*.example",
+      "https://api.example,other",
+      "https://api.example;",
+    ]) {
+      vi.stubEnv("OCW_PUBLIC_API_URL", api);
+      expect(
+        policyOf("/settings/profile")
+          ?.split("; ")
+          .filter((s) => s.startsWith("form-action")),
+      ).toEqual(["form-action 'self'"]);
+    }
+  });
+
+  it("passes the request through with the exact frame-src directive, read from the environment on every request", () => {
     vi.stubEnv("OCW_PUBLIC_API_URL", "https://api.one.example/");
     vi.stubEnv("OCW_FILE_PREVIEW_ORIGIN", "");
     const first = proxy(new NextRequest(`http://localhost:3000/agent/${BOT}/files`));
     expect(first.headers.get("x-middleware-next")).toBe("1");
     expect(first.headers.get("location")).toBeNull();
-    expect(first.headers.get("content-security-policy")).toBe("frame-src 'self' https://api.one.example");
+    expect(first.headers.get("content-security-policy")?.split("; ").at(-1)).toBe(
+      "frame-src 'self' https://api.one.example",
+    );
 
     vi.stubEnv("OCW_PUBLIC_API_URL", "https://api.two.example");
     vi.stubEnv("OCW_FILE_PREVIEW_ORIGIN", "https://preview.two.example");
-    expect(policyOf(`/agent/${BOT}/files`)).toBe(
+    expect(policyOf(`/agent/${BOT}/files`)?.split("; ").at(-1)).toBe(
       "frame-src 'self' https://api.two.example https://preview.two.example",
     );
   });
@@ -84,14 +127,14 @@ describe("proxy", () => {
   it("defaults the API to http://localhost:4000 like the root layout", () => {
     vi.stubEnv("OCW_PUBLIC_API_URL", undefined);
     vi.stubEnv("OCW_FILE_PREVIEW_ORIGIN", undefined);
-    expect(policyOf("/")).toBe("frame-src 'self' http://localhost:4000");
+    expect(policyOf("/")?.split("; ").at(-1)).toBe("frame-src 'self' http://localhost:4000");
   });
 
-  it("sets no Content-Security-Policy-Report-Only and nothing but the one directive", () => {
+  it("enforces the member policy with existing file framing and no report-only fallback", () => {
     vi.stubEnv("OCW_PUBLIC_API_URL", "https://api.example.com");
     const res = proxy(new NextRequest("http://localhost:3000/chat"));
     expect(res.headers.get("content-security-policy-report-only")).toBeNull();
-    expect(res.headers.get("content-security-policy")).not.toContain(";");
+    expect(res.headers.get("content-security-policy")).toContain("frame-src 'self' https://api.example.com");
   });
 });
 
@@ -127,4 +170,29 @@ describe("config.matcher", () => {
       expect(matches(url), url).toBe(true);
     }
   });
+});
+
+it("overwrites spoofed rendering headers and issues a fresh enforcing nonce for every document", () => {
+  vi.stubEnv("NODE_ENV", "production");
+  vi.stubEnv("OCW_PUBLIC_API_URL", "https://api.example.test");
+  vi.stubEnv("OCW_PUBLIC_WEB_URL", "https://web.example.test");
+  vi.stubEnv("OCW_APP_VIEWER_ORIGIN", "https://render.test");
+  vi.stubEnv("OCW_S3_PUBLIC_URL", "https://storage.test");
+  const headers = { "x-nonce": "spoofed", "content-security-policy": "script-src *" };
+  const policies = new Set<string>();
+  for (const page of ["/chat", "/mini-apps", "/agent/a/files/sandbox/report.pdf"]) {
+    const response = proxy(new NextRequest("https://web.example.test" + page, { headers }));
+    const policy = response.headers.get("content-security-policy") ?? "";
+    const nonce = response.headers.get("x-middleware-request-x-nonce");
+    expect(nonce).toMatch(/^[a-zA-Z0-9+/]{22,}={0,2}$/);
+    expect(policy).toBe(response.headers.get("x-middleware-request-content-security-policy"));
+    expect(policy).toContain(`'nonce-${nonce}'`);
+    expect(policy).toContain("frame-src 'self' https://api.example.test https://render.test");
+    expect(policy).toContain("wss://api.example.test");
+    expect(policy).toContain("https://storage.test");
+    expect(policy).toContain("'wasm-unsafe-eval'");
+    expect(policy).not.toMatch(/'unsafe-eval'|spoofed|script-src \*/);
+    policies.add(policy);
+  }
+  expect(policies.size).toBe(3);
 });

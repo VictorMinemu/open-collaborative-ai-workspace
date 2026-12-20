@@ -1,8 +1,11 @@
 import type { MemberConnectorList, MeResponse } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type * as ReactModule from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { connectorKeys } from "@/lib/connector-queries";
+import type * as ButtonModule from "@/components/ui/button";
+import type * as ApiModule from "@/lib/api";
+import { connectorKeys, selectedShareAccount } from "@/lib/connector-queries";
 import { queryKeys } from "@/lib/queries";
 import { ConnectionsSettings, connectionsArrivalTargets } from "./connections-settings";
 
@@ -12,6 +15,17 @@ import { ConnectionsSettings, connectionsArrivalTargets } from "./connections-se
  * buttons are recorded by test id, and `useState` setters are recorded with a state seedable for one render (a static
  * render never re-renders) so a test sees what the person sees after a press.
  */
+
+it("resolves only the requested member account on this connector for a board share", () => {
+  const accounts = [
+    { id: "one", label: "Operations" },
+    { id: "two", label: "Sales" },
+  ];
+  expect(selectedShareAccount("server", "two", { server: { id: "server" }, accounts })).toEqual(accounts[1]);
+  expect(selectedShareAccount("server", "gone", { server: { id: "server" }, accounts })).toBeUndefined();
+  expect(selectedShareAccount("other", "two", { server: { id: "server" }, accounts })).toBeUndefined();
+  expect(selectedShareAccount("server", "", { server: { id: "server" }, accounts })).toBeUndefined();
+});
 
 type Recorded = Record<string, unknown>;
 
@@ -26,7 +40,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock("react", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("react")>();
+  const actual = await importOriginal<typeof ReactModule>();
   const useState = ((init: unknown) => {
     const seeded = h.seeds.has(init);
     const start = seeded ? h.seeds.get(init) : init;
@@ -48,13 +62,13 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(h.search),
 }));
 vi.mock("@/lib/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api")>();
+  const actual = await importOriginal<typeof ApiModule>();
   return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
 });
 vi.mock("@/lib/permissions", () => ({ useCan: () => false }));
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
 vi.mock("@/components/ui/button", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/components/ui/button")>();
+  const actual = await importOriginal<typeof ButtonModule>();
   const { createElement } = await import("react");
   return {
     ...actual,
@@ -83,19 +97,21 @@ vi.mock("./my-proposals", async () => {
 
 const SERVER = "7a1e2b3c-4d5e-4f60-8a71-0000000000e1";
 
-function client(canConnect: boolean): QueryClient {
+function client(canConnect: boolean, connectors: MemberConnectorList["connectors"] = []): QueryClient {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   qc.setQueryData(queryKeys.me, { user: { id: SERVER } } as unknown as MeResponse);
   qc.setQueryData(connectorKeys.list, {
-    connectors: [],
+    connectors,
     oauth: { oauthAvailable: true },
     canConnect,
   } as unknown as MemberConnectorList);
   return qc;
 }
 
-function render(opts: { canConnect?: boolean; loaded?: boolean } = {}): string {
-  const qc = opts.loaded === false ? new QueryClient() : client(opts.canConnect ?? true);
+function render(
+  opts: { canConnect?: boolean; loaded?: boolean; connectors?: MemberConnectorList["connectors"] } = {},
+): string {
+  const qc = opts.loaded === false ? new QueryClient() : client(opts.canConnect ?? true, opts.connectors);
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <ConnectionsSettings />
@@ -128,6 +144,34 @@ beforeEach(() => {
   h.seeds.clear();
   h.dialog = null;
   h.mine = null;
+});
+
+it("keeps inaccessible accounts visible for removal without offering a connection", () => {
+  const html = render({
+    connectors: [
+      {
+        name: "Billing",
+        safeName: "billing",
+        serverId: SERVER,
+        status: "connected",
+        authMode: "per_member_secret",
+        connectedAt: "2026-08-21T15:00:00.000Z",
+        lastUsedAt: null,
+        scopes: [],
+        oauthStatus: null,
+        secretHeaderName: "Authorization",
+        secretHeaderPrefix: "Bearer ",
+        accountLabel: null,
+        reconnectReason: null,
+        accountCount: 2,
+        usable: false,
+      },
+    ],
+  });
+  expect(html).toContain('data-status="not_available"');
+  expect(html).toContain("Your 2 accounts are kept.");
+  expect(html).toContain("/connectors/" + SERVER);
+  expect(html).not.toContain("connector-connect-" + SERVER);
 });
 
 describe("ConnectionsSettings: Missing a service? (UI-SPEC § 7.1)", () => {

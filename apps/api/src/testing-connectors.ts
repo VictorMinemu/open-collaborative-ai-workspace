@@ -414,7 +414,7 @@ export async function bundleOf(
 ): Promise<Json | null> {
   const row = (
     await s.su.query(
-      "select secret_id from app.connector_connections where organization_id = $1 and user_id = $2 and server_id = $3",
+      "select id, aad_form,secret_id from app.connector_connections where organization_id = $1 and user_id = $2 and server_id = $3 and is_default",
       [orgId, userId, serverId],
     )
   ).rows[0] as Json | undefined;
@@ -422,17 +422,21 @@ export async function bundleOf(
   const { core } = s.stack.built;
   return core.db.withTenant({ organizationId: orgId }, async (tx) =>
     JSON.parse(
-      await core.secrets.revealSealed(tx, row.secret_id, `${orgId}:${userId}:connector:${serverId}`),
+      await core.secrets.revealSealed(
+        tx,
+        row.secret_id,
+        `${orgId}:${userId}:connector:${serverId}${row.aad_form === 1 ? "" : ":" + row.id}`,
+      ),
     ),
   );
 }
 
 export const connectionRow = async (s: ConnectorsStack, userId: string, serverId: string) =>
   (
-    await s.su.query("select * from app.connector_connections where user_id = $1 and server_id = $2", [
-      userId,
-      serverId,
-    ])
+    await s.su.query(
+      "select * from app.connector_connections where user_id = $1 and server_id = $2 and is_default",
+      [userId, serverId],
+    )
   ).rows[0] as Json | undefined;
 
 export const auditRows = async (s: ConnectorsStack, orgId: string, actions: string[]) =>

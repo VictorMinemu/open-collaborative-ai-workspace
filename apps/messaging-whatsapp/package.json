@@ -1,0 +1,29 @@
+{
+  "name": "@ocw/messaging-whatsapp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Single-account WhatsApp Web worker controlled over private stdio",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=24.22.1 <25"
+  },
+  "scripts": {
+    "build": "esbuild src/main.ts --bundle --external:@whiskeysockets/baileys --platform=node --format=esm --target=node24 --legal-comments=none --banner:js=\"import { createRequire as __ocwWorkerRequire } from 'node:module'; const require = __ocwWorkerRequire(import.meta.url);\" --outfile=dist/worker.mjs && node --check dist/worker.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run --root ../.. --project unit apps/messaging-whatsapp/src"
+  },
+  "dependencies": {
+    "@ocw/contracts": "workspace:*",
+    "@whiskeysockets/baileys": "7.1.0",
+    "sharp": "0.35.4",
+    "undici": "8.11.2",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@ocw/config": "workspace:*",
+    "@types/node": "24.13.6",
+    "esbuild": "0.28.2",
+    "tsx": "4.23.15"
+  }
+}

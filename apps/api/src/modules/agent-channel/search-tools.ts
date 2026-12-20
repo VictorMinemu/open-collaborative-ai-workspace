@@ -40,9 +40,10 @@ import {
   liveTurn,
   taintReturnTurns,
 } from "./claim";
+import { lockToolTask } from "./private-budget";
 import { recallConversations } from "./recall";
 import { turnHumanOf } from "./sandbox";
-import { audienceFilter, hitTaints } from "./search-audience";
+import { audienceFilter, checkSharedResults, hitTaints } from "./search-audience";
 import { searchBlock } from "./search-block";
 
 type SearchTools = { core: Core; perms: PermissionService; memory: MemoryService };
@@ -60,6 +61,7 @@ const stopped = () => conflict("This turn was stopped.", "turn_stopped");
 
 async function activeTurn(tx: Tx, core: Core, call: Call, human: string) {
   const { eventId, agentId } = call.body;
+  await lockToolTask(tx, eventId);
   const [status] = await tx
     .select({ stopped: agentTurns.stoppedAt, done: agentTurns.doneAt })
     .from(agentTurns)
@@ -98,9 +100,16 @@ async function answerFor(tx: Tx, turn: AgentTurnRow, call: Call, hits: SearchHit
     await loadDirectory(tx),
   );
   const items: BotSearchHit[] = hits.map((h) => {
-    const where = h.conversationId ? refs.get(h.conversationId)?.label : h.scopeId ? "Memory" : "Saved files";
+    const where = h.details.sharedRef
+      ? "Shared with me"
+      : h.conversationId
+        ? refs.get(h.conversationId)?.label
+        : h.scopeId
+          ? "Memory"
+          : "Saved files";
     return {
       kind: h.kind,
+      ...(h.details.sharedRef ? { sharedRef: h.details.sharedRef } : {}),
       id: h.id,
       title: (h.title || where || "Message").slice(0, 1024),
       where: (where ?? "").slice(0, 1024),
@@ -173,6 +182,7 @@ export function registerSearchToolRoutes(app: App, { core, memory }: SearchTools
     const allowed = (tx: Tx, turn: AgentTurnRow) =>
       audienceFilter(tx, core, memory, turn, {
         includeMemory: kinds.includes("memory"),
+        includeShared: call.type === "search" && kinds.includes("file"),
         ...(call.type === "memorySearch" && call.body.scopes ? { scopes: call.body.scopes } : {}),
       });
     const order = await prepareOrder(call.type === "recall" ? null : reranker, q, () =>
@@ -185,7 +195,7 @@ export function registerSearchToolRoutes(app: App, { core, memory }: SearchTools
           readable,
           limit: INTERNAL_SEARCH_LIMITS.rerankTop,
         });
-        return result.hits;
+        return checkSharedResults(tx, core, turn, readable, result.hits);
       }),
     );
     const result = await core.db.withTenant(ctx, async (tx) => {
@@ -203,9 +213,10 @@ export function registerSearchToolRoutes(app: App, { core, memory }: SearchTools
       const audience = await allowed(tx, turn);
       async function retrieve(live: AgentTurnRow) {
         if (call.type === "recall") return recallConversations(tx, live, call.body, audience);
-        const { hits } = await hybridSearch(tx, core, { ...input, order, readable: audience.readable });
+        const result = await hybridSearch(tx, core, { ...input, order, readable: audience.readable });
         const hidden =
           call.type === "search" ? await countWordMatches(tx, { ...input, readable: audience.hidden }) : 0;
+        const hits = await checkSharedResults(tx, core, live, audience.readable, result.hits);
         const answer = await answerFor(tx, live, call, hits, hidden);
         return { answer, hits, hidden, count: hits.length };
       }

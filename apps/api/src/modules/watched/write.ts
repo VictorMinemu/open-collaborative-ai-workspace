@@ -1,8 +1,11 @@
+import { watchedForTurn } from "../../lib/watched-target";
+
+export { watchedForTurn } from "../../lib/watched-target";
+
 import { isOrgCredentialMode, isPerMemberMode, projectFields, type WatchedField } from "@ocw/contracts";
 import {
   mcpServers,
   mcpServerTools,
-  messages,
   type Tx,
   watchedRecordChanges,
   watchedRecords,
@@ -11,7 +14,8 @@ import {
 import { and, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { CanonicalHashError, canonicalHash } from "../../lib/canonical-json";
-import { activeShare, connectionStatusFor, credentialKeyOf, credentialStatusFor } from "../connectors";
+import { credentialKeyOf, credentialStatusFor } from "../connectors";
+import { watchAuthority } from "./accounts";
 import { changedFields, conflictCard } from "./cards";
 import { type CallOutcome, callWith, type ReadOutcome, readRecord } from "./check";
 import { emitUpdated, type ServerRow, type WatchedRow } from "./service";
@@ -296,36 +300,6 @@ async function leasedCompareAndSet(
 const rowFields = (w: WatchedRow) => w.fields as unknown as WatchedField[];
 
 /**
- * The watched record of a turn: the one whose card is the thread root of the turn's message (a mention in the card's
- * thread, or a 07.5 re-run on an approval card posted there), on the same board, watched by this bot. Null otherwise.
- */
-export async function watchedForTurn(
-  tx: Tx,
-  turn: { messageId: string; agentId: string },
-): Promise<{ w: WatchedRow; server: ServerRow } | null> {
-  const [m] = await tx
-    .select({ id: messages.id, threadId: messages.threadId, conversationId: messages.conversationId })
-    .from(messages)
-    .where(eq(messages.id, turn.messageId))
-    .limit(1);
-  if (!m) return null;
-  const [w] = await tx
-    .select()
-    .from(watchedRecords)
-    .where(
-      and(
-        eq(watchedRecords.cardMessageId, m.threadId ?? m.id),
-        eq(watchedRecords.conversationId, m.conversationId),
-        eq(watchedRecords.agentId, turn.agentId),
-      ),
-    )
-    .limit(1);
-  if (!w) return null;
-  const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, w.mcpServerId)).limit(1);
-  return server ? { w, server } : null;
-}
-
-/**
  * The watch's rules for one write, inside the caller's transaction (the route's claim transaction, and again before
  * the outside calls): its write tool, the changes, the tool rule (read and write tools still allowed for this bot), the
  * connector on, and for a per-member connector the requester's connection and their share on the board (07.4 D-03:
@@ -333,45 +307,61 @@ export async function watchedForTurn(
  * organization's connection instead. Null when every rule holds. The calls themselves go through `callWith`, which
  * picks the credential by the stored mode (the organization's key for the organization modes).
  */
-export async function preflight(
+async function prepareRecordWrite(
   tx: Tx,
-  p: { w: WatchedRow; server: ServerRow; requesterUserId: string; agentId: string; changes: RecordChanges },
-): Promise<CasRefusal | null> {
+  p: {
+    w: WatchedRow;
+    server: ServerRow;
+    requesterUserId: string;
+    agentId: string;
+    changes: RecordChanges;
+    connectionId?: string | null;
+  },
+): Promise<{ code: CasRefusal } | { code: null; connectionId: string | null }> {
   const { w, server } = p;
-  if (w.agentId !== p.agentId) return "not_watched";
+  if (w.agentId !== p.agentId) return { code: "not_watched" };
   const plan = writePlan({ writeTool: w.writeTool, idArg: w.idArg, fields: rowFields(w) }, p.changes);
-  if (!plan.ok) return plan.code;
+  if (!plan.ok) return { code: plan.code };
   // Every workspace connector (organization headers or the organization's own account) is the admin's to switch off.
-  if (!isPerMemberMode(server.authMode) && !server.orgEnabled) return "connector_error";
+  if (!isPerMemberMode(server.authMode) && !server.orgEnabled) return { code: "connector_error" };
   const tools = await refuseTools(tx, {
     serverId: server.id,
     agentId: p.agentId,
     readTool: w.readTool,
     otherTools: [w.writeTool],
   });
-  if (tools) return "tool_not_allowed";
+  if (tools) return { code: "tool_not_allowed" };
   // 07.14 (D-04, D-08): the organization's own account needs no member connection or share, only a usable
   // organization connection. Its refusal is never "connect your account": no member can fix it.
   if (isOrgCredentialMode(server.authMode)) {
     const key = credentialKeyOf(server, { organizationId: w.organizationId, userId: p.requesterUserId });
-    if ((await credentialStatusFor(tx, key)) !== "connected") return "connector_error";
+    if ((await credentialStatusFor(tx, key)) !== "connected") return { code: "connector_error" };
   }
-  if (isPerMemberMode(server.authMode)) {
-    const status = (await connectionStatusFor(tx, p.requesterUserId, [server.id])).get(server.id);
-    if (status !== "connected") return "not_connected";
-    const shared = await activeShare(tx, {
-      userId: p.requesterUserId,
-      conversationId: w.conversationId,
-      resourceKind: "connector",
-      resourceId: server.id,
-    });
-    if (!shared) return "member_account";
-  }
-  return null;
+  // The linker must keep the account that provided the snapshot. Other writers use
+  // their own account, chosen once and bound to the claim before any network work.
+  const linked = p.requesterUserId === w.checkAsUserId;
+  if (linked && p.connectionId !== undefined && p.connectionId !== w.checkConnectionId)
+    return { code: "member_account" };
+  return watchAuthority(
+    tx,
+    server,
+    p.requesterUserId,
+    w.conversationId,
+    linked ? w.checkConnectionId : p.connectionId,
+  );
+}
+
+export async function preflight(
+  tx: Tx,
+  p: Parameters<typeof prepareRecordWrite>[1],
+): Promise<CasRefusal | null> {
+  return (await prepareRecordWrite(tx, p)).code;
 }
 
 export interface CompareAndSetInput {
   organizationId: string;
+  /** The exact account that the claim and approval covered. */
+  connectionId: string | null;
   watchedRecordId: string;
   /**
    * The snapshot hash the route decided on (and any approval was given against, HI-02): the write happens only while
@@ -404,7 +394,8 @@ export async function compareAndSet(core: Core, deps: WriteDeps, p: CompareAndSe
     const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, w.mcpServerId)).limit(1);
     if (!server) return { ok: false as const, refused: "not_watched" as const };
     // Before any outside call: every rule again (a grant revoked or a share withdrawn since the route decided).
-    const code = await preflight(tx, {
+    const { code } = await prepareRecordWrite(tx, {
+      connectionId: p.connectionId,
       w,
       server,
       requesterUserId: p.requesterUserId,
@@ -456,6 +447,8 @@ export async function compareAndSet(core: Core, deps: WriteDeps, p: CompareAndSe
     callWith(core, {
       organizationId: p.organizationId,
       userId: p.requesterUserId,
+      connectionId: p.connectionId,
+      conversationId: w.conversationId,
       server,
       tool,
       arguments: args,
@@ -706,14 +699,14 @@ export async function compareAndSet(core: Core, deps: WriteDeps, p: CompareAndSe
 /** What the Agent Channel route uses (injected: the agent-channel module never imports this one, no module cycle). */
 export interface RecordWrites {
   watchedForTurn: typeof watchedForTurn;
-  preflight: typeof preflight;
+  preflight: typeof prepareRecordWrite;
   compareAndSet(p: CompareAndSetInput): Promise<CasResult>;
 }
 
 export function createRecordWrites(core: Core, deps: WriteDeps = {}): RecordWrites {
   return {
     watchedForTurn,
-    preflight,
+    preflight: prepareRecordWrite,
     compareAndSet: (p) => compareAndSet(core, deps, p),
   };
 }

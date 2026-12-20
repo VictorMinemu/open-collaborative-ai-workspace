@@ -8,8 +8,11 @@ import {
   VaultItem,
   VaultItemList,
 } from "@ocw/contracts";
+import type { Tx } from "@ocw/db";
 import { type App, authOf, type Core, tenant } from "../../core";
 import type { PermissionService } from "../organization";
+import type { ImportDeps } from "./import";
+import { registerImportRoutes } from "./import-routes";
 import {
   createVaultItem,
   deleteVaultItem,
@@ -20,10 +23,13 @@ import {
   setVaultItemAgents,
   updateVaultItem,
 } from "./service";
+import { registerKeyUseRoutes } from "./use-routes";
 
 const tags = ["keychain"];
 
 export interface KeychainDeps {
+  imports?: ImportDeps;
+  resumeKeyUse?: (tx: Tx, requestId: string) => Promise<void>;
   /**
    * Called after the commit of a private-host change, with the organization's id (07.8 hardening): the app pushes the
    * organization's sandbox policy to sandboxd, the same path as a settings change, so the egress proxy enforces the new
@@ -44,6 +50,12 @@ export function registerKeychainRoutes(
   perms: PermissionService,
   deps: KeychainDeps = {},
 ) {
+  app.addHook("onSend", async (_req, reply, payload) => {
+    reply.header("cache-control", "no-store");
+    return payload;
+  });
+  registerKeyUseRoutes(app, core, perms, deps);
+  if (deps.imports) registerImportRoutes(app, core, perms, deps.imports);
   const user = { config: { authz: "user" as const }, preHandler: [core.identity.requireUser] };
   const admin = {
     config: { authz: "user" as const },
@@ -129,7 +141,7 @@ export function registerKeychainRoutes(
     },
     async (req) =>
       core.db.withTenant(tenant(req), (tx) =>
-        setVaultItemAgents(core, perms, req, tx, req.params.id, req.body.agentIds),
+        setVaultItemAgents(core, perms, req, tx, req.params.id, req.body.agentIds, req.body.expectedRevision),
       ),
   );
 }

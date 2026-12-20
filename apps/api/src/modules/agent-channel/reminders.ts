@@ -126,6 +126,7 @@ const PROPOSAL_REFUSALS: Readonly<Record<ProposalRefusal, ReminderRefusal>> = {
   schedule_too_frequent: "schedule_too_frequent",
   runs_per_day: "schedule_too_frequent",
   automation_cap: "automation_cap",
+  routine_exists: "target_refused",
   reminder_not_allowed: "not_personal",
   reminder_cap: "reminder_cap",
   once_too_soon: "once_too_soon",

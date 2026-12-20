@@ -1,0 +1,9 @@
+{
+  "extends": "../../packages/config/tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "lib": ["es2024", "dom"]
+  },
+  "exclude": ["src/**/*.int.test.ts"],
+  "include": ["app.config.ts", "src/**/*.test.ts"]
+}

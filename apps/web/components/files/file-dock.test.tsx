@@ -46,7 +46,12 @@ const h = vi.hoisted(() => ({
   state: { source: null, adapters: {}, status: "loading" } as unknown,
   locators: [] as unknown[],
   menus: [] as Array<{ item: unknown; ctx: unknown }>,
+  savedLive: vi.fn(),
   asks: [] as Array<Record<string, unknown>>,
+}));
+vi.mock("@/lib/files-queries", async (original) => ({
+  ...(await original<typeof import("@/lib/files-queries")>()),
+  useSavedFilesLive: h.savedLive,
 }));
 vi.mock("@/lib/file-sources", () => ({
   useFileSource: (locator: unknown) => {
@@ -159,6 +164,7 @@ afterEach(() => {
   nav.search = "";
   h.state = { source: null, adapters: {}, status: "loading" };
   h.locators.length = 0;
+  h.savedLive.mockClear();
   h.menus.length = 0;
   h.asks.length = 0;
 });
@@ -310,6 +316,23 @@ function renderWindow(agents: PersonalAgentsResponse | null = AGENTS) {
 describe("FileWindow: a file in its own window (§ 3.3.3, D-24, D-48)", () => {
   it("is titled by the file and its agent", () => {
     expect(fileWindowTitle("contract-v2.pdf", "Nova")).toBe("contract-v2.pdf — Nova files");
+  });
+
+  it("keeps an open Saved file live without the Files page", () => {
+    h.state = ready();
+    renderWindow();
+    expect(h.savedLive).toHaveBeenCalledExactlyOnceWith({ enabled: true });
+    renderToStaticMarkup(
+      <QueryClientProvider client={client()}>
+        <FileWindow locator={{ root: "sandbox", agentId: BOT, ref: "report.pdf" }} />
+      </QueryClientProvider>,
+    );
+    expect(h.savedLive).toHaveBeenLastCalledWith({ enabled: false });
+  });
+
+  it("drops the file and agent names from the title on loss", () => {
+    expect(fileWindowTitle(null, "Nova")).toBe("File");
+    expect(fileWindowTitle("Review.html", null)).toBe("File");
   });
 
   it("a bare <main> named by the <h1> file name, with the agent colour on its 2 px top border", () => {

@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Jobs } from "./lib/jobs";
+// Enter the module graph through the app after the hoisted mocks. Starting with
+// a registrar can expose the original function to another registrar in the same cycle.
+import "./app";
 import * as conversationCompact from "./modules/agent-channel/compact";
 import * as conversationSkills from "./modules/agent-channel/conversation-skills";
 import * as skillDraft from "./modules/agent-channel/skill-draft";

@@ -1,9 +1,9 @@
-import { Id, IsoDate } from "@ocw/contracts";
+import { Id, IsoDate, MeetingVersion } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import { JOB_QUEUE_NAMES, JOB_SCHEMA, type JobQueueName } from "@ocw/db/migrate";
 import { sql } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
-import { fromDrizzle, PgBoss, type TestClock } from "pg-boss";
+import { fromDrizzle, PgBoss, type TestClock, type WorkOptions } from "pg-boss";
 import { z } from "zod";
 
 /**
@@ -21,6 +21,13 @@ import { z } from "zod";
  */
 
 const Empty = z.object({}).strict();
+const MeetingCalendarJob = z.strictObject({
+  organizationId: Id,
+  ownerUserId: Id,
+  calendarId: Id,
+  generation: z.int().positive(),
+});
+const MeetingOccurrenceJob = MeetingCalendarJob.extend({ occurrenceId: Id, revision: MeetingVersion });
 const SearchChunkKind = z.enum(["message", "document", "memory_file"]);
 const SearchDocumentKind = z.enum(["attachment", "saved_file", "card"]);
 const SearchSource = z.object({ organizationId: Id, id: Id, sourceVersion: z.int32().positive() }).strict();
@@ -238,6 +245,55 @@ export const JOB_QUEUES = {
   // - The review expiry through `app.expire_skill_reviews`, sent at each review's expiry (enqueued by plan 17, handled
   //   by plan 32).
   "skill_review.expire": z.object({ organizationId: Id }).strict(),
+  // ADR-0067. The worker reads the current notice and rechecks the session before delivery.
+  "file_rendition.sweep": Empty,
+  "work_session.scratch_scan": Empty,
+  "work_session.scratch_expire": z.strictObject({ organizationId: Id, projectId: Id, sessionId: Id }),
+  "approval.push": z.strictObject({ organizationId: Id, userId: Id, noticeId: Id }),
+  "approval.expire": z.strictObject({ organizationId: Id, approvalId: Id }),
+  "bot_chat_queue.sweep": Empty,
+  "memory_growth.tick": Empty,
+  "memory_growth.run": z.strictObject({ organizationId: Id, ownerUserId: Id, agentId: Id, runId: Id }),
+  "memory_growth.completed": z.strictObject({ organizationId: Id, workSessionId: Id, receiptId: Id }),
+  "background.tick": Empty,
+  "background.source": z.discriminatedUnion("kind", [
+    z.strictObject({ organizationId: Id, kind: z.literal("board"), messageId: Id, after: Id.optional() }),
+    z.strictObject({ organizationId: Id, kind: z.literal("event"), eventId: Id, after: Id.optional() }),
+  ]),
+  "background.review": z.strictObject({ organizationId: Id, occurrenceId: Id }),
+  "background.reconcile": z.union([
+    z.strictObject({ organizationId: Id, occurrenceId: Id }),
+    z.strictObject({ organizationId: Id, executionId: Id }),
+  ]),
+  "background.helper": z.strictObject({ organizationId: Id, helperId: Id }),
+  // 07.34. Content, addresses, provider identities and credentials stay outside pg-boss.
+  "messaging.tick": Empty,
+  "messaging.maintain": z.strictObject({ organizationId: Id, linkId: Id }),
+  "messaging.deliver": z.strictObject({ organizationId: Id, outboxId: Id }),
+  "personal_export.build": z.strictObject({ organizationId: Id, exportId: Id, generationId: Id }),
+  "personal_export.sweep": Empty,
+  "file_share.index": z.strictObject({
+    organizationId: Id,
+    itemId: Id,
+    generation: z.int32().positive(),
+    version: z.int32().positive(),
+  }),
+  "adaptive_review.sweep": Empty,
+  // Device folder preparation and expiry. No filesystem paths cross the queue.
+  "local_folder.supervise": z.strictObject({ organizationId: Id, ownerId: Id, preparationId: Id }),
+  "local_folder.sweep": z.strictObject({ organizationId: Id, ownerId: Id, preparationId: Id, objectId: Id }),
+  "signin.close": z.strictObject({ organizationId: Id, contextId: Id, agentId: Id }),
+  "mini_app.sweep": Empty,
+  // Calendar and native delivery jobs re-read current state from identifiers.
+  "meeting.due": Empty,
+  "meeting.refresh": MeetingCalendarJob,
+  "meeting.prepare": MeetingOccurrenceJob,
+  "meeting.notify": MeetingOccurrenceJob,
+  "notice.native_sweep": Empty,
+  "notice.native_alert": z.strictObject({ organizationId: Id, userId: Id, deliveryId: Id }),
+  "work_session.approval_scan": Empty,
+  "work_session.archive_scan": Empty,
+  "device.reconcile_sessions": z.strictObject({ organizationId: Id, deviceId: Id, ownerUserId: Id }),
 } as const satisfies Record<JobQueueName, z.ZodType>;
 
 export type QueueName = keyof typeof JOB_QUEUES;
@@ -250,6 +306,16 @@ export type QueueName = keyof typeof JOB_QUEUES;
 const QUEUE_RETRY: Partial<
   Record<QueueName, { retryLimit: number; retryDelay: number; retryBackoff: boolean }>
 > = {
+  "device.reconcile_sessions": { retryLimit: 8, retryDelay: 5, retryBackoff: true },
+  // The archive ledger alone decides whether a failed attempt can be retried.
+  "personal_export.build": { retryLimit: 0, retryDelay: 0, retryBackoff: false },
+  "signin.close": { retryLimit: 3, retryDelay: 10, retryBackoff: true },
+  "notice.native_alert": { retryLimit: 2, retryDelay: 30, retryBackoff: true },
+  "approval.push": { retryLimit: 2, retryDelay: 10, retryBackoff: true },
+  "background.review": { retryLimit: 2, retryDelay: 10, retryBackoff: true },
+  "background.helper": { retryLimit: 2, retryDelay: 10, retryBackoff: true },
+  "background.reconcile": { retryLimit: 2, retryDelay: 15, retryBackoff: true },
+  "background.source": { retryLimit: 3, retryDelay: 10, retryBackoff: true },
   "bot_task.continue": { retryLimit: 2, retryDelay: 15, retryBackoff: true },
 };
 export type JobData<Q extends QueueName> = z.infer<(typeof JOB_QUEUES)[Q]>;
@@ -261,14 +327,23 @@ void queuesMatchCatalog;
 
 /** The queues a global cron tick may target (UTC, registered at `start()` when workers are on). */
 export type TickQueue =
+  | "memory_growth.tick"
+  | "background.tick"
   | "automation.tick"
+  | "meeting.due"
   | "mailbox.tick"
   | "watched.tick"
   | "maintenance.daily"
+  | "file_rendition.sweep"
+  | "work_session.approval_scan"
+  | "work_session.archive_scan"
+  | "work_session.scratch_scan"
   | "consult.tick"
   | "search.sweep"
+  | "mini_app.sweep"
   | "web.cache_purge"
   | "bot_task.tick"
+  | "bot_chat_queue.sweep"
   | "account_pool.keepalive_tick"
   | "account_pool.daily"
   | "chatgpt_plan.keepalive_tick"
@@ -277,9 +352,13 @@ export type TickQueue =
   | "account_pool.server_chatgpt_keepalive_tick"
   | "notice.digest"
   | "notice.purge"
+  | "notice.native_sweep"
   | "onboarding.sweep"
   | "assistant_import.sweep"
-  | "connector_proposal.expire";
+  | "personal_export.sweep"
+  | "adaptive_review.sweep"
+  | "connector_proposal.expire"
+  | "messaging.tick";
 
 export interface JobContext {
   /** Aborted when pg-boss gives up on the job (expiry or shutdown past the grace period). */
@@ -303,6 +382,11 @@ export interface SendOptions {
   startAfter?: Date;
 }
 
+type WorkerOptions = Pick<
+  WorkOptions,
+  "batchSize" | "localConcurrency" | "pollingIntervalSeconds" | "burstWhenReadyExceeds"
+>;
+
 export interface Jobs {
   /** Enqueues in `tx` (a `withTenant` transaction): the job exists only if it commits. Refuses non-ids payloads. */
   sendInTx<Q extends QueueName>(
@@ -316,11 +400,7 @@ export interface Jobs {
    * `localConcurrency` is how many jobs of this queue one instance runs at once (default 1): a queue whose jobs wait on
    * the network (a mail server, a model) needs more than one, so one slow job never holds every tenant's.
    */
-  work<Q extends QueueName>(
-    queue: Q,
-    handler: JobHandler<Q>,
-    opts?: { batchSize?: number; localConcurrency?: number },
-  ): void;
+  work<Q extends QueueName>(queue: Q, handler: JobHandler<Q>, opts?: WorkerOptions): void;
   /** A global tick in UTC, applied at `start()` when workers are on. Per-automation schedules live in `app`. */
   schedule(queue: TickQueue, cron: string): void;
   /** Test helper: fetches and runs every available job of `queue` in-process, completing or failing each. */
@@ -367,7 +447,7 @@ export function createJobs(opts: {
   const handlers = new Map<
     QueueName,
     // biome-ignore lint/suspicious/noExplicitAny: one registry for every queue; each entry is typed at `work()`.
-    { handler: JobHandler<any>; batchSize: number; localConcurrency: number }
+    { handler: JobHandler<any>; options: WorkerOptions }
   >();
   const ticks = new Map<TickQueue, string>();
   let started = false;
@@ -383,8 +463,7 @@ export function createJobs(opts: {
     if (!entry) return;
     const schema = schemaOf(queue);
     const opts = {
-      batchSize: entry.batchSize,
-      localConcurrency: entry.localConcurrency,
+      ...entry.options,
       // The retry count and limit, so a handler knows its last attempt (MD-02).
       includeMetadata: true as const,
     };
@@ -417,8 +496,11 @@ export function createJobs(opts: {
       if (handlers.has(queue)) throw new Error(`job queue ${queue} already has a handler`);
       handlers.set(queue, {
         handler,
-        batchSize: workOpts.batchSize ?? 1,
-        localConcurrency: Math.max(1, workOpts.localConcurrency ?? 1),
+        options: {
+          ...workOpts,
+          batchSize: workOpts.batchSize ?? 1,
+          localConcurrency: Math.max(1, workOpts.localConcurrency ?? 1),
+        },
       });
       if (started && workers)
         void attach(queue).catch((err) => log.error({ err, queue }, "jobs: work failed"));

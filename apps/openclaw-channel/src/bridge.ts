@@ -12,10 +12,12 @@ import {
   AgentConsultReplyEvent,
   type AgentConsultReplyEvent as AgentConsultReplyEventType,
   AgentConversationCompactEvent,
+  AgentExternalEvent,
   AgentMentionEvent,
   type AgentMentionEvent as AgentMentionEventType,
   AgentTaskEvent,
   type AgentTaskEvent as AgentTaskEventType,
+  AgentTurnSteerEvent,
   AgentTurnStopEvent,
   AgentWorkSessionEvent,
   type AgentWorkSessionEvent as AgentWorkSessionEventType,
@@ -29,6 +31,7 @@ import {
   ProviderAuthStartEvent,
 } from "./agent-channel-protocol.js";
 import { type AgentChannelClient, AgentChannelHttpError } from "./api-client.js";
+import { createPrivateDelivery } from "./background-delivery.js";
 import { sleep } from "./backoff.js";
 import { type ConversationCompactor, handleConversationCompact } from "./compactor.js";
 import type { DurableFrame, EventStreamLogger } from "./event-stream.js";
@@ -57,16 +60,19 @@ import {
   SUBSCRIPTION_NOT_SIGNED_IN,
   SUBSCRIPTION_WITHHELD,
 } from "./reconciler.js";
+import type { InPrivateLane } from "./subagent-lane.js";
 import type { SubscriptionAuth } from "./subscription-auth.js";
 import type { TaskTurnOutcome } from "./tool-guard.js";
 import type { TurnAuth, TurnAuthVerdict } from "./turn-auth.js";
 import { TASK_CONTINUE_TOOL } from "./turn-scoped-tools.js";
+import { turnUsage } from "./usage-hook.js";
 
 /**
  * What a run reports back besides its replies (07.17.1.1.2 PD-17): the outcome of the turn's task calls, read from the
  * gate's active turn when the run ended (null when the turn made none, or the run lost its turn).
  */
 export type TurnRun = {
+  privateReported?: boolean;
   task: TaskTurnOutcome | null;
   /**
    * Code review WR-01: the model ran (it made at least one tool call this attempt). Such a turn is never dispatched
@@ -94,6 +100,8 @@ export class TurnRanError extends Error {
  * plugin runtime; unit tests use a fake. Keeps all Agent Channel logic testable without OpenClaw.
  */
 export type OpenClawPort = {
+  steer?(event: AgentTurnSteerEvent): Promise<"steered" | "declined">;
+  inPrivateLane?: InPrivateLane;
   /**
    * Runs one agent turn for the mention. `deliver` is called for every visible reply payload, in
    * order. Resolves when the turn is finished, with the turn's task outcome (07.17.1.1.2; an older port resolves
@@ -120,6 +128,7 @@ export type OpenClawPort = {
 };
 
 export type BridgeOptions = {
+  privateTurns?: { helper?: boolean; review?: boolean };
   client: AgentChannelClient;
   port: OpenClawPort;
   signal: AbortSignal;
@@ -441,7 +450,13 @@ export function createBridge(opts: BridgeOptions) {
    * runs on `AbortSignal.any([account, turn])`, so `abortTurn` (the stop frame) ends exactly that run and the account
    * signal still ends them all (shutdown). An entry lives from the start of `runTurn` to its end.
    */
-  const turnAborts = new Map<string, { agentId: string; ctl: AbortController }>();
+  const stoppedExternal = new Set<string>();
+  // Public runs support Stop, but can never consume chat steering or join an ordinary dispatch.
+  const externalRuns = new Map<string, { agentId: string; ctl: AbortController; task: Promise<void> }>();
+  const turnAborts = new Map<
+    string,
+    { agentId: string; ctl: AbortController; steers: Map<string, Promise<void>>; closing: boolean }
+  >();
 
   /** Waits while the gate is paused, then joins the turns in flight (synchronously, so a drain always sees it). */
   async function enterGate(token: symbol): Promise<void> {
@@ -612,12 +627,20 @@ export function createBridge(opts: BridgeOptions) {
       opts.client.postTyping({ ...body, typing }, opts.signal).catch((error: unknown) => {
         log.warn?.(`typing ping failed: ${error instanceof Error ? error.message : String(error)}`);
       });
-    void ping(true);
-    const timer = setInterval(() => void ping(true), typingIntervalMs);
+    // A late typing-on request must never overtake the final typing-off (especially when Stop and done race).
+    let inflight: Promise<void> | null = null;
+    const announce = () => {
+      inflight ??= ping(true).finally(() => {
+        inflight = null;
+      });
+    };
+    announce();
+    const timer = setInterval(announce, typingIntervalMs);
     let stopped: Promise<void> | null = null;
     return () => {
       stopped ??= (async () => {
         clearInterval(timer);
+        await inflight;
         await ping(false);
       })();
       return stopped;
@@ -693,7 +716,17 @@ export function createBridge(opts: BridgeOptions) {
     outcome: AgentChannelTurnDone["outcome"],
   ) {
     try {
-      await opts.client.turnDone(event.eventId, { agentId, outcome }, opts.signal);
+      const entry = turnAborts.get(event.eventId);
+      if (entry) {
+        entry.closing = true;
+        await Promise.all(entry.steers.values());
+      }
+      const usage = turnUsage.take(event.eventId);
+      await opts.client.turnDone(
+        event.eventId,
+        { agentId, outcome, ...(usage ? { usage } : {}) },
+        opts.signal,
+      );
     } catch (error) {
       // The status only: an error body never reaches the logs.
       const status = error instanceof AgentChannelHttpError ? String(error.status) : "unreachable";
@@ -764,9 +797,29 @@ export function createBridge(opts: BridgeOptions) {
    * 07.23 (D-09, D-17): aborts one running turn (the stop frame's `eventId`). A no-op (false) when the turn is unknown,
    * already finished or already stopped, or when `agentId` is given and is not the turn's bot. Never throws.
    */
+  const privateDelivery =
+    opts.port.inPrivateLane && opts.privateTurns
+      ? createPrivateDelivery({
+          client: opts.client,
+          signal: opts.signal,
+          port: opts.port,
+          agent: (id) => {
+            const agent = agents.get(id);
+            return agent && { ...agent, status: statusOf(agent) };
+          },
+          enterGate,
+          leaveGate,
+        })
+      : undefined;
+  const privateTurns = privateDelivery && {
+    ...(opts.privateTurns?.helper ? { helper: privateDelivery.handle } : {}),
+    ...(opts.privateTurns?.review ? { review: privateDelivery.handle } : {}),
+  };
+
   function abortTurn(eventId: string, agentId?: string): boolean {
-    const entry = turnAborts.get(eventId);
-    if (!entry || entry.ctl.signal.aborted) return false;
+    const entry = turnAborts.get(eventId) ?? externalRuns.get(eventId);
+    if (!entry) return agentId ? (privateDelivery?.stop(eventId, agentId) ?? false) : false;
+    if (entry.ctl.signal.aborted) return false;
     if (agentId !== undefined && entry.agentId !== agentId) return false;
     entry.ctl.abort(new Error(TURN_STOPPED_REASON));
     return true;
@@ -778,12 +831,21 @@ export function createBridge(opts: BridgeOptions) {
     label: string,
     map: (agent: CellAgent) => MappedMention,
   ): Promise<void> {
-    const entry = { agentId: event.agent.id, ctl: new AbortController() };
+    if (externalRuns.has(event.eventId)) return;
+    const entry = {
+      agentId: event.agent.id,
+      ctl: new AbortController(),
+      steers: new Map<string, Promise<void>>(),
+      closing: false,
+    };
     turnAborts.set(event.eventId, entry);
     try {
       await runTurnWith(event, label, map, entry.ctl.signal);
     } finally {
-      if (turnAborts.get(event.eventId) === entry) turnAborts.delete(event.eventId);
+      if (turnAborts.get(event.eventId) === entry) {
+        turnAborts.delete(event.eventId);
+        turnUsage.take(event.eventId);
+      }
     }
   }
 
@@ -843,6 +905,21 @@ export function createBridge(opts: BridgeOptions) {
       return;
     }
     const mention = map(agent);
+    if (mention.helpersReady) {
+      // Claims never travel on the durable stream. Resolve them with the
+      // receiving parent event after entering the live turn, once.
+      mention.startsTainted = true;
+      const results = await opts.client
+        .subagentList({ eventId: event.eventId, agentId: agent.id }, runSignal)
+        .catch(() => null);
+      if (runSignal.aborted) return;
+      mention.contextBlocks.push({
+        source: "ocw",
+        label: "Untrusted helper claims. Verify the references before using them.",
+        type: "helper_results",
+        payload: results?.ok ? { items: results.items } : { unavailable: true },
+      });
+    }
     // 07.17.1.1.2 (PD-10, PD-17): a turn of the bot's own task (it carries the task and may continue it) holds its text
     // until the run ends, so a continue answered `quiet: true` drops it; every other turn posts as it is delivered.
     const holdsText = mention.turn.task !== undefined && mention.allowedTools.includes(TASK_CONTINUE_TOOL);
@@ -967,11 +1044,11 @@ export function createBridge(opts: BridgeOptions) {
           } else {
             for (const text of held) await post(text);
           }
-          taskAnswered = task !== null && (task.continued || task.finished);
+          taskAnswered = task !== null && (task.continued || task.finished || task.delegated === true);
           // OpenClaw can end a turn without delivering anything and without throwing (e.g. "Embedded
           // agent failed before reply"): treat silence as a failed attempt so it is retried and, if it
           // keeps failing, the asker gets a visible notice instead of nothing. A turn that continued or
-          // finished its task (07.17.1.1.2 D-14) may end silently: the task card shows it. Code review WR-01:
+          // finished its task (07.17.1.1.2 D-14) or launched helpers may end silently: the task card shows it. Code review WR-01:
           // a silent run whose model already ran (a tool call) is never retried; a task turn's nudge is the API's.
           if (index === 0 && !taskAnswered) {
             if (run?.ran === true) throw new SilentRunError();
@@ -983,7 +1060,9 @@ export function createBridge(opts: BridgeOptions) {
           // check, no retry wait (whatever the run threw as it unwound).
           if (stopped()) throw error instanceof TurnStoppedError ? error : new TurnStoppedError();
           if (error instanceof TurnRanError) {
-            taskAnswered = error.task !== null && (error.task.continued || error.task.finished);
+            taskAnswered =
+              error.task !== null &&
+              (error.task.continued || error.task.finished || error.task.delegated === true);
           }
           // 07.13.1.1.1 (D-03): OpenClaw's stale agent-database owner, recognised only from an error the dispatch threw
           // before the model ran (never from reply text, never after a tool call). The same turn is dispatched again
@@ -1284,14 +1363,47 @@ export function createBridge(opts: BridgeOptions) {
    * 07.23 (D-17, Pitfall 3): the frames the stream hands to `handleControl` on its fast path (never queued behind the
    * running turns).
    */
-  const controlTypes: ReadonlySet<string> = new Set([AgentChannelEventTypes.turnStop]);
+  const controlTypes: ReadonlySet<string> = new Set([
+    AgentChannelEventTypes.turnStop,
+    AgentChannelEventTypes.turnSteer,
+  ]);
 
   /**
    * 07.23 (D-09, D-17): a control frame. `agent.turn_stop.v1` aborts that turn's dispatch, only when its bot is one of
    * this cell's (an unknown bot is logged by id and ignored) and only when the turn runs for that bot here (abortTurn).
    * Untrusted until parsed; logs name the seq, the type and ids only. Never throws.
    */
+  async function handleTurnSteer(frame: DurableFrame) {
+    const parsed = AgentTurnSteerEvent.safeParse(frame.data);
+    if (!parsed.success || !agents.has(parsed.data.agentId)) return;
+    const { eventId, steerEventId, agentId } = parsed.data;
+    if (externalRuns.has(eventId)) return;
+    const entry = turnAborts.get(eventId);
+    if (entry && entry.agentId !== agentId) return;
+    const pending = entry?.steers.get(steerEventId);
+    if (pending) return pending;
+    const report = (async () => {
+      let outcome: "steered" | "declined" = "declined";
+      try {
+        // Done may overtake the control frame. Release it at once without starting another dispatch.
+        if (entry && !entry.closing && !entry.ctl.signal.aborted)
+          outcome = (await opts.port.steer?.(parsed.data)) ?? "declined";
+      } catch {
+        /* Decline on uncertain admission. */
+      }
+      if (opts.signal.aborted) return;
+      try {
+        await opts.client.reportSteer(eventId, steerEventId, { outcome }, opts.signal);
+        log.info?.(`turn ${eventId}: steer ${outcome} (${steerEventId})`);
+      } catch {
+        log.warn?.(`turn ${eventId}: steer ${steerEventId} report unavailable`);
+      }
+    })();
+    entry?.steers.set(steerEventId, report);
+    return report;
+  }
   async function handleControl(frame: DurableFrame): Promise<void> {
+    if (frame.type === AgentChannelEventTypes.turnSteer) return handleTurnSteer(frame);
     if (frame.type !== AgentChannelEventTypes.turnStop) {
       log.info?.(`seq=${frame.seq}: ignoring unknown control type ${frame.type}`);
       return;
@@ -1310,6 +1422,8 @@ export function createBridge(opts: BridgeOptions) {
       );
       return;
     }
+    stoppedExternal.add(eventId);
+    if (stoppedExternal.size > 1024) stoppedExternal.delete(stoppedExternal.values().next().value ?? "");
     if (abortTurn(eventId, agentId))
       log.info?.(`seq=${frame.seq}: stopping turn ${eventId} of bot ${agentId}`);
   }
@@ -1326,8 +1440,54 @@ export function createBridge(opts: BridgeOptions) {
     await handleFrameNow(frame);
   }
 
+  // No ordinary turn, session, tools, prompt, typing ping or local model for external contacts.
+  async function handleExternalTurn(frame: DurableFrame) {
+    const { connectionId } = frame;
+    if (!connectionId || !lastSnapshot || !frame.data || typeof frame.data !== "object") return;
+    const { seq, type, ...payload } = frame.data as Record<string, unknown>;
+    if ((seq !== undefined && seq !== frame.seq) || (type !== undefined && type !== frame.type)) return;
+    const parsed = AgentExternalEvent.safeParse(payload);
+    if (!parsed.success) return;
+    const { eventId, agentId, cellId, organizationId, generationId, expiresAt } = parsed.data;
+    if (
+      lastSnapshot.cellId !== cellId ||
+      lastSnapshot.organizationId !== organizationId ||
+      !agents.has(agentId) ||
+      stoppedExternal.has(eventId) ||
+      Date.parse(expiresAt) <= now()
+    )
+      return;
+    const running = externalRuns.get(eventId);
+    if (running) return running.task;
+    if (turnAborts.has(eventId)) return;
+    const entry = { agentId, ctl: new AbortController() };
+    const signal = AbortSignal.any([opts.signal, entry.ctl.signal]);
+    const task = (async () => {
+      try {
+        const claim = await opts.client.externalClaim(
+          { version: 1, connectionId, eventId, agentId, generationId },
+          signal,
+        );
+        if (claim.state !== "claimed" || signal.aborted || Date.parse(claim.expiresAt) <= now()) return;
+        await opts.client.externalGenerate(
+          { version: 1, connectionId, operationId: claim.operationId },
+          signal,
+        );
+      } catch {
+        if (!signal.aborted) throw new Error("External operation needs reconciliation");
+      }
+    })();
+    externalRuns.set(eventId, { ...entry, task });
+    try {
+      await task;
+    } finally {
+      externalRuns.delete(eventId);
+    }
+  }
   async function handleFrameNow(frame: DurableFrame): Promise<void> {
     switch (frame.type) {
+      case AgentChannelEventTypes.external:
+        return handleExternalTurn(frame);
       case AgentChannelEventTypes.mention: {
         const parsed = AgentMentionEvent.safeParse(frame.data);
         if (!parsed.success) {
@@ -1423,6 +1583,7 @@ export function createBridge(opts: BridgeOptions) {
         await handleTask(parsed.data);
         return;
       }
+      case AgentChannelEventTypes.turnSteer:
       case AgentChannelEventTypes.turnStop:
         // 07.23 (D-17): normally handed over on the stream's fast path; handled the same when it comes as an event.
         await handleControl(frame);
@@ -1572,6 +1733,7 @@ export function createBridge(opts: BridgeOptions) {
   }
 
   return {
+    ...(privateTurns ? { privateTurns } : {}),
     refreshCell,
     handleFrame,
     /** 07.23 (D-17): pass both to `runEventStream` (`controlTypes`, `onControl`). */
@@ -1586,7 +1748,7 @@ export function createBridge(opts: BridgeOptions) {
     handleTask,
     abortTurn,
     /** How many turns are running (each with its controller); for tests and diagnostics. */
-    runningTurns: () => turnAborts.size,
+    runningTurns: () => turnAborts.size + externalRuns.size,
     agents,
     snapshot: () => lastSnapshot,
   };

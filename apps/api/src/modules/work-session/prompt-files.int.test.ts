@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { RUNTIME_FILE_ROUTE, type RuntimeCatalog } from "@ocw/contracts";
+import { WORK_SESSION_GRAINS as G, RUNTIME_FILE_ROUTE, type RuntimeCatalog } from "@ocw/contracts";
 import pg from "pg";
 import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, type FakeDevice, type Frame, sleep } from "../../testing-device";
 import { startTestStorage, type TestStorage } from "../../testing-storage";
+import { grantSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
@@ -146,6 +147,8 @@ beforeAll(async () => {
     "developer",
   ));
 
+  for (const user of [setup.user.id, danaId])
+    await grantSessionActions(admin, user, [G.FILES_VIEW, G.FILES_SHARE]);
   const paired = await pairDevice(stack, admin, "Víctor's MacBook");
   ({ device, projectId } = await connectWithProject(
     stack,

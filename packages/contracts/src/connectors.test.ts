@@ -110,13 +110,14 @@ const ID = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
 const ID2 = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c";
 
 describe("connector vocabulary (07.4 D-01, CONN-01)", () => {
-  it("names the five auth modes (07.14 D-01), the OAuth and connection states and the error codes", () => {
+  it("names the credential modes and the reviewed inventory adapter, the OAuth and connection states and the error codes", () => {
     expect(ConnectorAuthMode.options).toEqual([
       "org_secret",
       "per_member_oauth",
       "per_member_secret",
       "org_oauth",
       "org_client_credentials",
+      "inventory_public",
     ]);
     expect(ConnectorOAuthStatus.options).toEqual(["ready", "needs_client", "https_required", "error"]);
     expect(ConnectionStatus.options).toEqual(["not_connected", "connected", "needs_reconnect"]);
@@ -164,6 +165,7 @@ describe("auth-mode predicates and mode lists (07.14 D-01, D-16)", () => {
     ConnectorAuthMode,
     { cell: boolean; proxy: boolean; member: boolean; orgCredential: boolean; signIn: boolean }
   > = {
+    inventory_public: { cell: false, proxy: true, member: false, orgCredential: false, signIn: false },
     org_secret: { cell: true, proxy: false, member: false, orgCredential: false, signIn: false },
     per_member_oauth: { cell: false, proxy: true, member: true, orgCredential: false, signIn: true },
     per_member_secret: { cell: false, proxy: true, member: true, orgCredential: false, signIn: false },
@@ -484,8 +486,23 @@ describe("Agent Channel connector tools (D-02, D-07: the requester is the stored
         "tainted",
       ]),
     );
-    // 14 since 07.4; 07.5-01 appended the seven `ToolApprovalRefusal` values not already present.
-    expect(AgentChannelToolRefusal.options).toHaveLength(21);
+    expect(AgentChannelToolRefusal.options).toEqual(
+      expect.arrayContaining([
+        "account_choice_required",
+        "account_not_applicable",
+        "account_not_found",
+        "connector_unavailable",
+      ]),
+    );
+    expect(AgentChannelToolRefusal.options).toEqual(
+      expect.arrayContaining([
+        "key_use_pending",
+        "key_use_declined",
+        "key_use_unavailable",
+        "key_use_unknown",
+      ]),
+    );
+    expect(AgentChannelToolRefusal.options).toHaveLength(29);
   });
 });
 

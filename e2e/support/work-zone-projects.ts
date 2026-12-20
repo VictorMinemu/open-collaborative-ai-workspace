@@ -2,11 +2,14 @@ import type { APIRequestContext, APIResponse } from "@playwright/test";
 import { ApiError, Ok } from "../../packages/contracts/src/common.ts";
 import { DeviceGrant } from "../../packages/contracts/src/device.ts";
 import { OrgUnit, OrgUnitList, UnitMember } from "../../packages/contracts/src/organization.ts";
-import type { PermissionMode } from "../../packages/contracts/src/session-events.ts";
+import type { PermissionMode, RuntimeId } from "../../packages/contracts/src/session-events.ts";
 import { WorkProjectDetail } from "../../packages/contracts/src/work-projects.ts";
 import {
+  IssueWorkHostGrant,
   type SessionAudienceInput,
   UpdateWorkSessionVisibilityResult,
+  WorkHostGrant,
+  WorkHostGrantList,
 } from "../../packages/contracts/src/work-session.ts";
 
 /**
@@ -138,6 +141,31 @@ export async function linkRepo(lead: APIRequestContext, unitId: string, projectI
     await lead.post(`/api/v1/work-projects/${unitId}/repos`, { data: { projectId } }),
     WorkProjectDetail,
   );
+}
+
+/** A synthetic owner approves only the named project, runtime and ceiling.
+ * Device sharing and team membership remain separate, explicit steps. */
+export async function authorizeProjectLaunch(
+  owner: APIRequestContext,
+  device: { deviceId: string; projectId: string },
+  runtime: RuntimeId,
+  maxMode: PermissionMode,
+): Promise<WorkHostGrant> {
+  const path = `/api/v1/devices/${device.deviceId}/work-host-grants`;
+  const { keyGeneration } = await parsed("Read host grants", await owner.get(path), WorkHostGrantList);
+  const scope = { kind: "project", projectId: device.projectId } as const;
+  const data = IssueWorkHostGrant.parse({ keyGeneration, scope, runtime, maxMode, expectedRevision: 0 });
+  const grant = await parsed("Authorize project", await owner.post(path, { data }), WorkHostGrant);
+  if (
+    grant.deviceId !== device.deviceId ||
+    grant.keyGeneration !== keyGeneration ||
+    grant.scope.kind !== "project" ||
+    grant.scope.projectId !== device.projectId ||
+    grant.runtime !== runtime ||
+    grant.maxMode !== maxMode
+  )
+    throw new Error("Unexpected host authorization");
+  return grant;
 }
 
 /**

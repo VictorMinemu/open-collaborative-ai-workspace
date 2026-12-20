@@ -3,6 +3,7 @@
 import {
   type BotCapabilityView,
   type CatalogTool,
+  MINI_APP_TOOL_NAMES,
   type ToolGrant,
   TURN_CATALOG_TOOLS_MAX,
 } from "@ocw/contracts";
@@ -290,6 +291,52 @@ export function ToolSourceBlock({
  * `readOnly` forces every switch off for everyone (the agent page, 07.2-14); `title` names the section there.
  * Details on an MCP source opens the G3 sheet (07.26 D-32, CD-8) stacked above the bot's settings (U-21).
  */
+const appToolLabels = {
+  ocw_app_draft: "Private draft or reviewed app link",
+  ocw_app_query: "Read approved fields for everyone in the conversation",
+  ocw_app_change: "Change one entry",
+} as const;
+function MiniAppTools({ policy }: { policy: NonNullable<BotCapabilityView["miniApps"]> }) {
+  const approval =
+    policy.approval === "always"
+      ? "Approval required"
+      : policy.approval === "when_tainted"
+        ? "Approval after outside content"
+        : null;
+  return (
+    <div className="grid min-w-0 gap-2 rounded-xl border p-3 text-sm">
+      <p className="font-medium">Mini apps</p>
+      {!policy.available ? (
+        <p>Separate viewer and object storage required.</p>
+      ) : (
+        <>
+          <ul className="grid divide-y">
+            {MINI_APP_TOOL_NAMES.map((name) => (
+              <li key={name} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <div className="grid gap-1">
+                  <span>{appToolLabels[name]}</span>
+                  <code className="text-muted-foreground text-xs">{name}</code>
+                </div>
+                <span className="text-muted-foreground text-xs">
+                  {!policy.tools.includes(name)
+                    ? "Unavailable"
+                    : name === "ocw_app_change" && approval
+                      ? approval
+                      : "Eligible"}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="text-muted-foreground text-xs">
+            Your access and the bot’s rules apply on every turn. App links never grant access. Personal
+            entries stay in a private chat with the bot.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function ToolsSection({
   view,
   readOnly: forceReadOnly = false,
@@ -320,6 +367,7 @@ export function ToolsSection({
         ) : null}
       </div>
 
+      {view.miniApps && <MiniAppTools policy={view.miniApps} />}
       {(view.toolsOverLimit ?? 0) > 0 ? (
         <p
           className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/8 px-3 py-2 text-foreground/85 text-xs leading-snug"

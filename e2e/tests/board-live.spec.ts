@@ -6,7 +6,7 @@ import {
   type Page,
   test,
 } from "@playwright/test";
-import { expectNoSeriousA11y } from "../support/a11y";
+import { expectNoSeriousA11y, waitForTransitions } from "../support/a11y";
 import { apiAs, ensureMember, openAs } from "../support/actors";
 import {
   apiCard,
@@ -61,9 +61,7 @@ async function pick(page: Page, item: string) {
 async function arm(page: Page, item: string) {
   const radio = page.getByRole("menuitemradio", { name: item, exact: true });
   await expect(radio).toBeVisible();
-  await page.evaluate(() =>
-    Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))),
-  );
+  await waitForTransitions(radio);
   await radio.focus();
   await expect(radio).toBeFocused();
 }

@@ -14,7 +14,7 @@
 //   presign-put-get, presign-tampered-403, presign-unsigned-403, xff-ignored, secure-cookie, agent-channel-404 (Task 2)
 //   runtime-files-body: a 30 MiB PUT on /api/v1/runtime/files/<uuid> reaches the API uncut (07.17.1.1-15, A-02)
 //   model-proxy-route: the running Caddy's adapted config excludes /api/v1/model-proxy/* from `encode`, a model proxy
-//     request through the origin gets the proxy's own uncompressed 401 and an unknown path its 404 (07.18.1-17)
+//     both provider checks receive the proxy's own uncompressed 401 before route dispatch (07.18.1-17)
 // The forged client IP is 203.0.113.77 (SPOOFED_IP); presigned URLs are never printed, only their origin.
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -257,7 +257,26 @@ export function modelProxyRouteVerdict({ status, headers, body }) {
     : { ok: false, reason: "not_proxy" };
 }
 
-/** An unknown path under the OpenAI side: the proxy's own 404 `not_found` (OpenAI's envelope), never the web app's. */
+/**
+ * The gate never has a session credential. The proxy checks authentication
+ * before it dispatches even an unknown path. The authenticated 404 for this
+ * same URL is exercised in model-proxy/openai.int.test.ts.
+ */
+export function modelProxyAnonymousVerdict({ status, headers, body }) {
+  if (compressed(headers)) return COMPRESSED;
+  if (status === null || status === undefined) return { ok: false, reason: "no_answer" };
+  if (status !== 401) return { ok: false, reason: "unexpected_status" };
+  if (headers?.["cache-control"] !== "no-store") return { ok: false, reason: "cacheable" };
+  const error = jsonBody(body)?.error;
+  return error?.code === "invalid_api_key" &&
+    error.type === "invalid_request_error" &&
+    typeof error.message === "string" &&
+    error.message.length > 0
+    ? { ok: true, reason: "proxy_401" }
+    : { ok: false, reason: "not_proxy" };
+}
+
+/** An authenticated unknown path under the OpenAI side: the proxy's own 404 `not_found` (OpenAI's envelope), never the web app's. */
 export function modelProxyNotFoundVerdict({ status, headers, body }) {
   if (compressed(headers)) return COMPRESSED;
   if (status === null || status === undefined) return { ok: false, reason: "no_answer" };
@@ -293,7 +312,7 @@ function excludesModelProxy(match) {
 
 /**
  * `caddy adapt` of the running Caddyfile: every route with an `encode` handler must be matched by `not path
- * /api/v1/model-proxy/*`. Small answers (the 401 and 404 the step can provoke) are below Caddy's 512-byte minimum and
+ * /api/v1/model-proxy/*`. Small answers (the two 401 responses the step provokes) are below Caddy's 512-byte minimum and
  * would never be compressed anyway, so this is what proves a model stream cannot be.
  */
 export function encodeExcludesModelProxy(config) {
@@ -899,7 +918,7 @@ export async function run(ctx) {
 
   // ---- 07.18.1-17 (Pitfall 2, A9): Claude Code and Codex stream their turns from /api/v1/model-proxy/* as SSE; a
   // compressing or buffering proxy would hold events back. The running Caddy's config must exclude the path from
-  // `encode`, and requests through the origin must reach the proxy itself (its own 401 and 404, uncompressed). No
+  // `encode`, and requests through the origin must reach the proxy itself (both 401 envelopes, uncompressed). No
   // header value other than content-encoding and cache-control is printed.
   await check("model-proxy-route", async () => {
     const adapt = ctx.compose(["exec", "-T", "caddy", "caddy", "adapt", "--config", "/etc/caddy/Caddyfile"]);
@@ -921,7 +940,7 @@ export async function run(ctx) {
       method: "GET",
       path: "/api/v1/model-proxy/openai/v1/nope",
     });
-    const notFound = modelProxyNotFoundVerdict(unknown);
+    const anonymous = modelProxyAnonymousVerdict(unknown);
     const shown = (res, verdict) => ({
       status: res.status,
       reason: verdict.reason,
@@ -930,10 +949,10 @@ export async function run(ctx) {
       ...(res.error ? { error: res.error } : {}),
     });
     return {
-      ok: encode.ok && route.ok && notFound.ok,
+      ok: encode.ok && route.ok && anonymous.ok,
       encode,
       messages: shown(messages, route),
-      notFound: shown(unknown, notFound),
+      anonymous: shown(unknown, anonymous),
     };
   });
 

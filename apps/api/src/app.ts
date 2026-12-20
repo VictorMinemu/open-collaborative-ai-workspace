@@ -6,8 +6,20 @@ import websocket from "@fastify/websocket";
 import {
   DEVICE_LINK_MAX_DEVICE_FRAME_BYTES,
   HealthResponse,
+  INSTALLED_WORKSPACE_ORIGIN,
+  PROMPT_ORIGIN_HEADER,
+  PROMPT_ORIGIN_ROUTE,
+  PromptOriginTarget,
   type RuntimeCompatibilityManifest,
+  WorkSessionEditorRequest,
+  WorkSessionFileLookupRequest,
+  WorkSessionFileLookupResult,
+  WorkspaceAuthRequest,
+  WorkspaceRequest,
+  type WorkspaceViewer,
   WS_PROTOCOL,
+  workspaceOperation,
+  workspaceViewerKey,
 } from "@ocw/contracts";
 import { createTenantDb } from "@ocw/db";
 import scalar from "@scalar/fastify-api-reference";
@@ -26,14 +38,19 @@ import { decodeKey, type Env, fastifyTrustProxy } from "./config/env";
 import type { ApiModule, App, Core } from "./core";
 import { createChatAgentBridge } from "./lib/chat-agent-bridge";
 import { createChatEvents } from "./lib/chat-events";
+import { createEmbeddingsClient } from "./lib/embeddings";
 import { HttpError } from "./lib/errors";
 import { createJobs } from "./lib/jobs";
+import { miniAppHost } from "./lib/mini-app-host";
+import { privateMiniAppRequest } from "./lib/mini-app-telemetry";
 import { createNoticeWriter } from "./lib/notices";
 import { createOriginNames } from "./lib/origin-names";
 import { createPoolHealthEvents } from "./lib/pool-health-events";
 import { isPreviewHostAllowed } from "./lib/preview-host";
+import { checkPublicSite, isPublicRequest, publicUnavailable } from "./lib/public-file-host";
 import { redisRateLimitStore } from "./lib/rate-limit-store";
 import { RedisBus } from "./lib/redis";
+import { createRerankClient } from "./lib/rerank";
 import { createEnvFileSecretStore, type SecretStore } from "./lib/secret-store";
 import { createAccountPoolModule, createDeviceAccountHandler } from "./modules/account-pool";
 import { createAgentModule, notifyCellOfPoolChange } from "./modules/agent";
@@ -41,6 +58,8 @@ import {
   type BrowserBudgets,
   createAgentChannelModule,
   currentPhrase,
+  currentTransferOrigin,
+  resumeKeyUse,
   type SandboxBudgets,
 } from "./modules/agent-channel";
 import { createAiChatModule } from "./modules/ai-chat";
@@ -53,35 +72,78 @@ import {
   type AutomationProposals,
   type AutomationReminders,
   createAutomationModule,
+  createSignInMail,
 } from "./modules/automation";
-import { createBotCapabilitiesModule, loadCatalog } from "./modules/bot-capabilities";
-import { type BrowserModule, createBrowserModule } from "./modules/browser";
-import { createChatModule, createConversationAccess } from "./modules/chat";
+import { createBackgroundModule } from "./modules/background";
+import {
+  createBotCapabilitiesModule,
+  currentTurn,
+  loadCatalog,
+  miniAppsAvailable,
+} from "./modules/bot-capabilities";
+import {
+  type BrowserModule,
+  createBrowserModule,
+  profileMaxDays,
+  storeImportedSignIns,
+} from "./modules/browser";
+import * as chatPublic from "./modules/chat";
 import { createConnectorsModule, onBotDeleted } from "./modules/connectors";
-import { createDeviceModule, type DeviceHub } from "./modules/device";
+import { bindPromptOrigin, createDeviceModule, type DeviceHub } from "./modules/device";
 import { createDictationModule } from "./modules/dictation";
 import { createDigestModule } from "./modules/digest";
-import { createFileRefResolver, createFilesModule, purgeSavedFilesOf } from "./modules/files";
+import {
+  createFileRefResolver,
+  createFilesModule,
+  purgeSavedFilesOf,
+  registerPublicDelivery,
+} from "./modules/files";
 import { createHrModule } from "./modules/hr";
 import {
+  confirmPrivateAction,
   createAuth,
   createIdentityModule,
   createInvitationService,
   IdentityService,
 } from "./modules/identity";
-import { createKeychainModule } from "./modules/keychain";
+import { createKeychainModule, invalidateUseBindings } from "./modules/keychain";
+import { createLocalFoldersModule, folderApprovalPort } from "./modules/local-folders";
 import { createMcpModule } from "./modules/mcp";
+import { createMeetingsModule } from "./modules/meetings";
 import { createMemoryModule, createMemoryService, type MemoryService } from "./modules/memory";
+import { createMemoryGrowthModule } from "./modules/memory-growth";
+import { type ConnectWorker, createMessagingModule } from "./modules/messaging";
+import {
+  createMiniAppsModule,
+  isolateResponse,
+  registerPublicRoutes,
+  registerViewer,
+} from "./modules/mini-apps";
 import { createModelGateway, createModelGatewayModule } from "./modules/model-gateway";
 import { createModelProxyModule } from "./modules/model-proxy";
-import { createNoticeModule } from "./modules/notice";
+import { createNoticeModule, queueNativeAlert } from "./modules/notice";
 import { createNotificationModule } from "./modules/notification";
+import {
+  createDeviceWorkspace,
+  createMcpAskAgent,
+  createMcpFiles,
+  createMcpMemory,
+  createMcpPost,
+  createMcpSearch,
+  createMcpTasks,
+  createOcwMcpModule,
+  mcpPreflight,
+  type OcwMcpModule,
+  readWorkspace,
+  registerMcpHttp,
+} from "./modules/ocw-mcp";
 import {
   AuthzDeniedError,
   createOrganizationModule,
   createPermissionService,
   recordAuthzDenial,
 } from "./modules/organization";
+import { createPersonalExportModule } from "./modules/personal-export";
 import { createPluginsModule } from "./modules/plugins";
 import { createOnlineSet, createRealtimeModule, createRealtimeService } from "./modules/realtime";
 import { createSandboxModule, pushPolicy, type SandboxModule } from "./modules/sandbox";
@@ -89,17 +151,19 @@ import { createSearchModule } from "./modules/search";
 import { createSecretsModule, createSecretsService } from "./modules/secrets";
 import { createSkillsModule, systemSkills } from "./modules/skills";
 import { createToolApprovalModule, type ToolApprovalService } from "./modules/tool-approval";
+import { createTransfersModule } from "./modules/transfers";
 import { createRecordWrites, createWatchedModule } from "./modules/watched";
 import { createWebResearchModule } from "./modules/web-research";
 import { createWorkBrowserModule, type WorkBrowserModule } from "./modules/work-browser";
 import { createWorkMemoryModule } from "./modules/work-memory";
 import {
+  activeSessionsByDevice,
   type CloneLookup,
   createWorkSessionAttachmentScope,
   createWorkSessionModule,
   type WorkSessionModule,
 } from "./modules/work-session";
-import { stripQueryStrings } from "./telemetry/redact";
+import { scrubString } from "./telemetry/redact";
 import { API_VERSION } from "./version";
 
 export { API_VERSION } from "./version";
@@ -125,6 +189,7 @@ export interface BuiltApp {
   browser: BrowserModule;
   /** The Work Zone session module (07.16-06): tests call its `start` with a bot's agent option. */
   workSession: WorkSessionModule;
+  workspaceMcp: OcwMcpModule;
   /** The Work Zone browser module (07.13-08): tests reach its device handler and hub. */
   workBrowser: WorkBrowserModule;
   /** Automations (07.24-25): tests reach the proposal entry point and the reminder creator other modules call. */
@@ -141,8 +206,12 @@ export async function buildApp(
     logStream?: { write(msg: string): void };
     /** Test hook: resolve env/file SecretReferences from these values instead of process.env. */
     secretStore?: SecretStore;
+    /** Local test provider certificate for the fixed loopback hosts. Never an option in the environment. */
+    nativePushFixture?: import("./lib/egress").NativeProviderFixture;
     /** Test hook: a lower Device Link frame limit (06.1-02); never read from the environment. */
     deviceFrameMaxBytes?: number;
+    /** Shorter source refresh interval on an isolated test listener only. */
+    accountSourcesRefreshMs?: number;
     /** Test hook: a compatibility manifest other than the bundled one (07.11 PD-12); never read from the environment. */
     runtimeManifest?: RuntimeCompatibilityManifest;
     /** Test hook: shorter bot browser call deadlines (CI p64/p66); never read from the environment. */
@@ -155,6 +224,7 @@ export async function buildApp(
     botFileTransferIdleMs?: number;
     /** Test hook: how a Git site's host resolves for clone checks (07.22-12, D-18); never from the environment. */
     cloneLookup?: CloneLookup;
+    messagingWorker?: ConnectWorker;
   } = {},
 ): Promise<BuiltApp> {
   const app = Fastify({
@@ -166,6 +236,9 @@ export async function buildApp(
             redact: [
               "req.headers.cookie",
               "req.headers.authorization",
+              'req.headers["x-ocw-confirmation"]',
+              'req.headers["x-ocw-import-receipt"]',
+              'req.headers["x-ocw-import-selection"]',
               // The browser WebSocket carries its access JWT here (ocw.auth.<jwt>), T-02-08-04.
               'req.headers["sec-websocket-protocol"]',
               'res.headers["set-cookie"]',
@@ -175,19 +248,31 @@ export async function buildApp(
             // Request logs (stdout and exported) never carry a query string: it can hold tokens (T-07-05-01).
             serializers: {
               // Fastify's default fields, minus the query string.
-              req: (req: FastifyRequest) => ({
-                method: req.method,
-                url: req.url.split("?", 1)[0],
-                version: req.headers["accept-version"] as string | undefined,
-                host: req.host,
-                remoteAddress: req.ip,
-                remotePort: req.socket?.remotePort,
-              }),
+              req: (req: FastifyRequest) =>
+                isPublicRequest(req, env.OCW_PUBLIC_FILE_ORIGIN)
+                  ? { method: req.method, scope: "public_files" }
+                  : privateMiniAppRequest(req.url, req.headers.host, env.miniAppPublicOrigin)
+                    ? { method: req.method, url: "[mini-app]" }
+                    : req.url.startsWith("/api/v1/me/native-notices") ||
+                        req.url.startsWith("/api/v1/native-notices")
+                      ? { method: req.method, url: "/api/v1/native-notices" }
+                      : req.url.startsWith("/api/v1/me/incognito")
+                        ? { method: req.method, url: "/api/v1/me/incognito" }
+                        : req.url.startsWith("/api/v1/me/meetings")
+                          ? { method: req.method, url: "/api/v1/me/meetings" }
+                          : {
+                              method: req.method,
+                              url: req.url.split("?", 1)[0],
+                              version: req.headers["accept-version"] as string | undefined,
+                              host: req.host,
+                              remoteAddress: req.ip,
+                              remotePort: req.socket?.remotePort,
+                            },
             },
             hooks: {
               // Free-text messages too, e.g. Fastify's "Route GET:/x?token=… not found".
               logMethod(args, method) {
-                const clean = args.map((a) => (typeof a === "string" ? stripQueryStrings(a) : a));
+                const clean = args.map((a) => (typeof a === "string" ? scrubString(a) : a));
                 return method.apply(this, clean as Parameters<typeof method>);
               },
             },
@@ -254,7 +339,7 @@ export async function buildApp(
     originNames,
   };
   // 07.24-14 (D-29): the one notice writer every producer uses (lib/notices.ts → `app.insert_notice`).
-  core.notices = createNoticeWriter(core);
+  core.notices = createNoticeWriter(core, (tx, input) => queueNativeAlert(tx, core, input));
 
   const allowedOrigins = new Set([
     env.OCW_PUBLIC_WEB_URL,
@@ -267,19 +352,139 @@ export async function buildApp(
     contentSecurityPolicy: false,
     crossOriginResourcePolicy: { policy: "same-site" },
   });
+  app.addHook("onRequest", async (req, reply) =>
+    checkPublicSite(req, reply, env.OCW_PUBLIC_FILE_ORIGIN, env.OCW_TRUST_PROXY !== false),
+  );
   // 07.25-06 (D-35): with OCW_FILE_PREVIEW_ORIGIN set, its host reaches only `GET /api/v1/files/preview` (the files
   // module serves it, plan 27) and the app's hosts lose that route. This hook is why the preview host can never reach
   // another route: it answers 404 before CORS (whose own onRequest hook answers preflights), any session lookup or any
   // handler, and after helmet so the 404 still carries its headers. It logs nothing (the serializer strips queries).
+  const isolatedRequests = new WeakSet<FastifyRequest>();
+  app.addHook("onSend", async (req, reply, payload) => {
+    if (isolatedRequests.has(req)) isolateResponse(reply);
+    return payload;
+  });
   app.addHook("onRequest", async (req, reply) => {
+    const boundary = miniAppHost(req, env);
+    if (boundary !== "member") isolatedRequests.add(req);
     if (
+      boundary === "deny" ||
       !isPreviewHostAllowed(req.host, req.method, req.url, env.OCW_FILE_PREVIEW_ORIGIN, req.routeOptions.url)
     ) {
       return reply.status(404).send({ error: { code: "not_found", message: "Not found" } });
     }
   });
+  // The installed client has a single private origin. Scope that trust to the
+  // reviewed application operations and /ws. Other modules retain the web origin set.
+  const clientOrigins = new Set([...allowedOrigins, INSTALLED_WORKSPACE_ORIGIN]);
+  const installationPaths = new Map([
+    ...WorkspaceAuthRequest.options.map(
+      (schema) => [schema.shape.path.value, schema.shape.method.value] as const,
+    ),
+    ["/api/auth/token", "GET"],
+    [PROMPT_ORIGIN_ROUTE, "POST"],
+    ["/ws", "GET"],
+  ] as readonly (readonly [string, string])[]);
+  const rejectOrigin = () => new HttpError(403, "invalid_origin", "Use the configured workspace origin.");
+  app.addHook("onRequest", async (req) => {
+    const origin = req.headers.origin;
+    const installed = origin === INSTALLED_WORKSPACE_ORIGIN;
+    if (
+      req.headers[PROMPT_ORIGIN_HEADER] !== undefined &&
+      (!installed || req.method !== "POST" || !PromptOriginTarget.safeParse(req.url).success)
+    )
+      throw rejectOrigin();
+    if (!installed) {
+      if (
+        req.headers["x-ocw-workspace"] !== undefined ||
+        req.headers["x-ocw-viewer"] !== undefined ||
+        origin?.toLowerCase().startsWith("ocw-app:") ||
+        (origin !== undefined && !allowedOrigins.has(origin) && req.url.startsWith("/api/auth/"))
+      )
+        throw rejectOrigin();
+      return;
+    }
+    const method = req.method === "OPTIONS" ? req.headers["access-control-request-method"] : req.method;
+    if (
+      !method ||
+      (installationPaths.get(req.url) !== method && !workspaceOperation(method, req.url)) ||
+      (req.headers.referer !== undefined && req.headers.referer !== `${INSTALLED_WORKSPACE_ORIGIN}/login`) ||
+      (req.url !== "/ws" && req.headers.authorization !== undefined) ||
+      (req.headers["x-ocw-workspace"] !== undefined && req.headers["x-ocw-workspace"] !== "installed")
+    )
+      throw rejectOrigin();
+  });
+  app.addHook("preValidation", async (req) => {
+    if (req.headers.origin !== INSTALLED_WORKSPACE_ORIGIN || req.method === "OPTIONS") return;
+    const operation = workspaceOperation(req.method, req.url);
+    const expected = req.headers["x-ocw-viewer"];
+    const challenge = req.url === PROMPT_ORIGIN_ROUTE;
+    if ((operation || challenge) && req.headers["x-ocw-workspace"] !== "installed") throw rejectOrigin();
+    let viewer: WorkspaceViewer | undefined;
+    if (operation?.scope === "member" || challenge) {
+      if (typeof expected !== "string" || !expected) throw rejectOrigin();
+      // Keep each request bound to the current cookie owner. The owning module
+      // still performs its regular live role, membership and resource checks.
+      const current = await identity.authenticate({ cookie: req.headers.cookie });
+      if (!current) throw new HttpError(401, "unauthorized", "Sign in required");
+      if (workspaceViewerKey(current) !== expected) throw rejectOrigin();
+      viewer = {
+        userId: current.userId,
+        organizationId: current.organizationId,
+        sessionId: current.sessionId,
+      };
+    } else if (expected !== undefined || (operation && req.headers.cookie)) throw rejectOrigin();
+    if (req.url === "/ws" || req.url === "/api/auth/token") return;
+    if (challenge) {
+      if (req.headers["content-type"] !== "application/json") throw rejectOrigin();
+      return;
+    }
+    // Only the personal ZIP parser consumes this single-use field. It leaves
+    // null in the body, never the private value, before the viewer check above.
+    if (
+      viewer &&
+      operation?.transfer === "archive" &&
+      operation.primary &&
+      req.method === "POST" &&
+      req.url.endsWith("/download") &&
+      req.headers["x-ocw-client"] === "desktop" &&
+      req.headers["content-type"] === "application/x-www-form-urlencoded" &&
+      req.body === null
+    )
+      return;
+    // Main-only editor intents are confined to the exact installed member lookup operation.
+    // They confer no local authority. The ordinary renderer keeps its original body allowlist.
+    if (
+      viewer &&
+      req.method === "POST" &&
+      operation?.scope === "member" &&
+      operation.body === WorkSessionFileLookupRequest &&
+      operation.reply === WorkSessionFileLookupResult &&
+      /^\/api\/v1\/work-sessions\/[a-f0-9-]{36}\/files\/lookup$/.test(req.url) &&
+      req.headers["content-type"] === "application/json" &&
+      req.headers[PROMPT_ORIGIN_HEADER] === undefined &&
+      WorkSessionEditorRequest.safeParse(req.body).success
+    )
+      return;
+    if (
+      !WorkspaceRequest.safeParse({
+        method: req.method,
+        path: req.url,
+        ...(viewer ? { viewer } : {}),
+        ...(req.body !== undefined || req.headers["content-type"] !== undefined
+          ? { body: req.body, contentType: req.headers["content-type"] }
+          : {}),
+      }).success
+    )
+      throw rejectOrigin();
+    if (req.headers[PROMPT_ORIGIN_HEADER] !== undefined) {
+      if (!viewer) throw rejectOrigin();
+      await bindPromptOrigin(core, req, viewer);
+    }
+  });
+  app.addHook("onRequest", async (req, reply) => mcpPreflight(req, reply, core));
   await app.register(cors, {
-    origin: (origin, cb) => cb(null, !origin || allowedOrigins.has(origin)),
+    origin: (origin, cb) => cb(null, !origin || clientOrigins.has(origin)),
     credentials: true,
     methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
   });
@@ -317,13 +522,84 @@ export async function buildApp(
 
   app.setErrorHandler(
     async (err: FastifyError & { body?: { code?: string; message?: string } }, req, reply) => {
-      if (err instanceof AuthzDeniedError && req.method !== "GET" && req.method !== "HEAD") {
+      if (isPublicRequest(req, env.OCW_PUBLIC_FILE_ORIGIN)) return publicUnavailable(reply);
+      const decision =
+        err instanceof HttpError && (err.statusCode === 403 || err.statusCode === 404)
+          ? await workSession.reportDenial(req, err)
+          : null;
+      if (!decision && err instanceof AuthzDeniedError && req.method !== "GET" && req.method !== "HEAD") {
         // The request transaction already rolled back; the denial is audited in its own (Pitfall 4).
         await recordAuthzDenial({ db, audit }, req, err);
       }
+      // Provider callbacks and incoming RPC bodies have no printable validation details.
+      const privateRoute = req.url.split("?", 1)[0];
+      if (privateRoute === "/api/v1/ocw-mcp" || privateRoute?.startsWith("/api/v1/me/external-mcp")) {
+        const status =
+          err instanceof HttpError
+            ? err.statusCode
+            : err.statusCode && err.statusCode >= 400 && err.statusCode < 500
+              ? err.statusCode
+              : 500;
+        return reply
+          .header("cache-control", "no-store")
+          .header("referrer-policy", "no-referrer")
+          .status(status)
+          .send({ error: { code: "external_request_failed", message: "Unable to complete the request." } });
+      }
+      if (req.url.startsWith("/api/v1/me/native-notices") || req.url.startsWith("/api/v1/native-notices")) {
+        const status =
+          typeof err.statusCode === "number" && err.statusCode >= 400 && err.statusCode <= 599
+            ? err.statusCode
+            : 500;
+        return reply
+          .header("cache-control", "private, no-store")
+          .status(status)
+          .send({
+            error: { code: "native_unavailable", message: "Unable to update this notification setting." },
+          });
+      }
+      if (req.url.startsWith("/api/v1/me/incognito")) {
+        const status =
+          typeof err.statusCode === "number" && err.statusCode >= 400 && err.statusCode <= 599
+            ? err.statusCode
+            : 500;
+        return reply
+          .header("cache-control", "private, no-store")
+          .header("x-accel-buffering", "no")
+          .status(status)
+          .send({
+            error: { code: "private_unavailable", message: "This incognito request cannot be completed." },
+          });
+      }
+      if (req.url.startsWith("/api/v1/me/meetings")) {
+        const safe = err instanceof HttpError && /^(meeting_|dictation_|validation_error)/u.test(err.code);
+        const status =
+          typeof err.statusCode === "number" && err.statusCode >= 400 && err.statusCode <= 599
+            ? err.statusCode
+            : 500;
+        return reply
+          .header("cache-control", "private, no-store")
+          .status(status)
+          .send({
+            error: safe
+              ? { code: err.code, message: err.message }
+              : {
+                  code: status === 400 ? "validation_error" : "meeting_unavailable",
+                  message:
+                    status === 400
+                      ? "Check the selected meeting fields."
+                      : "This meeting request cannot be completed.",
+                },
+          });
+      }
       if (err instanceof HttpError) {
         return reply.status(err.statusCode).send({
-          error: { code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) },
+          error: {
+            code: err.code,
+            message: err.message,
+            ...(err.details ? { details: err.details } : {}),
+            ...decision,
+          },
         });
       }
       if (hasZodFastifySchemaValidationErrors(err)) {
@@ -349,6 +625,7 @@ export async function buildApp(
   // so a missed declaration degrades to a log line instead of an outage (T-02-15-03).
   const authz = installAuthz(app, { strict: env.NODE_ENV === "test" });
 
+  registerViewer(app, env);
   // ---------------------------------------------------------------- health
   app.get(
     "/health",
@@ -373,6 +650,7 @@ export async function buildApp(
         version: API_VERSION,
         checks: { db: dbOk, redis: redisOk },
         filePreviewOrigin: env.OCW_FILE_PREVIEW_ORIGIN,
+        appViewerOrigin: env.miniAppViewerOrigin,
       });
     },
   );
@@ -382,15 +660,21 @@ export async function buildApp(
   // Modules are mounted under /api/v1 unless they set `prefix`.
   // B3: owns the Device Link hub used by work-session.
   const deviceModule = createDeviceModule(core, {
+    activeSessionsByDevice,
+    invalidateUseBindings,
     ...(opts.deviceFrameMaxBytes ? { maxFrameBytes: opts.deviceFrameMaxBytes } : {}),
+    ...(env.NODE_ENV === "test" && opts.accountSourcesRefreshMs
+      ? { accountSourcesRefreshMs: opts.accountSourcesRefreshMs }
+      : {}),
     ...(opts.runtimeManifest ? { runtimeManifest: opts.runtimeManifest } : {}),
   });
   const modelGateway = createModelGateway(core); // Phase 5: the only place a LanguageModel is built (P-04)
   // Phase 4: attachments (ADR-0015); 06.1: a Work Zone session's images follow the session (P-04).
   const artifactModule = createArtifactModule(core, {
-    access: createConversationAccess(core),
+    access: chatPublic.createConversationAccess(core),
     scopes: { work_session: createWorkSessionAttachmentScope(core) },
   });
+  registerPublicDelivery(app, core, artifactModule.storage);
   // Phase 07.2: the approve-and-apply primitive (ADR-0023); memory (07.2), tool grants (07.5) and automations (07.6)
   // register their kinds on `approvals.service`.
   const approvals = createApprovalModule(core);
@@ -403,10 +687,16 @@ export async function buildApp(
   // Phase 07.2: scoped memory files (MEM-01, MEM-02, MEM-07); proposals register on `approvals` (07.2-09).
   const memory = createMemoryService(core, { approvals: approvals.service });
   // Phase 07.5: per-tool approval policies; the catalog loader is injected (the module never imports bot-capabilities).
-  const toolApproval = createToolApprovalModule(core, { approvals: approvals.service, loadCatalog });
+  const toolApproval = createToolApprovalModule(core, {
+    approvals: approvals.service,
+    loadCatalog,
+    miniAppsAvailable: miniAppsAvailable(core),
+    folders: folderApprovalPort({ core, hub: deviceModule.hub, permissions: createPermissionService(core) }),
+  });
   // B3; 06.1: image bytes; 07.5-08: built before the Agent Channel, which serves its Work Zone proposals, and registers
   // the `work_zone.start` kind on `approvals`.
   const workSession = createWorkSessionModule(core, deviceModule.hub, {
+    transferOrigin: currentTransferOrigin(core),
     storage: artifactModule.storage,
     approvals: approvals.service,
     ...(opts.botFileDeadlineMs ? { botFileDeadlineMs: opts.botFileDeadlineMs } : {}),
@@ -425,33 +715,65 @@ export async function buildApp(
   // Phase 07.8: bot sandboxes (D-02 (b), D-09, D-11); built before the Agent Channel, which serves the bots' sandbox
   // routes with its sandboxd client.
   const sandbox = createSandboxModule(core);
-  // 07.25-14 (D-02, D-20): the one FileRef resolver; each root is decided by its owner module as the viewer.
-  core.fileRefs = createFileRefResolver({
-    core,
-    memory,
-    sandbox,
-    storage: artifactModule.storage,
-    access: createConversationAccess(core),
-  });
   // 07.25-26 (D-07, D-38): a deactivation removes the member's Saved files (rows in its transaction, objects after).
   core.savedFilesPurge = (tx, targetUserId) =>
     purgeSavedFilesOf(tx, { core, storage: artifactModule.storage }, targetUserId);
   // 07.8-14: the bots' browser contexts; sandboxd's `browser` events update them (host, crash, close).
   // 07.8-16: and serves the people's live view (frames from sandboxd, the gateway's origins, the activity phrase).
+  const perms = createPermissionService(core);
+  const chat = chatPublic.createChatModule(core, { readWorkCard: workSession.readWorkCard });
+  const workspaceMcp = createOcwMcpModule(core, {
+    perms,
+    memory,
+    handlers: {
+      read: readWorkspace,
+      files: createMcpFiles(memory),
+      memory: createMcpMemory(memory),
+      post: createMcpPost(chat),
+      ask_agent: createMcpAskAgent(chat),
+      tasks: createMcpTasks(perms),
+      search: createMcpSearch({
+        memory,
+        embeddings: createEmbeddingsClient(core.env),
+        reranker: createRerankClient(core.env),
+      }),
+    },
+  });
+  registerMcpHttp(app, core, perms, workspaceMcp);
+  deviceModule.hub.setWorkspaceMcp(createDeviceWorkspace(core, workSession, workspaceMcp));
   const browser = createBrowserModule(core, {
+    mail: createSignInMail(core, perms),
     events: sandbox.events,
     client: sandbox.client,
     allowedOrigins,
     activityPhrase: currentPhrase,
   });
+  core.revokeMemberAuthority = browser.revokeMemberAuthority;
   // Phase 07.6 (ADR-0028): automations first, because the digest registers its action kind on their service. One
   // permission service for the four modules (stateless). Their jobs run on `core.jobs`.
-  const perms = createPermissionService(core);
+  const miniApps = createMiniAppsModule(core, {
+    perms,
+    approvals: approvals.service,
+    storage: artifactModule.storage,
+    conversations: chatPublic.createConversationAccess(core),
+  });
+  core.inventoryTools = (tx, agentId, humanUserId) =>
+    currentTurn(tx, perms, { agentId, humanUserId, conversationKind: "dm" }, core.env);
+  registerPublicRoutes(app, miniApps.ctx);
   const automation = createAutomationModule(core, {
     perms,
     approvals: approvals.service,
     modelGateway,
     memory,
+  });
+  // 07.25-14 (D-02, D-20): the one FileRef resolver; each root is decided by its owner module as the viewer.
+  core.fileRefs = createFileRefResolver({
+    core,
+    scheduled: automation.scheduled,
+    memory,
+    sandbox,
+    storage: artifactModule.storage,
+    access: chatPublic.createConversationAccess(core),
   });
   // Phase 07.19 (ADR-0054): HR people, pay routes, terms and the HR agent; built before the Agent Channel, which later
   // serves the HR agent's tools (07.19-15), and its approval kinds register on `approvals` (07.19-08, -14, -17).
@@ -468,26 +790,43 @@ export async function buildApp(
   // Phase 07.4: members' own connector accounts; 07.26 (D-27): its proposals reach the Agent Channel's connector cards.
   const webResearch = createWebResearchModule(core);
   const connectors = createConnectorsModule(core, { approvals: approvals.service });
+  const growth = createMemoryGrowthModule(core, {
+    reactions: chatPublic.ownerReactionSignals,
+    perms,
+    automations: automation.proposals,
+    memory,
+    modelGateway,
+    approvals: approvals.service,
+    storage: artifactModule.storage,
+  });
+  core.growthGuard = growth.guard;
+  const messaging = createMessagingModule(core, opts.messagingWorker);
+  const dictation = createDictationModule(core, { gateway: modelGateway });
   const modules: ApiModule[] = [
     createIdentityModule({
       identity,
+      bus,
       invitations,
       jobs,
       db,
       audit,
       realtime,
       apiUrl: env.OCW_PUBLIC_API_URL,
+      allowedOrigins,
       signInRatePerMinute: env.OCW_SIGNIN_RATE_LIMIT_PER_MINUTE,
     }),
-    createOrganizationModule(core, { approvals: approvals.service }), // 07.2: a unit deletion closes its gone approvals
-    createRealtimeModule({ realtime, identity, allowedOrigins, bus, online }),
+    createOrganizationModule(core, { approvals: approvals.service, confirmPrivateAction }), // 07.2: a unit deletion closes its gone approvals
+    createRealtimeModule({ realtime, identity, allowedOrigins: clientOrigins, bus, online }),
     createSecretsModule(),
-    createChatModule(core), // B1
+    chat, // B1
+    createTransfersModule(core, modelGateway),
     createNotificationModule(core, { online }), // Phase 4: mentions, DMs, threads, @channel/@here (CHAT-08)
-    createNoticeModule(core), // 07.24-14: a person's own notices (D-05, D-07, D-09): list, count, one, state
+    createNoticeModule(core, approvals.service, opts.nativePushFixture), // 07.24-14: a person's own notices (D-05, D-07, D-09): list, count, one, state
     artifactModule,
+    miniApps,
     // 07.25-14: Files (D-02, D-07): Saved files and the file reference resolver
     createFilesModule(core, { memory, sandbox, storage: artifactModule.storage }),
+    createPersonalExportModule(core, { memory, storage: artifactModule.storage }),
     webResearch,
     createSearchModule(core, {
       memory,
@@ -495,9 +834,16 @@ export async function buildApp(
       modelLabel: (ref) => modelGateway.labelOf(ref),
     }),
     createModelGatewayModule(core, modelGateway), // Phase 5: AI chat models and ChatGPT plan status
-    createDictationModule(core, { gateway: modelGateway }), // 07.13.1.1.5: dictation settings, language, transcription
+    createMeetingsModule({ core, perms, memory, gateway: modelGateway, dictation: dictation.service }),
+    dictation, // 07.13.1.1.5: dictation settings, language, transcription
+    messaging,
     hr.module, // Phase 07.19: HR (built above)
-    createAiChatModule(core, { gateway: modelGateway, webResearch, storage: artifactModule.storage }), // Phase 5: direct AI chat (AICHAT-02/03/07/08)
+    createAiChatModule(core, {
+      gateway: modelGateway,
+      webResearch,
+      storage: artifactModule.storage,
+      readWorkCard: workSession.readWorkCard,
+    }),
     // B2; 07.2: a bot deletion closes its pending approvals; 07.8-11: and purges its sandbox; 07.8-28: its sessions;
     // 07.26-30 (D-45): and its fixed connector accounts with their secrets
     createAgentModule(core, {
@@ -508,20 +854,27 @@ export async function buildApp(
     }),
     // Phase 3.1: capabilities, bot policy, governance; 07.2-11: notes on files; 07.8-11: the Sandbox and Browser rows
     createBotCapabilitiesModule(core, { memory, sandbox: sandbox.service }),
+    workspaceMcp,
     createMcpModule(core), // Phase 3.1: MCP server registry (D-13)
     connectors, // Phase 07.4: members' own connector accounts (D-01 … D-03, CONN-01 … CONN-03); built above
     skills, // Phase 07.27: the skill store (SKL-01 … SKL-07); built above
     // Phase 07.4: keys bots use by handle (D-04, CONN-05); 07.8 hardening: a private-host change re-pushes the sandbox
     // policy, as a settings change does.
     createKeychainModule(core, {
+      imports: { profileMaxDays, storeImportedSignIns },
+      resumeKeyUse: (tx, id) => resumeKeyUse(tx, core, toolApproval.service, id),
       onPrivateHostsChanged: (organizationId) => pushPolicy(core, sandbox.client, organizationId),
     }),
     createPluginsModule(core), // Phase 3.1: OpenClaw Marketplace (D-14)
     // B2; 06-10: model labels in persona history; 07.2-11: memory tools and memory files in the turn
     createAgentChannelModule(core, {
+      messaging: messaging.service,
+      delegation: approvals.service,
+      miniApps: miniApps.ctx,
       webResearch,
       modelLabel: (ref) => modelGateway.labelOf(ref),
       memory,
+      projectTools: workSession.projectTools,
       workZone: workSession.proposals, // 07.5-08: Work Zone proposals (D-03)
       workSession, // 07.16-15: a bot's own Work Zone sessions, in its sponsor's name (PD-03)
       storage: artifactModule.storage, // 07.17.1.1 review IN-04: the one storage instance the file moves use
@@ -544,6 +897,14 @@ export async function buildApp(
       ...(opts.sandboxBudgetsMs ? { sandboxBudgets: opts.sandboxBudgetsMs } : {}),
     }),
     deviceModule, // B3
+    createLocalFoldersModule(core, {
+      startSession: workSession.start,
+      commandPermit: workSession.commandPermit,
+      finishSession: workSession.finishFolder,
+      hub: deviceModule.hub,
+      approvals: approvals.service,
+      storage: artifactModule.storage,
+    }),
     // Phase 07.18: the subscription account pool (ADR-0044); the hub serves the ChatGPT slot commands (07.18-13).
     // D-12 (07.18-14): every pool change the bots see tells the cell to re-read its config, in the change's
     // transaction; removing a ChatGPT account for bots signs only that profile out in the cell (PD-25, E15).
@@ -558,12 +919,14 @@ export async function buildApp(
     workBrowser.module, // Phase 07.13: the Work Zone browser (built above)
     approvals.module, // Phase 07.2: approvals inbox and decisions (MEM-06)
     approvalsInbox, // Phase 07.24: every pending decision of the viewer, in one list (AGS2-01)
+    growth.module,
     createMemoryModule(core, memory), // Phase 07.2: memory scopes, files and history (MEM-01, MEM-02, MEM-07)
     createAssistantImportModule(core, { memory, storage: artifactModule.storage }), // Phase 07.26: assistant imports
     toolApproval.module, // Phase 07.5: approval policies per tool (APPROVE-01)
     sandbox.module, // Phase 07.8: kill switch, settings, files, the events consumer (05, 11); packages from 18
     browser.module, // Phase 07.8-14: browser contexts (the bots' routes are the Agent Channel's)
     automation.module, // Phase 07.6: automations (AUTO-01 … AUTO-03)
+    createBackgroundModule({ core, perms, memory, modelLabel: (ref) => modelGateway.labelOf(ref) }),
     createWatchedModule(core, { perms }), // Phase 07.6: watched records (AUTO-04)
     // Phase 07.6: the personal digest (AUTO-05), a `digest` automation
     createDigestModule(core, {
@@ -583,6 +946,7 @@ export async function buildApp(
   // On ready, every module's `register` has run. A JobsSchemaError (the migrate service has not run for this release)
   // fails `listen` / `ready`; main.ts prints it and exits.
   app.addHook("onReady", async () => {
+    await workspaceMcp.start();
     await jobs.start();
   });
 
@@ -598,6 +962,7 @@ export async function buildApp(
     sandbox,
     browser,
     workSession,
+    workspaceMcp,
     workBrowser,
     automation: { proposals: automation.proposals, reminders: automation.reminders },
     moduleNames: modules.map((m) => m.name),

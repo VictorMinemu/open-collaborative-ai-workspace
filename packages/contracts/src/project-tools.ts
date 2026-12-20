@@ -1,0 +1,99 @@
+import { z } from "zod";
+import { Id } from "./common";
+import {
+  WorkProjectCreationError,
+  WorkProjectCreationRequest,
+  WorkProjectCreationTarget,
+} from "./work-projects";
+
+export const AGENT_CHANNEL_WORK_PROJECT_PATHS = {
+  targets: "/work-projects/targets",
+  create: "/work-projects/create",
+  update: "/work-projects/update",
+} as const;
+export const WORK_PROJECT_DAILY_LIMITS = { create: 10, update: 20 } as const;
+export const WORK_PROJECT_TOOL_REFUSAL_CODES = [
+  "not_in_turn",
+  "not_owner_turn",
+  "outside_content",
+  "daily_limit",
+  "cap_reached",
+  "not_allowed",
+  "parent_invalid",
+  "unit_not_found",
+  "name_taken",
+  "device_not_found",
+  "device_not_usable",
+  "device_offline",
+  "device_not_accepting",
+  "clone_unsupported",
+  "clone_url_invalid",
+  "clone_host_not_allowed",
+  "clone_address_refused",
+  "too_many_pending",
+  "invalid_prompt",
+] as const;
+const refusal = z.strictObject({ refused: z.enum(WORK_PROJECT_TOOL_REFUSAL_CODES) });
+const identity = { agentId: Id, eventId: Id };
+const named = z.strictObject({ id: Id, name: z.string().min(1).max(200) });
+export const AgentChannelWorkProjectTargets = z.strictObject(identity);
+export type AgentChannelWorkProjectTargets = z.infer<typeof AgentChannelWorkProjectTargets>;
+export const AgentChannelWorkProjectTargetsResponse = z.union([
+  refusal,
+  z.strictObject({ teams: z.array(named), devices: z.array(WorkProjectCreationTarget) }),
+]);
+export type AgentChannelWorkProjectTargetsResponse = z.infer<typeof AgentChannelWorkProjectTargetsResponse>;
+export const AgentChannelWorkProjectCreate = z
+  .strictObject({
+    ...identity,
+    name: WorkProjectCreationRequest.shape.name,
+    teamUnitId: Id,
+    deviceId: Id,
+    gitUrl: z.string().max(2048).optional(),
+    firstPrompt: z.string().trim().min(1).max(4000).optional(),
+    extraTeamUnitIds: z.array(Id).max(5).optional(),
+  })
+  .refine((p) => {
+    const all = [p.teamUnitId, ...(p.extraTeamUnitIds ?? [])];
+    return new Set(all).size === all.length;
+  });
+export type AgentChannelWorkProjectCreate = z.infer<typeof AgentChannelWorkProjectCreate>;
+export const AgentChannelWorkProjectUpdate = z.discriminatedUnion("action", [
+  z.strictObject({ ...identity, projectUnitId: Id, action: z.literal("link_folder"), folderProjectId: Id }),
+  z.strictObject({ ...identity, projectUnitId: Id, action: z.literal("assign_team"), teamUnitId: Id }),
+]);
+export type AgentChannelWorkProjectUpdate = z.infer<typeof AgentChannelWorkProjectUpdate>;
+export const AgentChannelWorkProjectResponse = z.union([
+  refusal,
+  z.strictObject({ approvalId: Id, created: z.boolean() }),
+]);
+export type AgentChannelWorkProjectResponse = z.infer<typeof AgentChannelWorkProjectResponse>;
+
+export const WorkProjectCreationPartial = z.strictObject({
+  teamsNotAdded: z.array(named).max(5),
+  sessionFailed: z.boolean(),
+});
+export type WorkProjectCreationPartial = z.infer<typeof WorkProjectCreationPartial>;
+export const WorkProjectCardView = z.strictObject({
+  name: WorkProjectCreationRequest.shape.name,
+  team: named,
+  device: WorkProjectCreationTarget,
+  extraTeams: z.array(named).max(5),
+  gitHost: z.string().max(253).nullable(),
+  firstPrompt: z.string().max(4000).nullable(),
+  state: z.enum(["pending", "creating", "created", "failed", "cancelled", "expired"]),
+  creationId: Id.nullable(),
+  unitId: Id.nullable(),
+  folderId: Id.nullable(),
+  firstSessionId: Id.nullable(),
+  error: WorkProjectCreationError.nullable(),
+  partial: WorkProjectCreationPartial.nullable(),
+});
+export type WorkProjectCardView = z.infer<typeof WorkProjectCardView>;
+export const WorkProjectUpdateCardView = z.strictObject({
+  project: named,
+  target: named,
+  action: z.enum(["link_folder", "assign_team"]),
+  state: z.enum(["pending", "done", "failed", "cancelled", "expired"]),
+});
+export type WorkProjectUpdateCardView = z.infer<typeof WorkProjectUpdateCardView>;

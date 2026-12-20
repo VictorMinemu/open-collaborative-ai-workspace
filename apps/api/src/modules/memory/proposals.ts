@@ -7,9 +7,11 @@ import {
   MEMORY_ROOT_FILE,
   MEMORY_ROOT_TEMPLATE,
   type MemoryProposalOp,
+  type MemorySpill,
   type MemoryToolRefusal,
   type MemoryToolScope,
   memoryPathKey,
+  memoryRootUsage,
   parseMemoryPath,
   type SensitiveFinding,
 } from "@ocw/contracts";
@@ -32,9 +34,11 @@ import type { ApprovalService } from "../approval";
 import { memoryResource, type PermissionService } from "../organization";
 import { decideMemory, isPersonalLike, type MemoryActor, withPersonalOwner } from "./access";
 import { MEMORY_WRITE } from "./approval-kind";
-import { type ChangeScan, type ChangeScanner, scanChange } from "./detect";
+import { appendedContent, type ChangeScan, type ChangeScanner, scanChange } from "./detect";
 import { guarded } from "./files";
+import type { WorkspaceReview } from "./mcp-review";
 import { ensureToolScope, type LoadedScope, liveFileCount, loadScope, resolveToolScope } from "./scopes";
+import { prepareProposalSpill } from "./spill-proposal";
 
 /**
  * Memory proposals (MEM-04, MEM-05, MEM-06, D-08, ADR-0023): what an agent asks to write into memory, stored immutable
@@ -49,7 +53,17 @@ import { ensureToolScope, type LoadedScope, liveFileCount, loadScope, resolveToo
  * (a card needs an agent author; the approvals inbox and `approval_request.updated` reach the deciders).
  */
 export type MemoryProposalOrigin =
+  | { kind: "system"; source: "organize"; fileId: string; requestedForUserId: string; tainted: false }
   | { kind: "agent_turn"; eventId: string; agentId: string }
+  | {
+      kind: "system";
+      source: "memory_review";
+      runId: string;
+      /** Proposal creation requires this immutable owner association. Pre-scan precedes the insert. */
+      suggestionId?: string;
+      requestedForUserId: string;
+      tainted: false;
+    }
   | {
       kind: "system";
       source: "work_session";
@@ -57,6 +71,13 @@ export type MemoryProposalOrigin =
       requestedForUserId: string;
       /** The content came from untrusted input (a session's tool output): the approver sees the warning. */
       tainted: boolean;
+    }
+  | {
+      kind: "system";
+      source: "workspace_mcp";
+      review: WorkspaceReview;
+      requestedForUserId: string;
+      tainted: true;
     };
 
 export interface CreateMemoryProposalInput {
@@ -66,6 +87,8 @@ export interface CreateMemoryProposalInput {
   op: MemoryProposalOp;
   content: string;
   baseVersion?: number;
+  /** Confirmed server preview only. Never read from a bot request. */
+  boundSpill?: MemorySpill;
   reason?: string;
 }
 
@@ -74,7 +97,7 @@ export type CreateMemoryProposalResult =
   | { refused: MemoryToolRefusal };
 
 export interface ProposalDeps {
-  core: Pick<Core, "audit">;
+  core: Pick<Core, "audit" | "growthGuard">;
   perms: PermissionService;
   approvals: Pick<ApprovalService, "request">;
   /** The hand-off to the kind's card hook (Presidio spans are not stored). */
@@ -87,7 +110,12 @@ export interface ProposalDeps {
  * (the op, the base text and the proposed text); the transaction recomputes it from what it reads and refuses on any
  * difference. Null = nothing worth scanning (the transaction refuses on its own checks first).
  */
-export type ProposalPrescan = { inputHash: string; scan: ChangeScan } | null;
+export type ProposalPrescan = {
+  inputHash: string;
+  scan: ChangeScan;
+  baseVersion?: number | null;
+  fileId?: string | null;
+} | null;
 
 /** What a scan depends on: the op, the base text it diffs against (null: none) and the proposed text. */
 function scanInputHash(op: MemoryProposalOp, base: string | null, proposed: string): string {
@@ -134,7 +162,12 @@ export async function prescanProposal(
         const scope = await systemScope(tx, deps.perms, origin.requestedForUserId, input.scope, path);
         if (!scope) return null;
         if (input.op === "create") return { text: null };
-        return { text: (await liveFileAt(tx, scope.row.id, path))?.content ?? null };
+        const current = await liveFileAt(tx, scope.row.id, path);
+        return {
+          text: current?.content ?? null,
+          baseVersion: current?.version ?? null,
+          fileId: current?.id ?? null,
+        };
       });
     }
     const [turn] = await tx.select().from(agentTurns).where(eq(agentTurns.eventId, origin.eventId));
@@ -155,12 +188,29 @@ export async function prescanProposal(
         return {
           text: memoryPathKey(path) === memoryPathKey(MEMORY_ROOT_FILE) ? MEMORY_ROOT_TEMPLATE : null,
         };
-      return { text: (await liveFileAt(tx, ref.id, path))?.content ?? null };
+      const current = await liveFileAt(tx, ref.id, path);
+      return {
+        text: current?.content ?? null,
+        baseVersion: current?.version ?? null,
+        fileId: current?.id ?? null,
+      };
     });
   });
   if (!base) return null;
-  const scan = await scanChange({ base: base.text, proposed: input.content, op: input.op }, deps.scanner);
-  return { inputHash: scanInputHash(input.op, base.text, input.content), scan };
+  const result = input.op === "append" ? appendedContent(base.text, input.content).result : input.content;
+  // A split moves original lines into a new file, so the scan must cover *all* of them.
+  const splitting = memoryRootUsage(path, result)?.status === "overflow";
+  const scan = await scanChange(
+    splitting
+      ? { base: null, proposed: result, op: "create" }
+      : { base: base.text, proposed: input.content, op: input.op },
+    deps.scanner,
+  );
+  return {
+    inputHash: scanInputHash(input.op, base.text, input.content),
+    scan,
+    ...(splitting && "baseVersion" in base ? { baseVersion: base.baseVersion, fileId: base.fileId } : {}),
+  };
 }
 
 /**
@@ -323,6 +373,24 @@ export async function createMemoryProposal(
             resourceFor: (userId) => memoryResource(scope.facts, path, { kind: "user", id: userId }),
           })
         ).length;
+    const checked = await prepareProposalSpill(
+      tx,
+      perms,
+      actor,
+      scope,
+      path,
+      scan.result,
+      !!existing,
+      input.boundSpill,
+    );
+    if ("refused" in checked) return refuse(checked.refused);
+    const { plan } = checked;
+    if (
+      plan &&
+      prescan.baseVersion !== undefined &&
+      (prescan.baseVersion !== (existing?.version ?? null) || prescan.fileId !== (existing?.id ?? null))
+    )
+      return refuse("version_conflict");
     const reason = input.reason?.trim().slice(0, MEMORY_LIMITS.reasonChars) || null;
 
     const [proposal] = await guarded(() =>
@@ -335,8 +403,9 @@ export async function createMemoryProposal(
           path,
           op: input.op,
           baseVersion: existing?.version ?? null,
-          content: input.content,
-          contentSha256: sha256Hex(input.content),
+          content: plan?.head ?? input.content,
+          spill: plan?.spill ?? null,
+          contentSha256: sha256Hex(plan?.head ?? input.content),
           findings: scan.findings as unknown as Array<Record<string, unknown>>,
           readerCount,
           tainted: counted.tainted,
@@ -465,11 +534,24 @@ async function createSystemProposal(
   const { core, perms } = deps;
   const { origin } = input;
   const human = origin.requestedForUserId;
+  const actor: MemoryActor = { kind: "user", userId: human };
   const refuse = async (reason: MemoryToolRefusal): Promise<CreateMemoryProposalResult> => {
     await core.audit.record(tx, {
       action: "memory.proposal_refused",
-      resourceType: "work_session",
-      resourceId: origin.workSessionId,
+      resourceType:
+        origin.source === "memory_review"
+          ? "memory_growth_run"
+          : origin.source === "organize"
+            ? "memory_file"
+            : origin.source,
+      resourceId:
+        origin.source === "memory_review"
+          ? origin.runId
+          : origin.source === "organize"
+            ? origin.fileId
+            : origin.source === "work_session"
+              ? origin.workSessionId
+              : null,
       result: "denied",
       actorKind: "system",
       actorId: null,
@@ -485,15 +567,42 @@ async function createSystemProposal(
     const path = parsed.path;
     const loaded = await systemScope(tx, perms, human, input.scope, path);
     if (!loaded) return refuse("denied");
+    if (origin.source === "memory_review") {
+      if (!origin.suggestionId || input.op === "append" || !prescan || prescan.scan.findings.length)
+        return refuse("denied");
+      const bound = await core.growthGuard?.binding(
+        tx,
+        { ownerUserId: human, suggestionId: origin.suggestionId, action: "memory" },
+        true,
+      );
+      if (!bound || bound.runId !== origin.runId || bound.scopeId !== loaded.row.id) return refuse("denied");
+    }
     const scope = loaded;
 
     const existing = await liveFileAt(tx, scope.row.id, path);
+    if (
+      origin.source === "workspace_mcp" &&
+      (input.op === "create" ||
+        !existing ||
+        existing.version !== input.baseVersion ||
+        existing.outsideContent)
+    )
+      return refuse("version_conflict");
     if (input.op === "create" && existing) return refuse("version_conflict");
     if (input.op === "replace") {
       if (!existing) return refuse("not_found");
       if (input.baseVersion !== existing.version) return refuse("version_conflict");
     }
 
+    if (
+      origin.source === "organize" &&
+      (input.op !== "replace" ||
+        !input.boundSpill ||
+        existing?.id !== origin.fileId ||
+        existing.content !== input.content ||
+        existing.outsideContent)
+    )
+      return refuse("denied");
     // Pending system proposals per person, serialised so the cap is exact.
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`memory:proposals:system:${human}`}, 0))`,
@@ -533,6 +642,24 @@ async function createSystemProposal(
         resourceFor: (userId) => memoryResource(scope.facts, path, { kind: "user", id: userId }),
       })
     ).length;
+    const checked = await prepareProposalSpill(
+      tx,
+      perms,
+      actor,
+      scope,
+      path,
+      scan.result,
+      !!existing,
+      input.boundSpill,
+    );
+    if ("refused" in checked) return refuse(checked.refused);
+    const { plan } = checked;
+    if (
+      plan &&
+      prescan.baseVersion !== undefined &&
+      (prescan.baseVersion !== (existing?.version ?? null) || prescan.fileId !== (existing?.id ?? null))
+    )
+      return refuse("version_conflict");
     const reason = input.reason?.trim().slice(0, MEMORY_LIMITS.reasonChars) || null;
 
     const [proposal] = await guarded(() =>
@@ -545,11 +672,14 @@ async function createSystemProposal(
           path,
           op: input.op,
           baseVersion: existing?.version ?? null,
-          content: input.content,
-          contentSha256: sha256Hex(input.content),
+          content: plan?.head ?? input.content,
+          spill: plan?.spill ?? null,
+          contentSha256: sha256Hex(plan?.head ?? input.content),
           findings: scan.findings as unknown as Array<Record<string, unknown>>,
           readerCount,
           tainted: origin.tainted,
+          growthSuggestionId: origin.source === "memory_review" ? origin.suggestionId : null,
+          workspaceReview: origin.source === "workspace_mcp" ? origin.review : null,
           reason,
           requestedByAgentId: null,
           requestedForUserId: human,
@@ -590,7 +720,13 @@ async function createSystemProposal(
         findingKinds: [...new Set(scan.findings.map((f) => f.kind))],
         readerCount,
         source: origin.source,
-        workSessionId: origin.workSessionId,
+        ...(origin.source === "work_session"
+          ? { workSessionId: origin.workSessionId }
+          : origin.source === "organize"
+            ? { fileId: origin.fileId }
+            : origin.source === "memory_review"
+              ? { runId: origin.runId }
+              : {}),
       },
     });
     return { approvalId, findings: scan.findings, readerCount };

@@ -126,10 +126,12 @@ describe("pii profile (infra/presidio)", () => {
     () => {
       for (const args of [[], ["--profile", "pii"]]) {
         const cfg = config(REQUIRED, args);
-        // `sandbox-control` (07.8-24) is the sandbox profile's own internal network, asserted in infra/compose.test.mjs;
+        // The API also reaches the optional ML services on their own network.
+        // The sandbox profile has its own internal network, asserted in infra/compose.test.mjs.
         // `whisper` (07.13.1.1.5) the dictation engine's, asserted in infra/whisper/compose-whisper.test.mjs.
         assert.deepEqual(Object.keys(cfg.services.api.networks).sort(), [
           "default",
+          "ml",
           "pii",
           "sandbox-control",
           "whisper",

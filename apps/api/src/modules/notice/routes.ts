@@ -8,23 +8,58 @@ import {
   NoticeMuteRequest,
   NoticePreferences,
   NoticePreferencesUpdate,
+  NoticeReadQuery,
+  NoticeRecovery,
   NoticeStateUpdate,
   NoticeTab,
+  WorkAlertNotice,
 } from "@ocw/contracts";
 import { z } from "zod";
 import { markDecided } from "../../authz";
-import { type App, authOf, type Core, tenant } from "../../core";
+import { type App, type AuthContext, authOf, type Core, tenant } from "../../core";
+import { notFound } from "../../lib/errors";
+import { meetingLinkCurrent } from "../meetings";
+import { visibleMessagingNotice } from "../messaging";
+import type { PermissionService } from "../organization";
+import { createPermissionService, orgResource } from "../organization";
 import {
   clearAll,
   countUnseen,
   getNotice,
   getPreferences,
+  getWorkAlertNotice,
   listNotices,
   muteKind,
   unmuteKind,
   updatePreferences,
   updateState,
 } from "./service";
+
+/** Links name resources, never access. Provider reads run outside the
+ * notice transaction, including state changes and queued digest views. */
+async function checkedNotice(core: Core, viewer: AuthContext, notice: Notice): Promise<Notice> {
+  if (notice.link?.kind === "meeting") {
+    if (
+      notice.kind === "meeting.due" &&
+      (await meetingLinkCurrent(core, viewer, notice.id, notice.link.occurrenceId))
+    )
+      return notice;
+    return { ...notice, agentId: null, title: "Meeting unavailable", body: null, link: null };
+  }
+  if (notice.link?.kind === "usage") {
+    const allowed = await core.db.withTenant(viewer, (tx) =>
+      createPermissionService(core).decide(
+        tx,
+        { kind: "user", userId: viewer.userId },
+        "ai_chat.use",
+        orgResource(),
+      ),
+    );
+    if (!allowed.allowed || notice.kind !== "usage.budget")
+      return { ...notice, title: "Usage unavailable", body: null, agentId: null, link: null };
+  }
+  return notice;
+}
 
 /** `GET /me/notices`: a tab (Open by default) and the opaque cursor of the previous page. */
 const NoticeListQuery = z.strictObject({
@@ -41,7 +76,7 @@ const NoticeKindParams = z.strictObject({ kind: NoticeKind });
  * is nothing to decide beyond being signed in to the organization (`markDecided`), like the notification preferences.
  * Reads are `no-store`: a notice is private to its owner.
  */
-export function registerNoticeRoutes(app: App, core: Core): void {
+export function registerNoticeRoutes(app: App, core: Core, perms: PermissionService): void {
   const tags = ["notices"];
   const user = { config: { authz: "user" as const }, onRequest: core.identity.requireUser };
 
@@ -50,10 +85,29 @@ export function registerNoticeRoutes(app: App, core: Core): void {
     { ...user, schema: { tags, querystring: NoticeListQuery, response: { 200: NoticeList } } },
     async (req, reply) => {
       reply.header("cache-control", "no-store");
-      return core.db.withTenant(tenant(req), async (tx) => {
+      const page = await core.db.withTenant(tenant(req), async (tx) => {
         markDecided(req);
-        return listNotices(tx, authOf(req).userId, { tab: req.query.tab, cursor: req.query.cursor });
+        const userId = authOf(req).userId;
+        const page = await listNotices(
+          tx,
+          userId,
+          { tab: req.query.tab, cursor: req.query.cursor },
+          perms,
+          core,
+        );
+        for (const [i, n] of page.items.entries())
+          page.items[i] = await visibleMessagingNotice(tx, core, userId, n);
+        return page;
       });
+      const items: Notice[] = [];
+      for (let i = 0; i < page.items.length; i += 2) {
+        items.push(
+          ...(await Promise.all(
+            page.items.slice(i, i + 2).map((item) => checkedNotice(core, authOf(req), item)),
+          )),
+        );
+      }
+      return { ...page, items };
     },
   );
 
@@ -64,23 +118,55 @@ export function registerNoticeRoutes(app: App, core: Core): void {
       reply.header("cache-control", "no-store");
       return core.db.withTenant(tenant(req), async (tx) => {
         markDecided(req);
-        return countUnseen(tx, authOf(req).userId);
+        return countUnseen(tx, authOf(req).userId, perms);
       });
     },
   );
 
   app.get(
     "/me/notices/:id",
-    { ...user, schema: { tags, params: IdParams, response: { 200: Notice } } },
+    {
+      ...user,
+      schema: {
+        tags,
+        params: IdParams,
+        querystring: NoticeReadQuery,
+        response: { 200: z.union([Notice, WorkAlertNotice]) },
+      },
+    },
     async (req, reply) => {
       reply.header("cache-control", "no-store");
-      return core.db.withTenant(tenant(req), async (tx) => {
+      if (req.query.workAlert === "1")
+        return core.db.withTenant(tenant(req), async (tx) => {
+          markDecided(req);
+          return getWorkAlertNotice(tx, authOf(req).userId, req.params.id, perms, core);
+        });
+      const item = await core.db.withTenant(tenant(req), async (tx) => {
         markDecided(req);
-        return getNotice(tx, authOf(req).userId, req.params.id);
+        return visibleMessagingNotice(
+          tx,
+          core,
+          authOf(req).userId,
+          await getNotice(tx, authOf(req).userId, req.params.id, perms, core),
+        );
       });
+      return checkedNotice(core, authOf(req), item);
     },
   );
 
+  app.get(
+    "/notices/:id/recovery",
+    { ...user, schema: { tags, params: IdParams, response: { 200: NoticeRecovery } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return core.db.withTenant(tenant(req), async (tx) => {
+        const row = await getNotice(tx, authOf(req).userId, req.params.id, perms, core);
+        if (!row.recovery) throw notFound();
+        markDecided(req);
+        return row.recovery;
+      });
+    },
+  );
   // Clear all (D-07): the caller's open and seen notices to Done, in one step; audited with the count (D-09).
   app.post(
     "/me/notices/clear-all",
@@ -88,18 +174,26 @@ export function registerNoticeRoutes(app: App, core: Core): void {
     async (req) =>
       core.db.withTenant(tenant(req), async (tx) => {
         markDecided(req);
-        return clearAll(tx, core, authOf(req).userId);
+        return clearAll(tx, core, authOf(req).userId, perms);
       }),
   );
 
   app.patch(
     "/me/notices/:id",
     { ...user, schema: { tags, params: IdParams, body: NoticeStateUpdate, response: { 200: Notice } } },
-    async (req) =>
-      core.db.withTenant(tenant(req), async (tx) => {
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      const item = await core.db.withTenant(tenant(req), async (tx) => {
         markDecided(req);
-        return updateState(tx, core, authOf(req).userId, req.params.id, req.body);
-      }),
+        return visibleMessagingNotice(
+          tx,
+          core,
+          authOf(req).userId,
+          await updateState(tx, core, authOf(req).userId, req.params.id, req.body, perms),
+        );
+      });
+      return checkedNotice(core, authOf(req), item);
+    },
   );
 
   // Preferences (D-08, D-32): the digest's on/off and time, the muted kinds and the zone the digest runs in.

@@ -30,7 +30,8 @@ import { refKey, wordsOf } from "./text-file-adapter";
  */
 
 vi.mock("@/lib/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api")>();
+  type ApiModule = typeof import("@/lib/api");
+  const actual = await importOriginal<ApiModule>();
   return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
 });
 
@@ -57,6 +58,23 @@ const frame = (type: string, op: "ev" | "eph" = "ev"): TopicFrame =>
     : { op, topic: "user:x", type, data: {} }) as TopicFrame;
 
 describe("fetchLinkedBytes", () => {
+  it("reauthorizes only the exact member download, without forwarding credentials to storage", async () => {
+    const path = `/api/v1/attachments/${ATTACHMENT}/link`;
+    const url = `http://localhost:4000/api/v1/attachments/${ATTACHMENT}/download?content=1`;
+    const fetchMock = stubFetch(async () => new Response("image"));
+    for (const candidate of [url, url.replace(ATTACHMENT, SAVED), `${url}&extra=1`, PRESIGNED]) {
+      vi.mocked(api.get).mockResolvedValue({ url: candidate, expiresAt: "2026-12-11T10:05:00.000Z" });
+      await fetchLinkedBytes(path);
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        candidate,
+        expect.objectContaining(
+          candidate === url
+            ? { credentials: "include", redirect: "error", cache: "no-store" }
+            : { credentials: "omit" },
+        ),
+      );
+    }
+  });
   it("linked bytes are fetched with credentials omit", async () => {
     vi.mocked(api.get).mockResolvedValue({ url: PRESIGNED, expiresAt: "2026-12-11T10:05:00.000Z" });
     const fetchMock = stubFetch(async () => new Response("hello", { status: 200 }));

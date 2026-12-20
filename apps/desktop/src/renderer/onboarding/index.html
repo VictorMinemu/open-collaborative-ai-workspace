@@ -62,25 +62,32 @@
 
       <!-- Step 2: pairing -->
       <section class="step" data-step="pair" hidden>
-        <h1>Pair this computer</h1>
-        <p class="lead">
-          In OCW, open <strong>Work Zone</strong> › <strong>Devices</strong> › <strong>Add device</strong> and type the code shown there.
-        </p>
+        <h1 id="pair-title">Pair this computer</h1>
+        <p class="lead" id="pair-lead">Give this computer a name you will recognize in Settings.</p>
         <form id="pair-form" class="card" novalidate>
-          <label class="field">
-            <span class="label">Pairing code</span>
-            <input id="code" class="input code" type="text" autocomplete="one-time-code" spellcheck="false" maxlength="32" placeholder="ABCD-1234" required />
-          </label>
-          <label class="field">
+          <label class="field" id="pair-name">
             <span class="label">Device name</span>
             <input id="device-name" class="input" type="text" autocomplete="off" spellcheck="false" maxlength="80" required />
-            <span class="hint">How this computer appears to your team.</span>
           </label>
+          <div id="pair-review" class="field" hidden>
+            <span class="label">Verification code</span>
+            <output id="pair-code" class="pair-code" aria-label="Verification code"></output>
+            <span class="label">Computer</span>
+            <strong id="pair-machine"></strong>
+            <span class="label">Key checksum</span>
+            <code id="pair-checksum" class="mono"></code>
+          </div>
+          <div class="field" id="pair-target-row" hidden>
+            <span class="label">Existing device ID</span>
+            <code id="pair-target" class="mono"></code>
+          </div>
+          <p role="status" class="hint" id="pair-progress"></p>
           <div class="alert" id="pair-error" role="alert" hidden></div>
           <button class="btn primary" type="submit" id="pair-submit">
-            <span class="btn-label">Pair computer</span><span class="spinner" aria-hidden="true"></span>
+            <span class="btn-label" id="pair-action">Request pairing</span><span class="spinner" aria-hidden="true"></span>
           </button>
-          <div class="row-between">
+          <button class="btn ghost" type="button" id="pair-cancel" hidden>Cancel request</button>
+          <div class="row-between" id="pair-options">
             <button class="btn ghost" type="button" id="pair-back">Back</button>
             <button class="btn link" type="button" id="pair-skip">Skip for now</button>
           </div>

@@ -2,9 +2,25 @@
 // argument is validated with Zod in the main process, and nothing returned to web content
 // contains an absolute host path (AGENTS principle 7) or a credential.
 
+import {
+  DeviceFingerprint,
+  DeviceGrantStartRequest,
+  DeviceGrantStartResponse,
+  LocalEditorOperation,
+  WorkSessionEditorRequest,
+  WorkspaceHistory,
+} from "@ocw/contracts";
 import { z } from "zod";
 import { redactRemote } from "./urls";
 
+export {
+  FolderComparisonProof as InterruptFolderArgs,
+  FolderComparisonRequest as CompareFolderFileArgs,
+  FolderComparisonTarget as CompareFolderResultArgs,
+  FolderRecoveryQuery as ListRecoveryArgs,
+  FolderRecoveryRequest as SaveRecoveryArgs,
+  FolderSelection as ApplyFolderArgs,
+} from "@ocw/contracts/folder-native";
 export { Channels } from "./channels";
 
 // ---- arguments ---------------------------------------------------------------------------------
@@ -17,6 +33,28 @@ export const AddProjectArgs = z
 
 export const NoArgs = z.undefined();
 
+/** Main generates a new operation ID and obtains the exact row privately.
+ * Neither a path nor an API challenge is an argument to the primary bridge. */
+export const WorkspaceEditorInput = LocalEditorOperation.pick({
+  sessionId: true,
+  checkoutGeneration: true,
+  kind: true,
+  editor: true,
+}).extend({ handle: WorkSessionEditorRequest.options[0].shape.handle });
+export type WorkspaceEditorInput = z.infer<typeof WorkspaceEditorInput>;
+
+// The action ID correlates one visible button with an exact availability check.
+// Only the isolated preload adds the current installed route and viewer.
+export const SessionEditorInput = WorkspaceEditorInput.extend({ actionId: z.uuid() });
+export type SessionEditorInput = z.infer<typeof SessionEditorInput>;
+export const SessionEditorArgs = z.strictObject({
+  input: SessionEditorInput,
+  route: z.strictObject({
+    viewer: WorkspaceHistory.shape.viewer.min(1),
+    sessionId: WorkspaceEditorInput.shape.sessionId,
+  }),
+});
+
 export const CheckServerArgs = z
   .object({
     webUrl: z.string().min(1).max(2048),
@@ -24,20 +62,42 @@ export const CheckServerArgs = z
   })
   .strict();
 
-export const EnrollArgs = z
-  .object({
-    webUrl: z.string().min(1).max(2048),
-    apiUrl: z.string().min(1).max(2048),
-    code: z
-      .string()
-      .trim()
-      .min(4)
-      .max(32)
-      .regex(/^[A-Za-z0-9-]+$/, "Pairing codes contain letters, digits and dashes only."),
-    deviceName: z.string().trim().min(1).max(80),
-  })
-  .strict();
+/** Only bundled onboarding can start a request. The main process selects the saved account and target. */
+const PairIntent = z.enum(["new", "upgrade", "replace_lost_key"]);
+const ActionIntent = z.enum([...PairIntent.options, "reconnect"]);
+const MachineName = DeviceGrantStartRequest.options[0].shape.name;
+export const EnrollArgs = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("start"), deviceName: MachineName, intent: ActionIntent }),
+  z.strictObject({ action: z.literal("status") }),
+  z.strictObject({ action: z.literal("cancel") }),
+]);
 export type EnrollArgs = z.infer<typeof EnrollArgs>;
+
+const PairFailure = z.enum(["denied", "expired", "cancelled", "refused", "locked", "restart"]);
+export const EnrollResult = z
+  .discriminatedUnion("state", [
+    z.strictObject({
+      state: z.literal("ready"),
+      intent: ActionIntent,
+      targetId: z.uuid().optional(),
+      recovery: z.boolean(),
+      failure: PairFailure.optional(),
+    }),
+    z.strictObject({
+      state: z.literal("waiting"),
+      intent: PairIntent,
+      targetId: z.uuid().optional(),
+      deviceName: MachineName,
+      userCode: DeviceGrantStartResponse.shape.user_code,
+      fingerprint: DeviceFingerprint,
+      expiresAt: z.int().positive(),
+    }),
+    z.strictObject({ state: z.literal("working") }),
+    z.strictObject({ state: z.literal("locked") }),
+    z.strictObject({ state: z.literal("complete") }),
+  ])
+  .refine((view) => !("intent" in view) || (view.intent === "new") === (view.targetId === undefined));
+export type EnrollResult = z.infer<typeof EnrollResult>;
 
 export const FinishArgs = z.object({ skipPairing: z.boolean() }).strict();
 
@@ -59,6 +119,9 @@ export const ChatgptLoopbackCancelArgs = z.object({ flowToken: ChatgptFlowToken 
  * main process builds the window's URL from the configured web origin; no path, URL or query crosses this call.
  */
 export const OpenChatWindowArgs = z.uuid();
+export const QuickChatOpenInAppArgs = z.uuid();
+export const QuickChatSizeArgs = z.enum(["compact", "expanded"]);
+export type QuickChatSize = z.infer<typeof QuickChatSizeArgs>;
 
 /** C0 controls and DEL: never in a file ref. */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: the point is to refuse control characters.
@@ -85,11 +148,20 @@ const FileRef = z
  * nothing else. `attachment` is the dock's name for the uploads root, accepted so the web can pass either. No URL, path
  * or query crosses this call: the main process builds the window's URL from the configured web origin.
  */
-export const OpenFileWindowArgs = z.strictObject({
-  agentId: z.uuid(),
-  root: z.enum(["memory", "sandbox", "uploads", "saved", "attachment"]),
-  ref: FileRef,
-});
+export const OpenFileWindowArgs = z.union([
+  z.strictObject({
+    agentId: z.uuid(),
+    root: z.enum(["memory", "sandbox", "uploads", "saved", "attachment"]),
+    ref: FileRef,
+  }),
+  // Same checked projection as SharedFileRef. There is no owner, path or authority in this locator.
+  z.strictObject({
+    root: z.literal("shared"),
+    itemId: z.uuid(),
+    generation: z.int().positive().max(2147483647),
+    version: z.int().positive().max(2147483647),
+  }),
+]);
 export type OpenFileWindowArgs = z.infer<typeof OpenFileWindowArgs>;
 
 /**
@@ -262,7 +334,7 @@ export interface DesktopStatus {
   /** Human label for tray and UI ("Runtime online", "Needs pairing"…). */
   label: string;
   paired: boolean;
-  daemon: "running" | "starting" | "stopped" | "restarting" | "external";
+  daemon: "running" | "starting" | "stopped" | "restarting" | "external" | "locked" | "unavailable";
   deviceName: string | null;
   projects: number;
   activeSessions: number;

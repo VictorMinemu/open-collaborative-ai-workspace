@@ -231,7 +231,9 @@ type Probe = {
 };
 
 /** Every canary must first resolve to its own seeded record as someone who can read it. */
-async function positiveControl({ reader, kind, token, id, source }: Probe) {
+async function positiveControl({ reader, kind, token, id, source }: Probe, deadline: number) {
+  const remaining = Math.floor(deadline - performance.now());
+  if (remaining <= 0) throw new Error(`Search indexing deadline reached before the ${kind} control`);
   await expect
     .poll(
       async () => {
@@ -257,7 +259,11 @@ async function positiveControl({ reader, kind, token, id, source }: Probe) {
             );
         }
       },
-      { timeout: 60_000, intervals: [500, 1000, 2000], message: `Authorized ${kind} control for ${token}` },
+      {
+        timeout: remaining,
+        intervals: [500, 1000, 2000],
+        message: `Authorized ${kind} control for ${token}`,
+      },
     )
     .toBe(true);
 }
@@ -346,8 +352,11 @@ export async function seedSearchWorldE2E(session: SearchSession) {
     { reader: mia, token: canary.memory, kind: "memory", id: miaScope },
   ];
   expect(new Set(controls.map((p) => p.token))).toEqual(new Set(Object.values(canary)));
-  for (const control of controls) await positiveControl(control);
-  await positiveControl({ reader: ana, token: anaOnly, kind: "messages", id: privateWord.id });
+  // ADR-0064 allows one minute for discovery, followed by queued extraction. Share
+  // the processing allowance across all eight checks, including the last message.
+  const deadline = performance.now() + 120_000;
+  for (const control of controls) await positiveControl(control, deadline);
+  await positiveControl({ reader: ana, token: anaOnly, kind: "messages", id: privateWord.id }, deadline);
   return {
     query,
     onlyMessage,

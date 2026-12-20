@@ -1,7 +1,9 @@
 import { BROWSER_LIMITS, type BrowserSessionItem, SiteHost } from "@ocw/contracts";
 import { agents, browserSessions, sandboxPolicies, type Tx, tenantOf } from "@ocw/db";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { z } from "zod";
 import type { Core } from "../../core";
+import { enabledService } from "./profile-services";
 
 /**
  * Sealed browser sessions (07.8-21; D-08, F-10, D-12 U-3, P-09, BRW-04). A member's sign-in to one site with one bot is
@@ -32,7 +34,10 @@ export const browserSessionAad = (p: {
   userId: string;
   agentId: string;
   siteKey: string;
-}) => `${p.organizationId}:${p.userId}:browser:${p.agentId}:${p.siteKey}`;
+  profileId?: string | null;
+  profileRevision?: number | null;
+}) =>
+  `${p.organizationId}:${p.userId}:browser:${p.agentId}:${p.siteKey}${p.profileId ? `:profile-v1:${p.profileId}:${p.profileRevision}` : ""}`;
 
 /** RFC 6265 §5.1.3 domain-match of a host name against a cookie's domain (as the browser agent applies it). */
 function domainMatch(hostname: string, cookieDomain: unknown): boolean {
@@ -93,8 +98,37 @@ export function keepForSite(raw: string, siteKey: string): KeptState | null {
   };
 }
 
+// The reviewed test service issues one fresh, host-only session. A private return
+// never imports the protected document, local storage or other sites' state.
+const serviceState = z.strictObject({
+  origins: z.array(z.never()).max(0),
+  cookies: z.tuple([
+    z.strictObject({
+      name: z.literal("__Host-ocw-fixture"),
+      value: z.uuid(),
+      domain: z.literal("signin.ocw.test"),
+      path: z.literal("/"),
+      secure: z.literal(true),
+      httpOnly: z.literal(true),
+      sameSite: z.literal("Strict"),
+      expires: z.number().positive().finite(),
+    }),
+  ]),
+});
+export function privateSessionState(raw: string, siteKey: string): KeptState | null {
+  if (siteKey !== "signin.ocw.test" || raw.length > 4096) return null;
+  try {
+    const value = serviceState.parse(JSON.parse(raw));
+    const expires = value.cookies[0].expires * 1000;
+    if (expires <= Date.now()) return null;
+    return { state: JSON.stringify(value), items: 1, cookieExpiryMs: expires };
+  } catch {
+    return null;
+  }
+}
+
 /** The organization's `browser_session_max_days` (P-09), the default without a policy row. */
-async function maxDays(tx: Tx): Promise<number> {
+export async function maxDays(tx: Tx): Promise<number> {
   const [policy] = await tx
     .select({ days: sandboxPolicies.browserSessionMaxDays })
     .from(sandboxPolicies)
@@ -125,14 +159,40 @@ type SessionDeps = Pick<Core, "secrets" | "audit">;
 export async function sealSession(
   tx: Tx,
   deps: SessionDeps,
-  p: { userId: string; agentId: string; siteKey: string; kept: KeptState; contextId: string | null },
+  p: {
+    userId: string;
+    agentId: string;
+    siteKey: string;
+    kept: KeptState;
+    contextId: string | null;
+    profile?: { id: string; revision: number; expiresAt: string };
+  },
 ): Promise<{ sessionId: string; expiresAt: string }> {
   const organizationId = ownerOf(tx, p.userId);
   const now = Date.now();
-  const expiresAt = new Date(await expiryOf(tx, p.kept.cookieExpiryMs, now)).toISOString();
-  const aad = browserSessionAad({ organizationId, userId: p.userId, agentId: p.agentId, siteKey: p.siteKey });
+  const profile = { profileId: p.profile?.id ?? null, profileRevision: p.profile?.revision ?? null };
+  const expiresAt = new Date(
+    Math.min(
+      await expiryOf(tx, p.kept.cookieExpiryMs, now),
+      p.profile ? Date.parse(p.profile.expiresAt) : Infinity,
+    ),
+  ).toISOString();
+  if (p.profile && (Date.parse(expiresAt) <= now || !privateSessionState(p.kept.state, p.siteKey)))
+    throw new Error("Invalid sign-in state");
+  const aad = browserSessionAad({
+    organizationId,
+    userId: p.userId,
+    agentId: p.agentId,
+    siteKey: p.siteKey,
+    ...profile,
+  });
   const [existing] = await tx
-    .select({ id: browserSessions.id, secretId: browserSessions.secretId })
+    .select({
+      id: browserSessions.id,
+      secretId: browserSessions.secretId,
+      profileId: browserSessions.profileId,
+      expiresAt: browserSessions.expiresAt,
+    })
     .from(browserSessions)
     .where(
       and(
@@ -144,11 +204,18 @@ export async function sealSession(
     .limit(1)
     .for("update");
   let sessionId: string;
-  if (existing) {
+  // Retiring an expired derived row also closes every context that still
+  // references it. Never single out an existing personal session for replacement.
+  if (existing && (existing.profileId || p.profile)) {
+    if (!existing.profileId || Date.parse(existing.expiresAt) > now)
+      throw new Error("Session already active");
+    await deps.secrets.remove(tx, existing.secretId);
+  }
+  if (existing && !p.profile && !existing.profileId) {
     await deps.secrets.replaceSealed(tx, existing.secretId, p.kept.state, aad);
     await tx
       .update(browserSessions)
-      .set({ createdAt: new Date(now).toISOString(), lastUsedAt: null, expiresAt })
+      .set({ createdAt: new Date(now).toISOString(), lastUsedAt: null, expiresAt, ...profile })
       .where(eq(browserSessions.id, existing.id));
     sessionId = existing.id;
   } else {
@@ -167,6 +234,7 @@ export async function sealSession(
         siteKey: p.siteKey,
         secretId,
         expiresAt,
+        ...profile,
       })
       .returning({ id: browserSessions.id });
     if (!row) throw new Error("browser session insert returned no row");
@@ -185,6 +253,33 @@ export async function sealSession(
   return { sessionId, expiresAt };
 }
 
+/** Recheck a derived session on every use. The DB checks the exact approved
+ * service, revision, recipient, owner and absolute policy cutoff. */
+async function currentSession(
+  tx: Tx,
+  deps: Partial<Pick<Core, "env">>,
+  row: typeof browserSessions.$inferSelect,
+) {
+  if (Date.parse(row.expiresAt) <= Date.now()) return false;
+  if (!row.profileId) return true;
+  if (
+    !deps.env ||
+    !enabledService(deps.env, {
+      origin: `https://${row.siteKey}`,
+      serviceId: "ocw-signin-fixture",
+      serviceRevision: 1,
+    })
+  )
+    return false;
+  const [status] = (
+    await tx.execute<{ allowed: boolean }>(sql`select app.signin_session_active(${row.id}::uuid) as allowed`)
+  ).rows;
+  return status?.allowed === true;
+}
+export async function loadedSessionActive(tx: Tx, core: Core, id: string) {
+  const [row] = await tx.select().from(browserSessions).where(eq(browserSessions.id, id));
+  return !!row && currentSession(tx, core, row);
+}
 export interface LoadedSession {
   sessionId: string;
   siteKey: string;
@@ -200,7 +295,7 @@ export interface LoadedSession {
  */
 export async function loadSessionFor(
   tx: Tx,
-  deps: Pick<Core, "secrets">,
+  deps: Pick<Core, "secrets"> & Partial<Pick<Core, "env">>,
   p: { userId: string; agentId: string; host: string },
 ): Promise<LoadedSession | "expired" | null> {
   const organizationId = ownerOf(tx, p.userId);
@@ -218,18 +313,26 @@ export async function loadSessionFor(
     )
     .limit(1);
   if (!row) return null;
-  if (Date.parse(String(row.expiresAt)) <= Date.now()) return "expired";
+  if (!(await currentSession(tx, deps, row))) return "expired";
   let state: string;
   try {
     state = await deps.secrets.revealSealed(
       tx,
       row.secretId,
-      browserSessionAad({ organizationId, userId: p.userId, agentId: p.agentId, siteKey }),
+      browserSessionAad({
+        organizationId,
+        userId: p.userId,
+        agentId: p.agentId,
+        siteKey,
+        profileId: row.profileId,
+        profileRevision: row.profileRevision,
+      }),
     );
   } catch {
     // A seal that does not open with this member's, bot's and site's AAD is never loaded (fail closed, no detail).
     return null;
   }
+  if (row.profileId && !privateSessionState(state, siteKey)) return null;
   await tx
     .update(browserSessions)
     .set({ lastUsedAt: new Date().toISOString() })
@@ -266,7 +369,7 @@ export async function sessionExpiredFor(
  */
 export async function resealSession(
   tx: Tx,
-  deps: Pick<Core, "secrets">,
+  deps: Pick<Core, "secrets"> & Partial<Pick<Core, "env">>,
   p: { userId: string; sessionId: string; state: string },
 ): Promise<boolean> {
   const organizationId = ownerOf(tx, p.userId);
@@ -276,17 +379,27 @@ export async function resealSession(
     .where(and(eq(browserSessions.id, p.sessionId), eq(browserSessions.userId, p.userId)))
     .limit(1)
     .for("update");
-  if (!row || Date.parse(String(row.expiresAt)) <= Date.now()) return false;
-  const kept = keepForSite(p.state, row.siteKey);
+  if (!row || !(await currentSession(tx, deps, row))) return false;
+  const kept = row.profileId ? privateSessionState(p.state, row.siteKey) : keepForSite(p.state, row.siteKey);
   if (!kept) return false;
   await deps.secrets.replaceSealed(
     tx,
     row.secretId,
     kept.state,
-    browserSessionAad({ organizationId, userId: p.userId, agentId: row.agentId, siteKey: row.siteKey }),
+    browserSessionAad({
+      organizationId,
+      userId: p.userId,
+      agentId: row.agentId,
+      siteKey: row.siteKey,
+      profileId: row.profileId,
+      profileRevision: row.profileRevision,
+    }),
   );
   const expiresAt = new Date(
-    await expiryOf(tx, kept.cookieExpiryMs, Date.parse(String(row.createdAt))),
+    Math.min(
+      await expiryOf(tx, kept.cookieExpiryMs, Date.parse(String(row.createdAt))),
+      row.profileId ? Date.parse(row.expiresAt) : Infinity,
+    ),
   ).toISOString();
   await tx
     .update(browserSessions)

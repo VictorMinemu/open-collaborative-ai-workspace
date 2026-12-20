@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
 import {
+  CONNECTOR_ACCOUNTS_MAX,
   type ConnectionStatus,
+  ConnectorAccountLabel,
   type ConnectorAuthMode,
   type ConnectorReconnectReason,
+  connectorLabelKey,
   isOrgCredentialMode,
   isPerMemberMode,
 } from "@ocw/contracts";
@@ -16,11 +19,11 @@ import {
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
 import { egressFor, hostPortOf } from "../../lib/egress";
-import { HttpError } from "../../lib/errors";
+import { conflict, HttpError, notFound } from "../../lib/errors";
 import { reconnectReasonOfCode } from "../mcp";
 import {
   type ClientCredentialsToken,
@@ -36,11 +39,12 @@ import {
 } from "./oauth";
 
 /**
- * Custody of connector credentials, for two principals (Phase 07.4 D-01, CONN-01/02; Phase 07.14 D-06, D-07, PD-04).
+ * Custody of connector credentials for members, organizations and bots (ADR-0025, 0036, 0062, 0066).
  * In ADR-0017's shape, the token bundle (OAuth) or the member's key (secret mode) is sealed in `app.secrets` (kind
  * `connector_credential`); the rows hold state and display metadata only.
  *
- * - **Member** (`ConnectionKey`): `connector_connections`, AAD `${org}:${user}:connector:${serverId}`. Every query is
+ * - **Member** (`ConnectionKey`) rows bind new credentials to `${org}:${user}:connector:${serverId}:${connectionId}`.
+ *   Migrated credentials retain the form without a connection id until explicitly replaced. Every query is
  *   keyed by the member's own user id inside `withTenant({ organizationId, userId })`: tenant RLS plus the restrictive
  *   owner-only policy (`post-migrate.sql`) make another member's row invisible (WINDOWS #170).
  * - **Organization** (`OrgConnectionKey`): `connector_org_connections`, one row per server, AAD
@@ -52,11 +56,11 @@ import {
  *   userId: actingUserId })` (tenant RLS: any asker's proxy transaction reads the bot's row). Its second segment is the
  *   literal `agent`, never a user UUID or `org`, so it collides with neither other AAD; and its third names the bot, so
  *   one bot's seal never opens for another bot.
- * - The connector is resolved in the same tenant transaction for both, in its principal's modes only, so a row
+ * - The connector is resolved in the same tenant transaction for each principal, in its own modes only, so a row
  *   pointing at another organization's server, or at a server in the other principal's mode, is never read, refreshed
  *   or used (WINDOWS #169).
  * - Refresh is serialized across API instances (Redis `SET NX PX` + `select … for update` + re-read), one shared
- *   implementation for both principals: rotating refresh tokens are spent exactly once. The authorization server is
+ *   implementation for all three principals. Rotating refresh tokens are spent exactly once. The authorization server is
  *   re-discovered before each refresh; a different issuer is a reconnect, and the stored credentials are never sent to
  *   it (RFC 9207 spirit, Pitfall 3).
  * - Terminal failures commit `needs_reconnect` in their own transaction; transient ones change nothing. The dropped
@@ -70,8 +74,12 @@ type OrgConnectionRow = typeof connectorOrgConnections.$inferSelect;
 type BotConnectionRow = typeof connectorBotConnections.$inferSelect;
 type ServerRow = typeof mcpServers.$inferSelect;
 
-export const connectionAad = (organizationId: string, userId: string, serverId: string) =>
-  `${organizationId}:${userId}:connector:${serverId}`;
+export const connectionAad = (
+  organizationId: string,
+  userId: string,
+  serverId: string,
+  connectionId?: string,
+) => `${organizationId}:${userId}:connector:${serverId}${connectionId ? ":" + connectionId : ""}`;
 /** The organization's AAD for a server's shared account (07.14 PD-04). */
 export const orgConnectionAad = (organizationId: string, serverId: string) =>
   `${organizationId}:org:connector:${serverId}`;
@@ -241,6 +249,7 @@ function ccRevocationOf(b: ClientCredentialsBundle): TokenBundle | null {
 
 /** A member's own credential for a per-member connector (07.4). */
 export interface ConnectionKey {
+  connectionId?: string;
   organizationId: string;
   userId: string;
   serverId: string;
@@ -287,7 +296,7 @@ export const isBotKey = (key: CredentialKey): key is BotConnectionKey =>
 export function credentialKeyOf(
   server: { id: string; authMode: ConnectorAuthMode },
   ctx: { organizationId: string; userId: string },
-  opts: { botAccount?: { agentId: string } | null } = {},
+  opts: { botAccount?: { agentId: string } | null; connectionId?: string | null } = {},
 ): CredentialKey {
   if (isOrgCredentialMode(server.authMode)) {
     return {
@@ -306,7 +315,12 @@ export function credentialKeyOf(
       actingUserId: ctx.userId,
     };
   }
-  return { organizationId: ctx.organizationId, userId: ctx.userId, serverId: server.id };
+  return {
+    organizationId: ctx.organizationId,
+    userId: ctx.userId,
+    serverId: server.id,
+    ...(opts.connectionId ? { connectionId: opts.connectionId } : {}),
+  };
 }
 
 /**
@@ -375,17 +389,29 @@ export async function orgClientCredentialsOf(
   }
 }
 
+/** Calls, failure notices and usage stamps must address the same account even after a default changes. */
+function memberAccountFilter(userId: string, serverId: string, connectionId?: string) {
+  return and(
+    eq(connectorConnections.userId, userId),
+    eq(connectorConnections.serverId, serverId),
+    connectionId === undefined
+      ? eq(connectorConnections.isDefault, true)
+      : eq(connectorConnections.id, connectionId),
+  );
+}
+
 /** The member's own connection to a connector (RLS: owner only), optionally locked. */
-async function ownConnection(
+export async function ownConnection(
   tx: Tx,
   userId: string,
   serverId: string,
   lock = false,
+  connectionId?: string,
 ): Promise<ConnectionRow | null> {
   const q = tx
     .select()
     .from(connectorConnections)
-    .where(and(eq(connectorConnections.userId, userId), eq(connectorConnections.serverId, serverId)))
+    .where(memberAccountFilter(userId, serverId, connectionId))
     .limit(1);
   const [row] = lock ? await q.for("update") : await q;
   return row ?? null;
@@ -430,6 +456,7 @@ async function botConnection(
 
 /** The fields of a credential row the shared custody code reads (all three tables have them). */
 interface CredentialRow {
+  aadForm?: number;
   id: string;
   serverId: string;
   status: "connected" | "needs_reconnect";
@@ -448,7 +475,7 @@ type CredentialUpdate = Partial<
 interface CredentialStore {
   tenant: { organizationId: string; userId: string | null };
   serverId: string;
-  aad: string;
+  aad: (row: CredentialRow) => string;
   /** Bundle kinds this principal may hold: anything else fails closed. */
   kinds: ReadonlySet<StoredBundle["kind"]>;
   lockKey(rowId: string): string;
@@ -467,7 +494,7 @@ function storeOf(key: CredentialKey): CredentialStore {
     return {
       tenant: { organizationId: key.organizationId, userId: key.actingUserId },
       serverId: key.serverId,
-      aad: botConnectionAad(key.organizationId, key.agentId, key.serverId),
+      aad: () => botConnectionAad(key.organizationId, key.agentId, key.serverId),
       kinds: MEMBER_KINDS,
       lockKey: botRefreshLockKey,
       server: (tx) => perMemberServer(tx, key.serverId),
@@ -482,7 +509,7 @@ function storeOf(key: CredentialKey): CredentialStore {
     return {
       tenant: { organizationId: key.organizationId, userId: key.actingUserId },
       serverId: key.serverId,
-      aad: orgConnectionAad(key.organizationId, key.serverId),
+      aad: () => orgConnectionAad(key.organizationId, key.serverId),
       kinds: ORG_KINDS,
       lockKey: () => orgRefreshLockKey(key.serverId),
       server: (tx) => orgAccountServer(tx, key.serverId),
@@ -496,11 +523,12 @@ function storeOf(key: CredentialKey): CredentialStore {
   return {
     tenant: { organizationId: key.organizationId, userId: key.userId },
     serverId: key.serverId,
-    aad: connectionAad(key.organizationId, key.userId, key.serverId),
+    aad: (row) =>
+      connectionAad(key.organizationId, key.userId, key.serverId, row.aadForm === 1 ? undefined : row.id),
     kinds: MEMBER_KINDS,
     lockKey: refreshLockKey,
     server: (tx) => perMemberServer(tx, key.serverId),
-    row: (tx, lock) => ownConnection(tx, key.userId, key.serverId, lock),
+    row: (tx, lock) => ownConnection(tx, key.userId, key.serverId, lock, key.connectionId),
     update: async (tx, rowId, set) => {
       await tx.update(connectorConnections).set(set).where(eq(connectorConnections.id, rowId));
     },
@@ -517,7 +545,7 @@ async function openBundle(
   if (!row.secretId) return null;
   try {
     const bundle = StoredBundle.parse(
-      JSON.parse(await core.secrets.revealSealed(tx, row.secretId, store.aad)),
+      JSON.parse(await core.secrets.revealSealed(tx, row.secretId, store.aad(row))),
     );
     return store.kinds.has(bundle.kind) ? bundle : null;
   } catch {
@@ -652,25 +680,71 @@ async function sealInPlace(
   });
 }
 
+export type MemberConnectionTarget =
+  | { mode: "new"; label: string }
+  | { mode: "reconnect"; connectionId: string };
+
+export async function memberAccounts(tx: Tx, userId: string, serverId: string, lock = false) {
+  const q = tx
+    .select()
+    .from(connectorConnections)
+    .where(and(eq(connectorConnections.userId, userId), eq(connectorConnections.serverId, serverId)))
+    .orderBy(asc(connectorConnections.connectedAt), asc(connectorConnections.id));
+  if (!lock) return q;
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${"connector-accounts:" + userId + ":" + serverId},0))`,
+  );
+  return q.for("update");
+}
+export const missingAccount = () => notFound("Account not found", "account_not_found");
+export function checkAccountLabel(rows: ConnectionRow[], label: string, exceptId?: string) {
+  const key = connectorLabelKey(label);
+  if (rows.some((row) => row.id !== exceptId && connectorLabelKey(row.label) === key))
+    throw conflict("That account name is taken", "account_label_taken");
+  if (!exceptId && rows.length >= CONNECTOR_ACCOUNTS_MAX)
+    throw conflict("Remove an account before adding another", "connector_account_cap");
+  return key;
+}
 /** Seals the bundle and upserts the member's row (`connected`, `last_error` null), re-sealing in place. */
 export async function storeConnection(
   tx: Tx,
   core: Core,
-  p: { userId: string; serverId: string; bundle: StoredBundle },
+  p: { userId: string; serverId: string; bundle: StoredBundle; account?: MemberConnectionTarget },
 ): Promise<ConnectionRow> {
   const { organizationId } = tenantOf(tx);
   if (!MEMBER_KINDS.has(p.bundle.kind)) throw new Error("not a member credential");
-  const previous = await ownConnection(tx, p.userId, p.serverId, true);
+  const account = p.account;
+  const rows = await memberAccounts(tx, p.userId, p.serverId, true);
+  const previous =
+    account?.mode === "new"
+      ? undefined
+      : account?.mode === "reconnect"
+        ? rows.find((r) => r.id === account.connectionId)
+        : rows.find((r) => r.isDefault);
+  if (account?.mode === "reconnect" && !previous) throw missingAccount();
+  const discovered = ConnectorAccountLabel.safeParse(
+    p.bundle.kind === "oauth" ? p.bundle.accountLabel : null,
+  );
+  const label =
+    previous?.label ??
+    (account?.mode === "new" ? account.label : discovered.success ? discovered.data : "Account 1");
+  const labelKey = checkAccountLabel(rows, label, previous?.id);
+  const id = previous?.id ?? randomUUID();
+  // Mutable provider metadata and the account's display label never form part of the AAD.
+  // Upgrading a legacy row waits for a new credential. Reads and automatic refresh keep its old form.
   const secretId = await sealInPlace(tx, core, {
     previousSecretId: previous?.secretId ?? null,
     serverId: p.serverId,
     value: JSON.stringify(StoredBundle.parse(p.bundle)),
-    aad: connectionAad(organizationId, p.userId, p.serverId),
+    aad: connectionAad(organizationId, p.userId, p.serverId, id),
     name: "Connector sign-in",
   });
   const now = new Date().toISOString();
   const oauth = p.bundle.kind === "oauth" ? p.bundle : null;
   const values = {
+    // A reconnect can be a different provider account. Renames, default changes and token refresh do not rotate this.
+    authorizationId: randomUUID(),
+    aadForm: 2,
     status: "connected" as const,
     secretId,
     issuer: oauth?.issuer ?? null,
@@ -682,18 +756,25 @@ export async function storeConnection(
     connectedAt: now,
     updatedAt: now,
   };
-  const [row] = await tx
-    .insert(connectorConnections)
-    .values({ organizationId, userId: p.userId, serverId: p.serverId, ...values })
-    .onConflictDoUpdate({
-      target: [
-        connectorConnections.organizationId,
-        connectorConnections.userId,
-        connectorConnections.serverId,
-      ],
-      set: values,
-    })
-    .returning();
+  const [row] = previous
+    ? await tx
+        .update(connectorConnections)
+        .set({ ...values, connectedAt: previous.connectedAt })
+        .where(eq(connectorConnections.id, id))
+        .returning()
+    : await tx
+        .insert(connectorConnections)
+        .values({
+          id,
+          organizationId,
+          userId: p.userId,
+          serverId: p.serverId,
+          label,
+          labelKey,
+          isDefault: rows.length === 0,
+          ...values,
+        })
+        .returning();
   if (!row) throw new Error("connection upsert returned no row");
   return row;
 }
@@ -909,7 +990,7 @@ async function markInTx(
       tx,
       row.secretId,
       JSON.stringify(withoutToken(dropped.bundle)),
-      store.aad,
+      store.aad(row),
     );
     await store.update(tx, row.id, {
       status: "needs_reconnect",
@@ -965,7 +1046,12 @@ export async function markNeedsReconnect(
       if (row?.status !== "connected") return { outcome: "none", dropped: null };
       const bundle = await openBundle(tx, core, store, row);
       if (bundle?.kind === "client_credentials" && p.code === "upstream_unauthorized" && row.secretId) {
-        await core.secrets.replaceSealed(tx, row.secretId, JSON.stringify(withoutToken(bundle)), store.aad);
+        await core.secrets.replaceSealed(
+          tx,
+          row.secretId,
+          JSON.stringify(withoutToken(bundle)),
+          store.aad(row),
+        );
         await store.update(tx, row.id, {
           lastError: p.code.slice(0, LAST_ERROR_MAX),
           accessExpiresAt: null,
@@ -1088,7 +1174,7 @@ async function regrantInTx(
     issuedAt: Date.now(),
   };
   if (!row.secretId) return refused("needs_reconnect");
-  await core.secrets.replaceSealed(tx, row.secretId, JSON.stringify(stored), store.aad);
+  await core.secrets.replaceSealed(tx, row.secretId, JSON.stringify(stored), store.aad(row));
   await store.update(tx, row.id, {
     accessExpiresAt: new Date(token.expiresAt).toISOString(),
     scopes: token.scopes,
@@ -1178,7 +1264,7 @@ async function refreshAttempt(
     }
     const stored: OAuthBundle = { ...oauthBundleOf(next), refreshedAt: Date.now() };
     if (!row.secretId) return refused("needs_reconnect");
-    await core.secrets.replaceSealed(tx, row.secretId, JSON.stringify(stored), store.aad);
+    await core.secrets.replaceSealed(tx, row.secretId, JSON.stringify(stored), store.aad(row));
     await store.update(tx, row.id, {
       accessExpiresAt: stored.expiresAt ? new Date(stored.expiresAt).toISOString() : null,
       scopes: stored.scopes,
@@ -1318,7 +1404,13 @@ export async function connectionStatusFor(
   const rows = await tx
     .select({ serverId: connectorConnections.serverId, status: connectorConnections.status })
     .from(connectorConnections)
-    .where(and(eq(connectorConnections.userId, userId), inArray(connectorConnections.serverId, serverIds)));
+    .where(
+      and(
+        eq(connectorConnections.userId, userId),
+        inArray(connectorConnections.serverId, serverIds),
+        eq(connectorConnections.isDefault, true),
+      ),
+    );
   for (const r of rows) out.set(r.serverId, r.status);
   return out;
 }
@@ -1329,17 +1421,30 @@ export async function connectionStatusFor(
  * organization-account one of the tx's organization (RLS).
  */
 export async function credentialStatusFor(tx: Tx, key: CredentialKey): Promise<ConnectionStatus> {
+  return (await credentialReference(tx, key))?.status ?? "not_connected";
+}
+
+/** Resolve status and opaque identity from the same principal and row. No
+ * tokens, names, endpoint addresses or caller-selected account IDs leave. */
+export async function credentialReference(tx: Tx, key: CredentialKey) {
+  const serverId = key.serverId;
   if (isBotKey(key)) {
     // A bot's fixed account (07.26 D-31): its row, only while the server is a per-member one (a `pending` choice and
     // a server that left the member modes are no credential).
-    if (!(await perMemberServer(tx, key.serverId))) return "not_connected";
-    return (await botConnection(tx, key.agentId, key.serverId))?.status ?? "not_connected";
+    if (!(await perMemberServer(tx, serverId))) return null;
+    const row = await botConnection(tx, key.agentId, serverId);
+    return row ? { id: row.id, serverId, status: row.status, kind: "bot" as const } : null;
   }
   if (isOrgKey(key)) {
-    if (!(await orgAccountServer(tx, key.serverId))) return "not_connected";
-    return (await orgConnection(tx, key.serverId))?.status ?? "not_connected";
+    if (!(await orgAccountServer(tx, serverId))) return null;
+    const row = await orgConnection(tx, serverId);
+    return row ? { id: row.id, serverId, status: row.status, kind: "organization" as const } : null;
   }
-  return (await connectionStatusFor(tx, key.userId, [key.serverId])).get(key.serverId) ?? "not_connected";
+  const [row] = await tx
+    .select({ id: connectorConnections.id, status: connectorConnections.status })
+    .from(connectorConnections)
+    .where(memberAccountFilter(key.userId, serverId, key.connectionId));
+  return row ? { ...row, serverId, kind: "member" as const } : null;
 }
 
 /** Stamps `last_used_at` on the credential a key names (the connector proxy, after a call). */
@@ -1368,11 +1473,14 @@ export async function touchCredential(tx: Tx, key: CredentialKey): Promise<void>
 }
 
 /** Stamps `last_used_at` on the member's connection (the connector proxy, after a call). */
-export async function touchConnection(tx: Tx, p: { userId: string; serverId: string }): Promise<void> {
+export async function touchConnection(
+  tx: Tx,
+  p: { userId: string; serverId: string; connectionId?: string },
+): Promise<void> {
   await tx
     .update(connectorConnections)
     .set({ lastUsedAt: new Date().toISOString() })
-    .where(and(eq(connectorConnections.userId, p.userId), eq(connectorConnections.serverId, p.serverId)));
+    .where(memberAccountFilter(p.userId, p.serverId, p.connectionId));
 }
 
 /**
@@ -1381,19 +1489,22 @@ export async function touchConnection(tx: Tx, p: { userId: string; serverId: str
  * member's active shares of this connector and audit `connector.disconnected`. Only the member's own row is ever
  * touched; null when they had none.
  */
-export async function disconnect(core: Core, p: ConnectionKey): Promise<{ revoked: boolean } | null> {
+export async function disconnect(
+  core: Core,
+  p: ConnectionKey,
+): Promise<{ revoked: boolean; defaultAccountId: string | null } | null> {
   const ctx = { organizationId: p.organizationId, userId: p.userId };
   const store = storeOf(p);
   const found = await core.db.withTenant(ctx, async (tx) => {
     if (!(await perMemberServer(tx, p.serverId))) return null;
-    const row = await ownConnection(tx, p.userId, p.serverId);
+    const row = await ownConnection(tx, p.userId, p.serverId, false, p.connectionId);
     if (!row) return null;
     const bundle = await openBundle(tx, core, store, row);
     const clientSecret =
       bundle?.kind === "oauth"
         ? await clientSecretFor(tx, core, p.serverId, bundle.issuer, bundle.clientId)
         : undefined;
-    return { bundle, clientSecret };
+    return { bundle, clientSecret, id: row.id, updatedAt: row.updatedAt };
   });
   if (!found) return null;
   const revoked =
@@ -1401,9 +1512,18 @@ export async function disconnect(core: Core, p: ConnectionKey): Promise<{ revoke
       ? await revokeToken(egressFor(core.env), tokenBundleOf(found.bundle), found.clientSecret)
       : false;
   return core.db.withTenant(ctx, async (tx) => {
-    const row = await ownConnection(tx, p.userId, p.serverId, true);
+    const rows = await memberAccounts(tx, p.userId, p.serverId, true);
+    const row = rows.find((r) => r.id === found.id);
+    if (row && row.updatedAt !== found.updatedAt)
+      throw conflict("This account changed. Try again.", "connection_changed");
     if (!row) return null;
     await tx.delete(connectorConnections).where(eq(connectorConnections.id, row.id));
+    const next = rows.find((r) => r.id !== row.id && (row.isDefault || r.isDefault));
+    if (row.isDefault && next)
+      await tx
+        .update(connectorConnections)
+        .set({ isDefault: true })
+        .where(eq(connectorConnections.id, next.id));
     if (row.secretId) await core.secrets.remove(tx, row.secretId);
     const shares = await tx
       .update(memberAccountShares)
@@ -1412,7 +1532,7 @@ export async function disconnect(core: Core, p: ConnectionKey): Promise<{ revoke
         and(
           eq(memberAccountShares.userId, p.userId),
           eq(memberAccountShares.resourceKind, "connector"),
-          eq(memberAccountShares.resourceId, p.serverId),
+          eq(memberAccountShares.resourceId, row.id),
           isNull(memberAccountShares.revokedAt),
         ),
       )
@@ -1427,7 +1547,7 @@ export async function disconnect(core: Core, p: ConnectionKey): Promise<{ revoke
         ...(shares.length > 0 ? { sharesRevoked: shares.length } : {}),
       },
     });
-    return { revoked };
+    return { revoked, defaultAccountId: next?.id ?? null };
   });
 }
 

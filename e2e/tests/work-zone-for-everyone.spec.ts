@@ -8,11 +8,19 @@ import {
   expect,
   type Locator,
   type Page,
-  test,
 } from "@playwright/test";
+import { WORK_SESSION_GRAINS as G } from "../../packages/contracts/src/permissions";
+import {
+  CreateWorkSessionRequest,
+  WorkAdmissionList,
+  WorkPrompt,
+  WorkSessionDetail,
+  WorkSessionDraft,
+} from "../../packages/contracts/src/work-session";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, openAs } from "../support/actors";
 import { png } from "../support/files";
+import { test } from "../support/keys-test";
 import {
   captureReview,
   expectNoSidewaysScroll,
@@ -25,10 +33,10 @@ import {
   newSessionDialog,
   openNewSession,
   openSurface,
-  startSession,
   typeFirstPrompt,
 } from "../support/new-session";
 import { asSuperuser } from "../support/superuser";
+import { grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import {
   archiveProject,
@@ -99,6 +107,7 @@ let teamFolder = "";
 let projectId = "";
 let savedHosts: string[] | null = null;
 let workZoneDenied = false;
+const fileRules: string[] = [];
 const projectUnits: string[] = [];
 const contexts: BrowserContext[] = [];
 /** Sia's page and the API JSON it received (kept across the serial tests). */
@@ -190,7 +199,8 @@ const surfaceItemFocused = (page: Page, testId: string) =>
     return `${el.getAttribute("data-testid") ?? ""}:${el.getAttribute("data-value") ?? ""}:${el.innerText.trim()}`;
   }, testId);
 
-test.beforeAll(async () => {
+test.beforeAll(async ({ privateOutput }) => {
+  void privateOutput;
   test.setTimeout(240_000);
   const project = test.info().project.name;
   mobile = project === "mobile";
@@ -199,6 +209,9 @@ test.beforeAll(async () => {
   admin = await apiAs(ADMIN);
   everyone = await setupEveryone(admin, tag, run);
   siaApi = await apiAs(E().sia);
+  for (const action of [G.FILES_VIEW, G.FILES_SHARE]) {
+    fileRules.push(await grantSessionAction(admin, E().sia.id, action));
+  }
 
   // The admin's own desktop computer with a projects folder: "My computer" in the admin's Where (D-05).
   desktopRoot = mkdtempSync(join(tmpdir(), "ocw-e2e-mine-"));
@@ -224,7 +237,8 @@ test.beforeAll(async () => {
   occupyFolder(E().realRoot, teamFolder, SLUG);
 });
 
-test.afterAll(async () => {
+test.afterAll(async ({ privateOutput }) => {
+  void privateOutput;
   test.setTimeout(120_000);
   if (workZoneDenied && everyone)
     await denyWorkZone(admin, everyone.marketing.id, false).catch(() => undefined);
@@ -248,6 +262,9 @@ test.afterAll(async () => {
   await desktop?.stop().catch(() => undefined);
   if (spareDir) rmSync(spareDir, { recursive: true, force: true });
   if (desktopRoot) rmSync(desktopRoot, { recursive: true, force: true });
+  for (const id of fileRules.splice(0)) {
+    expect((await admin.delete(`/api/v1/permission-rules/${id}`)).status()).toBe(200);
+  }
   await removeEveryone(admin, everyone, projectUnits).catch((err: unknown) => {
     console.log(`[work-zone-for-everyone] cleanup: ${String(err)}`);
   });
@@ -392,6 +409,45 @@ test("a standard member creates a project for her team on the company server, wi
   }
 });
 
+async function requestServerStart(page: Page, submit: () => Promise<void>, prompt?: string) {
+  const e = E();
+  const dialog = newSessionDialog(page);
+  const launch = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" && new URL(response.url()).pathname === "/api/v1/work-sessions",
+  );
+  await submit();
+  const reply = await launch;
+  expect(reply.status()).toBe(202);
+  const submitted = CreateWorkSessionRequest.parse(reply.request().postDataJSON());
+  expect(submitted.prompt).toBe(prompt);
+  const draft = WorkSessionDraft.parse(await reply.json());
+  expect(draft.state).toBe("pending");
+  await expect(dialog.getByTestId("launch-request")).toContainText("Waiting for the device owner");
+  await expect(page.getByTestId("session-view")).toHaveCount(0);
+
+  // Sharing the company server makes it visible. Its owner approves only this start.
+  const pending = await admin.get("/api/v1/work-admissions");
+  expect(pending.status()).toBe(200);
+  const { requests } = WorkAdmissionList.parse(await pending.json());
+  const review = requests.find((request) => request.requestId === draft.requestId);
+  if (!review) throw new Error("The server owner has no matching admission");
+  expect(review).toMatchObject({
+    deviceId: e.server.deviceId,
+    requesterId: e.sia.id,
+    projectId: submitted.projectId,
+    runtime: submitted.runtime,
+    permissionMode: "default",
+    revision: draft.revision,
+  });
+  const accepted = await admin.post(`/api/v1/work-admissions/${review.requestId}/decision`, {
+    data: { decision: "accept", expectedRevision: review.revision },
+  });
+  expect(accepted.status()).toBe(200);
+  await expect(page).toHaveURL(`${BASE_URL}/work-zone/${draft.sessionId}`, { timeout: 15_000 });
+  return draft;
+}
+
 test("the first session starts by typing, with two files, through four plain chips", async ({ browser }) => {
   test.setTimeout(240_000);
   const e = E();
@@ -454,7 +510,40 @@ test("the first session starts by typing, with two files, through four plain chi
   await closeSurface(page, "mode");
 
   // ---- Start: the first turn carries the prompt and both files reach the device (ADR-0045)
-  await startSession(page);
+  const start = dialog.getByTestId("start-session");
+  await expect(start).toBeEnabled({ timeout: 15_000 });
+  const draft = await requestServerStart(page, () => start.click());
+  // Admission opens the remote session. The requester reviews the local draft before sending files.
+  const path = `/api/v1/work-sessions/${draft.sessionId}`;
+  const before = await siaApi.get(path);
+  expect(before.status()).toBe(200);
+  expect(WorkSessionDetail.parse(await before.json()).prompts).toHaveLength(0);
+  const composer = page.getByTestId("composer-form");
+  await expect(composer.getByTestId("composer")).toHaveValue(TASK);
+  await expect(composer.getByTestId("attachment-item")).toHaveCount(2);
+  const send = composer.getByTestId("send-prompt");
+  await expect(send).toBeEnabled({ timeout: 15_000 });
+  const sent = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" && new URL(response.url()).pathname === `${path}/prompts`,
+  );
+  await send.click();
+  const posted = await sent;
+  expect(posted.status()).toBe(200);
+  const created = WorkPrompt.parse(await posted.json());
+  expect(created.workSessionId === draft.sessionId && created.authorUserId === e.sia.id).toBe(true);
+  const detail = await siaApi.get(path);
+  expect(detail.status()).toBe(200);
+  const { session, prompts } = WorkSessionDetail.parse(await detail.json());
+  expect(session.id === draft.sessionId && session.createdBy === e.sia.id).toBe(true);
+  expect(prompts).toHaveLength(1);
+  const [first] = prompts;
+  expect(first?.id === created.id).toBe(true);
+  expect(first?.authorUserId === e.sia.id && first.body === TASK).toBe(true);
+  expect(first?.attachments).toHaveLength(2);
+  expect(first?.status).not.toBe("cancelled");
+  expect(first?.status).not.toBe("failed");
+  await expect(page.getByTestId("session-view")).toBeVisible({ timeout: 15_000 });
   const bubble = page.getByTestId("prompt-bubble").filter({ hasText: TASK });
   await expect(bubble).toBeVisible({ timeout: 30_000 });
   await expect(bubble.getByTestId("attachment-image")).toHaveCount(1);
@@ -591,9 +680,15 @@ test("keyboard: both dialogs follow their tab order, Enter, arrows and Escape", 
 
   // Enter in the prompt starts the session
   await openNewSession(page);
-  await page.keyboard.type("Keyboard start");
-  await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(/\/work-zone\/[0-9a-f-]{36}$/, { timeout: 15_000 });
+  const body = "Keyboard start";
+  await expect(prompt).toBeFocused();
+  await page.keyboard.type(body);
+  const draft = await requestServerStart(page, () => page.keyboard.press("Enter"), body);
+  const started = await siaApi.get(`/api/v1/work-sessions/${draft.sessionId}`);
+  expect(started.status()).toBe(200);
+  const { prompts } = WorkSessionDetail.parse(await started.json());
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]?.body === body && prompts[0]?.authorUserId === E().sia.id).toBe(true);
 
   // ---- New project (the admin, who has a server and "My computer"): Name → Team → Where (one stop, arrows select) →
   // Start from a Git URL → Cancel → Create project; Enter in Name submits

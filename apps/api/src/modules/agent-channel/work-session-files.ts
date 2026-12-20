@@ -29,6 +29,7 @@ import {
   profileScopeRefusal,
   profileStatus,
   refusedAnswer,
+  type TransferOrigin,
   type WorkSessionModule,
 } from "../work-session";
 import { attachmentForTurn } from "./attachment-access";
@@ -81,6 +82,27 @@ const UPLOAD = BUILTIN_TOOLS.workSessionUpload;
 const DOWNLOAD = BUILTIN_TOOLS.workSessionDownload;
 const UNKNOWN_TURN = "No delivered turn of this bot has that id";
 const UNKNOWN: unique symbol = Symbol("unknown_turn");
+
+/** A claimed move must still belong to the same live turn. Reuse the original asker's
+ * conversation decision and message scope, including edits made while the device worked. */
+export function currentTransferOrigin(core: Core): TransferOrigin {
+  return async (tx, row) => {
+    const turn = await liveTurn(tx, core, row);
+    const tool = row.direction === "to_device" ? UPLOAD : DOWNLOAD;
+    if (
+      !turn ||
+      turn.doneAt ||
+      turn.conversationId !== row.conversationId ||
+      !turn.tools.includes(tool) ||
+      (turn.tainted && !row.actOnOutsideContent) ||
+      (turn.sessionOutputRead && !(await readOnly(tx, turn.eventId, row.workSessionId)))
+    )
+      return false;
+    if (row.direction === "from_device") return true;
+    const source = await attachmentForTurn(tx, turn, row.attachmentId);
+    return !!source && !source.purgedAt && source.sizeBytes === row.sizeBytes && source.sha256 === row.sha256;
+  };
+}
 /** Review CR-03: how long an ok waits for the GET's `streamed` record, and how often the row is re-read. */
 const STREAMED_WAIT_MS = 5_000;
 const STREAMED_POLL_MS = 100;

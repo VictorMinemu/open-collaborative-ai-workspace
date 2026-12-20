@@ -209,3 +209,29 @@ export function confinedCapabilities(input: {
   };
   return { sandbox: state("sandbox"), browser: state("browser") };
 }
+
+/** Only an original human message, including neither indirect work nor a return
+ * from another origin, is a candidate for an administrative proposal. */
+export function directDelegationTurn(input: {
+  owner: boolean;
+  privateChat: boolean;
+  tainted: boolean;
+  memberData: boolean;
+  origin?: { kind: string; ref?: string | null } | null | undefined;
+  unattended: boolean;
+  chain: boolean;
+  task: boolean;
+  outside: boolean;
+}) {
+  return (
+    input.owner &&
+    input.privateChat &&
+    !input.tainted &&
+    !input.memberData &&
+    (!input.origin || (input.origin.kind === "mention" && !input.origin.ref)) &&
+    !input.unattended &&
+    !input.chain &&
+    !input.task &&
+    !input.outside
+  );
+}

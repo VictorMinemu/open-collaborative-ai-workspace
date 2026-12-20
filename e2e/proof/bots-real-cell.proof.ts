@@ -6,6 +6,7 @@ import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { chatsOf, messagesOf } from "../support/agent-section";
 import { waitRun } from "../support/automations";
 import { bothThemes, DUCKDUCKGO, openAgentSettings, openPersonalAgentChat } from "../support/bot-tools";
+import { postAs } from "../support/chat";
 import { ADMIN, shot } from "../tests/env";
 
 /**
@@ -60,7 +61,7 @@ type AuditRow = {
 };
 type PgClient = {
   connect(): Promise<void>;
-  query<T>(sql: string): Promise<{ rows: T[] }>;
+  query<T>(sql: string, values?: unknown[]): Promise<{ rows: T[] }>;
   end(): Promise<void>;
 };
 // `pg` is a dependency of packages/db, not of the repo root.
@@ -159,7 +160,7 @@ function inCell(
   script: string,
   env: Record<string, string>,
 ): { status: number | null; stdout: string; stderr: string } {
-  expect(CELL, "OCW_PROOF_CELL names the proof's cell").toBe("ocw-proof-openclaw");
+  expect(CELL, "OCW_PROOF_CELL names the proof's cell").toMatch(/^ocw-proof(?:-[a-z0-9-]+)?-openclaw$/u);
   const r = spawnSync(
     "docker",
     [
@@ -437,6 +438,139 @@ test("m2. an automation with a model runs on it through the real plugin (07.24-2
   const sam = await samInDm(browser);
   expect(await servingModel(sam.page, "and the DM after the run? [[echo-model]] (m5)")).toBe("mock-1");
   await sam.context.close();
+});
+
+// 07.33-32 (D-36, SPIKES S1). The original dispatch owns every answer. Even a late click cannot manufacture a second run.
+test("s. a steer joins the running turn on the real cell", async () => {
+  test.setTimeout(REAL);
+  const url = process.env.OCW_PROOF_DB_URL;
+  if (!url || new URL(url).pathname !== "/ocw_e2e")
+    throw new Error("Only run through the isolated cell proof");
+  expect(CELL).toMatch(/^ocw-proof(?:-[a-z0-9-]+)?-openclaw$/u);
+  const pg = requireFromDb("pg") as { Client: new (o: { connectionString: string }) => PgClient };
+  const db = new pg.Client({ connectionString: url });
+  const sam = await apiAs(SAM);
+  const base = `/api/v1/conversations/${state.dmId}/bot-queue`;
+  const queue = async () => {
+    const res = await sam.get(base);
+    expect(res.ok()).toBe(true);
+    return (await res.json()) as {
+      runningEventId: string | null;
+      steerable: boolean;
+      items: Array<{ messageId: string; state: string; intoEventId: string | null }>;
+    };
+  };
+  await db.connect();
+  try {
+    await expect.poll(async () => (await queue()).runningEventId, { timeout: 30_000 }).toBeNull();
+    const capable = (await queue()).steerable;
+    if (!capable && !process.env.PROOF_GREP) {
+      const description = "the cell does not announce steer (STEER_SUPPORTED is false)";
+      test.info().annotations.push({ type: "capability", description });
+      test.skip(true, description);
+    }
+    await expect.poll(async () => (await queue()).steerable, { timeout: 20_000 }).toBe(true);
+    const settle = Number(process.env.PROOF_STEER_SETTLE_MS ?? 1000);
+    expect(Number.isSafeInteger(settle) && settle >= 0 && settle < 4000).toBe(true);
+    const first = await postAs(sam, state.dmId, "[[slow]] Count slowly");
+    const eventId = (await queue()).runningEventId;
+    expect(eventId).toBeTruthy();
+    // Wait inside the fake model's four-second stream, after the API has committed the turn.
+    await new Promise((resolve) => setTimeout(resolve, settle));
+    const second = await postAs(sam, state.dmId, "[[echo-model]] second");
+    expect((await queue()).items.find((i) => i.messageId === second.id)?.state).toBe("queued");
+    const steer = await sam.post(`${base}/${second.id}/steer`);
+    expect(steer.status()).toBe(202);
+    expect(await steer.json()).toEqual({ state: "steering" });
+    await expect
+      .poll(async () => (await queue()).items.find((i) => i.messageId === second.id), { timeout: 30_000 })
+      .toMatchObject({ state: "steered", intoEventId: eventId });
+    await expect.poll(async () => (await queue()).runningEventId, { timeout: 60_000 }).toBeNull();
+    const logs = spawnSync("docker", ["logs", "--tail", "300", CELL], {
+      encoding: "utf8",
+      maxBuffer: 2_000_000,
+    });
+    expect(logs.status).toBe(0);
+    const joined = await db.query<{ steer_event_id: string; audited: boolean }>(
+      `select q.steer_event_id, exists(select 1 from app.audit_events a where a.action='agent.turn.steer'
+          and a.metadata->>'messageId'=q.message_id::text and a.metadata->>'intoEventId'=q.into_event_id::text
+          and a.metadata->>'outcome'='steered' and a.agent_id=q.agent_id and a.organization_id=q.organization_id) as audited
+       from app.bot_chat_queue q where q.state='steered' and q.message_id=$1 and q.into_event_id=$2`,
+      [second.id, eventId],
+    );
+    expect(joined.rows).toEqual([{ steer_event_id: expect.any(String), audited: true }]);
+    expect(
+      `${logs.stdout}${logs.stderr}`.includes(
+        `turn ${eventId}: steer steered (${joined.rows[0]?.steer_event_id})`,
+      ),
+    ).toBe(true);
+    const turns = await db.query<{ event_id: string; answered: boolean }>(
+      `select t.event_id,
+    exists(select 1 from app.messages m where m.turn_event_id=t.event_id and m.author_id=t.agent_id and m.body like '%model=%') as answered
+    from app.agent_turns t where t.conversation_id=$1 and t.message_id=any($2::uuid[])`,
+      [state.dmId, [first.id, second.id]],
+    );
+    expect(turns.rows).toEqual([{ event_id: eventId, answered: true }]);
+    const usage = await db.query<{ input_tokens: number; output_tokens: number }>(
+      "select input_tokens,output_tokens from app.ai_usage_records where kind='agent_turn' and subject_id=$1",
+      [eventId],
+    );
+    expect(usage.rows).toHaveLength(1);
+    expect(usage.rows[0]?.input_tokens).toBeGreaterThanOrEqual(100);
+    expect(usage.rows[0]?.output_tokens).toBeGreaterThan(0);
+    const last = await postAs(sam, state.dmId, "[[slow]] Count again");
+    const late = await postAs(sam, state.dmId, "[[echo-model]] late");
+    expect((await queue()).items.find((i) => i.messageId === late.id)?.state).toBe("queued");
+    await expect
+      .poll(
+        async () =>
+          (
+            await db.query(
+              "select 1 from app.agent_turns where message_id=$1 and agent_id=$2 and done_at is not null",
+              [last.id, state.botId],
+            )
+          ).rows.length,
+        { timeout: 60_000 },
+      )
+      .toBe(1);
+    const refused = await sam.post(`${base}/${late.id}/steer`);
+    const reply = (await refused.json()) as { code?: string };
+    if (refused.status() === 409) expect(["not_queued", "not_running"]).toContain(reply.code);
+    else {
+      expect(refused.status()).toBe(202);
+      await expect
+        .poll(
+          async () =>
+            (
+              await db.query(
+                "select 1 from app.audit_events where action='agent.turn.steer' and metadata->>'messageId'=$1 and metadata->>'outcome'='declined'",
+                [late.id],
+              )
+            ).rows.length,
+          { timeout: 30_000 },
+        )
+        .toBe(1);
+    }
+    const verdict = refused.status() === 409 ? reply.code : "declined";
+    console.log(`Late steer outcome ${verdict}`);
+    await expect
+      .poll(async () => (await queue()).items.find((i) => i.messageId === late.id)?.state, {
+        timeout: 60_000,
+      })
+      .toBe("dispatched");
+    await expect.poll(async () => (await queue()).runningEventId, { timeout: 60_000 }).toBeNull();
+    const next = await db.query<{ event_id: string; answers: number }>(
+      `select t.event_id, (select count(*)::int from app.messages m where m.turn_event_id=t.event_id
+         and m.author_id=t.agent_id and m.body like '%model=%') as answers
+       from app.agent_turns t where t.conversation_id=$1 and t.message_id=$2 and t.done_at is not null`,
+      [state.dmId, late.id],
+    );
+    expect(next.rows).toEqual([{ event_id: expect.any(String), answers: 1 }]);
+    expect(next.rows[0]?.event_id).not.toBe(eventId);
+  } finally {
+    await db.end();
+    await sam.dispose();
+  }
 });
 
 test("c0. before any install Sam can switch internet off and neither web search tool is offered", async ({

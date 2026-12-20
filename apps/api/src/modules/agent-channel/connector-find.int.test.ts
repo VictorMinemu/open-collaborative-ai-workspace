@@ -15,7 +15,7 @@ import {
   HOSTILE_DESCRIPTION,
 } from "../../../../../infra/fake-model/fake-mcp-registry.mjs";
 import { mcpRegistryCacheKey } from "../../lib/mcp-registry";
-import type { TestClient } from "../../testing";
+import { finishFixtureTurns, type TestClient } from "../../testing";
 import {
   assertNoGlobalFetch,
   auditRows,
@@ -27,6 +27,7 @@ import {
   registerConnector,
   startConnectorsStack,
 } from "../../testing-connectors";
+import { confirmedVault } from "../../testing-vault";
 
 /**
  * 07.26-14 (AGS4-04, AGS4-07; D-25, D-26, D-34, D-61): `ocw_connector_find`, the cell route `POST
@@ -74,6 +75,7 @@ async function turnOf(
   opts: { mention?: boolean; text?: string } = {},
 ): Promise<Json> {
   await s.su.query("delete from app.agent_usage_daily");
+  await finishFixtureTurns(s.stack, s.su, conversationId);
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
       body: opts.text ?? `connect Holded ${randomUUID().slice(0, 6)}`,
@@ -358,7 +360,7 @@ describe("per viewer (D-34, T-0726-14-I)", () => {
 
   it("in a channel Ana and Mia read, Ana's view is ready with her key; Mia's is read_only without a key; Leo gets 404", async () => {
     const key = await ok(
-      ana.request("POST", "/api/v1/keychain", {
+      confirmedVault(ana, "another-long-password", "POST", "/api/v1/keychain", {
         scope: "personal",
         kind: "api_key",
         name: "Holded API",

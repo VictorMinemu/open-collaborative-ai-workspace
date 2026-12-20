@@ -89,7 +89,16 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 export const SANDBOXD_ROUTE_MISS_MESSAGE = "no such route";
 
 /** Ops a sandboxd older than 07.25-04 does not route: its 404 for them means "being updated", not "no such file". */
-const OPS_SINCE_0725: ReadonlySet<SandboxdOp> = new Set<SandboxdOp>(["filesSha", "filesMove"]);
+const OPS_SINCE_0725: ReadonlySet<SandboxdOp> = new Set<SandboxdOp>([
+  "filesSha",
+  "filesMove",
+  "filesChunk",
+  "convert",
+  "snapChanges",
+  "snapRead",
+  "snapTurns",
+  "snapRestore",
+]);
 
 /**
  * The refusal code the API acts on (07.25-15, D-31): an outdated sandboxd is `update_pending`, never a missing file or a
@@ -234,6 +243,7 @@ export function withPolicyRecovery(
         !(err instanceof SandboxdRefusedError) ||
         err.code !== "policy_missing" ||
         op === "policy" ||
+        op === "contextPrivate" ||
         !orgId
       ) {
         throw err;
@@ -257,4 +267,20 @@ export function withPolicyRecovery(
       return recovering(op, input, () => inner.stream(op, input, o));
     },
   };
+}
+
+/** No policy retry, negotiation fallback or payload-bearing exception on this path. */
+export async function privateBrowserStep(
+  client: SandboxdClient | null,
+  input: import("@ocw/contracts").PrivateSignInOperation,
+) {
+  if (!client) return false;
+  const expected =
+    input.intent === "suspend" || input.intent === "keep"
+      ? "suppressed"
+      : input.intent === "hand_back"
+        ? "ready"
+        : "confirmed";
+  const result = await client.call("contextPrivate", input, { timeoutMs: 5500 }).catch(() => null);
+  return result?.generation === input.generation && result.status === expected;
 }

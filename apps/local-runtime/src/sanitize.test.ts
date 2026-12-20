@@ -1,5 +1,7 @@
 import type { SessionEvent } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
+import { rawEvent } from "./claude/mapper.js";
+import { sanitizeRuntimeEvent } from "./runtime.js";
 import {
   contain,
   redact,
@@ -104,6 +106,40 @@ describe("redact()", () => {
   it("is idempotent", () => {
     const once = redact(`${ANTHROPIC} Bearer abcdefghijkl`);
     expect(redact(once)).toBe(once);
+  });
+});
+
+describe("native event fallback", () => {
+  it("keeps safe nested diagnostics after containment and redaction", () => {
+    const raw = rawEvent("future/native", { nested: [{ path: `${ROOT}/src/a.ts`, value: ANTHROPIC }] });
+    expect(sanitizeRuntimeEvent(raw, [ROOT])).toStrictEqual({
+      type: "runtime.raw",
+      rawType: "future/native",
+      data: { nested: [{ path: "src/a.ts", value: "[REDACTED:anthropic-key]" }] },
+    });
+  });
+
+  it("suppresses private keys, unmanaged host paths and truncated native previews", () => {
+    for (const data of [
+      { nested: [{ [ROOT]: "private" }] },
+      { [ANTHROPIC]: "private" },
+      { nested: "at /var/tmp/other/member" },
+      { nested: "C:\\private\\account" },
+      { preview: "x".repeat(4050) + ANTHROPIC + "x".repeat(90) },
+    ]) {
+      const result = sanitizeRuntimeEvent(rawEvent("future", data), [ROOT]);
+      expect(result).toMatchObject({ type: "runtime.raw", data: { redacted: true } });
+      expect(JSON.stringify(result)).not.toContain(ANTHROPIC.slice(0, 14));
+      expect(JSON.stringify(result)).not.toContain(ROOT);
+    }
+  });
+
+  it("bounds both an unknown type and an unmapped native payload", () => {
+    const result = sanitizeRuntimeEvent(
+      { type: "runtime.raw", rawType: `/tmp/private/${"x".repeat(250)}`, data: "x".repeat(10_000) },
+      [ROOT],
+    );
+    expect(result).toStrictEqual({ type: "runtime.raw", rawType: "unknown", data: { redacted: true } });
   });
 });
 

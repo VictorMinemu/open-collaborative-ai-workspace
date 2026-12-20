@@ -2,19 +2,28 @@
 // Claude Agent SDK installed beside it. Builds once into a temp dir, then runs the file from a scratch directory with a
 // scratch HOME / OCW_HOME, PATH=/usr/bin:/bin, the fake runtimes and runtime updates off (nothing real is touched).
 
-import { type ChildProcess, execFile, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { type ChildProcess, execFile, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
+  writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -22,8 +31,14 @@ import {
   RUNTIME_EXTERNAL_LOCK_FILE,
   RUNTIME_EXTERNAL_LOCK_ROOT,
   RuntimeDistManifest,
+  runtimeExternalFiles,
 } from "@ocw/contracts";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { type WebSocket, WebSocketServer } from "ws";
+import { fixtureAuthority, spawnFixtureRuntime } from "../../../e2e/support/headless-server.js";
+import { verifyCheckoutHelper } from "./checkout.js";
+import type { PairingAuthority } from "./pair.js";
+import { signedDeviceFixture } from "./testing-signed-device.js";
 import { RUNTIME_VERSION } from "./version.js";
 
 const PKG_ROOT = join(import.meta.dirname, "..");
@@ -79,6 +94,283 @@ afterAll(() => {
   for (const c of children.splice(0)) if (c.exitCode === null) c.kill("SIGKILL");
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
+
+const checkoutPrefix = "// OCW_CHECKOUT_HELPERS_V1 ";
+function checkoutHeader(bundle: string) {
+  const [, , folders, line] = bundle.split("\n", 4);
+  expect(folders?.startsWith("// OCW_FOLDER_HELPERS_V1 ")).toBe(true);
+  expect(line?.startsWith(checkoutPrefix)).toBe(true);
+  return JSON.parse(line!.slice(checkoutPrefix.length));
+}
+const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+
+it("keeps the editor launch spy exclusive to the disposable desktop smoke bundle", async () => {
+  const scripts = await import(pathToFileURL(SCRIPT).href);
+  const marker = "OCW_TEST_ONLY_SESSION_EDITOR_V1";
+  const desktop = tempDir("smoke-app-");
+  const normal = join(desktop, "ordinary");
+  const staged = join(desktop, "local-runtime");
+  const read = (root: string) => readFileSync(join(root, "ocw-runtime.mjs"), "utf8");
+  expect(bundleText).not.toContain(marker);
+  await scripts.buildBundle({ out: normal, desktop: true });
+  expect(read(normal)).not.toContain(marker);
+  expect(scripts.buildDesktopEditorSmoke).toBeTypeOf("function");
+  await expect(scripts.buildDesktopEditorSmoke(normal)).rejects.toThrow();
+  await scripts.buildDesktopEditorSmoke(staged);
+  expect(read(staged)).toContain(marker);
+  expect(read(normal)).not.toContain(marker);
+}, 120_000);
+
+describe("checkout helper distribution", () => {
+  it("binds the host executable and its purpose beside the independently licensed bundle", async () => {
+    const header = checkoutHeader(bundleText);
+    expect(header).toMatchObject({ purpose: "local", source: manifest.source, license: "AGPL-3.0-only" });
+    expect(header.artifacts).toHaveLength(1);
+    const [{ metadata, bytes }] = header.artifacts;
+    expect(manifest.checkoutHelpers).toEqual([metadata]);
+    const directory = realpathSync(out);
+    const executable = join(directory, metadata.basename);
+    const binary = readFileSync(executable);
+    expect(metadata).toEqual({
+      platform: process.platform,
+      arch: process.arch,
+      protocol: 1,
+      basename: process.platform === "win32" ? "ocw-checkout.exe" : "ocw-checkout",
+      bytes: binary.length,
+      sha256: hash(binary),
+    });
+    expect(binary.equals(Buffer.from(bytes, "base64"))).toBe(true);
+    if (process.platform !== "win32") expect(lstatSync(executable).mode & 0o7777).toBe(0o500);
+    const source = hash(readFileSync(join(PKG_ROOT, "native/checkout/main.c")));
+    expect(header.sourceSha256).toBe(source);
+    expect(await verifyCheckoutHelper(directory, metadata)).toEqual({
+      executable,
+      marker: `OCW_CHECKOUT_V1:${process.platform}:${process.arch}:${source}`,
+    });
+  });
+
+  it("refuses missing, linked, writable, substituted and wrong-target helpers before execution", async () => {
+    const [{ metadata, bytes }] = checkoutHeader(bundleText).artifacts;
+    const directory = realpathSync(tempDir("checkout-copy-"));
+    const entry = join(directory, metadata.basename);
+    const original = join(realpathSync(out), metadata.basename);
+    const refused = (row = metadata) =>
+      expect(verifyCheckoutHelper(directory, row)).rejects.toThrow(/^checkout_unavailable$/);
+    await refused();
+    if (process.platform !== "win32") {
+      symlinkSync(original, entry);
+      await refused();
+      unlinkSync(entry);
+    }
+    const put = (binary: Buffer) => writeFileSync(entry, binary, { mode: 0o500, flag: "wx" });
+    put(Buffer.from(bytes, "base64"));
+    await refused({ ...metadata, protocol: 2 });
+    await refused({ ...metadata, basename: "ocw-folders" });
+    await refused({ ...metadata, arch: process.arch === "arm64" ? "x64" : "arm64" });
+    await refused({ ...metadata, bytes: metadata.bytes + 1 });
+    await refused({ ...metadata, sha256: "0".repeat(64) });
+    const alias = join(directory, "alias");
+    linkSync(entry, alias);
+    await refused();
+    unlinkSync(alias);
+    if (process.platform !== "win32") {
+      chmodSync(entry, 0o700);
+      await refused();
+    }
+    unlinkSync(entry);
+    const damaged = Buffer.from(bytes, "base64");
+    damaged.writeUInt32LE(0, 0);
+    put(damaged);
+    await refused();
+    await refused({ ...metadata, sha256: hash(damaged) });
+    unlinkSync(entry);
+    const foreign = Buffer.from(bytes, "base64");
+    const marker = foreign.indexOf("OCW_CHECKOUT_V1:");
+    expect(marker).toBeGreaterThan(0);
+    foreign.write("OCW_FOLDERS_V1:", marker);
+    put(foreign);
+    await refused({ ...metadata, sha256: hash(foreign) });
+  });
+
+  it("requires separate reviewed input for every service target without a host fallback", async () => {
+    const failed = await run(SCRIPT, ["--out", tempDir("no-review-"), "--require-checkout-matrix"], {
+      PATH: process.env.PATH ?? "",
+    });
+    expect(failed.code).toBe(1);
+    expect(failed.stderr).toContain("reviewed checkout matrix required");
+  });
+});
+
+// Deterministic file-format vectors only. These are never executed, installed or approved for release.
+function serviceVectors(sourceSha256: string) {
+  const artifacts = ["darwin", "linux"].flatMap((platform) =>
+    ["arm64", "x64"].map((arch) => {
+      const raw = Buffer.alloc(256);
+      if (platform === "darwin") {
+        raw.writeUInt32LE(0xfeedfacf);
+        raw.writeUInt32LE(arch === "arm64" ? 0x0100000c : 0x01000007, 4);
+        raw.writeUInt32LE(2, 12);
+      } else {
+        raw.set([0x7f, 69, 76, 70, 2, 1]);
+        raw.writeUInt16LE(2, 16);
+        raw.writeUInt16LE(arch === "arm64" ? 183 : 62, 18);
+      }
+      raw.write(`OCW_CHECKOUT_V1:${platform}:${arch}:${sourceSha256}`, 96);
+      return {
+        metadata: {
+          platform,
+          arch,
+          protocol: 1,
+          basename: "ocw-checkout",
+          bytes: raw.length,
+          sha256: hash(raw),
+        },
+        bytes: raw.toString("base64"),
+      };
+    }),
+  );
+  const matrix = { sourceSha256, license: "AGPL-3.0-only", artifacts };
+  const review = {
+    sourceSha256,
+    targets: Object.fromEntries(artifacts.map(({ metadata: m }) => [`${m.platform}/${m.arch}`, m.sha256])),
+  };
+  return { matrix, review };
+}
+
+it("checks every service target, reviewed digest, source, size and executable family during assembly", async () => {
+  const source = hash(readFileSync(join(PKG_ROOT, "native/checkout/main.c")));
+  const { matrix, review } = serviceVectors(source);
+  const { validateCheckoutMatrix: validate } = (await import(
+    pathToFileURL(join(PKG_ROOT, "scripts/checkout-matrix.mjs")).href
+  )) as {
+    validateCheckoutMatrix: (matrix: unknown, review: unknown) => unknown;
+  };
+  expect(validate(matrix, review)).toEqual(matrix.artifacts);
+  const [first, second] = matrix.artifacts;
+  for (const artifacts of [
+    [],
+    matrix.artifacts.slice(1),
+    [...matrix.artifacts, first],
+    [first, ...matrix.artifacts.slice(0, 3)],
+    [second, first, ...matrix.artifacts.slice(2)],
+    ...[
+      { protocol: 2 },
+      { basename: "ocw-folders" },
+      { bytes: 1048577 },
+      { bytes: 255 },
+      { unexpected: 1 },
+    ].map((changes) => [
+      { ...first, metadata: { ...first!.metadata, ...changes } },
+      ...matrix.artifacts.slice(1),
+    ]),
+    [{ ...first, bytes: "A".repeat(1400001) }, ...matrix.artifacts.slice(1)],
+  ])
+    expect(() => validate({ ...matrix, artifacts }, review)).toThrow();
+  expect(() =>
+    validate(matrix, { ...review, targets: { ...review.targets, "linux/x64": "0".repeat(64) } }),
+  ).toThrow();
+  expect(() => validate({ ...matrix, license: "MIT" }, review)).toThrow();
+  expect(() =>
+    validate({ ...matrix, sourceSha256: "a".repeat(64) }, { ...review, sourceSha256: "a".repeat(64) }),
+  ).toThrow();
+  for (const at of [0, 4, 96, 130]) {
+    const wrong = structuredClone(matrix);
+    const row = wrong.artifacts[0]!;
+    const binary = Buffer.from(row.bytes, "base64");
+    binary[at] = binary[at]! ^ 1;
+    row.metadata.sha256 = hash(binary);
+    row.bytes = binary.toString("base64");
+    expect(() =>
+      validate(wrong, { ...review, targets: { ...review.targets, "darwin/arm64": row.metadata.sha256 } }),
+    ).toThrow();
+  }
+  const dir = tempDir("checkout-matrix-");
+  const input = join(dir, "input.json"),
+    pins = join(dir, "pins.json");
+  writeFileSync(input, JSON.stringify(matrix));
+  writeFileSync(pins, JSON.stringify(review));
+  const built = await run(
+    SCRIPT,
+    ["--out", dir, "--require-checkout-matrix", "--checkout-matrix", input, "--checkout-review", pins],
+    { PATH: process.env.PATH ?? "" },
+  );
+  expect(built.code).toBe(1);
+  expect(built.stderr).toContain("reviewed checkout");
+  expect(existsSync(join(dir, "ocw-runtime.mjs"))).toBe(false);
+}, 30000);
+
+it("the Linux proof image provisions the native compiler and disables dependency scripts before fake maintenance", () => {
+  const proof = readFileSync(join(PKG_ROOT, "../../scripts/runtime-update-proof.sh"), "utf8");
+  const inner = proof.slice(proof.indexOf("INNER="));
+  expect(inner).toMatch(/apt-get install -y --no-install-recommends gcc libc6-dev linux-libc-dev/);
+  expect(inner.indexOf("apt-get install")).toBeLessThan(inner.indexOf("su node"));
+  expect(inner).toMatch(/pnpm install --frozen-lockfile --ignore-scripts/);
+  expect(inner).toMatch(/--project unit --maxWorkers 1 apps\/local-runtime\/src\/maintenance/);
+  expect(inner).not.toMatch(/\b(systemctl|launchctl)\b|ocw-runtime service/);
+});
+
+it("assembles the reviewed four-target service inputs and keeps the folder payload independent", async () => {
+  const evidence = join(PKG_ROOT, "native/checkout/service-inputs.json");
+  const recipe = readFileSync(join(PKG_ROOT, "../api/Dockerfile"), "utf8");
+  expect(recipe).toContain("COPY apps/local-runtime/native/checkout/");
+  expect(recipe).toContain("--require-checkout-matrix --checkout-matrix native/checkout/service-inputs.json");
+  const dir = tempDir("service-native-");
+  const built = await run(
+    SCRIPT,
+    ["--out", dir, "--require-checkout-matrix", "--checkout-matrix", evidence],
+    { PATH: process.env.PATH ?? "" },
+  );
+  expect(built.code, built.stderr).toBe(0);
+  const file = readFileSync(join(dir, "ocw-runtime.mjs"));
+  const header = checkoutHeader(file.toString());
+  const matrix = JSON.parse(readFileSync(evidence, "utf8"));
+  const source = hash(readFileSync(join(PKG_ROOT, "native/checkout/main.c")));
+  expect(header).toMatchObject({
+    purpose: "service",
+    source: manifest.source,
+    sourceSha256: source,
+    license: "AGPL-3.0-only",
+  });
+  const targets = ["darwin/arm64", "darwin/x64", "linux/arm64", "linux/x64"];
+  expect(matrix.targets).toHaveLength(4);
+  expect(header.artifacts).toHaveLength(4);
+  for (const [i, target] of targets.entries()) {
+    const [platform, arch] = target.split("/");
+    const row = matrix.targets[i];
+    const raw = Buffer.from(row.base64, "base64");
+    expect(row).toMatchObject({
+      platform,
+      arch,
+      protocol: 1,
+      sourceSha256: source,
+      format: platform === "darwin" ? "mach-o64" : "elf64",
+      license: "AGPL-3.0-only",
+      basename: "ocw-checkout",
+      sha256: hash(raw),
+      bytes: raw.length,
+    });
+    expect(header.artifacts[i]).toEqual({
+      metadata: {
+        platform,
+        arch,
+        protocol: 1,
+        basename: "ocw-checkout",
+        bytes: raw.length,
+        sha256: hash(raw),
+      },
+      bytes: row.base64,
+    });
+  }
+  expect(existsSync(join(dir, "ocw-checkout"))).toBe(false);
+  const distribution = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+  expect(distribution.sha256).toBe(hash(file));
+  expect(distribution.checkoutHelpers).toEqual(
+    header.artifacts.map((a: { metadata: unknown }) => a.metadata),
+  );
+  expect(distribution.folderHelpers).toEqual(manifest.folderHelpers);
+  expect(file.subarray(0, 512).toString().split("\n")[0]).toContain("OCW_CHECKOUT_REQUIRED_V1");
+  expect(distribution.bytes).toBe(file.length);
+}, 30000);
 
 describe("the runtime bundle build (07.12, D-01, D-10)", () => {
   it("writes the file and a manifest whose sha256, bytes and version match it", () => {
@@ -277,6 +569,169 @@ describe("the runtime bundle build (07.12, D-01, D-10)", () => {
   });
 });
 
+/** Invoke the actual installed entry with a synthetic service operator outside the child. */
+function supervised(bundle: string, env: NodeJS.ProcessEnv, authority: PairingAuthority, args: string[]) {
+  const child = spawnFixtureRuntime(authority, { bundle, env, home: env.OCW_HOME!, cwd: env.HOME!, args });
+  children.push(child);
+  child.stderr?.resume();
+  return child;
+}
+
+async function operatorCommand(
+  bundle: string,
+  env: NodeJS.ProcessEnv,
+  authority: PairingAuthority,
+  args: string[],
+) {
+  const proc = supervised(bundle, env, authority, args);
+  let output = "";
+  proc.stdout?.on("data", (data: Buffer) => {
+    output += data.toString();
+  });
+  const deadline = setTimeout(() => proc.kill("SIGKILL"), 15000);
+  try {
+    const [code] = await once(proc, "close");
+    if (code !== 0) throw new Error("Installed command failed");
+    return JSON.parse(output);
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+
+/** A private loopback peer per device. Only a signed, resumed connection enters the race. */
+async function installedPeer() {
+  const api = createServer();
+  const sockets = new WebSocketServer({ server: api });
+  await new Promise<void>((resolve, reject) => api.once("error", reject).listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${(api.address() as AddressInfo).port}`;
+  const close = async () => {
+    for (const socket of sockets.clients) socket.terminate();
+    sockets.close();
+    await new Promise<void>((resolve) => api.close(() => resolve()));
+  };
+  const identity = await signedDeviceFixture(origin, randomUUID(), randomUUID(), undefined, {
+    account: userInfo().username,
+    uid: process.getuid?.() ?? -1,
+  }).catch(async () => {
+    await close();
+    throw new Error("Disposable signer unavailable");
+  });
+  api.on("request", (req, res) => void identity.exchange(req, res, req.url ?? ""));
+  const sessions: Array<{ socket: WebSocket; localId: string }> = [];
+  const results: Array<{ ok: boolean; error?: string }> = [];
+  sockets.on("connection", (socket, req) => {
+    const proven = identity.prove(socket, req);
+    let resumed = false;
+    socket.on("message", (data) => {
+      const frame = JSON.parse(data.toString());
+      if (!proven(frame)) return;
+      if (frame.type === "hello") {
+        socket.send(
+          JSON.stringify({
+            type: "welcome",
+            deviceId: identity.binding.deviceId,
+            organizationId: identity.binding.organizationId,
+            resume: 1,
+            eventReceipts: 1,
+          }),
+        );
+      } else if (frame.type === "resume") {
+        resumed = true;
+        socket.send(JSON.stringify({ type: "resume.ack", cursors: [] }));
+      } else if (
+        resumed &&
+        frame.type === "projects.sync" &&
+        frame.projects.length === 1 &&
+        !sessions.some((s) => s.socket === socket)
+      ) {
+        sessions.push({ socket, localId: frame.projects[0].localId });
+      } else if (resumed && frame.type === "ack") {
+        results.push({ ok: frame.ok, error: frame.error });
+      }
+    });
+  });
+  return { identity, sessions, results, close };
+}
+
+/** Two copies of the same installed build use distinct protected homes and one real checkout. */
+async function raceInstalledProfiles(file: string, root: string) {
+  const project = join(root, "project");
+  mkdirSync(project);
+  const profiles: Awaited<ReturnType<typeof installedPeer>>[] = [];
+  const workers: ChildProcess[] = [];
+  const stop = async (child: ChildProcess) => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const ended = once(child, "close");
+    child.kill("SIGTERM");
+    const force = setTimeout(() => child.kill("SIGKILL"), 12000);
+    try {
+      await ended;
+    } finally {
+      clearTimeout(force);
+    }
+  };
+  const deadline = { timeout: 20000 };
+  try {
+    for (const id of ["a", "b"]) {
+      const peer = await installedPeer();
+      profiles.push(peer);
+      const user = join(root, id);
+      const env = {
+        HOME: user,
+        OCW_HOME: join(user, "p"),
+        PATH: "/usr/bin:/bin",
+        OCW_RUNTIME_FAKE: "1",
+        OCW_RUNTIME_UPDATES: "off",
+        OCW_SERVER_URL: peer.identity.config.serverUrl,
+      };
+      mkdirSync(env.OCW_HOME, { recursive: true, mode: 0o700 });
+      writeFileSync(join(env.OCW_HOME, "runtime.json"), JSON.stringify(peer.identity.config), {
+        mode: 0o600,
+      });
+      const authority = peer.identity.authority;
+      await operatorCommand(file, env, authority, ["add-project", project]);
+      const start = () => {
+        const child = supervised(file, env, authority, ["run"]);
+        child.stdout?.resume();
+        workers.push(child);
+        return child;
+      };
+      const first = start();
+      await vi.waitFor(() => expect(peer.sessions.length).toBe(1), deadline);
+      if (id === "a") {
+        const prior = peer.sessions[0]!;
+        await stop(first);
+        expect(first.exitCode).toBe(0);
+        start();
+        await vi.waitFor(() => expect(peer.sessions.length).toBe(2), deadline);
+        expect(peer.sessions[1]?.localId === prior.localId).toBe(true);
+        expect(peer.sessions[1]?.socket !== prior.socket).toBe(true);
+      }
+      expect(existsSync(join(env.OCW_HOME, "device-token"))).toBe(false);
+      expect(peer.identity.counts).toMatchObject({ proofs: id === "a" ? 2 : 1, failures: 0 });
+    }
+    for (const peer of profiles) {
+      const { socket, localId } = peer.sessions.at(-1)!;
+      socket.send(
+        JSON.stringify({
+          type: "command",
+          id: randomUUID(),
+          sessionId: randomUUID(),
+          kind: "session.start",
+          payload: { projectLocalId: localId, permissionMode: "plan" },
+        }),
+      );
+    }
+    await vi.waitFor(() => expect(profiles.map((p) => p.results.length)).toEqual([1, 1]), deadline);
+    const results = profiles.flatMap((p) => p.results);
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(results.filter((r) => !r.ok)).toEqual([{ ok: false, error: "checkout_busy" }]);
+  } finally {
+    await Promise.all(workers.map(stop));
+    await Promise.all(profiles.map((peer) => peer.close()));
+  }
+}
+
 describe("the bundle outside the repository (07.12, D-01, D-10, PD-19)", () => {
   function scratch(
     withSdk: boolean,
@@ -323,6 +778,103 @@ describe("the bundle outside the repository (07.12, D-01, D-10, PD-19)", () => {
     };
   }
 
+  it("runs the previous updater's version probe in its real staging layout and contests the installed checkout across profiles", async () => {
+    const built = tempDir("ocw-svc-");
+    const result = await run(
+      SCRIPT,
+      [
+        "--out",
+        built,
+        "--require-checkout-matrix",
+        "--checkout-matrix",
+        join(PKG_ROOT, "native/checkout/service-inputs.json"),
+      ],
+      { PATH: process.env.PATH ?? "" },
+    );
+    expect(result.code, result.stderr).toBe(0);
+    const next = RuntimeDistManifest.parse(JSON.parse(readFileSync(join(built, "manifest.json"), "utf8")));
+    const previous = RuntimeDistManifest.omit({ checkoutHelpers: true }).strip().parse(next);
+    expect(previous).not.toHaveProperty("checkoutHelpers");
+    const s = scratch(true);
+    const runtime = join(s.ocwHome, "runtime");
+    const versions = join(runtime, "versions");
+    const stage = join(versions, `.staging-${randomUUID()}`);
+    const old = Buffer.from("// previous service\n");
+    const oldDigest = hash(old);
+    const oldName = `versions/${oldDigest.slice(0, 12)}`;
+    mkdirSync(join(runtime, oldName), { recursive: true, mode: 0o700 });
+    writeFileSync(join(runtime, oldName, "ocw-runtime.mjs"), old, { mode: 0o600 });
+    writeFileSync(
+      join(runtime, "install.json"),
+      JSON.stringify({
+        serverUrl: "https://example.test",
+        version: "0.3.1",
+        sha256: oldDigest,
+        installedAt: new Date().toISOString(),
+        nodePath: process.execPath,
+      }),
+      { mode: 0o600 },
+    );
+    symlinkSync(oldName, join(runtime, "current"));
+    renameSync(join(s.root, "app"), stage);
+    chmodSync(stage, 0o700);
+    const file = join(stage, "ocw-runtime.mjs");
+    copyFileSync(join(built, "ocw-runtime.mjs"), file);
+    chmodSync(file, 0o600);
+    expect(hash(readFileSync(file))).toBe(previous.sha256);
+    const lock = readFileSync(join(built, RUNTIME_EXTERNAL_LOCK_FILE), "utf8");
+    const files = runtimeExternalFiles(previous, lock);
+    writeFileSync(join(stage, RUNTIME_EXTERNAL_LOCK_FILE), files.lock, { mode: 0o600 });
+    writeFileSync(join(stage, "package.json"), files.packageJson, { mode: 0o600 });
+    const folder = join(built, "ocw-folders");
+    if (existsSync(folder)) copyFileSync(folder, join(stage, "ocw-folders"));
+    const helper = join(stage, "ocw-checkout");
+    const { OCW_HOME: ignored, ...probeEnv } = s.env;
+    expect(ignored).toBe(s.ocwHome);
+    const probe = (at: string, cwd: string, cmd = "version") =>
+      spawnSync(process.execPath, [join(at, "ocw-runtime.mjs"), cmd], {
+        cwd,
+        env: probeEnv,
+        encoding: "utf8",
+        timeout: 15000,
+      });
+    expect(probe(stage, s.root).status).not.toBe(0);
+    expect(existsSync(helper)).toBe(false);
+    expect(probe(stage, stage, "--version").status).not.toBe(0);
+    expect(existsSync(helper)).toBe(false);
+    writeFileSync(join(stage, "interrupted"), "pending");
+    expect(probe(stage, stage).status).not.toBe(0);
+    expect(existsSync(helper)).toBe(false);
+    unlinkSync(join(stage, "interrupted"));
+    const lockPath = join(stage, RUNTIME_EXTERNAL_LOCK_FILE);
+    renameSync(lockPath, join(s.root, "lock"));
+    symlinkSync(join(s.root, "lock"), lockPath);
+    expect(probe(stage, stage).status).not.toBe(0);
+    expect(existsSync(helper)).toBe(false);
+    unlinkSync(lockPath);
+    renameSync(join(s.root, "lock"), lockPath);
+    const checked = probe(stage, stage);
+    expect(checked.status, checked.stderr).toBe(0);
+    expect(checked.stdout).toBe(`${previous.version}\n`);
+    const local = next.checkoutHelpers!.find(
+      (m) => m.platform === process.platform && m.arch === process.arch,
+    )!;
+    expect(hash(readFileSync(helper))).toBe(local.sha256);
+    expect(lstatSync(helper).mode & 0o7777).toBe(0o500);
+    expect(probe(stage, stage, "run").stderr).toContain("checkout_unavailable");
+    const installed = join(versions, next.sha256.slice(0, 12));
+    renameSync(stage, installed);
+    const currentName = join(runtime, "current");
+    unlinkSync(currentName);
+    symlinkSync(`versions/${next.sha256.slice(0, 12)}`, currentName);
+    expect(probe(installed, installed).status).toBe(0);
+    await raceInstalledProfiles(join(currentName, "ocw-runtime.mjs"), s.root);
+    unlinkSync(join(installed, "ocw-checkout"));
+    expect(probe(installed, installed).status).not.toBe(0);
+    expect(probe(installed, installed, "run").stderr).toContain("checkout_unavailable");
+    expect(existsSync(join(installed, "ocw-checkout"))).toBe(false);
+  }, 60000);
+
   it("prints its version, runs the daemon, answers status and registers a project; SIGTERM exits 0", async () => {
     const s = scratch(true);
     for (const arg of ["version", "--version"]) {
@@ -331,37 +883,31 @@ describe("the bundle outside the repository (07.12, D-01, D-10, PD-19)", () => {
       expect(r.stdout).toBe(`${pkg.version}\n`);
     }
 
-    const daemon = spawn(process.execPath, [s.file, "run"], {
-      env: s.env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    children.push(daemon);
-    let logs = "";
-    daemon.stdout?.on("data", (d: Buffer) => {
-      logs += d.toString();
-    });
-    daemon.stderr?.on("data", (d: Buffer) => {
-      logs += d.toString();
-    });
+    const host = fixtureAuthority("http://127.0.0.1:4000");
+    mkdirSync(s.ocwHome, { mode: 0o700, recursive: true });
+    // Without a registered operator the very same entry cannot start management.
+    const locked = await run(s.file, ["run"], s.env);
+    expect(locked.code).toBe(1);
+    expect(locked.stderr.trim()).toBe("ocw-runtime: Protected runtime control unavailable");
     const socket = join(s.ocwHome, "runtime.sock");
-    const deadline = Date.now() + 20_000;
-    while (!existsSync(socket)) {
-      if (daemon.exitCode !== null) throw new Error(`daemon exited early: ${logs}`);
-      if (Date.now() > deadline) throw new Error(`no control socket after 20 s: ${logs}`);
-      await new Promise((r) => setTimeout(r, 100));
-    }
-
-    const status = await run(s.file, ["status"], s.env);
-    expect(status.code, status.stderr).toBe(0);
-    const body = JSON.parse(status.stdout) as { runtimes: { id: string }[]; paired: boolean };
+    expect(existsSync(socket)).toBe(false);
+    const daemon = supervised(s.file, s.env, host, ["run"]);
+    daemon.stdout?.resume();
+    await vi.waitFor(() => expect(existsSync(socket)).toBe(true), { timeout: 20000 });
+    const status = await operatorCommand(s.file, s.env, host, ["status"]);
+    const body = status as { runtimes: { id: string }[]; paired: boolean };
     expect(body.paired).toBe(false);
     expect(body.runtimes.map((r) => r.id).sort()).toEqual(["claude-code", "codex"]);
 
     const project = join(s.root, "repo");
     mkdirSync(project);
-    const added = await run(s.file, ["add-project", project, "--name", "scratch-repo"], s.env);
-    expect(added.code, added.stderr).toBe(0);
-    expect(JSON.parse(added.stdout)).toMatchObject({ name: "scratch-repo" });
+    const added = await operatorCommand(s.file, s.env, host, [
+      "add-project",
+      project,
+      "--name",
+      "scratch-repo",
+    ]);
+    expect(added).toMatchObject({ name: "scratch-repo" });
 
     const exited = new Promise<number | null>((resolve) => daemon.once("exit", (code) => resolve(code)));
     daemon.kill("SIGTERM");

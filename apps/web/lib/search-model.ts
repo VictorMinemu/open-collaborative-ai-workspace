@@ -44,7 +44,7 @@ export function filtersForKind(kind: SearchKind, filters: SearchFilters): Search
   }
 }
 
-function messagePath(
+export function messagePath(
   conversation: { id: string; kind: ConversationKind },
   messageId: string,
   thread?: string | null,
@@ -64,6 +64,8 @@ export function hitPath({ kind, hit }: BestMatch): string | null {
       return permalinkPath({ kind: "channel", id: hit.boardId }, hit.rootId, hit.rootId);
     case "memory":
       return memoryHref(hit.scopeId, hit.path);
+    case "shared":
+      return `/agent/files/shared/${encodeURIComponent(hit.ref.itemId)}/${hit.ref.generation}/${hit.ref.version}`;
     case "file":
       if (hit.source === "saved")
         return hit.agentId && hit.ref?.root === "saved"
@@ -82,6 +84,10 @@ export function kindCountText(kind: SearchKind, count: number, more = false): st
 
 export function seeAllKind(data: SearchOverview | undefined): SearchKind {
   return (
-    SEARCH_KIND_ORDER.find((kind) => data?.[kind === "ai_chats" ? "aiChats" : kind]?.length) ?? "messages"
+    SEARCH_KIND_ORDER.find(
+      (kind) =>
+        data?.[kind === "ai_chats" ? "aiChats" : kind]?.length ||
+        (kind === "files" && data?.sharedFiles?.length),
+    ) ?? "messages"
   );
 }

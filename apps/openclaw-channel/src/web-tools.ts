@@ -10,6 +10,7 @@ import {
 import { type AgentChannelClient, AgentChannelHttpError } from "./api-client.js";
 import { REFUSAL_SENTENCE, UNREACHABLE } from "./connector-tools.js";
 import { answer, badParams, type ConfinedToolDeps, confinedTurn } from "./sandbox-tools.js";
+import { inToolTurn } from "./turn-auth.js";
 
 type TurnRef = { eventId: string; agentId: string };
 
@@ -104,7 +105,7 @@ export function registerSearchCaller<Body extends TurnRef>(
           const parsed = schema.safeParse({ ...params, eventId: turn.eventId, agentId: turn.agentId });
           if (!parsed.success) return badParams("Check the search parameters.");
           try {
-            const result = await call(client, parsed.data, signal);
+            const result = await inToolTurn(turn, () => call(client, parsed.data, signal));
             if ("block" in result) return answer(result.block, true);
             // A successful research operation updates the task card. A quiet model turn is a valid answer in the bridge.
             if (result.ok) {

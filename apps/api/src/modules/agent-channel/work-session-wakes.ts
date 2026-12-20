@@ -45,6 +45,7 @@ import { composeWorkSessionCard, sessionDeciders, wsTopic } from "../work-sessio
 import { requeueAfterSession } from "./automation-items";
 import { updatePlatformCardNotified } from "./card-followers";
 import { buildMentionEvents } from "./mentions";
+import { helperBarrier } from "./subagent-queue";
 import { refreshTaskCard } from "./task-card";
 import {
   auditTask,
@@ -584,9 +585,11 @@ async function taskWakeOf(tx: Tx, core: Core, bot: BotRow, eventId: string): Pro
   // Code review WR-05 (PD-06, one execution authority): the turn that continued may still run. Its wait is then left
   // alone and the wake only sees the task; a wait on this very session is made due at once, so the task's own
   // continuation delivers it right after that turn reports done (or is taken as lost).
-  if (!(await currentTurnDone(tx, task))) {
+  const barrier = await helperBarrier(tx, task);
+  const parentDone = barrier !== "open" && (await currentTurnDone(tx, task));
+  if (barrier || !parentDone) {
     if (task.waitKind === "session" && task.waitRef === bot.workSessionId) {
-      await tx
+      const [due] = await tx
         .update(botTasks)
         .set({ wakeAt: sql`least(${botTasks.wakeAt}, now())` })
         .where(
@@ -596,7 +599,17 @@ async function taskWakeOf(tx: Tx, core: Core, bot: BotRow, eventId: string): Pro
             eq(botTasks.status, "waiting"),
             eq(botTasks.waitSeq, task.waitSeq),
           ),
-        );
+        )
+        .returning({ id: botTasks.id });
+      // The ready batch left its job at the original session deadline. Only
+      // the task worker can deliver its results and consume this same wait.
+      // A later helper or parent completion schedules its own continuation.
+      if (due && barrier === "ready" && parentDone) {
+        await core.jobs.sendInTx(tx, "bot_task.continue", {
+          organizationId: task.organizationId,
+          taskId: due.id,
+        });
+      }
     }
     return bound;
   }

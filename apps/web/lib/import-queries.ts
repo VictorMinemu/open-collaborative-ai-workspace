@@ -18,6 +18,7 @@ import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tansta
 import { ApiRequestError, api, isApiError } from "./api";
 import { useMe } from "./queries";
 import { useTopic } from "./realtime";
+import { installedTransfer, uploadIssuedObject } from "./workspace-transfer";
 
 /**
  * The Import page's data (07.26 D-14 … D-20, UI-SPEC § 4, R9, CD-2): the agent's past imports with the server's upload
@@ -101,6 +102,7 @@ export function uploadImportFile(
   onProgress: (fraction: number) => void,
 ): Promise<void> {
   const abortError = () => new DOMException("Upload cancelled", "AbortError");
+  if (installedTransfer()) return uploadIssuedObject(url, file, signal, onProgress);
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(abortError());
     const xhr = new XMLHttpRequest();

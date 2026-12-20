@@ -5,11 +5,11 @@ import {
   expect,
   type Locator,
   type Page,
-  test,
 } from "@playwright/test";
 import { SESSION_SETTLED_TEXT } from "../../packages/contracts/src/work-session-tools.ts";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs } from "../support/actors";
+import { test } from "../support/keys-test";
 import {
   captureReview,
   expectNoSidewaysScroll,
@@ -19,6 +19,7 @@ import {
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { startSessionAs, waitIdle } from "../support/work-zone-owners";
 import {
+  authorizeProjectLaunch,
   createTeamProject,
   linkRepo,
   removeTeamProject,
@@ -191,7 +192,7 @@ async function idle(page: Page): Promise<void> {
   await expect(page.getByTestId("session-view")).toHaveAttribute("data-status", "idle", { timeout: 45_000 });
 }
 
-test.beforeAll(async () => {
+test.beforeAll(async ({ privateOutput: _privateOutput }) => {
   test.setTimeout(300_000);
   mobile = test.info().project.name === "mobile";
   tag = mobile ? "390" : "1440";
@@ -217,16 +218,21 @@ test.beforeAll(async () => {
     ],
   });
   await linkRepo(admin, project.unitId, device.projectId);
+  await authorizeProjectLaunch(admin, device, "claude-code", "plan");
   T.main = `Ship the settle menu ${run}`;
   T.second = `Tidy the sidebar ${run}`;
   for (const key of ["main", "second"] as const) {
-    S[key] = await startSessionAs(pia, device.projectId, { title: T[key], visibility: { kind: "project" } });
+    S[key] = await startSessionAs(pia, device.projectId, {
+      title: T[key],
+      worktree: key === "second",
+      visibility: { kind: "project" },
+    });
     sessionIds.push(S[key]);
   }
   for (const id of sessionIds) await waitIdle(pia, id);
 });
 
-test.afterAll(async () => {
+test.afterAll(async ({ privateOutput: _privateOutput }) => {
   for (const c of contexts) await c.close().catch(() => undefined);
   for (const id of sessionIds) {
     for (const api of [pia, admin]) {
@@ -362,7 +368,11 @@ test("on a phone the ⋯ is always there, 44 px; Settle, then the header brings 
 test("the session's agent settles it when asked; the next prompt brings it back", async ({ browser }) => {
   test.setTimeout(240_000);
   T.agent = `Finish the release notes ${run}`;
-  S.agent = await startSessionAs(pia, device!.projectId, { title: T.agent, visibility: { kind: "project" } });
+  S.agent = await startSessionAs(pia, device!.projectId, {
+    title: T.agent,
+    worktree: true,
+    visibility: { kind: "project" },
+  });
   sessionIds.push(S.agent);
   await waitIdle(pia, S.agent);
   const piaPage = await open(browser, PIA);

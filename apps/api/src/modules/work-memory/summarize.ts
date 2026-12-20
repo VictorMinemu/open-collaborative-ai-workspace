@@ -7,33 +7,27 @@ import {
   streamEvents,
   type Tx,
   tenantOf,
+  usageAttempts,
   workMemoryPrefs,
   workPrompts,
   workSessionMemory,
   workSessions,
 } from "@ocw/db";
-import { and, asc, eq, gt, inArray, or, type SQL, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { JobData } from "../../lib/jobs";
-import {
-  type BuildInput,
-  backendClassOf,
-  consumeGeneration,
-  recordStandaloneUsage,
-  runOneShot,
-  summaryModelFor,
-} from "../ai-chat";
+import { type BuildInput, backendClassOf, consumeGeneration, runOneShot, summaryModelFor } from "../ai-chat";
 import type { CreateMemoryProposalInput, MemoryService, ProposalPrescan } from "../memory";
 import { loadAiChatPolicy, type ModelGateway, type ResolvedModel } from "../model-gateway";
 import type { PermissionService } from "../organization";
-import { sessionFacts } from "../work-session";
+import { mayReadTranscript, transcriptEvent } from "../work-session";
 import { memoryRecipients, type SessionRef, unitForSession } from "./session-unit";
 
 /**
  * A finished Work Zone session's memory summary (Phase 07.6, AUTO-06; D-06, D-07, D-10, D-11; P-15, P-16).
  *
- * - Input (`collectSessionInput`): the prompts that ran, the assistant's messages, the tools' one-line summaries, the
- *   changed files and the diff stat, newest kept within 24 000 characters. Only repo-relative paths reach the model
+ * - Input (`collectSessionInput`): the prompts that ran, the assistant's messages, safe tool lifecycle labels and
+ *   the diff totals, newest kept within 24 000 characters. Only repo-relative paths reach the model
  *   (principle 7): anything that looks absolute becomes the part after the repository's folder, or `<path>`.
  * - Consent and payment: the job runs on `completed` / `archived` (mode `auto`, only with the owner's preference on) or
  *   when the owner pressed Propose (mode `manual`). The owner pays: their model (their default, its small model as for
@@ -183,7 +177,7 @@ const contentEvents = (sessionId: string): SQL =>
     or(
       and(
         eq(streamEvents.type, EventTypes.workSessionEvent),
-        sql`${streamEvents.payload}->'event'->>'type' in ('prompt.started','assistant.message','tool.started')`,
+        sql`${streamEvents.payload}->'event'->>'type' in ('prompt.started','assistant.message','tool.started','command.started')`,
       ),
       eq(streamEvents.type, EventTypes.workSessionChanges),
     ),
@@ -240,19 +234,35 @@ export async function collectSessionInput(
     .select({ title: workSessions.title, diffStat: workSessions.diffStat, repoName: projects.name })
     .from(workSessions)
     .innerJoin(projects, eq(projects.id, workSessions.projectId))
-    .where(eq(workSessions.id, sessionId))
+    .where(
+      and(
+        eq(workSessions.id, sessionId),
+        eq(workSessions.organizationId, tenantOf(tx).organizationId),
+        isNull(workSessions.folderPreparationId),
+        eq(workSessions.mcpBound, false),
+      ),
+    )
     .limit(1);
   if (!s) return { text: "", lastSeq: sinceSeq ?? 0, empty: true, usedTools: false };
   const events = await tx
-    .select({ seq: streamEvents.seq, type: streamEvents.type, payload: streamEvents.payload })
+    .select({
+      seq: streamEvents.seq,
+      type: streamEvents.type,
+      payload: streamEvents.payload,
+      kind: sql<string | null>`${streamEvents.payload}->'event'->>'type'`,
+    })
     .from(streamEvents)
     .where(and(contentEvents(sessionId), gt(streamEvents.seq, sinceSeq ?? 0)))
     .orderBy(asc(streamEvents.seq));
-  type Ev = { type?: string; promptId?: string; text?: string; name?: string; summary?: string };
-  const promptIds = events
-    .map((e) => (e.payload as { event?: Ev }).event)
-    .filter((e): e is Ev => e?.type === "prompt.started" && UUID_RE.test(e.promptId ?? ""))
-    .map((e) => e.promptId as string);
+  const projected = events.map(({ seq, type, kind, payload }) => ({
+    seq,
+    type,
+    kind,
+    event: type === EventTypes.workSessionEvent ? transcriptEvent(seq, payload)?.event : undefined,
+  }));
+  const promptIds = projected.flatMap(({ event }) =>
+    event?.type === "prompt.started" && UUID_RE.test(event.promptId) ? [event.promptId] : [],
+  );
   const bodies = new Map(
     promptIds.length === 0
       ? []
@@ -264,21 +274,23 @@ export async function collectSessionInput(
         ).map((p) => [p.id, p.body]),
   );
   const rows: SessionInputRow[] = [];
-  for (const e of events) {
-    if (e.type === EventTypes.workSessionChanges) {
-      const files = (e.payload as { files?: Array<{ path: string; additions: number; deletions: number }> })
-        .files;
-      rows.push({ seq: e.seq, kind: "changes", files: Array.isArray(files) ? files : [] });
-      continue;
-    }
-    const ev = (e.payload as { event?: Ev }).event;
-    if (ev?.type === "prompt.started") {
-      const body = bodies.get(ev.promptId ?? "");
-      if (body) rows.push({ seq: e.seq, kind: "prompt", text: body });
-    } else if (ev?.type === "assistant.message") {
-      rows.push({ seq: e.seq, kind: "assistant", text: ev.text ?? "" });
-    } else if (ev?.type === "tool.started") {
-      rows.push({ seq: e.seq, kind: "tool", name: ev.name ?? "tool", text: ev.summary ?? "" });
+  for (const { seq, type, kind, event } of projected) {
+    if (type === EventTypes.workSessionChanges) {
+      // A stream observation advances coverage. Only the session's aggregate diff
+      // belongs in a proposal. Historical filenames have no current file decision.
+      rows.push({ seq, kind: "changes", files: [] });
+    } else if (event?.type === "prompt.started") {
+      const body = bodies.get(event.promptId);
+      if (body) rows.push({ seq, kind: "prompt", text: body });
+    } else if (event?.type === "assistant.message") {
+      rows.push({ seq, kind: "assistant", text: event.text });
+    } else if (event?.type === "tool.started") {
+      rows.push({ seq, kind: "tool", name: event.name, text: event.summary });
+    } else if (event?.type === "command.started") {
+      rows.push({ seq, kind: "tool", name: "Command", text: event.summary });
+    } else if (kind === "tool.started" || kind === "command.started") {
+      // Even an obsolete, unparseable tool row still taints the proposal.
+      rows.push({ seq, kind: "tool", name: "Tool", text: "Tool started" });
     }
   }
   return buildSessionInput(rows, {
@@ -376,6 +388,8 @@ export interface SummaryDeps {
 type SessionRow = typeof workSessions.$inferSelect;
 
 interface Prepared {
+  subjectId: string;
+  grantId: string;
   session: SessionRow;
   owner: string;
   unitId: string;
@@ -461,17 +475,12 @@ async function prepare(
   tx: Tx,
   owner: string,
   p: JobData<"work_session.summarize">,
+  jobId: string,
 ): Promise<Prepared | null> {
   const [s] = await tx.select().from(workSessions).where(eq(workSessions.id, p.workSessionId)).limit(1);
-  if (!s || s.createdBy !== owner) return null;
+  if (!s || s.folderPreparationId || s.mcpBound || s.createdBy !== owner) return null;
   // The owner still reads the session (the audience rule, through the resolver); a creator who left does not.
-  const read = await deps.perms.decide(
-    tx,
-    { kind: "user", userId: owner },
-    "work_session.read",
-    await sessionFacts(tx, owner, s),
-  );
-  if (!read.allowed) return null;
+  if (!(await mayReadTranscript(tx, deps.perms, s.id, owner))) return null;
   if (s.status !== "completed" && s.status !== "archived") return null;
   const auto = p.mode === "auto";
   if (auto) {
@@ -491,7 +500,7 @@ async function prepare(
     .limit(1);
   const input = await collectSessionInput(tx, s.id, await coveredSeq(tx, mem));
   // `nothingNew` (P-15): nothing happened since the last proposal, or nothing at all.
-  if (input.empty) return null;
+  if (input.empty || !(await mayReadTranscript(tx, deps.perms, s.id, owner))) return null;
   // The claim: one run per session at a time (a dead run's `writing` is taken over after STALE_WRITING).
   const claimed = await tx
     .insert(workSessionMemory)
@@ -532,9 +541,31 @@ async function prepare(
     await fail(core, deps.perms, tx, s, owner, unit.unitId, "memory_denied");
     return null;
   }
+  const grantId = summarySubjectId(s.id, false, jobId);
+  const [prior] = await tx
+    .select({ id: usageAttempts.id })
+    .from(usageAttempts)
+    .where(and(eq(usageAttempts.grantId, grantId), eq(usageAttempts.producer, "session_summary")))
+    .limit(1);
+  if (prior) {
+    await fail(core, deps.perms, tx, s, owner, unit.unitId, "already_dispatched");
+    return null;
+  }
+  const [first] = await tx
+    .select({ id: aiUsageRecords.id })
+    .from(aiUsageRecords)
+    .where(and(eq(aiUsageRecords.subjectId, s.id), eq(aiUsageRecords.kind, "session_summary")))
+    .limit(1);
+  const [claimedBefore] = await tx
+    .select({ id: usageAttempts.id })
+    .from(usageAttempts)
+    .where(and(eq(usageAttempts.executionKey, s.id), eq(usageAttempts.producer, "session_summary")))
+    .limit(1);
+  const subjectId = summarySubjectId(s.id, !first && !claimedBefore, jobId);
   // The owner's AI chat cap, counted before any model call; a refusal bills nothing.
   const policy = await loadAiChatPolicy(tx);
   const counted = await consumeGeneration(tx, {
+    notices: core.notices,
     userId: owner,
     backendClass: backendClassOf(resolved.ref.backend),
     policy,
@@ -551,6 +582,8 @@ async function prepare(
   await announceAfterCommit(core, deps.perms, tx, s);
   return {
     session: s,
+    subjectId,
+    grantId,
     owner,
     unitId: unit.unitId,
     scopeId: scope.id,
@@ -563,9 +596,17 @@ async function prepare(
 }
 
 /** Phase 2, no transaction: the model call under its deadline, through ai-chat's one-shot door (ADR-0018). */
-function callModel(p: Prepared, signal: AbortSignal | undefined) {
+function callModel(core: Core, p: Prepared, signal: AbortSignal | undefined) {
   return runOneShot(p.resolved, summaryBuildInput(p.input), {
     timeoutMs: SUMMARY_TIMEOUT_MS,
+    billing: {
+      core,
+      organizationId: p.session.organizationId,
+      userId: p.owner,
+      producer: "session_summary",
+      executionKey: p.subjectId,
+      grantId: p.grantId,
+    },
     ...(signal ? { signal } : {}),
   });
 }
@@ -587,20 +628,20 @@ export async function summarizeSession(
     const [row] = await tx
       .select({ createdBy: workSessions.createdBy })
       .from(workSessions)
-      .where(eq(workSessions.id, workSessionId))
+      .where(and(eq(workSessions.id, workSessionId), isNull(workSessions.folderPreparationId)))
       .limit(1);
     return row?.createdBy ?? null;
   });
   if (!owner) return;
   const prepared = await core.db.withTenant({ organizationId, userId: owner }, (tx) =>
-    prepare(core, deps, tx, owner, p),
+    prepare(core, deps, tx, owner, p, job.jobId),
   );
   if (!prepared) return;
   const { session: s } = prepared;
 
   let out: Awaited<ReturnType<typeof callModel>>;
   try {
-    out = await callModel(prepared, signal);
+    out = await callModel(core, prepared, signal);
   } catch (err) {
     const code =
       err instanceof DOMException ? "model_timeout" : (deps.gateway.classify(err).code ?? "model_error");
@@ -641,23 +682,6 @@ export async function summarizeSession(
 
   const ctx = { organizationId, userId: owner };
   try {
-    // Every model call that answered is billed to the owner, whatever happens to the proposal: its own transaction.
-    await core.db.withTenant(ctx, async (tx) => {
-      const [billedBefore] = await tx
-        .select({ id: aiUsageRecords.id })
-        .from(aiUsageRecords)
-        .where(and(eq(aiUsageRecords.subjectId, s.id), eq(aiUsageRecords.kind, "session_summary")))
-        .limit(1);
-      await recordStandaloneUsage(tx, {
-        kind: "session_summary",
-        subjectId: summarySubjectId(s.id, billedBefore === undefined, job.jobId),
-        requesterUserId: owner,
-        model: prepared.resolved.ref,
-        reported: out.usage,
-        promptText: out.promptText,
-        outputText: out.text,
-      });
-    });
     await core.db.withTenant(ctx, async (tx) => {
       if (!out.text.trim()) return fail(core, deps.perms, tx, s, owner, prepared.unitId, "empty_summary");
       const result = await deps.memory.propose(tx, proposal, prescan);

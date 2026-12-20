@@ -181,7 +181,11 @@ export function NavList({
 }) {
   const can = usePermissionCheck();
   const items = NAV_ITEMS.filter(
-    (i) => !!i.secondary === secondary && (!i.permission || can(i.permission)) && isVisible(i, me),
+    (i) =>
+      !!i.secondary === secondary &&
+      (!i.permission || can(i.permission)) &&
+      (!i.anyOf || i.anyOf.some(can)) &&
+      isVisible(i, me),
   );
   return (
     <nav aria-label={secondary ? "Secondary" : "Main"} className="grid gap-0.5">

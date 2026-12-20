@@ -1,6 +1,12 @@
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "../../testing";
 import { useTestWeb } from "../../testing-web";
 import { createPermissionService } from "../organization";
 import { clearMemories, listMemories, saveMemory } from "./index";
@@ -84,6 +90,7 @@ async function say(
   text: string,
   mentions: Json[] = [],
 ): Promise<Json> {
+  await finishFixtureTurns(stack, su, conversationId);
   const msg = await ok(
     c.request("POST", `/api/v1/conversations/${conversationId}/messages`, { body: text, mentions }),
   );
@@ -511,9 +518,10 @@ describe("memory is private by construction (D-10, T-03.1-07-01/03/04)", () => {
     // 204 notes written into the file directly (oldest first), then a turn.
     const file = await notesFile(samBotId, samId);
     const notes = Array.from({ length: 204 }, (_, i) => `- old note ${i + 1}`).join("\n");
+    const original = `# Memory\n\n${notes}\n${"x".repeat(9_000)}\n`;
     await su.query("update app.memory_files set content = $2, bytes = octet_length($2) where id = $1", [
       file?.id,
-      `# Memory\n\n${notes}\n${"x".repeat(9_000)}\n`,
+      original,
     ]);
     const ev = await say(sam, samDmId, samBotId, "and remember the newest");
     expect(ev.turn.memory).toHaveLength(50);
@@ -523,8 +531,29 @@ describe("memory is private by construction (D-10, T-03.1-07-01/03/04)", () => {
     expect(carried.truncated).toBe(true);
     expect(Buffer.byteLength(carried.content as string, "utf8")).toBeLessThanOrEqual(8_192);
     expect((carried.content as string).startsWith("# Memory\n\n- old note 1\n")).toBe(true);
-    await ok(save(ev.eventId, "Newest note"));
-    expect((await rowsOf(samBotId, samId)).at(-1)?.text).toBe("Newest note");
+    const saved = await ok(save(ev.eventId, "Newest note"));
+    expect(saved).toMatchObject({ memoryId: file?.id, created: true });
+    // ADR-0065 stores the overflow in a linked topic. Check the owner's actual read path, including the suffix.
+    const after = await say(sam, samDmId, samBotId, "find the note I just saved");
+    const head = after.turn.memoryFiles[0];
+    expect(head.truncated).toBe(false);
+    const ref = head.references[0];
+    expect(ref.kind).toBe("continuation");
+    const topic = await ok(
+      cell("/memory/read", {
+        eventId: after.eventId,
+        agentId: samBotId,
+        scope: "personal",
+        path: ref.path,
+      }),
+    );
+    expect(head.content + topic.file.content).toBe(original + "- Newest note\n");
+    const revisions = await revisionsOf(saved.memoryId);
+    expect(await ok(save(after.eventId, "Newest note"))).toEqual({
+      memoryId: saved.memoryId,
+      created: false,
+    });
+    expect(await revisionsOf(saved.memoryId)).toBe(revisions);
 
     // A file at the size limit: the next note does not fit.
     await su.query("update app.memory_files set content = $2, bytes = octet_length($2) where id = $1", [

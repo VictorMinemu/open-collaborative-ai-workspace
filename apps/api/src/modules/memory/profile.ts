@@ -32,9 +32,16 @@ import { type ApprovalRow, type ApprovalService, actionHash } from "../approval"
 import type { PermissionService } from "../organization";
 import { withPersonalOwner } from "./access";
 import { loadProposal, type ProposalRow } from "./approval-kind";
-import type { createFileOps } from "./files";
+import { type createFileOps, lockMemoryScope } from "./files";
 import type { MemoryService } from "./index";
-import { createMemoryProfileKind, MEMORY_PROFILE, personNameOf, writeProfileAsOwner } from "./profile-kind";
+import {
+  createMemoryProfileKind,
+  MEMORY_PROFILE,
+  personNameOf,
+  styleReviewAllowed,
+  writeProfileAsOwner,
+} from "./profile-kind";
+import { editedReviewStyle, mergeReviewStyle } from "./profile-style";
 import { ensureScope } from "./scopes";
 
 /** The memory module's file operations (`createFileOps`), which the profile writes through. */
@@ -58,6 +65,7 @@ export interface ProposeProfileInput {
   agentId: string;
   ownerUserId: string;
   eventId: string;
+  origin?: never;
   conversationId: string;
   inReplyToMessageId: string | null;
   sections: ProfileSections;
@@ -65,6 +73,17 @@ export interface ProposeProfileInput {
   tainted: boolean;
 }
 
+type ReviewProfileInput = {
+  agentId: string;
+  ownerUserId: string;
+  conversationId: string;
+  origin: { kind: "memory_review"; suggestionId: string };
+  sections: { howToTalkToYou: string };
+  agentName: null;
+  tainted: false;
+  inReplyToMessageId: null;
+  eventId: null;
+};
 const NOT_FOUND = "That profile proposal was not found";
 const ALREADY_DECIDED = "This profile was already decided";
 /** How many blocked line numbers a refusal names at most (the card's refusal contract). */
@@ -246,11 +265,13 @@ export async function profileViewOf(
   tx: Tx,
   viewerUserId: string,
   row: ApprovalRow,
+  core?: Core,
 ): Promise<AgentCardProfileView | null> {
   if (row.kind !== MEMORY_PROFILE || row.requestedForUserId !== viewerUserId) return null;
   return withPersonalOwner(tx, viewerUserId, async () => {
     const p = await loadProposal(tx, row);
     if (!p || p.requestedForUserId !== viewerUserId) return null;
+    if (p.growthSuggestionId && (!core || !(await styleReviewAllowed(tx, core, row, p)))) return null;
     const blocked = blockLinesOf(p);
     const live = row.status === "pending" ? await liveProfile(tx, p.scopeId) : null;
     const decided =
@@ -263,7 +284,12 @@ export async function profileViewOf(
         : undefined;
     const refusal = blocked.length > 0 ? secretRefusalOf(p, blocked) : undefined;
     const parsed = AgentCardProfileView.safeParse({
-      sections: parseProfileMarkdown(p.content).sections,
+      ...(p.growthSuggestionId
+        ? {
+            origin: "memory_review",
+            sections: { howToTalkToYou: parseProfileMarkdown(p.content).sections.howToTalkToYou },
+          }
+        : { sections: parseProfileMarkdown(p.content).sections }),
       agentName: p.reason,
       state: stateOf(row, live, p, blocked.length > 0),
       tainted: p.tainted,
@@ -298,7 +324,7 @@ export function registerProfile(deps: {
         );
       for (const row of rows) {
         if (!row.cardMessageId) continue;
-        const view = await profileViewOf(tx, viewerId, row);
+        const view = await profileViewOf(tx, viewerId, row, core);
         if (view) out.set(row.cardMessageId, view);
       }
       return out;
@@ -313,7 +339,7 @@ export function registerProfile(deps: {
      */
     async proposeProfile(
       tx: Tx,
-      input: ProposeProfileInput,
+      input: ProposeProfileInput | ReviewProfileInput,
     ): Promise<{ approvalId: string; cardMessageId: string | null }> {
       return withPersonalOwner(tx, input.ownerUserId, async () => {
         const scope = await ensureScope(tx, {
@@ -321,8 +347,29 @@ export function registerProfile(deps: {
           agentId: input.agentId,
           ownerUserId: input.ownerUserId,
         });
+        if (input.origin) {
+          await lockMemoryScope(tx, scope.id);
+          const binding = await core.growthGuard?.binding(
+            tx,
+            { ownerUserId: input.ownerUserId, suggestionId: input.origin.suggestionId, action: "style" },
+            true,
+          );
+          if (!binding || binding.agentId !== input.agentId) throw notFound(NOT_FOUND, "not_found");
+          const competing =
+            await tx.execute(sql`select 1 from app.approval_requests where kind='memory.profile' and requested_for_user_id=${input.ownerUserId}
+            and requested_by_agent_id=${input.agentId} and status='pending' and expires_at>now() limit 1`);
+          if (competing.rows.length)
+            throw conflict("Another profile is waiting for you.", "memory_version_conflict");
+        }
         const live = await liveProfile(tx, scope.id);
-        const content = renderProfileMarkdown(input.sections);
+        const content = input.origin
+          ? mergeReviewStyle(live?.content ?? "", input.sections.howToTalkToYou)
+          : renderProfileMarkdown(input.sections);
+        if (
+          content === null ||
+          (input.origin && (!checkProfileText(content).ok || content === live?.content))
+        )
+          throw new HttpError(422, "invalid_review", "This style change could not be applied.");
         // D-06, D-07: a secret in the text does not stop the card (the person removes it with Edit); its block
         // findings (masked by the detector) make the card `blocked`, and Save refuses it until then.
         const findings = detectSensitive(content).findings.filter((f) => f.severity === "block");
@@ -332,6 +379,7 @@ export function registerProfile(deps: {
             organizationId: tenantOf(tx).organizationId,
             scopeId: scope.id,
             fileId: live?.id ?? null,
+            growthSuggestionId: input.origin?.suggestionId ?? null,
             path: PROFILE_FILE_NAME,
             op: live ? "replace" : "create",
             baseVersion: live?.version ?? null,
@@ -397,13 +445,19 @@ export function registerProfile(deps: {
       if (!isOpen(row)) throw conflict(ALREADY_DECIDED, "already_decided");
       const proposal: ProposalRow | null = await withPersonalOwner(tx, a.userId, () => loadProposal(tx, row));
       if (!proposal || proposal.requestedForUserId !== a.userId) throw notFound(NOT_FOUND, "not_found");
+      if (!(await styleReviewAllowed(tx, core, row, proposal))) throw notFound(NOT_FOUND, "not_found");
       const live = await withPersonalOwner(tx, a.userId, () => liveProfile(tx, proposal.scopeId));
       const currentVersion = live?.version ?? null;
       const oneTap = a.body.content === undefined;
       if (currentVersion !== a.body.baseVersion || (oneTap && proposal.baseVersion !== a.body.baseVersion)) {
         throw versionConflict(live);
       }
-      const content = a.body.content ?? proposal.content;
+      const content =
+        proposal.growthSuggestionId && a.body.content !== undefined
+          ? editedReviewStyle(live?.content ?? "", a.body.content)
+          : (a.body.content ?? proposal.content);
+      if (content === null)
+        throw new HttpError(422, "invalid_review", "Edit only How to talk to you, keeping its heading.");
       const check = checkProfileText(content);
       if (!check.ok) throw refusedText(check);
       // `memory.profile_saved.edited` is the profile's real flag; `applyOwn`'s own `approval.decided` audit always
@@ -412,15 +466,17 @@ export function registerProfile(deps: {
       try {
         const file = await approvals.applyOwn(
           tx,
-          { id: row.id, kind: MEMORY_PROFILE, userId: a.userId },
+          { id: row.id, kind: MEMORY_PROFILE, userId: a.userId, edited },
           async (locked) => {
+            if (!(await styleReviewAllowed(tx, core, locked, proposal, true)))
+              throw conflict("This suggestion is out of date.", "memory_version_conflict");
             // T-0726-23-T: the proposal this Save stands on is still the one hashed when it was requested.
             const hash = actionHash(
               MEMORY_PROFILE,
               await withPersonalOwner(tx, a.userId, () => kind.hashInput(tx, locked)),
             );
             if (hash !== locked.actionHash) throw versionConflict(live);
-            return writeProfileAsOwner(tx, kindDeps, {
+            const saved = await writeProfileAsOwner(tx, kindDeps, {
               agentId: proposal.requestedByAgentId,
               owner: { kind: "user", userId: a.userId },
               scopeId: proposal.scopeId,
@@ -428,7 +484,11 @@ export function registerProfile(deps: {
               baseVersion: currentVersion,
               content,
               edited,
+              review: !!proposal.growthSuggestionId,
             });
+            if (proposal.growthSuggestionId)
+              await core.growthGuard?.settle(tx, proposal.growthSuggestionId, locked.id, "applied");
+            return saved;
           },
         );
         return { scopeId: file.scopeId, path: file.path, version: file.version };

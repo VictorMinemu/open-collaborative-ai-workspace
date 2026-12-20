@@ -65,7 +65,7 @@ export function isAllowedNavigation(target: string, webOrigin: string): boolean 
 }
 
 /**
- * 07.25 (D-34): the HTML preview route. It is the one URL a subframe of an app window may load outside the web origin:
+ * 07.25 (D-34): the HTML preview route is an approved subframe destination outside the web origin.
  * the API serves it, and on a default install the API origin differs from the web origin.
  */
 export const PREVIEW_FRAME_PATH = "/api/v1/files/preview";
@@ -100,6 +100,24 @@ export function isAllowedPreviewFrame(target: string, origins: PreviewFrameOrigi
   return allowed.includes(url.origin);
 }
 
+/** Only the main window on Profile may target the configured API's exact
+ * private download form. Receipts never appear in a URL or pass through IPC.
+ * Authentication, POST-only delivery and source rights stay on the server. */
+export function isAllowedExportFrame(
+  target: string,
+  current: string,
+  webOrigin: string | null,
+  apiOrigin: string | null,
+): boolean {
+  if (!webOrigin || !apiOrigin || current !== `${webOrigin}/settings/profile`) return false;
+  const url = parse(target);
+  if (!url || url.origin !== apiOrigin || target !== `${url.origin}${url.pathname}`) return false;
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && isLocalHost(url.hostname))) return false;
+  return /^\/api\/v1\/me\/exports\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/download$/u.test(
+    url.pathname,
+  );
+}
+
 /** Links we may hand to the OS (default browser): http(s) only, no credentials. */
 export function isSafeExternalUrl(target: string): boolean {
   const url = parse(target);
@@ -112,4 +130,15 @@ export function isSafeExternalUrl(target: string): boolean {
 export function redactRemote(remote: string | null): string | null {
   if (!remote) return remote;
   return remote.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]+@/i, "$1");
+}
+
+/** Exact raw spelling, including the closed parent selector and one non-authorizing UUIDv4.
+ * Normalizing the target first would accept dot segments, userinfo and empty query strings. */
+export function isAllowedMiniAppFrame(target: string, viewer: string | null): boolean {
+  if (!viewer || originOf(viewer) !== viewer) return false;
+  const prefix = viewer + "/api/v1/mini-apps/viewer/abi-1#member.";
+  return (
+    target.startsWith(prefix) &&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(target.slice(prefix.length))
+  );
 }

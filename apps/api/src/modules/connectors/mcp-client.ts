@@ -4,11 +4,13 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import {
   CONNECTOR_TOOL_LIMITS,
+  InventoryArguments,
   jsonBytes,
   MCP_INPUT_SCHEMA_MAX_BYTES,
   TURN_CONNECTOR_TOOLS_MAX,
 } from "@ocw/contracts";
 import { type Egress, EgressRefusedError, hostPortOf } from "../../lib/egress";
+import { inventoryOutput } from "../../lib/reviewed-inventory";
 
 /**
  * The API's MCP tool client for connectors (CONN-03, D-06, D-07).
@@ -209,7 +211,7 @@ export function shapeTool(tool: unknown): McpToolInfo | null {
     description: description || null,
     inputSchema: capSchema(t.inputSchema),
     readOnly,
-    destructive: !readOnly && annotations.destructiveHint !== false,
+    destructive: annotations.destructiveHint === true || (!readOnly && annotations.destructiveHint !== false),
   };
 }
 
@@ -359,7 +361,7 @@ export async function listTools(
   egress: Egress,
   target: McpTarget,
   auth: McpAuth,
-  opts: { signal?: AbortSignal; timeoutMs?: number } = {},
+  opts: { signal?: AbortSignal; timeoutMs?: number; inventory?: boolean } = {},
 ): Promise<McpToolInfo[]> {
   return withClient(
     egress,
@@ -375,6 +377,15 @@ export async function listTools(
       let cursor: string | undefined;
       for (let page = 0; page < MAX_PAGES && tools.length < MAX_TOOLS; page++) {
         const res = await client.listTools(cursor ? { cursor } : undefined, options);
+        if (
+          opts.inventory &&
+          (res.nextCursor ||
+            res.tools.length !== 1 ||
+            res.tools[0]?.annotations?.destructiveHint !== false ||
+            res.tools[0].annotations?.readOnlyHint !== true ||
+            res.tools[0].annotations?.openWorldHint !== false)
+        )
+          throw new McpUpstreamError("upstream_error");
         for (const tool of res.tools) {
           const shaped = shapeTool(tool);
           if (shaped && tools.length < MAX_TOOLS) tools.push(shaped);
@@ -388,6 +399,23 @@ export async function listTools(
 }
 
 /** Calls one tool; the result is shaped by `shapeToolResult` with the credential and `redact` removed. */
+/** A fixed, credential-free request with no retry or fall back to the generic result formatter. */
+export async function callInventory(egress: Egress, url: string, args: unknown, timeoutMs: number) {
+  const input = InventoryArguments.parse(args);
+  return withClient(
+    egress,
+    { url, transport: "streamable-http" },
+    { headerName: "", headerValue: "" },
+    { timeoutMs: Math.min(DEFAULT_TIMEOUT_MS, timeoutMs), redact: [] },
+    async (client, options) => {
+      const raw = await client.callTool({ name: "read_record", arguments: input }, undefined, options);
+      const result = inventoryOutput(raw);
+      if (!result) throw new McpUpstreamError("upstream_error");
+      return { content: JSON.stringify(result), truncated: false, isError: false };
+    },
+  );
+}
+
 export async function callTool(
   egress: Egress,
   target: McpTarget,

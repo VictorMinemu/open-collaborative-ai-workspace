@@ -5,7 +5,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack, WEB_ORIGIN } from "./testing";
 import { eventually, type FakeDevice, sleep } from "./testing-device";
-import { CLAUDE_CATALOG, connectWithProject, invite, pairDevice, startSession } from "./testing-workzone";
+import {
+  CLAUDE_CATALOG,
+  connectWithProject,
+  grantWorkHost,
+  invite,
+  pairDevice,
+  startSession,
+} from "./testing-workzone";
 
 /**
  * Phase 07.22 (D-02, Pitfall 2; ADR-0058, ADR-0024): Work Zone is on for the standard role. On real PostgreSQL and
@@ -114,6 +121,8 @@ beforeAll(async () => {
   });
   const shared = await admin.request("PATCH", `/api/v1/devices/${deviceId}`, { shared: true });
   expect(shared.status, JSON.stringify(shared.body)).toBe(200);
+  // Sharing lets members use the device. The owner also authorizes launches on this repository.
+  await grantWorkHost(stack, admin, { deviceId, projectId, runtime: "claude-code", maxMode: "default" });
 }, 180_000);
 
 afterAll(async () => {

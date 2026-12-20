@@ -11,6 +11,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
+import { PreviewButton } from "@/components/memory/growth/overflow";
 import { MemoryDiff } from "@/components/memory/memory-diff";
 import { Button } from "@/components/ui/button";
 import {
@@ -167,6 +168,7 @@ export function TextFileEditor<V = unknown>({
   }, [view]);
 
   const content = draft?.content ?? text;
+  const move = adapter.splitPreview?.(content);
   const dirty = isDirty(draft);
   const baseVersion = draft?.baseVersion ?? version;
   const conflict = problem?.kind === "conflict" ? problem.theirs : null;
@@ -189,7 +191,12 @@ export function TextFileEditor<V = unknown>({
     setSaving(false);
     if (outcome.ok) {
       setProblem(null);
-      if (view) setSecretLines(view, []);
+      if (view && mounted.current) {
+        setSecretLines(view, []);
+        if (adapter.splitPreview && outcome.result.text !== current.content) {
+          view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: outcome.result.text } });
+        }
+      }
       drafts.getState().clear();
       if (words.savedToast) toast.success(words.savedToast({ name, result: outcome.result }));
       if (mounted.current) onSaved?.(outcome.result);
@@ -365,7 +372,10 @@ export function TextFileEditor<V = unknown>({
           )}
         >
           <TriangleAlert aria-hidden className="size-4 shrink-0" />
-          <p className="min-w-0 flex-1">{problem.text}</p>
+          <p className="min-w-0 flex-1">
+            {problem.text}
+            {move && " Your draft is here. Check access and space in Topics, or shorten the main file."}
+          </p>
           {problem.retry ? (
             <Button
               variant="outline"
@@ -407,16 +417,31 @@ export function TextFileEditor<V = unknown>({
             language === "plain" ? "font-mono text-[13px] leading-5" : "font-sans",
           )}
         />
-        <div className="mt-2 flex shrink-0 items-center justify-between gap-3 text-muted-foreground text-xs">
+        <div className="mt-2 flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 text-muted-foreground text-xs">
           <span>
             {words.languageName ?? LANGUAGE_NAMES[language]} · {isApple() ? "⌘S" : "Ctrl+S"} to save
           </span>
           <span
             data-testid={ids.size}
+            role="group"
+            aria-label={words.sizeLabel}
             className={cn("tabular-nums", words.nearFull(bytes) && "text-red-700 dark:text-red-400")}
           >
             {words.size(bytes)}
           </span>
+          {words.sizeNotice && (
+            <span className="basis-full font-medium text-foreground empty:hidden" aria-live="polite">
+              {move && <>{move.movedBytes.toLocaleString("en-US")} bytes · </>}
+              {words.sizeNotice(bytes)}
+            </span>
+          )}
+          {move && (
+            <PreviewButton
+              preview={move}
+              open={!!draft?.movePreview}
+              setOpen={(open) => drafts.getState().setPreview(key, open)}
+            />
+          )}
         </div>
       </div>
 

@@ -10,7 +10,7 @@ import { chmod, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:
 import { homedir, userInfo } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { ocwHome as defaultOcwHome } from "../config.js";
-import { type ControlRequest, controlRequest as defaultControlRequest } from "../control-socket.js";
+import { type ServiceControlClient, serviceControlClient } from "../control-socket.js";
 import { findExecutable } from "../exec-path.js";
 import { installedBundlePath, readInstallInfo } from "../install-info.js";
 import { type DetectedManager, detectServiceManager } from "./detect.js";
@@ -54,11 +54,7 @@ export interface ServiceDeps {
   execPath: string;
   exec: ServiceExecFn;
   which: (name: string) => string | null;
-  controlRequest: (
-    path: string,
-    req: ControlRequest,
-    timeoutMs?: number,
-  ) => Promise<{ ok: boolean; result?: unknown; error?: string }>;
+  controlRequest: ServiceControlClient;
   /** `process.kill(pid, 0)`: throws ESRCH when the process is gone. */
   kill: (pid: number, signal: 0) => void;
   sleep: (ms: number) => Promise<void>;
@@ -80,7 +76,7 @@ export function defaultServiceDeps(home: string = defaultOcwHome()): ServiceDeps
     execPath: process.execPath,
     exec: defaultServiceExec,
     which: (name) => findExecutable(name, process.env),
-    controlRequest: defaultControlRequest,
+    controlRequest: serviceControlClient(home),
     kill: (pid, signal) => {
       process.kill(pid, signal);
     },
@@ -368,8 +364,10 @@ export function createServiceManager(deps: ServiceDeps): ServiceManager {
 
   async function systemdActive(t: Target): Promise<boolean | null> {
     const r = await run([...ctl(t), "is-active", SYSTEMD_UNIT_NAME]);
-    if (r.code === null && !r.stdout) return null;
-    return r.stdout.trim() === "active";
+    const state = r.stdout.trim();
+    if (r.code === 0 && state === "active") return true;
+    if (r.code === 3 && (state === "inactive" || state === "failed")) return false;
+    return null;
   }
 
   async function linger(account: string): Promise<boolean | null> {
@@ -378,11 +376,12 @@ export function createServiceManager(deps: ServiceDeps): ServiceManager {
     return m ? m[1] === "yes" : null;
   }
 
-  async function launchdPrint(): Promise<{ loaded: boolean; running: boolean }> {
+  async function launchdPrint() {
     const r = await run(["launchctl", "print", launchdService()]);
-    if (r.code !== 0) return { loaded: false, running: false };
+    if (r.code !== 0) return { loaded: false, running: false, confirmed: r.code === 113 };
     const { state, pid } = parseLaunchctlPrint(r.stdout);
-    return { loaded: true, running: state === "running" && pid !== null };
+    const running = state === "running" && pid !== null;
+    return { loaded: true, running, confirmed: running || (state === "not running" && pid === null) };
   }
 
   /** Move a log above 5 MB aside; launchd reopens the path when the agent starts again. */
@@ -436,8 +435,23 @@ export function createServiceManager(deps: ServiceDeps): ServiceManager {
     );
   }
 
-  async function isRunning(t: Target): Promise<boolean> {
-    return t.kind === "launchd" ? (await launchdPrint()).running : (await systemdActive(t)) === true;
+  async function isRunning(t: Target): Promise<boolean | null> {
+    if (t.kind !== "launchd") return systemdActive(t);
+    const current = await launchdPrint();
+    return current.confirmed ? current.running : null;
+  }
+
+  async function stopConflict(t: Target) {
+    return runtimeOwnerConflict(
+      t.ocwHome,
+      {
+        controlRequest: deps.controlRequest,
+        readText,
+        kill: deps.kill,
+        serviceActive: await isRunning(t),
+      },
+      true,
+    );
   }
 
   /**
@@ -663,6 +677,8 @@ export function createServiceManager(deps: ServiceDeps): ServiceManager {
           ],
         };
       }
+      const conflict = await stopConflict(t);
+      if (conflict.kind !== "none") return { ok: false, error: conflict.message, lines: [] };
       const lines = [`Removed ${display(t.unitPath)}`];
       if (t.kind === "launchd") {
         await run(["launchctl", "bootout", launchdService()]);
@@ -747,6 +763,8 @@ export function createServiceManager(deps: ServiceDeps): ServiceManager {
           lines: [],
         };
       }
+      const conflict = await stopConflict(t);
+      if (conflict.kind !== "none") return { ok: false, error: conflict.message, lines: [] };
       try {
         if (t.kind === "launchd") {
           await run(["launchctl", "bootout", launchdService()]);

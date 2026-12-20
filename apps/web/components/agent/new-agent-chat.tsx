@@ -2,15 +2,18 @@
 
 import type { PersonalAgent } from "@ocw/contracts";
 import { useRouter } from "next/navigation";
-import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Composer } from "@/components/chat/composer";
+import { Composer, type ComposerApi } from "@/components/chat/composer";
+import { ContextTray, ContextUnreadable } from "@/components/chat/context-tray";
 import { MessageList, type PendingMessage } from "@/components/chat/message-list";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { InactiveLine } from "@/components/chat/private-bot-chat-view";
 import { useCreateAgentChat } from "@/lib/agent-queries";
-import { errorMessage } from "@/lib/api";
+import { errorMessage, isApiError } from "@/lib/api";
+import { askContextBody, useContextHandoff } from "@/lib/ask-context-store";
 import { useMe } from "@/lib/queries";
+import { checkChatIntent } from "@/lib/secret-preflight";
 import { agentChatPath, agentColorVar } from "./model";
 
 function newId(): string {
@@ -28,10 +31,12 @@ export function NewAgentChat({
   agent,
   header,
   autoFocus,
+  askHref,
 }: {
   agent: Pick<PersonalAgent, "id" | "name" | "avatarUrl" | "color" | "status">;
   header: ReactNode;
   autoFocus: boolean;
+  askHref?: string | null;
 }) {
   const router = useRouter();
   const create = useCreateAgentChat(agent.id);
@@ -42,16 +47,31 @@ export function NewAgentChat({
   );
   const [pending, setPending] = useState<PendingMessage | null>(null);
   const { mutate } = create;
+  const composer = useRef<ComposerApi | null>(null);
+  const { attached, setAttached } = useContextHandoff(askHref ?? "", !!askHref, composer);
+  const [unreadable, setUnreadable] = useState(false);
 
   const submit = useCallback(
     (p: PendingMessage) => {
+      if (!checkChatIntent(p.body)) return;
       setPending(p);
       mutate(
         // A chat with one's own agent mentions nobody: the agent answers every message (D-02).
-        { body: p.body, mentions: [], clientMessageId: p.clientMessageId },
+        {
+          body: p.body,
+          mentions: [],
+          clientMessageId: p.clientMessageId,
+          ...askContextBody(p.attachedContext ?? []),
+        },
         {
           onSuccess: ({ chat }) => router.replace(agentChatPath(agent.id, chat.id)),
           onError: (err) => {
+            if (isApiError(err) && err.code === "context_unreadable") {
+              setPending(null);
+              setUnreadable(true);
+              composer.current?.restoreDraft?.(p.body);
+              return;
+            }
             setPending({ ...p, failed: true });
             toast.error(errorMessage(err));
           },
@@ -64,6 +84,7 @@ export function NewAgentChat({
   const send = (body: string) =>
     submit({
       clientMessageId: newId(),
+      attachedContext: attached,
       body,
       threadRootId: null,
       failed: false,
@@ -114,16 +135,31 @@ export function NewAgentChat({
           <InactiveLine kind="agent">{`${agent.name} is turned off. Its chats stay readable here.`}</InactiveLine>
         ) : (
           <Composer
+            apiRef={composer}
+            contextTray={
+              <ContextTray
+                suggestion={null}
+                attach={() => {}}
+                attached={attached}
+                remove={(i) => {
+                  setAttached((prev) => prev.filter((_, n) => i !== n));
+                  setUnreadable(false);
+                }}
+              />
+            }
             placeholder={`What should ${agent.name} work on?`}
             candidates={[]}
             onSend={(body) => send(body)}
             disabled={create.isPending}
             autoFocus={autoFocus}
             footer={
-              <p className="mt-1.5 hidden px-1 text-[11px] text-muted-foreground md:block">
-                <kbd className="font-sans font-medium">Enter</kbd> to send ·{" "}
-                <kbd className="font-sans font-medium">Shift + Enter</kbd> for a new line
-              </p>
+              <>
+                {unreadable ? <ContextUnreadable /> : null}
+                <p className="mt-1.5 hidden px-1 text-[11px] text-muted-foreground md:block">
+                  <kbd className="font-sans font-medium">Enter</kbd> to send ·{" "}
+                  <kbd className="font-sans font-medium">Shift + Enter</kbd> for a new line
+                </p>
+              </>
             }
           />
         )}

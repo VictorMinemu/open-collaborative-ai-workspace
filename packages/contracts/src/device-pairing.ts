@@ -1,13 +1,18 @@
 import { z } from "zod";
 import { IsoDateTime } from "./common";
-import { DevicePlatform, EnrollDeviceResponse } from "./device";
+
+export const DevicePlatform = z.enum(["darwin", "linux", "win32"]);
+export type DevicePlatform = z.infer<typeof DevicePlatform>;
+
+/** Shared by the socket transcript and the subsequent hello. */
+export const DEVICE_LINK_PROTOCOL_VERSION = 1;
 
 /**
  * Phase 07.12 (headless Work Zone server, HSR-03, D-03, D-13): terminal pairing by device code, the user-facing slice of
  * RFC 8628. A server runs `ocw-runtime enroll --server <url>` (or `setup`) without a code: it starts a pairing, prints
  * the short user code and the verification link, and polls the token route with the device code until the owner
- * approves or denies it, signed in, in Settings › Devices. Approval creates the device for the approving user exactly
- * like the typed-code flow (`POST /api/v1/devices/enroll`, unchanged).
+ * approves or denies it, signed in, in Settings › Devices. Approval allows one short-lived grant.
+ * The device must prove possession of the reviewed key to finish enrollment.
  *
  * Two secrets with different roles:
  * - the **device code** is the poll secret: random, long, only ever sent in request bodies between the runtime and the
@@ -103,9 +108,8 @@ export type StartPairingResponse = z.infer<typeof StartPairingResponse>;
 
 // ---- token (public, the runtime polls) ----
 
-/** `POST /api/v1/devices/pairings/token` (public): the device code goes in the body, never in a URL. */
-export const PairingTokenRequest = z.strictObject({ deviceCode: DeviceCode });
-export type PairingTokenRequest = z.infer<typeof PairingTokenRequest>;
+/** Read pending, denied and expired states from the pre-signature namespace only. */
+export const LegacyPairingPoll = z.strictObject({ deviceCode: DeviceCode });
 
 /**
  * RFC 8628 §3.5 error codes, answered as HTTP 400 in the API's `{ error: { code, message } }` envelope: keep polling,
@@ -119,22 +123,337 @@ export const PairingErrorCode = z.enum([
 ]);
 export type PairingErrorCode = z.infer<typeof PairingErrorCode>;
 
-/** An approved pairing answers exactly like the typed-code enroll: the device, its org and its token (once). */
-export const PairingTokenResponse = EnrollDeviceResponse;
-export type PairingTokenResponse = z.infer<typeof PairingTokenResponse>;
-
 // ---- lookup, approve, deny (signed-in user with `device.pair`, the web) ----
 
 /** `POST /api/v1/devices/pairings/lookup`: the web shows what is asking before anyone approves it. */
 export const PairingLookupRequest = z.strictObject({ userCode: UserCodeInput });
 export type PairingLookupRequest = z.infer<typeof PairingLookupRequest>;
 
+// ---- Signed device challenges, version 1 ----
+
+// The unused low bits in the last Base64 digit must be zero. Many decoders accept aliases.
+const Bytes32 = z
+  .string()
+  .length(43)
+  .regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/);
+const Bytes64 = z
+  .string()
+  .length(86)
+  .regex(/^[A-Za-z0-9_-]{85}[AQgw]$/);
+export const DevicePublicKey = Bytes32;
+export const DeviceFingerprint = z
+  .string()
+  .length(64)
+  .regex(/^[0-9a-f]{64}$/);
+export const DeviceClientId = z.string().regex(/^[A-Za-z0-9._-]{1,128}$/);
+const ProofId = z.uuid().refine((id) => id === id.toLowerCase());
+const ProofOrigin = z
+  .string()
+  .max(512)
+  .refine((value) => {
+    if (value.length > 512) return false;
+    try {
+      const url = new URL(value);
+      return (
+        url.origin === value &&
+        (url.protocol === "https:" ||
+          (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))
+      );
+    } catch {
+      return false;
+    }
+  });
+
+/** Reserve one second on issuance for clock differences between the runtime and API
+ * replicas. Never add this margin to a signed expiry or a verification timeout. */
+export const DEVICE_ISSUANCE_MARGIN_MS = 1_000;
+export const DEVICE_PROOF_VERSION = 1;
+export const DEVICE_PROOF_AUDIENCE = "ocw-device";
+const proofHeader = { version: z.literal(DEVICE_PROOF_VERSION), algorithm: z.literal("Ed25519") };
+export const DeviceProof = z.strictObject({ ...proofHeader, signature: Bytes64 });
+export type DeviceProof = z.infer<typeof DeviceProof>;
+
+const proofContext = {
+  ...proofHeader,
+  origin: ProofOrigin,
+  audience: z.literal(DEVICE_PROOF_AUDIENCE),
+  organizationId: ProofId,
+  ownerUserId: ProofId,
+  clientId: DeviceClientId,
+  challengeId: ProofId,
+  nonce: Bytes32,
+  expiresAt: z.int().positive(), // Unix milliseconds, exclusive
+  fingerprint: DeviceFingerprint,
+};
+
+const Generation = z.int().min(1).max(2_147_483_647);
+const activeDevice = { ...proofContext, deviceId: ProofId, generation: Generation };
+const keyChangeFields = z.strictObject({
+  ...activeDevice,
+  oldFingerprint: DeviceFingerprint,
+  nextGeneration: Generation,
+});
+function changesKey(
+  c: Pick<
+    z.infer<typeof keyChangeFields>,
+    "generation" | "nextGeneration" | "fingerprint" | "oldFingerprint"
+  >,
+) {
+  return c.nextGeneration === c.generation + 1 && c.fingerprint !== c.oldFingerprint;
+}
+
+const enrollmentChallenges = [
+  z.strictObject({
+    ...proofContext,
+    purpose: z.literal("new"),
+    enrollmentId: ProofId,
+    approvalId: ProofId,
+    generation: z.literal(1),
+  }),
+  z.strictObject({
+    ...activeDevice,
+    purpose: z.literal("upgrade"),
+    approvalId: ProofId,
+    generation: z.literal(1),
+  }),
+  z
+    .strictObject({
+      ...keyChangeFields.shape,
+      purpose: z.literal("replace_lost_key"),
+      approvalId: ProofId,
+    })
+    .refine(changesKey),
+] as const;
+export const DeviceEnrollmentChallenge = z.discriminatedUnion("purpose", enrollmentChallenges);
+export type DeviceEnrollmentChallenge = z.infer<typeof DeviceEnrollmentChallenge>;
+
+/** Read-only reply recovery uses the committed approval reference as an opaque request handle. */
+export const DeviceRecoveryChallenge = z.strictObject({
+  ...activeDevice,
+  purpose: z.literal("recovery"),
+  approvalId: ProofId,
+});
+export type DeviceRecoveryChallenge = z.infer<typeof DeviceRecoveryChallenge>;
+
+export const DeviceExchangeChallenge = z.strictObject({ ...activeDevice, purpose: z.literal("exchange") });
+export type DeviceExchangeChallenge = z.infer<typeof DeviceExchangeChallenge>;
+
+export const DeviceSocketChallenge = z.strictObject({
+  ...activeDevice,
+  purpose: z.literal("socket"),
+  connectionId: ProofId,
+  protocolVersion: z.literal(DEVICE_LINK_PROTOCOL_VERSION),
+  jwtDigest: DeviceFingerprint,
+});
+export type DeviceSocketChallenge = z.infer<typeof DeviceSocketChallenge>;
+
+/** In both forms of key change fingerprint is the candidate. Only rotation also requires the old key. */
+export const DeviceRotationChallenge = z
+  .strictObject({
+    ...keyChangeFields.shape,
+    purpose: z.literal("rotation"),
+  })
+  .refine(changesKey);
+export type DeviceRotationChallenge = z.infer<typeof DeviceRotationChallenge>;
+export const DeviceRotationProof = z.strictObject({ current: DeviceProof, candidate: DeviceProof });
+export type DeviceRotationProof = z.infer<typeof DeviceRotationProof>;
+
+export const DeviceProofChallenge = z.discriminatedUnion("purpose", [
+  ...enrollmentChallenges,
+  DeviceRecoveryChallenge,
+  DeviceExchangeChallenge,
+  DeviceSocketChallenge,
+  DeviceRotationChallenge,
+]);
+export type DeviceProofChallenge = z.infer<typeof DeviceProofChallenge>;
+
+export function isLiveDeviceChallenge(challenge: DeviceProofChallenge, nowMs: number): boolean {
+  return Number.isSafeInteger(nowMs) && nowMs >= 0 && nowMs < challenge.expiresAt;
+}
+
+/**
+ * Each field has a uint16 big-endian byte length and its exact UTF-8 bytes.
+ * Integers are unsigned decimal strings without leading zeroes. All encodings
+ * are canonical before serialization. Object order never affects a signature.
+ */
+export function deviceProofBytes(challenge: DeviceProofChallenge): Uint8Array {
+  const parsed = DeviceProofChallenge.safeParse(challenge);
+  if (!parsed.success) throw new Error("Invalid device challenge");
+  const c = parsed.data;
+  const fields = [
+    "ocw/device-proof",
+    c.version,
+    c.algorithm,
+    c.purpose,
+    c.origin,
+    c.audience,
+    c.organizationId,
+    c.ownerUserId,
+    c.clientId,
+    c.purpose === "new" ? c.enrollmentId : c.deviceId,
+    c.generation,
+    c.challengeId,
+    c.nonce,
+    c.expiresAt,
+    c.fingerprint,
+  ];
+  if ("approvalId" in c) fields.push(c.approvalId);
+  if ("oldFingerprint" in c) fields.push(c.oldFingerprint, c.nextGeneration);
+  if (c.purpose === "socket") fields.push(c.connectionId, c.protocolVersion, c.jwtDigest);
+  const encoder = new TextEncoder();
+  const parts = fields.map((field) => encoder.encode(String(field)));
+  const bytes = new Uint8Array(parts.reduce((size, part) => size + 2 + part.length, 0));
+  const view = new DataView(bytes.buffer);
+  let offset = 0;
+  for (const part of parts) {
+    view.setUint16(offset, part.length, false);
+    bytes.set(part, offset + 2);
+    offset += part.length + 2;
+  }
+  return bytes;
+}
+
+// ---- RFC 8628 for clients with protected Ed25519 keys ----
+
+export const DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code";
+export const DEVICE_GRANT_SECONDS = 60;
+const machineName = DeviceName.regex(/^[^\p{Cc}\p{Cf}\\/]+$/u);
+const machineVersion = z
+  .string()
+  .max(64)
+  .regex(/^[^\p{Cc}\p{Cf}\\/]*$/u);
+const grantMachine = z.strictObject({
+  name: machineName,
+  platform: DevicePlatform,
+  runtimeVersion: machineVersion.nullable(),
+});
+const grantStart = {
+  client_id: DeviceClientId,
+  public_key: DevicePublicKey,
+  name: machineName,
+  platform: DevicePlatform,
+  runtime_version: machineVersion.optional(),
+};
+export const NewDeviceGrantRequest = z.strictObject({ ...grantStart, intent: z.literal("new") });
+export const DeviceGrantStartRequest = z.discriminatedUnion("intent", [
+  NewDeviceGrantRequest,
+  z.strictObject({ ...grantStart, intent: z.literal("upgrade"), device_id: ProofId }),
+  z.strictObject({ ...grantStart, intent: z.literal("replace_lost_key"), device_id: ProofId }),
+]);
+export type DeviceGrantStartRequest = z.infer<typeof DeviceGrantStartRequest>;
+export const DeviceGrantStartResponse = z.strictObject({
+  device_code: Bytes32,
+  user_code: FormattedUserCode,
+  verification_uri: z.url().max(2048),
+  verification_uri_complete: z.url().max(2048).optional(),
+  expires_in: z.int().positive().max(PAIRING_TTL_SECONDS),
+  interval: z.int().positive().max(PAIRING_TTL_SECONDS),
+});
+export type DeviceGrantStartResponse = z.infer<typeof DeviceGrantStartResponse>;
+
+const reviewedRequest = {
+  reviewId: ProofId,
+  organizationId: ProofId,
+  ownerUserId: ProofId,
+  clientId: DeviceClientId,
+  fingerprint: DeviceFingerprint,
+  machine: grantMachine,
+};
+const reviewedTarget = { ...reviewedRequest, deviceId: ProofId, targetName: DeviceName };
+/** Echo the complete server review. A user code alone never approves a signed request. */
+export const DeviceGrantReview = z.discriminatedUnion("intent", [
+  z.strictObject({ ...reviewedRequest, intent: z.literal("new") }),
+  z.strictObject({
+    ...reviewedTarget,
+    intent: z.literal("upgrade"),
+    generation: z.literal(0),
+    nextGeneration: z.literal(1),
+  }),
+  z
+    .strictObject({
+      ...reviewedTarget,
+      intent: z.literal("replace_lost_key"),
+      generation: Generation,
+      oldFingerprint: DeviceFingerprint,
+      nextGeneration: Generation,
+    })
+    .refine(changesKey),
+]);
+export type DeviceGrantReview = z.infer<typeof DeviceGrantReview>;
+
+export const DeviceGrantTokenRequest = z.strictObject({
+  client_id: DeviceClientId,
+  device_code: Bytes32,
+  grant_type: z.literal(DEVICE_CODE_GRANT_TYPE),
+});
+export type DeviceGrantTokenRequest = z.infer<typeof DeviceGrantTokenRequest>;
+export const DeviceGrantError = z.strictObject({
+  error: z.enum([...PairingErrorCode.options, "invalid_request", "invalid_grant", "temporarily_unavailable"]),
+});
+export type DeviceGrantError = z.infer<typeof DeviceGrantError>;
+export const DeviceBootstrapToken = z.string().regex(/^ocwb_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/);
+export const DeviceGrantTokenResponse = z.strictObject({
+  access_token: DeviceBootstrapToken,
+  token_type: z.literal("Bearer"),
+  expires_in: z.int().positive().max(DEVICE_GRANT_SECONDS),
+  device_id: ProofId,
+  challenge: DeviceEnrollmentChallenge,
+});
+export type DeviceGrantTokenResponse = z.infer<typeof DeviceGrantTokenResponse>;
+
+/** Only an RFC 8628 form poll can receive a grant. No device identity exists until signed completion. */
+export const PairingTokenRequest = DeviceGrantTokenRequest;
+export type PairingTokenRequest = DeviceGrantTokenRequest;
+export const PairingTokenResponse = DeviceGrantTokenResponse;
+export type PairingTokenResponse = DeviceGrantTokenResponse;
+
+export const DeviceGrantCompletion = z.strictObject({ challengeId: ProofId, proof: DeviceProof });
+export type DeviceGrantCompletion = z.infer<typeof DeviceGrantCompletion>;
+export const DeviceGrantBinding = z.strictObject({
+  organizationId: ProofId,
+  deviceId: ProofId,
+  generation: Generation,
+  recoveryId: ProofId,
+});
+export type DeviceGrantBinding = z.infer<typeof DeviceGrantBinding>;
+
+/** Save these public references with the pending protected key before completion.
+ * A recovery request supplies each field without asking the server to look it up. */
+export const DeviceGrantRecoveryRequest = DeviceRecoveryChallenge.pick({
+  organizationId: true,
+  ownerUserId: true,
+  clientId: true,
+  deviceId: true,
+  generation: true,
+  approvalId: true,
+  fingerprint: true,
+});
+export type DeviceGrantRecoveryRequest = z.infer<typeof DeviceGrantRecoveryRequest>;
+export const DeviceGrantRecoveryCompletion = DeviceGrantCompletion.extend({ publicKey: DevicePublicKey });
+export type DeviceGrantRecoveryCompletion = z.infer<typeof DeviceGrantRecoveryCompletion>;
+
+/** Only a fresh proof can distinguish an expired, unused approval from a lost binding reply. */
+export const DeviceGrantApprovalExpired = z.strictObject({
+  error: z.literal("approval_expired"),
+  approvalId: ProofId,
+  challengeId: ProofId,
+  intent: z.enum(["new", "upgrade", "replace_lost_key"]),
+});
+export type DeviceGrantApprovalExpired = z.infer<typeof DeviceGrantApprovalExpired>;
+
 /** `POST /api/v1/devices/pairings/approve`: the approver chooses the device's name; audited. */
-export const ApprovePairingRequest = z.strictObject({ userCode: UserCodeInput, name: DeviceName });
+export const ApprovePairingRequest = z.strictObject({
+  userCode: UserCodeInput,
+  name: DeviceName,
+  review: DeviceGrantReview.optional(),
+});
 export type ApprovePairingRequest = z.infer<typeof ApprovePairingRequest>;
 
 /** `POST /api/v1/devices/pairings/deny`: audited; the polling runtime gets `access_denied`. */
-export const DenyPairingRequest = z.strictObject({ userCode: UserCodeInput });
+export const DenyPairingRequest = z.strictObject({
+  userCode: UserCodeInput,
+  review: DeviceGrantReview.optional(),
+});
 export type DenyPairingRequest = z.infer<typeof DenyPairingRequest>;
 
 /**
@@ -149,5 +468,6 @@ export const PairingRequestView = z.object({
   requestIp: z.string().max(64).nullable(),
   requestedAt: IsoDateTime,
   expiresAt: IsoDateTime,
+  review: DeviceGrantReview.optional(),
 });
 export type PairingRequestView = z.infer<typeof PairingRequestView>;

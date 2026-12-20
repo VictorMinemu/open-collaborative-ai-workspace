@@ -25,6 +25,7 @@ import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { MissingSecretError } from "../../lib/secret-store";
 import { listPoolAccounts, loadPoolPolicy, servesConsumer } from "../account-pool";
+import { invalidateUseBindings } from "../keychain";
 import { type AgentFacts, agentResource, createPermissionService } from "../organization";
 import { queueStartOnReady } from "./onboarding";
 import {
@@ -74,6 +75,7 @@ export function toAgentDto(r: AgentRow, unit: AgentUnit | null = null): Agent {
     avatarUrl: r.avatarUrl,
     description: r.description,
     instructions: r.instructions,
+    ...(r.scope === "team" ? { chatModels: r.chatModels } : {}),
     modelProvider: r.modelProvider,
     modelId: r.modelId,
     runtime: r.runtime,
@@ -278,7 +280,7 @@ type Readers = { kind: "org" } | { kind: "users"; userIds: Set<string> };
  * personal bot, and for a unit persona the active members the resolver allows `bot.read` (candidates: admins, the
  * owner, members of the unit's subtree and leads of a unit on its path).
  */
-async function readersOf(core: Core, tx: Tx, a: AgentAudience): Promise<Readers> {
+export async function readersOf(core: Core, tx: Tx, a: AgentAudience): Promise<Readers> {
   if (a.scope === "personal")
     return { kind: "users", userIds: new Set(a.ownerUserId ? [a.ownerUserId] : []) };
   const unitId = a.unitPath[a.unitPath.length - 1];
@@ -377,6 +379,7 @@ export async function publishAgentDeleted(
   tx: Tx,
   agent: Pick<Agent, "id" | "organizationId" | "scope" | "ownerUserId"> & { unitId?: string | null },
 ) {
+  await invalidateUseBindings(tx, { kind: "agent", id: agent.id });
   const readers = await readersOf(core, tx, await agentAudience(tx, agent));
   await sendTo(core, tx, agent, readers, EventTypes.agentDeleted, { id: agent.id });
 }

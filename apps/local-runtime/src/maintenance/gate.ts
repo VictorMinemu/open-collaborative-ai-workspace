@@ -11,6 +11,7 @@
 // collection for this runtime); interrupts, approvals, stops and diffs never go through it.
 
 export class RuntimeGate {
+  constructor(private readonly folderBusy: () => number = () => 0) {}
   private openState = true;
   /** `seal()` was called: the gate never opens again (review WR-01). */
   private sealed = false;
@@ -24,7 +25,7 @@ export class RuntimeGate {
 
   /** Commands between admission and the end of their adapter call. */
   get admitted(): number {
-    return this.inFlight;
+    return this.inFlight + this.folderBusy();
   }
 
   /** Callers waiting for the gate to open. */
@@ -62,7 +63,7 @@ export class RuntimeGate {
    * gate is closed on an idle runtime. Synchronous by design (see the header).
    */
   closeIfIdle(activeTurns: () => number): boolean {
-    if (this.inFlight > 0 || activeTurns() > 0) return false;
+    if (this.admitted > 0 || activeTurns() > 0) return false;
     this.openState = false;
     return true;
   }
@@ -76,7 +77,7 @@ export class RuntimeGate {
   waitIdle(activeTurns: () => number, pollMs = 1000): Promise<void> {
     return new Promise<void>((resolve) => {
       const check = () => {
-        if (this.inFlight === 0 && activeTurns() === 0) resolve();
+        if (this.admitted === 0 && activeTurns() === 0) resolve();
         else setTimeout(check, pollMs).unref?.();
       };
       check();

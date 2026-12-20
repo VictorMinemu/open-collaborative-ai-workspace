@@ -1,14 +1,21 @@
 import { randomUUID } from "node:crypto";
-import { DEFAULT_WORK_ZONE_USER_PREFERENCES, RUNTIME_BYPASS_LITERALS } from "@ocw/contracts";
+import {
+  DEFAULT_WORK_ZONE_USER_PREFERENCES,
+  WORK_SESSION_GRAINS as G,
+  RUNTIME_BYPASS_LITERALS,
+} from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, type FakeDevice } from "../../testing-device";
+import { grantSessionActions } from "../../testing-work-session-core";
 import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
   connectWithProject,
+  createBotProfile,
   errorCode,
+  grantBotConsent,
   invite,
   pairDevice,
   startSession,
@@ -301,6 +308,28 @@ describe("the API records the last mode a person chose, and nothing else (07.13.
        values ($1, $2, 'Scout', 'scout', '', 'mock', 'mock', 'ready', 'personal', $3)`,
       [botId, orgId, samId],
     );
+    // The initial selection exercises a supplied layer. Delivery also requires a live profile and owner consent.
+    await createBotProfile(sam, botId, {
+      deviceId,
+      runtime: "claude-code",
+      projectIds: [projectId],
+      defaultModel: null,
+      allowedModels: [],
+      defaultEffort: null,
+      allowedEfforts: [],
+      defaultContextWindow: null,
+      allowedContextWindows: [],
+      fastMode: "off",
+      defaultMode: "default",
+      maxMode: "acceptEdits",
+      worktree: true,
+      maxConcurrent: 10,
+      promptsPerHour: 120,
+      wakesPerSessionDay: 20,
+      actOnOutsideContent: false,
+    });
+    await grantBotConsent(sam, deviceId, botId, { allowFullAccess: false });
+    await grantSessionActions(admin, { agentId: botId }, [G.VIEW, G.PROMPT]);
     alexBefore = await rowOf(alexId);
     prefAudits = (await audit("work_zone_preferences.updated")).length;
   }, 180_000);

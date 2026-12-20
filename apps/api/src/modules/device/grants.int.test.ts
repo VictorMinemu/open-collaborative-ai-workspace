@@ -10,6 +10,7 @@ import {
   connectWithProject,
   createTeamProject,
   errorCode,
+  grantWorkHost,
   invite,
   linkRepo,
   pairDevice,
@@ -151,6 +152,13 @@ beforeAll(async () => {
     name: "ocw",
   }));
   await optIn(mac, macId, false);
+  // The host consents to this checkout. Each device grant still limits who can use it and at what mode.
+  await grantWorkHost(stack, admin, {
+    deviceId: macId,
+    projectId: macProject,
+    runtime: "claude-code",
+    maxMode: TOP,
+  });
 }, 180_000);
 
 afterAll(async () => {

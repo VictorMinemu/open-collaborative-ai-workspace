@@ -7,6 +7,18 @@
   "description": "Zod schemas shared by every OCW app: domain entities, REST DTOs, realtime envelope, Unified Session Event Protocol, Device Link protocol and Agent Channel API.",
   "exports": {
     ".": "./src/index.ts",
+    "./folder-channel": "./src/folder-channel.ts",
+    "./local-control-proof": {
+      "node": "./src/local-control-proof.ts",
+      "types": "./src/local-control-proof.ts"
+    },
+    "./folder-zip-core": "./src/folder-zip-core.mjs",
+    "./folder-zip-write": "./src/folder-zip-write.ts",
+    "./folder-native": "./src/folder-native.ts",
+    "./folder-artifact": "./src/folder-artifact.ts",
+    "./checkout-artifact": "./src/checkout-artifact.ts",
+    "./messaging-wire": "./src/messaging-wire.ts",
+    "./testing/ocw-mcp": "./src/ocw-mcp-fixtures.ts",
     "./testing/scaling": "./src/testing/scaling.ts"
   },
   "scripts": {

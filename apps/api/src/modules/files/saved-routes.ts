@@ -1,15 +1,20 @@
 import {
   AttachmentLink,
   CreateSavedFileRequest,
+  Id,
   IdParams,
   SavedFile,
   SavedFileList,
   SavedQuota,
+  SavedRestoreRequest,
+  SavedRevisionsAnswer,
+  SavedRevisionText,
   UpdateSavedFileRequest,
 } from "@ocw/contracts";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, tenant } from "../../core";
+import { privatePerson } from "../identity";
 import type { FilesRouteCtx } from "./index";
 import {
   createSavedFromAttachment,
@@ -18,6 +23,8 @@ import {
   fillSavedForTest,
   getSaved,
   listSaved,
+  readSavedRevision,
+  restoreSavedRevision,
   type SavedViewer,
   savedLink,
   savedMaxBytes,
@@ -26,6 +33,7 @@ import {
   textTooLarge,
   updateSaved,
 } from "./saved";
+import { listSavedRevisions } from "./saved-revisions";
 
 /**
  * The JSON body of a text write (07.25-26): 1 MiB of text escapes to at most 6 bytes a byte (`\u00XX`), so these routes
@@ -35,7 +43,7 @@ import {
 const TEXT_WRITE_BODY_LIMIT = 6 * 1024 * 1024;
 
 /** Over the limit is 413 `text_too_large` before the schema, whether counted in characters, bytes or body size. */
-const textWriteGuards = {
+export const textWriteGuards = {
   bodyLimit: TEXT_WRITE_BODY_LIMIT,
   preValidation: async (req: { body: unknown }) => {
     if (savedTextTooLarge(req.body)) throw textTooLarge();
@@ -66,6 +74,48 @@ export function registerSavedRoutes(app: App, ctx: FilesRouteCtx): void {
     return { organizationId, userId, sessionId, clientKind };
   };
 
+  const version = z.coerce.number().int().positive().max(2147483647);
+  app.get(
+    "/files/saved/:id/revisions",
+    {
+      ...user,
+      schema: {
+        tags,
+        params: IdParams,
+        querystring: z.strictObject({ cursor: version.optional() }),
+        response: { 200: SavedRevisionsAnswer },
+      },
+    },
+    async (req, reply) => {
+      markDecided(req);
+      reply.header("cache-control", "no-store");
+      return core.db.withTenant(tenant(req), async (tx) => {
+        const { userId } = authOf(req);
+        await getSaved(tx, userId, req.params.id);
+        return listSavedRevisions(tx, userId, req.params.id, req.query.cursor);
+      });
+    },
+  );
+  app.get(
+    "/files/saved/:id/revisions/:version",
+    {
+      ...user,
+      schema: { tags, params: z.strictObject({ id: Id, version }), response: { 200: SavedRevisionText } },
+    },
+    async (req, reply) => {
+      markDecided(req);
+      reply.header("cache-control", "no-store");
+      return readSavedRevision(ctx, viewerOf(req), req.params.id, req.params.version);
+    },
+  );
+  app.post(
+    "/files/saved/:id/restore",
+    { ...user, schema: { tags, params: IdParams, body: SavedRestoreRequest, response: { 200: SavedFile } } },
+    async (req) => {
+      markDecided(req);
+      return restoreSavedRevision(ctx, viewerOf(req), req.params.id, req.body);
+    },
+  );
   app.get(
     "/me/saved-files",
     { ...user, schema: { tags, response: { 200: SavedFileList } } },
@@ -101,6 +151,7 @@ export function registerSavedRoutes(app: App, ctx: FilesRouteCtx): void {
     },
     async (req) => {
       const body = req.body;
+      if ("kind" in body) await privatePerson(core, req);
       const saved =
         "attachmentId" in body
           ? await createSavedFromAttachment(ctx, viewerOf(req), { attachmentId: body.attachmentId })

@@ -17,6 +17,8 @@ export interface FileSource<L extends ViewerLocator = FileLocator> {
   item: FileItem<L>;
   readText(): Promise<FileText>;
   readBytes(): Promise<Blob>;
+  /** A native save must repeat the owning source’s read and availability checks. */
+  saveInstalled?(): Promise<void>;
   /** HTML files only: a short-lived preview URL for the isolated frame (D-14; contracts' `PreviewTokenResponse`). */
   mintPreview?(): Promise<{ url: string; expiresAt: string }>;
 }

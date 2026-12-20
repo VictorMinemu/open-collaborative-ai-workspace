@@ -1,4 +1,4 @@
-import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
+import { type APIRequestContext, expect, type Locator, type Page } from "@playwright/test";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import {
@@ -20,6 +20,7 @@ import {
   PLUGIN_TOOLS,
 } from "../support/bot-tools";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
+import { test } from "../support/keys-test";
 import { asSuperuser } from "../support/superuser";
 import { ADMIN, API_URL } from "./env";
 
@@ -41,6 +42,7 @@ function newCell(token: string) {
     token,
     autoAck: true,
     autoReply: true,
+    autoDone: true,
     hostMap: { [FAKE_MCP_HOST]: FAKE_URL ? new URL(FAKE_URL).host : "" },
     pluginTools: PLUGIN_TOOLS,
     stepMs: 1000,
@@ -254,6 +256,7 @@ test("bot manager: enable one MCP tool on a team bot and use it; personal bots g
     // ---- Sam asks the team bot to call echo: allowed by the real gate; write_note was never in the turn
     // 07.25 (D-06, D-46): every bot turn also offers `ocw_file_send` (a reserved platform slot); 07.26 (D-22, D-25,
     // D-36): every bot turn also offers `ocw_connector_find` and `ocw_skill_read` (a team bot has no profile tool).
+    // A live, untainted turn can propose a mission and react. Keep the exact set to catch write_note.
     const sam = await openAs(browser, SAM, project);
     await sam.page.goto(`${BASE_URL}/chat/dm/${dmId}`);
     await expect(sam.page.getByTestId("dm-view")).toBeVisible();
@@ -261,7 +264,7 @@ test("bot manager: enable one MCP tool on a team bot and use it; personal bots g
       sam.page,
       'say hi [[call echo {"text":"hi"}]]',
       `Tool ${echo}: allowed`,
-      `[turn tools: ${echo},ocw_agent_card,ocw_ask,ocw_automation_propose,ocw_connector_find,ocw_file_send,ocw_memory_search,ocw_recall,ocw_search,ocw_skill_draft,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects]`,
+      `[turn tools: ${echo},ocw_agent_card,ocw_ask,ocw_automation_propose,ocw_connector_find,ocw_file_send,ocw_memory_search,ocw_mission_propose,ocw_react,ocw_recall,ocw_search,ocw_skill_draft,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects]`,
     );
 
     // ---- Sam's personal bot: Docs is listed but off for personal bots

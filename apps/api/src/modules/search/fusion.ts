@@ -2,8 +2,12 @@ import { INTERNAL_SEARCH_LIMITS } from "@ocw/contracts";
 import { type RerankClient, rerankTexts } from "../../lib/rerank";
 import type { SearchHit } from "./hybrid";
 
-type Ranked = Pick<SearchHit, "kind" | "id" | "snippet" | "title" | "sourceVersion">;
-export const hitKey = (h: Ranked) => `${h.kind}:${h.id}:${h.sourceVersion}`;
+type Ranked = Pick<SearchHit, "kind" | "id" | "snippet" | "title" | "sourceVersion"> &
+  Partial<Pick<SearchHit, "details">>;
+export const hitKey = (h: Ranked) =>
+  h.details?.sharedRef
+    ? `shared:${h.id}:${h.details.sharedRef.generation}:${h.sourceVersion}`
+    : `${h.kind}:${h.id}:${h.sourceVersion}`;
 
 /** First appearance breaks ties, so exact snippets win and a words-only result keeps its existing order. */
 export function fuseRrf<T extends Ranked>(words: readonly T[], meaning: readonly T[]): T[] {

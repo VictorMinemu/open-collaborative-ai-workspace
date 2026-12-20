@@ -1,23 +1,27 @@
 import {
   FILE_LIMITS,
   FILE_SENTENCES,
+  FilePreviewRequest,
   type FileRef,
-  PreviewTokenRequest,
+  INSTALLED_WORKSPACE_ORIGIN,
   PreviewTokenResponse,
   viewerKindOf,
 } from "@ocw/contracts";
 import { orgMembers } from "@ocw/db";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import type { Env } from "../../config/env";
 import { type App, authOf, tenant } from "../../core";
+import { safeEqual, sha256Hex } from "../../lib/crypto";
 import { HttpError } from "../../lib/errors";
 import type { FileRefResolver, FileViewer } from "../../lib/file-refs";
 import { PREVIEW_PATH } from "../../lib/preview-host";
+import { privatePerson } from "../identity";
 import type { FilesRouteCtx } from "./index";
 import { mintPreviewToken, previewKey, readPreviewToken } from "./preview-token";
+import { currentProjection, projectionBinding, sharedBytes } from "./shared-bytes";
 
 /**
  * The isolated HTML preview (07.25-27; D-13, D-14, D-15, D-34, D-35, D-37; UI-SPEC § 6.2, R14): a short-lived capability
@@ -110,6 +114,10 @@ export function registerPreviewRoutes(app: App, ctx: FilesRouteCtx): void {
   const tags = ["files"];
   const key = previewKey(env.OCW_ENCRYPTION_KEY);
   const csp = previewCsp(frameAncestorsOf(env));
+  const installedCsp = previewCsp([INSTALLED_WORKSPACE_ORIGIN]);
+  // Only the authenticated mint can select the installed parent. Its signed
+  // version binds the exact login even for a file owned by that same member.
+  const installedReplies = new WeakSet<FastifyReply>();
   const urlOrigin = env.OCW_FILE_PREVIEW_ORIGIN ?? new URL(env.OCW_PUBLIC_API_URL).origin;
   /** True when `viewer` is a member of its organization who is not deactivated (tenant transaction as that user). */
   const isActiveMember = (viewer: FileViewer) =>
@@ -145,12 +153,36 @@ export function registerPreviewRoutes(app: App, ctx: FilesRouteCtx): void {
         },
       },
       onRequest: core.identity.requireUser,
-      schema: { tags, body: PreviewTokenRequest, response: { 200: PreviewTokenResponse } },
+      schema: { tags, body: FilePreviewRequest, response: { 200: PreviewTokenResponse } },
     },
     async (req, reply) => {
       reply.header("cache-control", "no-store");
-      const { organizationId, userId } = authOf(req);
+      const { organizationId, userId, sessionId } = authOf(req);
+      const installed = req.headers.origin === INSTALLED_WORKSPACE_ORIGIN;
+      const bind = (version: string) => (installed ? `desktop.${sha256Hex(sessionId)}.${version}` : version);
       const { ref } = req.body;
+      if (ref.root === "shared") {
+        const viewer = await privatePerson(core, req);
+        const item = await currentProjection(ctx, viewer, ref);
+        if (item.file.viewer !== "html") throw notHtml();
+        if (item.file.bytes > FILE_LIMITS.previewMaxBytes) throw tooLarge();
+        markDecided(req);
+        const exp = Math.floor(Date.now() / 1000) + FILE_LIMITS.previewTokenTtlSeconds;
+        const version = `${sha256Hex(viewer.sessionId)}.${projectionBinding(viewer, item)}`;
+        const token = mintPreviewToken(key, { organizationId, userId, ref, version: bind(version), exp });
+        await core.db.withTenant(tenant(req), (tx) =>
+          core.audit.record(tx, {
+            action: "file.preview_opened",
+            resourceType: "file_share",
+            resourceId: ref.itemId,
+            metadata: { root: "shared", refId: ref.itemId },
+          }),
+        );
+        return {
+          url: new URL(`${PREVIEW_PATH}?t=${token}`, urlOrigin).href,
+          expiresAt: new Date(exp * 1000).toISOString(),
+        };
+      }
       const description = await refs().describe({ organizationId, userId }, ref);
       if (!description) throw fileNotFound();
       markDecided(req);
@@ -158,7 +190,13 @@ export function registerPreviewRoutes(app: App, ctx: FilesRouteCtx): void {
       // A null version is a sandbox file over the sandbox download limit, far over the preview cap.
       if (description.size > FILE_LIMITS.previewMaxBytes || description.version === null) throw tooLarge();
       const exp = Math.floor(Date.now() / 1000) + FILE_LIMITS.previewTokenTtlSeconds;
-      const token = mintPreviewToken(key, { organizationId, userId, ref, version: description.version, exp });
+      const token = mintPreviewToken(key, {
+        organizationId,
+        userId,
+        ref,
+        version: bind(description.version),
+        exp,
+      });
       await core.db.withTenant(tenant(req), (tx) =>
         core.audit.record(tx, { action: "file.preview_opened", ...auditOf(ref) }),
       );
@@ -181,7 +219,7 @@ export function registerPreviewRoutes(app: App, ctx: FilesRouteCtx): void {
           throw new HttpError(403, "preview_frame_only", "This preview only opens inside the app.");
       },
       onSend: async (_req: FastifyRequest, reply: FastifyReply, payload: unknown) => {
-        reply.header("content-security-policy", csp);
+        reply.header("content-security-policy", installedReplies.has(reply) ? installedCsp : csp);
         reply.header("x-content-type-options", "nosniff");
         reply.header("referrer-policy", "no-referrer");
         reply.header("cache-control", "no-store");
@@ -200,20 +238,65 @@ export function registerPreviewRoutes(app: App, ctx: FilesRouteCtx): void {
           "This preview link has expired. Open the file again.",
         );
       const viewer: FileViewer = { organizationId: claims.organizationId, userId: claims.userId };
+      const installed = /^desktop\.([a-f0-9]{64})\.(.+)$/.exec(claims.version);
+      const version = installed?.[2] ?? claims.version;
+      if (installed) {
+        installedReplies.add(reply);
+        if (req.headers.cookie !== undefined || req.headers.authorization !== undefined)
+          throw new HttpError(403, "preview_frame_only", "This preview requires a private frame.");
+      }
+      const sessionAlive = async (digest: string) =>
+        core.db.withTenant(
+          viewer,
+          async (tx) =>
+            (await tx.execute(sql`select app.share_frame_session(${digest}) as live`)).rows[0]?.live === true,
+        );
+      const stillCurrent = async () =>
+        !installed ||
+        ((await sessionAlive(installed[1]!)) &&
+          (await isActiveMember(viewer)) &&
+          Date.now() < claims.exp * 1000);
+      if (installed && !(await sessionAlive(installed[1]!))) throw fileNotFound();
       // (3) The token's user must still be an active member of the token's organization, read as that user.
       if (!(await isActiveMember(viewer))) throw fileNotFound();
       // (4) Re-decided by the root's owner module as that user; missing and unreadable are the same 404.
+      if (claims.ref.root === "shared") {
+        const [session, binding, extra] = version.split(".");
+        if (!session || !binding || extra !== undefined) throw fileNotFound();
+        if (installed ? !safeEqual(installed[1]!, session) : !(await sessionAlive(session)))
+          throw fileNotFound();
+        const item = await currentProjection(ctx, viewer, claims.ref);
+        if (item.file.viewer !== "html" || !safeEqual(binding, projectionBinding(viewer, item)))
+          throw fileNotFound();
+        const bytes = await sharedBytes(ctx, viewer, item, FILE_LIMITS.previewMaxBytes);
+        if (installed) {
+          const latest = await currentProjection(ctx, viewer, claims.ref);
+          if (!safeEqual(binding, projectionBinding(viewer, latest)) || !(await stillCurrent()))
+            throw fileNotFound();
+        } else if (!(await sessionAlive(session)) || Date.now() >= claims.exp * 1000) throw fileNotFound();
+        return reply.type("text/html; charset=utf-8").send(bytes);
+      }
       const read = await refs().readBytes(viewer, claims.ref, { maxBytes: FILE_LIMITS.previewMaxBytes });
       if (read === null) throw fileNotFound();
       if (read === "too_large") throw tooLarge();
       // (5) Exactly the version the viewer opened; (6) still an HTML file.
-      if (read.description.version !== claims.version)
+      if (read.description.version !== version)
         throw new HttpError(
           410,
           "preview_file_changed",
           "This file changed. Open it again to see the new version.",
         );
       if (viewerKindOf(read.description.name) !== "html") throw notHtml();
+      if (installed) {
+        const latest = await refs().describe(viewer, claims.ref);
+        if (
+          !latest ||
+          latest.version !== version ||
+          viewerKindOf(latest.name) !== "html" ||
+          !(await stillCurrent())
+        )
+          throw fileNotFound();
+      }
       return reply.type("text/html; charset=utf-8").send(read.bytes);
     },
   );

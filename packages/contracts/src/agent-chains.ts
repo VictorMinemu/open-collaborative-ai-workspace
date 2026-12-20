@@ -149,6 +149,86 @@ export const AgentChannelConsultResponse = z.discriminatedUnion("ok", [
 ]);
 export type AgentChannelConsultResponse = z.infer<typeof AgentChannelConsultResponse>;
 
+/** One bounded sum of the turn's model calls. Older cells send no usage. */
+const BotTokenCount = z.int().min(0).max(2_000_000_000);
+export const AgentAggregateUsage = z
+  .strictObject({
+    capability: z.literal("aggregate").optional(),
+    provider: z.enum([
+      "anthropic",
+      "openai",
+      "openai-codex",
+      "openai-compatible",
+      "openrouter",
+      "fake",
+      "mock",
+    ]),
+    modelId: z
+      .string()
+      .max(200)
+      .regex(/^[a-z0-9][a-z0-9_.:@+~/-]*$/iu),
+    inputTokens: BotTokenCount,
+    outputTokens: BotTokenCount,
+    cachedInputTokens: BotTokenCount,
+    reasoningTokens: BotTokenCount,
+  })
+  .refine((value) => value.cachedInputTokens <= value.inputTokens);
+
+export type AgentAggregateUsage = z.infer<typeof AgentAggregateUsage>;
+
+/** Only sent by a cell with a synchronous, independently identifiable upstream attempt.
+ * A cell claiming one call can never supply the payer, price or account.
+ */
+const usageOrdinal = z.int().min(1).max(128);
+const usageNumber = z.int().min(0).max(100_000_000);
+export const AgentUsageClaim = z.strictObject({
+  agentId: z.uuid(),
+  capability: z.literal("attempt_v1"),
+  ordinal: usageOrdinal,
+  requestKey: z.uuid(),
+  modelRef: z
+    .string()
+    .max(280)
+    .regex(/^[a-z0-9_.-]+\/[a-z0-9][a-z0-9_.:@+~/-]*$/iu),
+});
+export type AgentUsageClaim = z.infer<typeof AgentUsageClaim>;
+export const AgentUsageGrant = z.strictObject({ id: z.uuid(), grantId: z.uuid() });
+export type AgentUsageGrant = z.infer<typeof AgentUsageGrant>;
+export const AgentUsageReceipt = AgentUsageGrant.extend({
+  ordinal: usageOrdinal,
+  requestKey: z.uuid(),
+  result: z.enum(["completed", "interrupted", "failed"]),
+  evidence: z.union([
+    z
+      .strictObject({
+        coverage: z.enum(["measured", "partial"]),
+        inputTokens: usageNumber,
+        outputTokens: usageNumber,
+        cachedInputTokens: usageNumber.nullish(),
+        reasoningTokens: usageNumber.nullish(),
+      })
+      .refine((v) => (v.cachedInputTokens ?? 0) <= v.inputTokens),
+    z.strictObject({ coverage: z.literal("unavailable") }),
+  ]),
+}).refine((v) => v.result === "completed" || v.evidence.coverage !== "measured");
+export type AgentUsageReceipt = z.infer<typeof AgentUsageReceipt>;
+export const AgentTurnUsage = z.union([
+  AgentAggregateUsage,
+  z.strictObject({
+    capability: z.literal("attempt_v1"),
+    receipts: z
+      .array(AgentUsageReceipt)
+      .min(1)
+      .max(128)
+      .refine((rows) =>
+        (["ordinal", "requestKey", "id", "grantId"] as const).every(
+          (k) => new Set(rows.map((r) => r[k])).size === rows.length,
+        ),
+      ),
+  }),
+]);
+export type AgentTurnUsage = z.infer<typeof AgentTurnUsage>;
+
 /**
  * `POST /agent-channel/v1/turns/:eventId/done` (P-09): the bridge's `finally` for a turn that can belong to a chain.
  * `replied` = the turn posted at least one message, `failed` = it did not. Idempotent on the server.
@@ -156,6 +236,7 @@ export type AgentChannelConsultResponse = z.infer<typeof AgentChannelConsultResp
  * error notice, no failure count).
  */
 export const AgentChannelTurnDone = z.strictObject({
+  usage: AgentTurnUsage.optional(),
   agentId: Id,
   outcome: z.enum(["replied", "failed", "stopped"]),
 });

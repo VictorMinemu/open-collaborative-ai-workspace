@@ -3,7 +3,7 @@ import { type ActivityStep, AgentTurnStopResponse } from "@ocw/contracts";
 import { agentTurns } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import type { TestClient } from "../../testing";
+import { finishFixtureTurns, type TestClient } from "../../testing";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import {
   ageTurn,
@@ -47,6 +47,7 @@ async function turnIn(
   opts: { handle?: string; threadRootId?: string } = {},
 ): Promise<Json> {
   await s.su.query("delete from app.agent_usage_daily");
+  await finishFixtureTurns(s.stack, s.su, conversationId, agentId);
   const text = `please look into it ${randomUUID().slice(0, 6)}`;
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {

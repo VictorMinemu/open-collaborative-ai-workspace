@@ -1,12 +1,28 @@
 import { z } from "zod";
 import { SessionPoolAccountRef } from "./account-pool";
 import { Attachment } from "./attachments";
-import { Id, IsoDateTime } from "./common";
+import { ClientKind, Id, IsoDateTime } from "./common";
 import { DeviceHostKind } from "./device";
-import { DiffFile } from "./device-link";
-import { Permission } from "./permissions";
+import {
+  CheckoutProjection,
+  DIFF_FILE_LIMIT,
+  DiffBranch,
+  DiffFile,
+  DiffPatch,
+  matchingCheckoutProjection,
+  SESSION_FILE_LOOKUP_LIMITS,
+  SessionFileSelection,
+  SessionFilesQueryFrame,
+  WORK_PROMPT_MAX_HOST_FILE_REFS,
+} from "./device-link";
+import { FolderSessionStatus } from "./folder-snapshot";
+import { WorkLearningInput } from "./learning-origin";
+import { OcwMcpScope } from "./ocw-mcp";
+import { Permission, WORK_SESSION_GRAINS, WorkSessionTemplate } from "./permissions";
 import {
   ApprovalOutcome,
+  ASSISTANT_SEGMENT_BYTES,
+  CheckoutGeneration,
   PermissionMode,
   RuntimeId,
   SessionEvent,
@@ -15,6 +31,7 @@ import {
 import { ContextWindow, EffortLevel, WorkSessionSettings } from "./session-settings";
 import { TitleSource, TypedSessionTitle } from "./session-title";
 import { WorkBrowserApprovalRequest, WorkSessionBrowserState } from "./work-browser";
+import { WorkLaunchConfirmation } from "./work-launch";
 import {
   ProjectDefaultVisibility,
   SessionVisibilityKind,
@@ -78,7 +95,28 @@ export const WorkSessionAgentRef = z.object({
 });
 export type WorkSessionAgentRef = z.infer<typeof WorkSessionAgentRef>;
 
+const CheckoutAttemptId = z.string().regex(/^[a-f0-9]{64}$/);
+/** Only the original requester can receive the opaque decision. No command or competing session id. */
+export const WorkCheckoutConflict = z.strictObject({
+  attemptId: CheckoutAttemptId,
+  choices: z.union([
+    z.tuple([z.literal("copy"), z.literal("retry"), z.literal("cancel")]),
+    z.tuple([z.literal("retry"), z.literal("cancel")]),
+  ]),
+});
+export type WorkCheckoutConflict = z.infer<typeof WorkCheckoutConflict>;
+export const WorkCheckoutDecision = z.strictObject({
+  attemptId: CheckoutAttemptId,
+  choice: z.enum(["copy", "retry", "cancel"]),
+});
+export type WorkCheckoutDecision = z.infer<typeof WorkCheckoutDecision>;
+
 export const WorkSession = z.object({
+  /** Authorized POST creation and GET detail responses only. Never a list or shared event field. */
+  checkoutConflict: WorkCheckoutConflict.optional(),
+  scratch: z.object({ expiresAt: IsoDateTime, deviceName: z.string() }).nullable().optional(),
+  runtimeThreadReset: z.boolean().optional(),
+  folderStatus: FolderSessionStatus.optional(),
   id: Id,
   conversationId: Id,
   projectId: Id,
@@ -93,6 +131,9 @@ export const WorkSession = z.object({
   /** Git branch the session works on (reported by the device). */
   branch: z.string().nullable(),
   status: WorkSessionStatus,
+  /** Server evidence is optional for replayed snapshots from before lifecycle tracking. */
+  offlineSince: IsoDateTime.nullable().optional(),
+  completedAt: IsoDateTime.nullable().optional(),
   title: z.string(),
   /** Typed (`user`, never replaced), the prompt's first line (`heuristic`) or generated (`auto`) (D-19). */
   titleSource: TitleSource,
@@ -104,6 +145,7 @@ export const WorkSession = z.object({
   createdByName: z.string().nullable(),
   /** Prompts waiting in the shared queue. */
   queuedCount: z.number().int().nonnegative(),
+  queueRevision: z.number().int().positive().optional(),
   /** Approval requests nobody answered yet ("Needs attention"). */
   pendingApprovals: z.number().int().nonnegative(),
   lastError: z.string().nullable(),
@@ -155,6 +197,9 @@ export const WorkSession = z.object({
    * hint: the API decides the archive again. Per viewer like `canRename`: absent on `ws:` (absent = not offered).
    */
   canArchive: z.boolean().optional(),
+  /** Session-wide actions for an assigned participant. Omitted on shared and unassigned snapshots.
+   * These are UI hints only. Each operation checks the live permission again. */
+  viewerCan: z.array(z.enum(WORK_SESSION_GRAINS)).max(Object.keys(WORK_SESSION_GRAINS).length).optional(),
   /**
    * 07.16 (D-06): the bot that started the session (its sponsor is `createdBy`). Viewer-neutral, so it may ride every
    * surface; null = started by a person; optional so older payloads parse.
@@ -185,8 +230,119 @@ export const WorkSession = z.object({
 });
 export type WorkSession = z.infer<typeof WorkSession>;
 
+/** A draft is a private request. Device events and activated session views still use WorkSessionStatus. */
+export const WorkSessionLifecycle = z.union([z.literal("draft"), WorkSessionStatus]);
+export type WorkSessionLifecycle = z.infer<typeof WorkSessionLifecycle>;
+
+const AdmissionRevision = z.number().int().positive().max(2147483647);
+export const WorkSessionDraft = z.strictObject({
+  requestId: Id,
+  sessionId: Id,
+  state: z.enum([
+    "pending",
+    "accepted",
+    "promoting",
+    "activated",
+    "rejected",
+    "withdrawn",
+    "expired",
+    "failed",
+  ]),
+  revision: AdmissionRevision,
+  expiresAt: IsoDateTime,
+});
+export type WorkSessionDraft = z.infer<typeof WorkSessionDraft>;
+export const CreateWorkSessionResult = z.union([WorkSessionDraft, WorkSession]);
+export type CreateWorkSessionResult = z.infer<typeof CreateWorkSessionResult>;
+
+/** The reserved ID alone is never evidence that a session is available to open. */
+export const WorkAdmissionStatus = WorkSessionDraft.extend({ activeSessionId: Id.optional() }).refine(
+  (value) =>
+    value.activeSessionId === undefined ||
+    (value.state === "activated" && value.activeSessionId === value.sessionId),
+);
+export type WorkAdmissionStatus = z.infer<typeof WorkAdmissionStatus>;
+
+/** A reviewed start on the owner's device has no admission or reserved draft to expose. */
+export const WorkLaunchStatus = z.union([
+  WorkAdmissionStatus,
+  z.strictObject({
+    operationId: Id.toLowerCase(),
+    state: z.literal("activated"),
+    activeSessionId: Id,
+  }),
+]);
+export type WorkLaunchStatus = z.infer<typeof WorkLaunchStatus>;
+
+export const WorkAdmissionReview = z.strictObject({
+  requestId: Id,
+  requesterId: Id,
+  deviceId: Id,
+  projectId: Id,
+  runtime: RuntimeId,
+  permissionMode: PermissionMode,
+  revision: AdmissionRevision,
+  expiresAt: IsoDateTime,
+});
+export type WorkAdmissionReview = z.infer<typeof WorkAdmissionReview>;
+export const WorkAdmissionList = z.strictObject({ requests: z.array(WorkAdmissionReview).max(100) });
+export const WithdrawWorkAdmission = z.strictObject({ expectedRevision: AdmissionRevision });
+export const DecideWorkAdmission = WithdrawWorkAdmission.extend({ decision: z.enum(["accept", "reject"]) });
+
+/** A team authorization still names one repository on this device. */
+export const WorkHostScope = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("project"), projectId: Id }),
+  z.strictObject({ kind: z.literal("team"), projectId: Id, teamId: Id }),
+]);
+export type WorkHostScope = z.infer<typeof WorkHostScope>;
+
+const HostPermission = z.strictObject({
+  keyGeneration: AdmissionRevision,
+  scope: WorkHostScope,
+  runtime: RuntimeId,
+  maxMode: PermissionMode,
+});
+export const WorkHostGrant = HostPermission.extend({
+  id: Id,
+  deviceId: Id,
+  revision: AdmissionRevision,
+});
+export type WorkHostGrant = z.infer<typeof WorkHostGrant>;
+export const WorkHostGrantList = z.strictObject({
+  keyGeneration: AdmissionRevision,
+  grants: z.array(WorkHostGrant),
+});
+export type WorkHostGrantList = z.infer<typeof WorkHostGrantList>;
+
+/** Replacing authority retires one exact grant. A stale edit cannot target a later grant. */
+export const IssueWorkHostGrant = z.union([
+  HostPermission.extend({ expectedRevision: z.literal(0) }),
+  HostPermission.extend({ grantId: Id, expectedRevision: AdmissionRevision }),
+]);
+export type IssueWorkHostGrant = z.infer<typeof IssueWorkHostGrant>;
+export const RevokeWorkHostGrant = z.strictObject({
+  keyGeneration: AdmissionRevision,
+  expectedRevision: AdmissionRevision,
+});
+export type RevokeWorkHostGrant = z.infer<typeof RevokeWorkHostGrant>;
+
 export const WorkSessionList = z.object({ sessions: z.array(WorkSession) });
 export type WorkSessionList = z.infer<typeof WorkSessionList>;
+
+/** Zero witnesses an unassigned participant. Every replacement names the revision the manager saw. */
+export const UpdateWorkSessionParticipantRequest = z.strictObject({
+  template: WorkSessionTemplate,
+  expectedRevision: z.number().int().min(0).max(2_147_483_646),
+});
+export type UpdateWorkSessionParticipantRequest = z.infer<typeof UpdateWorkSessionParticipantRequest>;
+
+export const WorkSessionParticipant = z.strictObject({
+  sessionId: Id,
+  userId: Id,
+  template: WorkSessionTemplate,
+  revision: z.number().int().positive(),
+});
+export type WorkSessionParticipant = z.infer<typeof WorkSessionParticipant>;
 
 /** A non-empty list of distinct ids, at most `max`. */
 const distinctIds = (max: number) =>
@@ -209,7 +365,37 @@ export const SessionAudienceInput = z.discriminatedUnion("kind", [
 ]);
 export type SessionAudienceInput = z.infer<typeof SessionAudienceInput>;
 
-export const CreateWorkSessionRequest = z.object({
+export const SCRATCH_REFUSAL_CODES = [
+  "scratch_disabled",
+  "scratch_cap",
+  "session_busy",
+  "scratch_unsupported",
+] as const;
+export const ScratchConvertRequest = z.strictObject({
+  name: z.string().trim().min(1).max(WORK_PROJECT_LIMITS.nameMax),
+  teamUnitId: Id,
+  git: z.boolean(),
+});
+export type ScratchConvertRequest = z.infer<typeof ScratchConvertRequest>;
+// Preserve old clients' unrelated fields. Identity belongs to the authenticated
+// session and its one-use confirmation, never to a renderer-provided device ID.
+const serverPromptFields = {
+  originDeviceId: z.never().optional(),
+  originSource: z.never().optional(),
+  clientKind: z.never().optional(),
+  authorUserId: z.never().optional(),
+  authorAgentId: z.never().optional(),
+  proposedByAgentId: z.never().optional(),
+  executionDeviceId: z.never().optional(),
+  executionMode: z.never().optional(),
+};
+const StartWithProject = z.object({
+  origin: z.never().optional(),
+  ...serverPromptFields,
+  /** Opaque client operation for recovering a private admission after a lost response. */
+  operationId: Id.optional(),
+  scratch: z.never().optional(),
+  hostFileRefs: z.never().optional(),
   projectId: Id,
   /** Optional cross-check: the project's device. */
   deviceId: Id.optional(),
@@ -240,17 +426,91 @@ export const CreateWorkSessionRequest = z.object({
    */
   visibility: SessionAudienceInput.optional(),
 });
+// Deliberately omit both projectId and scratch. An older server that strips
+// unknown fields must reject the confirmation instead of starting an ordinary
+// session. All destination and prompt fields come from the protected review.
+export const StartFromReview = z
+  .strictObject({
+    operationId: Id.toLowerCase(),
+    origin: z.lazy(() => WorkLaunchConfirmation),
+    projectId: z.never().optional(),
+    deviceId: z.never().optional(),
+    runtime: z.never().optional(),
+    scratch: z.never().optional(),
+    title: z.never().optional(),
+    model: z.never().optional(),
+    permissionMode: z.never().optional(),
+    rememberMode: z.never().optional(),
+    effort: z.never().optional(),
+    fastMode: z.never().optional(),
+    contextWindow: z.never().optional(),
+    worktree: z.never().optional(),
+    prompt: z.never().optional(),
+    visibility: z.never().optional(),
+  })
+  .refine((v) => v.operationId === v.origin.operationId);
+export type StartFromReview = z.infer<typeof StartFromReview>;
+
+// Keep unknown-field compatibility for old clients but never silently downgrade an ambiguous request.
+export const CreateWorkSessionRequest = z.union([
+  StartWithProject,
+  StartWithProject.extend({
+    projectId: z.never().optional(),
+    deviceId: z.never().optional(),
+    scratch: z.strictObject({ deviceId: Id }),
+    worktree: z.literal(false).default(false),
+    visibility: z.strictObject({ kind: z.literal("owner") }).optional(),
+  }),
+  StartFromReview,
+]);
 export type CreateWorkSessionRequest = z.input<typeof CreateWorkSessionRequest>;
 
 export const PromptStatus = z.enum(["queued", "dispatched", "running", "completed", "failed", "cancelled"]);
 export type PromptStatus = z.infer<typeof PromptStatus>;
 
+/** Delivery is independent of the runtime's permission mode. Legacy facts may be unknown. */
+export const WorkPromptMode = z.enum(["queue", "steer", "interrupt"]);
+export type WorkPromptMode = z.infer<typeof WorkPromptMode>;
+export const WorkPromptOrigin = z.enum([
+  "unknown",
+  "web",
+  "mobile",
+  "unpaired",
+  "verified_device",
+  "agent",
+  "system",
+]);
+export type WorkPromptOrigin = z.infer<typeof WorkPromptOrigin>;
 export const WorkPrompt = z.object({
+  /** Fresh, author-only queue detail. Display only, never a selection handle. */
+  hostFileRefs: z
+    .strictObject({
+      checkoutGeneration: CheckoutGeneration,
+      files: z
+        .array(SessionFileSelection.omit({ identity: true }))
+        .min(1)
+        .max(WORK_PROMPT_MAX_HOST_FILE_REFS),
+    })
+    .optional(),
   id: Id,
   workSessionId: Id,
   authorUserId: Id,
   authorName: z.string().nullable(),
   originDeviceId: Id.nullable(),
+  // Private fields are absent from the shared stream and from older events.
+  originSource: WorkPromptOrigin.optional(),
+  clientKind: ClientKind.nullable().optional(),
+  operationId: Id.nullable().optional(),
+  /** Present only on an authorized detail read of a running standalone prompt. */
+  attemptId: Id.optional(),
+  executionDeviceId: Id.nullable().optional(),
+  requestedMode: WorkPromptMode.nullable().optional(),
+  executionMode: WorkPromptMode.nullable().optional(),
+  version: z.number().int().positive().optional(),
+  /** Shared revision on the prompt.updated frames of one waiting-set change. */
+  queueRevision: z.number().int().positive().optional(),
+  priority: z.enum(["low", "normal", "high"]).optional(),
+  runNext: z.boolean().optional(),
   body: z.string(),
   status: PromptStatus,
   position: z.number().int(),
@@ -291,7 +551,10 @@ export const WorkPrompt = z.object({
 export type WorkPrompt = z.infer<typeof WorkPrompt>;
 
 /** `POST /api/v1/work-sessions/:id/commands`: a `/` command typed in the composer (P-10). */
-export const SessionCommandRequest = z.object({ text: z.string().trim().min(2).max(2000) });
+export const SessionCommandRequest = z.object({
+  text: z.string().trim().min(2).max(2000),
+  hostFileRefs: z.never().optional(),
+});
 export type SessionCommandRequest = z.infer<typeof SessionCommandRequest>;
 
 export const SessionCommandResult = z.object({
@@ -303,30 +566,92 @@ export const SessionCommandResult = z.object({
 });
 export type SessionCommandResult = z.infer<typeof SessionCommandResult>;
 
-export const CreatePromptRequest = z.object({
-  /** Required even with images (P-06): titles, slash detection, the queue and the audit key off the text. */
-  body: z.string().trim().min(1).max(50_000),
-  /**
-   * Phase 06.1 (D-02): files the sender uploaded into the session's conversation through the attachment routes, in
-   * the order they go to the runtime. ADR-0045: any type; images the model reads go inline (at most
-   * `WORK_PROMPT_MAX_IMAGES`), every other file is copied into the working tree before the turn.
-   */
-  attachmentIds: z.array(Id).max(WORK_PROMPT_MAX_ATTACHMENTS).optional(),
+const selectionHandle = z
+  .string()
+  .min(64)
+  .max(6144)
+  .regex(/^[A-Za-z0-9_-]+$/);
+
+/** The caller selects handles from a single authorized lookup generation. */
+export const WorkPromptFileSelection = z.strictObject({
+  checkoutGeneration: CheckoutGeneration,
+  handles: z
+    .array(selectionHandle)
+    .min(1)
+    .max(WORK_PROMPT_MAX_HOST_FILE_REFS)
+    .refine((handles) => new Set(handles).size === handles.length),
 });
+export type WorkPromptFileSelection = z.infer<typeof WorkPromptFileSelection>;
+
+export const CreatePromptRequest = z
+  .strictObject({
+    ...serverPromptFields,
+    deviceId: z.never().optional(),
+    operationId: Id.optional(),
+    /** Explicit queue intent requires QUEUE even when a turn could start immediately. */
+    requestedMode: WorkPromptMode.optional(),
+    expectedActivePromptId: Id.optional(),
+    expectedAttemptId: Id.optional(),
+    expectedQueueRevision: z.number().int().positive().optional(),
+    learningInput: WorkLearningInput.optional(),
+    /** Required even with images (P-06): titles, slash detection, the queue and the audit key off the text. */
+    body: z.string().trim().min(1).max(50_000),
+    /**
+     * Phase 06.1 (D-02): files the sender uploaded into the session's conversation through the attachment routes, in
+     * the order they go to the runtime. ADR-0045: any type; images the model reads go inline (at most
+     * `WORK_PROMPT_MAX_IMAGES`), every other file is copied into the working tree before the turn.
+     */
+    attachmentIds: z.array(Id).max(WORK_PROMPT_MAX_ATTACHMENTS).optional(),
+    hostFileRefs: WorkPromptFileSelection.optional(),
+  })
+  .refine((p) => {
+    if (
+      p.hostFileRefs &&
+      (!p.operationId || p.body.startsWith("/") || (p.requestedMode && p.requestedMode !== "queue"))
+    )
+      return false;
+    const target = [p.expectedActivePromptId, p.expectedAttemptId, p.expectedQueueRevision];
+    if (!p.requestedMode || p.requestedMode === "queue") return target.every((value) => value === undefined);
+    return !!p.operationId && target.every((value) => value !== undefined) && !p.attachmentIds?.length;
+  }, "A control needs a complete current target, one operation and no attachments.");
 export type CreatePromptRequest = z.infer<typeof CreatePromptRequest>;
 
-/** Edit, move (0-based index among queued prompts) or cancel a prompt while it is still queued. */
-export const UpdatePromptRequest = z.object({
-  body: z.string().trim().min(1).max(50_000).optional(),
-  index: z.number().int().nonnegative().optional(),
-  status: z.literal("cancelled").optional(),
+/** A retry presents the exact original pair of versions and operation key.
+ * Older callers may omit the envelope until the coordinated caller switch. */
+export const CancelPromptRequest = z.strictObject({
+  operationId: Id,
+  expectedVersion: z.number().int().positive(),
+  expectedQueueRevision: z.number().int().positive(),
 });
+export const UpdatePromptRequest = z
+  .strictObject({
+    ...CancelPromptRequest.partial().shape,
+    body: z.string().trim().min(1).max(50_000).optional(),
+    index: z.number().int().nonnegative().optional(),
+    priority: WorkPrompt.shape.priority,
+    runNext: WorkPrompt.shape.runNext,
+    status: z.literal("cancelled").optional(),
+  })
+  .refine(
+    ({ operationId, expectedVersion, expectedQueueRevision, body, index, status, priority, runNext }) => {
+      const envelope = [operationId, expectedVersion, expectedQueueRevision].filter(
+        (v) => v !== undefined,
+      ).length;
+      return (
+        ((envelope === 0 && priority === undefined && runNext === undefined) || envelope === 3) &&
+        [body, index, status, priority, runNext].filter((v) => v !== undefined).length === 1
+      );
+    },
+    "Use one action and supply the operation ID and both versions together.",
+  );
 export type UpdatePromptRequest = z.infer<typeof UpdatePromptRequest>;
 
 export const ApprovalStatus = z.enum(["pending", "approved", "denied", "expired"]);
 export type ApprovalStatus = z.infer<typeof ApprovalStatus>;
 
 export const WorkApproval = z.object({
+  /** Only a viewer's current detail read can grant the decision affordance. */
+  canDecide: z.boolean().optional(),
   id: Id,
   workSessionId: Id,
   request: z.object({
@@ -346,7 +671,7 @@ export const WorkApproval = z.object({
 });
 export type WorkApproval = z.infer<typeof WorkApproval>;
 
-export const ResolveApprovalRequest = z.object({
+export const ResolveApprovalRequest = z.strictObject({
   decision: z.enum(["once", "session", "deny"]),
   comment: z.string().trim().max(2000).optional(),
 });
@@ -446,7 +771,286 @@ export type AssignWorkSessionResult = z.infer<typeof AssignWorkSessionResult>;
 export const UpdateWorkSessionRequest = z.strictObject({ title: TypedSessionTitle });
 export type UpdateWorkSessionRequest = z.infer<typeof UpdateWorkSessionRequest>;
 
+/** Only returned in the authenticated detail response. Never include on a shared snapshot. */
+export const WorkspaceMcpStatus = z.discriminatedUnion("status", [
+  z.strictObject({
+    status: z.literal("available"),
+    operations: z
+      .array(OcwMcpScope)
+      .min(1)
+      .max(OcwMcpScope.options.length)
+      .refine((ops) => new Set(ops).size === ops.length),
+  }),
+  z.strictObject({ status: z.literal("unsupported") }),
+  z.strictObject({ status: z.literal("unavailable") }),
+]);
+export type WorkspaceMcpStatus = z.infer<typeof WorkspaceMcpStatus>;
+
+/** Per-viewer choices. The server checks again under the session lock. */
+export const WorkPromptActions = z.strictObject({
+  edit: z.boolean(),
+  cancel: z.boolean(),
+  reorder: z.boolean(),
+  priority: z.boolean(),
+  runNext: z.boolean(),
+  steer: z.boolean(),
+});
+export type WorkPromptActions = z.infer<typeof WorkPromptActions>;
+
+/** A continuation follows one frozen transcript even while later events arrive. */
+const CheckpointCursor = z
+  .string()
+  .max(128)
+  .regex(/^[A-Za-z0-9_-]+$/);
+export const WorkSessionDetailQuery = z.strictObject({
+  checkpointCursor: CheckpointCursor.optional(),
+});
+export type WorkSessionDetailQuery = z.infer<typeof WorkSessionDetailQuery>;
+
+export const CHECKPOINT_PAGE_SIZE = 32;
+/** The page spans [start,end). highWater is the complete committed byte count at lastSeq
+ * of the snapshot, including any later ranges on a previous page. */
+export const WorkAssistantPrefix = z
+  .strictObject({
+    attemptId: Id,
+    messageId: z.string().min(1).max(256),
+    at: IsoDateTime,
+    firstSeq: z.number().int().positive(),
+    lastSeq: z.number().int().positive(),
+    start: z.number().int().nonnegative(),
+    end: z.number().int().positive(),
+    highWater: z.number().int().positive(),
+    text: z
+      .string()
+      .min(1)
+      .max(ASSISTANT_SEGMENT_BYTES * CHECKPOINT_PAGE_SIZE),
+    incomplete: z.literal(true),
+    interrupted: z.boolean(),
+  })
+  .refine(
+    (row) =>
+      row.firstSeq <= row.lastSeq &&
+      row.highWater >= row.end &&
+      row.end - row.start <= ASSISTANT_SEGMENT_BYTES * CHECKPOINT_PAGE_SIZE &&
+      new TextEncoder().encode(row.text).byteLength === row.end - row.start,
+  );
+export type WorkAssistantPrefix = z.infer<typeof WorkAssistantPrefix>;
+
+export const WorkAssistantPrefixes = z.strictObject({
+  items: z.array(WorkAssistantPrefix).max(CHECKPOINT_PAGE_SIZE),
+  nextCursor: CheckpointCursor.nullable(),
+});
+export type WorkAssistantPrefixes = z.infer<typeof WorkAssistantPrefixes>;
+
+/** A per-reader receipt. Never project the subscription on a shared session DTO. */
+/** Comments are human operations. Only the API registers a mention, never a
+ * runtime event or a text parser. Normalize identities before comparing retries. */
+export const WorkSessionComment = z.strictObject({
+  operationId: Id.toLowerCase(),
+  text: z
+    .string()
+    .trim()
+    .min(1)
+    .max(2000)
+    .refine((text) => !text.includes("\u0000")),
+  mentionUserIds: z
+    .array(Id)
+    .max(20)
+    .default([])
+    .transform((ids) => [...new Set(ids.map((id) => id.toLowerCase()))].sort()),
+});
+export type WorkSessionComment = z.infer<typeof WorkSessionComment>;
+export const WorkSessionCommentResult = z.strictObject({
+  sessionId: Id,
+  commentId: Id,
+  seq: z.number().int().positive(),
+});
+export type WorkSessionCommentResult = z.infer<typeof WorkSessionCommentResult>;
+
+/** Stored on ws: only, deliberately outside the Device Link SessionEvent union. */
+export const WorkSessionCommentEvent = WorkSessionComment.extend({
+  type: z.literal("session.comment"),
+  sessionId: Id,
+  commentId: Id,
+  userId: Id,
+  at: IsoDateTime,
+});
+export type WorkSessionCommentEvent = z.infer<typeof WorkSessionCommentEvent>;
+
+export const WorkSessionFollow = z.strictObject({ sessionId: Id, following: z.boolean() });
+export type WorkSessionFollow = z.infer<typeof WorkSessionFollow>;
+
+/** Positions are sealed by the API. The two GETs accept only canonical decimal page sizes. */
+const WorkHistoryCursor = z
+  .string()
+  .min(64)
+  .max(512)
+  .regex(/^[A-Za-z0-9_-]+$/);
+const historyLimit = z
+  .string()
+  .regex(/^(?:[1-9]|[1-4][0-9]|50)$/)
+  .optional();
+export const WorkHistoryQuery = z.strictObject({
+  q: z
+    .string()
+    .min(1)
+    .max(160)
+    .refine((q) => q.trim().length > 0 && !/[\p{Cc}\p{Surrogate}]/u.test(q)),
+  cursor: WorkHistoryCursor.optional(),
+  limit: historyLimit,
+});
+export type WorkHistoryQuery = z.infer<typeof WorkHistoryQuery>;
+export const WorkHistoryHit = z.strictObject({
+  sessionId: Id,
+  cursor: WorkHistoryCursor,
+  snippet: z.string().min(1).max(240),
+});
+export type WorkHistoryHit = z.infer<typeof WorkHistoryHit>;
+export const WorkHistoryPage = z.strictObject({
+  items: z.array(WorkHistoryHit).max(50),
+  nextCursor: WorkHistoryCursor.nullable(),
+});
+export type WorkHistoryPage = z.infer<typeof WorkHistoryPage>;
+
+/** A search hit is an inclusive anchor on the first before page. All continuations are exclusive. */
+export const WorkTranscriptQuery = z
+  .strictObject({
+    before: WorkHistoryCursor.optional(),
+    after: WorkHistoryCursor.optional(),
+    limit: historyLimit,
+  })
+  .refine((page) => !page.before || !page.after);
+export type WorkTranscriptQuery = z.infer<typeof WorkTranscriptQuery>;
+const transcriptPosition = { seq: z.number().int().positive(), at: IsoDateTime };
+export const WorkTranscriptItem = z.discriminatedUnion("kind", [
+  z.strictObject({ ...transcriptPosition, kind: z.literal("title"), text: TypedSessionTitle }),
+  z.strictObject({
+    ...transcriptPosition,
+    kind: z.literal("prompt"),
+    id: Id,
+    authorUserId: Id,
+    authorName: z.string().nullable(),
+    body: z.string().max(50_000),
+  }),
+  z.strictObject({
+    ...transcriptPosition,
+    kind: z.literal("comment"),
+    userId: Id,
+    text: z.string().max(2000),
+  }),
+  z.strictObject({ ...transcriptPosition, kind: z.literal("event"), event: SessionEvent }),
+]);
+export type WorkTranscriptItem = z.infer<typeof WorkTranscriptItem>;
+export const WorkTranscriptPage = z.strictObject({
+  sessionId: Id,
+  lastSeq: z.number().int().nonnegative(),
+  items: z.array(WorkTranscriptItem).max(50),
+  before: WorkHistoryCursor.nullable(),
+  after: WorkHistoryCursor.nullable(),
+  matchSeq: z.number().int().positive().nullable(),
+});
+export type WorkTranscriptPage = z.infer<typeof WorkTranscriptPage>;
+
+/** Cumulative ledger tokens, including cached input and reasoning as subsets.
+ * A reader may see session totals without being a payer. Only their own amounts and
+ * coverage appear in yourCost. Null amounts have no price, including on subscriptions.
+ */
+const usageCount = z.int().nonnegative();
+export const WorkSessionUsage = z.strictObject({
+  inputTokens: usageCount,
+  outputTokens: usageCount,
+  cachedInputTokens: usageCount,
+  reasoningTokens: usageCount,
+  completeness: z.enum(["empty", "recorded", "aggregate", "partial", "pending", "unavailable"]),
+  yourCost: z
+    .strictObject({
+      costMicrosUsd: usageCount.nullable(),
+      estimatedMicrosUsd: usageCount.nullable(),
+      coverage: z
+        .array(
+          z.enum([
+            "measured",
+            "estimated",
+            "partial",
+            "aggregate",
+            "historical",
+            "unavailable",
+            "pending",
+            "in_doubt",
+            "subscription",
+            "self_hosted",
+            "synthetic",
+            "unknown",
+          ]),
+        )
+        .min(1)
+        .max(12),
+    })
+    .nullable(),
+});
+export type WorkSessionUsage = z.infer<typeof WorkSessionUsage>;
+
+/** A fresh reader-specific observation. The expected generation never grants access. */
+export const WorkSessionFileAccess = z.strictObject({
+  checkoutGeneration: CheckoutGeneration,
+  sessionFiles: z.literal(true),
+  promptFileRefs: z.boolean(),
+});
+export type WorkSessionFileAccess = z.infer<typeof WorkSessionFileAccess>;
+
+export const WorkSessionFileLookupRequest = z.discriminatedUnion("kind", [
+  SessionFilesQueryFrame.shape.query.options[0].extend({ checkoutGeneration: CheckoutGeneration }),
+  z.strictObject({
+    kind: z.literal("validate"),
+    checkoutGeneration: CheckoutGeneration,
+    handle: selectionHandle,
+  }),
+]);
+export type WorkSessionFileLookupRequest = z.infer<typeof WorkSessionFileLookupRequest>;
+
+/** Only the installed primary workspace can request an intent. Keep these variants
+ * out of the renderer's WorkSessionFileLookupRequest and WorkspaceRequest. */
+const editorSelection = z.strictObject({
+  operationId: Id,
+  editor: z.enum(["vscode", "cursor"]),
+  checkoutGeneration: CheckoutGeneration,
+  handle: selectionHandle,
+});
+export const WorkSessionEditorRequest = z.discriminatedUnion("kind", [
+  editorSelection.extend({ kind: z.literal("editorAvailability") }),
+  editorSelection.extend({ kind: z.literal("editorOpen") }),
+]);
+export type WorkSessionEditorRequest = z.infer<typeof WorkSessionEditorRequest>;
+export const WorkSessionEditorChallenge = z.strictObject({
+  challengeId: Id,
+  operationId: Id,
+  expiresAt: z.int().positive(),
+});
+export type WorkSessionEditorChallenge = z.infer<typeof WorkSessionEditorChallenge>;
+
+const lookupFile = SessionFileSelection.omit({ identity: true }).extend({ handle: selectionHandle });
+export const WorkSessionFileLookupResult = z
+  .strictObject({
+    files: z.array(lookupFile).max(SESSION_FILE_LOOKUP_LIMITS.maxFiles),
+    truncated: z.boolean(),
+  })
+  .refine(
+    (result) =>
+      new Set(result.files.map((file) => file.path)).size === result.files.length &&
+      new TextEncoder().encode(JSON.stringify(result)).byteLength <= SESSION_FILE_LOOKUP_LIMITS.maxBytes,
+  );
+export type WorkSessionFileLookupResult = z.infer<typeof WorkSessionFileLookupResult>;
+
 export const WorkSessionDetail = z.object({
+  fileAccess: WorkSessionFileAccess.optional(),
+  /** Current viewer only. Older servers may omit the projection. */
+  sessionUsage: WorkSessionUsage.optional(),
+  /** Private to this reader. Absent with an older API. */
+  following: z.boolean().optional(),
+  /** Across the entire stream at lastSeq. Absent with a final-only API. */
+  assistantPrefixes: WorkAssistantPrefixes.optional(),
+  promptActions: z.record(Id, WorkPromptActions).optional(),
+  workspaceMcpStatus: WorkspaceMcpStatus.optional(),
   session: WorkSession,
   prompts: z.array(WorkPrompt),
   approvals: z.array(WorkApproval),
@@ -470,16 +1074,19 @@ export const WorkSessionDetail = z.object({
 });
 export type WorkSessionDetail = z.infer<typeof WorkSessionDetail>;
 
-export const WorkSessionDiff = z.object({
-  files: z.array(DiffFile),
-  patch: z.string(),
-  truncated: z.boolean(),
-  branch: z.string().nullable(),
-  headSha: z.string().nullable(),
-  generatedAt: IsoDateTime,
-  /** False when the session's project has no git repository (changes are not tracked). */
-  git: z.boolean().optional(),
-});
+export const WorkSessionDiff = z
+  .object({
+    ...CheckoutProjection.shape,
+    files: z.array(DiffFile).max(DIFF_FILE_LIMIT),
+    patch: DiffPatch,
+    truncated: z.boolean(),
+    branch: DiffBranch,
+    headSha: z.string().nullable(),
+    generatedAt: IsoDateTime,
+    /** False when the session's project has no git repository (changes are not tracked). */
+    git: z.boolean().optional(),
+  })
+  .refine(matchingCheckoutProjection);
 export type WorkSessionDiff = z.infer<typeof WorkSessionDiff>;
 
 /**
@@ -499,16 +1106,22 @@ export const NO_GIT_WORKTREE_MESSAGE = "this project has no git repository; isol
 export const WorkSessionEventPayload = z.object({ at: IsoDateTime, event: SessionEvent });
 export type WorkSessionEventPayload = z.infer<typeof WorkSessionEventPayload>;
 
-/** `work_session.changes`: file summary of the working tree after a turn (patch via GET /diff). */
-export const WorkSessionChanges = z.object({
-  files: z.array(DiffFile),
-  branch: z.string().nullable(),
-  headSha: z.string().nullable(),
-  truncated: z.boolean(),
-  at: IsoDateTime,
-  /** False when the session's project has no git repository (changes are not tracked). */
-  git: z.boolean().optional(),
-});
+/** Durable `ws:` changes carry only an invitation to refresh the viewer’s private read. */
+export const WorkSessionChangesInvalidated = z.strictObject({ invalidated: z.literal(true) });
+
+/** Private file summary of the working tree (patch via GET /diff). */
+export const WorkSessionChanges = z
+  .object({
+    ...CheckoutProjection.shape,
+    files: z.array(DiffFile).max(DIFF_FILE_LIMIT),
+    branch: DiffBranch,
+    headSha: z.string().nullable(),
+    truncated: z.boolean(),
+    at: IsoDateTime,
+    /** False when the session's project has no git repository (changes are not tracked). */
+    git: z.boolean().optional(),
+  })
+  .refine(matchingCheckoutProjection);
 export type WorkSessionChanges = z.infer<typeof WorkSessionChanges>;
 
 // ---------------------------------------------------------------- audience (Phase 07.9, D-04, D-11, D-12)

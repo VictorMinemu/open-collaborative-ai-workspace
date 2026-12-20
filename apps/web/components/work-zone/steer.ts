@@ -1,6 +1,6 @@
-import type { WorkPrompt, WorkSession } from "@ocw/contracts";
+import type { WorkPrompt, WorkSession, WorkSessionDetail } from "@ocw/contracts";
 import { ApiRequestError } from "@/lib/api";
-import { queuedPrompts, queuePositionLabel } from "./prompt-state";
+import { queuedPrompts, queuePositionLabel, queueRow } from "./prompt-state";
 
 // Review WR-08: `isSteering` lives in the dependency-free `prompt-state.ts`; re-exported for the existing callers.
 export { isSteering } from "./prompt-state";
@@ -25,14 +25,21 @@ export function steerAvailability({
   session,
   prompt,
   canPrompt,
+  granted = true,
 }: {
   session: Pick<WorkSession, "status" | "steerable">;
-  prompt: Pick<WorkPrompt, "status" | "authorAgent" | "attachments">;
+  prompt: Pick<WorkPrompt, "status" | "authorAgent" | "attachments" | "steeredInto" | "hostFileRefs">;
   canPrompt: boolean;
+  /** A denied file row may still explain why its files must wait. */
+  granted?: boolean;
 }): SteerAvailability {
   if (!canPrompt || session.steerable !== true || !turnRuns(session)) return "hidden";
-  if (prompt.status !== "queued" || prompt.authorAgent) return "hidden";
-  return prompt.attachments.length > 0 ? "files" : "steer";
+  if (prompt.status !== "queued" || prompt.steeredInto || prompt.authorAgent) return "hidden";
+  return prompt.attachments.length > 0 || prompt.hostFileRefs?.files.length
+    ? "files"
+    : granted
+      ? "steer"
+      : "hidden";
 }
 
 const isApple = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -80,26 +87,53 @@ export function steerShortcutAction(mode: ComposerSteer): "steer" | "explain" | 
  * 07.13.1.1.6 (D-06): the composer's hint while its prompt will wait: it shows in the chat right away, and either Steer
  * sends it into the running turn or it says its place in the queue.
  */
-export function composerQueueHint(steerReady: boolean, position: number): string {
-  return `Will show in the chat · ${steerReady ? "Steer to send it now" : queuePositionLabel(position)}`;
+export function composerQueueHint(steerReady: boolean, position: number | undefined): string {
+  const hint = "Will show in the chat";
+  if (steerReady) return `${hint} · Steer to send it now`;
+  return position === undefined ? hint : `${hint} · ${queuePositionLabel(position)}`;
 }
 
 /**
  * 07.13.1.1.6 (D-01): the queued prompt ⌘/Ctrl+Shift+Enter steers from an empty composer: the first in queue order
  * that offers Steer (a bot's prompt or one with files is skipped). null when none can.
  */
-export function firstSteerable({
-  session,
-  prompts,
-  canPrompt,
-}: {
-  session: Pick<WorkSession, "status" | "steerable">;
+export function firstSteerable(input: {
+  session: Pick<WorkSession, "status" | "steerable" | "queueRevision">;
   prompts: readonly WorkPrompt[];
   canPrompt: boolean;
+  /** The session view prefilters its rows. For a whole snapshot, pass even an absent decision map. */
+  promptActions?: WorkSessionDetail["promptActions"];
 }): WorkPrompt | null {
+  const { session, prompts, canPrompt } = input;
   return (
-    queuedPrompts(prompts).find((prompt) => steerAvailability({ session, prompt, canPrompt }) === "steer") ??
-    null
+    queuedPrompts(prompts).find((prompt) => {
+      if (
+        "promptActions" in input &&
+        !queueRow(prompt, session.queueRevision, input.promptActions)?.rights.steer
+      )
+        return false;
+      return steerAvailability({ session, prompt, canPrompt }) === "steer";
+    }) ?? null
+  );
+}
+
+/** Both shortcut listeners yield to composition, repeats, nested dialogs and already-handled events. */
+export function isSteerKey(e: KeyboardEvent): boolean {
+  if (
+    e.key !== "Enter" ||
+    !e.shiftKey ||
+    !(e.metaKey || e.ctrlKey) ||
+    e.altKey ||
+    e.repeat ||
+    e.defaultPrevented ||
+    e.isComposing ||
+    e.keyCode === 229
+  )
+    return false;
+  const el = e.target as { closest?: (selector: string) => unknown } | null;
+  if (el?.closest?.('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]')) return false;
+  return (
+    typeof document === "undefined" || document.querySelector('dialog[open], [aria-modal="true"]') === null
   );
 }
 
@@ -120,7 +154,9 @@ export function composerShortcut({
   if (mode === "files") return "explain";
   if (mode !== "ready") return "none";
   if (text.trim()) return "steer-text";
-  return first ? "steer-first" : "none";
+  return first && !first.attachments.length && !first.hostFileRefs?.files.length && !first.authorAgent
+    ? "steer-first"
+    : "none";
 }
 
 /** The turn ended (or the prompt left the queue) between queueing and steering: it simply runs next, nothing to say. */

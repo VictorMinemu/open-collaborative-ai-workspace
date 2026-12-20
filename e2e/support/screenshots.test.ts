@@ -1,7 +1,27 @@
 import { describe, expect, it } from "vitest";
-import { screenshotSpecsFromArgv, specName, writesScreenshots } from "./screenshots";
+import {
+  includesDeviceReview,
+  isDeviceReview,
+  screenshotSpecsFromArgv,
+  specName,
+  writesScreenshots,
+} from "./screenshots";
 
 const cli = (...rest: string[]) => ["/usr/bin/node", "/repo/node_modules/.bin/playwright", "test", ...rest];
+
+describe("signed Work Zone reviews", () => {
+  it.each(["presence", "history", "continuity", "access"])(
+    "keeps the %s run private in both the runner and the worker",
+    (feature) => {
+      const path = `e2e/tests/work-zone-${feature}.spec.ts`;
+      const selected = screenshotSpecsFromArgv(cli("--project", "mobile", "e2e/tests/inbox.spec.ts", path));
+      expect(selected).toBe(`inbox,work-zone-${feature}`);
+      expect(includesDeviceReview(selected?.split(",") ?? [])).toBe(true);
+      expect(isDeviceReview(path)).toBe(true);
+      expect(isDeviceReview(path.replace(".spec.ts", "-other.spec.ts"))).toBe(false);
+    },
+  );
+});
 
 describe("specName", () => {
   it("reduces a path, a file or a filter to the spec's bare name", () => {
@@ -14,6 +34,10 @@ describe("specName", () => {
 });
 
 describe("screenshotSpecsFromArgv", () => {
+  it("does not swallow a protected spec after the stop-on-first-failure flag", () => {
+    expect(screenshotSpecsFromArgv(cli("-x", "e2e/tests/chmu-private.spec.ts"))).toBe("chmu-private");
+  });
+
   it("lists the specs named on the command line, skipping options and their values", () => {
     expect(
       screenshotSpecsFromArgv(

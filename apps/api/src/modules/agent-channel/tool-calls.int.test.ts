@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "../../testing";
 import { useTestWeb } from "../../testing-web";
 import { RETIRED_WEB_TOOL_SENTENCE } from "./tool-calls";
 
@@ -44,6 +50,7 @@ async function cell(path: string, body: unknown): Promise<{ status: number; body
 
 /** Sam writes in the DM with his personal bot; returns the delivered event id (its turn). */
 async function freshTurn(text = "look something up"): Promise<string> {
+  await finishFixtureTurns(stack, su, samDmId);
   const msg = await ok(sam.request("POST", `/api/v1/conversations/${samDmId}/messages`, { body: text }));
   const rows = (
     await su.query(

@@ -1,5 +1,6 @@
 "use client";
 
+import { removeChatSecrets } from "@ocw/contracts";
 import { MessageCircleQuestionMark, Send } from "lucide-react";
 import Link from "next/link";
 import {
@@ -15,6 +16,7 @@ import {
 import { toast } from "sonner";
 import { agentChatPath } from "@/components/agent/model";
 import { middleEllipsis } from "@/components/chat/attachments/files";
+import { ChatSecretWarning } from "@/components/chat/chat-secret-warning";
 import { Spinner } from "@/components/ui/spinner";
 import {
   type AskDestination,
@@ -26,6 +28,7 @@ import {
 import type { AskTarget } from "@/lib/file-actions";
 import { locatorKey } from "@/lib/file-refs";
 import type { FileSource } from "@/lib/file-source";
+import { checkChatIntent } from "@/lib/secret-preflight";
 import { cn } from "@/lib/utils";
 
 /**
@@ -104,6 +107,7 @@ export async function submitQuestion(
   },
   text: string,
 ): Promise<boolean> {
+  if (!checkChatIntent(text)) return false;
   deps.dispatch({ type: "send" });
   let sent: AskSent;
   try {
@@ -164,7 +168,7 @@ export function AskAboutFileView({
   }
   const sending = state.phase === "sending";
   const sentChat = showSent && state.phase === "sent" ? state.chat : null;
-  const canSend = state.text.trim().length > 0 && !sending;
+  const canSend = state.text.trim().length > 0 && !sending && checkChatIntent(state.text);
   const targetId = `${id}-target`;
   const label = `Ask ${agentName} about ${fileName}`;
 
@@ -201,6 +205,15 @@ export function AskAboutFileView({
           </Link>
         ) : null}
       </div>
+      {!checkChatIntent(state.text) ? (
+        <ChatSecretWarning
+          onEdit={() => document.getElementById(id)?.focus()}
+          onRemove={() => {
+            onTextChange?.(removeChatSecrets(state.text));
+            document.getElementById(id)?.focus();
+          }}
+        />
+      ) : null}
       <div
         className={cn(
           "rounded-xl border bg-background p-1.5 pl-3 shadow-xs transition-[border-color,box-shadow] dark:bg-input/20",
@@ -210,6 +223,7 @@ export function AskAboutFileView({
         <div className="flex items-end gap-1.5">
           <textarea
             ref={textareaRef}
+            id={id}
             data-testid="ask-input"
             rows={1}
             value={state.text}
@@ -227,8 +241,8 @@ export function AskAboutFileView({
             data-testid="ask-send"
             onClick={onSubmit}
             disabled={!canSend}
-            // Phones: a 44 px target around the same 32 px filled square, so the square never grows into the padding.
-            className="group inline-flex size-8 shrink-0 items-center justify-center rounded-lg outline-none max-md:-my-1.5 max-md:size-11"
+            // Below 1024 px, a 44 px target around the same 32 px filled square, so the square never grows into the padding.
+            className="group inline-flex size-8 shrink-0 items-center justify-center rounded-lg outline-none max-lg:-my-1.5 max-lg:size-11"
           >
             <span
               aria-hidden="true"

@@ -15,6 +15,7 @@ import {
   RunAutomationResponse,
   ScheduledList,
   ScheduledListQuery,
+  ScheduledToolChoices,
   SchedulePreviewRequest,
   SchedulePreviewResponse,
   UpdateAutomationRequest,
@@ -25,6 +26,7 @@ import { type App, authOf, type Core, tenant } from "../../core";
 import { HttpError } from "../../lib/errors";
 import type { PermissionService } from "../organization";
 import { type AutomationActor, canCreate } from "./access";
+import { registerRoutineRoutes } from "./routine-routes";
 import { cancelAutomation, listScheduled } from "./scheduled";
 import type { AutomationService } from "./service";
 
@@ -46,6 +48,7 @@ export function registerAutomationRoutes(
 ) {
   const user = { config: { authz: "user" as const }, preHandler: [core.identity.requireUser] };
   const scheduled = { core, perms, service };
+  registerRoutineRoutes(app, scheduled);
 
   app.get(
     "/automations",
@@ -53,6 +56,17 @@ export function registerAutomationRoutes(
     async (req, reply) => {
       reply.header("cache-control", "no-store");
       return core.db.withTenant(tenant(req), (tx) => service.list(tx, actorOf(req), req.query));
+    },
+  );
+
+  app.get(
+    "/automations/tool-choices",
+    { ...user, schema: { tags, querystring: AgentParams, response: { 200: ScheduledToolChoices } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return core.db.withTenant(tenant(req), (tx) =>
+        service.toolChoices(tx, actorOf(req), req.query.agentId),
+      );
     },
   );
 

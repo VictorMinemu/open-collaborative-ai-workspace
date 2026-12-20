@@ -1,9 +1,54 @@
 "use client";
 
-import { BotTaskStopResponse } from "@ocw/contracts";
+import {
+  AgentChannelSubagentStopResponse,
+  BACKGROUND_SENTENCES,
+  BackgroundTaskView,
+  BotTaskStopResponse,
+  HelperStopRequest,
+  Id,
+} from "@ocw/contracts";
 import { type UseMutationOptions, useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api, errorMessage } from "./api";
+import { useBackgroundRead } from "./background-keys";
+import { useBackgroundLive } from "./background-live";
+
+type HelperStop = { helperId: string; requestId: string };
+export function helperStopId(helperId: string, previous?: HelperStop): HelperStop {
+  return previous?.helperId === helperId ? previous : { helperId, requestId: crypto.randomUUID() };
+}
+export async function stopTaskHelper(taskId: string, input: HelperStop) {
+  const helper = Id.parse(input.helperId);
+  const response = AgentChannelSubagentStopResponse.parse(
+    await api.post(`/api/v1/bot-tasks/${Id.parse(taskId)}/helpers/${helper}/stop`, {
+      body: HelperStopRequest.parse({ requestId: input.requestId }),
+      schema: AgentChannelSubagentStopResponse,
+    }),
+  );
+  if (!response.ok) throw new Error(BACKGROUND_SENTENCES[response.code]);
+  if (response.helperId !== helper || response.status !== "stopped")
+    throw new Error(BACKGROUND_SENTENCES.conflict);
+  return response;
+}
+
+export function useTaskBackground(agentId: string, taskId: string, version: number) {
+  const read = useBackgroundRead(
+    agentId,
+    "tasks",
+    `${taskId}/${version}`,
+    `/api/v1/bot-tasks/${encodeURIComponent(taskId)}/background`,
+    BackgroundTaskView,
+  );
+  const live = useBackgroundLive(read);
+  if (
+    live.state.kind === "ready" &&
+    (live.state.data.taskId !== taskId ||
+      (live.state.data.mission && live.state.data.mission.agentId !== agentId))
+  )
+    return { ...live, state: { kind: "unavailable" as const } };
+  return live;
+}
 
 /**
  * Stop for a bot's long task (07.17.1.1.2-10; D-05, PD-12). The API decides who may stop it (the person it runs for, a

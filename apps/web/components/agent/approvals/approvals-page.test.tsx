@@ -14,14 +14,18 @@ import {
 } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Check } from "lucide-react";
+import type * as ReactModule from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type * as ButtonModule from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import type * as ApiModule from "@/lib/api";
 import { ApiRequestError, api } from "@/lib/api";
 import { approvalKeys, useDecideApproval } from "@/lib/approval-queries";
 import { inboxKeys } from "@/lib/inbox-queries";
 import { proposalKeys } from "@/lib/proposal-queries";
-import { wzKeys } from "@/lib/workzone-queries";
+import { queryKeys } from "@/lib/queries";
+import { deviceListKey } from "@/lib/workzone-queries";
 import { ApprovalItem, kindMeta } from "./approval-item";
 import {
   type CopyContext,
@@ -57,7 +61,7 @@ const h = vi.hoisted(() => ({
 
 // Transparent recorders (07.26-32): a setter still sets and a button still renders exactly as before.
 vi.mock("react", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("react")>();
+  const actual = await importOriginal<typeof ReactModule>();
   const useState = ((init: unknown) => {
     const [value, set] = actual.useState(init);
     return [
@@ -71,7 +75,7 @@ vi.mock("react", async (importOriginal) => {
   return { ...actual, default: { ...actual, useState }, useState };
 });
 vi.mock("@/components/ui/button", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/components/ui/button")>();
+  const actual = await importOriginal<typeof ButtonModule>();
   const { createElement } = await import("react");
   return {
     ...actual,
@@ -103,7 +107,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 vi.mock("@/lib/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api")>();
+  const actual = await importOriginal<typeof ApiModule>();
   return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
 });
 
@@ -206,7 +210,8 @@ describe("ApprovalsPage (UI-SPEC § 3.5)", () => {
     expect(out).toContain('data-testid="approvals-empty"');
     expect(out).toContain("Nothing waits for you");
     expect(out).toContain("When an agent needs your approval or asks you something, it shows up here.");
-    expect(out).not.toContain("<button");
+    expect(out.match(/role="tab"/g)).toHaveLength(3);
+    expect(out.slice(out.indexOf('data-testid="approvals-empty"'))).not.toContain("<button");
     expect(out).not.toContain("approvals-list");
   });
 
@@ -402,7 +407,12 @@ describe("ApprovalItemDecision: each kind decides in place like its card (07.24-
       ({ id: id(701), name: "MacBook Pro", status, revokedAt: null, runtimes: [] }) as unknown as Device;
     const offline = render({ data: list([stale.entry]) }, (qc) => {
       stale.seed(qc);
-      qc.setQueryData(wzKeys.devices, { devices: [live("offline")] });
+      qc.setQueryData(queryKeys.me, {
+        organization: { id: "org" },
+        user: { id: "viewer" },
+        sessionId: "login",
+      });
+      qc.setQueryData(deviceListKey("org", "viewer", "login"), { devices: [live("offline")] });
     });
     expect(offline).toContain("MacBook Pro is offline.");
     expect(offline).toContain("MacBook Pro · Offline");
@@ -412,7 +422,12 @@ describe("ApprovalItemDecision: each kind decides in place like its card (07.24-
     const back = workZone(4, "device_offline");
     const online = render({ data: list([back.entry]) }, (qc) => {
       back.seed(qc);
-      qc.setQueryData(wzKeys.devices, { devices: [live("online")] });
+      qc.setQueryData(queryKeys.me, {
+        organization: { id: "org" },
+        user: { id: "viewer" },
+        sessionId: "login",
+      });
+      qc.setQueryData(deviceListKey("org", "viewer", "login"), { devices: [live("online")] });
     });
     expect(online).toContain("MacBook Pro · Online");
     // Without a live list (not loaded) the chip keeps the server's word.
@@ -764,9 +779,7 @@ describe("Confirmations show the card's copy and the exact values (07.24-27, U-2
     );
   });
 
-  it("useDecideApproval refreshes the viewer's inbox after every decision, failed ones included", async () => {
-    const qc = new QueryClient();
-    const spy = vi.spyOn(qc, "invalidateQueries");
+  function decisionHook(qc: QueryClient) {
     const hook: { decide: ReturnType<typeof useDecideApproval> | null } = { decide: null };
     function Probe() {
       hook.decide = useDecideApproval();
@@ -779,6 +792,49 @@ describe("Confirmations show the card's copy and the exact values (07.24-27, U-2
     );
     const decide = hook.decide;
     if (!decide) throw new Error("no hook");
+    return decide;
+  }
+
+  it("shows the server's denial before the detail refresh, only on the exact reviewed action", async () => {
+    const qc = new QueryClient();
+    const decide = decisionHook(qc);
+    const request = { id: id(2), outcome: "denied" as const, actionHash: HASH };
+    const pending = approval(2, { kind: "tool.call", mode: "grant" });
+    const denied: ApprovalSummary = {
+      ...pending,
+      status: "denied",
+      decidedBy: { id: id(901), displayName: "Marta" },
+      decidedAt: at(0),
+      viewerCan: [],
+      decisionNote: "Wrong customer",
+    };
+    const key = approvalKeys.detail(pending.id);
+    const send = async () => {
+      vi.mocked(api.post).mockResolvedValueOnce(denied);
+      await decide.mutateAsync(request);
+    };
+    await send();
+    expect(qc.getQueryData(key)).toBeUndefined();
+    const changed = { ...pending, actionHash: "b".repeat(64), view: toolView };
+    qc.setQueryData(key, changed);
+    await send();
+    expect(qc.getQueryData(key)).toEqual(changed);
+    const confirmed = { ...pending, view: toolView };
+    qc.setQueryData(key, confirmed);
+    await send();
+    expect(qc.getQueryData(key)).toEqual({ ...denied, view: toolView });
+    expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+    // A delayed response must not overwrite a subsequent transition.
+    const applied = { ...confirmed, status: "applied", viewerCan: [] };
+    qc.setQueryData(key, applied);
+    await send();
+    expect(qc.getQueryData(key)).toEqual(applied);
+  });
+
+  it("useDecideApproval refreshes the viewer's inbox after every decision, failed ones included", async () => {
+    const qc = new QueryClient();
+    const spy = vi.spyOn(qc, "invalidateQueries");
+    const decide = decisionHook(qc);
     vi.mocked(api.post).mockResolvedValueOnce(approval(1, { status: "applied" }));
     await decide.mutateAsync({ id: id(1), outcome: "approved", actionHash: HASH });
     expect(spy).toHaveBeenCalledWith({ queryKey: inboxKeys.all });
@@ -918,7 +974,10 @@ describe("07.26 kinds: Profile opens the card, Connector reviews in place (D-61,
     expect(row).toContain("Add mcp.holded.com?");
     expect(row.match(/data-testid="approval-item-review"/g)).toHaveLength(1);
     const review = tagOf(row, "approval-item-review");
-    expect(review).toContain("max-lg:h-11");
+    expect(review).toContain("max-lg:min-h-11");
+    expect(review).toContain("max-lg:min-w-11");
+    expect(review).toContain("whitespace-normal");
+    expect(review).toContain("h-auto");
     expect(row).toMatch(/data-testid="approval-item-review"[^>]*>[\s\S]*?Review[\s\S]*?lucide-arrow-right/);
     for (const absent of ["approval-item-approve", "approval-item-deny", "approval-item-open"]) {
       expect(row).not.toContain(absent);

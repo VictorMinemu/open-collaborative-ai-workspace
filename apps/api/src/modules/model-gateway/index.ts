@@ -42,6 +42,13 @@ import {
   PlanTokenUnavailableError,
 } from "./errors";
 import { loadAiChatPolicy } from "./policy";
+import { eligibleInference } from "./private-eligibility";
+
+export type { PrivateInference } from "./private-eligibility";
+export function resolvePrivateInference(core: Core, tx: Tx, requester: string, now: Date, pin?: string) {
+  return eligibleInference(core, tx, requester, createModelGateway, now, pin);
+}
+
 import { mockLanguageModel, type OrgProviderKind, orgLanguageModel, orgModelCaps } from "./registry";
 import { registerModelRoutes } from "./routes";
 import {
@@ -141,9 +148,13 @@ export interface ResolvedModel {
 }
 
 export interface ModelGateway {
+  /** Only public-scope reservations may use this branch. It has no member credential path. */
+  resolveExternal(tx: Tx, ref: ModelRef): Promise<ResolvedModel>;
   /** Throws `ModelUnavailableError` when the requester cannot use `ref` right now. */
   resolve(tx: Tx, ref: ModelRef, requesterUserId: string): Promise<ResolvedModel>;
   listModels(tx: Tx, requesterUserId: string): Promise<AiModelList>;
+  /** Only configured organization models. This enumeration never refreshes a subscription or fetches a catalog. */
+  reviewCatalog(tx: Tx): Promise<{ models: ModelRef[]; versions: string[]; policy: AiChatPolicy }>;
   classify(err: unknown): ClassifiedModelError;
   /** Applies the credential transition a classified failure implies (needs_reconnect, not_eligible). */
   reportFailure(tx: Tx, ref: ModelRef, requesterUserId: string, e: ClassifiedModelError): Promise<void>;
@@ -398,6 +409,11 @@ export function createModelGateway(core: Core, opts: { fetch?: typeof fetch } = 
   }
 
   const gateway: ModelGateway = {
+    async resolveExternal(tx, ref) {
+      if (ref.backend === "mock" && ref.provider === "mock") return resolveMock(ref);
+      if (ref.backend === "org_key" && ref.provider === "openai-compatible") return resolveOrgKey(tx, ref);
+      throw new ModelUnavailableError("not_allowed");
+    },
     classify,
 
     async resolveTranscription(tx, choice) {
@@ -449,6 +465,25 @@ export function createModelGateway(core: Core, opts: { fetch?: typeof fetch } = 
         case "mock":
           return resolveMock(ref);
       }
+    },
+
+    async reviewCatalog(tx) {
+      const policy = await loadAiChatPolicy(tx);
+      const models = (await organizationModels(tx, policy)).filter((m) => m.available).map((m) => m.ref);
+      const versions = (
+        await tx
+          .select({
+            id: modelProviders.id,
+            provider: modelProviders.provider,
+            changed: modelProviders.updatedAt,
+          })
+          .from(modelProviders)
+          .orderBy(asc(modelProviders.id))
+      )
+        .filter((row) => models.some((m) => m.provider === row.provider))
+        .map((row) => [row.id, row.changed].join("/"));
+      if (core.env.OCW_MODEL_PROVIDER === "mock") models.push(MOCK_REF);
+      return { models, versions, policy };
     },
 
     async listModels(tx, requesterUserId) {
@@ -600,3 +635,19 @@ export function createModelGatewayModule(core: Core, gateway: ModelGateway): Api
     },
   };
 }
+
+export { generateExternal } from "./external-generation";
+export {
+  boundExternalQuote,
+  costOf,
+  ExternalQuote,
+  type ExternalUsage,
+  quoteExternalGeneration,
+} from "./external-pricing";
+export {
+  isIssuedBound,
+  type PulseBound,
+  type PulseUnits,
+  pulseReceipt,
+  resolvePulseBound,
+} from "./pulse-bound";

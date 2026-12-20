@@ -41,7 +41,7 @@ import {
   mayConfigureBotAccount,
 } from "../connectors";
 import { effectiveVaultItems } from "../keychain";
-import { isMemberProposableUrl } from "../mcp";
+import { isMemberProposableUrl, usableMcpServerSql } from "../mcp";
 import type { PermissionService } from "../organization";
 import { type CellPrincipal, cellOf } from "./auth";
 import { type AgentTurnRow, auditUnknownTurn, claimToolCall, finishToolCall, liveTurn } from "./claim";
@@ -422,7 +422,13 @@ async function catalogHits(
   const servers = await tx
     .select()
     .from(mcpServers)
-    .where(and(inArray(mcpServers.authMode, [...CONNECTOR_PROXY_MODES]), eq(mcpServers.orgEnabled, true)))
+    .where(
+      and(
+        usableMcpServerSql(p.asker),
+        inArray(mcpServers.authMode, [...CONNECTOR_PROXY_MODES]),
+        eq(mcpServers.orgEnabled, true),
+      ),
+    )
     .orderBy(asc(mcpServers.name), asc(mcpServers.id));
   const hits: CatalogHit[] = [];
   for (const server of servers) {
@@ -661,7 +667,7 @@ export function registerConnectorFindRoutes(
         ctx,
         async (tx): Promise<AgentChannelConnectorFindResponse | { turn: AgentTurnRow; callId: string }> => {
           const turn = await liveTurn(tx, core, body);
-          if (!turn) return notInTurn(tx);
+          if (!turn || turn.privateKind) return notInTurn(tx);
           const base = { cell, turn, metadata };
           if (!turn.tools.includes(TOOL)) return refuse(tx, { ...base, code: "not_offered" });
 
@@ -742,6 +748,7 @@ export function registerConnectorFindRoutes(
 
       // At most one card, after the commit (each posts in its own transaction and never throws).
       let card: ConnectorFindModelResult["card"];
+      if (turn.privateKind) return refusal("not_in_turn");
       if (outcome.setup) {
         const posted = await postConnectorSetupCard(core, {
           organizationId: cell.organizationId,

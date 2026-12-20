@@ -24,7 +24,7 @@ import { badRequest, forbidden, HttpError } from "../../lib/errors";
 import {
   type AgentBoardActor,
   type ConversationRow,
-  createBoardCard,
+  createAgentBoardCard,
   readAgentBoard,
   updateBoardCard,
 } from "../chat";
@@ -278,7 +278,7 @@ async function gateTurn(
 /** Registers `POST /board/read`, `POST /board/cards` and `PATCH /board/cards/:messageId` on the cell scope. */
 export function registerBoardAgentRoutes(app: App, ctx: { core: Core; perms: PermissionService }): void {
   const { core, perms } = ctx;
-  const deps = { audit: core.audit, realtime: core.realtime };
+  const deps = { audit: core.audit, realtime: core.realtime, jobs: core.jobs };
   const namesText = new WeakMap<object, boolean>();
 
   /** Gate (committed), then act as the turn's agent for the turn's human; a refusal from chat is audited too. */
@@ -363,7 +363,7 @@ export function registerBoardAgentRoutes(app: App, ctx: { core: Core; perms: Per
         cellOf(req),
         { route: "create", eventId: body.eventId, agentId: body.agentId },
         async (tx, _turn, conv, actor) => {
-          const out = await createBoardCard(tx, deps, {
+          return createAgentBoardCard(tx, core, perms, {
             conv,
             author: actor,
             input: {
@@ -374,21 +374,7 @@ export function registerBoardAgentRoutes(app: App, ctx: { core: Core; perms: Per
               // At-least-once delivery: the agent's key, in its own namespace (a reply or an Agent Card never collides).
               clientMessageId: `board:${body.idempotencyKey}`,
             },
-            clientKind: "agent",
-            perms,
           });
-          if (out.created) {
-            // Observers (notifications of mentioned people) as for any agent post; an agent never wakes other agents.
-            await core.chatEvents.messagePosted(tx, {
-              conv: { id: conv.id, kind: "channel", organizationId: conv.organizationId },
-              message: out.result.message,
-              author: { kind: "agent", id: actor.id },
-              mentions: out.result.row.mentions,
-              mentionAll: null,
-              threadRootId: null,
-            });
-          }
-          return out;
         },
       );
       reply.code(created ? 201 : 200);

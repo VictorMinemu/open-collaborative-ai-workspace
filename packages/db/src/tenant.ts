@@ -80,12 +80,33 @@ export interface TenantDb {
    * transaction-scoped set_config (RLS reads it), runs `fn`, commits, then runs after-commit callbacks
    * (e.g. Redis publish) — never publish inside the transaction.
    */
-  withTenant<T>(ctx: TenantCtx, fn: (tx: Tx, afterCommit: AfterCommit) => Promise<T>): Promise<T>;
+  withTenant<T>(
+    ctx: TenantCtx,
+    fn: (tx: Tx, afterCommit: AfterCommit) => Promise<T>,
+    options?: { isolationLevel: "repeatable read" },
+  ): Promise<T>;
   /** Pre-tenant lookups via narrow SECURITY DEFINER functions (bearer tokens, pairing codes). */
   lookups: {
-    deviceByTokenHash(
-      tokenHash: string,
-    ): Promise<{ deviceId: string; organizationId: string; ownerUserId: string } | null>;
+    /** Deployment startup only. The database advances the shared marker on policy changes. */
+    observeMiniAppPolicy(fingerprint: string, enabled: boolean): Promise<number>;
+    miniAppPolicyCurrent(generation: number, fingerprint: string): Promise<boolean>;
+    /** A lookup alone confers no access. An anonymous call rechecks the exact link inside withTenant. */
+    miniAppByDigest(
+      digest: string,
+    ): Promise<{ organizationId: string; appId: string; linkId: string } | null>;
+    /** Bootstrap and routing only. These never grant access or return member content. */
+    mcpCurrent(generation: number, fingerprint: string): Promise<boolean>;
+    fenceMcpInstallation(
+      enabled: boolean,
+      operatorGeneration: number,
+      fingerprint: string,
+    ): Promise<number | null>;
+    mcpLink(
+      issuer: string,
+      resource: string,
+      subjectKey: string,
+      clientId: string,
+    ): Promise<{ organizationId: string; userId: string; linkId: string } | null>;
     agentCredentialByTokenHash(
       tokenHash: string,
     ): Promise<{ credentialId: string; organizationId: string; agentId: string | null } | null>;
@@ -118,12 +139,17 @@ export function createTenantDb(
   });
   const db = drizzle({ client: pool });
 
-  async function withTenant<T>(ctx: TenantCtx, fn: (tx: Tx, afterCommit: AfterCommit) => Promise<T>) {
+  async function withTenant<T>(
+    ctx: TenantCtx,
+    fn: (tx: Tx, afterCommit: AfterCommit) => Promise<T>,
+    options?: { isolationLevel: "repeatable read" },
+  ) {
     if (!ctx.organizationId) throw new Error("withTenant requires an organizationId");
     const after: Array<() => Promise<void> | void> = [];
     const result = await db.transaction(async (tx) => {
       await tx.execute(
-        sql`select set_config('app.organization_id', ${ctx.organizationId}, true), set_config('app.user_id', ${ctx.userId ?? ""}, true)`,
+        sql`select set_config('app.organization_id', ${ctx.organizationId}, true), set_config('app.user_id', ${ctx.userId ?? ""}, true),
+          set_config('app.session_id', ${ctx.sessionId ?? ""}, true)`,
       );
       const afterCommit: AfterCommit = (cb) => {
         after.push(cb);
@@ -137,7 +163,7 @@ export function createTenantDb(
         root: {},
       });
       return fn(tx, afterCommit);
-    });
+    }, options);
     for (const cb of after) {
       try {
         await cb();
@@ -158,11 +184,48 @@ export function createTenantDb(
     withTenant,
     pool,
     lookups: {
-      deviceByTokenHash: (h) =>
+      async observeMiniAppPolicy(fingerprint, enabled) {
+        const result = await pool.query<{ generation: number }>(
+          "select app.observe_mini_app_policy($1,$2) as generation",
+          [fingerprint, enabled],
+        );
+        const generation = result.rows[0]?.generation;
+        if (!generation || !Number.isSafeInteger(generation)) throw new Error("Mini app policy unavailable");
+        return generation;
+      },
+      async miniAppPolicyCurrent(generation, fingerprint) {
+        const result = await pool.query<{ valid: boolean }>(
+          "select app.mini_app_policy_current($1,$2) as valid",
+          [generation, fingerprint],
+        );
+        return result.rows[0]?.valid === true;
+      },
+      miniAppByDigest: (digest) =>
         one(
-          'select device_id as "deviceId", organization_id as "organizationId", owner_user_id as "ownerUserId" from app.lookup_device_token($1)',
-          h,
+          'select organization_id as "organizationId",app_id as "appId",link_id as "linkId" from app.lookup_mini_app_public($1)',
+          digest,
         ),
+      async mcpCurrent(generation, fingerprint) {
+        const result = await pool.query<{ ok: boolean | null }>(
+          "select app.mcp_current_installation($1,$2) as ok",
+          [generation, fingerprint],
+        );
+        return result.rows[0]?.ok === true;
+      },
+      async fenceMcpInstallation(enabled, operatorGeneration, fingerprint) {
+        const result = await pool.query<{ generation: number | null }>(
+          "select app.mcp_start_installation($1,$2,$3) as generation",
+          [enabled, operatorGeneration, fingerprint],
+        );
+        return result.rows[0]?.generation ?? null;
+      },
+      async mcpLink(issuer, resource, subjectKey, clientId) {
+        const result = await pool.query<{ organizationId: string; userId: string; linkId: string }>(
+          'select organization_id as "organizationId",user_id as "userId",link_id as "linkId" from app.mcp_link_route($1,$2,$3,$4)',
+          [issuer, resource, subjectKey, clientId],
+        );
+        return result.rows.length === 1 ? result.rows[0]! : null;
+      },
       agentCredentialByTokenHash: (h) =>
         one(
           'select credential_id as "credentialId", organization_id as "organizationId", agent_id as "agentId" from app.lookup_agent_credential($1)',

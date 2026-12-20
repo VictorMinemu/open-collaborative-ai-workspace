@@ -4,6 +4,8 @@ import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { toast } from "sonner";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as CodeViewModule from "@/components/files/code-view";
+import type * as HtmlPreviewModule from "@/components/files/html-preview";
 import { REMINT_AFTER_MS } from "@/components/files/html-preview";
 import type { FileItem } from "@/lib/file-actions";
 import type { FileLocator } from "@/lib/file-refs";
@@ -77,7 +79,7 @@ vi.mock("next/dynamic", async () => {
 vi.mock("@/components/files/html-preview", async (importOriginal) => {
   const { createElement } = await import("react");
   return {
-    ...(await importOriginal<typeof import("@/components/files/html-preview")>()),
+    ...(await importOriginal<typeof HtmlPreviewModule>()),
     HtmlPreview: (p: Props) => {
       h.html.push(p);
       return createElement("div", { "data-testid": "html-preview-stub" });
@@ -106,7 +108,7 @@ vi.mock("@/components/editor/text-file-editor", async () => {
 vi.mock("@/components/files/code-view", async (importOriginal) => {
   const { createElement } = await import("react");
   return {
-    ...(await importOriginal<typeof import("@/components/files/code-view")>()),
+    ...(await importOriginal<typeof CodeViewModule>()),
     CodeView: (p: Props) => {
       h.code.push(p);
       return createElement("pre", { "data-testid": "code-view", "data-kind": p.kind }, String(p.text));
@@ -261,6 +263,28 @@ describe("FileViewer: the type (D-12, UI-SPEC § 3.2, R7)", () => {
     expect(viewerBodyKind(svg)).toBe("code");
     expect(h.code.at(-1)).toMatchObject({ kind: "code", name: "logo.svg", text: "<svg/>" });
     expect(svgHtml).not.toContain("<img");
+  });
+
+  it("opens CSV and JSON as structured text, keeps source edits and never reads a workbook as text", () => {
+    for (const [name, text, id] of [
+      ["data.csv", "Name,Cost\nPen,4", "table-body"],
+      ["data.json", '{"nested":[true]}', "json-tree"],
+    ] as const) {
+      const file = item(name, { editable: true, readOnly: false });
+      const { html } = render(source(file), {
+        text: { text, version: "a1" },
+        adapters: { edit: adapter(name) },
+      });
+      expect(html).toContain('data-testid="' + id + '"');
+      expect(html).toContain('data-testid="file-mode-edit"');
+      if (name.endsWith(".csv")) expect(html).toContain('data-testid="file-mode-source"');
+    }
+    const workbook = source(item("data.xlsx"));
+    const { html } = render(workbook);
+    expect(html).toContain('data-testid="table-loading"');
+    expect(html).not.toContain('data-testid="file-mode-source"');
+    expect(workbook.readText).not.toHaveBeenCalled();
+    expect(viewerBodyKind(item("big.csv", { size: FILE_LIMITS.textEditMaxBytes + 1 }))).toBe("table");
   });
 
   it("a text file over 1 MiB shows the too-large body", () => {
@@ -719,5 +743,28 @@ describe("FileViewerDialog (D-24, UI-SPEC § 3.3.5, § 4.4)", () => {
     });
     expect(html).toContain('data-testid="menu-slot"');
     expect(html).toContain('data-testid="ask-slot"');
+  });
+});
+
+describe("per-file version history", () => {
+  it("appears on text in a mutable root, including read-only memory, and never on immutable uploads or binary files", () => {
+    for (const root of ["sandbox", "memory", "saved"] as const) {
+      expect(
+        render(
+          source(
+            item("note.md", {
+              locator: locator(root, root === "saved" ? ATTACHMENT : "note.md"),
+              readOnly: true,
+            }),
+          ),
+        ).html,
+      ).toContain('data-testid="file-mode-history"');
+    }
+    expect(
+      render(source(item("note.md", { locator: locator("attachment", ATTACHMENT) }))).html,
+    ).not.toContain("file-mode-history");
+    expect(render(source(item("note.png", { locator: locator("saved", ATTACHMENT) }))).html).not.toContain(
+      "file-mode-history",
+    );
   });
 });

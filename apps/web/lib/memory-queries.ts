@@ -3,10 +3,13 @@
 import {
   type EnsureMemoryScopeRequest,
   EventTypes,
+  type GrowthOrganize,
+  GrowthOrganizeResult,
   MemoryChangedEvent,
   MemoryFile,
   MemoryFileList,
   type MemoryFileMeta,
+  MemoryIndexPage,
   MemoryRevision,
   MemoryRevisionList,
   MemoryScope,
@@ -18,6 +21,7 @@ import {
 import {
   keepPreviousData,
   type QueryClient,
+  useInfiniteQuery,
   useMutation,
   useQueries,
   useQuery,
@@ -25,6 +29,7 @@ import {
 } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { api, isApiError } from "./api";
+import { fileKeys } from "./file-query-keys";
 import { useMe } from "./queries";
 import { useTopic } from "./realtime";
 
@@ -36,6 +41,8 @@ import { useTopic } from "./realtime";
 export const memoryKeys = {
   all: ["memory"] as const,
   scopes: ["memory", "scopes"] as const,
+  index: (org: string, user: string, scopeId: string, folder: string) =>
+    ["memory", "index", scopeId, org, user, folder] as const,
   files: (scopeId: string) => ["memory", "files", scopeId] as const,
   file: (scopeId: string, path: string) => ["memory", "file", scopeId, path] as const,
   search: (q: string, scopeId: string | null) => ["memory", "search", q, scopeId ?? "all"] as const,
@@ -89,6 +96,27 @@ export function useMemoryFilesByScope(scopeIds: readonly string[]) {
   }, [lists, scopeIds]);
   const refetch = () => qc.invalidateQueries({ queryKey: ["memory", "files"] });
   return { files, isError, refetch };
+}
+
+export function useMemoryIndex(scopeId: string, folder: string) {
+  const me = useMe({ enabled: false }).data;
+  return useInfiniteQuery({
+    queryKey: memoryKeys.index(me?.organization.id ?? "", me?.user.id ?? "", scopeId, folder),
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam, signal }) => {
+      const params = new URLSearchParams({ folder });
+      if (pageParam) params.set("cursor", pageParam);
+      return api.get(`/api/v1/memory/scopes/${encodeURIComponent(scopeId)}/index?${params}`, {
+        schema: MemoryIndexPage,
+        signal,
+      });
+    },
+    enabled: !!me && !!scopeId,
+    retry: noRetryOn4xx,
+    staleTime: 0,
+    refetchOnMount: "always",
+    getNextPageParam: (last) => last.cursor,
+  });
 }
 
 /** One file by its path in a scope (`GET /memory/scopes/:id/file?path=`). */
@@ -173,9 +201,27 @@ function afterWrite(
   if (file.content !== undefined && file.viewerCan) {
     qc.setQueryData(memoryKeys.file(file.scopeId, file.path), file as MemoryFile);
   }
+  void qc.invalidateQueries({ queryKey: ["memory", "index", file.scopeId] });
+  void qc.invalidateQueries({ queryKey: fileKeys.all });
   void qc.invalidateQueries({ queryKey: memoryKeys.files(file.scopeId) });
   void qc.invalidateQueries({ queryKey: memoryKeys.revisions(file.id) });
   void qc.invalidateQueries({ queryKey: ["memory", "search"] });
+}
+
+export function useOrganizeMemory(fileId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: GrowthOrganize) =>
+      api.post(`/api/v1/memory/files/${encodeURIComponent(fileId)}/organize`, {
+        body,
+        schema: GrowthOrganizeResult,
+      }),
+    onSuccess: (result) => {
+      if (result.kind === "saved") afterWrite(qc, result.file);
+    },
+    gcTime: 0,
+    retry: false,
+  });
 }
 
 export function useCreateMemoryFile() {
@@ -243,6 +289,11 @@ export function useRestoreMemoryRevision() {
         schema: MemoryFile,
       }),
     onSuccess: (file) => afterWrite(qc, file),
+    onError: (error, { fileId }) => {
+      if (!isApiError(error, 409)) return;
+      void qc.invalidateQueries({ queryKey: memoryKeys.revisions(fileId) });
+      void qc.invalidateQueries({ queryKey: ["memory", "file"] });
+    },
   });
 }
 
@@ -260,10 +311,33 @@ export function useMemoryLiveUpdates() {
   const userId = me.data?.user.id ?? null;
   const orgId = me.data?.organization.id ?? null;
   const onFrame = (frame: { op: string; type?: string; data?: unknown }) => {
-    if (frame.op !== "ev" || frame.type !== EventTypes.memoryChanged) return;
+    if (frame.op !== "ev") return;
+    if (
+      frame.type === EventTypes.memberUpdated ||
+      frame.type === EventTypes.unitsUpdated ||
+      frame.type === EventTypes.permissionRulesUpdated
+    ) {
+      void qc.resetQueries({ queryKey: memoryKeys.all });
+      void qc.resetQueries({ queryKey: ["members"] });
+      void qc.resetQueries({ queryKey: ["memory-growth"] });
+      return;
+    }
+    if (
+      frame.type === EventTypes.conversationMemberRemoved ||
+      frame.type === EventTypes.approvalUpdated ||
+      frame.type === EventTypes.approvalRequestUpdated ||
+      frame.type === EventTypes.skillUpdated ||
+      frame.type === EventTypes.skillReviewUpdated ||
+      frame.type === EventTypes.messageDeleted ||
+      frame.type === EventTypes.memoryChanged
+    ) {
+      void qc.invalidateQueries({ queryKey: ["memory-growth"] });
+    }
+    if (frame.type !== EventTypes.memoryChanged) return;
     const parsed = MemoryChangedEvent.safeParse(frame.data);
     if (!parsed.success) return;
     const { scopeId, fileId } = parsed.data;
+    void qc.invalidateQueries({ queryKey: ["memory", "index", scopeId] });
     void qc.invalidateQueries({ queryKey: memoryKeys.files(scopeId) });
     void qc.invalidateQueries({ queryKey: ["memory", "file", scopeId] });
     void qc.invalidateQueries({ queryKey: memoryKeys.revisions(fileId) });

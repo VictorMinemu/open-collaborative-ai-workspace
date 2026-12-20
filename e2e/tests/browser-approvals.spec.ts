@@ -4,7 +4,6 @@ import {
   expect,
   type Locator,
   type Page,
-  test,
 } from "@playwright/test";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
@@ -13,6 +12,7 @@ import { freshTeamBot } from "../support/bot-tools";
 import { cellToken } from "../support/cell-token";
 import { ALEX, freshChannel, postAs } from "../support/chat";
 import { type CardActionPayload, FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
+import { test } from "../support/keys-test";
 import {
   captureReview,
   expectNoSidewaysScroll,
@@ -56,7 +56,7 @@ const open: BrowserContext[] = [];
 const widthOf = (project: string) => (project === "mobile" ? "390" : "1440");
 const toast = (page: Page, text: string) => page.locator("[data-sonner-toast]").filter({ hasText: text });
 
-test.beforeAll(async () => {
+test.beforeAll(async ({ privateOutput: _privateOutput }) => {
   admin = await apiAs(ADMIN);
   samId = await ensureMember(admin, SAM, "developer");
   await ensureMember(admin, ALEX, "developer");
@@ -78,7 +78,7 @@ test.beforeEach(async () => {
   await clearPendingApprovals(samApi, "tool.call");
 });
 
-test.afterAll(async () => {
+test.afterAll(async ({ privateOutput: _privateOutput }) => {
   for (const c of open.splice(0)) await c.close();
   await cell?.stop();
   await samApi?.dispose();

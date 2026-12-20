@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   type AgentChannelToolCallDecision,
   type AgentChannelToolCallRequest,
@@ -2962,4 +2962,99 @@ describe("ocw_memory_read of an outside-content file taints the turn (07.26 D-17
       expect(g.activeTurn(SESSION)?.tainted, JSON.stringify(flag)).toBe(false);
     }
   });
+});
+
+it("reports both sides of non-confined calls without arguments, results or errors", async () => {
+  const fake = fakeClient();
+  const reports: unknown[] = [];
+  fake.client.reportActivity = async (_id, report) => {
+    reports.push(report);
+  };
+  const guard = guardWith(fake);
+  const q = call("web_search", { query: "never-expose" });
+  await guard.beforeToolCall(q, ctx());
+  await guard.afterToolCall({ ...q, result: { text: "private-result" }, durationMs: 300 }, ctx());
+  await guard.beforeToolCall(call("ocw_memory_save", { value: "private-memory" }), ctx());
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  expect(reports).toMatchObject([
+    { phase: "start", tool: "web_search" },
+    { phase: "end", tool: "web_search", outcome: "ok", durationMs: 300 },
+    { phase: "start", tool: "ocw_memory_save" },
+    { phase: "end", outcome: "blocked" },
+  ]);
+  expect(JSON.stringify(reports)).not.toMatch(/never-expose|private-result|private-memory/);
+});
+
+it("matches identical hook ids per session, including an id supplied only by the hook context", async () => {
+  const fake = fakeClient();
+  const reports: unknown[] = [];
+  fake.client.reportActivity = async (eventId, report) => {
+    reports.push({ eventId, ...report });
+  };
+  const g = guardWith(fake);
+  const other = SESSION + "-2";
+  g.beginTurn(other, { eventId: "evt-2", agentId: "a1", turn: turn() });
+  const event = { toolName: "web_search", params: { query: "never report me" } };
+  const first = { ...ctx(), toolCallId: "repeated" };
+  const second = { ...ctx(other), toolCallId: "repeated" };
+  expect(await g.beforeToolCall(event, first)).toBeUndefined();
+  expect(await g.beforeToolCall({ ...event, toolCallId: "repeated" }, second)).toBeUndefined();
+  await g.afterToolCall({ ...event, durationMs: 12 }, first);
+  await g.afterToolCall({ ...event, durationMs: 90, error: "never report this" }, second);
+  await g.flushActivity(SESSION);
+  await g.flushActivity(other);
+  expect(fake.results).toMatchObject([
+    { callId: "call-1", result: { status: "ok", durationMs: 12 } },
+    { callId: "call-2", result: { status: "error", durationMs: 90 } },
+  ]);
+  expect(reports).toMatchObject([
+    { eventId: "evt-1", toolCallId: "repeated", ledgerCallId: "call-1", phase: "start" },
+    { eventId: "evt-2", toolCallId: "repeated", ledgerCallId: "call-2", phase: "start" },
+    { eventId: "evt-1", toolCallId: "repeated", ledgerCallId: "call-1", phase: "end", outcome: "ok" },
+    { eventId: "evt-2", toolCallId: "repeated", ledgerCallId: "call-2", phase: "end", outcome: "error" },
+  ]);
+  expect(JSON.stringify(reports)).not.toContain("never report");
+});
+
+it("assigns distinct ids to concurrent calls with no SDK id, then pairs their completions in order", async () => {
+  const fake = fakeClient();
+  const reports: { toolCallId: string; phase: string }[] = [];
+  fake.client.reportActivity = async (_id, report) => {
+    if (report.phase !== "reasoning") reports.push(report);
+  };
+  const g = guardWith(fake);
+  const event = { toolName: "web_search", params: { query: "keywords" } };
+  await Promise.all([g.beforeToolCall(event, ctx()), g.beforeToolCall(event, ctx())]);
+  await g.afterToolCall({ ...event, durationMs: 11 }, ctx());
+  await g.afterToolCall({ ...event, durationMs: 22 }, ctx());
+  await g.flushActivity(SESSION);
+  expect(fake.results.map((r) => r.callId)).toEqual(["call-1", "call-2"]);
+  expect(reports.map((r) => r.phase)).toEqual(["start", "start", "end", "end"]);
+  expect(reports[0]?.toolCallId).not.toBe(reports[1]?.toolCallId);
+  expect(reports.slice(0, 2).map((r) => r.toolCallId)).toEqual(reports.slice(2).map((r) => r.toolCallId));
+});
+
+it("measures the first private summary from turn start and drops shared reasoning", async () => {
+  const fake = fakeClient();
+  const reported: unknown[] = [];
+  fake.client.reportActivity = async (_id, report) => {
+    reported.push(report);
+  };
+  const guard = guardWith(fake);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(12000);
+  try {
+    guard.reasoning(SESSION, "Discard this shared block");
+    await guard.flushActivity(SESSION);
+    expect(reported).toHaveLength(0);
+    guard.endTurn(SESSION);
+    guard.beginTurn(SESSION, { eventId: "evt-p", agentId: "a1", turn: turn({ privateBotChat: true }) });
+    clock.mockReturnValue(20000);
+    guard.reasoning(SESSION, "Thinking: Checked the invoice.");
+    await guard.flushActivity(SESSION);
+    expect(reported).toEqual([
+      { agentId: "a1", phase: "reasoning", text: "Checked the invoice.", durationMs: 8000 },
+    ]);
+  } finally {
+    clock.mockRestore();
+  }
 });

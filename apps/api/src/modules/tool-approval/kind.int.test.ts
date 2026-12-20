@@ -23,7 +23,7 @@ import {
 import { actionHash } from "../approval";
 import { HIDDEN_WARNING, MASKED_WARNING, TAINT_WARNING, TRUNCATED_WARNING } from "./card";
 import { BOT_ACCOUNT_ATOM, toolCallHashTuple } from "./kind";
-import { NO_APPROVER } from "./view";
+import { NO_APPROVER, orderPreview } from "./view";
 
 /**
  * The `tool.call` kind (07.5-07, D-04, P-07, P-09, UI-SPEC R3, R7): who decides (live, through the real decision
@@ -299,7 +299,7 @@ describe("what the card shows to whom (P-07, Pitfall 7, UI-SPEC Surface 1)", () 
     expect(card.viewerCan).toContain("decide");
   });
 
-  it("a 600-character value: review_only, still decidable, with the truncated warning; hidden characters and secrets warn", async () => {
+  it("a 600-character value: review_only, still decidable, with the truncated warning; hidden characters and masked details warn", async () => {
     await setRule(f, { mode: "always", approverKind: "requester" });
     const long = await requestFor({ text: "x".repeat(600) });
     const card = await cardOf(f.sam, long.cardMessageId);
@@ -308,12 +308,30 @@ describe("what the card shows to whom (P-07, Pitfall 7, UI-SPEC Surface 1)", () 
     expect(card.approval?.warnings).toEqual([TRUNCATED_WARNING]);
     expect(card.fields.find((x) => x.label === "Text")?.value).toHaveLength(500);
 
-    const odd = await requestFor({ to: "pay‮to", key: `sk-ant-api03-${"Ab3_".repeat(10)}9f2c` });
+    const odd = await requestFor({ to: "pay‮to", iban: "ES91 2100 0418 4502 0005 1332" });
     const shown = await cardOf(f.sam, odd.cardMessageId);
     expect(shown.approval?.display).toBe("exact");
     expect(shown.approval?.warnings).toEqual([HIDDEN_WARNING, MASKED_WARNING]);
     expect(shown.fields.find((x) => x.label === "To")?.value).toBe("pay⟨U+202E⟩to");
-    expect(shown.fields.find((x) => x.label === "Key")?.value).toBe("sk-ant-•••• 9f2c");
+    expect(shown.fields.find((x) => x.label === "Iban")?.value).toBe("ES91 •••• 1332");
+  });
+
+  it("refuses a recognized secret before persistence and keeps the redaction for legacy previews", async () => {
+    await setRule(f, { mode: "always", approverKind: "requester" });
+    const turn = await seedTurn(f);
+    const key = `sk-ant-api03-${"Ab3_".repeat(10)}9f2c`;
+    expect(await callFor(f, turn, { to: "pay\u202eto", key })).toEqual({
+      kind: "refused",
+      reason: "arguments_invalid",
+    });
+    expect(await leaks(key)).toEqual([]);
+    expect(
+      (await f.su.query("select 1 from app.tool_call_approvals where event_id = $1", [turn.eventId]))
+        .rowCount,
+    ).toBe(0);
+    const legacy = orderPreview({ key });
+    expect(legacy.notices.maskedSecret).toBe(true);
+    expect(legacy.fields.find((x) => x.label === "Key")?.value).toBe("sk-ant-•••• 9f2c");
   });
 
   it("a tainted request carries the taint warning", async () => {
@@ -485,6 +503,13 @@ describe("a bot's fixed account is bound into the action hash and named on the c
 
   it("an ordinary call's tuple and hash are byte-identical to before (pinned)", () => {
     const plain = toolCallHashTuple({ ...base, requesterDecides: false, botAccount: false });
+    expect(
+      toolCallHashTuple({ ...base, requesterDecides: false, botAccount: false, connectionId: "first" }),
+    ).toEqual([...plain, "account:first"]);
+    expect(
+      toolCallHashTuple({ ...base, requesterDecides: false, botAccount: false, connectionId: null }),
+    ).toEqual(plain);
+
     expect(plain).toEqual([A, B, C, TOOL, ARGS]);
     expect(actionHash(TOOL_CALL_KIND, plain)).toBe(
       "031d85bd4cfdc15d0c3cab7f3aed8505d532fc82d36681ffeade1856f41a1886",

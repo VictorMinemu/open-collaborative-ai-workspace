@@ -2,19 +2,31 @@
 
 import type { AgentChatSummary } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { AppWindow, ChevronLeft, Ellipsis, NotebookPen, PanelRightClose, PanelRightOpen } from "lucide-react";
+import {
+  AppWindow,
+  ChevronLeft,
+  Download,
+  Ellipsis,
+  NotebookPen,
+  PanelRightClose,
+  PanelRightOpen,
+} from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { AiChatTitleInput } from "@/components/ai-chat/ai-chat-header";
 import { BotSettingsSheet } from "@/components/bots/bot-settings-sheet";
 import { MemoryPanel } from "@/components/bots/memory-panel";
+import { ExportDialog } from "@/components/chat/export-dialog";
 import type { Typer } from "@/components/chat/typing";
+import { TransferDialog } from "@/components/sharing/transfer-dialog";
 import { useRightDock } from "@/components/shell/right-dock";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { useIsDesktop, useMediaQuery } from "@/hooks/use-media-query";
+import { useToastClearance } from "@/hooks/use-toast-clearance";
 import { useBotCapabilities, useBotMemories } from "@/lib/capability-queries";
 import { useOpenChatWindow } from "@/lib/chat-window";
+import type { TransferMode } from "@/lib/transfer-queries";
 import { cn } from "@/lib/utils";
 import {
   AgentChatMenu,
@@ -45,26 +57,33 @@ export function AgentChatHeader({
   agent,
   chat,
   backHref,
+  onBack,
   typers = [],
 }: {
   agent: { id: string; name: string; color: string };
   chat: AgentChatSummary | null;
   /** Below 768 the chat is its own screen: the back link to the list comes first (44 × 44). */
   backHref: string | null;
+  onBack?: () => void;
   /** Who is typing in the chat (the chat body's typing state): the agent's running turn drives the activity line. */
   typers?: readonly Typer[];
 }) {
   const wide = useMediaQuery("(min-width: 1024px)", true);
+  const header = useRef<HTMLElement>(null);
+  useToastClearance(header, "top");
   return (
-    <>
-      <header
-        data-testid="agent-chat-header"
-        className="flex h-14 shrink-0 items-center gap-1 border-b px-2 sm:px-4"
-      >
+    <header ref={header} data-testid="agent-chat-header" className="shrink-0">
+      <div className="@container/agent-header flex min-h-14 shrink-0 items-center gap-1 border-b px-2 pt-[env(safe-area-inset-top)] sm:px-4">
         {backHref ? (
           <Link
             href={backHref}
-            aria-label="All chats"
+            onClick={(event) => {
+              if (onBack) {
+                event.preventDefault();
+                onBack();
+              }
+            }}
+            aria-label={onBack ? "Back" : "All chats"}
             data-testid="agent-back"
             className="-ml-1 inline-flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
           >
@@ -88,11 +107,12 @@ export function AgentChatHeader({
             </div>
           </>
         )}
-      </header>
+      </div>
+      {/* The phone's activity strip also needs clearance above a queue notification. */}
       {chat && !wide ? (
         <TurnActivityLine conversationId={chat.id} agent={agent} typers={typers} canStop variant="strip" />
       ) : null}
-    </>
+    </header>
   );
 }
 
@@ -117,7 +137,9 @@ function OpenChatHeader({
   const desktop = useIsDesktop();
   const wide = useMediaQuery("(min-width: 1024px)", true);
   const [editing, setEditing] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [transfer, setTransfer] = useState<TransferMode | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsMounted, setSettingsMounted] = useState(false);
@@ -143,6 +165,7 @@ function OpenChatHeader({
 
   const pending = chat.titleSource === "pending";
   const { items, actions } = useAgentChatMenuItems(chat, {
+    onTransfer: chat.canTransfer ? (mode) => requestAnimationFrame(() => setTransfer(mode)) : undefined,
     // Below 768 the header has no room for the button: Pin to the right is a menu row.
     pinRight: dock && !desktop ? { pinned: pinnedRight, toggle: toggleRight } : undefined,
     onRename: () => setEditing(true),
@@ -243,7 +266,7 @@ function OpenChatHeader({
           className="hidden shrink-0 lg:inline-flex"
         >
           <NotebookPen />
-          Memory
+          <span className="hidden @[24rem]/agent-header:inline">Memory</span>
         </Button>
       ) : null}
       {dock && desktop ? (
@@ -272,9 +295,26 @@ function OpenChatHeader({
           <AppWindow />
         </button>
       ) : null}
+      {transfer && chat.canTransfer ? (
+        <TransferDialog
+          key={chat.id}
+          mode={transfer}
+          source={{ kind: "conversation", conversationId: chat.id }}
+          onClose={() => setTransfer(null)}
+        />
+      ) : null}
       <AgentChatMenu
         chat={chat}
-        items={items}
+        items={[
+          ...items,
+          {
+            id: "export",
+            label: "Export conversation",
+            icon: Download,
+            onSelect: () => requestAnimationFrame(() => setExportOpen(true)),
+            separatorBefore: true,
+          },
+        ]}
         open={menuOpen}
         onOpenChange={setMenuOpen}
         trigger={
@@ -289,6 +329,7 @@ function OpenChatHeader({
           </button>
         }
       />
+      <ExportDialog conversationId={chat.id} open={exportOpen} onOpenChange={setExportOpen} />
       {settingsMounted ? (
         <BotSettingsSheet agentId={agent.id} open={settingsOpen} onOpenChange={setSettingsOpen} />
       ) : null}

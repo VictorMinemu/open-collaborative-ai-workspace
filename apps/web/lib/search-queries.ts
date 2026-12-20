@@ -14,14 +14,15 @@ import {
 } from "@ocw/contracts";
 import {
   infiniteQueryOptions,
-  keepPreviousData,
   queryOptions,
+  skipToken,
   useInfiniteQuery,
   useQuery,
 } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api, isApiError } from "./api";
 import { filtersForKind, hitPath, type SearchKind } from "./search-model";
+import { useLiveReader, useShareScope } from "./shared-visibility";
 
 /** Typing debounce for every search box (D-04, T-04-06-05). */
 export const SEARCH_DEBOUNCE_MS = 250;
@@ -62,22 +63,25 @@ export function useDebounced<T>(value: T, ms = SEARCH_DEBOUNCE_MS): T {
   return debounced;
 }
 
-/** Keep the previous overview on screen while the next debounced query loads. */
-export function searchOverviewOptions(q: string) {
+/** Reuse a previous result only when the same live reader is still typing.
+ * Missing identities have a disabled cache key separate from every old result. */
+export function searchOverviewOptions(q: string, scope: string | null) {
   const query = q.trim();
   return queryOptions({
-    queryKey: searchKeys.overview(query),
-    queryFn: ({ signal }) =>
-      api.get(`/api/v1/search?${qs({ q: query })}`, { schema: SearchOverview, signal }),
-    enabled: query.length > 0,
-    placeholderData: keepPreviousData,
+    queryKey: [...searchKeys.overview(query), scope] as const,
+    queryFn: scope
+      ? ({ signal }) => api.get(`/api/v1/search?${qs({ q: query })}`, { schema: SearchOverview, signal })
+      : skipToken,
+    enabled: !!scope && query.length > 0,
+    placeholderData: (prior, previous) => (scope && previous?.queryKey.at(-1) === scope ? prior : undefined),
     staleTime: 15_000,
     retry,
   });
 }
 
 export function useSearchOverview(q: string) {
-  return useQuery(searchOverviewOptions(q));
+  const scope = useShareScope();
+  return useQuery(searchOverviewOptions(q, scope));
 }
 
 /** The pickers and the paged People and Channels results share endpoints but have separate cache keys. */
@@ -109,18 +113,20 @@ async function kindPage(kind: SearchKind, path: string, signal: AbortSignal) {
 
 export type SearchPage = Awaited<ReturnType<typeof kindPage>>;
 
-export function searchKindOptions(kind: SearchKind, filters: SearchFilters) {
+export function searchKindOptions(kind: SearchKind, filters: SearchFilters, scope: string | null) {
   const f = filtersForKind(kind, { ...filters, q: filters.q.trim() });
   const endpoint = kind === "ai_chats" ? "ai-chats" : kind;
   return infiniteQueryOptions({
-    queryKey: searchKeys.kind(kind, f),
-    queryFn: ({ pageParam, signal }) => {
-      const params = qs({ ...f, limit: INTERNAL_SEARCH_LIMITS.pageSize, cursor: pageParam });
-      return kindPage(kind, `/api/v1/search/${endpoint}?${params}`, signal);
-    },
+    queryKey: [...searchKeys.kind(kind, f), scope] as const,
+    queryFn: !scope
+      ? skipToken
+      : ({ pageParam, signal }) => {
+          const params = qs({ ...f, limit: INTERNAL_SEARCH_LIMITS.pageSize, cursor: pageParam });
+          return kindPage(kind, `/api/v1/search/${endpoint}?${params}`, signal);
+        },
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextCursor,
-    enabled: f.q.length > 0,
+    enabled: !!scope && f.q.length > 0,
     staleTime: 15_000,
     retry,
   });
@@ -128,17 +134,21 @@ export function searchKindOptions(kind: SearchKind, filters: SearchFilters) {
 
 /** One observer for the active kind. Its opaque cursor is scoped to this kind and these filters. */
 export function useSearchKind(kind: SearchKind, filters: SearchFilters) {
-  return useInfiniteQuery(searchKindOptions(kind, filters));
+  const scope = useShareScope({ trackShares: kind === "files" });
+  return useInfiniteQuery(searchKindOptions(kind, filters, scope));
 }
 
 export function useSearchPeople(q: string) {
   const query = q.trim();
+  const scope = useShareScope({ trackShares: false });
   return useQuery({
-    queryKey: searchKeys.people(query),
-    queryFn: ({ signal }) =>
-      api.get(`/api/v1/search/people?${qs({ q: query })}`, { schema: SearchPeopleResult, signal }),
-    enabled: query.length > 0,
-    placeholderData: keepPreviousData,
+    queryKey: [...searchKeys.people(query), scope] as const,
+    queryFn: !scope
+      ? skipToken
+      : ({ signal }) =>
+          api.get(`/api/v1/search/people?${qs({ q: query })}`, { schema: SearchPeopleResult, signal }),
+    enabled: !!scope && query.length > 0,
+    placeholderData: (prior, previous) => (scope && previous?.queryKey.at(-1) === scope ? prior : undefined),
     staleTime: 15_000,
     retry,
   });
@@ -146,12 +156,15 @@ export function useSearchPeople(q: string) {
 
 export function useSearchChannels(q: string) {
   const query = q.trim();
+  const scope = useShareScope({ trackShares: false });
   return useQuery({
-    queryKey: searchKeys.channels(query),
-    queryFn: ({ signal }) =>
-      api.get(`/api/v1/search/channels?${qs({ q: query })}`, { schema: SearchChannelsResult, signal }),
-    enabled: query.length > 0,
-    placeholderData: keepPreviousData,
+    queryKey: [...searchKeys.channels(query), scope] as const,
+    queryFn: !scope
+      ? skipToken
+      : ({ signal }) =>
+          api.get(`/api/v1/search/channels?${qs({ q: query })}`, { schema: SearchChannelsResult, signal }),
+    enabled: !!scope && query.length > 0,
+    placeholderData: (prior, previous) => (scope && previous?.queryKey.at(-1) === scope ? prior : undefined),
     staleTime: 15_000,
     retry,
   });
@@ -159,13 +172,20 @@ export function useSearchChannels(q: string) {
 
 // ---------------------------------------------------------------- recent queries (this browser only)
 
-const RECENT_KEY = "ocw.search.recent";
+/** Local history belongs to the signed-in member. Never adopt an unowned legacy
+ * list or put a session identifier in persistent storage. */
+export function useSearchHistoryOwner() {
+  const reader = useLiveReader();
+  return reader ? JSON.stringify([reader.organization.id, reader.user.id]) : null;
+}
+
+const recentKey = (owner: string) => `ocw.search.recent.v2.${owner}`;
 const RECENT_MAX = 5;
 
-export function readRecentSearches(): string[] {
-  if (typeof window === "undefined") return [];
+export function readRecentSearches(owner: string | null): string[] {
+  if (!owner || typeof window === "undefined") return [];
   try {
-    const raw = JSON.parse(window.localStorage.getItem(RECENT_KEY) ?? "[]");
+    const raw = JSON.parse(window.localStorage.getItem(recentKey(owner)) ?? "[]");
     return Array.isArray(raw)
       ? raw.filter((x): x is string => typeof x === "string").slice(0, RECENT_MAX)
       : [];
@@ -174,26 +194,27 @@ export function readRecentSearches(): string[] {
   }
 }
 
-export function rememberSearch(q: string): string[] {
+export function rememberSearch(q: string, owner: string | null): string[] {
   const query = q.trim();
-  if (!query || typeof window === "undefined") return readRecentSearches();
-  const next = [query, ...readRecentSearches().filter((r) => r.toLowerCase() !== query.toLowerCase())].slice(
-    0,
-    RECENT_MAX,
-  );
+  if (!owner || !query || typeof window === "undefined") return readRecentSearches(owner);
+  const next = [
+    query,
+    ...readRecentSearches(owner).filter((r) => r.toLowerCase() !== query.toLowerCase()),
+  ].slice(0, RECENT_MAX);
   try {
-    window.localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+    window.localStorage.setItem(recentKey(owner), JSON.stringify(next));
   } catch {
     // Storage full or disabled: recent searches are a convenience only.
   }
   return next;
 }
 
-export function forgetRecentSearches(): void {
+export function forgetRecentSearches(owner: string | null): void {
+  if (!owner || typeof window === "undefined") return;
   try {
-    window.localStorage.removeItem(RECENT_KEY);
+    window.localStorage.removeItem(recentKey(owner));
   } catch {
-    // ignore
+    // Storage may be unavailable.
   }
 }
 

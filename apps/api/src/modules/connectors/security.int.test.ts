@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { WS_AUTH_PROTOCOL_PREFIX, WS_PROTOCOL } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
-import { WEB_ORIGIN } from "../../testing";
+import { finishFixtureTurns, WEB_ORIGIN } from "../../testing";
 import {
   assertNoGlobalFetch,
   authorize,
@@ -26,6 +26,7 @@ import {
   saveCc,
   startConnectorsStack,
 } from "../../testing-connectors";
+import { approveFixtureUse, confirmedVault } from "../../testing-vault";
 import { connectionAad, orgConnectionAad } from "./index";
 import { connectFlowKey } from "./routes";
 
@@ -125,6 +126,7 @@ async function turnOf(
   conversationId: string,
   mention = false,
 ): Promise<Json> {
+  await finishFixtureTurns(s.stack, s.su, conversationId);
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
       body: mention ? "@scout use the organization's accounts" : "use my accounts",
@@ -311,7 +313,11 @@ describe("the scenario: every credential path of the phase, with canaries", () =
     const host = `fake-mcp:${s.fakePort}`;
     const create = (body: Json) =>
       ok(
-        s.victor.request("POST", "/api/v1/keychain", { scope: "personal", allowedHosts: [host], ...body }),
+        confirmedVault(s.victor, "correct-horse-battery", "POST", "/api/v1/keychain", {
+          scope: "personal",
+          allowedHosts: [host],
+          ...body,
+        }),
         201,
       );
     keys.api = await create({ kind: "api_key", name: "KC api", value: KC_TOKEN });
@@ -334,7 +340,11 @@ describe("the scenario: every credential path of the phase, with canaries", () =
       keys.client.id,
     ]);
     for (const k of Object.values(keys)) {
-      await ok(s.victor.request("PUT", `/api/v1/keychain/${k.id}/agents`, { agentIds: [scoutId] }));
+      await ok(
+        confirmedVault(s.victor, "correct-horse-battery", "PUT", `/api/v1/keychain/${k.id}/agents`, {
+          agentIds: [scoutId],
+        }),
+      );
     }
     await ok(
       s.victor.request("PATCH", `/api/v1/agents/${scoutId}/capabilities`, {
@@ -371,7 +381,7 @@ describe("the scenario: every credential path of the phase, with canaries", () =
         tx,
         row?.secret_id,
         JSON.stringify({ ...bundle, accessToken: `fakeat_stale_${rand()}` }),
-        connectionAad(s.orgA, s.victorId, oauthServer.id),
+        connectionAad(s.orgA, s.victorId, oauthServer.id, row?.id),
       ),
     );
     const before = await fakeStats(s);
@@ -390,16 +400,29 @@ describe("the scenario: every credential path of the phase, with canaries", () =
     expect(keyed.status).toBe(409);
 
     // Every key, through the keychain proxy (a fresh turn: the connector output tainted the first).
-    const kt = await turnOf(s.victor, victorDm);
+
     for (const k of Object.values(keys)) {
       for (const path of ["/kc/whoami", "/kc/echo"]) {
-        const r = await cell("/http-requests", {
+        const kt = await turnOf(s.victor, victorDm);
+        const input = {
           eventId: kt.eventId,
           agentId: scoutId,
           handle: k.handle,
           method: "GET",
           url: `http://fake-mcp:${s.fakePort}${path}`,
-        });
+        };
+        const pending = await cell("/http-requests", input);
+        expect(pending.status).toBe(409);
+        expect(pending.body?.error.code).toBe("key_use_pending");
+        const eventId = await approveFixtureUse(
+          s.su,
+          s.victor,
+          "correct-horse-battery",
+          kt.eventId,
+          k.id,
+          "none",
+        );
+        const r = await cell("/http-requests", { ...input, eventId });
         expect(r.status, `${k.name} ${path}: ${JSON.stringify(r.body)}`).toBe(200);
         if (path === "/kc/whoami") expect(JSON.parse(r.body?.body as string).authorized).toBe(true);
       }

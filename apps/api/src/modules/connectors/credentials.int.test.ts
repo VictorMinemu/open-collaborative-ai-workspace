@@ -65,7 +65,7 @@ async function rewriteBundle(userId: string, serverId: string, change: (b: Json)
       tx,
       row.secret_id,
       JSON.stringify(change(b)),
-      connectionAad(s.orgA, userId, serverId),
+      connectionAad(s.orgA, userId, serverId, row?.id),
     ),
   );
 }
@@ -331,7 +331,11 @@ describe("the secret mode", () => {
     expect((await ok(s.victor.request("GET", `/api/v1/mcp-servers/${keyServer.id}`))).status).toBe("error");
     expect(await connectionRow(s, s.victorId, keyServer.id)).toMatchObject({ status: "connected" });
     const audits = await auditRows(s, s.orgA, ["connector.connected"]);
-    expect(audits.at(-1)?.metadata).toEqual({ serverId: keyServer.id, method: "secret" });
+    expect(audits.at(-1)?.metadata).toEqual({
+      serverId: keyServer.id,
+      connectionId: (await connectionRow(s, s.victorId, keyServer.id))?.id,
+      method: "secret",
+    });
     expect(s.logs.join("\n")).not.toContain(KEY_CANARY);
   });
 

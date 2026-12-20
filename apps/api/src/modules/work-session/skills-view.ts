@@ -16,7 +16,14 @@ const SESSION_NOT_FOUND = "Work session not found";
 /** The contract's cap on a listed version string (`SessionSkillsView.skills[].version`). */
 const VERSION_MAX = 32;
 
-type ListedRow = { skill_id: string; title: string; scope: SkillScope; semver: string };
+type ListedRow = {
+  version_id: string;
+  outside_content: boolean;
+  skill_id: string;
+  title: string;
+  scope: SkillScope;
+  semver: string;
+};
 
 /**
  * `GET /api/v1/work-sessions/:id/skills` [07.27-31] (D-23, D-24, D-37; UI-SPEC § 12, R18, U-24): the skills a Work Zone
@@ -109,7 +116,7 @@ export function registerSessionSkillRoutes(
     const count = (total.rows[0] as { n: number } | undefined)?.n ?? 0;
     const rows = (
       await tx.execute(sql`
-        select distinct v.skill_id::text as skill_id, k.title, k.scope, v.semver
+        select distinct v.id::text as version_id,v.outside_content,v.skill_id::text as skill_id, k.title, k.scope, v.semver
           from app.skill_bundles b
           cross join lateral unnest(b.version_ids) as vid
           join app.skill_versions v on v.id = vid
@@ -135,6 +142,14 @@ export function registerSessionSkillRoutes(
         scope: r.scope,
         version: r.semver.slice(0, VERSION_MAX),
         required: required.has(r.skill_id),
+        ...(viewer === s.createdBy &&
+        !s.startedByAgentId &&
+        s.status !== "archived" &&
+        !skillsPending(s) &&
+        s.skillBundleAppliedId &&
+        !r.outside_content
+          ? { feedbackVersionId: r.version_id }
+          : {}),
       }));
     return {
       state: skillsPending(s) ? "pending" : "loaded",

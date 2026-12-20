@@ -19,21 +19,102 @@ import {
   ROLE_PERMISSIONS,
   ROLE_RANK,
   ROLE_SURFACES,
+  WORK_SESSION_GRAINS,
+  WorkSessionTemplate,
 } from "./permissions";
 
 const id = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e5f";
 const now = 1_790_000_000;
 
 describe("permission vocabulary", () => {
-  it("has exactly the 88 agreed permissions", () => {
+  it("has exactly the 114 agreed permissions", () => {
     // 64 through 07.4; 07.5-01 appended `tool_approval.manage`; 07.8-30 appended the five sandbox and browser grains;
     // 07.9-01 appended `work_session.visibility` and `work_project.manage`; 07.11-01 appended `device.maintain`;
     // 07.6-01 appended the three automation grains and `record.watch`; 07.7-01 appended `agent.message` (ADR-0027);
     // 07.13.1.1.5-01 appended `dictation.use` (ADR-0052); 07.19-02 appended hr.read and hr.manage (ADR-0054);
     // 07.22-01 appended `work_project.create` and `unit.subunits.manage` (ADR-0058); 07.27-02 appended the five skill
-    // grains (D-15, D-18, D-27).
-    expect(Permission.options).toHaveLength(88);
-    expect(new Set(Permission.options).size).toBe(88);
+    // grains (D-15, D-18, D-27). ADR-0072 adds three local folder permissions. ADR-0070 adds four messaging permissions and ADR-0073 adds four for mini apps.
+    // ADR-0074 adds three delegation permissions. ADR-0079 adds twelve Work Zone actions.
+    expect(Permission.options).toHaveLength(114);
+    expect(new Set(Permission.options).size).toBe(114);
+  });
+
+  it("maps every PRD Work Zone action without widening a role or device permission", () => {
+    expect(WorkSessionTemplate.options).toEqual(["owner", "collaborator", "reviewer", "viewer"]);
+    expect(WORK_SESSION_GRAINS).toEqual({
+      VIEW: "work_session.read",
+      COMMENT: "work_session.comment",
+      PROMPT: "work_session.prompt",
+      STEER: "work_session.steer",
+      QUEUE: "work_session.queue",
+      REORDER_QUEUE: "work_session.reorder_queue",
+      CANCEL: "work_session.cancel",
+      APPROVE: "work_session.approve",
+      FILES_VIEW: "work_session.files_view",
+      FILES_REQUEST: "work_session.files_request",
+      FILES_DOWNLOAD: "work_session.files_download",
+      FILES_SHARE: "work_session.files_share",
+      DIFF_VIEW: "work_session.diff_view",
+      TERMINAL_VIEW: "work_session.terminal_view",
+      FULL_CONTROL: "work_session.full_control",
+    });
+    const added = [
+      "work_session.comment",
+      "work_session.steer",
+      "work_session.queue",
+      "work_session.reorder_queue",
+      "work_session.cancel",
+      "work_session.files_view",
+      "work_session.files_request",
+      "work_session.files_download",
+      "work_session.files_share",
+      "work_session.diff_view",
+      "work_session.terminal_view",
+      "work_session.full_control",
+    ] as const;
+    expect(Permission.options.slice(102)).toEqual(added);
+    for (const permission of added) {
+      expect(PERMISSION_SURFACE[permission]).toBe("workzone");
+      expect(PERMISSION_DESCRIPTIONS[permission].length).toBeGreaterThan(10);
+      expect(PermissionPattern.safeParse(permission).success).toBe(true);
+      for (const role of OrgRole.options) expect(ROLE_PERMISSIONS[role]).not.toContain(permission);
+      expect(LEAD_PERMISSIONS).not.toContain(permission);
+      expect(AGENT_PERMISSIONS).not.toContain(permission);
+    }
+  });
+
+  it("appends reviewed delegation permissions after the Mini app actions", () => {
+    const added = ["bot.delegate_propose", "bot.delegate_create", "bot.delegate_configure"] as const;
+    expect(Permission.options.slice(99, 102)).toEqual(added);
+    for (const grain of added) {
+      expect(PERMISSION_SURFACE[grain]).toBe("bots");
+      expect(MODULE_CATALOG.bots.patterns).toContain(grain);
+      expect(PermissionPattern.safeParse(grain).success).toBe(true);
+    }
+  });
+
+  it("reserves the three local folder grains for explicit consent and never grants them by role", () => {
+    const grains = ["local_folder.manage", "local_folder.use", "local_folder.transfer"] as const;
+    expect(Permission.options.slice(88, 91)).toEqual([...grains]);
+    for (const p of grains) {
+      expect(PermissionPattern.safeParse(p).success).toBe(true);
+      for (const role of OrgRole.options) expect(ROLE_PERMISSIONS[role]).not.toContain(p);
+      expect(NON_DELEGABLE_PERMISSIONS).toContain(p);
+    }
+  });
+
+  it("appends the messaging grains without granting a role transcript access", () => {
+    expect(Permission.options.slice(91, 95)).toEqual([
+      "messaging.manage",
+      "messaging.assign",
+      "messaging.read",
+      "messaging.reply",
+    ]);
+    for (const role of OrgRole.options)
+      expect(ROLE_PERMISSIONS[role].filter((p) => p.startsWith("messaging."))).toEqual(
+        role === "admin" ? ["messaging.manage", "messaging.assign"] : [],
+      );
+    expect(AGENT_PERMISSIONS.filter((p) => p.startsWith("messaging."))).toEqual([]);
   });
 
   describe("skill grains (07.27)", () => {
@@ -46,8 +127,13 @@ describe("permission vocabulary", () => {
     ] as const satisfies readonly Permission[];
     const holders = (p: Permission) => OrgRole.options.filter((role) => ROLE_PERMISSIONS[role].includes(p));
 
-    it("are appended last, in order, with their descriptions (D-15, D-18, D-27)", () => {
-      expect(Permission.options.slice(-5)).toEqual([...SKILL_GRAINS]);
+    it("retain their positions, in order, with their descriptions (D-15, D-18, D-27)", () => {
+      expect(Permission.options.slice(95, 99)).toEqual([
+        "mini_app.use",
+        "mini_app.draft",
+        "mini_app.publish",
+        "mini_app.share",
+      ]);
       expect(Permission.options.slice(83, 88)).toEqual([...SKILL_GRAINS]);
       expect(PERMISSION_DESCRIPTIONS["skill.create"]).toBe("Create your own skills");
       expect(PERMISSION_DESCRIPTIONS["skill.use"]).toBe("Use skills");
@@ -86,7 +172,7 @@ describe("permission vocabulary", () => {
 
     it("skill.publish, skill.enforce and skill.manage are never delegable to a bot (D-36)", () => {
       for (const p of SKILL_GRAINS) expect(AGENT_PERMISSIONS, p).not.toContain(p);
-      expect(AGENT_PERMISSIONS).toHaveLength(9);
+      expect(AGENT_PERMISSIONS).toHaveLength(11);
     });
   });
 
@@ -138,7 +224,7 @@ describe("permission vocabulary", () => {
       expect(NON_DELEGABLE_PERMISSIONS, p).not.toContain(p);
       expect(PermissionPattern.safeParse(p).success, p).toBe(true);
     }
-    expect(AGENT_PERMISSIONS).toHaveLength(9);
+    expect(AGENT_PERMISSIONS).toHaveLength(11);
     expect(PermissionPattern.safeParse("hr.*").success).toBe(true);
     expect(PERMISSION_DESCRIPTIONS["hr.read"]).toBe("See your own HR record and payments");
     expect(PERMISSION_DESCRIPTIONS["hr.manage"]).toBe("Manage people, pay terms and the monthly pay run");
@@ -159,7 +245,7 @@ describe("permission vocabulary", () => {
     expect(holders).toEqual(["standard", "developer", "lead", "admin"]);
     // Bots never dictate: not an agent grain, not a lead grant.
     expect(AGENT_PERMISSIONS).not.toContain("dictation.use");
-    expect(AGENT_PERMISSIONS).toHaveLength(9);
+    expect(AGENT_PERMISSIONS).toHaveLength(11);
     expect(LEAD_PERMISSIONS).not.toContain("dictation.use");
     expect(NON_DELEGABLE_PERMISSIONS).not.toContain("dictation.use");
     expect(PermissionPattern.safeParse("dictation.use").success).toBe(true);
@@ -181,7 +267,7 @@ describe("permission vocabulary", () => {
     expect(holders).toEqual(["standard", "developer", "lead", "admin"]);
     // Closed by default for agents: only an explicit allow rule opens a consult (the org switch or a per-bot rule).
     expect(AGENT_PERMISSIONS).not.toContain("agent.message");
-    expect(AGENT_PERMISSIONS).toHaveLength(9);
+    expect(AGENT_PERMISSIONS).toHaveLength(11);
     expect(LEAD_PERMISSIONS).not.toContain("agent.message");
     expect(NON_DELEGABLE_PERMISSIONS).not.toContain("agent.message");
     expect(PermissionPattern.safeParse("agent.message").success).toBe(true);
@@ -757,14 +843,17 @@ describe("permission vocabulary", () => {
     expect(Object.keys(PERMISSION_DESCRIPTIONS).sort()).toEqual([...Permission.options].sort());
   });
 
-  it("non-delegable permissions are exactly the admin- and runtime-surface permissions plus device.full_access, device.update and device.maintain", () => {
+  it("non-delegable permissions are exactly the admin- and runtime-surface permissions plus device.full_access, device.update, device.maintain and explicit folder rights", () => {
     const expected = Permission.options.filter(
       (p) =>
         PERMISSION_SURFACE[p] === "admin" ||
         PERMISSION_SURFACE[p] === "runtime" ||
         p === "device.full_access" ||
         p === "device.update" ||
-        p === "device.maintain",
+        p === "device.maintain" ||
+        p === "local_folder.manage" ||
+        p === "local_folder.use" ||
+        p === "local_folder.transfer",
     );
     expect([...NON_DELEGABLE_PERMISSIONS].sort()).toEqual(expected.sort());
     expect(NON_DELEGABLE_PERMISSIONS).toContain("member.manage");

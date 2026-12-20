@@ -144,7 +144,7 @@ describe("ocw_connector_call (07.4 D-07, C-01): a thin, credential-free caller o
     expect(calls[0]).toMatchObject({ tool: "tool_299", arguments: { buscar: "x" } });
   });
 
-  it("posts exactly {eventId, agentId, connector, tool, arguments} and answers with the API's content", async () => {
+  it("posts exactly {eventId, agentId, toolCallId, connector, tool, arguments} and answers with the API's content", async () => {
     const { calls, begin, tool, logs } = setup();
     begin();
     const r = await tool("ocw_connector_call").execute("tc-1", {
@@ -156,6 +156,7 @@ describe("ocw_connector_call (07.4 D-07, C-01): a thin, credential-free caller o
       {
         eventId: "evt-1",
         agentId: BOT,
+        toolCallId: "tc-1",
         connector: "m1a2b3c4d",
         tool: "whoami",
         arguments: { q: "secret-arg" },
@@ -167,6 +168,7 @@ describe("ocw_connector_call (07.4 D-07, C-01): a thin, credential-free caller o
       "connector",
       "eventId",
       "tool",
+      "toolCallId",
     ]);
     expect(text(r)).toBe("whoami: sub_smoke");
     // Logs carry ids and codes only, never arguments or content.
@@ -405,7 +407,7 @@ describe("ocw_connector_list and ocw_http_request (07.4 D-07, CONN-05)", () => {
     expect(text(await tool("ocw_connector_list").execute("tc-1", {}))).toMatch(/No connectors or keys/);
   });
 
-  it("ocw_http_request posts exactly {eventId, agentId, handle, method, url, headers?, body?} and renders the response", async () => {
+  it("ocw_http_request posts exactly {eventId, agentId, toolCallId, handle, method, url, headers?, body?} and renders the response", async () => {
     const { requests, begin, tool, guard } = setup2();
     begin();
     const r = await tool("ocw_http_request").execute("tc-1", {
@@ -418,6 +420,7 @@ describe("ocw_connector_list and ocw_http_request (07.4 D-07, CONN-05)", () => {
       {
         eventId: "evt-1",
         agentId: BOT,
+        toolCallId: "tc-1",
         handle: "k_abcdefgh23",
         method: "GET",
         url: "https://api.example.com/v1/me",
@@ -436,6 +439,7 @@ describe("ocw_connector_list and ocw_http_request (07.4 D-07, CONN-05)", () => {
     expect(requests[1]).toEqual({
       eventId: "evt-1",
       agentId: BOT,
+      toolCallId: "tc-2",
       handle: "k_abcdefgh23",
       method: "POST",
       url: "https://api.example.com/v1/notes",
@@ -521,7 +525,15 @@ describe("refusals are fixed sentences (CONN-04, D-03, T-07.4-09-04)", () => {
     [409, "unit_audience"],
     [409, "not_connected"],
     [409, "needs_reconnect"],
+    [409, "account_choice_required"],
+    [409, "account_not_applicable"],
+    [409, "account_not_found"],
+    [409, "connector_unavailable"],
     [409, "handle_not_allowed"],
+    [409, "key_use_pending"],
+    [409, "key_use_declined"],
+    [409, "key_use_unavailable"],
+    [409, "key_use_unknown"],
     [409, "host_not_allowed"],
     [502, "egress_refused"],
     [502, "upstream_error"],

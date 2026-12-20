@@ -1,16 +1,24 @@
 import {
   AGENT_RULE_LIST_MAX,
   CreatePermissionRuleRequest,
+  DelegationPolicyRevision,
+  delegationRuleChoices,
   EventTypes,
   IdParams,
   Ok,
   PermissionRule,
   PermissionRuleList,
+  privateAction,
 } from "@ocw/contracts";
-import { agents, orgMembers, permissionRules, type Tx, tenantOf } from "@ocw/db";
-import { and, asc, eq, isNull, like, sql } from "drizzle-orm";
-import { type App, type Core, tenant } from "../../core";
-import { badRequest, conflict, notFound } from "../../lib/errors";
+import { agents, auditEvents, orgMembers, permissionRules, type Tx, tenantOf } from "@ocw/db";
+import { and, asc, eq, inArray, isNull, like, sql } from "drizzle-orm";
+import type { FastifyRequest } from "fastify";
+import { type App, authOf, type Core, tenant } from "../../core";
+import { auditedChange, reviewEvent } from "../../lib/delegation-boundary";
+import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
+import { organizationAccessChanged } from "./access-changes";
+import type { OrganizationDeps } from "./index";
+import { agentTemplateResource } from "./permissions/policy";
 import type { PermissionService } from "./permissions/service";
 import { orgTopic, requireUnit } from "./units";
 
@@ -61,6 +69,7 @@ export async function assertSubjectExists(tx: Tx, kind: string, subjectId: strin
  * the organization is re-decided (ADR-0009). Callers append exactly one per request that changed rows.
  */
 export async function rulesChanged(core: Core, tx: Tx, ruleId: string, action: string): Promise<void> {
+  await organizationAccessChanged(core, tx, { rules: true });
   await core.realtime.appendEvent(
     tx,
     orgTopic(tenantOf(tx).organizationId),
@@ -153,7 +162,102 @@ async function assertAgentRuleRoom(tx: Tx, body: CreatePermissionRuleRequest): P
   }
 }
 
-export function registerRuleRoutes(app: App, core: Core, perms: PermissionService): void {
+/** The immutable rule log changes even if an allow is removed and an equivalent one replaces it. */
+export async function delegationPolicyRevision(tx: Tx) {
+  const [row] = await tx
+    .select({ revision: sql<number>`count(*)::int + 1` })
+    .from(auditEvents)
+    .where(inArray(auditEvents.action, ["permission_rule.created", "permission_rule.deleted"]));
+  if (!row) throw new Error("Missing permission rule history");
+  return row.revision;
+}
+
+export async function lockDelegationPolicy(tx: Tx) {
+  const key = `delegation:${tenantOf(tx).organizationId}`;
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key},0))`);
+}
+
+export function protectedRule(rule: Pick<PermissionRule, "permission" | "subjectKind">) {
+  return (
+    rule.permission.startsWith("bot.delegate_") ||
+    ((rule.subjectKind === "agent" || rule.subjectKind === "user") &&
+      (rule.permission === "bot.configure" || rule.permission === "bot.manage_unit"))
+  );
+}
+
+async function confirmRule(
+  confirmPrivateAction: OrganizationDeps["confirmPrivateAction"],
+  core: Core,
+  req: FastifyRequest,
+  perms: PermissionService,
+  tx: Tx,
+  rule: CreatePermissionRuleRequest,
+  removalId?: string,
+) {
+  const { userId, organizationId } = authOf(req);
+  await lockDelegationPolicy(tx);
+  const principal = { kind: "user" as const, userId };
+  if (!(await perms.decide(tx, principal, "rule.manage")).allowed) throw forbidden();
+  if (!removalId) {
+    const invalid = () =>
+      badRequest("Select a current person or their own agent", "invalid_delegation_subject");
+    if (!rule.subjectId || (rule.subjectKind !== "agent" && rule.subjectKind !== "user")) throw invalid();
+    let owner = rule.subjectId;
+    if (rule.subjectKind === "agent") {
+      const [agent] = await tx
+        .select({ owner: agents.ownerUserId })
+        .from(agents)
+        .where(
+          and(
+            eq(agents.id, rule.subjectId),
+            eq(agents.scope, "personal"),
+            eq(agents.status, "ready"),
+            isNull(agents.deletedAt),
+          ),
+        )
+        .for("share");
+      if (!agent?.owner) throw invalid();
+      owner = agent.owner;
+    }
+    const [member] = await tx
+      .select({ id: orgMembers.userId })
+      .from(orgMembers)
+      .where(and(eq(orgMembers.userId, owner), isNull(orgMembers.deactivatedAt)))
+      .for("share");
+    if (!member) throw invalid();
+    const unit = rule.scopeUnitId ? await requireUnit(tx, rule.scopeUnitId) : null;
+    if (!unit && rule.permission === "bot.manage_unit") throw invalid();
+    if (
+      unit &&
+      !(await perms.decide(tx, { kind: "user", userId: owner }, "unit.read", agentTemplateResource(unit)))
+        .allowed
+    )
+      throw invalid();
+    if (
+      !unit &&
+      rule.permission === "bot.delegate_create" &&
+      !(await perms.decide(tx, { kind: "user", userId: owner }, "bot.manage")).allowed
+    )
+      throw invalid();
+  }
+  await confirmPrivateAction(
+    core,
+    req,
+    await privateAction(
+      "delegation.rule",
+      organizationId,
+      await delegationPolicyRevision(tx),
+      delegationRuleChoices(rule, removalId),
+    ),
+  );
+}
+
+export function registerRuleRoutes(
+  app: App,
+  core: Core,
+  perms: PermissionService,
+  deps: OrganizationDeps,
+): void {
   const tags = ["organization"];
   const requireUser = core.identity.requireUser;
 
@@ -174,6 +278,17 @@ export function registerRuleRoutes(app: App, core: Core, perms: PermissionServic
       }),
   );
 
+  app.get(
+    "/permission-rules/delegation-revision",
+    {
+      config: { authz: "user" },
+      preHandler: [requireUser, perms.requirePermission("rule.manage")],
+      schema: { tags, response: { 200: DelegationPolicyRevision } },
+    },
+    async (req) =>
+      core.db.withTenant(tenant(req), async (tx) => ({ revision: await delegationPolicyRevision(tx) })),
+  );
+
   app.post(
     "/permission-rules",
     {
@@ -182,12 +297,18 @@ export function registerRuleRoutes(app: App, core: Core, perms: PermissionServic
       // The contract rejects allows of non-delegable permissions and malformed subjects (400 validation_error).
       schema: { tags, body: CreatePermissionRuleRequest, response: { 200: PermissionRule } },
     },
-    async (req) =>
-      core.db.withTenant(tenant(req), async (tx) => {
-        const body = req.body;
+    async (req) => {
+      const body = req.body;
+      const protectedGrant = body.effect === "allow" && protectedRule(body);
+      const event = reviewEvent("delegation.rule", {
+        resourceId: authOf(req).organizationId,
+        reviewerId: authOf(req).userId,
+      });
+      const write = async (tx: Tx) => {
         if (body.scopeUnitId) await requireUnit(tx, body.scopeUnitId);
         await assertSubjectExists(tx, body.subjectKind, body.subjectId);
         await assertAgentRuleRoom(tx, body);
+        if (protectedGrant) await confirmRule(deps.confirmPrivateAction, core, req, perms, tx, body);
         const rule = await insertRuleRow(
           core,
           tx,
@@ -203,8 +324,13 @@ export function registerRuleRoutes(app: App, core: Core, perms: PermissionServic
           { createdBy: req.auth?.userId ?? null },
         );
         await rulesChanged(core, tx, rule.id, "created");
+        if (protectedGrant) await core.audit.record(tx, { ...event, resourceId: rule.id });
         return rule;
-      }),
+      };
+      return protectedGrant
+        ? auditedChange(core, tenant(req), event, write)
+        : core.db.withTenant(tenant(req), write);
+    },
   );
 
   app.delete(
@@ -220,8 +346,17 @@ export function registerRuleRoutes(app: App, core: Core, perms: PermissionServic
           .select()
           .from(permissionRules)
           .where(eq(permissionRules.id, req.params.id))
-          .limit(1);
-        if (!row || !(await deleteRuleRow(core, tx, row))) throw notFound("Rule not found", "rule_not_found");
+          .limit(1)
+          .for("update");
+        if (!row) throw notFound("Rule not found", "rule_not_found");
+        const rule = toRule(row);
+        // Removing an allow and adding a deny are immediate. Removing a delegation deny increases authority.
+        if (protectedRule(rule)) {
+          if (rule.effect === "deny")
+            await confirmRule(deps.confirmPrivateAction, core, req, perms, tx, rule, rule.id);
+          else await lockDelegationPolicy(tx);
+        }
+        if (!(await deleteRuleRow(core, tx, row))) throw notFound("Rule not found", "rule_not_found");
         await rulesChanged(core, tx, row.id, "deleted");
         return { ok: true as const };
       }),

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { inspectionExample, sampleVisit } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
+import { exampleMission } from "../../testing-missions";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 
 /**
@@ -98,6 +100,10 @@ async function framesDuring<T>(topic: string, fn: () => Promise<T>, settleMs = 3
 
 const turn = (t: StoppedTurn) => ({ eventId: t.eventId, agentId: t.agentId });
 const anyId = () => randomUUID();
+const NO_PRIVATE: Outcome = { status: 404, code: "not_found" };
+const NO_PARENT: Outcome = { status: 200, code: "not_in_turn" };
+const command = (t: StoppedTurn) => ({ ...turn(t), requestId: anyId() });
+const admission = (t: StoppedTurn) => ({ ...turn(t), laneId: anyId(), connectionId: anyId() });
 const STOPPED: Outcome = { status: 409, code: "turn_stopped" };
 const UNKNOWN: Outcome = { status: 404, code: "unknown_turn" };
 const NO_TRIGGER: Outcome = { status: 403, code: "no_trigger" };
@@ -123,8 +129,43 @@ const auditedStopped = (action: string) => async (t: StoppedTurn) => {
  * One fixture per cell route that takes an `eventId` (key = `<METHOD> <path>` as registered, below the Agent Channel
  * prefix). The coverage test below fails when the app registers such a route without a fixture here.
  */
+const appScope = () => ({ appId: anyId(), releaseId: anyId(), generation: 1, digest: "1".repeat(64) });
+const stoppedApp = {
+  expected: { status: 200, code: "app_unavailable" },
+  after: auditedStopped("bot.tool_call"),
+};
 const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
+  // An ordinary turn never names an external generation. No live external subscription was negotiated.
+  "POST /external/claim": {
+    body: (t) => ({ ...turn(t), version: 1, connectionId: anyId(), generationId: anyId() }),
+    expected: { status: 403, code: "forbidden" },
+  },
+  "POST /mini-apps/draft": {
+    ...stoppedApp,
+    body: (t) => ({ eventId: t.eventId, kind: "draft", ...inspectionExample }),
+  },
+  "POST /mini-apps/query": {
+    ...stoppedApp,
+    body: (t) => ({
+      eventId: t.eventId,
+      scope: appScope(),
+      call: { op: "ocw.db.query", alias: "visits", query: {} },
+    }),
+  },
+  "POST /mini-apps/change": {
+    ...stoppedApp,
+    body: (t) => ({
+      eventId: t.eventId,
+      scope: appScope(),
+      call: { op: "ocw.db.create", alias: "visits", values: sampleVisit },
+    }),
+  },
   // Search and recall share a budget. A stopped turn may consume none of it.
+  "POST /local-folders": {
+    body: (t) => ({ ...turn(t), toolCallId: "folder-1", call: { op: "list" } }),
+    expected: STOPPED,
+  },
+  "POST /local-folders/approved": { body: (t) => turn(t), expected: STOPPED },
   "POST /search": { body: (t) => ({ ...turn(t), query: "delivery" }), expected: STOPPED },
   "POST /search/memory": { body: (t) => ({ ...turn(t), query: "delivery" }), expected: STOPPED },
   "POST /search/recall": { body: (t) => ({ ...turn(t), from: "2026-01-01" }), expected: STOPPED },
@@ -152,6 +193,40 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
   "POST /research/finish": {
     body: (t) => ({ ...turn(t), report: "Delivery is due on Tuesday." }),
     expected: STOPPED,
+  },
+  // Strict, otherwise valid requests. Schema errors must never count as proof of Stop.
+  "POST /background/admit": { body: admission, expected: NO_PRIVATE },
+  "POST /background/result": {
+    body: (t) => ({
+      ...admission(t),
+      assessment: { items: [{ criterionId: anyId(), outcome: "pending", references: [] }] },
+    }),
+    expected: NO_PRIVATE,
+  },
+  "POST /missions/propose": { body: (t) => ({ ...command(t), plan: exampleMission() }), expected: NO_PARENT },
+  "POST /missions/progress": {
+    body: (t) => ({
+      ...command(t),
+      expectedVersion: 1,
+      step: 1,
+      criterionId: anyId(),
+      references: [{ kind: "message", id: t.ev.message.id, version: "1" }],
+    }),
+    expected: NO_PARENT,
+  },
+  "POST /subagents/launch": {
+    body: (t) => ({ ...command(t), name: "Review", assignment: "Read the brief" }),
+    expected: NO_PARENT,
+  },
+  "POST /subagents/list": { body: turn, expected: NO_PARENT },
+  "POST /subagents/send": {
+    body: (t) => ({ ...command(t), helperId: anyId(), text: "Read the brief" }),
+    expected: NO_PARENT,
+  },
+  "POST /subagents/stop": { body: (t) => ({ ...command(t), helperId: anyId() }), expected: NO_PARENT },
+  "POST /subagents/result": {
+    body: (t) => ({ ...turn(t), status: "unresolved", claims: [] }),
+    expected: NO_PRIVATE,
   },
   // ---------------------------------------------------------------- posts, cards, typing, the done signal
   "POST /messages": {
@@ -201,6 +276,42 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
       },
     }),
     expected: STOPPED,
+  },
+  "POST /turns/:eventId/steers/:steerEventId": {
+    path: (t) => `/turns/${t.eventId}/steers/${anyId()}`,
+    body: () => ({ outcome: "steered" }),
+    expected: { status: 204, code: null },
+  },
+  "POST /turns/:eventId/activity": {
+    path: (t) => `/turns/${t.eventId}/activity`,
+    body: (t) => ({ agentId: t.agentId, phase: "start", toolCallId: "call", tool: "ocw_memory_read" }),
+    expected: UNKNOWN,
+  },
+  // A stopped turn cannot start a billed attempt. Late receipts require an actual pre-Stop grant.
+  "POST /turns/:eventId/usage-claims": {
+    path: (t) => `/turns/${t.eventId}/usage-claims`,
+    body: (t) => ({
+      agentId: t.agentId,
+      capability: "attempt_v1",
+      ordinal: 1,
+      requestKey: anyId(),
+      modelRef: "mock/mock-1",
+    }),
+    expected: { status: 409, code: "attempt_conflict" },
+  },
+  "POST /usage-receipts": {
+    body: (t) => ({
+      ...turn(t),
+      receipt: {
+        ordinal: 1,
+        requestKey: anyId(),
+        id: anyId(),
+        grantId: anyId(),
+        result: "completed",
+        evidence: { coverage: "measured", inputTokens: 20, outputTokens: 5 },
+      },
+    }),
+    expected: { status: 409, code: "attempt_conflict" },
   },
   "POST /turns/:eventId/done": {
     path: (t) => `/turns/${t.eventId}/done`,
@@ -316,6 +427,15 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
   },
 
   // ---------------------------------------------------------------- Work Zone
+  "POST /work-projects/targets": { body: (t) => turn(t), expected: UNKNOWN },
+  "POST /work-projects/create": {
+    body: (t) => ({ ...turn(t), name: "Books", deviceId: anyId(), teamUnitId: anyId() }),
+    expected: UNKNOWN,
+  },
+  "POST /work-projects/update": {
+    body: (t) => ({ ...turn(t), action: "assign_team", projectUnitId: anyId(), teamUnitId: anyId() }),
+    expected: UNKNOWN,
+  },
   "POST /work-zone/projects": { body: (t) => ({ ...turn(t) }), expected: UNKNOWN },
   "POST /work-zone/proposals": {
     body: (t) => ({ ...turn(t), projectId: anyId(), deviceId: anyId(), prompt: "Fix the flaky test" }),
@@ -338,6 +458,7 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
     body: (t) => ({ ...turn(t), workSessionId: anyId(), path: "out/report.csv" }),
     expected: UNKNOWN,
   },
+  "POST /context/read": { body: (t) => ({ ...turn(t), ref: 1 }), expected: UNKNOWN },
   "POST /work-sessions/read": { body: (t) => ({ ...turn(t), workSessionId: anyId() }), expected: UNKNOWN },
 
   // ---------------------------------------------------------------- automations, conversations, chats
@@ -370,6 +491,8 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
     body: (t) => ({ ...turn(t), question: "Which plan?", options: ["Basic", "Pro"] }),
     expected: UNKNOWN,
   },
+  // A stopped turn cannot react to the original human message.
+  "POST /reactions": { body: (t) => ({ ...turn(t), emoji: "👀" }), expected: UNKNOWN },
   // 07.24-14: a stopped turn leaves its owner no note.
   "POST /notices": { body: (t) => ({ ...turn(t), text: "The report is ready." }), expected: UNKNOWN },
   // 07.24-31: a stopped turn sets, lists and cancels no reminder.
@@ -444,6 +567,10 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
   // 07.26-12: a stopped turn reads no skill (no claim, no text); the body names the turn only (the stored turn says whose).
   "POST /skills/read": { body: (t) => ({ eventId: t.eventId, name: "about-ocw" }), expected: UNKNOWN },
   // 07.26-10: a stopped turn proposes no profile (no request, no card).
+  "POST /delegation/propose": {
+    body: (t) => ({ ...turn(t), proposal: { operation: "create", unitId: null, name: "Team helper" } }),
+    expected: UNKNOWN,
+  },
   "POST /profile/propose": {
     body: (t) => ({ eventId: t.eventId, sections: { goals: "Ship it." } }),
     expected: UNKNOWN,

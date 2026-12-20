@@ -1,6 +1,13 @@
 "use client";
 
-import { AiChatPolicy, AiUsageReport, AiUsageToday, type UpdateAiChatPolicyRequest } from "@ocw/contracts";
+import {
+  AiChatPolicy,
+  AiUsageReport,
+  AiUsageToday,
+  PersonalUsage,
+  type PersonalUsageQuery,
+  type UpdateAiChatPolicyRequest,
+} from "@ocw/contracts";
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { aiKeys } from "./ai-chat-queries";
 import { api, isApiError } from "./api";
@@ -124,4 +131,23 @@ export function orgAnswersLeft(today: AiUsageToday | undefined): { left: number;
   if (!today || max === null) return null;
   const left = Math.max(0, max - today.orgKey.generations);
   return left > 0 && left <= Math.max(1, Math.ceil(max / 5)) ? { left, max } : null;
+}
+
+export const personalUsageKey = (org: string, user: string, query: PersonalUsageQuery | null) =>
+  ["me", "usage", org, user, query] as const;
+export function usePersonalUsage(org: string, user: string, query: PersonalUsageQuery | null) {
+  return useQuery({
+    enabled: !!org && !!user && !!query,
+    queryKey: personalUsageKey(org, user, query),
+    gcTime: 0,
+    staleTime: 0,
+    retry: noRetryOn4xx,
+    refetchOnWindowFocus: "always",
+    queryFn: ({ signal }) => {
+      if (!query) throw new Error("Select a valid time period");
+      const params = new URLSearchParams();
+      for (const [k, value] of Object.entries(query)) if (value) params.set(k, value);
+      return api.get(`/api/v1/me/usage?${params}`, { schema: PersonalUsage, signal });
+    },
+  });
 }

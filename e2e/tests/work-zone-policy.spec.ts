@@ -1,7 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
+import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { expectNoSidewaysScroll, expectTouchTargets } from "../support/layout";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
-import { ADMIN, shot } from "./env";
+import { ADMIN, API_URL, shot } from "./env";
 
 /**
  * Settings › Work Zone policy (Phase 03.2, D-02, D-11; WZC-03, WZC-04). An organization admin governs what
@@ -20,7 +23,13 @@ const DEFAULT_POLICY = {
   allowFastMode: false,
 };
 
+type ArtifactMode = "enabled" | "encrypted_only" | "disabled";
 interface PolicyView {
+  artifactStorageMode: ArtifactMode;
+  artifactRetentionDays: number;
+  artifactPolicyRevision: number;
+  scratchRetentionDays: number;
+  botFileMaxBytes: number;
   allowedPermissionModes: string[];
   allowFullAccess: boolean;
   allowedModels: Record<"claude-code" | "codex", string[]>;
@@ -112,6 +121,13 @@ test("admin: Settings › Work Zone policy turns Full access on with one Save, t
     await dev.page.goto(`${BASE_URL}/settings/work-zone-policy`);
     await expect(dev.page.getByText("Only workspace admins can change the Work Zone policy.")).toBeVisible();
     await expect(dev.page.getByTestId("work-zone-policy-settings")).toHaveCount(0);
+    await expect(dev.page.getByTestId("artifact-storage")).toHaveCount(0);
+    const denied = await dev.context.request.put(`${API_URL}/api/v1/work-zone-policy`, {
+      headers: { origin: BASE_URL },
+      data: { artifactStorageMode: "enabled", expectedArtifactPolicyRevision: saved.artifactPolicyRevision },
+    });
+    expect(denied.status()).toBe(403);
+    expect((await readPolicy(admin)).artifactPolicyRevision).toBe(saved.artifactPolicyRevision);
     await shot(dev.page, `wz-policy-denied-${tag}`);
     await dev.context.close();
   } finally {
@@ -247,3 +263,356 @@ test("admin: governs permission modes, models per runtime, maximum effort and fa
     await admin.dispose();
   }
 });
+
+const policyPath = "/api/v1/work-zone-policy";
+const policyUrl = `${BASE_URL}/settings/work-zone-policy`;
+
+async function writeArtifacts(admin: APIRequestContext, mode: ArtifactMode, days: number, scratch?: number) {
+  const current = await readPolicy(admin);
+  const response = await admin.put(policyPath, {
+    data: {
+      artifactStorageMode: mode,
+      artifactRetentionDays: days,
+      expectedArtifactPolicyRevision: current.artifactPolicyRevision,
+      ...(scratch === undefined ? {} : { scratchRetentionDays: scratch }),
+    },
+  });
+  expect(response.status()).toBe(200);
+  return readPolicy(admin);
+}
+
+async function savePolicy(page: Page, status = 200) {
+  const received = page.waitForResponse(
+    (response) => response.request().method() === "PUT" && new URL(response.url()).pathname === policyPath,
+  );
+  const button = page.getByTestId("save-policy");
+  await expect(button).toBeEnabled();
+  await button.click();
+  const response = await received;
+  expect(response.status()).toBe(status);
+  if (status === 200) {
+    await expect(page.getByText("All changes saved", { exact: true })).toBeVisible();
+    await expect(button).toBeDisabled();
+  }
+  return response.request().postDataJSON() as Record<string, unknown>;
+}
+
+async function expectStorage(page: Page, mode: ArtifactMode, days: number) {
+  const storage = page.getByRole("region", { name: "Cloud Artifact Storage" });
+  await expect(storage).toBeVisible();
+  await expect(storage.getByTestId(`artifact-mode-${mode}`)).toBeChecked();
+  const preset = [7, 30, 90].includes(days);
+  await expect(storage.getByTestId(`artifact-retention-${preset ? days : "custom"}`)).toBeChecked();
+  if (!preset) await expect(storage.getByLabel("Custom retention in days")).toHaveValue(String(days));
+}
+
+test("admin saves all artifact modes and periods without touching unrelated controls", async ({
+  browser,
+}, info) => {
+  test.setTimeout(150_000);
+  const admin = await apiAs(ADMIN);
+  const before = await readPolicy(admin);
+  const { page, context } = await openAs(browser, ADMIN, info.project.name);
+  try {
+    let saved = await writeArtifacts(admin, "disabled", 30);
+    await page.goto(policyUrl);
+    await expectStorage(page, "disabled", 30);
+    const storage = page.getByTestId("artifact-storage");
+    await expect(storage.getByText(/blocks access to existing copies/)).toBeVisible();
+    for (const [mode, days] of [
+      ["enabled", 7],
+      ["encrypted_only", 90],
+      ["encrypted_only", 13],
+      ["disabled", 30],
+    ] as const) {
+      if (mode !== saved.artifactStorageMode) await storage.getByTestId(`artifact-mode-${mode}`).check();
+      if (days === 13) {
+        await storage.getByRole("radio", { name: "Custom", exact: true }).check();
+        const field = storage.getByLabel("Custom retention in days");
+        await field.fill("3651");
+        await expect(field).toHaveAttribute("aria-invalid", "true");
+        await expect(storage.getByRole("alert")).toContainText("1 to 3650");
+        await expect(page.getByTestId("save-policy")).toBeDisabled();
+        await field.fill("13");
+      } else {
+        await storage.getByTestId(`artifact-retention-${days}`).check();
+      }
+      const sent = await savePolicy(page);
+      expect(sent).toEqual({
+        ...(mode === saved.artifactStorageMode ? {} : { artifactStorageMode: mode }),
+        artifactRetentionDays: days,
+        expectedArtifactPolicyRevision: saved.artifactPolicyRevision,
+      });
+      const previousRevision = saved.artifactPolicyRevision;
+      saved = await readPolicy(admin);
+      expect(saved.artifactPolicyRevision).toBe(previousRevision + 1);
+      expect(saved.artifactStorageMode).toBe(mode);
+      expect(saved.artifactRetentionDays).toBe(days);
+      expect(saved.botFileMaxBytes).toBe(before.botFileMaxBytes);
+      expect(saved.scratchRetentionDays).toBe(before.scratchRetentionDays);
+      await page.reload();
+      await expectStorage(page, mode, days);
+    }
+    const scratch = saved.scratchRetentionDays === 16 ? 17 : 16;
+    await page.getByTestId("policy-scratch-days").fill(String(scratch));
+    expect(await savePolicy(page)).toEqual({ scratchRetentionDays: scratch });
+    const after = await readPolicy(admin);
+    expect(after.scratchRetentionDays).toBe(scratch);
+    expect(after.artifactPolicyRevision).toBe(saved.artifactPolicyRevision);
+    await page.reload();
+    await expectStorage(page, "disabled", 30);
+    await expect(page.getByTestId("policy-scratch-days")).toHaveValue(String(scratch));
+  } finally {
+    await context.close();
+    await writeArtifacts(
+      admin,
+      before.artifactStorageMode,
+      before.artifactRetentionDays,
+      before.scratchRetentionDays,
+    );
+    await admin.dispose();
+  }
+});
+
+test("a conflicting restriction refreshes the editor and removing management cancels a pending edit", async ({
+  browser,
+}, info) => {
+  test.setTimeout(150_000);
+  const admin = await apiAs(ADMIN);
+  const before = await readPolicy(admin);
+  const editor = {
+    name: "Policy reviewer",
+    email: `policy-${randomUUID()}@ocw.test`,
+    password: randomUUID(),
+  };
+  const member = await ensureMember(admin, editor, "standard");
+  async function role(value: "admin" | "standard") {
+    const changed = await admin.patch(`/api/v1/members/${member}/role`, { data: { role: value } });
+    expect(changed.status()).toBe(200);
+  }
+
+  const loaded = Promise.withResolvers<void>();
+  const attempted = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let state: "load" | "offline" | "normal" | "hold" = "load";
+  let pendingReleased = false;
+  let session: Awaited<ReturnType<typeof openAs>> | undefined;
+  try {
+    await role("admin");
+    const initial = await writeArtifacts(admin, "enabled", 30);
+    session = await openAs(browser, editor, info.project.name);
+    const { page } = session;
+    await page.route(`**${policyPath}`, async (route) => {
+      const method = route.request().method();
+      if (state === "load" && method === "GET") await loaded.promise;
+      if (state === "offline" && method === "PUT") return route.abort("failed");
+      if (state === "hold" && method === "PUT") {
+        attempted.resolve();
+        await resume.promise;
+        // The editor may already have aborted the HTTP request.
+        await route.continue().catch(() => {});
+        pendingReleased = true;
+        return;
+      }
+      await route.continue();
+    });
+    await page.goto(policyUrl);
+    await expect(page.getByText("Loading Work Zone policy")).toHaveCount(1);
+    await expect(page.getByTestId("save-policy")).toHaveCount(0);
+    state = "normal";
+    loaded.resolve();
+    await expectStorage(page, "enabled", 30);
+
+    const storage = page.getByTestId("artifact-storage");
+    const modes = storage.getByRole("group", { name: "Storage mode" });
+    const periods = storage.getByRole("group", { name: "Keep artifacts for" });
+    const encrypted = modes.getByRole("radio", { name: "Encrypted only" });
+    await modes.getByRole("radio", { name: "Enabled", exact: true }).focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(encrypted).toBeFocused();
+    await expect(encrypted).toBeChecked();
+    await periods.getByRole("radio", { name: "Custom" }).press("Space");
+    const custom = storage.getByLabel("Custom retention in days");
+    await custom.fill("2.5");
+    await expect(custom).toHaveAccessibleDescription("Enter a whole number from 1 to 3650.");
+    await expect(page.getByTestId("save-policy")).toBeDisabled();
+    await modes.getByRole("radio", { name: "Disabled", exact: true }).check();
+    await expect(custom).toHaveValue("2.5");
+    await encrypted.check();
+    await custom.fill("11");
+    await expect(custom).toHaveAttribute("aria-invalid", "false");
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      await storage.scrollIntoViewIfNeeded();
+      await expectTouchTargets(page, storage);
+      await expectNoSeriousA11y(page, '[data-testid="artifact-storage"]', { requireAxe: true });
+      const original = await page.evaluate(() => {
+        const previous = document.documentElement.style.fontSize;
+        document.documentElement.style.fontSize = "200%";
+        return previous;
+      });
+      await expectNoSidewaysScroll(page);
+      await expect(storage.getByText(/Retention starts at publication/)).toBeVisible();
+      expect(await storage.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+      await page.evaluate((previous) => {
+        document.documentElement.style.fontSize = previous;
+      }, original);
+    }
+
+    // A transport failure leaves the editor's draft, including custom text, intact.
+    const feedback = page.getByTestId("artifact-policy-feedback");
+    const save = page.getByTestId("save-policy");
+    state = "offline";
+    await save.click();
+    await expect(feedback).toContainText("Could not save storage settings");
+    await expect(feedback).toBeFocused();
+    await expect(custom).toHaveValue("11");
+    expect((await readPolicy(admin)).artifactPolicyRevision).toBe(initial.artifactPolicyRevision);
+    state = "normal";
+    const restricted = await writeArtifacts(admin, "disabled", 7);
+    const sent = await savePolicy(page, 409);
+    expect(sent.expectedArtifactPolicyRevision).toBe(initial.artifactPolicyRevision);
+    await expect(feedback).toContainText("Another admin changed storage settings");
+    await expect(feedback).toBeFocused();
+    await expectStorage(page, "disabled", 7);
+    await expect(save).toBeDisabled();
+    await expect(page.getByText("Work Zone policy saved")).toHaveCount(0);
+    expect((await readPolicy(admin)).artifactPolicyRevision).toBe(restricted.artifactPolicyRevision);
+
+    // Hold the actual request before dispatch. Changing role publishes a real member update.
+    await encrypted.check();
+    state = "hold";
+    await save.click();
+    await attempted.promise;
+    await expect(save).toBeDisabled();
+    await role("standard");
+    const denied = page.getByText("Only workspace admins can change the Work Zone policy.");
+    await expect(denied).toBeVisible({ timeout: 20_000 });
+    await expect(denied).toBeFocused();
+    await expect(storage).toHaveCount(0);
+    await expect(save).toHaveCount(0);
+    resume.resolve();
+    await expect.poll(() => pendingReleased).toBe(true);
+    const refusal = await session.context.request.put(`${API_URL}${policyPath}`, {
+      headers: { origin: BASE_URL },
+      data: {
+        artifactStorageMode: "enabled",
+        expectedArtifactPolicyRevision: restricted.artifactPolicyRevision,
+      },
+    });
+    expect(refusal.status()).toBe(403);
+    await expect(page.getByText("Work Zone policy saved")).toHaveCount(0);
+    await expect(storage).toHaveCount(0);
+    const current = await readPolicy(admin);
+    expect(current.artifactStorageMode).toBe("disabled");
+    expect(current.artifactRetentionDays).toBe(7);
+    expect(current.artifactPolicyRevision).toBe(restricted.artifactPolicyRevision);
+  } finally {
+    loaded.resolve();
+    resume.resolve();
+    await session?.context.close();
+    await role("standard");
+    await writeArtifacts(admin, before.artifactStorageMode, before.artifactRetentionDays);
+    await admin.dispose();
+  }
+});
+
+// Ordinary policy runs have no storage rehearsal. Register the live transition
+// only in the isolated artifact profile and validate its receipt before setup.
+if (process.env.OCW_ART_PROOF === "1") {
+  test("disabling storage while the host is verifying a reserved report retires that selection", async ({
+    browser,
+  }, info) => {
+    const { assertArtifactProof } = await import("../support/artifact-proof");
+    assertArtifactProof("web");
+    test.setTimeout(180_000);
+    const {
+      artifactList,
+      artifactPath,
+      enterSession,
+      openArtifactFiles,
+      publishArtifact,
+      selectArtifact,
+      withArtifactBrowser,
+    } = await import("../support/artifact-browser");
+    const { withArtifactReadHeld } = await import("../support/artifact-pause");
+    const { SessionArtifactTransferStatus } = await import("../../packages/contracts/src/session-artifacts");
+    const width = info.project.name === "desktop" ? 1440 : 390;
+    expect(["desktop", "mobile"]).toContain(info.project.name);
+    await withArtifactBrowser(
+      browser,
+      width,
+      async (f) => {
+        const { admin, owner, alex } = f;
+        const before = await readPolicy(admin);
+        let owned = before.artifactPolicyRevision;
+        f.defer(async () => {
+          const current = await readPolicy(admin);
+          expect(current.artifactPolicyRevision).toBe(owned);
+          if (current.artifactStorageMode !== before.artifactStorageMode) {
+            const restored = await admin.put(policyPath, {
+              data: {
+                artifactStorageMode: before.artifactStorageMode,
+                expectedArtifactPolicyRevision: owned,
+              },
+            });
+            expect(restored.status()).toBe(200);
+            expect((await readPolicy(admin)).artifactStorageMode).toBe(before.artifactStorageMode);
+          }
+        });
+        const { page, context } = await openAs(browser, ADMIN, info.project.name);
+        f.defer(() => context.close());
+        await page.goto(policyUrl);
+        await expectStorage(page, before.artifactStorageMode, before.artifactRetentionDays);
+        async function saveMode(mode: ArtifactMode) {
+          await page.getByTestId(`artifact-mode-${mode}`).check();
+          const sent = await savePolicy(page);
+          expect(sent).toEqual({ artifactStorageMode: mode, expectedArtifactPolicyRevision: owned });
+          owned++;
+          const current = await readPolicy(admin);
+          expect(current.artifactPolicyRevision).toBe(owned);
+          expect(current.artifactStorageMode).toBe(mode);
+          expect(current.artifactRetentionDays).toBe(before.artifactRetentionDays);
+        }
+        if (before.artifactStorageMode !== "encrypted_only") await saveMode("encrypted_only");
+        await enterSession(f, owner);
+        const confirm = await selectArtifact(f);
+        const path = artifactPath(f);
+        const id = await withArtifactReadHeld(1, async ({ held, release }) => {
+          const pending = owner.page.waitForResponse(
+            (r) => r.request().method() === "POST" && new URL(r.url()).pathname === path,
+          );
+          await confirm.press("Enter");
+          const response = await pending;
+          expect(response.status()).toBe(202);
+          const transfer = SessionArtifactTransferStatus.parse(await response.json());
+          expect(transfer.status).toBe("pending");
+          await held();
+          await saveMode("disabled");
+          await release();
+          return transfer.transferId;
+        });
+        const currentStatus = async () => {
+          const response = await owner.api.get(`${path}/transfers/${id}`);
+          expect(response.status()).toBe(200);
+          const status = SessionArtifactTransferStatus.parse(await response.json());
+          expect(status.transferId === id).toBe(true);
+          return status.status;
+        };
+        await expect.poll(currentStatus, { timeout: 30_000 }).toBe("failed");
+        await saveMode("encrypted_only");
+        await enterSession(f, owner);
+        const files = await openArtifactFiles(owner.page);
+        await expect(files.getByText("No files shared yet.", { exact: true })).toBeVisible();
+        expect((await artifactList(f, owner)).items.length).toBe(0);
+        expect((await artifactList(f, alex)).items.length).toBe(0);
+        expect(await currentStatus()).toBe("failed");
+        const fresh = await publishArtifact(f);
+        const visible = (await artifactList(f, alex)).items;
+        expect(visible.length === 1 && visible[0]?.artifactId === fresh.artifactId).toBe(true);
+        expect(await currentStatus()).toBe("failed");
+      },
+      { manageStorage: false },
+    );
+  });
+}

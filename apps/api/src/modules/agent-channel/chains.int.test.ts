@@ -704,7 +704,7 @@ describe("the hop's answer is the consulted bot's whole reply, never a failure n
   });
 });
 
-describe("one lock order: thread stream → turn → hop → chain (CR-A-02, CR-A-05)", () => {
+describe("one lock order: reply root → thread stream → turn → hop → chain (CR-A-02, CR-A-05)", () => {
   /** A second connection holding the thread's stream row, the way an in-flight post does. */
   async function holdStream(conversationId: string): Promise<pg.Client> {
     const holder = new pg.Client({ connectionString: stack.db.superuserUrl });
@@ -725,6 +725,38 @@ describe("one lock order: thread stream → turn → hop → chain (CR-A-02, CR-
         ),
       (r) => (r[0]?.n ?? 0) > 0,
     );
+
+  it("CR-A-02: a consult waiting for the root leaves the stream and turn free for the first reply", async () => {
+    const { root, archie } = await archieTurn();
+    let pending: ReturnType<typeof consult> | undefined;
+    await su.query("begin");
+    try {
+      // Simulate the root lock of a first reply (or an edit) just before it publishes on the stream.
+      const held = await rows("select id from app.messages where id = $1 for no key update", [root]);
+      expect(held).toHaveLength(1);
+      pending = consult(archie, beaId);
+      const waiting = await until(
+        () =>
+          rows(`select exists(select 1 from pg_locks
+          where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))) as blocked`),
+        (r) => r[0]?.blocked === true,
+      );
+      expect(waiting[0]?.blocked).toBe(true);
+      // A reversed order fails here immediately, without waiting for PostgreSQL to kill a victim.
+      expect(
+        await rows("select id from app.streams where id = $1 for update nowait", [`conv:${opsId}`]),
+      ).toHaveLength(1);
+      expect(
+        await rows("select event_id from app.agent_turns where event_id = $1 for update nowait", [
+          archie.eventId,
+        ]),
+      ).toHaveLength(1);
+    } finally {
+      await su.query("rollback");
+      await pending;
+    }
+    expect((await pending)?.status).toBe(200);
+  });
 
   it("CR-A-02: a consult waits for the thread's stream before it claims the turn (no deadlock with a first post)", async () => {
     const { archie } = await archieTurn();
@@ -1093,6 +1125,7 @@ describe("chain turns carry no memory; card decisions never continue a chain (Ta
     await ok(
       cell("/memories", { eventId: dmTurn.eventId, agentId: beaId, text: "Víctor likes short answers" }),
     );
+    await ok(done(dmTurn));
     const later = await ok(
       victor.request("POST", `/api/v1/conversations/${dmId}/messages`, { body: "hi again" }),
     );

@@ -2,8 +2,9 @@ import {
   AUTOMATION_LIMITS,
   type AutomationRunReason,
   type AutomationRunStatus,
-  composeNoticeTitle,
+  BACKGROUND_ATTENTION,
   EventTypes,
+  modelRefusalText,
   type NoticeKind,
   type NoticeLink,
 } from "@ocw/contracts";
@@ -180,6 +181,15 @@ export async function decideAccess(
   a: AutomationRow,
 ): Promise<FireDecision> {
   if (a.status !== "active") return { ok: false, reason: "paused" };
+  return decideRunAuthority(tx, perms, a);
+}
+/** The same live permission check is required to see or repair a paused
+ * automation. It does not change, bypass or grant the right to fire. */
+export async function decideRunAuthority(
+  tx: Tx,
+  perms: PermissionService,
+  a: AutomationRow,
+): Promise<FireDecision> {
   const [member] = await tx
     .select({ deactivatedAt: orgMembers.deactivatedAt })
     .from(orgMembers)
@@ -215,7 +225,8 @@ export async function recordOutcome(
   deps: { core: Core },
   a: NoticeAutomation,
   outcome: RunOutcome,
-  reason: AutomationRunReason | null = null,
+  reason: AutomationRunReason | null,
+  runId: string,
 ): Promise<{ tripped: boolean }> {
   if (outcome === "neutral") return { tripped: false };
   if (outcome === "success") {
@@ -242,8 +253,6 @@ export async function recordOutcome(
     .where(and(eq(automations.id, a.id), eq(automations.status, "active")))
     .returning({
       id: automations.id,
-      // The trip's instant (whole seconds), so each trip tells its person once.
-      pausedAtEpoch: sql<string>`floor(extract(epoch from ${automations.pausedAt}))::bigint::text`,
     });
   if (!paused) return { tripped: false };
   await deps.core.audit.record(tx, {
@@ -266,7 +275,8 @@ export async function recordOutcome(
   // 07.24 (D-06): its person hears why it stopped, once per trip.
   await writeAutomationNotice(tx, deps.core, a, {
     kind: "automation.paused",
-    dedupeKey: `automation:${a.id}:paused:${paused.pausedAtEpoch}`,
+    dedupeKey: `automation:${a.id}:paused:${runId}`,
+    runId,
   });
   return { tripped: true };
 }
@@ -281,9 +291,7 @@ export type AutomationNoticeKind = Exclude<Extract<NoticeKind, `automation.${str
  * Phase 07.24 (D-06, D-15, D-26; T-0724-24-D, -I, -T): one automation notice, for the person it runs as only, in the
  * transaction that settled the fact (a failed or missed run, the breaker's trip, the daily limit, a refused model).
  * `dedupeKey` makes each fact tell its person once. The link goes where it can be fixed: a personal agent's
- * schedule-triggered automation → that agent's Scheduled page, anything else → the automation. The title is the kind's
- * fixed sentence with the automation's name as plain text (`composeNoticeTitle`; `missed` picks the one-off's "missed
- * its time" sentence). The source is the run when there is one, else the automation. Nothing about the run changes; no
+ * schedule-triggered automation → that agent's Scheduled page, anything else → the automation. Only a generic sentence is stored. Fresh labels are resolved for each read. The source is the run when there is one, else the automation. Nothing about the run changes; no
  * writer (a hand-built core) → nothing is written.
  */
 export async function writeAutomationNotice(
@@ -303,7 +311,9 @@ export async function writeAutomationNotice(
     kind: n.kind,
     agentId: a.agentId,
     sourceRef: n.runId ? { type: "automation_run", id: n.runId } : { type: "automation", id: a.id },
-    title: composeNoticeTitle(n.kind, { automation: a.name, missed: n.missed === true }),
+    ...(n.kind === "automation.model_refused"
+      ? modelRefusalText(link)
+      : { title: n.missed ? "A scheduled run missed its time." : BACKGROUND_ATTENTION }),
     link,
     dedupeKey: n.dedupeKey,
   });

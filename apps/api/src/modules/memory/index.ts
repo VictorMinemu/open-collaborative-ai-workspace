@@ -1,7 +1,20 @@
+export { workspaceNoteScope } from "./member-memory";
+
+import { EventTypes, MemoryChangedEvent } from "@ocw/contracts";
+import { dependentMcpTopics } from "../work-session";
+import { memberMemory } from "./member-memory";
+
+export { mcpNoteSource, retainsMcpNote } from "./mcp-memory";
+
+export { shareableMemory } from "./shareable";
+
 import type {
   EnsureMemoryScopeRequest,
   MemoryFile,
   MemoryFileMeta,
+  MemoryIndexPage,
+  MemoryIndexQuery,
+  MemoryReferences,
   MemoryRevision,
   MemoryRevisionMeta,
   MemoryScope,
@@ -25,6 +38,7 @@ import {
 import { createMemoryWriteKind } from "./approval-kind";
 import type { ChangeScan } from "./detect";
 import { createFileOps, type WriteFileOp } from "./files";
+import { projectMemoryIndex, rootReferences } from "./growth-index";
 import { type ProfileService, registerProfile, registerProfileRoutes } from "./profile";
 import {
   type CreateMemoryProposalInput,
@@ -57,6 +71,7 @@ import {
 export {
   type AgentReadVerdict,
   audienceVerdict,
+  decideMemory,
   isPersonalLike,
   type MemoryActor,
   type MemoryAudience,
@@ -69,7 +84,16 @@ export {
   type MemoryWriteKindDeps,
 } from "./approval-kind";
 export { type ChangeScan, type ChangeScanner, NO_SCANNER, scanChange } from "./detect";
-export { assertNoSecret, isRootPath, lineChanges, parsePathOrThrow, type WriteFileOp } from "./files";
+export {
+  assertNoSecret,
+  isRootPath,
+  lineChanges,
+  lockMemoryScope,
+  parsePathOrThrow,
+  type WriteFileOp,
+} from "./files";
+export { planRootSpill, requireContainedRead } from "./growth-spill";
+export { personPathId } from "./person-path";
 export * from "./profile";
 export {
   type CreateMemoryProposalInput,
@@ -79,10 +103,13 @@ export {
   type ProposalDeps,
   type ProposalPrescan,
 } from "./proposals";
+export { registerOrganizeRoute } from "./routes";
 export type { LoadedScope, ScopeKey, ScopeRow, ToolScope } from "./scopes";
 export { searchMemory } from "./search";
+export { prepareProposalSpill, previewAvailable } from "./spill-proposal";
 
 export interface MemoryService {
+  memoryForMember: ReturnType<typeof memberMemory>;
   /** Phase 07.26 (D-06, D-07, D-56): the person's profile with their personal agent (`registerProfile`). */
   profile: ProfileService;
   ensureScope(tx: Tx, key: ScopeKey): Promise<ScopeRow>;
@@ -91,6 +118,20 @@ export interface MemoryService {
   openScope(tx: Tx, viewerUserId: string, req: EnsureMemoryScopeRequest): Promise<MemoryScope>;
   /** One scope as the actor sees it (404 when unreadable). */
   scopeView(tx: Tx, actor: MemoryActor, scopeId: string): Promise<MemoryScope>;
+  projectMemoryIndex(
+    tx: Tx,
+    actor: MemoryActor,
+    scopeId: string,
+    query: MemoryIndexQuery,
+    audience?: MemoryAudience,
+  ): Promise<{ index: MemoryIndexPage; outsideContent: boolean }>;
+  rootReferences(
+    tx: Tx,
+    actor: MemoryActor,
+    scopeId: string,
+    rootFileId: string,
+    audience?: MemoryAudience,
+  ): Promise<MemoryReferences>;
   listReadableFiles(tx: Tx, actor: MemoryActor, scopeId: string, folder?: string): Promise<MemoryFileMeta[]>;
   /**
    * The ids of the live files a person may read (one scope, or every scope they may read): ids only, one permission
@@ -106,8 +147,8 @@ export interface MemoryService {
   appendToFile(
     tx: Tx,
     actor: MemoryActor,
-    a: { scopeId: string; path: string; text: string },
-  ): Promise<{ fileId: string; version: number }>;
+    a: { scopeId: string; path: string; text: string; deduplicateSpill?: true },
+  ): Promise<{ fileId: string; version: number; repeated?: true }>;
   forgetScope(tx: Tx, actor: MemoryActor, scopeId: string): Promise<{ files: number; revisions: number }>;
   listRevisions(tx: Tx, actor: MemoryActor, fileId: string): Promise<MemoryRevisionMeta[]>;
   readRevision(tx: Tx, actor: MemoryActor, fileId: string, version: number): Promise<MemoryRevision>;
@@ -135,7 +176,7 @@ export interface MemoryService {
   /** The id of a resolved tool scope, creating it once a decision allowed it (through the human's lens). */
   ensureToolScope(tx: Tx, onBehalfOfUserId: string, s: ToolScope): Promise<string>;
   /** Through the transaction's lens (another person's private scope is 404). */
-  scopeFacts(tx: Tx, scopeId: string): Promise<{ row: ScopeRow; facts: MemoryScopeFacts; label: string }>;
+  scopeFacts(tx: Tx, scopeId: string): Promise<LoadedScope>;
   /**
    * The detector run of a proposal (layer 1 and Presidio), BEFORE and outside its transaction (WINDOWS 145): call it
    * with no transaction open, then `propose` with its result. Read-only.
@@ -175,7 +216,7 @@ export function createMemoryService(core: Core, deps: { approvals: ApprovalServi
   );
   const scans = new Map<string, ChangeScan>();
   // MEM-06: agents' proposals are decided through the approve-and-apply primitive (ADR-0023).
-  deps.approvals.register(createMemoryWriteKind({ perms, files, scans }));
+  deps.approvals.register(createMemoryWriteKind({ core, perms, files, scans }));
   // 07.26 (D-06, D-56): the profile, written only by its card (the `memory.profile` kind, filled by 07.26-10 and -23).
   const profile = registerProfile({ core, perms, files, approvals: deps.approvals });
 
@@ -231,6 +272,11 @@ export function createMemoryService(core: Core, deps: { approvals: ApprovalServi
       });
     },
 
+    projectMemoryIndex: (tx, actor, scopeId, query, audience) =>
+      projectMemoryIndex(perms, tx, actor, scopeId, query, audience),
+    rootReferences: (tx, actor, scopeId, rootFileId, audience) =>
+      rootReferences(perms, tx, actor, scopeId, rootFileId, audience),
+    memoryForMember: memberMemory(files),
     listReadableFiles: files.listReadableFiles,
     readableFileIds: files.readableFileIds,
     readFile: files.readFile,
@@ -263,8 +309,7 @@ export function createMemoryService(core: Core, deps: { approvals: ApprovalServi
       withPersonalOwner(tx, onBehalfOfUserId, () => ensureToolScope(tx, s)),
 
     async scopeFacts(tx, scopeId) {
-      const s = await loadScope(tx, scopeId);
-      return { row: s.row, facts: s.facts, label: s.label };
+      return loadScope(tx, scopeId);
     },
 
     prescan: (organizationId, input) => prescanProposal(core.db, { perms, scanner }, organizationId, input),
@@ -275,6 +320,12 @@ export function createMemoryService(core: Core, deps: { approvals: ApprovalServi
 }
 
 export function createMemoryModule(core: Core, memory: MemoryService): ApiModule {
+  core.realtime.registerSubscriptionInvalidator(EventTypes.memoryChanged, async (_topic, payload, tx) => {
+    const parsed = MemoryChangedEvent.safeParse(payload);
+    if (!parsed.success) return null;
+    const topics = await dependentMcpTopics(tx, "scope", parsed.data.scopeId);
+    return topics.length ? { topics } : null;
+  });
   return {
     name: "memory",
     register(app: App) {
@@ -284,3 +335,5 @@ export function createMemoryModule(core: Core, memory: MemoryService): ApiModule
     },
   };
 }
+
+export { ownedMemoryExport } from "./export-owned";

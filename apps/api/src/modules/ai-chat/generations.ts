@@ -14,7 +14,7 @@ import type { FastifyRequest } from "fastify";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { conflict, forbidden, notFound } from "../../lib/errors";
 import { attachmentsForMessages } from "../artifact";
-import { convTopic, createConversationAccess, lockNextSeq } from "../chat";
+import { assertSafeChatText, convTopic, createConversationAccess, lockNextSeq } from "../chat";
 import { loadAiChatPolicy, type ModelGateway } from "../model-gateway";
 import { channelResource, createPermissionService } from "../organization";
 import { assertMessageReadableBy } from "./attachments";
@@ -235,6 +235,7 @@ export async function registerGenerationRoutes(
           );
         }
 
+        assertSafeChatText(userRow.body);
         const ref =
           body.model ??
           ({ backend: prev.backend, provider: prev.provider, modelId: prev.modelId } as ModelRef);
@@ -245,7 +246,7 @@ export async function registerGenerationRoutes(
         await capOr429(tx, auth.userId, policy.concurrentGenerationsPerUser);
         // A regenerate is an answer too: it counts against the same daily cap (05-08), before anything changes.
         const limit = { userId: auth.userId, backendClass: backendClassOf(resolved.ref.backend) };
-        const counted = await consumeGeneration(tx, { ...limit, policy });
+        const counted = await consumeGeneration(tx, { ...limit, policy, notices: core.notices });
         if (!counted.ok) return { refused: await refuseOverLimit(core, tx, counted, limit) };
 
         // The replaced answer, append-only (T-05-06-03), before the message is reset.

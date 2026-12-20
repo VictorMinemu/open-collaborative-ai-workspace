@@ -13,14 +13,17 @@ export const DropdownMenuSub = Menu.SubmenuRoot;
 
 export function DropdownMenuContent({
   className,
+  portalLabel,
   side = "bottom",
   align = "start",
   sideOffset = 6,
   ...props
-}: ComponentProps<typeof Menu.Popup> &
-  Pick<ComponentProps<typeof Menu.Positioner>, "side" | "align" | "sideOffset">) {
+}: ComponentProps<typeof Menu.Popup> & { portalLabel?: string | undefined } & Pick<
+    ComponentProps<typeof Menu.Positioner>,
+    "side" | "align" | "sideOffset"
+  >) {
   return (
-    <Menu.Portal>
+    <Menu.Portal {...(portalLabel ? { role: "region", "aria-label": portalLabel } : {})}>
       <Menu.Positioner className="z-50 outline-none" side={side} align={align} sideOffset={sideOffset}>
         <Menu.Popup
           data-slot="dropdown-menu-content"

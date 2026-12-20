@@ -10,6 +10,9 @@ import { createElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProfileEditDialog } from "@/components/chat/profile-edit-dialog";
+import type * as DialogModule from "@/components/ui/dialog";
+import type * as InputModule from "@/components/ui/input";
+import type * as ApiModule from "@/lib/api";
 import { ApiRequestError, api } from "@/lib/api";
 import { skillFileRef } from "./file-refs";
 import { useFileDraft, useMemoryDraft } from "./memory-draft";
@@ -17,6 +20,8 @@ import { memoryKeys } from "./memory-queries";
 import { profileEditKeys } from "./onboarding-queries";
 import { skillQueryKeys } from "./skills-queries";
 import {
+  draftsOf,
+  initialDraftText,
   memoryAdapter,
   profileCardAdapter,
   refKey,
@@ -34,7 +39,7 @@ import {
  */
 
 vi.mock("@/lib/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api")>();
+  const actual = await importOriginal<typeof ApiModule>();
   return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
 });
 
@@ -88,7 +93,7 @@ vi.mock("@/components/editor/text-file-editor", async () => {
   };
 });
 vi.mock("@/components/ui/input", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/components/ui/input")>();
+  const actual = await importOriginal<typeof InputModule>();
   const { createElement } = await import("react");
   return {
     ...actual,
@@ -100,7 +105,7 @@ vi.mock("@/components/ui/input", async (importOriginal) => {
   };
 });
 vi.mock("@/components/ui/dialog", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/components/ui/dialog")>();
+  const actual = await importOriginal<typeof DialogModule>();
   const { createElement } = await import("react");
   return {
     ...actual,
@@ -257,6 +262,43 @@ describe("memoryAdapter", () => {
     expect(update).toHaveBeenCalledWith({ fileId: FILE_ID, content: "# Acme!\n", expectedVersion: 3 });
   });
 
+  it("keeps a Files preview and its discard question with that viewer even when the Memory page has a draft", () => {
+    const file = memoryFile({ path: "MEMORY.md" });
+    const opts = { file, queryClient: new QueryClient(), update: vi.fn() };
+    const shell = memoryAdapter(opts);
+    const viewer = memoryAdapter({ ...opts, host: "files" });
+    const start = { key: viewer.key, baseVersion: file.version, original: file.content };
+    const memory = draftsOf(shell);
+    const files = draftsOf(viewer);
+    try {
+      memory.start(start);
+      memory.getState().update("Unrelated browser edit");
+      expect(viewer.drafts).toBeUndefined();
+      files.start(start);
+      const draft = "m".repeat(8193);
+      files.getState().update(draft);
+      files.getState().setPreview(viewer.key, true);
+      expect(useFileDraft.getState().draft?.movePreview).toBe(true);
+      expect(useMemoryDraft.getState().draft?.movePreview).toBeFalsy();
+      files.getState().setPreview(viewer.key, false);
+      const leave = vi.fn();
+      files.getState().guard(leave);
+      expect(useFileDraft.getState().pending).not.toBeNull();
+      expect(useMemoryDraft.getState().pending).toBeNull();
+      files.getState().answer(false);
+      expect(leave).not.toHaveBeenCalled();
+      expect(initialDraftText(viewer.key, file.content, files)).toBe(draft);
+      files.getState().guard(leave);
+      files.getState().answer(true);
+      expect(leave).toHaveBeenCalledOnce();
+      expect(useFileDraft.getState().draft).toBeNull();
+      expect(useMemoryDraft.getState().draft?.content).toBe("Unrelated browser edit");
+    } finally {
+      files.getState().clear();
+      memory.getState().clear();
+    }
+  });
+
   it("starts memory drafts with the file's scope, path and id", () => {
     const { adapter } = setup();
     adapter.drafts?.start({ key: adapter.key, baseVersion: 3, original: "# Acme\n" });
@@ -344,6 +386,34 @@ describe("profileCardAdapter", () => {
     expect(adapter.key).toBe(refKey({ root: "profile", ref: APPROVAL_ID }));
     // The shared file draft store (the editor asks its own discard question).
     expect(adapter.drafts).toBeUndefined();
+  });
+
+  it("keeps an out-of-date style draft local and never offers to replace the whole profile", async () => {
+    const adapter = profileCardAdapter({
+      approvalId: APPROVAL_ID,
+      scopeId: SCOPE_ID,
+      cardText: "## How to talk to you\nUse examples.\n",
+      cardBaseVersion: 1,
+      agentName: "Nova",
+      queryClient: new QueryClient(),
+      styleOnly: true,
+    });
+    for (const [status, code, message] of [
+      [404, "not_found", "This suggestion is unavailable. Keep your edits and check for a new review."],
+      [
+        409,
+        "memory_version_conflict",
+        "This suggestion is unavailable. Keep your edits and check for a new review.",
+      ],
+      [422, "invalid_review", "Keep the How to talk to you heading and edit only the text below it."],
+    ] as const) {
+      vi.mocked(api.post).mockRejectedValueOnce(new ApiRequestError(status, code, "no private server text"));
+      const err = await adapter
+        .write({ text: "## How to talk to you\nUse examples first.", baseVersion: 1 })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(TextSaveError);
+      expect((err as TextSaveError).detail).toEqual({ kind: "invalid", message });
+    }
   });
 
   it("speaks the profile's words of UI-SPEC § 2.4 and names Save profile", () => {
@@ -767,4 +837,16 @@ describe("skillFileAdapter (07.27-33, UI-SPEC § 2.4)", () => {
     ).toEqual({ kind: "conflict", currentVersion: NEW_SHA });
     await expect(adapter.read()).resolves.toEqual({ text: "Hello", version: NEW_SHA, by: "Ana" });
   });
+});
+
+it("shows an accessible root-only byte count on both memory editor surfaces", () => {
+  const words = (path: string) =>
+    wordsOf(memoryAdapter({ file: memoryFile({ path }), queryClient: new QueryClient(), update: vi.fn() }));
+  const main = words("memory.MD");
+  expect(main.size(7168)).toBe("7,168 of 8,192 bytes · 1,024 left");
+  expect(main.nearFull(7167)).toBe(false);
+  expect(main.nearFull(7168)).toBe(true);
+  expect(main).toMatchObject({ sizeLabel: "Main memory usage" });
+  expect(main.nearFull(8192)).toBe(true);
+  expect(words("x/MEMORY.md").size(12288)).toBe("12 KB of 256 KB");
 });

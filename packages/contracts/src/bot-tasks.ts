@@ -331,6 +331,7 @@ export const BotTaskRefusal = z.enum([
   "no_task",
   "not_requester",
   "task_busy",
+  "mission_incomplete",
   "task_stopped",
   "budget_turns",
   "budget_time",
@@ -349,6 +350,8 @@ export const BOT_TASK_SENTENCES: Readonly<Record<BotTaskRefusal, string>> = {
   no_task: "There is no task of yours in this thread. Start one with ocw_task_start first.",
   not_requester: "This task runs for another person. Only their turns can continue or finish it.",
   task_busy: "Another turn of this task is running. Answer the person; the task goes on by itself.",
+  mission_incomplete:
+    "Check each mission criterion against current evidence before finishing. Report a blocker if a check cannot be completed.",
   task_stopped:
     "This task was stopped or has ended. Do not continue it; tell the person briefly where you got to.",
   budget_turns: "This task used all its turns, so it stopped. Tell the person what is done and what is left.",
@@ -456,6 +459,8 @@ export type TurnTask = z.infer<typeof TurnTask>;
  * No viewer field (realtime events carry the link to every reader); `viewerCan.stop` is per reader.
  */
 export const AgentCardTaskLink = z.object({
+  // A pointer only. Resolve every background fact for the current reader.
+  background: z.literal(true).optional(),
   kind: z.enum(BOT_TASK_KINDS).default("task"),
   taskId: Id,
   status: BotTaskStatus,

@@ -13,6 +13,7 @@ import {
   registerOrgConnector,
   startConnectorsStack,
 } from "../../testing-connectors";
+import { confirmedVault } from "../../testing-vault";
 import { activeShare } from "./index";
 
 /**
@@ -27,6 +28,7 @@ let samOnly: Json;
 let ops: string; // a private channel of 5: Víctor, Sam, Alex, Jo, Kai
 let samAlexDm: string;
 let key: Json;
+let connectionId: string;
 let share: Json;
 
 const MOCK = { backend: "mock", provider: "mock", modelId: "mock-1" } as const;
@@ -48,6 +50,12 @@ beforeAll(async () => {
   crm = await registerConnector(s);
   samOnly = await registerConnector(s);
   expect((await connectOAuth(s, s.victor, crm.id)).status).toBe(302);
+  connectionId = (
+    await s.su.query("select id from app.connector_connections where server_id=$1 and user_id=$2", [
+      crm.id,
+      s.victorId,
+    ])
+  ).rows[0].id;
   expect((await connectOAuth(s, s.sam, samOnly.id)).status).toBe(302);
   const channel = await ok(
     s.victor.request("POST", "/api/v1/channels", { name: "ops", visibility: "private" }),
@@ -61,7 +69,7 @@ beforeAll(async () => {
   );
   samAlexDm = dm.id;
   key = await ok(
-    s.victor.request("POST", "/api/v1/keychain", {
+    confirmedVault(s.victor, "correct-horse-battery", "POST", "/api/v1/keychain", {
       scope: "personal",
       kind: "api_key",
       name: "ERP",
@@ -105,17 +113,17 @@ describe("allowing a member's account in one conversation", () => {
       conversationId: ops,
       conversationName: "#ops",
       resourceKind: "connector",
-      resourceId: crm.id,
+      resourceId: connectionId,
       resourceName: crm.name,
       readersAtGrant: 5,
     });
     expect((await auditRows(s, s.orgA, ["member_account.shared"])).at(-1)).toMatchObject({
       user_id: s.victorId,
-      metadata: { conversationId: ops, resourceKind: "connector", resourceId: crm.id, readers: 5 },
+      metadata: { conversationId: ops, resourceKind: "connector", resourceId: connectionId, readers: 5 },
     });
-    expect(await isActive(s.victorId, ops, "connector", crm.id)).toBe(true);
+    expect(await isActive(s.victorId, ops, "connector", connectionId)).toBe(true);
     // Only for that member: Sam has no share of his own there.
-    expect(await isActive(s.samId, ops, "connector", crm.id)).toBe(false);
+    expect(await isActive(s.samId, ops, "connector", connectionId)).toBe(false);
     const list = await ok(s.victor.request("GET", "/api/v1/member-account-shares"));
     expect(list.shares.map((x: Json) => x.id)).toEqual([share.id]);
   });
@@ -186,10 +194,10 @@ describe("allowing a member's account in one conversation", () => {
 
   it("Sam cannot revoke Víctor's share; Víctor revokes it in one call (audited, inactive at once)", async () => {
     await fails(s.sam.request("DELETE", `/api/v1/member-account-shares/${share.id}`), 404);
-    expect(await isActive(s.victorId, ops, "connector", crm.id)).toBe(true);
+    expect(await isActive(s.victorId, ops, "connector", connectionId)).toBe(true);
     const res = await s.victor.request("DELETE", `/api/v1/member-account-shares/${share.id}`);
     expect(res.status).toBe(204);
-    expect(await isActive(s.victorId, ops, "connector", crm.id)).toBe(false);
+    expect(await isActive(s.victorId, ops, "connector", connectionId)).toBe(false);
     expect((await auditRows(s, s.orgA, ["member_account.share_revoked"])).at(-1)).toMatchObject({
       metadata: { shareId: share.id },
     });
@@ -267,7 +275,7 @@ describe("allowing a member's account in one conversation", () => {
       201,
     );
     expect((await s.victor.request("DELETE", `/api/v1/connectors/${crm.id}/connection`)).status).toBe(204);
-    expect(await isActive(s.victorId, ops, "connector", crm.id)).toBe(false);
+    expect(await isActive(s.victorId, ops, "connector", connectionId)).toBe(false);
     expect((await auditRows(s, s.orgA, ["connector.disconnected"])).at(-1)).toMatchObject({
       metadata: { serverId: crm.id, sharesRevoked: 1 },
     });
@@ -278,6 +286,12 @@ describe("allowing a member's account in one conversation", () => {
 describe("organization B (WINDOWS #169)", () => {
   it("every connector and share route has an org-B case, and org B never reaches org A's rows", async () => {
     expect((await connectOAuth(s, s.victor, crm.id)).status).toBe(302);
+    connectionId = (
+      await s.su.query("select id from app.connector_connections where server_id=$1 and user_id=$2", [
+        crm.id,
+        s.victorId,
+      ])
+    ).rows[0].id;
     const aShare = await ok(
       s.victor.request("POST", "/api/v1/member-account-shares", {
         conversationId: ops,
@@ -323,6 +337,45 @@ describe("organization B (WINDOWS #169)", () => {
       },
       "POST /api/v1/connectors/:p/probe": async () => {
         await fails(s.eve.request("POST", `/api/v1/connectors/${crm.id}/probe`), 404);
+      },
+      "GET /api/v1/connectors/:p": async () => {
+        await fails(s.eve.request("GET", "/api/v1/connectors/" + crm.id), 404);
+      },
+      "PUT /api/v1/connectors/:p/notes": async () => {
+        await fails(
+          s.eve.request("PUT", "/api/v1/connectors/" + crm.id + "/notes", { text: "new", ifVersion: 0 }),
+          404,
+        );
+      },
+      "POST /api/v1/connectors/:p/accounts": async () => {
+        await fails(
+          s.eve.request("POST", "/api/v1/connectors/" + crm.id + "/accounts", { label: "Work" }),
+          404,
+        );
+      },
+      "PATCH /api/v1/connectors/:p/accounts/:p": async () => {
+        await fails(
+          s.eve.request("PATCH", "/api/v1/connectors/" + crm.id + "/accounts/" + aShare.resourceId, {
+            isDefault: true,
+          }),
+          404,
+        );
+      },
+      "POST /api/v1/connectors/:p/accounts/:p/reconnect": async () => {
+        await fails(
+          s.eve.request(
+            "POST",
+            "/api/v1/connectors/" + crm.id + "/accounts/" + aShare.resourceId + "/reconnect",
+            {},
+          ),
+          404,
+        );
+      },
+      "DELETE /api/v1/connectors/:p/accounts/:p": async () => {
+        await fails(
+          s.eve.request("DELETE", "/api/v1/connectors/" + crm.id + "/accounts/" + aShare.resourceId),
+          404,
+        );
       },
       "DELETE /api/v1/connectors/:p/org-connection": async () => {
         await fails(s.eve.request("DELETE", `/api/v1/connectors/${orgDrive.id}/org-connection`), 404);
@@ -459,16 +512,22 @@ describe("a member-account share is only for a member's own account (07.14 PD-09
          values ($1, $2, $3, 'connector', $4, 5)`,
         [s.orgA, s.victorId, ops, drive],
       );
+      const connectionId = (
+        await s.su.query("select id from app.connector_connections where server_id=$1 and user_id=$2", [
+          keys,
+          s.victorId,
+        ])
+      ).rows[0].id;
       const shared = await ok(shareOf(keys), 201);
       expect(shared).toMatchObject({
         resourceKind: "connector",
-        resourceId: keys,
+        resourceId: connectionId,
         resourceName: "Member Keys",
       });
       const listed = (
         (await ok(s.victor.request("GET", "/api/v1/member-account-shares"))).shares as Json[]
       ).map((x) => x.resourceId);
-      expect(listed).toContain(keys);
+      expect(listed).toContain(connectionId);
       expect(listed).not.toContain(drive);
       expect(listed).not.toContain(billing);
       await ok(s.victor.request("DELETE", `/api/v1/member-account-shares/${shared.id}`), 204);

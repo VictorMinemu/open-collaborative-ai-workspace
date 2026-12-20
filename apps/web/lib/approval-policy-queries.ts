@@ -1,9 +1,12 @@
 "use client";
 
+import type { QuorumPolicy } from "@ocw/contracts";
+
 import {
   type ApprovableGroup,
   matchesToolPattern,
   type OrgUnit,
+  type ReusableScope,
   strictestMode,
   ToolApprovalAccess,
   ToolApprovalHistory,
@@ -73,6 +76,8 @@ export function useApprovalPolicyPage(scope: PolicyScope | null) {
 
 /** What the rule dialog saves. `never` asks nobody; only `users` names people. */
 export interface PolicyDraft {
+  quorum?: QuorumPolicy;
+  reusableScopes?: ReusableScope[];
   mode: ToolApprovalMode;
   approverKind: ToolApproverKind;
   approverUserIds: string[];
@@ -81,12 +86,23 @@ export interface PolicyDraft {
 /** The body the API accepts for a draft (P-04: a never rule is `requester`, other kinds carry no people). */
 export function normalizeDraft(d: PolicyDraft): PolicyDraft {
   if (d.mode === "never") return { mode: "never", approverKind: "requester", approverUserIds: [] };
-  return { ...d, approverUserIds: d.approverKind === "users" ? d.approverUserIds : [] };
+  const { reusableScopes, quorum, ...base } = d;
+  return {
+    ...base,
+    ...(d.mode === "always" && quorum ? { quorum } : {}),
+    approverUserIds: d.approverKind === "users" ? d.approverUserIds : [],
+    // PATCH preserves omitted fields. An unchecked duration must also clear a previously saved choice.
+    ...(d.mode === "always" && d.approverKind === "requester"
+      ? { reusableScopes: quorum ? [] : (reusableScopes ?? []) }
+      : {}),
+  };
 }
 
 function invalidatePolicies(qc: ReturnType<typeof useQueryClient>) {
   // Every page: a unit page inherits the organization's rules, and the MCP list reads the organization page.
   void qc.invalidateQueries({ queryKey: approvalPolicyKeys.pages });
+  void qc.invalidateQueries({ queryKey: ["approvals"] });
+  void qc.invalidateQueries({ queryKey: ["bot-connector"] });
   void qc.invalidateQueries({ queryKey: ["tool-approval-policies", "history"] });
 }
 
@@ -103,7 +119,11 @@ export function useSaveApprovalPolicy() {
       const d = normalizeDraft(input.draft);
       if (input.existing) {
         return api.patch(`/api/v1/tool-approval-policies/${input.existing.id}`, {
-          body: { expectedVersion: input.existing.version, ...d },
+          body: {
+            expectedVersion: input.existing.version,
+            ...d,
+            ...(input.existing.quorum && !d.quorum ? { quorum: null } : {}),
+          },
           schema: ToolApprovalPolicy,
         });
       }
@@ -112,7 +132,9 @@ export function useSaveApprovalPolicy() {
           scopeUnitId: input.scopeUnitId,
           toolPattern: input.toolPattern,
           mode: d.mode,
+          ...(d.quorum ? { quorum: d.quorum } : {}),
           approverKind: d.approverKind,
+          ...(d.reusableScopes?.length ? { reusableScopes: d.reusableScopes } : {}),
           ...(d.approverKind === "users" ? { approverUserIds: d.approverUserIds } : {}),
         },
         schema: ToolApprovalPolicy,
@@ -208,7 +230,7 @@ export interface RowMode {
   /** The strictest upper-scope mode on this row, and the scope it comes from. */
   inheritedMode: ToolApprovalMode;
   inheritedScopeLabel: string | null;
-  /** An upper rule already asks every time: nothing is left to add here, so Edit is unavailable. */
+  /** The inherited rule is read-only. The unit can still require additional reviewers. */
   locked: boolean;
 }
 

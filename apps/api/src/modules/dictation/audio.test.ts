@@ -64,3 +64,29 @@ describe("measuredAudioMs: the server's own measure of a clip (review CR-01)", (
     expect(measuredAudioMs("audio/mp4", new Uint8Array(16_000))).toBe(1_000);
   });
 });
+
+import { meetingFrames } from "./audio";
+
+describe("meeting segments use a strict direct 16 kHz PCM frame count", () => {
+  it("accepts complete mono samples at the boundary, not a claimed or rounded duration", () => {
+    expect(meetingFrames(wavBytes({ seconds: 300 }))).toBe(4800000);
+    expect(meetingFrames(wavBytes({ seconds: 1 / 16000 }))).toBe(1);
+    for (const audio of [
+      wavBytes({ seconds: 301 }),
+      wavBytes({ seconds: 0 }),
+      wavBytes({ seconds: 1, sampleRate: 8000 }),
+      wavBytes({ seconds: 1, bitsPerSample: 8 }),
+      wavBytes().slice(0, -1),
+      wavBytes({ marker: "bad" }),
+      webmBytes(),
+    ])
+      expect(meetingFrames(audio)).toBeNull();
+  });
+  it("refuses unsound RIFF sizes, extra channels, format changes and unsupported cut points", () => {
+    for (const position of [0, 4, 8, 12, 16, 20, 22, 24, 28, 32, 34, 36, 40]) {
+      const b = wavBytes();
+      b[position] = b[position]! ^ 1;
+      expect(meetingFrames(b)).toBeNull();
+    }
+  });
+});

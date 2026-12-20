@@ -39,6 +39,7 @@ import type {
   SessionSkillsDelivery,
   StartSessionOptions,
 } from "../runtime.js";
+import { signedDeviceFixture } from "../testing-signed-device.js";
 import { skillBundlesRoot } from "./bundle-cache.js";
 
 // ---- a stored ZIP of the bundle shape plan 13 builds (`ocw/.claude-plugin/plugin.json`, `ocw/skills/<name>/…`) ----
@@ -133,11 +134,13 @@ function makeBundle(skill: string): Bundle {
 // ---- the API: token exchange, the skills route and the Device Link ----
 
 class FakeApi {
+  signed!: Awaited<ReturnType<typeof signedDeviceFixture>>;
+  private bearer?: string;
   readonly http: Server;
   readonly wss: WebSocketServer;
   readonly frames: DeviceToServerFrame[] = [];
-  /** Every `GET /api/v1/runtime/skills/:id`: the id and the bearer it carried. */
-  readonly bundleRequests: Array<{ bundleId: string; authorization: string | undefined }> = [];
+  /** Retain the authorization decision, never a credential. */
+  readonly bundleRequests: Array<{ bundleId: string; authorized: boolean }> = [];
   /** What the skills route serves, by bundle id; an unknown id answers 404. */
   readonly bundles = new Map<string, Buffer>();
   private ws: WebSocket | null = null;
@@ -146,19 +149,19 @@ class FakeApi {
   constructor() {
     this.http = createServer((req, res) => {
       const url = req.url ?? "";
-      if (req.method === "POST" && url === "/api/v1/devices/token") {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
-            token: "eyJhbGciOiJFZERTQSJ9.device.signature",
-            expiresAt: new Date(Date.now() + 600_000).toISOString(),
-          }),
-        );
+      if (req.method === "POST" && url.startsWith("/api/v1/devices/")) {
+        void this.signed.exchange(req, res, url);
         return;
       }
       const m = /^\/api\/v1\/runtime\/skills\/([0-9a-f-]+)$/.exec(url);
       if (req.method === "GET" && m?.[1]) {
-        this.bundleRequests.push({ bundleId: m[1], authorization: req.headers.authorization });
+        const authorized =
+          this.signed.knownBearer(req.headers.authorization) && this.bearer === req.headers.authorization;
+        this.bundleRequests.push({ bundleId: m[1], authorized });
+        if (!authorized) {
+          res.writeHead(401).end();
+          return;
+        }
         const body = this.bundles.get(m[1]);
         if (!body) {
           res.writeHead(404).end();
@@ -171,10 +174,22 @@ class FakeApi {
       res.writeHead(404).end();
     });
     this.wss = new WebSocketServer({ server: this.http });
-    this.wss.on("connection", (ws) => {
+    this.wss.on("connection", (ws, req) => {
       this.ws = ws;
+      const authenticated = this.signed.prove(ws, req);
+      this.bearer = undefined;
       ws.on("message", (d) => {
-        this.frames.push(JSON.parse(d.toString()) as DeviceToServerFrame);
+        const frame = JSON.parse(d.toString()) as DeviceToServerFrame;
+        if (!authenticated(frame)) return;
+        if (frame.type === "hello") {
+          const { deviceId, organizationId } = this.signed.binding;
+          ws.send(JSON.stringify({ type: "welcome", deviceId, organizationId, resume: 1, eventReceipts: 1 }));
+        }
+        if (frame.type === "resume") {
+          this.bearer = req.headers.authorization;
+          ws.send(JSON.stringify({ type: "resume.ack", cursors: [] }));
+        }
+        this.frames.push(frame);
         for (const l of this.listeners) l();
       });
     });
@@ -334,12 +349,13 @@ beforeEach(async () => {
   writeFileSync(join(project, "README.md"), "hello\n");
   api = new FakeApi();
   await api.listen();
+  api.signed = await signedDeviceFixture(api.url);
   runtime = new SkillsRuntime();
   daemon = await Daemon.create({
     home,
     env: { CODEX_HOME: join(home, "codex-default") },
-    token: "device-token-123",
-    config: { serverUrl: api.url },
+    authority: api.signed.authority,
+    config: api.signed.config,
     runtimes: [runtime],
     logger: silentLogger,
     controlSocket: false,
@@ -348,6 +364,7 @@ beforeEach(async () => {
   localId = (await daemon.registry.add(project)).localId;
   await daemon.start();
   await api.frame("hello");
+  await api.frame("projects.sync");
 });
 
 afterEach(async () => {
@@ -356,14 +373,14 @@ afterEach(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
-function startSession(skills?: Bundle): string {
+function startSession(skills?: Bundle, projectLocalId = localId): string {
   const sessionId = randomUUID();
   api.send({
     id: randomUUID(),
     kind: "session.start",
     sessionId,
     payload: {
-      projectLocalId: localId,
+      projectLocalId,
       permissionMode: "default",
       ...(skills
         ? { skills: { bundleId: skills.bundleId, sha256: skills.sha256, names: skills.names } }
@@ -385,6 +402,79 @@ function expectNoHostPath(): void {
 }
 
 describe("07.27 skills at session start (D-23, D-34)", () => {
+  it("negotiates resume only after a verified exchange and socket proof", async () => {
+    expect(api.frames.some((f) => f.type === "resume")).toBe(true);
+    expect(api.signed.counts).toEqual({ challenges: 1, tokens: 1, proofs: 1, failures: 0 });
+  });
+
+  it("a substituted challenge cannot reach session start or request any bundle on restart", async () => {
+    await daemon.stop();
+    api.signed.control.substitute = "socket";
+    daemon = await Daemon.create({
+      home,
+      env: { CODEX_HOME: join(home, "codex-default") },
+      authority: api.signed.authority,
+      config: api.signed.config,
+      runtimes: [runtime],
+      logger: silentLogger,
+      controlSocket: false,
+      link: { backoffMinMs: 20, backoffMaxMs: 50 },
+    });
+    const bundle = makeBundle("canary");
+    api.bundles.set(bundle.bundleId, bundle.bytes);
+    await daemon.start();
+    await api.waitUntil(() => api.signed.counts.tokens >= 3);
+    startSession(bundle);
+    await api.waitUntil(() => api.signed.counts.tokens >= 4);
+    expect(api.signed.counts.proofs).toBe(1);
+    expect(api.frames.filter((f) => f.type === "hello").length).toBe(1);
+    expect(api.bundleRequests).toHaveLength(0);
+    expect(runtime.started).toHaveLength(0);
+    expect(daemon.isConnected).toBe(false);
+  });
+
+  it("ignores an expired socket challenge and fetches only after a new signed connection", async () => {
+    await daemon.stop();
+    api.signed.control.substitute = "expired";
+    const bundle = makeBundle("after-reconnect");
+    api.bundles.set(bundle.bundleId, bundle.bytes);
+    daemon = await Daemon.create({
+      home,
+      env: { CODEX_HOME: join(home, "codex-default") },
+      authority: api.signed.authority,
+      config: api.signed.config,
+      runtimes: [runtime],
+      logger: silentLogger,
+      controlSocket: false,
+      link: { backoffMinMs: 20, backoffMaxMs: 50 },
+    });
+    await daemon.start();
+    await api.waitUntil(() => api.signed.counts.tokens >= 2);
+    startSession(bundle);
+    await api.waitUntil(() => api.signed.counts.tokens >= 3 || daemon.isConnected);
+    expect(api.signed.counts.proofs).toBe(1);
+    expect(daemon.isConnected).toBe(false);
+    expect(api.bundleRequests).toHaveLength(0);
+    expect(runtime.started).toHaveLength(0);
+    api.signed.control.substitute = "";
+    await api.waitUntil(
+      () => daemon.isConnected && api.frames.filter((f) => f.type === "projects.sync").length >= 2,
+    );
+    expect(api.signed.counts.proofs).toBe(2);
+    expect(api.bundleRequests).toHaveLength(0);
+    const current = startSession(bundle);
+    expect(await applied(current, bundle.bundleId)).toEqual({
+      type: "session.skills.applied",
+      sessionId: current,
+      bundleId: bundle.bundleId,
+      ok: true,
+    });
+    expect(api.bundleRequests).toEqual([{ bundleId: bundle.bundleId, authorized: true }]);
+    expect(runtime.started.map((o) => o.sessionId)).toEqual([current]);
+    expect(existsSync(join(home, "device-token"))).toBe(false);
+    expectNoHostPath();
+  });
+
   it("hello announces skills: 1", async () => {
     const hello = await api.frame("hello");
     expect(hello.skills).toBe(DEVICE_SKILLS_VERSION);
@@ -397,9 +487,7 @@ describe("07.27 skills at session start (D-23, D-34)", () => {
     const sessionId = startSession(a);
     const ack = await applied(sessionId, a.bundleId);
     expect(ack).toEqual({ type: "session.skills.applied", sessionId, bundleId: a.bundleId, ok: true });
-    expect(api.bundleRequests).toEqual([
-      { bundleId: a.bundleId, authorization: "Bearer eyJhbGciOiJFZERTQSJ9.device.signature" },
-    ]);
+    expect(api.bundleRequests).toEqual([{ bundleId: a.bundleId, authorized: true }]);
     const opts = runtime.started.find((o) => o.sessionId === sessionId);
     expect(opts?.skills).toEqual({
       dir: join(skillBundlesRoot(home), a.sha256.slice(0, 12)),
@@ -442,9 +530,9 @@ describe("07.27 skills at session start (D-23, D-34)", () => {
 });
 
 describe("07.27 skills changed by session.configure (D-47, D-58)", () => {
-  async function startedWith(bundle: Bundle): Promise<string> {
+  async function startedWith(bundle: Bundle, projectLocalId = localId): Promise<string> {
     api.bundles.set(bundle.bundleId, bundle.bytes);
-    const sessionId = startSession(bundle);
+    const sessionId = startSession(bundle, projectLocalId);
     await applied(sessionId, bundle.bundleId);
     return sessionId;
   }
@@ -573,11 +661,17 @@ describe("07.27 skills changed by session.configure (D-47, D-58)", () => {
   });
 
   it("a session that ends prunes its bundle when no other session uses it; a cached hash is never fetched twice", async () => {
+    // The three writers share the daemon's bundle cache and each owns its own checkout.
+    const checkout = async () => {
+      const cwd = mkdtempSync(join(home, "skills-project-"));
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd });
+      return (await daemon.registry.add(cwd)).localId;
+    };
     const a = makeBundle("canary");
     const b = makeBundle("second");
     const s1 = await startedWith(a);
-    const s2 = await startedWith(b);
-    const s3 = startSession(b);
+    const s2 = await startedWith(b, await checkout());
+    const s3 = startSession(b, await checkout());
     await applied(s3, b.bundleId);
     expect(api.bundleRequests.map((r) => r.bundleId)).toEqual([a.bundleId, b.bundleId]);
     api.send({ id: randomUUID(), kind: "session.stop", sessionId: s1 });

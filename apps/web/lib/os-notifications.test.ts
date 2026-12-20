@@ -1,6 +1,7 @@
 import { DEFAULT_NOTIFICATION_PREFS, type Notice } from "@ocw/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  dismissOsPopup,
   dndPresetUntil,
   focusedConversationOf,
   formatDndUntil,
@@ -12,6 +13,7 @@ import {
   shouldPopup,
   showOsNotification,
   titleWithCount,
+  workAlertOf,
 } from "./os-notifications";
 
 const conv = "6f1c1a52-2b8e-4a36-9a43-0d2d4f1b7e01";
@@ -77,6 +79,45 @@ describe("noticePopupOf (07.24 D-30, UI-SPEC § 9.3, R13)", () => {
     ...over,
   });
 
+  it("uses fixed task text only for an authorized occurrence linked to a session", () => {
+    const target = notice({
+      kind: "work_session.follow",
+      agentId: null,
+      link: { kind: "work_session", sessionId: conv },
+      follow: { event: "task_completed", sourceId: conv, recipientId: other },
+      title: "Private session",
+      body: "Hidden task description",
+    });
+    expect(workAlertOf(target, other)).toEqual({
+      sessionId: conv,
+      sourceId: conv,
+      event: "task_completed",
+      title: "Task completed",
+      body: "A task finished in Work Zone.",
+    });
+    expect(noticePopupOf(target)).toBeNull();
+    expect(workAlertOf(target, conv)).toBeNull();
+    expect(workAlertOf({ ...target, link: null }, other)).toBeNull();
+    expect(workAlertOf({ ...target, follow: undefined }, other)).toBeNull();
+    expect(workAlertOf({ ...target, silent: true }, other)).toBeNull();
+    expect(workAlertOf({ ...target, state: "seen" }, other)).toBeNull();
+  });
+
+  it("a waiting approval has no content on the lock screen and never pops after it is done", () => {
+    const approval = notice({
+      kind: "approval.waiting",
+      body: "Private",
+      title: "Private",
+      link: { kind: "approval", approvalId: conv },
+    });
+    expect(noticePopupOf(approval)).toEqual({
+      title: "Your approval is needed",
+      body: undefined,
+      path: "/agent/approvals",
+      conversationId: null,
+    });
+    expect(noticePopupOf({ ...approval, state: "done" })).toBeNull();
+  });
   it("an agent-opened chat pops its server-composed title, no body, and opens the chat", () => {
     expect(noticePopupOf(notice({}))).toEqual({
       title: "Nova opened «Q1 launch plan»",
@@ -245,6 +286,45 @@ describe("Web Notifications API (D-02: no service worker, permission on a click 
     clicked();
     expect(focus).toHaveBeenCalled();
     expect(onClick).toHaveBeenCalled();
+  });
+
+  it("ignores a delayed OS click after dismissal or another delivery with the same tag", () => {
+    const shown: Popup[] = [];
+    class Popup {
+      static permission = "granted";
+      onclick: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      close = vi.fn(() => this.onclose?.());
+      constructor() {
+        shown.push(this);
+      }
+    }
+    const focus = vi.fn();
+    vi.stubGlobal("window", { Notification: Popup, focus });
+    const onClick = vi.fn();
+    const onClose = vi.fn();
+    const event = {
+      id: "work",
+      title: "Device offline",
+      tracked: true,
+      authorizeFocus: true,
+      onClick,
+      onClose,
+    };
+    expect(showOsNotification(event)).toBe(true);
+    const old = shown[0]!.onclick!;
+    dismissOsPopup("work");
+    expect(shown[0]!.close).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(showOsNotification(event)).toBe(true);
+    old();
+    expect(onClick).not.toHaveBeenCalled();
+    const current = shown[1]!.onclick!;
+    current();
+    current();
+    expect(onClick).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(focus).not.toHaveBeenCalled();
   });
 
   it("never throws when the platform refuses the constructor (Android Chrome needs a service worker)", () => {

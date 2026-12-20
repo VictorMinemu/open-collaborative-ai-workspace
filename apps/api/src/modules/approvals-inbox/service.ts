@@ -107,12 +107,27 @@ function byExpiry(a: Ranked, b: Ranked): number {
  * `context`, which is the origin's label by construction ("# legal", "DM"). Items with a pointer are left as they are.
  */
 function withoutWhere(item: InboxItem): InboxItem {
-  if (item.pointer !== null || item.type !== "approval" || !item.approval.headline) return item;
+  if (item.pointer !== null || item.type !== "approval") return item;
+  const { subagent: _subagent, ...approval } = item.approval;
+  if (approval.quorum) {
+    const { quorum: _quorum, headline: _headline, ...safe } = approval;
+    return {
+      ...item,
+      decision: "open",
+      approval: {
+        ...safe,
+        requestedBy: { agentId: null, userId: null, displayName: "Action request" },
+        decidedBy: null,
+        decisionNote: null,
+      },
+    };
+  }
+  if (!item.approval.headline) return { ...item, approval };
   const { origin: _origin, ...headline } = item.approval.headline;
   return {
     ...item,
     approval: {
-      ...item.approval,
+      ...approval,
       headline: item.approval.kind === "tool.call" ? { ...headline, context: null } : headline,
     },
   };

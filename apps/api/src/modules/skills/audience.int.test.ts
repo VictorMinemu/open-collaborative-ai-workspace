@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { BUILTIN_TOOLS, SKILL_SENTENCES, type SkillRefusalCode } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
-import { TestClient } from "../../testing";
+import { finishFixtureTurns, TestClient } from "../../testing";
 import { type FakeModel, startFakeModel, withoutTitles } from "../../testing-ai";
 import { eventually, FakeDevice } from "../../testing-device";
 import {
@@ -18,7 +18,7 @@ import {
   seedUnit,
   startSkillsStack,
 } from "../../testing-skills";
-import { CLAUDE_CATALOG, pairDevice, shareDevice } from "../../testing-workzone";
+import { CLAUDE_CATALOG, grantWorkHost, pairDevice, shareDevice } from "../../testing-workzone";
 import { inflateEntry, readZipEntries } from "../assistant-import/zip-core.mjs";
 
 /**
@@ -84,6 +84,7 @@ async function turnIn(
   org = s.orgA,
 ): Promise<Json> {
   await s.su.query("delete from app.agent_usage_daily");
+  await finishFixtureTurns(s.stack, s.su, conversationId);
   const msg = await ok(
     who.request("POST", `/api/v1/conversations/${conversationId}/messages`, { body }) as Promise<Res>,
   );
@@ -336,10 +337,7 @@ describe("the canary matrix: each token appears exactly where every reader may r
 
   it("a Work Zone session Mia views (Ana's session on Mia's shared device) bundles canary-team and canary-company only", async () => {
     const paired = await pairDevice(s.stack, s.mia, "Mia's Mac");
-    miaDevice = await FakeDevice.open(
-      s.stack.baseUrl,
-      await FakeDevice.exchange(s.stack.baseUrl, paired.token),
-    );
+    miaDevice = await FakeDevice.openPaired(s.stack.baseUrl, paired.token);
     miaDevice.send({
       type: "hello",
       protocolVersion: 1,
@@ -361,6 +359,12 @@ describe("the canary matrix: each token appears exactly where every reader may r
     const projectId = (await q("select id from app.projects where device_id = $1", [paired.deviceId]))[0]!
       .id as string;
     await shareDevice(s.mia, paired.deviceId, s.anaId);
+    await grantWorkHost(s.stack, s.mia, {
+      deviceId: paired.deviceId,
+      projectId,
+      runtime: "claude-code",
+      maxMode: "default",
+    });
 
     const started = await ok(s.ana.request("POST", "/api/v1/work-sessions", { projectId }) as Promise<Res>);
     const frame = (await miaDevice.command("session.start", started.id as string)) as Json;

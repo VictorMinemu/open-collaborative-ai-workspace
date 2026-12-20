@@ -111,6 +111,7 @@ describe("reconciler: agents.defaults.compaction from the snapshot's conversatio
     applyPlanToDraft(draft, plan);
     expect((draft.agents as { defaults: Record<string, unknown> }).defaults).toEqual({
       userTimezone: "UTC",
+      reasoningDefault: "on",
       compaction: {
         mode: "safeguard",
         qualityGuard: { enabled: false },

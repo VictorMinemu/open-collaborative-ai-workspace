@@ -8,6 +8,8 @@ import {
   AgentChannelAttachmentReadResponse,
   type AgentChannelAutomationPropose,
   AgentChannelAutomationProposeResponse,
+  AgentChannelBackgroundResult,
+  AgentChannelBackgroundResultResponse,
   AgentChannelBoardCard,
   AgentChannelBoardCardResponse,
   type AgentChannelBoardCreateCard,
@@ -25,12 +27,18 @@ import {
   AgentChannelConnectorListResponse,
   type AgentChannelConsultRequest,
   AgentChannelConsultResponse,
+  type AgentChannelContextRead,
+  AgentChannelContextReadResponse,
   type AgentChannelConversationOpen,
   AgentChannelConversationOpenResponse,
+  AgentChannelDelegate,
   type AgentChannelFileSend,
   AgentChannelFileSendResponse,
+  AgentChannelFolderGrant,
   type AgentChannelHttpRequest,
   AgentChannelHttpResponse,
+  AgentChannelLocalFolder,
+  AgentChannelLocalFolderResult,
   type AgentChannelMcpProbeResult,
   type AgentChannelMemoryList,
   AgentChannelMemoryListResponse,
@@ -43,6 +51,16 @@ import {
   type AgentChannelMemorySearch,
   type AgentChannelMemoryWrite,
   AgentChannelMemoryWriteResponse,
+  AgentChannelMiniAppChange,
+  AgentChannelMiniAppChangeResponse,
+  AgentChannelMiniAppDraft,
+  AgentChannelMiniAppDraftResponse,
+  AgentChannelMiniAppQuery,
+  AgentChannelMiniAppQueryResponse,
+  AgentChannelMissionProgress,
+  AgentChannelMissionProgressResponse,
+  AgentChannelMissionPropose,
+  AgentChannelMissionProposeResponse,
   type AgentChannelNotice,
   AgentChannelNoticeResponse,
   type AgentChannelPatchCard,
@@ -53,9 +71,13 @@ import {
   AgentChannelPostCardResponse,
   type AgentChannelPostMessage,
   AgentChannelPostMessageResponse,
+  AgentChannelPrivateAdmission,
+  AgentChannelPrivateAdmit,
   type AgentChannelProfilePropose,
   AgentChannelProfileProposeResponse,
   type AgentChannelProviderAuthReport,
+  type AgentChannelReact,
+  AgentChannelReactResponse,
   type AgentChannelRecall,
   type AgentChannelRecordUpdate,
   AgentChannelRecordUpdateResponse,
@@ -79,6 +101,16 @@ import {
   type AgentChannelSkillRead,
   AgentChannelSkillReadResponse,
   type AgentChannelStatusReport,
+  AgentChannelSubagentLaunch,
+  AgentChannelSubagentLaunchResponse,
+  AgentChannelSubagentList,
+  AgentChannelSubagentListResponse,
+  AgentChannelSubagentResult,
+  AgentChannelSubagentResultResponse,
+  AgentChannelSubagentSend,
+  AgentChannelSubagentSendResponse,
+  AgentChannelSubagentStop,
+  AgentChannelSubagentStopResponse,
   type AgentChannelTaskContinue,
   AgentChannelTaskContinueResponse,
   type AgentChannelTaskFinish,
@@ -90,6 +122,7 @@ import {
   type AgentChannelToolCallRequest,
   type AgentChannelToolCallResult,
   type AgentChannelTurnDone,
+  type AgentChannelTurnSteerReport,
   type AgentChannelTyping,
   type AgentChannelWebRead,
   type AgentChannelWebSearch,
@@ -109,6 +142,9 @@ import {
   AgentChannelWorkZoneProjectsResponse,
   type AgentChannelWorkZonePropose,
   AgentChannelWorkZoneProposeResponse,
+  AgentUsageClaim,
+  AgentUsageGrant,
+  AgentUsageReceipt,
   BOT_FILE_LIMITS,
   BROWSER_TIMEOUTS_MS,
   BROWSER_TOOL_NAMES,
@@ -118,6 +154,12 @@ import {
   type BrowserToolName,
   type BrowserToolResponses,
   CellSnapshot,
+  DelegateResult,
+  ExternalClaim,
+  ExternalClaimResult,
+  ExternalGenerate,
+  ExternalResult,
+  FolderWrite,
   HR_TOOL_LIMITS,
   HrToolAnswer,
   type HrToolBody,
@@ -130,6 +172,8 @@ import {
   type SandboxToolResponses,
   SEARCH_ROUTES,
   SearchToolResponse,
+  type TurnActivityReport,
+  WorkProjectToolAnswer,
 } from "./agent-channel-protocol.js";
 import { backoffDelayMs, sleep } from "./backoff.js";
 
@@ -156,6 +200,7 @@ export class AgentChannelHttpError extends Error {
      * board move on a turn that may not read the board retries once with its version.
      */
     readonly conflictCard?: AgentChannelBoardCard,
+    readonly accounts?: string[],
   ) {
     super(message);
     this.name = "AgentChannelHttpError";
@@ -198,6 +243,18 @@ function refusalDetailsOf(body: string): AgentChannelApprovalRefusalDetails | un
 }
 
 /** `error.details.approval` of an API error body when it is a well-formed approval (07.5), else undefined. */
+function accountNames(body: string) {
+  try {
+    const list: unknown = JSON.parse(body)?.error?.details?.accounts;
+    return Array.isArray(list) &&
+      list.length <= 5 &&
+      list.every((v) => typeof v === "string" && v.length <= 60)
+      ? (list as string[])
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 export function approvalOf(body: string): AgentChannelToolCallApproval | undefined {
   return refusalDetailsOf(body)?.approval;
 }
@@ -397,12 +454,57 @@ export function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/u, "");
 }
 
+import { isPrivateTurn, privateRequestHeaders } from "./turn-auth.js";
 export function createAgentChannelClient(opts: AgentChannelClientOptions) {
   const doFetch = opts.fetch ?? fetch;
   const base = `${trimTrailingSlash(opts.apiUrl)}${AGENT_CHANNEL_BASE_PATH}`;
   const maxAttempts = opts.maxAttempts ?? 6;
   const timeoutMs = opts.requestTimeoutMs ?? 15_000;
 
+  // Bound before decoding, never retain an error body, never retry a
+  // charged call, and never follow a redirect with the cell credential.
+  async function folderRequest(
+    path: "/local-folders" | "/local-folders/approved",
+    body: unknown,
+    signal?: AbortSignal,
+  ) {
+    const timeout = AbortSignal.timeout(20_000);
+    const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    try {
+      stop.throwIfAborted();
+      const response = await doFetch(base + path, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${opts.token()}`,
+          "content-type": "application/json",
+          accept: "application/json",
+        },
+        redirect: "error",
+        cache: "no-store",
+        body: JSON.stringify(body),
+        signal: stop,
+      });
+      if (!response.ok || !response.body) {
+        await response.body?.cancel();
+        throw Error();
+      }
+      const chunks: Uint8Array[] = [];
+      let n = 0;
+      for await (const bytes of response.body) {
+        stop.throwIfAborted();
+        n += bytes.length;
+        if (n > 512 * 1024) throw Error();
+        chunks.push(bytes);
+      }
+      const value: unknown = JSON.parse(
+        new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)),
+      );
+      stop.throwIfAborted();
+      return value;
+    } catch {
+      throw new Error("Local folder request was not completed");
+    }
+  }
   async function request(
     method: "GET" | "POST" | "PATCH",
     path: string,
@@ -411,6 +513,7 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     attempts = maxAttempts,
     attemptTimeoutMs = timeoutMs,
   ): Promise<unknown> {
+    const privateHeaders = privateRequestHeaders(path, body);
     let lastError: unknown;
     for (let attempt = 0; attempt < attempts; attempt++) {
       if (signal?.aborted) throw signal.reason ?? new Error("aborted");
@@ -422,6 +525,7 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
           headers: {
             authorization: `Bearer ${opts.token()}`,
             accept: "application/json",
+            ...privateHeaders,
             ...(body === undefined ? {} : { "content-type": "application/json" }),
           },
           body: body === undefined ? undefined : JSON.stringify(body),
@@ -434,7 +538,27 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
         }
         // Search errors can quote a query, private hit or passage. Keep only the status, route and closed code.
         const raw = await res.text().catch(() => "");
-        if (SEARCH_PATHS.has(path)) {
+        if (path === "/http-requests" && errorCodeOf(raw.slice(0, 4000))?.startsWith("key_use_")) {
+          const code = errorCodeOf(raw.slice(0, 4000));
+          throw new AgentChannelHttpError(
+            res.status,
+            path,
+            `${method} ${path} → ${res.status}`,
+            code &&
+              ["key_use_pending", "key_use_declined", "key_use_unavailable", "key_use_unknown"].includes(code)
+              ? code
+              : "key_use_unavailable",
+          );
+        }
+        if (privateHeaders) {
+          throw new AgentChannelHttpError(
+            res.status,
+            path,
+            "Private request declined",
+            errorCodeOf(raw.slice(0, 4000)) ?? undefined,
+          );
+        }
+        if (SEARCH_PATHS.has(path) || path.startsWith("/external/")) {
           const fragment = raw.slice(0, 4_000);
           throw new AgentChannelHttpError(
             res.status,
@@ -443,7 +567,12 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
             errorCodeOf(fragment) ?? sentenceAnswerOf(fragment)?.code ?? undefined,
           );
         }
-        const detail = raw.slice(0, 200);
+        const detail =
+          path === "/http-requests"
+            ? ""
+            : accountNames(raw.slice(0, 4000))
+              ? "Account selection required"
+              : raw.slice(0, 200);
         const err = new AgentChannelHttpError(
           res.status,
           path,
@@ -453,6 +582,7 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
           denialOf(raw.slice(0, 4_000)),
           sentenceAnswerOf(raw.slice(0, 4_000)),
           res.status === 409 ? conflictCardOf(raw.slice(0, 64_000)) : undefined,
+          res.status === 409 ? accountNames(raw.slice(0, 4000)) : undefined,
         );
         if (!isRetryableStatus(res.status)) throw err;
         lastError = err;
@@ -502,6 +632,139 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
 
   return {
     baseUrl: base,
+    async privateAdmit(input: AgentChannelPrivateAdmit, signal?: AbortSignal) {
+      const body = AgentChannelPrivateAdmit.parse(input);
+      const reply = AgentChannelPrivateAdmission.parse(
+        await request("POST", "/background/admit", body, signal, 1, TASK_REQUEST_TIMEOUT_MS),
+      );
+      if (reply.laneId !== input.laneId || reply.agentId !== input.agentId || reply.eventId !== input.eventId)
+        throw new Error("Unrelated private turn");
+      return reply;
+    },
+    async missionPropose(input: AgentChannelMissionPropose, signal?: AbortSignal) {
+      return AgentChannelMissionProposeResponse.parse(
+        await request(
+          "POST",
+          "/missions/propose",
+          AgentChannelMissionPropose.parse(input),
+          signal,
+          1,
+          TASK_REQUEST_TIMEOUT_MS,
+        ),
+      );
+    },
+    async missionProgress(input: AgentChannelMissionProgress, signal?: AbortSignal) {
+      return AgentChannelMissionProgressResponse.parse(
+        await request(
+          "POST",
+          "/missions/progress",
+          AgentChannelMissionProgress.parse(input),
+          signal,
+          1,
+          TASK_REQUEST_TIMEOUT_MS,
+        ),
+      );
+    },
+    async subagentLaunch(input: AgentChannelSubagentLaunch, signal?: AbortSignal) {
+      return AgentChannelSubagentLaunchResponse.parse(
+        await request(
+          "POST",
+          "/subagents/launch",
+          AgentChannelSubagentLaunch.parse(input),
+          signal,
+          1,
+          TASK_REQUEST_TIMEOUT_MS,
+        ),
+      );
+    },
+    async subagentList(input: AgentChannelSubagentList, signal?: AbortSignal) {
+      return AgentChannelSubagentListResponse.parse(
+        await request(
+          "POST",
+          "/subagents/list",
+          AgentChannelSubagentList.parse(input),
+          signal,
+          1,
+          TASK_REQUEST_TIMEOUT_MS,
+        ),
+      );
+    },
+    async subagentSend(input: AgentChannelSubagentSend, signal?: AbortSignal) {
+      return AgentChannelSubagentSendResponse.parse(
+        await request(
+          "POST",
+          "/subagents/send",
+          AgentChannelSubagentSend.parse(input),
+          signal,
+          1,
+          TASK_REQUEST_TIMEOUT_MS,
+        ),
+      );
+    },
+    async subagentStop(input: AgentChannelSubagentStop, signal?: AbortSignal) {
+      return AgentChannelSubagentStopResponse.parse(
+        await request(
+          "POST",
+          "/subagents/stop",
+          AgentChannelSubagentStop.parse(input),
+          signal,
+          1,
+          TASK_REQUEST_TIMEOUT_MS,
+        ),
+      );
+    },
+    async subagentResult(input: AgentChannelSubagentResult, signal?: AbortSignal) {
+      return AgentChannelSubagentResultResponse.parse(
+        await request(
+          "POST",
+          "/subagents/result",
+          AgentChannelSubagentResult.parse(input),
+          signal,
+          1,
+          TASK_REQUEST_TIMEOUT_MS,
+        ),
+      );
+    },
+    async backgroundResult(input: AgentChannelBackgroundResult, signal?: AbortSignal) {
+      return AgentChannelBackgroundResultResponse.parse(
+        await request(
+          "POST",
+          "/background/result",
+          AgentChannelBackgroundResult.parse(input),
+          signal,
+          1,
+          TASK_REQUEST_TIMEOUT_MS,
+        ),
+      );
+    },
+    async localFolder(body: AgentChannelLocalFolder, signal?: AbortSignal) {
+      const input = AgentChannelLocalFolder.safeParse(body);
+      if (!input.success) throw Error("Invalid local folder request");
+      const parsed = AgentChannelLocalFolderResult.safeParse(
+        await folderRequest("/local-folders", input.data, signal),
+      );
+      if (!parsed.success) throw Error("Invalid local folder reply");
+      return parsed.data;
+    },
+    async approvedFolder(body: AgentChannelFolderGrant, signal?: AbortSignal) {
+      const input = AgentChannelFolderGrant.safeParse(body);
+      if (!input.success) throw Error("Invalid local folder request");
+      const parsed = FolderWrite.safeParse(
+        await folderRequest("/local-folders/approved", input.data, signal),
+      );
+      if (!parsed.success) throw Error("Invalid local folder approval");
+      return parsed.data;
+    },
+    async externalClaim(body: ExternalClaim, signal: AbortSignal) {
+      return ExternalClaimResult.parse(
+        await request("POST", "/external/claim", ExternalClaim.parse(body), signal, 1),
+      );
+    },
+    async externalGenerate(body: ExternalGenerate, signal: AbortSignal) {
+      return ExternalResult.parse(
+        await request("POST", "/external/generate", ExternalGenerate.parse(body), signal, 1, 35000),
+      );
+    },
     webSearch: searchCall<AgentChannelWebSearch>("ocw_web_search", WEB_SEARCH_REQUEST_TIMEOUT_MS),
     webRead: searchCall<AgentChannelWebRead>("ocw_web_read", WEB_READ_REQUEST_TIMEOUT_MS),
     search: searchCall<AgentChannelSearch>("ocw_search"),
@@ -578,6 +841,16 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
       return AgentChannelToolCallDecision.parse(await request("POST", "/tool-calls", req, combined, 1));
     },
     /** Outcome of an allowed call (never its content). Best effort: never throws. */
+    async reportActivity(eventId: string, report: TurnActivityReport): Promise<void> {
+      await request(
+        "POST",
+        `/turns/${encodeURIComponent(eventId)}/activity`,
+        report,
+        AbortSignal.timeout(2000),
+        1,
+        2000,
+      );
+    },
     async reportToolCallResult(callId: string, result: AgentChannelToolCallResult): Promise<void> {
       try {
         await request(
@@ -612,7 +885,7 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     ): Promise<AgentChannelMemoryListResponse> {
       return AgentChannelMemoryListResponse.parse(await request("POST", "/memory/list", req, signal, 2));
     },
-    /** `ocw_memory_read` (07.2-07): one file of a scope, or `{refused}`. Two attempts at most. Never logs content. */
+    /** `ocw_memory_read` (07.2-07): one file, a generated index page, or `{refused}`. Two attempts at most. Never logs content. */
     async memoryRead(
       req: AgentChannelMemoryRead,
       signal?: AbortSignal,
@@ -733,6 +1006,15 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
      * `ocw_work_zone_projects` (07.5): the projects the turn's human may start a Work Zone session on, with device
      * state and runtimes (names and ids only, never a path). Read-only: two attempts of 10 s at most.
      */
+    async workProject(
+      operation: "create" | "update" | "targets",
+      body: Record<string, unknown>,
+      signal?: AbortSignal,
+    ) {
+      return WorkProjectToolAnswer.parse(
+        await request("POST", "/work-projects/" + operation, body, signal, 1, WORK_ZONE_REQUEST_TIMEOUT_MS),
+      );
+    },
     async listWorkZoneProjects(
       req: AgentChannelWorkZoneProjects,
       signal?: AbortSignal,
@@ -819,13 +1101,59 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
      * two attempts of 10 s at most; the caller never fails or retries the turn on it (the `consult.tick` timeout is the
      * backstop).
      */
+    async reportSteer(
+      eventId: string,
+      steerEventId: string,
+      body: AgentChannelTurnSteerReport,
+      signal?: AbortSignal,
+    ): Promise<void> {
+      await request(
+        "POST",
+        `/turns/${encodeURIComponent(eventId)}/steers/${encodeURIComponent(steerEventId)}`,
+        body,
+        signal,
+        2,
+        TURN_DONE_TIMEOUT_MS,
+      );
+    },
+    async readContext(
+      body: AgentChannelContextRead,
+      signal?: AbortSignal,
+    ): Promise<AgentChannelContextReadResponse> {
+      return AgentChannelContextReadResponse.parse(
+        await request("POST", "/context/read", body, signal, 1, ATTACHMENT_READ_TIMEOUT_MS),
+      );
+    },
+    async claimUsage(eventId: string, body: AgentUsageClaim, signal?: AbortSignal) {
+      // Validate once and retain exactly the same request key on a transport retry.
+      return AgentUsageGrant.parse(
+        await request(
+          "POST",
+          `/turns/${encodeURIComponent(eventId)}/usage-claims`,
+          AgentUsageClaim.parse(body),
+          signal,
+          2,
+          TURN_DONE_TIMEOUT_MS,
+        ),
+      );
+    },
+    async deliverUsage(eventId: string, agentId: string, receipt: AgentUsageReceipt, signal?: AbortSignal) {
+      await request(
+        "POST",
+        "/usage-receipts",
+        { eventId, agentId, receipt: AgentUsageReceipt.parse(receipt) },
+        signal,
+        2,
+        TURN_DONE_TIMEOUT_MS,
+      );
+    },
     async turnDone(eventId: string, body: AgentChannelTurnDone, signal?: AbortSignal): Promise<void> {
       await request(
         "POST",
         `/turns/${encodeURIComponent(eventId)}/done`,
         body,
         signal,
-        2,
+        isPrivateTurn() ? 1 : 2,
         TURN_DONE_TIMEOUT_MS,
       );
     },
@@ -1029,6 +1357,11 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
       const raw = await request("POST", "/questions", body, signal, 1, ASK_REQUEST_TIMEOUT_MS);
       return AgentChannelAskResponse.parse(raw);
     },
+    async react(body: AgentChannelReact, signal?: AbortSignal): Promise<AgentChannelReactResponse> {
+      return AgentChannelReactResponse.parse(
+        await request("POST", "/reactions", body, signal, 1, ASK_REQUEST_TIMEOUT_MS),
+      );
+    },
     /**
      * `ocw_notice` (07.24 D-05, D-06, D-31): the turn's ids and the note's text; the API takes the owner from the stored
      * turn, decides (personal bots, owner turns, 20 a day), applies the owner's mutes and audits ids only. One attempt.
@@ -1048,6 +1381,17 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     async fileSend(body: AgentChannelFileSend, signal?: AbortSignal): Promise<AgentChannelFileSendResponse> {
       const raw = await request("POST", "/files/send", body, signal, 1, FILE_SEND_REQUEST_TIMEOUT_MS);
       return AgentChannelFileSendResponse.parse(raw);
+    },
+    async delegateBot(body: AgentChannelDelegate, signal?: AbortSignal): Promise<DelegateResult> {
+      const raw = await request(
+        "POST",
+        "/delegation/propose",
+        AgentChannelDelegate.parse(body),
+        signal,
+        1,
+        PROFILE_REQUEST_TIMEOUT_MS,
+      );
+      return DelegateResult.parse(raw);
     },
     /**
      * `ocw_profile_propose` (07.26 D-06, D-07): the turn's event, an optional agent name and the seven sections; the API
@@ -1089,6 +1433,57 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     ): Promise<AgentChannelSkillDraftResponse> {
       const raw = await request("POST", "/skills/draft", body, signal, 1, SKILL_DRAFT_REQUEST_TIMEOUT_MS);
       return AgentChannelSkillDraftResponse.parse(raw);
+    },
+    // Each operation charges a live turn. Never retry after an uncertain response.
+    async appDraft(
+      body: AgentChannelMiniAppDraft,
+      signal?: AbortSignal,
+    ): Promise<AgentChannelMiniAppDraftResponse> {
+      const input = AgentChannelMiniAppDraft.parse(body);
+      const raw = await request("POST", "/mini-apps/draft", input, signal, 1, 15000);
+      const answer = AgentChannelMiniAppDraftResponse.parse(raw);
+      if (
+        answer.ok &&
+        (answer.kind !== input.kind ||
+          (input.kind === "reference" &&
+            (answer.kind !== "reference" ||
+              answer.appId !== input.scope.appId ||
+              answer.releaseId !== input.scope.releaseId)))
+      )
+        throw new Error("Mismatched mini app reference");
+      return answer;
+    },
+    async appQuery(
+      body: AgentChannelMiniAppQuery,
+      signal?: AbortSignal,
+    ): Promise<AgentChannelMiniAppQueryResponse> {
+      const input = AgentChannelMiniAppQuery.parse(body);
+      const raw = await request("POST", "/mini-apps/query", input, signal, 1, 15000);
+      const result = AgentChannelMiniAppQueryResponse.parse(raw);
+      if (result.ok) {
+        const call = input.call;
+        const fields = call.op === "ocw.db.get" ? call.fields : call.query.fields;
+        if (
+          result.page.rows.some(
+            (row) =>
+              (call.op === "ocw.db.get" && row.id !== call.id) ||
+              (fields && Object.keys(row.values).some((key) => !fields.includes(key))),
+          )
+        )
+          throw new Error("Mismatched mini app projection");
+      }
+      return result;
+    },
+    async appChange(
+      body: AgentChannelMiniAppChange,
+      signal?: AbortSignal,
+    ): Promise<AgentChannelMiniAppChangeResponse> {
+      const input = AgentChannelMiniAppChange.parse(body);
+      const raw = await request("POST", "/mini-apps/change", input, signal, 1, 15000);
+      const result = AgentChannelMiniAppChangeResponse.parse(raw);
+      if (result.ok && input.call.op !== "ocw.db.create" && result.receipt.id !== input.call.id)
+        throw new Error("Mismatched mini app receipt");
+      return result;
     },
     /**
      * `ocw_connector_find` (07.26 D-25, D-26): the turn's ids and the query; the API searches as the turn's asker (5 a

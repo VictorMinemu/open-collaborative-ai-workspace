@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 /**
  * 07.23 (D-09, D-17, R7): the cell half of Stop.
  *   - Task 1: every turn's dispatch runs with its own AbortController; `abortTurn(eventId)` (what the stop frame calls)
@@ -31,6 +32,7 @@ import { AGENT_DB_IDENTITY_ERRORS, type GatewayHeal } from "./gateway-heal.js";
 import type { MappedMention } from "./mention-mapper.js";
 import { type FakeAgentChannelApi, startFakeAgentChannelApi } from "./testing/fake-agent-channel-api.js";
 import type { TurnAuth } from "./turn-auth.js";
+import { turnUsage } from "./usage-hook.js";
 
 const BEL: CellAgent = {
   id: "agent-bel",
@@ -471,9 +473,9 @@ describe("Task 3 (D-17, Pitfall 3): the stop frame reaches the running turn, onl
   const STOP = "agent.turn_stop.v1";
   const stopFrame = (seq: number, data: unknown) => ({ type: STOP, seq, data });
 
-  it("the bridge names agent.turn_stop.v1 as its one control type", async () => {
+  it("the bridge names agent.turn_stop.v1 and steer as control types", async () => {
     const b = await bridge();
-    expect([...b.controlTypes]).toEqual([STOP]);
+    expect([...b.controlTypes]).toEqual([STOP, AgentChannelEventTypes.turnSteer]);
   });
 
   it("a stop for a running turn of a bot of this cell aborts it (on the fast path and through handleFrame alike)", async () => {
@@ -561,4 +563,70 @@ describe("Task 3 (D-17, Pitfall 3): the stop frame reaches the running turn, onl
       ["evt-1", "evt-2", "evt-4", "evt-5", "evt-6", "evt-7", "evt-8", "evt-9"].sort(),
     );
   });
+});
+
+it("reports one live steer before done and includes only this turn's usage", async () => {
+  const agentId = randomUUID(),
+    eventId = randomUUID(),
+    conversationId = randomUUID();
+  const steerEventId = randomUUID();
+  api.updateCell({ agents: [{ ...BEL, id: agentId }] });
+  const client = createAgentChannelClient({ apiUrl: api.url, token: () => api.token });
+  const calls: string[] = [];
+  const held = Promise.withResolvers<void>();
+  port.steer = async () => {
+    calls.push("join");
+    await held.promise;
+    return "steered";
+  };
+  client.reportSteer = async (e, s, r) => {
+    expect([e, s, r.outcome]).toEqual([eventId, steerEventId, "steered"]);
+    calls.push("report");
+  };
+  client.turnDone = async (_e, r) => {
+    calls.push("done");
+    expect(r.usage).toMatchObject({ outputTokens: 12 });
+  };
+  const b = await bridge({ client });
+  const m = mention(1);
+  const author = { ...ANA, id: randomUUID() };
+  const done = turn(b, 1, {
+    ...m,
+    eventId,
+    agent: { ...m.agent, id: agentId },
+    conversation: { kind: "dm", id: conversationId, name: null },
+    message: { ...m.message, author },
+  });
+  const run = await runOf(eventId);
+  turnUsage.record(eventId, { provider: "fake", model: "m", usage: { output: 12 } });
+  const frame = {
+    type: AgentChannelEventTypes.turnSteer,
+    seq: 2,
+    data: {
+      eventId,
+      agentId,
+      steerEventId,
+      conversationId,
+      author,
+      messageId: randomUUID(),
+      body: "Add this",
+    },
+  };
+  const control = b.handleControl(frame);
+  const duplicate = b.handleControl(frame);
+  await run.finish(["yes"]);
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(calls).toEqual(["join"]);
+  held.resolve();
+  await Promise.all([control, duplicate, done]);
+  expect(calls).toEqual(["join", "report", "done"]);
+  // A control overtaken by done must release the queue immediately, with no second admission.
+  const late = randomUUID();
+  const outcomes: string[] = [];
+  client.reportSteer = async (e, s, r) => {
+    outcomes.push(`${e} ${s} ${r.outcome}`);
+  };
+  await b.handleControl({ ...frame, seq: 3, data: { ...frame.data, steerEventId: late } });
+  expect(outcomes).toEqual([`${eventId} ${late} declined`]);
+  expect(calls).toEqual(["join", "report", "done"]);
 });

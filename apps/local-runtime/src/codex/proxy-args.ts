@@ -35,12 +35,25 @@ export const CODEX_PROXY_TOKEN_VAR = "CODEX_OCW_PROXY_TOKEN";
 const UNSAFE_TOML_CHARS = /["\\\u0000-\u001f\u007f-\u009f]/;
 
 /** The `codex app-server` arguments of a proxied session, catalog or title: today's plus the provider overrides. */
-export function codexProxyArgs(baseUrl: string): string[] {
+export function codexProxyArgs(baseUrl: string, folder = false): string[] {
   if (UNSAFE_TOML_CHARS.test(baseUrl)) {
     throw new RuntimeError("the model proxy URL cannot be passed to Codex", "runtime_unavailable");
   }
   const p = `model_providers.${CODEX_PROXY_PROVIDER_ID}`;
   const overrides = [
+    ...(folder
+      ? [
+          "project_doc_max_bytes=0",
+          'web_search="disabled"',
+          "features.shell_tool=false",
+          "features.shell_snapshot=false",
+          "features.multi_agent=false",
+          "features.apps=false",
+          "features.plugins=false",
+          "mcp_servers={}",
+          'shell_environment_policy.inherit="none"',
+        ]
+      : []),
     `model_provider="${CODEX_PROXY_PROVIDER_ID}"`,
     `${p}.name="OCW account pool"`,
     `${p}.base_url="${baseUrl}"`,

@@ -28,14 +28,20 @@ import {
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
+import { AuthzDeniedError } from "../organization";
 import { composeWorkSessionCard } from "./bot-card";
-import type { BotProfileRow, BotProfileStatus } from "./bot-profile";
+import {
+  type BotProfileRow,
+  type BotProfileStatus,
+  loadBotProfile,
+  profileScopeRefusal,
+  profileStatus,
+} from "./bot-profile";
 import { archiveWorkSession, submitWorkPrompt, type WorkSessionControllerDeps } from "./controller";
-import { sessionFacts } from "./facts";
 import { loadWorkZonePolicy } from "./policy";
 import type { WorkSessionStartFn } from "./proposals";
 import { ACTIVE_STATES, type SessionRow } from "./service";
-import type { WorkSessionStartFailure, WorkSessionStartInput } from "./start";
+import { startIfAdmitted, type WorkSessionStartFailure, type WorkSessionStartInput } from "./start";
 import { audienceTarget, checkAudience } from "./visibility";
 
 /**
@@ -80,6 +86,8 @@ export interface BotSessionsDeps {
 }
 
 export interface BotStartParams {
+  /** Persisted tool-call claim for this action, distinct from the containing turn. */
+  actionId: string;
   turn: AgentTurnRow;
   profile: BotProfileRow;
   status: ActiveStatus;
@@ -92,6 +100,7 @@ export interface BotStartParams {
 }
 
 export interface BotPromptParams {
+  actionId: string;
   turn: AgentTurnRow;
   /** The bot's profile, active (the route decided its status); its sponsor is the prompt's author. */
   profile: BotProfileRow;
@@ -434,8 +443,10 @@ async function lockOrg(tx: Tx, organizationId: string): Promise<void> {
 
 /** `submitWorkPrompt`'s refusals of the body as the bot's codes; anything else is not a bot answer. */
 function promptRefusalOf(err: unknown): BotWorkSessionRefused | null {
+  if (err instanceof AuthzDeniedError) return refusedAnswer("not_allowed");
   if (!(err instanceof HttpError)) return null;
   if (err.code === "session_archived") return refusedAnswer("session_ended");
+  if (err.code === "host_admission_required") return refusedAnswer("not_allowed");
   if (err.code === "slash_command") return refusedAnswer("prompt_not_allowed");
   return null;
 }
@@ -445,9 +456,27 @@ export function createBotSessions(deps: BotSessionsDeps): BotSessions {
   const { svc } = controller;
   const perms = controller.startDeps.perms;
 
+  /** A request may wait behind another bot operation. Re-read the claimed target and sponsor after every lock. */
+  async function currentProfile(tx: Tx, p: BotStartParams | BotPromptParams) {
+    const profile = await loadBotProfile(tx, p.turn.agentId);
+    if (
+      !profile?.enabled ||
+      profile.id !== p.profile.id ||
+      profile.sponsorUserId !== p.profile.sponsorUserId ||
+      profile.deviceId !== p.profile.deviceId ||
+      profile.runtime !== p.profile.runtime
+    )
+      return refusedAnswer("profile_inactive");
+    const status = await profileStatus(tx, perms, profile);
+    if (!status.active) return refusedAnswer("profile_inactive", { reason: status.reason });
+    if ((p.turn.tainted || ("tainted" in p && p.tainted)) && !profile.actOnOutsideContent)
+      return refusedAnswer("outside_content");
+    return { profile, status };
+  }
+
   return {
     async start(tx, p) {
-      const { turn, profile, status, input } = p;
+      const { turn, input } = p;
       const prompt = input.prompt;
       const refuse = async (answer: BotWorkSessionRefused): Promise<BotWorkSessionRefused> => {
         await auditBotWorkSession(tx, core, {
@@ -456,9 +485,9 @@ export function createBotSessions(deps: BotSessionsDeps): BotSessions {
           turn,
           auditBase: p.auditBase,
           outcome: answer.code,
-          sponsorUserId: profile.sponsorUserId,
+          sponsorUserId: p.profile.sponsorUserId,
           projectId: input.projectId,
-          deviceId: profile.deviceId,
+          deviceId: p.profile.deviceId,
           promptChars: prompt.length,
           ...(answer.reason ? { reason: answer.reason } : {}),
           ...(answer.field ? { field: answer.field } : {}),
@@ -471,6 +500,11 @@ export function createBotSessions(deps: BotSessionsDeps): BotSessions {
       // its session. The counts see every session of the organization, not only those the sponsor sees.
       await lockBot(tx, turn.agentId);
       await lockOrg(tx, turn.organizationId);
+      const live = await currentProfile(tx, p);
+      if ("kind" in live) return refuse(live);
+      const { profile, status } = live;
+      if (turn.tainted && input.permissionMode === "fullAccess" && !status.layer.isolated)
+        return refuse(refusedAnswer("outside_content_bypass"));
       const load = await botSessionLoad(tx, turn.agentId, input.projectId);
       if (load.botActive >= profile.maxConcurrent) return refuse(refusedAnswer("too_many_sessions"));
       const policy = await loadWorkZonePolicy(tx);
@@ -485,7 +519,13 @@ export function createBotSessions(deps: BotSessionsDeps): BotSessions {
       const [target] = await tx
         .select({ git: projects.git })
         .from(projects)
-        .where(eq(projects.id, input.projectId))
+        .where(
+          and(
+            eq(projects.kind, "folder"),
+            isNull(projects.folderPreparationId),
+            eq(projects.id, input.projectId),
+          ),
+        )
         .limit(1);
       const worktree = profile.worktree && target?.git !== false;
       // One executor per tree (D-15): without a worktree, never next to another active session on the project's tree.
@@ -506,6 +546,7 @@ export function createBotSessions(deps: BotSessionsDeps): BotSessions {
       };
       const settings = settingsOf(profile, input);
       const base: WorkSessionStartInput = {
+        operationId: p.actionId,
         projectId: input.projectId,
         deviceId: profile.deviceId,
         runtime: profile.runtime,
@@ -525,12 +566,9 @@ export function createBotSessions(deps: BotSessionsDeps): BotSessions {
       const opts = { agent: { layer: { ...status.layer, tainted: turn.tainted } } };
       const explicit =
         input.permissionMode ?? (profile.defaultMode !== "default" ? profile.defaultMode : undefined);
-      let result = await deps.start(
-        tx,
-        sponsor,
-        { ...base, ...(explicit ? { permissionMode: explicit } : {}) },
-        opts,
-      );
+      const launch = (input: WorkSessionStartInput) =>
+        startIfAdmitted(() => deps.start(tx, sponsor, input, opts));
+      let result = await launch({ ...base, ...(explicit ? { permissionMode: explicit } : {}) });
       const modeDenied = (r: typeof result) =>
         !r.ok && r.code === "settings_denied" && r.field === "permissionMode";
       if (modeDenied(result) && input.permissionMode === undefined && explicit !== undefined) {
@@ -542,16 +580,19 @@ export function createBotSessions(deps: BotSessionsDeps): BotSessions {
           )
           .sort((a, b) => PERMISSION_MODE_RANK[b] - PERMISSION_MODE_RANK[a]);
         for (const mode of lower) {
-          result = await deps.start(tx, sponsor, { ...base, permissionMode: mode }, opts);
+          result = await launch({ ...base, permissionMode: mode });
           if (!modeDenied(result)) break;
         }
-        if (modeDenied(result)) result = await deps.start(tx, sponsor, base, opts);
+        if (modeDenied(result)) result = await launch(base);
       }
       // The server's own audience can only be refused by a membership change in between: the creator alone sees it.
       if (!result.ok && (result.code === "audience_outside_project" || result.code === "team_not_assigned")) {
-        result = await deps.start(tx, sponsor, { ...base, visibility: { kind: "owner" } }, opts);
+        result = await launch({ ...base, visibility: { kind: "owner" } });
       }
-      if (!result.ok) return refuse(refusalOf(result));
+      if (!result.ok)
+        return refuse(
+          result.code === "host_consent_required" ? refusedAnswer("not_allowed") : refusalOf(result),
+        );
       const session = result.session;
 
       // The card answers the asker's message, in its thread when it has one (the proposals' rule).
@@ -638,7 +679,8 @@ export function createBotSessions(deps: BotSessionsDeps): BotSessions {
     },
 
     async prompt(tx, p) {
-      const { turn, profile } = p;
+      const { turn } = p;
+      const tainted = p.tainted || turn.tainted;
       // The bot's lock first (its starts and prompts count the same hour), then the session row, as people do.
       await lockBot(tx, turn.agentId);
       const s = await svc.lock(tx, p.workSessionId);
@@ -648,21 +690,28 @@ export function createBotSessions(deps: BotSessionsDeps): BotSessions {
         return refusedAnswer("not_your_session");
       }
       if (s.status === "archived") return refusedAnswer("session_ended");
-      // The sponsor's own right to prompt this session (principle 6: the bot never prompts above its sponsor).
-      const sponsorUserId = profile.sponsorUserId;
-      const { allowed } = await perms.decide(
-        tx,
-        { kind: "user", userId: sponsorUserId },
-        "work_session.prompt",
-        await sessionFacts(tx, sponsorUserId, s),
-      );
-      if (!allowed) return refusedAnswer("not_allowed");
       // A finished session (failed, completed) is restarted by this prompt (`submitWorkPrompt`): it becomes active
       // again, so it is held to the start's caps (code review CR-03). The organization's lock is taken after the bot's,
       // as `start` does, so the counts are exact under concurrency; the session itself is not active, so it is not
       // counted. Without a worktree it never restarts next to another active session on its tree (principle 4).
       const restarts = s.status === "failed" || s.status === "completed";
       if (restarts) await lockOrg(tx, turn.organizationId);
+      const live = await currentProfile(tx, p);
+      if ("kind" in live) return live;
+      const { profile, status } = live;
+      const scope = profileScopeRefusal(profile, status, s);
+      if (scope) return refusedAnswer(scope);
+      // The sponsor's own right to prompt this session (principle 6: the bot never prompts above its sponsor).
+      const sponsorUserId = profile.sponsorUserId;
+      if (s.createdBy !== sponsorUserId) return refusedAnswer("profile_inactive");
+      const { allowed } = await svc.promptPermission(
+        tx,
+        s,
+        sponsorUserId,
+        turn.agentId,
+        "work_session.prompt",
+      );
+      if (!allowed) return refusedAnswer("not_allowed");
       // E2: the hour's prompts of this bot across its sessions, the start's own included (the start cap's count).
       const load = await botSessionLoad(tx, turn.agentId, s.projectId);
       if (restarts) {
@@ -676,13 +725,14 @@ export function createBotSessions(deps: BotSessionsDeps): BotSessions {
       const sponsor = { userId: sponsorUserId, organizationId: turn.organizationId, clientKind: "agent" };
       try {
         const queued = await submitWorkPrompt(tx, controller, sponsor, s, p.prompt, {
+          operationId: p.actionId,
           authorAgentId: turn.agentId,
-          tainted: p.tainted,
+          tainted,
         });
         // D-08 (E12): a prompt written after outside content taints the session for good. From now on every bot turn
         // of it runs in Full access only on an isolated server (`botLayerForSession` reads `tainted_at`). The first mark
         // is kept.
-        if (p.tainted) {
+        if (tainted) {
           await tx
             .update(workSessions)
             .set({ taintedAt: sql`now()` })

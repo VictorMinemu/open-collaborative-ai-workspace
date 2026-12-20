@@ -1,5 +1,6 @@
 "use client";
 
+import type { SharedFileRef } from "@ocw/contracts";
 import { createContext, useContext } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -34,6 +35,12 @@ export function mergeShellPrefs(persisted: unknown, current: ShellPrefs): ShellP
   };
 }
 
+export function pinSharedFile(target: SharedFileRef) {
+  useShellPrefs
+    .getState()
+    .setDock((p) => ({ ...p, item: { kind: "shared", target }, collapsed: false, autoCollapsed: false }));
+}
+
 /** UI preferences persisted per browser. */
 export const useShellPrefs = create<ShellPrefs>()(
   persist(
@@ -50,7 +57,11 @@ export const useShellPrefs = create<ShellPrefs>()(
     {
       name: "ocw.shell",
       storage: createJSONStorage(() => localStorage),
-      partialize: (s) => ({ railCollapsed: s.railCollapsed, dock: s.dock }),
+      // A Shared pointer belongs only to this open viewer.
+      partialize: (s) => ({
+        railCollapsed: s.railCollapsed,
+        dock: s.dock.item?.kind === "shared" ? { ...s.dock, item: null } : s.dock,
+      }),
       merge: mergeShellPrefs,
     },
   ),

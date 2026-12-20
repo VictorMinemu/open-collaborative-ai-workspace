@@ -5,14 +5,74 @@
 // hash) ever leaves it.
 
 import { createHash } from "node:crypto";
-import { readFile as fsReadFile, readdir, realpath } from "node:fs/promises";
+import { constants } from "node:fs";
+import { readFile as fsReadFile, open, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { RUNTIME_BUNDLE_FILE, type RuntimeSelfBlock } from "@ocw/contracts";
+import { z } from "zod";
 import { readInstallInfo, runtimeDir } from "../install-info.js";
 import { LAUNCHD_LABEL, LAUNCHD_PLIST_FILE, readGeneratedLaunchdPlist } from "../service/launchd.js";
 import { readGeneratedSystemdUnit, SYSTEMD_SYSTEM_UNIT_DIR, SYSTEMD_UNIT_NAME } from "../service/systemd.js";
 
 const BUILD_DIR_RE = /^[0-9a-f]{12}$/;
+
+/** Supplied only by the verified supervisor. The verifier must bind the full
+ * executable closure, installation and generation to its live approval. */
+export interface ProtectedRelease {
+  readonly home: string;
+  readonly entry: string;
+  readonly sha256: string;
+  readonly closureSha256: string;
+  readonly installationId: string;
+  readonly generation: number;
+  verify(): boolean;
+}
+
+/** No fallback to an account installation, service marker or current link. */
+export async function protectedRunningBuild(
+  release: ProtectedRelease,
+  argv1: string | undefined,
+  home: string,
+): Promise<{ sha256: string } | null> {
+  try {
+    const { entry, sha256, closureSha256, installationId, generation } = release;
+    if (
+      home !== release.home ||
+      !isAbsolute(home) ||
+      entry !== argv1 ||
+      !isAbsolute(entry) ||
+      basename(entry) !== RUNTIME_BUNDLE_FILE ||
+      entry.startsWith(home + sep) ||
+      !/^[a-f0-9]{64}$/.test(sha256) ||
+      !/^[a-f0-9]{64}$/.test(closureSha256) ||
+      !z.uuid().safeParse(installationId).success ||
+      !Number.isSafeInteger(generation) ||
+      generation <= 0 ||
+      release.verify() !== true ||
+      (await realpath(home)) !== home ||
+      (await realpath(entry)) !== entry
+    )
+      return null;
+    const file = await open(entry, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const info = await file.stat();
+      if (
+        !info.isFile() ||
+        info.nlink !== 1 ||
+        info.mode & 0o022 ||
+        (info.uid === process.getuid?.() && info.mode & 0o200)
+      )
+        return null;
+      const hash = createHash("sha256");
+      for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk);
+      return hash.digest("hex") === sha256 && release.verify() === true ? { sha256 } : null;
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return null;
+  }
+}
 
 /** The real path of `argv1` when it is `<OCW_HOME>/runtime/versions/<12 hex>/ocw-runtime.mjs`, else null. */
 async function installedEntry(argv1: string | undefined, ocwHome: string): Promise<string | null> {

@@ -1,3 +1,43 @@
+import { privatePerson } from "../identity";
+import { prepareContextRefs, withContextRefs, writeMessageContextRefs } from "./context-refs";
+
+export { aboutContextFor, contextRefsFor, readChannelContext } from "./context-refs";
+
+import { registerBotSettingsRoutes, withTurnModel } from "./bot-settings";
+
+export { resolveChatTurnModel } from "./bot-settings";
+
+import { queueOrDeliver, withBotQueue } from "./bot-queue";
+import { registerBotQueueRoutes } from "./bot-queue-routes";
+import { registerBotQueueSweep } from "./bot-queue-sweep";
+
+export { botChatKey, dispatchQueueHead, publishQueueChanged, TURN_RUNNING_MINUTES } from "./bot-queue";
+export { markSteering, settleSteer } from "./bot-steer";
+
+import {
+  checkMemberPost,
+  deliverMemberQuestion,
+  type MemberPost,
+  type MemberPosting,
+  memberPosting,
+} from "./member-post";
+
+export {
+  mcpConversationSource,
+  mcpMessageSource,
+  mcpSearchSources,
+  readForMcp,
+  retainsChatSources,
+  visibleMcpBody,
+} from "./mcp-read";
+export type { MemberCaller, MemberPosting } from "./member-post";
+
+import { dependentMcpTopics } from "../work-session";
+import { assertSafeChatText } from "./secret-guard";
+
+export { assertSafeChatText } from "./secret-guard";
+export { sharingChannelReaders, sharingChannels } from "./sharing";
+
 import {
   AddConversationMemberRequest,
   type AgentTypingEvent,
@@ -60,6 +100,8 @@ import {
 import { createConversationAccess } from "./access";
 import { type PostHumanMessageIn, registerAgentChatRoutes } from "./agent-chat-routes";
 import { touchAgentChat } from "./agent-chats";
+import { notifyMiniAppBoards } from "./board/mini-app-events";
+import { registerAppBoardPoster } from "./board/mini-app-writes";
 import { type AfterHumanPost, registerBoardRoutes } from "./board/routes";
 import { registerRecordTemplateRoutes } from "./board/templates";
 import { type PostHumanMessageWith, type QuestionAnswerPost, registerCardActionRoutes } from "./card-actions";
@@ -71,20 +113,32 @@ import {
   isUnitPersona,
   loadDirectory,
 } from "./directory";
-import { dmAgentOf, ensureDm, ensureGroup, ensureHumanDm, listDms } from "./dm";
+import { ensureDm, ensureGroup, ensureHumanDm, listDms } from "./dm";
+import { registerExportRoutes } from "./export-routes";
 import {
+  checkSharedPointer,
   dropCopiedObjects,
   fileNotFound,
+  matchesSharedRetry,
   prepareFileRef,
   type ResolvedFileRef,
   resolveQuestionFile,
   withFileRefs,
+  writeSharedPointer,
 } from "./file-refs";
 import { claimMentionAll, isOwnRetry } from "./mention-all";
 import { resolveMentions, unitMentionGate } from "./mentions";
 import { type MessageActionsContext, registerMessageActionRoutes } from "./message-actions";
 import { registerOriginRoutes, taskOriginNames, withOrigin } from "./origin";
+
+export { cleanLearningChat, verifiedInvocation } from "./learning-origin";
+
 import { registerPinRoutes } from "./pins";
+import { withQuotes } from "./quotes";
+
+export { ownerReactionSignals, reactionSignalsInHistory } from "./reaction-signals";
+export { prepareAgentReaction } from "./reactions";
+
 import { registerReactionRoutes } from "./reactions";
 import { replyModeCandidates } from "./reply-mode";
 import { registerSaveRoutes } from "./saves";
@@ -111,6 +165,7 @@ import {
   listMessagesAround,
   loadThread,
   lockNextSeq,
+  type MessageRow,
   memberUnitIdsOf,
   notifyListChanged,
   type PostResult,
@@ -123,8 +178,9 @@ import {
 } from "./service";
 import { registerChatTestRoutes } from "./test-routes";
 import { registerThreadRoutes } from "./threads";
+import { type WorkCardReader, withWorkCards } from "./work-cards";
 
-export { type ConversationAccess, createConversationAccess } from "./access";
+export { type ConversationAccess, createConversationAccess, readableConversation } from "./access";
 /**
  * Phase 07.23 (R3): the chat list's row builder (unread, pinned, running), for search (plan 12). 07.25 (D-22): the
  * viewer's conversations with one personal agent, for Files › Uploads.
@@ -146,13 +202,20 @@ export {
   touchAgentChat,
   unreadAgentChatCounts,
 } from "./agent-chats";
-/** Board channels (Phase 07.1): the route guards and the board service, for 07.1-05/06/07/10. */
+export { type EvidenceReaders, evidenceConversation, evidenceMessages } from "./background-evidence";
+export type { BoardBroadcastClaim, BoardGuardCtx, BoardPrincipal } from "./board/access";
 export { readableBoard, writableBoard } from "./board/access";
-/** Phase 07.24 (D-17, D-34): the due cards of a board's date field, for "N days before a date" automations. */
 export { boardDateFieldDefs, cardDateLine, type DueBoardCard, dueBoardCards } from "./board/due-cards";
+/** Phase 07.24 (D-17, D-34): the due cards of a board's date field, for "N days before a date" automations. */
+export { followUpCard, followUpCards } from "./board/follow-up";
+/** Board channels (Phase 07.1): the route guards and the board service, for 07.1-05/06/07/10. */
+export { type MiniAppBoardChange, miniAppBoardAudience, observeMiniAppBoards } from "./board/mini-app-events";
+export { lockMiniAppBoards, projectMiniAppBoard, readMiniAppBoard } from "./board/mini-app-projection";
+export { prepareMiniAppBoardBroadcast, writeMiniAppBoard } from "./board/mini-app-writes";
 export {
   type AgentBoardActor,
   type BoardAuthor,
+  createAgentBoardCard,
   createBoard,
   createBoardCard,
   readAgentBoard,
@@ -187,10 +250,12 @@ export {
   listDms,
   setAgentDmsArchived,
 } from "./dm";
+export { storedSharedPointer } from "./file-refs";
+export { privateReviewChat } from "./growth-delivery";
 /** Phase 07.24 (D-02, D-04, D-36): the Approvals inbox's "Go to message", for readable conversations only. */
 export { inboxAgentsOf, pointersFor } from "./inbox-pointers";
 export { resolveMentions } from "./mentions";
-export { BOT_TURN_KINDS } from "./readable-kinds";
+export { BOT_TURN_KINDS, MESSAGE_ACTION_KINDS } from "./readable-kinds";
 export { REPLY_MODE_PER_MINUTE, replyModeCandidates } from "./reply-mode";
 export { conversationRefs } from "./saves";
 /**
@@ -212,6 +277,7 @@ export {
   createChannel,
   getMembership,
   iso,
+  lockAgentReplyStream,
   lockNextSeq,
   type MessageRow,
   removeMember,
@@ -219,6 +285,8 @@ export {
   unreadCountsFor,
 } from "./service";
 export { listThreadsFor } from "./threads";
+export { plainTransfers } from "./transfer-rendering";
+export { handOff, postReviewedMessage, type ReviewedMessage } from "./transfer-thread";
 
 /** What the chat module hands to its route files (message actions, reactions, pins, saves). */
 export type ChatRouteCtx = MessageActionsContext;
@@ -243,12 +311,22 @@ const CONV_TOPIC_KINDS = ["channel", "dm", "group", "ai_chat", "agent_chat"] as 
  * (no attachment, file or thread). Pure: whether the conversation has a compaction is the registered handler's call.
  */
 function isTypedCompact(body: {
+  quotedMessageId?: string | undefined;
+  contextRefs?: readonly unknown[] | undefined;
   body: string;
   attachmentIds?: readonly string[] | undefined;
   fileRef?: unknown;
+  sharedRef?: unknown;
   threadRootId?: string | undefined;
 }): boolean {
-  if ((body.attachmentIds?.length ?? 0) > 0 || body.fileRef !== undefined || body.threadRootId !== undefined)
+  if (
+    body.quotedMessageId ||
+    body.contextRefs?.length ||
+    (body.attachmentIds?.length ?? 0) > 0 ||
+    body.fileRef !== undefined ||
+    body.sharedRef !== undefined ||
+    body.threadRootId !== undefined
+  )
     return false;
   const text = body.body.trim().toLowerCase();
   return COMPACT_COMMANDS.some((c) => text === `/${c}`);
@@ -307,7 +385,10 @@ const MemberRemovedPayload = z.object({
  * chat module (B1): channels, membership, messages, single-level threads, server-side @mentions, the `conv`
  * topic authorizer and the chat side of the chat ↔ agent-channel bridge (lib/chat-agent-bridge.ts).
  */
-export function createChatModule(core: Core): ApiModule {
+export function createChatModule(
+  core: Core,
+  { readWorkCard }: { readWorkCard?: WorkCardReader } = {},
+): ApiModule & MemberPosting {
   const deps: ChatDeps = { audit: core.audit, realtime: core.realtime };
   const perms = createPermissionService(core);
   const access = createConversationAccess(core);
@@ -432,18 +513,44 @@ export function createChatModule(core: Core): ApiModule {
   // Live re-authorisation (RT-01, 03-04 D-05): a user removed from a channel (or who left it) has that channel's
   // live subscription re-decided by the authorizer above. The `user:` copy of the event and agent members need
   // nothing: agents do not hold browser subscriptions.
-  core.realtime.registerSubscriptionInvalidator(EventTypes.conversationMemberRemoved, (topic, payload) => {
-    if (!topic.startsWith("conv:")) return null;
-    const parsed = MemberRemovedPayload.safeParse(payload);
-    if (!parsed.success || parsed.data.member.kind !== "user") return null;
-    return { userIds: [parsed.data.member.id], topics: [topic] };
-  });
+  core.realtime.registerSubscriptionInvalidator(
+    EventTypes.conversationMemberRemoved,
+    async (topic, payload, tx) => {
+      if (!topic.startsWith("conv:")) return null;
+      const parsed = MemberRemovedPayload.safeParse(payload);
+      if (!parsed.success || parsed.data.member.kind !== "user") return null;
+      return {
+        userIds: [parsed.data.member.id],
+        topics: [topic, ...(await dependentMcpTopics(tx, "conversation", parsed.data.conversationId))],
+      };
+    },
+  );
 
   // A channel moved to another unit: unit-scoped rules may now hide it (or show it) to anyone subscribed, so every
   // live subscription to its stream is re-decided by the authorizer above (CHAT-02, T-04-08-02).
-  core.realtime.registerSubscriptionInvalidator(EventTypes.conversationUpdated, (topic, payload) =>
-    topic.startsWith("conv:") && ChannelMovedPayload.safeParse(payload).success ? { topics: [topic] } : null,
+  core.realtime.registerSubscriptionInvalidator(
+    EventTypes.conversationUpdated,
+    async (topic, payload, tx) => {
+      const parsed = ChannelMovedPayload.safeParse(payload);
+      return topic.startsWith("conv:") && parsed.success
+        ? { topics: [topic, ...(await dependentMcpTopics(tx, "conversation", parsed.data.conversationId))] }
+        : null;
+    },
   );
+
+  // Retained message versions outlive the conversation tab. Invalidate those streams first.
+  for (const eventType of [EventTypes.messageUpdated, EventTypes.messageDeleted]) {
+    core.realtime.registerSubscriptionInvalidator(eventType, async (topic, payload, tx) => {
+      if (!topic.startsWith("conv:")) return null;
+      const parsed = z
+        .union([z.object({ messageId: z.uuid() }), z.object({ message: z.object({ id: z.uuid() }) })])
+        .safeParse(payload);
+      if (!parsed.success) return { topics: await dependentMcpTopics(tx, "conversation", topic.slice(5)) };
+      const id = "messageId" in parsed.data ? parsed.data.messageId : parsed.data.message.id;
+      const topics = await dependentMcpTopics(tx, "message", id);
+      return topics.length ? { topics } : null;
+    });
+  }
 
   // ---------------------------------------------------------------- bridge: chat → agent-channel
   /**
@@ -578,38 +685,6 @@ export function createChatModule(core: Core): ApiModule {
   }
 
   /**
-   * D-04: every human message in a DM goes to the DM's bot, no mention needed: exactly one delivery, inside
-   * the message transaction, only while the bot is live and the author may still use it (`bot.read` on the
-   * agent resource: a personal bot answers its owner only). @mentions inside a DM never add anyone.
-   */
-  async function dispatchDmMessage(
-    tx: Tx,
-    dir: Directory,
-    conv: ConversationRow,
-    result: PostResult,
-    author: { id: string; clientTimeZone?: string },
-  ): Promise<string | null> {
-    const botId = await dmAgentOf(tx, conv.id);
-    const bot = botId ? dir.agents.get(botId) : undefined;
-    if (!bot || bot.deleted || bot.status === "disabled") return null;
-    if (!(await authorReads(tx, bot, author.id))) return null;
-    const mention: AgentMention = {
-      organizationId: conv.organizationId,
-      conversationId: conv.id,
-      threadRootId: result.row.id,
-      messageId: result.row.id,
-      agentIds: [bot.id],
-      author: { kind: "user", id: author.id, displayName: authorOf(dir, "user", author.id).displayName },
-      body: result.row.body,
-      createdAt: result.message.createdAt,
-      delivery: "dm",
-      ...zoneOf(author),
-    };
-    await emitHumanMention(tx, mention, result);
-    return bot.id;
-  }
-
-  /**
    * D-06: in a group DM a team bot answers only when @mentioned, never through reply mode `all`, and only if it
    * is already a member (a mention never adds anyone: membership is fixed). Each addressed bot must be live
    * and usable by the author (`bot.read`). One flat delivery (like a DM: whole-conversation history, top-level
@@ -704,7 +779,7 @@ export function createChatModule(core: Core): ApiModule {
     // Phase 07.23 (D-02): a person's private chat with their bot — the DM or one of its agent chats — is delivered
     // exactly like the DM, and the chat's row (the DM's first-chat row included) records the activity.
     if (isPrivateBotChat(conv.kind)) {
-      await dispatchDmMessage(tx, dir, conv, result, author);
+      await queueOrDeliver(tx, core, dir, result, author);
       await touchAgentChat(tx, deps, { conversationId: conv.id, by: "user", messageId: result.row.id });
     } else if (conv.kind === "group") await dispatchGroupMentions(tx, dir, conv, result, author);
     else if ((await dispatchAgentMentions(tx, dir, result, author)).length === 0) {
@@ -718,12 +793,27 @@ export function createChatModule(core: Core): ApiModule {
    * `POST /conversations/:id/messages`, shared with the agent chat create route (07.23 D-02: a chat is created by its
    * first message, which is posted exactly like any later one).
    */
-  const postHumanMessageWith: PostHumanMessageWith = async (req, tx, conv, facts, body, answer, file) => {
-    const auth = authOf(req);
+  async function submitHumanMessage(
+    poster: { request: FastifyRequest } | { member: MemberPost },
+    tx: Tx,
+    conv: ConversationRow,
+    facts: ChannelFacts,
+    body: PostMessageRequest,
+    answer?: QuestionAnswerPost,
+    file?: ResolvedFileRef,
+    ordinary?: true,
+  ) {
+    const member = "member" in poster ? poster.member : null;
+    const auth =
+      "request" in poster
+        ? authOf(poster.request)
+        : { userId: poster.member.userId, clientKind: "agent" as const, sessionId: null };
     // 07.25-29 (D-30): every route decides a question's file as the asker before its transaction (`questionFile`).
     if (body.fileRef && !file) throw new Error("a question's fileRef must be resolved by its route first");
     if (conv.archivedAt) throw gone("This conversation is archived", "channel_archived");
-    await perms.assertCan(req, tx, "channel.post", channelResource(facts));
+    if ("request" in poster)
+      await perms.assertCan(poster.request, tx, "channel.post", channelResource(facts));
+    assertSafeChatText(body.body);
     if (isDirect(conv.kind) && body.threadRootId) {
       throw badRequest("Direct conversations have no threads", "dm_is_flat");
     }
@@ -734,7 +824,8 @@ export function createChatModule(core: Core): ApiModule {
     // @channel / @here (CHAT-08, Pitfall 6, P-11): channels only, deny-able, one per channel per minute.
     const mentionAll = conv.kind === "channel" ? mentionAllOf(body.body) : null;
     if (mentionAll) {
-      await perms.assertCan(req, tx, "channel.mention_all", channelResource(facts));
+      if (!("request" in poster)) throw forbidden("Broadcasts are unavailable");
+      await perms.assertCan(poster.request, tx, "channel.mention_all", channelResource(facts));
       const retry =
         body.clientMessageId !== undefined && (await isOwnRetry(tx, auth.userId, body.clientMessageId));
       if (!retry) await claimMentionAll(core, conv.id);
@@ -751,7 +842,7 @@ export function createChatModule(core: Core): ApiModule {
     // 07.25-29 (D-20, D-30): the question's file, once every refusal above is past. A retry of a question already posted
     // copies nothing again (its reference was written with it).
     const retried =
-      file !== undefined &&
+      (file !== undefined || !!body.contextRefs?.length) &&
       body.clientMessageId !== undefined &&
       (await isOwnRetry(tx, auth.userId, body.clientMessageId));
     const fileRef =
@@ -768,12 +859,49 @@ export function createChatModule(core: Core): ApiModule {
             },
           )
         : undefined;
+    const mentions = resolveMentions(body.body, dir, unitOpts);
+    if (member) {
+      if (
+        answer ||
+        file ||
+        body.fileRef ||
+        body.sharedRef ||
+        body.quotedMessageId ||
+        body.contextRefs?.length ||
+        body.attachmentIds?.length ||
+        mentions.some((m) => m.kind !== "user")
+      )
+        throw forbidden("Only plain text is available");
+      await checkMemberPost(core, tx, perms, member, conv, dir, body);
+    }
+    if (body.sharedRef) await checkSharedPointer(tx, core, conv, auth.userId, body.sharedRef);
+    const attached = await prepareContextRefs(
+      tx,
+      core,
+      conv,
+      auth.userId,
+      retried ? [] : (body.contextRefs ?? []),
+    );
     const result = await postMessage(tx, deps, dir, {
       conv,
       author: { kind: "user", id: auth.userId },
+      learningInput:
+        ordinary &&
+        !member &&
+        !answer &&
+        !file &&
+        !body.fileRef &&
+        !body.sharedRef &&
+        !body.quotedMessageId &&
+        !body.contextRefs?.length
+          ? body.learningInput
+          : undefined,
       body: body.body,
-      mentions: resolveMentions(body.body, dir, unitOpts),
+      mentions,
+      ...(member ? { origin: { kind: member.origin, refId: null, turnEventId: null } } : {}),
       threadRootId: body.threadRootId,
+      quotedMessageId: body.quotedMessageId,
+      hasSharedRef: !!body.sharedRef,
       clientMessageId: body.clientMessageId,
       clientKind: auth.clientKind,
       sessionId: auth.sessionId,
@@ -787,10 +915,17 @@ export function createChatModule(core: Core): ApiModule {
           }
         : {}),
     });
+    if (member && (member.prior ? result.created || member.prior !== result.row.id : !result.created))
+      throw conflict("This request has already been used");
+    if (!result.created && !(await matchesSharedRetry(tx, result.row, body))) {
+      throw conflict("This send key already identifies another message", "message_conflict");
+    }
     if (result.created) {
+      if (body.sharedRef) await writeSharedPointer(tx, result.row.id, conv.id, auth.userId, body.sharedRef);
+      await writeMessageContextRefs(tx, result.row.id, auth.userId, attached);
       // The zone only travels with this message's deliveries (turn context); it is never stored.
       const author = { id: auth.userId, clientTimeZone: body.clientTimeZone };
-      if (answer) {
+      if (answer || member) {
         // The observers as for any post; the one delivery goes to the asking bot (no mention, reply-mode or DM
         // dispatch: the answer never wakes another bot).
         await core.chatEvents.messagePosted(tx, {
@@ -804,13 +939,19 @@ export function createChatModule(core: Core): ApiModule {
         if (isPrivateBotChat(conv.kind)) {
           await touchAgentChat(tx, deps, { conversationId: conv.id, by: "user", messageId: result.row.id });
         }
-        await dispatchQuestionAnswer(tx, dir, conv, result, author, answer);
+        if (answer) await dispatchQuestionAnswer(tx, dir, conv, result, author, answer);
+        else if (member) await deliverMemberQuestion(tx, core, member, conv, dir, result);
       } else {
         await afterHumanPost(tx, conv, dir, result, author, mentionAll);
       }
     }
-    return result.message;
-  };
+    if (member) return result.message;
+    // Resolve the viewer's echo only after all shared effects and bot deliveries have been constructed.
+    return (await withQuotes(tx, [result.message], auth.userId, dir))[0]!;
+  }
+
+  const postHumanMessageWith: PostHumanMessageWith = (request, ...args) =>
+    submitHumanMessage({ request }, ...args);
 
   /** A person's post (`postHumanMessageWith` without an answer), with the file its question is about, if any. */
   const postHumanMessageIn: PostHumanMessageIn = (req, tx, conv, facts, body, file) =>
@@ -1085,9 +1226,17 @@ export function createChatModule(core: Core): ApiModule {
       await core.realtime.publishEphemeral(convTopic(conversationId), EphemeralTypes.agentTyping, data);
   });
 
+  registerAppBoardPoster(core, afterHumanPost);
   return {
     name: "chat",
+    ...memberPosting(
+      async (member, tx, { conv, facts, body }) =>
+        (await submitHumanMessage({ member }, tx, conv, facts, body)).id,
+    ),
     register(app) {
+      registerBotQueueRoutes(app, core);
+      registerBotSettingsRoutes(app, core);
+      registerBotQueueSweep(core);
       const requireUser = core.identity.requireUser;
       const tags = ["chat"];
       // 07.23-20 (D-07, R8): a long task's origin chip is named for readers of the task's conversation.
@@ -1222,6 +1371,8 @@ export function createChatModule(core: Core): ApiModule {
                 ...to,
               });
               await notifyListChanged(tx, deps, conv, EventTypes.conversationUpdated);
+              if (conv.layout === "board" && "unitId" in to)
+                await notifyMiniAppBoards(tx, core.realtime, { kind: "policy", channelId: conv.id });
             }
             return summaryOf(req, tx, conv.id);
           }),
@@ -1296,6 +1447,8 @@ export function createChatModule(core: Core): ApiModule {
                 archivedAt: row?.archivedAt ? new Date(row.archivedAt).toISOString() : null,
               });
               await notifyListChanged(tx, deps, conv, EventTypes.conversationUpdated);
+              if (conv.layout === "board")
+                await notifyMiniAppBoards(tx, core.realtime, { kind: "access", channelId: conv.id });
             }
             return summaryOf(req, tx, conv.id);
           }),
@@ -1421,30 +1574,45 @@ export function createChatModule(core: Core): ApiModule {
             const lastSeq = await core.realtime.lastSeq(tx, convTopic(conv.id));
             const dir = await loadDirectory(tx);
             const me = authOf(req).userId;
+            const decoratePage = async (list: Message[], rows: readonly MessageRow[]) => {
+              const named = await withFileRefs(tx, core, me, await withOrigin(tx, core, me, list));
+              return isPrivateBotChat(conv.kind)
+                ? withContextRefs(tx, core, me, await withTurnModel(tx, await withBotQueue(tx, named)))
+                : withWorkCards(tx, named, rows, me, readWorkCard);
+            };
             if (q.around) {
               // Permalinks (CHAT-14): the anchor must belong to this conversation; a reply anchors on its root.
               const target = await getMessage(tx, q.around);
               if (!target || target.conversationId !== conv.id) throw notFound("Message not found");
               const anchor = target.threadId ? await getMessage(tx, target.threadId) : target;
               if (!anchor || anchor.conversationId !== conv.id) throw notFound("Message not found");
-              const page = await listMessagesAround(tx, conv.id, dir, anchor, q.limit, me);
-              // 07.23-20 (D-07, R8): origin names for this viewer, REST only.
-              const named = await withFileRefs(tx, core, me, await withOrigin(tx, core, me, page.messages));
-              return { ...page, messages: named, threadRootId: target.threadId ? anchor.id : null, lastSeq };
+              const page = await listMessagesAround(
+                tx,
+                conv.id,
+                dir,
+                anchor,
+                q.limit,
+                me,
+                perms,
+                decoratePage,
+              );
+              return { ...page, threadRootId: target.threadId ? anchor.id : null, lastSeq };
             }
             if (q.after !== undefined) {
-              const page = await listMessagesAfter(tx, conv.id, dir, q.after, q.limit, me);
-              return {
-                ...page,
-                messages: await withFileRefs(tx, core, me, await withOrigin(tx, core, me, page.messages)),
-                nextBefore: null,
-                lastSeq,
-              };
+              const page = await listMessagesAfter(
+                tx,
+                conv.id,
+                dir,
+                q.after,
+                q.limit,
+                me,
+                perms,
+                decoratePage,
+              );
+              return { ...page, nextBefore: null, lastSeq };
             }
-            const page = await listMessages(tx, conv.id, dir, q, me);
-            // 07.25-29 (D-20): each question's file as this viewer may open it, REST only.
-            const listed = await withFileRefs(tx, core, me, await withOrigin(tx, core, me, page.messages));
-            return { ...page, messages: listed, lastSeq };
+            const page = await listMessages(tx, conv.id, dir, q, me, perms, decoratePage);
+            return { ...page, lastSeq };
           }),
       );
 
@@ -1462,6 +1630,7 @@ export function createChatModule(core: Core): ApiModule {
         },
         async (req, reply) => {
           // 07.25-29 (D-30): the question's file is decided before anything is written.
+          if (req.body.sharedRef) await privatePerson(core, req);
           const file = await questionFile(req, req.body.fileRef);
           // 07.27-30 (D-32): a typed `/compact` in a bot conversation is agent-channel's compaction request (through the
           // bridge), decided in this transaction after the readable check; it posts nothing. Elsewhere it is text.
@@ -1476,7 +1645,9 @@ export function createChatModule(core: Core): ApiModule {
               );
               const accepted = compact ? await compact(tx, req, conv.id) : null;
               if (accepted) return { accepted };
-              return { message: await postHumanMessageIn(req, tx, conv, facts, req.body, file) };
+              return {
+                message: await postHumanMessageWith(req, tx, conv, facts, req.body, undefined, file, true),
+              };
             }),
           );
           if ("accepted" in outcome)
@@ -1651,7 +1822,7 @@ export function createChatModule(core: Core): ApiModule {
             }
             const me = authOf(req).userId;
             // 07.23-20 (D-07, R8): origin names for this viewer, REST only; 07.25-29 (D-20): each question's file.
-            const [root, ...replies] = await withFileRefs(
+            const named = await withFileRefs(
               tx,
               core,
               me,
@@ -1666,8 +1837,17 @@ export function createChatModule(core: Core): ApiModule {
                     ...thread.replies.map((r) => toMessage(r, dir)),
                   ],
                   me,
+                  dir,
+                  perms,
                 ),
               ),
+            );
+            const [root, ...replies] = await withWorkCards(
+              tx,
+              named,
+              [thread.root, ...thread.replies],
+              me,
+              readWorkCard,
             );
             return {
               root: root ?? toMessage(thread.root, dir, participants),
@@ -1680,6 +1860,7 @@ export function createChatModule(core: Core): ApiModule {
       // ---------------------------------------------------------------- message actions (CHAT-06)
       const routeCtx: ChatRouteCtx = { core, deps, access, perms };
       registerMessageActionRoutes(app, routeCtx);
+      registerExportRoutes(app, routeCtx, storage);
       // ---------------------------------------------------------------- reactions (CHAT-07)
       registerReactionRoutes(app, routeCtx);
       // ---------------------------------------------------------------- pins (CHAT-13)
@@ -1708,3 +1889,18 @@ export function createChatModule(core: Core): ApiModule {
     },
   };
 }
+
+export { scheduleChat } from "./agent-chat-list";
+export { privateExportParent } from "./export-owned";
+export { postReviewedMinutes, reviewedDestination, reviewedDestinations } from "./reviewed-minutes";
+export { selectTransferSource } from "./transfer-source";
+export {
+  isWorkCardNotice,
+  lockWorkCardRoot,
+  postWorkCard,
+  type WorkCardBinding,
+  type WorkCardReader,
+  type WorkCardReceipt,
+  withWorkCards,
+} from "./work-cards";
+export { resolveWorkOrigin } from "./work-origin";

@@ -126,6 +126,7 @@ export function renderConfig(env, opts = {}) {
   const useSearxng = searxngUrl !== undefined && bundled.includes("searxng");
 
   const entries = {
+    ocw: { enabled: true, hooks: { allowConversationAccess: true, allowPromptInjection: false } },
     // No OpenAI "friendly personality" layer on top of each bot's own instructions.
     openai: { enabled: true, config: { personality: "off" } },
   };
@@ -189,6 +190,7 @@ export function renderConfig(env, opts = {}) {
         },
       },
     },
+    messages: { queue: { mode: "followup" } },
     channels: { ocw: { enabled: true } },
     // 07.6 (C-01, ADR-0028): automations live in the Control Plane (pg-boss schedules, signed webhooks, IMAP), which
     // decides, audits and delivers each run as a turn. OpenClaw's own scheduler and webhook ingress stay off, pinned
@@ -202,6 +204,7 @@ export function renderConfig(env, opts = {}) {
     session: { dmScope: "per-channel-peer" },
     agents: {
       defaults: {
+        reasoningDefault: "on",
         skipBootstrap: true,
         contextInjection: "never",
         // No background model calls (metered): bots only speak when addressed.

@@ -13,6 +13,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { Markdown } from "./markdown";
 import { BotBadge, PrincipalAvatar } from "./principal-avatar";
+import { QuotePreview } from "./quote-preview";
 
 const stampFmt = new Intl.DateTimeFormat("en", {
   month: "short",
@@ -28,12 +29,14 @@ const fullFmt = new Intl.DateTimeFormat("en", { dateStyle: "full", timeStyle: "s
  */
 export function MessageCard({
   message,
+  jumpToSource,
   context,
   actions,
   className,
   testId,
 }: {
   message: Message;
+  jumpToSource?: (id: string) => void;
   /** A line above the author (e.g. "#general" or "Pinned by Sam"). */
   context?: ReactNode;
   actions?: ReactNode;
@@ -75,6 +78,9 @@ export function MessageCard({
             </Tooltip>
           </div>
           {/* 07.8-20 (R2): a bot reply keeps its sandbox and browser activity here too, collapsed. */}
+          {!message.deletedAt && message.quote ? (
+            <QuotePreview quote={message.quote} onJump={jumpToSource} />
+          ) : null}
           {!message.deletedAt && message.activity ? (
             <BotActivity activity={message.activity} viewer={stepViewerOf(message.activity, null)} />
           ) : null}

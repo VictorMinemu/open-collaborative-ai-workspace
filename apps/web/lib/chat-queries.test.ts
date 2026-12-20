@@ -85,7 +85,10 @@ describe("live bot turns", () => {
       editedAt: null,
       activity: act({ running: false }),
     } as unknown as Message;
+    qc.setQueryData(chatKeys.messages(CONV), { messages: [], nextBefore: null });
     applyMessage(qc, reply);
+    // Realtime never carries per-viewer reasoning or file counts. Rehydrate the affected reader's page.
+    expect(qc.getQueryState(chatKeys.messages(CONV))?.isInvalidated).toBe(true);
     expect(liveTurnsOf(qc.getQueryData(chatKeys.turnActivity(CONV)), null, Date.now())).toEqual([]);
     applyTurnActivity(qc, ev(act({ current: "late" })), Date.now());
     expect(liveTurnsOf(qc.getQueryData(chatKeys.turnActivity(CONV)), null, Date.now())).toEqual([]);

@@ -384,7 +384,10 @@ function CardFrame({
     <div
       data-testid="file-card"
       data-attachment-id={attachment.id}
-      className="flex w-full max-w-[22rem] items-center gap-3 rounded-lg border bg-background py-2 pr-2 pl-2.5 shadow-xs dark:bg-input/20"
+      className={cn(
+        "flex w-full max-w-[22rem] items-center gap-3 rounded-lg border bg-background py-2 pr-2 pl-2.5 shadow-xs dark:bg-input/20",
+        menu && "@container/file-card flex-wrap justify-end",
+      )}
     >
       {children}
       {menu}
@@ -394,7 +397,7 @@ function CardFrame({
         aria-label={`Download ${attachment.filename}`}
         title="Download"
         rel="noopener"
-        className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground max-md:size-11 outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
+        className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground max-lg:size-11 outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
       >
         <Download className="size-4" />
       </a>
@@ -424,7 +427,7 @@ function CardText({
 }
 
 const MENU_BUTTON =
-  "inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground max-md:size-11 outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 data-popup-open:bg-accent data-popup-open:text-foreground";
+  "inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground max-lg:size-11 outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 data-popup-open:bg-accent data-popup-open:text-foreground";
 
 function ViewerFileCard({ attachment, viewer }: { attachment: Attachment; viewer: CardViewer }) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -503,7 +506,7 @@ function ViewerFileCard({ attachment, viewer }: { attachment: Attachment; viewer
       >
         {/* The Open button covers the icon and the name (a stretched button, so the name stays a paragraph and keeps
             its truncation); the text above it lets the pointer through to it. */}
-        <div className="relative flex min-w-0 flex-1 items-center gap-3 self-stretch">
+        <div className="relative flex min-h-11 min-w-0 flex-[1_1_10rem] items-center gap-3 self-stretch">
           <button
             ref={openRef}
             type="button"
@@ -513,12 +516,19 @@ function ViewerFileCard({ attachment, viewer }: { attachment: Attachment; viewer
             data-testid="file-open"
             onClick={() => openChatFile(item, attachment, ctx, openRef.current)}
             onKeyDown={onOpenKeyDown}
-            className="-inset-y-1 -left-1.5 absolute right-0 rounded-md outline-none transition-colors hover:bg-accent/50 focus-visible:ring-[3px] focus-visible:ring-ring/40"
+            onFocus={(event) => {
+              // The list can move while the viewer is open. Restore keyboard focus inside the pane.
+              const button = event.currentTarget;
+              if (button.matches(":focus-visible")) {
+                button.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+              }
+            }}
+            className="-inset-y-1 -left-1.5 absolute right-0 scroll-my-1 rounded-md outline-none transition-colors hover:bg-accent/50 focus-visible:ring-[3px] focus-visible:ring-ring/40"
           />
           <FileIcon
             contentType={attachment.contentType}
             name={attachment.filename}
-            className="pointer-events-none relative size-10"
+            className="pointer-events-none relative size-10 @max-[10rem]/file-card:hidden"
           />
           <CardText attachment={attachment} metaId={metaId} className="pointer-events-none relative" />
         </div>

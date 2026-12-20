@@ -5,10 +5,11 @@ import {
   expect,
   type Locator,
   type Page,
-  test,
 } from "@playwright/test";
+import { WorkApproval, WorkSession, WorkSessionDetail } from "../../packages/contracts/src/work-session.ts";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs } from "../support/actors";
+import { test } from "../support/keys-test";
 import { captureReview, expectTouchTargets } from "../support/layout";
 import {
   clearWorkSignIns,
@@ -21,7 +22,8 @@ import {
   tapWorkLive,
   workSignInsOf,
 } from "../support/work-zone-browser";
-import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
+import { type FakeDeviceHandle, releaseFixtureCheckout, startFakeDevice } from "../support/work-zone-device";
+import { authorizeProjectLaunch } from "../support/work-zone-projects";
 import { ADMIN } from "./env";
 
 /**
@@ -65,7 +67,7 @@ let maraId: string;
 let noorId: string;
 let site: LoginSite;
 
-test.beforeAll(async () => {
+test.beforeAll(async ({ privateOutput: _privateOutput }) => {
   // Once per worker: the pinned build into the shared cache (a no-op when CI pre-seeded it).
   test.setTimeout(12 * 60_000);
   await preseedBrowser();
@@ -77,7 +79,7 @@ test.beforeAll(async () => {
   site = await startLoginSite();
 });
 
-test.afterAll(async () => {
+test.afterAll(async ({ privateOutput: _privateOutput }) => {
   await setBrowserPolicy(admin, false).catch(() => undefined);
   await clearWorkSignIns(mara).catch(() => undefined);
   await site?.close();
@@ -99,12 +101,14 @@ async function newSession(who: APIRequestContext, projectId: string, title: stri
   const res = await who.post("/api/v1/work-sessions", {
     data: { projectId, runtime: "claude-code", permissionMode: "plan", title, ...(prompt ? { prompt } : {}) },
   });
-  expect(res.ok(), `start ${title}: ${await res.text()}`).toBe(true);
-  return ((await res.json()) as { id: string }).id;
+  expect(res.status(), "launch reaches a session, not a pending host request").toBe(200);
+  return WorkSession.parse(await res.json()).id;
 }
 
 async function promptAs(who: APIRequestContext, sessionId: string, body: string): Promise<void> {
-  const res = await who.post(`/api/v1/work-sessions/${sessionId}/prompts`, { data: { body } });
+  const res = await who.post(`/api/v1/work-sessions/${sessionId}/prompts`, {
+    data: { operationId: crypto.randomUUID(), body },
+  });
   expect(res.ok(), `prompt ${sessionId}: ${await res.text()}`).toBe(true);
 }
 
@@ -204,6 +208,7 @@ test.describe("work zone browser", () => {
     const open: BrowserContext[] = [];
     const sessions: string[] = [];
     let device: FakeDeviceHandle | null = null;
+    let launch: Awaited<ReturnType<typeof authorizeProjectLaunch>> | undefined;
 
     // A clean start for this attempt: the policy off (the UI turns it on), no sign-in of Mara's left.
     await setBrowserPolicy(admin, false);
@@ -234,6 +239,8 @@ test.describe("work zone browser", () => {
         projectName: `wzb-${w}${retry}`,
         browser: true,
       });
+      // The device owner authorizes exactly the fixture project and runtime, capped at Plan.
+      launch = await authorizeProjectLaunch(admin, device, "claude-code", "plan");
       const granted = await admin.put(`/api/v1/devices/${device.deviceId}/grants/user/${maraId}`, {
         data: { maxMode: "default" },
       });
@@ -250,16 +257,10 @@ test.describe("work zone browser", () => {
         .getByTestId("composer")
         .fill([line("open", { url: site.url("/") }), line("snapshot", { expect: "Fixture app" })].join("\n"));
       await page.getByTestId("send-prompt").click();
-      // The tool card is in the timeline; the work log keeps only the latest tool visible and folds the turn once it
-      // ends (07.13.1.1.6), so it is attached, not shown.
-      await expect(
-        page
-          .getByTestId("tool-card")
-          .filter({ hasText: `Opened ${site.host}` })
-          .first(),
-      ).toBeAttached({
-        timeout: COLD,
-      });
+      // The authorized assistant answer identifies the site. Shared tool cards carry safe summaries only.
+      const cards = page.getByTestId("tool-card").filter({ has: page.getByText("Tool", { exact: true }) });
+      await expect(cards.first()).toBeAttached({ timeout: COLD });
+      await expect(browserAnswer(page, /Opened /u)).toContainText(`Opened ${site.host}`, { timeout: COLD });
       await expect(browserAnswer(page, /Contains .Fixture app.: yes/)).toBeVisible({ timeout: TURN });
       await idle(page);
       // 07.13.1.1.6 review IN-02: the folded tool row is really shown once its turn's fold and work group are opened.
@@ -271,12 +272,13 @@ test.describe("work zone browser", () => {
       for (const row of await turn.locator('[data-testid="tool-group"] > button').all()) {
         if ((await row.getAttribute("aria-expanded")) === "false") await row.click();
       }
-      await expect(
-        turn
-          .getByTestId("tool-card")
-          .filter({ hasText: `Opened ${site.host}` })
-          .first(),
-      ).toBeVisible();
+      const browserCards = turn
+        .getByTestId("tool-card")
+        .filter({ has: page.getByText("Tool", { exact: true }) });
+      await expect(browserCards).toHaveCount(2);
+      await expect(browserCards.first()).toBeVisible();
+      await expect(browserCards.locator('[aria-label="Done"]')).toHaveCount(2);
+      await expect(turn.getByTestId("tool-card").filter({ hasText: site.host })).toHaveCount(0);
       await turn.getByTestId("turn-summary").first().click();
 
       const panel = await openBrowserTab(page, mobile);
@@ -307,13 +309,41 @@ test.describe("work zone browser", () => {
       await expectTouchTargets(page, '[data-testid="approval-banner"]');
       await captureReview(page, `wz-browser-signin-card-${w}`);
 
-      // The device's owner sees the request as Mara's to answer.
+      // The owner sees a pending request but receives neither its sign-in details nor an action.
       await boss.goto(`${BASE_URL}/work-zone/${first}`);
-      await expect(boss.getByTestId("work-signin-only")).toBeVisible({ timeout: 20_000 });
+      const masked = boss.getByTestId("approval-banner");
+      await expect(masked).toContainText("Waiting for an authorized participant.", { timeout: 20_000 });
+      await expect(masked.getByTestId("work-signin-open")).toHaveCount(0);
+      await expect(masked.getByRole("button")).toHaveCount(0);
+      await expect(masked).not.toContainText(REASON);
+      await expect(masked).not.toContainText(site.host);
 
       const openSignIn = banner.getByTestId("work-signin-open");
       await expect(openSignIn).toContainText("Open and sign in");
+      await expect(banner).toContainText("Approve this request once");
+      const detail = await mara.get(`/api/v1/work-sessions/${first}`);
+      expect(detail.status()).toBe(200);
+      const pending = WorkSessionDetail.parse(await detail.json()).approvals.filter(
+        (a) => a.status === "pending" && a.request.browser?.kind === "signin",
+      );
+      expect(pending.length).toBe(1);
+      const target = pending[0];
+      if (!target) throw new Error("Missing sign-in request");
+      const response = page.waitForResponse(
+        (r) =>
+          r.request().method() === "POST" &&
+          new URL(r.url()).pathname === `/api/v1/work-sessions/${first}/approvals/${target.id}`,
+      );
       await openSignIn.click();
+      const receipt = await response;
+      expect(receipt.status()).toBe(200);
+      const resolved = WorkApproval.parse(await receipt.json());
+      expect(
+        resolved.id === target.id && resolved.workSessionId === first && resolved.decidedBy === maraId,
+      ).toBe(true);
+      expect(resolved.decision).toBe("once");
+      expect(resolved.status).toBe("approved");
+      expect((await workSignInsOf(mara)).some((s) => s.site === site.host)).toBe(false);
       const controlling = page.getByTestId("work-live-panel");
       await expect(controlling).toHaveAttribute("data-state", "controlling", { timeout: 20_000 });
       await expect(page.getByTestId("work-live-device-lines")).toBeVisible();
@@ -366,6 +396,7 @@ test.describe("work zone browser", () => {
         line("open", { url: site.url("/account") }),
         line("snapshot", { expect: "Signed in as fixture-user" }),
       ].join("\n");
+      await releaseFixtureCheckout(mara, first, device.deviceId);
       const second = await newSession(mara, device.projectId, `Signed in ${w}${retry}`, account);
       sessions.push(second);
       await page.goto(`${BASE_URL}/work-zone/${second}`);
@@ -402,6 +433,7 @@ test.describe("work zone browser", () => {
       await expect(row).toHaveCount(0, { timeout: 15_000 });
       expect((await workSignInsOf(mara)).filter((s) => s.site === site.host)).toEqual([]);
 
+      await releaseFixtureCheckout(mara, second, device.deviceId);
       const third = await newSession(mara, device.projectId, `Revoked ${w}${retry}`, account);
       sessions.push(third);
       await page.goto(`${BASE_URL}/work-zone/${third}`);
@@ -412,8 +444,20 @@ test.describe("work zone browser", () => {
       for (const c of open.splice(0)) await c.close().catch(() => undefined);
       for (const id of sessions)
         await mara.post(`/api/v1/work-sessions/${id}/archive`, { data: {} }).catch(() => undefined);
-      await device?.stop();
-      await setBrowserPolicy(admin, false).catch(() => undefined);
+      try {
+        if (device && launch) {
+          const result = await admin.delete(
+            `/api/v1/devices/${device.deviceId}/work-host-grants/${launch.id}`,
+            {
+              data: { keyGeneration: launch.keyGeneration, expectedRevision: launch.revision },
+            },
+          );
+          expect(result.status(), "retire host consent").toBe(200);
+        }
+      } finally {
+        await device?.stop({ requireRevoke: true });
+        await setBrowserPolicy(admin, false).catch(() => undefined);
+      }
     }
   });
 });

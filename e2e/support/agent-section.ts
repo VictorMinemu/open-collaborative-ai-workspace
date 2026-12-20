@@ -195,6 +195,25 @@ export async function waitAgentMessages(sam: APIRequestContext, chatId: string, 
     .toBeGreaterThanOrEqual(n);
 }
 
+/** The opening message is a real turn. Finish it before sending the prompt that
+ * requests an approval so its response cannot be mistaken for that proposal. */
+export async function answeredChat(
+  cell: FakeCellPlugin,
+  sam: APIRequestContext,
+  agentId: string,
+  text: string,
+): Promise<string> {
+  try {
+    await waitBotReady(sam, agentId);
+    const id = await newChat(sam, agentId, text);
+    await waitAgentMessages(sam, id);
+    return id;
+  } catch (error) {
+    await cell.stop();
+    throw error;
+  }
+}
+
 /** Sends `body` in the chat as Sam and waits for the agent's answer (the fake cell must run). */
 export async function exchange(sam: APIRequestContext, chatId: string, body: string): Promise<void> {
   const before = (await messagesOf(sam, chatId)).filter((m) => m.authorKind === "agent").length;

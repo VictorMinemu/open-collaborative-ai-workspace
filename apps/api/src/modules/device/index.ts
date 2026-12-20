@@ -1,9 +1,12 @@
 import type { RuntimeCompatibilityManifest } from "@ocw/contracts";
 import type { ApiModule, Core } from "../../core";
+import type { activeSessionsByDevice } from "../work-session";
 import { defaultRuntimeDistDir, RuntimeDistStore, registerRuntimeDistRoutes } from "./distribution";
 import { DeviceHub } from "./hub";
 import { registerDeviceLink } from "./link";
+import { registerPromptOrigins } from "./prompt-origin";
 import { registerDeviceRoutes } from "./routes";
+import type { OfflineCheck } from "./session-reconciliation";
 import { registerDeviceTokenRoute } from "./token";
 
 export {
@@ -12,11 +15,22 @@ export {
   deviceModeCap,
   type GrantRow,
   isRevokedPrincipal,
+  liveScratchSessions,
   loadDeviceAccess,
   lostDeviceAccess,
 } from "./access";
 // 07.17.1.1 PD-05: the Device Link and the file transfer route authenticate a device JWT with the same check.
-export { authenticateDeviceJwt } from "./auth";
+export {
+  assertCurrentDeviceAuthority,
+  authenticateDeviceJwt,
+  DeviceAuthorityLost,
+  deviceJwtOnly,
+  isVerifiedDeviceSocket,
+  sendDeviceReply,
+  type VerifiedDeviceHttp,
+  type VerifiedDeviceSocket,
+  withDeviceSocket,
+} from "./auth";
 export { listGrants, loadGrants } from "./grants";
 export {
   ACCOUNT_SOURCES_REFRESH_MS,
@@ -30,6 +44,8 @@ export {
   DeviceHub,
   type DeviceRef,
   type DeviceSessionHandler,
+  type DeviceWorkspaceFactory,
+  type DeviceWorkspaceRelay,
   type EnqueueCommand,
   type FileAckWaiter,
   type FileCommandAck,
@@ -38,7 +54,10 @@ export {
   type SendResult,
 } from "./hub";
 export { looksAbsolute, sanitizeAnnouncements } from "./link";
+export { bindPromptOrigin, consumePromptOrigin } from "./prompt-origin";
+export { currentDeviceRelay, DeviceRelay, deviceRelay } from "./relay";
 export { deviceFacts, normalizePairingCode, toDevice } from "./routes";
+export { consumeSessionEditorIntent, issueSessionEditorIntent } from "./session-files";
 export { bearerValue, looksLikeJwt } from "./token";
 
 export interface DeviceModule extends ApiModule {
@@ -55,7 +74,13 @@ export interface DeviceModule extends ApiModule {
  */
 export function createDeviceModule(
   core: Core,
-  opts: { maxFrameBytes?: number; runtimeManifest?: RuntimeCompatibilityManifest } = {},
+  opts: {
+    maxFrameBytes?: number;
+    accountSourcesRefreshMs?: number;
+    runtimeManifest?: RuntimeCompatibilityManifest;
+    activeSessionsByDevice: typeof activeSessionsByDevice;
+    invalidateUseBindings: typeof import("../keychain").invalidateUseBindings;
+  },
 ): DeviceModule {
   const graceEnv = Number(process.env.OCW_DEVICE_OFFLINE_GRACE_MS);
   const runtimeDist = new RuntimeDistStore(
@@ -74,6 +99,7 @@ export function createDeviceModule(
     proxyTokens: core.identity,
     ...(Number.isFinite(graceEnv) && graceEnv > 0 ? { offlineGraceMs: graceEnv } : {}),
     ...(opts.maxFrameBytes ? { maxFrameBytes: opts.maxFrameBytes } : {}),
+    ...(opts.accountSourcesRefreshMs ? { accountSourcesRefreshMs: opts.accountSourcesRefreshMs } : {}),
     ...(opts.runtimeManifest ? { runtimeManifest: opts.runtimeManifest } : {}),
   });
   return {
@@ -81,11 +107,25 @@ export function createDeviceModule(
     prefix: "",
     hub,
     register(app) {
+      const checkOffline: OfflineCheck = async (device) => {
+        const handler = hub.sessionHandler;
+        if (!handler) throw new Error("Work Zone service unavailable");
+        await handler.onOffline(device);
+      };
+      core.jobs.work("device.reconcile_sessions", checkOffline);
       registerDeviceLink(app, core, hub);
       app.register(
         async (scope) => {
-          registerDeviceRoutes(scope as typeof app, core, hub);
+          registerDeviceRoutes(
+            scope as typeof app,
+            core,
+            hub,
+            opts.invalidateUseBindings,
+            opts.activeSessionsByDevice,
+            checkOffline,
+          );
           registerDeviceTokenRoute(scope as typeof app, core);
+          registerPromptOrigins(scope as typeof app, core);
           registerRuntimeDistRoutes(scope as typeof app, core, runtimeDist);
         },
         { prefix: "/api/v1" },
@@ -96,3 +136,5 @@ export function createDeviceModule(
     },
   };
 }
+
+export { checkDeviceHttp, deviceStreamGuard, withDeviceHttp } from "./http-authority";

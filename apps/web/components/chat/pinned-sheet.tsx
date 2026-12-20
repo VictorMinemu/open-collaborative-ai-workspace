@@ -28,7 +28,7 @@ export function PinnedButton({ count, onClick }: { count: number; onClick(): voi
       onClick={onClick}
       data-testid="pinned-button"
       aria-label={`${count} pinned ${count === 1 ? "message" : "messages"}`}
-      className="flex h-8 items-center gap-1.5 rounded-lg border px-2 text-muted-foreground text-sm outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 sm:px-2.5"
+      className="flex h-8 max-lg:min-h-11 max-lg:min-w-11 justify-center items-center gap-1.5 rounded-lg border px-2 text-muted-foreground text-sm outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 sm:px-2.5"
     >
       <Pin className="size-3.5 -rotate-45" />
       <span className="hidden sm:inline">Pinned</span>
@@ -48,7 +48,7 @@ function PinRow({
   pin: PinnedMessage;
   conversation: Conversation;
   canUnpin: boolean;
-  onJump(): void;
+  onJump(id: string, threadId: string | null): void;
 }) {
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -67,6 +67,7 @@ function PinRow({
     <MessageCard
       testId="pinned-item"
       message={pin.message}
+      jumpToSource={(id) => onJump(id, null)}
       context={
         <span className="inline-flex items-center gap-1">
           <Pin className="size-3 -rotate-45" />
@@ -81,12 +82,19 @@ function PinRow({
               size="sm"
               disabled={busy}
               onClick={() => void unpin()}
+              className="max-lg:min-h-11"
               data-testid="pinned-unpin"
             >
               <PinOff /> Unpin
             </Button>
           ) : null}
-          <Button variant="outline" size="sm" onClick={onJump} data-testid="pinned-jump">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => onJump(pin.message.id, pin.message.threadId)}
+            className="max-lg:min-h-11"
+            data-testid="pinned-jump"
+          >
             Jump <ArrowUpRight />
           </Button>
         </>
@@ -161,9 +169,9 @@ export function PinnedSheet({
                 pin={p}
                 conversation={conversation}
                 canUnpin={anyone || (p.pinnedBy.kind === "user" && p.pinnedBy.id === meId)}
-                onJump={() => {
+                onJump={(id, threadId) => {
                   onOpenChange(false);
-                  router.push(permalinkPath(conversation, p.message.id, p.message.threadId));
+                  router.push(permalinkPath(conversation, id, threadId));
                 }}
               />
             ))

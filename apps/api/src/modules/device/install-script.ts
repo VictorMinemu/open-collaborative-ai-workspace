@@ -93,6 +93,11 @@ function externalLockFiles(m: RuntimeDistManifest, lockText: string): { lock: st
 export function renderInstallScript({ serverUrl, manifest, externalLock }: InstallScriptInput): string {
   const server = assertScriptSafeUrl(serverUrl);
   const m = RuntimeDistManifest.parse(manifest);
+  if (
+    m.checkoutHelpers &&
+    m.source.repository !== "https://github.com/VictorMinemu/open-collaborative-ai-workspace"
+  )
+    throw new Error("the checkout source is not recognized");
   const sdk = m.external[0];
   if (!sdk) throw new Error("the manifest names no external package");
   const files = externalLockFiles(m, externalLock);
@@ -100,6 +105,11 @@ export function renderInstallScript({ serverUrl, manifest, externalLock }: Insta
     SERVER_URL: shellQuote(server),
     VERSION: shellQuote(m.version),
     SHA256: shellQuote(m.sha256),
+    FOLDER_HELPERS: shellQuote(JSON.stringify(m.folderHelpers ?? null)),
+    CHECKOUT_HELPERS: shellQuote(JSON.stringify(m.checkoutHelpers ?? null)),
+    CHECKOUT_SIZE: shellQuote(String(m.bytes)),
+    CHECKOUT_SOURCE: shellQuote(JSON.stringify(m.source)),
+    CHECKOUT_LOCK_SHA: shellQuote(m.externalLockSha256),
     SHA12: shellQuote(m.sha256.slice(0, 12)),
     MIN_NODE: shellQuote(String(m.minNode)),
     BUNDLE_ROUTE: shellQuote(RUNTIME_ROUTES.bundle),
@@ -110,7 +120,18 @@ export function renderInstallScript({ serverUrl, manifest, externalLock }: Insta
     EXTERNAL_LOCK: files.lock,
     PACKAGE_JSON: files.packageJson,
   };
-  return TEMPLATE.replace(/@([A-Z0-9_]+)@/g, (_match, key: string) => {
+  // Older manifests retain their exact installer, including its published checksum.
+  const folders =
+    m.folderHelpers === undefined
+      ? TEMPLATE.replace(/^ +# native-start\n[\s\S]*?^ +# native-end\n/gm, "")
+      : TEMPLATE;
+  const template =
+    m.checkoutHelpers === undefined
+      ? folders
+          .replace(/^ +# checkout-start\n[\s\S]*?^ +# checkout-end\n/gm, "")
+          .replace(/^ +# previous-(?:start|end)\n/gm, "")
+      : folders.replace(/^ +# previous-start\n[\s\S]*?^ +# previous-end\n/gm, "");
+  return template.replace(/@([A-Z0-9_]+)@/g, (_match, key: string) => {
     const value = values[key];
     if (value === undefined) throw new Error(`install script template: unknown placeholder ${key}`);
     return value;

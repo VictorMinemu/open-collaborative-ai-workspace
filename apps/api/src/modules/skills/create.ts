@@ -14,8 +14,10 @@ import {
   SKILL_SAVE_KIND,
   type SkillDraftRow,
 } from "./drafts";
+import { growthDraftBinding, settleGrowthDraft } from "./growth-drafts";
 import { type SkillsCtx, systemSkills } from "./index";
 import { INTERNAL_SKILL_NAMES } from "./loader";
+import { checkEditedGrowthDraft } from "./save-kind";
 import { notFound } from "./skill-detail";
 import { createPersonalSkill } from "./store";
 
@@ -126,6 +128,7 @@ export async function createSkillFromForm(
   if (prepared.blocked) throw skillBlocked(prepared.findings);
 
   const draft = r.draftId ? await ownNewSkillDraft(tx, p.userId, r.draftId) : null;
+  if (draft?.growthSuggestionId && !(await growthDraftBinding(tx, ctx, draft))) throw notFound();
   const make = () =>
     createPersonalSkill(tx, ctx, {
       ownerUserId: p.userId,
@@ -154,8 +157,10 @@ export async function createSkillFromForm(
     return await ctx.approvals.applyOwn(
       tx,
       { id: draft.approvalRequestId, kind: SKILL_SAVE_KIND, userId: p.userId },
-      async () => {
+      async (locked) => {
+        await checkEditedGrowthDraft(tx, ctx, draft, locked);
         const { skillId, versionId } = await make();
+        await settleGrowthDraft(tx, ctx, draft, "applied");
         await closeSkillDraft(tx, { draftId, state: "saved", savedVersionId: versionId });
         return { skillId, seq: 1 };
       },

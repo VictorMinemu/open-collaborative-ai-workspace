@@ -4,6 +4,7 @@ import { AgentChatSummary } from "./agent-chats";
 import { AiChatSummary } from "./ai-chat";
 import { ConversationKind, ConversationRef, MessageAuthor, Visibility } from "./chat";
 import { Id, IsoDateTime, MemberKind } from "./common";
+import { SharedFileRef } from "./file-sharing";
 import { FileRef } from "./files";
 import { MemoryPath } from "./memory";
 
@@ -143,6 +144,14 @@ export const FileHit = z.object({
   createdAt: IsoDateTime,
 });
 export type FileHit = z.infer<typeof FileHit>;
+export const SharedSearchHit = z.strictObject({
+  ref: SharedFileRef,
+  name: label,
+  type: label,
+  snippet: snippet.optional(),
+  updatedAt: IsoDateTime,
+});
+export type SharedSearchHit = z.infer<typeof SharedSearchHit>;
 export const MemoryHit = z.object({
   scopeId: Id,
   scopeLabel: label,
@@ -156,12 +165,14 @@ export type AiChatHit = z.infer<typeof AiChatHit>;
 export const BestMatch = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("message"), hit: SearchMessageHit }),
   z.object({ kind: z.literal("file"), hit: FileHit }),
+  z.object({ kind: z.literal("shared"), hit: SharedSearchHit }),
   z.object({ kind: z.literal("card"), hit: CardHit }),
   z.object({ kind: z.literal("memory"), hit: MemoryHit }),
 ]);
 export type BestMatch = z.infer<typeof BestMatch>;
 
 export const SearchOverview = z.object({
+  sharedFiles: z.array(SharedSearchHit).max(INTERNAL_SEARCH_LIMITS.perSection).optional(),
   cards: z.array(CardHit).max(INTERNAL_SEARCH_LIMITS.perSection).optional(),
   files: z.array(FileHit).max(INTERNAL_SEARCH_LIMITS.perSection).optional(),
   memory: z.array(MemoryHit).max(INTERNAL_SEARCH_LIMITS.perSection).optional(),
@@ -208,7 +219,9 @@ function pageOf<T extends z.ZodType>(hit: T) {
 }
 export const SearchCardsResult = pageOf(CardHit);
 export type SearchCardsResult = z.infer<typeof SearchCardsResult>;
-export const SearchFilesResult = pageOf(FileHit);
+export const SearchFilesResult = pageOf(FileHit).extend({
+  sharedFiles: z.array(SharedSearchHit).max(50).optional(),
+});
 export type SearchFilesResult = z.infer<typeof SearchFilesResult>;
 export const SearchMemoryResult = pageOf(MemoryHit);
 export type SearchMemoryResult = z.infer<typeof SearchMemoryResult>;
@@ -260,14 +273,17 @@ export const AgentChannelSearch = z
   })
   .refine((q) => ordered(q.from, q.to), { message: "Invalid date range." });
 export type AgentChannelSearch = z.infer<typeof AgentChannelSearch>;
-export const BotSearchHit = z.object({
-  kind: z.enum(BOT_SEARCH_KINDS),
-  id: Id,
-  title: label,
-  snippet,
-  where: label,
-  at: IsoDateTime,
-});
+export const BotSearchHit = z
+  .object({
+    kind: z.enum(BOT_SEARCH_KINDS),
+    id: Id,
+    title: label,
+    snippet,
+    where: label,
+    at: IsoDateTime,
+    sharedRef: SharedFileRef.optional(),
+  })
+  .refine((h) => !h.sharedRef || (h.kind === "file" && h.id === h.sharedRef.itemId));
 export type BotSearchHit = z.infer<typeof BotSearchHit>;
 export const AgentChannelSearchResponse = z.strictObject({
   block,

@@ -1,7 +1,11 @@
 import { z } from "zod";
+import { AdaptiveReview } from "./adaptive-review";
+import { ApprovalScope, ApprovalSubagent, ReusableScopes, ShadowPrediction } from "./approval-consent";
 import { AutomationDraftView } from "./automations";
 import { Id, IsoDateTime } from "./common";
+import { DELEGATE_KIND, DelegationReview } from "./delegation";
 import { MemoryProposalView } from "./memory";
+import { QuorumProgress } from "./quorum";
 import { ApprovalOrigin, ToolCallApprovalView } from "./tool-approvals";
 import { WorkZoneProposalView } from "./work-zone-proposals";
 
@@ -43,6 +47,20 @@ export type ApprovalKindId = z.infer<typeof ApprovalKindId>;
  * asker's Save of a skill an agent drafted; registered by the skills module) and `skill.publish` (a publish or promote
  * review; deciders hold `skill.publish` on the target).
  */
+export const MINI_APP_APPROVAL_KINDS = [
+  "mini_app.publish",
+  "mini_app.migration",
+  "mini_app.recovery",
+  "mini_app.public",
+] as const;
+
+/** The full action inbox is one fixed filter, shared by the page and its nav badge. */
+export const ACTION_APPROVAL_KINDS = [
+  "tool.call",
+  "work_zone.start",
+  DELEGATE_KIND,
+  ...MINI_APP_APPROVAL_KINDS,
+] as const;
 export const KNOWN_APPROVAL_KINDS = [
   "memory.write",
   "tool.call",
@@ -51,6 +69,10 @@ export const KNOWN_APPROVAL_KINDS = [
   "connector.add",
   "skill.save",
   "skill.publish",
+  "work_project.create",
+  "work_project.update",
+  ...MINI_APP_APPROVAL_KINDS,
+  DELEGATE_KIND,
 ] as const;
 export type KnownApprovalKind = (typeof KNOWN_APPROVAL_KINDS)[number];
 
@@ -74,12 +96,17 @@ export const ApprovalNote = z
 export type ApprovalNote = z.infer<typeof ApprovalNote>;
 
 /** `POST /api/v1/approvals/:id/decision`. */
-export const ApprovalDecisionRequest = z.object({
-  outcome: z.enum(["approved", "denied"]),
-  /** The hash the approver was shown; a mismatch is 409 `approval_action_changed`. */
-  actionHash: ActionHash,
-  note: ApprovalNote.optional(),
-});
+export const ApprovalDecisionRequest = z
+  .object({
+    outcome: z.enum(["approved", "denied"]),
+    /** The hash the approver was shown; a mismatch is 409 `approval_action_changed`. */
+    actionHash: ActionHash,
+    note: ApprovalNote.optional(),
+    scope: ApprovalScope.optional(),
+  })
+  .refine((v) => v.outcome === "approved" || !v.scope || v.scope === "once", {
+    message: "A denial cannot carry a grant",
+  });
 export type ApprovalDecisionRequest = z.infer<typeof ApprovalDecisionRequest>;
 
 /** A short chip of an inbox row ("IBAN", "Used web content"): `warning` reads amber, `neutral` outlined. */
@@ -94,6 +121,10 @@ export type ApprovalTag = z.infer<typeof ApprovalTag>;
  * stored action, plain text only (never Markdown). Visible exactly to whoever may see the request itself.
  */
 export const ApprovalHeadline = z.object({
+  /** Only the owning review page offers a decision. Never expose a draft name or capability in a list. */
+  miniAppReview: z
+    .strictObject({ appId: Id, previewId: Id, canWithdraw: z.literal(true).optional() })
+    .optional(),
   /** "Append to clients/acme.md". */
   title: z.string().trim().min(1).max(200),
   /** Where it applies ("Ventas · Team", "You & Scout · Private"); null when the target is gone. */
@@ -127,6 +158,7 @@ export const ApprovalHeadline = z.object({
 export type ApprovalHeadline = z.infer<typeof ApprovalHeadline>;
 
 export const ApprovalSummary = z.object({
+  quorum: QuorumProgress.optional(),
   id: Id,
   kind: ApprovalKindId,
   mode: ApprovalMode,
@@ -145,6 +177,10 @@ export const ApprovalSummary = z.object({
   viewerCan: z.array(z.enum(["decide"])),
   /** The kind's one-line description for lists; absent or null for kinds without one (07.2-13, 07.5-06). */
   headline: ApprovalHeadline.nullable().optional(),
+  subagent: ApprovalSubagent.optional(),
+  reusableScopes: ReusableScopes.optional(),
+  shadow: ShadowPrediction.optional(),
+  feedback: z.enum(["edited", "undone"]).optional(),
 });
 export type ApprovalSummary = z.infer<typeof ApprovalSummary>;
 
@@ -157,6 +193,14 @@ export type ApprovalField = z.infer<typeof ApprovalField>;
 
 /** What the approver is shown: a kind-specific view, or the generic title-and-fields view any later kind can use. */
 export const ApprovalView = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("adaptive"), review: AdaptiveReview }),
+  z.strictObject({
+    type: z.literal("delegation"),
+    review: DelegationReview,
+    // Fresh navigation permission for this viewer only. It is never stored in
+    // the signed proposal or inferred from the right to review.
+    canViewTarget: z.literal(true).optional(),
+  }),
   z.object({ type: z.literal("memory_proposal"), proposal: MemoryProposalView }),
   z.object({
     type: z.literal("fields"),
@@ -175,12 +219,13 @@ export type ApprovalView = z.infer<typeof ApprovalView>;
 export const ApprovalDetail = ApprovalSummary.extend({ view: ApprovalView });
 export type ApprovalDetail = z.infer<typeof ApprovalDetail>;
 
-/** `?kinds=tool.call,work_zone.start`: 1 to 4 kind ids, comma-separated (an empty item is refused). */
+/** `?kinds=tool.call,work_zone.start`: 1–4 kind ids, or the exact full action inbox. */
 export const ApprovalKindsParam = z
   .string()
   .max(300)
   .transform((v) => v.split(","))
-  .pipe(z.array(ApprovalKindId).min(1).max(4));
+  .pipe(z.array(ApprovalKindId).min(1).max(ACTION_APPROVAL_KINDS.length))
+  .refine((kinds) => kinds.length <= 4 || kinds.join(",") === ACTION_APPROVAL_KINDS.join(","));
 export type ApprovalKindsParam = z.infer<typeof ApprovalKindsParam>;
 
 /** `GET /api/v1/approvals`: what the caller may decide, or what the caller's agents asked for. */

@@ -6,6 +6,7 @@ import {
   type QuestionAnswerRequest,
   type QuestionState,
   type QuestionView,
+  removeChatSecrets,
 } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check, CircleCheck, Hourglass, Pencil, SendHorizontal } from "lucide-react";
@@ -21,12 +22,14 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
+import { ChatSecretWarning } from "@/components/chat/chat-secret-warning";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { isApiError } from "@/lib/api";
 import { cachedMessageBody, refreshCard, useAnswerQuestion } from "@/lib/card-queries";
 import { useMe, useMembers } from "@/lib/queries";
+import { checkChatIntent } from "@/lib/secret-preflight";
 import { cn } from "@/lib/utils";
 
 /**
@@ -279,7 +282,8 @@ function OtherForm({
   "draft" | "sending" | "onDraft" | "onCancelOther" | "onSendOther" | "inputRef"
 >) {
   const busy = sending !== null;
-  const empty = draft.trim().length === 0;
+  const safe = checkChatIntent(draft);
+  const empty = draft.trim().length === 0 || !safe;
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -294,6 +298,15 @@ function OtherForm({
   };
   return (
     <div className="grid min-w-0 gap-2">
+      {!safe ? (
+        <ChatSecretWarning
+          onEdit={() => inputRef?.current?.focus()}
+          onRemove={() => {
+            onDraft(removeChatSecrets(draft));
+            inputRef?.current?.focus();
+          }}
+        />
+      ) : null}
       <Textarea
         ref={inputRef}
         rows={2}
@@ -665,7 +678,7 @@ export function QuestionCard({
       }}
       onSendOther={() => {
         const text = draft.trim();
-        if (text) send({ other: text }, "other");
+        if (text && checkChatIntent(text)) send({ other: text }, "other");
       }}
     />
   );

@@ -8,9 +8,8 @@ import type { TextVersion } from "./text-file-adapter";
  * outside the lazy editor so its host can guard every way out of Edit (tree, breadcrumb, tabs, back controls, browser
  * back) and the text survives the editor unmounting. One draft per store at a time: Edit opens on one file.
  *
- * Two stores with the same shape: `useMemoryDraft` (memory, whose shell guards it with its own dialog) and
- * `useFileDraft` (every other root: sandbox, Saved, Edit a copy). Keeping them apart stops memory's `DraftGuard`
- * reacting to a sandbox draft.
+ * The Memory page uses `useMemoryDraft` and its shell's dialog. Files uses `useFileDraft` even when editing
+ * memory. Its own discard dialog must be able to answer a pending request without mounting the Memory page.
  */
 
 /** Any root's draft: `key` is the file's `refKey`, `baseVersion` the version the edit started from. */
@@ -21,6 +20,8 @@ export interface TextDraft {
   /** The content of `baseVersion` (Save stays disabled while the draft equals it). */
   original: string;
   content: string;
+  /** Keep the split preview attached to this draft when a viewer changes layout. */
+  movePreview?: boolean;
 }
 
 export interface MemoryDraft extends TextDraft {
@@ -41,6 +42,7 @@ export interface DraftState<D extends TextDraft> {
   pending: DraftPending | null;
   start: (draft: Omit<D, "content"> & { content?: string }) => void;
   update: (content: string) => void;
+  setPreview: (key: string, open: boolean) => void;
   /** After a successful save (or Keep mine) the draft rebases on the saved version. */
   rebase: (version: D["baseVersion"], content: string) => void;
   clear: () => void;
@@ -57,6 +59,8 @@ export function createDraftStore<D extends TextDraft>() {
     pending: null,
     start: (d) => set({ draft: { ...d, content: d.content ?? d.original } as D }),
     update: (content) => set((s) => (s.draft ? { draft: { ...s.draft, content } } : s)),
+    setPreview: (key, open) =>
+      set((s) => (s.draft?.key === key ? { draft: { ...s.draft, movePreview: open } } : s)),
     rebase: (version, content) =>
       set((s) => (s.draft ? { draft: { ...s.draft, baseVersion: version, original: content, content } } : s)),
     clear: () => set({ draft: null, pending: null }),

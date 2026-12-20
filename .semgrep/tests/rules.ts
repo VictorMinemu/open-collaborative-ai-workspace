@@ -272,3 +272,23 @@ await tx.select().from(notices);
 await (core.notices ?? createNoticeWriter(core)).write(tx, input);
 // ok: ocw.notices-direct-write
 // every notice insert goes through app.insert_notice(...) in lib/notices.ts
+
+// Mini app renderers and the one-use port bootstrap (ADR-0073).
+// ruleid: ocw.mini-app-render
+mount.innerHTML = supplied;
+// ruleid: ocw.mini-app-render
+frame.srcdoc = supplied;
+// ruleid: ocw.mini-app-render
+panel.insertAdjacentHTML("beforeend", supplied);
+// ok: ocw.mini-app-render
+mount.textContent = supplied;
+// ok: ocw.mini-app-render
+mount.append(document.createTextNode(supplied));
+// ruleid: ocw.mini-app-target
+window.parent.postMessage(payload, "*", [port]);
+// ruleid: ocw.mini-app-target
+panel.postMessage(payload, { targetOrigin: "*" });
+// ok: ocw.mini-app-target
+window.parent.postMessage(hello, origin, [port]);
+// ok: ocw.mini-app-target
+port.postMessage(reply);

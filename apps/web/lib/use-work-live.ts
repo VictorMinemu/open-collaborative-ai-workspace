@@ -1,7 +1,17 @@
 "use client";
 
-import type { LiveInputFrame, LiveServerFrame, WorkLiveClientFrame } from "@ocw/contracts";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  EphemeralTypes,
+  type LiveInputFrame,
+  type LiveServerFrame,
+  type Permission,
+  PRESENCE_CLIENT_THROTTLE_MS,
+  type WorkActivitySignal,
+  type WorkLiveClientFrame,
+  WorkSessionFollow,
+} from "@ocw/contracts";
+import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { connectLive, type LiveConnection, type LiveSocketOptions } from "@/components/browser/live-socket";
 import {
   canTake,
@@ -11,7 +21,175 @@ import {
   showsFrames,
   uiStateOf,
 } from "@/components/browser/live-store";
+import { api } from "./api";
+import type { TranscriptRead } from "./live-answers";
+import { signedInMe, useMe } from "./queries";
+import { usePresence, useRealtime, useRealtimeStatus } from "./realtime";
 import { workLiveSocketUrl } from "./work-browser-queries";
+import { useWorkSessionScope, workSessionScope, wzKeys } from "./workzone-queries";
+
+/** A write receipt cannot supersede a more recent decision in another tab. Only the
+ * viewer-bound session read supplies the header, including after an ambiguous failure. */
+export async function changeWorkSessionFollow(
+  qc: QueryClient,
+  viewer: string,
+  id: string,
+  enabled: boolean,
+  signal: AbortSignal,
+) {
+  const queryKey = wzKeys.session(id);
+  const scope = workSessionScope(qc, id);
+  const current = () => {
+    if (signal.aborted || !viewer || scope.viewer !== viewer || !scope.current()) return;
+    const detail = qc.getQueryData<TranscriptRead>(queryKey);
+    return detail?.session.id === id ? detail : undefined;
+  };
+  const before = current();
+  if (!before || before.rightsPending || before.following !== !enabled) return "discarded";
+  let confirmed = false;
+  try {
+    const write = enabled ? api.put : api.del;
+    const result = await write(`/api/v1/work-sessions/${id}/follow`, {
+      schema: WorkSessionFollow,
+      signal: AbortSignal.any([signal, scope.signal]),
+    });
+    confirmed = result.sessionId === id && result.following === enabled;
+  } catch {
+    // A timed out request could still have committed. Fetch the authoritative state below.
+  }
+  if (!current()) return "discarded";
+  await qc.invalidateQueries({ queryKey, exact: true });
+  const after = current();
+  if (!after) return "discarded";
+  return confirmed && !after.rightsPending && after.following === enabled ? "saved" : "conflict";
+}
+
+export function useWorkSessionFollow(id: string, detail?: TranscriptRead) {
+  const qc = useQueryClient();
+  const scope = useWorkSessionScope(id);
+  const { viewer } = scope;
+  const pending = useRef<AbortController | null>(null);
+  const status = useRealtimeStatus();
+  const last = useRef(status);
+  useEffect(() => {
+    if (last.current !== "open" && status === "open" && scope.current() && viewer) {
+      void qc.invalidateQueries({ queryKey: wzKeys.session(id), exact: true }, { cancelRefetch: false });
+    }
+    last.current = status;
+  }, [id, qc, viewer, status, scope]);
+  useEffect(() => {
+    if (!viewer || !id) return;
+    return () => {
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, [viewer, id]);
+  const change = useMutation({
+    mutationKey: ["wz", "follow", viewer, id, scope.generation],
+    retry: false,
+    gcTime: 0,
+    networkMode: "always",
+    mutationFn: ({ enabled, controller }: { enabled: boolean; controller: AbortController }) =>
+      scope.current()
+        ? changeWorkSessionFollow(qc, viewer ?? "", id, enabled, controller.signal)
+        : Promise.resolve("discarded" as const),
+    onSettled: (_data, _err, { controller }) => {
+      if (pending.current === controller) pending.current = null;
+    },
+  });
+  const following = viewer && detail?.session.id === id ? detail.following : undefined;
+  const busy = !!detail?.rightsPending || change.isPending;
+  return {
+    following,
+    busy,
+    conflict: change.data === "conflict" || change.isError,
+    toggle: () => {
+      if (!scope.current() || pending.current || busy || following === undefined) return;
+      const controller = new AbortController();
+      pending.current = controller;
+      change.mutate({ enabled: !following, controller });
+    },
+  };
+}
+
+type Signal = WorkActivitySignal["state"];
+export function workSignal({
+  connected,
+  focused,
+  typing,
+  canType,
+  viewingDiff,
+}: {
+  connected: boolean;
+  focused: boolean;
+  typing: boolean;
+  canType: boolean;
+  viewingDiff: boolean;
+}): Signal | null {
+  if (!connected) return null;
+  if (!focused) return "away";
+  if (viewingDiff) return "viewing_diff";
+  return typing && canType ? "typing" : "passive";
+}
+
+/** Reuse the foreground ws subscription. Never queue input across tabs, changes of
+ * permission or a lost socket. Only an enum leaves the composer. */
+export function useWorkSessionActivity(id: string, canType: boolean, viewingDiff: boolean) {
+  const scope = useWorkSessionScope(id);
+  const client = useRealtime();
+  const status = useRealtimeStatus();
+  const userId = signedInMe(useMe({ enabled: false }))?.user.id;
+  const topic = `ws:${id}`;
+  const joined = usePresence(topic).some((member) => member.userId === userId);
+  const report = useRef<((typing: boolean) => void) | null>(null);
+  useEffect(() => {
+    const connected = joined && status === "open";
+    if (!client || !connected) return;
+    let expiry: ReturnType<typeof setTimeout> | undefined;
+    let resume: ReturnType<typeof setTimeout> | undefined;
+    let previous: Signal | null = null;
+    let sent = 0;
+    const update = (typing: boolean, force = false) => {
+      clearTimeout(expiry);
+      if (!scope.current()) return;
+      const focused = !document.hidden && document.hasFocus();
+      const state = workSignal({ connected, focused, typing, canType, viewingDiff });
+      if (state === "typing") expiry = setTimeout(() => update(false), 4000);
+      // The app-wide monitor already handles document visibility and idle.
+      if (!state || document.hidden || client.status.getState().status !== "open") return;
+      if (!force && previous === state && (state !== "typing" || Date.now() - sent < 2000)) return;
+      client.sendEphemeral(topic, EphemeralTypes.workSessionActivity, { state });
+      sent = Date.now();
+      previous = state;
+    };
+    const focus = () => {
+      clearTimeout(resume);
+      update(false);
+      // Global Online can trail a rapid tab switch by one throttle interval.
+      if (viewingDiff && !document.hidden && document.hasFocus())
+        resume = setTimeout(() => update(false, true), PRESENCE_CLIENT_THROTTLE_MS + 50);
+    };
+    report.current = update;
+    focus();
+    window.addEventListener("focus", focus);
+    window.addEventListener("blur", focus);
+    document.addEventListener("visibilitychange", focus);
+    return () => {
+      report.current = null;
+      clearTimeout(expiry);
+      clearTimeout(resume);
+      window.removeEventListener("focus", focus);
+      window.removeEventListener("blur", focus);
+      document.removeEventListener("visibilitychange", focus);
+    };
+  }, [client, joined, status, topic, canType, viewingDiff, scope]);
+  return useCallback((typing: boolean) => report.current?.(typing), []);
+}
+
+/** Only the effective rights in the active viewer's detail authorize a checkout read. */
+export function workCanViewChanges(detail: { viewerCan?: readonly Permission[] }) {
+  return detail.viewerCan?.includes("work_session.diff_view") === true;
+}
 
 /**
  * The live view of one Work Zone session's browser (07.13-16; D-15, D-20, D-27, PD-13). One socket per open Browser

@@ -305,6 +305,9 @@ export function createPdfRuntime(
       return pdfViewer.currentScale;
     },
     setZoom(zoom) {
+      // A jump scrolls immediately, but pdf.js caches the new position on the next frame.
+      // Refresh that position before zoom can restore the previous page.
+      if (pdfViewer.pagesCount > 0) pdfViewer.update();
       pdfViewer.currentScaleValue = zoomScaleValue(zoom);
     },
     onPage(listener) {

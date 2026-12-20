@@ -2681,42 +2681,42 @@ records the implementation, focused test results and the remaining combined inte
 **Goal:** In a chat with a bot, a person keeps writing while it works: messages queue in order (or steer into the running answer when the cell supports it), each chat picks Automatic or a fixed model and how much to think with an honest cost factor, a question can carry what is open (a channel, thread or Work Zone session) that the agent reads only as the asker, and on the desktop a global shortcut opens a quick chat with one's agent.
 **Depends on:** Phase 07.27
 **Requirements:** ERG-01, ERG-02, ERG-03, ERG-04, ERG-05, ERG-06, ERG-07, ERG-08
-**Plans:** 34 local implementation plans
+**Plans:** 34 plans in six functional stages. The [dependency order](phases/07.33-chat-ergonomics/07.33-VALIDATION.md) groups them into 22 execution waves.
 
-- [ ] 07.33-01-PLAN.md — W1 · Contracts A: `bot-chat.ts` (queue, steer, settings, Automatic, effort, ×N, context refs); ERG requirements and ROADMAP lines
-- [ ] 07.33-02-PLAN.md — W1 · Contracts B: agent channel frames, steer event and report, usage, `ocw_context_read` + reserve 38, message DTO fields, realtime ping, `chatModels`; plugin mirror
-- [ ] 07.33-03-PLAN.md — W1 · The one migration [BLOCKING]: queue, settings, context refs, turn columns, `agent_turn` usage kind, RLS, sweep finder
-- [ ] 07.33-04-PLAN.md — W1 · Wave 0 test helpers (API turn factory, plugin fake runtime, desktop shortcut fake, fake cell steer / caps / usage)
-- [ ] 07.33-05-PLAN.md — W1 · Web foundations: composer modes, steer keys and slots; `ROW_BUTTON`
-- [ ] 07.33-06-PLAN.md — W2: TRACER bot chat queue end to end
-- [ ] 07.33-07-PLAN.md — W2: TRACER steer (API route, cell event and report, capability)
-- [ ] 07.33-08-PLAN.md — W2: Plugin steer, run gate, render config, directive escape
-- [ ] 07.33-09-PLAN.md — W2: TRACER per-chat model, Automatic and effort
-- [ ] 07.33-10-PLAN.md — W2: TRACER usage per turn and the ×N factor
-- [ ] 07.33-11-PLAN.md — W2: Plugin model, effort and usage
-- [ ] 07.33-12-PLAN.md — W2: TRACER Ask about this: context refs and `ocw_context_read`
-- [ ] 07.33-13-PLAN.md — W2: Plugin context tool and reference block
-- [ ] 07.33-14-PLAN.md — W2: TRACER desktop quick chat
-- [ ] 07.33-15-PLAN.md — W2: Web components A: queue and steer
-- [ ] 07.33-16-PLAN.md — W2: Web components B: model, effort, ×N, team bot field
-- [ ] 07.33-17-PLAN.md — W2: Web components C: Ask about this, quick-chat parts
-- [ ] 07.33-18-PLAN.md — W3: Queue completion: remove, run next, full, expiry, sweep, DTO
-- [ ] 07.33-19-PLAN.md — W3: Steer completion: refusals, limit, Stop, duplicates
-- [ ] 07.33-20-PLAN.md — W3: Model completion: team bot models, fallback, hard turns, answer line, Automatic factor
-- [ ] 07.33-21-PLAN.md — W3: Context completion: thread and session reads, paging, cap, labels
-- [ ] 07.33-22-PLAN.md — W3: Web wiring A: composer, queue and steer
-- [ ] 07.33-23-PLAN.md — W3: Web wiring B: model and effort controls, answer line, team bot field
-- [ ] 07.33-24-PLAN.md — W3: Web wiring C: context tray, entry points, dock, phone path, message chips
-- [ ] 07.33-25-PLAN.md — W3: Quick chat completion: IPC, tray, config, states
-- [ ] 07.33-26-PLAN.md — W4: e2e `0733-bot-queue`
-- [ ] 07.33-27-PLAN.md — W4: e2e `0733-bot-steer`
-- [ ] 07.33-28-PLAN.md — W4: e2e `0733-bot-model`
-- [ ] 07.33-29-PLAN.md — W4: e2e `0733-ask-about-this`
-- [ ] 07.33-30-PLAN.md — W4: e2e `0733-quick-chat` and the desktop smoke
-- [ ] 07.33-31-PLAN.md — W5: Regression slice
-- [ ] 07.33-32-PLAN.md — W5: Real-cell proof step `s` (steer flag)
-- [ ] 07.33-33-PLAN.md — W5: Review and fix
-- [ ] 07.33-34-PLAN.md — W6: Closing: ADR-0069, AGENTS.md, STATUS, REQUIREMENTS, ROADMAP, deferred items, VALIDATION, local gate (local evidence: `07.33-34-SUMMARY.md`, pending combined verification and commits)
+- [ ] 07.33-01-PLAN.md — W1 · Stage 1 · Contracts A: `bot-chat.ts` (queue, steer, settings, Automatic, effort, ×N, context refs); ERG requirements and ROADMAP lines
+- [ ] 07.33-02-PLAN.md — W2 · Stage 1 · Contracts B: agent channel frames, steer event and report, usage, `ocw_context_read` + reserve 38, message DTO fields, realtime ping, `chatModels`; plugin mirror
+- [ ] 07.33-03-PLAN.md — W1 · Stage 1 · The one migration [BLOCKING]: queue, settings, context refs, turn columns, `agent_turn` usage kind, RLS, sweep finder
+- [ ] 07.33-04-PLAN.md — W3 · Stage 1 · Wave 0 test helpers (API turn factory, plugin fake runtime, desktop shortcut fake, fake cell steer / caps / usage)
+- [ ] 07.33-05-PLAN.md — W1 · Stage 1 · Web foundations: composer modes, steer keys and slots; `ROW_BUTTON`
+- [ ] 07.33-06-PLAN.md — W4 · Stage 2 · TRACER bot chat queue end to end
+- [ ] 07.33-07-PLAN.md — W5 · Stage 2 · TRACER steer (API route, cell event and report, capability)
+- [ ] 07.33-08-PLAN.md — W4 · Stage 2 · Plugin steer, run gate, render config, directive escape
+- [ ] 07.33-09-PLAN.md — W6 · Stage 2 · TRACER per-chat model, Automatic and effort
+- [ ] 07.33-10-PLAN.md — W7 · Stage 2 · TRACER usage per turn and the ×N factor
+- [ ] 07.33-11-PLAN.md — W5 · Stage 2 · Plugin model, effort and usage
+- [ ] 07.33-12-PLAN.md — W8 · Stage 2 · TRACER Ask about this: context refs and `ocw_context_read`
+- [ ] 07.33-13-PLAN.md — W6 · Stage 2 · Plugin context tool and reference block
+- [ ] 07.33-14-PLAN.md — W4 · Stage 2 · TRACER desktop quick chat
+- [ ] 07.33-15-PLAN.md — W2 · Stage 2 · Web components A: queue and steer
+- [ ] 07.33-16-PLAN.md — W3 · Stage 2 · Web components B: model, effort, ×N, team bot field
+- [ ] 07.33-17-PLAN.md — W3 · Stage 2 · Web components C: Ask about this, quick-chat parts
+- [ ] 07.33-18-PLAN.md — W9 · Stage 3 · Queue completion: remove, run next, full, expiry, sweep, DTO
+- [ ] 07.33-19-PLAN.md — W10 · Stage 3 · Steer completion: refusals, limit, Stop, duplicates
+- [ ] 07.33-20-PLAN.md — W11 · Stage 3 · Model completion: team bot models, fallback, hard turns, answer line, Automatic factor
+- [ ] 07.33-21-PLAN.md — W12 · Stage 3 · Context completion: thread and session reads, paging, cap, labels
+- [ ] 07.33-22-PLAN.md — W11 · Stage 3 · Web wiring A: composer, queue and steer
+- [ ] 07.33-23-PLAN.md — W12 · Stage 3 · Web wiring B: model and effort controls, answer line, team bot field
+- [ ] 07.33-24-PLAN.md — W13 · Stage 3 · Web wiring C: context tray, entry points, dock, phone path, message chips
+- [ ] 07.33-25-PLAN.md — W5 · Stage 3 · Quick chat completion: IPC, tray, config, states
+- [ ] 07.33-26-PLAN.md — W14 · Stage 4 · e2e `0733-bot-queue`
+- [ ] 07.33-27-PLAN.md — W15 · Stage 4 · e2e `0733-bot-steer`
+- [ ] 07.33-28-PLAN.md — W16 · Stage 4 · e2e `0733-bot-model`
+- [ ] 07.33-29-PLAN.md — W17 · Stage 4 · e2e `0733-ask-about-this`
+- [ ] 07.33-30-PLAN.md — W18 · Stage 4 · e2e `0733-quick-chat` and the desktop smoke
+- [ ] 07.33-31-PLAN.md — W19 · Stage 5 · Regression slice
+- [ ] 07.33-32-PLAN.md — W20 · Stage 5 · Real-cell proof step `s` (steer flag)
+- [ ] 07.33-33-PLAN.md — W21 · Stage 5 · Review and fix
+- [ ] 07.33-34-PLAN.md — W22 · Stage 6 · Closing: ADR-0069, AGENTS.md, STATUS, REQUIREMENTS, ROADMAP, deferred items, VALIDATION, local gate (local evidence: `07.33-34-SUMMARY.md`, pending combined verification and commits)
 
 ### Phase 07.34: Messaging channels: WhatsApp through WhatsApp Web (Baileys, never the Meta Cloud API) and Telegram through the Agent Channel API, shared numbers with routing, public bots (INSERTED)
 
@@ -3115,8 +3115,9 @@ records the implementation, focused test results and the remaining combined inte
 
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
-**Goal**: The MVP 0 device link becomes a trusted, versioned protocol — session events, Device Link frames and runtime capabilities live in `packages/protocol`, devices carry a signed Ed25519 identity paired through RFC 8628, users and admins see and revoke devices with their active sessions, and Work Zone permission grains exist in the resolver before the WorkSession is completed
+**Goal:** As a developer, I want to revoke a paired device, so that it immediately loses access to my Work Zone sessions.
 **Mode:** mvp
+**Scope**: The MVP 0 device link becomes a trusted, versioned protocol — session events, Device Link frames and runtime capabilities live in `packages/protocol`, devices carry a signed Ed25519 identity paired through RFC 8628, users and admins see and revoke devices with their active sessions, and Work Zone permission grains exist in the resolver before the WorkSession is completed
 **Depends on**: Phase 7 (MVP 1 released); builds on Phase 2 permissions and the Phase 1 device link
 **Parallel with**: Phase 9 (once DEV-01 `packages/protocol` is merged)
 **Requirements**: DEV-01, DEV-02, DEV-03, DEV-06
@@ -3127,17 +3128,51 @@ records the implementation, focused test results and the remaining combined inte
   3. User and admin see devices (online/offline, last seen, runtime versions, active sessions) and can revoke one, which disconnects it immediately (the outbound-only link with grace period, at-least-once commands and registered projects already ship from Phase 1: DEV-04, DEV-05)
   4. Work Zone permission grains (VIEW … FULL_CONTROL) resolve through `resolveEffectivePermissions` with Owner / Collaborator / Reviewer / Viewer templates, ready to replace the MVP 0 demo access policy in Phase 10
 
-**Plans**: TBD
+**Plans**: 32 plans in 19 waves. The [validation map](phases/08-device-trust-protocol-and-work-zone-permissions/08-VALIDATION.md) tracks 80 tasks.
 **Research:** standard (Ed25519 challenge auth and the RFC 8628 device grant are standard; the protocol shape exists in `packages/contracts`)
-**UI hint**: no
+**UI hint**: yes. Device settings and pairing use the existing application shell.
+
+- [ ] [08-01-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-01-PLAN.md) — W1 · Revoke a live device through the Apache protocol package
+- [ ] [08-02-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-02-PLAN.md) — W2 · Publish runtime capabilities and directional event schemas
+- [ ] [08-03-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-03-PLAN.md) — W2 · Negotiate resume without losing optional capabilities
+- [ ] [08-04-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-04-PLAN.md) — W3 · Prove replay and the DEV-01 handoff to the desktop adapters
+- [ ] [08-05-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-05-PLAN.md) — W4 · Preserve device identity through the database upgrade
+- [ ] [08-06-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-06-PLAN.md) — W4 · Resolve Work Zone permission templates
+- [ ] [08-07-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-07-PLAN.md) — W4 · Project active sessions for each authorized viewer
+- [ ] [08-08-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-08-PLAN.md) — W4 · Verify Ed25519 proofs against fixed vectors
+- [ ] [08-09-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-09-PLAN.md) — W5 · Bind device enrollment to the approved grant and identity
+- [ ] [08-10-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-10-PLAN.md) — W5 · Exercise every permission and role through the live resolver
+- [ ] [08-11-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-11-PLAN.md) — W5 · Show device status and revoke access in Settings
+- [ ] [08-12-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-12-PLAN.md) — W5 · Use protected signing keys on service devices
+- [ ] [08-13-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-13-PLAN.md) — W6 · Require proof at the device token exchange
+- [ ] [08-14-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-14-PLAN.md) — W6 · Pair a device through approval and proof of possession
+- [ ] [08-15-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-15-PLAN.md) — W7 · Verify the WebSocket challenge and session renewal
+- [ ] [08-16-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-16-PLAN.md) — W8 · Hand off the desktop identity through protected storage
+- [ ] [08-17-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-17-PLAN.md) — W8 · Disconnect a revoked device on every replica
+- [ ] [08-18-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-18-PLAN.md) — W8 · Exercise secure setup and diagnostics
+- [ ] [08-19-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-19-PLAN.md) — W9 · Run signed fixtures against all device HTTP transports
+- [ ] [08-20-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-20-PLAN.md) — W9 · Rotate keys and recover a lost device identity
+- [ ] [08-21-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-21-PLAN.md) — W10 · Fence delayed file, browser and local folder operations at revocation
+- [ ] [08-27-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-27-PLAN.md) — W10 · Fence browser, account and MCP callbacks on the original device link
+- [ ] [08-22-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-22-PLAN.md) — W11 · Review evidence before retiring legacy authentication
+- [ ] [08-23-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-23-PLAN.md) — W12 · Retire legacy enrollment and unsigned device lookups
+- [ ] [08-24-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-24-PLAN.md) — W13 · Remove daemon fallback and verify signed clients
+- [ ] [08-25-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-25-PLAN.md) — W14 · Qualify the supervised desktop and headless service
+- [ ] [08-26-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-26-PLAN.md) — W15 · Verify live revocation and publish recovery instructions
+- [ ] [08-28-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-28-PLAN.md) — W16 · Recover signed transfers and verify the exact post-retirement inventory
+- [ ] [08-29-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-29-PLAN.md) — W16 · Recover protected device keys and recognize the approved running release
+- [ ] [08-30-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-30-PLAN.md) — W17 · Bind the issued Linux CLI and daemon to the protected supervisor
+- [ ] [08-31-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-31-PLAN.md) — W18 · Verify service setup and diagnostics and require administrator approval for idle handover
+- [ ] [08-32-PLAN.md](phases/08-device-trust-protocol-and-work-zone-permissions/08-32-PLAN.md) — W19 · Verify installer refusal, distributed restart and independent native Linux operation
 
 DEV-07 (acceptance specs committed before any daemon or WorkSession code) is superseded: that code
 shipped in Phase 1, and Scenarios A and B are owned by ART-06 (Phase 12).
 
 ### Phase 9: Desktop Shell and Adapter Hardening
 
-**Goal**: The MVP 0 desktop app and adapters become a product — a signed, auto-updating desktop app for macOS, Windows and Linux with a bundled renderer that supervises the daemon over an authenticated local socket and survives sleep, and adapters that respect org-capped permission modes, report the git base commit and keep one runtime per working tree
+**Goal:** As a developer, I want to reopen my project in the installed desktop app after my computer wakes, so that I can continue the same authorized session without starting a second writer.
 **Mode:** mvp
+**Scope**: The MVP 0 desktop app and adapters become a product — a signed, auto-updating desktop app for macOS, Windows and Linux with a bundled renderer that supervises the daemon over an authenticated local socket and survives sleep, and adapters that respect org-capped permission modes, report the git base commit and keep one runtime per working tree
 **Depends on**: Phase 8 (DEV-01 `packages/protocol`; device identity from DEV-02 when available)
 **Parallel with**: Phase 8
 **Requirements**: RUNTIME-05, RUNTIME-08, RUNTIME-10, DESK-01, DESK-02, DESK-04, DESK-05
@@ -3148,14 +3183,60 @@ shipped in Phase 1, and Scenarios A and B are owned by ART-06 (Phase 12).
   3. The git adapter also reports the base commit next to branch, current commit, dirty state, changed files, diff and the per-session worktree that already ship; a second session on the same registered project path is offered a worktree instead of a second runtime on the same tree
   4. Sleeping the host parks its sessions as `host_offline` and waking reattaches them, never `failed`; the daemon survives an app restart with no orphaned processes; device secrets live in OS-encrypted storage behind hardened webPreferences and Electron fuses, and an `N-1 → N` desktop update test passes in CI
 
-**Plans**: TBD
-**Research:** needed (macOS notarization entitlements and Electron fuses; Windows named pipes; Linux `bwrap` preflight; bundled renderer vs web reuse; vendor terms for driving Claude Code / Codex on subscription logins; record the ADR-0005 validation result from the Phase 1 build)
+**Plans**: 44 plans in 22 waves. The [validation map](phases/09-desktop-shell-and-adapter-hardening/09-VALIDATION.md) tracks 103 tasks.
+**Research:** [Implementation notes and open qualifications](phases/09-desktop-shell-and-adapter-hardening/09-RESEARCH.md)
 **UI hint**: yes
+
+- [ ] [09-01-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-01-PLAN.md) — W1 · Keep one capped turn alive across a reconnect
+- [ ] [09-02-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-02-PLAN.md) — W2 · Recheck each author’s permission ceiling at dispatch
+- [ ] [09-03-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-03-PLAN.md) — W2 · Verify both adapters against every effective mode
+- [ ] [09-04-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-04-PLAN.md) — W2 · Exclude competing writers across daemon processes
+- [ ] [09-05-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-05-PLAN.md) — W3 · Persist the Git revision captured at admission
+- [ ] [09-06-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-06-PLAN.md) — W3 · Open a packaged sign-in page with the web client
+- [ ] [09-08-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-08-PLAN.md) — W3 · Refuse unavailable Linux isolation before launch
+- [ ] [09-38-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-38-PLAN.md) — W3 · Install the verified checkout helper on a service host of a different target
+- [ ] [09-07-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-07-PLAN.md) — W4 · Protect the desktop identity across an upgrade
+- [ ] [09-09-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-09-PLAN.md) — W4 · Allocate and recover a session’s exact Git tree
+- [ ] [09-11-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-11-PLAN.md) — W4 · Authenticate the bundled workspace and reconnect realtime
+- [ ] [09-17-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-17-PLAN.md) — W4 · Secure the owner-only local endpoint on each OS
+- [ ] [09-10-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-10-PLAN.md) — W5 · Launch the packaged daemon and swap helper without Electron’s Node mode
+- [ ] [09-12-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-12-PLAN.md) — W5 · Keep the checkout owned until every writer exits
+- [ ] [09-18-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-18-PLAN.md) — W5 · Authenticate both sides of a local status request
+- [ ] [09-23-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-23-PLAN.md) — W5 · Use the same project, session and chat views on desktop and web
+- [ ] [09-13-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-13-PLAN.md) — W6 · Report the base and live changes from the bound checkout
+- [ ] [09-19-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-19-PLAN.md) — W6 · Keep local tool grants separate from daemon management
+- [ ] [09-24-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-24-PLAN.md) — W6 · Account for every reachable workspace route and resource
+- [ ] [09-30-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-30-PLAN.md) — W6 · Bind update metadata to the approved publisher and final bytes
+- [ ] [09-14-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-14-PLAN.md) — W7 · Authorize Git replies all the way to Changes
+- [ ] [09-25-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-25-PLAN.md) — W7 · Keep previews and mini apps isolated from the bundled client
+- [ ] [09-15-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-15-PLAN.md) — W8 · Preserve the prompt when the checkout is busy
+- [ ] [09-16-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-16-PLAN.md) — W9 · Offer a separate copy without duplicating work
+- [ ] [09-20-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-20-PLAN.md) — W9 · Switch desktop and service clients to authenticated management
+- [ ] [09-27-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-27-PLAN.md) — W9 · Park sessions on the current authenticated link
+- [ ] [09-21-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-21-PLAN.md) — W10 · Reattach the shell to its own running daemon
+- [ ] [09-22-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-22-PLAN.md) — W11 · Keep folder authority private after shell loss
+- [ ] [09-26-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-26-PLAN.md) — W12 · Switch every privileged window to the bundled workspace
+- [ ] [09-28-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-28-PLAN.md) — W13 · Wake the same daemon and resume each intent once
+- [ ] [09-29-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-29-PLAN.md) — W13 · Verify hardened preferences, fuses and installed executable resources
+- [ ] [09-31-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-31-PLAN.md) — W14 · Check Developer ID and notarization before a Mac swap
+- [ ] [09-32-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-32-PLAN.md) — W14 · Verify the Windows publisher from NSIS through installed files
+- [ ] [09-33-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-33-PLAN.md) — W15 · Authenticate AppImage updates and manual Linux packages
+- [ ] [09-34-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-34-PLAN.md) — W16 · Verify cached and fresh updates before an idle restart
+- [ ] [09-35-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-35-PLAN.md) — W17 · Rehearse an installed predecessor upgrade and rollback
+- [ ] [09-36-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-36-PLAN.md) — W18 · Enforce protected release and installed upgrade checks in CI
+- [ ] [09-37-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-37-PLAN.md) — W19 · Verify the installed wake journey and publish the Phase 10 handoff
+- [ ] [09-39-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-39-PLAN.md) — W20 · Connect the protected desktop release clients
+- [ ] [09-40-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-40-PLAN.md) — W20 · Supervise Windows writers through the checkout helper
+- [ ] [09-41-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-41-PLAN.md) — W21 · Verify the signed release, native packaging and upgrade evidence
+- [ ] [09-42-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-42-PLAN.md) — W21 · Offer Windows checkout only after the selected helper passes its checks
+- [ ] [09-43-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-43-PLAN.md) — W20 · Verify the service owner against the Phase 8 operator record
+- [ ] [09-44-PLAN.md](phases/09-desktop-shell-and-adapter-hardening/09-44-PLAN.md) — W22 · Reconcile signed upgrades and installed continuity across platforms
 
 ### Phase 10: WorkSession Core
 
-**Goal**: The Phase 1 Work Zone slice becomes the complete cloud-owned WorkSession — grain-checked participants, full prompt identity with execution modes, a versioned shared queue with Steer, live presence and following, host acceptance, resume across sleep and restarts, and searchable history — provable from the API
+**Goal:** As a project member, I want to queue a prompt with a teammate and reconnect to the same Work Zone, so that we can continue our session without losing work or executing a command twice.
 **Mode:** mvp
+**Scope**: The Phase 1 Work Zone slice becomes the complete cloud-owned WorkSession — grain-checked participants, full prompt identity with execution modes, a versioned shared queue with Steer, live presence and following, host acceptance, resume across sleep and restarts, and searchable history — provable from the API
 **Depends on**: Phase 8, Phase 9
 **Requirements**: WZ-01, WZ-03, WZ-04, WZ-05, WZ-06, WZ-08, WZ-09, WZ-10, WZ-11, WZ-12, WZ-13, WZ-14, WZ-15, WZ-16
 **Success Criteria** (what must be TRUE):
@@ -3166,14 +3247,43 @@ shipped in Phase 1, and Scenarios A and B are owned by ART-06 (Phase 12).
   4. Only `APPROVE` holders can approve once, allow for session or deny with comment (timeouts and restart expiry already ship); assistant deltas are checkpointed into rows during a turn so a reconnecting participant replays them by cursor; git state including the base commit and the changed files/diff are exposed behind `DIFF_VIEW` with only repo-relative paths
   5. Session presence (Controlling / Viewing diff / Typing / Following / Away) is tracked per participant, a user can follow a session without controlling it and receive its notifications, sessions resume after app restart or host sleep as well as daemon restart (showing "Host offline since …" while queued prompts wait), and sessions can be renamed, auto-archived after a configurable period and searched with the event log as transcript
 
-**Plans**: TBD
-**Research:** standard (extends the Phase 1 state machine, arbiter and approval round-trip; the risk is discipline, not unknowns)
+**Plans**: 27 plans in 23 waves. The [validation map](phases/10-worksession-core/10-VALIDATION.md) tracks 78 tasks.
+**Research:** [Implementation notes and open qualifications](phases/10-worksession-core/10-RESEARCH.md)
 **UI hint**: no
+
+- [ ] [10-01-PLAN.md](phases/10-worksession-core/10-01-PLAN.md) — W1 · Recover one execution per prompt across a host reconnect
+- [ ] [10-02-PLAN.md](phases/10-worksession-core/10-02-PLAN.md) — W2 · Request another member’s host without starting a runtime
+- [ ] [10-03-PLAN.md](phases/10-worksession-core/10-03-PLAN.md) — W3 · Decide a pending launch and recheck the original requester
+- [ ] [10-04-PLAN.md](phases/10-worksession-core/10-04-PLAN.md) — W4 · Limit host preauthorization to a project or team
+- [ ] [10-05-PLAN.md](phases/10-worksession-core/10-05-PLAN.md) — W5 · Present a pending launch to the requester and host owner
+- [ ] [10-06-PLAN.md](phases/10-worksession-core/10-06-PLAN.md) — W5 · Apply participant templates to each session decision
+- [ ] [10-07-PLAN.md](phases/10-worksession-core/10-07-PLAN.md) — W6 · Show denials only to current participants
+- [ ] [10-08-PLAN.md](phases/10-worksession-core/10-08-PLAN.md) — W7 · Recheck author and controller rights at execution
+- [ ] [10-09-PLAN.md](phases/10-worksession-core/10-09-PLAN.md) — W8 · Limit file reads to participants with a current share
+- [ ] [10-10-PLAN.md](phases/10-worksession-core/10-10-PLAN.md) — W8 · Verify the desktop that originated a session action
+- [ ] [10-11-PLAN.md](phases/10-worksession-core/10-11-PLAN.md) — W9 · Make prompt submission idempotent and attributable
+- [ ] [10-12-PLAN.md](phases/10-worksession-core/10-12-PLAN.md) — W10 · Serialize queue edits, removal, position and priority
+- [ ] [10-13-PLAN.md](phases/10-worksession-core/10-13-PLAN.md) — W11 · Handle Steer and Interrupt with a single safe fallback
+- [ ] [10-14-PLAN.md](phases/10-worksession-core/10-14-PLAN.md) — W12 · Refresh conflicted queues without losing local edits
+- [ ] [10-15-PLAN.md](phases/10-worksession-core/10-15-PLAN.md) — W13 · Bind decisions and session grants to the pending action
+- [ ] [10-16-PLAN.md](phases/10-worksession-core/10-16-PLAN.md) — W14 · Keep the first offline time and resume waiting work
+- [ ] [10-17-PLAN.md](phases/10-worksession-core/10-17-PLAN.md) — W15 · Show the pinned base and diff to authorized readers
+- [ ] [10-18-PLAN.md](phases/10-worksession-core/10-18-PLAN.md) — W16 · Replay a partial answer without duplicating text
+- [ ] [10-19-PLAN.md](phases/10-worksession-core/10-19-PLAN.md) — W17 · Limit live terminal output to authorized readers
+- [ ] [10-20-PLAN.md](phases/10-worksession-core/10-20-PLAN.md) — W18 · Reconcile interrupted and out-of-order answers
+- [ ] [10-21-PLAN.md](phases/10-worksession-core/10-21-PLAN.md) — W18 · Follow a session independently of presence and control
+- [ ] [10-22-PLAN.md](phases/10-worksession-core/10-22-PLAN.md) — W19 · Deliver follower updates once under current preferences
+- [ ] [10-23-PLAN.md](phases/10-worksession-core/10-23-PLAN.md) — W20 · Report participant activity and expire stale presence
+- [ ] [10-24-PLAN.md](phases/10-worksession-core/10-24-PLAN.md) — W20 · Page through authorized history and transcripts
+- [ ] [10-25-PLAN.md](phases/10-worksession-core/10-25-PLAN.md) — W21 · Apply archive policy to completed sessions
+- [ ] [10-26-PLAN.md](phases/10-worksession-core/10-26-PLAN.md) — W22 · Verify upgrades and isolation across grants and client versions
+- [ ] [10-27-PLAN.md](phases/10-worksession-core/10-27-PLAN.md) — W23 · Rehearse two-member recovery and complete the handoff
 
 ### Phase 11: Work Zone UI
 
-**Goal**: Desktop and web users see and control a live multiplayer session with the affordances of the official coding-agent GUIs, completing the Phase 1 session view with capability-driven controls that never offer what the runtime cannot do
+**Goal:** As a session participant, I want to see who is working and act on the current queue and changes, so that I can coordinate my next step without interrupting a teammate.
 **Mode:** mvp
+**Scope**: Desktop and web users see and control a live multiplayer session with the affordances of the official coding-agent GUIs, completing the Phase 1 session view with capability-driven controls that never offer what the runtime cannot do
 **Depends on**: Phase 10
 **Requirements**: WZUI-03, WZUI-05, WZUI-06, WZUI-07, WZUI-08, WZUI-09, DESK-06, DESK-07
 **Success Criteria** (what must be TRUE):
@@ -3183,26 +3293,88 @@ shipped in Phase 1, and Scenarios A and B are owned by ART-06 (Phase 12).
   3. The composer autocompletes `@file` mentions from the host's registered project file list (relative paths) and accepts image attachments; "Open in editor" (VS Code / Cursor) deep links work for files of the current session only on the executing host, behind an editor allowlist (deviation D-2)
   4. Desktop notifications fire for task completed, task failed, approval required, mention and device offline
 
-**Plans**: TBD
-**Research:** needed (diff-rendering library choice — `@pierre/diffs` vs `@git-diff-view/react`, both young; xterm streaming performance with coalesced chunks)
+**Plans**: 22 plans in 11 waves. The [validation map](phases/11-work-zone-ui/11-VALIDATION.md) tracks 59 tasks.
+**Research:** [Implementation notes and open qualifications](phases/11-work-zone-ui/11-RESEARCH.md)
 **UI hint**: yes
+
+- [ ] [11-01-PLAN.md](phases/11-work-zone-ui/11-01-PLAN.md) — W1 · Refresh the live workspace when permissions change
+- [ ] [11-02-PLAN.md](phases/11-work-zone-ui/11-02-PLAN.md) — W2 · Share the panel selector and compact session header
+- [ ] [11-03-PLAN.md](phases/11-work-zone-ui/11-03-PLAN.md) — W2 · Negotiate a temporary file lookup with the host
+- [ ] [11-04-PLAN.md](phases/11-work-zone-ui/11-04-PLAN.md) — W2 · Report a numeric context summary for the current session
+- [ ] [11-05-PLAN.md](phases/11-work-zone-ui/11-05-PLAN.md) — W2 · Route five desktop alerts through the trusted workspace
+- [ ] [11-06-PLAN.md](phases/11-work-zone-ui/11-06-PLAN.md) — W3 · Keep approvals and active work usable across four display modes
+- [ ] [11-07-PLAN.md](phases/11-work-zone-ui/11-07-PLAN.md) — W3 · Synchronize the queue, composer and steering controls
+- [ ] [11-08-PLAN.md](phases/11-work-zone-ui/11-08-PLAN.md) — W3 · Compare eligible files in unified and side-by-side views
+- [ ] [11-09-PLAN.md](phases/11-work-zone-ui/11-09-PLAN.md) — W3 · Check file discovery and selection against host permissions
+- [ ] [11-14-PLAN.md](phases/11-work-zone-ui/11-14-PLAN.md) — W3 · Verify that only the trusted workspace presents alerts
+- [ ] [11-10-PLAN.md](phases/11-work-zone-ui/11-10-PLAN.md) — W4 · Show participants and their current activity
+- [ ] [11-12-PLAN.md](phases/11-work-zone-ui/11-12-PLAN.md) — W4 · Keep a file reference separate from uploads and text
+- [ ] [11-11-PLAN.md](phases/11-work-zone-ui/11-11-PLAN.md) — W5 · Render transient command output in a read-only terminal
+- [ ] [11-13-PLAN.md](phases/11-work-zone-ui/11-13-PLAN.md) — W5 · Open an eligible file in the local editor on the executing host
+- [ ] [11-15-PLAN.md](phases/11-work-zone-ui/11-15-PLAN.md) — W6 · Explain recorded usage and delayed settlement in Context
+- [ ] [11-16-PLAN.md](phases/11-work-zone-ui/11-16-PLAN.md) — W6 · Preserve authorized file selections through the prompt queue
+- [ ] [11-17-PLAN.md](phases/11-work-zone-ui/11-17-PLAN.md) — W7 · Find eligible session files from the Files panel
+- [ ] [11-18-PLAN.md](phases/11-work-zone-ui/11-18-PLAN.md) — W8 · Insert host references from the multiline composer
+- [ ] [11-19-PLAN.md](phases/11-work-zone-ui/11-19-PLAN.md) — W8 · Offer editor actions on the eligible primary desktop
+- [ ] [11-20-PLAN.md](phases/11-work-zone-ui/11-20-PLAN.md) — W9 · Verify two participants can inspect progress and adjust the queue
+- [ ] [11-21-PLAN.md](phases/11-work-zone-ui/11-21-PLAN.md) — W10 · Verify the macOS editor bridge through packaging and dispatch
+- [ ] [11-22-PLAN.md](phases/11-work-zone-ui/11-22-PLAN.md) — W11 · Check registered Windows and Linux editors and qualify each installed target
 
 ### Phase 12: Artifacts, Chat → Work Zone and MVP 2 Acceptance
 
-**Goal**: Work Zones produce shareable artifacts governed by organization policy, any conversation can spawn a Work Zone that reports back through a live Agent Card, and both PRD acceptance scenarios pass end to end against the self-hosted stack with a desktop build
+**Goal:** As a project member, I want to start a Work Zone from chat and share its result back, so that authorized teammates can review and download the artifact.
 **Mode:** mvp
+**Scope**: Work Zones produce shareable artifacts governed by organization policy, any conversation can spawn a Work Zone that reports back through a live Agent Card, and both PRD acceptance scenarios pass end to end against the self-hosted stack with a desktop build
 **Depends on**: Phase 11 (uses Phase 4 conversations and object storage and Phase 6 Agent Cards)
 **Requirements**: ART-01, ART-02, ART-03, ART-04, ART-05, ART-06
 **Success Criteria** (what must be TRUE):
 
-  1. The daemon publishes a shared artifact through workspace containment → policy → SHA-256 → security checks → encrypted presigned upload → object storage and participants receive `artifact.created`; preview and download require `FILES_VIEW` / `FILES_DOWNLOAD`, are audited, and use short-lived ACL-scoped URLs that stop working when a share is revoked
+  1. The daemon publishes a shared artifact through workspace containment → policy → SHA-256 → security checks → encrypted presigned upload → object storage and delivers exactly one `artifact.created` event to the publisher and each approved reader on their personal streams. The shared session gets a neutral update. Preview and download require `FILES_VIEW` / `FILES_DOWNLOAD`, are audited, and use short-lived ACL-scoped URLs that stop working when a share is revoked
   2. An Organization Admin sets the artifact storage policy (enabled / encrypted only / disabled) and retention, and the daemon and server honour it
   3. From a channel, thread or AI chat a user creates a Work Zone by choosing a project and an online host; the originating conversation gets a live Agent Card with Open / Follow that updates as the session progresses, and an AI Chat → Work Zone carries the conversation summary, participants and permissions into the new session
   4. Acceptance Scenario A (with web approval in place of mobile) and full Scenario B pass end to end in CI against the compose stack with a signed desktop build
 
-**Plans**: TBD
-**Research:** standard (presigned S3 pipeline is standard; the Phase 1 Work Zone E2E is the starting point for the acceptance specs)
+**Plans**: 37 plans in 16 waves. The [validation map](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-VALIDATION.md) tracks 75 tasks.
+**Research:** [Implementation notes and open qualifications](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-RESEARCH.md)
 **UI hint**: yes
+
+- [ ] [12-01-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-01-PLAN.md) — W1 · Prove encrypted publication against the pinned Garage image
+- [ ] [12-02-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-02-PLAN.md) — W1 · Bind publication to a real selection and a current signed host
+- [ ] [12-03-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-03-PLAN.md) — W1 · Resolve the exact launch source and eligible participants
+- [ ] [12-04-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-04-PLAN.md) — W1 · Protect local acceptance evidence before exercising private workflows
+- [ ] [12-05-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-05-PLAN.md) — W2 · Enforce organization storage mode and retention on current policy reads
+- [ ] [12-06-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-06-PLAN.md) — W2 · Compare a reviewed AI roster with the actual Work Zone audience
+- [ ] [12-07-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-07-PLAN.md) — W2 · Hash and inspect the exact file selected on the host
+- [ ] [12-08-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-08-PLAN.md) — W2 · Connect a built desktop and a second controller to one isolated stack
+- [ ] [12-09-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-09-PLAN.md) — W3 · Reserve one durable artifact operation and its exact recipient grants
+- [ ] [12-10-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-10-PLAN.md) — W3 · Let an Organization Admin inspect and change artifact storage
+- [ ] [12-11-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-11-PLAN.md) — W3 · Protect host uploads with a short-lived, attempt-bound key
+- [ ] [12-12-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-12-PLAN.md) — W4 · Bind a reviewed launch and its platform card to the requesting person
+- [ ] [12-13-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-13-PLAN.md) — W4 · Request an explicit publication from the current Work Zone host
+- [ ] [12-14-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-14-PLAN.md) — W5 · Issue protected staging instructions only to the bound daemon
+- [ ] [12-21-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-21-PLAN.md) — W5 · Review a channel, thread or AI chat launch before creating anything
+- [ ] [12-15-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-15-PLAN.md) — W6 · Verify a frozen candidate independently of a reusable PUT
+- [ ] [12-16-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-16-PLAN.md) — W6 · Publish one selected host file and acknowledge its actual outcome
+- [ ] [12-22-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-22-PLAN.md) — W6 · Post one platform-owned card in the exact originating conversation
+- [ ] [12-17-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-17-PLAN.md) — W7 · Commit one publication after verification and the matching ACK
+- [ ] [12-23-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-23-PLAN.md) — W7 · Activate reviewed launches exactly once with explicit host admission
+- [ ] [12-18-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-18-PLAN.md) — W8 · Enforce retention immediately and recover unfinished deletion
+- [ ] [12-24-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-24-PLAN.md) — W8 · Deliver only the approved AI summary under the original reader ceiling
+- [ ] [12-19-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-19-PLAN.md) — W9 · Issue revocable preview and download links for the exact reader
+- [ ] [12-25-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-25-PLAN.md) — W9 · Refresh live cards per viewer and authorize Open and Follow
+- [ ] [12-20-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-20-PLAN.md) — W10 · Stop artifact delivery the moment current access is lost
+- [ ] [12-26-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-26-PLAN.md) — W10 · Launch from the exact channel, thread or AI chat with explicit review
+- [ ] [12-27-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-27-PLAN.md) — W11 · Share a selected result and inspect permitted artifacts in Files
+- [ ] [12-28-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-28-PLAN.md) — W11 · Publish a checked artifact reference back to the chosen conversation
+- [ ] [12-29-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-29-PLAN.md) — W12 · Render a live launch card and return a result without exposing its URL
+- [ ] [12-30-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-30-PLAN.md) — W12 · Keep artifact and launch actions inside the protected desktop transport
+- [ ] [12-31-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-31-PLAN.md) — W13 · Exercise real file sharing and revocation across two browser widths
+- [ ] [12-32-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-32-PLAN.md) — W13 · Verify all launch origins and pending approval in both layouts
+- [ ] [12-33-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-33-PLAN.md) — W14 · Rehearse multiplayer coding through publication in Scenario A
+- [ ] [12-34-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-34-PLAN.md) — W14 · Continue the original multiplayer AI chat through Scenario B step five
+- [ ] [12-35-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-35-PLAN.md) — W15 · Run both Compose scenarios and qualify the signed desktop evidence
+- [ ] [12-36-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-36-PLAN.md) — W16 · Authorize collaborator downloads and deliver a private receipt to each reader
+- [ ] [12-37-PLAN.md](phases/12-artifacts-chat-work-zone-and-mvp-2-acceptance/12-37-PLAN.md) — W16 · Check installed journeys against the reviewed release and independent observations
 
 ## Coverage
 
@@ -3292,15 +3464,15 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 ‖
 | 1. MVP 0 — Collaborative Workspace Demo Slice | MVP 0 | built from 01-BUILD-SPEC.md (no plans) | Executed, demo-verified; formal verification pending | - |
 | 2. Identity and Organization | MVP 1 | 15/15 | Complete | 2026-10-04 |
 | 3. Realtime Presence and Latency | MVP 1 | 6/6 | Complete | 2026-10-05 |
-| 4. Chat | MVP 1 | 0/TBD | Not started | - |
-| 5. Direct AI Chat | MVP 1 | 0/TBD | Not started | - |
-| 6. Multiplayer AI Chat, Shared-Context Safety and Agents | MVP 1 | 0/TBD | Not started | - |
-| 7. Self-hosted Release | MVP 1 | 0/TBD | Not started | - |
-| 8. Device Trust, Protocol and Work Zone Permissions | MVP 2 | 0/TBD | Not started | - |
-| 9. Desktop Shell and Adapter Hardening | MVP 2 | 0/TBD | Not started | - |
-| 10. WorkSession Core | MVP 2 | 0/TBD | Not started | - |
-| 11. Work Zone UI | MVP 2 | 0/TBD | Not started | - |
-| 12. Artifacts, Chat → Work Zone and MVP 2 Acceptance | MVP 2 | 0/TBD | Not started | - |
+| 4. Chat | MVP 1 | 13/13 summaries | Human verification pending | - |
+| 5. Direct AI Chat | MVP 1 | 15/15 summaries | Human verification pending | - |
+| 6. Multiplayer AI Chat, Shared-Context Safety and Agents | MVP 1 | 16/16 summaries | Human verification pending | - |
+| 7. Self-hosted Release | MVP 1 | 11/11 summaries | Human verification pending | - |
+| 8. Device Trust, Protocol and Work Zone Permissions | MVP 2 | 0/32 | Planning | - |
+| 9. Desktop Shell and Adapter Hardening | MVP 2 | 0/38 | Planning | - |
+| 10. WorkSession Core | MVP 2 | 0/27 | Planning | - |
+| 11. Work Zone UI | MVP 2 | 0/20 | Planning | - |
+| 12. Artifacts, Chat → Work Zone and MVP 2 Acceptance | MVP 2 | 0/35 | Planning | - |
 
 ---
 *Roadmap created: 2026-09-10*

@@ -107,3 +107,21 @@ export function limitNotice(p: { botName: string; limit: number }): string {
   const replies = p.limit === 1 ? "reply" : "replies";
   return `I've reached my daily limit of ${p.limit} ${replies}, so I can't answer right now. I'll be back after 00:00 UTC.`;
 }
+
+/** Messaging may return only an unattempted, previously counted reservation, under its original UTC day. */
+export async function releaseExternalTurn(tx: Tx, agentId: string, day: string) {
+  const [row] = await tx
+    .update(agentUsageDaily)
+    .set({ turns: sql`turns-1` })
+    .where(and(eq(agentUsageDaily.agentId, agentId), eq(agentUsageDaily.day, day), sql`turns>0`))
+    .returning({ turns: agentUsageDaily.turns });
+  if (!row) throw new Error("Missing bot reservation");
+}
+export async function checkExternalTurn(tx: Tx, agentId: string, day: string, limit: number) {
+  const [row] = await tx
+    .select({ turns: agentUsageDaily.turns })
+    .from(agentUsageDaily)
+    .where(and(eq(agentUsageDaily.agentId, agentId), eq(agentUsageDaily.day, day)))
+    .for("update");
+  return !!row && row.turns > 0 && row.turns <= limit;
+}

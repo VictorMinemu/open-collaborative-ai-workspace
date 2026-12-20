@@ -15,6 +15,7 @@ import {
 } from "@ocw/contracts";
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiRequestError, api, isApiError, setUnauthorizedHandler } from "./api";
+import { admissionScope, clearAdmissions } from "./work-admission";
 
 export const queryKeys = {
   me: ["me"] as const,
@@ -48,9 +49,25 @@ export function signedInMe(me: { data?: MeResponse; error: unknown }): MeRespons
  * nothing changes. A refetch already running is reused, so a burst of 401s costs one `/me`. Returns the release.
  */
 export function recheckSessionOnUnauthorized(qc: QueryClient): () => void {
-  return setUnauthorizedHandler(() => {
+  const stop = setUnauthorizedHandler(() => {
     void qc.invalidateQueries({ queryKey: queryKeys.me }, { cancelRefetch: false });
   });
+  // The start dialog may have unmounted before revocation or a workspace switch.
+  let session = qc.getQueryData<MeResponse>(queryKeys.me)?.sessionId;
+  const unsubscribe = qc.getQueryCache().subscribe((event) => {
+    if (event.type !== "updated" || event.query.queryKey[0] !== queryKeys.me[0]) return;
+    const state = qc.getQueryState<MeResponse>(queryKeys.me);
+    if (isApiError(state?.error, 401)) clearAdmissions();
+    else if (state?.data?.organization && state.data.user) {
+      const next = state.data.sessionId;
+      clearAdmissions(session && session !== next ? undefined : admissionScope(state.data));
+      session = next;
+    }
+  });
+  return () => {
+    unsubscribe();
+    stop();
+  };
 }
 
 /** Pass `enabled: false` to only observe the cached value (never triggers a request). */
@@ -108,6 +125,7 @@ export function useSignOut() {
   return useMutation({
     mutationFn: () => api.post("/api/auth/sign-out", { body: {} }),
     onSettled: () => {
+      clearAdmissions();
       qc.clear();
     },
   });

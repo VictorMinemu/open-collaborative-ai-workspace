@@ -4,12 +4,14 @@ import type { ApprovalToolSourceKind, ToolApprovalMode, ToolCallApprovalView } f
 import {
   ArrowRight,
   Container,
+  Folder,
   Globe,
   KeyRound,
   LockKeyhole,
   type LucideIcon,
   MonitorPlay,
   Package,
+  PanelsTopLeft,
   Plug,
   Timer,
   TriangleAlert,
@@ -22,6 +24,7 @@ import { HostChip } from "@/components/browser/host-chip";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ArgumentsView } from "./arguments-view";
+import { QuorumProgress } from "./quorum-progress";
 import { UntrustedText, untrustedNodes } from "./untrusted-text";
 
 /**
@@ -59,6 +62,10 @@ export function sourceText(view: ToolCallApprovalView, meId: string | null): str
   const s = view.source;
   switch (s.kind) {
     case "connector":
+      if (view.account && "removed" in view.account && own(view, meId))
+        return s.name + " · an account that was removed";
+      if (view.account && "name" in view.account && own(view, meId))
+        return s.name + " · " + view.account.name + (view.account.isDefault ? " · Default" : "");
       if (s.account === "requester") {
         return `${s.name} · ${own(view, meId) ? "your" : `${view.requestedFor.displayName}'s`} account`;
       }
@@ -68,7 +75,9 @@ export function sourceText(view: ToolCallApprovalView, meId: string | null): str
     case "http":
       return s.keyName ? `${s.name} · Keychain key ${s.keyName}` : s.name;
     // 07.8-14: the bot's own sandbox or browser ("Sandbox", "Browser"), never "Web request".
+    case "local_folder":
     case "sandbox":
+    case "mini_app":
     case "browser":
       return s.name;
     default:
@@ -83,6 +92,8 @@ const SOURCE_ICON: Record<ApprovalToolSourceKind, LucideIcon> = {
   http: Globe,
   sandbox: Container,
   browser: MonitorPlay,
+  local_folder: Folder,
+  mini_app: PanelsTopLeft,
 };
 
 const people = (n: number, verb: [string, string]) =>
@@ -301,6 +312,7 @@ function Notice({
 // ---------------------------------------------------------------- the view
 
 export function ToolCallView({
+  folderReview,
   view,
   meId,
   expiresAt = null,
@@ -309,7 +321,15 @@ export function ToolCallView({
   meId: string | null;
   /** A pending request's expiry: a browser action reads "Runs once, while the page is open · Expires in {n} min". */
   expiresAt?: string | null;
+  folderReview?: ReactNode;
 }) {
+  if (view.tool === "ocw_local_folder" || view.source.kind === "local_folder")
+    return (
+      <div data-testid="tool-call-body">
+        {folderReview ?? <p>This folder review is no longer available.</p>}
+      </div>
+    );
+  if (view.quorum) return <QuorumProgress value={view.quorum} />;
   const bot = view.agent.displayName;
   const browser = view.browser ?? null;
   const browserWhy = browserWhyText(view, meId);

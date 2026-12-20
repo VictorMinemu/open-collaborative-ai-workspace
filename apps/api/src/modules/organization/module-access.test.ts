@@ -113,8 +113,9 @@ describe("deriveModuleAccess", () => {
       { module: "browser", state: "on", inherited: null },
       { module: "dictation", state: "on", inherited: null },
       { module: "hr", state: "on", inherited: null },
-      // 07.27 (D-19): Skills last.
+      // 07.27 and 07.37 append Skills and Mini apps.
       { module: "skills", state: "on", inherited: null },
+      { module: "mini_apps", state: "on", inherited: null },
     ]);
     expect(v.people).toEqual([
       { userId: DANA, displayName: "Dana Dev", avatarUrl: null, canEdit: true, modules: v.modules },
@@ -182,8 +183,9 @@ describe("deriveModuleAccess", () => {
       { module: "browser", state: "on", inherited: null },
       { module: "dictation", state: "on", inherited: null },
       { module: "hr", state: "on", inherited: null },
-      // 07.27 (D-19): Skills last.
+      // 07.27 and 07.37 append Skills and Mini apps.
       { module: "skills", state: "on", inherited: null },
+      { module: "mini_apps", state: "on", inherited: null },
     ]);
     // Person rows never change the unit's own state.
     expect(v.modules.every((m) => m.state === "on" && m.inherited === null)).toBe(true);
@@ -233,6 +235,7 @@ describe("deriveModuleAccess", () => {
         { module: "dictation", state: "on", inherited: null },
         { module: "hr", state: "on", inherited: null },
         { module: "skills", state: "on", inherited: null },
+        { module: "mini_apps", state: "on", inherited: null },
       ],
     });
     expect(stateIn(v.overrides[1]?.modules ?? [], "work_zone")?.state).toBe("custom");

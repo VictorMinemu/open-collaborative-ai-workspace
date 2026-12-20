@@ -2,7 +2,13 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FakeCellPlugin } from "../../../../../e2e/support/fake-cell-plugin";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "../../testing";
 
 /**
  * 07.23-10 (D-02, D-04, D-05, R3, R6, R9, R16; AGS-03, AGS-04): the API behind a person's chat list with one of their
@@ -68,6 +74,7 @@ async function joinAs(email: string, name: string) {
 /** Sam posts `body` in `conversationId` (the daily usage is cleared first: the suite delivers many turns). */
 async function post(conversationId: string, body: string): Promise<string> {
   await su.query("delete from app.agent_usage_daily");
+  await finishFixtureTurns(stack, su, conversationId);
   const msg = await ok(sam.request("POST", `/api/v1/conversations/${conversationId}/messages`, { body }));
   return msg.id as string;
 }

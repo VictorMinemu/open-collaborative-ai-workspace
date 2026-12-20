@@ -139,6 +139,7 @@ describe("the trigger (≥ 640)", () => {
     expect(trigger).toContain('aria-haspopup="menu"');
     expect(trigger).toContain("h-9");
     expect(trigger).toContain("max-lg:h-11");
+    expect(trigger).toContain("scroll-my-1");
     expect(trigger).toContain("max-w-[13rem]");
     expect(html).toContain("background-color:var(--agent-rose)");
     expect(html).toContain(">Nova<");

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Page, request, test } from "@playwright/test";
+import { ModelProviderList, UpsertModelProviderRequest } from "../../packages/contracts/src/agent.ts";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
 import { ADMIN, API_URL, shot } from "./env";
 
@@ -33,6 +34,41 @@ async function login(page: Page, next: string) {
   await expect(page.getByTestId("app-shell")).toBeVisible();
 }
 
+/** This UI has no endpoint field for Anthropic. An organization key can also be used for
+ * automatic titles after the bot test, even when the bot itself uses the mock model. */
+async function localProviderFixture(page: Page) {
+  const baseUrl = process.env.OCW_E2E_FAKE_URL ?? "http://fake-model:18999";
+  if (
+    baseUrl !== "http://fake-model:18999" &&
+    (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/u.test(baseUrl) || new URL(baseUrl).origin !== baseUrl)
+  )
+    throw new Error("Expected the isolated fake model");
+  const path = "/api/v1/model-providers";
+  const read = async () => {
+    const response = await page.request.get(`${API_URL}${path}`);
+    expect(response.status()).toBe(200);
+    const list = ModelProviderList.parse(await response.json());
+    expect(list.mockEnabled).toBe(true);
+    const row = list.providers.find((item) => item.provider === "anthropic");
+    if (row && row.baseUrl !== baseUrl && row.baseUrl !== `${baseUrl}/v1`)
+      throw new Error("Refusing to use a provider outside the local fixture");
+    return row;
+  };
+  const previous = await read();
+  if (!previous) {
+    await page.route(`**${path}`, async (route) => {
+      const req = route.request();
+      if (req.method() !== "POST") return route.continue();
+      const body = UpsertModelProviderRequest.parse(req.postDataJSON());
+      if (body.provider !== "anthropic" || body.apiKey !== fakeKey || body.baseUrl) return route.abort();
+      await route.continue({ postData: JSON.stringify({ ...body, baseUrl }) });
+    });
+  }
+  return { previous, read };
+}
+
+const fakeKey = "sk-ant-e2e-fake-key-not-real-0000";
+
 test("models → one-click bot → ready via the cell → add to channel", async ({ page }, info) => {
   const tag = info.project.name === "mobile" ? "390" : "1440";
   const token = cellToken();
@@ -40,21 +76,23 @@ test("models → one-click bot → ready via the cell → add to channel", async
   const plugin = new FakeCellPlugin({ apiUrl: API_URL, token, autoAck: true, autoReply: true });
 
   try {
-    // ---- Settings › Models: connect Anthropic with a fake key (never called: bots below use the mock model)
+    // ---- Settings › Models: exercise the real form with a disposable local provider.
     await login(page, "/settings/models");
     const anthropic = page.getByTestId("provider-anthropic");
     await expect(anthropic).toBeVisible();
-    if (await page.getByTestId("connect-anthropic").isVisible()) {
+    const provider = await localProviderFixture(page);
+    if (!provider.previous) {
       await shot(page, `bots-models-empty-${tag}`);
       await page.getByTestId("connect-anthropic").click();
       await expect(page.getByTestId("connect-provider-dialog")).toBeVisible();
-      await page.getByTestId("provider-api-key").fill("sk-ant-e2e-fake-key-not-real-0000");
+      await page.getByTestId("provider-api-key").fill(fakeKey);
       await shot(page, `bots-models-connect-${tag}`);
       await page.getByTestId("save-provider").click();
     }
     await expect(anthropic.getByText("Connected")).toBeVisible();
     await expect(anthropic.getByText("Claude Sonnet 5.5")).toBeVisible();
-    await expect(page.getByText("sk-ant-e2e-fake-key-not-real-0000")).toHaveCount(0);
+    expect((await provider.read())?.hasKey).toBe(true);
+    await expect(page.getByText(fakeKey)).toHaveCount(0);
     await shot(page, `bots-models-${tag}`);
 
     // ---- One-click bot from a preset, on the never-metered mock model

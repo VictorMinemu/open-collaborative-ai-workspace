@@ -7,7 +7,8 @@
  * Claude setup-tokens cannot be renewed, so an `anthropic` refusal is answered as refused. Never throws: anything that
  * fails or takes too long reads as `none` (the bridge keeps its usual retry path).
  */
-import type { CellAgent, CellSnapshot } from "./agent-channel-protocol.js";
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { CellAgent, CellSnapshot, PrivateEvent } from "./agent-channel-protocol.js";
 
 export type TurnAuthVerdict =
   | { verdict: "none" }
@@ -119,4 +120,67 @@ export function createTurnAuth(opts: {
         .catch(() => undefined);
     },
   };
+}
+
+const privateTurn = new AsyncLocalStorage<Readonly<PrivateEvent>>();
+
+/** Local transport scope. No argument supplied by a model can create it. */
+export function withPrivateTurn<T>(event: PrivateEvent, operation: () => Promise<T>): Promise<T> {
+  return privateTurn.run(Object.freeze({ ...event }), operation);
+}
+export const currentPrivateEvent = () => privateTurn.getStore();
+
+/** SDK callbacks can outlive their async context. Only re-enter a turn
+ * from an authenticated active registration, never from a shared channel. */
+export function inToolTurn<T>(turn: { privateEvent?: PrivateEvent }, call: () => Promise<T>): Promise<T> {
+  const ambient = privateTurn.getStore();
+  if (ambient && turn.privateEvent?.eventId !== ambient.eventId) throw new Error("Unrelated private turn");
+  return turn.privateEvent ? withPrivateTurn(turn.privateEvent, call) : call();
+}
+export const isPrivateTurn = () => privateTurn.getStore() !== undefined;
+const privateOnly = new Set(["/background/admit", "/background/result", "/subagents/result"]);
+const helperPaths = new Set([
+  "/subagents/result",
+  "/tool-calls",
+  "/web/search",
+  "/web/read",
+  "/search",
+  "/search/recall",
+  "/search/memory",
+  "/connectors/call",
+  "/http-requests",
+  "/memory/read",
+  "/memory/list",
+]);
+export function privateRequestHeaders(path: string, body: unknown): Record<string, string> | null {
+  const event = privateTurn.getStore();
+  const deny = () => {
+    throw new Error("Private request is not bound to this turn");
+  };
+  if (!event) {
+    if (privateOnly.has(path)) return deny();
+    return null;
+  }
+  if (event.type === "agent.helper.v1" && /^\/tool-calls\/[a-f\d-]{36}\/result$/iu.test(path)) {
+    return {
+      "x-ocw-private-lane": event.laneId,
+      "x-ocw-private-connection": event.connectionId,
+      "x-ocw-private-event": event.eventId,
+    };
+  }
+  if (!body || typeof body !== "object" || !("agentId" in body) || body.agentId !== event.agentId)
+    return deny();
+  const done = path === `/turns/${event.eventId}/done`;
+  if (!done && (!("eventId" in body) || body.eventId !== event.eventId)) return deny();
+  if (path === "/background/admit" || path === "/background/result") {
+    if (
+      !("laneId" in body) ||
+      body.laneId !== event.laneId ||
+      !("connectionId" in body) ||
+      body.connectionId !== event.connectionId
+    )
+      return deny();
+    if (path === "/background/result" && event.type !== "agent.background.v1") return deny();
+  } else if (!done && (event.type !== "agent.helper.v1" || !helperPaths.has(path))) return deny();
+  return { "x-ocw-private-lane": event.laneId, "x-ocw-private-connection": event.connectionId };
 }

@@ -21,6 +21,7 @@ import {
   registerOrgConnector,
   startConnectorsStack,
 } from "../../testing-connectors";
+import { confirmedVault } from "../../testing-vault";
 
 /**
  * 07.26-28 (AGS4-04, AGS4-05; D-25, D-27, D-28, D-34, D-61): the connector offer card acts and stays true. Only its
@@ -418,7 +419,7 @@ describe("key (D-25 step 4, D-61)", () => {
   it("with a key Finanzas may not use: ready with key.botAllowed false, and the action names the key", async () => {
     keyId = (
       await ok(
-        ana.request("POST", "/api/v1/keychain", {
+        confirmedVault(ana, "another-long-password", "POST", "/api/v1/keychain", {
           scope: "personal",
           kind: "api_key",
           name: "Holded API",
@@ -436,7 +437,11 @@ describe("key (D-25 step 4, D-61)", () => {
   });
 
   it("once the key is granted to Finanzas the card reads key_added; Mia still reads it only", async () => {
-    await ok(ana.request("PUT", `/api/v1/keychain/${keyId}/agents`, { agentIds: [finanzasId] }));
+    await ok(
+      confirmedVault(ana, "another-long-password", "PUT", `/api/v1/keychain/${keyId}/agents`, {
+        agentIds: [finanzasId],
+      }),
+    );
     expect(await viewOf(ana, offer)).toMatchObject({
       state: "key_added",
       key: { label: "Holded API", botAllowed: true },

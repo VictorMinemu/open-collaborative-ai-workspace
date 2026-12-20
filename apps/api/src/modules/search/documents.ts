@@ -139,16 +139,16 @@ export async function documentTextFor(
   return pdf.ok ? clean(pdf.text) : "";
 }
 
+export function documentConversation(source: DocumentSource) {
+  if (source.kind === "attachment") return source.row.conversationId;
+  return source.kind === "card" ? source.conversationId : null;
+}
+
 export async function upsertSearchDocument(tx: Tx, job: DocumentJob, source: DocumentSource, body: string) {
   const key = { attachment: sql`attachment_id`, saved_file: sql`saved_file_id`, card: sql`card_message_id` }[
     source.kind
   ];
-  const conversation =
-    source.kind === "attachment"
-      ? source.row.conversationId
-      : source.kind === "card"
-        ? source.conversationId
-        : null;
+  const conversation = documentConversation(source);
   const owner = source.kind === "saved_file" ? source.ownerId : null;
   const { rows } = await tx.execute(sql`
     insert into app.search_documents as d

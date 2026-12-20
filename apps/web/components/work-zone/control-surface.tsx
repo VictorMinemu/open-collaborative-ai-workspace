@@ -57,6 +57,7 @@ export function surfacePositioning(side: "top" | "bottom" = "top", align: "start
  */
 export function ControlSurface({
   trigger,
+  anchor,
   title,
   children,
   testId,
@@ -69,7 +70,9 @@ export function ControlSurface({
   initialFocus,
   finalFocus,
 }: {
-  trigger: ReactElement;
+  trigger: ReactElement | null;
+  /** Keyboard-only open next to a separate control. */
+  anchor?: RefObject<HTMLElement | null>;
   title: string;
   children: ReactNode;
   testId: string;
@@ -94,7 +97,7 @@ export function ControlSurface({
   if (sheet) {
     return (
       <Dialog.Root open={open} onOpenChange={onOpenChange}>
-        <Dialog.Trigger render={trigger} />
+        {trigger ? <Dialog.Trigger render={trigger} /> : null}
         <SheetContent
           side="bottom"
           data-testid={testId}
@@ -113,9 +116,13 @@ export function ControlSurface({
 
   return (
     <Popover.Root open={open} onOpenChange={onOpenChange}>
-      <Popover.Trigger render={trigger} />
+      {trigger ? <Popover.Trigger render={trigger} /> : null}
       <Popover.Portal>
-        <Popover.Positioner {...surfacePositioning(side, align)} className="z-50 outline-none">
+        <Popover.Positioner
+          {...(anchor ? { anchor } : {})}
+          {...surfacePositioning(side, align)}
+          className="z-50 outline-none"
+        >
           <Popover.Popup
             data-testid={testId}
             data-surface="popover"
@@ -145,7 +152,7 @@ export const ControlChip = forwardRef<HTMLButtonElement, ComponentProps<"button"
         ref={ref}
         type="button"
         className={cn(
-          "inline-flex h-8 min-w-0 shrink items-center gap-1.5 rounded-lg px-2 text-[13px] text-muted-foreground outline-none transition-colors",
+          "inline-flex h-8 min-w-0 shrink items-center max-lg:min-h-11 max-lg:min-w-11 gap-1.5 rounded-lg px-2 text-[13px] text-muted-foreground outline-none transition-colors",
           "hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/30 data-popup-open:bg-accent data-popup-open:text-foreground",
           "disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent disabled:hover:text-muted-foreground",
           tone === "warning" &&

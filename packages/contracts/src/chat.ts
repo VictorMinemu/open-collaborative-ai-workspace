@@ -5,14 +5,41 @@ import { MessageConsult } from "./agent-chains";
 import { AiAddressing, AiGeneration } from "./ai-generation";
 import { Attachment, MAX_ATTACHMENTS_PER_MESSAGE } from "./attachments";
 import { ChannelLayout } from "./board";
+import {
+  CONTEXT_REFS_MAX,
+  ContextRefs,
+  MessageBotQueue,
+  MessageContextRefView,
+  TurnModelView,
+} from "./bot-chat";
 import { MessageResearch } from "./bot-tasks";
 import { ClientKind, Id, IsoDateTime, isReservedHandle, MemberKind, PrincipalKind } from "./common";
+import { SharedFileRef } from "./file-sharing";
 import { FileRef, MessageFileRefView } from "./files";
+import { LearningInput } from "./learning-origin";
 import { Permission, UnitKind } from "./permissions";
 import { BotTurnActivity } from "./sandbox";
 import { SkillName } from "./skills";
 
 export { isReservedHandle, RESERVED_HANDLES } from "./common";
+export {
+  AiWorkOriginIntent,
+  isAiWorkLaunchSource,
+  WorkLaunchAction,
+  WorkLaunchActionRef,
+  WorkLaunchAuthor,
+  WorkLaunchConfirmation,
+  WorkLaunchDraft,
+  WorkLaunchOpen,
+  WorkLaunchRefresh,
+  WorkLaunchReview,
+  WorkLaunchReviewRef,
+  WorkLaunchReviewRequest,
+  WorkLaunchSource,
+  WorkLaunchSummary,
+  WorkOriginIntent,
+  workLaunchPrompt,
+} from "./work-launch";
 
 /**
  * Unified conversation model. Every conversational surface is a conversation of one of these kinds. `agent_chat`
@@ -141,6 +168,7 @@ export const TurnOriginKind = z.enum([
   "automation_item",
   "consult",
   "work_session",
+  "workspace_mcp",
   "task",
   "chat_open",
   "question_answer",
@@ -205,7 +233,30 @@ export type MessageSystemEvent = z.infer<typeof MessageSystemEvent>;
  */
 export const COMPACT_COMMANDS = ["compact"] as const;
 
+export const MessageCopy = z.strictObject({
+  markdown: z.string().max(1_000_000),
+  revision: z.number().int().positive(),
+});
+export type MessageCopy = z.infer<typeof MessageCopy>;
+
+/** The only quote projection, resolved for a specific viewer, never persisted or sent to a bot. */
+export const QUOTE_GRAPHEMES = 160;
+export const QuotePreview = z.discriminatedUnion("state", [
+  z.strictObject({ state: z.literal("unavailable") }),
+  z.strictObject({
+    state: z.literal("available"),
+    id: Id,
+    author: z.strictObject(MessageAuthor.shape),
+    excerpt: z.string().max(640),
+    edited: z.boolean(),
+  }),
+]);
+export type QuotePreview = z.infer<typeof QuotePreview>;
+
 export const Message = z.object({
+  /** Shared events can ask the client to refresh, without carrying a source or preview. */
+  hasQuote: z.literal(true).optional(),
+  quote: QuotePreview.optional(),
   id: Id,
   organizationId: Id,
   conversationId: Id,
@@ -257,9 +308,18 @@ export const Message = z.object({
    * 07.25 (D-19, D-30): the file this question is about, per viewer, decided by chat/file-refs.ts; never on realtime
    * frames. `{ readable: false }` when the viewer can't open it (its name never leaks).
    */
+  plainText: z.literal(true).optional(),
   fileRef: MessageFileRefView.optional(),
+  /** Opt-in, current-viewer projection only. Never sent in a conversation frame. */
+  sharedRef: SharedFileRef.optional(),
+  botQueue: MessageBotQueue.optional(),
+  shownAfterSeq: z.int().nonnegative().optional(),
+  turnModel: TurnModelView.optional(),
+  contextRefs: z.array(MessageContextRefView).max(CONTEXT_REFS_MAX).optional(),
   /** 07.27 (D-31, D-32): a person's message that invoked a skill with `/name`; absent otherwise. */
   invokedSkill: MessageInvokedSkill.optional(),
+  /** Owner projection only. An exact use receipt in this visible conversation enables a correction. */
+  feedbackForSkill: z.literal(true).optional(),
   /** 07.27 (D-53): a bot-authored system line (the body is the platform's fixed sentence); absent otherwise. */
   systemEvent: MessageSystemEvent.optional(),
 });
@@ -269,7 +329,7 @@ export const MessageBody = z.string().trim().min(1).max(20_000);
 
 // ---- edit / delete (CHAT-06, D-01) ----
 
-export const EditMessageRequest = z.object({ body: MessageBody });
+export const EditMessageRequest = z.object({ body: MessageBody, learningInput: LearningInput.optional() });
 export type EditMessageRequest = z.infer<typeof EditMessageRequest>;
 
 /** Durable `message.updated` on `conv:<id>`: the edited message without viewer fields (P-04). */
@@ -570,7 +630,9 @@ export const IanaTimeZone = z
  * The fields of a post, unrefined so other sends can reuse them (zod refuses `.omit` on a refined object): an agent
  * chat is created with its first message (`CreateAgentChatRequest`, 07.23).
  */
-export const PostMessageFields = z.object({
+export const PostMessageFields = z.strictObject({
+  quotedMessageId: Id.optional(),
+  learningInput: LearningInput.optional(),
   /** Empty only when the message carries attachments. */
   body: z.string().trim().max(20_000).default(""),
   /** Ready attachments uploaded to this conversation by the caller (Plan 04-04). */
@@ -590,6 +652,7 @@ export const PostMessageFields = z.object({
    * counts as content on its own (`hasMessageContent`): a question about a file still needs its text.
    */
   fileRef: FileRef.optional(),
+  contextRefs: ContextRefs.optional(),
 });
 
 /** A post carries text, or at least one attachment. */
@@ -603,7 +666,12 @@ export function hasMessageContent(v: {
 /** The refusal of a post without text or attachments. */
 export const EMPTY_MESSAGE_ISSUE = { message: "Write a message or attach a file", path: ["body"] };
 
-export const PostMessageRequest = PostMessageFields.refine(hasMessageContent, EMPTY_MESSAGE_ISSUE);
+export const PostMessageRequest = PostMessageFields.extend({ sharedRef: SharedFileRef.optional() })
+  .refine(hasMessageContent, EMPTY_MESSAGE_ISSUE)
+  .refine((v) => !v.sharedRef || (!v.fileRef && !v.attachmentIds?.length && !v.contextRefs?.length), {
+    message: "Choose one file to discuss.",
+    path: ["sharedRef"],
+  });
 export type PostMessageRequest = z.infer<typeof PostMessageRequest>;
 
 export const MessagePage = z.object({

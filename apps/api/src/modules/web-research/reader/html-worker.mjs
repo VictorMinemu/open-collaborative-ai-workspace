@@ -70,7 +70,9 @@ function validFeed(xml) {
   const stack = [];
   let root = false;
   let end = 0;
-  for (const match of xml.matchAll(/<!--[\s\S]*?-->|<\?xml\s[^<>]*\?>|<(\/?)([\w:.-]+)(?:\s[^<>]*)?\/?>/gu)) {
+  for (const match of xml.matchAll(
+    /\x3c!--[\s\S]*?-->|<\?xml\s[^<>]*\?>|<(\/?)([\w:.-]+)(?:\s[^<>]*)?\/?>/gu,
+  )) {
     const [tag, closing, name] = match;
     const before = xml.slice(end, match.index);
     if (before.includes("<") || (!stack.length && before.trim())) return false;

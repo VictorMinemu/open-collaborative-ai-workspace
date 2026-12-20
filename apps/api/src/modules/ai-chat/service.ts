@@ -48,6 +48,7 @@ import {
   addMember,
   agentFactsOf,
   aiAccessSql,
+  assertSafeChatText,
   type ConversationAccess,
   type ConversationRow,
   convTopic,
@@ -56,9 +57,12 @@ import {
   loadDirectory,
   lockNextSeq,
   type MessageRow,
+  plainTransfers,
   resolveMentions,
   unreadCountsFor,
+  type WorkCardReader,
   withCards,
+  withWorkCards,
 } from "../chat";
 import {
   loadAiChatPolicy,
@@ -72,6 +76,7 @@ import {
   agentResource,
   type ChannelFacts,
   channelResource,
+  createPermissionService,
   orgResource,
   type PermissionService,
 } from "../organization";
@@ -100,7 +105,7 @@ import {
   sharedSql,
   viewOf,
 } from "./dto";
-import { consumeGeneration, refuseOverLimit } from "./limits";
+import { consumeGeneration, privateRunning, refuseOverLimit } from "./limits";
 import { loadPreferences } from "./prefs";
 import { addressedOf, isMultiplayer, pendingCount, publishQueue, queueState, startNext } from "./queue";
 import type { RunLoop } from "./run-loop";
@@ -128,6 +133,7 @@ export interface AiChatDeps {
   runLoop: RunLoop;
   access: ConversationAccess;
   perms: PermissionService;
+  readWorkCard?: WorkCardReader | undefined;
 }
 
 const VIEWER_CAN: readonly Permission[] = ["ai_chat.use", "ai_chat.web", "ai_chat.manage", "ai_chat.share"];
@@ -252,9 +258,56 @@ export async function capOr429(tx: Tx, userId: string, cap: number): Promise<voi
     .select({ n: sql<number>`count(*)::int` })
     .from(aiGenerations)
     .where(and(eq(aiGenerations.requesterUserId, userId), eq(aiGenerations.status, "running")));
-  if ((row?.n ?? 0) >= cap) {
+  if ((row?.n ?? 0) + (await privateRunning(tx, userId)) >= cap) {
     throw new HttpError(429, "concurrent_generations", `At most ${cap} answers can run at the same time`);
   }
+}
+
+/** New chats are born with their intended privacy defaults, even between statements. */
+export async function createEmptyChat(core: Core, req: FastifyRequest, tx: Tx, purpose: "upload" | "invite") {
+  const auth = authOf(req);
+  const perms = createPermissionService(core);
+  const invite = purpose === "invite";
+  await perms.assertCan(req, tx, "ai_chat.use", orgResource());
+  const [conv] = await tx
+    .insert(conversations)
+    .values({
+      organizationId: auth.organizationId,
+      kind: "ai_chat",
+      visibility: "private",
+      name: invite ? "Shared conversation" : null,
+      createdBy: auth.userId,
+    })
+    .returning();
+  if (!conv) throw new Error("conversation insert returned no row");
+  await tx.insert(conversationMembers).values({
+    conversationId: conv.id,
+    organizationId: auth.organizationId,
+    memberKind: "user",
+    memberId: auth.userId,
+    role: "owner",
+  });
+  const [chat] = await tx
+    .insert(aiChats)
+    .values({
+      conversationId: conv.id,
+      organizationId: auth.organizationId,
+      ownerUserId: auth.userId,
+      titleSource: invite ? "user" : "heuristic",
+      instructions: "",
+      usePersonalInstructions: !invite,
+      tools: { web: invite ? false : (await loadPreferences(tx, auth.userId)).webDefault },
+      lastModel: null,
+    })
+    .returning();
+  if (!chat) throw new Error("ai chat insert returned no row");
+  await core.audit.record(tx, {
+    action: "ai_chat.created",
+    resourceType: "ai_chat",
+    resourceId: conv.id,
+    metadata: { conversationId: conv.id, draft: !invite },
+  });
+  return { chat, conv };
 }
 
 export function createAiChatService(deps: AiChatDeps) {
@@ -848,6 +901,7 @@ export function createAiChatService(deps: AiChatDeps) {
       const auth = authOf(req);
       const out = await core.db.withTenant(tenant(req), async (tx) => {
         await perms.assertCan(req, tx, "ai_chat.use", orgResource());
+        assertSafeChatText(body.body);
         // Files are uploaded into an existing chat (a draft, `POST /ai-chats/drafts`): none can belong to this one.
         if (body.attachmentIds?.length) throw notLinkable();
         const retried = await ownSend(tx, auth.userId, body.clientMessageId);
@@ -865,7 +919,7 @@ export function createAiChatService(deps: AiChatDeps) {
         const policy = await loadAiChatPolicy(tx);
         await capOr429(tx, auth.userId, policy.concurrentGenerationsPerUser);
         const limit = { userId: auth.userId, backendClass: backendClassOf(resolved.ref.backend) };
-        const counted = await consumeGeneration(tx, { ...limit, policy });
+        const counted = await consumeGeneration(tx, { ...limit, policy, notices: core.notices });
         if (!counted.ok) return { refused: await refuseOverLimit(core, tx, counted, limit) };
 
         const [conv] = await tx
@@ -923,6 +977,7 @@ export function createAiChatService(deps: AiChatDeps) {
       const auth = authOf(req);
       const out = await core.db.withTenant(tenant(req), async (tx) => {
         let { conv, facts } = await guards.writableChat(req, tx, chatId);
+        assertSafeChatText(body.body);
         // Serializes sends on this chat, which also makes the retry check below race-free.
         await lockNextSeq(tx, convTopic(conv.id));
         const multiplayer = await isMultiplayer(tx, conv.id);
@@ -952,7 +1007,7 @@ export function createAiChatService(deps: AiChatDeps) {
         const policy = await loadAiChatPolicy(tx);
         await capOr429(tx, auth.userId, policy.concurrentGenerationsPerUser);
         const limit = { userId: auth.userId, backendClass: backendClassOf(resolved.ref.backend) };
-        const counted = await consumeGeneration(tx, { ...limit, policy });
+        const counted = await consumeGeneration(tx, { ...limit, policy, notices: core.notices });
         if (!counted.ok) return { refused: await refuseOverLimit(core, tx, counted, limit) };
         const prepared = await prepareSend(req, tx, conv, facts, body, files);
         conv = prepared.conv;
@@ -984,47 +1039,8 @@ export function createAiChatService(deps: AiChatDeps) {
      * unlinked upload.
      */
     async createDraft(req: FastifyRequest): Promise<AiChatSummary> {
-      const auth = authOf(req);
       return core.db.withTenant(tenant(req), async (tx) => {
-        await perms.assertCan(req, tx, "ai_chat.use", orgResource());
-        const [conv] = await tx
-          .insert(conversations)
-          .values({
-            organizationId: auth.organizationId,
-            kind: "ai_chat",
-            visibility: "private",
-            name: null,
-            createdBy: auth.userId,
-          })
-          .returning();
-        if (!conv) throw new Error("conversation insert returned no row");
-        await tx.insert(conversationMembers).values({
-          conversationId: conv.id,
-          organizationId: auth.organizationId,
-          memberKind: "user",
-          memberId: auth.userId,
-          role: "owner",
-        });
-        const [chat] = await tx
-          .insert(aiChats)
-          .values({
-            conversationId: conv.id,
-            organizationId: auth.organizationId,
-            ownerUserId: auth.userId,
-            titleSource: "heuristic",
-            instructions: "",
-            usePersonalInstructions: true,
-            tools: { web: (await loadPreferences(tx, auth.userId)).webDefault },
-            lastModel: null,
-          })
-          .returning();
-        if (!chat) throw new Error("ai chat insert returned no row");
-        await core.audit.record(tx, {
-          action: "ai_chat.created",
-          resourceType: "ai_chat",
-          resourceId: conv.id,
-          metadata: { conversationId: conv.id, draft: true },
-        });
+        const { conv, chat } = await createEmptyChat(core, req, tx, "upload");
         return chatSummary(conv, chat, { generating: false, gateway });
       });
     },
@@ -1332,6 +1348,12 @@ export function createAiChatService(deps: AiChatDeps) {
     patch: NonNullable<UpdateAiChatRequest["settings"]>,
     at: string,
   ): Promise<string[]> {
+    if (
+      patch.usePersonalInstructions &&
+      (await tx.execute(sql`select app.transfer_untrusted(${chat.conversationId}) as transferred`)).rows[0]
+        ?.transferred === true
+    )
+      throw badRequest("Personal instructions are unavailable in this shared conversation.");
     const before = chatSettings(chat);
     const next = {
       instructions: patch.instructions ?? before.instructions,
@@ -1393,7 +1415,8 @@ export function createAiChatService(deps: AiChatDeps) {
       };
     });
     // A persona's Agent Cards (06-13, P-11) with the viewer's fields.
-    return withCards(tx, list, viewerId);
+    const cards = await withCards(tx, await plainTransfers(tx, list), viewerId);
+    return withWorkCards(tx, cards, rows, viewerId, deps.readWorkCard);
   }
 }
 

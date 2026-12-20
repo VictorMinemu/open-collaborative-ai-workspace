@@ -1,7 +1,11 @@
-import type { PairingRequestView } from "@ocw/contracts";
+import { isDeepStrictEqual } from "node:util";
+import type { DeviceGrantReview, PairingRequestView } from "@ocw/contracts";
+import { QueryClient } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
-import { ApiRequestError } from "@/lib/api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiRequestError, api } from "@/lib/api";
+import { queryKeys } from "@/lib/queries";
+import { deviceListKey, requestPairingReview } from "@/lib/workzone-queries";
 import { ServerSteps } from "./devices-settings";
 import { PairCodeField, PairRequestDetails, pairErrorText, requestAge } from "./pair-approve-dialog";
 
@@ -86,11 +90,197 @@ describe("pairErrorText", () => {
     expect(pairErrorText(err(403, "forbidden"))).toBe("You can't pair devices in this organization.");
     expect(pairErrorText(err(429, "rate_limited"))).toBe("Too many attempts. Wait a minute and try again.");
   });
-  it("falls back to the API's own message, and to the network text", () => {
-    expect(pairErrorText(err(500, "internal"))).toBe("server message");
+  it("never echoes server or exception details and retains the network text", () => {
+    expect(pairErrorText(err(500, "internal"))).not.toContain("server message");
+    expect(pairErrorText(new Error("private details"))).not.toContain("private details");
     expect(pairErrorText(new ApiRequestError(0, "network_error", "x"))).toBe(
       "Can't reach the server. Check that the API is running.",
     );
+  });
+});
+
+const owner = "01a11635-d6e7-7c87-9f17-0000000000a1",
+  org = "01a11635-d6e7-7c87-9f17-0000000000a2";
+const target = "01a11635-d6e7-7c87-9f17-0000000000d1";
+const review = {
+  reviewId: "01a11635-d6e7-7c87-9f17-0000000000a3",
+  organizationId: org,
+  ownerUserId: owner,
+  clientId: "ocw-runtime",
+  fingerprint: "a".repeat(64),
+  machine: { name: "rack-01", platform: "linux" as const, runtimeVersion: "0.12.0" },
+};
+const replacement = {
+  ...review,
+  intent: "replace_lost_key" as const,
+  deviceId: target,
+  targetName: "Existing rack",
+  generation: 7,
+  nextGeneration: 8,
+  oldFingerprint: "b".repeat(64),
+};
+
+describe("signed owner review", () => {
+  it("distinguishes new, upgrade and replacement and presents the complete immutable machine, organization and both checksums", () => {
+    const render = (grant: DeviceGrantReview) =>
+      renderToStaticMarkup(
+        <PairRequestDetails
+          request={request({ review: grant })}
+          now={NOW}
+          name="Edited name"
+          onNameChange={() => undefined}
+          organization="Demo organization"
+        />,
+      );
+    const first = render({ ...review, intent: "new" });
+    for (const text of [
+      "Pair a new device",
+      "Demo organization",
+      org,
+      "rack-01",
+      "ocw-runtime",
+      review.fingerprint,
+    ])
+      expect(first.includes(text)).toBe(true);
+    expect(first).not.toContain("Existing rack");
+    const upgrade = render({
+      ...review,
+      intent: "upgrade",
+      deviceId: target,
+      targetName: "Existing rack",
+      generation: 0,
+      nextGeneration: 1,
+    });
+    expect(upgrade).toContain("Upgrade an existing device");
+    expect(upgrade).toContain("Existing rack");
+    const lost = render(replacement);
+    for (const text of [
+      "Replace a lost key",
+      "Existing rack",
+      target,
+      review.fingerprint,
+      replacement.oldFingerprint,
+      "7 → 8",
+      "immediately",
+    ])
+      expect(lost.includes(text)).toBe(true);
+  });
+
+  function prepare() {
+    const qc = new QueryClient();
+    const me = { user: { id: owner }, organization: { id: org }, sessionId: "session" };
+    const device = { id: target, ownerUserId: owner, name: "Existing rack", revokedAt: null };
+    const list = deviceListKey(org, owner, me.sessionId);
+    qc.setQueryData(queryKeys.me, me);
+    qc.setQueryData(list, { devices: [device] });
+    const controller = new AbortController();
+    const start = () => requestPairingReview(qc, "ABCDEFGH", controller.signal);
+    return { qc, me, list, device, start, controller };
+  }
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+  });
+
+  it.each(["approve", "deny"] as const)(
+    "sends one immutable review on %s even if events overlap and never stores a code in Query",
+    async (action) => {
+      const { qc, start } = prepare();
+      const response = request({ review: { ...replacement } });
+      const send = vi.spyOn(api, "post").mockResolvedValueOnce(response).mockResolvedValue({ ok: true });
+      const decision = await start();
+      const first = decision.decide(action, "Edited name");
+      await expect(decision.decide(action === "deny" ? "approve" : "deny", "other")).rejects.toThrow();
+      await first;
+      expect(send).toHaveBeenCalledTimes(2);
+      const [url, options] = send.mock.calls[1]!;
+      expect(url).toBe(`/api/v1/devices/pairings/${action}`);
+      expect(
+        isDeepStrictEqual(options?.body, {
+          userCode: "ABCDEFGH",
+          ...(action === "approve" ? { name: "Edited name" } : {}),
+          review: replacement,
+        }),
+      ).toBe(true);
+      expect(
+        qc
+          .getQueryCache()
+          .getAll()
+          .some((q) => JSON.stringify([q.queryKey, q.state]).includes("ABCD")),
+      ).toBe(false);
+      expect(qc.getMutationCache().getAll()).toHaveLength(0);
+      qc.clear();
+    },
+  );
+  it.each([
+    "actor",
+    "org",
+    "session",
+    "signed-out",
+    "cancel",
+    "expired",
+    "other-owner",
+    "renamed",
+    "revoked",
+  ])("drops a stale review before submit after %s", async (change) => {
+    const { qc, me, start, controller, list, device } = prepare();
+    const send = vi.spyOn(api, "post").mockResolvedValue(request({ review: replacement }));
+    const decision = await start();
+    if (change === "cancel") controller.abort();
+    if (change === "signed-out") qc.clear();
+    if (change === "expired") vi.setSystemTime(NOW + 9 * MIN);
+    if (change === "session") qc.setQueryData(queryKeys.me, { ...me, sessionId: "new" });
+    if (change === "actor") qc.setQueryData(queryKeys.me, { ...me, user: { id: "other" } });
+    if (change === "org") qc.setQueryData(queryKeys.me, { ...me, organization: { id: "other" } });
+    if (change === "other-owner") qc.setQueryData(list, { devices: [{ ...device, ownerUserId: "other" }] });
+    if (change === "renamed") qc.setQueryData(list, { devices: [{ ...device, name: "changed" }] });
+    if (change === "revoked") qc.setQueryData(list, { devices: [{ ...device, revokedAt: "now" }] });
+    await expect(decision.decide("approve", "Edited name")).rejects.toThrow();
+    expect(send).toHaveBeenCalledTimes(1);
+    qc.clear();
+  });
+  it.each(["organization", "owner", "code", "machine", "generation", "checksum", "expired", "during-lookup"])(
+    "does not present an inconsistent %s",
+    async (change) => {
+      const { qc, me, start } = prepare();
+      const response = request({
+        review: {
+          ...replacement,
+          ...(change === "organization" ? { organizationId: owner } : {}),
+          ...(change === "owner" ? { ownerUserId: org } : {}),
+          ...(change === "generation" ? { nextGeneration: 9 } : {}),
+          ...(change === "checksum" ? { fingerprint: replacement.oldFingerprint } : {}),
+        },
+        ...(change === "machine" ? { name: "other" } : {}),
+        ...(change === "code" ? { userCode: "ABCD-XXXX" } : {}),
+        ...(change === "expired" ? { expiresAt: new Date(NOW).toISOString() } : {}),
+      });
+      vi.spyOn(api, "post").mockResolvedValue(response);
+      const promise = start();
+      if (change === "during-lookup") qc.setQueryData(queryKeys.me, { ...me, sessionId: "changed" });
+      await expect(promise).rejects.toThrow();
+      qc.clear();
+    },
+  );
+});
+describe("private pairing transport", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("blocks redirects and referrers on every owner pairing route", async () => {
+    const send = vi.fn(async (_url: unknown, _opts?: RequestInit) => Response.json({ ok: true }));
+    vi.stubGlobal("fetch", send);
+    for (const path of ["enrollments", "pairings", "pairings/lookup", "pairings/approve", "pairings/deny"]) {
+      await api.post(`/api/v1/devices/${path}`, { body: {} });
+      expect(send.mock.calls.at(-1)?.[1]).toMatchObject({
+        referrerPolicy: "no-referrer",
+        cache: "no-store",
+        redirect: "error",
+      });
+    }
   });
 });
 

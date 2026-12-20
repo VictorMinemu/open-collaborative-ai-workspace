@@ -4,9 +4,15 @@ import type { Core } from "../../core";
 import type { EmbeddingsClient } from "../../lib/embeddings";
 import type { JobData } from "../../lib/jobs";
 import { chunkText } from "./chunks";
-import { documentSource } from "./documents";
+import { documentConversation, documentSource } from "./documents";
 import { liveMessage, messageVersion } from "./sources";
-import { searchWorker, withSearchSource } from "./worker-source";
+import {
+  INDEX_WORKERS,
+  lockSearchConversation,
+  searchJobKey,
+  searchWorker,
+  withSearchSource,
+} from "./worker-source";
 
 type EmbedJob = JobData<"search.embed">;
 type Source = { text: string; conversationId: string | null; ownerId: string | null; scopeId: string | null };
@@ -14,7 +20,7 @@ type Source = { text: string; conversationId: string | null; ownerId: string | n
 export async function enqueueSearchEmbed(tx: Tx, core: Core, data: EmbedJob, run?: string) {
   if (!core.env.OCW_EMBEDDINGS_URL) return null;
   return core.jobs.sendInTx(tx, "search.embed", data, {
-    singletonKey: `${run ?? "search"}:embed:${data.kind}:${data.id}:${data.sourceVersion}`,
+    singletonKey: searchJobKey(data, run),
     singletonSeconds: 30,
   });
 }
@@ -40,12 +46,7 @@ async function sourceFor(tx: Tx, job: EmbedJob, lock: boolean): Promise<Source |
     if (!d) return undefined;
     const parent = await documentSource(tx, { ...job, ...d }, lock);
     if (!parent) return undefined;
-    const conversation =
-      parent.kind === "attachment"
-        ? parent.row.conversationId
-        : parent.kind === "card"
-          ? parent.conversationId
-          : null;
+    const conversation = documentConversation(parent);
     const owner = parent.kind === "saved_file" ? parent.ownerId : null;
     const { rows } = await tx.execute(sql`
       select case when starts_with(body,title) then body else concat_ws(chr(10),title,nullif(body,'')) end as text,
@@ -91,6 +92,7 @@ export async function handleSearchEmbed(core: Core, embeddings: EmbeddingsClient
   }
   if ((await embeddings.modelInfo()) !== model) throw new Error("Search model changed");
   await withSearchSource(core, job, async (tx) => {
+    if (!(await lockSearchConversation(tx, job.organizationId, source.conversationId))) return;
     const fresh = await sourceFor(tx, job, true);
     if (!fresh || !unchanged(fresh)) return;
     await tx.execute(sql`delete from app.search_chunks where source_kind=${job.kind}
@@ -111,7 +113,7 @@ export function registerSearchEmbedJobs(core: Core, embeddings: EmbeddingsClient
   core.jobs.work(
     "search.embed",
     searchWorker<EmbedJob>((data) => handleSearchEmbed(core, embeddings, data)),
-    { localConcurrency: 2 },
+    INDEX_WORKERS,
   );
   if (!embeddings) return;
   // Both observers run inside the original chat write, so rollback also removes the job. No chat → search cycle.

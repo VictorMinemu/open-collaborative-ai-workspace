@@ -1,3 +1,8 @@
+import { lstatSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { OCW_MCP_SERVER } from "@ocw/contracts";
+import { type FolderAdapterGrant, workerFileAllowed } from "../local-folders/adapter-guard.js";
+import { workspaceToolLabel } from "../ocw-mcp/tools.js";
 // Tool-input helpers for the Claude Code adapter: secret-path deny rules, path extraction and
 // human summaries for tool.started / approval.requested.
 
@@ -132,6 +137,7 @@ function clip(s: string, max: number): string {
 
 /** One-line human summary of a tool call. Paths are made repo-relative later by sanitizeEvent. */
 export function summarizeToolInput(toolName: string, input: Record<string, unknown>): string {
+  if (workspaceToolLabel(toolName)) return "Workspace";
   const filePath = str(input.file_path) ?? str(input.notebook_path);
   switch (toolName) {
     case "Bash": {
@@ -173,4 +179,54 @@ export function summarizeToolInput(toolName: string, input: Record<string, unkno
       return `${toolName} ${clip(json, 300)}`;
     }
   }
+}
+
+export const FOLDER_CLAUDE_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Skill"];
+/** Do not rely on the CLI's automatic permission mode for the folder scope. */
+export function folderToolDenyReason(
+  grant: FolderAdapterGrant,
+  tool: string,
+  input: Record<string, unknown>,
+) {
+  const refuse = "This operation is unavailable for a private folder.";
+  try {
+    grant.check();
+  } catch {
+    return refuse;
+  }
+  if (!FOLDER_CLAUDE_TOOLS.includes(tool)) return refuse;
+  const paths = extractPaths(tool, input);
+  if (["Edit", "Write", "Read"].includes(tool) && paths.length === 0) return refuse;
+  if (
+    paths.some(
+      (path) =>
+        !workerFileAllowed(grant.cwd, path) &&
+        !(["Glob", "Grep"].includes(tool) && (path === "." || path === grant.cwd)),
+    )
+  )
+    return refuse;
+  return null;
+}
+
+/** Check the local project's declarations before every registration. A malformed
+ * server file is not proof that the reserved alias is free. Never run a command here. */
+export function projectReservesWorkspace(cwd: string): boolean {
+  for (const rel of [".mcp.json", ".claude/settings.json", ".claude/settings.local.json"]) {
+    try {
+      const path = join(cwd, rel);
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (!stat) continue;
+      if (!stat.isFile() || stat.size > 256 * 1024) return true;
+      const data: unknown = JSON.parse(readFileSync(path, "utf8"));
+      if (!data || typeof data !== "object" || Array.isArray(data)) return true;
+      if (!("mcpServers" in data)) continue;
+      const servers = data.mcpServers;
+      if (!servers || typeof servers !== "object" || Array.isArray(servers)) return true;
+      if (Object.keys(servers).some((key) => key.normalize("NFKC").trim().toLowerCase() === OCW_MCP_SERVER))
+        return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
 }

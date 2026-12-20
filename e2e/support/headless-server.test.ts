@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import {
   lstatSync,
   mkdirSync,
@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { FAKE_NPM, parsePairingPrompt, WORKSPACE_SDK } from "./headless-server";
+import { FAKE_NPM, observeSetup, parsePairingPrompt, setupProgress, WORKSPACE_SDK } from "./headless-server";
 
 /**
  * 07.12-09 (PD-19): the parts of the headless-server e2e helper that run without a stack: reading the pairing link out
@@ -20,12 +20,15 @@ import { FAKE_NPM, parsePairingPrompt, WORKSPACE_SDK } from "./headless-server";
  */
 
 const SDK = "@anthropic-ai/claude-agent-sdk";
+const CHECKSUM = "a".repeat(64);
 const SETUP_OUTPUT = [
-  "To pair this computer, open:",
-  "  http://127.0.0.1:3290/settings/devices?pair=K7QD-3MXP",
-  "or open http://127.0.0.1:3290/settings/devices and enter the code:",
-  "  K7QD-3MXP",
-  "Waiting for approval (expires in 10 minutes). Press Ctrl-C to cancel.",
+  "Open http://127.0.0.1:3290/settings/devices in your browser.",
+  "Direct link http://127.0.0.1:3290/settings/devices?pair=K7QD-3MXP",
+  "User code K7QD-3MXP",
+  "Machine Synthetic (linux)",
+  `Key checksum ${CHECKSUM}`,
+  "Approve only if the code, machine, key checksum and organization match.",
+  "Waiting for approval. The code expires in 10 minutes.",
   "",
 ].join("\n");
 
@@ -34,6 +37,7 @@ describe("parsePairingPrompt (07.12-09)", () => {
     expect(parsePairingPrompt(SETUP_OUTPUT)).toEqual({
       url: "http://127.0.0.1:3290/settings/devices?pair=K7QD-3MXP",
       code: "K7QD-3MXP",
+      checksum: CHECKSUM,
     });
   });
 
@@ -50,6 +54,35 @@ describe("parsePairingPrompt (07.12-09)", () => {
     }
     expect(found?.code).toBe("K7QD-3MXP");
     expect(parsePairingPrompt(SETUP_OUTPUT.slice(0, end))).toBeNull();
+  });
+
+  it("requires a complete matching review with no extra query or credentials", () => {
+    for (const bad of [
+      SETUP_OUTPUT.replace("User code K7QD", "User code K7QX"),
+      SETUP_OUTPUT.replace("http://127.0.0.1", "http://bad.invalid").replace(
+        "Direct link http://",
+        "Direct link http://user@",
+      ),
+      SETUP_OUTPUT.replace("?pair=", "?other=1&pair="),
+      SETUP_OUTPUT.replace(CHECKSUM, CHECKSUM.slice(1)),
+      SETUP_OUTPUT.replace("Direct link http://127.0.0.1", "Direct link http://bad.invalid"),
+    ])
+      expect(parsePairingPrompt(bad) === null).toBe(true);
+  });
+  it("keeps only fixed diagnostic steps on success and rejection", () => {
+    for (const success of [true, false]) {
+      const state = setupProgress();
+      for (const ch of SETUP_OUTPUT) state.receive(ch);
+      expect(state.prompt()?.checksum === CHECKSUM).toBe(true);
+      state.receive(
+        success
+          ? 'Paired with a protected device key.\nRegistered "Synthetic" (~/private).\nNo service installed.\nSettings › Devices: http://private\nShare it with members and teams there.\n'
+          : "Error: denied by private user\n",
+      );
+      state.finish(success ? 0 : 1);
+      expect(state.prompt()).toBeNull();
+      expect(state.output()).toBe(success ? "paired registered manual settings share complete" : "failed");
+    }
   });
 
   it("is null for output without a pairing link (already paired, or an error)", () => {
@@ -139,3 +172,24 @@ describe("fake-npm.mjs (07.12-09, PD-19)", () => {
     }
   });
 });
+
+it.each([0, 1])(
+  "collects the real child exit %i without reflecting the enrollment transcript",
+  async (code) => {
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        'process.stdin.on("data", chunk => { process.stderr.write(chunk); if(!process.exitCode) process.stdout.write(chunk); }); process.exitCode=Number(process.argv[1])',
+        String(code),
+      ],
+      { env: {}, stdio: "pipe" },
+    );
+    const observed = observeSetup(child);
+    child.stdin.end(`${SETUP_OUTPUT}Paired with a protected device key.\n`);
+    if (code === 0) expect((await observed.pairing).checksum === CHECKSUM).toBe(true);
+    else await expect(observed.pairing).rejects.toThrow(/^Device setup ended before review\.$/);
+    expect(await observed.setupDone).toBe(code);
+    expect(observed.setupOutput()).toBe(code === 0 ? "paired complete" : "failed");
+  },
+);

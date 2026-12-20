@@ -1049,23 +1049,44 @@ describe("ClaudeCodeRuntime — approvals via canUseTool", () => {
     expect(runtime.resolveApproval("s1", req.approvalId, "once")).toBe(false);
   });
 
-  it("caches a 'session' decision for that tool", async () => {
+  it("Claude requests fresh authorization after revoke and lost retirement", async () => {
     const { start, runtime, events } = setup();
+    const ask = async (q: FakeQuery) => {
+      const before = events.length;
+      const call = q.params.options.canUseTool?.("Bash", { command: "pnpm test" }, {
+        signal: signal(),
+      } as never);
+      await tick();
+      const request = events.slice(before).find((e) => e.type === "approval.requested");
+      expect(request).toMatchObject({ tool: "Bash" });
+      return { id: request!.approvalId, call };
+    };
     const q = await start();
-    const first = q.params.options.canUseTool?.("Bash", { command: "pnpm test" }, {
-      signal: signal(),
-    } as never);
-    await tick();
-    const req = events.find((e) => e.type === "approval.requested") as { approvalId: string };
-    runtime.resolveApproval("s1", req.approvalId, "session");
-    await expect(first).resolves.toMatchObject({ behavior: "allow" });
-    const before = events.length;
-    await expect(
-      q.params.options.canUseTool?.("Bash", { command: "pnpm lint" }, { signal: signal() } as never),
-    ).resolves.toMatchObject({
-      behavior: "allow",
+    const first = await ask(q);
+    expect(runtime.resolveApproval("s1", first.id, "session")).toBe(true);
+    await expect(first.call).resolves.toMatchObject({ behavior: "allow" });
+    expect(events).toContainEqual({ type: "approval.resolved", approvalId: first.id, decision: "once" });
+    const repeat = await ask(q);
+    expect(repeat.id).not.toBe(first.id);
+    expect(runtime.resolveApproval("s2", repeat.id, "once")).toBe(false);
+    expect(runtime.resolveApproval("s1", repeat.id, "once")).toBe(true);
+    await expect(repeat.call).resolves.toMatchObject({ behavior: "allow" });
+
+    // A lost stop cannot make this provider decide without a fresh server answer.
+    const withdrawn = await ask(q);
+    expect(runtime.resolveApproval("s1", withdrawn.id, "deny", "Withdrawn")).toBe(true);
+    await expect(withdrawn.call).resolves.toMatchObject({
+      behavior: "deny",
+      message: expect.stringContaining("Withdrawn"),
     });
-    expect(events.slice(before).some((e) => e.type === "approval.requested")).toBe(false);
+    const abandoned = await ask(q);
+    await runtime.stop("s1");
+    await expect(abandoned.call).resolves.toMatchObject({ behavior: "deny" });
+    const next = await ask(await start());
+    expect(runtime.resolveApproval("s1", abandoned.id, "once")).toBe(false);
+    expect(runtime.resolveApproval("s1", next.id, "once")).toBe(true);
+    await expect(next.call).resolves.toMatchObject({ behavior: "allow" });
+    await runtime.stop("s1");
   });
 
   it("denies with the reviewer comment", async () => {
@@ -1702,6 +1723,189 @@ const init = (permissionMode: string, session_id = "rt-1") => ({
   permissionMode,
   session_id,
   model: "claude-opus-5-5",
+});
+
+const modeLadder = ["plan", "default", "acceptEdits", "auto", "fullAccess"] as const;
+const modeCaps = modeLadder.flatMap((configured, index) =>
+  modeLadder.slice(0, index + 1).map((cap) => ({ configured, cap })),
+);
+const nativeMode = (mode: PermissionMode) => (mode === "fullAccess" ? "bypassPermissions" : mode);
+
+function checkLaunch(q: FakeQuery, mode: PermissionMode) {
+  const { options } = q.params;
+  expect(options.permissionMode).toBe(nativeMode(mode));
+  expect(options.allowDangerouslySkipPermissions).toBe(mode === "fullAccess");
+  expect(perms(q).disableBypassPermissionsMode).toBe(mode === "fullAccess" ? undefined : "disable");
+  expect(perms(q).deny).toEqual(secretDenyRules());
+  expect(options.hooks?.PreToolUse?.[0]?.hooks).toHaveLength(1);
+  expect(typeof options.canUseTool).toBe("function");
+}
+function tryRead(q: FakeQuery) {
+  const hook = q.params.options.hooks?.PreToolUse?.[0]?.hooks[0] as HookCallback;
+  return hook(
+    {
+      hook_event_name: "PreToolUse",
+      tool_name: "Read",
+      tool_input: { file_path: "src/main.ts" },
+      tool_use_id: "fixture",
+      session_id: "s1",
+      transcript_path: "",
+      cwd: q.params.options.cwd,
+    } as never,
+    "fixture",
+    { signal: signal() },
+  );
+}
+
+describe.each(["2.1.287", "2.1.332"])("offline Claude Code %s, SDK 0.3.282", (version) => {
+  const fixture = (allowFullAccess = () => true) =>
+    setup({
+      allowFullAccess,
+      detect: async () => ({ id: "claude-code", installed: true, version, loggedIn: true }),
+    });
+
+  it.each(modeCaps)(
+    "resumes $configured with a $cap ceiling, including idle wake",
+    async ({ configured, cap }) => {
+      const { runtime, start, queries, events } = fixture();
+      try {
+        const initial = await start(configured, { resumeRuntimeSessionId: "rt-1" });
+        expect((await runtime.detect()).version).toBe(version);
+        checkLaunch(initial, configured);
+        expect(initial.params.options.resume).toBe("rt-1");
+        initial.emit(init(nativeMode(configured)));
+        await tick();
+        expect(settingsEvents(events).at(-1)?.permissionMode).toBe(configured);
+        expect(await runtime.retireIdle()).toBe(1);
+        await runtime.prompt("s1", { promptId: "capped", text: "first", permissionMode: cap });
+        await tick();
+        const active = queries.at(-1)!;
+        checkLaunch(active, cap);
+        expect(active.params.options.resume).toBe("rt-1");
+        expect(active.prompts).toHaveLength(1);
+        active.emit(init(nativeMode(cap)));
+        active.emit(result());
+        await settle(2);
+        expect(settingsEvents(events).at(-1)?.permissionMode).toBe(cap);
+        await runtime.configure("s1", { permissionMode: cap });
+        await runtime.prompt("s1", { promptId: "after", text: "next" });
+        await tick();
+        expect(queries.at(-1)!.params.options.allowDangerouslySkipPermissions).toBe(cap === "fullAccess");
+        expect(queries.at(-1)!.prompts.at(-1)?.message.content).toBe("next");
+        expect(JSON.stringify(events).includes("bypassPermissions")).toBe(false);
+      } finally {
+        await runtime.stopAll();
+      }
+    },
+  );
+
+  it.each(["bypassPermissions", "dontAsk", "auto", "acceptEdits", "fullAccess"])(
+    "stops a read-only query on unauthorized %s readback and denies its hooks",
+    async (permissionMode) => {
+      const { start, runtime, events } = fixture();
+      try {
+        const q = await start("plan");
+        await runtime.prompt("s1", { promptId: "read", text: "inspect", permissionMode: "plan" });
+        q.emit({ type: "system", subtype: "status", permissionMode });
+        await settle(2);
+        expect(q.closed).toBe(true);
+        expect(q.params.options.abortController?.signal.aborted).toBe(true);
+        expect(events.some((e) => e.type === "session.error")).toBe(true);
+        expect(events.some((e) => e.type === "session.settings" && e.permissionMode === permissionMode)).toBe(
+          false,
+        );
+        await expect(tryRead(q)).resolves.toMatchObject({
+          hookSpecificOutput: { permissionDecision: "deny" },
+        });
+      } finally {
+        await runtime.stopAll();
+      }
+    },
+  );
+  it("rejects native mode inputs on queued prompts and steers before dispatch", async () => {
+    const { start, runtime } = fixture();
+    try {
+      const q = await start();
+      await runtime.prompt("s1", { promptId: "first", text: "one" });
+      for (const method of ["prompt", "steer"] as const) {
+        await expect(
+          runtime[method]("s1", {
+            promptId: randomUUID(),
+            text: "two",
+            permissionMode: "bypassPermissions" as PermissionMode,
+          }),
+        ).rejects.toMatchObject({ code: "permission_mode_rejected" });
+      }
+      expect(q.prompts).toHaveLength(1);
+    } finally {
+      await runtime.stopAll();
+    }
+  });
+  it("keeps the lower mode for a queued prompt when an unrelated held setting fails", async () => {
+    const { start, runtime, queries } = fixture();
+    try {
+      const q = await start("fullAccess");
+      await runtime.prompt("s1", { promptId: "one", text: "first" });
+      q.failNext.set("applyFlagSettings", "synthetic setting refusal");
+      await runtime.configure("s1", { permissionMode: "plan", effort: "high" });
+      await runtime.prompt("s1", { promptId: "two", text: "second" });
+      q.emit(result());
+      await settle();
+      expect(q.prompts.map((m) => m.message.content)).toEqual(["first"]);
+      checkLaunch(queries.at(-1)!, "plan");
+      expect(queries.at(-1)!.prompts.at(-1)?.message.content).toBe("second");
+    } finally {
+      await runtime.stopAll();
+    }
+  });
+  it("rechecks opt-in after awaiting the old query close", async () => {
+    let enabled = true;
+    const { start, runtime, queries } = fixture(() => enabled);
+    try {
+      const q = await start("default");
+      const close = q.close.bind(q);
+      q.close = () => {
+        enabled = false;
+        close();
+      };
+      await expect(runtime.configure("s1", { permissionMode: "fullAccess" })).rejects.toMatchObject({
+        code: "settings_rejected",
+      });
+      expect(queries.some((v) => v.params.options.allowDangerouslySkipPermissions)).toBe(false);
+    } finally {
+      await runtime.stopAll();
+    }
+  });
+  it("blocks a running process's tools and steering on opt-out and rejects retired callbacks after a downgrade", async () => {
+    let enabled = true;
+    const { start, runtime, queries } = fixture(() => enabled);
+    try {
+      const initial = await start("fullAccess", { account: proxyAccount("fixture", PROXY_TOKEN_1) });
+      await runtime.prompt("s1", { promptId: "one", text: "start" });
+      enabled = false;
+      await expect(tryRead(initial)).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: "deny" },
+      });
+      await expect(runtime.steer("s1", { promptId: randomUUID(), text: "next" })).rejects.toMatchObject({
+        code: "permission_mode_rejected",
+      });
+      initial.emit(result());
+      await settle(2);
+      await runtime.configure("s1", { permissionMode: "plan" });
+      const current = queries.at(-1)!;
+      checkLaunch(current, "plan");
+      const flags = current.params.options.settings as { env: Record<string, string> };
+      expect(flags.env.ANTHROPIC_BASE_URL).toBe(PROXY_BASE);
+      expect(JSON.stringify(current.params.options.settings).includes(PROXY_TOKEN_1)).toBe(false);
+      await expect(tryRead(current)).resolves.toEqual({});
+      enabled = true;
+      await expect(tryRead(initial)).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: "deny" },
+      });
+    } finally {
+      await runtime.stopAll();
+    }
+  });
 });
 
 describe("ClaudeCodeRuntime — Full access through ADR-0012 only (D-01, D-03, D-04, P-11)", () => {
@@ -2621,6 +2825,8 @@ describe("ClaudeCodeRuntime — steer (07.13.1.1.4, D-05)", () => {
     expect(events.some((e) => e.type === "prompt.steered")).toBe(false);
     // The adapter's own queue continues behind it.
     expect(q.prompts.map((p) => p.message.content)).toEqual(["hello", "answer in Spanish", "next"]);
+    expect(q.prompts.filter((p) => p.uuid === STEER)).toMatchObject([{ priority: "next" }]);
+    expect(events.filter((e) => e.type === "prompt.started" && e.promptId === STEER)).toHaveLength(1);
   });
 
   it("withdrawn: not echoed and the CLI cancels it from its queue → re-sent once as a normal next turn", async () => {

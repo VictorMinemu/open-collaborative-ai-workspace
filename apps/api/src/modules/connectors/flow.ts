@@ -53,6 +53,12 @@ export const FlowRecord = z
     userId: z.string(),
     serverId: z.string(),
     principal: FlowPrincipal.default("member"),
+    account: z
+      .discriminatedUnion("mode", [
+        z.strictObject({ mode: z.literal("new"), label: z.string().trim().min(1).max(60) }),
+        z.strictObject({ mode: z.literal("reconnect"), connectionId: z.uuid() }),
+      ])
+      .optional(),
     agentId: z.string().optional(),
     verifier: z.string(),
     redirectUri: z.string(),
@@ -200,7 +206,11 @@ export async function startOAuthFlow(
   core: Core,
   req: FastifyRequest,
   p:
-    | { server: ServerRow; principal: Exclude<FlowPrincipal, "bot"> }
+    | {
+        server: ServerRow;
+        principal: Exclude<FlowPrincipal, "bot">;
+        account?: import("./credentials").MemberConnectionTarget;
+      }
     | { server: ServerRow; principal: "bot"; agentId: string },
 ): Promise<{ authorizeUrl: string }> {
   const { server, principal } = p;
@@ -323,6 +333,7 @@ export async function startOAuthFlow(
     serverId: server.id,
     principal,
     ...(p.principal === "bot" ? { agentId: p.agentId } : {}),
+    ...(p.principal === "member" && p.account ? { account: p.account } : {}),
     verifier: started.codeVerifier,
     redirectUri: oauthUrls.redirectUri,
     scope: scope ?? null,

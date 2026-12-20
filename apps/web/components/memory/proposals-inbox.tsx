@@ -13,7 +13,6 @@ import {
   countLabel,
   type ProposalBox,
   proposalAge,
-  useApprovalLiveUpdates,
   usePendingApprovalCount,
   useProposalBox,
 } from "@/lib/approval-queries";
@@ -256,7 +255,6 @@ export function ProposalsShell() {
   const search = useSearchParams();
   const box = parseBox(search.get("box"));
   const id = params.id ? decodeURIComponent(params.id) : null;
-  useApprovalLiveUpdates();
   const first = useProposalBox(box).items[0]?.id ?? null;
   // Desktop `/memory/proposals` shows the first proposal of the tab beside the list (the URL stays the inbox's).
   const shownId = id ?? (stacked ? null : first);

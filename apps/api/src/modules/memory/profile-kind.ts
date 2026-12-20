@@ -6,7 +6,7 @@ import {
   parseProfileMarkdown,
 } from "@ocw/contracts";
 import { agents, orgMembers, type Tx } from "@ocw/db";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
 import { conflict, HttpError } from "../../lib/errors";
@@ -14,7 +14,7 @@ import { completeOnboarding } from "../agent";
 import type { ApplyResult, ApprovalKind, ApprovalRow } from "../approval";
 import { type MemoryActor, proposalExists } from "./access";
 import { headlineTags, loadProposal, MEMORY_PROPOSAL_RESOURCE, type ProposalRow } from "./approval-kind";
-import type { WriteFileOp } from "./files";
+import { lockMemoryScope, type WriteFileOp } from "./files";
 import { checkProfileText } from "./profile";
 
 /**
@@ -120,6 +120,7 @@ export async function writeProfileAsOwner(
     baseVersion: number | null;
     content: string;
     edited: boolean;
+    review?: boolean;
   },
 ): Promise<MemoryFile> {
   const ownerUserId = a.owner.userId;
@@ -140,8 +141,38 @@ export async function writeProfileAsOwner(
     resourceId: file.id,
     metadata: { agentId, scopeId: file.scopeId, version: file.version, edited: a.edited },
   });
-  if (agentId) await completeOnboarding(tx, deps.core, { agentId, ownerUserId });
+  if (agentId && !a.review) await completeOnboarding(tx, deps.core, { agentId, ownerUserId });
   return file;
+}
+
+export async function styleReviewAllowed(tx: Tx, core: Core, row: ApprovalRow, p: ProposalRow, lock = false) {
+  if (!p.growthSuggestionId) return true;
+  if (
+    !p.requestedForUserId ||
+    row.requestedForUserId !== p.requestedForUserId ||
+    !p.requestedByAgentId ||
+    !p.conversationId ||
+    p.tainted ||
+    !["pending", "approved"].includes(row.status)
+  )
+    return false;
+  const binding = await core.growthGuard?.binding(
+    tx,
+    {
+      suggestionId: p.growthSuggestionId,
+      ownerUserId: p.requestedForUserId,
+      action: "style",
+      approvalRequestId: row.id,
+    },
+    lock,
+  );
+  if (!binding || binding.agentId !== p.requestedByAgentId) return false;
+  if (lock) await lockMemoryScope(tx, p.scopeId);
+  const files = await tx.execute<{ id: string; version: number; outside: boolean }>(sql`
+ select f.id,f.version, f.outside_content or exists(select from app.memory_file_revisions r where r.file_id=f.id and r.outside_content) as outside
+ from app.memory_files f where f.scope_id=${p.scopeId} and lower(f.path)=lower(${PROFILE_FILE_NAME}) and f.deleted_at is null`);
+  const live = files.rows[0];
+  return !live?.outside && (live?.id ?? null) === p.fileId && (live?.version ?? null) === p.baseVersion;
 }
 
 export function createMemoryProfileKind(deps: MemoryProfileKindDeps): ApprovalKind {
@@ -154,6 +185,16 @@ export function createMemoryProfileKind(deps: MemoryProfileKindDeps): ApprovalKi
     async hashInput(tx, row) {
       const p = await loadProposal(tx, row);
       if (!p) throw conflict(GONE_COPY, "scope_gone");
+      const review =
+        p.growthSuggestionId && p.requestedForUserId
+          ? await deps.core.growthGuard?.binding(
+              tx,
+              { ownerUserId: p.requestedForUserId, suggestionId: p.growthSuggestionId, action: "style" },
+              false,
+            )
+          : null;
+      if (p.growthSuggestionId && (!review || review.agentId !== p.requestedByAgentId))
+        throw conflict(GONE_COPY, "scope_gone");
       // The suggested name (`reason`) is bound into the hash with the text: a decision covers both.
       return [
         "memory.profile",
@@ -164,6 +205,16 @@ export function createMemoryProfileKind(deps: MemoryProfileKindDeps): ApprovalKi
         p.baseVersion ?? null,
         sha256Hex(p.content),
         p.reason ?? null,
+        ...(review
+          ? [
+              "memory-growth-v1",
+              p.growthSuggestionId,
+              review.runId,
+              review.digest,
+              p.conversationId,
+              p.fileId,
+            ]
+          : []),
       ];
     },
 
@@ -172,7 +223,7 @@ export function createMemoryProfileKind(deps: MemoryProfileKindDeps): ApprovalKi
       if (row.requestedForUserId !== deciderUserId) return false;
       const p = await loadProposal(tx, row);
       if (!p || p.requestedForUserId !== deciderUserId) return false;
-      return (await ownAgent(tx, p)) !== null;
+      return (await ownAgent(tx, p)) !== null && (await styleReviewAllowed(tx, deps.core, row, p));
     },
 
     async audience(_tx, row) {
@@ -180,6 +231,7 @@ export function createMemoryProfileKind(deps: MemoryProfileKindDeps): ApprovalKi
     },
 
     async gone(tx, row) {
+      if (await deps.core.growthGuard?.closed(tx, row.id)) return "memory_review_closed";
       if ((await requesterBlock(tx, row)) === "bot_deleted") return "bot_deleted";
       return (await proposalExists(tx, row)) ? null : "scope_gone";
     },
@@ -190,7 +242,8 @@ export function createMemoryProfileKind(deps: MemoryProfileKindDeps): ApprovalKi
 
     async view(tx, row) {
       const p = await loadProposal(tx, row);
-      if (!p) return { type: "fields", title: GONE_COPY, fields: [{ label: "Result", value: "scope_gone" }] };
+      if (!p || !(await styleReviewAllowed(tx, deps.core, row, p)))
+        return { type: "fields", title: GONE_COPY, fields: [{ label: "Result", value: "scope_gone" }] };
       const agent = await agentNameOf(tx, p.requestedByAgentId);
       // Never the section text: the person reads it on the card itself (their own per-viewer view).
       return {
@@ -209,7 +262,8 @@ export function createMemoryProfileKind(deps: MemoryProfileKindDeps): ApprovalKi
       const agent = await agentNameOf(tx, p?.requestedByAgentId ?? row.requestedByAgentId);
       const person = await personNameOf(tx, p?.requestedForUserId ?? row.requestedForUserId);
       const requester = `${agent} for ${person}`.slice(0, 200);
-      if (!p) return { title: GONE_COPY, context: null, requester, tags: [] };
+      if (!p || !(await styleReviewAllowed(tx, deps.core, row, p)))
+        return { title: GONE_COPY, context: null, requester: "Member", tags: [] };
       const n = sectionCount(p.content);
       const context = `${n} ${n === 1 ? "section" : "sections"}${p.reason ? ` · suggests the name «${p.reason}»` : ""}`;
       return {
@@ -228,7 +282,7 @@ export function createMemoryProfileKind(deps: MemoryProfileKindDeps): ApprovalKi
       return {
         card: {
           kind: "generic",
-          title: "This is what I understood",
+          title: p.growthSuggestionId ? "How to talk to you" : "This is what I understood",
           summary: `Your profile for ${agent}`,
           status: "pending",
           fields: [],
@@ -255,9 +309,20 @@ export function createMemoryProfileKind(deps: MemoryProfileKindDeps): ApprovalKi
       return owner && !topics.includes(owner) ? [...topics, owner] : topics;
     },
 
+    async settled(tx, row) {
+      const p = await loadProposal(tx, row);
+      if (p?.growthSuggestionId)
+        await deps.core.growthGuard?.settle(
+          tx,
+          p.growthSuggestionId,
+          row.id,
+          row.status === "denied" ? "declined" : "stale",
+        );
+    },
     async apply(tx, row): Promise<ApplyResult> {
       const p = await loadProposal(tx, row);
-      if (!p?.requestedForUserId) return { ok: false, code: "scope_gone" };
+      if (!p?.requestedForUserId || !(await styleReviewAllowed(tx, deps.core, row, p, true)))
+        return { ok: false, code: "scope_gone" };
       const blocked = await requesterBlock(tx, row);
       if (blocked) return { ok: false, code: blocked };
       // D-07: the same re-checks as the save route, before anything is written (a blocked card approved here fails).
@@ -272,7 +337,10 @@ export function createMemoryProfileKind(deps: MemoryProfileKindDeps): ApprovalKi
           baseVersion: p.baseVersion,
           content: p.content,
           edited: false,
+          review: !!p.growthSuggestionId,
         });
+        if (p.growthSuggestionId)
+          await deps.core.growthGuard?.settle(tx, p.growthSuggestionId, row.id, "applied");
         return { ok: true };
       } catch (err) {
         if (err instanceof HttpError) {

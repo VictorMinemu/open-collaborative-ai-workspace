@@ -6,7 +6,7 @@ import {
 } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { startTestStack, type TestClient, type TestStack } from "../../testing";
+import { finishFixtureTurns, startTestStack, type TestClient, type TestStack } from "../../testing";
 import { setupAdmin } from "../../testing-dictation";
 import { type FakeWeb, startFakeWeb, webTestOrigins } from "../web-research/testing";
 
@@ -40,6 +40,7 @@ afterAll(async () => {
 });
 
 async function turn() {
+  await finishFixtureTurns(stack, db, dmId, agentId);
   const message = await admin.request("POST", `/api/v1/conversations/${dmId}/messages`, {
     body: "Find a source for this question",
   });

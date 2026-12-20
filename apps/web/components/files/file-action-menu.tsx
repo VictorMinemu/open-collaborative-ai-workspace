@@ -13,6 +13,7 @@ import {
   Pencil,
   Save,
   Send,
+  Share2,
   Trash2,
 } from "lucide-react";
 import {
@@ -48,6 +49,7 @@ import { MoveFileDialog } from "./move-file-dialog";
 import { RenameFileDialog } from "./rename-file-dialog";
 import { SaveToMemoryDialog } from "./save-to-memory-dialog";
 import { SendToChatDialog } from "./send-to-chat-dialog";
+import { ShareSelectionDialog } from "./share-selection-dialog";
 
 /**
  * The one file menu (07.25 D-21, D-23; UI-SPEC § 11.1-11.3, Menu interaction): every host (Files, the chat card and
@@ -71,6 +73,7 @@ export const FILE_ACTION_GROUPS: Readonly<Record<FileActionId, FileActionGroup>>
   save: "share",
   memory: "share",
   send: "share",
+  share: "share",
   "copy-path": "share",
   review: "change",
   rename: "change",
@@ -91,6 +94,7 @@ const ITEMS: Readonly<Record<FileActionId, { label: string; icon: ComponentType 
   save: { label: "Save to Files", icon: Save },
   memory: { label: "Save to memory…", icon: NotebookPen },
   send: { label: "Send to a chat…", icon: Send },
+  share: { label: "Share", icon: Share2 },
   "copy-path": { label: "Copy path", icon: Copy },
   review: { label: "Mark as reviewed", icon: BadgeCheck },
   rename: { label: "Rename…", icon: Pencil },
@@ -193,7 +197,8 @@ function FileActionItems({
             disabled={!action.enabled}
             description={action.reason}
             onSelect={() => {
-              if (custom) custom();
+              if (!action.enabled) return;
+              if (custom && action.id !== "share") custom();
               else runner.run(action.id, { returnFocus: opener.current });
             }}
           >
@@ -254,6 +259,14 @@ export function FileActionDialogs({
   };
   const { root, ref } = item.locator;
   switch (runner.dialog?.kind) {
+    case "share":
+      return (
+        <ShareSelectionDialog
+          target={runner.dialog.target}
+          onClose={runner.closeDialog}
+          returnFocus={focus}
+        />
+      );
     case "rename":
       return (
         <RenameFileDialog
@@ -358,9 +371,9 @@ export function FileActionMenu({
   testIds,
   align = "end",
 }: FileActionMenuProps) {
-  const runner = useFileActionRunner(item, ctx);
   const [localOpen, setLocalOpen] = useState(false);
   const isOpen = open ?? localOpen;
+  const runner = useFileActionRunner(item, ctx, isOpen);
   const triggerRef = useRef<HTMLElement | null>(null);
   /** Where focus returns after the viewer or a dialog: the trigger, else what had focus when the menu opened. */
   const opener = useRef<HTMLElement | null>(null);
@@ -393,12 +406,13 @@ export function FileActionMenu({
         open={isOpen}
         onOpenChange={setOpen}
         testId="file-action-surface"
+        portalLabel={`Actions for ${item.name}`}
         align={align}
         contentClassName="w-64 z-[60]"
       >
         <MenuBody item={item}>
           <FileActionItems
-            actions={fileActions(item, ctx)}
+            actions={fileActions(item, ctx, runner.sharing)}
             runner={runner}
             handlers={handlers}
             testIds={testIds}
@@ -432,7 +446,8 @@ export function FileActionContextMenu({
   testIds,
   className,
 }: FileActionContextMenuProps) {
-  const runner = useFileActionRunner(item, ctx);
+  const [checking, setChecking] = useState(false);
+  const runner = useFileActionRunner(item, ctx, checking);
   const opener = useRef<HTMLElement | null>(null);
   const remember = (e: MouseEvent<HTMLElement>) => {
     const target = e.target instanceof HTMLElement ? e.target : null;
@@ -440,14 +455,14 @@ export function FileActionContextMenu({
   };
   return (
     <>
-      <ContextMenu>
+      <ContextMenu onOpenChange={setChecking}>
         <ContextMenuTrigger className={className} onContextMenu={remember}>
           {children}
         </ContextMenuTrigger>
         <ContextMenuContent className="w-64">
           <MenuBody item={item}>
             <FileActionItems
-              actions={fileActions(item, ctx)}
+              actions={fileActions(item, ctx, runner.sharing)}
               runner={runner}
               handlers={handlers}
               testIds={testIds}

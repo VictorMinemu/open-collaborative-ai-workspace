@@ -8,6 +8,7 @@ import {
   type AutomationSchedule,
   type AutomationTarget,
   type AutomationTargetView,
+  backgroundText,
   type CreateAutomationRequest,
   type CronSchedule,
   isCronSchedule,
@@ -17,6 +18,7 @@ import {
   REMINDER_CAP_PER_BOT,
   REMINDER_NOTE_MAX,
   REMINDER_TOOL_SENTENCES,
+  ROUTINE_TEMPLATES,
   scheduleSummary,
   scheduleTimeCheck,
 } from "@ocw/contracts";
@@ -29,6 +31,7 @@ import {
   conversations,
   messages,
   orgMembers,
+  routineBindings,
   type Tx,
   tenantOf,
 } from "@ocw/db";
@@ -40,6 +43,14 @@ import type { ApplyResult, ApprovalKind, ApprovalRow, ApprovalService, HashAtom 
 import { createConversationAccess } from "../chat";
 import type { PermissionService } from "../organization";
 import { canCreate, decideTarget, dmTargetLabel, type TargetCode } from "./access";
+import {
+  automationReviewBinding,
+  type ReviewAutomation,
+  type ReviewOrigin,
+  registerAutomationReviewView,
+  reviewAutomationSource,
+} from "./growth-drafts";
+import { routineSlotFree } from "./routines";
 import { firstRunAt, storedSchedule, validateSchedule } from "./schedule";
 import type { AutomationService } from "./service";
 import { boardDateFields } from "./targets";
@@ -95,6 +106,11 @@ export type AutomationProposeInput = Omit<AgentChannelAutomationPropose, "instru
 };
 
 export interface AutomationProposals {
+  /** Only memory-growth hands this method a persisted proof. No cell DTO accepts this origin. */
+  proposeReview(
+    tx: Tx,
+    p: ReviewAutomation,
+  ): Promise<{ approvalId: string; draftId: string; messageId: string } | null>;
   /**
    * Proposes an automation for the turn's human, inside a transaction opened as that human, after the route found the
    * live turn and claimed the call as side-effecting (so a tainted turn never gets here). Every refusal is an answer
@@ -116,6 +132,7 @@ export type ProposalRefusal =
   | "schedule_too_frequent"
   | "runs_per_day"
   | "automation_cap"
+  | "routine_exists"
   // 07.24 (D-16, D-23, D-13, D-14): reminders are personal agents' only, one-offs have their own cap and time limits.
   | "reminder_not_allowed"
   | "reminder_cap"
@@ -191,6 +208,7 @@ export function draftToRequest(d: DraftRow): CreateAutomationRequest {
       : {}),
     trigger: { kind: "schedule", schedule: draftSchedule(d) },
     target: draftTarget(d),
+    ...(d.routineTemplate ? { dmDelivery: "new_chat" as const } : {}),
     maxRunsPerDay: d.maxRunsPerDay,
   };
 }
@@ -245,7 +263,7 @@ function dayWords(day: string): string {
  * When a draft runs, in words (UI-SPEC § 7): the 07.6 sentence for a repeating schedule, "Once on …" for a once, "N days
  * before «field» at HH:mm" for a board date; then the zone and, when set, the end date. The first run, for the grids.
  */
-function scheduleWords(s: AutomationSchedule): { when: string; firstRun: string | null } {
+export function scheduleWords(s: AutomationSchedule): { when: string; firstRun: string | null } {
   if (s.kind === "once") {
     const at = instantWords(onceInstant(s.runAt, s.timeZone), s.timeZone) ?? s.runAt.replace("T", " ");
     return { when: `Once on ${at} · ${s.timeZone}`, firstRun: null };
@@ -336,6 +354,15 @@ function fieldsOf(d: DraftRow, w: DraftWords): AgentCardField[] {
   const note = d.reminderNote?.trim() ?? "";
   return [
     { label: "Bot", value: clip(w.bot) },
+    ...(d.routineTemplate
+      ? [
+          {
+            label: "Routine",
+            value: ROUTINE_TEMPLATES.find((t) => t.id === d.routineTemplate)?.name ?? "Private routine",
+          },
+          { label: "Scope", value: "Your current sources. A new private chat each run. No extra tools." },
+        ]
+      : []),
     { label: "When", value: clip(w.when) },
     { label: "Deliver to", value: clip(w.deliverTo) },
     { label: "Runs as", value: clip(w.person) },
@@ -408,10 +435,16 @@ function applyCode(code: string): string {
  * the target gone, the bot gone, the schedule now too frequent) fails the request with that code and creates nothing.
  */
 export function automationCreateKind(deps: {
+  core: Core;
   perms: PermissionService;
   service: AutomationService;
 }): ApprovalKind {
-  const { perms, service } = deps;
+  const { core, perms, service } = deps;
+  async function visibleDraft(tx: Tx, row: ApprovalRow, lock = false) {
+    const draft = await loadDraft(tx, row.resourceId);
+    if (!draft?.growthSuggestionId) return draft;
+    return (await automationReviewBinding(tx, core, draft, row, lock)) ? draft : null;
+  }
   /** The decider rule, also who may see the request besides its human. */
   async function mayDecide(tx: Tx, userId: string, d: DraftRow, row: ApprovalRow): Promise<boolean> {
     if (userId !== d.runAsUserId || userId !== row.requestedForUserId) return false;
@@ -432,7 +465,7 @@ export function automationCreateKind(deps: {
     ttlMs: TTL_MS,
 
     async hashInput(tx, row) {
-      const d = await loadDraft(tx, row.resourceId);
+      const d = await visibleDraft(tx, row);
       if (!d) throw conflict(GONE_TITLE, "proposal_gone");
       const tuple: HashAtom[] = [
         d.id,
@@ -446,6 +479,27 @@ export function automationCreateKind(deps: {
         sha256Hex(d.instructions),
         d.maxRunsPerDay,
       ];
+      if (d.growthSuggestionId) {
+        const binding = await automationReviewBinding(tx, core, d, row);
+        if (!binding) throw conflict(GONE_TITLE, "proposal_gone");
+        tuple.push(
+          "memory-growth-v1",
+          d.growthSuggestionId,
+          binding.runId,
+          binding.digest,
+          sha256Hex(d.name),
+        );
+      }
+      if (d.routineTemplate)
+        tuple.push(
+          "routine.v1",
+          d.routineTemplate,
+          sha256Hex(d.name),
+          "owner_access",
+          "new_chat",
+          "bot_model",
+          "no_preapprovals",
+        );
       // A 07.6 draft (a repeating agent turn without an end date) keeps its tuple; any 07.24 field extends it.
       if (d.actionKind === "agent_turn" && d.scheduleKind === "cron" && d.endsOn === null) return tuple;
       return [
@@ -461,7 +515,7 @@ export function automationCreateKind(deps: {
     },
 
     async canDecide(tx, deciderUserId, row) {
-      const d = await loadDraft(tx, row.resourceId);
+      const d = await visibleDraft(tx, row);
       return d ? mayDecide(tx, deciderUserId, d, row) : false;
     },
 
@@ -471,6 +525,7 @@ export function automationCreateKind(deps: {
     },
 
     async gone(tx, row) {
+      if (await core.growthGuard?.closed(tx, row.id)) return "memory_review_closed";
       const d = await loadDraft(tx, row.resourceId);
       if (!d) return "proposal_gone";
       const [bot] = await tx
@@ -482,7 +537,7 @@ export function automationCreateKind(deps: {
     },
 
     async view(tx, row) {
-      const d = await loadDraft(tx, row.resourceId);
+      const d = await visibleDraft(tx, row);
       if (!d) return { type: "fields", title: GONE_TITLE, fields: [] };
       const w = await wordsOf(tx, d);
       const target = { ...draftTarget(d), label: w.targetLabel } as AutomationTargetView;
@@ -511,7 +566,7 @@ export function automationCreateKind(deps: {
     },
 
     async headline(tx, row): Promise<ApprovalHeadline> {
-      const d = await loadDraft(tx, row.resourceId);
+      const d = await visibleDraft(tx, row);
       if (!d) return { title: GONE_TITLE, context: null, requester: "", tags: [] };
       const w = await wordsOf(tx, d);
       return {
@@ -524,7 +579,8 @@ export function automationCreateKind(deps: {
     },
 
     async link(tx, row) {
-      const d = await loadDraft(tx, row.resourceId);
+      const d = await visibleDraft(tx, row);
+      if (!d) return { display: "review_only" };
       return {
         display: "exact",
         resultRoute: row.status === "applied" && d?.automationId ? automationRoute(d.automationId) : null,
@@ -533,8 +589,21 @@ export function automationCreateKind(deps: {
     },
 
     async card(tx, row) {
-      const d = await loadDraft(tx, row.resourceId);
+      const d = await visibleDraft(tx, row);
       if (!d) throw conflict(GONE_TITLE, "proposal_gone");
+      if (d.growthSuggestionId)
+        return {
+          cardKind: "automation",
+          card: {
+            kind: "automation",
+            title: "Automation suggestion",
+            summary: "Review a suggested schedule. Nothing runs until you confirm.",
+            fields: [],
+            status: "pending",
+            actions: [{ kind: "open", label: "Edit", target: `/bots/automations?draft=${row.id}` }],
+          },
+          labels: { approve: "Create automation", deny: "Discard", open: "Edit" },
+        };
       const w = await wordsOf(tx, d);
       const reminder = d.actionKind === "reminder";
       return {
@@ -559,8 +628,26 @@ export function automationCreateKind(deps: {
       };
     },
 
-    async apply(tx, row, ctx): Promise<ApplyResult> {
+    async isPrivate(tx, row) {
+      return !!(await loadDraft(tx, row.resourceId))?.growthSuggestionId;
+    },
+    async settled(tx, row) {
       const d = await loadDraft(tx, row.resourceId);
+      if (!d?.growthSuggestionId) return;
+      if (row.status === "denied")
+        await tx
+          .update(automationDrafts)
+          .set({ status: "discarded", updatedAt: sql`now()` })
+          .where(and(eq(automationDrafts.id, d.id), eq(automationDrafts.status, "pending")));
+      await core.growthGuard?.settle(
+        tx,
+        d.growthSuggestionId,
+        row.id,
+        row.status === "denied" ? "declined" : "stale",
+      );
+    },
+    async apply(tx, row, ctx): Promise<ApplyResult> {
+      const d = await visibleDraft(tx, row, true);
       if (d?.status !== "pending") return { ok: false, code: "proposal_gone" };
       // Defence in depth: `canDecide` already required the run-as person; the automation is theirs or nobody's (P-04).
       if (ctx.deciderUserId !== d.runAsUserId) return { ok: false, code: "not_allowed" };
@@ -569,6 +656,7 @@ export function automationCreateKind(deps: {
           fromApproval: { approvalId: row.id, edited: false },
         });
         await closeDraft(tx, { draftId: d.id, automationId: created.automation.id, edited: false });
+        if (d.growthSuggestionId) await core.growthGuard?.settle(tx, d.growthSuggestionId, row.id, "applied");
         return { ok: true };
       } catch (err) {
         if (err instanceof HttpError) return { ok: false, code: applyCode(err.code) };
@@ -589,8 +677,27 @@ export function registerAutomationApprovalKind(
   service: AutomationService,
   deps: { core: Core; perms: PermissionService },
 ): AutomationProposals {
-  approvals.register(automationCreateKind({ perms: deps.perms, service }));
+  const kind = automationCreateKind({ ...deps, service });
+  approvals.register(kind);
+  registerAutomationReviewView(deps.core, kind);
   return {
+    async proposeReview(tx, p) {
+      const turn = await reviewAutomationSource(tx, deps.core, p);
+      if (!turn) return null;
+      const result = await proposeAutomation(
+        tx,
+        { ...deps, approvals, service },
+        { turn, input: { ...p.draft, agentId: p.agentId } },
+      );
+      if (!result.ok) return null;
+      const [row] = await tx
+        .select({ messageId: approvalRequests.cardMessageId, draftId: approvalRequests.resourceId })
+        .from(approvalRequests)
+        .where(eq(approvalRequests.id, result.approvalId));
+      return row?.messageId
+        ? { approvalId: result.approvalId, draftId: row.draftId, messageId: row.messageId }
+        : null;
+    },
     propose: (tx, p) => proposeAutomation(tx, { ...deps, approvals, service }, p),
   };
 }
@@ -649,13 +756,16 @@ async function proposeAutomation(
     approvals: ApprovalService;
     service: AutomationService;
   },
-  p: { turn: ProposingTurn; input: AutomationProposeInput },
+  p: { turn: ProposingTurn | ReviewOrigin; input: Omit<AutomationProposeInput, "eventId"> },
 ): Promise<AgentChannelAutomationProposeResponse> {
   const { core, perms, approvals, service } = deps;
   const { turn, input } = p;
   const human = turn.userId;
   const person = await personName(tx, human);
-  const ids = { eventId: turn.eventId, targetKind: input.target.kind };
+  const ids =
+    turn.eventId === null
+      ? { suggestionId: turn.suggestionId, targetKind: input.target.kind }
+      : { eventId: turn.eventId, targetKind: input.target.kind };
 
   const refuse = async (
     code: ProposalRefusal,
@@ -758,14 +868,22 @@ async function proposeAutomation(
     return refuse("automation_cap", proposalSentences.cap(person, caps.maxAutomationsPerUser));
   }
 
-  const [asked] = await tx
-    .select({ id: messages.id, threadId: messages.threadId })
-    .from(messages)
-    .where(eq(messages.id, turn.messageId))
-    .limit(1);
+  const [asked] =
+    turn.messageId === null
+      ? []
+      : await tx
+          .select({ id: messages.id, threadId: messages.threadId })
+          .from(messages)
+          .where(eq(messages.id, turn.messageId))
+          .limit(1);
   // A board only for "N days before a date" (D-17, D-27: the board's cards, no column), and that schedule only on one.
   let target: AutomationTarget | null;
-  if (timing.scheduleKind === "board_date") {
+  if (turn.eventId === null) {
+    target =
+      input.target.kind === "dm" && !reminder && timing.scheduleKind === "cron" && !input.boardId
+        ? { kind: "dm" }
+        : null;
+  } else if (timing.scheduleKind === "board_date") {
     target = input.boardId ? { kind: "board", conversationId: input.boardId } : null;
   } else {
     target = input.boardId === undefined ? await targetOfTurn(tx, turn, input.target.kind, asked) : null;
@@ -808,11 +926,31 @@ async function proposeAutomation(
   if (reminder && !decided.personal)
     return refuse("reminder_not_allowed", REMINDER_TOOL_SENTENCES.not_personal);
 
+  if (input.routineTemplate) {
+    const [origin] = await tx
+      .select({ kind: conversations.kind })
+      .from(conversations)
+      .where(eq(conversations.id, turn.conversationId));
+    if (
+      !origin ||
+      !isPrivateBotChat(origin.kind) ||
+      !decided.personal ||
+      reminder ||
+      target.kind !== "dm" ||
+      timing.scheduleKind !== "cron" ||
+      timing.endsOn ||
+      !backgroundText(4000, true).safeParse(instructions).success ||
+      !backgroundText(120).safeParse(input.name).success
+    )
+      return refuse("target_refused", proposalSentences.target(person));
+  }
   const name = input.name.trim();
   const columns = {
+    routineTemplate: input.routineTemplate ?? null,
     agentId: turn.agentId,
     runAsUserId: human,
     eventId: turn.eventId,
+    growthSuggestionId: turn.eventId === null ? turn.suggestionId : null,
     name,
     instructions,
     ...timing,
@@ -827,7 +965,7 @@ async function proposeAutomation(
 
   // The same proposal twice in one turn (a retried call) answers with the first one's approval, posting nothing.
   await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended(${`automation:proposals:${turn.eventId}`}, 0))`,
+    sql`select pg_advisory_xact_lock(hashtextextended(${`automation:proposals:${turn.eventId ?? turn.suggestionId}`}, 0))`,
   );
   const same = await tx
     .select({ approvalId: approvalRequests.id, d: automationDrafts })
@@ -839,10 +977,20 @@ async function proposeAutomation(
         eq(approvalRequests.kind, AUTOMATION_CREATE_KIND),
       ),
     )
-    .where(and(eq(automationDrafts.eventId, turn.eventId), eq(automationDrafts.status, "pending")));
+    .where(
+      and(
+        turn.eventId === null
+          ? eq(automationDrafts.growthSuggestionId, turn.suggestionId)
+          : eq(automationDrafts.eventId, turn.eventId),
+        eq(automationDrafts.status, "pending"),
+        eq(approvalRequests.status, "pending"),
+        sql`${approvalRequests.expiresAt}>now()`,
+      ),
+    );
   const instant = (v: string | null) => (v === null ? null : new Date(v).getTime());
   const again = same.find(
     (r) =>
+      r.d.routineTemplate === columns.routineTemplate &&
       r.d.name === columns.name &&
       r.d.instructions === columns.instructions &&
       r.d.scheduleKind === columns.scheduleKind &&
@@ -862,6 +1010,11 @@ async function proposeAutomation(
   if (again)
     return { ok: true, approvalId: again.approvalId, sentence: proposalSentences.proposed(name, person) };
 
+  if (input.routineTemplate && !(await routineSlotFree(tx, turn.agentId, input.routineTemplate)))
+    return refuse(
+      "routine_exists",
+      "This routine is already scheduled or awaiting a decision. Check Scheduled.",
+    );
   const [draft] = await tx
     .insert(automationDrafts)
     .values({ organizationId: tenantOf(tx).organizationId, ...columns })
@@ -886,10 +1039,19 @@ async function proposeAutomation(
     card: {
       agentId: turn.agentId,
       conversationId: turn.conversationId,
-      inReplyToMessageId: turn.messageId,
+      ...(turn.messageId ? { inReplyToMessageId: turn.messageId } : {}),
       threadRootMessageId,
     },
   });
+  if (input.routineTemplate)
+    await tx.insert(routineBindings).values({
+      organizationId: tenantOf(tx).organizationId,
+      userId: human,
+      agentId: turn.agentId,
+      templateId: input.routineTemplate,
+      requestId: draft.id,
+      pendingApprovalId: approvalId,
+    });
   await core.audit.record(tx, {
     action: "automation.proposed",
     resourceType: RESOURCE_TYPE,
@@ -902,7 +1064,7 @@ async function proposeAutomation(
     metadata: {
       draftId: draft.id,
       approvalId,
-      eventId: turn.eventId,
+      ...(turn.eventId === null ? { suggestionId: turn.suggestionId } : { eventId: turn.eventId }),
       agentId: turn.agentId,
       targetKind: columns.targetKind,
       conversationId: columns.conversationId,

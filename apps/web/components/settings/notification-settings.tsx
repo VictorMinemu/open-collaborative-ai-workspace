@@ -24,6 +24,7 @@ import {
   showOsNotification,
 } from "@/lib/os-notifications";
 import { cn } from "@/lib/utils";
+import { ApprovalPushControl } from "./approval-push-control";
 
 const LEVELS: Array<{ value: DefaultNotifyLevel; label: string }> = [
   { value: "all", label: "All new messages" },
@@ -143,7 +144,7 @@ export function NotificationSettings() {
     <div className="grid gap-10" data-testid="notification-settings">
       <Section
         title="Pop-up notifications"
-        description="Mentions, direct messages and replies pop up while OCW is open in a browser tab or the desktop app."
+        description="Approval requests, mentions, direct messages and replies can appear while OCW is open in a browser tab or the desktop app."
       >
         <Row
           label={desktop ? "This desktop app" : "This browser"}
@@ -155,7 +156,7 @@ export function NotificationSettings() {
               size="sm"
               data-testid="enable-notifications"
               onClick={async () => {
-                // The only place permission is requested: this click (a user gesture), never on load.
+                // Like approval alerts, request OS permission only on an explicit click.
                 const result = await requestNotificationPermission();
                 refreshPermission();
                 if (result === "granted") toast.success("Notifications enabled");
@@ -181,6 +182,7 @@ export function NotificationSettings() {
             <Send /> Send a test notification
           </Button>
         </Row>
+        {!desktop ? <ApprovalPushControl onPermission={refreshPermission} /> : null}
         <Row
           id="desktop-enabled"
           inline

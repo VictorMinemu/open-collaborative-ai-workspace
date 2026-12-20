@@ -449,6 +449,7 @@ describe("additive fields on existing contracts (07.23 R1, R7, R8, R11, R15)", (
       "automation_item",
       "consult",
       "work_session",
+      "workspace_mcp",
       "task",
       "chat_open",
       // 07.24 D-12: a person's answer to a question card, and the turn it starts.

@@ -12,6 +12,7 @@ import {
   WorkProjectIndex,
   WorkProjectParents,
 } from "@ocw/contracts";
+import type { TopicFrame } from "@ocw/realtime-client";
 import {
   keepPreviousData,
   type QueryClient,
@@ -22,6 +23,7 @@ import {
 import { api, errorMessage, isApiError } from "./api";
 import { useMe } from "./queries";
 import { useTopic } from "./realtime";
+import { oncePerClient, refreshAfterReplay } from "./replay-refresh";
 import { visKeys } from "./visibility-queries";
 import { wzKeys } from "./workzone-queries";
 
@@ -93,6 +95,13 @@ const PROJECT_EVENTS: ReadonlySet<string> = new Set([
   EventTypes.projectUpdated,
 ]);
 
+const firstProjectDelivery = oncePerClient();
+
+export function onWorkProjectFrame(qc: QueryClient, frame: TopicFrame) {
+  if (frame.op !== "ev" || !PROJECT_EVENTS.has(frame.type) || !firstProjectDelivery(qc, frame)) return;
+  refreshAfterReplay(qc, { queryKey: wpKeys.all });
+}
+
 /**
  * Keeps the project pages live (UI-SPEC "Project pages"): the org stream carries ids only, so these events only say
  * when to refetch. Losing access answers 404 on the next read, which the page shows as the no-access state.
@@ -101,10 +110,7 @@ export function useWorkProjectsLive(): void {
   const qc = useQueryClient();
   const me = useMe({ enabled: false });
   const orgId = me.data?.organization.id ?? null;
-  useTopic(orgId ? topic("org", orgId) : null, (frame) => {
-    if (frame.op !== "ev" || !PROJECT_EVENTS.has(frame.type)) return;
-    void qc.invalidateQueries({ queryKey: wpKeys.all });
-  });
+  useTopic(orgId ? topic("org", orgId) : null, (frame) => onWorkProjectFrame(qc, frame));
 }
 
 // ---------------------------------------------------------------- project settings (07.9-13, UI-SPEC § 4.3, § 4.4)

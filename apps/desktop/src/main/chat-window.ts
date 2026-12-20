@@ -5,6 +5,7 @@
 // pin.
 
 import { OpenChatWindowArgs, type OpenChatWindowResult, parseArgs } from "../shared/ipc";
+import { normalizeServerUrl } from "../shared/urls";
 
 /** UI-SPEC § 7.6: 480 × 760, never smaller than 360 × 480, minimal chrome. No web preferences here (main adds them). */
 export const CHAT_WINDOW_OPTIONS = Object.freeze({
@@ -18,23 +19,17 @@ export const CHAT_WINDOW_OPTIONS = Object.freeze({
 /** The fixed path of an agent chat in window mode (the web's bare `?window=1` layout, plan 07.23-30). */
 const chatPath = (conversationId: string) => `/agent/c/${conversationId}?window=1`;
 
-/**
- * The chat window's URL: the configured web origin (any path, query or fragment dropped) + the fixed agent chat path.
- * `null` when no web origin is configured, it is not an http(s) URL, or the id is not a conversation id: the renderer
- * never contributes anything but the id, and the id never becomes a path.
- */
+/** Only the validated path goes into the installed router. */
 export function chatWindowUrl(origin: string | null, conversationId: string): string | null {
   if (!origin) return null;
   const id = OpenChatWindowArgs.safeParse(conversationId);
   if (!id.success) return null;
-  let base: URL;
   try {
-    base = new URL(origin);
+    normalizeServerUrl(origin);
+    return chatPath(id.data.toLowerCase());
   } catch {
     return null;
   }
-  if (base.protocol !== "https:" && base.protocol !== "http:") return null;
-  return `${base.origin}${chatPath(id.data.toLowerCase())}`;
 }
 
 /** The part of an Electron `BrowserWindow` the registry uses. */

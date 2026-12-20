@@ -1,10 +1,12 @@
-import { createHash, randomUUID } from "node:crypto";
-import { isExposed, type RuntimeCatalog, type RuntimeModel } from "@ocw/contracts";
+import { randomUUID } from "node:crypto";
+import { WORK_SESSION_GRAINS as G, isExposed, type RuntimeCatalog, type RuntimeModel } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice, sleep } from "../../testing-device";
-import { createTeamProject, linkRepo } from "../../testing-workzone";
+import { moveToNewOrganization } from "../../testing-dictation";
+import { grantSessionActions } from "../../testing-work-session-core";
+import { createTeamProject, invite as inviteMember, linkRepo, pairDevice } from "../../testing-workzone";
 
 /**
  * Work Zone session controls (Phase 03.2, D-07, D-08, D-14, P-04 … P-08) against a real PostgreSQL + Redis and
@@ -84,14 +86,6 @@ async function invite(email: string, name: string, role: "standard" | "developer
   return c;
 }
 
-async function pairDevice(owner: TestClient, name: string) {
-  const code = (await owner.request("POST", "/api/v1/devices/enrollments")).body!.code as string;
-  const anon = new TestClient(stack.baseUrl);
-  const ok = await anon.request("POST", "/api/v1/devices/enroll", { code, name, platform: "darwin" });
-  expect(ok.status, JSON.stringify(ok.body)).toBe(200);
-  return { deviceId: ok.body!.deviceId as string, token: ok.body!.deviceToken as string };
-}
-
 async function newSession(body: Record<string, unknown> = {}, as: TestClient = admin) {
   const res = await as.request("POST", "/api/v1/work-sessions", { projectId, ...body });
   expect(res.status, JSON.stringify(res.body)).toBe(200);
@@ -144,7 +138,7 @@ beforeAll(async () => {
   alex = await invite("alex@example.test", "Alex", "developer");
   stan = await invite("stan@example.test", "Stan", "standard");
 
-  const paired = await pairDevice(admin, "Víctor's MacBook");
+  const paired = await pairDevice(stack, admin, "Víctor's MacBook");
   deviceId = paired.deviceId;
   device = await FakeDevice.connect(stack.baseUrl, paired.token);
   device.send({
@@ -159,6 +153,7 @@ beforeAll(async () => {
   // sessions as fellow members of a team project the repo is linked to; device grants and caps stay as each test sets
   // them, so the device layer, the roles and explicit deny rules still decide what each may do.
   const adminId = (setup.body!.user as { id: string }).id;
+  await grantSessionActions(admin, adminId, [G.DIFF_VIEW]);
   const memberId = async (email: string) =>
     (await su.query("select id from auth.user where email = $1", [email])).rows[0].id as string;
   ({ unitId: teamUnitId } = await createTeamProject(stack, admin, {
@@ -402,7 +397,7 @@ describe("session controls (D-07, D-08, D-14)", () => {
     await eventually(async () => (await detail(sessionId)).session.runningSince === null);
   });
 
-  it("a diff.result stores the session's diff stat and shows it live (Task 3)", async () => {
+  it("a diff.result gives the authorized reader totals and sends a neutral live update (Task 3)", async () => {
     const cmd = await device.command("diff.request", sessionId);
     device.send({
       type: "diff.result",
@@ -426,7 +421,12 @@ describe("session controls (D-07, D-08, D-14)", () => {
       "select payload from app.stream_events where stream_id = $1 and type = 'work_session.updated' order by seq desc limit 1",
       [`ws:${sessionId}`],
     );
-    expect(emitted.rows[0].payload.diffStat).toEqual({ files: 3, additions: 10, deletions: 2 });
+    expect(emitted.rows[0].payload).toMatchObject({ diffStat: null, branch: null });
+    const refreshed = await su.query(
+      "select payload from app.stream_events where stream_id = $1 and type = 'work_session.changes' order by seq desc limit 1",
+      [`ws:${sessionId}`],
+    );
+    expect(refreshed.rows[0].payload).toEqual({ invalidated: true });
   });
 
   it("an unknown session is a 404 for controls and settings", async () => {
@@ -661,20 +661,20 @@ describe("Full access and device caps (Plan 04 Task 2: policy ∩ opt-in ∩ cap
 
 describe("tenant isolation (Task 2)", () => {
   it("another organization's session controls, settings, device frames and events are refused", async () => {
-    const orgB = randomUUID();
-    const userB = randomUUID();
-    const devB = randomUUID();
+    // Exercise the same enrollment as the primary owner before testing organization isolation.
+    const { client, userId: userB } = await inviteMember(
+      stack,
+      admin,
+      "other-owner@example.test",
+      "Other",
+      "developer",
+    );
+    const orgB = await moveToNewOrganization(su, userB, "admin");
+    const { deviceId: devB, token: tokenB } = await pairDevice(stack, client, "Other device");
     const projB = randomUUID();
     const convB = randomUUID();
     const wsB = randomUUID();
-    const tokenB = `ocwd_${randomUUID()}`;
     const q = (t: string, v: unknown[]) => su.query(t, v);
-    await q("insert into auth.organization (id, name, slug) values ($1, 'Other', $2)", [orgB, `o-${orgB}`]);
-    await q("insert into auth.user (id, name, email) values ($1, 'B', $2)", [userB, `${userB}@b.test`]);
-    await q(
-      "insert into app.devices (id, organization_id, owner_user_id, name, platform, token_hash, shared, status, runtime_info) values ($1, $2, $3, 'B mac', 'darwin', $4, true, 'online', '[]')",
-      [devB, orgB, userB, createHash("sha256").update(tokenB).digest("hex")],
-    );
     await q(
       "insert into app.projects (id, organization_id, device_id, local_id, name) values ($1, $2, $3, 'lb', 'secret')",
       [projB, orgB, devB],

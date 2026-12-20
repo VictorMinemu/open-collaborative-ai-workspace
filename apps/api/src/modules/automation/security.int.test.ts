@@ -22,6 +22,7 @@ import {
   type SandboxStack,
   startSandboxStack,
 } from "../../testing-sandbox";
+import { confirmedVault } from "../../testing-vault";
 import { CLAUDE_CATALOG, createTeamProject, pairDevice, startSession } from "../../testing-workzone";
 import { replaceServerTools } from "../mcp";
 import { mailboxTick } from "./mailboxes";
@@ -347,14 +348,20 @@ async function exercise(o: Org): Promise<void> {
   SECRETS.push(mailUser.password);
   o.vaultItemId = (
     await ok(
-      req(o.admin, "POST", "/api/v1/keychain", {
-        scope: "personal",
-        kind: "basic",
-        name: `Mailbox ${k}`,
-        allowedHosts: [`greenmail:${gm.imapPort}`],
-        username: mailUser.login,
-        password: mailUser.password,
-      }),
+      confirmedVault(
+        o.admin,
+        o.admin === s.victor ? "correct-horse-battery" : "another-long-password",
+        "POST",
+        "/api/v1/keychain",
+        {
+          scope: "personal",
+          kind: "basic",
+          name: `Mailbox ${k}`,
+          allowedHosts: [`greenmail:${gm.imapPort}`],
+          username: mailUser.login,
+          password: mailUser.password,
+        },
+      ),
       201,
     )
   ).id as string;
@@ -687,6 +694,10 @@ const watchBody = (a: Org) => ({
 const CASES: Record<string, Case> = {
   // ---- automations (05, 09, 10, 11)
   "GET /api/v1/automations": own("GET", "/api/v1/automations"),
+  "GET /api/v1/automations/tool-choices": notFound(
+    "GET",
+    (a) => `/api/v1/automations/tool-choices?agentId=${a.botId}`,
+  ),
   "POST /api/v1/automations": own("POST", "/api/v1/automations", automationBody, [400, 403, 404]),
   "POST /api/v1/automations/schedule-preview": own("POST", "/api/v1/automations/schedule-preview", () => ({
     cron: "0 17 * * 5",
@@ -843,19 +854,21 @@ const PHASE_ROUTE =
   /^[A-Z]+ (\/api\/v1\/(automations|hooks|mailboxes|digest|watched-records|me\/preferences)(\/|$)|\/api\/v1\/work-sessions\/:id\/memory|\/api\/v1\/agents\/:agentId\/scheduled$|\/agent-channel\/v1\/(automations|records|conversations)(\/|$))/u;
 
 /** Everything of organization A that organization B must never change. */
-const snapshotA = async () =>
-  JSON.stringify(
-    await Promise.all(
-      [
-        "select id, name, status, next_run_at, updated_at from app.automations where organization_id = $1 order by id",
-        "select id, status from app.automation_runs where organization_id = $1 order by id",
-        "select id, status, last_uid from app.mailboxes where organization_id = $1 order by id",
-        "select id, snapshot_hash, check_interval_minutes from app.watched_records where organization_id = $1 order by id",
-        "select id, secret_id from app.webhook_endpoints where organization_id = $1 order by id",
-        "select count(*)::int as n from app.memory_proposals where organization_id = $1",
-      ].map(async (q) => (await s.su.query(q, [orgs.A.id])).rows),
-    ),
-  );
+async function snapshotA() {
+  const rows = [];
+  // One client for all six reads. Keep the same table and row order on each side of the probe.
+  for (const query of [
+    "select id, name, status, next_run_at, updated_at from app.automations where organization_id = $1 order by id",
+    "select id, status from app.automation_runs where organization_id = $1 order by id",
+    "select id, status, last_uid from app.mailboxes where organization_id = $1 order by id",
+    "select id, snapshot_hash, check_interval_minutes from app.watched_records where organization_id = $1 order by id",
+    "select id, secret_id from app.webhook_endpoints where organization_id = $1 order by id",
+    "select count(*)::int as n from app.memory_proposals where organization_id = $1",
+  ]) {
+    rows.push((await s.su.query(query, [orgs.A.id])).rows);
+  }
+  return JSON.stringify(rows);
+}
 
 describe("07.6 route coverage (org B)", () => {
   it("every registered 07.6 route has an organization-B case; none reaches organization A", async () => {

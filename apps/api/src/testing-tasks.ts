@@ -4,6 +4,8 @@ import type { TestClient } from "./testing";
 import { eventually } from "./testing-device";
 import { type Json, ok, type Res, type SandboxStack } from "./testing-sandbox";
 
+export type TaskTestStack = Pick<SandboxStack, "stack" | "cell" | "su" | "orgA" | "scoutId">;
+
 /**
  * Shared fixtures of the long bot task suites (Phase 07.17.1.1.2-08; later 09, 11, 12): real deliveries on the sandbox
  * stack (`startSandboxStack`), the Agent Channel task routes called with the cell token, and a superuser seam for the
@@ -31,7 +33,7 @@ export interface TaskTurnInput {
  * `who` mentions the bot; returns the bot's delivered `agent.mention.v1` payload (exactly one). Today's usage is
  * cleared first: these suites deliver more turns than the bot's daily limit.
  */
-export async function deliverTaskTurn(s: SandboxStack, p: TaskTurnInput): Promise<Json> {
+export async function deliverTaskTurn(s: TaskTestStack, p: TaskTurnInput): Promise<Json> {
   await s.su.query("delete from app.agent_usage_daily");
   const handle = p.handle === undefined ? "scout" : p.handle;
   const text = p.text ?? `please work through the knowledge pack ${randomUUID().slice(0, 6)}`;
@@ -53,7 +55,7 @@ export async function deliverTaskTurn(s: SandboxStack, p: TaskTurnInput): Promis
 }
 
 /** POST to the Agent Channel as the cell (organization A's token unless `token` is given). */
-export function cellCall(s: SandboxStack, path: string, body: unknown, token?: string): Promise<Res> {
+export function cellCall(s: TaskTestStack, path: string, body: unknown, token?: string): Promise<Res> {
   return s.cell(path, body, token);
 }
 
@@ -65,7 +67,7 @@ export const TASK_GOAL = "Read the knowledge pack and summarise it";
  * answer. Fails the test unless the start answered `ok: true`.
  */
 export async function startTaskFor(
-  s: SandboxStack,
+  s: TaskTestStack,
   p: TaskTurnInput & { goal?: string },
 ): Promise<{ taskId: string; event: Json; answer: Json }> {
   const event = await deliverTaskTurn(s, p);
@@ -85,7 +87,7 @@ export const TASK_NEXT_STEP = "Read the next forty files of the pack";
 
 /** `POST /tasks/continue` for `event`'s turn, with default notes; `body` adds or overrides fields. */
 export function continueAs(
-  s: SandboxStack,
+  s: TaskTestStack,
   event: Json,
   body: Record<string, unknown> = {},
   token?: string,
@@ -106,7 +108,7 @@ export function continueAs(
 
 /** `POST /tasks/finish` for `event`'s turn. */
 export function finishAs(
-  s: SandboxStack,
+  s: TaskTestStack,
   event: Json,
   body: { summary: string; outcome: "done" | "blocked" },
   token?: string,
@@ -137,7 +139,7 @@ const SETTABLE = new Set([
 
 /** Superuser test seam: writes clock-like and state fields of a task row directly (Dates as ISO strings). */
 export async function setTask(
-  s: SandboxStack,
+  s: TaskTestStack,
   taskId: string,
   patch: Record<string, unknown>,
 ): Promise<void> {
@@ -153,7 +155,7 @@ export async function setTask(
 }
 
 /** The task row as stored (superuser). */
-export async function taskRow(s: SandboxStack, taskId: string): Promise<Json> {
+export async function taskRow(s: TaskTestStack, taskId: string): Promise<Json> {
   const rows = (await s.su.query("select * from app.bot_tasks where id = $1", [taskId])).rows;
   expect(rows).toHaveLength(1);
   return rows[0] as Json;
@@ -166,7 +168,7 @@ export async function taskRow(s: SandboxStack, taskId: string): Promise<Json> {
  * (the handler decides each under the task's lock). A job that is not due stays queued when only `core.jobs.drain` is
  * called, as in production. (The minute tick is never queued in tests: workers are off, so nothing schedules it.)
  */
-export async function drainTaskJobs(s: SandboxStack): Promise<number> {
+export async function drainTaskJobs(s: TaskTestStack): Promise<number> {
   await s.su.query(
     "update app.bot_tasks set wake_at = now() where status = 'waiting' and wake_at <= now() + interval '6 seconds'",
   );
@@ -178,7 +180,7 @@ export async function drainTaskJobs(s: SandboxStack): Promise<number> {
 
 /** The cell's `POST /turns/:eventId/done` for a delivered turn (the bridge's report at the end of every task turn). */
 export function reportTurnDone(
-  s: SandboxStack,
+  s: TaskTestStack,
   eventId: string,
   outcome: "replied" | "failed" = "replied",
   opts: { agentId?: string; token?: string } = {},
@@ -187,7 +189,7 @@ export function reportTurnDone(
 }
 
 /** The `agent.task.v1` events of one task on organization A's cell stream (or `organizationId`'s), oldest first. */
-export async function taskEvents(s: SandboxStack, taskId: string, organizationId?: string): Promise<Json[]> {
+export async function taskEvents(s: TaskTestStack, taskId: string, organizationId?: string): Promise<Json[]> {
   return (
     await s.su.query(
       "select payload from app.stream_events where stream_id = $1 and type = 'agent.task.v1' and payload->'task'->>'taskId' = $2 order by seq",
@@ -197,7 +199,7 @@ export async function taskEvents(s: SandboxStack, taskId: string, organizationId
 }
 
 /** The bot's plain (card-less) messages in the task's thread (or its DM), oldest first. */
-export async function botMessagesOf(s: SandboxStack, taskId: string): Promise<Json[]> {
+export async function botMessagesOf(s: TaskTestStack, taskId: string): Promise<Json[]> {
   const row = await taskRow(s, taskId);
   return (
     await s.su.query(
@@ -213,14 +215,14 @@ export async function botMessagesOf(s: SandboxStack, taskId: string): Promise<Js
  * The task's end messages once the first has been posted (they are posted after commit), after a short settle so a
  * second one (a duplicate, a generic limit notice) would show too.
  */
-export async function endMessagesOf(s: SandboxStack, taskId: string): Promise<Json[]> {
+export async function endMessagesOf(s: TaskTestStack, taskId: string): Promise<Json[]> {
   await eventually(async () => ((await botMessagesOf(s, taskId)).length > 0 ? true : undefined));
   await new Promise((r) => setTimeout(r, 300));
   return botMessagesOf(s, taskId);
 }
 
 /** Superuser seam: the turn `eventId` was delivered `minutes` ago (a lost or old turn, PD-06). */
-export async function ageTurn(s: SandboxStack, eventId: string, minutes: number): Promise<void> {
+export async function ageTurn(s: TaskTestStack, eventId: string, minutes: number): Promise<void> {
   await s.su.query(
     "update app.agent_turns set created_at = now() - make_interval(mins => $2) where event_id = $1",
     [eventId, minutes],
@@ -228,7 +230,7 @@ export async function ageTurn(s: SandboxStack, eventId: string, minutes: number)
 }
 
 /** The task's queued (not yet run) `bot_task.continue` jobs. */
-export async function queuedTaskJobs(s: SandboxStack, taskId: string): Promise<Json[]> {
+export async function queuedTaskJobs(s: TaskTestStack, taskId: string): Promise<Json[]> {
   return (
     await s.su.query(
       "select id, start_after from pgboss.job where name = 'bot_task.continue' and data->>'taskId' = $1 and state in ('created', 'retry')",
@@ -238,7 +240,7 @@ export async function queuedTaskJobs(s: SandboxStack, taskId: string): Promise<J
 }
 
 /** Drops the task's queued jobs (a lost job: only the tick can recover the task). */
-export async function dropTaskJobs(s: SandboxStack, taskId: string): Promise<void> {
+export async function dropTaskJobs(s: TaskTestStack, taskId: string): Promise<void> {
   await s.su.query(
     "delete from pgboss.job where name = 'bot_task.continue' and data->>'taskId' = $1 and state in ('created', 'retry')",
     [taskId],
@@ -250,7 +252,7 @@ export async function dropTaskJobs(s: SandboxStack, taskId: string): Promise<voi
  * with a process id when the command sleeps (`["sleep", "1"]`, `["sh", "-c", "sleep 1; exit 75"]`).
  */
 export function backgroundExec(
-  s: SandboxStack,
+  s: TaskTestStack,
   event: Json,
   argv: string[],
   opts: { timeoutSeconds?: number; token?: string } = {},
@@ -270,7 +272,7 @@ export function backgroundExec(
 }
 
 /** The task's `bot_task_processes` rows as stored (superuser), oldest first. */
-export async function processRowsOf(s: SandboxStack, taskId: string): Promise<Json[]> {
+export async function processRowsOf(s: TaskTestStack, taskId: string): Promise<Json[]> {
   return (
     await s.su.query("select * from app.bot_task_processes where task_id = $1 order by created_at, id", [
       taskId,
@@ -280,7 +282,7 @@ export async function processRowsOf(s: SandboxStack, taskId: string): Promise<Js
 
 /** A task continued on its start turn, which then reported done: due once the 5 s gap passes (`drainTaskJobs`). */
 export async function continuedTask(
-  s: SandboxStack,
+  s: TaskTestStack,
   p: TaskTurnInput & { body?: Record<string, unknown> },
 ): Promise<{ taskId: string; start: Json }> {
   const { taskId, event } = await startTaskFor(s, p);

@@ -99,7 +99,7 @@ export async function directoryOf(tx: Tx, userIds: string[], agentIds: string[] 
  * from the moment it is shared.
  */
 export function sharedSql(conversationIdCol: SQL | AnyPgColumn): SQL {
-  return sql`(exists (select 1 from app.ai_chat_grants sg
+  return sql`(app.transfer_untrusted(${conversationIdCol}) or exists (select 1 from app.ai_chat_grants sg
                       where sg.conversation_id = ${conversationIdCol} and sg.revoked_at is null)
            or exists (select 1 from app.conversation_members sa
                       where sa.conversation_id = ${conversationIdCol} and sa.member_kind = 'agent')
@@ -138,7 +138,11 @@ export async function isShared(tx: Tx, conversationId: string): Promise<boolean>
     .where(eq(conversationMembers.conversationId, conversationId));
   // An agent persona reads the whole chat: it counts as sharing (D-06, 06-12).
   if (members.some((m) => m.kind === "agent")) return true;
-  return members.filter((m) => m.kind === "user").length > 1;
+  return (
+    members.filter((m) => m.kind === "user").length > 1 ||
+    (await tx.execute(sql`select app.transfer_untrusted(${conversationId}) as transferred`)).rows[0]
+      ?.transferred === true
+  );
 }
 
 /**

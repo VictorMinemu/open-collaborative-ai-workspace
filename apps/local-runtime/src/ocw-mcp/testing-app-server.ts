@@ -1,0 +1,98 @@
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import type { AppServerProcess } from "../codex/codex-runtime.js";
+
+type Msg = { id?: number | string; method?: string; params?: Record<string, unknown>; result?: unknown };
+
+/** The smallest `codex app-server` stand-in: initialize, a thread, turns, and requests towards the adapter. */
+export class ScriptedAppServer extends EventEmitter implements AppServerProcess {
+  readonly stdin = new PassThrough();
+  readonly stdout = new PassThrough();
+  readonly received: Msg[] = [];
+  readonly killed: string[] = [];
+  private nextId = 5000;
+  private readonly waiters = new Map<number, (m: Msg) => void>();
+
+  constructor(readonly args: readonly string[]) {
+    super();
+    let buf = "";
+    this.stdin.setEncoding("utf8");
+    this.stdin.on("data", (c: string) => {
+      buf += c;
+      let i = buf.indexOf("\n");
+      while (i >= 0) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        if (line) this.handle(JSON.parse(line) as Msg);
+        i = buf.indexOf("\n");
+      }
+    });
+  }
+
+  private send(m: Msg): void {
+    this.stdout.write(`${JSON.stringify(m)}\n`);
+  }
+
+  notify(method: string, params: unknown): void {
+    this.send({ method, params: params as Record<string, unknown> });
+  }
+
+  request(method: string, params: unknown): Promise<Msg> {
+    const id = this.nextId++;
+    return new Promise((resolve) => {
+      this.waiters.set(id, resolve);
+      this.send({ id, method, params: params as Record<string, unknown> });
+    });
+  }
+
+  completeTurn(): void {
+    this.notify("turn/completed", {
+      threadId: "thread-1",
+      turn: { id: "turn-1", status: "completed", error: null, items: [] },
+    });
+  }
+
+  kill(signal: NodeJS.Signals = "SIGTERM"): void {
+    this.killed.push(signal);
+    this.stdout.end();
+    setImmediate(() => this.emit("exit", 0));
+  }
+
+  private handle(m: Msg): unknown {
+    this.received.push(m);
+    if (m.id !== undefined && !m.method) {
+      this.waiters.get(Number(m.id))?.(m);
+      return;
+    }
+    switch (m.method) {
+      case "initialize":
+        return this.send({
+          id: m.id,
+          result: { userAgent: "fake", codexHome: "/x", platformFamily: "unix", platformOs: "macos" },
+        });
+      case "thread/start":
+      case "thread/resume":
+        return this.send({
+          id: m.id,
+          result: {
+            thread: { id: "thread-1" },
+            model: "gpt-test",
+            serviceTier: "default",
+            reasoningEffort: "medium",
+            approvalPolicy: m.params?.approvalPolicy,
+            approvalsReviewer: "user",
+            // Both shim suites start and resume in supervised mode with no network.
+            sandbox: { type: "readOnly", networkAccess: false },
+          },
+        });
+      case "turn/start":
+        this.send({
+          id: m.id,
+          result: { turn: { id: "turn-1", status: "inProgress", items: [], error: null } },
+        });
+        return this.notify("turn/started", { threadId: "thread-1", turn: { id: "turn-1" } });
+      default:
+        if (m.id !== undefined) this.send({ id: m.id, result: {} });
+    }
+  }
+}

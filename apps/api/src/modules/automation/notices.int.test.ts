@@ -211,7 +211,7 @@ describe("a failed or missed run, the breaker, the daily limit and a refused mod
     expect(notice).toMatchObject({
       user_id: s.samId,
       kind: "automation.run_failed",
-      title: "«Weekly report» failed",
+      title: "An automated check needs attention.",
       agent_id: samBot,
       link_kind: "scheduled",
       link_ref_id: a.id,
@@ -251,13 +251,13 @@ describe("a failed or missed run, the breaker, the daily limit and a refused mod
     expect(await auditOf("automation.run_no_reply", unanswered)).toHaveLength(1);
     const notices = await noticesAbout(a.id);
     expect(notices.map((n) => [n.kind, n.title, n.dedupe_key])).toEqual([
-      ["automation.run_failed", "«Weekly report» failed", `run:${failed}:failed`],
-      ["automation.run_failed", "«Weekly report» failed", `run:${unanswered}:failed`],
+      ["automation.run_failed", "An automated check needs attention.", `run:${failed}:failed`],
+      ["automation.run_failed", "An automated check needs attention.", `run:${unanswered}:failed`],
     ]);
     expect(notices.every((n) => n.user_id === s.samId)).toBe(true);
   });
 
-  it("three failed runs → automation.paused once (automation:<id>:paused:<pausedAt>); resumed and tripped again → a second one", async () => {
+  it("three failed runs → automation.paused once (automation:<id>:paused:<runId>); resumed and tripped again → a second one", async () => {
     const a = await create(weekly({ name: "Daily digest" }));
     await exhaust(samBot);
     for (let i = 0; i < 3; i++) await runNow(a.id);
@@ -268,17 +268,18 @@ describe("a failed or missed run, the breaker, the daily limit and a refused mod
       consecutive_failures: 3,
       paused_reason: "agent_daily_limit",
     });
-    const firstEpoch = Math.floor(new Date(first.paused_at).getTime() / 1000);
+    const firstRun = (await runsOf(a.id)).at(-1)?.id;
+    expect(firstRun).toBeTruthy();
     const afterFirst = await noticesAbout(a.id);
     expect(afterFirst.filter((n) => n.kind === "automation.run_failed")).toHaveLength(3);
     expect(afterFirst.filter((n) => n.kind === "automation.paused")).toEqual([
       expect.objectContaining({
         user_id: s.samId,
-        title: "«Daily digest» was paused after 3 failed runs",
+        title: "An automated check needs attention.",
         link_kind: "scheduled",
-        source_ref_type: "automation",
-        source_ref_id: a.id,
-        dedupe_key: `automation:${a.id}:paused:${firstEpoch}`,
+        source_ref_type: "automation_run",
+        source_ref_id: firstRun,
+        dedupe_key: `automation:${a.id}:paused:${firstRun}`,
       }),
     ]);
     // The breaker's own audit stays as it was.
@@ -291,16 +292,15 @@ describe("a failed or missed run, the breaker, the daily limit and a refused mod
     expect(tripped).toHaveLength(1);
 
     await ok(s.sam.request("POST", `/api/v1/automations/${a.id}/resume`) as Promise<Res>);
-    // A later trip (its own second): the dedupe key is per trip.
-    await new Promise((r) => setTimeout(r, 1_100));
+    // A second trip has a distinct run ID even in the same second.
     for (let i = 0; i < 3; i++) await runNow(a.id);
     expect(await drain()).toBe(3);
     const second = await row(a.id);
     expect(second.status).toBe("needs_attention");
     const paused = (await noticesAbout(a.id)).filter((n) => n.kind === "automation.paused");
     expect(paused.map((n) => n.dedupe_key)).toEqual([
-      `automation:${a.id}:paused:${firstEpoch}`,
-      `automation:${a.id}:paused:${Math.floor(new Date(second.paused_at).getTime() / 1000)}`,
+      `automation:${a.id}:paused:${firstRun}`,
+      `automation:${a.id}:paused:${(await runsOf(a.id)).at(-1)?.id}`,
     ]);
   });
 
@@ -331,7 +331,7 @@ describe("a failed or missed run, the breaker, the daily limit and a refused mod
       expect.objectContaining({
         user_id: s.samId,
         kind: "automation.budget_hit",
-        title: "«Inbox sweep» reached its runs for today",
+        title: "An automated check needs attention.",
         link_kind: "scheduled",
         source_ref_type: "automation_run",
         source_ref_id: skipped[0]?.id,
@@ -374,7 +374,7 @@ describe("a failed or missed run, the breaker, the daily limit and a refused mod
         expect.objectContaining({
           user_id: s.samId,
           kind: "automation.model_refused",
-          title: "«Morning summary» didn't run: its model is no longer allowed",
+          title: "An automation didn't run because its model is no longer allowed.",
           link_kind: "scheduled",
           source_ref_type: "automation_run",
           source_ref_id: runId,
@@ -400,7 +400,7 @@ describe("a failed or missed run, the breaker, the daily limit and a refused mod
       expect.objectContaining({
         user_id: s.samId,
         kind: "automation.run_failed",
-        title: "«Call back» missed its time and won't run",
+        title: "A scheduled run missed its time.",
         agent_id: samBot,
         link_kind: "scheduled",
         source_ref_type: "automation",

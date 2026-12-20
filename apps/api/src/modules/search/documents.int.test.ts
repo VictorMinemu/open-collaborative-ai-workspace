@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import type { JobData } from "../../lib/jobs";
 import { SEARCH_CANARIES, type SearchWorld, startSearchWorld } from "../../testing-search";
 import { attachmentKey } from "../artifact";
+import { handleSearchEmbed } from "./embed-jobs";
 
 let s: SearchWorld;
 beforeAll(async () => {
@@ -119,4 +120,46 @@ it("keeps only the name for larger or non-text files, including a lying length",
     ),
   ])
     expect(row.body).toBe("");
+});
+
+it("keeps Work Zone records outside keyword search, suggestions, documents and embeddings", async () => {
+  const q = "exclusiveworkprobe";
+  const id = randomUUID();
+  await s.su.query(
+    "insert into app.conversations(id,organization_id,kind,name) values($1,$2,'work_session',$3)",
+    [id, s.orgA, q],
+  );
+  await s.su.query(
+    "insert into app.conversation_members(conversation_id,organization_id,member_kind,member_id,role) values($1,$2,'user',$3,'owner')",
+    [id, s.orgA, s.anaId],
+  );
+  const messageId = await s.message(id, q);
+  const fileId = randomUUID();
+  await s.su.query(
+    `insert into app.attachments(id,organization_id,conversation_id,message_id,uploader_id,filename,declared_type,size_bytes,status)
+     values ($1,$2,$3,$4,$5,$6,'text/plain',10,'ready')`,
+    [fileId, s.orgA, id, messageId, s.anaId, q + ".txt"],
+  );
+  expect(await index("attachment", fileId)).toEqual([]);
+  let submissions = 0;
+  await handleSearchEmbed(
+    s.stack.built.core,
+    {
+      async modelInfo() {
+        return "synthetic";
+      },
+      async embedTexts() {
+        submissions++;
+        return null;
+      },
+    },
+    { organizationId: s.orgA, id: messageId, kind: "message", sourceVersion: 1 },
+  );
+  expect(submissions).toBe(0);
+  for (const path of ["", "/messages", "/channels", "/people", "/files"]) {
+    const response = await s.ana.request("GET", `/api/v1/search${path}?q=${q}`);
+    expect(response.status, path).toBe(200);
+    for (const value of [id, messageId, fileId, q])
+      expect(JSON.stringify(response.body).includes(value)).toBe(false);
+  }
 });

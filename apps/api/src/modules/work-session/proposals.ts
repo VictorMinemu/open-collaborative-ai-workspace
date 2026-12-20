@@ -43,6 +43,7 @@ import { orgResource, type PermissionService } from "../organization";
 import { projectFacts } from "./projects";
 import {
   isSessionCommand,
+  startIfAdmitted,
   type WorkSessionActor,
   type WorkSessionStartInput,
   type WorkSessionStartOptions,
@@ -118,7 +119,11 @@ async function availableRuntimes(tx: Tx, d: DeviceRow): Promise<Map<RuntimeId, b
   const out = new Map<RuntimeId, boolean>();
   for (const r of runtimesOf(d)) {
     const source = preview?.[r.id].source;
-    out.set(r.id, r.installed && (source === "pool" || (source === "device_login" && r.loggedIn)));
+    const usable = r.installed && !r.unavailable && r.capabilities?.supportsPermissionModes.length !== 0;
+    out.set(
+      r.id,
+      !out.has(r.id) && usable && (source === "pool" || (source === "device_login" && r.loggedIn)),
+    );
   }
   return out;
 }
@@ -218,7 +223,13 @@ interface LiveState {
  * device state, the review's facts and `startBlocked` (UI-SPEC R9). Start re-checks all of it in `createWorkSession`.
  */
 async function liveState(tx: Tx, perms: PermissionService, p: ProposalRow): Promise<LiveState> {
-  const [proj] = await tx.select().from(projects).where(eq(projects.id, p.projectId)).limit(1);
+  const [proj] = await tx
+    .select()
+    .from(projects)
+    .where(
+      and(eq(projects.kind, "folder"), isNull(projects.folderPreparationId), eq(projects.id, p.projectId)),
+    )
+    .limit(1);
   const [dev] = await tx.select().from(devices).where(eq(devices.id, p.deviceId)).limit(1);
   const allowed = await mayCreate(tx, perms, p.requestedForUserId);
   const usable = dev ? await mayUse(tx, perms, p.requestedForUserId, dev) : false;
@@ -389,15 +400,17 @@ export function workZoneStartKind(deps: Pick<WorkZoneProposalDeps, "perms" | "st
       const { organizationId } = tenantOf(tx);
       // Only these four fields: no mode, model or setting, so the session starts at `default` (or lower). A proposal
       // made after outside content marks the first prompt tainted (D-18); the session is the person's, never tainted.
-      const res = await deps.start(
-        tx,
-        { userId: ctx.deciderUserId, organizationId, clientKind: null },
-        { projectId: p.projectId, deviceId: p.deviceId, runtime: p.runtime, prompt: p.prompt },
-        {
-          proposedByAgentId: p.agentId,
-          approvalId: row.id,
-          ...(p.tainted ? { firstPromptTainted: true } : {}),
-        },
+      const res = await startIfAdmitted(() =>
+        deps.start(
+          tx,
+          { userId: ctx.deciderUserId, organizationId, clientKind: null },
+          { projectId: p.projectId, deviceId: p.deviceId, runtime: p.runtime, prompt: p.prompt },
+          {
+            proposedByAgentId: p.agentId,
+            approvalId: row.id,
+            ...(p.tainted ? { firstPromptTainted: true } : {}),
+          },
+        ),
       );
       if (!res.ok) return { ok: false, code: res.code };
       await tx
@@ -464,7 +477,13 @@ export async function proposeWorkZone(
     .select({ p: projects, d: devices })
     .from(projects)
     .innerJoin(devices, eq(devices.id, projects.deviceId))
-    .where(eq(projects.id, input.projectId))
+    .where(
+      and(
+        eq(projects.kind, "folder"),
+        isNull(projects.folderPreparationId),
+        eq(projects.id, input.projectId),
+      ),
+    )
     .limit(1);
   if (!found || found.p.removedAt !== null || found.p.deviceId !== input.deviceId) {
     return refuse("project_not_found");
@@ -607,7 +626,14 @@ export async function listProposableProjects(
     .innerJoin(devices, eq(devices.id, projects.deviceId))
     .leftJoin(workProjectRepos, eq(workProjectRepos.projectId, projects.id))
     .leftJoin(orgUnits, eq(orgUnits.id, workProjectRepos.unitId))
-    .where(and(isNull(projects.removedAt), isNull(devices.revokedAt)))
+    .where(
+      and(
+        eq(projects.kind, "folder"),
+        isNull(projects.folderPreparationId),
+        isNull(projects.removedAt),
+        isNull(devices.revokedAt),
+      ),
+    )
     .orderBy(asc(devices.name), asc(projects.name), asc(projects.id));
   const access = await loadDeviceAccess(tx, human);
   const usable = new Map<string, boolean>();

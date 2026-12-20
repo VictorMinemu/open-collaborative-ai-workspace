@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { runBoundedChild } from "./bounded-child";
+import { z } from "zod";
+import { createBoundedReader, runBoundedChild } from "./bounded-child";
 
 const fixture = (name: string) =>
   new URL(`../modules/artifact/extract/fixtures/${name}-worker.mjs`, import.meta.url);
@@ -46,5 +47,47 @@ describe("bounded parser process", () => {
     expect(result).toEqual({ kind });
     expect(pid).toBeGreaterThan(0);
     expect(() => process.kill(pid, 0)).toThrow();
+  });
+});
+
+describe("a bounded workbook reader", () => {
+  const script = new URL("./bounded-child.fixture.mjs", import.meta.url);
+  const caps = {
+    concurrency: 1,
+    queue: 4,
+    ms: 2000,
+    heapMb: 64,
+    rssMb: 180,
+    answerBytes: 512,
+    addressSpaceMb: 4096,
+  };
+  const answer = z.strictObject({ denied: z.literal(true), env: z.array(z.string()).length(0) });
+  const input = new Uint8Array(0);
+
+  it("confines the environment, prevents code generation, rejects unvalidated data and bounds the queue", async () => {
+    const read = createBoundedReader(caps);
+    const run = (arg: string) => read({ script, args: [arg], answer, input });
+    const requests = Array.from({ length: 5 }, () => run("normal"));
+    expect(await run("busy")).toEqual({ ok: false, code: "busy" });
+    for (const result of await Promise.all(requests))
+      expect(result).toEqual({ ok: true, value: { denied: true, env: [] } });
+    expect(await run("invalid")).toEqual({ ok: false, code: "failed" });
+    expect(await run("over")).toEqual({ ok: false, code: "failed" });
+    expect(read.inFlight()).toBe(0);
+  });
+  it("reports an empty heap abort as too large for workbooks and releases the slot", async () => {
+    const read = createBoundedReader(caps);
+    const worker = new URL("../modules/artifact/extract/fixtures/oom-worker.mjs", import.meta.url);
+    const result = await read({ script: worker, args: [], answer, input, caps: { heapMb: 16 } });
+    expect(result).toEqual({ ok: false, code: "too_large" });
+    expect(read.inFlight()).toBe(0);
+  });
+  it("kills unresponsive workers on the deadline and at the RSS limit, and gives slots back", async () => {
+    const read = createBoundedReader(caps);
+    const run = (overrides: Partial<typeof caps>) =>
+      read({ script, args: ["wait"], answer, input, caps: overrides });
+    expect(await run({ ms: 75 })).toEqual({ ok: false, code: "timeout" });
+    expect(await run({ rssMb: 1 })).toEqual({ ok: false, code: "too_large" });
+    expect(read.inFlight()).toBe(0);
   });
 });
