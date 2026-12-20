@@ -96,13 +96,13 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
       schema: { hide: true },
       onRequest: async (req, reply) => {
         const token = bearerValue(req.headers);
-        // ADR-0104: an unbound legacy JWT is admitted only in transition mode, without a socket proof and,
-        // as in v0.6.8, without the signed path's transport requirement. A signed JWT keeps every check.
+        // ADR-0104: an unbound legacy JWT is admitted only in transition mode, without a socket proof.
+        // Both paths keep the transport requirement (HTTPS, or loopback-only plain HTTP).
         let found =
           looksLikeJwt(token) && req.headers.origin === undefined && !req.url.includes("?")
             ? await authenticateDeviceJwt(core, perms, req, token, "socket", { legacy: true })
             : null;
-        if (found && !found.legacy && !secure(req, core)) found = null;
+        if (found && !secure(req, core)) found = null;
         if (!found || !isVerifiedDeviceSocket(found) || (!found.legacy && !req.deviceSocketKey)) {
           req.device = undefined;
           return reply.code(401).send({ error: { code: "unauthorized", message: "Invalid device token" } });
