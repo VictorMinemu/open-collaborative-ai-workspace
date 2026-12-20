@@ -52,6 +52,22 @@ function companion(daemon, entries, name, run) {
   return file;
 }
 
+/** True when this Windows process runs with a High (elevated) mandatory integrity level. */
+function elevated() {
+  const root = process.env.SystemRoot;
+  if (!root) return false;
+  try {
+    const groups = execFileSync(join(root, "System32", "whoami.exe"), ["/groups"], {
+      encoding: "utf8",
+      timeout: 30_000,
+      windowsHide: true,
+    });
+    return groups.includes("S-1-16-12288") || groups.includes("S-1-16-16384");
+  } catch {
+    return false;
+  }
+}
+
 function probeHelpers(daemon, manifest, home, run) {
   const checkout = companion(
     daemon,
@@ -65,11 +81,24 @@ function probeHelpers(daemon, manifest, home, run) {
   const key = `${stat.dev}:${stat.ino}`;
   // Same non-destructive admission, check and release as checkout.ts. No Git command.
   const request = [tree, key, key, "G", randomUUID().replaceAll("-", ""), "PR"].join("\0");
-  const marker = run(checkout, [], { input: request });
-  check(
-    marker.match(/^OCW_CHECKOUT_V1:(darwin|linux|win32):(arm64|x64):[a-f0-9]{64}\nY$/) &&
-      marker.startsWith(`OCW_CHECKOUT_V1:${process.platform}:${process.arch}:`),
-  );
+  if (windows && elevated()) {
+    // An elevated token (hosted CI) creates files owned by Administrators, which the helper's owner-only
+    // admission refuses by design. It still must start and refuse with its one-letter verdict.
+    let verdict = "";
+    try {
+      run(checkout, [], { input: request });
+    } catch (cause) {
+      verdict = String(cause?.stdout ?? "").trim();
+    }
+    check(verdict === "X");
+    console.log("Checkout helper admission skipped: elevated Windows token (refused as designed)");
+  } else {
+    const marker = run(checkout, [], { input: request });
+    check(
+      marker.match(/^OCW_CHECKOUT_V1:(darwin|linux|win32):(arm64|x64):[a-f0-9]{64}\nY$/) &&
+        marker.startsWith(`OCW_CHECKOUT_V1:${process.platform}:${process.arch}:`),
+    );
+  }
   if (windows) {
     // The folder companion is POSIX only. Windows cannot claim that capability.
     check(
