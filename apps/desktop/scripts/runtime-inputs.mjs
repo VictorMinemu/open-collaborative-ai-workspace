@@ -69,18 +69,28 @@ export function packagePolicy(platform, arch) {
   };
 }
 
-function refuse() {
-  throw new Error("Standalone runtime refused");
+function refuse(at) {
+  // Diagnostics name only a source site or an error code, never a path.
+  const site =
+    at instanceof Error
+      ? at.message.startsWith("Standalone runtime refused")
+        ? at.message
+            .slice("Standalone runtime refused".length)
+            .trim()
+            .replace(/^\((.*)\)$/, "$1")
+        : String(at.code ?? at.name)
+      : at;
+  throw new Error(site ? `Standalone runtime refused (${site})` : "Standalone runtime refused");
 }
 
 export function runtimeInput(platform, arch) {
   const target = `${platform === "win32" ? "win" : platform}-${arch}`;
-  if (!["darwin", "win32", "linux"].includes(platform) || !Object.hasOwn(inputs, target)) refuse();
+  if (!["darwin", "win32", "linux"].includes(platform) || !Object.hasOwn(inputs, target)) refuse("L78");
   return Object.freeze({ version: "24.22.1", platform, arch, ...inputs[target] });
 }
 
 function directory(path) {
-  if (!isAbsolute(path) || !lstatSync(path).isDirectory()) refuse();
+  if (!isAbsolute(path) || !lstatSync(path).isDirectory()) refuse("L83");
 }
 
 // Reject links and swaps. Hash the open descriptor, with a fixed bound even if
@@ -93,17 +103,17 @@ function measureFile(path, size, executable = false, keepBytes = false) {
     stat.size !== size ||
     (process.platform !== "win32" && executable && (!(stat.mode & 0o100) || stat.mode & 0o7222))
   )
-    refuse();
+    refuse("L96");
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const opened = fstatSync(fd);
-    if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.size !== size) refuse();
+    if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.size !== size) refuse("L100");
     const hash = createHash("sha256");
     const data = Buffer.alloc(keepBytes ? size : Math.min(size, 1024 * 1024));
     for (let offset = 0; offset < size; ) {
       const index = keepBytes ? offset : 0;
       const count = readSync(fd, data, index, Math.min(size - offset, data.length), null);
-      if (!count) refuse();
+      if (!count) refuse("L106");
       hash.update(data.subarray(index, index + count));
       offset += count;
     }
@@ -115,7 +125,7 @@ function measureFile(path, size, executable = false, keepBytes = false) {
       after.size !== size ||
       after.ctimeMs !== stat.ctimeMs
     )
-      refuse();
+      refuse("L118");
     return { data, sha256: hash.digest("hex") };
   } finally {
     closeSync(fd);
@@ -124,7 +134,7 @@ function measureFile(path, size, executable = false, keepBytes = false) {
 
 function checkedFile(path, size, sha256, executable = false, keepBytes = false) {
   const result = measureFile(path, size, executable, keepBytes);
-  if (result.sha256 !== sha256) refuse();
+  if (result.sha256 !== sha256) refuse("L127");
   return result.data;
 }
 
@@ -132,8 +142,8 @@ export function verifyRuntimeExecutable(path, platform, arch) {
   try {
     const pin = runtimeInput(platform, arch);
     checkedFile(path, pin.executableBytes, pin.executableSha256, true);
-  } catch {
-    refuse();
+  } catch (cause) {
+    refuse(cause);
   }
 }
 
@@ -148,7 +158,7 @@ export function verifyStandalone(resources, platform = process.platform, arch = 
     directory(resources);
     directory(runtime);
     const name = platform === "win32" ? "node.exe" : "node";
-    if (readdirSync(runtime).length !== 3) refuse();
+    if (readdirSync(runtime).length !== 3) refuse("L151");
     const expected = receipt(pin);
     checkedFile(
       join(runtime, "manifest.json"),
@@ -159,8 +169,8 @@ export function verifyStandalone(resources, platform = process.platform, arch = 
     const command = join(runtime, name);
     verifyRuntimeExecutable(command, platform, arch);
     return command;
-  } catch {
-    refuse();
+  } catch (cause) {
+    refuse(cause);
   }
 }
 
@@ -178,17 +188,18 @@ export function memberDigest(rows) {
 }
 
 function collect(root, names, files, prefix, depth = 0) {
-  if (depth > 64) refuse();
+  if (depth > 64) refuse("L181");
   directory(root);
   for (const name of names) {
-    if (!name || /[\\/\0]/.test(name) || name === ".." || name === "." || files.size >= 100000) refuse();
+    if (!name || /[\\/\0]/.test(name) || name === ".." || name === "." || files.size >= 100000)
+      refuse("L184");
     const path = join(root, name);
     const key = prefix + name;
     const stat = lstatSync(path);
     if (stat.isDirectory()) {
       collect(path, readdirSync(path), files, `${key}/`, depth + 1);
     } else {
-      if (!stat.isFile() || stat.size > 512 * 1024 * 1024) refuse();
+      if (!stat.isFile() || stat.size > 512 * 1024 * 1024) refuse("L191");
       const native = depth === 0 && /^(ocw-checkout(?:\.exe)?|ocw-folders)$/.test(name);
       files.set(key, measureFile(path, stat.size, native).sha256);
     }
@@ -204,14 +215,14 @@ export function applicationDigest(dist) {
 
 export function createResourceManifest(daemon, platform, arch, application) {
   const pin = runtimeInput(platform, arch);
-  if (typeof application !== "string" || !/^[a-f0-9]{64}$/.test(application)) refuse();
+  if (typeof application !== "string" || !/^[a-f0-9]{64}$/.test(application)) refuse("L207");
   const files = new Map();
   directory(daemon);
   collect(daemon, readdirSync(daemon), files, "");
   const windows = platform === "win32";
   const file = join(daemon, "manifest.json");
   const size = lstatSync(file).size;
-  if (!size || size > 1024 * 1024) refuse();
+  if (!size || size > 1024 * 1024) refuse("L214");
   const manifest = JSON.parse(checkedFile(file, size, files.get("manifest.json"), false, true).toString());
   const entry = "ocw-runtime.mjs";
   const checkout = windows ? "ocw-checkout.exe" : "ocw-checkout";
@@ -229,7 +240,7 @@ export function createResourceManifest(daemon, platform, arch, application) {
     manifest.folderHelpers.length !== (windows ? 0 : 1) ||
     (windows && files.has(folders))
   )
-    refuse();
+    refuse("L232");
   function companion(meta, name) {
     const bytes = lstatSync(join(daemon, name)).size;
     if (
@@ -242,7 +253,7 @@ export function createResourceManifest(daemon, platform, arch, application) {
       meta.protocol !== 1 ||
       (name === checkout && (meta.basename !== name || meta.bytes !== bytes))
     )
-      refuse();
+      refuse("L245");
     return meta.sha256;
   }
   const inventory = {
@@ -268,9 +279,9 @@ export function verifyResourceManifest(daemon, platform, arch, expected, applica
       expected.length > 4096 ||
       !createResourceManifest(daemon, platform, arch, application).equals(expected)
     )
-      refuse();
-  } catch {
-    refuse();
+      refuse("L271");
+  } catch (cause) {
+    refuse(cause);
   }
 }
 
@@ -278,7 +289,7 @@ export function verifyResourceManifest(daemon, platform, arch, expected, applica
 // supplies the same bytes extracted from the independently checked archive.
 function embeddedManifest(resources) {
   const path = join(resources, "app.asar", resourceFile);
-  if (lstatSync(path).size > 4096) refuse();
+  if (lstatSync(path).size > 4096) refuse("L281");
   return readFileSync(path);
 }
 
@@ -297,16 +308,16 @@ export function standaloneDaemon(resources, archiveManifest) {
     );
     const file = join(cwd, "manifest.json");
     const stat = lstatSync(file);
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1024 * 1024) refuse();
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1024 * 1024) refuse("L300");
     const manifest = JSON.parse(readFileSync(file, "utf8"));
     const entry = join(cwd, "ocw-runtime.mjs");
     const size = lstatSync(entry).size;
     if (!size || size > 64 * 1024 * 1024 || manifest.file !== "ocw-runtime.mjs" || manifest.bytes !== size)
-      refuse();
+      refuse("L305");
     checkedFile(entry, size, manifest.sha256);
     return { command, entry, cwd, manifest };
-  } catch {
-    refuse();
+  } catch (cause) {
+    refuse(cause);
   }
 }
 
@@ -315,7 +326,7 @@ export function standaloneDaemon(resources, archiveManifest) {
 function extract(archive, member, dest, executable) {
   const windows = process.platform === "win32";
   const root = process.env.SystemRoot;
-  if (windows && (!root || !win32.isAbsolute(root))) refuse();
+  if (windows && (!root || !win32.isAbsolute(root))) refuse("L318");
   const tar = windows ? win32.join(root, "System32", "tar.exe") : "/usr/bin/tar";
   const fd = openSync(dest, "wx", 0o600);
   try {
@@ -335,7 +346,7 @@ function extract(archive, member, dest, executable) {
       result.stderr?.length ||
       (result.error && !(zip && result.error.code === "EPIPE"))
     )
-      refuse();
+      refuse("L338");
   } finally {
     closeSync(fd);
   }
@@ -377,8 +388,8 @@ export function stageStandalone({ resources, archives, platform, arch }) {
       });
     chmodSync(runtime, 0o755);
     return exe;
-  } catch {
+  } catch (cause) {
     if (created) rmSync(created, { force: true, recursive: true });
-    refuse();
+    refuse(cause);
   }
 }
