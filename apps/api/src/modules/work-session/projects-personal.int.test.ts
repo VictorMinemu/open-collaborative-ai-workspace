@@ -206,6 +206,11 @@ describe("ADR-0106 personal projects", () => {
     expect(JSON.stringify(audit?.metadata)).not.toContain("side-quest");
   });
 
+  it("a member in no team may still create: New project is offered for their own devices", async () => {
+    expect((await ok(dee.request("GET", "/api/v1/work-projects"))).viewerCan).toEqual({ create: true });
+    expect((await ok(olga.request("GET", "/api/v1/work-projects"))).viewerCan).toEqual({ create: false });
+  });
+
   it("only its creator lists it, even on a device shared with everyone (admins included)", async () => {
     expect(await personalRepos(dee)).toContain(folderId);
     expect(await deviceProjects(dee)).toContain(folderId);
