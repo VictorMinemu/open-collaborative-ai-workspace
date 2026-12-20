@@ -30,7 +30,7 @@ import {
   workSessions,
   workZonePolicies,
 } from "@ocw/db";
-import { and, count, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, count, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
@@ -49,6 +49,7 @@ import {
 import {
   AuthzDeniedError,
   createUnit,
+  orgResource,
   orgTopic,
   type PermissionService,
   unitResource,
@@ -125,6 +126,9 @@ const UNIT_NOT_FOUND = "Unit not found";
 const DEVICE_NOT_FOUND = "Device not found";
 const DEVICE_NOT_USABLE = "This device is not shared with you. Ask its owner to share it.";
 const NOT_YOUR_COMPUTER = "Projects are created on a server or on your own computer";
+const NOT_YOUR_DEVICE = "Personal projects are created on your own computers and servers";
+/** ADR-0106: the folder name a personal project's folder is grouped under on the device (`<root>/personal/<slug>`). */
+export const PERSONAL_FOLDER_NAME = "Personal";
 
 /** The Postgres constraint behind a driver or Drizzle error. */
 function constraintOf(err: unknown): string | undefined {
@@ -170,7 +174,8 @@ export async function checkWorkProject(
   | {
       ok: true;
       name: string;
-      parent: { id: string; name: string };
+      /** Null for a personal project (ADR-0106). */
+      parent: { id: string; name: string } | null;
       d: DeviceRow;
       clone: { url: string; host: string; allowedHosts: string[] } | null;
     }
@@ -183,6 +188,8 @@ export async function checkWorkProject(
   }
   const principal = { kind: "user" as const, userId: actor.userId };
   const name = input.name.trim();
+  if (input.parentId === null)
+    return checkPersonalProject(tx, deps, actor, { ...input, parentId: null }, name);
 
   // 1 The parent: a team or a department of this organization (D-13); unknown ids answer the same.
   const [parent] = await tx
@@ -203,13 +210,75 @@ export async function checkWorkProject(
     };
     return { ok: false, code: "not_allowed", message: new AuthzDeniedError(denial).message, denial };
   }
-  // 3 The device: usable by the actor (own, shared or granted; never revoked), a server or the actor's own computer.
+  // 3, 4 The device (usable, a server or the actor's own computer, online, accepting) and a copy's URL (D-06, D-18).
+  const device = await usableCreationDevice(tx, deps, actor, input);
+  if (!device.ok) return device;
+  const { d, clone } = device;
+  // 5 The name is free under the parent: no project or unit of that name (case-insensitive).
+  const [sibling] = await tx
+    .select({ id: orgUnits.id })
+    .from(orgUnits)
+    .where(and(eq(orgUnits.parentId, parent.id), sql`lower(${orgUnits.name}) = lower(${name})`))
+    .limit(1);
+  if (sibling) return nameTaken(name);
+  // 6 T-07.22-12-05: at most MAX_PENDING_CREATIONS live creations per member.
+  const pending = await tooManyPending(tx, actor);
+  if (pending) return pending;
+
+  return { ok: true, name, parent, d, clone };
+}
+
+/**
+ * ADR-0106: a personal project. Starting Work Zone sessions (`work_session.create`) and the use of the device, which must be
+ * the requester's OWN (desktop or server, never another member's, even shared), online and creating projects. The device
+ * suffixes the folder on a collision, so no name check: personal projects have no team namespace.
+ */
+async function checkPersonalProject(
+  tx: Tx,
+  deps: WorkProjectCreationDeps,
+  actor: WorkSessionActor,
+  input: WorkProjectCreationRequest & { parentId: null },
+  name: string,
+): ReturnType<typeof checkWorkProject> {
+  const { perms } = deps;
+  const principal = { kind: "user" as const, userId: actor.userId };
+  const allowed = await perms.decide(tx, principal, "work_session.create", orgResource());
+  if (!allowed.allowed) {
+    const denial = allowed.denial ?? {
+      permission: "work_session.create" as const,
+      layer: "role" as const,
+      reason: "missing_permission" as const,
+    };
+    return { ok: false, code: "not_allowed", message: new AuthzDeniedError(denial).message, denial };
+  }
+  const device = await usableCreationDevice(tx, deps, actor, input);
+  if (!device.ok) return device;
+  const { d, clone } = device;
+  if (d.ownerUserId !== actor.userId || (d.hostKind !== "service" && d.hostKind !== "desktop")) {
+    return { ok: false, code: "device_not_usable", message: NOT_YOUR_DEVICE };
+  }
+  const pending = await tooManyPending(tx, actor);
+  if (pending) return pending;
+  return { ok: true, name, parent: null, d, clone };
+}
+
+/** Steps 3 and 4 of a creation: the device (found, usable, online, accepting) and a copy's URL. */
+async function usableCreationDevice(
+  tx: Tx,
+  deps: WorkProjectCreationDeps,
+  actor: WorkSessionActor,
+  input: WorkProjectCreationRequest,
+): Promise<
+  | Exclude<CreateWorkProjectResult, { ok: true }>
+  | { ok: true; d: DeviceRow; clone: { url: string; host: string; allowedHosts: string[] } | null }
+> {
+  const { perms } = deps;
+  const principal = { kind: "user" as const, userId: actor.userId };
   const [d] = await tx
     .select()
     .from(devices)
     .where(and(eq(devices.id, input.deviceId), isNull(devices.revokedAt)))
     .limit(1);
-  // Unknown, revoked and another organization's devices answer the same 404.
   if (!d) return { ok: false, code: "device_not_found", message: DEVICE_NOT_FOUND };
   const access = await loadDeviceAccess(tx, actor.userId);
   const use = await perms.decide(tx, principal, "device.use", deviceFacts(d, actor.userId, access));
@@ -221,7 +290,6 @@ export async function checkWorkProject(
     };
     return { ok: false, code: "device_not_usable", message: DEVICE_NOT_USABLE, denial };
   }
-  // Pitfall 7, UI-SPEC § 2.3: never on another member's computer, even one shared with everyone.
   if (!isCreationHost(d, actor.userId)) {
     return { ok: false, code: "device_not_usable", message: NOT_YOUR_COMPUTER };
   }
@@ -235,7 +303,6 @@ export async function checkWorkProject(
       message: `${d.name} does not create projects. Ask its owner to set up its projects folder.`,
     };
   }
-  // 4 Copying from Git (D-06, D-18): a device that announced it, a site the organization allows, public addresses only.
   let clone: { url: string; host: string; allowedHosts: string[] } | null = null;
   if (input.source.kind === "clone") {
     if (!d.projectCloneSupported) {
@@ -255,14 +322,14 @@ export async function checkWorkProject(
     if (!checked.ok) return { ok: false, code: checked.code, message: CLONE_REFUSED[checked.code] };
     clone = { url: input.source.url, host: checked.host, allowedHosts };
   }
-  // 5 The name is free under the parent: no project or unit of that name (case-insensitive).
-  const [sibling] = await tx
-    .select({ id: orgUnits.id })
-    .from(orgUnits)
-    .where(and(eq(orgUnits.parentId, parent.id), sql`lower(${orgUnits.name}) = lower(${name})`))
-    .limit(1);
-  if (sibling) return nameTaken(name);
-  // 6 T-07.22-12-05: at most MAX_PENDING_CREATIONS live creations per member (their own rows: the requester-only policy).
+  return { ok: true, d, clone };
+}
+
+/** T-07.22-12-05: at most MAX_PENDING_CREATIONS live creations per member (their own rows: the requester-only policy). */
+async function tooManyPending(
+  tx: Tx,
+  actor: WorkSessionActor,
+): Promise<Exclude<CreateWorkProjectResult, { ok: true }> | null> {
   const [waiting] = await tx
     .select({ n: count() })
     .from(workProjectCreations)
@@ -273,15 +340,12 @@ export async function checkWorkProject(
         gt(workProjectCreations.expiresAt, sql`now()`),
       ),
     );
-  if ((waiting?.n ?? 0) >= MAX_PENDING_CREATIONS) {
-    return {
-      ok: false,
-      code: "too_many_pending",
-      message: `You already have ${MAX_PENDING_CREATIONS} projects being created. Wait for one to finish.`,
-    };
-  }
-
-  return { ok: true, name, parent, d, clone };
+  if ((waiting?.n ?? 0) < MAX_PENDING_CREATIONS) return null;
+  return {
+    ok: false,
+    code: "too_many_pending",
+    message: `You already have ${MAX_PENDING_CREATIONS} projects being created. Wait for one to finish.`,
+  };
 }
 
 export async function createWorkProject(
@@ -295,6 +359,10 @@ export async function createWorkProject(
   const checked = await checkWorkProject(tx, deps, actor, input);
   if (!checked.ok) return checked;
   const { parent, name, d, clone } = checked;
+  // A temporary folder becomes a team project only (its conversion path checks a team parent).
+  if (scratch && !parent) return { ok: false, code: "parent_invalid", message: PARENT_INVALID };
+  // ADR-0106: a personal project's folder sits in the device's stable "Personal" folder, keyed by the requester.
+  const folderGroup = parent ?? { id: actor.userId, name: PERSONAL_FOLDER_NAME };
   // ---- no refusal past this line but the reservation itself.
   const deadlineMs = clone ? CLONE_CREATE_DEADLINE_MS : EMPTY_CREATE_DEADLINE_MS;
   const slug = folderSlug(name);
@@ -311,7 +379,7 @@ export async function createWorkProject(
             organizationId: actor.organizationId,
             requestedBy: actor.userId,
             scratchSessionId: scratch?.sessionId ?? null,
-            parentUnitId: parent.id,
+            parentUnitId: parent?.id ?? null,
             deviceId: d.id,
             name,
             slug,
@@ -331,8 +399,8 @@ export async function createWorkProject(
     throw err;
   }
   const payload = ProjectCreatePayload.parse({
-    unitId: parent.id,
-    teamName: parent.name,
+    unitId: folderGroup.id,
+    teamName: folderGroup.name,
     name,
     slug,
     // The device re-checks the URL against the same sites and pins git to the address it validated (07.22-13).
@@ -349,7 +417,7 @@ export async function createWorkProject(
       ? ScratchConvertPayload.parse({
           scratchId: scratch.projectId,
           projectId: scratch.projectId,
-          teamFolder: { unitId: parent.id, name: parent.name },
+          teamFolder: { unitId: folderGroup.id, name: folderGroup.name },
           name,
           slug,
           git: scratch.git,
@@ -373,7 +441,7 @@ export async function createWorkProject(
     // Ids, the source kind and a copy's host only (D-08): never the folder, a path or the URL.
     metadata: {
       creationId: row.id,
-      parentId: parent.id,
+      ...(parent ? { parentId: parent.id } : { personal: true }),
       deviceId: d.id,
       source: row.source,
       ...(row.cloneHost !== null ? { cloneHost: row.cloneHost } : {}),
@@ -403,6 +471,17 @@ type DeviceRow = typeof devices.$inferSelect;
 /** A server, or the actor's own computer (UI-SPEC § 2.3): never another member's desktop. */
 function isCreationHost(d: Pick<DeviceRow, "hostKind" | "ownerUserId">, userId: string): boolean {
   return d.hostKind === "service" || (d.hostKind === "desktop" && d.ownerUserId === userId);
+}
+
+/** ADR-0106: why a device can't create a project right now (null = it can), in the order a person would fix it. */
+function notReadyReason(
+  d: Pick<DeviceRow, "status" | "projectCreateVersion" | "projectRootConfigured" | "projectCreateEnabled">,
+): WorkProjectCreationTarget["reason"] {
+  if (d.status !== "online") return "offline";
+  if (d.projectCreateVersion === null) return "too_old";
+  if (!d.projectRootConfigured) return "no_root";
+  if (!d.projectCreateEnabled) return "off";
+  return null;
 }
 
 /** The device announced project creation with a managed root set up, and its switch is on (R1). */
@@ -641,7 +720,12 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
       userId: row.requestedBy,
       deviceId: row.deviceId,
       result: "error",
-      metadata: { creationId: row.id, parentId: row.parentUnitId, deviceId: row.deviceId, error: code },
+      metadata: {
+        creationId: row.id,
+        ...(row.parentUnitId ? { parentId: row.parentUnitId } : { personal: true }),
+        deviceId: row.deviceId,
+        error: code,
+      },
     });
     await core.realtime.appendEvent(tx, `user:${row.requestedBy}`, EventTypes.workProjectCreation, {
       creationId: row.id,
@@ -691,6 +775,10 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
           { deviceId: device.deviceId, requestId: frame.requestId },
           "project.create.result ignored: the creation expired or was settled",
         );
+        return;
+      }
+      if (creation.parentUnitId === null) {
+        await settlePersonal(tx, device, creation, frame);
         return;
       }
       const [parent] = await tx
@@ -923,7 +1011,7 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
       // stream lock order of every fan-out, realtime/service.ts `lockStreams`).
       const notice: WorkProjectCreatedEvent = {
         unitId,
-        parentId: creation.parentUnitId,
+        parentId: parent.id,
         actorId: creation.requestedBy,
       };
       const userAppends = [
@@ -939,6 +1027,122 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
         })),
       ].sort((a, b) => (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
       for (const e of userAppends) await core.realtime.appendEvent(tx, `user:${e.userId}`, e.type, e.payload);
+    });
+  }
+
+  /**
+   * ADR-0106: the device created a personal project's folder. In the requester's transaction (the creation is locked):
+   * the device is still theirs and usable and they may still start sessions; the folder row is written as `projects.sync`
+   * writes it, marked `personal` (private to its creator), never linked to a team project. Ids only in audit and events.
+   */
+  async function settlePersonal(
+    tx: Tx,
+    device: VerifiedDeviceSocket,
+    creation: CreationRow,
+    frame: ProjectCreateResultFrame,
+  ): Promise<void> {
+    const principal = { kind: "user" as const, userId: creation.requestedBy };
+    const [host] = await tx
+      .select()
+      .from(devices)
+      .where(and(eq(devices.id, device.deviceId), isNull(devices.revokedAt)));
+    const still =
+      host !== undefined &&
+      host.ownerUserId === creation.requestedBy &&
+      (await perms.decide(tx, principal, "work_session.create", orgResource())).allowed &&
+      (
+        await perms.decide(
+          tx,
+          principal,
+          "device.use",
+          deviceFacts(host, creation.requestedBy, await loadDeviceAccess(tx, creation.requestedBy)),
+        )
+      ).allowed;
+    if (!still) {
+      await failIn(tx, device, creation.id, "no_longer_allowed", "system");
+      return;
+    }
+    const [announced] = sanitizeAnnouncements([frame.project]);
+    if (!announced || announced.localId.startsWith("scratch_")) {
+      await failIn(tx, device, creation.id, "invalid", "device");
+      return;
+    }
+    const [existing] = await tx
+      .select({ id: projects.id, linked: workProjectRepos.unitId, kind: projects.kind })
+      .from(projects)
+      .leftJoin(workProjectRepos, eq(workProjectRepos.projectId, projects.id))
+      .where(
+        and(
+          eq(projects.deviceId, device.deviceId),
+          eq(projects.localId, announced.localId),
+          isNull(projects.folderPreparationId),
+        ),
+      );
+    if (existing && (existing.linked || existing.kind !== "folder")) {
+      await failIn(tx, device, creation.id, "invalid", "device");
+      return;
+    }
+    const [folder] = await tx
+      .insert(projects)
+      .values({
+        organizationId: device.organizationId,
+        deviceId: device.deviceId,
+        localId: announced.localId,
+        name: announced.name,
+        gitRemote: announced.gitRemote,
+        defaultBranch: announced.defaultBranch,
+        git: announced.git ?? null,
+        createdBy: creation.requestedBy,
+        personal: true,
+      })
+      .onConflictDoUpdate({
+        target: [projects.deviceId, projects.localId],
+        setWhere: and(eq(projects.kind, "folder"), isNull(projects.folderPreparationId)),
+        set: {
+          name: announced.name,
+          gitRemote: announced.gitRemote,
+          defaultBranch: announced.defaultBranch,
+          git: announced.git ?? null,
+          removedAt: null,
+          personal: true,
+          createdBy: creation.requestedBy,
+        },
+      })
+      .returning({ id: projects.id });
+    if (!folder) {
+      await failIn(tx, device, creation.id, "invalid", "device");
+      return;
+    }
+    await tx
+      .update(workProjectCreations)
+      .set({
+        state: "done",
+        projectId: folder.id,
+        folder: frame.folder,
+        suffixed: frame.suffixed,
+        finishedAt: sql`now()`,
+      })
+      .where(eq(workProjectCreations.id, creation.id));
+    await core.audit.record(tx, {
+      action: "work_project.created",
+      resourceType: "project",
+      resourceId: folder.id,
+      deviceId: device.deviceId,
+      // Ids and the source kind only (D-08): never the folder, a path or a URL.
+      metadata: {
+        creationId: creation.id,
+        personal: true,
+        deviceId: device.deviceId,
+        projectId: folder.id,
+        source: creation.source,
+      },
+    });
+    await core.realtime.appendEvent(tx, orgTopic(device.organizationId), EventTypes.projectUpdated, {
+      deviceId: device.deviceId,
+      count: 1,
+    });
+    await core.realtime.appendEvent(tx, `user:${creation.requestedBy}`, EventTypes.workProjectCreation, {
+      creationId: creation.id,
     });
   }
 
@@ -992,16 +1196,23 @@ export async function creationTargets(
   perms: PermissionService,
   userId: string,
 ): Promise<WorkProjectCreationTargets> {
+  // Every device that can create now, and (ADR-0106) every device of the viewer's own whatever its state, so Where
+  // names each of their computers and says why one can't create.
   const rows = await tx
     .select()
     .from(devices)
     .where(
       and(
         isNull(devices.revokedAt),
-        eq(devices.status, "online"),
-        isNotNull(devices.projectCreateVersion),
-        eq(devices.projectRootConfigured, true),
-        eq(devices.projectCreateEnabled, true),
+        or(
+          eq(devices.ownerUserId, userId),
+          and(
+            eq(devices.status, "online"),
+            isNotNull(devices.projectCreateVersion),
+            eq(devices.projectRootConfigured, true),
+            eq(devices.projectCreateEnabled, true),
+          ),
+        ),
       ),
     );
   const access = await loadDeviceAccess(tx, userId);
@@ -1011,20 +1222,24 @@ export async function creationTargets(
       (await perms.decide(tx, { kind: "user", userId }, "device.use", deviceFacts(d, userId, access))).allowed
     )
       usable.push(d);
-  const targets: WorkProjectCreationTarget[] = usable.flatMap((d) =>
-    isCreationHost(d, userId) && (d.hostKind === "service" || d.hostKind === "desktop")
-      ? [
-          {
-            deviceId: d.id,
-            name: d.name,
-            hostKind: d.hostKind,
-            online: true,
-            mine: d.ownerUserId === userId,
-            clone: d.projectCloneSupported,
-          },
-        ]
-      : [],
-  );
+  const targets: WorkProjectCreationTarget[] = usable.flatMap((d) => {
+    if (!isCreationHost(d, userId) || (d.hostKind !== "service" && d.hostKind !== "desktop")) return [];
+    const reason = notReadyReason(d);
+    // Another member's server is offered only while it can create; an own device always, with its reason.
+    if (reason !== null && d.ownerUserId !== userId) return [];
+    return [
+      {
+        deviceId: d.id,
+        name: d.name,
+        hostKind: d.hostKind,
+        online: d.status === "online",
+        mine: d.ownerUserId === userId,
+        clone: d.projectCloneSupported,
+        ready: reason === null,
+        reason,
+      },
+    ];
+  });
   // Servers first, then by name (case-insensitive), then id (UI-SPEC § 2.3).
   targets.sort((a, b) => {
     if (a.hostKind !== b.hostKind) return a.hostKind === "service" ? -1 : 1;

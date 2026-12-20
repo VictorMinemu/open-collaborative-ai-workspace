@@ -66,7 +66,9 @@ async function targets(tx: Tx, deps: Deps, userId: string) {
     if ((await deps.perms.decide(tx, who, "work_project.create", unitResource(team))).allowed)
       teams.push({ id: team.id, name: team.name });
   }
-  return { teams, devices: (await creationTargets(tx, deps.perms, userId)).devices };
+  // Agents propose only where a project can be created now (ADR-0106 lists own devices that can't, for people).
+  const devices = (await creationTargets(tx, deps.perms, userId)).devices.filter((d) => d.ready);
+  return { teams, devices };
 }
 async function prepare(
   tx: Tx,

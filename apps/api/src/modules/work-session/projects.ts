@@ -1234,6 +1234,8 @@ async function linkProjectFolder(
     if (code === "23503") throw notFound("Repository not found", "project_not_found");
     throw err;
   }
+  // ADR-0106: a personal project its creator links to a team project becomes the team's: it is no longer private.
+  await tx.update(projects).set({ personal: false }).where(eq(projects.id, repo.p.id));
   await core.audit.record(tx, {
     action: "work_project.repo_linked",
     resourceType: "org_unit",
