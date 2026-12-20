@@ -144,6 +144,11 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
+      # The checkout helper is compiled with cl.exe; hosted Windows images need the MSVC environment loaded.
+      - if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
       - name: pnpm (corepack)
         run: corepack enable && pnpm --version
       - run: pnpm install --frozen-lockfile
