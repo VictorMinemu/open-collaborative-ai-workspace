@@ -135,7 +135,7 @@ function deployed(platform: string, arch: string, payload = "SDK") {
   const native = Buffer.from("synthetic helper\n");
   const row = { platform, arch, sha256: digest(native), protocol: 1 };
   writeFileSync(join(daemon, helper), native, { mode: 0o555 });
-  if (!win) writeFileSync(join(daemon, "ocw-folders"), native, { mode: 0o555 });
+  writeFileSync(join(daemon, win ? "ocw-folders.exe" : "ocw-folders"), native, { mode: 0o555 });
   writeFileSync(join(daemon, "ocw-runtime.mjs"), app);
   writeFileSync(
     join(daemon, "manifest.json"),
@@ -144,7 +144,7 @@ function deployed(platform: string, arch: string, payload = "SDK") {
       sha256: digest(app),
       bytes: app.length,
       checkoutHelpers: [{ ...row, basename: helper, bytes: native.length }],
-      folderHelpers: win ? [] : [row],
+      folderHelpers: [row],
     }),
   );
   return daemon;

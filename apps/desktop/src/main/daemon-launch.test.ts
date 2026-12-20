@@ -387,6 +387,10 @@ describe("supervised private launch", () => {
       message: "Local folders are unavailable while work is running.",
     });
     expect(folderRestoreState("win32", report)).toEqual({
+      enabled: true,
+      message: "Local folders need a new private connection.",
+    });
+    expect(folderRestoreState("freebsd", report)).toEqual({
       enabled: false,
       message: "Local folders are unavailable on this platform.",
     });

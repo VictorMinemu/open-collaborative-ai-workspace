@@ -174,7 +174,7 @@ function checkRuntimeManifest(manifest, platform, arch) {
       license: hash,
       daemon: hash,
       checkout: hash,
-      folders: platform === "win32" ? z.null() : hash,
+      folders: hash,
       files: z.int().positive(),
       tree: hash,
     })

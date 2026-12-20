@@ -47,7 +47,7 @@ function companion(daemon, entries, name, run) {
   );
   const bytes = readFileSync(file);
   check(createHash("sha256").update(bytes).digest("hex") === meta.sha256);
-  if (name !== "ocw-folders") check(meta.basename === name && meta.bytes === bytes.length);
+  if (!name.startsWith("ocw-folders")) check(meta.basename === name && meta.bytes === bytes.length);
   if (process.platform === "darwin") run("/usr/bin/codesign", ["--verify", "--strict", file]);
   return file;
 }
@@ -70,17 +70,9 @@ function probeHelpers(daemon, manifest, home, run) {
     marker.match(/^OCW_CHECKOUT_V1:(darwin|linux|win32):(arm64|x64):[a-f0-9]{64}\nY$/) &&
       marker.startsWith(`OCW_CHECKOUT_V1:${process.platform}:${process.arch}:`),
   );
-  if (windows) {
-    // The folder companion is POSIX only. Windows cannot claim that capability.
-    check(
-      Array.isArray(manifest.folderHelpers) &&
-        !manifest.folderHelpers.length &&
-        !existsSync(join(daemon, "ocw-folders")) &&
-        !existsSync(join(daemon, "ocw-folders.exe")),
-    );
-    return;
-  }
-  const folders = companion(daemon, manifest.folderHelpers, "ocw-folders", run);
+  // ADR-0107: every desktop target carries its own folder companion, and only that one.
+  check(!existsSync(join(daemon, windows ? "ocw-folders" : "ocw-folders.exe")));
+  const folders = companion(daemon, manifest.folderHelpers, windows ? "ocw-folders.exe" : "ocw-folders", run);
   const vault = join(home, "vault");
   mkdirSync(vault, { mode: 0o700 });
   const fields = ["probe", tree, vault, "", "", "", randomUUID(), "", "", "", ""];
@@ -159,7 +151,8 @@ function checkDependencies(daemon, manifest) {
 }
 
 export async function inspectPackagedRuntime(resources, platform, release) {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "ocw-runtime-check-")));
+  // Native: Windows runners name TEMP with an 8.3 alias that the folder helper refuses.
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "ocw-runtime-check-")));
   let stage = "start";
   try {
     check(platform === process.platform);

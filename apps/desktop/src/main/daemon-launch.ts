@@ -18,7 +18,8 @@ import type { DaemonSupervisor } from "./supervisor.js";
 /** The shell cannot recover descriptor 3 from an adopted daemon. Offer
  * a separate native action only when its last verified report is idle. */
 export function folderRestoreState(platform: NodeJS.Platform, report: DaemonStatusPayload | null) {
-  if (platform !== "darwin" && platform !== "linux")
+  // ADR-0107: Windows x64 joins macOS and Linux with its own qualified helper.
+  if (platform !== "darwin" && platform !== "linux" && platform !== "win32")
     return { enabled: false, message: "Local folders are unavailable on this platform." };
   if (!report?.paired || !report.connected || !report.appUpdate)
     return { enabled: false, message: "Reconnect this computer to restore local folders." };

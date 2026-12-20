@@ -147,7 +147,7 @@ function fixture() {
       license: sha256("license"),
       daemon: sha256("daemon"),
       checkout: sha256("checkout"),
-      folders: null,
+      folders: sha256("folders"),
       files: 1,
       tree: sha256("tree"),
     }),

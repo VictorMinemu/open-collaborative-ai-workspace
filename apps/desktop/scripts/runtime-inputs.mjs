@@ -202,7 +202,7 @@ function collect(root, names, files, prefix, depth = 0) {
       collect(path, readdirSync(path), files, `${key}/`, depth + 1);
     } else {
       if (!stat.isFile() || stat.size > 512 * 1024 * 1024) refuse("L191");
-      const native = depth === 0 && /^(ocw-checkout(?:\.exe)?|ocw-folders)$/.test(name);
+      const native = depth === 0 && /^(ocw-checkout|ocw-folders)(?:\.exe)?$/.test(name);
       files.set(key, measureFile(path, stat.size, native).sha256);
     }
   }
@@ -228,19 +228,18 @@ export function createResourceManifest(daemon, platform, arch, application) {
   const manifest = JSON.parse(checkedFile(file, size, files.get("manifest.json"), false, true).toString());
   const entry = "ocw-runtime.mjs";
   const checkout = windows ? "ocw-checkout.exe" : "ocw-checkout";
-  const folders = "ocw-folders";
+  const folders = windows ? "ocw-folders.exe" : "ocw-folders";
   if (
     manifest.file !== entry ||
     !manifest.bytes ||
     manifest.bytes !== lstatSync(join(daemon, entry)).size ||
     manifest.sha256 !== files.get(entry) ||
     files.has(windows ? "ocw-checkout" : "ocw-checkout.exe") ||
-    files.has("ocw-folders.exe") ||
+    files.has(windows ? "ocw-folders" : "ocw-folders.exe") ||
     !Array.isArray(manifest.folderHelpers) ||
     !Array.isArray(manifest.checkoutHelpers) ||
     manifest.checkoutHelpers.length !== 1 ||
-    manifest.folderHelpers.length !== (windows ? 0 : 1) ||
-    (windows && files.has(folders))
+    manifest.folderHelpers.length !== 1
   )
     refuse("L232");
   function companion(meta, name) {
@@ -267,7 +266,7 @@ export function createResourceManifest(daemon, platform, arch, application) {
     license: pin.licenseSha256,
     daemon: manifest.sha256,
     checkout: companion(manifest.checkoutHelpers[0], checkout),
-    folders: windows ? null : companion(manifest.folderHelpers[0], folders),
+    folders: companion(manifest.folderHelpers[0], folders),
     files: files.size,
     tree: memberDigest(files),
   };

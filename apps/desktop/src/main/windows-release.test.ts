@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -250,6 +258,38 @@ describe("the protected Windows release", () => {
     windows.signNested(root);
     expect(boundary.sign).toHaveBeenCalledTimes(3);
     expect(readFileSync(file)).toEqual(signed);
+  });
+
+  it("signs the folder companion once and verifies it without re-signing (ADR-0107)", async () => {
+    const { windowsRelease } = await scripts();
+    const boundary = native();
+    const windows = windowsRelease(target, identity, boundary)!;
+    const bytes = image();
+    const metadata = { platform: "win32", arch: "x64", bytes: bytes.length, sha256: digest(bytes) };
+    const controlRow = { ...metadata, basename: "ocw-control.exe", base64: bytes.toString("base64") };
+    const folderHelper = { platform: "win32", arch: "x64", protocol: 1, sha256: digest(bytes) };
+    const file = put("ocw-folders.exe", bytes);
+    put("ocw-checkout.exe", bytes);
+    const checkoutRow = {
+      metadata: { ...metadata, basename: "ocw-checkout.exe" },
+      bytes: bytes.toString("base64"),
+    };
+    windows.signDesktopHelpers({
+      outDir: root,
+      checkout: { purpose: "desktop", artifacts: [checkoutRow] },
+      control: { targets: [controlRow] },
+      folderHelper,
+    });
+    const signed = readFileSync(file);
+    expect(signed).not.toEqual(bytes);
+    expect(folderHelper.sha256).toBe(digest(signed));
+    expect(boundary.sign).toHaveBeenCalledTimes(3);
+    windows.signNested(root);
+    expect(boundary.sign).toHaveBeenCalledTimes(3);
+    expect(readFileSync(file)).toEqual(signed);
+    chmodSync(file, 0o600);
+    writeFileSync(file, bytes);
+    expect(() => windows.signNested(root)).toThrow();
   });
 
   it("rejects wrong architectures and substitution during signing", async () => {

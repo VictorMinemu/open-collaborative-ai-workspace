@@ -83,7 +83,7 @@ function createFixture(platform: (typeof platforms)[number]) {
     license: hash("license"),
     daemon: hash("daemon"),
     checkout: hash("checkout"),
-    folders: platform === "win32" ? null : hash("folders"),
+    folders: hash("folders"),
     files: 2,
     tree: hash("tree"),
   };

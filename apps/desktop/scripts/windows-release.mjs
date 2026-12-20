@@ -170,6 +170,7 @@ export function inspectWindowsPackage(release, version) {
     const node = verifyStandalone(resources, "win32", "x64");
     const app = join(root, "OCW.exe");
     const checkout = join(resources, "daemon", "ocw-checkout.exe");
+    const folders = join(resources, "daemon", "ocw-folders.exe");
     const installer = join(release, releaseLayout(version, "win32").primary);
     const seen = new Set();
     walkNative(root, (file) => {
@@ -181,7 +182,7 @@ export function inspectWindowsPackage(release, version) {
       } else checkWindowsSignature(file, publisher);
       seen.add(file);
     });
-    check(seen.has(node) && seen.has(app) && seen.has(checkout));
+    check(seen.has(node) && seen.has(app) && seen.has(checkout) && seen.has(folders));
     check(image(installer, true).signed);
     checkWindowsSignature(installer, publisher);
   });
@@ -204,11 +205,12 @@ export function windowsRelease({ platform, arch, release }, pin, boundary) {
   }
 
   let checkoutHash;
+  let foldersHash;
   // Called after the compiler and marker checks, before any helper is embedded
   // in the daemon or desktop. Source digests and protocol versions are retained.
   function signDesktopHelpers({ control, checkout, outDir, folderHelper }) {
     protect(() => {
-      check(!folderHelper && control.targets.length === 1);
+      check(control.targets.length === 1);
       if (!boundary && checkout) check(outDir === join(native.root, "dist", "daemon"));
       const work = realpathSync(mkdtempSync(join(tmpdir(), "ocw-windows-sign-")));
       try {
@@ -245,6 +247,24 @@ export function windowsRelease({ platform, arch, release }, pin, boundary) {
           check(image(file).sha256 === checkoutHash);
           item.bytes = bytes.toString("base64");
         }
+        // ADR-0107: the folder companion is signed once here and its metadata
+        // follows the signed bytes. signNested verifies it, never re-signs it.
+        if (folderHelper) {
+          check(folderHelper.platform === "win32" && folderHelper.arch === "x64" && !foldersHash);
+          const file = join(outDir, "ocw-folders.exe");
+          const original = readFileSync(file);
+          check(original.length <= 1048576 && digest(original) === folderHelper.sha256);
+          const source = join(work, "ocw-folders.exe");
+          writeFileSync(source, original, { flag: "wx", mode: 0o600 });
+          const hash = sign(source);
+          const signed = readFileSync(source);
+          check(signed.length <= 1048576 && digest(signed) === hash);
+          chmodSync(file, 0o600);
+          writeFileSync(file, signed);
+          chmodSync(file, 0o500);
+          folderHelper.sha256 = foldersHash = hash;
+          check(image(file).sha256 === foldersHash);
+        }
       } finally {
         rmSync(work, { recursive: true, force: true });
       }
@@ -255,14 +275,17 @@ export function windowsRelease({ platform, arch, release }, pin, boundary) {
     protect(() => {
       if (!boundary) check(stage === join(native.root, "dist", "daemon-stage"));
       const checkout = join(stage, "ocw-checkout.exe");
+      const folders = join(stage, "ocw-folders.exe");
       let found = false;
       walkNative(stage, (file) => {
-        if (file !== checkout) sign(file);
-        else {
+        if (file === checkout) {
           check(image(file).sha256 === checkoutHash);
           verify(file);
           found = true;
-        }
+        } else if (file === folders) {
+          check(!!foldersHash && image(file).sha256 === foldersHash);
+          verify(file);
+        } else sign(file);
       });
       check(found);
     });
