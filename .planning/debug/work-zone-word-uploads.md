@@ -26,6 +26,6 @@ space in its name, checked the extraction command against the policy and confirm
 ## Follow-up in 0.6.3
 
 A second report showed a legacy Word attachment still described as blocked. The exact tool command and
-the device version were unavailable. ADR-0064 removes the dependency on recognizing shell syntax for new
+the device version were unavailable. ADR-0102 removes the dependency on recognizing shell syntax for new
 files. The daemon regression covers the original offer, a filename with spaces and accents, the actual
 path shown to the model, the copy decision and a byte-for-byte copy.

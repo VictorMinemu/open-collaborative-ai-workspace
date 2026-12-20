@@ -1,8 +1,8 @@
-# ADR-0065. Downloadable results in Work Zone
+# ADR-0103. Downloadable results in Work Zone
 
 ## Status
 
-Accepted. Extends ADR-0041 and ADR-0045 for human turns.
+Accepted. Extends ADR-0041 and ADR-0045 for human turns. Renumbered from ADR-0065 on 2026-12-19: that number was also taken by another accepted ADR.
 
 ## Date
 

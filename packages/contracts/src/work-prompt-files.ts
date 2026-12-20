@@ -25,7 +25,7 @@ import {
 export const WORK_PROMPT_MAX_ATTACHMENTS = MAX_ATTACHMENTS_PER_MESSAGE;
 
 /**
- * The offered path on the wire stays compatible with older devices and their Git exclusions (ADR-0064).
+ * The offered path on the wire stays compatible with older devices and their Git exclusions (ADR-0102).
  */
 export const WORK_PROMPT_UPLOADS_DIR = ".ocw/uploads";
 

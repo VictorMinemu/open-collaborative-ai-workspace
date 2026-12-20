@@ -478,7 +478,7 @@ async function promptTransfer(tx: Tx, row: TransferRow): Promise<boolean> {
   );
 }
 
-/** Work Zone results (`0065-work-zone-results`): a server-requested read of the author's own turn output, rechecked like its request. */
+/** Work Zone results (`0103-work-zone-results`): a server-requested read of the author's own turn output, rechecked like its request. */
 async function resultTransfer(tx: Tx, perms: PermissionService, row: TransferRow): Promise<boolean> {
   if (!row.workPromptId || row.agentId || row.eventId) return false;
   const [command] = await tx

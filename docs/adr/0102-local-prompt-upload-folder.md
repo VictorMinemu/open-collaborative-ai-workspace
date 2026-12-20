@@ -1,8 +1,8 @@
-# ADR-0064. Work Zone attachments use a visible project folder
+# ADR-0102. Work Zone attachments use a visible project folder
 
 ## Status
 
-Accepted. Supersedes the on-device destination in ADR-0045.
+Accepted. Supersedes the on-device destination in ADR-0045. Renumbered from ADR-0064 on 2026-12-19: that number was also taken by another accepted ADR.
 
 ## Date
 
