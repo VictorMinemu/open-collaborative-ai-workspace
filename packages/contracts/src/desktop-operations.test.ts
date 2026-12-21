@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { Ok } from "./common";
 import {
+  typedWorkspaceRoute,
   WORKSPACE_GENERIC_DENYLIST,
   WorkspaceOperationRequest,
   workspaceOperation,
@@ -364,6 +365,8 @@ it("falls back to one generic member operation for untyped member routes", () =>
     ["PUT", `${v1}/hr/months/2026-12/inputs`],
     ["POST", `${v1}/connectors/oauth/complete`],
     ["GET", `${v1}/memory/files/${uuid()}/history?scope=a%20b`],
+    ["PUT", `${v1}/skills/${uuid()}/working/files/docs%2Fguide.md`.replace("%2F", "/")],
+    ["DELETE", `${v1}/skills/${uuid()}/working/files/SKILL.md`],
   ] as const) {
     const op = workspaceOperation(method, path);
     expect(op, `${method} ${path}`).toMatchObject({ scope: "member", generic: true });
@@ -588,4 +591,14 @@ it("keeps every installation request off the generic path", () => {
     if (shape.path.value.startsWith("/api/v1/"))
       expect(workspaceOperation(shape.method.value, shape.path.value), shape.path.value).toBeNull();
   expect(workspaceOperation("POST", "/api/v1/work-prompt-origins")).toBeNull();
+});
+
+it("names typed route shapes whatever their query, for the coverage guards", () => {
+  expect(typedWorkspaceRoute("GET", `${v1}/hr/raise-rules`)).toBe(true);
+  expect(typedWorkspaceRoute("GET", `${v1}/work-artifacts/redeem`)).toBe(true);
+  expect(typedWorkspaceRoute("GET", `${v1}/skills/${uuid()}/versions/3/files/SKILL.md`)).toBe(true);
+  expect(typedWorkspaceRoute("GET", `${v1}/connectors?x=1`)).toBe(true);
+  expect(typedWorkspaceRoute("POST", `${v1}/hr/raise-rules`)).toBe(false);
+  expect(typedWorkspaceRoute("POST", `${v1}/mcp-servers`)).toBe(false);
+  expect(typedWorkspaceRoute("GET", "/api/v2/connectors")).toBe(false);
 });

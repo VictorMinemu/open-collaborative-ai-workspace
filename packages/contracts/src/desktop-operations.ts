@@ -1077,7 +1077,8 @@ export function workspaceOperation(method: string, path: string): Operation | nu
   const [pathname, query, ...tail] = path.slice(8).split("?");
   if (!pathname || tail.length || query === "") return null;
   const template = operationTemplate(pathname);
-  if (!template) return pathname.startsWith("skills/") ? null : genericOperation(method, pathname, query);
+  // A skill version file path that fails its own grammar never falls back (genericOperation refuses that family).
+  if (!template) return genericOperation(method, pathname, query);
   if (
     (template === "work-sessions/:id/follow" ||
       template === "work-sessions/:id/transcript" ||
@@ -1094,6 +1095,13 @@ export function workspaceOperation(method: string, path: string): Operation | nu
   if (method === "GET" && template === "me/notices/:id" && "workAlert" in params)
     return member(WorkAlertNotice, undefined, NoticeReadQuery);
   return operation;
+}
+
+/** True when a typed operation exists for this method and path shape, whatever its query (coverage guards). */
+export function typedWorkspaceRoute(method: string, path: string): boolean {
+  if (!path.startsWith("/api/v1/")) return false;
+  const template = operationTemplate(path.slice(8).split("?")[0] ?? "");
+  return !!template && operations.has(`${method} ${template}`);
 }
 
 const jsonBody = (input: { contentType?: string; body?: unknown }) =>

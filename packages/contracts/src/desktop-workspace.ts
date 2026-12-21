@@ -13,6 +13,7 @@ import { WorkspaceOperationRequest, WorkspaceViewer } from "./desktop-operations
 
 export {
   type RawUpload,
+  typedWorkspaceRoute,
   WORKSPACE_GENERIC_DENYLIST,
   type WorkspaceOperation,
   WorkspaceViewer,
