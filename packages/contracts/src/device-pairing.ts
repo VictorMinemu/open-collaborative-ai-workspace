@@ -450,6 +450,14 @@ export type DeviceGrantRecoveryRequest = z.infer<typeof DeviceGrantRecoveryReque
 export const DeviceGrantRecoveryCompletion = DeviceGrantCompletion.extend({ publicKey: DevicePublicKey });
 export type DeviceGrantRecoveryCompletion = z.infer<typeof DeviceGrantRecoveryCompletion>;
 
+/** ADR-0110: a device holding its v0.6.8 token binds its own key, with no owner review.
+ * `POST /api/v1/devices/legacy-upgrade/challenge` (Bearer: the legacy token) answers an
+ * `upgrade` enrollment challenge; `POST /api/v1/devices/legacy-upgrade` takes the
+ * `DeviceGrantCompletion` signed by that key and answers a `DeviceGrantBinding`. A lost
+ * reply is recovered through the ordinary recovery routes with the saved approval. */
+export const DeviceLegacyUpgradeStart = z.strictObject({ publicKey: DevicePublicKey });
+export type DeviceLegacyUpgradeStart = z.infer<typeof DeviceLegacyUpgradeStart>;
+
 /** Only a fresh proof can distinguish an expired, unused approval from a lost binding reply. */
 export const DeviceGrantApprovalExpired = z.strictObject({
   error: z.literal("approval_expired"),
