@@ -145,7 +145,7 @@ pnpm gate:compose       # release gate on real images (isolated project, 34xx)
 - **Run independent plans in parallel.** Give each file one writer. Share verified prerequisites, integrate each change once and keep coding while local checks run. Respect dependency order and machine limits.
 - Reproduce failures first. Run focused tests for changed behavior and affected callers. Reuse results only for matching inputs, fixtures and environments. Group compatible browser cases on one build. Keep isolated profiles separate.
 - Skip redundant full runs. Run `pnpm verify` locally on the exact combined tree before committing and when a plan requires it. Report what passed, skipped or remains blocked. Never count a focused run as full verification.
-- Branch from `main` as `feat/<phase-or-topic>`. Keep the Agentes OCW handoff on `feat/agentes-olas`. Track the 07.29–07.39 integration, phases 8–12, platform checks and tutorials separately. Wave 5 ends with local verification.
+- Branch from `staging` as `feat/…` or `fix/…` and merge into `staging` first; it deploys to the staging install. Promote `staging` to `main` only for a stable release ([staging](docs/self-hosting/staging.md)). Keep the Agentes OCW handoff on `feat/agentes-olas`. Track the 07.29–07.39 integration, phases 8–12, platform checks and tutorials separately. Wave 5 ends with local verification.
 - After a restart, follow the [recovery steps](.planning/research/DELIVERY-QUEUE.md#how-to-shorten-the-critical-path). Check OrbStack, project isolation and pinned images. Preserve volumes, inputs and private evidence outside Git. Keep this file under 200 lines.
 
 <!-- GSD:workflow-start source:GSD defaults -->
