@@ -9,7 +9,7 @@ import { agentChats, messages, type Tx, tenantOf } from "@ocw/db";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
-import { announceAgentChat } from "../chat";
+import { announceAgentChat, convTopic } from "../chat";
 import {
   type ModelGateway,
   ModelUnavailableError,
@@ -167,8 +167,23 @@ async function prepare(
   };
 }
 
+/**
+ * Takes the locks a person's post takes, in its order (the conversation's stream, then the owner's `user:` stream;
+ * realtime `lockStreams`), before the chat row: the owner's next post updates the same row and appends to the same
+ * streams in the same transaction, so any other order deadlocks with it.
+ */
+async function lockLikeAPost(core: Core, tx: Tx, conversationId: string, ownerUserId: string): Promise<void> {
+  await core.realtime.lockStreams(tx, [convTopic(conversationId), `user:${ownerUserId}`]);
+}
+
 /** The fallback store: still pending → `auto`, heuristic title and emoji kept; announced when it changed the row. */
-async function settleWithoutTitle(core: Core, tx: Tx, conversationId: string): Promise<boolean> {
+async function settleWithoutTitle(
+  core: Core,
+  tx: Tx,
+  conversationId: string,
+  ownerUserId: string,
+): Promise<boolean> {
+  await lockLikeAPost(core, tx, conversationId, ownerUserId);
   const [done] = await tx
     .update(agentChats)
     .set({ titleSource: "auto" })
@@ -195,10 +210,11 @@ export async function titleAgentChat(
   let agentId: string | null = null;
   const fallback = async (code: string): Promise<AgentChatTitleOutcome> => {
     core.log.warn({ conversationId, agentId, code }, "agent chat title fallback");
-    if (!ownerUserId) return "skipped";
+    const owner = ownerUserId;
+    if (!owner) return "skipped";
     try {
-      const changed = await core.db.withTenant({ organizationId, userId: ownerUserId }, (tx) =>
-        settleWithoutTitle(core, tx, conversationId),
+      const changed = await core.db.withTenant({ organizationId, userId: owner }, (tx) =>
+        settleWithoutTitle(core, tx, conversationId, owner),
       );
       return changed ? "fallback" : "skipped";
     } catch (err) {
@@ -254,6 +270,7 @@ export async function titleAgentChat(
     if (!parsed) return await fallback("title_refused");
     const emoji = parsed.emoji ?? prepared.defaultEmoji;
     return await core.db.withTenant(ctx, async (tx) => {
+      await lockLikeAPost(core, tx, conversationId, owner);
       // The one conditional update (D-04): a rename or an agent's title meanwhile is never replaced, and an emoji the
       // owner picked while the title was pending (it still differs from the origin default) is kept.
       const [titled] = await tx
