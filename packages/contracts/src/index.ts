@@ -28,6 +28,7 @@ export * from "./chat";
 export * from "./chat-export";
 export * from "./chat-secret";
 export * from "./common";
+export * from "./connector-accounts";
 export * from "./connector-directory";
 export * from "./connectors";
 export * from "./conversation-kinds";

@@ -9,6 +9,7 @@ import {
   CONNECTOR_LIST_LIMITS,
   CONNECTOR_PROXY_MODES,
   CONNECTOR_TOOL_LIMITS,
+  type ConnectorAccountAudienceKind,
   connectorLabelKey,
   InventoryArguments,
   isInventoryMode,
@@ -35,7 +36,9 @@ import { adaptiveObservation } from "../approval";
 import { currentTurn, memberAccountAllowed, memberAccountFacts } from "../bot-capabilities";
 import {
   type AccessToken,
+  type AccountCandidate,
   accessTokenFor,
+  accountCandidates,
   activeShare,
   botConfigurerName,
   botConnectionFor,
@@ -48,12 +51,13 @@ import {
   credentialReference,
   credentialStatusFor,
   forceRefresh,
-  isBotKey,
   isOrgKey,
+  keyCustody,
   McpUpstreamError,
   markNeedsReconnect,
   memberAccounts,
   orgCredentialSentence,
+  pickAccount,
   stripControl,
   touchCredential,
 } from "../connectors";
@@ -176,8 +180,56 @@ type ServerRow = typeof mcpServers.$inferSelect;
 type ToolRow = typeof mcpServerTools.$inferSelect;
 
 /** Who the audit says the call ran as: the key the server's stored mode and the bot's own account chose, never a body field. */
-const credentialOf = (key: CredentialKey) =>
-  isBotKey(key) ? "bot" : isOrgKey(key) ? "organization" : "member";
+const credentialOf = (key: CredentialKey) => {
+  const custody = keyCustody(key);
+  return custody === "org" ? "organization" : custody;
+};
+
+/**
+ * 07.40 (D-04): the account a call used, audited with every claim and completion: its id, its audience and the surface.
+ * A key that names no account by id (a member's or a bot's earlier key) reports the audience its custody implies.
+ */
+function accountAudit(
+  key: CredentialKey,
+  account: { id: string } | null,
+  shared: AccountCandidate | null,
+): { accountId: string | null; audience: ConnectorAccountAudienceKind; surface: "bot_turn" } {
+  const custody = keyCustody(key);
+  const audience =
+    shared?.audienceKind ?? (custody === "org" ? "company" : custody === "bot" ? "bot" : "owner");
+  return { accountId: account?.id ?? null, audience, surface: "bot_turn" };
+}
+
+/**
+ * 07.40 (D-03, D-04): the shared organization-custody account this call uses on an organization-credential server: the
+ * caller's candidates (`app.connector_account_candidates`, the server's own audience included), then the most specific
+ * one (`pickAccount`). A team or named-people account is kept only where the asker alone reads the result (their DM with
+ * the bot, a private AI chat): until the conversation reader rule lands it never answers in a conversation someone
+ * outside its audience may read (fail closed). The company account keeps today's group checks (turn policy).
+ */
+async function sharedAccountFor(tx: Tx, turn: AgentTurnRow, server: ServerRow) {
+  const all = await accountCandidates(tx, {
+    serverId: server.id,
+    userId: turn.userId,
+    agentId: turn.agentId,
+  });
+  let candidates = all.filter((c) => c.custody === "org");
+  if (candidates.some((c) => c.audienceKind !== "company")) {
+    const facts = await memberAccountFacts(
+      tx,
+      {
+        agentId: turn.agentId,
+        conversationId: turn.conversationId,
+        conversationKind: turn.conversationKind,
+        humanUserId: turn.userId,
+      },
+      turn.conversationKind === "ai_chat" ? await audienceOf(tx, turn.conversationId) : null,
+    );
+    if (!memberAccountAllowed({ ...facts, hasShare: false }))
+      candidates = candidates.filter((c) => c.audienceKind === "company");
+  }
+  return pickAccount(candidates);
+}
 
 /** A server's admin-set name for a sentence: control characters removed, whitespace collapsed, bounded. */
 const sentenceName = (server: ServerRow) =>
@@ -332,6 +384,8 @@ type CallDecided =
         account: AccountReference;
         /** The bot's fixed account in use, with who set it up (for the refusal sentence); null otherwise. */
         fixed: { setBy: string | null } | null;
+        /** 07.40 (D-04): the account id, audience and surface every audit row of this call carries. */
+        audit: ReturnType<typeof accountAudit>;
       };
     };
 
@@ -715,7 +769,7 @@ export async function callConnector(
         toolCallId: body.toolCallId,
         tool: httpUrl ? ("ocw_http_request" as const) : ("ocw_connector_call" as const),
       };
-      const callMeta = key ? { ...meta, credential: credentialOf(key) } : meta;
+      let callMeta: Record<string, unknown> = key ? { ...meta, credential: credentialOf(key) } : meta;
       const refuse = async (
         reason: Refusal,
         flags: TurnToolFlags = UNKNOWN_FLAGS,
@@ -841,9 +895,29 @@ export async function callConnector(
       // credential is the one the server's mode names: the asker's own, the organization's (07.14), or the bot's
       // fixed account (07.26), never another one as a fallback.
       let selected: { id: string; isDefault: boolean } | undefined;
-      if (isBotKey(key) || isOrgKey(key)) {
+      let shared: AccountCandidate | null = null;
+      if (isOrgKey(key)) {
         if (body.account !== undefined) return refuse("account_not_applicable", flags);
-      } else {
+        // 07.40 (D-03): the most specific shared account the asker may use here; a tie is the person's to choose.
+        const pick = await sharedAccountFor(tx, turn, server);
+        if ("refused" in pick) {
+          await refuse(pick.refused, flags);
+          return { refused: pick.refused, details: { accounts: pick.accounts } };
+        }
+        if ("account" in pick) {
+          shared = pick.account;
+          key = {
+            principal: "account",
+            accountId: pick.account.accountId,
+            custody: "org",
+            organizationId: cell.organizationId,
+            serverId: server.id,
+            actingUserId: turn.userId,
+          };
+        }
+      } else if (keyCustody(key) === "bot") {
+        if (body.account !== undefined) return refuse("account_not_applicable", flags);
+      } else if (!("principal" in key)) {
         const choice = await accountForCall(tx, turn, server, logical, body.account);
         if ("refused" in choice && choice.refused) {
           await refuse(choice.refused, flags);
@@ -853,6 +927,8 @@ export async function callConnector(
         if (selected) key = { ...key, connectionId: selected.id };
       }
       const account = await credentialReference(tx, key);
+      const audit = accountAudit(key, account, shared);
+      callMeta = { ...callMeta, ...audit };
       const status = account?.status ?? "not_connected";
       if (status !== "connected") {
         const reason = status === "needs_reconnect" ? "needs_reconnect" : "not_connected";
@@ -912,7 +988,7 @@ export async function callConnector(
         outcome: claim.allowed ? "running" : "refused",
       });
       if (!claim.allowed) return { refused: claim.reason as Refusal };
-      return { go: { turn, server, tool, callId: claim.callId, key, fixed, account } };
+      return { go: { turn, server, tool, callId: claim.callId, key, fixed, account, audit } };
     },
   );
   if ("refused" in decided) {
@@ -937,7 +1013,7 @@ export async function callConnector(
 
   // 3. The token (the member's, the organization's for an org mode, or the bot's fixed account) and the MCP call,
   //    outside any transaction, with the key tx1 decided.
-  const { turn, server, tool, callId, key, fixed, account } = decided.go;
+  const { turn, server, tool, callId, key, fixed, account, audit } = decided.go;
   const target = {
     url: server.url ?? "",
     transport: server.transport === "sse" ? ("sse" as const) : ("streamable-http" as const),
@@ -1014,6 +1090,7 @@ export async function callConnector(
         metadata: {
           connector: body.connector,
           credential: credentialOf(key),
+          ...audit,
           reason: refusal ?? failure?.code ?? (scopeRefused ? "insufficient_scope" : null),
         },
       });

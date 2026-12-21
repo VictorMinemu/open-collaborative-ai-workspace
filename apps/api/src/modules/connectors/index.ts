@@ -4,6 +4,18 @@ import { createPermissionService } from "../organization";
 import { registerBotAccountRoutes } from "./bot-account-routes";
 
 export {
+  ACCOUNT_CHOICE_LABELS_MAX,
+  type AccountCandidate,
+  type AccountPick,
+  pickAccount,
+} from "./account-choice";
+export {
+  accountCandidates,
+  SHARED_ACCOUNT_TARGETS_MAX,
+  type SharedAccountAudience,
+  storeSharedAccount,
+} from "./account-store";
+export {
   type BotAccountPermission,
   type BotConnectionSummary,
   botAccountSetup,
@@ -27,7 +39,10 @@ import { registerConnectorRoutes } from "./routes";
 
 export {
   type AccessToken,
+  type AccountKey,
   accessTokenFor,
+  accountAad,
+  accountLockKey,
   type BotConnectionKey,
   botConnectionAad,
   type ConnectionKey,
@@ -41,8 +56,10 @@ export {
   disconnectBotConnection,
   disconnectOrg,
   forceRefresh,
+  isAccountKey,
   isBotKey,
   isOrgKey,
+  keyCustody,
   markNeedsReconnect,
   type OrgConnectionKey,
   orgAccountServer,

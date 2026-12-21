@@ -18,7 +18,7 @@ import {
 import {
   aiUsageRecords,
   appSchema,
-  connectorConnections,
+  connectorAccounts,
   dictationUsageRecords,
   messages,
   orgMembers,
@@ -157,11 +157,12 @@ const account = (name: string, t: Owned & { serverId: AnyPgColumn; connectionId:
   foreignKey({
     name,
     columns: [t.organizationId, t.ownerUserId, t.serverId, t.connectionId],
+    // 07.40 (D-05): a member's own account on that server, now in `connector_accounts` (ids preserved).
     foreignColumns: [
-      connectorConnections.organizationId,
-      connectorConnections.userId,
-      connectorConnections.serverId,
-      connectorConnections.id,
+      connectorAccounts.organizationId,
+      connectorAccounts.ownerUserId,
+      connectorAccounts.serverId,
+      connectorAccounts.id,
     ],
   }).onDelete("cascade");
 

@@ -9801,6 +9801,151 @@ export const connectorBotConnections = appSchema.table(
   ],
 );
 
+/**
+ * Phase 07.40 (ADR-0115 §1; D-01, D-05; CC-01, CC-05): every connector account in one table, each with its custody
+ * (`member`, `org`, `bot`), its sign-in method and its audience (`owner`, `company`, `units`, `people`, `bot`). One
+ * server holds any number of accounts. The rows of `connector_connections`, `connector_org_connections` and
+ * `connector_bot_connections` were copied here with the SAME ids, secret references and `connected_at`, and one-way
+ * mirror triggers (post-migrate.sql) keep them equal while those tables are still written; an account id therefore stays
+ * valid for every binding made before (approvals, consents, shares, watched records, meeting selections, background
+ * failures).
+ *
+ * `aad_form` names the exact AAD its sealed secret was bound to (1 member without id, 2 member with id, 3 the earlier
+ * per-server organization account, 4 a shared organization account with its id, 5 a bot), so nothing is re-encrypted.
+ * The credential itself is the sealed `secret_id` row; this row holds state and display metadata only. Member rows are
+ * their owner's alone (RESTRICTIVE `personal_owner_only`); organization and bot rows are tenant-readable as before.
+ * Unit and person targets of a `units` / `people` audience are `connector_account_audiences` rows.
+ */
+export const connectorAccounts = appSchema.table(
+  "connector_accounts",
+  {
+    id: id(),
+    organizationId: orgId(),
+    serverId: uuid("server_id").notNull(),
+    custody: text("custody", { enum: ["member", "org", "bot"] }).notNull(),
+    method: text("method", { enum: ["oauth", "secret", "client_credentials"] }).notNull(),
+    audienceKind: text("audience_kind", {
+      enum: ["owner", "company", "units", "people", "bot"],
+    }).notNull(),
+    /** The member who owns a member-custody account (no FK, like `connector_connections.user_id`). */
+    ownerUserId: uuid("owner_user_id"),
+    /** The bot of a bot-custody account. */
+    agentId: uuid("agent_id"),
+    label: text("label").notNull(),
+    labelKey: text("label_key").notNull(),
+    isDefault: boolean("is_default").notNull().default(false),
+    aadForm: smallint("aad_form").notNull(),
+    /** A new credential for this same handle supersedes earlier meeting selections. Never a login secret. */
+    authorizationId: uuid("authorization_id").notNull().default(sql`uuidv7()`),
+    status: text("status", { enum: ["pending", "connected", "needs_reconnect"] }).notNull(),
+    secretId: uuid("secret_id").references(() => secrets.id, { onDelete: "set null" }),
+    issuer: text("issuer"),
+    clientId: text("client_id"),
+    tokenEndpoint: text("token_endpoint"),
+    scopes: text("scopes").array().notNull().default(sql`'{}'::text[]`),
+    /** The provider's display name of the account (an ID token's email; a bot's `connected_as`). Display only. */
+    accountLabel: text("account_label"),
+    accessExpiresAt: ts("access_expires_at"),
+    lastError: text("last_error"),
+    /** Who created or connected it (no FK). */
+    createdBy: uuid("created_by"),
+    connectedAt: ts("connected_at").notNull().defaultNow(),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+    lastUsedAt: ts("last_used_at"),
+  },
+  (t) => [
+    /** Target of composite foreign keys that carry the organization (FKs bypass RLS). */
+    unique("connector_accounts_org_id_uq").on(t.organizationId, t.id),
+    /** Target of the meeting selections' foreign keys (a member's own account on that server). */
+    unique("connector_accounts_meeting_uq").on(t.organizationId, t.ownerUserId, t.serverId, t.id),
+    uniqueIndex("connector_accounts_member_label_uq")
+      .on(t.organizationId, t.ownerUserId, t.serverId, t.labelKey)
+      .where(sql`custody = 'member'`),
+    uniqueIndex("connector_accounts_member_default_uq")
+      .on(t.organizationId, t.ownerUserId, t.serverId)
+      .where(sql`custody = 'member' and is_default`),
+    uniqueIndex("connector_accounts_org_label_uq")
+      .on(t.organizationId, t.serverId, t.labelKey)
+      .where(sql`custody = 'org'`),
+    uniqueIndex("connector_accounts_bot_uq")
+      .on(t.organizationId, t.agentId, t.serverId)
+      .where(sql`custody = 'bot'`),
+    /** Only one account per server may use the earlier per-server organization AAD. */
+    uniqueIndex("connector_accounts_org_legacy_uq").on(t.organizationId, t.serverId).where(sql`aad_form = 3`),
+    index("connector_accounts_server_idx").on(t.organizationId, t.serverId),
+    foreignKey({
+      name: "connector_accounts_mcp_server_fk",
+      columns: [t.organizationId, t.serverId],
+      foreignColumns: [mcpServers.organizationId, mcpServers.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "connector_accounts_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("cascade"),
+    check("connector_accounts_custody_ck", sql`${t.custody} in ('member','org','bot')`),
+    check("connector_accounts_method_ck", sql`${t.method} in ('oauth','secret','client_credentials')`),
+    check(
+      "connector_accounts_audience_kind_ck",
+      sql`${t.audienceKind} in ('owner','company','units','people','bot')`,
+    ),
+    check("connector_accounts_status_ck", sql`${t.status} in ('pending','connected','needs_reconnect')`),
+    // A CHECK that yields NULL passes: every branch spells its nulls out and the whole is coalesced to false.
+    check(
+      "connector_accounts_custody_coherence_ck",
+      sql`coalesce(
+        (${t.custody} = 'member' and ${t.audienceKind} = 'owner' and ${t.ownerUserId} is not null
+          and ${t.agentId} is null and ${t.aadForm} in (1,2) and ${t.method} in ('oauth','secret'))
+        or (${t.custody} = 'bot' and ${t.audienceKind} = 'bot' and ${t.agentId} is not null
+          and ${t.ownerUserId} is null and ${t.aadForm} = 5 and ${t.method} in ('oauth','secret'))
+        or (${t.custody} = 'org' and ${t.audienceKind} in ('company','units','people') and ${t.ownerUserId} is null
+          and ${t.agentId} is null and ${t.aadForm} in (3,4) and ${t.method} in ('oauth','client_credentials')),
+        false)`,
+    ),
+    check("connector_accounts_pending_ck", sql`${t.status} <> 'pending' or ${t.custody} = 'bot'`),
+    check("connector_accounts_default_ck", sql`not ${t.isDefault} or ${t.custody} = 'member'`),
+    check(
+      "connector_accounts_label_ck",
+      sql`char_length(${t.label}) between 1 and 60 and char_length(${t.labelKey}) between 1 and 240`,
+    ),
+    check(
+      "connector_accounts_lengths_ck",
+      sql`(${t.accountLabel} is null or char_length(${t.accountLabel}) <= 200)
+        and (${t.lastError} is null or char_length(${t.lastError}) <= 64)
+        and (${t.clientId} is null or char_length(${t.clientId}) <= 256)
+        and (${t.tokenEndpoint} is null or char_length(${t.tokenEndpoint}) <= 2000)`,
+    ),
+  ],
+);
+
+/**
+ * Phase 07.40 (D-01): the unit and person targets of a `units` / `people` account, by stable id. No foreign key on
+ * `target_id`: deleting a unit or a member leaves an inert row that matches nobody, so an audience never widens (an
+ * account whose targets are all gone is usable by nobody). A unit target includes its subtree.
+ */
+export const connectorAccountAudiences = appSchema.table(
+  "connector_account_audiences",
+  {
+    organizationId: orgId(),
+    accountId: uuid("account_id").notNull(),
+    kind: text("kind", { enum: ["unit", "user"] }).notNull(),
+    targetId: uuid("target_id").notNull(),
+    createdBy: uuid("created_by").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.accountId, t.kind, t.targetId] }),
+    foreignKey({
+      name: "connector_account_audiences_account_fk",
+      columns: [t.organizationId, t.accountId],
+      foreignColumns: [connectorAccounts.organizationId, connectorAccounts.id],
+    }).onDelete("cascade"),
+    index("connector_account_audiences_target_idx").on(t.organizationId, t.kind, t.targetId),
+    check("connector_account_audiences_kind_ck", sql`${t.kind} in ('unit','user')`),
+  ],
+);
+
 // ---------------------------------------------------------------- skills (Phase 07.27)
 //
 // ADR-0063. The phase's one migration (D-41). Every table carries `organization_id`, so post-migrate's loop gives it
