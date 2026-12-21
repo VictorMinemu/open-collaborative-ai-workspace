@@ -435,12 +435,17 @@ export async function verifyServiceKey(
 ) {
   const { context, provider } = source;
   if (context.origin !== expected.origin) return "wrong_origin" as const;
+  // ADR-0110: account-file custody attests no service manager, so the installed unit's manager is not compared.
+  const custody = await provider.attest().then(
+    (profile) => serviceHostProfile(profile).kind,
+    () => null,
+  );
   if (
     context.clientId !== "ocw-runtime" ||
     context.reference !== expected.reference ||
     context.account !== expected.account ||
     context.uid !== expected.uid ||
-    (expected.manager !== undefined && context.manager !== expected.manager)
+    (expected.manager !== undefined && custody !== "account-file" && context.manager !== expected.manager)
   )
     return "mismatch" as const;
   const keys = serviceDeviceKeys(context, provider);

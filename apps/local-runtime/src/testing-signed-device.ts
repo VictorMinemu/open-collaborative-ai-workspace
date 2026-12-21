@@ -27,7 +27,7 @@ import {
 } from "./device-key-store.js";
 
 /** In-memory supervisor for local service fixtures, including tests with the real pairing API. */
-type FixtureAccount = { account: string; uid: number };
+type FixtureAccount = { account: string; uid: number; accountFile?: boolean };
 
 export function testDeviceSupervisor(origin: string, desktopKey?: KeyObject, profile?: FixtureAccount) {
   const context = {
@@ -63,8 +63,9 @@ export function testDeviceSupervisor(origin: string, desktopKey?: KeyObject, pro
         manager: context.manager,
         account: context.account,
         uid: context.uid,
-        kind: "restricted-signer",
-        isolation: "restricted-helper",
+        ...(profile?.accountFile
+          ? { kind: "account-file", isolation: "same-account" }
+          : { kind: "restricted-signer", isolation: "restricted-helper" }),
       };
     },
     async read() {

@@ -316,6 +316,44 @@ describe("protected service observations", () => {
       rmSync(home, { recursive: true, force: true });
     }
   }, 15_000);
+
+  it("verifies account-file custody without comparing the installed unit's manager (ADR-0110)", async () => {
+    const home = mkdtempSync(join(tmpdir(), "ocw-doctor-file-"));
+    let fixture: Awaited<ReturnType<typeof signedDeviceFixture>>;
+    const server = createServer((req, res) => void fixture.exchange(req, res, req.url ?? ""));
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      fixture = await signedDeviceFixture(origin, undefined, undefined, undefined, {
+        account: "fixture",
+        uid: 1234,
+        accountFile: true,
+      });
+      writeFileSync(
+        join(home, "runtime.json"),
+        JSON.stringify({ ...fixture.config, organizationId: fixture.binding.organizationId }),
+        { mode: 0o600 },
+      );
+      const options = {
+        home,
+        serverUrl: origin,
+        env: {},
+        uid: 1234,
+        account: "fixture",
+        authority: fixture.authority,
+      };
+      const { probeServiceIdentity } = await import("./doctor.js");
+      expect(await probeServiceIdentity({ ...options, manager: "systemd-user" })).toBe("valid");
+      expect(await probeServiceIdentity({ ...options, manager: "systemd-user", account: "another" })).toBe(
+        "mismatch",
+      );
+      expect(await probeServiceIdentity({ ...options, manager: "systemd-user", uid: 2345 })).toBe("mismatch");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 15_000);
 });
 describe("ocw-runtime doctor: node, runtime, pairing, server (07.12, D-05, D-06, PD-12)", () => {
   it("confirms a signed identity without operator or workspace details", async () => {
