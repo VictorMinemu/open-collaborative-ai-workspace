@@ -67,6 +67,10 @@ class FakeAppServer extends EventEmitter implements AppServerProcess {
   /** Thread settings as the fake currently holds them (thread/start + sticky turn/start overrides). */
   threadSettings: Record<string, unknown> = {};
   compactError = false;
+  /** An error `thread/resume` answers with (the recorded no-rollout case), null = it resumes. */
+  resumeError: { code: number; message: string } | null = null;
+  /** The thread id `thread/start` reports. */
+  startedThreadId = "thread-1";
   /** 07.13.1.1.4: which recorded `turn/steer` answer the fake gives (a fixture case). */
   steerCase: SteerCase = "ok";
   /** The `turn/steer` answer and `turn/completed` leave in one stdout chunk (the race of D-04). */
@@ -176,6 +180,8 @@ class FakeAppServer extends EventEmitter implements AppServerProcess {
         });
       case "thread/start":
       case "thread/resume": {
+        if (m.method === "thread/resume" && this.resumeError)
+          return this.send({ id: m.id, error: this.resumeError });
         const sandbox = this.sandboxType ?? SANDBOX_TYPES[String(m.params?.sandbox)] ?? "workspaceWrite";
         this.threadSettings = {
           model: (m.params?.model as string | undefined) ?? "gpt-test",
@@ -199,7 +205,7 @@ class FakeAppServer extends EventEmitter implements AppServerProcess {
         return this.send({
           id: m.id,
           result: {
-            thread: { id: "thread-1" },
+            thread: { id: m.method === "thread/start" ? this.startedThreadId : "thread-1" },
             model: this.threadSettings.model,
             serviceTier: "default",
             reasoningEffort: "medium",
@@ -255,6 +261,13 @@ const SANDBOX_TYPES: Record<string, string> = {
 };
 
 const wait = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+/** One completed turn: Codex has written the thread's rollout, so a later wake-up resumes the thread (not a new one). */
+async function ranTurn(runtime: CodexRuntime, sessionId: string, server: FakeAppServer | undefined) {
+  await runtime.prompt(sessionId, { promptId: `first-${sessionId}`, text: "first" });
+  await wait();
+  server!.completeTurn();
+  await wait();
+}
 const saved = { ...process.env };
 afterEach(() => {
   process.env = { ...saved };
@@ -347,6 +360,63 @@ describe("CodexRuntime — handshake, sandbox and billing", () => {
       cwd: converted,
       sandbox: "read-only",
       approvalPolicy: "on-request",
+    });
+  });
+
+  describe("a resumed thread that never wrote a rollout", () => {
+    const fixture = readFileSync(
+      join(import.meta.dirname, "__fixtures__", "codex-0.172.0.resume-no-rollout.synthetic.rpc.jsonl"),
+      "utf8",
+    )
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as { dir?: "in" | "out"; msg?: Msg; freshThreadId?: string });
+    const recorded = fixture.find((l) => l.dir === "in" && l.msg?.error)?.msg?.error as {
+      code: number;
+      message: string;
+    };
+    const freshThreadId = fixture[0]?.freshThreadId as string;
+
+    it("starts a fresh thread on the same app-server and reports its id like a start", async () => {
+      const { runtime, cwd, servers } = setup({
+        prepare: (s) => {
+          s.resumeError = recorded;
+          s.startedThreadId = freshThreadId;
+        },
+      });
+      const events: SessionEvent[] = [];
+      await runtime.start(
+        { sessionId: "s-nr", cwd, permissionMode: "plan", resumeRuntimeSessionId: "thread-old" },
+        (e) => events.push(e),
+      );
+      expect(servers).toHaveLength(1);
+      expect(servers[0]?.received.map((m) => m.method)).toEqual([
+        "initialize",
+        "initialized",
+        "thread/resume",
+        "thread/start",
+      ]);
+      const start = servers[0]?.received.find((m) => m.method === "thread/start");
+      expect(start?.params).toMatchObject({ cwd, sandbox: "read-only", approvalPolicy: "on-request" });
+      expect(start?.params?.threadId).toBeUndefined();
+      expect(events[0]).toMatchObject({ type: "session.started", runtimeSessionId: freshThreadId });
+      expect(events.at(-1)).toEqual({ type: "session.state", status: "idle" });
+      expect(servers[0]?.killed).toEqual([]);
+    });
+
+    it("still fails on any other resume error, without a fresh thread", async () => {
+      const { runtime, cwd, servers } = setup({
+        prepare: (s) => {
+          s.resumeError = { code: -32600, message: "thread is already loaded by another client" };
+        },
+      });
+      await expect(
+        runtime.start(
+          { sessionId: "s-nr2", cwd, permissionMode: "plan", resumeRuntimeSessionId: "thread-old" },
+          () => undefined,
+        ),
+      ).rejects.toThrow(/codex app-server failed to start/);
+      expect(servers[0]?.received.map((m) => m.method)).not.toContain("thread/start");
     });
   });
 
@@ -1990,7 +2060,7 @@ describe.each(["0.160.0", "0.172.0"])("offline Codex %s permission ceilings", (v
 
   it("does not carry unrestricted settings into a capped native compact", async () => {
     const { start, servers, runtime, cwd } = create();
-    await start("fullAccess");
+    await ranTurn(runtime, "s1", await start("fullAccess"));
     await runtime.prompt("s1", { promptId: "p", text: "/compact", permissionMode: "default" });
     const peer = servers.at(-1) as FakeAppServer;
     expect(peer.received[2]).toMatchObject({
@@ -2136,6 +2206,7 @@ describe("CodexRuntime — retire idle and resume (07.11 D-03a)", () => {
     const { start, runtime, events, servers } = setup();
     const first = await start("acceptEdits");
     const startParams = first.received.find((m) => m.method === "thread/start")?.params;
+    await ranTurn(runtime, "s1", first);
     await expect(runtime.retireIdle()).resolves.toBe(1);
     // A change made while dormant is held and rides on the wake-up turn/start (D-14), with no extra process.
     await runtime.configure("s1", { effort: "high" });
@@ -2157,13 +2228,13 @@ describe("CodexRuntime — retire idle and resume (07.11 D-03a)", () => {
       effort: "high",
       approvalPolicy: "on-request",
     });
-    expect(first.received.filter((m) => m.method === "turn/start")).toEqual([]);
+    expect(first.received.filter((m) => m.method === "turn/start")).toHaveLength(1);
     expect(runtime.activeTurns()).toBe(1);
 
     woken.completeTurn();
     await wait();
     expect(runtime.activeTurns()).toBe(0);
-    const completed = events.filter((e) => e.type === "prompt.completed");
+    const completed = events.filter((e) => e.type === "prompt.completed" && e.promptId === "p1");
     expect(completed).toEqual([expect.objectContaining({ promptId: "p1" })]);
     expect(completed[0]).not.toHaveProperty("isError");
     expect(sessionEnds(events)).toEqual([]);
@@ -2189,6 +2260,7 @@ describe("CodexRuntime — retire idle and resume (07.11 D-03a)", () => {
     });
     const events: SessionEvent[] = [];
     await runtime.start({ sessionId: "s1", cwd, permissionMode: "default" }, (e) => events.push(e));
+    await ranTurn(runtime, "s1", servers[0]);
     await runtime.retireIdle();
     class NoThread extends FakeAppServer {
       protected override handleExtra(m: Msg): boolean {
@@ -2204,7 +2276,7 @@ describe("CodexRuntime — retire idle and resume (07.11 D-03a)", () => {
     expect(failing).toBeInstanceOf(NoThread);
     expect(failing.killed).toContain("SIGTERM");
     expect(failing.received.map((m) => m.method)).not.toContain("turn/start");
-    expect(events.filter((e) => e.type === "prompt.completed")).toEqual([
+    expect(events.filter((e) => e.type === "prompt.completed" && e.promptId === "p1")).toEqual([
       expect.objectContaining({ promptId: "p1", isError: true }),
     ]);
     expect(events.some((e) => e.type === "session.state" && e.status === "failed")).toBe(false);
@@ -2389,7 +2461,7 @@ describe("CodexRuntime — a session on a ChatGPT account slot (07.18 D-02, PD-0
   it("a retired slot session wakes under the same slot home", async () => {
     const { start, runtime, servers } = poolSetup();
     const account = slotAccount(SLOT_A);
-    await start(account);
+    await ranTurn(runtime, "s1", await start(account));
     await expect(runtime.retireIdle()).resolves.toBe(1);
     await runtime.prompt("s1", { promptId: "p1", text: "after the update" });
     await wait();
@@ -2513,6 +2585,7 @@ describe("CodexRuntime — app-servers of one slot start one at a time (07.18-19
   it("a slot session waking up takes its turn on the slot too", async () => {
     const { runtime, cwd, servers, next } = poolSetup();
     await startAs(runtime, cwd, "s1", slotAccount(SLOT_A));
+    await ranTurn(runtime, "s1", servers[0]);
     await expect(runtime.retireIdle()).resolves.toBe(1);
     next.push((e) => new HeldReadServer(e));
     await startAs(runtime, cwd, "s2", slotAccount(SLOT_A));
@@ -2578,6 +2651,7 @@ describe("CodexRuntime.refreshSlot — idle slots only, under the slot lock (07.
     const { runtime, cwd, servers, next } = poolSetup();
     const account = slotAccount(SLOT_A);
     await startAs(runtime, cwd, "s1", account);
+    await ranTurn(runtime, "s1", servers[0]);
     await expect(runtime.retireIdle()).resolves.toBe(1);
     next.push((e) => new AccountServer(e));
     await expect(runtime.refreshSlot(account.codexHome)).resolves.toEqual({ auth: "ok", planType: "plus" });
@@ -3212,6 +3286,7 @@ describe("CodexRuntime — the Work Zone browser through the stdio shim (07.13-1
     const browser = scriptedBrowser(false);
     const first = await start(browser);
     expect(first.args).toEqual([]);
+    await ranTurn(runtime, BROWSER_SID, first);
     browser.setAvailable(true);
     await runtime.prompt(BROWSER_SID, { promptId: "p1", text: "open the app" });
     await wait(20);
@@ -3553,7 +3628,7 @@ describe("CodexRuntime — proxy credential renewal and account transitions betw
 
   it("a retired proxied session wakes on the newest credential", async () => {
     const { start, runtime, servers } = poolSetup();
-    await start(proxyAccount({ hoursLeft: 12 }));
+    await ranTurn(runtime, "s1", await start(proxyAccount({ hoursLeft: 12 })));
     await runtime.useAccount("s1", proxyAccount({ token: PROXY_TOKEN_2, hoursLeft: 12 }));
     await expect(runtime.retireIdle()).resolves.toBe(1);
     await runtime.prompt("s1", { promptId: "p1", text: "after the update" });
@@ -3915,6 +3990,7 @@ describe("CodexRuntime — workspace skills via skill_read and developer instruc
       { sessionId: sid, cwd, permissionMode: "default", skills, sessionTools: relay.forSession(sid) },
       () => undefined,
     );
+    await ranTurn(runtime, sid, servers[0]);
     await expect(runtime.retireIdle()).resolves.toBe(1);
     await runtime.prompt(sid, { promptId: "p1", text: "go" });
     await wait();
@@ -3938,6 +4014,7 @@ describe("CodexRuntime — workspace skills via skill_read and developer instruc
       { sessionId: sid, cwd, permissionMode: "default", skills: a, sessionTools: relay.forSession(sid) },
       () => undefined,
     );
+    await ranTurn(runtime, sid, servers[0]);
     await runtime.setSkills(sid, b);
     expect(servers[0]?.killed).toContain("SIGTERM");
     await runtime.prompt(sid, { promptId: "p1", text: "go" });

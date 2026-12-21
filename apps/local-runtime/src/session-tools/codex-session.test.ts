@@ -289,10 +289,11 @@ describe("CodexRuntime: the session tools through the stdio shim (07.13.1.1 D-07
     expect(first.killed).toContain("SIGTERM");
     const second = servers[1] as ScriptedAppServer;
     expect(second.args).toEqual([...CODEX_APP_SERVER_ARGS, ...sessionOverrides(tools.tokenFile)]);
+    // The thread never ran a turn (Codex has no rollout to resume): the restart starts it afresh.
     expect(second.received.map((m) => m.method)).toEqual([
       "initialize",
       "initialized",
-      "thread/resume",
+      "thread/start",
       "turn/start",
     ]);
     second.completeTurn();

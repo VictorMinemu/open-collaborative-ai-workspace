@@ -259,6 +259,7 @@ import {
   projectCreateResultFor,
   sweepStaleCreating,
 } from "./project-create.js";
+import { awaitProjectFolder, type ProjectFolderWait } from "./project-folder.js";
 import {
   checkProjectsRoot,
   ensureProjectsRoot,
@@ -770,6 +771,8 @@ export interface DaemonOptions {
    * daemon's PATH) and when a `project.create` counts as received (default `Date.now()`). Every rule stays the daemon's.
    */
   projects?: { gitVersion?: () => Promise<string | null>; receivedAt?: () => number };
+  /** Tests only: a shorter wait for a missing project folder at start (default `PROJECT_FOLDER_WAIT_MS`). */
+  projectFolderWait?: Pick<ProjectFolderWait, "deadlineMs" | "sleep">;
 }
 
 /** Where runtime update maintenance may run (PD-19), or null: never against a real install from a test or a demo. */
@@ -1040,6 +1043,8 @@ export class Daemon {
   private readonly checkoutInstance = Symbol();
   private readonly sessions = new Map<string, ActiveSession>();
   private readonly launching = new Map<string, Promise<void>>();
+  /** Whether the delivery that started each `launching` entry is still the current one. */
+  private readonly launchCurrent = new Map<string, () => boolean>();
   /** Roots per session survive session end so late events are still contained. */
   private readonly rootsBySession = new Map<string, string[]>();
   private readonly seqBySession = new Map<string, number>();
@@ -4433,6 +4438,12 @@ export class Daemon {
 
   private async startSession(cmd: CommandFrame, current: () => boolean): Promise<void> {
     if (this.revoked || !current()) throw new Error("checkout_unavailable");
+    // A launch of an earlier delivery (a replaced link) ends at its next check, e.g. while it waits for the project
+    // folder: this delivery launches on its own rather than taking that refusal.
+    const superseded = this.launching.get(cmd.sessionId);
+    if (superseded && this.launchCurrent.get(cmd.sessionId)?.() === false)
+      await superseded.catch(() => undefined);
+    if (this.revoked || !current()) throw new Error("checkout_unavailable");
     const launching = this.launching.get(cmd.sessionId);
     if (launching) return launching;
     const existing = this.sessions.get(cmd.sessionId);
@@ -4443,10 +4454,14 @@ export class Daemon {
     }
     const pending = this.launchSession(cmd, current);
     this.launching.set(cmd.sessionId, pending);
+    this.launchCurrent.set(cmd.sessionId, current);
     try {
       await pending;
     } finally {
-      this.launching.delete(cmd.sessionId);
+      if (this.launching.get(cmd.sessionId) === pending) {
+        this.launching.delete(cmd.sessionId);
+        this.launchCurrent.delete(cmd.sessionId);
+      }
     }
   }
 
@@ -4496,6 +4511,20 @@ export class Daemon {
     };
     checkOwner();
     if (payload.worktree && (folder || project.scratch)) throw new Error("checkout_unavailable");
+    if (!folder && !project.scratch) {
+      // The folder can be missing for a while: its disk is mounted after this daemon started at boot, when the server
+      // resends the live sessions' starts. Waited for, bounded, before the binding proves it is the registered one.
+      await awaitProjectFolder(project.path, {
+        ...this.opts.projectFolderWait,
+        live: () => !this.stopping && !this.revoked && current() && (!payload.worktree || !offer || offer()),
+        onWaiting: () =>
+          this.log.warn("project folder unavailable; waiting before the session starts", {
+            sessionId: cmd.sessionId,
+            commandId: cmd.id,
+          }),
+      });
+      checkOwner();
+    }
     const owner = this.commandOwner;
     const capture = payload.checkout === DEVICE_CHECKOUT_VERSION && offer?.() === true;
     let activated = false;

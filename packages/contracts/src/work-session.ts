@@ -1098,6 +1098,15 @@ export type WorkSessionDiff = z.infer<typeof WorkSessionDiff>;
 export const NO_GIT_WORKTREE_MESSAGE = "this project has no git repository; isolated worktrees need git";
 
 /**
+ * The path-free code a device gives when a session's project folder stayed missing or unreadable for the whole wait
+ * of a start or resume (a disk not mounted yet after a reboot, a removed folder). The API shows
+ * `PROJECT_FOLDER_UNAVAILABLE_MESSAGE` instead of the code.
+ */
+export const PROJECT_FOLDER_UNAVAILABLE = "project_folder_unavailable";
+export const PROJECT_FOLDER_UNAVAILABLE_MESSAGE =
+  "The project folder isn’t available on the device (it may be on a disk that isn’t mounted yet). Start the session again once the folder is back.";
+
+/**
  * Payloads of the durable events on stream `ws:<id>` (see EventTypes):
  * - `work_session.event` → WorkSessionEventPayload (runtime event from the device)
  * - `work_session.updated` → WorkSession
