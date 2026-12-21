@@ -17,7 +17,12 @@ import type { Duplex } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ControlSocketServer } from "../../../local-runtime/src/control-socket.js";
 import { reserveInstallation } from "../../../local-runtime/src/singleton.js";
-import { authenticatedControlRequest, controlSocketPath } from "./control-client";
+import {
+  authenticatedControlRequest,
+  controlSocketPath,
+  releaseIdleHold,
+  requestIdleHold,
+} from "./control-client";
 import { prepareDesktopLaunch } from "./daemon-launch";
 import { DesktopOwnership, type DesktopScope, hasLaunchReceipt, pidfilePath, readPidfile } from "./pidfile";
 import { DaemonSupervisor } from "./supervisor";
@@ -61,6 +66,67 @@ async function listen(overrides: Record<string, unknown> = {}, id: string = inst
     { control: () => control, instanceId: id },
   );
   await runtime.listen();
+}
+/** A real supervised daemon whose fake turn waits at the `release-turn` barrier file. */
+function launchDaemon(id: string, appVersion: string, children: ChildProcess[], closed: Promise<unknown>[]) {
+  const launch = prepareDesktopLaunch(null, control);
+  const child = spawn(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "--eval",
+      [
+        'import { Daemon } from "./daemon.ts";',
+        'import { FakeRuntime } from "./fake/fake-runtime.ts";',
+        'import { appendFileSync } from "node:fs";',
+        'import { join } from "node:path";',
+        'import { silentLogger } from "./logger.ts";',
+        'import { withInstallationOwner } from "./singleton.ts";',
+        "const home=process.env.OCW_HOME;",
+        "const finish=Promise.withResolvers();",
+        'const adapter=new FakeRuntime("codex",1);',
+        'process.stdin.on("end",finish.resolve);process.stdin.resume();',
+        "let daemon;",
+        "try{await withInstallationOwner(home,async()=>{",
+        'daemon=await Daemon.create({home,config:{deviceName:"adoption"},runtimes:[adapter],logger:silentLogger,projects:{gitVersion:async()=>null},requestShutdown:finish.resolve});',
+        "await daemon.start()});",
+        // Plan mode cannot write. The scripted adapter holds this ordinary
+        // prompt at its fixture barrier, with no tool call or service.
+        'await adapter.start({sessionId:"s",cwd:home,permissionMode:"plan"},event=>{',
+        'if(event.type==="prompt.started"||event.type==="prompt.completed"){',
+        'appendFileSync(join(home,"turn"),[event.type,event.promptId,Number(!!event.interrupted||!!event.isError)].join("/")+"\\n")}});',
+        'await adapter.prompt("s",{promptId:"turn",text:"workspace plan"});',
+        "await finish.promise;",
+        "}finally{await daemon?.stop();process.stdin.destroy()}",
+      ].join("\n"),
+    ],
+    {
+      cwd: new URL("../../../local-runtime/src/", import.meta.url),
+      detached: true,
+      env: {
+        HOME: home,
+        OCW_HOME: home,
+        OCW_DESKTOP_INSTANCE: id,
+        OCW_RUNTIME_FAKE_HOLD_FILE: join(home, "release-turn"),
+        OCW_RUNTIME_HOST: "desktop",
+        OCW_DESKTOP_SUPERVISED: "2",
+        OCW_APP_VERSION: appVersion,
+        PATH: process.platform === "win32" ? process.env.PATH : "/usr/bin:/bin",
+        SystemRoot: process.env.SystemRoot,
+        TMPDIR: tmpdir(),
+        TEMP: tmpdir(),
+        TMP: tmpdir(),
+      },
+      stdio: ["pipe", "ignore", "ignore", "ignore", "pipe"],
+    },
+  );
+  children.push(child);
+  closed.push(once(child, "close"));
+  child.stdin!.on("error", () => {});
+  void launch.transfer(child.stdio[4] as Duplex, child.pid!).catch(() => child.stdin?.end());
+  return child;
 }
 beforeEach(() => {
   home = realpathSync(mkdtempSync(join(tmpdir(), "ocw-pid-")));
@@ -109,66 +175,7 @@ describe("authenticated desktop ownership", () => {
     const unpaired = () => ({ ...scope, deviceId: null, deviceGeneration: null });
     const children: ChildProcess[] = [];
     const closed: Promise<unknown>[] = [];
-    const start = vi.fn((id: string) => {
-      const launch = prepareDesktopLaunch(null, control);
-      const child = spawn(
-        process.execPath,
-        [
-          "--import",
-          "tsx",
-          "--input-type=module",
-          "--eval",
-          [
-            'import { Daemon } from "./daemon.ts";',
-            'import { FakeRuntime } from "./fake/fake-runtime.ts";',
-            'import { appendFileSync } from "node:fs";',
-            'import { join } from "node:path";',
-            'import { silentLogger } from "./logger.ts";',
-            'import { withInstallationOwner } from "./singleton.ts";',
-            "const home=process.env.OCW_HOME;",
-            "const finish=Promise.withResolvers();",
-            'const adapter=new FakeRuntime("codex",1);',
-            'process.stdin.on("end",finish.resolve);process.stdin.resume();',
-            "let daemon;",
-            "try{await withInstallationOwner(home,async()=>{",
-            'daemon=await Daemon.create({home,config:{deviceName:"adoption"},runtimes:[adapter],logger:silentLogger,projects:{gitVersion:async()=>null},requestShutdown:finish.resolve});',
-            "await daemon.start()});",
-            // Plan mode cannot write. The scripted adapter holds this ordinary
-            // prompt at its fixture barrier, with no tool call or service.
-            'await adapter.start({sessionId:"s",cwd:home,permissionMode:"plan"},event=>{',
-            'if(event.type==="prompt.started"||event.type==="prompt.completed"){',
-            'appendFileSync(join(home,"turn"),[event.type,event.promptId,Number(!!event.interrupted||!!event.isError)].join("/")+"\\n")}});',
-            'await adapter.prompt("s",{promptId:"turn",text:"workspace plan"});',
-            "await finish.promise;",
-            "}finally{await daemon?.stop();process.stdin.destroy()}",
-          ].join("\n"),
-        ],
-        {
-          cwd: new URL("../../../local-runtime/src/", import.meta.url),
-          detached: true,
-          env: {
-            HOME: home,
-            OCW_HOME: home,
-            OCW_DESKTOP_INSTANCE: id,
-            OCW_RUNTIME_FAKE_HOLD_FILE: join(home, "release-turn"),
-            OCW_RUNTIME_HOST: "desktop",
-            OCW_DESKTOP_SUPERVISED: "2",
-            OCW_APP_VERSION: scope.appVersion,
-            PATH: process.platform === "win32" ? process.env.PATH : "/usr/bin:/bin",
-            SystemRoot: process.env.SystemRoot,
-            TMPDIR: tmpdir(),
-            TEMP: tmpdir(),
-            TMP: tmpdir(),
-          },
-          stdio: ["pipe", "ignore", "ignore", "ignore", "pipe"],
-        },
-      );
-      children.push(child);
-      closed.push(once(child, "close"));
-      child.stdin!.on("error", () => {});
-      void launch.transfer(child.stdio[4] as Duplex, child.pid!).catch(() => child.stdin?.end());
-      return child;
-    });
+    const start = vi.fn((id: string) => launchDaemon(id, scope.appVersion, children, closed));
     const requestStop = vi.fn(async ({ instanceId }: { instanceId: string }) => {
       await authenticatedControlRequest({ instanceId, control: () => control })(controlSocketPath(home), {
         cmd: "shutdown",
@@ -229,19 +236,124 @@ describe("authenticated desktop ownership", () => {
       }
     }
   }, 30_000);
+  it("replaces a survivor an earlier app version launched only once its turn ends, then starts its own", async () => {
+    rmSync(file);
+    const unpaired = (appVersion: string) => () => ({
+      ...scope,
+      appVersion,
+      deviceId: null,
+      deviceGeneration: null,
+    });
+    const children: ChildProcess[] = [];
+    const closed: Promise<unknown>[] = [];
+    const socket = controlSocketPath(home);
+    const source = (instanceId: string) => ({ instanceId, control: () => control });
+    const requestStop = vi.fn(async ({ instanceId }: { instanceId: string }, holdId?: string) => {
+      await authenticatedControlRequest(source(instanceId))(socket, {
+        cmd: "shutdown",
+        ...(holdId ? { holdId } : {}),
+      });
+    });
+    const holdIdle = vi.fn(({ instanceId }: { instanceId: string }) =>
+      requestIdleHold(source(instanceId), socket),
+    );
+    const releaseHold = vi.fn(({ instanceId }: { instanceId: string }, holdId: string) =>
+      releaseIdleHold(source(instanceId), socket, holdId),
+    );
+    const shell = (appVersion: string) =>
+      new DaemonSupervisor({
+        ownership: ownership(unpaired(appVersion)),
+        spawn: (id) => launchDaemon(id, appVersion, children, closed),
+        requestStop,
+        holdIdle,
+        releaseHold,
+      });
+    const earlier = shell("0.8.9");
+    const updated = shell(scope.appVersion);
+    try {
+      await earlier.start();
+      await vi.waitFor(
+        async () => {
+          await earlier.poll();
+          expect(earlier.state).toBe("running");
+          expect(earlier.report?.appUpdate?.running).toBe(1);
+        },
+        { timeout: 12_000, interval: 100 },
+      );
+      const survivor = earlier.pid;
+      // An ordinary quit detaches; the app then updates while the survivor serves its turn.
+      earlier.detach();
+      await updated.start();
+      await updated.poll();
+      expect(updated.state).toBe("restarting");
+      expect(updated.instanceId).toBeUndefined();
+      expect(holdIdle).toHaveBeenCalled();
+      expect(requestStop).not.toHaveBeenCalled();
+      const turn = () => readFileSync(join(home, "turn"), "utf8").trim().split("\n");
+      expect(turn()).toEqual(["prompt.started/turn/0"]);
+      writeFileSync(join(home, "release-turn"), "ok", { mode: 0o600, flag: "wx" });
+      await vi.waitFor(
+        async () => {
+          await updated.poll();
+          expect(updated.state).toBe("running");
+        },
+        { timeout: 20_000, interval: 100 },
+      );
+      // The turn finished, never cut, before the authenticated shutdown bound to the idle hold.
+      expect(turn().slice(0, 2)).toEqual(["prompt.started/turn/0", "prompt.completed/turn/0"]);
+      expect(requestStop).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ pid: survivor, appVersion: "0.8.9" }),
+        expect.any(String),
+      );
+      expect(releaseHold).not.toHaveBeenCalled();
+      expect(children).toHaveLength(2);
+      expect(children[0]!.exitCode).toBe(0);
+      expect(updated.pid).toBe(children[1]!.pid);
+      expect(readPidfile(file)).toMatchObject({ phase: "daemon", pid: children[1]!.pid });
+      expect(await updated.stop()).toBe(true);
+    } finally {
+      earlier.detach();
+      updated.detach();
+      for (const child of children) child.stdin?.end();
+      const timeout = setTimeout(() => {
+        for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill();
+      }, 2500);
+      try {
+        await Promise.allSettled(closed);
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+  }, 45_000);
   it.each([
     ["reused pid", { pid: pid + 1 }],
     ["different installation", { installationId: randomUUID() }],
     ["different installation generation", { generation: 3 }],
     ["different device", { deviceId: randomUUID() }],
     ["retired device generation", { deviceGeneration: 6 }],
-    ["incompatible version", { appVersion: "0.8.9" }],
+    ["another version on another device", { appVersion: "0.8.9", deviceId: randomUUID() }],
+    ["another version of another installation generation", { appVersion: "0.8.9", generation: 3 }],
     ["unknown protocol", { protocol: 2 }],
     ["unsupervised role", { role: "service" }],
   ] as const)("preserves a survivor on %s", async (_label, overrides) => {
     await listen(overrides);
     const before = snapshot();
     await expect(ownership().probe()).resolves.toEqual({ state: "unavailable" });
+    expect(snapshot()).toEqual(before);
+  });
+  it("names a daemon another version of this app launched for the same installation and device", async () => {
+    await listen({ appVersion: "0.8.9" });
+    const before = snapshot();
+    // Stuck in "unavailable" forever before: the new app could neither adopt nor replace it.
+    await expect(ownership().probe()).resolves.toEqual({
+      state: "other_version",
+      owner: { ...owner, appVersion: "0.8.9" },
+      report: { paired: true, connected: true, sessions: [{ sessionId: "stable-turn" }] },
+    });
+    // Never adopted as this app's own, nor as a bound owner or a retirement target.
+    await expect(ownership().probe(owner)).resolves.toEqual({ state: "unavailable" });
+    await expect(ownership().probe(undefined, true)).resolves.toEqual({ state: "unavailable" });
+    await expect(reserveInstallation(home)).rejects.toThrow();
     expect(snapshot()).toEqual(before);
   });
   it("requires the same authenticated instance even with a matching PID", async () => {

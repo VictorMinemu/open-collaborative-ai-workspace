@@ -49,6 +49,16 @@ function harness(initial: OwnerProbe = { state: "absent" }) {
     current = { state: "absent" };
     children.at(-1)?.exit(0);
   });
+  const holdIdle = vi.fn(async (_owner: VerifiedDaemon): Promise<string | null> => {
+    if (current.state !== "other_version" || current.report.appUpdate?.running) return null;
+    const holdId = randomUUID();
+    current = { ...current, report: { ...current.report, appUpdate: { state: "held", running: 0, holdId } } };
+    return holdId;
+  });
+  const releaseHold = vi.fn(async (_owner: VerifiedDaemon, _holdId: string) => {
+    if (current.state !== "other_version") return;
+    current = { ...current, report: { ...current.report, appUpdate: { state: "idle", running: 0 } } };
+  });
   const spawn = vi.fn(() => {
     const c = new FakeChild(nextPid++);
     c.once("exit", () => {
@@ -61,6 +71,8 @@ function harness(initial: OwnerProbe = { state: "absent" }) {
     {
       ownership: { probe, claim, retire },
       requestStop,
+      holdIdle,
+      releaseHold,
       spawn,
       now: () => now,
       setTimer: (fn, ms) => {
@@ -91,6 +103,8 @@ function harness(initial: OwnerProbe = { state: "absent" }) {
     claim,
     retire,
     requestStop,
+    holdIdle,
+    releaseHold,
     advance,
     timers,
     set: (next: OwnerProbe) => {
@@ -216,6 +230,114 @@ describe("DaemonSupervisor", () => {
     expect(h.requestStop).toHaveBeenCalledExactlyOnceWith(original);
     expect(h.spawn).toHaveBeenCalledTimes(1);
     expect(h.sup.nextDelayMs).toBe(1000);
+  });
+});
+
+describe("a daemon another version of this app launched", () => {
+  const previous: VerifiedDaemon = { ...original, appVersion: "0.9.0" };
+  function otherVersion(running = 0): Extract<OwnerProbe, { state: "other_version" }> {
+    return {
+      state: "other_version",
+      owner: previous,
+      report: {
+        paired: true,
+        connected: true,
+        appUpdate: { state: "idle", running },
+      },
+    };
+  }
+  it("retires the idle survivor through an idle hold and the authenticated shutdown, then starts its own", async () => {
+    const h = harness(otherVersion());
+    await h.sup.start();
+    expect(h.holdIdle).toHaveBeenCalledExactlyOnceWith(previous);
+    const holdId = h.holdIdle.mock.results[0]!.value as Promise<string>;
+    expect(h.requestStop).toHaveBeenCalledExactlyOnceWith(previous, await holdId);
+    expect(h.retire).toHaveBeenCalledWith(previous);
+    expect(h.releaseHold).not.toHaveBeenCalled();
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+    await h.sup.poll();
+    expect(h.sup.state).toBe("running");
+    expect(h.sup.pid).toBe(100);
+    expect(h.sup.instanceId).not.toBe(previous.instanceId);
+  });
+  it("never cuts a running turn: waits as restarting and asks again on the next poll", async () => {
+    const h = harness(otherVersion(1));
+    await h.sup.start();
+    expect(h.sup.state).toBe("restarting");
+    expect(h.sup.instanceId).toBeUndefined();
+    await h.sup.poll();
+    expect(h.holdIdle).toHaveBeenCalledTimes(2);
+    expect(h.requestStop).not.toHaveBeenCalled();
+    expect(h.spawn).not.toHaveBeenCalled();
+    h.set(otherVersion(0));
+    await h.sup.poll();
+    expect(h.requestStop).toHaveBeenCalledTimes(1);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+  });
+  it("releases the hold and orders nothing when the fresh proof no longer names the same held daemon", async () => {
+    for (const change of [
+      (p: VerifiedDaemon) => ({ ...p, pid: p.pid + 1 }),
+      (p: VerifiedDaemon) => ({ ...p, instanceId: randomUUID() }),
+    ]) {
+      const h = harness(otherVersion());
+      h.holdIdle.mockImplementationOnce(async () => {
+        h.set({ ...otherVersion(), owner: change(previous) });
+        return randomUUID();
+      });
+      await h.sup.start();
+      expect(h.releaseHold).toHaveBeenCalledTimes(1);
+      expect(h.requestStop).not.toHaveBeenCalled();
+      expect(h.spawn).not.toHaveBeenCalled();
+    }
+    const h = harness(otherVersion());
+    // A hold that is not this request's own (another id, or a turn started meanwhile).
+    h.holdIdle.mockImplementationOnce(async () => {
+      h.set({
+        ...otherVersion(),
+        report: {
+          paired: true,
+          connected: true,
+          appUpdate: { state: "held", running: 0, holdId: randomUUID() },
+        },
+      });
+      return randomUUID();
+    });
+    await h.sup.start();
+    expect(h.releaseHold).toHaveBeenCalledTimes(1);
+    expect(h.requestStop).not.toHaveBeenCalled();
+  });
+  it("releases the hold when the shell detaches before shutdown is ordered", async () => {
+    const h = harness(otherVersion());
+    h.holdIdle.mockImplementationOnce(async () => {
+      h.sup.detach();
+      return randomUUID();
+    });
+    await h.sup.start();
+    expect(h.releaseHold).toHaveBeenCalledTimes(1);
+    expect(h.requestStop).not.toHaveBeenCalled();
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
+  it("starts nothing until the stopped survivor's exit is verified", async () => {
+    const h = harness(otherVersion());
+    h.requestStop.mockImplementationOnce(async () => {});
+    const starting = h.sup.start();
+    await vi.waitFor(() => expect(h.timers.size).toBe(1));
+    await h.advance(300);
+    await starting;
+    expect(h.requestStop).toHaveBeenCalledTimes(1);
+    expect(h.spawn).not.toHaveBeenCalled();
+    expect(h.sup.state).toBe("restarting");
+    h.set({ state: "absent" });
+    await h.sup.poll();
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+  });
+  it("stays unavailable when this shell supervises its own child or bound owner", async () => {
+    const h = harness(running());
+    await h.sup.start();
+    h.set(otherVersion());
+    await h.sup.poll();
+    expect(h.sup.state).toBe("unavailable");
+    expect(h.holdIdle).not.toHaveBeenCalled();
   });
 });
 

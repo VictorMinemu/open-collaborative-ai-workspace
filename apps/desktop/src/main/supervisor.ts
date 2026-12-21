@@ -17,6 +17,11 @@ export interface SupervisorDeps {
   ownership: Pick<DesktopOwnership, "probe" | "claim" | "retire">;
   spawn: (instanceId: string) => ChildLike;
   requestStop: (owner: VerifiedDaemon, holdId?: string) => Promise<void>;
+  /** `appUpdateHold` without drain on a survivor another app version launched: its hold id only when every
+   * gate closed with nothing running, else null. Absent: such a survivor stays unavailable. */
+  holdIdle?: (owner: VerifiedDaemon) => Promise<string | null>;
+  /** `appUpdateRelease` for a hold `holdIdle` returned; never throws. */
+  releaseHold?: (owner: VerifiedDaemon, holdId: string) => Promise<void>;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
@@ -137,11 +142,14 @@ export class DaemonSupervisor extends EventEmitter {
       this.bound = owner;
       return this.setState("running", report);
     }
-    if (result.state !== "absent") return this.setState(result.state);
+    if (result.state === "other_version") {
+      if (this.child || this.bound) return this.setState("unavailable");
+      if (!(await this.replace(result.owner, allowed)) || !allowed()) return;
+    } else if (result.state !== "absent") return this.setState(result.state);
     // A directly supervised process remains authoritative until its exit
     // event. A dropped endpoint, even during startup, never proves death.
-    if (this.child) return this.setState(this.bound ? "unavailable" : "starting");
-    if (this.bound) {
+    else if (this.child) return this.setState(this.bound ? "unavailable" : "starting");
+    else if (this.bound) {
       this.bound = undefined;
       return this.scheduleRestart();
     }
@@ -156,6 +164,41 @@ export class DaemonSupervisor extends EventEmitter {
         else this.scheduleRestart();
       }
     }
+  }
+
+  /** A survivor another version of this app launched (the app updated while it was detached) is retired the
+   * way an update restart retires the app's own: an idle hold that never cuts a turn, a fresh proof of the same
+   * held instance, the authenticated shutdown bound to that hold, and a verified exit. Busy: ask again next poll. */
+  private async replace(owner: VerifiedDaemon, allowed: () => boolean) {
+    const { holdIdle, releaseHold } = this.deps;
+    if (!holdIdle || !releaseHold) {
+      this.setState("unavailable");
+      return false;
+    }
+    this.setState("restarting");
+    const holdId = await holdIdle(owner).catch(() => null);
+    if (!holdId) return false;
+    const fresh = allowed() ? await this.deps.ownership.probe() : null;
+    const held = fresh?.state === "other_version" ? fresh.report.appUpdate : undefined;
+    if (
+      !allowed() ||
+      fresh?.state !== "other_version" ||
+      !isDeepStrictEqual(fresh.owner, owner) ||
+      held?.state !== "held" ||
+      held.running !== 0 ||
+      held.holdId !== holdId
+    ) {
+      await releaseHold(owner, holdId).catch(() => undefined);
+      return false;
+    }
+    await this.deps.requestStop(owner, holdId).catch(() => undefined);
+    const end = this.now() + this.opts.gracefulStopMs;
+    do {
+      if (await this.deps.ownership.retire(owner)) return true;
+      if (this.now() >= end) return false;
+      await new Promise<void>((resolve) => this.setTimer(resolve, 100));
+    } while (this.now() <= end);
+    return false;
   }
 
   private launch(instanceId: string) {

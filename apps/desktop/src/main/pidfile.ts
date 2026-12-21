@@ -48,6 +48,9 @@ const status = DaemonStatusPayload.extend({
 export type VerifiedDaemon = DesktopScope & { pid: number; instanceId: string };
 export type OwnerProbe =
   | { state: "running"; owner: VerifiedDaemon; report: DaemonStatusPayload; previousEnrollment?: true }
+  /** A survivor another version of this app launched (an ordinary quit detaches it): the same protected
+   * installation, generation and device, positively verified. Never adopted; only retired through an idle hold. */
+  | { state: "other_version"; owner: VerifiedDaemon; report: DaemonStatusPayload }
   | { state: "absent" | "unavailable" | "locked" | "external" | "starting" };
 
 const unknown = () => new Error("Runtime ownership unavailable");
@@ -240,16 +243,24 @@ export class DesktopOwnership {
       if (!now) return { state: "locked" };
       const { desktopOwner: meta, ...report } = status.parse(answer.result);
       const owner = { ...expected, pid: meta.pid, instanceId: answer.instanceId };
+      // Only the app version may differ, and only for a first, unbound probe of a launch this shell did not make.
+      const otherVersion =
+        !prior &&
+        !retiring &&
+        meta.appVersion !== expected.appVersion &&
+        matches(meta, { ...expected, appVersion: meta.appVersion });
       if (
         !same(file, readPidfile(this.file)) ||
         !pointsAt(file, owner) ||
         !matches(now, before) ||
-        !matches(meta, expected) ||
+        (!otherVersion && !matches(meta, expected)) ||
         (previous && !matches(previous, expected)) ||
         report.paired !== (meta.deviceId !== null) ||
         processState(meta.pid) !== "live"
       )
         return { state: "unavailable" };
+      if (otherVersion)
+        return { state: "other_version", owner: { ...owner, appVersion: meta.appVersion }, report };
       return {
         state: "running",
         owner,

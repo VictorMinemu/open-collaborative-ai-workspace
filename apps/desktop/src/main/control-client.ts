@@ -21,6 +21,7 @@ import {
   type LocalControlAuthority,
 } from "@ocw/contracts/local-control-proof";
 import { controlSocketPath, exchangeControlFrames } from "../../../local-runtime/src/singleton.js";
+import { AppUpdateHoldAnswer, DaemonStatusPayload } from "../shared/ipc";
 
 export { controlSocketPath };
 export type ControlCommand = LocalControlCommand;
@@ -186,4 +187,42 @@ export function authenticatedControlRequest(source: LocalControlAuthority) {
     const reply = await checkedRequest(source, socketPath, command, timeoutMs, signal);
     return reply.result;
   };
+}
+
+/** The update's idle hold (`appUpdateHold` without drain) on one verified instance: its id only when every gate
+ * closed with nothing running, else null. Never drains, so a running turn is never cut. A lost answer is reconciled
+ * only after proving no earlier hold was on, by releasing the hold the daemon then names. */
+export async function requestIdleHold(
+  source: LocalControlAuthority & { instanceId: string },
+  socketPath: string,
+): Promise<string | null> {
+  const request = authenticatedControlRequest(source);
+  const holdState = async () =>
+    DaemonStatusPayload.parse(await request(socketPath, { cmd: "status" })).appUpdate;
+  if ((await holdState())?.state !== "idle") return null;
+  let answer: AppUpdateHoldAnswer;
+  try {
+    answer = AppUpdateHoldAnswer.parse(
+      await request(socketPath, { cmd: "appUpdateHold", drain: false }, 15_000),
+    );
+  } catch {
+    const lost = await holdState();
+    if (lost?.holdId && lost.state !== "idle")
+      await request(socketPath, { cmd: "appUpdateRelease", holdId: lost.holdId });
+    return null;
+  }
+  if (answer.held && answer.running === 0 && answer.holdId) return answer.holdId;
+  if (answer.holdId) await request(socketPath, { cmd: "appUpdateRelease", holdId: answer.holdId });
+  return null;
+}
+
+/** Ends only the hold it names; never throws. */
+export async function releaseIdleHold(
+  source: LocalControlAuthority & { instanceId: string },
+  socketPath: string,
+  holdId: string,
+): Promise<void> {
+  await authenticatedControlRequest(source)(socketPath, { cmd: "appUpdateRelease", holdId }).catch(
+    () => undefined,
+  );
 }
