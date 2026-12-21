@@ -14,6 +14,7 @@ import {
   PERSONAL_EXPORT_LIMITS,
   PersonalExportReceipt,
   PersonalExportStatus,
+  PRIVATE_CONFIRMATION_HEADER,
   SANDBOX_LIMITS,
   SAVED_FILES_MAX_BYTES,
   SESSION_ARTIFACT_DOCUMENT_MAX_BYTES,
@@ -48,6 +49,8 @@ interface Network {
   objects(): Session;
   chooseSave?(name: string): Promise<string | undefined>;
   readJson(response: Response, active: () => boolean, limit: number): Promise<unknown>;
+  /** The API's standard error fields only (ADR-0115). */
+  forwardError?(response: Response, active: () => boolean): Promise<WorkspaceReply>;
 }
 
 interface ObjectGrant {
@@ -117,6 +120,8 @@ const limits = {
   csv: miniAppLimits.exportBytes,
   zip: STORE_SKILL_LIMITS.versionBytes * 50,
   sandbox: 64 * 1024,
+  // ADR-0115: the JSON reply of a raw member upload, the same bound as a generic member reply.
+  raw: 2 * 1024 * 1024,
 };
 
 // An object capability stays in main. The renderer sees a one-use, random
@@ -649,7 +654,7 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
     const { method, path, body, id } = stream.input;
     const grant = stream.grant;
     const operation = grant ? null : workspaceOperation(method, path);
-    if (!grant && !operation?.transfer && !operation?.textDownload) return result(403);
+    if (!grant && !operation?.transfer && !operation?.textDownload && !operation?.raw) return result(403);
     if (grant && grant.expires <= Date.now()) return result(403);
     if (operation?.transfer === "artifact") return prepareArtifact(stream);
     if (operation?.transfer === "archive") return prepareArchive(stream);
@@ -663,8 +668,10 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
     const permit = { url, method, active: stream.active };
     pending.add(permit);
     stream.release = () => pending.delete(permit);
+    const raw = operation?.raw;
     const type =
       grant?.contentType ??
+      (raw ? stream.input.contentType : undefined) ??
       (bytes ? "application/octet-stream" : body !== undefined ? "application/json" : undefined);
     const headers: Record<string, string> = object
       ? {}
@@ -672,6 +679,11 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
           "x-ocw-workspace": "installed",
           "x-ocw-client": "desktop",
           "x-ocw-viewer": owner,
+          // Validated against the operation's own header schemas when the stream opened.
+          ...(raw ? stream.input.headers : {}),
+          ...(raw && stream.input.confirmation !== undefined
+            ? { [PRIVATE_CONFIRMATION_HEADER]: stream.input.confirmation }
+            : {}),
         };
     if (type) headers["content-type"] = type;
     const payload = bytes ?? (body !== undefined ? JSON.stringify(body) : undefined);
@@ -696,6 +708,17 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
       (response.status >= 300 && response.status < 400)
     )
       return refuse(502);
+    // ADR-0115: a raw member upload answers with the API's own JSON or its standard error, then ends.
+    if (raw) {
+      const reply = !response.ok
+        ? ((await network.forwardError?.(response, stream.active)) ?? refuse(response.status))
+        : response.status === 200
+          ? result(200, await network.readJson(response, stream.active, stream.maximum))
+          : refuse(502);
+      const live = stream.active();
+      end(id);
+      return live ? reply : result(403);
+    }
     if (!response.ok) return refuse(response.status);
     if (grant?.method === "PUT") {
       end(id);
@@ -852,7 +875,22 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
       if (streams.size >= maxActive) return result(429);
       const grant = grants.get(step.path);
       const operation = grant ? null : workspaceOperation(step.method, step.path);
-      const kind = operation?.transfer ?? operation?.textDownload;
+      const raw = operation?.raw;
+      const kind = operation?.transfer ?? operation?.textDownload ?? (raw ? "raw" : undefined);
+      // Only a raw upload names its content type, proof and fixed extra headers.
+      if (
+        raw
+          ? step.method !== "POST" ||
+            step.size === undefined ||
+            step.size < 1 ||
+            step.size > raw.maxBytes ||
+            "body" in step ||
+            !raw.types.includes(step.contentType ?? "") ||
+            (step.confirmation !== undefined && !raw.confirmation) ||
+            !z.strictObject(raw.headers ?? {}).safeParse(step.headers ?? {}).success
+          : step.contentType !== undefined || step.confirmation !== undefined || step.headers !== undefined
+      )
+        return result(400);
       if (
         kind === "archive" &&
         (!primary() || step.method !== "GET" || operation?.reply !== PersonalExportStatus)
@@ -883,7 +921,7 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
         if (kind === "sandbox") {
           if (step.size === undefined || step.size > SANDBOX_LIMITS.uploadMaxBytes || "body" in step)
             return result(400);
-        } else {
+        } else if (kind !== "raw") {
           if (
             step.size !== undefined ||
             !WorkspaceRequest.safeParse({
@@ -951,8 +989,15 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
       } else if (stream.input.size !== stream.size) response = result(400);
       else {
         const data = Buffer.concat(stream.parts, stream.size);
+        const raw = !stream.grant && !!workspaceOperation(stream.input.method, stream.input.path)?.raw;
+        if (raw) for (const part of stream.parts) part.fill(0);
         stream.parts.length = 0;
-        response = await send(stream, data);
+        try {
+          response = await send(stream, data);
+        } finally {
+          // Audio and key exports stay in memory only, and only for this request (ADR-0052).
+          if (raw) data.fill(0);
+        }
         releaseParts(stream);
         stream.size = 0;
       }
