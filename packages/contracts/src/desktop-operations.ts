@@ -302,7 +302,9 @@ import {
   SkillReviewView,
   SkillUsageView,
   SkillVersionView,
+  StartWorkingUploadRequest,
   WorkingCopyView,
+  WorkingUploadView,
 } from "./skill-store";
 import { SkillPath } from "./skills";
 import { ToolApprovalAccess, ToolApprovalHistory, ToolApprovalPolicyPage } from "./tool-approvals";
@@ -684,6 +686,8 @@ const operations = new Map<string, Operation>([
     { ...member(SkillFileContentView), textDownload: "skill" },
   ],
   ["GET skills/:id/working", member(WorkingCopyView)],
+  // ADR-0115: the presigned PUT becomes a main-held upload ticket, like the other object uploads.
+  ["POST skills/:id/working/upload", member(WorkingUploadView, StartWorkingUploadRequest)],
   ["GET skills/builtin/:name", member(BuiltinSkillView)],
   ["GET tool-approval-policies", member(ToolApprovalPolicyPage, undefined, scope)],
   ["GET tool-approval-policies/access", member(ToolApprovalAccess)],
@@ -1072,6 +1076,8 @@ function genericOperation(method: string, pathname: string, query: string | unde
   if (denied(plain)) return null;
   if (typedOnlyPrefixes.some((prefix) => plain === prefix || plain.startsWith(`${prefix}/`))) return null;
   if (lower[0] === "skills" && lower[2] === "versions" && lower[4] === "files") return null;
+  // A signed storage URL never reaches the renderer: any spelling of the working-copy upload is typed only.
+  if (lower[0] === "skills" && lower[2] === "working" && lower[3] === "upload") return null;
   if (typedOnly.some((template) => matchesShape(lower, template))) return null;
   const template = decoded
     .map((part) => {

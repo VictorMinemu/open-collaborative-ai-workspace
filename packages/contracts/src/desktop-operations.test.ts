@@ -469,6 +469,15 @@ it("refuses every denylisted family for every method", () => {
   expect(workspaceOperation("POST", `${v1}/files/preview-token`)?.generic).toBeUndefined();
   expect(workspaceOperation("GET", `${v1}/me/sessions`)?.generic).toBe(true);
   expect(workspaceOperation("GET", `${v1}/me/external-mcp`)?.generic).toBe(true);
+  // The skill working-copy upload is typed (its signed URL stays in main); no other spelling is generic.
+  const upload = workspaceOperation("POST", `${v1}/skills/${uuid()}/working/upload`);
+  expect(upload?.generic).toBeUndefined();
+  expect(upload?.scope).toBe("member");
+  expect(
+    workspaceOperation("POST", `${v1}/skills/${uuid().toUpperCase()}/working/upload`)?.generic,
+  ).toBeUndefined();
+  for (const odd of [`${v1}/skills/x/working/upload`, `${v1}/skills/x/Working/Upload`])
+    expect(workspaceOperation("POST", odd), odd).toBeNull();
   expect(workspaceOperation("GET", `${v1}/ocw-mcp-settings`)?.generic).toBe(true);
   expect(workspaceOperation("GET", `${v1}/devices/${uuid()}/bot-consents`)?.generic).toBe(true);
 });
