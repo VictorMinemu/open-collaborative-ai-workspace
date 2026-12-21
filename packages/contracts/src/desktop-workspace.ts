@@ -11,7 +11,14 @@ export {
 
 import { WorkspaceOperationRequest, WorkspaceViewer } from "./desktop-operations";
 
-export { WorkspaceViewer, workspaceOperation, workspaceViewerKey } from "./desktop-operations";
+export {
+  type RawUpload,
+  WORKSPACE_GENERIC_DENYLIST,
+  type WorkspaceOperation,
+  WorkspaceViewer,
+  workspaceOperation,
+  workspaceViewerKey,
+} from "./desktop-operations";
 
 import { RequestPasswordResetRequest, SignInRequest } from "./identity";
 
