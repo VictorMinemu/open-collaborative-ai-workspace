@@ -3113,6 +3113,66 @@ records the implementation, focused test results and the remaining combined inte
 - [ ] 07.39-64-PLAN.md — W30 · Rehearse operator setup and privacy verification on isolated services
 - [ ] 07.39-65-PLAN.md — W38 · Reproduce all eight outcomes on the integrated local branch
 
+### Phase 07.40: Connector accounts with audiences: one account model (whole company, teams, named people, just me, bot) replacing the org, member and bot connection split, the order when several fit, who may share with whom, migration of existing connections (INSERTED)
+
+**Goal:** Every connector account carries its own audience (the whole company, some teams, named people, just its owner, or one bot), so one service can hold info@ for everyone and soporte@ for Soporte. Members connect for themselves with no approval, leads for the teams they lead, admins for anyone; when several accounts fit, the named one wins, then the person's own, then person > team > company, else a choice card. Existing organization, member and bot connections migrate without loss and keep working in bots.
+**Requirements**: CC-01, CC-02, CC-03, CC-04, CC-05, CC-06
+**Depends on:** Phase 07.39
+**Design:** docs/adr/0115-conversational-connectors.md
+**Plans:** 0 plans
+
+Plans:
+
+- [ ] TBD (run /gsd-plan-phase 07.40 to break down)
+
+### Phase 07.41: Connect by talking: ocw_connect and ocw_connections run a fixed server pipeline (understand, check rights, find in the official MCP registry mirror, pick the way, install and test silently, sign in, save, continue) and post five chat widgets; no settings page in the path (INSERTED)
+
+**Goal:** Anyone connects, shares or disconnects a service by saying it to their agent: one server tool runs the whole pipeline (rights, official MCP Registry mirror with aliases, direct sign-in or the company's own app, silent install and test) and asks only what is missing with chat widgets (choice buttons, sign-in, secret field, confirmation, receipt with Undo). An employee connects their own account in 1 tap, an admin a shared mailbox for a team in 2–3; no step needs a settings page and no technical word is shown.
+**Requirements**: CC-10, CC-11, CC-12, CC-13, CC-14
+**Depends on:** Phase 07.40
+**Design:** docs/adr/0115-conversational-connectors.md
+**Plans:** 0 plans
+
+Plans:
+
+- [ ] TBD (run /gsd-plan-phase 07.41 to break down)
+
+### Phase 07.42: Connectors in Work Zone: a Device Link bridge gives Claude Code and Codex the tools of the accounts the prompt author can use, tokens stay on the server, connect and manage from the session timeline (INSERTED)
+
+**Goal:** Whatever a person connected works in their Work Zone sessions: an on-device bridge (in-process for Claude Code, stdio shim for Codex) offers the tools of the accounts the prompt's author may use, each call goes to the API over the Device Link and is decided, approved and audited like a bot call, and no token reaches the device. connectors.connect and connectors.manage let Claude Code or Codex run the same connect cards in the session timeline.
+**Requirements**: CC-20, CC-21, CC-22, CC-23, CC-24
+**Depends on:** Phase 07.41
+**Design:** docs/adr/0115-conversational-connectors.md
+**Plans:** 0 plans
+
+Plans:
+
+- [ ] TBD (run /gsd-plan-phase 07.42 to break down)
+
+### Phase 07.43: Advanced connections: the company's own Composio account behind a ConnectionProvider, turned on from a chat card, with an automatic request to every admin when a member needs it (INSERTED)
+
+**Goal:** Services that only accept registered apps (Google, Microsoft, Slack, HubSpot, GitHub…) connect through the company's own Composio account, shown to people as "advanced connections". When it is off and a member needs it, every admin automatically gets one deduplicated turn-on card in their agent chat and the approvals inbox; the key goes through a sealed field; the waiting cards turn into sign-in and the agents finish the original requests.
+**Requirements**: CC-30, CC-31, CC-32, CC-33, CC-34
+**Depends on:** Phase 07.41
+**Design:** docs/adr/0115-conversational-connectors.md
+**Plans:** 0 plans
+
+Plans:
+
+- [ ] TBD (run /gsd-plan-phase 07.43 to break down)
+
+### Phase 07.44: Connections from an API: the agent drafts a declarative connector from a service's API docs or OpenAPI, the person pastes a key, the hub runs it through egress and writes ask first (INSERTED)
+
+**Goal:** When a service has no MCP server, the agent builds the connection from its API docs or OpenAPI: a declarative definition (pinned https host, auth, tools with JSON Schema), never code, saved from a card where the person only pastes a key, versioned by sha256, shared by the same audiences, run by the hub through egress, with every write asking for approval by default; it also shows up in Work Zone.
+**Requirements**: CC-40, CC-41, CC-42, CC-43
+**Depends on:** Phase 07.41
+**Design:** docs/adr/0115-conversational-connectors.md
+**Plans:** 0 plans
+
+Plans:
+
+- [ ] TBD (run /gsd-plan-phase 07.44 to break down)
+
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
 **Goal:** As a developer, I want to revoke a paired device, so that it immediately loses access to my Work Zone sessions.

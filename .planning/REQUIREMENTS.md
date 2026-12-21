@@ -766,6 +766,34 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 - [ ] **CHMU-07** (I7) Verify the whole Agent section on responsive web, then deliver the mobile approvals and notices surface and notifications with device consent. Require authentication and revalidation before displaying details or acting.
 - [ ] **CHMU-08** Provide local synthetic fixtures, privacy checks, phone and desktop evidence, usage reconciliations and operator guidance, including clear limits when a connector, service or native notification credential is unavailable.
 
+### Conversational connectors (phases 07.40–07.44, ADR-0115) — added 2026-12-21 by the owner
+
+- [ ] **CC-01** A connector account carries its own audience by stable id (company, units with subtree, named people, just its owner, one bot); one server holds any number of accounts.
+- [ ] **CC-02** Members create accounts for themselves without approval, leads for the units they lead, admins for anyone; deny lists and module access still win; decided in one place.
+- [ ] **CC-03** When several accounts fit: the named one, then the person's own default, then person > deepest unit > company; a tie asks the person; the model sees labels only.
+- [ ] **CC-04** Every connector path resolves accounts through the audience rule and audits caller, account, audience kind and surface.
+- [ ] **CC-05** Organization, member and bot connections migrate without loss or re-encryption and keep working in bots.
+- [ ] **CC-06** Typed, audited API to create, re-target, revoke, disconnect and list who can use an account; settings pages keep working.
+- [ ] **CC-10** `ocw_connect` and `ocw_connections`: the API runs a fixed pipeline and posts the cards; the model never sees URLs, keys or tokens.
+- [ ] **CC-11** Pipeline: rights, find (catalog, registry mirror with aliases, API hand-off), way in (direct sign-in, company app, advanced connections, key), silent install and probe, sign-in, save with audience, continue the request.
+- [ ] **CC-12** Five chat widgets (choice, sign-in, sealed secret field, confirmation, receipt with Undo), each decision one audited server call.
+- [ ] **CC-13** Hourly incremental mirror of the official MCP Registry through egress, off when disabled, templated remotes kept; directory gains Google, Microsoft and Slack.
+- [ ] **CC-14** No settings page and no technical word in the path; 1 tap for a member's own account, 2–3 for an admin's shared account for a team.
+- [ ] **CC-20** `ocw_connectors` bridge in the daemon (in-process for Claude Code, stdio shim for Codex), announced in hello.
+- [ ] **CC-21** The bridge gets tool schemas for the prompt author's accounts only, never a token or URL; changes between turns only.
+- [ ] **CC-22** `connector.call` frames decided by a principal-neutral `ConnectorCallService` with the same resolver, approvals, taint, egress, caps and audit.
+- [ ] **CC-23** `connectors.connect` / `connectors.manage` on the `ocw` workspace server start the same cards in the session timeline.
+- [ ] **CC-24** Bot accounts never offered in human Work Zone sessions; bot-sponsored sessions use accounts that also cover the asking person.
+- [ ] **CC-30** `ConnectionProvider` interface with a Composio implementation through egress; calls still pass our proxy.
+- [ ] **CC-31** The company's Composio key is a sealed organization secret set from a chat card, never sent to a device or the cell.
+- [ ] **CC-32** A member's need triggers one deduplicated turn-on request to every admin (agent chat, approvals inbox, notice); saving the key turns all waiting cards into sign-in.
+- [ ] **CC-33** Cards and settings disclose that accounts are kept by Composio and count against the company's plan; the company's own app remains available.
+- [ ] **CC-34** Registered-app-only services route to advanced connections when the company has no own app; self-hosted without Composio still works.
+- [ ] **CC-40** Declarative API connector schema (pinned https host, auth, tools with JSON Schema and read-only flag), never code.
+- [ ] **CC-41** The agent drafts it from docs or OpenAPI; a deterministic scan refuses secrets and unsafe hosts; the person saves it by pasting a key.
+- [ ] **CC-42** The hub runs it through egress as a normal connector with audiences, approvals (writes ask by default), taint and audit.
+- [ ] **CC-43** Versions by sha256, accounts pin a version, offered in Work Zone.
+
 ### Operations backlog (from the 2026-10-08 research, not yet scheduled)
 
 - **OPS-BL-01**: Organization groups — several organizations per user with a switcher, and consolidated aggregate reporting computed per organization under its own tenant context (needs an identity/tenancy ADR)
@@ -1310,6 +1338,31 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | CHMU-06 | Phase 07.39 | Pending | Wave 5 group 3 |
 | CHMU-07 | Phase 07.39 | Pending | Wave 5 group 3 |
 | CHMU-08 | Phase 07.39 | Pending | Wave 5 group 3 |
+| CC-01 | Phase 07.40 | Pending | ADR-0115 |
+| CC-02 | Phase 07.40 | Pending | ADR-0115 |
+| CC-03 | Phase 07.40 | Pending | ADR-0115 |
+| CC-04 | Phase 07.40 | Pending | ADR-0115 |
+| CC-05 | Phase 07.40 | Pending | ADR-0115 |
+| CC-06 | Phase 07.40 | Pending | ADR-0115 |
+| CC-10 | Phase 07.41 | Pending | ADR-0115 |
+| CC-11 | Phase 07.41 | Pending | ADR-0115 |
+| CC-12 | Phase 07.41 | Pending | ADR-0115 |
+| CC-13 | Phase 07.41 | Pending | ADR-0115 |
+| CC-14 | Phase 07.41 | Pending | ADR-0115 |
+| CC-20 | Phase 07.42 | Pending | ADR-0115 |
+| CC-21 | Phase 07.42 | Pending | ADR-0115 |
+| CC-22 | Phase 07.42 | Pending | ADR-0115 |
+| CC-23 | Phase 07.42 | Pending | ADR-0115 |
+| CC-24 | Phase 07.42 | Pending | ADR-0115 |
+| CC-30 | Phase 07.43 | Pending | ADR-0115 |
+| CC-31 | Phase 07.43 | Pending | ADR-0115 |
+| CC-32 | Phase 07.43 | Pending | ADR-0115 |
+| CC-33 | Phase 07.43 | Pending | ADR-0115 |
+| CC-34 | Phase 07.43 | Pending | ADR-0115 |
+| CC-40 | Phase 07.44 | Pending | ADR-0115 |
+| CC-41 | Phase 07.44 | Pending | ADR-0115 |
+| CC-42 | Phase 07.44 | Pending | ADR-0115 |
+| CC-43 | Phase 07.44 | Pending | ADR-0115 |
 | ART-01 | Phase 12 | Pending | No artifact pipeline |
 | ART-02 | Phase 12 | Pending | No artifact pipeline |
 | ART-03 | Phase 12 | Pending | No artifact policy |

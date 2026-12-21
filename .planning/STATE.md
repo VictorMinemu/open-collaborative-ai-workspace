@@ -3,7 +3,7 @@ gsd_state_version: 1.0
 milestone: v1.0
 status: executing
 stopped_at: Integrated 1,513 local summaries. The 552-case supervised startup check and private artifact delivery tests passed. See the delivery queue for the combined local run and platform checks.
-last_updated: "2026-12-18T00:33:50.707Z"
+last_updated: "2026-12-21T21:13:10.440Z"
 state_head: 4cd8c086e1424fed89e8b11987537f70316bade8
 progress:
   total_phases: 62
@@ -170,6 +170,7 @@ Recent decisions affecting current work:
 - Phase 07.22 inserted after Phase 07.21: Work Zone for everyone and teams in view (K1-K4, K7, K8), owner 2026-12-08 (URGENT)
 - Phase 07.24 inserted after Phase 07.23: Approvals, notices and questions (A4, E3, B4, E1, E2): 46 plans in 10 waves, checker passed; stops for the owner's review after plan 45 (URGENT)
 - Phase 07.25 inserted after Phase 07.24: Files (C1–C7, C11, C12): 41 plans in 6 waves, checker passed; stops for the owner's review after plan 41 (URGENT)
+- Phase 07.40 inserted after Phase 07.39: Conversational connectors 07.40–07.44 (accounts with audiences, connect by talking, Work Zone bridge, advanced connections via the company's Composio, connections from an API); ADR-0115
 
 ## Deferred Items
 
