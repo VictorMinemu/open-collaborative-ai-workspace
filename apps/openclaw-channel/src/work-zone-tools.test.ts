@@ -12,7 +12,9 @@ import {
   type AgentChannelWorkZonePropose,
   type AgentChannelWorkZoneProposeResponse,
   type TurnContext,
+  WORK_PROJECT_GAP_REASONS,
   WORK_ZONE_PROPOSAL_REFUSALS,
+  WorkProjectToolAnswer,
 } from "./agent-channel-protocol.js";
 import { type AgentChannelClient, AgentChannelHttpError, createAgentChannelClient } from "./api-client.js";
 import { openClawAgentIdFor } from "./mention-mapper.js";
@@ -25,7 +27,13 @@ import {
 } from "./testing/fake-agent-channel-api.js";
 import { createTurnHookRunner, loadRegistry, type PluginEntry } from "./testing/openclaw-host.js";
 import { createToolGuard, setToolGuardClient, toolGuard } from "./tool-guard.js";
-import { registerWorkZoneTools, WORK_ZONE_TOOL_NAMES, type WorkZoneToolContext } from "./work-zone-tools.js";
+import {
+  registerWorkZoneTools,
+  WORK_PROJECT_GAP_SENTENCES,
+  WORK_PROJECT_NO_TARGET_NOTE,
+  WORK_ZONE_TOOL_NAMES,
+  type WorkZoneToolContext,
+} from "./work-zone-tools.js";
 
 vi.mock(
   "openclaw/plugin-sdk/channel-core",
@@ -151,13 +159,14 @@ function setup(
   respond: {
     projects?: (body: AgentChannelWorkZoneProjects) => Promise<AgentChannelWorkZoneProjectsResponse>;
     propose?: (body: AgentChannelWorkZonePropose) => Promise<AgentChannelWorkZoneProposeResponse>;
+    workProject?: (route: string) => Promise<unknown>;
   } = {},
 ) {
   const calls: Recorded[] = [];
   const client = {
     workProject: async (route: "create", body: Record<string, unknown>) => {
       calls.push({ route, body });
-      return { approvalId: "approval", created: true };
+      return respond.workProject ? respond.workProject(route) : { approvalId: "approval", created: true };
     },
     listWorkZoneProjects: async (body: AgentChannelWorkZoneProjects) => {
       calls.push({ route: "projects", body: { ...body } });
@@ -220,6 +229,32 @@ describe("ocw_start_work_zone and ocw_work_zone_projects (07.5 D-03, C-01): thin
       },
     ]);
   });
+  it("OCW-006: targets say why a device the owner may use is not offered, and what to do when none is", async () => {
+    const SERVER = { name: "Server-1", hostKind: "service" as const, reason: "no_projects_folder" as const };
+    const answer = { teams: [{ id: PROJECT, name: "Web" }], devices: [], unavailable: [SERVER] };
+    expect(WorkProjectToolAnswer.parse(answer)).toEqual(answer);
+    const { begin, tool } = setup({ workProject: async () => answer });
+    const targets = tool("ocw_work_project_targets");
+    begin(turn({ tools: [targets.name] }));
+    const out = JSON.parse(text(await targets.execute("tc", {})));
+    expect(out.devices).toEqual([]);
+    expect(out.unavailable).toEqual([
+      { name: "Server-1", hostKind: "service", why: WORK_PROJECT_GAP_SENTENCES.no_projects_folder },
+    ]);
+    expect(out.note).toBe(WORK_PROJECT_NO_TARGET_NOTE);
+    for (const reason of WORK_PROJECT_GAP_REASONS) expect(WORK_PROJECT_GAP_SENTENCES[reason]).toMatch(/\.$/);
+    // With a usable device there is no note, and an older API without `unavailable` reads as before.
+    const usable = {
+      teams: [],
+      devices: [
+        { deviceId: DEVICE, name: "Box", hostKind: "service", online: true, mine: false, clone: false },
+      ],
+    };
+    const second = setup({ workProject: async () => usable });
+    second.begin(turn({ tools: [targets.name] }));
+    expect(JSON.parse(text(await second.tool("ocw_work_project_targets").execute("tc", {})))).toEqual(usable);
+  });
+
   it("registers both tools under their fixed names", () => {
     const { registered } = setup();
     expect(WORK_ZONE_TOOL_NAMES).toEqual(["ocw_work_zone_projects", "ocw_start_work_zone"]);

@@ -35,6 +35,7 @@ import { projectUpdateTarget } from "./projects";
 import {
   checkWorkProject,
   createWorkProject,
+  creationGaps,
   creationTargets,
   type WorkProjectCreationDeps,
 } from "./projects-create";
@@ -54,7 +55,7 @@ const actor = (tx: Tx, userId: string) => ({
   clientKind: null,
 });
 
-async function targets(tx: Tx, deps: Deps, userId: string) {
+async function targets(tx: Tx, deps: Deps, userId: string, explain = false) {
   const who = { kind: "user" as const, userId };
   const teams: { id: string; name: string }[] = [];
   const rows = await tx
@@ -66,7 +67,13 @@ async function targets(tx: Tx, deps: Deps, userId: string) {
     if ((await deps.perms.decide(tx, who, "work_project.create", unitResource(team))).allowed)
       teams.push({ id: team.id, name: team.name });
   }
-  return { teams, devices: (await creationTargets(tx, deps.perms, userId)).devices };
+  const unavailable = explain ? await creationGaps(tx, deps.perms, userId) : [];
+  return {
+    teams,
+    devices: (await creationTargets(tx, deps.perms, userId)).devices,
+    // OCW-006: why a device the person may use is not a target (never a device they may not use).
+    ...(unavailable.length ? { unavailable } : {}),
+  };
 }
 async function prepare(
   tx: Tx,
@@ -326,7 +333,7 @@ export function registerWorkProjectKinds(deps: Deps): ProjectToolService {
         !(await deps.perms.decide(tx, { kind: "user", userId }, "work_session.create", orgResource())).allowed
       )
         return { refused: "not_allowed" };
-      return targets(tx, deps, userId);
+      return targets(tx, deps, userId, true);
     },
     propose: (tx, turn, input) => propose(tx, deps, turn, input),
   };
