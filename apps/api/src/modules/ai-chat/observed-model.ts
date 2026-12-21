@@ -86,7 +86,14 @@ export function observedModel(resolved: ResolvedModel, billing: InvocationBillin
               executionKey,
               ordinal: index,
               grantId: billing.grantId ?? executionKey,
-              model: resolved.ref,
+              // ADR-0114: a pool model is recorded as the organization's subscription, never a person's plan.
+              model: resolved.pool
+                ? {
+                    backend: resolved.pool.backend,
+                    provider: resolved.ref.provider,
+                    modelId: resolved.ref.modelId,
+                  }
+                : resolved.ref,
               at: billing.admission,
             });
       signal?.throwIfAborted();
@@ -110,6 +117,7 @@ export function observedModel(resolved: ResolvedModel, billing: InvocationBillin
             if (value || generated)
               await settleAttempt(tx, key, value ?? cut ?? { coverage: "unavailable" }, {
                 ...billing.links,
+                ...(resolved.pool ? { poolAccountId: resolved.pool.accountId() } : {}),
                 notices: core.notices,
               });
             else await doubtAttempt(tx, key);

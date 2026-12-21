@@ -122,3 +122,22 @@ describe("servesConsumer: the 07.18 kinds are unchanged by modelProxy (regressio
     expect(servesConsumer(cell, workZone({ modelProxy }))).toBe(false);
   });
 });
+
+describe("servesConsumer: utility (ADR-0114)", () => {
+  const utility: Ctx = { consumer: "utility", deviceId: null, scope: "all" };
+
+  it("only a live, enabled, signed-in server-held ChatGPT account serves the API's own utility call", () => {
+    expect(servesConsumer(row({}), utility)).toBe(true);
+    expect(servesConsumer(row({ credentialState: "needs_sign_in" }), utility)).toBe(false);
+    expect(servesConsumer(row({ enabled: false }), utility)).toBe(false);
+    expect(usableFor(row({ cooldownUntil: "2026-12-08T13:00:00.000Z" }), { ...utility, now: NOW })).toBe(
+      false,
+    );
+  });
+
+  it("never a device's slot, a cell profile or a Claude token, whatever the scope", () => {
+    expect(servesConsumer(row({ kind: "device_slot", deviceId: DEVICE, slotId: "s1" }), utility)).toBe(false);
+    expect(servesConsumer(row({ kind: "cell_profile", cellProfileId: "p1" }), utility)).toBe(false);
+    expect(servesConsumer(row({ provider: "claude", kind: "token" }), utility)).toBe(false);
+  });
+});

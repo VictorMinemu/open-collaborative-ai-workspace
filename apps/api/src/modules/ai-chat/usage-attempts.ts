@@ -192,6 +192,9 @@ async function legacyKey(tx: Tx, row: Row, link: AttemptLinks) {
       workSessionId: Id.parse(link.workSessionId),
       poolAccountId: link.poolAccountId ?? null,
     };
+  // ADR-0114: a utility call on the subscription pool keeps the account it ran on (an id).
+  if (row.backend === "pool_chatgpt" && link.poolAccountId)
+    return { kind: row.producer, subjectId: row.executionKey, poolAccountId: link.poolAccountId };
   return { kind: row.producer, subjectId: row.executionKey };
 }
 
