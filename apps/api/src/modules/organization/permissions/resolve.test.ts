@@ -201,6 +201,7 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "messaging.assign": false,
     "messaging.read": false,
     "messaging.reply": false,
+    "connector.share": false,
   },
   developer: {
     ...SESSION_ONLY,
@@ -312,6 +313,7 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "messaging.assign": false,
     "messaging.read": false,
     "messaging.reply": false,
+    "connector.share": false,
   },
   lead: {
     ...SESSION_ONLY,
@@ -423,6 +425,7 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "messaging.assign": false,
     "messaging.read": false,
     "messaging.reply": false,
+    "connector.share": false,
   },
   admin: {
     ...SESSION_ONLY,
@@ -534,6 +537,8 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "messaging.assign": true,
     "messaging.read": false,
     "messaging.reply": false,
+    // Phase 07.40 (D-02, R-06): admins share connector accounts anywhere; leads only on the units they lead.
+    "connector.share": true,
   },
 };
 
@@ -3412,6 +3417,64 @@ describe("project creators, sub-teams and the Work Zone switch (Phase 07.22, D-0
     // A unit rule reaches its members everywhere (principle 6): S stays open only to someone who is not in T.
     const onlyS = user("developer", { memberUnitPaths: [[D, S]] });
     expect(allowed(onlyS, unitS, "work_project.create", workZoneOffOnT)).toBe(true);
+  });
+});
+
+describe("connector.share: leads share connector accounts with the units they lead (Phase 07.40, D-02, R-06)", () => {
+  const D = "dept-D";
+  const T = "team-T";
+  const S = "team-S";
+  const unitD = unitResource({ id: D, path: [D] });
+  const unitT = unitResource({ id: T, path: [D, T] });
+  const unitTChild = unitResource({ id: "team-T2", path: [D, T, "team-T2"] });
+  const unitS = unitResource({ id: S, path: [D, S] });
+
+  it("a lead of T holds it on T and below, never on T's parent, a sibling or the organization", () => {
+    for (const role of ["standard", "developer", "lead"] as const) {
+      const leadOfT = user(role, { memberUnitPaths: [[D, T]], leadOfUnitIds: new Set([T]) });
+      expect(allowed(leadOfT, unitT, "connector.share"), role).toBe(true);
+      expect(allowed(leadOfT, unitTChild, "connector.share"), role).toBe(true);
+      expect(allowed(leadOfT, unitD, "connector.share"), role).toBe(false);
+      expect(allowed(leadOfT, unitS, "connector.share"), role).toBe(false);
+      expect(allowed(leadOfT, orgResource(), "connector.share"), role).toBe(false);
+    }
+  });
+
+  it("a member who leads nothing never holds it; an admin holds it everywhere", () => {
+    for (const role of ["standard", "developer", "lead"] as const) {
+      const member = user(role, { memberUnitPaths: [[D, T]] });
+      for (const r of [orgResource(), unitD, unitT, unitS])
+        expect(allowed(member, r, "connector.share"), role).toBe(false);
+    }
+    for (const r of [orgResource(), unitD, unitT, unitTChild, unitS]) {
+      expect(allowed(user("admin"), r, "connector.share")).toBe(true);
+    }
+  });
+
+  it("a deny on connector.share or connector.* beats the lead grant and the admin role (principle 6)", () => {
+    const leadOfT = user("lead", { memberUnitPaths: [[D, T]], leadOfUnitIds: new Set([T]) });
+    for (const permission of ["connector.share", "connector.*"]) {
+      const deny = rule({
+        id: "deny-share",
+        scopeUnitId: T,
+        subjectKind: "user",
+        subjectId: leadOfT.id,
+        permission,
+        effect: "deny",
+      });
+      expect(decide(leadOfT, unitT, [deny], "connector.share").denial, permission).toMatchObject({
+        reason: "denied_by_rule",
+        ruleId: "deny-share",
+      });
+      const denyAdmin = rule({
+        id: "deny-admin",
+        subjectKind: "role",
+        subjectId: "admin",
+        permission,
+        effect: "deny",
+      });
+      expect(allowed(user("admin"), unitT, "connector.share", [denyAdmin]), permission).toBe(false);
+    }
   });
 });
 
