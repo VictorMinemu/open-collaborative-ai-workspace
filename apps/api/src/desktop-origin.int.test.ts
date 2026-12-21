@@ -155,10 +155,11 @@ describe("installed workspace authentication", () => {
         ).toBe(403);
       }
     }
+    // ADR-0115: an unlisted query on a typed read, a malformed path and a denylisted route stay refused.
     for (const path of [
       "/api/v1/work-projects?next=x",
-      "/api/v1/work-sessions/other/controls",
-      "/api/v1/me/sessions",
+      "/api/v1/work-sessions/a%5cb/controls",
+      "/api/v1/devices/pairings/lookup",
       "/api/v1/me/work-zone-preferences?next=x",
     ])
       expect((await first.request("GET", path, undefined, { headers: proof })).status).toBe(403);
@@ -463,5 +464,104 @@ describe("installed workspace authentication", () => {
     );
     expect(await upgrade(other.cookieHeader, current)).toBe(401);
     expect((await other.request("GET", "/api/v1/me", undefined, { headers: { origin } })).status).toBe(401);
+  });
+});
+
+describe("installed generic member requests (ADR-0115)", () => {
+  async function bound() {
+    const client = await desktop();
+    const me = MeResponse.parse((await client.request("GET", "/api/v1/me")).body);
+    const parts = [me.sessionId, me.user.id, me.organization.id];
+    return { client, parts, proof: { "x-ocw-workspace": "installed", "x-ocw-viewer": parts.join(".") } };
+  }
+
+  it("answers an untyped member read and write exactly as the web origin does", async () => {
+    const { client, proof } = await bound();
+    expect(workspaceOperation("GET", "/api/v1/me/sessions")?.generic).toBe(true);
+    const read = await client.request("GET", "/api/v1/me/sessions", undefined, { headers: proof });
+    expect(read.status).toBe(200);
+    const web = new TestClient(stack.baseUrl);
+    expect((await web.request("POST", login, credentials)).status).toBe(200);
+    const fromWeb = await web.request("GET", "/api/v1/me/sessions");
+    expect(fromWeb.status).toBe(200);
+    expect(Object.keys(read.body ?? {}).sort()).toEqual(Object.keys(fromWeb.body ?? {}).sort());
+    expect(workspaceOperation("PATCH", "/api/v1/me/profile")?.generic).toBe(true);
+    const statusText = `Writing ${randomUUID().slice(0, 8)}`;
+    const write = await client.request("PATCH", "/api/v1/me/profile", { statusText }, { headers: proof });
+    expect(write.status).toBe(200);
+    const profile = await client.request("GET", "/api/v1/me/profile", undefined, { headers: proof });
+    expect(profile.body).toMatchObject({ statusText });
+  });
+
+  it("refuses a wrong or missing viewer, a bearer credential and a denylisted route", async () => {
+    const { client, parts, proof } = await bound();
+    const path = "/api/v1/me/sessions";
+    for (const index of [0, 1, 2]) {
+      const viewer = parts.map((id, i) => (i === index ? randomUUID() : id)).join(".");
+      const res = await client.request("GET", path, undefined, {
+        headers: { ...proof, "x-ocw-viewer": viewer },
+      });
+      expect(res.status).toBe(403);
+      expect(res.body).toMatchObject({ error: { code: "invalid_origin" } });
+    }
+    expect((await client.request("GET", path)).status).toBe(403);
+    expect(
+      (
+        await client.request("GET", path, undefined, {
+          headers: { ...proof, authorization: `Bearer ${randomUUID()}` },
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await client.request(
+          "PATCH",
+          "/api/v1/me/profile",
+          { name: "X" },
+          { headers: { ...proof, "x-ocw-viewer": undefined as unknown as string } },
+        )
+      ).status,
+    ).toBe(403);
+    for (const [method, denied] of [
+      ["POST", "/api/v1/devices/pairings/lookup"],
+      ["POST", "/api/v1/devices/enrollments"],
+      ["GET", "/api/v1/runtime/version"],
+      ["POST", `/api/v1/hooks/${randomUUID()}`],
+    ] as const)
+      expect(
+        (await client.request(method, denied, method === "GET" ? undefined : {}, { headers: proof })).status,
+        denied,
+      ).toBe(403);
+    // Malformed paths never reach a route.
+    for (const malformed of ["/api/v1/me/sessions/..%2f..%2fme", "/api/v1/me/sessions?a=1&a=2"])
+      expect((await client.request("GET", malformed, undefined, { headers: proof })).status, malformed).toBe(
+        403,
+      );
+  });
+
+  it("allows a CORS preflight for a generic write and keeps unauthenticated installed reads closed", async () => {
+    const preflight = await fetch(`${stack.baseUrl}/api/v1/me/profile`, {
+      method: "OPTIONS",
+      headers: {
+        origin,
+        "access-control-request-method": "PATCH",
+        "access-control-request-headers": "content-type,x-ocw-workspace,x-ocw-viewer,x-ocw-client",
+      },
+    });
+    expect(preflight.status).toBeLessThan(300);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe(origin);
+    const denied = await fetch(`${stack.baseUrl}/api/v1/devices/enrollments`, {
+      method: "OPTIONS",
+      headers: { origin, "access-control-request-method": "POST" },
+    });
+    expect(denied.status).toBe(403);
+    const anonymous = new TestClient(stack.baseUrl, origin);
+    expect(
+      (
+        await anonymous.request("GET", "/api/v1/me/sessions", undefined, {
+          headers: { "x-ocw-workspace": "installed" },
+        })
+      ).status,
+    ).toBe(403);
   });
 });

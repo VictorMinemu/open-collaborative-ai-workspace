@@ -89,7 +89,10 @@ it("rechecks shared-file access after the owner withdraws it", async () => {
   const { ref } = SharedFile.parse(
     (await ok(alex.request("GET", incomingApi, undefined, { headers }))).items[0],
   );
-  expect((await alex.request("POST", `${shareApi}/revoke`, grant, { headers })).status).toBe(403);
+  // ADR-0115: the installed recipient reaches the route, which refuses a grant they do not own like the web does.
+  const refused = await alex.request("POST", `${shareApi}/revoke`, grant, { headers });
+  expect(refused.status).toBe((await alex.request("POST", `${shareApi}/revoke`, grant)).status);
+  expect(refused.status).toBeGreaterThanOrEqual(403);
   const url = await link(alex, ref);
   expect((await frame(url)).statusCode).toBe(200);
   await ok(sam.request("POST", `${shareApi}/revoke`, grant));

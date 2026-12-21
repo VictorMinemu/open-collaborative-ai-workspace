@@ -76,6 +76,14 @@ describe("mini app viewer host", () => {
     expect((await post("mounts", { scope: changed })).status).toBe(404);
     await seeded.access(true);
     expect((await post("close", await open(changed))).status).toBe(200);
+    // ADR-0115: other installed member writes reach the route's own grain check like the web origin.
+    const preview = `${base}access/preview`;
+    const fromWeb = await member.request("POST", preview, {});
+    const fromDesktop = await member.request("POST", preview, {}, { headers });
+    expect(fromDesktop.status).toBe(fromWeb.status);
+    expect(fromDesktop.status).not.toBe(403);
+    const { "x-ocw-viewer": _viewer, ...unbound } = headers;
+    expect((await member.request("POST", preview, {}, { headers: unbound })).status).toBe(403);
     await seeded.reviseHtml();
     await seeded.withdrawHtml();
   });

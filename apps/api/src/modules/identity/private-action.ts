@@ -30,26 +30,25 @@ const proofKey = (proof: string) => `private-action:v1:${sha256Hex(proof)}`;
 const binding = (auth: AuthContext, action: PrivateAction) =>
   sha256Hex(canonicalJson([auth.organizationId, auth.userId, auth.sessionId, action]));
 
-// Installed Files and personal export operations require the same cookie
-// owner. Private account confirmations remain confined to the web origin.
-function installedFileOperation(req: PrivateRequest, auth: AuthContext) {
+/**
+ * ADR-0115: an installed member request from the original cookie session, bound to the exact viewer. app.ts has
+ * already bound that viewer to the cookie owner. Personal exports additionally keep their desktop and primary rule.
+ */
+export function installedMemberRequest(req: PrivateRequest, auth: AuthContext) {
   const { method, url, headers } = req;
   if (
     !method ||
     !url ||
     headers.origin !== INSTALLED_WORKSPACE_ORIGIN ||
     headers["x-ocw-workspace"] !== "installed" ||
-    headers["x-ocw-viewer"] !== workspaceViewerKey(auth) ||
-    workspaceOperation(method, url)?.scope !== "member"
+    headers["x-ocw-viewer"] !== workspaceViewerKey(auth)
   )
     return false;
-  return (
-    (headers["x-ocw-client"] === "desktop" &&
-      /^\/api\/v1\/me\/exports(?:\/|$)/.test(url) &&
-      workspaceOperation(method, url)?.primary === true) ||
-    (method === "POST" && url === "/api/v1/files/preview-token") ||
-    (method === "GET" && /^\/api\/v1\/files\/shared(?:\?|\/|$)/.test(url))
-  );
+  const operation = workspaceOperation(method, url);
+  if (operation?.scope !== "member") return false;
+  if (/^\/api\/v1\/me\/exports(?:[/?]|$)/.test(url))
+    return headers["x-ocw-client"] === "desktop" && operation.primary === true;
+  return true;
 }
 
 /** The original, current cookie session only. A different API credential is never a substitute. */
@@ -59,7 +58,7 @@ export async function privatePerson(core: Pick<Core, "identity">, req: PrivateRe
     !auth ||
     headers.authorization !== undefined ||
     !headers.cookie ||
-    (!installedFileOperation(req, auth) &&
+    (!installedMemberRequest(req, auth) &&
       headers.origin !== new URL(core.identity.env.OCW_PUBLIC_WEB_URL).origin &&
       !(req.method === "GET" && headers.origin === undefined && headers["sec-fetch-site"] === "same-origin"))
   )
