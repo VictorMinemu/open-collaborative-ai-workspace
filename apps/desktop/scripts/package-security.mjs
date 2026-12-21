@@ -5,6 +5,7 @@ import { cpSync, lstatSync, readdirSync, readFileSync, realpathSync, writeFileSy
 import { createRequire } from "node:module";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { releaseLayout } from "../src/main/release-proof.ts";
+import { UPDATE_VERSION } from "../src/main/update-channel.ts";
 import {
   applicationDigest,
   createResourceManifest,
@@ -147,7 +148,7 @@ export function readArchive(resources, expected) {
         manifest.length <= 16 * 1024 * 1024 &&
         typeof releaseBuild === "boolean" &&
         typeof version === "string" &&
-        /^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(version),
+        UPDATE_VERSION.test(version),
     );
     return {
       sha256: expected,
@@ -245,7 +246,8 @@ export async function inspectPackage(resources, platform, arch, dist) {
     verifyStandalone(resources, platform, arch);
     verifyResourceManifest(join(resources, "daemon"), platform, arch, archive.manifest, archive.application);
     return { ...archive, executableSha256: sha256(read(executable, maxArchive)) };
-  } catch {
-    throw new Error("Invalid desktop package");
+  } catch (cause) {
+    // Keep the refusal generic, but carry which check failed so a release build can be diagnosed.
+    throw new Error("Invalid desktop package", { cause });
   }
 }
