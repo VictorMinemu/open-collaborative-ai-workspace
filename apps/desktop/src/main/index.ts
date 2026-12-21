@@ -21,6 +21,8 @@
 //   Runtime menu (and the onboarding window), never in the web app. The install starts only from Electron's `quit`
 //   event, after `before-quit` stopped the daemon. Where the app cannot update itself (.deb, a Mac from the disk image
 //   or an unwritable folder, other builds) the daily 07.13 GitHub notice links the release page instead.
+//   ADR-0109: "Update channel" (Stable / Staging) in the tray and the Runtime menu, where the updater can follow
+//   Staging; the choice is this installation's own (config.json), never set by the renderer or a workspace.
 // - Agent chat windows (07.23, D-06, D-18): the main window asks `openChatWindow(conversationId)`; this process checks
 //   the id, builds the same-origin `/agent/c/<id>?window=1` URL itself and opens (or focuses) one window per chat. The
 //   global `window.open` deny stays as it is.
@@ -105,6 +107,7 @@ import {
   installFailureNotice,
   offeredAction,
   onboardingUpdateView,
+  updateChannelMenu,
 } from "./app-update";
 import { RELEASE_BUILD, UNSIGNED_RELEASE_BUILD } from "./build-flags";
 import { CHAT_WINDOW_OPTIONS, createChatWindows } from "./chat-window";
@@ -151,7 +154,7 @@ import {
   sweepLeftovers,
 } from "./mac-update";
 import { DesktopOwnership, type DesktopScope, hasLaunchReceipt } from "./pidfile";
-import { createPlatformUpdater, type UpdaterMode, updaterMode } from "./platform-updater";
+import { channelSwitch, createPlatformUpdater, type UpdaterMode, updaterMode } from "./platform-updater";
 import { bindPower, PowerStatus } from "./power";
 import {
   createQuickChatWindow,
@@ -175,6 +178,7 @@ import { hardenedPreferences, installGlobalGuards, isTrustedSender, restrictNavi
 import { createSessionEditor } from "./session-editor";
 import { acquireSingleInstanceLock } from "./single-instance";
 import { DaemonSupervisor } from "./supervisor";
+import { initialUpdateChannel, type UpdateChannel } from "./update-channel";
 import {
   checkForUpdate,
   fileUpdateStore,
@@ -681,11 +685,26 @@ function runUpdateAction(action: AppUpdateMenuAction, url?: string): void {
   }
 }
 
+/**
+ * ADR-0109: the "Update channel" radio items. The controller refuses a switch it does not offer; only a switch it made
+ * is stored, in this installation's own settings.
+ */
+function chooseUpdateChannel(next: UpdateChannel): void {
+  if (!appUpdate?.setChannel(next)) {
+    refreshChrome(); // put the radio check back on the current channel
+    return;
+  }
+  log(`app updates: ${next} channel`);
+  void store.update({ updateChannel: next }).catch(() => log("Could not save the update channel"));
+}
+
 /** The controller's lines followed by a separator, at the top of the tray and the Runtime menu (D-09). */
 function appUpdateItems(): MenuItemConstructorOptions[] {
   if (!appUpdate) return [];
-  const items = appUpdateMenuModel(appUpdate.view());
-  if (items.length === 0) return [];
+  const view = appUpdate.view();
+  const items = appUpdateMenuModel(view);
+  const channels = updateChannelMenu(view);
+  if (items.length === 0 && !channels) return [];
   return [
     ...items.map((item): MenuItemConstructorOptions => {
       const { action, url } = item;
@@ -695,13 +714,30 @@ function appUpdateItems(): MenuItemConstructorOptions[] {
         ...(action ? { click: () => runUpdateAction(action, url) } : {}),
       };
     }),
+    ...(channels
+      ? [
+          {
+            label: channels.label,
+            submenu: channels.items.map(
+              (item): MenuItemConstructorOptions => ({
+                label: item.label,
+                type: "radio",
+                checked: item.checked,
+                enabled: item.enabled,
+                click: () => chooseUpdateChannel(item.channel),
+              }),
+            ),
+          },
+        ]
+      : []),
     { type: "separator" },
   ];
 }
 
 /** The controller changed: rebuild the menus (only when a line changed) and tell the onboarding window. */
 function onAppUpdateChange(): void {
-  const key = appUpdate ? JSON.stringify(appUpdateMenuModel(appUpdate.view())) : "";
+  const view = appUpdate?.view();
+  const key = view ? JSON.stringify([appUpdateMenuModel(view), updateChannelMenu(view)]) : "";
   if (key !== appUpdateChromeKey) {
     appUpdateChromeKey = key;
     refreshChrome();
@@ -722,10 +758,12 @@ function appDaemonKind(): DaemonKind {
  * replaces it only unpackaged. The test mode never installs.
  */
 function setUpAppUpdate(mode: UpdaterMode): void {
+  const channel = initialUpdateChannel(store.config.updateChannel, app.getVersion());
   const platform = createPlatformUpdater({
     platform: process.platform,
     env: process.env,
     mode,
+    channel,
     createMac: () =>
       createAdhocMacUpdater({
         exePath: app.getPath("exe"),
@@ -736,9 +774,13 @@ function setUpAppUpdate(mode: UpdaterMode): void {
       }),
   });
   hasPlatformUpdater = platform.updater !== null;
+  // ADR-0109: only an updater that can follow Staging offers the choice; any other stays on Stable.
+  const switchChannel = channelSwitch(platform.updater);
   appUpdate = new AppUpdateController({
     updater: platform.updater,
     fallback: platform.fallback,
+    channel: switchChannel ? channel : "stable",
+    switchChannel,
     installAllowed: mode.kind !== "test",
     currentVersion: app.getVersion(),
     owner: () => {

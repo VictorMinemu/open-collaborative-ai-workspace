@@ -15,9 +15,10 @@ import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import { z } from "zod";
 import { UNSIGNED_RELEASE_BUILD } from "./build-flags.ts";
 import { PRODUCTION_RELEASE_POLICY } from "./release-policy.ts";
+// Only a stable `x.y.z` (D-02) or a Staging build's `x.y.z-staging.N` (ADR-0109): the version also names the staging
+// folder, so nothing else may reach a path.
+import { UPDATE_VERSION } from "./update-channel.ts";
 
-/** Only a stable `x.y.z` (D-02); it also names the staging folder, so nothing else may reach a path. */
-export const STABLE_VERSION = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/;
 export const APP_NAME = "OCW.app";
 export const RESULT_FILE = "update-result.json";
 export const stagingDirName = (version: string) => `.ocw-update-${version}`;
@@ -203,7 +204,7 @@ async function requireVacant(path: string) {
 /** The last swap's outcome, read (and deleted) at the next start. Strict, and no field can hold a path. */
 export const SwapResult = z.strictObject({
   outcome: z.enum(["installed", "failed"]),
-  version: z.string().regex(STABLE_VERSION),
+  version: z.string().regex(UPDATE_VERSION),
   reason: z.enum(["app_still_running", "swap_failed", "rollback_failed", "install_failed"]).optional(),
   at: z.iso.datetime(),
 });
@@ -252,7 +253,7 @@ export function parseHelperArgs(argv: readonly string[]): HelperArgs {
   if (!binding || !bindingFormat.test(binding)) throw new HelperArgsError();
   const appPid = pid(appPidArg, 1);
   const daemon = pid(daemonPidArg, 0);
-  if (version === undefined || !STABLE_VERSION.test(version)) throw new HelperArgsError();
+  if (version === undefined || !UPDATE_VERSION.test(version)) throw new HelperArgsError();
   if (installedApp === undefined || !cleanAbsolute(installedApp) || basename(installedApp) !== APP_NAME) {
     throw new HelperArgsError();
   }

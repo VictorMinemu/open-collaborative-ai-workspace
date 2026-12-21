@@ -592,3 +592,85 @@ describe("check-update-manifest.mjs", () => {
     expectNoAbsolutePath(r.out);
   });
 });
+
+// ADR-0109: a `vX.Y.Z-staging.N` build is published with its own channel files (staging.yml, staging-mac.yml,
+// staging-linux.yml) and an app-update.yml naming `channel: staging`; a stable build keeps latest*.yml and no channel.
+describe("check-update-manifest.mjs staging channel (ADR-0109)", () => {
+  const STAGING = "1.2.3-staging.4";
+  const STAGING_FILE: Record<Platform, string> = {
+    darwin: "staging-mac.yml",
+    win32: "staging.yml",
+    linux: "staging-linux.yml",
+  };
+
+  /** The folder a staging build leaves: release names carry the full version, the manifest is the staging one. */
+  function stagingRelease(platform: Platform, opts: { manifest?: string; appUpdate?: string } = {}) {
+    const layout = LAYOUT[platform];
+    const rename = (name: string) => name.replace(`v${VERSION}`, `v${STAGING}`);
+    const entries = layout.files.map((name, i) => {
+      const bytes = randomBytes(4096 + i);
+      writeFileSync(join(release, rename(name)), bytes);
+      return { url: rename(name), sha512: sha512(bytes), size: bytes.length };
+    });
+    for (const name of layout.extra) writeFileSync(join(release, rename(name)), randomBytes(64));
+    const first = entries[0];
+    if (!first) throw new Error("no files");
+    writeFileSync(
+      join(release, opts.manifest ?? STAGING_FILE[platform]),
+      [
+        `version: ${STAGING}`,
+        "files:",
+        ...entries.flatMap((e) => [`  - url: ${e.url}`, `    sha512: ${e.sha512}`, `    size: ${e.size}`]),
+        `path: ${first.url}`,
+        `sha512: ${first.sha512}`,
+        "releaseDate: '2026-12-21T10:00:00.000Z'",
+        "",
+      ].join("\n"),
+    );
+    mkdirSync(join(release, layout.resources), { recursive: true });
+    writeFileSync(appUpdatePath(platform), opts.appUpdate ?? `${APP_UPDATE}channel: staging\n`);
+  }
+
+  function checkStaging(platform: Platform) {
+    const args = [SCRIPT, "--release", release, "--version", STAGING, "--platform", platform, "--no-seal"];
+    const r = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 30_000 });
+    return { status: r.status, out: `${r.stdout}${r.stderr}`, stderr: r.stderr };
+  }
+
+  for (const platform of ["linux", "win32", "darwin"] as const) {
+    it(`passes a faithful ${platform} staging folder`, () => {
+      stagingRelease(platform);
+      const r = checkStaging(platform);
+      expect(r.out).toContain(STAGING_FILE[platform]);
+      expect(r.status).toBe(0);
+      expectNoAbsolutePath(r.out);
+    });
+  }
+
+  it("fails when a staging build wrote the stable manifest instead", () => {
+    stagingRelease("linux", { manifest: "latest-linux.yml" });
+    const r = checkStaging("linux");
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("staging-linux.yml");
+    expectNoAbsolutePath(r.out);
+  });
+
+  it("fails when a staging build's app-update.yml does not name the staging channel", () => {
+    for (const appUpdate of [APP_UPDATE, `${APP_UPDATE}channel: latest\n`]) {
+      stagingRelease("win32", { appUpdate });
+      const r = checkStaging("win32");
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("channel");
+      expectNoAbsolutePath(r.out);
+    }
+  });
+
+  it("fails when a stable build's app-update.yml names a channel", () => {
+    fakeRelease("linux");
+    writeFileSync(appUpdatePath("linux"), `${APP_UPDATE}channel: staging\n`);
+    const r = check("linux");
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("channel");
+    expectNoAbsolutePath(r.out);
+  });
+});

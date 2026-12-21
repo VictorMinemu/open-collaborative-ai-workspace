@@ -42,12 +42,33 @@ const LatestRelease = z.object({
   prerelease: z.boolean().optional(),
 });
 
-const VERSION = /^(\d{1,9})\.(\d{1,9})\.(\d{1,9})(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const VERSION = /^(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 const STABLE_TAG = /^v?(\d{1,9}\.\d{1,9}\.\d{1,9})$/;
+const NUMERIC = /^\d{1,9}$/;
+
+/** Semver pre-release precedence: identifier by identifier, numbers below words, a shorter list first. */
+function comparePrerelease(a: string, b: string): number {
+  const x = a.split(".");
+  const y = b.split(".");
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const p = x[i];
+    const q = y[i];
+    if (p === undefined) return -1;
+    if (q === undefined) return 1;
+    if (p === q) continue;
+    const pn = NUMERIC.test(p);
+    const qn = NUMERIC.test(q);
+    if (pn && qn) return Math.sign(Number(p) - Number(q));
+    if (pn !== qn) return pn ? -1 : 1;
+    return p < q ? -1 : 1;
+  }
+  return 0;
+}
 
 /**
- * Numeric semver order of the core (`0.4.10` > `0.4.9`); a pre-release sorts before its release. An unreadable version
- * compares equal, so it never produces an announcement.
+ * Semver order: the numeric core (`0.4.10` > `0.4.9`), then a pre-release before its release, then pre-releases by
+ * semver precedence (`0.7.5-staging.10` > `0.7.5-staging.9`, ADR-0109). An unreadable version compares equal, so it
+ * never produces an announcement or an update.
  */
 export function compareVersions(a: string, b: string): number {
   const x = VERSION.exec(a);
@@ -59,7 +80,7 @@ export function compareVersions(a: string, b: string): number {
   }
   if (x[4] && !y[4]) return -1;
   if (!x[4] && y[4]) return 1;
-  return 0;
+  return x[4] && y[4] ? comparePrerelease(x[4], y[4]) : 0;
 }
 
 /** Only an https page under the repository's releases, without credentials, is ever shown or opened. */

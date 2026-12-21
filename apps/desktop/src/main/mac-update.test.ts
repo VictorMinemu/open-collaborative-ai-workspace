@@ -354,7 +354,16 @@ describe("stageUpdate (D-04, D-05)", () => {
     expect(existsSync(join(target.parent, ".ocw-update-0.5.1"))).toBe(false);
   });
 
-  it.each(["0.5.1-rc.1", "../x", "0.5", "v0.5.1", "0.5.1/../../x", ""])(
+  it("stages a staging build's version (ADR-0109) in its own folder", async () => {
+    const dir = temp();
+    const target = targetIn(dir);
+    const version = "0.7.5-staging.2";
+    const { run } = fakeTools({ version });
+    await stageUpdate({ zipPath: join(dir, "u.zip"), version, target, run });
+    expect(existsSync(join(target.parent, `.ocw-update-${version}`, "OCW.app"))).toBe(true);
+  });
+
+  it.each(["0.5.1-rc.1", "0.5.1-staging", "0.5.1-staging.01", "../x", "0.5", "v0.5.1", "0.5.1/../../x", ""])(
     "refuses the version %j before any command",
     async (version) => {
       const dir = temp();
@@ -777,13 +786,21 @@ describe("readSwapResult and sweepLeftovers (D-05)", () => {
       "OCW.app",
       ".OCW.app.old-1732600000000",
       ".ocw-update-0.5.1",
+      ".ocw-update-0.7.5-staging.2",
+      ".ocw-update-0.7.5-beta.2",
       ".ocw-update-x",
       ".OCW.app.old-x",
       "Other.app",
     ];
     for (const name of names) mkdirSync(join(dir, name, "Contents"), { recursive: true });
     await sweepLeftovers(dir);
-    expect(readdirSync(dir).sort()).toEqual([".OCW.app.old-x", ".ocw-update-x", "OCW.app", "Other.app"]);
+    expect(readdirSync(dir).sort()).toEqual([
+      ".OCW.app.old-x",
+      ".ocw-update-0.7.5-beta.2",
+      ".ocw-update-x",
+      "OCW.app",
+      "Other.app",
+    ]);
     // A missing folder is not an error.
     await expect(sweepLeftovers(join(dir, "missing"))).resolves.toBeUndefined();
   });
