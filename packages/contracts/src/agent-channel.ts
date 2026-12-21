@@ -38,6 +38,7 @@ import {
   ATTACHMENT_READ_LIMITS,
   BotConversationPolicy,
   DEFAULT_BOT_CONVERSATIONS,
+  MAX_TOOL_CALLS_PER_TURN,
   SearchProvider,
   TurnContext,
 } from "./bot-capabilities";
@@ -561,7 +562,7 @@ export const AgentChannelPrivateAdmission = z.strictObject({
     memory: z.array(z.never()).max(0),
     now: z.null(),
     tainted: z.boolean(),
-    maxToolCalls: z.int().min(0).max(8),
+    maxToolCalls: z.int().min(0).max(MAX_TOOL_CALLS_PER_TURN),
     maxWebCalls: z.int().min(0).max(5),
   }),
   criteria: z
