@@ -115,6 +115,7 @@ import {
   prepareChatgptLoopback,
 } from "./chatgpt-loopback";
 import { ConfigStore } from "./config-store";
+import { cancelAllConnectorLoopbacks } from "./connector-loopback";
 import {
   authenticatedControlRequest,
   ControlError,
@@ -1046,6 +1047,7 @@ function retireViewer() {
   sessionEditor?.retire();
   invalidateFolderContext();
   cancelAllChatgptLoopbacks();
+  cancelAllConnectorLoopbacks();
   quickChat.close();
   chatWindows.closeAll();
   fileWindows.closeAll();
@@ -2222,6 +2224,7 @@ async function main(): Promise<void> {
         quickShortcut.dispose();
         quickChat.close();
         cancelAllChatgptLoopbacks();
+        cancelAllConnectorLoopbacks();
         chatWindows.closeAll();
         fileWindows.closeAll();
         appUpdate?.stop();
