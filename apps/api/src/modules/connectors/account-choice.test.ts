@@ -1,0 +1,402 @@
+import {
+  CONNECTOR_ACCOUNT_REFUSAL_CODES,
+  type ConnectorAccountAudienceKind,
+  connectorLabelKey,
+} from "@ocw/contracts";
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+import {
+  ACCOUNT_CHOICE_LABELS_MAX,
+  type AccountCandidate,
+  type AccountPick,
+  pickAccount,
+} from "./account-choice";
+
+/**
+ * 07.40 D-03 (CC-03, R-05, R-06): the whole order `pickAccount` applies, one case per step. Ranks are the SQL
+ * resolver's: bot 3000, owner 2000, people 1000, units 100 + depth, company 0.
+ */
+
+let seq = 0;
+const RANK: Record<ConnectorAccountAudienceKind, number> = {
+  bot: 3000,
+  owner: 2000,
+  people: 1000,
+  units: 101,
+  company: 0,
+};
+
+function cand(
+  label: string,
+  audienceKind: ConnectorAccountAudienceKind,
+  over: Partial<AccountCandidate> = {},
+): AccountCandidate {
+  seq += 1;
+  return {
+    accountId: `00000000-0000-4000-8000-${String(seq).padStart(12, "0")}`,
+    label,
+    labelKey: connectorLabelKey(label),
+    custody: audienceKind === "owner" ? "member" : audienceKind === "bot" ? "bot" : "org",
+    audienceKind,
+    rank: RANK[audienceKind],
+    isDefault: false,
+    status: "connected",
+    legacyOrg: false,
+    ...over,
+  };
+}
+
+const chosen = (pick: AccountPick) => ("account" in pick ? pick.account.accountId : pick);
+
+describe("pickAccount: the bot's fixed account (step 0)", () => {
+  const bot = cand("Bot inbox", "bot");
+  const own = cand("Work", "owner", { isDefault: true });
+  const company = cand("Company", "company");
+
+  it("the turn's bot account answers over every other candidate", () => {
+    expect(chosen(pickAccount({ candidates: [company, own, bot] }))).toBe(bot.accountId);
+  });
+
+  it("a named account on a bot's fixed account refuses account_not_applicable", () => {
+    expect(pickAccount({ candidates: [bot, own], requestedLabel: "Work" })).toEqual({
+      refused: "account_not_applicable",
+      accounts: [],
+    });
+  });
+});
+
+describe("pickAccount: the approval-bound account (step 1)", () => {
+  const work = cand("Work", "owner", { isDefault: true });
+  const personal = cand("Personal", "owner");
+  const support = cand("Support", "units");
+
+  it("the bound id answers, even when it is not the default and a label names another account", () => {
+    expect(
+      chosen(
+        pickAccount({
+          candidates: [work, personal, support],
+          boundAccountId: personal.accountId,
+          requestedLabel: "Work",
+        }),
+      ),
+    ).toBe(personal.accountId);
+  });
+
+  it("a bound shared account answers too", () => {
+    expect(chosen(pickAccount({ candidates: [work, support], boundAccountId: support.accountId }))).toBe(
+      support.accountId,
+    );
+  });
+
+  it("a bound id that is no longer a candidate refuses account_not_found, never a replacement", () => {
+    const pick = pickAccount({
+      candidates: [work, personal, support],
+      boundAccountId: "00000000-0000-4000-8000-ffffffffffff",
+    });
+    expect(pick).toMatchObject({ refused: "account_not_found" });
+  });
+
+  it("the binding wins over the server's ask rule", () => {
+    expect(
+      chosen(
+        pickAccount({ candidates: [work, personal], boundAccountId: work.accountId, accountChoice: "ask" }),
+      ),
+    ).toBe(work.accountId);
+  });
+
+  describe("a legacy grant (bound null)", () => {
+    it("uses the person's own default", () => {
+      expect(chosen(pickAccount({ candidates: [personal, work, support], boundAccountId: null }))).toBe(
+        work.accountId,
+      );
+    });
+
+    it("without own accounts, uses the organization's account from before 07.40", () => {
+      const legacy = cand("Company", "company", { legacyOrg: true });
+      const company2 = cand("Company 2", "company");
+      expect(chosen(pickAccount({ candidates: [company2, legacy, support], boundAccountId: null }))).toBe(
+        legacy.accountId,
+      );
+    });
+
+    it("with own accounts but no default, refuses account_not_found (never the legacy org account instead)", () => {
+      const legacy = cand("Company", "company", { legacyOrg: true });
+      expect(pickAccount({ candidates: [personal, legacy], boundAccountId: null })).toMatchObject({
+        refused: "account_not_found",
+      });
+    });
+
+    it("with neither, refuses account_not_found", () => {
+      expect(pickAccount({ candidates: [support], boundAccountId: null })).toMatchObject({
+        refused: "account_not_found",
+      });
+      expect(pickAccount({ candidates: [], boundAccountId: null })).toMatchObject({
+        refused: "account_not_found",
+      });
+    });
+  });
+});
+
+describe("pickAccount: a named account (step 2)", () => {
+  const work = cand("Work", "owner", { isDefault: true });
+  const personal = cand("Personal", "owner");
+  const support = cand("Soporte", "units");
+  const ventas = cand("Ventas", "people");
+  const company = cand("Company", "company");
+  const all = [company, support, ventas, personal, work];
+
+  it.each([
+    ["Personal", personal],
+    ["Soporte", support],
+    ["Ventas", ventas],
+    ["Company", company],
+  ])("the label %s names its account over the default and the shared rank", (label, expected) => {
+    expect(chosen(pickAccount({ candidates: all, requestedLabel: label }))).toBe(expected.accountId);
+  });
+
+  it.each(["  personal ", "PERSONAL", "Pérsonal", "Personal"])(
+    "matching is NFKD and case-insensitive (%j)",
+    (label) => {
+      expect(chosen(pickAccount({ candidates: all, requestedLabel: label }))).toBe(personal.accountId);
+    },
+  );
+
+  it.each(["default", "Default", " DEFAULT ", "Défault"])(
+    "%j is reserved: the person's own default",
+    (label) => {
+      const sharedNamedDefault = { ...cand("x", "company"), label: "Default", labelKey: "default" };
+      expect(chosen(pickAccount({ candidates: [sharedNamedDefault, ...all], requestedLabel: label }))).toBe(
+        work.accountId,
+      );
+    },
+  );
+
+  it('"default" without an own default refuses account_not_found (never a shared account)', () => {
+    expect(pickAccount({ candidates: [company, support], requestedLabel: "default" })).toMatchObject({
+      refused: "account_not_found",
+    });
+  });
+
+  it("an own account wins over a shared account with the same label", () => {
+    const ownSupport = cand("Soporte", "owner");
+    expect(chosen(pickAccount({ candidates: [support, ownSupport, work], requestedLabel: "soporte" }))).toBe(
+      ownSupport.accountId,
+    );
+  });
+
+  it("among shared accounts with the same label, the most specific answers", () => {
+    const deep = cand("Ops", "units", { rank: 103 });
+    const shallow = cand("Ops", "units", { rank: 101 });
+    const wide = cand("Ops", "company");
+    expect(chosen(pickAccount({ candidates: [wide, shallow, deep], requestedLabel: "Ops" }))).toBe(
+      deep.accountId,
+    );
+  });
+
+  it("an invisible character never matches (no spoofed default or label)", () => {
+    expect(pickAccount({ candidates: all, requestedLabel: "Default​" })).toMatchObject({
+      refused: "account_not_found",
+    });
+    expect(pickAccount({ candidates: all, requestedLabel: "Per​sonal" })).toMatchObject({
+      refused: "account_not_found",
+    });
+  });
+
+  it("no match refuses account_not_found with own labels first, then shared by rank, at most 5", () => {
+    const pick = pickAccount({ candidates: all, requestedLabel: "Missing" });
+    expect(pick).toEqual({
+      refused: "account_not_found",
+      accounts: ["Personal", "Work", "Ventas", "Soporte", "Company"],
+    });
+  });
+
+  it("the label wins over the server's ask rule", () => {
+    expect(chosen(pickAccount({ candidates: all, requestedLabel: "Personal", accountChoice: "ask" }))).toBe(
+      personal.accountId,
+    );
+  });
+});
+
+describe("pickAccount: the server's ask rule (step 3)", () => {
+  const work = cand("Work", "owner", { isDefault: true });
+  const personal = cand("Personal", "owner");
+  const company = cand("Company", "company");
+
+  it("more than one own account and no label or binding refuses account_choice_required with own labels", () => {
+    expect(pickAccount({ candidates: [company, work, personal], accountChoice: "ask" })).toEqual({
+      refused: "account_choice_required",
+      accounts: ["Personal", "Work"],
+    });
+  });
+
+  it("one own account is used without asking", () => {
+    expect(chosen(pickAccount({ candidates: [company, work], accountChoice: "ask" }))).toBe(work.accountId);
+  });
+
+  it('accountChoice "default" uses the default', () => {
+    expect(chosen(pickAccount({ candidates: [company, work, personal], accountChoice: "default" }))).toBe(
+      work.accountId,
+    );
+  });
+});
+
+describe("pickAccount: own default, then the most specific shared account (steps 4-5)", () => {
+  it("the person's own default wins over every shared account", () => {
+    const work = cand("Work", "owner", { isDefault: true });
+    const people = cand("Named", "people");
+    expect(chosen(pickAccount({ candidates: [people, work] }))).toBe(work.accountId);
+  });
+
+  it("only an own account can be a default (R-05): a shared row flagged default is ranked like any shared row", () => {
+    const flagged = cand("Company", "company", { isDefault: true });
+    const team = cand("Soporte", "units");
+    expect(chosen(pickAccount({ candidates: [flagged, team] }))).toBe(team.accountId);
+  });
+
+  it("own accounts without a default and no shared account refuse account_not_found", () => {
+    const personal = cand("Personal", "owner");
+    expect(pickAccount({ candidates: [personal] })).toEqual({
+      refused: "account_not_found",
+      accounts: ["Personal"],
+    });
+  });
+
+  it("own accounts without a default fall through to the shared rank", () => {
+    const personal = cand("Personal", "owner");
+    const company = cand("Company", "company");
+    expect(chosen(pickAccount({ candidates: [personal, company] }))).toBe(company.accountId);
+  });
+
+  it.each([
+    ["people over units", ["people", 1000], ["units", 105]],
+    ["deepest unit over a shallower one", ["units", 103], ["units", 101]],
+    ["a unit over the company", ["units", 100], ["company", 0]],
+    ["people over the company", ["people", 1000], ["company", 0]],
+  ] as const)("%s", (_name, [winKind, winRank], [loseKind, loseRank]) => {
+    const win = cand("Winner", winKind, { rank: winRank });
+    const lose = cand("Loser", loseKind, { rank: loseRank });
+    expect(chosen(pickAccount({ candidates: [lose, win] }))).toBe(win.accountId);
+    expect(chosen(pickAccount({ candidates: [win, lose] }))).toBe(win.accountId);
+  });
+
+  it("two candidates at the top shared rank refuse account_choice_required with their labels", () => {
+    const a = cand("Soporte", "units", { rank: 102 });
+    const b = cand("Ventas", "units", { rank: 102 });
+    const c = cand("Company", "company");
+    expect(pickAccount({ candidates: [c, b, a] })).toEqual({
+      refused: "account_choice_required",
+      accounts: ["Soporte", "Ventas"],
+    });
+  });
+
+  it("a tie names at most five labels", () => {
+    const tied = ["F", "E", "D", "C", "B", "A", "G"].map((l) => cand(l, "people"));
+    const pick = pickAccount({ candidates: tied });
+    expect(pick).toEqual({ refused: "account_choice_required", accounts: ["A", "B", "C", "D", "E"] });
+    expect(ACCOUNT_CHOICE_LABELS_MAX).toBe(5);
+  });
+
+  it("no candidates means no account", () => {
+    expect(pickAccount({ candidates: [] })).toEqual({ none: true });
+  });
+
+  it("a plain candidate list (the plan 01 call shape) applies the same order", () => {
+    const team = cand("Soporte", "units");
+    const company = cand("Company", "company");
+    expect(chosen(pickAccount([company, team]))).toBe(team.accountId);
+    expect(pickAccount([])).toEqual({ none: true });
+  });
+});
+
+describe("pickAccount: an account that needs reconnecting is still the pick", () => {
+  it("the most specific shared account is returned even when a broader one is connected", () => {
+    const team = cand("Soporte", "units", { status: "needs_reconnect" });
+    const company = cand("Company", "company");
+    const pick = pickAccount({ candidates: [company, team] });
+    expect(chosen(pick)).toBe(team.accountId);
+    expect("account" in pick && pick.account.status).toBe("needs_reconnect");
+  });
+
+  it("an own default that needs reconnecting is never replaced by a shared account", () => {
+    const work = cand("Work", "owner", { isDefault: true, status: "needs_reconnect" });
+    const company = cand("Company", "company");
+    expect(chosen(pickAccount({ candidates: [company, work] }))).toBe(work.accountId);
+  });
+
+  it("a named, a bound and a bot account that need reconnecting are returned as chosen", () => {
+    const bot = cand("Bot", "bot", { status: "needs_reconnect" });
+    const personal = cand("Personal", "owner", { status: "needs_reconnect" });
+    const work = cand("Work", "owner", { isDefault: true });
+    expect(chosen(pickAccount({ candidates: [bot, work] }))).toBe(bot.accountId);
+    expect(chosen(pickAccount({ candidates: [work, personal], requestedLabel: "Personal" }))).toBe(
+      personal.accountId,
+    );
+    expect(chosen(pickAccount({ candidates: [work, personal], boundAccountId: personal.accountId }))).toBe(
+      personal.accountId,
+    );
+  });
+});
+
+describe("pickAccount: properties", () => {
+  const kind = fc.constantFrom<ConnectorAccountAudienceKind>("owner", "people", "units", "company", "bot");
+  const candidate = fc
+    .record({
+      label: fc.constantFrom("Work", "Personal", "Soporte", "Ventas", "Company", "Ops", "Default"),
+      kind,
+      depth: fc.integer({ min: 0, max: 4 }),
+      isDefault: fc.boolean(),
+      reconnect: fc.boolean(),
+      legacyOrg: fc.boolean(),
+    })
+    .map((r) =>
+      cand(r.label, r.kind, {
+        rank: r.kind === "units" ? 100 + r.depth : RANK[r.kind],
+        isDefault: r.kind === "owner" && r.isDefault,
+        status: r.reconnect ? "needs_reconnect" : "connected",
+        legacyOrg: r.kind === "company" && r.legacyOrg,
+      }),
+    );
+  const input = fc.record({
+    candidates: fc.array(candidate, { maxLength: 9 }),
+    requestedLabel: fc.option(fc.constantFrom("Work", "personal", "default", "SOPORTE", "Missing", "Ops"), {
+      nil: undefined,
+    }),
+    bound: fc.option(fc.option(fc.integer({ min: -1, max: 9 }), { nil: null }), { nil: undefined }),
+    accountChoice: fc.option(fc.constantFrom("default" as const, "ask" as const), { nil: undefined }),
+  });
+
+  it("the result is an input candidate, a refusal from the wire list with input labels (at most 5), or none", () => {
+    fc.assert(
+      fc.property(input, ({ candidates, requestedLabel, bound, accountChoice }) => {
+        const boundAccountId =
+          bound === undefined || bound === null
+            ? bound
+            : (candidates[bound]?.accountId ?? "00000000-0000-4000-8000-ffffffffffff");
+        const pick = pickAccount({ candidates, requestedLabel, boundAccountId, accountChoice });
+        if ("account" in pick) {
+          expect(candidates).toContain(pick.account);
+        } else if ("refused" in pick) {
+          expect(CONNECTOR_ACCOUNT_REFUSAL_CODES).toContain(pick.refused);
+          expect(pick.accounts.length).toBeLessThanOrEqual(ACCOUNT_CHOICE_LABELS_MAX);
+          const labels = new Set(candidates.map((c) => c.label));
+          for (const l of pick.accounts) expect(labels.has(l)).toBe(true);
+        } else {
+          expect(pick).toEqual({ none: true });
+          expect(candidates).toHaveLength(0);
+        }
+      }),
+      { numRuns: 500 },
+    );
+  });
+
+  it("a bot candidate is always the answer unless a label was named", () => {
+    fc.assert(
+      fc.property(input, ({ candidates, accountChoice }) => {
+        const bot = candidates.find((c) => c.audienceKind === "bot");
+        fc.pre(bot !== undefined);
+        const pick = pickAccount({ candidates, accountChoice });
+        expect("account" in pick && pick.account.audienceKind).toBe("bot");
+      }),
+    );
+  });
+});
