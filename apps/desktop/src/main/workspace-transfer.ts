@@ -317,8 +317,14 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
     return reply;
   }
 
+  /**
+   * Drops an upload's buffered chunks on every exit (finish, cancel, a refused write, expiry, close), zero-filled first:
+   * dictation and meeting audio and key files stay in memory only for their request (ADR-0052). The renderer's base64
+   * IPC strings cannot be wiped.
+   */
   function releaseParts(stream: Stream) {
     if (stream.parts) {
+      for (const part of stream.parts) part.fill(0);
       pendingBytes -= stream.input.size ?? 0;
       stream.parts = undefined;
     }
@@ -1007,9 +1013,10 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
           part.byteLength > WORKSPACE_CHUNK_BYTES ||
           stream.size + part.byteLength > stream.input.size ||
           part.toString("base64") !== step.bytes
-        )
+        ) {
+          part.fill(0);
           response = result(413);
-        else {
+        } else {
           stream.size += part.byteLength;
           stream.parts.push(part);
           response = result(200);

@@ -1870,6 +1870,43 @@ describe("installed resource transfers", () => {
       expect((await peer.request(cmd(id, { op: "read" }))).status).not.toBe(200);
     }
   });
+  it("wipes a raw upload's bytes in main on every exit: cancel, a refused write, expiry and close", async () => {
+    const made: Buffer[] = [];
+    const from = Buffer.from.bind(Buffer) as (...args: unknown[]) => Buffer;
+    const spy = vi.spyOn(Buffer, "from").mockImplementation(((...args: unknown[]) => {
+      const out = from(...args);
+      if (args[1] === "base64") made.push(out);
+      return out;
+    }) as typeof Buffer.from);
+    const path = "/api/v1/me/dictation?durationMs=1500";
+    const start = { op: "open", method: "POST", path, size: 6, contentType: "audio/webm" };
+    const wiped = () => made.length > 0 && made.every((b) => b.every((x) => x === 0));
+    try {
+      for (const exit of ["cancel", "refused", "expired", "closed"] as const) {
+        made.length = 0;
+        if (exit === "expired") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          const peer = await owner(),
+            id = randomUUID();
+          expect((await peer.request(cmd(id, start))).status).toBe(200);
+          expect((await peer.request(cmd(id, { op: "write", bytes: "AQID" }))).status).toBe(200);
+          expect(wiped()).toBe(false);
+          if (exit === "cancel") await peer.request(cmd(id, { op: "cancel" }));
+          // Too many bytes for the declared size: refused, and the stream ends.
+          if (exit === "refused")
+            expect((await peer.request(cmd(id, { op: "write", bytes: "AQIDBAU=" }))).status).toBe(413);
+          if (exit === "expired") await vi.advanceTimersByTimeAsync(5 * 60_000 + 1);
+          if (exit === "closed") peer.transport.close();
+          expect(wiped(), exit).toBe(true);
+          expect(peer.send).not.toHaveBeenCalled();
+        } finally {
+          if (exit === "expired") vi.useRealTimers();
+        }
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
   it("forwards a raw upload's standard error and refuses every other shape before any request", async () => {
     const peer = await owner(),
       id = randomUUID();
