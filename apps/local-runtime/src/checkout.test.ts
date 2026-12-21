@@ -120,7 +120,82 @@ it("excludes a nested registration while the first adapter launch is suspended",
   }
 });
 
-it("excludes a physical directory alias and overlapping non-Git projects while allowing a sibling", async () => {
+// ADR-0111: a folder without Git is shared. Any number of sessions run in it at once.
+it("admits concurrent sessions in one folder without Git, its alias and a nested folder", async () => {
+  const alias = join(root, "alias");
+  symlinkSync(project, alias, process.platform === "win32" ? "junction" : "dir");
+  const nested = join(project, "nested");
+  mkdirSync(nested);
+  const entered = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  const original = runtime.start.bind(runtime);
+  const launch = vi.spyOn(runtime, "start").mockImplementationOnce(async (options, sink) => {
+    entered.resolve();
+    await release.promise;
+    return original(options, sink);
+  });
+  const first = dispatch(await start());
+  try {
+    await entered.promise;
+    for (const path of [project, project, alias, nested])
+      expect(await dispatch(await start(path))).toMatchObject({ ok: true });
+  } finally {
+    release.resolve();
+  }
+  expect(await first).toMatchObject({ ok: true });
+  expect(launch).toHaveBeenCalledTimes(5);
+  const lease = await reserveCheckout(project);
+  try {
+    expect(lease.revision).toEqual({ kind: "non_git" });
+    await lease.assertCurrent();
+  } finally {
+    await lease.release();
+  }
+});
+
+it("keeps a shared folder's sessions when Git is set up in it, and keeps Git writers exclusive", async () => {
+  const shared = await reserveCheckout(project);
+  const other = await reserveCheckout(project);
+  try {
+    git("init", "-q", "-b", "main");
+    await shared.assertCurrent();
+    await other.assertCurrent();
+    // The folder is a repository now. A Git writer waits for every session that shared it.
+    await expect(reserveCheckout(project)).rejects.toThrow(/^checkout_busy$/);
+  } finally {
+    await shared.release();
+    await other.release();
+  }
+  const writer = await reserveCheckout(project);
+  try {
+    expect(writer.revision).toEqual({ kind: "unborn" });
+    await expect(reserveCheckout(project)).rejects.toThrow(/^checkout_busy$/);
+  } finally {
+    await writer.release();
+  }
+});
+
+it("keeps a repository nested in a shared folder exclusive of that folder's sessions", async () => {
+  const repo = join(project, "repo");
+  mkdirSync(repo);
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+  const shared = await reserveCheckout(project);
+  try {
+    await expect(reserveCheckout(repo)).rejects.toThrow(/^checkout_busy$/);
+  } finally {
+    await shared.release();
+  }
+  const writer = await reserveCheckout(repo);
+  try {
+    await expect(reserveCheckout(project)).rejects.toThrow(/^checkout_busy$/);
+  } finally {
+    await writer.release();
+  }
+});
+
+it("excludes a physical directory alias and overlapping projects in a repository while allowing a sibling", async () => {
+  git("init", "-q", "-b", "main");
+  git("commit", "--allow-empty", "-qm", "base");
   const alias = join(root, "alias");
   symlinkSync(project, alias, process.platform === "win32" ? "junction" : "dir");
   const nested = join(project, "nested");
@@ -135,6 +210,8 @@ it("excludes a physical directory alias and overlapping non-Git projects while a
 });
 
 it("keeps a partial launch reserved until adapter cleanup has completed", async () => {
+  git("init", "-q", "-b", "main");
+  git("commit", "--allow-empty", "-qm", "base");
   const first = await start();
   const second = await start();
   const cleanup = Promise.withResolvers<void>();
@@ -173,6 +250,7 @@ it("pins the original revision on admission, including separate unborn and plain
 });
 
 it("keeps a renamed checkout exclusive and refuses writes through a substituted registration", async () => {
+  git("init", "-q", "-b", "main");
   const original = await reserveCheckout(project);
   const moved = join(root, "moved");
   try {
@@ -449,6 +527,8 @@ it("keeps a live Git root exclusive if a nested registration loses its Git marke
 });
 
 it("ignores terminal events from a retired adapter generation", async () => {
+  git("init", "-q", "-b", "main");
+  git("commit", "--allow-empty", "-qm", "base");
   const first = await start();
   const launch = vi.spyOn(runtime, "start");
   expect(await dispatch(first)).toMatchObject({ ok: true });
@@ -540,13 +620,11 @@ function contender(cwd: string) {
   };
 }
 
-it.each(["git", "plain", "alias"])(
-  "excludes a second process for an overlapping %s checkout",
+it.each(["nested", "alias"])(
+  "excludes a second process for an overlapping %s checkout in a repository",
   async (kind) => {
-    if (kind === "git") {
-      git("init", "-q", "-b", "main");
-      git("commit", "--allow-empty", "-qm", "base");
-    }
+    git("init", "-q", "-b", "main");
+    git("commit", "--allow-empty", "-qm", "base");
     const nested = kind === "alias" ? join(root, "link") : join(project, "inside");
     if (kind === "alias") symlinkSync(project, nested, process.platform === "win32" ? "junction" : "dir");
     else mkdirSync(nested);
@@ -574,7 +652,25 @@ it.each(["git", "plain", "alias"])(
   30_000,
 );
 
+// ADR-0111: other daemons on this machine share a folder without Git too.
+it("admits a second process in the same folder without Git", async () => {
+  const peers = [contender(project), contender(project)];
+  try {
+    expect(await Promise.all(peers.map((p) => p.ready))).toEqual(["ready", "ready"]);
+    const outcomes = await Promise.all(peers.map((p) => p.launch()));
+    expect(outcomes).toMatchObject([
+      { ok: true, effects: 1 },
+      { ok: true, effects: 1 },
+    ]);
+    expect(readFileSync(join(project, "launch-marker"), "utf8")).toBe("11");
+  } finally {
+    await Promise.all(peers.map((p) => p.close()));
+  }
+}, 30_000);
+
 it("uses physical identity for the actual volume's case behavior", async () => {
+  git("init", "-q", "-b", "main");
+  git("commit", "--allow-empty", "-qm", "base");
   const other = join(root, "PROJECT");
   const aliased = existsSync(other);
   if (!aliased) mkdirSync(other);
@@ -596,6 +692,7 @@ it("uses physical identity for the actual volume's case behavior", async () => {
 // The disposable holder has no adapter descendants. Remove only this test's
 // exact, pinned record after its process has exited and the refusal is observed.
 it("refuses an unresolved native owner after the guard is killed", async () => {
+  git("init", "-q", "-b", "main");
   const directory = join(root, "native");
   const metadata = JSON.parse(
     execFileSync(process.execPath, [join(import.meta.dirname, "../scripts/build-checkout.mjs"), directory], {
@@ -614,7 +711,7 @@ it("refuses an unresolved native owner after the guard is killed", async () => {
   const stopped = once(held, "close");
   const stat = lstatSync(project, { bigint: true });
   const key = `${stat.dev}:${stat.ino}`;
-  held.stdin.write([project, key, key, "N", nonce, ""].join("\0"));
+  held.stdin.write([project, key, key, "G", nonce, ""].join("\0"));
   const [hello] = await once(held.stdout, "data");
   expect(String(hello).startsWith("OCW_CHECKOUT_V1:")).toBe(true);
   held.stdin.write("A");
