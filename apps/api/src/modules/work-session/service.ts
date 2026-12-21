@@ -27,6 +27,8 @@ import {
   POOL_LIMITS,
   POOL_PROVIDER_OF_RUNTIME,
   PoolProvider,
+  PROJECT_FOLDER_UNAVAILABLE,
+  PROJECT_FOLDER_UNAVAILABLE_MESSAGE,
   PROMPT_FILES_UPDATE_DEVICE,
   PromptControlTarget,
   type RuntimeId,
@@ -5223,7 +5225,9 @@ export class WorkSessionService implements DeviceSessionHandler {
           await this.setStatus(tx, s, "failed", {
             lastError: noGit
               ? `${NO_GIT_WORKTREE_MESSAGE}. The project is now known to have no git: a new session there runs in the project folder, without a worktree.`
-              : (error ?? "The session could not start"),
+              : error === PROJECT_FOLDER_UNAVAILABLE
+                ? PROJECT_FOLDER_UNAVAILABLE_MESSAGE
+                : (error ?? "The session could not start"),
           });
         } else {
           if (s.status === "provisioning") await this.setStatus(tx, s, "idle");

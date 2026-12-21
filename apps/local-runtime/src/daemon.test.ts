@@ -40,6 +40,7 @@ import {
   DiffResultFrame,
   LocalControlCommand,
   originOf,
+  PROJECT_FOLDER_UNAVAILABLE,
   PromptPayload,
   RUNTIME_COMPATIBILITY_MANIFEST,
   RUNTIME_FILE_LAND_WITHIN_HEADER,
@@ -1660,6 +1661,88 @@ describe("checkout recovery", () => {
     expect(await server.frame("ack", (f) => f.commandId === retry)).toMatchObject({ ok: true });
     expect(readFileSync(record)).toEqual(before);
     expect(runtime.started.map((s) => s.cwd)).toEqual([project]);
+  });
+});
+
+describe("a project folder missing at start (a disk mounted after the daemon)", () => {
+  async function folderDaemon(deadlineMs: number, sleepMs = 50) {
+    await daemon.stop();
+    runtime = new FakeRuntime();
+    daemon = await Daemon.create({
+      home,
+      ...server.paired,
+      runtimes: [runtime],
+      env: { CODEX_HOME: join(home, "codex-default") },
+      logger: silentLogger,
+      controlSocket: false,
+      projectFolderWait: {
+        deadlineMs,
+        sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, sleepMs))),
+      },
+    });
+    const projectLocalId = (await daemon.registry.add(project)).localId;
+    await daemon.start();
+    await server.frame("projects.sync");
+    return projectLocalId;
+  }
+
+  it("waits for the folder and then resumes the session in it", async () => {
+    const projectLocalId = await folderDaemon(60_000);
+    const sessionId = randomUUID();
+    const away = `${project}-unmounted`;
+    renameSync(project, away);
+    const resume = randomUUID();
+    server.send({
+      kind: "session.start",
+      sessionId,
+      id: resume,
+      payload: { projectLocalId, resumeRuntimeSessionId: "runtime-1" },
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(runtime.started).toHaveLength(0);
+    renameSync(away, project);
+    expect(await server.frame("ack", (f) => f.commandId === resume, 10_000)).toMatchObject({ ok: true });
+    expect(runtime.started.map((s) => [s.cwd, s.resumeRuntimeSessionId])).toEqual([[project, "runtime-1"]]);
+  });
+
+  it("a start resent on a new link while the first one waits launches once the folder is back", async () => {
+    // Each wait step outlives the reconnection, so the first launch is still pending when the start comes again.
+    const projectLocalId = await folderDaemon(60_000, 1_000);
+    const sessionId = randomUUID();
+    const away = `${project}-unmounted`;
+    renameSync(project, away);
+    const payload = { projectLocalId, resumeRuntimeSessionId: "runtime-1" };
+    server.send({ kind: "session.start", sessionId, id: randomUUID(), payload });
+    await new Promise((r) => setTimeout(r, 100));
+    server.last.ws.terminate();
+    await server.waitFor(() =>
+      server.connections.length === 2 && server.last.frames.some((f) => f.type === "projects.sync")
+        ? true
+        : undefined,
+    );
+    const resent = randomUUID();
+    server.send({ kind: "session.start", sessionId, id: resent, payload });
+    await new Promise((r) => setTimeout(r, 200));
+    renameSync(away, project);
+    expect(await server.frame("ack", (f) => f.commandId === resent, 10_000)).toMatchObject({ ok: true });
+    expect(runtime.started.map((s) => s.cwd)).toEqual([project]);
+  });
+
+  it("fails a start whose folder never comes back with the path-free code", async () => {
+    const projectLocalId = await folderDaemon(150);
+    rmSync(project, { recursive: true, force: true });
+    const sessionId = randomUUID();
+    const id = randomUUID();
+    server.send({ kind: "session.start", sessionId, id, payload: { projectLocalId } });
+    const ack = await server.frame("ack", (f) => f.commandId === id, 10_000);
+    expect(ack).toMatchObject({ ok: false, error: PROJECT_FOLDER_UNAVAILABLE });
+    const error = await server.frame(
+      "event",
+      (f) => f.sessionId === sessionId && f.event.type === "session.error",
+    );
+    expect(error).toMatchObject({ event: { message: PROJECT_FOLDER_UNAVAILABLE } });
+    expect(JSON.stringify(server.last.frames)).not.toContain(project);
+    expect(runtime.started).toHaveLength(0);
   });
 });
 
