@@ -3119,11 +3119,30 @@ records the implementation, focused test results and the remaining combined inte
 **Requirements**: CC-01, CC-02, CC-03, CC-04, CC-05, CC-06
 **Depends on:** Phase 07.39
 **Design:** docs/adr/0115-conversational-connectors.md
-**Plans:** 0 plans
+**Plans:** 20 plans
 
 Plans:
 
-- [ ] TBD (run /gsd-plan-phase 07.40 to break down)
+- [ ] 07.40-01-PLAN.md — W1 · Tracer: connector_accounts + mirror triggers, candidates function, one shared company account used by a bot end-to-end with audit
+- [ ] 07.40-02-PLAN.md — W2 · Audience SQL functions (in-audience, covers, offers, people, clear) and rewritten counts/impact/background checks
+- [ ] 07.40-03-PLAN.md — W2 · Upgrade proof: every org, member and bot connection migrates byte-identical (AAD forms 1/2/3/5)
+- [ ] 07.40-04-PLAN.md — W2 · TDD pickAccount: bot, binding, label, ask rule, own default, shared rank, tie choice
+- [ ] 07.40-05-PLAN.md — W2 · connector.share grain, D-06 contracts and decideAccountAudience
+- [ ] 07.40-06-PLAN.md — W2 · Credential reads switched per custody; account DTO
+- [ ] 07.40-07-PLAN.md — W2 · Person context, templates and watched accounts read connector_accounts
+- [ ] 07.40-08-PLAN.md — W2 · Files, listings, meetings, recovery and shares read connector_accounts
+- [ ] 07.40-09-PLAN.md — W2 · MCP service org and bot reads; web formats
+- [ ] 07.40-10-PLAN.md — W2 · Regression reads in bot, records, org sign-in and recovery tests
+- [ ] 07.40-11-PLAN.md — W3 · accountsUsableHere and per-account turn offer (every reader in audience)
+- [ ] 07.40-12-PLAN.md — W3 · Approval binding by account id; bot account kind
+- [ ] 07.40-13-PLAN.md — W3 · Shared accounts by key or client credentials via POST /connectors/:id/accounts
+- [ ] 07.40-14-PLAN.md — W4 · Proxy resolves every custody through candidates, audience, binding and pickAccount
+- [ ] 07.40-15-PLAN.md — W4 · Shared OAuth sign-in re-decided at callback
+- [ ] 07.40-16-PLAN.md — W5 · Audience change, revoke target, disconnect and who-can-use routes
+- [ ] 07.40-17-PLAN.md — W5 · Writers switched to connector_accounts (org, bot, member)
+- [ ] 07.40-18-PLAN.md — W6 · API test seeds on connector_accounts
+- [ ] 07.40-19-PLAN.md — W6 · Database test seeds and guarantees on connector_accounts
+- [ ] 07.40-20-PLAN.md — W7 · Migration B drops the legacy tables (one-way, gated on upgrade proof); AGENTS.md; full pnpm verify
 
 ### Phase 07.41: Connect by talking: ocw_connect and ocw_connections run a fixed server pipeline (understand, check rights, find in the official MCP registry mirror, pick the way, install and test silently, sign in, save, continue) and post five chat widgets; no settings page in the path (INSERTED)
 
@@ -3131,11 +3150,34 @@ Plans:
 **Requirements**: CC-10, CC-11, CC-12, CC-13, CC-14
 **Depends on:** Phase 07.40
 **Design:** docs/adr/0115-conversational-connectors.md
-**Plans:** 0 plans
+**Plans:** 24 plans
 
 Plans:
 
-- [ ] TBD (run /gsd-plan-phase 07.41 to break down)
+- [ ] 07.41-01-PLAN.md — W1 · Interfaces: contracts for both tools and five widgets, es/en copy table, connect_requests (owner RLS) and its migration, `connect` card kind across DB, plugin mirror and web
+- [ ] 07.41-02-PLAN.md — W2 · Tracer (ask): ocw_connect cell route, station driver, card view, way-in preview, bootstrap offer; "conecta mi Notion" posts one sign-in card
+- [ ] 07.41-03-PLAN.md — W1 · Fake registry: updated_since, deleted/deprecated, page size, templated, keyed and direct-sign-in fixtures
+- [ ] 07.41-04-PLAN.md — W1 · Directory gains Google Workspace, Microsoft 365 and Slack (company app or advanced) plus alias lookup
+- [ ] 07.41-05-PLAN.md — W3 · Tracer (complete): one-tap sign-in route, OAuth callback completes the card, account saved through 07.40, turn continues
+- [ ] 07.41-06-PLAN.md — W3 · View model: transitions, expiries, undo window, opaque options, asker/reader views for all five widgets, full es/en copy
+- [ ] 07.41-07-PLAN.md — W2 · Plugin: thin ocw_connect / ocw_connections tools, bootstrap slots, allowlisted model text, parity
+- [ ] 07.41-08-PLAN.md — W2 · Web tracer: connect card (sign-in, receipt, read-only, states), per-viewer wiring
+- [ ] 07.41-09-PLAN.md — W2 · Registry mirror storage: global tables, guarded writers, trigram index, member-install switch column, sync queue
+- [ ] 07.41-10-PLAN.md — W4 · E2E: "conecta mi Notion" in one tap, turn resumes, reader read-only, no Settings
+- [ ] 07.41-11-PLAN.md — W3 · Hourly incremental mirror sync through egress, off switch, safe templates, ranked search
+- [ ] 07.41-12-PLAN.md — W4 · Organization switch "members can add services from the public list" with list status in Settings
+- [ ] 07.41-13-PLAN.md — W4 · ocw_connections: list by name, grant/revoke/disconnect post one confirm card, R-05
+- [ ] 07.41-14-PLAN.md — W3 · Web choice (single, multi-select into sign-in) and sealed secret widgets
+- [ ] 07.41-15-PLAN.md — W5 · Find and way in for every source, silent member install (R-02 over research Q1), plain stops, choice cards, supersede
+- [ ] 07.41-16-PLAN.md — W5 · Confirm, cancel, Undo (24 h, one use) and Connect again routes
+- [ ] 07.41-17-PLAN.md — W4 · Web confirmation and complete receipt (Undo, Connect again, mismatch)
+- [ ] 07.41-18-PLAN.md — W6 · Audiences: member never asked, over-reach, who-is-it-for, server widening, shared sign-in through 07.40
+- [ ] 07.41-19-PLAN.md — W7 · E2E: manage access by talking (grant, undo, revoke, disconnect, connect again, cancel, tainted)
+- [ ] 07.41-20-PLAN.md — W7 · Choice routes: resume every choice, multi-select into sign-in, Ask an admin, options search
+- [ ] 07.41-21-PLAN.md — W8 · Secret route: test then seal through 07.40, unconditional log redaction, canary sweep including request logs
+- [ ] 07.41-22-PLAN.md — W8 · R-06: account_choice_required becomes a one-tap mailbox choice held for the conversation
+- [ ] 07.41-23-PLAN.md — W9 · E2E: flows B–E, public-list install with the switch, key DOM canary, a11y and 1440/390 light/dark evidence
+- [ ] 07.41-24-PLAN.md — W10 · AGENTS.md Connectors row rewritten in place after 07.40-20, INSTALL.md, full pnpm verify and every connect spec
 
 ### Phase 07.42: Connectors in Work Zone: a Device Link bridge gives Claude Code and Codex the tools of the accounts the prompt author can use, tokens stay on the server, connect and manage from the session timeline (INSERTED)
 
@@ -3143,35 +3185,86 @@ Plans:
 **Requirements**: CC-20, CC-21, CC-22, CC-23, CC-24
 **Depends on:** Phase 07.41
 **Design:** docs/adr/0115-conversational-connectors.md
-**Plans:** 0 plans
+**Plans:** 18 plans
 
 Plans:
 
-- [ ] TBD (run /gsd-plan-phase 07.42 to break down)
+- [ ] 07.42-01-PLAN.md — W1 · Tracer 1/6: extract the principal-neutral ConnectorCallService from the bot proxy, zero behaviour change; the upstream target comes from the token when it carries one
+- [ ] 07.42-02-PLAN.md — W1 · Tracer 2/6: bridge wire contract (connectorBridge hello field, grant, connector.call/result/revoke frames, limits, work_zone surface)
+- [ ] 07.42-03-PLAN.md — W1 · ocw catalog: connect and connections tools, connectors:* scopes kept workspace-only (ExternalMcpScope)
+- [ ] 07.42-04-PLAN.md — W1 · ADR for the Work Zone connector bridge plus its decision test
+- [ ] 07.42-05-PLAN.md — W2 · Tracer 3/6: API half part 1 (connector generation migration, principal, work-connectors grant, relay and call)
+- [ ] 07.42-06-PLAN.md — W3 · Tracer 4/6: API half part 2 (hub/link/app wiring, test helper) proven against FakeDevice and whoami
+- [ ] 07.42-07-PLAN.md — W2 · Tracer 5/6: daemon half (relay, in-process ocw_connectors for Claude Code, redacted mapper rows, Device Link wiring)
+- [ ] 07.42-08-PLAN.md — W4 · Tracer 6/6: Claude Code calls whoami end to end (real API + real daemon + fake SDK), audited work_zone, canary-clean
+- [ ] 07.42-09-PLAN.md — W5 · Codex: connectors-mcp stdio shim, control socket family, -c overrides, digest-keyed restart, alias reservation
+- [ ] 07.42-10-PLAN.md — W4 · Grant hardening: minted names, sanitized schemas, 256-tool cap, ocw_account ties, list changes only between turns
+- [ ] 07.42-11-PLAN.md — W5 · Ledger work_connector_calls: idempotence, 100 calls per prompt, taint, ids-only events, per-viewer route
+- [ ] 07.42-12-PLAN.md — W5 · Shared sessions use each prompt author's accounts; sponsored sessions only accounts covering the requester
+- [ ] 07.42-13-PLAN.md — W6 · Approval kind work_connector.call and the plan/default permission-mode floor
+- [ ] 07.42-14-PLAN.md — W6 · startConnect/startConnections extracted from 07.41's cell routes with a Work Zone target: session cards, per-viewer view, sign-in return
+- [ ] 07.42-15-PLAN.md — W7 · ocw connect and connections handlers, gated on hello.connectorBridge, never for sponsored or plan-mode prompts
+- [ ] 07.42-16-PLAN.md — W8 · Web pieces: copy, query hooks, call row, approval row and banner, connect card row
+- [ ] 07.42-17-PLAN.md — W9 · Web wiring: stream and session view, sign-in scroll, Playwright proof at 375 and 1280 px
+- [ ] 07.42-18-PLAN.md — W10 · AGENTS.md connectors row rewritten in place, STATUS entry, full pnpm verify
 
 ### Phase 07.43: Advanced connections: the company's own Composio account behind a ConnectionProvider, turned on from a chat card, with an automatic request to every admin when a member needs it (INSERTED)
 
 **Goal:** Services that only accept registered apps (Google, Microsoft, Slack, HubSpot, GitHub…) connect through the company's own Composio account, shown to people as "advanced connections". When it is off and a member needs it, every admin automatically gets one deduplicated turn-on card in their agent chat and the approvals inbox; the key goes through a sealed field; the waiting cards turn into sign-in and the agents finish the original requests.
 **Requirements**: CC-30, CC-31, CC-32, CC-33, CC-34
-**Depends on:** Phase 07.41
+**Depends on:** Phase 07.42
 **Design:** docs/adr/0115-conversational-connectors.md
-**Plans:** 0 plans
+**Plans:** 15 plans
 
 Plans:
 
-- [ ] TBD (run /gsd-plan-phase 07.43 to break down)
+- [ ] 07.43-01-PLAN.md — W1 · Fake Composio (suite + shared-server mount) and the OCW_COMPOSIO_BASE_URL switch (env, compose, e2e runner parity)
+- [ ] 07.43-02-PLAN.md — W1 · Contracts, copy and web cards: member waiting view, admin turn-on card with sealed key field, query hooks
+- [ ] 07.43-03-PLAN.md — W2 · Tracer: admin saves the Composio key (sealed, silent test) → member signs in to Gmail on the fake Composio → tool call through 07.42's ConnectorCallService, audited
+- [ ] 07.43-04-PLAN.md — W3 · Composio provider hardening (request shapes, locked-down session, error mapping, Redis session cache) + Semgrep ocw.connection-provider-key
+- [ ] 07.43-05-PLAN.md — W3 · Migration B: one open request per org, owner-only waiting rows, admin cards, definer functions, job queues, admin notice kind and link
+- [ ] 07.43-06-PLAN.md — W4 · ensureAdvancedRequest, notify_admins (one card + one notice per admin), connectors-owned inbox source
+- [ ] 07.43-07-PLAN.md — W4 · Key lifecycle: status, replace, turn off (R-04), needs-key, limits and outages for bot and Work Zone calls, provider account disconnect
+- [ ] 07.43-08-PLAN.md — W5 · Station 4 "off" branch: reviewed toolkit map, advancedWayIn, per-viewer card projections, Cancel request
+- [ ] 07.43-09-PLAN.md — W5 · Approvals inbox third source (connection_request) on API, web and mobile
+- [ ] 07.43-10-PLAN.md — W5 · Settings block: status, turn on, replace key, turn off, disclosure and IT own-app note
+- [ ] 07.43-11-PLAN.md — W6 · Close for all on save, wake waiting members, hourly expiry tick
+- [ ] 07.43-12-PLAN.md — W7 · Station 4 "on": sign-in card, tap dispatch to Composio, callback completes the 07.41 request, refusals
+- [ ] 07.43-13-PLAN.md — W8 · Leak sweep: key canary absent everywhere incl. Redis; session URLs only in the API's Redis session cache
+- [ ] 07.43-14-PLAN.md — W8 · E2E flows G and H, inbox, notice and Settings at 1440/390 light and dark
+- [ ] 07.43-15-PLAN.md — W9 · INSTALL section, AGENTS.md Connectors row rewritten in place (≤199 lines), full pnpm verify
 
 ### Phase 07.44: Connections from an API: the agent drafts a declarative connector from a service's API docs or OpenAPI, the person pastes a key, the hub runs it through egress and writes ask first (INSERTED)
 
 **Goal:** When a service has no MCP server, the agent builds the connection from its API docs or OpenAPI: a declarative definition (pinned https host, auth, tools with JSON Schema), never code, saved from a card where the person only pastes a key, versioned by sha256, shared by the same audiences, run by the hub through egress, with every write asking for approval by default; it also shows up in Work Zone.
 **Requirements**: CC-40, CC-41, CC-42, CC-43
-**Depends on:** Phase 07.41
+**Depends on:** Phase 07.43
 **Design:** docs/adr/0115-conversational-connectors.md
-**Plans:** 0 plans
+**Plans:** 21 plans
 
 Plans:
 
-- [ ] TBD (run /gsd-plan-phase 07.44 to break down)
+- [ ] 07.44-01-PLAN.md — W1 · Tracer: hand-written definition on the fake REST API, http-api server + sha256 version + pinned account, bot read through the proxy and egress (audited), write refused until approved
+- [ ] 07.44-02-PLAN.md — W2 · Definition contract hardening: closed JSON Schema subset, refinements with issue codes, request builder against hostile values
+- [ ] 07.44-03-PLAN.md — W2 · Deterministic scan (secrets, smuggling, forbidden headers, injection warnings) in contracts + API host policy (https, public, non-platform, port 443)
+- [ ] 07.44-04-PLAN.md — W2 · Transport predicates (isApiConnector, mcpWireTransport) across every transport branch + Semgrep ocw.raw-transport
+- [ ] 07.44-05-PLAN.md — W2 · Fake REST API complete (auth kinds, echo, redirect, big/binary/slow bodies, OpenAPI documents) + hostile OpenAPI fixtures + e2e egress test host
+- [ ] 07.44-06-PLAN.md — W2 · api_connector_drafts table, owner-only RLS pair, upgrade and isolation gates
+- [ ] 07.44-07-PLAN.md — W3 · Executor hardening: every key kind, redaction, no redirects, caps, DNS rebinding, 401 → needs_reconnect; ocw_http_request refuses API connections
+- [ ] 07.44-08-PLAN.md — W3 · One version gate (contract, scan, host, host_changed) and approval grants bound to the version sha256
+- [ ] 07.44-09-PLAN.md — W3 · Drafting contracts: ocw_api_draft body and answers, limits, card preview, has_api outcome, builtin flags and label
+- [ ] 07.44-10-PLAN.md — W3 · OpenAPI in a bounded child: yaml 2.9.1 pin, local $ref only, index and candidate conversion under caps
+- [ ] 07.44-11-PLAN.md — W4 · Draft staging: scan, host and DNS checks before storing, 1 per turn and 10 a day, 14-day expiry, API-computed preview
+- [ ] 07.44-12-PLAN.md — W4 · OpenClaw ocw_api_draft tool, bootstrap slot and mirror parity, guard taint routing
+- [ ] 07.44-13-PLAN.md — W4 · Web preview in the connect card: host line, actions with Changes data, outside-content and warnings, Update confirmation
+- [ ] 07.44-14-PLAN.md — W4 · Work Zone parity: grant lists API tools, reads through the bridge, writes ask the author in every mode, plan mode refuses
+- [ ] 07.44-15-PLAN.md — W5 · Save from the card: draft hash-bound on the connect card, sealed key, key check, server + version + account with the request's audience, canary
+- [ ] 07.44-16-PLAN.md — W6 · Drafting route: OpenAPI fetch through egress, index → include, whole-definition path, limits, offered with ocw_connect
+- [ ] 07.44-17-PLAN.md — W6 · has_api hand-off replaces the 07.41 stub; existing API connections connect by key without a probe
+- [ ] 07.44-18-PLAN.md — W7 · Edits as new versions: editor rule (creator, mcp.manage, leads), diff card, chosen accounts move, conflicts refused
+- [ ] 07.44-19-PLAN.md — W8 · OAuth through the company's own app (pinned addresses, no discovery) and client credentials from the sealed field
+- [ ] 07.44-20-PLAN.md — W8 · E2E journeys: draft, save, read, approved write, refusals, edit, Work Zone read and write approval, 390px and axe
+- [ ] 07.44-21-PLAN.md — W9 · AGENTS.md Connectors row rewritten in place (199 lines, earlier tokens kept), full pnpm verify on the combined tree
 
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 
