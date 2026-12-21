@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { ModelRef } from "./ai-generation";
 import { AUTOMATION_LIMITS, CronSchedule } from "./automations";
 import { Id, IsoDateTime } from "./common";
+import { GrowthModel } from "./growth-model";
 import { AgentChannelSkillDraft } from "./skills";
 
 export const GrowthDigest = z.string().regex(/^[0-9a-f]{64}$/u);
@@ -163,7 +163,7 @@ export const GrowthImprovement = GrowthImprovementSummary.extend({
   skillId: Id,
   baseVersionId: Id,
   digest: GrowthDigest,
-  model: ModelRef,
+  model: GrowthModel,
   base: z.string(),
   candidate: z.string(),
   diff: z.string(),

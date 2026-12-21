@@ -1,5 +1,6 @@
 import { startFakeModel } from "./testing-ai";
 import { eventually, FakeDevice } from "./testing-device";
+import { modelProxyTestEnv } from "./testing-model-proxy";
 import { startSearchWorld } from "./testing-search";
 import { ok, seedCanarySkills } from "./testing-skills";
 import { CLAUDE_CATALOG, pairDevice } from "./testing-workzone";
@@ -21,13 +22,22 @@ export function growthBarrier() {
 export type GrowthWorld = Awaited<ReturnType<typeof startGrowthWorld>>;
 
 /** A local fake, a disposable database and the same memberships as search. Only synthetic data. */
-export async function startGrowthWorld(opts: { env?: Record<string, string>; storage?: boolean } = {}) {
+export async function startGrowthWorld(
+  opts: { env?: Record<string, string>; storage?: boolean; pool?: boolean } = {},
+) {
   const fake = await startFakeModel();
   try {
+    // ADR-0115: the fake Sign in with ChatGPT issuer and the model proxy's OpenAI upstream, for pool accounts.
+    const pool = opts.pool
+      ? modelProxyTestEnv(new URL(fake.baseUrl).port, {
+          OCW_CHATGPT_API_BASE_URL: `${fake.baseUrl}/v1`,
+          OCW_CHATGPT_AUTH_BASE_URL: `${fake.baseUrl}/siwc`,
+        })
+      : {};
     const s = await startSearchWorld({
       index: false,
       storage: opts.storage ?? false,
-      env: { OCW_MODEL_PROVIDER: "mock", OCW_AI_MOCK_BASE_URL: `${fake.baseUrl}/v1`, ...opts.env },
+      env: { OCW_MODEL_PROVIDER: "mock", OCW_AI_MOCK_BASE_URL: `${fake.baseUrl}/v1`, ...pool, ...opts.env },
     });
     let time = Date.now();
     return {

@@ -42,7 +42,12 @@ import {
   PlanTokenUnavailableError,
 } from "./errors";
 import { loadAiChatPolicy } from "./policy";
-import { type PoolBilling, type PoolUtilityCode, resolvePoolUtilityModel } from "./pool-utility";
+import {
+  type PoolBilling,
+  type PoolUtilityCode,
+  poolUtilityAvailable,
+  resolvePoolUtilityModel,
+} from "./pool-utility";
 import { eligibleInference } from "./private-eligibility";
 
 export type { PrivateInference } from "./private-eligibility";
@@ -77,7 +82,8 @@ async function dictationModelsKeyRows(tx: Tx) {
  * `org_key` uses an organization provider key, resolved only through its SecretReference (D-07, P-10) and governed
  * by the same allowed-models list as bots (`allowedModels`); `mock` exists only with `OCW_MODEL_PROVIDER=mock`.
  * ADR-0114: the one pooled exception is `resolvePoolUtility`, a server-side utility call (an agent chat's title) on the
- * organization's subscription account pool when its owner has no model of their own (`pool-utility.ts`).
+ * organization's subscription account pool when its owner has no model of their own (`pool-utility.ts`); ADR-0115 adds
+ * memory growth when its owner explicitly chose the pool.
  * 07.13.1.1.5: the dictation `TranscriptionModel` is built here too (`transcription.ts`), and only here.
  */
 
@@ -178,6 +184,11 @@ export interface ModelGateway {
    * subscription account pool, chosen by the pool's strategy. Outside any transaction; never a chat answer.
    */
   resolvePoolUtility(organizationId: string, opts?: { signal?: AbortSignal }): Promise<PoolUtilityResolution>;
+  /**
+   * ADR-0115: whether `resolvePoolUtility` has an account to try for the organization in `tx` (cooling aside). A read
+   * only: no selection, no token, no network call.
+   */
+  poolUtilityAvailable(tx: Tx): Promise<boolean>;
   listModels(tx: Tx, requesterUserId: string): Promise<AiModelList>;
   /** Only configured organization models. This enumeration never refreshes a subscription or fetches a catalog. */
   reviewCatalog(tx: Tx): Promise<{ models: ModelRef[]; versions: string[]; policy: AiChatPolicy }>;
@@ -480,6 +491,10 @@ export function createModelGateway(core: Core, opts: { fetch?: typeof fetch } = 
       if (ref.backend === "mock") return MOCK_LABEL;
       if (ref.backend === "org_key") return modelLabel(ref.provider, ref.modelId);
       return labels.get(ref.modelId) ?? ref.modelId;
+    },
+
+    poolUtilityAvailable(tx) {
+      return poolUtilityAvailable(tx);
     },
 
     async resolvePoolUtility(organizationId, opts = {}) {

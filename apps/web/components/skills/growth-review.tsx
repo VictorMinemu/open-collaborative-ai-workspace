@@ -12,6 +12,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useState } from "react";
 import { toast } from "sonner";
+import { growthModelLine } from "@/components/memory/growth/growth-status";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { isApiError } from "@/lib/api";
@@ -112,8 +113,7 @@ export function GrowthReport({ report, review = false, busy = false, decide }: R
             <time dateTime={report.createdAt}>{when(report.createdAt)}</time>
           </p>
           <p className="text-muted-foreground text-xs">
-            {report.model.modelId} · {report.model.backend === "org_key" ? "Metered" : "Mock"} · Example
-            revision {e.revision}
+            {growthModelLine(report.model)} · Example revision {e.revision}
           </p>
         </section>
         {complete && (

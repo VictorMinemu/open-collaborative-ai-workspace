@@ -39,7 +39,7 @@ export const ModelRef = z
 export type ModelRef = z.infer<typeof ModelRef>;
 
 /** Stable key of a model reference: `${backend}:${provider}/${modelId}`. */
-export function modelRefKey(ref: ModelRef): string {
+export function modelRefKey(ref: Pick<ModelRef, "provider" | "modelId"> & { backend: string }): string {
   return `${ref.backend}:${ref.provider}/${ref.modelId}`;
 }
 

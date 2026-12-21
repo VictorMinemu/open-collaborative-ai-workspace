@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { ModelRef } from "./ai-generation";
 import { AutomationTimeZone, CronSchedule } from "./automations";
 import { Id } from "./common";
+import { GrowthModel } from "./growth-model";
 import {
   GrowthPattern,
   GrowthSources,
@@ -27,7 +27,7 @@ export const GROWTH_LIMITS = {
 } as const;
 const instant = z.iso.datetime();
 const revision = z.number().int().nonnegative();
-const model = ModelRef.strict().refine((m) => m.backend !== "chatgpt_plan");
+const model = GrowthModel;
 export const GrowthWindow = z.strictObject({ start: instant, end: instant }).refine((w) => {
   const elapsed = Date.parse(w.end) - Date.parse(w.start);
   return elapsed > 0 && elapsed <= 86_400_000;
@@ -91,6 +91,7 @@ export const GrowthSettingsUpdate = z
     (x) =>
       !x.enabled ||
       (x.model !== null &&
+        // Only an organization key is metered; the mock and the subscription pool (ADR-0115) need no consent to charges.
         (x.model.backend !== "org_key" || x.allowMetered) &&
         (x.memory || x.patterns || x.skills || x.style || x.sharedScopeId !== null) &&
         (!x.completions || x.skills)),

@@ -1,4 +1,24 @@
-import type { GrowthReason, GrowthRunSummary, GrowthState, MemoryGrowthSettings } from "@ocw/contracts";
+import {
+  type GrowthModel,
+  type GrowthReason,
+  type GrowthRunSummary,
+  type GrowthState,
+  isGrowthPool,
+  type MemoryGrowthSettings,
+} from "@ocw/contracts";
+
+/** ADR-0115: the organization's ChatGPT subscription pool, an explicit choice that names no model. */
+export const GROWTH_POOL_LABEL = "Organization ChatGPT subscription (pool)";
+/** The model picker's option text. */
+export function growthModelName(m: GrowthModel) {
+  if (isGrowthPool(m)) return GROWTH_POOL_LABEL;
+  return `${m.provider} · ${m.modelId} · ${m.backend === "mock" ? "Local mock" : "Organization key"}`;
+}
+/** A finished run's model line: who paid and how. */
+export function growthModelLine(m: GrowthModel) {
+  if (isGrowthPool(m)) return "ChatGPT subscription (pool) · Not metered";
+  return `${m.modelId} · ${m.backend === "org_key" ? "Metered" : "Mock"} · ${m.provider}`;
+}
 
 export const growthReasonText: Record<GrowthReason, string> = {
   no_sources: "No eligible messages in this period",

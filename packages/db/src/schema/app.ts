@@ -4673,12 +4673,13 @@ export const aiUsageRecords = appSchema.table(
      * Phase 07.6 (P-16): two shapes. Chat and title records keep their generation and conversation (unchanged); the
      * new kinds carry a subject and no generation. Phase 07.18.1 (D-10): a third, `work_zone`, carries a subject and a
      * work session and no generation or conversation. Phase 07.23 (D-04): a fourth, `agent_chat_title`, carries its
-     * chat as the subject and no generation.
+     * chat as the subject and no generation. ADR-0115: a growth review on the subscription pool is `pool_chatgpt` with its
+     * pool account.
      */
     check(
       "ai_usage_records_kind_check",
       sql`(${t.kind} in ('chat','title') and ${t.generationId} is not null and ${t.conversationId} is not null)
-        or (${t.kind} in ('memory_review','skill_evaluation') and ${t.subjectId} is not null and ${t.generationId} is null and ${t.conversationId} is null and ${t.backend} in ('org_key','mock'))
+        or (${t.kind} in ('memory_review','skill_evaluation') and ${t.subjectId} is not null and ${t.generationId} is null and ${t.conversationId} is null and (${t.backend} in ('org_key','mock') or (${t.backend} = 'pool_chatgpt' and ${t.poolAccountId} is not null)))
         or (${t.kind} in ('digest','session_summary','invocation') and ${t.subjectId} is not null and ${t.generationId} is null)
         or (${t.kind} = 'work_zone' and ${t.subjectId} is not null and ${t.workSessionId} is not null and ${t.generationId} is null and ${t.conversationId} is null)
         or (${t.kind} = 'agent_turn' and ${t.subjectId} is not null and ${t.generationId} is null and ${t.conversationId} is not null)
@@ -11381,8 +11382,9 @@ const growthReason = [
   "deferred",
 ] as const;
 const growthReasonColumn = () => text("reason", { enum: growthReason });
+/** ADR-0115: `pool` = the organization's ChatGPT subscription pool (`GROWTH_POOL_MODEL`); the step keeps what ran. */
 const growthModel = () =>
-  jsonb("model").$type<{ backend: "org_key" | "mock"; provider: string; modelId: string }>();
+  jsonb("model").$type<{ backend: "org_key" | "mock" | "pool"; provider: string; modelId: string }>();
 const growthHash = (name: string) => text(name);
 const growthHashCheck = (name: string, col: AnyPgColumn) => check(name, sql`${col} ~ '^[0-9a-f]{64}$'`);
 const growthReasonCheck = (name: string, col: AnyPgColumn) =>
@@ -11395,7 +11397,7 @@ const growthReasonCheck = (name: string, col: AnyPgColumn) =>
   );
 const growthExpiry = () => ts("expires_at").notNull().default(sql`now() + interval '30 days'`);
 const growthModelValid = (col: AnyPgColumn) =>
-  sql`coalesce(jsonb_typeof(${col})='object' and ${col}->>'backend' in ('org_key','mock') and char_length(${col}->>'provider') between 1 and 64 and char_length(${col}->>'modelId') between 1 and 256 and octet_length(${col}::text)<=1024 and (${col} - 'backend' - 'provider' - 'modelId')='{}'::jsonb,false)`;
+  sql`coalesce(jsonb_typeof(${col})='object' and ${col}->>'backend' in ('org_key','mock','pool') and char_length(${col}->>'provider') between 1 and 64 and char_length(${col}->>'modelId') between 1 and 256 and octet_length(${col}::text)<=1024 and (${col} - 'backend' - 'provider' - 'modelId')='{}'::jsonb,false)`;
 export const memoryGrowthSettings = appSchema.table(
   "memory_growth_settings",
   {
@@ -11439,7 +11441,7 @@ export const memoryGrowthSettings = appSchema.table(
       "growth_settings_consent_ck",
       sql`${t.revision}>0 and char_length(${t.timeZone}) between 1 and 100 and (not ${t.enabled} or
   (${t.model} is not null and ${t.enrolledAt} is not null and ${t.nextRun} is not null and
-  (${t.model}->>'backend'='mock' or ${t.allowMetered}) and (not ${t.completions} or ${t.skills})
+  (${t.model}->>'backend' in ('mock','pool') or ${t.allowMetered}) and (not ${t.completions} or ${t.skills})
   and (${t.memory} or ${t.style} or ${t.patterns} or ${t.skills} or ${t.sharedScopeId} is not null)))`,
     ),
     growthReasonCheck("growth_settings_reason_ck", t.reason),
@@ -11555,6 +11557,12 @@ export const memoryGrowthSteps = appSchema.table(
       reasoningTokens?: number;
       estimated: boolean;
     }>(),
+    /**
+     * ADR-0115: on a pool step, the subscription pool account the call ran on (after any failover) and the model the
+     * pool chose, written with the measurement; an id, no foreign key, as on the usage record.
+     */
+    poolAccountId: uuid("pool_account_id"),
+    poolModelId: text("pool_model_id"),
     createdAt: createdAt(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
@@ -11575,6 +11583,10 @@ export const memoryGrowthSteps = appSchema.table(
     check(
       "growth_step_shape_ck",
       sql`${t.purpose} in ('private','style','shared','completion','baseline','candidate') and ${t.state} in ('reserved','dispatching','accounted','completed','incomplete','refused') and ${growthModelValid(t.model)} and (${t.usage} is null or (jsonb_typeof(${t.usage})='object' and octet_length(${t.usage}::text)<=512 and (${t.usage}-'inputTokens'-'outputTokens'-'estimated'-'cachedInputTokens'-'reasoningTokens')='{}'::jsonb))`,
+    ),
+    check(
+      "growth_step_pool_ck",
+      sql`(${t.poolAccountId} is null) = (${t.poolModelId} is null) and (${t.poolAccountId} is null or (${t.model}->>'backend'='pool' and ${t.usage} is not null and char_length(${t.poolModelId}) between 1 and 256)) and (${t.model}->>'backend'<>'pool' or ${t.usage} is null or ${t.poolAccountId} is not null)`,
     ),
     growthHashCheck("growth_step_digest_ck", t.sourceDigest),
     growthReasonCheck("growth_step_reason_ck", t.reason),
