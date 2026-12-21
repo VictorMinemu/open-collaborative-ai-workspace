@@ -67,4 +67,25 @@ The scan found one typed entry narrower than the web's real call. The transcript
 
 ## Connector sign-in from the installed client
 
-Added by the same change, see below.
+Added by the same change.
+
+A member's per-member OAuth sign-in (07.4) ends at the API's callback, which checked the cookie session of the browser that comes back. In the installed app, the provider's page opens in the system browser (an installed window turns a main-frame navigation into `openExternalSafely`). That browser has no desktop session, so the sign-in always ended in `session_mismatch`. The old workaround handed the member off to the web app in the browser.
+
+**Flow.**
+
+1. A member start from the installed client (`POST /connectors/:id/connect`, `/accounts`, or `/accounts/:accountId/reconnect`, accepted by `installedMemberRequest`) marks the flow record `completion: "installed"` with a fresh `flowId` and the starting session id. It also writes `{ status: "pending", userId, organizationId, sessionId }` under `ocw:conn:oauth:installed:<flowId>` for the flow's 10 minutes. The answer carries `{ authorizeUrl, flowId }`. A web start is unchanged and gets no `flowId`.
+2. The client opens `authorizeUrl` in the system browser. It then asks `POST /connectors/oauth/complete { flowId }` every 2 seconds, and once when the window regains focus, for at most 10 minutes. The member can cancel.
+3. The callback consumes the flow state as before (`GETDEL`). For an installed flow it checks the issuer (RFC 9207) and parks the outcome under the flow id without changing its expiry (`SET XX KEEPTTL`). The outcome is the code (`ready`) or a closed failure code (`access_denied`, `issuer_mismatch`, `token_exchange_failed`), and a failure is audited as `connector.connect_failed`. The browser gets a fixed page: "Done. Return to OCW.", "Sign-in didn't finish. Return to OCW and try again.", or "This sign-in expired. Return to OCW and try again." when the record is gone. The page has `no-store`, `no-referrer`, `default-src 'none'; frame-ancestors 'none'` and `nosniff`, with no redirect and nothing from the query.
+4. The completion answers `pending` until then. Once the outcome is parked, it compare-and-deletes the record and redeems a ready code with the same function the cookie callback uses (`redeemMemberCode`): the permission and server re-decision, the exchange with the server-side PKCE verifier, the sealed connection, `connector.connected`, the probe, and revocation when nothing could be stored. The answer is `connected` with the server and account ids, or `failed` with the closed code.
+
+Organization (07.14) and bot (07.26) sign-ins keep the browser completion. `completeOrgSignIn` and `completeBotSignIn` answer through redirects to their own admin pages at many exit points. Installed completion would require restructuring both admin-only flows into outcome functions with their own suites, which this change does not justify. An admin finishes those sign-ins in the browser as before, and an installed start for them never gets a `flowId`.
+
+**Threat analysis.**
+
+- **Binding.** Only the session that started the flow can redeem it, matched by user, organization and session id. Any other session of the same user, any other member and any other organization gets a plain 404 and the record stays for its owner. There is no existence signal.
+- **One use.** The flow state is consumed at the callback (`GETDEL`), and the completion record is compare-and-deleted before redemption. A replay answers `flow_expired`.
+- **Lifetime.** The pending record and the parked outcome live at most the flow's 10 minutes.
+- **Secrecy.** The state stays between the member's browser and the API. The flow id goes only to the starting desktop session. Neither the code nor the verifier ever reaches the client.
+- **Injected code.** The PKCE verifier stays server-side, so a code from another flow cannot be redeemed with this flow's verifier. The issuer is checked before any response field is trusted.
+- **The page.** It is fixed text. It redirects nowhere, reflects nothing, loads nothing and cannot be framed.
+- **Audit.** `connector.connected` and `connector.connect_failed` carry the same ids and metadata as on the cookie path.
