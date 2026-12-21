@@ -165,7 +165,8 @@ describe("tracer: a second chat with the personal agent is delivered like the DM
         agent_id: botId,
         owner_user_id: samId,
         title: "First chat",
-        title_source: "auto",
+        // Named by the owner's first post there (D-04), like a chat they start.
+        title_source: "pending",
         emoji: "chat",
         origin_kind: "dm",
       },
@@ -245,6 +246,15 @@ describe("tracer: a second chat with the personal agent is delivered like the DM
 
   it("the bot's reply through the Agent Channel API lands flat in the agent chat and reaches conv:<chat>", async () => {
     const mention = await deliveredFor(firstMessageId);
+    // The owner's first message named the chat (07.23-17, D-04): let that run settle so the count below is the reply's.
+    for (const until = Date.now() + 15_000; ; ) {
+      const [r] = (
+        await su.query("select title_source from app.agent_chats where conversation_id = $1", [chatId])
+      ).rows;
+      if (r?.title_source !== "pending") break;
+      if (Date.now() > until) throw new Error("the chat's title did not settle");
+      await new Promise((res) => setTimeout(res, 50));
+    }
     const before = await lastActivity(chatId);
     const updatesBefore = (await userEvents("agent_chat.updated")).length;
     const replyId = await reply(mention, "Here is a plan for Q1");

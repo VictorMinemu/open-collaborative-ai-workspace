@@ -25,7 +25,7 @@ import { Bot, Lock, ShieldCheck, UserX } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, type RefObject, useCallback, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { canStopTurn, importPath } from "@/components/agent/model";
+import { canStopTurn, chatTitle, importPath } from "@/components/agent/model";
 import { InterviewOffer } from "@/components/agent/onboarding/interview-offer";
 import { InterviewStrip } from "@/components/agent/onboarding/interview-strip";
 import { TurnStopFocus } from "@/components/agent/turn-stop-button";
@@ -949,7 +949,7 @@ function AgentChatIntro({
   chat: AgentChatSummary;
   variant: ChatBodyVariant;
 }) {
-  const title = chat.titleSource === "pending" ? "New chat" : chat.title;
+  const title = chatTitle(chat);
   if (variant === "dock") {
     return (
       <div className={cn("pt-6 pb-3", GUTTER.dock)} data-testid="agent-chat-intro" data-compact="true">

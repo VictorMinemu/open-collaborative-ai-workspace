@@ -178,7 +178,8 @@ export async function createAgentChat(
 /**
  * The first-chat row of a personal agent's DM (R6), written by `ensureDm` when it creates the DM of a personal agent with
  * its owner (plan 03's backfill covers the DMs that existed before the migration). Only as the owner or user-less (the
- * owner backstop); a repeated call changes nothing.
+ * owner backstop); a repeated call changes nothing. Its title waits for the titler (`pending`, D-04) like a chat the
+ * person starts: their first post in the DM names it; until then it shows "First chat".
  */
 export async function insertFirstChat(
   tx: Tx,
@@ -192,7 +193,7 @@ export async function insertFirstChat(
       agentId: p.agentId,
       ownerUserId: p.ownerUserId,
       title: FIRST_CHAT_TITLE,
-      titleSource: "auto",
+      titleSource: "pending",
       emoji: "chat",
       originKind: "dm",
     })
@@ -214,12 +215,13 @@ export async function agentChatOf(tx: Tx, conversationId: string): Promise<Agent
  * (never backwards), the owner's archive is cleared (a new message brings the chat back, D-05), and the owner's other
  * tabs and devices hear `agent_chat.updated` (ids only, Pitfall 10) through `user:<owner>`, delivered once the
  * transaction commits. A conversation without a chat row (a channel, a person's DM, a team bot's DM) is left alone.
- * `by` says who wrote it. The agent's post in a person-started chat whose title is still `pending` is its first reply
- * (D-04): `chatEvents.agentChatReplied` tells the titler, which runs after the commit (ai-chat `agent-chat-titles.ts`).
+ * `by` says who wrote it. The owner's post in a chat whose title is still `pending` (D-04: a chat they started, or the
+ * DM) tells the titler through `chatEvents.agentChatTitlePending`; it runs after the commit (ai-chat
+ * `agent-chat-titles.ts`) and names the chat from what the person wrote, without waiting for the agent.
  */
 export async function touchAgentChat(
   tx: Tx,
-  deps: Pick<ChatDeps, "realtime"> & { chatEvents?: Pick<ChatEvents, "agentChatReplied"> },
+  deps: Pick<ChatDeps, "realtime"> & { chatEvents?: Pick<ChatEvents, "agentChatTitlePending"> },
   p: { conversationId: string; by: "user" | "agent"; messageId: string },
 ): Promise<void> {
   const [row] = await tx
@@ -237,8 +239,8 @@ export async function touchAgentChat(
   if (!row) return;
   const ev: AgentChatUpdatedEvent = { conversationId: p.conversationId, agentId: row.agentId };
   await deps.realtime.appendEvent(tx, `user:${row.ownerUserId}`, EventTypes.agentChatUpdated, ev);
-  if (p.by === "agent" && row.titleSource === "pending") {
-    await deps.chatEvents?.agentChatReplied(tx, {
+  if (p.by === "user" && row.titleSource === "pending") {
+    await deps.chatEvents?.agentChatTitlePending(tx, {
       organizationId: tenantOf(tx).organizationId,
       conversationId: p.conversationId,
       agentId: row.agentId,

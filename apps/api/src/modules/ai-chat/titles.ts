@@ -58,12 +58,16 @@ export function heuristicTitle(firstMessage: string): string {
   return (space > 0 ? cut.slice(0, space) : cut).trim();
 }
 
-/** The small plan model used when the policy names none: a listed slug containing "luna" (05-RESEARCH A10). */
-const PLAN_SMALL_MODEL = "luna";
+/**
+ * The small plan model used when the policy names none, in order: a listed slug containing "luna" (05-RESEARCH A10),
+ * else one with "mini", else one with "nano" (whole name parts, so `gemini` is no `mini`).
+ */
+const PLAN_SMALL_MODELS = [/luna/u, /(?:^|[-_.])mini(?:$|[-_.])/u, /(?:^|[-_.])nano(?:$|[-_.])/u];
 
 /**
  * The model a title runs on, always on the chat's own backend:
- * - `chatgpt_plan` → `policy.titleModels.chatgpt_plan`, else a listed plan slug containing "luna", else the chat's;
+ * - `chatgpt_plan` → `policy.titleModels.chatgpt_plan`, else a listed small plan slug (luna, mini, nano), else the
+ *   chat's;
  * - `org_key` → `policy.titleModels[provider]`, else the cheapest available allowed model of that provider by output
  *   price (unpriced models are never assumed cheap), else the chat's;
  * - `mock` → the mock.
@@ -83,7 +87,7 @@ export async function pickTitleModel(
     const configured = policy.titleModels.chatgpt_plan;
     const pick =
       (configured ? plan.find((m) => m.ref.modelId === configured) : undefined) ??
-      plan.find((m) => m.ref.modelId.includes(PLAN_SMALL_MODEL));
+      PLAN_SMALL_MODELS.map((re) => plan.find((m) => re.test(m.ref.modelId))).find((m) => m !== undefined);
     return pick?.ref ?? chatRef;
   }
   const same = listed.filter((m) => m.ref.backend === "org_key" && m.ref.provider === chatRef.provider);

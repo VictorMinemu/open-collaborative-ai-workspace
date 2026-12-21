@@ -780,7 +780,11 @@ export function createChatModule(
     // exactly like the DM, and the chat's row (the DM's first-chat row included) records the activity.
     if (isPrivateBotChat(conv.kind)) {
       await queueOrDeliver(tx, core, dir, result, author);
-      await touchAgentChat(tx, deps, { conversationId: conv.id, by: "user", messageId: result.row.id });
+      await touchAgentChat(
+        tx,
+        { ...deps, chatEvents: core.chatEvents },
+        { conversationId: conv.id, by: "user", messageId: result.row.id },
+      );
     } else if (conv.kind === "group") await dispatchGroupMentions(tx, dir, conv, result, author);
     else if ((await dispatchAgentMentions(tx, dir, result, author)).length === 0) {
       await dispatchReplyMode(tx, dir, conv, result, author);
@@ -937,7 +941,11 @@ export function createChatModule(
           threadRootId: result.root?.id ?? null,
         });
         if (isPrivateBotChat(conv.kind)) {
-          await touchAgentChat(tx, deps, { conversationId: conv.id, by: "user", messageId: result.row.id });
+          await touchAgentChat(
+            tx,
+            { ...deps, chatEvents: core.chatEvents },
+            { conversationId: conv.id, by: "user", messageId: result.row.id },
+          );
         }
         if (answer) await dispatchQuestionAnswer(tx, dir, conv, result, author, answer);
         else if (member) await deliverMemberQuestion(tx, core, member, conv, dir, result);
@@ -1082,11 +1090,7 @@ export function createChatModule(
     if (result.created) {
       // Phase 07.23 (D-02): the agent's post moves its chat's activity (and brings an archived chat back).
       if (isPrivateBotChat(conv.kind)) {
-        await touchAgentChat(
-          tx,
-          { ...deps, chatEvents: core.chatEvents },
-          { conversationId: conv.id, by: "agent", messageId: result.row.id },
-        );
+        await touchAgentChat(tx, deps, { conversationId: conv.id, by: "agent", messageId: result.row.id });
       }
       // Observers (notifications) in the same transaction; a bot is never a recipient, only an actor.
       await core.chatEvents.messagePosted(tx, {
