@@ -31,7 +31,7 @@ import { isOneHumanDm } from "./memory-files";
  * - tx1, AS the turn's human: the live turn → the per-turn bound (`HR_TOOL_LIMITS.callsPerTurn` HR calls, refusals
  *   counted, under the turn's row lock: `limit_reached`) → the organization's HR agent (`not_hr_agent`) → the tool on
  *   the turn and the human's `hr.read` now, module deny included (`not_in_turn`, code review WR-02) → the audience (`isOneHumanDm`) → the service, which decides the human's `hr.manage`, sets
- *   the HR lens only for a manager and applies the subject rule → the claim (`HR_TOOL_FLAGS`, outside the cap of 8,
+ *   the HR lens only for a manager and applies the subject rule → the claim (`HR_TOOL_FLAGS`, outside the turn's cap,
  *   never counted) → the answer.
  *
  * Every answer is 200 `{ ok: true, text, personal }` or `{ ok: false, code, sentence }` with the fixed sentence; a

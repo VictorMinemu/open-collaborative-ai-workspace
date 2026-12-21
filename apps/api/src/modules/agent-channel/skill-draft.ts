@@ -44,7 +44,7 @@ import { type AgentTurnRow, auditUnknownTurn, claimToolCall, liveTurn } from "./
  *   skill's own name → the draft as a version (`prepareSkillVersion`; not one = `skill_invalid`) → 07.27-25's limits
  *   under the human's advisory lock (`checkSkillDraftLimits`: one per turn, `skill_draft_turn_limit`; ten per person in
  *   24 hours, `skill_draft_daily_limit`; the identical call again answers the draft it staged, OCW-008) → the claim
- *   (`SKILL_DRAFT_FLAGS`, outside the turn's cap of 8 like the cell's gate; after outside content with `outsideContent`,
+ *   (`SKILL_DRAFT_FLAGS`, outside the turn's cap (`MAX_TOOL_CALLS_PER_TURN`) like the cell's gate; after outside content with `outsideContent`,
  *   D-12: allowed, flagged, the person reads every line; any other denial is `skill_draft_unavailable`) →
  *   `stageSkillDraft`. A blocking finding, a name the human
  *   already uses or the personal cap still stage the draft: its card shows why (`state: "blocked"`).
@@ -233,7 +233,7 @@ export function registerSkillDraftRoutes(scope: App, core: Core, deps: { skills:
             sourceId: null,
             target: null,
             reason: null,
-            // OCW-008: the draft's own cap (one per turn, just checked) replaces the turn's cap of 8, as in the cell.
+            // OCW-008: the draft's own cap (one per turn, just checked) replaces the turn's cap, as in the cell.
             ownTurnCap: true,
             metadata,
             // D-12: allowed after outside content (the person reads every line before saving); the audit says so.

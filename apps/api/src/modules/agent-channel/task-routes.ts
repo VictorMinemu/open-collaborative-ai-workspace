@@ -59,7 +59,7 @@ import { judgedConversationId } from "./work-session-calls";
  * - tx0, user-less: the delivered turn of THIS bot in the cell's organization (RLS hides another organization's), else
  *   404 `unknown_turn`, recorded by `auditUnknownTurn`.
  * - tx1, AS the turn's person: the live turn (the person still reads the conversation, else 404) → the tool on the turn
- *   (`not_in_turn`) → the task and its checks → the claim (`TASK_TOOL_FLAGS`, outside the cap of 8, never counted,
+ *   (`not_in_turn`) → the task and its checks → the claim (`TASK_TOOL_FLAGS`, outside the turn's cap, never counted,
  *   D-13) → the state change, the card, the job and the audit → the answer.
  *
  * A refusal is a denied `agent_tool_calls` row (the turn is not counted), its `bot.tool_call` audit and one
