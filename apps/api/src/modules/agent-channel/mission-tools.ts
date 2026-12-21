@@ -8,6 +8,7 @@ import {
 import { messages } from "@ocw/db";
 import { and, eq, isNull } from "drizzle-orm";
 import type { App, Core } from "../../core";
+import { HttpError } from "../../lib/errors";
 import { cellOf } from "./auth";
 import { backgroundCommand, refusedBackground } from "./background-command";
 import { refreshTaskCard } from "./task-card";
@@ -53,11 +54,17 @@ export function registerMissionTools(scope: App, core: Core) {
             .for("share");
           if (!source) return refusedBackground("source_unavailable");
           const rootMessageId = taskThreadKey(turn.conversationKind, source.root ?? messageId);
-          const proposed = await core.missionCommands.propose(
-            tx,
-            { conversationId, rootMessageId },
-            req.body,
-          );
+          // OCW-010: the agent, the conversation or the person's access changed since the turn was delivered (the
+          // proposal's own checks answer 404). A closed refusal, recorded as a denied claim, instead of a bare 404 the
+          // cell could only report as an interruption. Nothing was written: the 404 comes before any insert.
+          let proposed: Awaited<ReturnType<typeof core.missionCommands.propose>>;
+          try {
+            proposed = await core.missionCommands.propose(tx, { conversationId, rootMessageId }, req.body);
+          } catch (error) {
+            if (error instanceof HttpError && error.statusCode === 404)
+              return refusedBackground("not_in_turn");
+            throw error;
+          }
           if (!repeated)
             await core.chatAgent.postAgentMessageIn(tx, {
               agentId,
