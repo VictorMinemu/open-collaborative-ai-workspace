@@ -45,7 +45,16 @@ const GENERATION_POLICY: EgressPolicy = {
   requireHttps: true,
   stream: { headersTimeoutMs: 60_000, idleTimeoutMs: 60_000 },
 };
-const CATALOG_POLICY: EgressPolicy = { requireHttps: true, timeoutMs: 10_000, maxBytes: 262_144 };
+/**
+ * The largest catalog read. The real ChatGPT plan catalog carries each model's instructions and is about 950 KB
+ * (2026-12-21); a smaller cap refused every read and no pool title was ever made.
+ */
+export const POOL_CATALOG_MAX_BYTES = 8 * 1024 * 1024;
+const CATALOG_POLICY: EgressPolicy = {
+  requireHttps: true,
+  timeoutMs: 10_000,
+  maxBytes: POOL_CATALOG_MAX_BYTES,
+};
 const CATALOG_TTL_SECONDS = 3_600;
 const ERROR_BODY_MAX_BYTES = 65_536;
 const catalogKey = (accountId: string) => `ocw:ai:pool-catalog:${accountId}`;
