@@ -306,9 +306,30 @@ export const MemberConnectorList = z.object({
 });
 export type MemberConnectorList = z.infer<typeof MemberConnectorList>;
 
-/** `POST /api/v1/connectors/:id/connect`: only where to send the browser; the flow state stays server-side. */
-export const ConnectStartResponse = z.object({ authorizeUrl: z.string() });
+/**
+ * `POST /api/v1/connectors/:id/connect`: only where to send the browser; the flow state stays server-side. A start
+ * from the installed desktop client (ADR-0115) also gets `flowId`: the client opens the system browser and asks
+ * `POST /connectors/oauth/complete` with it, because the browser's callback carries no desktop session cookie.
+ */
+export const ConnectStartResponse = z.object({ authorizeUrl: z.string(), flowId: Id.optional() });
 export type ConnectStartResponse = z.infer<typeof ConnectStartResponse>;
+
+/** `POST /api/v1/connectors/oauth/complete`: redeem an installed sign-in (only the session that started it). */
+export const ConnectorOAuthCompleteRequest = z.strictObject({ flowId: Id });
+export type ConnectorOAuthCompleteRequest = z.infer<typeof ConnectorOAuthCompleteRequest>;
+
+/** The installed sign-in's state: still in the browser, connected (one use), or failed with the closed code. */
+export const ConnectorOAuthCompletion = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("pending") }),
+  z.strictObject({
+    status: z.literal("connected"),
+    serverId: Id,
+    accountId: Id,
+    connectionId: Id.optional(),
+  }),
+  z.strictObject({ status: z.literal("failed"), code: ConnectorErrorCode }),
+]);
+export type ConnectorOAuthCompletion = z.infer<typeof ConnectorOAuthCompletion>;
 
 /** `PUT /api/v1/connectors/:id/secret`: the member's key for a `per_member_secret` connector. Write-only. */
 export const ConnectSecretRequest = z.object({ value: z.string().min(1).max(8192) });
@@ -1051,7 +1072,7 @@ export const ConnectorAccountPatch = z
   .refine((p) => p.label !== undefined || p.isDefault === true);
 export const ConnectorAccountCreateAnswer = z.union([
   z.strictObject({ account: ConnectorAccount }),
-  z.strictObject({ authorizeUrl: z.string().max(16384) }),
+  z.strictObject({ authorizeUrl: z.string().max(16384), flowId: Id.optional() }),
 ]);
 export type ConnectorAccountCreateAnswer = z.infer<typeof ConnectorAccountCreateAnswer>;
 export const CONNECTOR_ACCOUNT_REFUSAL_CODES = [

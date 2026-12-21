@@ -34,6 +34,7 @@ import {
   CONNECTOR_PROPOSAL_LIMITS,
   CONNECTOR_PROXY_MODES,
   ConnectionStatus,
+  ConnectorAccountCreateAnswer,
   ConnectorAuthFailure,
   ConnectorAuthMode,
   ConnectorDirectoryId,
@@ -48,6 +49,8 @@ import {
   ConnectorFindState,
   ConnectorOAuthClientInput,
   ConnectorOAuthClientView,
+  ConnectorOAuthCompleteRequest,
+  ConnectorOAuthCompletion,
   ConnectorOAuthStatus,
   ConnectorOfferActionResponse,
   ConnectorProposal,
@@ -1486,5 +1489,53 @@ describe("the shared response schemas (07.26 plans 20, 28, 30)", () => {
     expect(BotConnectorTestResponse.safeParse({ ok: false, code: "timeout", detail: "x" }).success).toBe(
       false,
     );
+  });
+});
+
+describe("installed connector sign-in completion (ADR-0115)", () => {
+  const flowId = "0190a0b1-2c3d-7e4f-8a9b-0c1d2e3f4a5b";
+  const serverId = "0190a0b1-2c3d-7e4f-8a9b-0c1d2e3f4a5c";
+  const accountId = "0190a0b1-2c3d-7e4f-8a9b-0c1d2e3f4a5d";
+
+  it("lets the start answers carry an optional flow id", () => {
+    expect(ConnectStartResponse.parse({ authorizeUrl: "https://idp.example/a" })).toEqual({
+      authorizeUrl: "https://idp.example/a",
+    });
+    expect(ConnectStartResponse.parse({ authorizeUrl: "https://idp.example/a", flowId }).flowId).toBe(flowId);
+    expect(
+      ConnectStartResponse.safeParse({ authorizeUrl: "https://idp.example/a", flowId: "x" }).success,
+    ).toBe(false);
+    expect(
+      ConnectorAccountCreateAnswer.safeParse({ authorizeUrl: "https://idp.example/a", flowId }).success,
+    ).toBe(true);
+    expect(
+      ConnectorAccountCreateAnswer.safeParse({ authorizeUrl: "https://idp.example/a", flowId: "x" }).success,
+    ).toBe(false);
+  });
+
+  it("asks for completion with exactly one flow id", () => {
+    expect(ConnectorOAuthCompleteRequest.safeParse({ flowId }).success).toBe(true);
+    expect(ConnectorOAuthCompleteRequest.safeParse({ flowId: "nope" }).success).toBe(false);
+    expect(ConnectorOAuthCompleteRequest.safeParse({ flowId, state: "x" }).success).toBe(false);
+  });
+
+  it("answers pending, connected or failed with a closed code", () => {
+    expect(ConnectorOAuthCompletion.parse({ status: "pending" })).toEqual({ status: "pending" });
+    expect(ConnectorOAuthCompletion.parse({ status: "connected", serverId, accountId }).status).toBe(
+      "connected",
+    );
+    expect(
+      ConnectorOAuthCompletion.safeParse({ status: "connected", serverId, accountId, connectionId: flowId })
+        .success,
+    ).toBe(true);
+    expect(ConnectorOAuthCompletion.safeParse({ status: "connected", serverId }).success).toBe(false);
+    expect(ConnectorOAuthCompletion.parse({ status: "failed", code: "flow_expired" })).toEqual({
+      status: "failed",
+      code: "flow_expired",
+    });
+    expect(ConnectorOAuthCompletion.safeParse({ status: "failed", code: "provider said no" }).success).toBe(
+      false,
+    );
+    expect(ConnectorOAuthCompletion.safeParse({ status: "done" }).success).toBe(false);
   });
 });
