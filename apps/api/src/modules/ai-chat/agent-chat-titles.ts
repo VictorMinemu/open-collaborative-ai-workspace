@@ -28,7 +28,10 @@ import { summaryModelFor } from "./titles";
  * and without waiting for the agent's answer:
  *
  * - the model is the OWNER's (`summaryModelFor`: their default model moved to its small model, on their own
- *   credential; never another person's, never a pooled key, never a string id — only model-gateway builds models);
+ *   credential; never another person's, never a string id — only model-gateway builds models); when the owner has no
+ *   usable model at all (no organization key, no connected and usable ChatGPT plan), the organization's subscription
+ *   account pool's small model (`gateway.resolvePoolUtility`, ADR-0114: chosen by the pool's strategy, at most one
+ *   failover, recorded as `pool_chatgpt` with the owner as the actor);
  * - the prompt is built by `buildModelMessages({purpose: "agent_chat_title"})` from this chat's first person message
  *   only (cut to the title limit; never the agent's words, which may carry outside content) and sent through ai-chat's
  *   one-shot door (`runOneShot`): no tools, no retries, under `OCW_AI_TITLE_TIMEOUT_MS`;
@@ -40,7 +43,7 @@ import { summaryModelFor } from "./titles";
  *   agent's title (`agent`) always wins, and an emoji the owner already picked is kept;
  * - the owner's other tabs and devices hear `agent_chat.updated` (ids only) on `user:<owner>`.
  *
- * No usable model, a failed or timed-out call, or an answer that is no title: the chat keeps its heuristic title and
+ * No usable model (and no pool account), a failed or timed-out call, or an answer that is no title: the chat keeps its heuristic title and
  * its emoji and becomes `auto` (never stuck in `pending`), and only a code and ids are logged (P-10: provider errors
  * carry the prompt). This is not the AI chat titler (`titles.ts`), which is bound to an `ai_generations` row.
  */
@@ -94,16 +97,21 @@ function codeOf(gateway: ModelGateway, err: unknown): string {
   }
 }
 
-/** Why a run fell back before any model call (the log code), or what it needs to call the model. */
+type TitleBuild = BuildInput & { purpose: "agent_chat_title" };
+
+/**
+ * Why a run fell back before any model call (the log code), or what it needs to call the model: the owner's own
+ * (`call`), or the organization's pool (`pool`, ADR-0114) when the owner has none, with why (`code`).
+ */
 type Prepared =
   | { kind: "skip" }
   | { kind: "fallback"; code: string }
-  | {
-      kind: "call";
-      resolved: ResolvedModel;
-      build: BuildInput & { purpose: "agent_chat_title" };
-      defaultEmoji: AgentChatEmojiKey;
-    };
+  | { kind: "call"; resolved: ResolvedModel; build: TitleBuild; defaultEmoji: AgentChatEmojiKey }
+  | { kind: "pool"; code: string; build: TitleBuild; defaultEmoji: AgentChatEmojiKey };
+
+/** The owner has no usable model of their own: no plan or key to resolve (not a failure of one they have). */
+const ownerHasNoModel = (err: unknown) =>
+  err instanceof ModelUnavailableError || err instanceof PlanTokenUnavailableError;
 
 const turn = (id: string, role: PersistedTurn["role"], body: string): PersistedTurn => ({
   id,
@@ -143,28 +151,27 @@ async function prepare(
     .limit(1);
   // Nothing the person wrote yet (the agent spoke first): stay pending for their first post.
   if (!first) return { kind: "skip" };
+  const build: TitleBuild = {
+    purpose: "agent_chat_title",
+    rows: [turn(first.id, "user", first.body)],
+    viewer: { displayName: "", orgName: "", now: new Date() },
+    chat: { instructions: "", usePersonalInstructions: false, humanMembers: 1 },
+    personalInstructions: "",
+    attachments: new Map(),
+    maxContextTokens: 0,
+  };
+  const defaultEmoji = ORIGIN_DEFAULT_EMOJI[row.originKind] ?? "chat";
   const model = await summaryModelFor(tx, gateway, chat.ownerUserId);
-  if (!model) return { kind: "fallback", code: "no_model" };
+  // ADR-0114: no model of the owner's own → the organization's subscription pool (resolved after this transaction).
+  if (!model) return { kind: "pool", code: "no_model", build, defaultEmoji };
   let resolved: ResolvedModel;
   try {
     resolved = await gateway.resolve(tx, model.ref, chat.ownerUserId);
   } catch (err) {
+    if (ownerHasNoModel(err)) return { kind: "pool", code: codeOf(gateway, err), build, defaultEmoji };
     return { kind: "fallback", code: codeOf(gateway, err) };
   }
-  return {
-    kind: "call",
-    resolved,
-    build: {
-      purpose: "agent_chat_title",
-      rows: [turn(first.id, "user", first.body)],
-      viewer: { displayName: "", orgName: "", now: new Date() },
-      chat: { instructions: "", usePersonalInstructions: false, humanMembers: 1 },
-      personalInstructions: "",
-      attachments: new Map(),
-      maxContextTokens: 0,
-    },
-    defaultEmoji: ORIGIN_DEFAULT_EMOJI[row.originKind] ?? "chat",
-  };
+  return { kind: "call", resolved, build, defaultEmoji };
 }
 
 /**
@@ -208,8 +215,8 @@ export async function titleAgentChat(
   const { organizationId, conversationId } = ids;
   let ownerUserId: string | null = null;
   let agentId: string | null = null;
-  const fallback = async (code: string): Promise<AgentChatTitleOutcome> => {
-    core.log.warn({ conversationId, agentId, code }, "agent chat title fallback");
+  const fallback = async (code: string, pool?: string): Promise<AgentChatTitleOutcome> => {
+    core.log.warn({ conversationId, agentId, code, ...(pool ? { pool } : {}) }, "agent chat title fallback");
     const owner = ownerUserId;
     if (!owner) return "skipped";
     try {
@@ -251,10 +258,22 @@ export async function titleAgentChat(
     );
     if (prepared.kind === "skip") return "skipped";
     if (prepared.kind === "fallback") return await fallback(prepared.code);
+    let resolved: ResolvedModel;
+    if (prepared.kind === "pool") {
+      // Outside any transaction: the pool token's refresh takes its own lock and transactions.
+      const pooled = await gateway.resolvePoolUtility(
+        organizationId,
+        opts.signal ? { signal: opts.signal } : {},
+      );
+      if (!pooled.ok) return await fallback(prepared.code, pooled.code);
+      resolved = pooled.resolved;
+    } else {
+      resolved = prepared.resolved;
+    }
 
     let out: Awaited<ReturnType<typeof runOneShot>>;
     try {
-      out = await runOneShot(prepared.resolved, prepared.build, {
+      out = await runOneShot(resolved, prepared.build, {
         billing: { ...ctx, core, producer: "agent_chat_title", executionKey: conversationId },
         timeoutMs: opts.timeoutMs ?? core.env.OCW_AI_TITLE_TIMEOUT_MS ?? TITLE_TIMEOUT_MS,
         ...(opts.signal ? { signal: opts.signal } : {}),
