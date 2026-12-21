@@ -26,6 +26,10 @@ Run the whole upgrade on staging with a fresh copy of production ([staging](stag
 - [ ] A desktop app on 0.6.8 updates itself to the release, becomes signed by itself, and its sessions continue.
 - [ ] A brand-new server pairs with one command and one code (`install.sh`, `ocw-runtime setup`, the code in Settings
       › Devices) and ends up signed.
+- [ ] A session opens in a project registered through a symbolic link (production's `AUTOFY - VH/EstudioMotor`
+      projects). It needs runtime build `090e9fe36c9f` or later.
+- [ ] An agent runs a sandbox command and writes a file, and Settings › Sandbox & Browser loads.
+- [ ] An agent's web search for "Holded API" returns the Holded documentation.
 - [ ] Rollback (section 4) brings staging back to 0.6.8, with the backup and the old runtime.
 
 Do not touch production until every box is ticked on the release tag you are going to install.
@@ -33,7 +37,18 @@ Do not touch production until every box is ticked on the release tag you are goi
 ## 1. Before the window
 
 1. Tell the team the time and ask them to stop their Work Zone turns. The upgrade waits for running turns.
-2. Check disk space. The backup is the size of the database plus the attachments bucket (about 1.3 GB today), and
+2. Turn on the sandbox and search profiles. Production runs `COMPOSE_PROFILES=proxy` and an old sandboxd from 0.6,
+   which the upgrade does not rebuild. Set these lines in `.env`:
+
+   ```bash
+   COMPOSE_PROFILES=proxy,sandbox,search
+   OCW_SEARXNG_URL=http://searxng:8080
+   OCW_SEARXNG_SECRET=<openssl rand -hex 32>
+   ```
+
+   After the upgrade, choose SearXNG first in Settings › Web search. DuckDuckGo refuses requests from server
+   addresses, so it shows as blocked.
+3. Check disk space. The backup is the size of the database plus the attachments bucket (about 1.3 GB today), and
    the new images need several GB. Free space with `docker builder prune` if needed.
 
 ## 2. Update the server (production)
@@ -106,3 +121,6 @@ themselves. To go back, install the 0.6.8 build from the GitHub release.
 | Sessions hung in "running" with nothing to approve | Approvals from 0.6.8-identity devices were dropped | v0.7.4 (ADR-0108) |
 | Teammates' sessions on the shared server stuck in "Host offline" | 0.6.8-identity devices ran only owner sessions, and servers had no way to become signed | ADR-0110 (automatic upgrade, key file) |
 | The owner's 0.6.8 sessions also stuck | 0.6.8 sessions have no recorded checkout | Release gate, third and fourth boxes |
+| Agents could not run commands or write files ("The sandbox service isn't reachable") | The `sandbox` profile was off, so the upgrade did not rebuild sandboxd | Section 1, step 2 |
+| Web search returned unrelated results | SearXNG was not set up, and DuckDuckGo blocks server addresses | Section 1, step 2 |
+| Sessions in projects under a symbolic link failed with `checkout_unavailable` | 0.7 opens only a project's real path | The runtime now loads its real path (PR #135) |
