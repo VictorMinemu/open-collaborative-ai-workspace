@@ -1,4 +1,4 @@
-import { estimateTokens, ModelRef } from "@ocw/contracts";
+import { estimateTokens, isGrowthPool, ModelRef } from "@ocw/contracts";
 import { memoryGrowthSteps, type Tx } from "@ocw/db";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { type ReportedUsage, recordStandaloneUsage } from "../ai-chat";
@@ -43,11 +43,20 @@ export async function accountGrowthStep(tx: Tx, id: string) {
   if (step.state === "accounted" || step.state === "completed") return true;
   if (step.state !== "dispatching" && step.state !== "incomplete") return false;
   const { usage } = step;
+  // ADR-0115: a pool step is billed as the plan model the pool chose, on the account that answered (a step's
+  // check constraint guarantees both once it has a measurement).
+  const pool =
+    isGrowthPool(step.model) && step.poolAccountId && step.poolModelId
+      ? { accountId: step.poolAccountId, modelId: step.poolModelId }
+      : null;
   await recordStandaloneUsage(tx, {
     kind: step.purpose === "baseline" || step.purpose === "candidate" ? "skill_evaluation" : "memory_review",
     subjectId: step.id,
     requesterUserId: step.ownerUserId,
-    model: ModelRef.parse(step.model),
+    ...(pool ? { pool: { accountId: pool.accountId } } : {}),
+    model: ModelRef.parse(
+      pool ? { backend: "chatgpt_plan", provider: "openai", modelId: pool.modelId } : step.model,
+    ),
     reported: {
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,

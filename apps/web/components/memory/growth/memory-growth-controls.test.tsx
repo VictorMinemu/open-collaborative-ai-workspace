@@ -1,8 +1,9 @@
-import type { MemoryGrowthSettings } from "@ocw/contracts";
+import { GROWTH_POOL_MODEL, type MemoryGrowthSettings } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { growthKey } from "@/lib/memory-growth-queries";
 import { callCeiling, initialReview, ReviewForm } from "./growth-controls";
+import { growthModelLine } from "./growth-status";
 
 const mock = { backend: "mock", provider: "mock", modelId: "mock-1" } as const;
 const metered = { backend: "org_key", provider: "openai", modelId: "gpt-4o" } as const;
@@ -62,6 +63,25 @@ it("separates identities and starts every purpose off without choosing a model",
   expect(initialReview(settings).model).toBeNull();
   expect(html).not.toContain('aria-checked="true"');
   expect(render({ models: [] })).toContain("No eligible model is set up.");
+});
+it("offers the subscription pool as its own choice, names who pays and asks no metered consent", () => {
+  expect(render()).not.toContain("ChatGPT subscription");
+  const offered = render({ models: [GROWTH_POOL_MODEL] });
+  expect(offered).toContain("Organization ChatGPT subscription (pool)");
+  const enrolled = render({
+    models: [GROWTH_POOL_MODEL],
+    model: GROWTH_POOL_MODEL,
+    enabled: true,
+    memory: true,
+    revision: 1,
+    enrolledAt: "2026-12-14T01:00:00Z",
+    state: "queued",
+  });
+  expect(enrolled).toContain("ChatGPT subscription (pool), not metered");
+  expect(enrolled).toContain("Runs on Northwind’s ChatGPT subscription accounts.");
+  expect(enrolled).not.toContain("Allow metered calls");
+  expect(enrolled).not.toContain("Confirm metered calls");
+  expect(growthModelLine(GROWTH_POOL_MODEL)).toBe("ChatGPT subscription (pool) · Not metered");
 });
 it("retains the owner's chosen review zone and shows the actual next local time", () => {
   const enrolled = {

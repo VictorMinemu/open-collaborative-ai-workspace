@@ -5,11 +5,13 @@ import type { Core } from "../../core";
 import { type EgressPolicy, egressFor } from "../../lib/egress";
 import {
   getPoolAccount,
+  listPoolAccounts,
   markLimited,
   markNeedsSignIn,
   PoolCredentialUnavailableError,
   selectAccount,
   serverChatgptAccessToken,
+  servesConsumer,
 } from "../account-pool";
 import { type AccountVerdict, classifyUpstream, OPENAI_UPSTREAM } from "../model-proxy";
 import { type PlanModel, parsePlanCatalog } from "./chatgpt-plan/catalog";
@@ -131,6 +133,16 @@ async function errorJson(res: Response): Promise<unknown> {
 
 const isAccountVerdict = (v: { kind: string }): v is AccountVerdict =>
   v.kind === "limited" || v.kind === "auth_failed";
+
+/**
+ * Whether the organization in `tx` has a ChatGPT pool account that serves utility calls, cooling aside (ADR-0115: what
+ * memory growth offers as a choice and records in its consent policy; a temporary plan limit never revokes consent).
+ * A read in the caller's transaction: never a selection, a token or a network call.
+ */
+export async function poolUtilityAvailable(tx: Tx): Promise<boolean> {
+  const rows = await listPoolAccounts(tx, "chatgpt");
+  return rows.some((r) => servesConsumer(r, { deviceId: null, consumer: "utility", scope: "all" }));
+}
 
 /**
  * The pool model of one utility call for `organizationId`, or why there is none. Runs outside any transaction (the

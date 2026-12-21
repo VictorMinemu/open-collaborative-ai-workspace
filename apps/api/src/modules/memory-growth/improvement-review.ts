@@ -3,7 +3,7 @@ import {
   type GrowthImprovement,
   type GrowthImprovementSummary,
   type GrowthImprovements,
-  ModelRef,
+  GrowthModel,
 } from "@ocw/contracts";
 import {
   approvalRequests,
@@ -130,7 +130,7 @@ export function createGrowthImprovements(deps: GrowthDeps, asOwner: InOwner): Gr
           skillId,
           baseVersionId: item.baseVersionId,
           digest: result?.evaluationDigest ?? item.digest,
-          model: ModelRef.parse(facts.model),
+          model: GrowthModel.parse(facts.model),
           changelog: facts.changelog,
           shared: !!item.scopeId,
           approvalId: item.approvalRequestId,

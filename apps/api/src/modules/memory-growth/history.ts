@@ -1,10 +1,10 @@
 import {
   GrowthAutomationDraft,
   type GrowthHistory,
+  GrowthModel,
   type GrowthRunDetail,
   GrowthSkillDraft,
   type GrowthState,
-  ModelRef,
   memoryPathKey,
 } from "@ocw/contracts";
 import {
@@ -187,7 +187,7 @@ export async function growthDetail(
     .where(eq(memoryGrowthSteps.runId, run.id))
     .orderBy(memoryGrowthSteps.createdAt, memoryGrowthSteps.purpose);
   const outcomes = await previousPasses(tx, run);
-  const model = ModelRef.safeParse(steps.find((step) => step.usage)?.model).data;
+  const model = GrowthModel.safeParse(steps.find((step) => step.usage)?.model).data;
   return {
     ...(await runSummary(tx, run)),
     ...(model && model.backend !== "chatgpt_plan" ? { model } : {}),

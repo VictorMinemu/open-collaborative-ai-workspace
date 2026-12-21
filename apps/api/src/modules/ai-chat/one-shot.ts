@@ -37,7 +37,13 @@ export async function runOneShot(
   const prompt = buildModelMessages(build);
   if (prompt.messages.length === 0) throw new Error("nothing to send");
   const review = build.purpose === "memory_review" || build.purpose === "skill_evaluation";
-  if (review && (resolved.ref.backend === "chatgpt_plan" || !resolved.allowsMaxOutputTokens))
+  // A member's own plan never runs a review; the organization's subscription pool does (ADR-0115), bounded by the
+  // output byte cap below because the plan route rejects `max_output_tokens`.
+  if (
+    review &&
+    !resolved.pool &&
+    (resolved.ref.backend === "chatgpt_plan" || !resolved.allowsMaxOutputTokens)
+  )
     throw new Error("Unsupported review backend");
   const deadline = AbortSignal.timeout(
     review ? Math.min(opts.timeoutMs, GROWTH_LIMITS.timeoutMs) : opts.timeoutMs,
@@ -54,7 +60,7 @@ export async function runOneShot(
   let bytes = 0;
   try {
     const result = streamText({
-      ...(review ? { maxOutputTokens: GROWTH_LIMITS.outputTokens } : {}),
+      ...(review && resolved.allowsMaxOutputTokens ? { maxOutputTokens: GROWTH_LIMITS.outputTokens } : {}),
       model: opts.billing ? observedModel(resolved, opts.billing) : resolved.model,
       ...(meeting
         ? {

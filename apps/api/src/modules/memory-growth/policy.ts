@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import {
   BUILTIN_TOOLS,
   GROWTH_LIMITS,
+  GROWTH_POOL_MODEL,
+  GrowthModel,
   type GrowthReason,
   type GrowthSettingsUpdate,
-  ModelRef,
   modelRefKey,
 } from "@ocw/contracts";
 import { auditEvents, memoryGrowthSettings, type Tx, tenantOf } from "@ocw/db";
@@ -55,7 +56,13 @@ export async function growthPolicy(tx: Tx, deps: GrowthDeps, ownerUserId: string
   const { organizationId } = tenantOf(tx);
   const payer = await core.identity.organizationName(organizationId);
   if (!payer) return null;
-  const { models, versions, policy } = await modelGateway.reviewCatalog(tx);
+  const catalog = await modelGateway.reviewCatalog(tx);
+  const { versions, policy } = catalog;
+  // ADR-0115: the organization's ChatGPT subscription pool is one more explicit choice while it has an account for it.
+  const models: GrowthModel[] = [
+    ...catalog.models,
+    ...((await modelGateway.poolUtilityAvailable(tx)) ? [GROWTH_POOL_MODEL] : []),
+  ];
   const dailyLimit = Math.min(GROWTH_LIMITS.daily, policy.orgKeyDailyGenerations ?? GROWTH_LIMITS.daily);
   const costLimitMicros = policy.orgKeyDailyCostMicros;
   const policyId = createHash("sha256")
@@ -145,13 +152,14 @@ export async function growthReason(
   )
     return "access_lost";
   if (!settings.enabled) return null;
-  const parsed = ModelRef.safeParse(settings.model);
+  const parsed = GrowthModel.safeParse(settings.model);
   if (!parsed.success || !policy.models.some((m) => modelRefKey(m) === modelRefKey(parsed.data)))
     return "model_unavailable";
   if (parsed.data.backend === "org_key" && !settings.allowMetered) return "consent_changed";
   if ("expectedVersion" in settings) {
+    // A paid choice (an organization key, the subscription pool) always names the policy the person saw.
     if (
-      (settings.policyId !== undefined || parsed.data.backend === "org_key") &&
+      (settings.policyId !== undefined || parsed.data.backend !== "mock") &&
       settings.policyId !== policy.policyId
     )
       return "policy_changed";

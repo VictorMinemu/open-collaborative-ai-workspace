@@ -92,13 +92,17 @@ export async function recordUsage(
  * 07.23, D-04) an agent chat's title and emoji (`agent_chat_title`, subject = the chat's conversation; the usage
  * report counts it with the AI chat titles, `usage-routes.ts`). Same estimate,
  * price table and daily counters as `recordUsage`, billed to `requesterUserId`. Idempotent on (subject_id, kind): a
- * retried job adds nothing, and the first record stands.
+ * retried job adds nothing, and the first record stands. ADR-0115: a memory growth call on the organization's
+ * subscription pool (`pool`) is recorded as `pool_chatgpt` with the account it ran on, no price and no daily counter
+ * (the subscription is no person's quota and no organization-key spend), as a pool title is (ADR-0114).
  */
 export async function recordStandaloneUsage(
   tx: Tx,
   i: {
     kind: "digest" | "session_summary" | "agent_chat_title" | "memory_review" | "skill_evaluation";
     subjectId: string;
+    /** ADR-0115: the pool account the call ran on; `model` is then the plan model the pool chose. */
+    pool?: { accountId: string };
     /** A durable token measurement recovered without persisting a prompt. */
     measurementEstimated?: boolean;
     chargedAt?: Date;
@@ -120,12 +124,14 @@ export async function recordStandaloneUsage(
       messageId: null,
       subjectId: i.subjectId,
       ...measure(i.model, i),
+      ...(i.pool ? { backend: "pool_chatgpt", poolAccountId: i.pool.accountId } : {}),
     })
     .onConflictDoNothing({
       target: [aiUsageRecords.subjectId, aiUsageRecords.kind],
       where: sql`subject_id is not null`,
     })
     .returning();
+  if (row && i.pool) return usageDto(row);
   if (row) {
     await addToToday(
       tx,

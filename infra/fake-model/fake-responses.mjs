@@ -54,6 +54,7 @@
 
 import { createHash } from "node:crypto";
 import { attributedReply } from "./attribution.mjs";
+import { fakeGrowthReply, growthPurpose } from "./fake-memory-growth.mjs";
 
 /** Upstream behaviours a test can set per bearer (07.18.1-02). `ok` clears the bearer's entry. */
 export const UPSTREAM_BEHAVIOURS = [
@@ -552,6 +553,13 @@ export async function handleResponses(req, res, body, ctx = {}) {
     });
   }
 
+  // ADR-0115: a memory growth review on the subscription pool gets the same deterministic answers as the mock.
+  const growth = await fakeGrowthReply(
+    growthPurpose(responsesInstructions(body).filter(Boolean)),
+    userText,
+    res,
+  );
+  if (growth === "") return;
   const title = isTitleRequest(responsesInstructions(body));
   // The offline sample has the same two-call trace as explicit directives. Keep the human's message readable.
   // Resolve only our own local fixture pages, independent of the Host header or any model-provided URL.
@@ -567,13 +575,14 @@ export async function handleResponses(req, res, body, ctx = {}) {
         )
         .join(" ")
     : null;
-  const toolStep = title
-    ? null
-    : planResponsesToolStep(
-        sample
-          ? { ...body, input: body.input.map((i) => (i === user ? { ...i, content: sample } : i)) }
-          : body,
-      );
+  const toolStep =
+    title || growth
+      ? null
+      : planResponsesToolStep(
+          sample
+            ? { ...body, input: body.input.map((i) => (i === user ? { ...i, content: sample } : i)) }
+            : body,
+        );
   const webQuery = title
     ? null
     : compare
@@ -599,13 +608,15 @@ export async function handleResponses(req, res, body, ctx = {}) {
     partCount(user, "input_file"),
   )}`;
   const citation = search ? ` ([example.com](${search.url}))` : "";
-  const reply = toolStep
-    ? (compare
-        ? describeSampleRead(body.input.slice(body.input.lastIndexOf(user) + 1), toolStep.reply)
-        : toolStep.reply) + citation
-    : title
-      ? titleReply(userText, responsesInstructions(body))
-      : `${echo}${citation}`;
+  const reply = growth
+    ? growth
+    : toolStep
+      ? (compare
+          ? describeSampleRead(body.input.slice(body.input.lastIndexOf(user) + 1), toolStep.reply)
+          : toolStep.reply) + citation
+      : title
+        ? titleReply(userText, responsesInstructions(body))
+        : `${echo}${citation}`;
   // `[[slow:N]]`: the same slow stream, paced over about N seconds.
   const slowSecs = Number(directives.map((d) => /^slow:(\d{1,2})$/u.exec(d)?.[1]).find(Boolean) ?? 0);
   const slowInterval =
