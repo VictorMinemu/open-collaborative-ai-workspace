@@ -1,8 +1,10 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   type ConnectorErrorCode,
   ConnectorOAuthCompleteRequest,
   ConnectorOAuthCompletion,
   ConnectSecretRequest,
+  ConnectStartRequest,
   ConnectStartResponse,
   CreateMemberAccountShareRequest,
   connectorOAuthUrls,
@@ -253,14 +255,8 @@ async function redeemMemberCode(
   return { ok: true, serverId: f.serverId, accountId: stored.accountId };
 }
 
-const INSTALLED_PAGES = {
-  done: "Done. Return to OCW.",
-  failed: "Sign-in didn't finish. Return to OCW and try again.",
-  expired: "This sign-in expired. Return to OCW and try again.",
-} as const;
-
-/** ADR-0115: the browser's end of an installed sign-in. Fixed text, no redirect, nothing from the query. */
-function installedPage(reply: FastifyReply, page: keyof typeof INSTALLED_PAGES) {
+/** ADR-0115: an installed sign-in whose record is gone. Fixed text, no redirect, nothing from the query. */
+function installedExpiredPage(reply: FastifyReply) {
   return reply
     .code(200)
     .header("cache-control", "no-store")
@@ -269,12 +265,28 @@ function installedPage(reply: FastifyReply, page: keyof typeof INSTALLED_PAGES) 
     .header("x-content-type-options", "nosniff")
     .type("text/html; charset=utf-8")
     .send(
-      `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>OCW</title></head><body><p>${INSTALLED_PAGES[page]}</p></body></html>`,
+      `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>OCW</title></head><body><p>This sign-in expired. Return to OCW and try again.</p></body></html>`,
     );
+}
+
+/**
+ * ADR-0115: the one-time release of an installed sign-in. Minted at the callback, stored only as its sha256, and sent
+ * once to the starting machine's loopback; the completion must present it.
+ */
+const mintRelease = () => randomBytes(32).toString("base64url");
+const releaseDigest = (release: string) => createHash("sha256").update(release).digest();
+/** Constant-time comparison of a presented release against the stored hash. */
+function releaseMatches(release: string, storedHex: string): boolean {
+  const stored = Buffer.from(storedHex, "hex");
+  const presented = releaseDigest(release);
+  return stored.length === presented.length && timingSafeEqual(stored, presented);
 }
 
 /** Deletes the completion record only if it is still the value read (one use, no race between two completions). */
 const CONSUME = "if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end return 0";
+/** Replaces a still-pending installed record with its outcome, keeping its TTL (never revives an ended one). */
+const PARK =
+  "local v = redis.call('get',KEYS[1]) if v and cjson.decode(v).status == 'pending' then redis.call('set',KEYS[1],ARGV[1],'KEEPTTL') return 1 end return 0";
 
 /**
  * Member connector routes (Phase 07.4, D-01 … D-03, D-07 item 4; CONN-01, CONN-02). Each member reads and changes only
@@ -342,13 +354,20 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
     {
       ...member,
       logLevel: "info",
-      schema: { tags, params: IdParams, response: { 200: ConnectStartResponse } },
+      bodyLimit: 1024,
+      // The body is optional: only the installed client sends one, with its loopback (ADR-0115).
+      schema: {
+        tags,
+        params: IdParams,
+        body: ConnectStartRequest.nullish(),
+        response: { 200: ConnectStartResponse },
+      },
     },
     async (req) => {
       const server = await core.db.withTenant(tenant(req), (tx) =>
         serverIn(tx, req.params.id, "per_member_oauth"),
       );
-      return startOAuthFlow(core, req, { server, principal: "member" });
+      return startOAuthFlow(core, req, { server, principal: "member", loopback: req.body?.loopback });
     },
   );
 
@@ -383,10 +402,19 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
         return fail(code, f.serverId);
       };
       // ADR-0115: an installed member sign-in. The system browser has no desktop session, so the outcome is parked
-      // under the flow id for the starting session to redeem (`POST /connectors/oauth/complete`), and the browser
-      // gets a fixed page that redirects nowhere and reflects nothing.
-      if (f.completion === "installed" && f.flowId && f.sessionId) {
-        const binding = { userId: f.userId, organizationId: f.organizationId, sessionId: f.sessionId };
+      // under the flow id, bound to a one-time release that is sent only to the starting machine's loopback listener.
+      // A browser elsewhere (a victim consenting to someone else's flow) reaches its own 127.0.0.1, where nothing
+      // holds this flow's token, so the code is never redeemed. The code and the release never appear together in a
+      // URL the provider saw.
+      if (f.completion === "installed" && f.flowId && f.sessionId && f.loopback) {
+        const binding = {
+          userId: f.userId,
+          organizationId: f.organizationId,
+          sessionId: f.sessionId,
+          serverId: f.serverId,
+        };
+        const release = mintRelease();
+        const releaseHash = releaseDigest(release).toString("hex");
         let outcome: InstalledFlowState;
         try {
           checkCallbackIssuer(
@@ -398,27 +426,34 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
             ? {
                 status: "failed",
                 ...binding,
+                releaseHash,
                 code: q.error === "access_denied" ? "access_denied" : "token_exchange_failed",
               }
             : q.code
-              ? { status: "ready", ...binding, flow: f, code: q.code }
-              : { status: "failed", ...binding, code: "token_exchange_failed" };
+              ? { status: "ready", ...binding, releaseHash, flow: f, code: q.code }
+              : { status: "failed", ...binding, releaseHash, code: "token_exchange_failed" };
         } catch {
-          outcome = { status: "failed", ...binding, code: "issuer_mismatch" };
+          outcome = { status: "failed", ...binding, releaseHash, code: "issuer_mismatch" };
         }
-        const parked = await redis.set(installedFlowKey(f.flowId), JSON.stringify(outcome), {
-          condition: "XX",
-          KEEPTTL: true,
+        // Only a record still pending takes the outcome: a release presented before the callback already ended it.
+        const parked = await redis.eval(PARK, {
+          keys: [installedFlowKey(f.flowId)],
+          arguments: [JSON.stringify(outcome)],
         });
-        if (parked === null) {
+        if (parked !== 1) {
           req.log.info({ serverId: f.serverId, code: "flow_expired" }, "connector callback refused");
-          return installedPage(reply, "expired");
+          return installedExpiredPage(reply);
         }
-        if (outcome.status === "failed") {
-          await recordConnectFailed(core, req.log, f, outcome.code);
-          return installedPage(reply, "failed");
-        }
-        return installedPage(reply, "done");
+        if (outcome.status === "failed") await recordConnectFailed(core, req.log, f, outcome.code);
+        return reply
+          .code(303)
+          .header("cache-control", "no-store")
+          .header("referrer-policy", "no-referrer")
+          .header(
+            "location",
+            `http://127.0.0.1:${f.loopback.port}/ocw/connector/${f.loopback.flowToken}?release=${release}`,
+          )
+          .send();
       }
       // The checks every principal shares fail on the flow's own page (a bot's on the bot's, 07.26).
       const sharedFailed = (code: "session_mismatch" | "issuer_mismatch") =>
@@ -472,9 +507,11 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
     },
   );
 
-  // ADR-0115: the installed client redeems its member sign-in. Only the session that started the flow sees it: any
-  // other session, user or organization gets a 404 and the record stays for its owner. A stored outcome is used once
-  // (compare-and-delete), and a ready code is redeemed exactly as the cookie callback redeems it.
+  // ADR-0115: the installed client redeems its member sign-in with the release its loopback received. Only the session
+  // that started the flow sees it: any other session, user or organization gets a 404 and the record stays for its
+  // owner. A wrong release, or one presented before the callback, ends the sign-in (record deleted, audited); the
+  // right one uses the stored outcome once (compare-and-delete), and a ready code is redeemed exactly as the cookie
+  // callback redeems it.
   app.post(
     "/connectors/oauth/complete",
     {
@@ -519,7 +556,25 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
         req.log.info("connector sign-in completion refused: another session");
         throw notFound("Not found", "not_found");
       }
-      if (state.status === "pending") return { status: "pending" };
+      if (state.status === "pending" || !releaseMatches(req.body.release, state.releaseHash)) {
+        const ended = await redis.eval(CONSUME, { keys: [key], arguments: [raw] });
+        if (ended !== 1) return { status: "failed", code: "flow_expired" };
+        req.log.info(
+          { serverId: state.serverId, code: "session_mismatch" },
+          "connector sign-in release refused",
+        );
+        await core.db
+          .withTenant({ organizationId: state.organizationId, userId: state.userId }, (tx) =>
+            core.audit.record(tx, {
+              action: "connector.connect_failed",
+              resourceType: "mcp_server",
+              resourceId: state.serverId,
+              metadata: { serverId: state.serverId, code: "session_mismatch" },
+            }),
+          )
+          .catch(() => {});
+        return { status: "failed", code: "session_mismatch" };
+      }
       const used = await redis.eval(CONSUME, { keys: [key], arguments: [raw] });
       if (used !== 1) return { status: "failed", code: "flow_expired" };
       if (state.status === "failed") return { status: "failed", code: state.code };

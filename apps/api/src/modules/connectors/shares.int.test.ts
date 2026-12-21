@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   assertNoGlobalFetch,
@@ -414,7 +414,7 @@ describe("organization B (WINDOWS #169)", () => {
         expect(res.headers.get("location")).toContain("error=session_mismatch");
       },
       "POST /api/v1/connectors/oauth/complete": async () => {
-        // ADR-0115: org A's pending installed sign-in, asked by org B: a 404, and the record is untouched.
+        // ADR-0115: org A's installed sign-in, asked by org B with a release: a 404, and the record is untouched.
         const flowId = randomUUID();
         const key = `ocw:conn:oauth:installed:${flowId}`;
         const pending = JSON.stringify({
@@ -422,9 +422,16 @@ describe("organization B (WINDOWS #169)", () => {
           userId: s.victorId,
           organizationId: s.orgA,
           sessionId: randomUUID(),
+          serverId: crm.id,
         });
         await s.stack.built.core.bus.pub.set(key, pending, { expiration: { type: "EX", value: 60 } });
-        await fails(s.eve.request("POST", "/api/v1/connectors/oauth/complete", { flowId }), 404);
+        await fails(
+          s.eve.request("POST", "/api/v1/connectors/oauth/complete", {
+            flowId,
+            release: randomBytes(32).toString("base64url"),
+          }),
+          404,
+        );
         expect(await s.stack.built.core.bus.pub.get(key)).toBe(pending);
         await s.stack.built.core.bus.pub.del(key);
       },
