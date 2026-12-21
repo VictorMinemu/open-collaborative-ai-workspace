@@ -260,14 +260,16 @@ export function ConnectionsSettings() {
     setOpening(c.serverId);
     rememberConnectReturn(c.serverId, returnRoute);
     try {
-      const { authorizeUrl, flowId } = await connect.mutateAsync(c.serverId);
-      if (installedApp && flowId) {
+      // The installed app sends main's loopback with the start and waits for the release; elsewhere the page goes
+      // to the provider.
+      const how = await signIn.start(
+        (loopback) => connect.mutateAsync({ serverId: c.serverId, loopback }),
+        c.serverId,
+      );
+      if (how === "installed") {
         setOpening(null);
         setBanner(null);
-        signIn.start(authorizeUrl, flowId, c.serverId);
-        return;
       }
-      window.location.assign(authorizeUrl);
     } catch (err) {
       setOpening(null);
       setBanner({ kind: "error", code: isApiError(err) ? err.code : "unknown", serverId: c.serverId });

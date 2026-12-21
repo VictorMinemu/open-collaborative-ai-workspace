@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as ButtonModule from "@/components/ui/button";
 import type * as ApiModule from "@/lib/api";
-import { api } from "@/lib/api";
+import { ApiRequestError, api } from "@/lib/api";
 import type * as ConfigModule from "@/lib/config";
 import { connectorKeys, selectedShareAccount } from "@/lib/connector-queries";
 import type * as DesktopModule from "@/lib/desktop";
@@ -335,26 +335,47 @@ describe("connector sign-in in the installed desktop app (ADR-0115)", () => {
     expect(control(`connector-connect-${SERVER}`).children).toBe("Connect");
   });
 
-  it("Connect starts the installed sign-in with the flow id instead of leaving the page", async () => {
+  type Request = (loopback?: { port: number; flowToken: string }) => Promise<unknown>;
+  const LOOPBACK = { port: 51234, flowToken: "T".repeat(43) };
+
+  it("Connect hands the start to the installed sign-in, which sends main's loopback with it", async () => {
     h.installed = true;
     stubWindow();
     vi.mocked(api.post).mockResolvedValueOnce({ authorizeUrl: AUTHORIZE, flowId: FLOW });
+    h.start.mockImplementationOnce(async (request: Request) => {
+      await request(LOOPBACK);
+      return "installed";
+    });
     render({ connectors: [oauthConnector] });
     (control(`connector-connect-${SERVER}`).onClick as () => void)();
     await settle();
-    expect(h.start).toHaveBeenCalledWith(AUTHORIZE, FLOW, SERVER);
+    expect(h.start).toHaveBeenCalledWith(expect.any(Function), SERVER);
+    expect(api.post).toHaveBeenCalledWith(
+      `/api/v1/connectors/${SERVER}/connect`,
+      expect.objectContaining({ body: { loopback: LOOPBACK } }),
+    );
     expect(assign).not.toHaveBeenCalled();
+    expect(h.sets).toContain(null);
   });
 
-  it("an older server without a flow id opens the authorize URL as before and starts no polling", async () => {
+  it("without a loopback the start goes out bare, and a refused start shows the error banner", async () => {
     h.installed = true;
     stubWindow();
     vi.mocked(api.post).mockResolvedValueOnce({ authorizeUrl: AUTHORIZE });
+    h.start.mockImplementationOnce(async (request: Request) => {
+      await request(undefined);
+      return "browser";
+    });
     render({ connectors: [oauthConnector] });
     (control(`connector-connect-${SERVER}`).onClick as () => void)();
     await settle();
-    expect(assign).toHaveBeenCalledWith(AUTHORIZE);
-    expect(h.start).not.toHaveBeenCalled();
+    expect(vi.mocked(api.post).mock.calls.at(-1)?.[1]).not.toHaveProperty("body");
+    h.start.mockImplementationOnce(async () => {
+      throw new ApiRequestError(409, "wrong_auth_mode", "x");
+    });
+    (control(`connector-connect-${SERVER}`).onClick as () => void)();
+    await settle();
+    expect(h.sets).toContainEqual({ kind: "error", code: "wrong_auth_mode", serverId: SERVER });
   });
 
   it("while waiting, the row says so and Cancel stops it", () => {

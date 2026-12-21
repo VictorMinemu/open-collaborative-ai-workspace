@@ -6,6 +6,7 @@ import {
   ConnectorAccountLabel,
   ConnectorAccountRemoved,
   ConnectorAccountResult,
+  type ConnectorLoopback,
   type ConnectorSheet,
 } from "@ocw/contracts";
 import { ExternalLink, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
@@ -46,6 +47,22 @@ export function nextDefault<T extends { id: string; createdAt: string }>(
   return rows
     .filter((a) => a.id !== removed)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))[0];
+}
+
+/**
+ * The add / reconnect body: a new account's name, a key, and for an installed sign-in main's loopback (ADR-0115).
+ */
+export function accountRequestBody(o: {
+  add: boolean;
+  label: string;
+  secret?: string;
+  loopback?: ConnectorLoopback;
+}) {
+  return {
+    ...(o.add ? { label: o.label } : {}),
+    ...(o.secret !== undefined ? { secret: o.secret } : {}),
+    ...(o.loopback ? { loopback: o.loopback } : {}),
+  };
 }
 
 type Action = { kind: "add" } | { kind: "rename" | "remove" | "reconnect"; account: ConnectorAccount };
@@ -115,13 +132,28 @@ function AccountDialog({
         await api.patch(url, { body: { label: value }, schema: ConnectorAccountResult });
         toast.success("Renamed to «" + value + "».");
       } else {
-        const result = await api.post(url + (account ? "/reconnect" : ""), {
-          body: { ...(!account ? { label: value } : {}), ...(needsKey ? { secret } : {}) },
-          schema: ConnectorAccountCreateAnswer,
-        });
+        const post = (loopback?: ConnectorLoopback) =>
+          api.post(url + (account ? "/reconnect" : ""), {
+            body: accountRequestBody({
+              add: !account,
+              label: value,
+              ...(needsKey ? { secret } : {}),
+              ...(loopback ? { loopback } : {}),
+            }),
+            schema: ConnectorAccountCreateAnswer,
+          });
+        if (!needsKey) {
+          // A sign-in: in the installed app the system browser signs in and this dialog waits for main's loopback.
+          await signIn.start(async (loopback) => {
+            const started = await post(loopback);
+            if (!("authorizeUrl" in started)) throw new Error("Expected a sign-in");
+            return started;
+          });
+          return;
+        }
+        const result = await post();
         if ("authorizeUrl" in result) {
-          if (result.flowId && getRuntimeConfig().workspace) signIn.start(result.authorizeUrl, result.flowId);
-          else window.location.assign(result.authorizeUrl);
+          window.location.assign(result.authorizeUrl);
           return;
         }
         toast.success("Connected «" + result.account.label + "».");

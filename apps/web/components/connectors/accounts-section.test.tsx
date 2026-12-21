@@ -1,9 +1,9 @@
-import type { ConnectorSheet } from "@ocw/contracts";
+import { ConnectorAccountCreate, ConnectorAccountReconnect, type ConnectorSheet } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as ConfigModule from "@/lib/config";
-import { AccountsSection } from "./accounts-section";
+import { AccountsSection, accountRequestBody } from "./accounts-section";
 
 /** ADR-0115: which sign-in entry points the connector page offers in each client (rendered to static markup). */
 
@@ -69,5 +69,20 @@ describe("connector accounts in the desktop app", () => {
     const out = render(sheet("connected"));
     expect(out).toContain('data-testid="account-add"');
     expect(out).not.toContain("Connect in browser");
+  });
+});
+
+describe("the add and reconnect bodies", () => {
+  const loopback = { port: 51234, flowToken: "T".repeat(43) };
+  it("carry main's loopback for an installed sign-in, and only what the API accepts", () => {
+    const add = accountRequestBody({ add: true, label: "Work", loopback });
+    expect(add).toEqual({ label: "Work", loopback });
+    expect(ConnectorAccountCreate.safeParse(add).success).toBe(true);
+    const reconnect = accountRequestBody({ add: false, label: "Work", loopback });
+    expect(reconnect).toEqual({ loopback });
+    expect(ConnectorAccountReconnect.safeParse(reconnect).success).toBe(true);
+    // The web (no loopback) and a key connector send what they always sent.
+    expect(accountRequestBody({ add: true, label: "Work" })).toEqual({ label: "Work" });
+    expect(accountRequestBody({ add: false, label: "Work", secret: "k" })).toEqual({ secret: "k" });
   });
 });
