@@ -3989,13 +3989,12 @@ CREATE OR REPLACE FUNCTION app.check_background_account() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
 BEGIN
   IF NEW.connection_kind IS NULL THEN RETURN NEW; END IF;
-  -- 07.40 (D-05): every account is in connector_accounts with its earlier id; a shared account sealed since has no
-  -- earlier row at all. The custody must match the recorded kind and its owner or bot.
-  IF EXISTS (SELECT FROM app.connector_accounts a WHERE a.organization_id=NEW.organization_id
-     AND a.server_id=NEW.server_id AND a.id=NEW.connection_id
-     AND ((NEW.connection_kind='member' AND a.custody='member' AND a.owner_user_id=NEW.user_id)
-       OR (NEW.connection_kind='organization' AND a.custody='org')
-       OR (NEW.connection_kind='bot' AND a.custody='bot' AND a.agent_id=NEW.agent_id))) THEN RETURN NEW; END IF;
+  IF (NEW.connection_kind='member' AND EXISTS (SELECT FROM app.connector_connections c WHERE c.organization_id=NEW.organization_id
+     AND c.server_id=NEW.server_id AND c.id=NEW.connection_id AND c.user_id=NEW.user_id))
+   OR (NEW.connection_kind='organization' AND EXISTS (SELECT FROM app.connector_org_connections c WHERE c.organization_id=NEW.organization_id
+     AND c.server_id=NEW.server_id AND c.id=NEW.connection_id))
+   OR (NEW.connection_kind='bot' AND EXISTS (SELECT FROM app.connector_bot_connections c WHERE c.organization_id=NEW.organization_id
+     AND c.server_id=NEW.server_id AND c.id=NEW.connection_id AND c.agent_id=NEW.agent_id)) THEN RETURN NEW; END IF;
   RAISE EXCEPTION 'connection not found' USING ERRCODE='foreign_key_violation';
 END
 $fn$;
@@ -11834,215 +11833,239 @@ $launch$;
 -- session without a user and any other member read 0 member rows and cannot write one); organization and bot accounts
 -- stay tenant-readable as their earlier tables were (any asker's proxy transaction reads the account it uses). FK
 -- cascades are not subject to it.
-DROP POLICY IF EXISTS personal_owner_only ON app.connector_accounts;
-CREATE POLICY personal_owner_only ON app.connector_accounts AS RESTRICTIVE FOR ALL
-  USING (custody <> 'member' OR owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
-  WITH CHECK (custody <> 'member' OR owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
-REVOKE TRUNCATE ON app.connector_accounts, app.connector_account_audiences FROM ocw_app;
-
--- A display name made safe for selection, as the 07.30 backfill did: control and format characters removed, at most 60
--- UTF-16 units, "default" and empty refused. `p_fallback` (a plain ASCII word) is used when nothing safe is left.
-CREATE OR REPLACE FUNCTION app.connector_account_label(p_raw text, p_fallback text)
-RETURNS TABLE (label text, label_key text)
-LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $fn$
-DECLARE
-  v_name text;
-  v_key text;
+-- Upgrade rehearsals replay this file on schemas from before 07.40: the section applies only once the table exists.
+DO $accounts$
 BEGIN
-  v_name := left(btrim(regexp_replace(coalesce(p_raw, ''),
-    U&'[[:cntrl:]\00ad\0600-\0605\061c\06dd\070f\0890\0891\08e2\180e\200b-\200f\202a-\202e\2060-\206f\feff\fff9-\fffb\+0110bd\+0110cd\+013430-\+01343f\+01bca0-\+01bca3\+01d173-\+01d17a\+0e0001\+0e0020-\+0e007f]', '', 'g')), 60);
-  IF char_length(v_name) + regexp_count(v_name, U&'[\+010000-\+10ffff]') > 60 THEN
-    v_name := left(v_name, 30);
-  END IF;
-  v_name := btrim(v_name);
-  v_key := lower(app.unaccent('app.unaccent'::regdictionary, normalize(v_name, NFKD)));
-  IF v_key IS NULL OR v_key IN ('', 'default') OR char_length(v_key) > 240 THEN
-    RETURN QUERY SELECT p_fallback, lower(p_fallback);
-  ELSE
-    RETURN QUERY SELECT v_name, v_key;
-  END IF;
-END
-$fn$;
-REVOKE ALL ON FUNCTION app.connector_account_label(text, text) FROM PUBLIC;
+  IF to_regclass('app.connector_accounts') IS NULL THEN RETURN; END IF;
 
--- A unit target only on a `units` account, a person only on a `people` account: a target never silently turns another
--- kind of account into a shared one. AFTER the row: the tenant policy refuses a cross-tenant row first.
-CREATE OR REPLACE FUNCTION app.check_connector_account_audience() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM app.connector_accounts a
-     WHERE a.organization_id = NEW.organization_id AND a.id = NEW.account_id
-       AND ((NEW.kind = 'unit' AND a.audience_kind = 'units') OR (NEW.kind = 'user' AND a.audience_kind = 'people'))) THEN
-    RAISE EXCEPTION 'connector_account_audience_kind' USING ERRCODE = 'check_violation';
-  END IF;
-  RETURN NEW;
-END
-$fn$;
-REVOKE ALL ON FUNCTION app.check_connector_account_audience() FROM PUBLIC;
-DROP TRIGGER IF EXISTS connector_account_audience_kind ON app.connector_account_audiences;
-CREATE TRIGGER connector_account_audience_kind AFTER INSERT OR UPDATE ON app.connector_account_audiences
-  FOR EACH ROW EXECUTE FUNCTION app.check_connector_account_audience();
+  DROP POLICY IF EXISTS personal_owner_only ON app.connector_accounts;
+  CREATE POLICY personal_owner_only ON app.connector_accounts AS RESTRICTIVE FOR ALL
+    USING (custody <> 'member' OR owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (custody <> 'member' OR owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+  REVOKE TRUNCATE ON app.connector_accounts, app.connector_account_audiences FROM ocw_app;
 
--- One-way mirrors (transition only, removed when the earlier tables are retired): every write to a member, organization
--- or bot connection row lands on the connector_accounts row with the same id, so code still writing the earlier tables
--- and code reading the new one agree. SECURITY DEFINER as ocw_migrator, fixed search_path; each acts only on the
--- organization of the row that fired it. An update copies credential and status columns only (and a member's label and
--- default): never custody, method, audience, owner, bot or creator. Servers whose headers are rendered in the cell hold no
--- account (R-07).
-CREATE OR REPLACE FUNCTION app.mirror_connector_connection() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
-BEGIN
-  IF TG_OP = 'DELETE' THEN
-    DELETE FROM app.connector_accounts a
-     WHERE a.organization_id = OLD.organization_id AND a.id = OLD.id AND a.custody = 'member';
-    RETURN OLD;
-  END IF;
-  UPDATE app.connector_accounts a SET
-    label = NEW.label, label_key = NEW.label_key, is_default = NEW.is_default, aad_form = NEW.aad_form,
-    authorization_id = NEW.authorization_id, status = NEW.status, secret_id = NEW.secret_id, issuer = NEW.issuer,
-    client_id = NEW.client_id, scopes = NEW.scopes, account_label = NEW.account_label,
-    access_expires_at = NEW.access_expires_at, last_error = NEW.last_error, connected_at = NEW.connected_at,
-    updated_at = NEW.updated_at, last_used_at = NEW.last_used_at
-   WHERE a.organization_id = NEW.organization_id AND a.id = NEW.id AND a.custody = 'member';
-  IF FOUND THEN RETURN NEW; END IF;
-  INSERT INTO app.connector_accounts (id, organization_id, server_id, custody, method, audience_kind, owner_user_id,
-    label, label_key, is_default, aad_form, authorization_id, status, secret_id, issuer, client_id, scopes,
-    account_label, access_expires_at, last_error, created_by, connected_at, created_at, updated_at, last_used_at)
-  SELECT NEW.id, NEW.organization_id, NEW.server_id, 'member',
-    CASE WHEN s.auth_mode = 'per_member_secret' THEN 'secret' ELSE 'oauth' END, 'owner', NEW.user_id,
-    NEW.label, NEW.label_key, NEW.is_default, NEW.aad_form, NEW.authorization_id, NEW.status, NEW.secret_id,
-    NEW.issuer, NEW.client_id, NEW.scopes, NEW.account_label, NEW.access_expires_at, NEW.last_error, NEW.user_id,
-    NEW.connected_at, NEW.connected_at, NEW.updated_at, NEW.last_used_at
-  FROM app.mcp_servers s
-  WHERE s.organization_id = NEW.organization_id AND s.id = NEW.server_id AND s.auth_mode <> 'org_secret';
-  RETURN NEW;
-END
-$fn$;
-REVOKE ALL ON FUNCTION app.mirror_connector_connection() FROM PUBLIC;
-DROP TRIGGER IF EXISTS mirror_connector_account ON app.connector_connections;
-CREATE TRIGGER mirror_connector_account AFTER INSERT OR UPDATE OR DELETE ON app.connector_connections
-  FOR EACH ROW EXECUTE FUNCTION app.mirror_connector_connection();
+  -- A display name made safe for selection, as the 07.30 backfill did: control and format characters removed, at most 60
+  -- UTF-16 units, "default" and empty refused. `p_fallback` (a plain ASCII word) is used when nothing safe is left.
+  CREATE OR REPLACE FUNCTION app.connector_account_label(p_raw text, p_fallback text)
+  RETURNS TABLE (label text, label_key text)
+  LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $fn$
+  DECLARE
+    v_name text;
+    v_key text;
+  BEGIN
+    v_name := left(btrim(regexp_replace(coalesce(p_raw, ''),
+      U&'[[:cntrl:]\00ad\0600-\0605\061c\06dd\070f\0890\0891\08e2\180e\200b-\200f\202a-\202e\2060-\206f\feff\fff9-\fffb\+0110bd\+0110cd\+013430-\+01343f\+01bca0-\+01bca3\+01d173-\+01d17a\+0e0001\+0e0020-\+0e007f]', '', 'g')), 60);
+    IF char_length(v_name) + regexp_count(v_name, U&'[\+010000-\+10ffff]') > 60 THEN
+      v_name := left(v_name, 30);
+    END IF;
+    v_name := btrim(v_name);
+    v_key := lower(app.unaccent('app.unaccent'::regdictionary, normalize(v_name, NFKD)));
+    IF v_key IS NULL OR v_key IN ('', 'default') OR char_length(v_key) > 240 THEN
+      RETURN QUERY SELECT p_fallback, lower(p_fallback);
+    ELSE
+      RETURN QUERY SELECT v_name, v_key;
+    END IF;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.connector_account_label(text, text) FROM PUBLIC;
 
--- The organization's account of a server: a company account sealed with the per-server AAD (form 3). A new one takes the
--- provider's display name made safe, else the first free "Company", "Company 2", … among the server's shared accounts.
-CREATE OR REPLACE FUNCTION app.mirror_connector_org_connection() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
-DECLARE
-  v_label text;
-  v_key text;
-  v_n integer := 1;
-BEGIN
-  IF TG_OP = 'DELETE' THEN
-    DELETE FROM app.connector_accounts a
-     WHERE a.organization_id = OLD.organization_id AND a.id = OLD.id AND a.custody = 'org';
-    RETURN OLD;
-  END IF;
-  UPDATE app.connector_accounts a SET
-    status = NEW.status, secret_id = NEW.secret_id, issuer = NEW.issuer, client_id = NEW.client_id,
-    token_endpoint = NEW.token_endpoint, scopes = NEW.scopes, account_label = NEW.account_label,
-    access_expires_at = NEW.access_expires_at, last_error = NEW.last_error, connected_at = NEW.connected_at,
-    updated_at = NEW.updated_at, last_used_at = NEW.last_used_at
-   WHERE a.organization_id = NEW.organization_id AND a.id = NEW.id AND a.custody = 'org';
-  IF FOUND THEN RETURN NEW; END IF;
-  IF NOT EXISTS (SELECT 1 FROM app.mcp_servers s
-     WHERE s.organization_id = NEW.organization_id AND s.id = NEW.server_id AND s.auth_mode <> 'org_secret') THEN
+  -- A unit target only on a `units` account, a person only on a `people` account: a target never silently turns another
+  -- kind of account into a shared one. AFTER the row: the tenant policy refuses a cross-tenant row first.
+  CREATE OR REPLACE FUNCTION app.check_connector_account_audience() RETURNS trigger
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  BEGIN
+    IF NOT EXISTS (SELECT 1 FROM app.connector_accounts a
+       WHERE a.organization_id = NEW.organization_id AND a.id = NEW.account_id
+         AND ((NEW.kind = 'unit' AND a.audience_kind = 'units') OR (NEW.kind = 'user' AND a.audience_kind = 'people'))) THEN
+      RAISE EXCEPTION 'connector_account_audience_kind' USING ERRCODE = 'check_violation';
+    END IF;
     RETURN NEW;
-  END IF;
-  SELECT l.label, l.label_key INTO v_label, v_key FROM app.connector_account_label(NEW.account_label, 'Company') l;
-  WHILE EXISTS (SELECT 1 FROM app.connector_accounts a
-     WHERE a.organization_id = NEW.organization_id AND a.server_id = NEW.server_id AND a.custody = 'org'
-       AND a.label_key = v_key) LOOP
-    v_label := CASE WHEN v_n = 1 THEN 'Company' ELSE 'Company ' || v_n END;
-    v_key := lower(v_label);
-    v_n := v_n + 1;
-  END LOOP;
-  INSERT INTO app.connector_accounts (id, organization_id, server_id, custody, method, audience_kind, label, label_key,
-    aad_form, status, secret_id, issuer, client_id, token_endpoint, scopes, account_label, access_expires_at,
-    last_error, created_by, connected_at, created_at, updated_at, last_used_at)
-  VALUES (NEW.id, NEW.organization_id, NEW.server_id, 'org', NEW.method, 'company', v_label, v_key, 3, NEW.status,
-    NEW.secret_id, NEW.issuer, NEW.client_id, NEW.token_endpoint, NEW.scopes, NEW.account_label,
-    NEW.access_expires_at, NEW.last_error, NEW.connected_by, NEW.connected_at, NEW.connected_at, NEW.updated_at,
-    NEW.last_used_at);
-  RETURN NEW;
-END
-$fn$;
-REVOKE ALL ON FUNCTION app.mirror_connector_org_connection() FROM PUBLIC;
-DROP TRIGGER IF EXISTS mirror_connector_account ON app.connector_org_connections;
-CREATE TRIGGER mirror_connector_account AFTER INSERT OR UPDATE OR DELETE ON app.connector_org_connections
-  FOR EACH ROW EXECUTE FUNCTION app.mirror_connector_org_connection();
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.check_connector_account_audience() FROM PUBLIC;
+  DROP TRIGGER IF EXISTS connector_account_audience_kind ON app.connector_account_audiences;
+  CREATE TRIGGER connector_account_audience_kind AFTER INSERT OR UPDATE ON app.connector_account_audiences
+    FOR EACH ROW EXECUTE FUNCTION app.check_connector_account_audience();
 
--- A bot's fixed account (AAD form 5); a pending choice stays pending (no credential, never a candidate).
-CREATE OR REPLACE FUNCTION app.mirror_connector_bot_connection() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
-DECLARE
-  v_label text;
-  v_key text;
-BEGIN
-  IF TG_OP = 'DELETE' THEN
-    DELETE FROM app.connector_accounts a
-     WHERE a.organization_id = OLD.organization_id AND a.id = OLD.id AND a.custody = 'bot';
-    RETURN OLD;
-  END IF;
-  UPDATE app.connector_accounts a SET
-    status = NEW.status, secret_id = NEW.secret_id, issuer = NEW.issuer, client_id = NEW.client_id,
-    scopes = NEW.scopes, account_label = NEW.connected_as, access_expires_at = NEW.access_expires_at,
-    last_error = NEW.last_error, connected_at = NEW.connected_at, updated_at = NEW.updated_at,
-    last_used_at = NEW.last_used_at
-   WHERE a.organization_id = NEW.organization_id AND a.id = NEW.id AND a.custody = 'bot';
-  IF FOUND THEN RETURN NEW; END IF;
-  SELECT l.label, l.label_key INTO v_label, v_key FROM app.connector_account_label(NEW.connected_as, 'Bot account') l;
-  INSERT INTO app.connector_accounts (id, organization_id, server_id, custody, method, audience_kind, agent_id, label,
-    label_key, aad_form, status, secret_id, issuer, client_id, scopes, account_label, access_expires_at, last_error,
-    created_by, connected_at, created_at, updated_at, last_used_at)
-  SELECT NEW.id, NEW.organization_id, NEW.server_id, 'bot',
-    CASE WHEN s.auth_mode = 'per_member_secret' THEN 'secret' ELSE 'oauth' END, 'bot', NEW.agent_id, v_label, v_key, 5,
-    NEW.status, NEW.secret_id, NEW.issuer, NEW.client_id, NEW.scopes, NEW.connected_as, NEW.access_expires_at,
-    NEW.last_error, NEW.connected_by, NEW.connected_at, NEW.created_at, NEW.updated_at, NEW.last_used_at
-  FROM app.mcp_servers s
-  WHERE s.organization_id = NEW.organization_id AND s.id = NEW.server_id AND s.auth_mode <> 'org_secret';
-  RETURN NEW;
-END
-$fn$;
-REVOKE ALL ON FUNCTION app.mirror_connector_bot_connection() FROM PUBLIC;
-DROP TRIGGER IF EXISTS mirror_connector_account ON app.connector_bot_connections;
-CREATE TRIGGER mirror_connector_account AFTER INSERT OR UPDATE OR DELETE ON app.connector_bot_connections
-  FOR EACH ROW EXECUTE FUNCTION app.mirror_connector_bot_connection();
+  -- One-way mirrors (transition only, removed when the earlier tables are retired): every write to a member, organization
+  -- or bot connection row lands on the connector_accounts row with the same id, so code still writing the earlier tables
+  -- and code reading the new one agree. SECURITY DEFINER as ocw_migrator, fixed search_path; each acts only on the
+  -- organization of the row that fired it. An update copies credential and status columns only (and a member's label and
+  -- default): never custody, method, audience, owner, bot or creator. Servers whose headers are rendered in the cell hold no
+  -- account (R-07).
+  CREATE OR REPLACE FUNCTION app.mirror_connector_connection() RETURNS trigger
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  BEGIN
+    IF TG_OP = 'DELETE' THEN
+      DELETE FROM app.connector_accounts a
+       WHERE a.organization_id = OLD.organization_id AND a.id = OLD.id AND a.custody = 'member';
+      RETURN OLD;
+    END IF;
+    UPDATE app.connector_accounts a SET
+      label = NEW.label, label_key = NEW.label_key, is_default = NEW.is_default, aad_form = NEW.aad_form,
+      authorization_id = NEW.authorization_id, status = NEW.status, secret_id = NEW.secret_id, issuer = NEW.issuer,
+      client_id = NEW.client_id, scopes = NEW.scopes, account_label = NEW.account_label,
+      access_expires_at = NEW.access_expires_at, last_error = NEW.last_error, connected_at = NEW.connected_at,
+      updated_at = NEW.updated_at, last_used_at = NEW.last_used_at
+     WHERE a.organization_id = NEW.organization_id AND a.id = NEW.id AND a.custody = 'member';
+    IF FOUND THEN RETURN NEW; END IF;
+    INSERT INTO app.connector_accounts (id, organization_id, server_id, custody, method, audience_kind, owner_user_id,
+      label, label_key, is_default, aad_form, authorization_id, status, secret_id, issuer, client_id, scopes,
+      account_label, access_expires_at, last_error, created_by, connected_at, created_at, updated_at, last_used_at)
+    SELECT NEW.id, NEW.organization_id, NEW.server_id, 'member',
+      CASE WHEN s.auth_mode = 'per_member_secret' THEN 'secret' ELSE 'oauth' END, 'owner', NEW.user_id,
+      NEW.label, NEW.label_key, NEW.is_default, NEW.aad_form, NEW.authorization_id, NEW.status, NEW.secret_id,
+      NEW.issuer, NEW.client_id, NEW.scopes, NEW.account_label, NEW.access_expires_at, NEW.last_error, NEW.user_id,
+      NEW.connected_at, NEW.connected_at, NEW.updated_at, NEW.last_used_at
+    FROM app.mcp_servers s
+    WHERE s.organization_id = NEW.organization_id AND s.id = NEW.server_id AND s.auth_mode <> 'org_secret';
+    RETURN NEW;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.mirror_connector_connection() FROM PUBLIC;
+  DROP TRIGGER IF EXISTS mirror_connector_account ON app.connector_connections;
+  CREATE TRIGGER mirror_connector_account AFTER INSERT OR UPDATE OR DELETE ON app.connector_connections
+    FOR EACH ROW EXECUTE FUNCTION app.mirror_connector_connection();
 
--- The accounts one call may use (D-03, D-04): the turn's bot's own account, the caller's own accounts, and every shared
--- account whose audience holds the caller (a unit target includes its subtree), ranked by specificity: bot 3000 > owner
--- 2000 > people 1000 > units 100 + the depth of the deepest matched unit > company 0. Only the caller's own lens: the
--- organization is the tenant transaction's, the user must be the transaction's user, and the server's own audience still
--- wins (`mcp_server_usable`). A pending bot choice is no account. Never returns a secret reference, an issuer or another
--- person's account. The conversation rule (who reads the result) is applied by the API on top.
-CREATE OR REPLACE FUNCTION app.connector_account_candidates(p_server uuid, p_user uuid, p_agent uuid)
-RETURNS TABLE (account_id uuid, label text, label_key text, custody text, audience_kind text, rank integer,
-  is_default boolean, status text, legacy_org boolean)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
-  SELECT a.id, a.label, a.label_key, a.custody, a.audience_kind,
-    CASE a.audience_kind
-      WHEN 'bot' THEN 3000
-      WHEN 'owner' THEN 2000
-      WHEN 'people' THEN 1000
-      WHEN 'units' THEN 100 + coalesce((
-        SELECT max(cardinality(u.path)) FROM app.connector_account_audiences t
-          JOIN app.org_units u ON u.organization_id = t.organization_id AND u.id = t.target_id
-         WHERE t.organization_id = a.organization_id AND t.account_id = a.id AND t.kind = 'unit'
-           AND app.mcp_target_matches(a.organization_id, p_user, 'unit', t.target_id)), 0)
-      ELSE 0 END,
-    a.is_default, a.status, a.aad_form = 3
-  FROM app.connector_accounts a
-  WHERE a.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
-    AND a.server_id = p_server AND a.status <> 'pending'
-    AND p_user = nullif(current_setting('app.user_id', true), '')::uuid
-    AND app.mcp_server_usable(p_server, p_user)
-    AND ((a.audience_kind = 'bot' AND a.agent_id = p_agent)
-      OR (a.audience_kind = 'owner' AND a.owner_user_id = p_user)
-      OR a.audience_kind = 'company'
-      OR (a.audience_kind IN ('units', 'people') AND EXISTS (
-        SELECT 1 FROM app.connector_account_audiences t
-         WHERE t.organization_id = a.organization_id AND t.account_id = a.id
-           AND ((t.kind = 'unit' AND a.audience_kind = 'units') OR (t.kind = 'user' AND a.audience_kind = 'people'))
-           AND app.mcp_target_matches(a.organization_id, p_user, t.kind, t.target_id))))
-$fn$;
-REVOKE ALL ON FUNCTION app.connector_account_candidates(uuid, uuid, uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app.connector_account_candidates(uuid, uuid, uuid) TO ocw_app;
+  -- The organization's account of a server: a company account sealed with the per-server AAD (form 3). A new one takes the
+  -- provider's display name made safe, else the first free "Company", "Company 2", … among the server's shared accounts.
+  CREATE OR REPLACE FUNCTION app.mirror_connector_org_connection() RETURNS trigger
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  DECLARE
+    v_label text;
+    v_key text;
+    v_n integer := 1;
+  BEGIN
+    IF TG_OP = 'DELETE' THEN
+      DELETE FROM app.connector_accounts a
+       WHERE a.organization_id = OLD.organization_id AND a.id = OLD.id AND a.custody = 'org';
+      RETURN OLD;
+    END IF;
+    UPDATE app.connector_accounts a SET
+      status = NEW.status, secret_id = NEW.secret_id, issuer = NEW.issuer, client_id = NEW.client_id,
+      token_endpoint = NEW.token_endpoint, scopes = NEW.scopes, account_label = NEW.account_label,
+      access_expires_at = NEW.access_expires_at, last_error = NEW.last_error, connected_at = NEW.connected_at,
+      updated_at = NEW.updated_at, last_used_at = NEW.last_used_at
+     WHERE a.organization_id = NEW.organization_id AND a.id = NEW.id AND a.custody = 'org';
+    IF FOUND THEN RETURN NEW; END IF;
+    IF NOT EXISTS (SELECT 1 FROM app.mcp_servers s
+       WHERE s.organization_id = NEW.organization_id AND s.id = NEW.server_id AND s.auth_mode <> 'org_secret') THEN
+      RETURN NEW;
+    END IF;
+    SELECT l.label, l.label_key INTO v_label, v_key FROM app.connector_account_label(NEW.account_label, 'Company') l;
+    WHILE EXISTS (SELECT 1 FROM app.connector_accounts a
+       WHERE a.organization_id = NEW.organization_id AND a.server_id = NEW.server_id AND a.custody = 'org'
+         AND a.label_key = v_key) LOOP
+      v_label := CASE WHEN v_n = 1 THEN 'Company' ELSE 'Company ' || v_n END;
+      v_key := lower(v_label);
+      v_n := v_n + 1;
+    END LOOP;
+    INSERT INTO app.connector_accounts (id, organization_id, server_id, custody, method, audience_kind, label, label_key,
+      aad_form, status, secret_id, issuer, client_id, token_endpoint, scopes, account_label, access_expires_at,
+      last_error, created_by, connected_at, created_at, updated_at, last_used_at)
+    VALUES (NEW.id, NEW.organization_id, NEW.server_id, 'org', NEW.method, 'company', v_label, v_key, 3, NEW.status,
+      NEW.secret_id, NEW.issuer, NEW.client_id, NEW.token_endpoint, NEW.scopes, NEW.account_label,
+      NEW.access_expires_at, NEW.last_error, NEW.connected_by, NEW.connected_at, NEW.connected_at, NEW.updated_at,
+      NEW.last_used_at);
+    RETURN NEW;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.mirror_connector_org_connection() FROM PUBLIC;
+  DROP TRIGGER IF EXISTS mirror_connector_account ON app.connector_org_connections;
+  CREATE TRIGGER mirror_connector_account AFTER INSERT OR UPDATE OR DELETE ON app.connector_org_connections
+    FOR EACH ROW EXECUTE FUNCTION app.mirror_connector_org_connection();
+
+  -- A bot's fixed account (AAD form 5); a pending choice stays pending (no credential, never a candidate).
+  CREATE OR REPLACE FUNCTION app.mirror_connector_bot_connection() RETURNS trigger
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  DECLARE
+    v_label text;
+    v_key text;
+  BEGIN
+    IF TG_OP = 'DELETE' THEN
+      DELETE FROM app.connector_accounts a
+       WHERE a.organization_id = OLD.organization_id AND a.id = OLD.id AND a.custody = 'bot';
+      RETURN OLD;
+    END IF;
+    UPDATE app.connector_accounts a SET
+      status = NEW.status, secret_id = NEW.secret_id, issuer = NEW.issuer, client_id = NEW.client_id,
+      scopes = NEW.scopes, account_label = NEW.connected_as, access_expires_at = NEW.access_expires_at,
+      last_error = NEW.last_error, connected_at = NEW.connected_at, updated_at = NEW.updated_at,
+      last_used_at = NEW.last_used_at
+     WHERE a.organization_id = NEW.organization_id AND a.id = NEW.id AND a.custody = 'bot';
+    IF FOUND THEN RETURN NEW; END IF;
+    SELECT l.label, l.label_key INTO v_label, v_key FROM app.connector_account_label(NEW.connected_as, 'Bot account') l;
+    INSERT INTO app.connector_accounts (id, organization_id, server_id, custody, method, audience_kind, agent_id, label,
+      label_key, aad_form, status, secret_id, issuer, client_id, scopes, account_label, access_expires_at, last_error,
+      created_by, connected_at, created_at, updated_at, last_used_at)
+    SELECT NEW.id, NEW.organization_id, NEW.server_id, 'bot',
+      CASE WHEN s.auth_mode = 'per_member_secret' THEN 'secret' ELSE 'oauth' END, 'bot', NEW.agent_id, v_label, v_key, 5,
+      NEW.status, NEW.secret_id, NEW.issuer, NEW.client_id, NEW.scopes, NEW.connected_as, NEW.access_expires_at,
+      NEW.last_error, NEW.connected_by, NEW.connected_at, NEW.created_at, NEW.updated_at, NEW.last_used_at
+    FROM app.mcp_servers s
+    WHERE s.organization_id = NEW.organization_id AND s.id = NEW.server_id AND s.auth_mode <> 'org_secret';
+    RETURN NEW;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.mirror_connector_bot_connection() FROM PUBLIC;
+  DROP TRIGGER IF EXISTS mirror_connector_account ON app.connector_bot_connections;
+  CREATE TRIGGER mirror_connector_account AFTER INSERT OR UPDATE OR DELETE ON app.connector_bot_connections
+    FOR EACH ROW EXECUTE FUNCTION app.mirror_connector_bot_connection();
+
+  -- The accounts one call may use (D-03, D-04): the turn's bot's own account, the caller's own accounts, and every shared
+  -- account whose audience holds the caller (a unit target includes its subtree), ranked by specificity: bot 3000 > owner
+  -- 2000 > people 1000 > units 100 + the depth of the deepest matched unit > company 0. Only the caller's own lens: the
+  -- organization is the tenant transaction's, the user must be the transaction's user, and the server's own audience still
+  -- wins (`mcp_server_usable`). A pending bot choice is no account. Never returns a secret reference, an issuer or another
+  -- person's account. The conversation rule (who reads the result) is applied by the API on top.
+  CREATE OR REPLACE FUNCTION app.connector_account_candidates(p_server uuid, p_user uuid, p_agent uuid)
+  RETURNS TABLE (account_id uuid, label text, label_key text, custody text, audience_kind text, rank integer,
+    is_default boolean, status text, legacy_org boolean)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT a.id, a.label, a.label_key, a.custody, a.audience_kind,
+      CASE a.audience_kind
+        WHEN 'bot' THEN 3000
+        WHEN 'owner' THEN 2000
+        WHEN 'people' THEN 1000
+        WHEN 'units' THEN 100 + coalesce((
+          SELECT max(cardinality(u.path)) FROM app.connector_account_audiences t
+            JOIN app.org_units u ON u.organization_id = t.organization_id AND u.id = t.target_id
+           WHERE t.organization_id = a.organization_id AND t.account_id = a.id AND t.kind = 'unit'
+             AND app.mcp_target_matches(a.organization_id, p_user, 'unit', t.target_id)), 0)
+        ELSE 0 END,
+      a.is_default, a.status, a.aad_form = 3
+    FROM app.connector_accounts a
+    WHERE a.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+      AND a.server_id = p_server AND a.status <> 'pending'
+      AND p_user = nullif(current_setting('app.user_id', true), '')::uuid
+      AND app.mcp_server_usable(p_server, p_user)
+      AND ((a.audience_kind = 'bot' AND a.agent_id = p_agent)
+        OR (a.audience_kind = 'owner' AND a.owner_user_id = p_user)
+        OR a.audience_kind = 'company'
+        OR (a.audience_kind IN ('units', 'people') AND EXISTS (
+          SELECT 1 FROM app.connector_account_audiences t
+           WHERE t.organization_id = a.organization_id AND t.account_id = a.id
+             AND ((t.kind = 'unit' AND a.audience_kind = 'units') OR (t.kind = 'user' AND a.audience_kind = 'people'))
+             AND app.mcp_target_matches(a.organization_id, p_user, t.kind, t.target_id))))
+  $fn$;
+  REVOKE ALL ON FUNCTION app.connector_account_candidates(uuid, uuid, uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.connector_account_candidates(uuid, uuid, uuid) TO ocw_app;
+
+  -- The background failure identity check reads the one account table (07.40, D-05): every account is there with its
+  -- earlier id, and a shared account sealed since has no earlier row at all. The custody must match the recorded kind and
+  -- its owner or bot.
+  CREATE OR REPLACE FUNCTION app.check_background_account() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+  BEGIN
+    IF NEW.connection_kind IS NULL THEN RETURN NEW; END IF;
+    IF EXISTS (SELECT FROM app.connector_accounts a WHERE a.organization_id=NEW.organization_id
+       AND a.server_id=NEW.server_id AND a.id=NEW.connection_id
+       AND ((NEW.connection_kind='member' AND a.custody='member' AND a.owner_user_id=NEW.user_id)
+         OR (NEW.connection_kind='organization' AND a.custody='org')
+         OR (NEW.connection_kind='bot' AND a.custody='bot' AND a.agent_id=NEW.agent_id))) THEN RETURN NEW; END IF;
+    RAISE EXCEPTION 'connection not found' USING ERRCODE='foreign_key_violation';
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.check_background_account() FROM PUBLIC;
+END
+$accounts$;
