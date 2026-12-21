@@ -34,7 +34,9 @@ import {
   CONNECTOR_PROPOSAL_LIMITS,
   CONNECTOR_PROXY_MODES,
   ConnectionStatus,
+  ConnectorAccountCreate,
   ConnectorAccountCreateAnswer,
+  ConnectorAccountReconnect,
   ConnectorAuthFailure,
   ConnectorAuthMode,
   ConnectorDirectoryId,
@@ -47,6 +49,8 @@ import {
   ConnectorFindRefusal,
   ConnectorFindRequest,
   ConnectorFindState,
+  ConnectorLoopbackCommand,
+  ConnectorLoopbackResult,
   ConnectorOAuthClientInput,
   ConnectorOAuthClientView,
   ConnectorOAuthCompleteRequest,
@@ -63,6 +67,7 @@ import {
   ConnectorRegistryName,
   ConnectorRegistryState,
   ConnectSecretRequest,
+  ConnectStartRequest,
   ConnectStartResponse,
   CreateConnectorProposalRequest,
   CreateMcpServerRequest,
@@ -1513,21 +1518,45 @@ describe("installed connector sign-in completion (ADR-0115)", () => {
     ).toBe(false);
   });
 
-  it("asks for completion with exactly one flow id", () => {
-    expect(ConnectorOAuthCompleteRequest.safeParse({ flowId }).success).toBe(true);
-    expect(ConnectorOAuthCompleteRequest.safeParse({ flowId: "nope" }).success).toBe(false);
-    expect(ConnectorOAuthCompleteRequest.safeParse({ flowId, state: "x" }).success).toBe(false);
+  const flowToken = "A".repeat(43);
+  const release = "b".repeat(43);
+
+  it("asks for completion with the flow id and the loopback release only", () => {
+    expect(ConnectorOAuthCompleteRequest.safeParse({ flowId, release }).success).toBe(true);
+    expect(ConnectorOAuthCompleteRequest.safeParse({ flowId }).success).toBe(false);
+    expect(ConnectorOAuthCompleteRequest.safeParse({ flowId: "nope", release }).success).toBe(false);
+    expect(ConnectorOAuthCompleteRequest.safeParse({ flowId, release: "short" }).success).toBe(false);
+    expect(ConnectorOAuthCompleteRequest.safeParse({ flowId, release: `${"b".repeat(42)}=` }).success).toBe(
+      false,
+    );
+    expect(ConnectorOAuthCompleteRequest.safeParse({ flowId, release, state: "x" }).success).toBe(false);
   });
 
-  it("answers pending, connected or failed with a closed code", () => {
-    expect(ConnectorOAuthCompletion.parse({ status: "pending" })).toEqual({ status: "pending" });
+  it("takes a loopback only as an unprivileged port and a 43-character token", () => {
+    expect(ConnectStartRequest.safeParse({}).success).toBe(true);
+    expect(ConnectStartRequest.safeParse({ loopback: { port: 49152, flowToken } }).success).toBe(true);
+    for (const port of [0, 80, 1023, 65536, 1.5]) {
+      expect(ConnectStartRequest.safeParse({ loopback: { port, flowToken } }).success, String(port)).toBe(
+        false,
+      );
+    }
+    expect(ConnectStartRequest.safeParse({ loopback: { port: 49152, flowToken: "x" } }).success).toBe(false);
+    expect(ConnectStartRequest.safeParse({ loopback: { port: 49152, flowToken, host: "a" } }).success).toBe(
+      false,
+    );
+    expect(ConnectStartRequest.safeParse({ other: 1 }).success).toBe(false);
+    expect(
+      ConnectorAccountCreate.safeParse({ label: "Work", loopback: { port: 49152, flowToken } }).success,
+    ).toBe(true);
+    expect(ConnectorAccountReconnect.safeParse({ loopback: { port: 49152, flowToken } }).success).toBe(true);
+    expect(ConnectorAccountReconnect.safeParse({ secret: "k" }).success).toBe(true);
+  });
+
+  it("answers connected or failed with a closed code, never pending", () => {
+    expect(ConnectorOAuthCompletion.safeParse({ status: "pending" }).success).toBe(false);
     expect(ConnectorOAuthCompletion.parse({ status: "connected", serverId, accountId }).status).toBe(
       "connected",
     );
-    expect(
-      ConnectorOAuthCompletion.safeParse({ status: "connected", serverId, accountId, connectionId: flowId })
-        .success,
-    ).toBe(true);
     expect(ConnectorOAuthCompletion.safeParse({ status: "connected", serverId }).success).toBe(false);
     expect(ConnectorOAuthCompletion.parse({ status: "failed", code: "flow_expired" })).toEqual({
       status: "failed",
@@ -1536,6 +1565,16 @@ describe("installed connector sign-in completion (ADR-0115)", () => {
     expect(ConnectorOAuthCompletion.safeParse({ status: "failed", code: "provider said no" }).success).toBe(
       false,
     );
-    expect(ConnectorOAuthCompletion.safeParse({ status: "done" }).success).toBe(false);
+  });
+
+  it("names the desktop loopback commands and results the installed bridge carries", () => {
+    expect(ConnectorLoopbackCommand.safeParse({ op: "prepare" }).success).toBe(true);
+    expect(ConnectorLoopbackCommand.safeParse({ op: "await", flowToken }).success).toBe(true);
+    expect(ConnectorLoopbackCommand.safeParse({ op: "cancel", flowToken }).success).toBe(true);
+    expect(ConnectorLoopbackCommand.safeParse({ op: "await", flowToken: "x" }).success).toBe(false);
+    expect(ConnectorLoopbackCommand.safeParse({ op: "prepare", port: 1 }).success).toBe(false);
+    expect(ConnectorLoopbackResult.safeParse({ ok: true, release }).success).toBe(true);
+    expect(ConnectorLoopbackResult.safeParse({ ok: false, reason: "timeout" }).success).toBe(true);
+    expect(ConnectorLoopbackResult.safeParse({ ok: false, reason: "other" }).success).toBe(false);
   });
 });
