@@ -356,6 +356,18 @@ it("keeps every typed operation exactly as it was, with all of its flags", () =>
   expect(alert && "generic" in alert).toBe(false);
 });
 
+it("reads a transcript page of the web's two sizes: 50, and 1 for the newest message", () => {
+  const page = `${v1}/conversations/${uuid()}/messages`;
+  for (const limit of ["1", "50"]) {
+    const op = workspaceOperation("GET", `${page}?limit=${limit}`);
+    expect(op?.scope, limit).toBe("member");
+    expect(op && "generic" in op, limit).toBe(false);
+  }
+  expect(workspaceOperation("GET", `${page}?before=9&limit=1`)).not.toBeNull();
+  for (const limit of ["0", "2", "51", "200", "01"])
+    expect(workspaceOperation("GET", `${page}?limit=${limit}`)).toBeNull();
+});
+
 it("falls back to one generic member operation for untyped member routes", () => {
   for (const [method, path] of [
     ["POST", `${v1}/mcp-servers`],

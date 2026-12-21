@@ -440,7 +440,8 @@ const seq = z
   .regex(/^[1-9][0-9]{0,15}$/)
   .optional();
 const messages = z
-  .strictObject({ limit: z.literal("50"), around: Id.optional(), before: seq, after: seq })
+  // 50 is a transcript page; 1 is the newest-message probe of the agent chat menu.
+  .strictObject({ limit: z.enum(["1", "50"]), around: Id.optional(), before: seq, after: seq })
   .refine((q) => [q.around, q.before, q.after].filter(Boolean).length <= 1);
 const ids = z.string().refine((s) => {
   const parts = s.split(",");
