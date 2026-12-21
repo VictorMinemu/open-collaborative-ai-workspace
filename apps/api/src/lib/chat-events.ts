@@ -45,10 +45,10 @@ export interface ConversationReadInput {
 }
 
 /**
- * Phase 07.23 (D-04): a person-started agent chat got its first reply from its agent (the chat's title is still
- * `pending`). Ids only; the titler (ai-chat) reads what it needs in its own transactions.
+ * Phase 07.23 (D-04): the owner posted in one of their chats with their personal agent (the DM included) whose title is
+ * still `pending`. Ids only; the titler (ai-chat) reads what it needs in its own transactions.
  */
-export interface AgentChatRepliedInput {
+export interface AgentChatTitlePendingInput {
   organizationId: string;
   conversationId: string;
   agentId: string;
@@ -58,7 +58,7 @@ export interface AgentChatRepliedInput {
 export type MessagePostedHandler = (tx: Tx, input: MessagePostedInput) => Promise<void>;
 export type MessageEditedHandler = (tx: Tx, input: MessageEditedInput) => Promise<void>;
 export type ConversationReadHandler = (tx: Tx, input: ConversationReadInput) => Promise<void>;
-export type AgentChatRepliedHandler = (tx: Tx, input: AgentChatRepliedInput) => Promise<void>;
+export type AgentChatTitlePendingHandler = (tx: Tx, input: AgentChatTitlePendingInput) => Promise<void>;
 
 export interface ChatEvents {
   /** Called by chat inside the message transaction, for every created message (people and bots). */
@@ -68,21 +68,21 @@ export interface ChatEvents {
   /** Called by chat inside the read transaction (read routes and thread reads; never on mark-unread). */
   conversationRead(tx: Tx, input: ConversationReadInput): Promise<void>;
   /**
-   * Called by chat inside the bot post's transaction when a person-started agent chat gets its agent's first reply
-   * (its title is still `pending`, 07.23 D-04). Observers schedule work after the commit, never a model call in here.
+   * Called by chat inside the owner's post transaction when one of their agent chats (the DM included) still waits for
+   * its title (`pending`, 07.23 D-04). Observers schedule work after the commit, never a model call in here.
    */
-  agentChatReplied(tx: Tx, input: AgentChatRepliedInput): Promise<void>;
+  agentChatTitlePending(tx: Tx, input: AgentChatTitlePendingInput): Promise<void>;
   onMessagePosted(h: MessagePostedHandler): void;
   onMessageEdited(h: MessageEditedHandler): void;
   onConversationRead(h: ConversationReadHandler): void;
-  onAgentChatReplied(h: AgentChatRepliedHandler): void;
+  onAgentChatTitlePending(h: AgentChatTitlePendingHandler): void;
 }
 
 export function createChatEvents(): ChatEvents {
   const posted: MessagePostedHandler[] = [];
   const edited: MessageEditedHandler[] = [];
   const read: ConversationReadHandler[] = [];
-  const replied: AgentChatRepliedHandler[] = [];
+  const titlePending: AgentChatTitlePendingHandler[] = [];
   return {
     async messagePosted(tx, input) {
       for (const h of posted) await h(tx, input);
@@ -93,8 +93,8 @@ export function createChatEvents(): ChatEvents {
     async conversationRead(tx, input) {
       for (const h of read) await h(tx, input);
     },
-    async agentChatReplied(tx, input) {
-      for (const h of replied) await h(tx, input);
+    async agentChatTitlePending(tx, input) {
+      for (const h of titlePending) await h(tx, input);
     },
     onMessagePosted(h) {
       posted.push(h);
@@ -105,8 +105,8 @@ export function createChatEvents(): ChatEvents {
     onConversationRead(h) {
       read.push(h);
     },
-    onAgentChatReplied(h) {
-      replied.push(h);
+    onAgentChatTitlePending(h) {
+      titlePending.push(h);
     },
   };
 }

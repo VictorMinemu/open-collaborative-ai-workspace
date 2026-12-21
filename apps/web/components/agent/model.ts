@@ -162,11 +162,17 @@ export function newestChat<T extends { id: string; lastActivityAt: string }>(
 }
 
 /**
- * The title a chat shows (UI-SPEC § 5.5): "New chat" while a person-started chat waits for its first exchange to be
- * titled, then its title.
+ * Whether a chat still shows a placeholder instead of its stored title (UI-SPEC § 5.5): a person-started chat waiting
+ * for its automatic title. The agent's DM (its first chat) keeps reading "First chat" while it waits for the person's
+ * first post there.
  */
-export function chatTitle(chat: { title: string; titleSource: string }): string {
-  return chat.titleSource === "pending" ? "New chat" : chat.title;
+export function awaitsTitle(chat: { titleSource: string; isFirstChat?: boolean }): boolean {
+  return chat.titleSource === "pending" && chat.isFirstChat !== true;
+}
+
+/** The title a chat shows (UI-SPEC § 5.5): "New chat" while it awaits its automatic title, then its title. */
+export function chatTitle(chat: { title: string; titleSource: string; isFirstChat?: boolean }): string {
+  return awaitsTitle(chat) ? "New chat" : chat.title;
 }
 
 /**

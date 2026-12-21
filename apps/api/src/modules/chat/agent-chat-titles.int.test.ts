@@ -9,14 +9,16 @@ import { parseAgentChatTitle, titleAgentChat } from "../ai-chat";
 import { createModelGateway } from "../model-gateway";
 
 /**
- * 07.23-17 (D-04, AGS-03; ADR-0018): automatic titles and emoji of person-started agent chats. After the first exchange
- * (the agent's first reply lands while `title_source = 'pending'`), one small-model call on the OWNER's model through
- * ai-chat's one-shot door answers `<emoji-key> <title>`; one conditional update (`… where title_source = 'pending'`)
- * stores it, one `agent_chat_title` usage record bills the owner, and `agent_chat.updated` reaches `user:<owner>`. No
- * usable model or a failed call leaves the heuristic title and the origin emoji (`auto`, never stuck in `pending`).
- * Real PostgreSQL + Redis, the in-process fake model as the organization's Anthropic key (never a real provider).
+ * 07.23-17 (D-04, AGS-03; ADR-0018): automatic titles and emoji of the chats a person has with their personal agent —
+ * the chats they start and the agent's DM (its first chat). Right after the person's first message (while
+ * `title_source = 'pending'`; the agent's answer is never waited for), one small-model call on the OWNER's model through
+ * ai-chat's one-shot door answers `<emoji-key> <title>` from that message alone; one conditional update
+ * (`… where title_source = 'pending'`) stores it, one `agent_chat_title` usage record bills the owner, and
+ * `agent_chat.updated` reaches `user:<owner>`. No usable model or a failed call leaves the heuristic title and the
+ * origin emoji (`auto`, never stuck in `pending`). Real PostgreSQL + Redis, the in-process fake model as the
+ * organization's Anthropic key (never a real provider).
  *
- * Cast: Víctor (admin), Sam (owner of the personal agent B).
+ * Cast: Víctor (admin), Sam (owner of the personal agent B), Pat (another member).
  */
 
 const CELL_TOKEN = "ocw-test-cell-token-agent-chat-titles-0123456789";
@@ -30,6 +32,7 @@ let su: pg.Client;
 let plugin: FakeCellPlugin;
 let admin: TestClient;
 let sam: TestClient;
+let pat: TestClient;
 let orgId: string;
 let samId: string;
 let botB: string;
@@ -105,6 +108,45 @@ const chatRow = async (id: string) =>
     )
   ).rows[0] as { title: string; title_source: string; emoji: string; origin_kind: string };
 
+/**
+ * A pending person-started chat of Sam with B, planted directly (conversation, row, members, Sam's first message), so no
+ * titling run was scheduled: the test drives `titleAgentChat` itself.
+ */
+async function plantPendingChat(body: string): Promise<string> {
+  const id = randomUUID();
+  await su.query(
+    `insert into app.conversations (id, organization_id, kind, visibility, layout, created_by)
+     values ($1, $2, 'agent_chat', 'private', 'text', $3)`,
+    [id, orgId, samId],
+  );
+  await su.query(
+    `insert into app.agent_chats (conversation_id, organization_id, agent_id, owner_user_id, title, title_source, emoji, origin_kind)
+     values ($1, $2, $3, $4, 'Planted', 'pending', 'chat', 'human')`,
+    [id, orgId, botB, samId],
+  );
+  await su.query(
+    `insert into app.conversation_members (conversation_id, organization_id, member_kind, member_id, role)
+     values ($1, $2, 'user', $3, 'owner'), ($1, $2, 'agent', $4, 'member')`,
+    [id, orgId, samId, botB],
+  );
+  await su.query(
+    `insert into app.messages (organization_id, conversation_id, seq, author_kind, author_id, body)
+     values ($1, $2, $3, 'user', $4, $5)`,
+    [orgId, id, await nextSeq(id), samId, body],
+  );
+  return id;
+}
+
+/** The next message seq of a conversation's stream (created on first use), as chat's writers take it. */
+async function nextSeq(conversationId: string): Promise<number> {
+  const bumped = await su.query(
+    `insert into app.streams (id, organization_id, last_seq) values ($1, $2, 1)
+     on conflict (id) do update set last_seq = app.streams.last_seq + 1 returning last_seq`,
+    [`conv:${conversationId}`, orgId],
+  );
+  return Number(bumped.rows[0].last_seq);
+}
+
 const titleUsage = async (id: string) =>
   (
     await su.query("select * from app.ai_usage_records where subject_id = $1 and kind = 'agent_chat_title'", [
@@ -165,6 +207,7 @@ beforeAll(async () => {
     }),
   );
   [sam, samId] = await joinAs("sam@example.test", "Sam Lee");
+  [pat] = await joinAs("pat@example.test", "Pat Kim");
   const created = await ok(sam.request("POST", "/api/v1/agents/personal", {}));
   botB = created.agent.id;
   dmB = created.dmId;
@@ -205,17 +248,12 @@ describe("parseAgentChatTitle (the model's one line)", () => {
   });
 });
 
-describe("Task 1: after the first exchange a person's chat names itself on the owner's model (D-04)", () => {
-  it("TRACER: title and emoji from the small model, metered once to the owner, announced on user:<owner>", async () => {
+describe("Task 1: a person's first message names the chat on the owner's model (D-04)", () => {
+  it("TRACER: title and emoji from the small model without waiting for the agent, metered once to the owner, announced on user:<owner>", async () => {
     const chatId = await newChat("Plan the Q1 launch with the team");
-    expect(await chatRow(chatId)).toMatchObject({
-      title_source: "pending",
-      emoji: "chat",
-      origin_kind: "human",
-    });
-    const before = await chatUpdates(chatId);
+    expect((await chatRow(chatId)).origin_kind).toBe("human");
 
-    await botReplies(await lastOwnMessage(chatId), "Happy to help: here is a first plan for the launch.");
+    // The agent never answers here: the person's message alone names the chat.
     const row = await waitFor(
       () => chatRow(chatId),
       (r) => r.title_source === "auto",
@@ -236,13 +274,13 @@ describe("Task 1: after the first exchange a person's chat names itself on the o
     });
     const [req] = titleRequests("Plan the Q1 launch with the team");
     expect(req?.body?.model).toBe(SMALL);
-    // The reply's touch and the title: exactly two list updates after the chat was created.
+    // The first message's touch and the title: exactly two list updates.
     await waitFor(
       () => chatUpdates(chatId),
-      (n) => n >= before + 2,
+      (n) => n >= 2,
     );
     await sleep(300);
-    expect(await chatUpdates(chatId)).toBe(before + 2);
+    expect(await chatUpdates(chatId)).toBe(2);
     const list = await ok(sam.request("GET", `/api/v1/agents/${botB}/chats`));
     expect([...list.pinned, ...list.chats].find((c: Json) => c.id === chatId)).toMatchObject({
       title: "Plan the Q1",
@@ -250,7 +288,8 @@ describe("Task 1: after the first exchange a person's chat names itself on the o
       titleSource: "auto",
     });
 
-    // A second exchange titles nothing again: still one call and one usage record.
+    // The agent's reply and a second exchange title nothing again: still one call and one usage record.
+    await botReplies(await lastOwnMessage(chatId), "Happy to help: here is a first plan for the launch.");
     const second = await post(chatId, "And the budget for it?");
     await botReplies(second, "About 20k.");
     await sleep(1_000);
@@ -261,7 +300,6 @@ describe("Task 1: after the first exchange a person's chat names itself on the o
 
   it("`[[title-emoji:money]]` picks the money key; an unknown key gets the origin default emoji", async () => {
     const money = await newChat("Budget review [[title-emoji:money]] for marketing");
-    await botReplies(await lastOwnMessage(money), "Sure.");
     expect(
       await waitFor(
         () => chatRow(money),
@@ -270,7 +308,6 @@ describe("Task 1: after the first exchange a person's chat names itself on the o
     ).toMatchObject({ emoji: "money", title: "Budget review for" });
 
     const pig = await newChat("Hi [[title:pig Quarterly numbers review]] there");
-    await botReplies(await lastOwnMessage(pig), "Sure.");
     expect(
       await waitFor(
         () => chatRow(pig),
@@ -283,7 +320,6 @@ describe("Task 1: after the first exchange a person's chat names itself on the o
   it("the owner's rename while the title call runs wins; the answered call is still metered once", async () => {
     // `[[slow]]` makes the fake model answer the title after about 4 s.
     const chatId = await newChat("Draft the hiring plan for Q3 [[slow]]");
-    await botReplies(await lastOwnMessage(chatId), "On it.");
     await ok(sam.request("PATCH", `/api/v1/agent-chats/${chatId}`, { title: "My own title" }));
     await waitFor(
       () => titleUsage(chatId),
@@ -297,12 +333,39 @@ describe("Task 1: after the first exchange a person's chat names itself on the o
     });
   }, 60_000);
 
-  it("the agent's DM (its first chat) is never titled", async () => {
+  it("the agent's DM (its first chat) is named by the person's first post there, once", async () => {
+    expect(await chatRow(dmB)).toMatchObject({
+      title: "First chat",
+      title_source: "pending",
+      origin_kind: "dm",
+    });
+    const list = await ok(sam.request("GET", `/api/v1/agents/${botB}/chats`));
+    expect([...list.pinned, ...list.chats].find((c: Json) => c.id === dmB)).toMatchObject({
+      title: "First chat",
+      isFirstChat: true,
+    });
+    // The agent writing first (its interview, a notice) names nothing: only what the person writes does.
+    await su.query("delete from app.agent_usage_daily");
+    await su.query(
+      `insert into app.messages (organization_id, conversation_id, seq, author_kind, author_id, body)
+       values ($1, $2, $3, 'agent', $4, 'Hi Sam, I am your new agent.')`,
+      [orgId, dmB, await nextSeq(dmB), botB],
+    );
     const msg = await post(dmB, "Plan the offsite agenda");
+    const row = await waitFor(
+      () => chatRow(dmB),
+      (r) => r.title_source === "auto",
+    );
+    expect(row).toMatchObject({ title: "Plan the offsite", emoji: "rocket" });
+    expect(titleRequests("Plan the offsite agenda")).toHaveLength(1);
+    expect(JSON.stringify(titleRequests("Plan the offsite agenda")[0]?.body)).not.toContain("new agent");
+    expect(await titleUsage(dmB)).toHaveLength(1);
+
     await botReplies(msg, "Sure.");
+    await post(dmB, "Book the venue too");
     await sleep(1_000);
-    expect(titleRequests("Plan the offsite agenda")).toHaveLength(0);
-    expect(await chatRow(dmB)).toMatchObject({ title: "First chat", title_source: "auto" });
+    expect(titleRequests("Book the venue too")).toHaveLength(0);
+    expect(await chatRow(dmB)).toMatchObject({ title: "Plan the offsite", title_source: "auto" });
   }, 30_000);
 
   it("no usable model: the heuristic title and the origin emoji, `auto`, no usage, a log line with a code and ids only", async () => {
@@ -311,13 +374,11 @@ describe("Task 1: after the first exchange a person's chat names itself on the o
     );
     try {
       const chatId = await newChat("Summarize the supplier contract terms please");
-      const heuristic = (await chatRow(chatId)).title;
-      await botReplies(await lastOwnMessage(chatId), "Here is the summary.");
       const row = await waitFor(
         () => chatRow(chatId),
         (r) => r.title_source === "auto",
       );
-      expect(row).toMatchObject({ title: heuristic, emoji: "chat" });
+      expect(row).toMatchObject({ title: "Summarize the supplier contract", emoji: "chat" });
       expect(await titleUsage(chatId)).toHaveLength(0);
       expect(titleRequests("Summarize the supplier contract")).toHaveLength(0);
       const lines = stack.logs.filter((l) => l.includes(chatId) && l.includes("agent chat title"));
@@ -333,10 +394,9 @@ describe("Task 1: after the first exchange a person's chat names itself on the o
 });
 
 describe("Task 2: titling is private to the chat, bounded, metered once (T-07.23-17-01, -04)", () => {
-  it("the prompt holds only this chat's first person message and first reply, each cut to the title limit", async () => {
+  it("the prompt holds only this chat's first person message, cut to the title limit, never the agent's reply", async () => {
     // Another chat whose text must never reach this chat's title call.
     const other = await newChat("Zebra secret roadmap for the other chat");
-    await botReplies(await lastOwnMessage(other), "Zebra reply text.");
     await waitFor(
       () => chatRow(other),
       (r) => r.title_source === "auto",
@@ -345,36 +405,33 @@ describe("Task 2: titling is private to the chat, bounded, metered once (T-07.23
     const tail = "TAILMARKER";
     const first = `Prepare the vendor onboarding checklist ${"x".repeat(4_100)} ${tail}`;
     const chatId = await newChat(first);
-    await botReplies(await lastOwnMessage(chatId), "First reply from the agent: OKAPI.");
     await waitFor(
       () => chatRow(chatId),
       (r) => r.title_source === "auto",
     );
+    await botReplies(await lastOwnMessage(chatId), "First reply from the agent: OKAPI.");
+    await sleep(500);
     const reqs = titleRequests("Prepare the vendor onboarding checklist");
     expect(reqs).toHaveLength(1);
     const body = JSON.stringify(reqs[0]?.body);
-    expect(body).toContain("OKAPI");
+    expect(body).not.toContain("OKAPI");
     expect(body).not.toContain(tail);
     expect(body).not.toContain("Zebra");
     expect(body).not.toContain("Plan the Q1 launch");
     expect(await chatRow(chatId)).toMatchObject({ title: "Prepare the vendor", emoji: "rocket" });
   }, 60_000);
 
-  it("two titling runs racing on one pending chat: one usage record and one final title", async () => {
-    const chatId = await newChat("Organize the team retro notes");
-    // The agent's reply planted directly, so no titling run was scheduled: the test starts both.
-    const bumped = await su.query(
-      "update app.streams set last_seq = last_seq + 1 where id = $1 returning last_seq",
-      [`conv:${chatId}`],
-    );
-    await su.query(
-      `insert into app.messages (organization_id, conversation_id, seq, author_kind, author_id, body)
-       values ($1, $2, $3, 'agent', $4, 'Here are the retro notes.')`,
-      [orgId, chatId, Number(bumped.rows[0].last_seq), botB],
-    );
+  it("two titling runs racing on one pending chat: one usage record and one final title; another organization's run sees nothing", async () => {
+    const chatId = await plantPendingChat("Organize the team retro notes");
     expect((await chatRow(chatId)).title_source).toBe("pending");
     const core = stack.built.core;
     const gateway = createModelGateway(core);
+    // Tenant isolation: the same chat id under another organization is invisible (RLS), so nothing runs or changes.
+    expect(
+      await titleAgentChat(core, gateway, { organizationId: randomUUID(), conversationId: chatId }),
+    ).toBe("skipped");
+    expect(titleRequests("Organize the team retro notes")).toHaveLength(0);
+    expect((await chatRow(chatId)).title_source).toBe("pending");
     const ids = { organizationId: orgId, conversationId: chatId };
     const outcomes = await Promise.all([
       titleAgentChat(core, gateway, ids),
@@ -392,6 +449,21 @@ describe("Task 2: titling is private to the chat, bounded, metered once (T-07.23
     expect(await titleAgentChat(core, gateway, ids)).toBe("skipped");
     expect(await titleUsage(chatId)).toHaveLength(1);
   }, 60_000);
+
+  it("another member can neither post in nor rename the owner's chat, so they never trigger or change its title", async () => {
+    const chatId = await plantPendingChat("Private salary notes for review");
+    const posted = await pat.request("POST", `/api/v1/conversations/${chatId}/messages`, {
+      body: "Pat's words",
+    });
+    expect(posted.status).toBe(404);
+    const renamed = await pat.request("PATCH", `/api/v1/agent-chats/${chatId}`, { title: "Pat was here" });
+    expect(renamed.status).toBe(404);
+    expect((await pat.request("GET", `/api/v1/agent-chats/${chatId}`)).status).toBe(404);
+    await sleep(500);
+    expect(titleRequests("Pat's words")).toHaveLength(0);
+    expect(titleRequests("Private salary notes")).toHaveLength(0);
+    expect(await chatRow(chatId)).toMatchObject({ title_source: "pending", emoji: "chat" });
+  }, 30_000);
 
   it("the owner's usage report lists agent chat titles under the small model's titles row", async () => {
     const report = await ok(sam.request("GET", "/api/v1/me/ai-usage/report?days=1"));

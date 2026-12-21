@@ -21,16 +21,17 @@ import { runOneShot } from "./one-shot";
 import { summaryModelFor } from "./titles";
 
 /**
- * Automatic titles and emoji of person-started agent chats (Phase 07.23, D-04, AGS-03; research Q5). A chat a person
- * starts with their personal agent has the first message's heuristic title and `title_source = 'pending'`. When its
- * agent's first reply lands (chat calls `chatEvents.agentChatReplied` in the reply's transaction), one job runs after
- * the commit, outside any transaction:
+ * Automatic titles and emoji of a person's chats with their personal agent (Phase 07.23, D-04, AGS-03; research Q5). A
+ * chat a person starts has the first message's heuristic title and `title_source = 'pending'`; the agent's DM (its first
+ * chat) is "First chat" and `pending` too. When the owner posts in a chat that is still pending (chat calls
+ * `chatEvents.agentChatTitlePending` in the post's transaction), one job runs after the commit, outside any transaction
+ * and without waiting for the agent's answer:
  *
  * - the model is the OWNER's (`summaryModelFor`: their default model moved to its small model, on their own
  *   credential; never another person's, never a pooled key, never a string id — only model-gateway builds models);
- * - the prompt is built by `buildModelMessages({purpose: "agent_chat_title"})` from this chat's first person message and
- *   first reply only (each cut to the title limit) and sent through ai-chat's one-shot door (`runOneShot`): no
- *   tools, no retries, under `OCW_AI_TITLE_TIMEOUT_MS`;
+ * - the prompt is built by `buildModelMessages({purpose: "agent_chat_title"})` from this chat's first person message
+ *   only (cut to the title limit; never the agent's words, which may carry outside content) and sent through ai-chat's
+ *   one-shot door (`runOneShot`): no tools, no retries, under `OCW_AI_TITLE_TIMEOUT_MS`;
  * - the answer `<emoji-key> <title>` is parsed against the closed emoji list and normalized/validated as an ADR-0014
  *   title (`normalizeSessionTitle`, `SessionTitle`); an unknown key gets the origin's default emoji;
  * - every call that answered is billed to the owner as one `agent_chat_title` usage record (subject = the chat's
@@ -113,11 +114,11 @@ const turn = (id: string, role: PersistedTurn["role"], body: string): PersistedT
   deleted: false,
 });
 
-/** Phase 1 (the owner's tenant transaction): still pending, the first exchange, the owner's model. */
+/** Phase 1 (the owner's tenant transaction): still pending, the owner's first message, the owner's model. */
 async function prepare(
   tx: Tx,
   gateway: ModelGateway,
-  chat: { conversationId: string; agentId: string; ownerUserId: string },
+  chat: { conversationId: string; ownerUserId: string },
 ): Promise<Prepared> {
   const [row] = await tx
     .select({ titleSource: agentChats.titleSource, originKind: agentChats.originKind })
@@ -125,25 +126,23 @@ async function prepare(
     .where(eq(agentChats.conversationId, chat.conversationId))
     .limit(1);
   if (row?.titleSource !== "pending") return { kind: "skip" };
-  const firstOf = (authorKind: "user" | "agent", authorId: string) =>
-    tx
-      .select({ id: messages.id, body: messages.body })
-      .from(messages)
-      .where(
-        and(
-          eq(messages.conversationId, chat.conversationId),
-          isNull(messages.threadId),
-          isNull(messages.deletedAt),
-          eq(messages.authorKind, authorKind),
-          eq(messages.authorId, authorId),
-        ),
-      )
-      .orderBy(asc(messages.seq))
-      .limit(1);
-  // Only this chat's first exchange: the owner's first message and their agent's first reply (T-07.23-17-01).
-  const [first] = await firstOf("user", chat.ownerUserId);
-  const [reply] = await firstOf("agent", chat.agentId);
-  if (!first) return { kind: "fallback", code: "no_exchange" };
+  // Only this chat's first top-level message by its owner (T-07.23-17-01): what the person wrote, nothing else.
+  const [first] = await tx
+    .select({ id: messages.id, body: messages.body })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.conversationId, chat.conversationId),
+        isNull(messages.threadId),
+        isNull(messages.deletedAt),
+        eq(messages.authorKind, "user"),
+        eq(messages.authorId, chat.ownerUserId),
+      ),
+    )
+    .orderBy(asc(messages.seq))
+    .limit(1);
+  // Nothing the person wrote yet (the agent spoke first): stay pending for their first post.
+  if (!first) return { kind: "skip" };
   const model = await summaryModelFor(tx, gateway, chat.ownerUserId);
   if (!model) return { kind: "fallback", code: "no_model" };
   let resolved: ResolvedModel;
@@ -157,7 +156,7 @@ async function prepare(
     resolved,
     build: {
       purpose: "agent_chat_title",
-      rows: [turn(first.id, "user", first.body), ...(reply ? [turn(reply.id, "assistant", reply.body)] : [])],
+      rows: [turn(first.id, "user", first.body)],
       viewer: { displayName: "", orgName: "", now: new Date() },
       chat: { instructions: "", usePersonalInstructions: false, humanMembers: 1 },
       personalInstructions: "",
@@ -232,7 +231,7 @@ export async function titleAgentChat(
     const ctx = { organizationId, userId: owner };
 
     const prepared = await core.db.withTenant(ctx, (tx) =>
-      prepare(tx, gateway, { conversationId, agentId: head.agentId, ownerUserId: owner }),
+      prepare(tx, gateway, { conversationId, ownerUserId: owner }),
     );
     if (prepared.kind === "skip") return "skipped";
     if (prepared.kind === "fallback") return await fallback(prepared.code);
@@ -276,7 +275,7 @@ export async function titleAgentChat(
 }
 
 export interface AgentChatTitler {
-  /** Starts the title job of a chat whose first reply just committed; one run per chat at a time; never throws. */
+  /** Starts the title job of a pending chat its owner just posted in; one run per chat at a time; never throws. */
   schedule(organizationId: string, conversationId: string): void;
   /** Resolves when every scheduled job finished (tests, shutdown). */
   idle(): Promise<void>;
@@ -285,8 +284,8 @@ export interface AgentChatTitler {
 }
 
 /**
- * The titler of agent chats, registered on `chatEvents.onAgentChatReplied`: the hook only schedules, after the reply's
- * transaction commits (a rolled-back reply titles nothing); the job runs in its own transactions.
+ * The titler of agent chats, registered on `chatEvents.onAgentChatTitlePending`: the hook only schedules, after the
+ * owner's post commits (a rolled-back post titles nothing); the job runs in its own transactions.
  */
 export function registerAgentChatTitles(
   core: Core,
@@ -315,7 +314,7 @@ export function registerAgentChatTitles(
       await this.idle();
     },
   };
-  core.chatEvents.onAgentChatReplied(async (tx, e) => {
+  core.chatEvents.onAgentChatTitlePending(async (tx, e) => {
     tenantOf(tx).afterCommit(() => titler.schedule(e.organizationId, e.conversationId));
   });
   return titler;

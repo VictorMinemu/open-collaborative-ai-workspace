@@ -37,7 +37,7 @@ import {
 } from "./agent-chat-menu";
 import { AgentEmojiPicker } from "./agent-emoji-picker";
 import { AgentEmojiTile, AgentEmojiTileButton } from "./agent-emoji-tile";
-import { agentChatPath, chatTitle } from "./model";
+import { agentChatPath, awaitsTitle, chatTitle } from "./model";
 import { TurnActivityLine } from "./turn-activity-line";
 
 /**
@@ -163,7 +163,7 @@ function OpenChatHeader({
     else dock.pin({ kind: "agent_chat", conversationId: chat.id, agentId: chat.agentId });
   };
 
-  const pending = chat.titleSource === "pending";
+  const pending = awaitsTitle(chat);
   const { items, actions } = useAgentChatMenuItems(chat, {
     onTransfer: chat.canTransfer ? (mode) => requestAnimationFrame(() => setTransfer(mode)) : undefined,
     // Below 768 the header has no room for the button: Pin to the right is a menu row.

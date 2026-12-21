@@ -215,6 +215,11 @@ describe("chatTitle (UI-SPEC § 5.5)", () => {
     expect(chatTitle({ title: "Q1 launch plan", titleSource: "auto" })).toBe("Q1 launch plan");
     expect(chatTitle({ title: "Mine", titleSource: "user" })).toBe("Mine");
   });
+
+  it("the agent's DM (its first chat) keeps reading its title while it waits for the person's first post", () => {
+    expect(chatTitle({ title: "First chat", titleSource: "pending", isFirstChat: true })).toBe("First chat");
+    expect(chatTitle({ title: "Plan the Q1", titleSource: "pending", isFirstChat: false })).toBe("New chat");
+  });
 });
 
 describe("newestFirst", () => {

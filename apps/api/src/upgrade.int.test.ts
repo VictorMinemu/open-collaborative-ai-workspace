@@ -173,6 +173,7 @@ const ARTIFACT_POLICY = "20261216120000_artifact_policy";
 const SESSION_ARTIFACTS = "20261216121000_session_artifacts";
 const WORK_LAUNCH = "20261216122000_work_launch";
 const LEGACY_DEVICE_APPROVALS = "20261220165127_legacy_device_approvals";
+const AGENT_DM_TITLES = "20261221172832_agent_dm_titles";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -280,6 +281,7 @@ const HEAD_ONLY = [
   SESSION_ARTIFACTS,
   WORK_LAUNCH,
   LEGACY_DEVICE_APPROVALS,
+  AGENT_DM_TITLES,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2496,6 +2498,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         SESSION_ARTIFACTS,
         WORK_LAUNCH,
         LEGACY_DEVICE_APPROVALS,
+        AGENT_DM_TITLES,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();
@@ -3715,7 +3718,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
             agent_id: N1_PERSONAL_BOT,
             owner_user_id: MAX_MEMBER,
             title: "First chat",
-            title_source: "auto",
+            // 20261221172832_agent_dm_titles (ADR-0113): an untouched first chat waits for its owner's next post.
+            title_source: "pending",
             emoji: "chat",
             origin_kind: "dm",
             origin_ref: null,
