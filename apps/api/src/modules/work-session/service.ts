@@ -2301,10 +2301,16 @@ export class WorkSessionService implements DeviceSessionHandler {
   }
 
   /** A live signed writer can be outside the requester's audience. The row check under the
-   * project lock covers starts still queued for delivery. Neither check grants a physical lease. */
+   * project lock covers starts still queued for delivery. Neither check grants a physical lease.
+   * ADR-0111: a folder the device reports without Git is shared, so it never has a writer. */
   async checkoutWriter(tx: Tx, projectId: string, deviceId: string) {
     const connection = this.deps.hub.checkoutConnection(deviceId);
     if (!connection) return null;
+    const [project] = await tx
+      .select({ git: projects.git })
+      .from(projects)
+      .where(and(eq(projects.id, projectId), eq(projects.deviceId, deviceId)));
+    if (project?.git === false) return null;
     const observed = connection.occupied(projectId);
     if (observed) return observed;
     const [writer] = await tx

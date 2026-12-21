@@ -2,7 +2,7 @@
 // Claude Agent SDK installed beside it. Builds once into a temp dir, then runs the file from a scratch directory with a
 // scratch HOME / OCW_HOME, PATH=/usr/bin:/bin, the fake runtimes and runtime updates off (nothing real is touched).
 
-import { type ChildProcess, execFile, spawnSync } from "node:child_process";
+import { type ChildProcess, execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -653,10 +653,12 @@ async function installedPeer() {
   return { identity, sessions, results, close };
 }
 
-/** Two copies of the same installed build use distinct protected homes and one real checkout. */
+/** Two copies of the same installed build use distinct protected homes and one real checkout.
+ * Only a repository is exclusive (ADR-0111), so the contested project is one. */
 async function raceInstalledProfiles(file: string, root: string) {
   const project = join(root, "project");
   mkdirSync(project);
+  execFileSync("git", ["init", "-q"], { cwd: project });
   const profiles: Awaited<ReturnType<typeof installedPeer>>[] = [];
   const workers: ChildProcess[] = [];
   const stop = async (child: ChildProcess) => {

@@ -244,8 +244,8 @@ async function refusal(committed = true, file = false) {
   });
   return { id: cmd.sessionId, attemptId: decision!.attemptId, queued };
 }
-async function writer(committed = true) {
-  const projectId = await project(committed);
+async function writer(committed = true, git = committed) {
+  const projectId = await project(git);
   const id = await create(projectId, { visibility: { kind: "owner" } });
   const cmd = await peer.command("session.start", id);
   peer.event(
@@ -255,7 +255,11 @@ async function writer(committed = true) {
       runtime: "claude-code",
       runtimeSessionId: "fixture",
       startCommandId: cmd.id,
-      checkout: committed ? { kind: "commit", baseSha: "b".repeat(40) } : { kind: "non_git" },
+      checkout: committed
+        ? { kind: "commit", baseSha: "b".repeat(40) }
+        : git
+          ? { kind: "unborn" }
+          : { kind: "non_git" },
     },
     1,
   );
@@ -409,7 +413,7 @@ describe("one checkout decision per original requester", () => {
   });
 
   it("refuses copies without a committed base, waits for the original writer and retries in place", async () => {
-    const active = await writer(false);
+    const active = await writer(false, true);
     const pending = await known(active.projectId);
     expect(pending.choices).toEqual(["retry", "cancel"]);
     expect((await decide(pending.id, pending.attemptId, "copy")).status).toBe(409);
@@ -660,5 +664,73 @@ describe("one checkout decision per original requester", () => {
     expect((await decide(id, attemptId, "retry")).status).toBe(409);
     expect(await state(id)).toEqual(before);
     expect((await decide(id, fresh!.attemptId, "cancel")).status).toBe(200);
+  });
+});
+
+// ADR-0111: a folder without Git is shared, as in 0.6.8. Only a repository keeps one writer.
+describe("shared folders without Git", () => {
+  async function park(id: string) {
+    await stack.built.core.db.withTenant({ organizationId, userId: null }, (tx) =>
+      tx.execute(sql`update app.work_sessions set status='host_offline' where id=${id}`),
+    );
+    expect(await state(id)).toMatchObject({ status: "host_offline", conflict: null });
+  }
+  async function member(email: string, projectId: string) {
+    const added = await invite(stack, owner, email, "Shared member", "developer");
+    await shareDevice(owner, deviceId, added.userId);
+    await grantWorkHost(stack, owner, { deviceId, projectId, runtime: "claude-code", maxMode: "default" });
+    return added.client;
+  }
+  async function open(projectId: string, client = owner) {
+    const result = await client.request("POST", sessions, {
+      projectId,
+      runtime: "claude-code",
+      title: "Shared session",
+      prompt: "Work here too",
+    });
+    expect(result.status).toBe(200);
+    const session = result.body as { id: string; checkoutConflict?: Offer };
+    expect(session.checkoutConflict).toBeUndefined();
+    const cmd = await peer.command("session.start", session.id);
+    expect(cmd.payload).toMatchObject({ checkout: 1 });
+    expect(cmd.payload.worktree).not.toBe(true);
+    expect(await state(session.id)).toMatchObject({ conflict: null, refused: 0, starts: 1 });
+    return { id: session.id, cmd };
+  }
+
+  it("starts any number of sessions by several members, including parked ones, without a conflict", async () => {
+    const active = await writer(false);
+    const other = await member("shared-folder@example.test", active.projectId);
+    const parked = await open(active.projectId, other);
+    await park(parked.id);
+    const mine = await open(active.projectId);
+    const again = await open(active.projectId);
+    const theirs = await open(active.projectId, other);
+    for (const { cmd } of [mine, again, theirs]) peer.ack(cmd.id);
+    await barrier();
+    expect(await state(active.id)).toMatchObject({ status: "idle", conflict: null, starts: 1 });
+    expect(await state(parked.id)).toMatchObject({ status: "host_offline", conflict: null });
+  });
+
+  it("retries a device refusal in place while other sessions keep the folder", async () => {
+    const active = await writer(false);
+    const { id, cmd } = await open(active.projectId);
+    busy(cmd.id, false);
+    await barrier();
+    const pending = await offer(id);
+    expect(pending?.choices).toEqual(["retry", "cancel"]);
+    expect((await decide(id, pending!.attemptId, "retry")).status).toBe(200);
+    const retry = await peer.command("session.start", id);
+    expect(retry.payload).toMatchObject({ checkout: 1 });
+    expect(retry.payload.worktree).not.toBe(true);
+    expect(await state(active.id)).toMatchObject({ status: "idle", starts: 1 });
+  });
+
+  it("keeps one writer in a repository, even a parked one", async () => {
+    const active = await writer();
+    await park(active.id);
+    const pending = await known(active.projectId);
+    expect(pending.choices).toEqual(["copy", "retry", "cancel"]);
+    expect((await decide(pending.id, pending.attemptId, "retry")).status).toBe(409);
   });
 });
