@@ -15,6 +15,7 @@ import {
   AVAILABLE_SKILLS_LABEL,
   buildPersonaPrompt,
   buildTarget,
+  CONNECTOR_SETUP_GUIDANCE,
   FILE_REFERENCE_LABEL,
   fileReferenceBlock,
   formatGroupMembers,
@@ -465,6 +466,31 @@ describe("per-turn tools and context (D-07, D-08)", () => {
       capabilities: { tools: ["web_fetch"] },
     });
     expect(noCall.connectorTools).toEqual([]);
+  });
+
+  it("OCW-007: the turn alone offers the connector and key tools; a cell snapshot that does not list them yet drops none", () => {
+    // A key granted to the bot, or an account connected, changes no cell config: the snapshot can lag the turn.
+    const keyTurn = {
+      ...turn,
+      tools: ["ocw_connector_list", "ocw_connector_call", "ocw_http_request", "m1a2b3c4d__whoami"],
+    };
+    const bot = { ...BOT, capabilities: { tools: ["ocw_agent_card"] } };
+    const m = mapMention(mention({ turn: keyTurn } as never), bot);
+    expect(m.allowedTools).toEqual(["ocw_connector_list", "ocw_connector_call", "ocw_http_request"]);
+    expect(m.connectorTools).toEqual(["m1a2b3c4d__whoami"]);
+    // Nothing widens: a turn that does not list them never offers them.
+    expect(mapMention(mention({ turn } as never), bot).allowedTools).toEqual([]);
+  });
+
+  it("OCW-007: a turn with ocw_connector_find but no connector or key tool says why, in one fixed line", () => {
+    const line = CONNECTOR_SETUP_GUIDANCE;
+    expect(line).toContain("ocw_connector_find");
+    expect(buildPersonaPrompt(BOT, { allowedTools: ["ocw_connector_find"] })).toContain(line);
+    for (const tool of ["ocw_connector_call", "ocw_http_request"]) {
+      expect(buildPersonaPrompt(BOT, { allowedTools: ["ocw_connector_find", tool] })).not.toContain(line);
+    }
+    // Without the find tool the prompt is unchanged.
+    expect(buildPersonaPrompt(BOT, { allowedTools: [] })).toBe(buildPersonaPrompt(BOT));
   });
 
   it("a big proxied server (300 logical tools) beside 120 OpenClaw tools: none of the 300 reaches OpenClaw (quick 261116-k3p)", () => {
