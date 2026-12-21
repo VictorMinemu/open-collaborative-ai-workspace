@@ -32,6 +32,7 @@ import {
   installationScope,
 } from "./control-authority";
 import { QuickShortcutId } from "./quick-shortcut";
+import { UpdateChannel } from "./update-channel";
 
 export interface TokenCipher {
   isAvailable(): boolean;
@@ -93,6 +94,11 @@ const StoredConfig = z.object({
   lastAppImageName: FileName.optional().catch(undefined),
   /** Review IN-07: the app's version at the last start; the AppImage rename notice follows a real update only. */
   lastAppVersion: AppVersion.optional().catch(undefined),
+  /**
+   * ADR-0109: the update channel this installation follows, set only from the tray / Runtime menu. Absent or
+   * unreadable: the installed build's own channel.
+   */
+  updateChannel: UpdateChannel.optional().catch(undefined),
 });
 export type StoredConfig = z.infer<typeof StoredConfig>;
 
@@ -582,6 +588,7 @@ export class ConfigStore {
         | "quickChatShortcut"
         | "lastAppImageName"
         | "lastAppVersion"
+        | "updateChannel"
       >
     >,
   ) {
@@ -599,6 +606,7 @@ export class ConfigStore {
         next.quickChatShortcut = patch.quickChatShortcut;
       if (FileName.safeParse(patch.lastAppImageName).success) next.lastAppImageName = patch.lastAppImageName;
       if (AppVersion.safeParse(patch.lastAppVersion).success) next.lastAppVersion = patch.lastAppVersion;
+      if (UpdateChannel.safeParse(patch.updateChannel).success) next.updateChannel = patch.updateChannel;
       await this.save(next);
     });
   }

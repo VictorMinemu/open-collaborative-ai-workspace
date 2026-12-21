@@ -4,14 +4,16 @@
 //   node scripts/check-update-manifest.mjs [--release <dir>] [--version <x.y.z>] [--platform darwin|win32|linux] [--no-seal]
 //                                          [--release-build | --unsigned-release-build]
 //
-// Checks, for this platform's manifest (`latest-mac.yml`, `latest.yml`, `latest-linux.yml`):
+// Checks, for this platform's manifest (`latest-mac.yml`, `latest.yml`, `latest-linux.yml`; for a `x.y.z-staging.N`
+// version, ADR-0109, the staging channel's `staging-mac.yml`, `staging.yml`, `staging-linux.yml`):
 //   - `version` is the expected one (the tag in CI, else apps/desktop/package.json);
 //   - every `files[].url` is a plain release file name (`OCW-v<version>-…`, no folder, no `..`) that exists, with the
 //     base64 sha512 and the size recomputed from its bytes; the legacy top-level `path` / `sha512` match their file;
 //   - the file the updater installs is listed (macOS zip, Windows setup, Linux AppImage), and the zip / setup
 //     blockmap exists;
 //   - the packaged `app-update.yml` names the GitHub provider, the canonical owner and repository, a plain
-//     `updaterCacheDirName` and, on protected Windows only, the reviewed `publisherName`;
+//     `updaterCacheDirName`, `channel: staging` for a staging version and no channel otherwise, and, on protected
+//     Windows only, the reviewed `publisherName`;
 //   - unsigned development inspection is diagnostic only and cannot issue or consume release proofs.
 //   - with `--release-build`: verify the independent proof and all final files before running a native check.
 //     The packaged `app.asar` holds
@@ -32,6 +34,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { measureReleaseAsset, PRODUCTION_RELEASE_TRUST } from "../src/main/release-proof.ts";
+import { channelFile, channelOfVersion } from "../src/main/update-channel.ts";
 import { inspectPackagedRuntime } from "./check-package.mjs";
 import { checkTargetInventory, inspectRelease } from "./release-proof.mjs";
 import { checkWindowsPublisher, inspectWindowsPackage } from "./windows-release.mjs";
@@ -61,24 +64,26 @@ const release = values.release ?? join(here, "..", "release");
 const version = values.version ?? JSON.parse(readFileSync(join(here, "..", "package.json"), "utf8")).version;
 const platform = values.platform ?? process.platform;
 const seal = !values["no-seal"];
+// ADR-0109: a staging build carries the staging channel's files; any other version the stable ones (as before).
+const channel = typeof version === "string" && channelOfVersion(version) === "staging" ? "staging" : "stable";
 
 /** Per platform: the manifest, the packaged resources folder, the file the updater installs and its blockmap. */
 const LAYOUTS = {
   darwin: {
-    manifest: "latest-mac.yml",
+    manifest: channelFile(channel, "darwin"),
     resources: "mac-arm64/OCW.app/Contents/Resources",
     installs: `OCW-v${version}-macos-arm64.zip`,
     manual: `OCW-v${version}-macos-arm64.dmg`,
     blockmap: true,
   },
   win32: {
-    manifest: "latest.yml",
+    manifest: channelFile(channel, "win32"),
     resources: "win-unpacked/resources",
     installs: `OCW-v${version}-windows-x64-setup.exe`,
     blockmap: true,
   },
   linux: {
-    manifest: "latest-linux.yml",
+    manifest: channelFile(channel, "linux"),
     resources: "linux-unpacked/resources",
     installs: `OCW-v${version}-linux-x86_64.AppImage`,
     manual: `OCW-v${version}-linux-amd64.deb`,
@@ -172,6 +177,9 @@ function checkAppUpdate(rel, base = release) {
   if (!doc) return;
   if (doc.provider !== "github" || doc.owner !== OWNER || doc.repo !== REPO)
     fail(`${rel}: expected canonical GitHub release feed`);
+  // ADR-0109: electron-builder names the channel only when the build sets it (the github provider ignores the version).
+  if (channel === "staging" ? doc.channel !== "staging" : "channel" in doc)
+    fail(`${rel}: expected ${channel === "staging" ? "channel: staging" : "no channel"} for this version`);
   if (platform === "win32" && values["release-build"]) {
     try {
       checkWindowsPublisher(doc.publisherName);

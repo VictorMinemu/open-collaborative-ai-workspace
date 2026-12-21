@@ -14,6 +14,7 @@ import {
   UPDATE_SENTENCES,
   type UpdateFallbackReason,
   type UpdaterLike,
+  updateChannelMenu,
   updateErrorSentence,
 } from "./app-update";
 
@@ -1318,5 +1319,124 @@ describe("updateErrorSentence and appImageNameNotice", () => {
     expect(appImageNameNotice(null, next)).toBeNull();
     expect(appImageNameNotice(`/home/someone/${old}`, next)).toBeNull();
     expect(appImageNameNotice(old, `apps\\${next}`)).toBeNull();
+  });
+});
+
+// ADR-0109: the person picks Stable or Staging in the tray / Runtime menu; the controller accepts only the chosen
+// channel's versions, switches only while nothing is downloaded or waiting, checks again at once, and never downgrades.
+describe("update channels (ADR-0109)", () => {
+  const staging = (over: Partial<AppUpdateDeps> & { updater?: FakeUpdater | null } = {}) => {
+    const switchChannel = vi.fn((_channel: "stable" | "staging") => true);
+    const updater = new FakeUpdater();
+    updater.available = "0.5.0-staging.2";
+    const built = harness({
+      updater,
+      currentVersion: "0.5.0-staging.1",
+      channel: "staging",
+      switchChannel,
+      ...over,
+    });
+    built.controller.start();
+    return { ...built, switchChannel };
+  };
+
+  it("a channel appears in the view only where it can be switched", () => {
+    h = harness();
+    expect(h.controller.view()).not.toHaveProperty("channel");
+    expect(updateChannelMenu(h.controller.view())).toBeNull();
+    const s = staging();
+    h = s;
+    expect(s.controller.view().channel).toBe("staging");
+    expect(updateChannelMenu(s.controller.view())).toEqual({
+      label: "Update channel",
+      items: [
+        { label: "Stable", channel: "stable", checked: false, enabled: true },
+        { label: "Staging", channel: "staging", checked: true, enabled: true },
+      ],
+    });
+  });
+
+  it("staging downloads the next staging build", async () => {
+    const s = staging();
+    h = s;
+    await s.controller.check("click");
+    await flush();
+    expect(s.controller.view()).toMatchObject({ phase: "ready", version: "0.5.0-staging.2" });
+    expect(labels(s.controller)).toContain("Restart to update to v0.5.0-staging.2");
+  });
+
+  it("each channel ignores the other channel's versions and any older or equal build", async () => {
+    for (const [channel, current, offered] of [
+      ["staging", "0.5.0-staging.1", "0.5.1"],
+      ["staging", "0.5.0-staging.1", "0.5.0-staging.1"],
+      ["staging", "0.5.0-staging.3", "0.5.0-staging.2"],
+      ["staging", "0.5.0-staging.1", "0.5.1-beta.1"],
+      ["stable", "0.5.0", "0.5.1-staging.1"],
+    ] as const) {
+      const updater = new FakeUpdater();
+      updater.available = offered;
+      h = harness({ updater, currentVersion: current, channel, switchChannel: () => true });
+      h.controller.start();
+      await h.controller.check("auto");
+      await flush();
+      expect(h.controller.view().phase).toBe("idle");
+      expect(updater.downloadUpdate).not.toHaveBeenCalled();
+      h.controller.stop();
+    }
+  });
+
+  it("switching checks again at once; leaving staging says stable waits for a newer stable release", async () => {
+    const s = staging();
+    h = s;
+    s.updater.available = null;
+    expect(s.controller.setChannel("stable")).toBe(true);
+    expect(s.switchChannel).toHaveBeenCalledWith("stable");
+    expect(s.controller.view().channel).toBe("stable");
+    await flush();
+    expect(s.updater.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(s.notify).toHaveBeenCalledWith(UPDATE_SENTENCES.stableWaits, "Version 0.5.0-staging.1.");
+    expect(s.notify).not.toHaveBeenCalledWith(UPDATE_SENTENCES.upToDate, expect.anything());
+    expect(updateChannelMenu(s.controller.view())?.items.map((i) => i.checked)).toEqual([true, false]);
+  });
+
+  it("a stable build that is up to date still says so", async () => {
+    const switchChannel = vi.fn(() => true);
+    const updater = new FakeUpdater();
+    updater.available = null;
+    h = harness({ updater, channel: "staging", switchChannel });
+    h.controller.start();
+    expect(h.controller.setChannel("stable")).toBe(true);
+    await flush();
+    expect(h.notify).toHaveBeenCalledWith(UPDATE_SENTENCES.upToDate, "Version 0.5.0.");
+  });
+
+  it("refuses a switch while an update is downloaded, waiting or restarting, and the menu says so", async () => {
+    const s = staging();
+    h = s;
+    await s.controller.check("click");
+    await flush();
+    expect(s.controller.view().phase).toBe("ready");
+    expect(s.controller.setChannel("stable")).toBe(false);
+    expect(s.switchChannel).not.toHaveBeenCalled();
+    expect(s.controller.view().channel).toBe("staging");
+    expect(updateChannelMenu(s.controller.view())?.items.every((i) => !i.enabled)).toBe(true);
+  });
+
+  it("refuses the same channel, an unknown one, a refused platform switch, or no switch at all", async () => {
+    const s = staging();
+    h = s;
+    expect(s.controller.setChannel("staging")).toBe(false);
+    expect(s.controller.setChannel("beta" as never)).toBe(false);
+    expect(s.switchChannel).not.toHaveBeenCalled();
+    s.switchChannel.mockReturnValueOnce(false);
+    expect(s.controller.setChannel("stable")).toBe(false);
+    expect(s.controller.view().channel).toBe("staging");
+    await flush();
+    expect(s.updater.checkForUpdates).not.toHaveBeenCalled();
+    s.controller.stop();
+
+    h = harness();
+    h.controller.start();
+    expect(h.controller.setChannel("staging")).toBe(false);
   });
 });

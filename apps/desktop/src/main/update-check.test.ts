@@ -231,6 +231,16 @@ describe("compareVersions", () => {
     ["0.4.0", "0.5.0", -1],
     ["0.5.0", "0.5.0-rc.1", 1],
     ["0.5.0-rc.1", "0.5.0", -1],
+    // ADR-0109: staging builds of one release are ordered by their number (semver pre-release precedence).
+    ["0.7.5-staging.2", "0.7.5-staging.1", 1],
+    ["0.7.5-staging.10", "0.7.5-staging.9", 1],
+    ["0.7.5-staging.1", "0.7.5-staging.1", 0],
+    ["0.7.5-staging.1", "0.7.5-staging.2", -1],
+    ["0.7.6-staging.1", "0.7.5", 1],
+    ["0.7.5", "0.7.5-staging.3", 1],
+    ["0.7.5-staging.1", "0.7.5-staging", 1],
+    ["0.7.5-staging.1", "0.7.5-alpha.9", 1],
+    ["0.7.5-1", "0.7.5-alpha", -1],
   ])("%s vs %s → %d", (a, b, expected) => {
     expect(compareVersions(a, b)).toBe(expected);
   });

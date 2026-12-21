@@ -42,6 +42,7 @@ afterEach(() => {
 });
 
 const AT = 1_732_600_000_000;
+const AT_ISO = new Date(AT).toISOString();
 const approval = "a".repeat(64);
 
 /** A parent folder with an installed `OCW.app` ("old") and a staged one ("new"), plus a user data folder. */
@@ -140,6 +141,21 @@ describe("parseHelperArgs (D-05)", () => {
   ])("refuses %s", (_name, over) => {
     const l = layout();
     expect(() => parseHelperArgs(argv(l, over))).toThrow("invalid swap helper arguments");
+  });
+
+  // ADR-0109: a Staging build's version also names the staging folder and the result; nothing broader.
+  it("accepts a staging build's version, and records it in the result", () => {
+    const version = "0.7.5-staging.2";
+    const l = layout(version);
+    expect(parseHelperArgs(argv(l, { 5: version }))).toMatchObject({ version, stagedApp: l.stagedApp });
+    expect(() => parseHelperArgs(argv(l, { 5: "0.7.5-staging.3" }))).toThrow("invalid swap helper arguments");
+    expect(() => parseHelperArgs(argv(layout("0.7.5-beta.2"), { 5: "0.7.5-beta.2" }))).toThrow(
+      "invalid swap helper arguments",
+    );
+    expect(SwapResult.safeParse({ outcome: "installed", version, at: AT_ISO }).success).toBe(true);
+    expect(SwapResult.safeParse({ outcome: "installed", version: "0.7.5-rc.1", at: AT_ISO }).success).toBe(
+      false,
+    );
   });
 
   it("refuses a missing or extra argument", () => {

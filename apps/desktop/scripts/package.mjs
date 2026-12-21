@@ -24,6 +24,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stagingBuilderConfig } from "./builder-channel.mjs";
 import { inspectPackage, writeResourceCopy } from "./package-security.mjs";
 import { abortRelease, prepareRelease, sealRelease } from "./release-gate.mjs";
 import { withNativePackage } from "./release-provider.mjs";
@@ -135,7 +136,24 @@ async function packageDesktop() {
     } else {
       const req = createRequire(import.meta.url);
       const cli = req.resolve("electron-builder/cli.js");
-      const config = macRelease ? join(shimDir, "protected-mac.json") : "electron-builder.yml";
+      const overrides = {
+        ...(flag === "--linux" ? { electronFuses: { enableEmbeddedAsarIntegrityValidation: false } } : {}),
+        ...(isolated < 0 ? {} : { electronVersion: req("electron/package.json").version }),
+      };
+      // ADR-0109: a staging build (x.y.z-staging.N, never a protected one) names its update channel in one config file.
+      const staging = macRelease
+        ? null
+        : stagingBuilderConfig(
+            readFileSync(join(project, "electron-builder.yml"), "utf8"),
+            JSON.parse(readFileSync(join(project, "package.json"), "utf8")).version,
+            overrides,
+          );
+      const config = macRelease
+        ? join(shimDir, "protected-mac.json")
+        : staging
+          ? join(shimDir, "staging.json")
+          : "electron-builder.yml";
+      if (staging) writeFileSync(config, JSON.stringify(staging), { flag: "wx", mode: 0o600 });
       if (macRelease) {
         macRelease.checkHelpers(
           join(project, "dist", "daemon-stage"),
@@ -150,10 +168,12 @@ async function packageDesktop() {
           "--config",
           config,
           ...TARGETS[flag],
-          ...(flag === "--linux"
+          ...(!staging && flag === "--linux"
             ? ["--config.electronFuses.enableEmbeddedAsarIntegrityValidation=false"]
             : []),
-          ...(isolated < 0 ? [] : [`--config.electronVersion=${req("electron/package.json").version}`]),
+          ...(staging || isolated < 0
+            ? []
+            : [`--config.electronVersion=${req("electron/package.json").version}`]),
           ...(macRelease || process.argv.includes("--dir") ? ["--dir"] : []),
           "--publish",
           "never",
