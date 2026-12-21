@@ -19,6 +19,7 @@ import type { IpcMainInvokeEvent, Session, WebContents } from "electron";
 import { describe, expect, it, vi } from "vitest";
 import { Channels } from "../shared/channels";
 import { requestDesktopEditor } from "./control-client";
+import { LOCAL_RUNTIME_SENTENCES, LocalRuntimeUnavailable } from "./runtime-unavailable";
 import {
   createWorkspaceTransport,
   type WorkspaceEditorSource,
@@ -694,6 +695,24 @@ describe("installed prompt origin", () => {
     expect((await peer.request(prompt)).status).toBe(403);
     expect(peer.submit).not.toHaveBeenCalled();
     expect(peer.confirm).not.toHaveBeenCalled();
+  });
+
+  it("says why when this computer's runtime cannot give the local proof, in a fixed sentence", async () => {
+    for (const reason of ["restarting", "stopped", "unavailable"] as const) {
+      const peer = await paired();
+      peer.source.mockImplementationOnce(() => {
+        throw new LocalRuntimeUnavailable(reason);
+      });
+      expect(await peer.request(prompt)).toEqual({
+        status: 503,
+        data: { error: { code: "local_runtime_unavailable", message: LOCAL_RUNTIME_SENTENCES[reason] } },
+      });
+      expect(peer.submit).not.toHaveBeenCalled();
+      expect(peer.confirm).not.toHaveBeenCalled();
+    }
+    expect(LOCAL_RUNTIME_SENTENCES.restarting).toBe(
+      "This computer's runtime is restarting. Try again in a moment.",
+    );
   });
 
   it("an unpaired desktop can submit as an ordinary unverified member", async () => {

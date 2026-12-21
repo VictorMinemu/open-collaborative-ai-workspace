@@ -123,6 +123,8 @@ import {
   ControlError,
   confirmDesktopPrompt,
   controlSocketPath,
+  releaseIdleHold,
+  requestIdleHold,
 } from "./control-client";
 import {
   buildDaemonEnv,
@@ -174,6 +176,7 @@ import {
   writeDaemonProjectsRoot,
   writeDaemonRuntimeUpdates,
 } from "./runtime-config";
+import { LocalRuntimeUnavailable } from "./runtime-unavailable";
 import { hardenedPreferences, installGlobalGuards, isTrustedSender, restrictNavigation } from "./security";
 import { createSessionEditor } from "./session-editor";
 import { acquireSingleInstanceLock } from "./single-instance";
@@ -186,7 +189,6 @@ import {
   UPDATE_CHECK_INTERVAL_MS,
   type UpdateCheckResult,
 } from "./update-check";
-
 import { createInstalledWindow, LOGIN, registerWorkspaceScheme } from "./workspace-origin";
 import type { WorkspacePromptSource } from "./workspace-transport";
 
@@ -348,6 +350,12 @@ function supervisedOwner(api: string, viewer: WorkspaceViewer) {
   const instanceId = supervisor.instanceId;
   const authority = store.currentControlAuthority();
   const identity = store.launchIdentity();
+  // The supervised runtime is not running: say why in a fixed sentence (the identity checks below stay a plain refusal).
+  if (paused || stoppedByUser) throw new LocalRuntimeUnavailable("stopped");
+  if (lifecycleAction || quitting || supervisor.state === "starting" || supervisor.state === "restarting")
+    throw new LocalRuntimeUnavailable("restarting");
+  if (resetting || externalDaemon || !storageGate().start || !instanceId || supervisor.state !== "running")
+    throw new LocalRuntimeUnavailable("unavailable");
   if (
     quitting ||
     paused ||
@@ -2175,6 +2183,12 @@ async function main(): Promise<void> {
         3000,
       );
     },
+    // A survivor another version of this app launched: the update's idle hold, never a drain, never a cut turn.
+    holdIdle: ({ instanceId }) =>
+      quitting || paused || stoppedByUser || resetting || lifecycleAction || !storageGate().start
+        ? Promise.resolve(null)
+        : requestIdleHold({ control, instanceId }, socketPath),
+    releaseHold: ({ instanceId }, holdId) => releaseIdleHold({ control, instanceId }, socketPath, holdId),
   });
   supervisor.on("state", () => {
     powerStatus.parkedOwner = undefined;

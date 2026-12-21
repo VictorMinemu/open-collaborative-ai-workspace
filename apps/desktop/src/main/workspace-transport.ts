@@ -99,6 +99,7 @@ import { WorkspaceChannels as WORKSPACE_IPC } from "../shared/channels";
 import { WorkspaceEditorInput } from "../shared/ipc";
 import { deriveApiUrl, normalizeServerUrl } from "../shared/urls";
 import { requestDesktopEditor } from "./control-client";
+import { LocalRuntimeUnavailable, localRuntimeReply } from "./runtime-unavailable";
 import { privateArtifactReply, workspaceTransfers } from "./workspace-transfer";
 
 // Main-process handles only. Detached windows borrow the current network
@@ -1609,8 +1610,8 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
       if (attachment || !checked) return denied(403);
       try {
         proof = options.promptOrigin?.(api, viewer) ?? null;
-      } catch {
-        return denied(403);
+      } catch (error) {
+        return error instanceof LocalRuntimeUnavailable ? localRuntimeReply(error.reason) : denied(403);
       }
     }
     const paired = proof ? `${proof.deviceId}:${proof.generation}` : "";
