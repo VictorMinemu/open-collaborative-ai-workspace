@@ -18,6 +18,7 @@ import {
   isBinaryDraftText,
   isSkillMaintainer,
   prepareSkillDraft,
+  replayedSkillDraft,
   type SkillsModule,
   stageSkillDraft,
   systemSkills,
@@ -42,8 +43,10 @@ import { type AgentTurnRow, auditUnknownTurn, claimToolCall, liveTurn } from "./
  *   and maintains (anything else, an unknown id included, is `skill_not_maintainer`) and carries a changelog with the
  *   skill's own name → the draft as a version (`prepareSkillVersion`; not one = `skill_invalid`) → 07.27-25's limits
  *   under the human's advisory lock (`checkSkillDraftLimits`: one per turn, `skill_draft_turn_limit`; ten per person in
- *   24 hours, `skill_draft_daily_limit`) → the claim (`SKILL_DRAFT_FLAGS`; after outside content with `outsideContent`,
- *   D-12: allowed, flagged, the person reads every line) → `stageSkillDraft`. A blocking finding, a name the human
+ *   24 hours, `skill_draft_daily_limit`; the identical call again answers the draft it staged, OCW-008) → the claim
+ *   (`SKILL_DRAFT_FLAGS`, outside the turn's cap of 8 like the cell's gate; after outside content with `outsideContent`,
+ *   D-12: allowed, flagged, the person reads every line; any other denial is `skill_draft_unavailable`) →
+ *   `stageSkillDraft`. A blocking finding, a name the human
  *   already uses or the personal cap still stage the draft: its card shows why (`state: "blocked"`).
  *
  * Every refusal answers 200 `{ ok: false, code, sentence }` and is one denied claim whose metadata is `{ eventId, code }`
@@ -160,7 +163,7 @@ export function registerSkillDraftRoutes(scope: App, core: Core, deps: { skills:
 
           // Never offered on the HR agent's locked turn: a cell that calls it anyway drafts nothing.
           if (!turn.tools.includes(TOOL))
-            return refuse(tx, { ...base, code: "skill_invalid", reason: "not_in_turn" });
+            return refuse(tx, { ...base, code: "skill_draft_unavailable", reason: "not_in_turn" });
 
           const parsed = AgentChannelSkillDraft.safeParse(req.body);
           if (!parsed.success) return refuse(tx, { ...base, code: "skill_invalid" });
@@ -200,6 +203,22 @@ export function registerSkillDraftRoutes(scope: App, core: Core, deps: { skills:
           const draft = await prepareSkillDraft(body);
           if (!draft) return refuse(tx, { ...base, code: "skill_invalid" });
 
+          // OCW-008: the identical call again (a cell that lost the answer) gets the same draft and card back. Not a
+          // second action: nothing is claimed, staged or audited again.
+          const replay = await replayedSkillDraft(tx, {
+            eventId: turn.eventId,
+            askerUserId: turn.userId,
+            draft,
+            skillId: body.skillId ?? null,
+          });
+          if (replay) {
+            req.log.info(
+              { agentId: turn.agentId, eventId: turn.eventId, draftId: replay.draftId },
+              "skill draft replayed",
+            );
+            return { ok: true, ...replay };
+          }
+
           // D-11, D-35: one per turn, ten per person a day, counted under the human's lock (held to commit).
           const limit = await checkSkillDraftLimits(tx, { eventId: turn.eventId, askerUserId: turn.userId });
           if (limit) return refuse(tx, { ...base, code: limit });
@@ -214,14 +233,16 @@ export function registerSkillDraftRoutes(scope: App, core: Core, deps: { skills:
             sourceId: null,
             target: null,
             reason: null,
+            // OCW-008: the draft's own cap (one per turn, just checked) replaces the turn's cap of 8, as in the cell.
+            ownTurnCap: true,
             metadata,
             // D-12: allowed after outside content (the person reads every line before saving); the audit says so.
             ...(tainted ? { outsideContent: true } : {}),
           });
           if (!claimed.allowed) {
             if (claimed.reason === "turn_stopped") return UNKNOWN;
-            // The turn's budget of 8 (or a Work Zone session's output read): nothing more is drafted this turn.
-            return refusal("skill_draft_turn_limit");
+            // OCW-008: never "already drafted" for a draft that was not (a Work Zone session's output read, D-20).
+            return refusal("skill_draft_unavailable");
           }
 
           const staged = await stageSkillDraft(tx, deps.skills.ctx, {

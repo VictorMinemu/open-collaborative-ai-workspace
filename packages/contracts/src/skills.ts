@@ -174,6 +174,7 @@ export const SKILL_REFUSAL_CODES = [
   "skill_draft_turn_limit",
   "skill_draft_daily_limit",
   "sandbox_unavailable",
+  "skill_draft_unavailable",
 ] as const;
 export const SkillRefusalCode = z.enum(SKILL_REFUSAL_CODES);
 export type SkillRefusalCode = z.infer<typeof SkillRefusalCode>;
@@ -192,6 +193,8 @@ export const SKILL_SENTENCES: Readonly<Record<SkillRefusalCode, string>> = {
   skill_draft_daily_limit: `You drafted ${STORE_SKILL_LIMITS.draftsPerDay} skills today for this person. Try again tomorrow.`,
   sandbox_unavailable:
     "There is no sandbox for this conversation, so the skill can't be copied there. Read its files instead.",
+  skill_draft_unavailable:
+    "Drafting a skill isn't possible in this turn. Nothing was drafted. Ask the person to request it again in a new message.",
 };
 
 /** UTF-8 byte length (no Node `Buffer`). */
