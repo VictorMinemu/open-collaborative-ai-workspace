@@ -111,6 +111,16 @@ describe("immutable build inputs", () => {
     expect(verified.headerHash).toMatch(/^[0-9a-f]{64}$/);
     expect(() => readArchive(a.resources, other.sha256)).toThrow("package");
   });
+  // ADR-0109: a Staging pre-release carries `x.y.z-staging.N`; any other pre-release is still refused.
+  it("accepts a Staging build's version and refuses other pre-releases", async () => {
+    const { readArchive } = await import("../../scripts/package-security.mjs");
+    const staging = await fixture("dist/main/index.cjs", "0.7.5-staging.1");
+    expect(readArchive(staging.resources, staging.sha256)).toMatchObject({ version: "0.7.5-staging.1" });
+    for (const version of ["0.7.5-beta.1", "0.7.5-staging.01", "0.7.5-staging"]) {
+      const other = await fixture("dist/main/index.cjs", version);
+      expect(() => readArchive(other.resources, other.sha256), version).toThrow("package");
+    }
+  });
   it("requires the normal app archive entry and excludes loose alternatives", async () => {
     const { readArchive } = await import("../../scripts/package-security.mjs");
     const other = await fixture("dist/main/mac-swap-helper.cjs");
