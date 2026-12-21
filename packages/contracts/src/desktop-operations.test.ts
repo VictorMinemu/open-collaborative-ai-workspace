@@ -452,6 +452,9 @@ it("refuses every denylisted family for every method", () => {
     "devices/challenge",
     "devices/token",
     "connectors/oauth/callback",
+    "me/external-mcp/callback?code=x&state=y",
+    "ocw-mcp",
+    "mini-apps/viewer/abi-1",
     "files/preview",
     "hooks/abc",
     "native-notices/retire",
@@ -465,6 +468,8 @@ it("refuses every denylisted family for every method", () => {
   // An exact entry never swallows its siblings.
   expect(workspaceOperation("POST", `${v1}/files/preview-token`)?.generic).toBeUndefined();
   expect(workspaceOperation("GET", `${v1}/me/sessions`)?.generic).toBe(true);
+  expect(workspaceOperation("GET", `${v1}/me/external-mcp`)?.generic).toBe(true);
+  expect(workspaceOperation("GET", `${v1}/ocw-mcp-settings`)?.generic).toBe(true);
   expect(workspaceOperation("GET", `${v1}/devices/${uuid()}/bot-consents`)?.generic).toBe(true);
 });
 

@@ -910,7 +910,9 @@ const viewerOpen = member(MiniAppOrigin.nullable(), z.strictObject({ correlation
  * ADR-0115: API routes the installed workspace never reaches through the generic member operation, relative to
  * `/api/v1/`. Typed public and join operations above stay typed. A `prefix` entry covers the path itself and
  * everything below it; an `exact` entry only the path. apps/api/src/installed-pass-through.int.test.ts proves over
- * the live route registry that every public, cell, device and MCP route is covered and that no entry is stale.
+ * the live route registry of a stack with every optional route family on (external MCP, the mini-app viewer and
+ * public origins) that every public, cell, device and MCP route and every provider callback is covered, and that no
+ * entry is stale.
  */
 export const WORKSPACE_GENERIC_DENYLIST: readonly {
   readonly match: "prefix" | "exact";
@@ -930,6 +932,21 @@ export const WORKSPACE_GENERIC_DENYLIST: readonly {
   { match: "prefix", path: "devices/rotate", reason: "Device-token key rotation." },
   { match: "prefix", path: "devices/token", reason: "Device-token issuance." },
   { match: "exact", path: "connectors/oauth/callback", reason: "Provider redirect, answered in a browser." },
+  {
+    match: "prefix",
+    path: "me/external-mcp/callback",
+    reason: "Provider redirect for external MCP linking, answered in a browser.",
+  },
+  {
+    match: "exact",
+    path: "ocw-mcp",
+    reason: "External MCP resource, bearer-authenticated (OCW_MCP_EXTERNAL).",
+  },
+  {
+    match: "prefix",
+    path: "mini-apps/viewer",
+    reason: "Public mini-app viewer document on its own origin (OCW_APP_VIEWER_ORIGIN).",
+  },
   { match: "exact", path: "connectors/oauth/client-metadata.json", reason: "Public OAuth client metadata." },
   {
     match: "exact",
