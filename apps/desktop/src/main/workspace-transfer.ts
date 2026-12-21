@@ -242,6 +242,34 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
         downloadUrl: ticket({ url, method: "GET", expires: Date.now() + 60_000, maximum: bytes }, true),
       });
     }
+    // ADR-0115: a skill working-copy binary. The presigned PUT becomes a main-held ticket for exactly the declared
+    // size and type; `uploadUrl: null` (bytes already stored) passes through.
+    if (/^\/api\/v1\/skills\/[^/]+\/working\/upload$/.test(path) && typeof record.uploadUrl === "string") {
+      const answer = z
+        .object({ uploadUrl: z.string(), headers: z.record(z.string(), z.string()), expiresAt: z.string() })
+        .parse(record);
+      const input = z
+        .object({ bytes: number.positive().max(STORE_SKILL_LIMITS.binaryBytes), contentType: z.string() })
+        .parse(body);
+      const headers = Object.entries(answer.headers);
+      if (
+        headers.length > 1 ||
+        headers.some(([name, value]) => name.toLowerCase() !== "content-type" || value !== input.contentType)
+      )
+        throw new Error("Unexpected upload header");
+      const uploadUrl = ticket(
+        {
+          url: answer.uploadUrl,
+          method: "PUT",
+          size: input.bytes,
+          maximum: input.bytes,
+          contentType: input.contentType,
+          expires: Date.parse(answer.expiresAt),
+        },
+        true,
+      );
+      return result(200, { ...record, uploadUrl });
+    }
     if (record.upload && /\/(?:attachments|imports|skill-imports)$/.test(path)) {
       const upload = z
         .object({

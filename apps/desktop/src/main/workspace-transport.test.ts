@@ -1716,6 +1716,51 @@ describe("installed resource transfers", () => {
     expect(Array.from(new Uint8Array(await new Response(init.body).arrayBuffer()))).toEqual([1, 2, 3]);
     expect((await peer.request(cmd(id, { op: "finish" }))).status).not.toBe(200);
   });
+  it("keeps a skill working-copy upload URL in main and sends only the declared size, type and bytes", async () => {
+    const peer = await owner(),
+      skillId = randomUUID(),
+      id = randomUUID();
+    const path = `/api/v1/skills/${skillId}/working/upload`;
+    const body = {
+      path: "assets/logo.bin",
+      bytes: 3,
+      contentType: "application/octet-stream",
+      sha256: "a".repeat(64),
+    };
+    const call = { method: "POST", path, viewer, contentType: "application/json", body };
+    peer.send.mockResolvedValueOnce(
+      Response.json({
+        uploadUrl: signed,
+        headers: { "content-type": "application/octet-stream" },
+        expiresAt: expiresAt(),
+      }),
+    );
+    const issued = await peer.request(call);
+    expect(issued.status).toBe(200);
+    const ticket = (issued.data as { uploadUrl: string }).uploadUrl;
+    expect(ticket).toMatch(/^https:\/\/object\.invalid\/[a-f0-9-]+$/);
+    expect(JSON.stringify(issued.data)).not.toContain(signed);
+    const start = { op: "open", method: "PUT", path: ticket, size: 3 };
+    expect((await peer.request(cmd(randomUUID(), { ...start, size: 4 }))).status).toBe(403);
+    expect((await peer.request(cmd(id, start))).status).toBe(200);
+    expect((await peer.request(cmd(id, { op: "write", bytes: "AQID" }))).status).toBe(200);
+    peer.send.mockResolvedValueOnce(new Response(null, { status: 200 }));
+    expect((await peer.request(cmd(id, { op: "finish" }))).status).toBe(200);
+    const [url, init] = peer.send.mock.calls[1]!;
+    expect(url).toBe(signed);
+    expect(init).toMatchObject({ method: "PUT", credentials: "omit", redirect: "error" });
+    expect(new Headers(init.headers).get("content-type")).toBe("application/octet-stream");
+    // Bytes already stored: nothing to send, the answer passes through unchanged.
+    const stored = { uploadUrl: null, headers: {}, expiresAt: null };
+    peer.send.mockResolvedValueOnce(Response.json(stored));
+    expect(await peer.request(call)).toEqual({ status: 200, data: stored });
+    // A signature for other headers is refused rather than handed over.
+    peer.send.mockResolvedValueOnce(
+      Response.json({ uploadUrl: signed, headers: { "x-amz-acl": "public-read" }, expiresAt: expiresAt() }),
+    );
+    expect((await peer.request(call)).status).not.toBe(200);
+  });
+
   it("limits streaming chunks, binds the viewer, and cancels an unfinished export on sign-out", async () => {
     const peer = await owner(),
       id = randomUUID(),
