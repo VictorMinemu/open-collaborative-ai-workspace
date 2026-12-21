@@ -1171,11 +1171,15 @@ export type { SkillPublishTarget };
 
 // ---------------------------------------------------------------- the working copy
 
-/** `POST /skills/:id/working/upload`: the presigned PUT for one binary file. */
-export const WorkingUploadAnswer: Schema<{ uploadUrl: string }> = {
+/**
+ * `POST /skills/:id/working/upload`: where to PUT one binary file (in the installed app a main-held ticket), or null
+ * when object storage already holds exactly these bytes.
+ */
+export const WorkingUploadAnswer: Schema<{ uploadUrl: string | null }> = {
   parse(data: unknown) {
     const raw = data && typeof data === "object" ? (data as Record<string, unknown>) : {};
     const { uploadUrl } = raw;
+    if (uploadUrl === null) return { uploadUrl: null };
     if (typeof uploadUrl !== "string" || !URL.canParse(uploadUrl)) throw new Error("uploadUrl: not a URL");
     return { uploadUrl };
   },
@@ -1224,7 +1228,8 @@ export function useWorkingCopy(skillId: string | null, enabled = true) {
         body: { path, bytes: file.size, contentType: "application/octet-stream", sha256 },
         schema: WorkingUploadAnswer,
       });
-      await uploadImportFile(answer.uploadUrl, file, new AbortController().signal, () => undefined);
+      if (answer.uploadUrl)
+        await uploadImportFile(answer.uploadUrl, file, new AbortController().signal, () => undefined);
       return null;
     },
     onSuccess: (_r, { file }) => toast(`Added ${file.name} to your working copy.`),
