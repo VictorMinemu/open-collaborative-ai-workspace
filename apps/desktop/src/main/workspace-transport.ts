@@ -246,6 +246,13 @@ async function readJson(res: Response, active: () => boolean, limit = maxReply):
 
 /** ADR-0115: the same bounds as a member reply. Equal to the API's global body limit. */
 const genericBytes = 2 * 1024 * 1024;
+/**
+ * ADR-0115: a generic member call waits as long as the API's own longest member-route budget (dictation's engine
+ * budget is 120 s; meeting minutes read the transcript for up to 30 s, then run a 60 s model call). The web client has
+ * no cap at all; main keeps one so a stuck socket still ends, and the lease still cancels it at once. The reviewed
+ * typed operations keep their 15 s.
+ */
+export const GENERIC_TIMEOUT_MS = 120_000;
 const errorBytes = 16 * 1024;
 
 /** A generic member reply: no schema, an empty body is null, anything else must be bounded JSON. */
@@ -500,9 +507,11 @@ async function exchange(
   bounded?: { signal: AbortSignal; offline?(): void },
   confirmed?: { challengeId: string; signal: AbortSignal },
 ): Promise<WorkspaceReply> {
+  const operation = workspaceOperation(call.method, call.path);
+  const generic = !!operation?.generic;
   const signal = AbortSignal.any([
     lease.cancel.signal,
-    AbortSignal.timeout(bounded ? 5000 : 15000),
+    AbortSignal.timeout(bounded ? 5000 : generic ? GENERIC_TIMEOUT_MS : 15000),
     ...(bounded ? [bounded.signal] : []),
     ...(confirmed ? [confirmed.signal] : []),
   ]);
@@ -511,8 +520,6 @@ async function exchange(
   lease.pending.add(permit);
   try {
     if (!active()) return denied(403);
-    const operation = workspaceOperation(call.method, call.path);
-    const generic = !!operation?.generic;
     // A generic path must reach exactly the pinned API origin with the exact path and query, unnormalized.
     if (generic) {
       const target = URL.canParse(permit.url) ? new URL(permit.url) : null;

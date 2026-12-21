@@ -21,6 +21,7 @@ import { Channels } from "../shared/channels";
 import { requestDesktopEditor } from "./control-client";
 import {
   createWorkspaceTransport,
+  GENERIC_TIMEOUT_MS,
   type WorkspaceEditorSource,
   type WorkspacePromptSource,
 } from "./workspace-transport";
@@ -4341,6 +4342,37 @@ describe("generic member operations (ADR-0115)", () => {
       body: { title: "Name" },
     });
     expect(reply.data).toBeNull();
+  });
+
+  it("gives generic calls the API's own route budget, keeps 15 s for typed calls, and still cancels on lease end", async () => {
+    const { request, send, transport } = await signedIn();
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      // A slow member route (meeting minutes: a 30 s transcript read, then a 60 s model call) must not be cut at 15 s.
+      send.mockResolvedValueOnce(Response.json({ ok: true }));
+      expect((await request({ ...post, path: "/api/v1/me/meetings/minutes" })).status).toBe(200);
+      expect(timeout).toHaveBeenLastCalledWith(GENERIC_TIMEOUT_MS);
+      expect(GENERIC_TIMEOUT_MS).toBeGreaterThanOrEqual(120_000);
+      send.mockResolvedValueOnce(Response.json(profile));
+      expect((await request(me)).status).toBe(200);
+      expect(timeout).toHaveBeenLastCalledWith(15000);
+      // A pending generic call ends with the lease.
+      const started = Promise.withResolvers<AbortSignal>();
+      send.mockImplementationOnce((_url: string, init: RequestInit) => {
+        started.resolve(init.signal!);
+        // Like fetch, the call rejects once its signal aborts.
+        return new Promise<Response>((_resolve, reject) =>
+          init.signal!.addEventListener("abort", () => reject(init.signal!.reason)),
+        );
+      });
+      const pending = request(post);
+      const signal = await started.promise;
+      transport.navigate();
+      expect(signal.aborted).toBe(true);
+      expect((await pending).status).not.toBe(200);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it("bounds generic bodies and replies at 2 MiB", async () => {
