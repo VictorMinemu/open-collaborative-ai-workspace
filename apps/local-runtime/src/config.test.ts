@@ -612,4 +612,34 @@ describe("ProjectRegistry: projects without git", () => {
     expect(saved.projects.map((p) => p.git)).toEqual([false, true, true]);
     expect(await reg.refreshGit()).toBe(false);
   });
+
+  // A v0.6.8 entry can name its folder through a symbolic link. Sessions bind only a canonical folder, so the
+  // registry loads each entry by its real path and keeps a missing folder as it was.
+  it("loads a project registered through a symbolic link by its real path", async () => {
+    const root = realpathSync(home());
+    const ocw = join(root, "ocw");
+    mkdirSync(ocw);
+    const real = join(root, "AUTOFY- EM");
+    mkdirSync(join(real, "Agente_Respuestas"), { recursive: true });
+    mkdirSync(join(root, "AUTOFY - VH"));
+    symlinkSync("../AUTOFY- EM", join(root, "AUTOFY - VH", "EstudioMotor"));
+    const linked = join(root, "AUTOFY - VH", "EstudioMotor", "Agente_Respuestas");
+    const entry = (localId: string, path: string) => ({
+      localId,
+      path,
+      name: localId,
+      gitRemote: null,
+      defaultBranch: null,
+      addedAt: "2026-01-01T00:00:00.000Z",
+    });
+    writeFileSync(
+      join(ocw, "projects.json"),
+      JSON.stringify({ projects: [entry("lp_linked", linked), entry("lp_gone", join(root, "gone"))] }),
+    );
+    const reg = new ProjectRegistry(ocw);
+    await reg.load();
+    expect(reg.get("lp_linked")?.path).toBe(join(real, "Agente_Respuestas"));
+    expect(reg.get("lp_gone")?.path).toBe(join(root, "gone"));
+    expect((await reg.add(linked)).localId).toBe("lp_linked");
+  });
 });

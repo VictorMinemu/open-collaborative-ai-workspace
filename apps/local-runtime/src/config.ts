@@ -544,7 +544,16 @@ export class ProjectRegistry {
   async load(): Promise<void> {
     const raw = await readJson(this.file);
     const parsed = raw === undefined ? undefined : RegistryFileSchema.parse(raw);
-    this.projects = parsed?.projects ?? [];
+    // A v0.6.8 entry can name its folder through a symbolic link, and a session binds only a canonical folder
+    // (`checkout-binding.ts`). Each folder is taken by its real path here, before any session can start; a missing
+    // or unreadable one keeps its entry as it was. The next save persists the real path.
+    this.projects = await Promise.all(
+      (parsed?.projects ?? []).map(async (p) => {
+        if (p.scratch) return p;
+        const real = await realpath(p.path).catch(() => p.path);
+        return real === p.path ? p : { ...p, path: real };
+      }),
+    );
     this.teamFolderMap = parsed?.teamFolders ?? {};
   }
 
