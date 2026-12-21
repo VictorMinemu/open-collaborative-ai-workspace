@@ -84,7 +84,7 @@ export const SETUP_USAGE = [
 const SERVICE_CHOICES: readonly SetupServiceChoice[] = ["user", "system", "none"];
 /** ADR-0104 transition mode: a headless host without a protected key store runs on a v0.6.8-style device token. */
 export const LEGACY_SETUP_NOTICE =
-  "Paired in legacy transition mode (device token, no protected key). It works while the workspace accepts legacy devices; upgrade with `ocw-runtime enroll --upgrade` once this host has a protected key store.";
+  "Paired in legacy transition mode (device token, no protected key). It works while the workspace accepts legacy devices; the runtime binds its own signed key on its next start.";
 
 export function parseSetupArgs(argv: string[]): SetupArgs {
   const args: SetupArgs = { yes: false, projects: [] };

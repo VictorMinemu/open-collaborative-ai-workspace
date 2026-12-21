@@ -61,7 +61,7 @@ export async function enroll({ code, ...options }: EnrollOptions): Promise<Enrol
       "refused",
     );
   (options.warn ?? ((line) => process.stderr.write(`${line}\n`)))(
-    "Compare the new code and key checksum in Settings › Devices before approving this device.",
+    "Confirm the new code and machine in Settings › Devices before approving this device.",
   );
   return pairByDeviceCode({ ...options, typedCode: typed.data });
 }

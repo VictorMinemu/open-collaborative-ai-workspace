@@ -885,12 +885,17 @@ describe("the bundle outside the repository (07.12, D-01, D-10, PD-19)", () => {
 
     const host = fixtureAuthority("http://127.0.0.1:4000");
     mkdirSync(s.ocwHome, { mode: 0o700, recursive: true });
-    // Without a registered operator the very same entry cannot start management.
+    // ADR-0110: without a supervisor the service account keeps control itself, and an unsafe custody folder
+    // stops the very same entry before management starts.
+    const custody = join(s.ocwHome, "device-key");
+    mkdirSync(custody, { mode: 0o755 });
+    chmodSync(custody, 0o755);
     const locked = await run(s.file, ["run"], s.env);
     expect(locked.code).toBe(1);
     expect(locked.stderr.trim()).toBe("ocw-runtime: Protected runtime control unavailable");
     const socket = join(s.ocwHome, "runtime.sock");
     expect(existsSync(socket)).toBe(false);
+    rmSync(custody, { recursive: true });
     const daemon = supervised(s.file, s.env, host, ["run"]);
     daemon.stdout?.resume();
     await vi.waitFor(() => expect(existsSync(socket)).toBe(true), { timeout: 20000 });

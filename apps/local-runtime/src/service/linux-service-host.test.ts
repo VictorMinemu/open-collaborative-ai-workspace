@@ -139,7 +139,7 @@ it("reaches owner review through the issued setup CLI only and keeps the doctor 
   const api = createServer((req, res) => {
     req.resume();
     res.setHeader("content-type", "application/json");
-    // ADR-0078 transition mode: an ordinary CLI has no protected signer and may only start v0.6.8's JSON pairing.
+    // ADR-0078 transition mode: v0.6.8's JSON pairing. ADR-0110: an ordinary CLI now signs with an account-file key.
     if (
       req.method === "POST" &&
       req.url === "/api/v1/devices/pairings" &&
@@ -173,14 +173,16 @@ it("reaches owner review through the issued setup CLI only and keeps the doctor 
   const f = installation(origin);
   try {
     const setup = ["setup", "--server", origin, "--name", "fixture", "--yes", "--service", "none"];
+    // ADR-0110: outside the issued channel the CLI keeps its key in the account's own file, never in the
+    // supervisor's private store, and never falls back to a token.
     expect((await issued(f, setup, false)).code).not.toBe(0);
-    expect(offers).toBe(0);
-    expect(legacyOffers).toBeLessThanOrEqual(1);
-    const legacyBefore = legacyOffers;
-    const review = await issued(f, setup);
     expect(offers).toBe(1);
-    // The issued (protected) CLI never falls back to a token.
-    expect(legacyOffers).toBe(legacyBefore);
+    expect(legacyOffers).toBe(0);
+    expect(f.calls).toHaveLength(0);
+    const review = await issued(f, setup);
+    expect(offers).toBe(2);
+    // The issued (protected) CLI uses the supervisor's store and never falls back to a token.
+    expect(legacyOffers).toBe(0);
     expect(review.out.includes("ABCD-EFGH")).toBe(true);
     expect(review.code).toBe(1);
     expect(f.calls).toContain("create");
@@ -188,7 +190,7 @@ it("reaches owner review through the issued setup CLI only and keeps the doctor 
     const result = await issued(f, ["doctor", "--json"]);
     expect(result.code).toBe(1);
     expect(result.out.includes('"checks"')).toBe(true);
-    expect(offers).toBe(1);
+    expect(offers).toBe(2);
   } finally {
     api.closeAllConnections();
     await new Promise<void>((resolve) => api.close(() => resolve()));

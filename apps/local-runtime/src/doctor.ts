@@ -556,7 +556,7 @@ export function identityFinding(state: ServiceIdentityState): Finding {
       // ADR-0104 transition mode: a v0.6.8 token keeps working while the workspace accepts legacy devices.
       return warn(
         "Legacy transition mode: paired with a device token, no protected key.",
-        "It works only while the workspace accepts legacy devices. Once this host has a protected key store, run `ocw-runtime enroll --upgrade` and approve this exact device in Settings › Devices.",
+        "It works only while the workspace accepts legacy devices. Update the runtime and restart the service: it binds its own signed key on start. Otherwise run `ocw-runtime enroll --upgrade` and approve it in Settings › Devices.",
       );
     case "unidentified":
       return fail(

@@ -172,6 +172,7 @@ import {
 import {
   type BrowserOptInSource,
   type BrowserSandboxMode,
+  captureLegacyToken,
   deviceName,
   discardLegacyDeviceEnvironment,
   ensureOcwHome,
@@ -188,6 +189,7 @@ import {
   resolveIsolatedServer,
   resolveRuntimeUpdates,
   retireLegacyToken,
+  savedDeviceReference,
   toWebSocketUrl,
 } from "./config.js";
 import { provisionServiceControl } from "./control-secret.js";
@@ -244,7 +246,12 @@ import {
 } from "./maintenance/supervision.js";
 import { meetsModelProxyMinimum, modelProxyCliTooOldMessage } from "./model-proxy-cli.js";
 import { packagedEditorQualifier } from "./native-editor.js";
-import { type PairingAuthority, resolvePairingAuthority } from "./pair.js";
+import {
+  LegacyUpgradeUnavailable,
+  type PairingAuthority,
+  resolvePairingAuthority,
+  upgradeLegacyDevice,
+} from "./pair.js";
 import { gitVersionSupportsClone, gitVersionText } from "./project-clone.js";
 import {
   createProjectFolder,
@@ -547,6 +554,59 @@ async function activeDeviceKeys(home: string, config: RuntimeConfig, authority?:
 
 type ActiveKeys = Pick<ReturnType<typeof serviceDeviceKeys>, "active">;
 
+/** Bounds the whole self-upgrade at start. A slow or older workspace leaves the token in use. */
+const SELF_UPGRADE_TIMEOUT_MS = 30_000;
+
+/**
+ * ADR-0110: a service that still holds its v0.6.8 token binds a key of its own custody on start, with
+ * no owner step. Any failure keeps the legacy token (the next start retries); an older workspace
+ * without the route answers 404 and is left alone.
+ */
+async function upgradeOnStart(
+  home: string,
+  config: RuntimeConfig,
+  token: string,
+  opts: DaemonOptions,
+  env: NodeJS.ProcessEnv,
+  log: Logger,
+): Promise<ActiveKeys | null> {
+  const deviceId = config.deviceId;
+  if (!deviceId) return null;
+  try {
+    const origin = new URL(config.serverUrl).origin;
+    const authority =
+      opts.authority ??
+      (await resolvePairingAuthority({ home, origin }).catch(() => {
+        throw new LegacyUpgradeUnavailable(0);
+      }));
+    if (!authority) return null;
+    const saved = await savedDeviceReference(home);
+    const retirement = await captureLegacyToken(home, saved, env);
+    const out = await upgradeLegacyDevice({
+      home,
+      serverUrl: config.serverUrl,
+      deviceId,
+      token,
+      authority,
+      signal: AbortSignal.timeout(SELF_UPGRADE_TIMEOUT_MS),
+    });
+    // The token file is deleted only after the first signed reconnect (retireLegacyToken).
+    await retirement(out).catch(() => "external");
+    config.deviceKeyRef = out.deviceKeyRef;
+    config.organizationId = out.organizationId;
+    delete config.deviceTokenPath;
+    const keys = await activeDeviceKeys(home, config, authority);
+    log.info("signed device identity bound with a key kept by this service account (ADR-0110)", {
+      generation: out.generation,
+    });
+    return keys;
+  } catch (error) {
+    if (!(error instanceof LegacyUpgradeUnavailable))
+      log.warn("Could not bind a signed device identity yet; continuing in transition mode.");
+    return null;
+  }
+}
+
 /** Select a single authority before any adapter can start. A failed private launch is terminal. */
 async function daemonIdentity(
   home: string,
@@ -554,6 +614,7 @@ async function daemonIdentity(
   opts: DaemonOptions,
   env: NodeJS.ProcessEnv,
   legacySource: LegacyTokenSource,
+  log: Logger,
 ) {
   const marker = env.OCW_DESKTOP_SUPERVISED;
   delete env.OCW_DESKTOP_SUPERVISED;
@@ -593,6 +654,12 @@ async function daemonIdentity(
     const signer = await desktopSigner(identity.apiUrl, identity.privateKey, recovery.fingerprint);
     const keys: ActiveKeys = { active: async () => ({ signer, recovery }) };
     return { keys, legacy: null, folder, control };
+  }
+  // ADR-0110: a device with no protected reference that still holds its v0.6.8 token upgrades itself first.
+  if (!config.deviceKeyRef && opts.protectedRelease === undefined && config.deviceId) {
+    const token = await readLegacyDeviceToken(home, config, legacySource);
+    const upgraded = token ? await upgradeOnStart(home, config, token, opts, env, log) : null;
+    if (upgraded) return { keys: upgraded, legacy: null, folder: null, control: undefined };
   }
   // The signed path always wins: a saved protected reference never falls back to a token, even when its key is
   // unavailable (`activeDeviceKeys` throws). Only a device with no protected reference may use its v0.6.8 token.
@@ -1189,7 +1256,14 @@ export class Daemon {
     const config = { ...loaded, ...opts.config };
     const log = opts.logger ?? createLogger(config.logLevel);
     lease.check();
-    const { keys, legacy, folder, control } = await daemonIdentity(home, config, opts, env, legacySource);
+    const { keys, legacy, folder, control } = await daemonIdentity(
+      home,
+      config,
+      opts,
+      env,
+      legacySource,
+      log,
+    );
     // Public launch correlation only. The protected descriptor still supplies
     // the authority that authenticates this instance on every proof frame.
     const instanceId = control ? env.OCW_DESKTOP_INSTANCE : undefined;
