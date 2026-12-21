@@ -2,6 +2,7 @@
 import {
   DEVICE_CODE_GRANT_TYPE,
   DEVICE_GRANT_SECONDS,
+  DeviceEnrollmentChallenge,
   DeviceExchangeChallenge,
   DeviceGrantApprovalExpired,
   DeviceGrantBinding,
@@ -68,8 +69,13 @@ export function registerPairingAuthority(resolve: ResolveAuthority) {
   supervisor = resolve;
 }
 
-/** Resolve a saved public reference through the same supervisor used for enrollment. */
-export async function resolvePairingAuthority(input: Required<Parameters<ResolveAuthority>[0]>) {
+export function pairingAuthorityRegistered() {
+  return supervisor !== undefined;
+}
+
+/** Resolve a saved public reference through the same supervisor used for enrollment. Only a
+ * legacy self-upgrade (ADR-0110) resolves without one, to create its first key. */
+export async function resolvePairingAuthority(input: Parameters<ResolveAuthority>[0]) {
   return supervisor?.(input);
 }
 
@@ -179,7 +185,7 @@ function transport(options: GrantOptions, server: string) {
     body: URLSearchParams | string,
     deadline?: number,
     bootstrap?: string,
-    operation: "pairings" | "rotate" | "enroll" = "pairings",
+    operation: "pairings" | "rotate" | "enroll" | "legacy-upgrade" = "pairings",
   ): Promise<Reply> {
     check(deadline);
     const timeout = AbortSignal.timeout(
@@ -248,8 +254,8 @@ async function waitForOwner(
     );
   if (request.intent === "replace_lost_key" && previousGeneration)
     out(`Change from generation ${previousGeneration} to generation ${previousGeneration + 1}.`);
-  out(`Key checksum ${fingerprint}`);
-  out("Approve only if the code, machine, key checksum and organization match.");
+  out("Approve it in Settings › Devices if the code and machine match.");
+  out(`Key checksum ${fingerprint} (optional extra check)`);
   out(`Waiting for approval. The code expires in ${Math.ceil(start.expires_in / 60)} minutes.`);
   let delay = start.interval * 1000;
   const payload = DeviceGrantTokenRequest.parse({
@@ -869,4 +875,131 @@ export async function rotateDeviceKey(options: PairOptions): Promise<EnrollResul
     if (error instanceof PairingError || error instanceof PairingCancelledError) throw error;
     throw new PairingError(PROTECTED, "refused");
   }
+}
+
+/** The workspace has no self-upgrade route (an older server) or refused the token. Stay legacy. */
+export class LegacyUpgradeUnavailable extends Error {
+  constructor(readonly status: number) {
+    super(`legacy self-upgrade unavailable (HTTP ${status})`);
+    this.name = "LegacyUpgradeUnavailable";
+  }
+}
+
+/**
+ * ADR-0110: a runtime that still holds its v0.6.8 token binds a key of its own custody to the same
+ * device, with that token as the only authority and no owner review. The token proves this is the
+ * device; the key then proves itself. The public coordinates are saved before signing, so a lost
+ * reply is recovered with the same key through the ordinary recovery routes.
+ */
+export async function upgradeLegacyDevice(options: {
+  home: string;
+  serverUrl: string;
+  deviceId: string;
+  token: string;
+  authority: PairingAuthority;
+  name?: string | undefined;
+  fetchFn?: typeof fetch;
+  now?: () => number;
+  signal?: AbortSignal;
+}): Promise<EnrollResult> {
+  const url = safeUrl(options.serverUrl);
+  requirePairing(!url.search);
+  const origin = url.origin,
+    server = normalizeServerUrl(options.serverUrl);
+  const http = transport({ ...options, sleep: undefined }, server);
+  const saved = await readEnrollment(options.home);
+  const { context, provider } = options.authority;
+  requirePairing(
+    !saved.deviceKeyRef &&
+      (!saved.deviceId || saved.deviceId === options.deviceId) &&
+      (!saved.serverUrl || normalizeServerUrl(saved.serverUrl) === server) &&
+      context.origin === origin &&
+      context.clientId === CLIENT_ID,
+    PROTECTED,
+  );
+  const keys = serviceDeviceKeys(context, provider);
+  const state = Metadata.parse(await provider.read(context));
+  const name = proposedDeviceName(options.name ?? saved.deviceName);
+  async function install(binding: DeviceGrantBinding) {
+    http.check();
+    await keys.promote(binding);
+    const current = await keys.active();
+    requirePairing(
+      current.recovery.approvalId === binding.recoveryId &&
+        current.recovery.deviceId === options.deviceId &&
+        current.recovery.organizationId === binding.organizationId &&
+        current.recovery.generation === 1,
+      RECOVER,
+    );
+    return saveEnrollment(options.home, binding, server, name, context.reference, saved, saved.webUrl);
+  }
+  // A previous attempt sent its proof (or even promoted) and lost the outcome: recover it.
+  const resumable = state?.pending?.recovery ?? state?.active?.recovery;
+  if (resumable) {
+    requirePairing(!state?.active || !state.pending, PROTECTED);
+    const { signer, recovery } = state?.pending?.recovery ? await keys.pending() : await keys.active();
+    requirePairing(recovery && recovery.deviceId === options.deviceId && recovery.generation === 1, RECOVER);
+    const pending: PendingApproval | undefined = state?.pending?.recovery
+      ? { intent: "upgrade", release: keys.releaseExpired }
+      : undefined;
+    return install(await recover(http, origin, signer, recovery, CLIENT_ID, pending));
+  }
+  await keys.prepare(1);
+  const { signer, recovery: stale } = await keys.pending();
+  requirePairing(!stale, PROTECTED);
+  const bearer = options.token;
+  const started = await http
+    .post("/challenge", JSON.stringify({ publicKey: signer.publicKey }), undefined, bearer, "legacy-upgrade")
+    .catch(() => {
+      http.check();
+      throw new LegacyUpgradeUnavailable(0);
+    });
+  if (started.status === 401 || started.status === 403 || started.status === 404 || started.status === 405)
+    throw new LegacyUpgradeUnavailable(started.status);
+  const parsed = DeviceEnrollmentChallenge.safeParse(started.body);
+  requirePairing(started.status === 200 && parsed.success, UPGRADE);
+  const c = parsed.data;
+  requirePairing(
+    c.purpose === "upgrade" &&
+      c.origin === origin &&
+      c.clientId === CLIENT_ID &&
+      c.deviceId === options.deviceId &&
+      c.fingerprint === signer.fingerprint &&
+      c.generation === 1 &&
+      (!saved.organizationId || c.organizationId === saved.organizationId) &&
+      isLiveDeviceChallenge(c, http.clock()) &&
+      c.expiresAt <= http.clock() + DEVICE_GRANT_SECONDS * 1000,
+  );
+  const expected = DeviceGrantRecoveryRequest.parse({
+    organizationId: c.organizationId,
+    ownerUserId: c.ownerUserId,
+    clientId: CLIENT_ID,
+    deviceId: c.deviceId,
+    generation: 1,
+    fingerprint: signer.fingerprint,
+    approvalId: c.approvalId,
+  });
+  await keys.remember(expected);
+  const reopened = await keys.pending();
+  requirePairing(
+    reopened.signer.fingerprint === signer.fingerprint && reopened.recovery?.approvalId === c.approvalId,
+    PROTECTED,
+  );
+  http.check(c.expiresAt);
+  const completion = DeviceGrantCompletion.parse({
+    challengeId: c.challengeId,
+    proof: reopened.signer.signEnrollment(c, http.clock()),
+  });
+  let result: Reply | undefined;
+  try {
+    result = await http.post("", JSON.stringify(completion), c.expiresAt, bearer, "legacy-upgrade");
+  } catch (error) {
+    http.check();
+    if (error instanceof PairingCancelledError || error instanceof PairingError) throw error;
+  }
+  const binding =
+    !result || result.status >= 500
+      ? await recover(http, origin, reopened.signer, expected, CLIENT_ID)
+      : checkBinding(result, expected);
+  return install(binding);
 }

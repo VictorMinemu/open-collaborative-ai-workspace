@@ -218,7 +218,7 @@ describe("runSetup --yes … --service none (07.12-08 tracer, D-02, D-06, PD-13)
       expect(await runSetup(flagsArgs(), h.deps)).toBe(0);
       expect(h.calls.some((v) => v.startsWith("pair "))).toBe(false);
       expect(h.stdout.join("\n")).toContain("legacy transition mode");
-      expect(h.stdout.join("\n")).toContain("--upgrade");
+      expect(h.stdout.join("\n")).toContain("binds its own signed key on its next start");
     });
     it("accepts a legacy token pairing on a host without a protected signer", async () => {
       let calls = 0;

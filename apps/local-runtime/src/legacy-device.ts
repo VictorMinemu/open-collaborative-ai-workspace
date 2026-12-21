@@ -41,10 +41,10 @@ import { RUNTIME_VERSION } from "./version.js";
 
 /** Logged (and shown by doctor) while the daemon runs on a legacy token. */
 export const LEGACY_MODE_NOTICE =
-  "This device runs in legacy transition mode (device token, no protected key). Upgrade it to a signed identity when the host has a protected key store.";
+  "This device runs in legacy transition mode (device token, no protected key). It upgrades itself to a signed identity on its next start once the workspace runs 0.7.";
 /** Logged when the server refuses the legacy token (flag off, device upgraded or revoked, wrong token). */
 export const LEGACY_REFUSED_NOTICE =
-  "The workspace refused this device's legacy token. Upgrade the device (ocw-runtime enroll --upgrade on a host with a protected key store) or pair it again.";
+  "The workspace refused this device's legacy token. Upgrade the device (ocw-runtime enroll --upgrade, approved in Settings › Devices) or pair it again.";
 
 const MAX_TOKEN_BYTES = 4096;
 const TokenText = /^[\x21-\x7e]{16,512}$/;

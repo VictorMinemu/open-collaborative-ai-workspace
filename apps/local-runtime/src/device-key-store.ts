@@ -47,8 +47,8 @@ export type ServiceKeyContext = Readonly<z.infer<typeof Context>>;
 
 const Attestation = z.strictObject({
   ...Account,
-  kind: z.enum(["systemd-encrypted", "restricted-signer", "restricted-keychain"]),
-  isolation: z.enum(["restricted-helper", "separate-user"]),
+  kind: z.enum(["systemd-encrypted", "restricted-signer", "restricted-keychain", "account-file"]),
+  isolation: z.enum(["restricted-helper", "separate-user", "same-account"]),
   executionUid: z.int().positive().optional(),
 });
 type Attestation = z.infer<typeof Attestation>;
@@ -79,7 +79,9 @@ type SignerSlots = {
 
 /**
  * Installed by a trusted service supervisor only. Never construct a provider from a file, an
- * environment variable or a caller's assertion. The protected authority checks its caller and
+ * environment variable or a caller's assertion. The single exception is ADR-0110's account-file
+ * custody (`service/account-file-custody.ts`), registered by the CLI entry only when no qualified
+ * supervisor exists. It attests `account-file` / `same-account`, never a protected kind. The protected authority checks its caller and
  * key access on every use. A helper must refuse invocation from a coding process of the same UID.
  * The state and the slots share the provider's protected namespace, including after restart.
  */
@@ -139,6 +141,16 @@ export function serviceHostProfile(input: unknown) {
 }
 
 function qualify(profile: Attestation) {
+  // ADR-0110: the same account holds the key file. This kind never claims another isolation.
+  if (profile.kind === "account-file" || profile.isolation === "same-account") {
+    requireKey(
+      profile.kind === "account-file" &&
+        profile.isolation === "same-account" &&
+        profile.executionUid === undefined &&
+        profile.manager === "none",
+    );
+    return;
+  }
   if (profile.isolation === "separate-user")
     requireKey(profile.executionUid !== undefined && profile.executionUid !== profile.uid);
   if (profile.manager === "launchd") {

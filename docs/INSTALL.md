@@ -341,12 +341,11 @@ and XFS project quotas in [infra/sandbox/README.md](../infra/sandbox/README.md).
 
 ## Work Zone servers (no desktop app)
 Your workspace serves the [Local Runtime installer](SERVER.md#pairing) for Linux and macOS.
-Before you start, confirm that the service account has a supported protected signer. **The stock
-installer alone cannot provide this.** A host without one stops before enrollment. Leave that
-service offline until its administrator can supply a qualified signer for the selected supervisor.
-
-Once the service account is ready, run `ocw-runtime setup` on the target. The device owner reviews
-the request in **Settings › Devices** and compares the machine, organization and key checksum.
+Run the install command from **Settings › Devices › Add a device › Server** as the service account,
+then run `ocw-runtime setup`. The owner enters the code it shows in **Settings › Devices** and
+confirms the machine. Comparing the key checksum is optional. The runtime keeps its device key in
+files owned by the service account, so the server ends up a signed device
+([ADR-0110](adr/0110-account-file-service-key-custody.md)).
 Finish registering the repositories, then check the service with `ocw-runtime doctor` before sharing it.
 See [the server guide](SERVER.md) for installation requirements and service diagnostics.
 
@@ -356,8 +355,8 @@ clients and complete the [device upgrade and activation checks](SERVER.md#device
 before retiring older readers. The signed-only release cannot admit a device using its old token.
 
 **Transition mode (0.7).** `OCW_ACCEPT_LEGACY_DEVICE_TOKEN` defaults to `true`. During the 0.7
-transition, devices paired with 0.6.8 keep connecting with their token, and a server without a
-protected signer can still pair with an approved user code. Every legacy use is audited. Once
+transition, devices paired with 0.6.8 keep connecting with their token, and a 0.7 runtime that
+still holds one binds its own key on start (no owner step). Every legacy use is audited. Once
 Settings › Devices shows every device as upgraded, set `OCW_ACCEPT_LEGACY_DEVICE_TOKEN=false` in
 `.env` and run `docker compose up -d`. Details:
 [SERVER.md › Transition mode](SERVER.md#transition-mode) and
