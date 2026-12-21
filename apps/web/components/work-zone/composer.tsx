@@ -39,6 +39,7 @@ import { useSessionSkills } from "@/lib/skill-surface-queries";
 import { useDictation } from "@/lib/use-dictation";
 import { useGrowthInput } from "@/lib/use-growth-input";
 import { cn } from "@/lib/utils";
+import { draftScopeKey, useSessionDraft } from "@/lib/work-composer-drafts";
 import { canSubmitSessionText } from "@/lib/work-session-rights";
 import {
   type ActiveTurn,
@@ -166,7 +167,11 @@ export function Composer({
   const submitting = useRef(false);
   const controls = useSessionControls(session.id);
   const phone = useSheetSurface();
-  const [text, updateText] = useState("");
+  const me = useMe({ enabled: false }).data;
+  const ref = useRef<HTMLTextAreaElement>(null);
+  // The unsent text of this session, kept per person, organization and session in this browser only, so switching
+  // sessions (the view remounts per session) and reloading give it back. A send clears it with the box.
+  const [text, updateText] = useSessionDraft(draftScopeKey(me), session.id, ref);
   // A restored draft, dictation or a file mention can produce the very same text as the prior edit.
   const draftRevision = useRef(0);
   function setText(value: string) {
@@ -174,13 +179,12 @@ export function Composer({
     updateText(value);
   }
   const skills = useSessionSkills(session.id);
-  const viewer = useMe({ enabled: false }).data?.user.id;
+  const viewer = me?.user.id;
   const growth = useGrowthInput(
     `${session.id}:${viewer ?? ""}`,
     workChoices(viewer && skills.isSuccess && !skills.isPlaceholderData ? skills.data : undefined),
   );
   const exclude = growth.exclude;
-  const ref = useRef<HTMLTextAreaElement>(null);
   const busy = session.status === "running" || session.status === "waiting_approval";
   const willQueue =
     busy || session.status === "provisioning" || session.status === "host_offline" || queued > 0;
@@ -192,7 +196,7 @@ export function Composer({
       draftRevision.current++;
       updateText("");
     }
-  }, [text, archived, checkingRights, canPrompt, canConfigure]);
+  }, [text, archived, checkingRights, canPrompt, canConfigure, updateText]);
   const snapshot = useFolderStatus().bySession.get(session.id) ?? session.folderStatus;
   const folder = session.id === session.projectId || !!snapshot;
   const filesConfig = useAttachmentsConfig();
@@ -366,7 +370,8 @@ export function Composer({
     };
   }, [session.id, draftReady]);
 
-  useEffect(() => {
+  // Before paint, so a restored multi-line draft opens at its height instead of growing after the first frame.
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     el.style.height = "auto";
