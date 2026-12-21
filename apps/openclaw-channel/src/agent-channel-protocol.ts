@@ -2731,6 +2731,7 @@ export const SKILL_REFUSAL_CODES = [
   "skill_draft_turn_limit",
   "skill_draft_daily_limit",
   "sandbox_unavailable",
+  "skill_draft_unavailable",
 ] as const;
 export const SkillRefusalCode = z.enum(SKILL_REFUSAL_CODES);
 export type SkillRefusalCode = z.infer<typeof SkillRefusalCode>;
@@ -2749,6 +2750,8 @@ export const SKILL_SENTENCES: Readonly<Record<SkillRefusalCode, string>> = {
   skill_draft_daily_limit: "You drafted 10 skills today for this person. Try again tomorrow.",
   sandbox_unavailable:
     "There is no sandbox for this conversation, so the skill can't be copied there. Read its files instead.",
+  skill_draft_unavailable:
+    "Drafting a skill isn't possible in this turn. Nothing was drafted. Ask the person to request it again in a new message.",
 };
 
 /**
@@ -3397,6 +3400,29 @@ export type PrivateEvent = z.infer<typeof PrivateEvent>;
 export const AgentChannelPrivateAdmit = z.strictObject(PrivateCall);
 export type AgentChannelPrivateAdmit = z.infer<typeof AgentChannelPrivateAdmit>;
 const BackgroundVersion = z.int().positive().max(2147483647);
+/**
+ * OCW-010: the contracts' `SECRET_RULES` (sensitive-data.ts), same sources and flags in the same order. The API refuses
+ * background text that `redactSecrets` would change; without them here such a plan passed this mirror and the API's
+ * 400 reached the model as "This check was interrupted." Text is unchanged by the redaction exactly when none matches.
+ */
+export const BACKGROUND_SECRET_PATTERNS: readonly { source: string; flags: string }[] = [
+  /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/g,
+  /\bsk-ant-[A-Za-z0-9_-]{8,}/g,
+  /\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}/g,
+  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  /\bglpat-[A-Za-z0-9_-]{20,}/g,
+  /\bxox[abposr]-[A-Za-z0-9-]{10,}/g,
+  /\bAIza[0-9A-Za-z_-]{35}\b/g,
+  /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g,
+  /(aws_secret_access_key|aws_session_token)(\s*[=:]\s*["']?)[A-Za-z0-9/+=]{16,}/gi,
+  /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/g,
+  /\b(?<!\beyJ[A-Za-z0-9_-]*?)eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+  /\b(?=[a-z])(?<!(?:^|\W)[a-z][a-z0-9+.-]*?)([a-z][a-z0-9+.-]*:\/\/)([^\s/:@]+):([^\s/@]+)@/gi,
+  /\b(?=[A-Z0-9_]*?(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY))([A-Z0-9_]+)(\s*=\s*["']?)(?!\[REDACTED)[^\s"']{6,}/g,
+].map((re) => ({ source: re.source, flags: re.flags }));
+const hasSecret = (v: string) =>
+  BACKGROUND_SECRET_PATTERNS.some(({ source, flags }) => new RegExp(source, flags.replace("g", "")).test(v));
 const backgroundText = (max: number) =>
   z
     .string()
@@ -3405,7 +3431,9 @@ const backgroundText = (max: number) =>
     .max(max)
     .refine(
       (v) =>
-        !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(v) && !/(?:https?|file|data|javascript):|(?:^|\s)www\./iu.test(v),
+        !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(v) &&
+        !/(?:https?|file|data|javascript):|(?:^|\s)www\./iu.test(v) &&
+        !hasSecret(v),
     );
 function distinctBackgroundItems(rows: readonly { id: string; label: string }[]) {
   return (

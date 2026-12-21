@@ -183,7 +183,7 @@ describe("ocw_skill_draft: a thin, closed caller of /skills/draft (07.27 D-11)",
   });
 
   it("every refusal code reads as its fixed sentence, never the API's text; HTTP failures are fixed sentences", async () => {
-    expect(SkillRefusalCode.options).toHaveLength(9);
+    expect(SkillRefusalCode.options).toHaveLength(10);
     for (const code of SkillRefusalCode.options) {
       const { begin, tool } = recording(async () => ({ ok: false, code, sentence: "API TEXT" }));
       begin();
@@ -241,7 +241,7 @@ describe("ocw_skill_draft: a thin, closed caller of /skills/draft (07.27 D-11)",
     expect(calls.map((c) => c.eventId)).toEqual([EVENT, EVENT_2]);
   });
 
-  it("two concurrent calls of one turn send one request", async () => {
+  it("two concurrent calls of one turn send one request; the same call shares the first one's answer (OCW-008)", async () => {
     let release: () => void = () => {};
     const gate = new Promise<void>((r) => {
       release = r;
@@ -252,11 +252,46 @@ describe("ocw_skill_draft: a thin, closed caller of /skills/draft (07.27 D-11)",
     });
     begin();
     const first = tool().execute("call_1", DRAFT);
-    const second = await tool().execute("call_2", DRAFT);
-    expect(second.details).toEqual({ ok: false, code: "one_per_turn" });
+    const other = await tool().execute("call_2", { ...DRAFT, name: "other-skill" });
+    expect(other.details).toEqual({ ok: false, code: "one_per_turn" });
+    const repeated = tool().execute("call_3", DRAFT);
     release();
     expect((await first).details.ok).toBe(true);
+    expect(await repeated).toEqual(await first);
     expect(calls).toHaveLength(1);
+  });
+
+  it("the same call again after its card was posted answers the posted card, not 'already drafted' (OCW-008)", async () => {
+    const { calls, begin, tool } = recording();
+    begin();
+    const first = await tool().execute("call_1", DRAFT);
+    expect(first.details.ok).toBe(true);
+    expect(await tool().execute("call_2", DRAFT)).toEqual(first);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("an answer that never came frees the turn: the same call is sent again (the API answers the staged draft)", async () => {
+    const answers: Array<() => Promise<AgentChannelSkillDraftResponse>> = [
+      async () => {
+        throw new TypeError("fetch failed");
+      },
+      async () => PENDING,
+    ];
+    const lost = recording(async () => (answers.shift() ?? (async () => PENDING))());
+    lost.begin();
+    expect(text(await lost.tool().execute("call_1", DRAFT))).toBe(SKILL_DRAFT_TOOL_SENTENCES.unreachable);
+    expect((await lost.tool().execute("call_2", DRAFT)).details.ok).toBe(true);
+    expect(lost.calls).toHaveLength(2);
+  });
+
+  it("skill_draft_unavailable keeps the turn's draft taken", async () => {
+    const off = recording(async () => ({ ok: false, code: "skill_draft_unavailable", sentence: "x" }));
+    off.begin();
+    expect(text(await off.tool().execute("call_1", DRAFT))).toBe(SKILL_SENTENCES.skill_draft_unavailable);
+    expect(text(await off.tool().execute("call_2", { ...DRAFT, name: "other-skill" }))).toBe(
+      SKILL_DRAFT_TOOL_SENTENCES.one_per_turn,
+    );
+    expect(off.calls).toHaveLength(1);
   });
 
   it("a refusal the model can fix frees the turn's draft; the API's own limits keep it taken", async () => {

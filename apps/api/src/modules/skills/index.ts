@@ -57,6 +57,7 @@ export {
   loadSkillDraft,
   type PreparedSkillDraft,
   prepareSkillDraft,
+  replayedSkillDraft,
   type SkillDraftPayload,
   type SkillDraftRow,
   saveDraftAsVersion,

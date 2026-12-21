@@ -100,12 +100,19 @@ export async function claimToolCall(
      * so the taint and session-output conditions never apply to it either; the call is still recorded and audited.
      */
     uncapped?: boolean;
+    /**
+     * OCW-008 (07.27 D-11): a side-effecting tool whose route enforces its own, stricter per-turn cap under a lock
+     * (`ocw_skill_draft`: one per turn, ten a day). The turn's cap of 8 is neither checked nor counted, as the cell's
+     * gate already does for it (tool-guard.ts `separatelyCapped`); unlike `uncapped`, the stopped, taint and
+     * session-output conditions still apply.
+     */
+    ownTurnCap?: boolean;
   },
 ): Promise<ClaimedCall> {
   const { turn, flags } = p;
   const webRead = p.webSearch === true || p.webPage !== undefined;
   const separateBudget = !flags.sideEffecting && (webRead || p.searchCall === true);
-  const uncapped = separateBudget || (p.uncapped && !flags.sideEffecting);
+  const uncapped = separateBudget || (p.uncapped && !flags.sideEffecting) || p.ownTurnCap === true;
   const legacyWeb = p.web && !separateBudget;
   const taints = flags.untrustedOutput || webRead;
   let reason = p.reason;
