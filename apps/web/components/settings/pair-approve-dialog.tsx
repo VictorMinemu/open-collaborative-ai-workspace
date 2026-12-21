@@ -122,20 +122,27 @@ function KeyReview({ review, organization }: { review: DeviceGrantReview; organi
             </dd>
           </>
         ) : null}
-        {review.intent === "replace_lost_key" ? (
-          <>
-            <dt className="text-muted-foreground">Previous key checksum</dt>
-            <dd className="break-all font-mono text-xs" data-testid="pair-previous-key">
-              {review.oldFingerprint}
-            </dd>
-          </>
-        ) : null}
-        <dt className="text-muted-foreground">New key checksum</dt>
-        <dd className="break-all font-mono text-xs" data-testid="pair-candidate-key">
-          {review.fingerprint}
-        </dd>
       </dl>
-      <p>Compare the entire new key checksum with the one on the requesting machine.</p>
+      <details className="min-w-0 text-sm" data-testid="pair-key-details">
+        <summary className="cursor-pointer text-muted-foreground">Key details (optional)</summary>
+        <dl className="mt-2 grid min-w-0 gap-1 break-words">
+          {review.intent === "replace_lost_key" ? (
+            <>
+              <dt className="text-muted-foreground">Previous key checksum</dt>
+              <dd className="break-all font-mono text-xs" data-testid="pair-previous-key">
+                {review.oldFingerprint}
+              </dd>
+            </>
+          ) : null}
+          <dt className="text-muted-foreground">New key checksum</dt>
+          <dd className="break-all font-mono text-xs" data-testid="pair-candidate-key">
+            {review.fingerprint}
+          </dd>
+        </dl>
+        <p className="mt-2 text-muted-foreground">
+          Optional: the machine prints the same checksum if you want an extra check.
+        </p>
+      </details>
       {review.intent === "replace_lost_key" ? (
         <p className="font-medium" data-testid="pair-replacement-warning">
           Replacing the key immediately disconnects the previous client and invalidates its access. Your
@@ -218,7 +225,7 @@ export function PairRequestDetails({
         <span>
           Only approve a code you started yourself, on a computer you control.{" "}
           {request.review
-            ? "Confirm the organization and machine above."
+            ? "Confirm the code and machine above."
             : "This older device does not provide a key checksum."}
         </span>
       </p>

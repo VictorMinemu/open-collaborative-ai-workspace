@@ -303,6 +303,22 @@ describe("revoke (Task 2)", () => {
   });
 });
 
+describe("the key custody fact (ADR-0110)", () => {
+  const facts = (d: Device) => render(<DeviceFacts device={d} owned />, new QueryClient());
+
+  it("tells the owner a server keeps its credential in a file of its service account, in one fixed sentence", () => {
+    const html = facts(device({ hostKind: "service" }));
+    expect(text(from(html, "device-key-custody"))).toContain(
+      "This server keeps its device credential in a file owned by its service account.",
+    );
+  });
+
+  it("is absent on a desktop and on a device that has not said what it is", () => {
+    expect(tagsOf(facts(device({ hostKind: "desktop" })), "device-key-custody")).toHaveLength(0);
+    expect(tagsOf(facts(device({ hostKind: null })), "device-key-custody")).toHaveLength(0);
+  });
+});
+
 describe("the Isolated server fact (Task 2)", () => {
   const facts = (d: Device) => render(<DeviceFacts device={d} owned />, new QueryClient());
 
