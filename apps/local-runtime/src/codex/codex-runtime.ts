@@ -431,6 +431,11 @@ interface Session {
   proc: AppServerProcess;
   peer: JsonRpcPeer;
   threadId: string;
+  /**
+   * No `turn/start` was accepted on this thread yet. Codex writes a thread's rollout with its first turn, so such a
+   * thread cannot be resumed: a wake-up starts a fresh thread instead (never on an account switch or renewal, A-02).
+   */
+  turnless: boolean;
   mapper: CodexEventMapper;
   sink: EventSink;
   queue: PromptPayload[];
@@ -530,6 +535,10 @@ function steerCompleted(promptId: string, end: TurnEnd): SessionEvent {
 function isBusy(s: Session): boolean {
   return s.running !== null || s.queue.length > 0 || s.approvals.size > 0 || s.steering.size > 0;
 }
+
+/** codex app-server's answer to `thread/resume` for a thread whose rollout was never written (no turn yet). */
+const isMissingRollout = (err: unknown) =>
+  err instanceof JsonRpcError && /^no rollout found for thread id\b/i.test(err.message);
 
 /**
  * The `thread/start` / `thread/resume` parameters of a session (one builder for both, 07.11 D-03a).
@@ -874,6 +883,7 @@ export class CodexRuntime implements AgentRuntime {
       lastSettingsKey: null,
       proc,
       threadId: "",
+      turnless: !options.resumeRuntimeSessionId,
       mapper: new CodexEventMapper(),
       sink,
       queue: [],
@@ -918,12 +928,28 @@ export class CodexRuntime implements AgentRuntime {
       );
       if (checkout) await checkout.assertCurrent();
       this.assertAuthorized(session, startMode);
+      const freshThread = async () => {
+        if (checkout) await checkout.assertCurrent();
+        this.assertAuthorized(session, startMode);
+        return session.peer.request<ThreadStartResponse>("thread/start", threadParams, 60_000);
+      };
       const resp = options.resumeRuntimeSessionId
-        ? await session.peer.request<ThreadStartResponse>(
-            "thread/resume",
-            { ...threadParams, threadId: options.resumeRuntimeSessionId },
-            60_000,
-          )
+        ? await session.peer
+            .request<ThreadStartResponse>(
+              "thread/resume",
+              { ...threadParams, threadId: options.resumeRuntimeSessionId },
+              60_000,
+            )
+            .catch((err: unknown) => {
+              // Codex writes a thread's rollout with its first turn: a session stopped before that has
+              // nothing to resume. It starts a fresh thread, reported by `session.started` like a start.
+              if (!isMissingRollout(err)) throw err;
+              this.log.info("codex thread had no rollout to resume; starting a fresh thread", {
+                sessionId: session.id,
+              });
+              session.turnless = true;
+              return freshThread();
+            })
         : await session.peer.request<ThreadStartResponse>("thread/start", threadParams, 60_000);
       this.checkThreadResponse(session, startMode, resp);
       session.threadId = resp.thread.id;
@@ -1542,12 +1568,22 @@ export class CodexRuntime implements AgentRuntime {
       await this.initialize(peer);
       if (s.checkout) await s.checkout.assertCurrent();
       this.assertAuthorized(s, mode);
-      const resp = await peer.request<ThreadStartResponse>(
-        "thread/resume",
-        { ...params, threadId: s.threadId },
-        60_000,
-      );
+      // A thread that never ran a turn has no rollout to resume (a restart before the first turn, e.g. for workspace
+      // tools): it starts afresh with the same settings. An account switch or renewal keeps A-02 (never a new thread).
+      const fresh = s.turnless && !s.switching;
+      const resp = fresh
+        ? await peer.request<ThreadStartResponse>("thread/start", params, 60_000)
+        : await peer.request<ThreadStartResponse>(
+            "thread/resume",
+            { ...params, threadId: s.threadId },
+            60_000,
+          );
       this.checkThreadResponse(s, mode, resp);
+      if (fresh) {
+        s.threadId = resp.thread.id;
+        // Reported like a start, so the server resumes this thread after a daemon restart.
+        this.emit(s, { type: "session.started", runtime: "codex", runtimeSessionId: resp.thread.id });
+      }
       // The base for the next synthesized readback; the turn/start right after reports the effective values.
       s.applied = {
         model: resp.model ?? s.applied.model,
@@ -1894,6 +1930,7 @@ export class CodexRuntime implements AgentRuntime {
         input: toInput(prompt),
         ...params,
       } satisfies TurnStartParams);
+      s.turnless = false;
       if (s.running?.promptId !== prompt.promptId) return;
       if (!s.mapper.currentTurnId && resp?.turn?.id) s.mapper.currentTurnId = resp.turn.id;
       // Settings can arrive before the turn id. Interrupt once an id is available, without synthesizing success.

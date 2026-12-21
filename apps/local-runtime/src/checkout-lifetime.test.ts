@@ -652,16 +652,20 @@ lines.on("line",line=>{
     process.env = { HOME: project, CODEX_HOME: project, PATH: `${dirname(process.execPath)}:${git}` };
     expect(await sandbox.begin(cli)(true)).toBe(true);
     await checkout.arm(() => undefined, { sessionId: "owner", instance: Symbol(), current: () => true });
+    // A resumed thread has history, so its wake-up resumes it too (a turnless one would start afresh).
     await runtime.start(
-      bindAdapter({ sessionId: "owner", cwd: project, permissionMode: "plan" }, checkout),
+      bindAdapter(
+        { sessionId: "owner", cwd: project, permissionMode: "plan", resumeRuntimeSessionId: "thread-1" },
+        checkout,
+      ),
       () => undefined,
     );
-    await historyIncludes("thread/start");
+    await historyIncludes("thread/resume");
     expect(await runtime.retireIdle()).toBe(1);
     await checkout.waitForWriter();
     await expect(reserveCheckout(project)).rejects.toThrow("checkout_busy");
     await runtime.prompt("owner", { promptId: "next", text: "go" });
-    await historyIncludes("thread/resume");
+    await historyIncludes("thread/resume\nthread/resume");
     expect(guard).toHaveBeenCalledTimes(2);
   } finally {
     process.env = previous;
