@@ -119,6 +119,21 @@ const limits = {
   sandbox: 64 * 1024,
 };
 
+// The `proxy` profile serves the bucket on the workspace origin (OCW_S3_PUBLIC_URL equals
+// OCW_PUBLIC_API_URL). An object there needs a bucket and a key, and it is never a route the
+// workspace answers itself. It is still fetched only in the credential-free object partition.
+const workspaceRoute = /^\/(?:api|ws|runtime|docs|health|agent-channel|\.well-known)(?:[/.]|$)/i;
+function objectOnWorkspace(url: URL) {
+  let path: string;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    return false;
+  }
+  // Check the decoded form too: a proxy may match routes after percent-decoding.
+  return [url.pathname, path].every((p) => /^\/[^/]+\/[^/]/.test(p) && !workspaceRoute.test(p));
+}
+
 // An object capability stays in main. The renderer sees a one-use, random
 // handle for the original operation and cannot select a destination or header.
 function destination(api: string, raw: string) {
@@ -133,7 +148,7 @@ function destination(api: string, raw: string) {
       local(url.hostname));
   if (
     !permitted ||
-    url.origin === workspace.origin ||
+    (url.origin === workspace.origin && !objectOnWorkspace(url)) ||
     url.username ||
     url.password ||
     url.hash ||
@@ -214,12 +229,17 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
       const url = z.string().parse(record.url);
       if (path.startsWith("/api/v1/files/media?") && url === path.replace("/media?", "/media/stream?"))
         return reply;
+      // Only the exact member download of this attachment is redeemed with the viewer's session.
+      // Any other URL, including a presigned object on the workspace origin, is an object grant.
+      const member =
+        /^\/api\/v1\/attachments\/[a-f0-9-]+\/link$/i.test(path) &&
+        url === network.api + path.replace(/\/link$/, "/download?content=1");
       return result(200, {
         ...record,
         url: ticket({
           url,
           method: "GET",
-          ...(new URL(url).origin === new URL(network.api).origin ? { memberLink: path } : {}),
+          ...(member ? { memberLink: path } : {}),
           expires: Date.parse(z.string().parse(record.expiresAt)),
           maximum: maxFile,
         }),

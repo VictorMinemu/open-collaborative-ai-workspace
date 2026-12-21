@@ -1705,6 +1705,112 @@ describe("installed resource transfers", () => {
     expect(Array.from(new Uint8Array(await new Response(init.body).arrayBuffer()))).toEqual([1, 2, 3]);
     expect((await peer.request(cmd(id, { op: "finish" }))).status).not.toBe(200);
   });
+  // OCW-004, OCW-013, OCW-014: the `proxy` profile serves the bucket on the workspace's own origin
+  // (OCW_S3_PUBLIC_URL = OCW_PUBLIC_API_URL), so a presigned object URL shares the API's origin.
+  const sameOrigin = (path: string) =>
+    `${base}${path}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=60&X-Amz-Signature=${"b".repeat(64)}`;
+  it("redeems a presigned object on the workspace origin through the credential-free object partition", async () => {
+    const peer = await owner(),
+      id = randomUUID();
+    const signedHere = sameOrigin(`/ocw-attachments/attachments/${randomUUID()}/original`);
+    peer.send.mockResolvedValueOnce(Response.json({ url: signedHere, expiresAt: expiresAt() }));
+    const issued = await peer.request({
+      method: "GET",
+      path: `/api/v1/attachments/${randomUUID()}/link`,
+      viewer,
+    });
+    expect(issued.status).toBe(200);
+    expect(JSON.stringify(issued)).not.toContain("X-Amz-Signature");
+    const handle = (issued.data as { url: string }).url;
+    expect(handle).toMatch(/^ocw-transfer:\/\/object\/[0-9a-f-]+$/);
+    peer.send.mockResolvedValueOnce(
+      new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "text/markdown" } }),
+    );
+    expect((await peer.request(cmd(id, open(handle)))).status).toBe(200);
+    const [url, init] = peer.send.mock.calls[1]!;
+    expect(url).toBe(signedHere);
+    expect(init).toMatchObject({ credentials: "omit", redirect: "error" });
+    for (const key of ["cookie", "x-ocw-workspace", "x-ocw-viewer", "origin"])
+      expect(new Headers(init.headers).get(key)).toBeNull();
+    // The object request runs in the separate partition, never the workspace jar.
+    expect(peer.jars).toHaveLength(2);
+    expect((await peer.request(cmd(id, { op: "read" }))).data).toEqual({ bytes: "AQID", done: false });
+  });
+  it("uploads to a presigned object on the workspace origin", async () => {
+    const peer = await owner(),
+      conversationId = randomUUID();
+    const body = { filename: "photo.png", contentType: "image/png", size: 3 };
+    const signedHere = sameOrigin(`/ocw-attachments/attachments/${randomUUID()}/original`);
+    peer.send.mockResolvedValueOnce(
+      Response.json({
+        attachment: {
+          ...body,
+          id: randomUUID(),
+          conversationId,
+          messageId: null,
+          status: "pending",
+          isImage: false,
+          width: null,
+          height: null,
+          previewUrl: null,
+          largeUrl: null,
+          downloadUrl: "/api/v1/unused",
+          createdAt: new Date().toISOString(),
+        },
+        upload: {
+          url: signedHere,
+          method: "PUT",
+          headers: { "content-type": "image/png" },
+          expiresAt: expiresAt(),
+        },
+      }),
+    );
+    const issued = await peer.request({
+      method: "POST",
+      path: `/api/v1/conversations/${conversationId}/attachments`,
+      viewer,
+      contentType: "application/json",
+      body,
+    });
+    expect(issued.status).toBe(200);
+    const handle = (issued.data as { upload: { url: string } }).upload.url;
+    expect(handle).toMatch(/^ocw-transfer:/);
+    const id = randomUUID();
+    expect((await peer.request(cmd(id, { op: "open", method: "PUT", path: handle, size: 3 }))).status).toBe(
+      200,
+    );
+    expect((await peer.request(cmd(id, { op: "write", bytes: "AQID" }))).status).toBe(200);
+    peer.send.mockResolvedValueOnce(new Response(null, { status: 200 }));
+    expect((await peer.request(cmd(id, { op: "finish" }))).status).toBe(200);
+    const [url, init] = peer.send.mock.calls[1]!;
+    expect(url).toBe(signedHere);
+    expect(init).toMatchObject({ method: "PUT", credentials: "omit" });
+  });
+  it("never turns a signed-looking workspace route into an object handle", async () => {
+    const peer = await owner();
+    for (const target of [
+      `/api/v1/attachments/${randomUUID()}/download`,
+      "/api/auth/sign-out",
+      "/ws",
+      "/runtime/ws",
+      "/health",
+      "/docs/json",
+      "/.well-known/oauth-protected-resource/api/v1/ocw-mcp",
+      "/agent-channel/cards",
+      "/",
+      "/ocw-attachments",
+      "/%61pi/v1/attachments/x/download",
+      "/%E0%A4%A/key",
+    ]) {
+      peer.send.mockResolvedValueOnce(Response.json({ url: sameOrigin(target), expiresAt: expiresAt() }));
+      const issued = await peer.request({
+        method: "GET",
+        path: `/api/v1/attachments/${randomUUID()}/link`,
+        viewer,
+      });
+      expect(issued.status, target).toBe(502);
+    }
+  });
   it("limits streaming chunks, binds the viewer, and cancels an unfinished export on sign-out", async () => {
     const peer = await owner(),
       id = randomUUID(),

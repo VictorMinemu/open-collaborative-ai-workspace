@@ -318,3 +318,57 @@ it("enumerates file publications, shares, result posts and the private redemptio
   }
   expect(workspaceOperation("HEAD", redeem)).toBeNull();
 });
+
+// OCW-002 and OCW-012: the installed client must reach the same card decision, question answer and
+// clock routes as the web client. The owning modules still decide every call for the cookie owner.
+it("admits card reads, decisions and answers with their exact bodies", () => {
+  const card = `/api/v1/cards/${randomUUID()}`;
+  expect(workspaceOperation("GET", card)).toMatchObject({ scope: "member" });
+  expect(workspaceOperation("GET", `${card}?view=full`)).toBeNull();
+  expect(workspaceOperation("DELETE", card)).toBeNull();
+  const actionHash = "a".repeat(64);
+  for (const body of [
+    { outcome: "approved" },
+    { outcome: "denied" },
+    { outcome: "approved", actionHash, note: "Fine", scope: "once" },
+  ])
+    expect(permits(write("POST", `${card}/decision`, body))).toBe(true);
+  for (const call of [
+    write("POST", `${card}/decision`, { outcome: "maybe" }),
+    write("POST", `${card}/decision`, { outcome: "denied", scope: "always" }),
+    { ...write("POST", `${card}/decision`, { outcome: "approved" }), viewer: undefined },
+    write("POST", `${card}/decision?force=1`, { outcome: "approved" }),
+    write("PATCH", `${card}/decision`, { outcome: "approved" }),
+  ])
+    expect(permits(call)).toBe(false);
+  expect(permits(write("POST", `${card}/answer`, { option: 0 }))).toBe(true);
+  expect(permits(write("POST", `${card}/answer`, { other: "Next week" }))).toBe(true);
+  expect(permits(write("POST", `${card}/answer`, { option: 0, other: "both" }))).toBe(false);
+  expect(workspaceOperation("POST", "/api/v1/cards/not-an-id/decision")).toBeNull();
+});
+
+it("admits one clock tap with the strict clock body", () => {
+  const tap = {
+    action: "clock_in",
+    clientKey: randomUUID(),
+    clientAt: new Date().toISOString(),
+    source: "sidebar",
+  };
+  expect(permits(write("POST", "/api/v1/hr/clock", tap))).toBe(true);
+  expect(permits(write("POST", "/api/v1/hr/clock", { ...tap, personId: randomUUID() }))).toBe(false);
+  expect(permits(write("POST", "/api/v1/hr/clock", { ...tap, breakType: "lunch" }))).toBe(false);
+  expect(permits({ ...write("POST", "/api/v1/hr/clock", tap), viewer: undefined })).toBe(false);
+  expect(workspaceOperation("POST", "/api/v1/hr/clock?at=now")).toBeNull();
+});
+
+// OCW-013 and OCW-014: main redeems a member attachment link only through this exact byte read.
+it("admits the member attachment download only as a byte transfer with content=1", () => {
+  const download = `/api/v1/attachments/${randomUUID()}/download`;
+  expect(workspaceOperation("GET", `${download}?content=1`)).toMatchObject({
+    scope: "member",
+    transfer: "file",
+  });
+  for (const target of [download, `${download}?content=0`, `${download}?content=1&x=1`])
+    expect(workspaceOperation("GET", target)).toBeNull();
+  expect(workspaceOperation("POST", `${download}?content=1`)).toBeNull();
+});

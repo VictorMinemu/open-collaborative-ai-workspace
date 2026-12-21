@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AccountPoolPreview, AccountPoolView, PoolAlertList } from "./account-pool";
 import { AgentCellStatus, AgentList, AllowedModelList, ModelProviderList } from "./agent";
+import { AgentCard, AgentCardDecisionRequest } from "./agent-cards";
 import { AgentMessagingSettings, AgentMessagingView } from "./agent-chains";
 import {
   AgentChatListResponse,
@@ -148,6 +149,7 @@ import {
   Period,
 } from "./hr/schemas";
 import {
+  HrClockRequest,
   HrClockView,
   HrMyTime,
   HrMyTimeQuery,
@@ -239,6 +241,7 @@ import {
   PersonalExportStatus,
 } from "./personal-export";
 import { PersonalUsage, PersonalUsageQuery } from "./personal-usage";
+import { QuestionAnswerRequest, QuestionAnswerResponse } from "./questions";
 import {
   AgentChannelSandboxWriteResponse,
   SANDBOX_LIMITS,
@@ -563,6 +566,7 @@ const operations = new Map<string, Operation>([
   ["GET hr/calendars", member(HrCalendarList)],
   ["GET hr/calendars/:id/holidays", member(HrHolidayList)],
   ["GET hr/clock", member(HrClockView)],
+  ["POST hr/clock", member(HrClockView, HrClockRequest)],
   ["GET hr/groups", member(z.array(HrGroup))],
   ["GET hr/managers", member(HrManagers)],
   ["GET hr/me", member(HrMe)],
@@ -699,6 +703,8 @@ const operations = new Map<string, Operation>([
     ),
   ],
   ["GET files/shared/:id/download", transfer("file", undefined, SharedFileVersion)],
+  // Main redeems a member attachment link here. The API rechecks the reader and audits the download.
+  ["GET attachments/:id/download", transfer("file", undefined, z.strictObject({ content: z.literal("1") }))],
   ["GET files/document", transfer("document", undefined, fileRef)],
   ["GET skills/:id/export", transfer("zip", undefined, z.strictObject({ seq: revision.optional() }))],
   ["POST skills/export", transfer("zip", ExportSkillsRequest)],
@@ -749,6 +755,11 @@ const operations = new Map<string, Operation>([
   ["GET approvals", member(ApprovalList, undefined, ApprovalListQuery.strict())],
   ["GET approvals/:id", member(ApprovalDetail)],
   ["POST approvals/:id/decision", member(ApprovalSummary, ApprovalDecisionRequest.strict())],
+  // A card (skill draft, automation, memory or approval mirror) is decided by the chat module for the
+  // cookie owner, with the same action hash, one-use and approver checks as the web client.
+  ["GET cards/:id", member(AgentCard)],
+  ["POST cards/:id/decision", member(AgentCard, AgentCardDecisionRequest)],
+  ["POST cards/:id/answer", member(QuestionAnswerResponse, QuestionAnswerRequest)],
   ["GET notifications", member(NotificationList, undefined, NotificationListQuery.strict())],
   ["POST notifications/read", member(Ok, MarkNotificationsReadRequest.strict())],
   ["GET me/notices", member(NoticeList, undefined, z.strictObject({ tab: NoticeTab, cursor }))],
