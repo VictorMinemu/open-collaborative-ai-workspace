@@ -132,17 +132,26 @@ describe("member resource decisions", () => {
   });
   it("refuses unknown controls, malformed dynamic values and auth endpoints", () => {
     for (const path of [
-      "/hr/months/2026-13",
-      "/hr/people/other",
-      "/hr/admin",
       `/files/shared/${id}?version=1`,
       `/files/shared/${id}?generation=0&version=1`,
       `/attachments/${id}/link?host=x`,
-      "/settings/all",
       "/auth/token",
-      "/me/sessions",
+      "/hr/months/..",
+      "/devices/pairings/lookup",
     ])
       expect(workspaceOperation("GET", `/api/v1${path}`), path).toBeNull();
+    // ADR-0115: any other member shape is at most the generic member request, which the API itself decides.
+    for (const path of [
+      "/hr/months/2026-13",
+      "/hr/people/other",
+      "/hr/admin",
+      "/settings/all",
+      "/me/sessions",
+    ]) {
+      const op = workspaceOperation("GET", `/api/v1${path}`);
+      expect(op, path).toMatchObject({ scope: "member", generic: true });
+      expect(op?.primary ?? op?.transfer ?? op?.query, path).toBeUndefined();
+    }
   });
 });
 

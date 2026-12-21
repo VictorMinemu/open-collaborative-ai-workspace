@@ -1,7 +1,17 @@
 "use client";
 import { PRIVATE_CONFIRMATION_HEADER, type PrivateAction, PrivateActionProof } from "@ocw/contracts";
-import { ApiRequestError, api, type Schema } from "./api";
+import { ApiRequestError, api, type Schema, send } from "./api";
 import { getRuntimeConfig } from "./config";
+
+function refusal(status: number) {
+  const message =
+    status === 409
+      ? "This changed. Review the latest version."
+      : status === 403
+        ? "Unable to verify this change. Confirm it again."
+        : "The change could not be completed.";
+  return new ApiRequestError(status, "private_action_failed", message);
+}
 
 /** Direct human requests. Never enter the query/mutation cache, service-worker retry queue or redirect handling. */
 export async function privateRequest<T>(
@@ -33,25 +43,48 @@ export async function privateRequest<T>(
     }
     throw new Error("Unsupported export operation");
   }
-  if (
-    workspace &&
-    method === "GET" &&
-    !proof &&
-    !file &&
-    body === undefined &&
-    !options.headers &&
-    /^\/api\/v1\/files\/shared(?:\?|\/|$)/.test(path)
-  )
-    return api.get(path, { signal, schema });
-  if (
-    workspace &&
-    method === "POST" &&
-    path === "/api/v1/files/preview-token" &&
-    !proof &&
-    !file &&
-    !options.headers
-  )
-    return api.post(path, { body, signal, schema });
+  if (workspace) {
+    // ADR-0115: the same human request through main, bound to the original cookie session and exact viewer. The
+    // proof travels as the confirmation header; a file goes only to a fixed raw upload with its fixed headers.
+    if (options.headers && !file)
+      throw new ApiRequestError(
+        405,
+        "unsupported_workspace_operation",
+        "This action isn't available in the desktop app.",
+      );
+    let data: unknown;
+    try {
+      data = await send<unknown>(
+        method,
+        path,
+        {
+          ...(file
+            ? { body: file, contentType: file.type || "application/octet-stream" }
+            : body !== undefined
+              ? { body: JSON.stringify(body), contentType: "application/json" }
+              : {}),
+          ...(proof ? { confirmation: proof } : {}),
+          ...(options.headers ? { headers: options.headers } : {}),
+        },
+        undefined,
+        signal,
+      );
+    } catch (error) {
+      if (
+        error instanceof ApiRequestError &&
+        error.status >= 400 &&
+        error.code !== "unsupported_workspace_operation" &&
+        error.code !== "invalid_workspace_request"
+      )
+        throw refusal(error.status);
+      throw error;
+    }
+    try {
+      return schema.parse(data);
+    } catch {
+      throw new Error("Unable to confirm the result. Check the current status.");
+    }
+  }
   const headers: Record<string, string> = { ...options.headers };
   if (proof) headers[PRIVATE_CONFIRMATION_HEADER] = proof;
   if (file || body !== undefined)
@@ -66,15 +99,7 @@ export async function privateRequest<T>(
     referrerPolicy: "no-referrer",
     credentials: "include",
   });
-  if (!res.ok) {
-    const message =
-      res.status === 409
-        ? "This changed. Review the latest version."
-        : res.status === 403
-          ? "Unable to verify this change. Confirm it again."
-          : "The change could not be completed.";
-    throw new ApiRequestError(res.status, "private_action_failed", message);
-  }
+  if (!res.ok) throw refusal(res.status);
   try {
     return schema.parse(await res.json());
   } catch {

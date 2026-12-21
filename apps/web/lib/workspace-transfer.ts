@@ -2,6 +2,7 @@ import {
   Id,
   INSTALLED_WORKSPACE_ORIGIN,
   WORKSPACE_CHUNK_BYTES,
+  type WorkspaceReply,
   WorkspaceTransferChunk,
   WorkspaceTransferMetadata,
   WorkspaceTransferRequest,
@@ -215,4 +216,65 @@ export async function uploadIssuedObject(
 ) {
   const response = await workspaceFetch(url, { method: "PUT", body: file, signal }, progress);
   if (!response.ok) throw unavailable();
+}
+
+/**
+ * ADR-0115: one of the fixed raw member uploads (dictation audio, meeting audio, key import file). The bytes go to
+ * main in bounded chunks through the same steps as a sandbox upload; main sends them once with the operation's own
+ * type, proof and fixed headers and answers with the API's JSON or its standard error. Nothing is kept here.
+ */
+export async function workspaceUpload(
+  path: string,
+  file: Blob,
+  contentType: string,
+  options: { signal?: AbortSignal; confirmation?: string; headers?: Record<string, string> } = {},
+): Promise<WorkspaceReply> {
+  const { workspace, apiUrl } = getRuntimeConfig();
+  const viewer = workspace?.viewer;
+  if (!workspace || !viewer || apiUrl !== INSTALLED_WORKSPACE_ORIGIN) throw unavailable();
+  const { signal } = options;
+  signal?.throwIfAborted();
+  const id = crypto.randomUUID();
+  const request = (body: WorkspaceTransferStep) =>
+    workspace.request(
+      WorkspaceTransferRequest.parse({ method: "POST", path: "/workspace/transfer", viewer, body }),
+    );
+  let done = false;
+  const abort = () => {
+    if (done) return;
+    done = true;
+    void request({ op: "cancel", id }).catch(() => {});
+  };
+  signal?.addEventListener("abort", abort, { once: true });
+  try {
+    let reply = await request({
+      op: "open",
+      id,
+      method: "POST",
+      path,
+      size: file.size,
+      contentType,
+      ...(options.confirmation !== undefined ? { confirmation: options.confirmation } : {}),
+      ...(options.headers ? { headers: options.headers } : {}),
+    });
+    for (let offset = 0; reply.status === 200 && offset < file.size; offset += WORKSPACE_CHUNK_BYTES) {
+      signal?.throwIfAborted();
+      const block = new Uint8Array(await file.slice(offset, offset + WORKSPACE_CHUNK_BYTES).arrayBuffer());
+      let data = "";
+      for (let i = 0; i < block.length; i += 8192)
+        data += String.fromCharCode(...block.subarray(i, i + 8192));
+      block.fill(0);
+      reply = await request({ op: "write", id, bytes: btoa(data) });
+    }
+    signal?.throwIfAborted();
+    if (reply.status === 200) reply = await request({ op: "finish", id });
+    signal?.throwIfAborted();
+    done = true;
+    return reply;
+  } catch (error) {
+    abort();
+    throw error;
+  } finally {
+    signal?.removeEventListener("abort", abort);
+  }
 }
