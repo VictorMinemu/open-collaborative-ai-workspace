@@ -11,8 +11,14 @@
 # device installed from this release updates the same way from later unsigned releases; ADR-0084's signed checks stay
 # reserved to release.yml.
 #
+# Update channels (ADR-0109): a stable tag vX.Y.Z publishes the stable channel's manifests and can become "Latest"
+# (what every stable desktop reads). A tag vX.Y.Z-staging.N, dispatched from the `staging` branch, is a GitHub
+# pre-release that is never "Latest" and carries the staging channel's manifests, read only by desktops whose person
+# picked Staging. Any other pre-release tag is refused (release-tag.mjs channel).
+#
 # Manual only, so a tag push never runs both this and release.yml. Dispatch from the branch whose commit should ship:
 #   gh workflow run release-unsigned.yml --ref <branch> -f tag=v0.7.0
+#   gh workflow run release-unsigned.yml --ref staging -f tag=v0.7.5-staging.1
 # An existing tag builds that tag's commit. A missing tag builds the dispatched commit, and publishing the release
 # creates the tag there (a tag made with the workflow token triggers no other workflow).
 name: release-unsigned
@@ -21,10 +27,10 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (vX.Y.Z or vX.Y.Z-suffix). Created at the dispatched commit if it does not exist."
+        description: "Release tag (vX.Y.Z, or vX.Y.Z-staging.N for Staging). Created at the dispatched commit if it does not exist."
         required: true
       latest:
-        description: "Mark as Latest when it is stable and at least as new as the current latest (what updaters read)"
+        description: "Mark as Latest when it is stable and at least as new as the current latest (a staging tag never is)"
         type: boolean
         default: true
       windows:
@@ -52,6 +58,7 @@ jobs:
       contents: write
     outputs:
       revision: ${{ steps.revision.outputs.commit }}
+      channel: ${{ steps.channel.outputs.channel }}
     steps:
       - name: Check the tag
         run: |
@@ -85,6 +92,13 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Refuse a rebuild of a tag before v0.5.2
         run: node scripts/release-tag.mjs dispatch "$TAG"
+      # ADR-0109: `latest` (stable, latest*.yml) or `staging` (vX.Y.Z-staging.N, staging*.yml); anything else stops here.
+      - name: Update channel
+        id: channel
+        run: |
+          set -euo pipefail
+          channel="$(node scripts/release-tag.mjs channel "$TAG")"
+          printf 'channel=%s\n' "$channel" >> "$GITHUB_OUTPUT"
       # The runtime's version follows the release (ADR-0040 § 13, D-10): a tag that disagrees publishes nothing.
       - name: Check the runtime version
         run: node scripts/check-runtime-version.mjs "$TAG"
@@ -126,6 +140,8 @@ jobs:
       OCW_RELEASE_BUILD: "0"
       # ADR-0105: the app's own updater follows later unsigned releases (checked below in app.asar).
       OCW_UNSIGNED_RELEASE_BUILD: "1"
+      # ADR-0109: the manifests' prefix (latest or staging); package.mjs names the staging channel from the version.
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
       # macOS is ad-hoc signed by electron-builder (identity "-"); never pick up a keychain identity.
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
     defaults:
@@ -188,15 +204,16 @@ jobs:
       - name: Collect the release files
         run: |
           set -euo pipefail
+          [[ "$CHANNEL" == latest || "$CHANNEL" == staging ]]
           mkdir -p out
           cd apps/desktop/release
           case "${{ matrix.platform }}" in
             macos-arm64)
-              files=(OCW-v*-macos-arm64.dmg OCW-v*-macos-arm64.zip OCW-v*-macos-arm64.zip.blockmap latest-mac.yml) ;;
+              files=(OCW-v*-macos-arm64.dmg OCW-v*-macos-arm64.zip OCW-v*-macos-arm64.zip.blockmap "$CHANNEL-mac.yml") ;;
             windows-x64)
-              files=(OCW-v*-windows-x64-setup.exe OCW-v*-windows-x64-setup.exe.blockmap latest.yml) ;;
+              files=(OCW-v*-windows-x64-setup.exe OCW-v*-windows-x64-setup.exe.blockmap "$CHANNEL.yml") ;;
             linux-x64)
-              files=(OCW-v*-linux-x86_64.AppImage OCW-v*-linux-amd64.deb latest-linux.yml) ;;
+              files=(OCW-v*-linux-x86_64.AppImage OCW-v*-linux-amd64.deb "$CHANNEL-linux.yml") ;;
           esac
           cp -- "${files[@]}" ../../../out/
           ls -l ../../../out
@@ -229,6 +246,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           WANT_LATEST: ${{ inputs.latest }}
           WANT_WINDOWS: ${{ inputs.windows }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
         run: |
           set -euo pipefail
           # "Latest" only when requested, stable and at least as new as the current latest release: /releases/latest
@@ -242,21 +260,23 @@ jobs:
           # The draft holds exactly the files this run uploaded (each with --clobber; every upload job succeeded),
           # plus an earlier attempt's SHA256SUMS that is replaced below. Anything else fails before checksumming.
           v="${TAG#v}"
+          [[ "$CHANNEL" == latest || "$CHANNEL" == staging ]]
           windows=()
-          [[ "$WANT_WINDOWS" == true ]] && windows=(latest.yml "OCW-v$v-windows-x64-setup.exe" "OCW-v$v-windows-x64-setup.exe.blockmap")
-          expected="$(printf '%s\n' install.sh SHA256SUMS latest-mac.yml latest-linux.yml "${windows[@]}" \
+          [[ "$WANT_WINDOWS" == true ]] && windows=("$CHANNEL.yml" "OCW-v$v-windows-x64-setup.exe" "OCW-v$v-windows-x64-setup.exe.blockmap")
+          expected="$(printf '%s\n' install.sh SHA256SUMS "$CHANNEL-mac.yml" "$CHANNEL-linux.yml" "${windows[@]}" \
             "OCW-v$v-macos-arm64.dmg" "OCW-v$v-macos-arm64.zip" "OCW-v$v-macos-arm64.zip.blockmap" \
             "OCW-v$v-linux-x86_64.AppImage" "OCW-v$v-linux-amd64.deb" | sort)"
           unexpected="$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort | comm -23 - <(printf '%s\n' "$expected"))"
           [[ -z "$unexpected" ]] || { printf 'assets not produced by this run:\n%s\n' "$unexpected"; exit 1; }
           mkdir files && cd files
-          gh release download "$TAG" --pattern 'OCW-*' --pattern 'latest*.yml' --pattern 'install.sh'
+          gh release download "$TAG" --pattern 'OCW-*' --pattern "$CHANNEL*.yml" --pattern 'install.sh'
           for f in $(printf '%s\n' "$expected" | grep -vx SHA256SUMS); do [[ -f "$f" ]] || { echo "missing $f"; exit 1; }; done
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
           gh release upload "$TAG" SHA256SUMS --clobber
+          # ADR-0109: a staging tag is a pre-release and never "Latest"; stable desktops never read it.
           if [[ "$TAG" == *-* ]]; then
-            gh release edit "$TAG" --draft=false --prerelease
+            gh release edit "$TAG" --draft=false --prerelease --latest=false
           else
             gh release edit "$TAG" --draft=false --latest="$mark"
           fi

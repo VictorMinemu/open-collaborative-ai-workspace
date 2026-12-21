@@ -485,6 +485,38 @@ The runtime itself follows the same level on servers: the **OCW runtime** row in
 build your workspace serves ([SERVER.md › Updates](SERVER.md#updates)). On a desktop, the runtime ships inside the
 app and changes when you install a new app release.
 
+## Desktop app updates and the Staging channel
+
+The desktop app installed from a GitHub release updates itself from later releases: the tray and the Runtime menu show
+**Check for updates…**, the download and **Restart to update**, and the restart waits until no Work Zone turn runs.
+Where it cannot replace itself (the `.deb`, a Mac running from the disk image or a folder it cannot write), the same
+menus link to the release page instead.
+
+Each installation follows one **update channel**, chosen in the tray or the Runtime menu under **Update channel**
+([ADR-0109](adr/0109-desktop-update-channels.md)):
+
+| Channel | Follows | For |
+| --- | --- | --- |
+| Stable (default) | Releases tagged `vX.Y.Z`, the ones GitHub marks Latest | Everyone |
+| Staging | Pre-releases tagged `vX.Y.Z-staging.N`, built from the `staging` branch | Testers of the staging environment |
+
+- The choice belongs to this computer's app only. No workspace, web page or admin can change it.
+- A build installed from a staging pre-release starts on Staging; any other build starts on Stable.
+- Changing the channel checks for updates at once. The choice is locked while an update downloads or waits to restart.
+- There is no downgrade. Moving from Staging to Stable keeps the staging build until a newer stable release is out;
+  the app then says "OCW stays on this staging build until a newer stable release is out."
+- A Staging installation follows staging builds only. To pick up a stable release, switch back to Stable.
+- The release-page notice (`.deb`, disk image) always points to stable releases, and those installs show no channel
+  menu.
+
+Releasing a staging build: set `apps/local-runtime/package.json` to the base version (`0.7.5` for `v0.7.5-staging.1`),
+then run `gh workflow run release-unsigned.yml --ref staging -f tag=v0.7.5-staging.1`. The workflow publishes a GitHub
+pre-release (never Latest) with `staging.yml`, `staging-mac.yml` and `staging-linux.yml`. It refuses any other
+pre-release suffix.
+
+Headless servers have no channel. A server's runtime updates itself to the build its own server serves
+([SERVER.md › Updates](SERVER.md#updates)), so a device paired to the staging server follows the staging build.
+
 ## Search and web research
 
 The supplied PostgreSQL 18 image includes pgvector. It retains the PostgreSQL 18 volume layout. Back up the

@@ -7,6 +7,9 @@
 // The loopback test feed exists only for unpackaged builds (the e2e test and development).
 // ADR-0105: an unsigned GitHub release build (`UNSIGNED_RELEASE_BUILD`) gets the `unsigned` mode: the same feed, the
 // same classes and request gate, sha512 from latest*.yml, without ADR-0084's signed release proof or Windows publisher.
+// ADR-0109: the unsigned and test modes also follow the Staging channel when the person picks it (GitHub pre-releases
+// tagged vX.Y.Z-staging.N, read through staging*.yml); the request gate then admits only those tags and that file.
+// Still no downgrade. Only `channelSwitch` changes the channel; the protected mode stays on Stable.
 
 import { accessSync, constants as fsConstants } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
@@ -27,6 +30,7 @@ import {
   verifyReleaseFeed,
   verifyReleaseFile,
 } from "./release-proof";
+import { channelFile, isChannelTag, isChannelVersion, UpdateChannel } from "./update-channel";
 import {
   checkDownloadedSignature,
   checkWindowsInstaller,
@@ -36,6 +40,7 @@ import {
 
 const unpackaged = new WeakSet<UpdaterMode>();
 const unsignedBuild = new WeakSet<UpdaterMode>();
+const switches = new WeakMap<object, (channel: UpdateChannel) => boolean>();
 const OWNER = "VictorMinemu";
 const REPO = "open-collaborative-ai-workspace";
 
@@ -115,7 +120,8 @@ function configure(updater: BaseUpdater, mode: Exclude<UpdaterMode, { kind: "off
   updater.logger = null;
   updater.autoDownload = false;
   updater.autoInstallOnAppQuit = false;
-  // Set after construction: the constructor turns pre-releases on for a pre-release version.
+  // Set after construction: the constructor turns pre-releases on for a pre-release version. `lockChannel` then
+  // replaces both with the channel's own fixed values.
   updater.allowPrerelease = false;
   updater.allowDowngrade = false;
   if (mode.kind === "github" || mode.kind === "unsigned") {
@@ -134,10 +140,9 @@ function restrictRequests(
   updater: BaseUpdater,
   mode: Exclude<UpdaterMode, { kind: "off" }>,
   platform: NodeJS.Platform,
+  channel: () => UpdateChannel,
 ) {
   const root = `/${OWNER}/${REPO}/releases`;
-  const channel =
-    platform === "darwin" ? "latest-mac.yml" : platform === "linux" ? "latest-linux.yml" : "latest.yml";
   let selected: Selected | undefined;
   const permits = (value: string, method: string) => {
     if (method !== "GET" && method !== "HEAD") return false;
@@ -153,11 +158,17 @@ function restrictRequests(
     if (url.hostname !== "github.com") return false;
     const path = url.pathname;
     const download = `${root}/download/`;
-    if (path === `${root}.atom` || path === `${root}/latest`) return true;
+    // ADR-0109: Stable reads /releases/latest; Staging picks its pre-release from the feed and never reads it.
+    const current = channel();
+    if (path === `${root}.atom`) return true;
+    if (path === `${root}/latest`) return current === "stable";
     if (!path.startsWith(download)) return false;
     const [tag, name, ...extra] = path.slice(download.length).split("/");
-    if (extra.length || !tag || !/^v(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2}$/.test(tag)) return false;
-    return name === channel || (!!selected && tag === `v${selected.version}` && name === selected.name);
+    if (extra.length || !tag || !isChannelTag(tag, current)) return false;
+    return (
+      name === channelFile(current, platform) ||
+      (!!selected && tag === `v${selected.version}` && name === selected.name)
+    );
   };
   updater.netSession.webRequest.onBeforeRequest(({ url, method }, respond) => {
     let allowed = false;
@@ -183,6 +194,38 @@ function restrictRequests(
   });
   return (release?: Selected) => {
     selected = release;
+  };
+}
+
+/**
+ * ADR-0109: electron-updater's GitHub provider reads `channel` and `allowPrerelease` on every check; Stable is
+ * `null` / false (/releases/latest and latest*.yml, as before), Staging `staging` / true (the newest
+ * vX.Y.Z-staging.N in the releases feed and its staging*.yml). Both become read-only views of the one value set
+ * through the returned function, and `allowDowngrade` is false for good (electron-updater's own channel setter would
+ * turn it on). The function also forgets any download selected under the other channel.
+ */
+function lockChannel(
+  updater: BaseUpdater,
+  initial: UpdateChannel,
+  onSwitch: () => void,
+): { current: () => UpdateChannel; select: (next: UpdateChannel) => boolean } {
+  let current = initial;
+  const locked = () => {
+    throw new Error("Update channel is set only by the channel switch");
+  };
+  Object.defineProperties(updater, {
+    channel: { get: () => (current === "staging" ? "staging" : null), set: locked, configurable: false },
+    allowPrerelease: { get: () => current === "staging", set: locked, configurable: false },
+    allowDowngrade: { value: false, writable: false, configurable: false },
+  });
+  return {
+    current: () => current,
+    select: (next) => {
+      if (!UpdateChannel.safeParse(next).success) return false;
+      current = next;
+      onSwitch();
+      return true;
+    },
   };
 }
 
@@ -261,15 +304,16 @@ const INSTALLER: Partial<Record<NodeJS.Platform, string>> = {
   darwin: ".zip",
   linux: ".AppImage",
 };
-const STABLE = /^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2}$/;
 const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/;
 
 /** ADR-0105: the unsigned mode opens the download of the one installer the checked feed names (a plain release file
- * name under a stable tag), and nothing before a check. A fresh check forgets the earlier selection. */
+ * name under a tag of the current channel, ADR-0109), and nothing before a check. A fresh check forgets the earlier
+ * selection. */
 function selectUnsignedDownload(
   updater: BaseUpdater,
   platform: NodeJS.Platform,
   selectRequest: (release?: Selected) => void,
+  channel: () => UpdateChannel,
 ) {
   const checked = updater.checkForUpdates.bind(updater);
   updater.checkForUpdates = async () => {
@@ -277,7 +321,7 @@ function selectUnsignedDownload(
     const result = await checked();
     const info = result?.isUpdateAvailable ? result.updateInfo : undefined;
     const suffix = INSTALLER[platform];
-    if (!info || !suffix || typeof info.version !== "string" || !STABLE.test(info.version)) return result;
+    if (!info || !suffix || !isChannelVersion(info.version, channel())) return result;
     const names = (Array.isArray(info.files) ? info.files : [])
       .map((file) => file?.url)
       .filter(
@@ -510,6 +554,8 @@ export function createPlatformUpdater(opts: {
   createMac: () => MacUpdaterResult;
   /** Linux: whether this user may write a path (default `access(W_OK)`). */
   isWritable?: (path: string) => boolean;
+  /** ADR-0109: the channel to start on (default stable); the protected mode is always stable. */
+  channel?: UpdateChannel;
 }): PlatformUpdater {
   const { mode } = opts;
   if (mode.kind === "off") return { updater: null, fallback: mode.reason };
@@ -551,7 +597,13 @@ export function createPlatformUpdater(opts: {
       return { updater: null, fallback: "unsupported" };
   }
   configure(updater, mode);
-  const selectRequest = restrictRequests(updater, mode, opts.platform);
+  // ADR-0109: Staging releases carry no signed release proof, so the protected mode stays on Stable.
+  const switchable = mode.kind !== "github";
+  let forget = () => {};
+  const channel = lockChannel(updater, switchable ? (opts.channel ?? "stable") : "stable", () => forget());
+  const selectRequest = restrictRequests(updater, mode, opts.platform, channel.current);
+  forget = () => selectRequest();
+  if (switchable) switches.set(updater, channel.select);
   if (mode.kind === "github") {
     // Blockmaps are signed for release inspection. Do not consume an
     // unverified differential download in this client.
@@ -560,9 +612,17 @@ export function createPlatformUpdater(opts: {
   } else if (mode.kind === "unsigned") {
     // Full downloads only, checked against latest*.yml's sha512; native install, started only by the controller.
     updater.disableDifferentialDownload = true;
-    selectUnsignedDownload(updater, opts.platform, selectRequest);
+    selectUnsignedDownload(updater, opts.platform, selectRequest, channel.current);
   } else {
     updater.install = () => false;
   }
   return { updater, fallback: null };
+}
+
+/**
+ * ADR-0109: the one way to change a platform updater's channel (a fresh check then reads the new one); null for no
+ * updater and for the protected mode, which stays on Stable. False for anything but `stable` or `staging`.
+ */
+export function channelSwitch(updater: unknown): ((channel: UpdateChannel) => boolean) | null {
+  return (typeof updater === "object" && updater !== null && switches.get(updater)) || null;
 }

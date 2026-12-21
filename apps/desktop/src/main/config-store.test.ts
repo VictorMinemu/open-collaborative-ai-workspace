@@ -461,3 +461,27 @@ it("keeps every v1 field and the encrypted token if the optional shortcut is mal
     expect(next.config).toEqual({ ...saved, quickChatShortcut: undefined });
   }
 });
+
+// ADR-0109: the update channel is this installation's own choice, stored beside the other desktop settings; an
+// unreadable value is dropped on its own (the build's channel applies again), never the other settings.
+it("stores the update channel per installation and drops only an unreadable one", async () => {
+  const store = new ConfigStore(dir, cipher);
+  await store.load();
+  await store.setDevice({ deviceId: "d", organizationId: "o", deviceName: "Mac", token: "test-device" });
+  await store.update({ webUrl: "https://example.test", updateChannel: "staging" });
+  const again = new ConfigStore(dir, cipher);
+  await again.load();
+  expect(again.config.updateChannel).toBe("staging");
+  await again.update({ updateChannel: "beta" as never });
+  expect(again.config.updateChannel).toBe("staging");
+  await again.update({ updateChannel: "stable" });
+  expect(again.config.updateChannel).toBe("stable");
+  const saved = again.config;
+  for (const value of ["beta", 1, null, "Stable"]) {
+    writeFileSync(again.file, JSON.stringify({ ...saved, updateChannel: value }));
+    const next = new ConfigStore(dir, cipher);
+    await next.load();
+    expect(next.token()).toBe("test-device");
+    expect(next.config).toEqual({ ...saved, updateChannel: undefined });
+  }
+});

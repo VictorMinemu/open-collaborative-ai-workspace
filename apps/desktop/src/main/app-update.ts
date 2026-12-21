@@ -13,8 +13,12 @@
 //   stopped the daemon.
 // - The views (tray, Runtime menu, onboarding window) carry fixed sentences, versions, percentages and counts only:
 //   never an updater error text, never a path (D-09).
+// - ADR-0109: where the platform updater can switch, the person picks the Stable or Staging channel (tray and Runtime
+//   menu only). The controller accepts only the chosen channel's versions, switches only while nothing is downloaded,
+//   waiting or restarting, and checks again at once. No downgrade: leaving Staging waits for a newer stable release.
 
 import { AppUpdateHoldAnswer, DaemonAppUpdate, type OnboardingUpdate } from "../shared/ipc";
+import { channelOfVersion, isChannelVersion, UpdateChannel } from "./update-channel";
 import { compareVersions, isReleasePageUrl } from "./update-check";
 
 const RELEASE_TAG_URL = "https://github.com/VictorMinemu/open-collaborative-ai-workspace/releases/tag/v";
@@ -40,6 +44,8 @@ export const UPDATE_SENTENCES = {
   runtimeUnreachable: "The runtime did not answer, so OCW did not restart.",
   externalRuntime: "A runtime started from OCW's own folder is running. Stop it, then restart to update.",
   upToDate: "OCW is up to date.",
+  /** ADR-0109: on Stable while a Staging build runs, and no newer stable release exists yet (no downgrade). */
+  stableWaits: "OCW stays on this staging build until a newer stable release is out.",
 } as const;
 
 /**
@@ -127,6 +133,10 @@ export interface AppUpdateDeps {
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => TimerHandle;
   clearTimer?: (handle: TimerHandle) => void;
+  /** ADR-0109: the channel to start on (default stable). */
+  channel?: UpdateChannel;
+  /** ADR-0109: the platform updater's channel switch; absent where the channel cannot change (no menu then). */
+  switchChannel?: ((channel: UpdateChannel) => boolean) | null;
   /** The first automatic check when no daemon status arrives (default 60 s). */
   firstCheckFallbackMs?: number;
   /** Between automatic checks (default 24 h). */
@@ -168,6 +178,8 @@ export interface AppUpdateView {
   fallback: UpdateFallbackReason | null;
   /** A fixed sentence from `UPDATE_SENTENCES`, shown as a disabled line. */
   notice: string | null;
+  /** ADR-0109: the update channel; present only where the person can switch it. */
+  channel?: UpdateChannel;
 }
 
 type Action = () => void | Promise<void>;
@@ -267,6 +279,7 @@ export class AppUpdateController {
   private notice: string | null = null;
   /** No status yet, or one without a level: `notify` (never install unattended without a known level). */
   private level: UpdateLevel = "notify";
+  private channel: UpdateChannel;
   private readyVersion: string | null = null;
   private attempt = 0;
   private delivery?: { version: string; downloadedFile: string };
@@ -316,6 +329,7 @@ export class AppUpdateController {
   constructor(private readonly deps: AppUpdateDeps) {
     this.updater = deps.updater;
     this.now = deps.now ?? Date.now;
+    this.channel = deps.channel ?? "stable";
   }
 
   start(): void {
@@ -380,11 +394,16 @@ export class AppUpdateController {
       return;
     }
     if (this.stopped || this.attempt !== attempt || this.current().kind !== "checking") return;
-    const version = stableVersion(result?.updateInfo?.version);
+    const version = this.channelVersion(result?.updateInfo?.version);
     if (!result?.isUpdateAvailable || !version || compareVersions(version, this.deps.currentVersion) <= 0) {
       this.set({ kind: "idle" });
-      if (source === "click")
-        this.deps.notify(UPDATE_SENTENCES.upToDate, `Version ${this.deps.currentVersion}.`);
+      if (source === "click") {
+        const waits = this.channel === "stable" && channelOfVersion(this.deps.currentVersion) === "staging";
+        this.deps.notify(
+          waits ? UPDATE_SENTENCES.stableWaits : UPDATE_SENTENCES.upToDate,
+          `Version ${this.deps.currentVersion}.`,
+        );
+      }
       return;
     }
     this.set({ kind: "downloading", version, percent: 0 });
@@ -402,6 +421,37 @@ export class AppUpdateController {
     } catch (error) {
       if (this.attempt === attempt && this.current().kind === "downloading") this.fail(error);
     }
+  }
+
+  /**
+   * ADR-0109: the tray's or the Runtime menu's channel choice. Only where the platform updater can switch, only to the
+   * other known channel, and only while nothing is checked, downloaded, waiting or restarting (a ready update stays
+   * the one it was). Then a fresh check, shown like a click. True when the channel changed (the caller stores it).
+   */
+  setChannel(next: UpdateChannel): boolean {
+    const switchChannel = this.deps.switchChannel;
+    if (!switchChannel || this.stopped || !this.started || !this.channelSwitchable()) return false;
+    if (!UpdateChannel.safeParse(next).success || next === this.channel) return false;
+    if (!switchChannel(next)) return false;
+    this.channel = next;
+    this.notice = null;
+    this.deps.onChange();
+    void this.check("click");
+    return true;
+  }
+
+  private channelSwitchable(): boolean {
+    return (
+      (this.phase.kind === "idle" || this.phase.kind === "fallback") &&
+      !this.pending &&
+      !this.acting &&
+      !this.finishing &&
+      !this.permission
+    );
+  }
+
+  private channelVersion(value: unknown): string | null {
+    return isChannelVersion(value, this.channel) ? value : null;
   }
 
   /** "Restart to update": hold the daemon (drain), then quit; the install starts from the quit event. */
@@ -608,6 +658,7 @@ export class AppUpdateController {
       view.waitingFor = p.waitingFor;
     }
     if (p.kind === "fallback") view.url = p.url;
+    if (this.deps.switchChannel) view.channel = this.channel;
     return view;
   }
 
@@ -895,7 +946,7 @@ export class AppUpdateController {
     attempt: number,
   ): Promise<void> {
     if (this.stopped || this.phase.kind !== "downloading") return;
-    const version = stableVersion(event?.version);
+    const version = this.channelVersion(event?.version);
     if (!version || version !== this.phase.version) return this.fail(null);
     const prepare = this.updater?.prepareDownloaded;
     if (prepare) {
@@ -1013,6 +1064,28 @@ export function appUpdateMenuModel(view: AppUpdateView): AppUpdateMenuItem[] {
       items.push({ label: CHECK_LABEL, enabled: true, action: "check" });
   }
   return items;
+}
+
+export interface UpdateChannelMenu {
+  label: "Update channel";
+  items: { label: "Stable" | "Staging"; channel: UpdateChannel; checked: boolean; enabled: boolean }[];
+}
+
+/**
+ * ADR-0109: the tray's and the Runtime menu's "Update channel" radio items, or null where the channel cannot change.
+ * Disabled while an update is checked, downloaded, waiting or restarting (the controller refuses a switch then too).
+ */
+export function updateChannelMenu(view: AppUpdateView): UpdateChannelMenu | null {
+  const current = view.channel;
+  if (!current) return null;
+  const enabled = view.phase === "idle" || view.phase === "fallback";
+  return {
+    label: "Update channel",
+    items: [
+      { label: "Stable", channel: "stable", checked: current === "stable", enabled },
+      { label: "Staging", channel: "staging", checked: current === "staging", enabled },
+    ],
+  };
 }
 
 /**
