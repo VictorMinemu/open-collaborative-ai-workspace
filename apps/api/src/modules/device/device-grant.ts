@@ -18,6 +18,8 @@ import {
   type DeviceGrantStartResponse,
   type DeviceGrantTokenRequest,
   type DeviceGrantTokenResponse,
+  DeviceLegacyUpgradeStart,
+  DevicePlatform,
   DevicePublicKey,
   DeviceRecoveryChallenge,
   DeviceRotationChallenge,
@@ -33,12 +35,19 @@ import { deviceEnrollments, devices, type Tx } from "@ocw/db";
 import { and, eq, isNull } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { randomToken, sha256Hex } from "../../lib/crypto";
 import { badRequest, conflict, HttpError, notFound, unauthorized } from "../../lib/errors";
 import { privatePerson } from "../identity";
 import type { PermissionService } from "../organization";
-import { authenticateDeviceJwt, bearerValue, looksLikeJwt, type VerifiedDeviceHttp } from "./auth";
+import {
+  authenticateDeviceJwt,
+  bearerValue,
+  lockLegacyDevice,
+  looksLikeJwt,
+  type VerifiedDeviceHttp,
+} from "./auth";
 import {
   invalidDeviceGrant,
   recoverDeviceIdentity,
@@ -121,6 +130,14 @@ const RotationEnd = DeviceGrantCompletion.extend({ proof: DeviceRotationProof })
 const RotationRecord = z.strictObject({ challenge: DeviceRotationChallenge, publicKey: DevicePublicKey });
 const rotationKey = (device: VerifiedDeviceHttp, id: string) =>
   `ocw:device:v1:rotation:${sha256Hex([device.organizationId, device.deviceId, device.generation, id].join(":"))}`;
+
+const LegacyUpgradeRecord = z.strictObject({
+  challenge: DeviceEnrollmentChallenge,
+  publicKey: DevicePublicKey,
+});
+// Scoped to the presenting token: another device cannot burn this device's challenge.
+const legacyUpgradeKey = (tokenHash: string, challengeId: string) =>
+  `ocw:device:v1:legacy-upgrade:${sha256Hex(`${tokenHash}:${challengeId}`)}`;
 
 const RecordV1 = z.strictObject({
   version: z.literal(1),
@@ -650,6 +667,112 @@ export class DeviceGrants {
     return rotateDeviceIdentity(this.core, d, challenge, publicKey, proof, this.checkOffline);
   }
 
+  /** ADR-0110: the presented v0.6.8 token of a live, unbound device in transition mode. */
+  private async legacyDevice(req: FastifyRequest) {
+    const token = bearerValue(req.headers);
+    if (!this.core.env.OCW_ACCEPT_LEGACY_DEVICE_TOKEN || !token || looksLikeJwt(token)) throw unauthorized();
+    const tokenHash = sha256Hex(token);
+    const found = await this.core.db.lookups.legacyDeviceByTokenHash(tokenHash);
+    if (!found) throw unauthorized();
+    const { deviceId, organizationId } = found;
+    const device = await this.core.db.withTenant({ organizationId, userId: null }, async (tx) => {
+      const current = await lockLegacyDevice(tx, this.perms, deviceId);
+      if (!current || current.tokenHash !== tokenHash) throw unauthorized();
+      const [details] = await tx
+        .select({ name: devices.name, platform: devices.platform })
+        .from(devices)
+        .where(and(eq(devices.id, deviceId), eq(devices.organizationId, organizationId)));
+      const platform = DevicePlatform.safeParse(details?.platform);
+      if (!details || !platform.success) throw unauthorized();
+      return { name: details.name, platform: platform.data, ownerUserId: current.ownerUserId };
+    });
+    markDecided(req);
+    req.device = { deviceId, organizationId, ownerUserId: device.ownerUserId };
+    return { ...device, deviceId, organizationId, tokenHash };
+  }
+
+  /** Whoever holds the token can already act as this device, so binding a key with it adds no
+   * exposure (ADR-0110). Record a one-use approval for exactly this key before any proof. */
+  async legacyUpgradeChallenge(req: FastifyRequest, { publicKey }: DeviceLegacyUpgradeStart) {
+    const fingerprint = deviceKeyFingerprint(publicKey);
+    if (!fingerprint) throw invalidDeviceGrant();
+    const { deviceId, organizationId, ownerUserId, tokenHash } = await this.legacyDevice(req);
+    const approvalId = randomUUID();
+    const expiresAt = Date.now() + DEVICE_GRANT_SECONDS * 1000;
+    await this.core.db.withTenant({ organizationId, userId: ownerUserId }, async (tx) => {
+      await tx.insert(deviceEnrollments).values({
+        codeHash: codeHashOf(approvalId),
+        organizationId,
+        userId: ownerUserId,
+        approvalId,
+        intent: "upgrade",
+        expiresAt: new Date(expiresAt).toISOString(),
+        clientId: "ocw-runtime",
+        candidateFingerprint: fingerprint,
+        targetDeviceId: deviceId,
+        expectedGeneration: 0,
+        currentFingerprint: null,
+      });
+    });
+    const challenge = DeviceEnrollmentChallenge.parse({
+      version: 1,
+      algorithm: "Ed25519",
+      audience: DEVICE_PROOF_AUDIENCE,
+      origin: new URL(this.core.env.OCW_PUBLIC_API_URL).origin,
+      ownerUserId,
+      organizationId,
+      clientId: "ocw-runtime",
+      fingerprint,
+      approvalId,
+      nonce: randomToken(32),
+      challengeId: randomUUID(),
+      expiresAt,
+      purpose: "upgrade",
+      deviceId,
+      generation: 1,
+    });
+    const reserved = await this.redis.set(
+      legacyUpgradeKey(tokenHash, challenge.challengeId),
+      JSON.stringify({ challenge, publicKey }),
+      { condition: "NX", expiration: { type: "EX", value: DEVICE_GRANT_SECONDS } },
+    );
+    if (reserved !== "OK") throw unavailable();
+    return challenge;
+  }
+
+  /** Bind only the key that signed this device's own challenge, while its token is still current. */
+  async legacyUpgrade(req: FastifyRequest, { challengeId, proof }: DeviceGrantCompletion) {
+    const { name, platform, tokenHash, deviceId } = await this.legacyDevice(req);
+    // Burn before verification, like every other one-use device challenge.
+    const raw = await this.redis.getDel(legacyUpgradeKey(tokenHash, challengeId));
+    if (!raw || raw.length > 4096) throw invalidDeviceGrant();
+    let record: z.infer<typeof LegacyUpgradeRecord>;
+    try {
+      record = LegacyUpgradeRecord.parse(JSON.parse(raw));
+    } catch {
+      throw invalidDeviceGrant();
+    }
+    const { challenge, publicKey } = record;
+    if (
+      challenge.challengeId !== challengeId ||
+      challenge.purpose !== "upgrade" ||
+      challenge.deviceId !== deviceId ||
+      challenge.expiresAt <= Date.now()
+    )
+      throw invalidDeviceGrant();
+    const verified = verifyEnrollmentProof(challenge, publicKey, proof);
+    if (!verified) throw invalidDeviceGrant();
+    return enrollWithCodeHash(this.core, codeHashOf(challenge.approvalId), {
+      via: "signed",
+      name,
+      platform,
+      proof: verified,
+      legacyTokenHash: tokenHash,
+      onSuperseded: (old) => retireDeviceGeneration(this.core, old),
+      checkOffline: this.checkOffline,
+    });
+  }
+
   /** The requester supplies only the context it saved before activation. Never consult
    * a device or disclose any missing field on this branch, even for an unknown approval. */
   async recoveryChallenge(input: DeviceGrantRecoveryRequest) {
@@ -741,6 +864,36 @@ export function registerDeviceGrantRoutes(
         schema: { tags: ["device"], body: RotationEnd, response: { 200: DeviceGrantBinding } },
       },
       (req) => grants.rotate(req, req.body),
+    );
+    const legacyUpgrade = {
+      authz: "device" as const,
+      rateLimit: {
+        max: 10,
+        timeWindow: "10 minutes",
+        keyGenerator: (req: FastifyRequest) => `device-legacy-upgrade:${startLimitKey(req.ip)}`,
+      },
+    };
+    scope.post(
+      "/devices/legacy-upgrade/challenge",
+      {
+        config: legacyUpgrade,
+        bodyLimit: 2048,
+        schema: {
+          tags: ["device"],
+          body: DeviceLegacyUpgradeStart,
+          response: { 200: DeviceEnrollmentChallenge },
+        },
+      },
+      (req) => grants.legacyUpgradeChallenge(req, req.body),
+    );
+    scope.post(
+      "/devices/legacy-upgrade",
+      {
+        config: legacyUpgrade,
+        bodyLimit: 2048,
+        schema: { tags: ["device"], body: DeviceGrantCompletion, response: { 200: DeviceGrantBinding } },
+      },
+      (req) => grants.legacyUpgrade(req, req.body),
     );
     const config = { authz: "public" as const, rateLimit: { max: 60, timeWindow: "1 minute" } };
     scope.post(
