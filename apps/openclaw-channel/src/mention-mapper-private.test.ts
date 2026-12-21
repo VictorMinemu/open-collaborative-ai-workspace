@@ -27,3 +27,12 @@ it("maps a closed private prompt, checks bot, model, tool and source boundaries 
     expect(() => mapPrivateMention(e, a, { ...input, ...changed } as typeof input)).toThrow();
   }
 });
+
+it("OCW-009 (ADR-0112): a helper inherits the parent's 40 ordinary calls, and no more", () => {
+  const e = testEvent(),
+    a = testAgent(e),
+    input = testAdmission(e);
+  const at = (maxToolCalls: number) => ({ ...input, turn: { ...input.turn, maxToolCalls } });
+  expect(mapPrivateMention(e, a, at(40)).turn.maxToolCalls).toBe(40);
+  expect(() => mapPrivateMention(e, a, at(41))).toThrow();
+});

@@ -21,6 +21,7 @@ import {
 } from "./connector-tools.js";
 import { openClawAgentIdFor } from "./mention-mapper.js";
 import { APPROVAL_SENTENCES, createToolGuard } from "./tool-guard.js";
+import { CONNECTOR_TURN_TOOL_NAMES, withTurnScopedTools } from "./turn-scoped-tools.js";
 
 const BOT = "0199a6f0-0000-7000-8000-00000000a001";
 const DM = "0199a6f0-0000-7000-8000-00000000c002";
@@ -101,6 +102,16 @@ function setup(
 
 const text = (r: { content: Array<{ text: string }> }) => r.content.map((c) => c.text).join("");
 const CALL = { connector: "m1a2b3c4d", tool: "whoami", arguments: {} };
+
+describe("OCW-007: the connector tools are turn-scoped", () => {
+  it("the turn-scoped names are the registered ones, configured for every bot served delivered-turn tools", () => {
+    expect([...CONNECTOR_TURN_TOOL_NAMES]).toEqual([...CONNECTOR_TOOL_NAMES]);
+    expect(withTurnScopedTools(["ocw_agent_card"])).toEqual(
+      expect.arrayContaining([...CONNECTOR_TOOL_NAMES]),
+    );
+    expect(withTurnScopedTools(["web_search"])).toEqual(["web_search"]);
+  });
+});
 
 describe("ocw_connector_call (07.4 D-07, C-01): a thin, credential-free caller of POST /connectors/call", () => {
   it("is registered under its fixed name with a closed parameter schema", () => {

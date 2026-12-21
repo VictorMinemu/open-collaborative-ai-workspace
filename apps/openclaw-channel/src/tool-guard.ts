@@ -935,7 +935,7 @@ export function createToolGuard(
     if (attachmentRead && t.attachmentReads >= maxReads) {
       return block(ATTACHMENT_READ_SENTENCES.cap_reached);
     }
-    // 07.17.1.1.2 (D-13): the task tools are not counted, so a turn that used its 8 calls can still continue.
+    // 07.17.1.1.2 (D-13): the task tools are not counted, so a turn that used its ordinary calls (ADR-0112: 40) can still continue.
     const taskTool = TASK_TOOLS.has(tool);
     // 07.19 (PD-19): nor are the HR tools; the API bounds them per turn (`HR_TOOL_LIMITS.callsPerTurn`).
     const hrTool = HR_TOOLS.has(tool);

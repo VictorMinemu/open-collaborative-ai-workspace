@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { BUILTIN_TOOLS, SKILL_SENTENCES, type SkillRefusalCode, STORE_SKILL_LIMITS } from "@ocw/contracts";
+import {
+  BUILTIN_TOOLS,
+  MAX_TOOL_CALLS_PER_TURN,
+  SKILL_SENTENCES,
+  type SkillRefusalCode,
+  STORE_SKILL_LIMITS,
+} from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
@@ -175,15 +181,18 @@ describe("turn and daily limits (D-11, D-35)", () => {
 });
 
 describe("OCW-008: the turn limit means a draft of this turn, nothing else", () => {
-  it("a turn that already spent its 8 tool calls still drafts: the draft has its own cap of one, and the turn's count is unchanged", async () => {
+  it("a turn that already spent its tool calls (the cap) still drafts: the draft has its own cap of one, and the turn's count is unchanged", async () => {
     await ageAnasDrafts();
     const ev = await novaTurn();
-    await s.su.query("update app.agent_turns set tool_calls = 8 where event_id = $1", [ev.eventId]);
+    await s.su.query("update app.agent_turns set tool_calls = $2 where event_id = $1", [
+      ev.eventId,
+      MAX_TOOL_CALLS_PER_TURN,
+    ]);
     const res = await draft(ev, { name: "after-eight-calls" });
     expect(res.body, JSON.stringify(res.body)).toMatchObject({ ok: true, state: "pending" });
     expect(await draftsOf(ev.eventId)).toHaveLength(1);
     const [turn] = await q("select tool_calls from app.agent_turns where event_id = $1", [ev.eventId]);
-    expect(turn?.tool_calls).toBe(8);
+    expect(turn?.tool_calls).toBe(MAX_TOOL_CALLS_PER_TURN);
     // A second, different draft of that turn is still the turn limit.
     expect((await draft(ev, { name: "second-after-eight" })).body).toEqual(
       refusalOf("skill_draft_turn_limit"),

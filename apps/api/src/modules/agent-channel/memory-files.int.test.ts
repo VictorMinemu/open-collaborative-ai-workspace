@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { MAX_TOOL_CALLS_PER_TURN } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
@@ -473,7 +474,7 @@ describe("agent reads follow the audience of the conversation (D-08, Pitfall 5)"
 // ---------------------------------------------------------------- WINDOWS 148: the turn's cap on the read routes
 
 describe("list and read count against the turn's tool-call cap on the routes themselves (WINDOWS 148)", () => {
-  it("each call counts once, whether or not the cell asked the gate first; the ninth is cap_reached", async () => {
+  it("each call counts once, whether or not the cell asked the gate first; the call past the cap is cap_reached", async () => {
     const ev = await turn(sam, samDmId, samBotId, "what do you know?", false);
     // Straight to the routes (a cell that skips /tool-calls): each call still counts.
     expect((await call("read", ev, { scope: "personal", path: "MEMORY.md" })).body).toHaveProperty("file");
@@ -493,12 +494,15 @@ describe("list and read count against the turn's tool-call cap on the routes the
     expect(await toolCalls(ev.eventId)).toBe(3);
 
     // At the cap: both routes refuse, nothing is read, and the count stays at the cap.
-    await su.query("update app.agent_turns set tool_calls = 8 where event_id = $1", [ev.eventId]);
+    await su.query("update app.agent_turns set tool_calls = $2 where event_id = $1", [
+      ev.eventId,
+      MAX_TOOL_CALLS_PER_TURN,
+    ]);
     expect((await call("read", ev, { scope: "personal", path: "MEMORY.md" })).body).toEqual({
       refused: "cap_reached",
     });
     expect((await call("list", ev, {})).body).toEqual({ refused: "cap_reached" });
-    expect(await toolCalls(ev.eventId)).toBe(8);
+    expect(await toolCalls(ev.eventId)).toBe(MAX_TOOL_CALLS_PER_TURN);
     const gated = await cell("/tool-calls", {
       eventId: ev.eventId,
       agentId: samBotId,
@@ -614,7 +618,10 @@ describe("agents write only their own scopes, before any untrusted content, with
     ).toBe(0);
 
     const capped = await turn(sam, samDmId, samBotId, "many things", false);
-    await su.query("update app.agent_turns set tool_calls = 8 where event_id = $1", [capped.eventId]);
+    await su.query("update app.agent_turns set tool_calls = $2 where event_id = $1", [
+      capped.eventId,
+      MAX_TOOL_CALLS_PER_TURN,
+    ]);
     expect((await append(capped, "- ninth")).body).toEqual({ refused: "cap_reached" });
 
     const group = (

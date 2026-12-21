@@ -1164,7 +1164,7 @@ there:
   files (`*.pem`, `*.key`, `id_rsa`, `.npmrc`, `.netrc`, …), also under another spelling the disk would open the same
   way (other letter cases, look-alike or invisible characters, Windows `:` streams and `~1` short names). Symlinks,
   folders, files with a second hard link and other non-regular files are refused too.
-- **Budgets.** At most 5 files each way per turn, inside the turn's 8 tool calls. Each move counts as one prompt of
+- **Budgets.** At most 5 files each way per turn, inside the turn's 40 tool calls (ADR-0112). Each move counts as one prompt of
   the profile's hourly prompt budget (30 by default), whatever its outcome.
 - **The device.** Bytes go over HTTPS between the device and its own workspace (`/api/v1/runtime/files/`, the
   device's token), never over the Device Link. A device on an older runtime answers "update the runtime" (Settings ›

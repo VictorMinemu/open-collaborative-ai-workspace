@@ -91,7 +91,7 @@ describe("tracer: a bot's exec is decided, counted, run through sandboxd and aud
     expect(ev.turn.tools).toContain(EXEC);
     expect(ev.turn.toolFlags[EXEC]).toEqual({ untrustedOutput: true, sideEffecting: false });
     expect(ev.turn.maxSandboxCalls).toBe(40);
-    expect(ev.turn.maxToolCalls).toBe(8);
+    expect(ev.turn.maxToolCalls).toBe(40);
   });
 
   it("exec → 200 exited with the output; one ledger row; the turn tainted and counted; one sandbox.exec audit", async () => {

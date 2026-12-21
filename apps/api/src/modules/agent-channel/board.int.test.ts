@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { BoardCard, EventTypes } from "@ocw/contracts";
+import { BoardCard, EventTypes, MAX_TOOL_CALLS_PER_TURN } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
@@ -555,14 +555,15 @@ describe("agents cannot leave their turn, their tenant or their budget (Task 2)"
     expect(await toolCalls(ev.eventId)).toBe(0);
   });
 
-  it("the ninth counted call of a turn is refused (403 cap_reached) and creates nothing", async () => {
+  it("the counted call past the turn's cap is refused (403 cap_reached) and creates nothing", async () => {
     const { ev: busy } = await cardTurn(victor, opsId, "Inventory count\n@clerk keep an eye on it");
-    for (let i = 0; i < 8; i++) expect((await readBoard(busy.eventId)).status).toBe(200);
+    for (let i = 0; i < MAX_TOOL_CALLS_PER_TURN; i++)
+      expect((await readBoard(busy.eventId)).status).toBe(200);
     const before = await boardRows(opsId);
     const res = await createCard(busy.eventId);
     expect(res.status).toBe(403);
     expect(codeOf(res)).toBe("cap_reached");
-    expect(await toolCalls(busy.eventId)).toBe(8);
+    expect(await toolCalls(busy.eventId)).toBe(MAX_TOOL_CALLS_PER_TURN);
     expect(await boardRows(opsId)).toEqual(before);
     expect(await refusedAudit("cap_reached")).toMatchObject({ agent_id: clerkId, user_id: victorId });
   });
@@ -999,13 +1000,16 @@ describe("07.17 D-06 / D-12: the exemption is exactly that card, that bot, that 
       metadata: { outsideContent: true },
     });
 
-    await su.query("update app.agent_turns set tool_calls = 8 where event_id = $1", [ev.eventId]);
+    await su.query("update app.agent_turns set tool_calls = $2 where event_id = $1", [
+      ev.eventId,
+      MAX_TOOL_CALLS_PER_TURN,
+    ]);
     const before = await cardRow(card.messageId);
     const capped = await moveTo(ev.eventId, card.messageId, columns.done);
     expect(capped.status).toBe(403);
     expect(codeOf(capped)).toBe("cap_reached");
     expect(await cardRow(card.messageId)).toEqual(before);
-    expect(await toolCalls(ev.eventId)).toBe(8);
+    expect(await toolCalls(ev.eventId)).toBe(MAX_TOOL_CALLS_PER_TURN);
   });
 
   it("D-12: after a Work Zone session read, the move passes with the flag (sessionOutputExempt: true) and is 403 tainted without it", async () => {

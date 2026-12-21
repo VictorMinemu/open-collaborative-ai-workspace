@@ -3624,7 +3624,8 @@ export const AgentChannelPrivateAdmission = z.strictObject({
     memory: z.array(z.never()).max(0),
     now: z.null(),
     tainted: z.boolean(),
-    maxToolCalls: z.int().min(0).max(8),
+    // ADR-0112: contracts `MAX_TOOL_CALLS_PER_TURN` (a helper inherits its parent's budget).
+    maxToolCalls: z.int().min(0).max(40),
     maxWebCalls: z.int().min(0).max(5),
   }),
   criteria: z
@@ -5789,6 +5790,15 @@ export const WORK_PROJECT_PARAMS = {
     z.strictObject({ projectUnitId: Id, action: z.literal("link_folder"), folderProjectId: Id }),
   ]),
 };
+/** OCW-006: contracts `WORK_PROJECT_GAP_REASONS` (why a device the owner may use is not a creation target). */
+export const WORK_PROJECT_GAP_REASONS = [
+  "not_your_computer",
+  "offline",
+  "update_needed",
+  "no_projects_folder",
+  "creation_off",
+] as const;
+export type WorkProjectGapReason = (typeof WORK_PROJECT_GAP_REASONS)[number];
 export const WorkProjectToolAnswer = z.union([
   z.strictObject({ refused: z.string().max(64) }),
   z.strictObject({ approvalId: Id, created: z.boolean() }),
@@ -5804,6 +5814,16 @@ export const WorkProjectToolAnswer = z.union([
         clone: z.boolean(),
       }),
     ),
+    unavailable: z
+      .array(
+        z.strictObject({
+          name: z.string().max(200),
+          hostKind: z.enum(["desktop", "service"]),
+          reason: z.enum(WORK_PROJECT_GAP_REASONS),
+        }),
+      )
+      .max(20)
+      .optional(),
   }),
 ]);
 

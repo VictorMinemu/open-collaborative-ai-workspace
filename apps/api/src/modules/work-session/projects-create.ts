@@ -8,9 +8,11 @@ import {
   type ProjectCreateResultFrame,
   ScratchConvertPayload,
   scratchLocalId,
+  WORK_PROJECT_GAPS_MAX,
   type WorkProjectCreatedEvent,
   WorkProjectCreation,
   WorkProjectCreationError,
+  type WorkProjectCreationGap,
   WorkProjectCreationRequest,
   type WorkProjectCreationTarget,
   WorkProjectCreationTargets,
@@ -985,6 +987,48 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
   }
 
   return { onProjectCreateResult, onProjectCommandResult, expireCreation };
+}
+
+/**
+ * OCW-006: the devices `userId` may use (`device.use`, not revoked) that `creationTargets` leaves out, each with the
+ * first reason it does, so the agent's tool can say why a device the person sees in the Work Zone is not offered.
+ * A device the person may not use is never named (its name is not theirs to read here). Servers first, then by name.
+ */
+export async function creationGaps(
+  tx: Tx,
+  perms: PermissionService,
+  userId: string,
+): Promise<WorkProjectCreationGap[]> {
+  const rows = await tx.select().from(devices).where(isNull(devices.revokedAt));
+  const access = await loadDeviceAccess(tx, userId);
+  const gaps: WorkProjectCreationGap[] = [];
+  for (const d of rows) {
+    if (d.hostKind !== "service" && d.hostKind !== "desktop") continue;
+    const reason = !isCreationHost(d, userId)
+      ? "not_your_computer"
+      : d.status !== "online"
+        ? "offline"
+        : d.projectCreateVersion === null
+          ? "update_needed"
+          : !d.projectRootConfigured
+            ? "no_projects_folder"
+            : !d.projectCreateEnabled
+              ? "creation_off"
+              : null;
+    if (reason === null) continue;
+    if (
+      !(await perms.decide(tx, { kind: "user", userId }, "device.use", deviceFacts(d, userId, access)))
+        .allowed
+    )
+      continue;
+    gaps.push({ name: d.name, hostKind: d.hostKind, reason });
+  }
+  gaps.sort((a, b) => {
+    if (a.hostKind !== b.hostKind) return a.hostKind === "service" ? -1 : 1;
+    const [na, nb] = [a.name.toLowerCase(), b.name.toLowerCase()];
+    return na < nb ? -1 : na > nb ? 1 : 0;
+  });
+  return gaps.slice(0, WORK_PROJECT_GAPS_MAX);
 }
 
 export async function creationTargets(

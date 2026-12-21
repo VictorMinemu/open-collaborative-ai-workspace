@@ -65,7 +65,7 @@ import { type CallRecord, createWorkSessionCalls, readOnly } from "./work-sessio
  *   session (`not_your_session`) → the origin conversation (`not_your_session`, D-12) → the profile, its sponsor the
  *   session's and active (`profile_inactive` + reason) → the profile still covers the session (`profileScopeRefusal`)
  *   → the shared deny list (`path_not_allowed`, D-09) → outside content without the profile's flag
- *   (`outside_content`, D-10) → another session's output (`session_output`, D-11) → the claim (one of the turn's 8;
+ *   (`outside_content`, D-10) → another session's output (`session_output`, D-11) → the claim (one of the turn's `MAX_TOOL_CALLS_PER_TURN`;
  *   `outsideContent` when tainted, `sessionOutputExempt` for the one session the turn read) → `botFiles.prepare*`
  *   (the session's state, the device, the sponsor's own right, the budgets, the ledger row and the command).
  * - The wait, outside any transaction; then txC as the sponsor: `botFiles.finish` → the answer and its record.

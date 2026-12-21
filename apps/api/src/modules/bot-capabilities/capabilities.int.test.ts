@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { TASK_TOOL_NAMES, TURN_CATALOG_TOOLS_MAX } from "@ocw/contracts";
+import { MAX_TOOL_CALLS_PER_TURN, TASK_TOOL_NAMES, TURN_CATALOG_TOOLS_MAX } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -626,7 +626,7 @@ describe("per-turn policy (D-07, SC4)", () => {
         ocw_automation_propose: { untrustedOutput: false, sideEffecting: true },
       },
       memory: [],
-      maxToolCalls: 8,
+      maxToolCalls: MAX_TOOL_CALLS_PER_TURN,
       maxWebCalls: 5,
     });
     expect(ev.turn.now.timeZone).toBe("UTC");

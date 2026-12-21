@@ -445,6 +445,17 @@ describe("shipped skill content (D-05, D-10, D-23, D-24)", () => {
     }
   });
 
+  it("OCW-007: about-ocw promises no connector, key or consult tool: it says when each one is offered", async () => {
+    const connectors = section(await text("about-ocw/SKILL.md"), "Connectors");
+    for (const tool of ["ocw_connector_list", "ocw_connector_call", "ocw_http_request"])
+      expect(connectors, tool).toContain(tool);
+    expect(connectors).toContain("only in a turn where");
+    expect(connectors).toContain("enabled for you");
+    const others = section(await text("about-ocw/SKILL.md"), "Other agents");
+    expect(others).toContain("ocw_consult_agent");
+    expect(others).toContain("only in a channel");
+  });
+
   it("about-ocw names the Import page and the connector pages", async () => {
     const about = await text("about-ocw/SKILL.md");
     for (const p of [

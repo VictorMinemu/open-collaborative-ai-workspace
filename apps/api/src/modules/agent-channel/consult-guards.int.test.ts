@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { isApprovableTool } from "@ocw/contracts";
+import { isApprovableTool, MAX_TOOL_CALLS_PER_TURN } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eventually } from "../../testing-device";
@@ -246,7 +246,7 @@ describe("loop guards (D-03, D-04): each refusal is 409 with its code and posts 
     );
   });
 
-  it("a second question while one is pending is consult_pending; a ninth call of a turn is cap_reached", async () => {
+  it("a second question while one is pending is consult_pending; a call past the turn's cap is cap_reached", async () => {
     const ev = await turnOf();
     expect((await consult(ev)).status).toBe(200);
     await expectGuard(
@@ -256,7 +256,10 @@ describe("loop guards (D-03, D-04): each refusal is 409 with its code and posts 
       ev.eventId,
     );
     const capped = await turnOf();
-    await s.su.query("update app.agent_turns set tool_calls = 8 where event_id = $1", [capped.eventId]);
+    await s.su.query("update app.agent_turns set tool_calls = $2 where event_id = $1", [
+      capped.eventId,
+      MAX_TOOL_CALLS_PER_TURN,
+    ]);
     await expectGuard(await consult(capped), 409, "cap_reached", capped.eventId);
     expect(await rows("select id from app.agent_chains where root_event_id = $1", [capped.eventId])).toEqual(
       [],

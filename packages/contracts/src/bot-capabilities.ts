@@ -1272,7 +1272,13 @@ export const WORK_PROJECT_TOOL_FLAGS: Record<(typeof WORK_PROJECT_TOOL_NAMES)[nu
   [BUILTIN_TOOLS.workProjectCreate]: { untrustedOutput: false, sideEffecting: true },
   [BUILTIN_TOOLS.workProjectUpdate]: { untrustedOutput: false, sideEffecting: true },
 };
-export const MAX_TOOL_CALLS_PER_TURN = 8;
+/**
+ * The ordinary tool calls one bot turn may make (ADR-0112, superseding ADR-0010's cap of 8 for this number only). Equal
+ * to the sandbox and browser budget (`SANDBOX_LIMITS.callsPerTurn`): reconciling records or reviewing documents takes
+ * more than 8 reads and calls. Still enforced twice (the cell's gate and the API's conditional claim); web, search,
+ * attachment, skill, HR and task tools keep their own budgets, and the daily turn limit is unchanged.
+ */
+export const MAX_TOOL_CALLS_PER_TURN = SANDBOX_LIMITS.callsPerTurn;
 export const MAX_WEB_CALLS_PER_TURN = 5;
 
 // ---------------------------------------------------------------- confined tools (Phase 07.8)
