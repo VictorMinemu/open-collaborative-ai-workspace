@@ -1,5 +1,7 @@
 import {
   type ConnectorErrorCode,
+  ConnectorOAuthCompleteRequest,
+  ConnectorOAuthCompletion,
   ConnectSecretRequest,
   ConnectStartResponse,
   CreateMemberAccountShareRequest,
@@ -17,9 +19,10 @@ import {
 } from "@ocw/contracts";
 import { connectorConnections, mcpServers, mcpServerTools, type Tx, tenantOf } from "@ocw/db";
 import { asc, eq, inArray } from "drizzle-orm";
+import type { FastifyBaseLogger, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { markDecided } from "../../authz";
-import { type App, authOf, type Core, tenant } from "../../core";
+import { type App, type AuthContext, authOf, type Core, tenant } from "../../core";
 import { egressFor } from "../../lib/egress";
 import { conflict, HttpError, notFound } from "../../lib/errors";
 import { createConversationAccess } from "../chat";
@@ -47,6 +50,8 @@ import {
   FlowRecord,
   flowAuth,
   HEADER_VALUE_RE,
+  InstalledFlowState,
+  installedFlowKey,
   STATE_RE,
   settingsUrl,
   startOAuthFlow,
@@ -121,6 +126,155 @@ async function serverIn(tx: Tx, id: string, mode?: ServerRow["authMode"], lock =
   }
   return server;
 }
+
+/** `connector.connect_failed` for a member sign-in, ids and the closed code only (the cookie and installed paths). */
+async function recordConnectFailed(
+  core: Core,
+  log: FastifyBaseLogger,
+  f: FlowRecord,
+  code: ConnectorErrorCode,
+): Promise<void> {
+  log.info({ serverId: f.serverId, code }, "connector callback refused");
+  await core.db
+    .withTenant({ organizationId: f.organizationId, userId: f.userId }, (tx) =>
+      core.audit.record(tx, {
+        action: "connector.connect_failed",
+        resourceType: "mcp_server",
+        resourceId: f.serverId,
+        metadata: { serverId: f.serverId, code },
+      }),
+    )
+    .catch(() => {});
+}
+
+type Redeemed = { ok: true; serverId: string; accountId: string } | { ok: false; code: ConnectorErrorCode };
+
+/**
+ * Redeems a member's authorization code (07.4-10): the permission and server re-decision, the code exchange with the
+ * server-side verifier, the sealed connection, `connector.connected`, the probe, and a token revocation when nothing
+ * could be stored. Shared by the cookie callback and the installed completion (ADR-0115); the caller records a
+ * failure.
+ */
+async function redeemMemberCode(
+  core: Core,
+  perms: PermissionService,
+  f: FlowRecord,
+  ctx: Pick<AuthContext, "organizationId" | "userId" | "sessionId" | "clientKind">,
+  code: string,
+): Promise<Redeemed> {
+  const prepared = await core.db.withTenant(ctx, async (tx) => {
+    const server = await perMemberServer(tx, f.serverId);
+    // A server whose URL changed since the flow started is another target: the code is never redeemed (CR-01).
+    if (
+      server?.authMode !== "per_member_oauth" ||
+      server.url !== f.discovered.serverUrl ||
+      !(await mcpServerUsable(tx, f.serverId, f.userId)) ||
+      !(await perms.decide(tx, { kind: "user", userId: f.userId }, "connector.connect", orgResource()))
+        .allowed
+    )
+      return null;
+    const clientSecret = await clientSecretFor(tx, core, f.serverId, f.client.issuer, f.client.clientId);
+    return { server, clientSecret };
+  });
+  if (!prepared) return { ok: false, code: "flow_expired" };
+  const { d, client } = flowAuth(f, prepared.clientSecret);
+  const egress = egressFor(core.env);
+  let bundle: TokenBundle;
+  try {
+    bundle = await exchangeCode(egress, d, client, {
+      code,
+      codeVerifier: f.verifier,
+      redirectUri: f.redirectUri,
+      ...(f.scope ? { scope: f.scope } : {}),
+    });
+  } catch (err) {
+    return { ok: false, code: err instanceof ConnectorOAuthError ? err.code : "token_exchange_failed" };
+  }
+
+  let stored: "gone" | { needsProbe: boolean; accountId: string };
+  try {
+    stored = await core.db.withTenant(
+      ctx,
+      async (tx): Promise<"gone" | { needsProbe: boolean; accountId: string }> => {
+        // Held until commit: a concurrent URL or mode change waits, or has already happened and is read here.
+        const server = await perMemberServer(tx, f.serverId, true);
+        if (
+          server?.authMode !== "per_member_oauth" ||
+          server.url !== f.discovered.serverUrl ||
+          !(await mcpServerUsable(tx, f.serverId, f.userId)) ||
+          !(await perms.decide(tx, { kind: "user", userId: f.userId }, "connector.connect", orgResource()))
+            .allowed
+        )
+          return "gone";
+        const row = await storeConnection(tx, core, {
+          userId: f.userId,
+          serverId: f.serverId,
+          bundle: oauthBundleOf(bundle),
+          ...(f.account ? { account: f.account } : {}),
+        });
+        if (server.oauthStatus === "needs_client" || server.oauthStatus === "error") {
+          await setOAuthStatus(tx, server.id, null);
+        }
+        await core.audit.record(tx, {
+          action: "connector.connected",
+          resourceType: "connector_connection",
+          resourceId: row.id,
+          metadata: {
+            serverId: f.serverId,
+            connectionId: row.id,
+            method: "oauth",
+            issuer: bundle.issuer,
+          },
+        });
+        const [tool] = await tx
+          .select({ name: mcpServerTools.name })
+          .from(mcpServerTools)
+          .where(eq(mcpServerTools.serverId, f.serverId))
+          .limit(1);
+        return { needsProbe: tool === undefined, accountId: row.id };
+      },
+    );
+  } catch {
+    // Nothing was stored: do not leave a live grant behind at the provider.
+    await revokeToken(egress, bundle, prepared.clientSecret);
+    return { ok: false, code: "token_exchange_failed" };
+  }
+  if (stored === "gone") {
+    await revokeToken(egress, bundle, prepared.clientSecret);
+    return { ok: false, code: "flow_expired" };
+  }
+  if (stored.needsProbe) {
+    await probeConnector(core, f, {
+      headerName: "Authorization",
+      headerValue: `Bearer ${bundle.accessToken}`,
+      url: f.discovered.serverUrl,
+    });
+  }
+  return { ok: true, serverId: f.serverId, accountId: stored.accountId };
+}
+
+const INSTALLED_PAGES = {
+  done: "Done. Return to OCW.",
+  failed: "Sign-in didn't finish. Return to OCW and try again.",
+  expired: "This sign-in expired. Return to OCW and try again.",
+} as const;
+
+/** ADR-0115: the browser's end of an installed sign-in. Fixed text, no redirect, nothing from the query. */
+function installedPage(reply: FastifyReply, page: keyof typeof INSTALLED_PAGES) {
+  return reply
+    .code(200)
+    .header("cache-control", "no-store")
+    .header("referrer-policy", "no-referrer")
+    .header("content-security-policy", "default-src 'none'; frame-ancestors 'none'")
+    .header("x-content-type-options", "nosniff")
+    .type("text/html; charset=utf-8")
+    .send(
+      `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>OCW</title></head><body><p>${INSTALLED_PAGES[page]}</p></body></html>`,
+    );
+}
+
+/** Deletes the completion record only if it is still the value read (one use, no race between two completions). */
+const CONSUME = "if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end return 0";
 
 /**
  * Member connector routes (Phase 07.4, D-01 … D-03, D-07 item 4; CONN-01, CONN-02). Each member reads and changes only
@@ -225,19 +379,47 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
       }
       const f = flow;
       const failed = async (code: ConnectorErrorCode) => {
-        req.log.info({ serverId: f.serverId, code }, "connector callback refused");
-        await core.db
-          .withTenant({ organizationId: f.organizationId, userId: f.userId }, (tx) =>
-            core.audit.record(tx, {
-              action: "connector.connect_failed",
-              resourceType: "mcp_server",
-              resourceId: f.serverId,
-              metadata: { serverId: f.serverId, code },
-            }),
-          )
-          .catch(() => {});
+        await recordConnectFailed(core, req.log, f, code);
         return fail(code, f.serverId);
       };
+      // ADR-0115: an installed member sign-in. The system browser has no desktop session, so the outcome is parked
+      // under the flow id for the starting session to redeem (`POST /connectors/oauth/complete`), and the browser
+      // gets a fixed page that redirects nowhere and reflects nothing.
+      if (f.completion === "installed" && f.flowId && f.sessionId) {
+        const binding = { userId: f.userId, organizationId: f.organizationId, sessionId: f.sessionId };
+        let outcome: InstalledFlowState;
+        try {
+          checkCallbackIssuer(
+            f.discovered.metadata as unknown as DiscoveredAuth["metadata"],
+            f.discovered.issuer,
+            q.iss ?? null,
+          );
+          outcome = q.error
+            ? {
+                status: "failed",
+                ...binding,
+                code: q.error === "access_denied" ? "access_denied" : "token_exchange_failed",
+              }
+            : q.code
+              ? { status: "ready", ...binding, flow: f, code: q.code }
+              : { status: "failed", ...binding, code: "token_exchange_failed" };
+        } catch {
+          outcome = { status: "failed", ...binding, code: "issuer_mismatch" };
+        }
+        const parked = await redis.set(installedFlowKey(f.flowId), JSON.stringify(outcome), {
+          condition: "XX",
+          KEEPTTL: true,
+        });
+        if (parked === null) {
+          req.log.info({ serverId: f.serverId, code: "flow_expired" }, "connector callback refused");
+          return installedPage(reply, "expired");
+        }
+        if (outcome.status === "failed") {
+          await recordConnectFailed(core, req.log, f, outcome.code);
+          return installedPage(reply, "failed");
+        }
+        return installedPage(reply, "done");
+      }
       // The checks every principal shares fail on the flow's own page (a bot's on the bot's, 07.26).
       const sharedFailed = (code: "session_mismatch" | "issuer_mismatch") =>
         f.principal === "organization"
@@ -263,112 +445,91 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
       if (q.error) return failed(q.error === "access_denied" ? "access_denied" : "token_exchange_failed");
       if (!q.code) return failed("token_exchange_failed");
 
-      const ctx = {
-        organizationId: f.organizationId,
-        userId: f.userId,
-        sessionId: session.sessionId,
-        clientKind: session.clientKind,
-      };
-      const prepared = await core.db.withTenant(ctx, async (tx) => {
-        const server = await perMemberServer(tx, f.serverId);
-        // A server whose URL changed since the flow started is another target: the code is never redeemed (CR-01).
-        if (
-          server?.authMode !== "per_member_oauth" ||
-          server.url !== f.discovered.serverUrl ||
-          !(await mcpServerUsable(tx, f.serverId, f.userId)) ||
-          !(await perms.decide(tx, { kind: "user", userId: f.userId }, "connector.connect", orgResource()))
-            .allowed
-        )
-          return null;
-        const clientSecret = await clientSecretFor(tx, core, f.serverId, f.client.issuer, f.client.clientId);
-        return { server, clientSecret };
-      });
-      if (!prepared) return failed("flow_expired");
-      const { d, client } = flowAuth(f, prepared.clientSecret);
-      const egress = egressFor(core.env);
-      let bundle: TokenBundle;
-      try {
-        bundle = await exchangeCode(egress, d, client, {
-          code: q.code,
-          codeVerifier: f.verifier,
-          redirectUri: f.redirectUri,
-          ...(f.scope ? { scope: f.scope } : {}),
-        });
-      } catch (err) {
-        return failed(err instanceof ConnectorOAuthError ? err.code : "token_exchange_failed");
-      }
-
-      let stored: "gone" | { needsProbe: boolean; accountId: string };
-      try {
-        stored = await core.db.withTenant(
-          ctx,
-          async (tx): Promise<"gone" | { needsProbe: boolean; accountId: string }> => {
-            // Held until commit: a concurrent URL or mode change waits, or has already happened and is read here.
-            const server = await perMemberServer(tx, f.serverId, true);
-            if (
-              server?.authMode !== "per_member_oauth" ||
-              server.url !== f.discovered.serverUrl ||
-              !(await mcpServerUsable(tx, f.serverId, f.userId)) ||
-              !(
-                await perms.decide(tx, { kind: "user", userId: f.userId }, "connector.connect", orgResource())
-              ).allowed
-            )
-              return "gone";
-            const row = await storeConnection(tx, core, {
-              userId: f.userId,
-              serverId: f.serverId,
-              bundle: oauthBundleOf(bundle),
-              ...(f.account ? { account: f.account } : {}),
-            });
-            if (server.oauthStatus === "needs_client" || server.oauthStatus === "error") {
-              await setOAuthStatus(tx, server.id, null);
-            }
-            await core.audit.record(tx, {
-              action: "connector.connected",
-              resourceType: "connector_connection",
-              resourceId: row.id,
-              metadata: {
-                serverId: f.serverId,
-                connectionId: row.id,
-                method: "oauth",
-                issuer: bundle.issuer,
-              },
-            });
-            const [tool] = await tx
-              .select({ name: mcpServerTools.name })
-              .from(mcpServerTools)
-              .where(eq(mcpServerTools.serverId, f.serverId))
-              .limit(1);
-            return { needsProbe: tool === undefined, accountId: row.id };
-          },
-        );
-      } catch {
-        // Nothing was stored: do not leave a live grant behind at the provider.
-        await revokeToken(egress, bundle, prepared.clientSecret);
-        return failed("token_exchange_failed");
-      }
-      if (stored === "gone") {
-        await revokeToken(egress, bundle, prepared.clientSecret);
-        return failed("flow_expired");
-      }
-      if (stored.needsProbe) {
-        await probeConnector(core, f, {
-          headerName: "Authorization",
-          headerValue: `Bearer ${bundle.accessToken}`,
-          url: f.discovered.serverUrl,
-        });
-      }
+      const redeemed = await redeemMemberCode(
+        core,
+        perms,
+        f,
+        {
+          organizationId: f.organizationId,
+          userId: f.userId,
+          sessionId: session.sessionId,
+          clientKind: session.clientKind,
+        },
+        q.code,
+      );
+      if (!redeemed.ok) return failed(redeemed.code);
       if (f.account)
         return reply.redirect(
           core.env.OCW_PUBLIC_WEB_URL.replace(/\/+$/u, "") +
             "/connectors/" +
             f.serverId +
             "?connected=" +
-            stored.accountId +
+            redeemed.accountId +
             "#accounts",
           302,
         );
       return reply.redirect(webUrl({ connected: f.serverId }), 302);
+    },
+  );
+
+  // ADR-0115: the installed client redeems its member sign-in. Only the session that started the flow sees it: any
+  // other session, user or organization gets a 404 and the record stays for its owner. A stored outcome is used once
+  // (compare-and-delete), and a ready code is redeemed exactly as the cookie callback redeems it.
+  app.post(
+    "/connectors/oauth/complete",
+    {
+      config: {
+        authz: "user" as const,
+        rateLimit: {
+          max: 60,
+          timeWindow: "1 minute",
+          hook: "preHandler" as const,
+          keyGenerator: (r: FastifyRequest) => `connector-oauth-complete:${r.auth?.userId ?? r.ip}`,
+        },
+      },
+      preHandler: [core.identity.requireUser],
+      bodyLimit: 256,
+      logLevel: "info",
+      schema: {
+        tags,
+        body: ConnectorOAuthCompleteRequest,
+        response: { 200: ConnectorOAuthCompletion },
+      },
+    },
+    async (req, reply): Promise<ConnectorOAuthCompletion> => {
+      reply.header("cache-control", "no-store");
+      // Decided here: the record's owner is the only reader, and redemption re-decides `connector.connect`.
+      markDecided(req);
+      const auth = authOf(req);
+      const key = installedFlowKey(req.body.flowId);
+      const raw = await redis.get(key);
+      let state: InstalledFlowState | null = null;
+      try {
+        const parsed = raw ? InstalledFlowState.safeParse(JSON.parse(raw)) : null;
+        state = parsed?.success ? parsed.data : null;
+      } catch {
+        state = null;
+      }
+      if (!raw || !state) return { status: "failed", code: "flow_expired" };
+      if (
+        state.userId !== auth.userId ||
+        state.organizationId !== auth.organizationId ||
+        state.sessionId !== auth.sessionId
+      ) {
+        req.log.info("connector sign-in completion refused: another session");
+        throw notFound("Not found", "not_found");
+      }
+      if (state.status === "pending") return { status: "pending" };
+      const used = await redis.eval(CONSUME, { keys: [key], arguments: [raw] });
+      if (used !== 1) return { status: "failed", code: "flow_expired" };
+      if (state.status === "failed") return { status: "failed", code: state.code };
+      const f = state.flow;
+      const redeemed = await redeemMemberCode(core, perms, f, auth, state.code);
+      if (!redeemed.ok) {
+        await recordConnectFailed(core, req.log, f, redeemed.code);
+        return { status: "failed", code: redeemed.code };
+      }
+      return { status: "connected", serverId: redeemed.serverId, accountId: redeemed.accountId };
     },
   );
 

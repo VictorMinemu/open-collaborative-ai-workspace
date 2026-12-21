@@ -413,6 +413,21 @@ describe("organization B (WINDOWS #169)", () => {
         await res.body?.cancel();
         expect(res.headers.get("location")).toContain("error=session_mismatch");
       },
+      "POST /api/v1/connectors/oauth/complete": async () => {
+        // ADR-0115: org A's pending installed sign-in, asked by org B: a 404, and the record is untouched.
+        const flowId = randomUUID();
+        const key = `ocw:conn:oauth:installed:${flowId}`;
+        const pending = JSON.stringify({
+          status: "pending",
+          userId: s.victorId,
+          organizationId: s.orgA,
+          sessionId: randomUUID(),
+        });
+        await s.stack.built.core.bus.pub.set(key, pending, { expiration: { type: "EX", value: 60 } });
+        await fails(s.eve.request("POST", "/api/v1/connectors/oauth/complete", { flowId }), 404);
+        expect(await s.stack.built.core.bus.pub.get(key)).toBe(pending);
+        await s.stack.built.core.bus.pub.del(key);
+      },
       "GET /api/v1/connectors/oauth/client-metadata.json": async () => {
         // Instance-wide and public; this stack is plain http, so there is none.
         expect((await s.eve.request("GET", "/api/v1/connectors/oauth/client-metadata.json")).status).toBe(
@@ -458,7 +473,8 @@ describe("organization B (WINDOWS #169)", () => {
     expect(registered).toEqual(Object.keys(cases).sort());
     for (const [k, mode] of s.stack.built.authz.routes) {
       if (!owned(k)) continue;
-      expect(mode, k).toBe(k.includes("/oauth/") ? "public" : "user");
+      // The provider's redirect and the metadata document are public; the installed completion is the member's.
+      expect(mode, k).toBe(k.includes("/oauth/") && !k.endsWith("/oauth/complete") ? "public" : "user");
     }
     for (const run of Object.values(cases)) await run();
     expect(await snapshot()).toBe(before);

@@ -1,4 +1,5 @@
-import { type ConnectorErrorCode, connectorOAuthUrls, isOrgCredentialMode } from "@ocw/contracts";
+import { randomUUID } from "node:crypto";
+import { ConnectorErrorCode, connectorOAuthUrls, isOrgCredentialMode } from "@ocw/contracts";
 import { connectorOAuthClients, type mcpServers, type Tx } from "@ocw/db";
 import { and, eq } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
@@ -6,6 +7,7 @@ import { z } from "zod";
 import { authOf, type Core, tenant } from "../../core";
 import { egressFor } from "../../lib/egress";
 import { HttpError } from "../../lib/errors";
+import { installedMemberRequest } from "../identity";
 import { oauthClientsOf, setAuthFailure, setOAuthStatus } from "../mcp";
 import { authFailureOf } from "./diagnosis";
 import { stripControl } from "./mcp-client";
@@ -26,6 +28,11 @@ export const CONNECTOR_CLIENT_NAME = "Open Collaborative AI Workspace";
 /** A started sign-in lives this long, single use (GETDEL), bound to the user, organization and connector. */
 export const CONNECT_FLOW_TTL_S = 600;
 export const connectFlowKey = (state: string) => `ocw:conn:oauth:${state}`;
+/**
+ * ADR-0115: an installed member sign-in's completion record, keyed by the flow id only the starting desktop session
+ * knows. `pending` until the browser's callback, then `ready` (the code, redeemed at completion) or `failed`.
+ */
+export const installedFlowKey = (flowId: string) => `ocw:conn:oauth:installed:${flowId}`;
 /** `buildAuthorization` states are 32 random bytes, base64url: anything else is never looked up. */
 export const STATE_RE = /^[A-Za-z0-9_-]{43}$/u;
 
@@ -60,6 +67,13 @@ export const FlowRecord = z
       ])
       .optional(),
     agentId: z.string().optional(),
+    /**
+     * ADR-0115: `installed` when a member started from the installed desktop client. The browser's callback then only
+     * parks the outcome under `flowId`, and `sessionId` (the starting session) redeems it.
+     */
+    completion: z.enum(["browser", "installed"]).default("browser"),
+    flowId: z.uuid().optional(),
+    sessionId: z.string().optional(),
     verifier: z.string(),
     redirectUri: z.string(),
     scope: z.string().nullable(),
@@ -78,7 +92,14 @@ export const FlowRecord = z
   })
   .refine((r) => (r.principal === "bot") === (r.agentId !== undefined), {
     message: "agentId names the bot of a bot sign-in, and only then",
-  });
+  })
+  .refine(
+    (r) =>
+      r.completion === "installed"
+        ? r.principal === "member" && r.flowId !== undefined && r.sessionId !== undefined
+        : r.flowId === undefined && r.sessionId === undefined,
+    { message: "an installed completion names its member flow and session, and only then" },
+  );
 export type FlowRecord = z.infer<typeof FlowRecord>;
 
 const MESSAGES: Record<ConnectorErrorCode, string> = {
@@ -212,7 +233,7 @@ export async function startOAuthFlow(
         account?: import("./credentials").MemberConnectionTarget;
       }
     | { server: ServerRow; principal: "bot"; agentId: string },
-): Promise<{ authorizeUrl: string }> {
+): Promise<{ authorizeUrl: string; flowId?: string }> {
   const { server, principal } = p;
   const auth = authOf(req);
   const oauthUrls = connectorOAuthUrls(core.env.OCW_PUBLIC_API_URL);
@@ -327,6 +348,10 @@ export async function startOAuthFlow(
       err instanceof ConnectorOAuthError ? err : new ConnectorOAuthError("discovery_failed"),
     );
   }
+  // ADR-0115: only a member's own sign-in from the installed client completes there; organization and bot sign-ins
+  // keep the browser completion.
+  const installed = p.principal === "member" && installedMemberRequest(req, auth);
+  const flowId = installed ? randomUUID() : undefined;
   const flow: FlowRecord = {
     organizationId: auth.organizationId,
     userId: auth.userId,
@@ -334,6 +359,8 @@ export async function startOAuthFlow(
     principal,
     ...(p.principal === "bot" ? { agentId: p.agentId } : {}),
     ...(p.principal === "member" && p.account ? { account: p.account } : {}),
+    completion: installed ? "installed" : "browser",
+    ...(flowId ? { flowId, sessionId: auth.sessionId } : {}),
     verifier: started.codeVerifier,
     redirectUri: oauthUrls.redirectUri,
     scope: scope ?? null,
@@ -346,8 +373,47 @@ export async function startOAuthFlow(
       metadata: d.metadata as unknown as Record<string, unknown>,
     },
   };
+  if (flowId) {
+    const pending: InstalledFlowState = {
+      status: "pending",
+      userId: auth.userId,
+      organizationId: auth.organizationId,
+      sessionId: auth.sessionId,
+    };
+    await core.bus.pub.set(installedFlowKey(flowId), JSON.stringify(pending), {
+      expiration: { type: "EX", value: CONNECT_FLOW_TTL_S },
+    });
+  }
   await core.bus.pub.set(connectFlowKey(started.state), JSON.stringify(flow), {
     expiration: { type: "EX", value: CONNECT_FLOW_TTL_S },
   });
-  return { authorizeUrl: started.authorizationUrl };
+  return flowId
+    ? { authorizeUrl: started.authorizationUrl, flowId }
+    : { authorizeUrl: started.authorizationUrl };
 }
+
+/** The completion record of an installed sign-in (ADR-0115): whose it is, and where the browser left it. */
+export const InstalledFlowState = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("pending"),
+    userId: z.string(),
+    organizationId: z.string(),
+    sessionId: z.string(),
+  }),
+  z.object({
+    status: z.literal("ready"),
+    userId: z.string(),
+    organizationId: z.string(),
+    sessionId: z.string(),
+    flow: FlowRecord,
+    code: z.string(),
+  }),
+  z.object({
+    status: z.literal("failed"),
+    userId: z.string(),
+    organizationId: z.string(),
+    sessionId: z.string(),
+    code: ConnectorErrorCode,
+  }),
+]);
+export type InstalledFlowState = z.infer<typeof InstalledFlowState>;
