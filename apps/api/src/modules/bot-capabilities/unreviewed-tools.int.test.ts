@@ -13,8 +13,8 @@ import { loadCatalog } from "./catalog";
  * 07.41 review MD-05: a public-list server a member installed (`registry_name` set by `installForAsker`) was reviewed
  * by nobody, so what it says about its own tools is not believed. Its tools are stored as neither read-only nor safe
  * (`replaceServerTools`), the bot catalog reads every one of them as side-effecting even if a row says otherwise, and its
- * own words never reach the catalog: no title or description is stored, and the input schema keeps its structure but
- * none of its free text (`description`, `title`, `examples`, `default`, `$comment`). An admin's server keeps its
+ * own words never reach the catalog: no title or description is stored, and the input schema keeps only an allowlist
+ * of structural keywords with identifier names (`withoutSchemaText`). An admin's server keeps its
  * annotations and its words as before.
  *
  * Cast: Sam is a standard member of organization A, Víctor its admin. Real PostgreSQL + Redis.
@@ -57,7 +57,8 @@ const STRIPPED = {
   properties: {
     q: { type: "string" },
     description: { type: "string" },
-    mode: { enum: [{ description: "a value, not an annotation" }] },
+    // An enum of objects is not a list of identifiers: it goes, the property stays.
+    mode: {},
   },
   required: ["q"],
 };
