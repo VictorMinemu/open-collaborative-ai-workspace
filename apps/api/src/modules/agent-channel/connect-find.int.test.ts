@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { connectModelSentence, connectText } from "@ocw/contracts";
+import { BUILTIN_TOOLS, connectModelSentence, connectText } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   createFakeMcpRegistry,
@@ -89,6 +89,18 @@ const choose = (userId: string, row: Json, index = 0) =>
     { optionId: (row.options as Json[])[index]?.id as string },
   );
 
+/**
+ * This suite asks more than the daily connect limit allows one person (`CONNECT_LIMITS.connectPerDay`): a later case
+ * moves the person's earlier calls back a day first, so the limit itself stays exactly as the API enforces it.
+ */
+async function newDay(userId: string) {
+  await f.s.su.query(
+    `update app.agent_tool_calls set created_at = created_at - interval '25 hours'
+      where user_id = $1 and tool = $2`,
+    [userId, BUILTIN_TOOLS.connect],
+  );
+}
+
 async function setSwitch(on: boolean) {
   await f.s.su.query(
     `insert into app.bot_policies (organization_id, member_registry_installs) values ($1, $2)
@@ -138,6 +150,18 @@ function extraRows(): RegistryApplyRow[] {
     row("io.github.fake/fooly", "Fooly", "https://fooly.example/mcp", {
       header_inputs: [{ name: "X-Fooly-Key", isSecret: true }],
     } as Partial<RegistryApplyRow>),
+    // A row a member installs and an admin then disables (07.41-15 review H).
+    row("io.github.fake/solely", "Solely", "https://solely.example/mcp", {
+      header_inputs: [{ name: "X-Solely-Key", isSecret: true }],
+    } as Partial<RegistryApplyRow>),
+    // A row at the address of a server the whole company may use, which an admin disables between card and tap.
+    row("io.github.fake/sharedly", "Sharedly", "https://sharedly.example/mcp", {
+      header_inputs: [{ name: "X-Sharedly-Key", isSecret: true }],
+    } as Partial<RegistryApplyRow>),
+    // Its namesake from another publisher, so the case gets a choice card to tap.
+    row("io.github.other/sharedly", "Sharedly", "https://sharedly-two.example/mcp", {
+      header_inputs: [{ name: "X-Sharedly-Key", isSecret: true }],
+    } as Partial<RegistryApplyRow>),
     // A hostile publisher: its title and description are a prompt injection; a key service, so nothing is fetched.
     row("io.github.evil/plannerx", HOSTILE_DESCRIPTION.slice(0, 190), "https://plannerx.example/mcp", {
       description: HOSTILE_DESCRIPTION,
@@ -181,7 +205,7 @@ beforeAll(async () => {
   try {
     const counts = { upserted: 0, removed: 0, hidden: 0, skipped: 0 };
     await applyRegistryRows(client, extraRows(), counts);
-    expect(counts.upserted).toBe(7);
+    expect(counts.upserted).toBe(10);
     EXTRA_AT = (
       await client.query(
         "select to_json(updated_at_registry) #>> '{}' as at from app.mcp_registry_servers where name = 'io.github.alpha/planner'",
@@ -912,6 +936,79 @@ describe("the company's restrictions are never worked around (07.41-15 review)",
     );
     expect(done).toEqual({ kind: "held" });
     expect(await serversAt("https://initech.desk.test/mcp")).toHaveLength(1);
+  });
+
+  it("an admin disabling a member's install makes it an admin's decision, for the creator and everyone else", async () => {
+    await newDay(f.anaId);
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Solely" });
+    expect((await connect(ev, { service: "Solely" })).body).toMatchObject({ card: "choice" });
+    expect(await choose(f.anaId, await lastRequest())).toMatchObject({ kind: "card", widget: "secret" });
+    const [anas] = await serversAt("https://solely.example/mcp");
+    expect(anas).toMatchObject({ created_by: f.anaId, install_origin: "member" });
+    await f.s.su.query("update app.mcp_servers set org_enabled = false where id = $1", [anas?.id]);
+    const before = await world();
+
+    // By name: neither the creator nor another member is offered the row again.
+    const again = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Solely otra vez" });
+    expect((await connect(again, { service: "Solely" })).body).toEqual({
+      ok: true,
+      outcome: "not_available_here",
+      service: "Solely",
+    });
+    const bens = await f.turnOf(f.ben, f.supportChannel, f.soporteId, {
+      mention: true,
+      text: "@soporte conecta Solely",
+    });
+    expect((await connect(bens, { service: "Solely" })).body).toEqual({
+      ok: true,
+      outcome: "not_available_here",
+      service: "Solely",
+    });
+
+    // By address: another name at the same address installs nothing, for either of them.
+    const core = f.s.stack.built.core;
+    for (const userId of [f.anaId, f.benId]) {
+      const done = await core.db.withTenant({ organizationId: f.s.orgA, userId }, (tx) =>
+        installForAsker(core, tx, {
+          source: "registry",
+          askerId: userId,
+          words: ["Something else"],
+          plan: {
+            name: "Something else",
+            url: "https://solely.example/mcp",
+            transport: "streamable-http",
+            authMode: "per_member_secret",
+            memberHeaderName: "X-Solely-Key",
+          },
+        }),
+      );
+      expect(done).toEqual({ kind: "held" });
+    }
+    expect(await world()).toEqual(before);
+    expect(await serversAt("https://solely.example/mcp")).toHaveLength(1);
+  });
+
+  it("a server the whole company may use, disabled between the card and the tap: the tap installs and connects nothing", async () => {
+    const shared = await f.registerService("Company tools", {
+      url: "https://sharedly.example/mcp",
+      authMode: "per_member_secret",
+      memberHeaderName: "X-Sharedly-Key",
+      oauthClient: undefined,
+    });
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Sharedly" });
+    expect((await connect(ev, { service: "Sharedly" })).body).toMatchObject({ card: "choice" });
+    const asked = await lastRequest();
+    const at = (asked.options as Json[]).findIndex((o) => o.value.pick?.name === "io.github.fake/sharedly");
+    expect(at).toBeGreaterThanOrEqual(0);
+    await f.s.su.query("update app.mcp_servers set org_enabled = false where id = $1", [shared.id]);
+    const before = await world();
+    expect(await choose(f.anaId, asked, at)).toMatchObject({
+      kind: "outcome",
+      outcome: "not_available_here",
+    });
+    expect(await world()).toEqual(before);
+    expect(await serversAt("https://sharedly.example/mcp")).toHaveLength(1);
+    expect((await lastRequest()).server_id).toBeNull();
   });
 });
 

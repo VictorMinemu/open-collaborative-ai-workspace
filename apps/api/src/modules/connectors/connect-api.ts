@@ -21,7 +21,13 @@ import {
   setOAuthStatus,
   usableMcpServerSql,
 } from "../mcp";
-import { isMemberPersonalInstall, nameRestricted } from "./catalog-rules";
+import {
+  addressFor,
+  catalogUsable,
+  isMemberPersonalInstall,
+  nameRestricted,
+  ruleRowsOf,
+} from "./catalog-rules";
 import { perMemberServer } from "./credentials";
 import { connectFlowKey, type FlowConnect, STATE_RE, serverClientsOf, startOAuthFlow } from "./flow";
 import { ConnectorOAuthError, discover, previewClient } from "./oauth";
@@ -223,18 +229,18 @@ export function isInstallableUrl(core: Pick<Core, "env">, url: string): boolean 
   );
 }
 
-/** One catalog server as the connect paths read it for one asker (07.41-15 review D). */
+/** One catalog server as the connect paths read it for one asker (07.41-15 review D, H). */
 export interface AskerCatalogRow {
   server: typeof mcpServers.$inferSelect;
-  /** `app.mcp_server_usable` for the asker (the audience); enabled and proxied are the caller's to add. */
+  /** `catalogUsable`: the audience, the organization's switch on the server and a proxied mode, computed once here. */
   usable: boolean;
-  /** A member's personal install (`isMemberPersonalInstall`): it restricts nobody else. */
+  /** A member's personal install (`isMemberPersonalInstall`, still on): it restricts nobody else. */
   memberInstalled: boolean;
 }
 
 /**
  * Every catalog server of the organization as `askerId` reads it (tenant RLS; members see the rows, not the secrets):
- * whether the asker may use it and whether it is a member's personal install. Name, then id order.
+ * whether the asker may use it (`catalogUsable`) and whether it is a member's personal install. Name, then id order.
  */
 export async function askerCatalog(tx: Tx, askerId: string): Promise<AskerCatalogRow[]> {
   const rows = await tx
@@ -256,33 +262,10 @@ export async function askerCatalog(tx: Tx, askerId: string): Promise<AskerCatalo
   }
   return rows.map(({ server, usable }) => ({
     server,
-    usable: usable === true,
+    usable: catalogUsable(usable === true, server),
     memberInstalled: isMemberPersonalInstall(server, byServer.get(server.id) ?? []),
   }));
 }
-
-/**
- * What a member's install finds at an address key: the asker's own usable server there (`existing`), an admin's
- * decision there that the asker may not use (`held`), or nothing that stops a new install of their own (`open`).
- * Another member's personal install at the same address is ignored: 07.40/07.41 model a member install as a server
- * whose audience is that one member (`McpServerAudience` user{userId}, one user), so the new asker gets a SEPARATE
- * member-scoped server rather than being added to someone else's personal server (adding them would turn one member's
- * install into a shared one that member controls, and the audience kind holds one user only).
- */
-export function addressFor(
-  rows: readonly AskerCatalogRow[],
-  urlKey: string,
-): { kind: "existing"; server: AskerCatalogRow["server"] } | { kind: "held" } | { kind: "open" } {
-  const same = rows.filter((r) => r.server.url !== null && normalizeConnectorUrl(r.server.url) === urlKey);
-  const mine = same.find((r) => r.usable);
-  if (mine) return { kind: "existing", server: mine.server };
-  if (same.some((r) => !r.memberInstalled)) return { kind: "held" };
-  return { kind: "open" };
-}
-
-/** The rule rows of `askerCatalog` (`nameRestricted`). */
-export const ruleRowsOf = (rows: readonly AskerCatalogRow[]) =>
-  rows.map((r) => ({ name: r.server.name, usable: r.usable, memberInstalled: r.memberInstalled }));
 
 /** What `installForAsker` did: a new server, the asker's own existing one, or why it installed nothing. */
 export type InstallForAsker =

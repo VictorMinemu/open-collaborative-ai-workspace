@@ -6,7 +6,6 @@ import {
   CONNECT_FLAGS,
   CONNECT_LIMITS,
   CONNECTOR_DIRECTORY,
-  CONNECTOR_PROXY_MODES,
   type ConnectChoiceQuestion,
   type ConnectOutcome,
   type ConnectorAccountAudience,
@@ -383,12 +382,12 @@ async function locate(core: Core, perms: PermissionService, draft: ConnectDraft)
   const ctx = { organizationId: draft.organizationId, userId: draft.turn.userId };
   const asker = draft.turn.userId;
   const rows = await core.db.withTenant(ctx, (tx) => askerCatalog(tx, asker));
-  const proxied: ReadonlySet<string> = new Set(CONNECTOR_PROXY_MODES);
   const catalog: FindCatalogServer[] = rows.map(({ server, usable, memberInstalled }) => ({
     serverId: server.id,
     name: server.name,
     urlKey: server.url ? normalizeConnectorUrl(server.url) : null,
-    usable: usable && server.orgEnabled && proxied.has(server.authMode),
+    // `askerCatalog` already applied the one effective usability (`catalogUsable`, 07.41-15 review H).
+    usable,
     memberInstalled,
   }));
   // The mirror is local; off (no registry) or unreadable reads as no rows.
