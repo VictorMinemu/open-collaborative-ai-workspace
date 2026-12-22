@@ -161,6 +161,12 @@ export interface FindMirrorHit {
   name: string;
   title: string | null;
   host: string;
+  /**
+   * The row's address key (`normalizeConnectorUrl`), compared with the catalog's: a row at an address the company holds
+   * but not for this person is never offered. Null for a templated row, whose address exists only once filled (the
+   * install station checks the filled one, then `installForAsker` again inside its transaction).
+   */
+  urlKey: string | null;
   kind: RegistrySigninKind;
   templated: boolean;
 }
@@ -287,6 +293,13 @@ export function findStation(p: {
   const key = serviceKeyOf(p.words);
   const byName = p.catalog.find((s) => s.usable && serviceKeyOf(s.name) === key);
   if (byName) return { pick: { source: "catalog", serverId: byName.serverId } };
+  // 07.41-15 review: the company holds a server with this very name, but not for this person (its audience, or it is
+  // off). That restriction is the admin's answer: nothing else with the name is found or installed around it.
+  if (p.catalog.some((s) => !s.usable && serviceKeyOf(s.name) === key)) return { stop: "not_available_here" };
+  // Addresses the company holds but not for this person: no public-list row there is ever offered.
+  const heldKeys: ReadonlySet<string> = new Set(
+    p.catalog.filter((s) => !s.usable && s.urlKey !== null).map((s) => s.urlKey as string),
+  );
 
   let restOnly = false;
   const entry = directoryByAlias(p.words);
@@ -297,7 +310,10 @@ export function findStation(p: {
       (s) => s.usable && (serviceKeyOf(s.name) === entryKey || (entryUrl !== null && s.urlKey === entryUrl)),
     );
     if (own) return { pick: { source: "catalog", serverId: own.serverId } };
-    if (entryUrl !== null && p.catalog.some((s) => !s.usable && s.urlKey === entryUrl))
+    if (
+      (entryUrl !== null && heldKeys.has(entryUrl)) ||
+      p.catalog.some((s) => !s.usable && serviceKeyOf(s.name) === entryKey)
+    )
       return { stop: "not_available_here" };
     if (entry.kind === "mcp") {
       if (entry.auth === "none") return { stop: "not_available_here" };
@@ -316,8 +332,11 @@ export function findStation(p: {
     // Best first; equal scores keep the mirror's order (direct, unknown, key).
     .sort((a, b) => b.score - a.score || a.at - b.at)
     .map((s) => s.hit);
+  // A row at an address the company holds but not for this person is never offered: alone, that is the plain stop.
+  const open = plausible.filter((h) => h.urlKey === null || !heldKeys.has(h.urlKey));
+  if (plausible.length > 0 && open.length === 0) return { stop: "not_available_here" };
   // A row known to need the company's own app is never offered; alone, it is the advanced connections stop.
-  const offered = plausible.filter((h) => h.kind !== "company_app");
+  const offered = open.filter((h) => h.kind !== "company_app");
   // 07.41-15 review: a public-list row is never picked on its name or title, even alone. The person confirms it on a
   // choice card that shows the whole host, the verified namespace and that it was not reviewed; nothing is installed
   // before that tap.

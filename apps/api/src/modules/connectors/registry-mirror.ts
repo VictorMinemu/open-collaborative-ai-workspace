@@ -599,6 +599,8 @@ export interface RegistryMirrorHit {
   title: string | null;
   /** The host a person sees (a template's fixed suffix). */
   host: string;
+  /** The address key (`normalizeConnectorUrl`) of a plain address; null for a template (known only once filled). */
+  urlKey: string | null;
   kind: RegistrySigninKind;
   /** True when the address needs values (a choice card or the admin's sentence). */
   templated: boolean;
@@ -664,12 +666,14 @@ export async function searchRegistryMirror(
   for (const row of rows) {
     const host = hostOf(row.remote_url_template);
     if (!host) continue;
+    const templated = row.remote_url_template.includes("{");
     hits.push({
       name: row.name,
       title: row.title,
       host,
+      urlKey: templated ? null : normalizeConnectorUrl(row.remote_url_template),
       kind: row.signin_kind,
-      templated: row.remote_url_template.includes("{"),
+      templated,
     });
   }
   return { state: "ok", hits };

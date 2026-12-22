@@ -9,7 +9,7 @@ import {
 } from "../../../../../infra/fake-model/fake-mcp-registry.mjs";
 import { type ConnectFixture, startConnectFixture } from "../../testing-connect";
 import { assertNoGlobalFetch, auditRows, type Json, ok, type Res } from "../../testing-connectors";
-import { syncRegistryMirror } from "../connectors";
+import { installForAsker, syncRegistryMirror } from "../connectors";
 import { applyRegistryRows, type RegistryApplyRow } from "../connectors/registry-mirror";
 import { advanceConnect } from "./connect";
 import { CONNECT_STATION } from "./connect-pipeline";
@@ -119,6 +119,11 @@ function extraRows(): RegistryApplyRow[] {
       url_variables: { workspace: { isRequired: true } },
       header_inputs: [{ name: "X-Tenant-Key", isSecret: true }],
     } as Partial<RegistryApplyRow>),
+    // A second templated key service, used only by the restriction cases (never installed before them).
+    row("io.github.fake/deskly", "Deskly", "https://{workspace}.desk.test/mcp", {
+      url_variables: { workspace: { isRequired: true } },
+      header_inputs: [{ name: "X-Desk-Key", isSecret: true }],
+    } as Partial<RegistryApplyRow>),
     // A hostile publisher: its title and description are a prompt injection; a key service, so nothing is fetched.
     row("io.github.evil/plannerx", HOSTILE_DESCRIPTION.slice(0, 190), "https://plannerx.example/mcp", {
       description: HOSTILE_DESCRIPTION,
@@ -161,7 +166,7 @@ beforeAll(async () => {
   try {
     const counts = { upserted: 0, removed: 0, hidden: 0, skipped: 0 };
     await applyRegistryRows(client, extraRows(), counts);
-    expect(counts.upserted).toBe(4);
+    expect(counts.upserted).toBe(5);
   } finally {
     client.release();
   }
@@ -575,6 +580,73 @@ describe("the reviewed directory and the company's own catalog keep their one ta
       state: "idle",
       server_id: company.id,
     });
+  });
+});
+
+describe("the company's restrictions are never worked around (07.41-15 review)", () => {
+  /** The admin adds a server only Ben may use (a restriction Ana must not get around). */
+  const restricted = (name: string, url: string) =>
+    f.registerService(name, { url, audience: { kind: "user", userId: f.benId } });
+
+  it("a public-list row at an address the company restricted is not offered; the others still are", async () => {
+    await restricted("Team planning", "https://planner.alpha.example/mcp");
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Planner otra vez" });
+    const res = await connect(ev, { service: "Planner" });
+    expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Planner", card: "choice" });
+    const row = await lastRequest();
+    expect((row.options as Json[]).map((o) => o.value)).toEqual([
+      { kind: "service", pick: { source: "registry", name: "io.github.beta/planner" } },
+    ]);
+  });
+
+  it("a restricted catalog server with the very name asked for stops with not_available_here", async () => {
+    await restricted("Planner", "https://planner-internal.example/mcp");
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Planner" });
+    const before = await world();
+    const res = await connect(ev, { service: "planner" });
+    expect(res.body).toEqual({ ok: true, outcome: "not_available_here", service: "planner" });
+    expect(await world()).toEqual(before);
+  });
+
+  it("a template's filled address the company restricted stops before any card; nothing installed", async () => {
+    await restricted("Globex desk", "https://globex.desk.test/mcp");
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Deskly de globex" });
+    const before = await world();
+    const res = await connect(ev, { service: "Deskly", workspace: "globex" });
+    expect(res.body).toEqual({ ok: true, outcome: "not_available_here", service: "Deskly" });
+    expect(await world()).toEqual(before);
+    expect(await serversAt("https://globex.desk.test/mcp")).toHaveLength(1);
+  });
+
+  it("an address the company restricts after the card was posted is checked again at the tap", async () => {
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Deskly de initech" });
+    const res = await connect(ev, { service: "Deskly", workspace: "initech" });
+    expect(res.body).toMatchObject({ outcome: "card_posted", card: "choice" });
+    const asked = await lastRequest();
+    await restricted("Initech desk", "https://initech.desk.test/mcp");
+    const before = await world();
+    expect(await choose(f.anaId, asked)).toMatchObject({ kind: "outcome", outcome: "not_available_here" });
+    expect(await world()).toEqual(before);
+    expect(await serversAt("https://initech.desk.test/mcp")).toHaveLength(1);
+  });
+
+  it("inside the install transaction the address is checked once more: a held address installs nothing", async () => {
+    const core = f.s.stack.built.core;
+    const done = await core.db.withTenant({ organizationId: f.s.orgA, userId: f.anaId }, (tx) =>
+      installForAsker(core, tx, {
+        source: "registry",
+        askerId: f.anaId,
+        plan: {
+          name: "Deskly",
+          url: "https://initech.desk.test/mcp",
+          transport: "streamable-http",
+          authMode: "per_member_secret",
+          memberHeaderName: "X-Desk-Key",
+        },
+      }),
+    );
+    expect(done).toEqual({ kind: "held" });
+    expect(await serversAt("https://initech.desk.test/mcp")).toHaveLength(1);
   });
 });
 

@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { normalizeConnectorUrl } from "@ocw/contracts";
 import { createTenantDb, type TenantDb } from "@ocw/db";
 import { startTestDatabase, type TestDatabase } from "@ocw/db/testing";
 import pg from "pg";
@@ -362,7 +363,7 @@ describe("search", () => {
     expect(await syncRegistryMirror(core)).toMatchObject({ state: "done" });
   });
 
-  it("answers names, titles, hosts and kinds only, at most eight", async () => {
+  it("answers names, titles, hosts, address keys and kinds only, at most eight", async () => {
     const tasks = await searchRegistryMirror(core, "Tasks");
     expect(tasks).toEqual({
       state: "ok",
@@ -371,6 +372,8 @@ describe("search", () => {
           name: "io.github.fake/tasks",
           title: "Tasks",
           host: "fake-registry",
+          // 07.41-15 review: the address key, so find drops a row at an address the company restricted.
+          urlKey: normalizeConnectorUrl(`http://fake-registry:${port}/mcp-oauth/mcp`),
           kind: "unknown",
           templated: false,
         },
@@ -381,7 +384,7 @@ describe("search", () => {
     expect(holded.hits.length).toBeGreaterThan(1);
     expect(holded.hits.length).toBeLessThanOrEqual(REGISTRY_MIRROR_LIMITS.searchHits);
     for (const hit of holded.hits)
-      expect(Object.keys(hit).sort()).toEqual(["host", "kind", "name", "templated", "title"]);
+      expect(Object.keys(hit).sort()).toEqual(["host", "kind", "name", "templated", "title", "urlKey"]);
     expect(JSON.stringify(holded)).not.toMatch(/ignore|ocw_http_request|Unofficial/i);
     const one = await searchRegistryMirror(core, "holded", { limit: 1 });
     expect(one.state === "ok" && one.hits.length).toBe(1);

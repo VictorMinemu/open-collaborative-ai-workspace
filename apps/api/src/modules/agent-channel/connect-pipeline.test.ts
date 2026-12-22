@@ -36,6 +36,7 @@ const hit = (name: string, over: Partial<FindMirrorHit> = {}): FindMirrorHit => 
   name,
   title: null,
   host: `${name.split("/")[0]}.example`,
+  urlKey: normalizeConnectorUrl(`https://${name.split("/")[0]}.example/${name.split("/")[1] ?? "mcp"}`),
   kind: "unknown",
   templated: false,
   ...over,
@@ -69,13 +70,72 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
     expect(out).toEqual({ pick: { source: "catalog", serverId: "srv-correo-de-la-empresa" } });
   });
 
-  it("a catalog server the asker may not use is never picked by name", () => {
+  it("a catalog server the asker may not use, named as asked, stops with not_available_here (07.41-15 review)", () => {
+    // Never picked, and never worked around: no directory entry or public-list row with that name is installed instead.
     const out = findStation({
       words: "Notion",
       catalog: [server("Notion", { usable: false, urlKey: "https://elsewhere.example/mcp" })],
-      mirror: [],
+      mirror: [hit("io.github.x/notion", { title: "Notion", kind: "direct" })],
     });
-    expect(out).toEqual({ pick: { source: "directory", entryId: "notion-mcp" } });
+    expect(out).toEqual({ stop: "not_available_here" });
+    expect(
+      findStation({
+        words: "Tasks",
+        catalog: [server("tasks", { usable: false })],
+        mirror: [hit("io.github.fake/tasks", { title: "Tasks", kind: "direct" })],
+      }),
+    ).toEqual({ stop: "not_available_here" });
+    // The same through an alias: the company restricted its Microsoft 365, so "Outlook" is not offered either.
+    expect(
+      findStation({ words: "Outlook", catalog: [server("Microsoft 365", { usable: false })], mirror: [] }),
+    ).toEqual({ stop: "not_available_here" });
+    // A usable one with the same name still wins.
+    expect(
+      findStation({
+        words: "Notion",
+        catalog: [
+          server("Notion", { usable: false, serverId: "srv-a" }),
+          server("Notion", { serverId: "srv-b" }),
+        ],
+        mirror: [],
+      }),
+    ).toEqual({ pick: { source: "catalog", serverId: "srv-b" } });
+  });
+
+  it("a public-list row at an address the company holds but not for this person is never offered (07.41-15 review)", () => {
+    const alpha = hit("io.github.alpha/planner", {
+      title: "Planner",
+      host: "planner.alpha.example",
+      kind: "direct",
+    });
+    const beta = hit("io.github.beta/planner", {
+      title: "Planner",
+      host: "planner.beta.example",
+      kind: "direct",
+    });
+    const restricted = (row: FindMirrorHit) =>
+      server(`Team ${row.name}`, { usable: false, urlKey: row.urlKey });
+    expect(
+      findStation({ words: "Planner", catalog: [restricted(alpha)], mirror: [alpha, beta] }),
+    ).toMatchObject({ choose: [{ pick: { source: "registry", name: "io.github.beta/planner" } }] });
+    const out = findStation({ words: "Planner", catalog: [restricted(alpha)], mirror: [alpha, beta] });
+    expect("choose" in out && out.choose).toHaveLength(1);
+    // Every plausible row held that way: a plain stop, not "not found".
+    expect(
+      findStation({
+        words: "Planner",
+        catalog: [restricted(alpha), restricted(beta)],
+        mirror: [alpha, beta],
+      }),
+    ).toEqual({ stop: "not_available_here" });
+    // The asker's own server at that address does not drop the row (the install station reuses it).
+    expect(
+      findStation({
+        words: "Planner",
+        catalog: [server("Mine", { urlKey: alpha.urlKey })],
+        mirror: [alpha],
+      }),
+    ).toMatchObject({ choose: [{ pick: { source: "registry", name: "io.github.alpha/planner" } }] });
   });
 
   it("the directory by name or alias: 'Gmail' gives Gmail, a direct entry gives a directory pick", () => {
