@@ -587,3 +587,43 @@ describe("connect card: an unreviewed public-list service (07.41-15 review)", ()
     expect(tagsOf(render(signIn({ unreviewed: null })), "connect-unreviewed")).toEqual([]);
   });
 });
+
+describe("connect card: the service's name on the sign-in line (07.41-23 follow-up)", () => {
+  const outlook = { service: "Outlook", signInService: "Outlook (Microsoft 365)" };
+
+  it("the button names the provider once; every other line says the person's word", () => {
+    const out = render(
+      signIn({ ...outlook, label: "soporte@", labelKind: "mailbox", previousLabel: "info@" }),
+    );
+    const words = text(out);
+    expect(words).toContain("Sign in with Outlook (Microsoft 365)");
+    expect(words.split("Microsoft 365")).toHaveLength(2);
+    expect(words).toContain("If Outlook signs you in as info@, switch to soporte@ there.");
+    expect(out).toMatch(/data-testid="connect-monogram"[^>]*>O</);
+    h.controls.clear();
+    expect(text(render(signIn(outlook, "es")))).toContain("Inicia sesión con Outlook (Microsoft 365)");
+  });
+
+  it("while opening the button keeps that name; a vendor cancel says the person's word", () => {
+    expect(text(render(signIn({ ...outlook, state: "pending" })))).toContain(
+      "Opening Outlook (Microsoft 365)…",
+    );
+    h.controls.clear();
+    const failed = text(
+      render(signIn({ ...outlook, state: "failed", error: { code: "vendor_cancel", retryable: true } })),
+    );
+    expect(failed).toContain("You didn't finish signing in to Outlook.");
+  });
+
+  it("without a sign-in name the button says the service as it is", () => {
+    expect(text(render(signIn({ service: "Outlook", signInService: null })))).toContain(
+      "Sign in with Outlook",
+    );
+    h.controls.clear();
+    expect(text(render(signIn({ service: "Outlook" })))).not.toContain("Microsoft 365");
+  });
+
+  it("the receipt says the person's word, never the provider", () => {
+    expect(text(render(receipt({ service: "Outlook" })))).toContain("Your Outlook is connected");
+  });
+});

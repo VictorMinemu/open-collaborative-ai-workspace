@@ -755,15 +755,17 @@ describe("the reviewed directory and the company's own catalog keep their one ta
     const company = await f.registerService("Microsoft 365");
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Outlook" });
     const res = await connect(ev, { service: "Outlook" });
+    // 07.41-23 follow-up: the card keeps the person's word (a known alias of the server's directory entry).
     expect(res.body).toEqual({
       ok: true,
       outcome: "card_posted",
-      service: "Microsoft 365",
+      service: "Outlook",
       card: "sign_in",
     });
     expect(await lastRequest()).toMatchObject({
       widget: "sign_in",
       state: "idle",
+      service: "Outlook",
       server_id: company.id,
     });
   });

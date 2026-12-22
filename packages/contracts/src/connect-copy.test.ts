@@ -76,6 +76,14 @@ describe("CONNECT_COPY (D-05, R-07)", () => {
     expect(CONNECT_COPY.en.which_mailbox).toBe("Which mailbox?");
     expect(CONNECT_COPY.es.which_mailbox).toBe("¿Qué buzón?");
   });
+
+  it("the sign-in line names the person's word with its provider, and same-named teams ask which (07.41-23 follow-up)", () => {
+    const copy = CONNECT_COPY as unknown as Record<"en" | "es", Record<string, string | undefined>>;
+    expect(copy.en.service_by_provider).toBe("{service} ({provider})");
+    expect(copy.es.service_by_provider).toBe("{service} ({provider})");
+    expect(CONNECT_COPY.en.which_named).toBe("Which {name}?");
+    expect(CONNECT_COPY.es.which_named).toBe("¿Qué {name}?");
+  });
 });
 
 describe("the forbidden-word rule", () => {

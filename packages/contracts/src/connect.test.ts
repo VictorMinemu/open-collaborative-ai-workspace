@@ -529,3 +529,51 @@ describe("an unreviewed public-list service's sign-in and key cards (07.41-15 re
     expect(ConnectCardView.safeParse({ ...examples.confirm, opensServer: "company" }).success).toBe(false);
   });
 });
+
+describe("the service's name on the sign-in line and the same-named team question (07.41-23 follow-up)", () => {
+  const single = {
+    ...examples.choiceTeams,
+    options: [
+      { id: OPTION, label: "Soporte", detail: "Operaciones" },
+      { id: "cXV4MTIzNGZvb2JhcmJhego", label: "Soporte", detail: "Ventas" },
+    ],
+    selectedIds: [],
+    multi: false,
+    searchable: null,
+    total: 2,
+    commit: null,
+  };
+
+  it("a sign-in card and a sign-in commit may carry the sign-in line's name ('Outlook (Microsoft 365)'); older views have none", () => {
+    for (const view of [examples.sign_in, examples.choiceTeams]) {
+      expect(
+        ConnectCardView.safeParse({ ...view, signInService: "Outlook (Microsoft 365)" }).success,
+        view.widget,
+      ).toBe(true);
+      expect(ConnectCardView.safeParse({ ...view, signInService: null }).success, view.widget).toBe(true);
+      expect(ConnectCardView.safeParse(view).success, view.widget).toBe(true);
+      expect(ConnectCardView.safeParse({ ...view, signInService: "" }).success, view.widget).toBe(false);
+      expect(
+        ConnectCardView.safeParse({ ...view, signInService: "x".repeat(CONNECT_LIMITS.serviceMax + 1) })
+          .success,
+        view.widget,
+      ).toBe(false);
+    }
+    // Only the cards whose tap is a sign-in.
+    for (const view of [examples.secret, examples.confirm, examples.receipt]) {
+      expect(ConnectCardView.safeParse({ ...view, signInService: "Outlook (Microsoft 365)" }).success).toBe(
+        false,
+      );
+    }
+  });
+
+  it("a choice between same-named teams carries the shared name, plain text only", () => {
+    expect(ConnectCardView.safeParse({ ...single, named: "Soporte" }).success).toBe(true);
+    expect(ConnectCardView.safeParse({ ...single, named: null }).success).toBe(true);
+    expect(ConnectCardView.safeParse(single).success).toBe(true);
+    for (const bad of ["", "x".repeat(121), "Sop\norte", `Sop${String.fromCharCode(0x85)}orte`]) {
+      expect(ConnectCardView.safeParse({ ...single, named: bad }).success, JSON.stringify(bad)).toBe(false);
+    }
+    expect(ConnectCardView.safeParse({ ...examples.sign_in, named: "Soporte" }).success).toBe(false);
+  });
+});

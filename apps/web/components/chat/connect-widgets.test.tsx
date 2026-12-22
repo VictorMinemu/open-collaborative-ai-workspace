@@ -815,3 +815,69 @@ describe("connect secret: an unreviewed public-list service (07.41-15 review)", 
     expect(tagsOf(render(secret()), "connect-unreviewed")).toEqual([]);
   });
 });
+
+describe("choice: the service's name on a sign-in commit, and same-named teams (07.41-23 follow-up)", () => {
+  const OPS = opt(61, "Soporte", "Operaciones");
+  const SALES = opt(62, "Soporte", "Ventas");
+  const twoSoporte = (over: Partial<Choice> = {}, language: ConnectLanguage = "en") =>
+    single({ question: "which_team", options: [OPS, SALES], total: 2, ...over }, language);
+
+  it("a commit that is the sign-in names the provider once; the question says the person's word", () => {
+    const out = text(
+      render(
+        multi({
+          service: "Outlook",
+          signInService: "Outlook (Microsoft 365)",
+          selectedIds: [SOPORTE.id],
+        }),
+      ),
+    );
+    expect(out).toContain("Sign in with Outlook (Microsoft 365) for Soporte");
+    h.controls.clear();
+    expect(
+      text(
+        render(
+          multi(
+            { service: "Outlook", signInService: "Outlook (Microsoft 365)", selectedIds: [SOPORTE.id] },
+            "es",
+          ),
+        ),
+      ),
+    ).toContain("Inicia sesión con Outlook (Microsoft 365) para Soporte");
+    h.controls.clear();
+    // Without one, the commit says the service as it is.
+    expect(text(render(multi({ service: "Outlook", selectedIds: [SOPORTE.id] })))).toContain(
+      "Sign in with Outlook for Soporte",
+    );
+  });
+
+  it("two teams with one name ask Which Soporte? (¿Qué Soporte?), the group named by that question", () => {
+    const out = render(twoSoporte({ named: "Soporte" }));
+    expect(text(out)).toContain("Which Soporte?");
+    expect(text(out)).not.toContain("Which team?");
+    const group = /role="group" aria-labelledby="([^"]+)"/.exec(out)?.[1] ?? "";
+    expect(textById(out, group)).toBe("Which Soporte?");
+    expect(text(out)).toContain("Soporte Operaciones");
+    expect(text(out)).toContain("Soporte Ventas");
+    h.controls.clear();
+    const es = text(render(twoSoporte({ named: "Soporte" }, "es")));
+    expect(es).toContain("¿Qué Soporte?");
+    expect(es).not.toContain("¿Qué equipo?");
+  });
+
+  it("without a shared name it stays Which team?", () => {
+    expect(text(render(twoSoporte()))).toContain("Which team?");
+    h.controls.clear();
+    expect(text(render(twoSoporte({ named: null }, "es")))).toContain("¿Qué equipo?");
+  });
+
+  it("the shared name is untrusted text: markup stays text and a revealed hidden character is a chip", () => {
+    const tagged = render(twoSoporte({ named: "<b>Soporte</b>" }));
+    expect(tagged).not.toContain("<b>Soporte</b>");
+    expect(text(tagged)).toContain("Which <b>Soporte</b>?");
+    h.controls.clear();
+    const hidden = render(twoSoporte({ named: "Sop⟨U+202E⟩orte" }));
+    expect(hidden).toContain('data-testid="hidden-character"');
+    expect(hidden).toContain('aria-label="hidden character U+202E"');
+  });
+});

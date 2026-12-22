@@ -258,3 +258,23 @@ describe("supersede and transitions on real rows (T-07.41-06-04)", () => {
     });
   });
 });
+
+describe("one name for the service on every card (07.41-23 follow-up)", () => {
+  it("'conecta Outlook' straight to the company's Microsoft 365 sign-in: the card says Outlook, its sign-in line adds the provider", async () => {
+    const company = await f.registerService("Microsoft 365");
+    const before = new Set((await f.requests()).map((r) => r.id as string));
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Outlook" });
+    const res = await f.connect(ev, { service: "Outlook" });
+    // The model reads the person's word back, as it does after a question card.
+    expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Outlook", card: "sign_in" });
+    const request = (await f.requests()).find((r) => !before.has(r.id as string));
+    expect(request).toMatchObject({ widget: "sign_in", service: "Outlook", server_id: company.id });
+    const view = await anaView(request?.card_message_id);
+    expect(view).toMatchObject({
+      viewerIsAsker: true,
+      widget: "sign_in",
+      service: "Outlook",
+      signInService: "Outlook (Microsoft 365)",
+    });
+  });
+});

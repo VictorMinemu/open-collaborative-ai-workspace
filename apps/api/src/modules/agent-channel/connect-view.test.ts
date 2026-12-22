@@ -10,7 +10,13 @@ import {
 } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import { type ConnectRequestRow, optionsFor } from "./connect-requests";
-import { type ConnectNames, connectAudienceKey, emptyConnectNames, viewOf } from "./connect-view";
+import {
+  type ConnectNames,
+  connectAudienceKey,
+  connectServiceName,
+  emptyConnectNames,
+  viewOf,
+} from "./connect-view";
 
 /**
  * 07.41-06 (D-03, D-05, R-04, R-07; T-07.41-06-01, -02, -05): one server-composed view per widget and state. The asker
@@ -673,5 +679,249 @@ describe("the 07.41 copy table (D-05, R-07)", () => {
         expect(CONNECT_COPY[lang][q], `${lang}.${q}`).toBeTruthy();
       }
     }
+  });
+});
+
+/**
+ * 07.41-23 follow-up: one name for the service across every card of one request, whichever way it went. When the
+ * person's word is a known alias of a reviewed directory entry ("Outlook" for Microsoft 365) and the server is that
+ * entry, every line says the person's word; only the sign-in line adds the provider, once ("Outlook (Microsoft 365)").
+ * The name is the server's choice (the directory's own vocabulary), never a word the model made up.
+ */
+describe("the service's name: the person's word, the provider on the sign-in line only", () => {
+  const MS = randomUUID();
+  const CUSTOM = randomUUID();
+  const msNames: ConnectNames = {
+    ...names,
+    servers: new Map([
+      [MS, "Microsoft 365"],
+      [CUSTOM, "Outlook"],
+    ]),
+  };
+  const teamSoporte = { kind: "units", unitIds: [SOPORTE] } as const;
+  const teamOptions = optionsFor([
+    { label: "Soporte", detail: "4 people", value: { unit: SOPORTE } },
+    { label: "Ventas", detail: "6 people", value: { unit: VENTAS } },
+  ]);
+
+  it("connectServiceName keeps the person's word only when it is an exact alias of the server's directory entry", () => {
+    expect(connectServiceName("Outlook", "Microsoft 365")).toBe("Outlook");
+    expect(connectServiceName("outlook", "microsoft 365")).toBe("outlook");
+    expect(connectServiceName("Teams", "Microsoft 365")).toBe("Teams");
+    // The entry's own name, a server that is not the entry, words that are not one alias: the server's name.
+    expect(connectServiceName("Microsoft 365", "Microsoft 365")).toBe("Microsoft 365");
+    expect(connectServiceName("Outlook", "Acme Mail")).toBe("Acme Mail");
+    expect(connectServiceName("Outlook de soporte", "Microsoft 365")).toBe("Microsoft 365");
+    expect(connectServiceName("Notion", "Notion")).toBe("Notion");
+    expect(connectServiceName("Notion", "Microsoft 365")).toBe("Microsoft 365");
+  });
+
+  it("flow B (straight to sign-in) and flow C (a question first) read the same on every card", () => {
+    // Flow B: the sign-in card posted at once, bound to the company's Microsoft 365.
+    const b = viewOf(
+      row({ service: connectServiceName("Outlook", "Microsoft 365"), serverId: MS, audience: teamSoporte }),
+      ASKER,
+      msNames,
+      NOW,
+    );
+    // Flow C: "Who is it for?" → "A team" → the checklist whose commit is the sign-in (no server bound yet) …
+    const c = viewOf(
+      row({
+        widget: "choice",
+        service: "Outlook",
+        serverId: null,
+        audience: null,
+        options: teamOptions,
+        change: {
+          kind: "choice",
+          question: "which_team",
+          multi: true,
+          searchable: "teams",
+          commit: "sign_in",
+          selectedIds: [],
+          total: 2,
+        },
+      }),
+      ASKER,
+      msNames,
+      NOW,
+    );
+    // … and a question first that then became the sign-in card (flow D's "Just for me", or two teams named Soporte).
+    const afterQuestion = viewOf(
+      row({ service: "Outlook", serverId: MS, audience: teamSoporte }),
+      ASKER,
+      msNames,
+      NOW,
+    );
+    for (const v of [b, c, afterQuestion]) {
+      expect(v).toMatchObject({
+        viewerIsAsker: true,
+        service: "Outlook",
+        signInService: "Outlook (Microsoft 365)",
+      });
+    }
+    // The receipt of either flow: the person's word, no provider.
+    for (const serverId of [MS, null]) {
+      const done = viewOf(
+        row({
+          widget: "receipt",
+          state: "done",
+          service: "Outlook",
+          serverId,
+          outcome: "connected",
+          audience: { kind: "owner" },
+        }),
+        ASKER,
+        msNames,
+        NOW,
+      );
+      expect(done).toMatchObject({ widget: "receipt", service: "Outlook" });
+      expect(JSON.stringify(done)).not.toContain("Microsoft 365");
+    }
+    // Other readers read the person's word too (the card's own field).
+    expect(viewOf(row({ service: "Outlook", serverId: MS }), OTHER, msNames, NOW)).toMatchObject({
+      viewerIsAsker: false,
+      service: "Outlook",
+    });
+  });
+
+  it("the provider is added in the card's language, and only where the sign-in host is that entry", () => {
+    expect(
+      viewOf(row({ service: "Outlook", serverId: MS, language: "es" }), ASKER, msNames, NOW),
+    ).toMatchObject({
+      service: "Outlook",
+      signInService: "Outlook (Microsoft 365)",
+    });
+    // The company's own server named "Outlook", an unknown server, the entry's own name, any other service: none.
+    for (const r of [
+      row({ service: "Outlook", serverId: CUSTOM }),
+      row({ service: "Outlook", serverId: randomUUID() }),
+      row({ service: "Microsoft 365", serverId: MS }),
+      row({ service: "Notion", serverId: null }),
+    ]) {
+      const v = viewOf(r, ASKER, msNames, NOW);
+      expect(v?.viewerIsAsker && v.widget === "sign_in" ? (v.signInService ?? null) : "no view").toBeNull();
+    }
+    // A single choice is never a sign-in: no sign-in name.
+    const who = viewOf(
+      row({
+        widget: "choice",
+        service: "Outlook",
+        serverId: null,
+        audience: null,
+        options: choiceOptions.slice(0, 2),
+        change: {
+          kind: "choice",
+          question: "who_for",
+          multi: false,
+          searchable: null,
+          commit: null,
+          selectedIds: [],
+        },
+      }),
+      ASKER,
+      msNames,
+      NOW,
+    );
+    expect(who).toMatchObject({ widget: "choice", service: "Outlook" });
+    expect(
+      who?.viewerIsAsker && who.widget === "choice" ? (who.signInService ?? null) : "no view",
+    ).toBeNull();
+  });
+});
+
+describe("same-named teams: “Which Soporte?” (07.41-23 follow-up, UI-SPEC flow B +1)", () => {
+  const choice = (labels: Array<[string, string]>, over: Record<string, unknown> = {}) =>
+    row({
+      widget: "choice",
+      audience: null,
+      options: optionsFor(
+        labels.map(([label, detail]) => ({ label, detail, value: { unit: randomUUID() } })),
+      ),
+      change: {
+        kind: "choice",
+        question: "which_team",
+        multi: false,
+        searchable: null,
+        commit: null,
+        selectedIds: [],
+        ...over,
+      },
+    });
+
+  it("a single choice between teams that share one name carries that name", () => {
+    const v = viewOf(
+      choice([
+        ["Soporte", "Operaciones"],
+        ["Soporte", "Ventas"],
+      ]),
+      ASKER,
+      names,
+      NOW,
+    );
+    expect(v).toMatchObject({ widget: "choice", question: "which_team", named: "Soporte" });
+  });
+
+  it("names compare like names elsewhere (case and width), and the first option's spelling is shown", () => {
+    const v = viewOf(
+      choice([
+        ["Soporte", "Operaciones"],
+        ["SOPORTE", "Ventas"],
+      ]),
+      ASKER,
+      names,
+      NOW,
+    );
+    expect(v).toMatchObject({ named: "Soporte" });
+  });
+
+  it("different names, one option, a checklist, people or another question: no shared name", () => {
+    const none = [
+      choice([
+        ["Soporte", "Operaciones"],
+        ["Ventas", "Comercial"],
+      ]),
+      choice([["Soporte", "Operaciones"]]),
+      choice(
+        [
+          ["Soporte", "Operaciones"],
+          ["Soporte", "Ventas"],
+        ],
+        { multi: true, searchable: "teams", commit: "sign_in" },
+      ),
+      choice(
+        [
+          ["Ana", "Soporte"],
+          ["Ana", "Ventas"],
+        ],
+        { question: "which_people" },
+      ),
+      choice(
+        [
+          ["Soporte", "Operaciones"],
+          ["Soporte", "Ventas"],
+        ],
+        { question: "which_service" },
+      ),
+    ];
+    for (const r of none) {
+      const v = viewOf(r, ASKER, names, NOW);
+      expect(v?.viewerIsAsker && v.widget === "choice" ? (v.named ?? null) : "no view").toBeNull();
+    }
+  });
+
+  it("a name with a control character is never shown as the question (the card asks Which team? instead)", () => {
+    const odd = `Sop${String.fromCharCode(0x85)}orte`;
+    const v = viewOf(
+      choice([
+        [odd, "Operaciones"],
+        [odd, "Ventas"],
+      ]),
+      ASKER,
+      names,
+      NOW,
+    );
+    expect(v).toMatchObject({ widget: "choice", question: "which_team" });
+    expect(v?.viewerIsAsker && v.widget === "choice" ? (v.named ?? null) : "no view").toBeNull();
   });
 });
