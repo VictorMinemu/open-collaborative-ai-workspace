@@ -154,6 +154,11 @@ const EN = {
   // 07.41-22: an account choice's summary, per question (its title is the question itself).
   summary_which_mailbox: "Pick the {service} mailbox to use.",
   summary_which_account: "Pick the {service} account to use.",
+  // 07.41 review IN-07: the sentence the continuing turn carries, in the request's language (cards.ts): a connection,
+  // or the pick of an account the person already had.
+  turn_connected: "{name} connected {service}.",
+  turn_connected_as: "{name} connected {service} as {label}.",
+  turn_chose_account: "{name} chose the {label} account for {service}.",
   // The model's sentence for every outcome and refusal (`connectModelSentence`).
   model_card_posted: "A card to connect {service} is now in the chat. Ask the person to use it.",
   model_already_connected: "{service} is already connected.",
@@ -325,6 +330,9 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   summary_receipt: "Conexión de {service} actualizada.",
   summary_which_mailbox: "Elige el buzón de {service} que quieres usar.",
   summary_which_account: "Elige la cuenta de {service} que quieres usar.",
+  turn_connected: "{name} conectó {service}.",
+  turn_connected_as: "{name} conectó {service} como {label}.",
+  turn_chose_account: "{name} eligió la cuenta {label} para {service}.",
   model_card_posted: "Hay una tarjeta en el chat para conectar {service}. Pide a la persona que la use.",
   model_already_connected: "{service} ya está conectado.",
   model_not_found: "No encontré ningún servicio llamado {service}.",

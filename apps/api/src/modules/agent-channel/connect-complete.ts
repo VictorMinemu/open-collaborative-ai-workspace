@@ -173,7 +173,7 @@ export async function completeConnectRequest(
         outcome: "approved",
         actorUserId: p.userId,
         turnUserId: p.userId,
-        connected: { service: done.service, label: done.label },
+        connected: { service: done.service, label: done.label, language: done.language },
         // Set on the re-run turn rows before the event is appended.
         tainted: marks.tainted,
         memberData: marks.memberData,

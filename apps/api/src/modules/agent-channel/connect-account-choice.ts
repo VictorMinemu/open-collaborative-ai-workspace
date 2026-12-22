@@ -387,7 +387,8 @@ export async function resumeAccountChoice(
           outcome: "approved",
           actorUserId: ctx.userId,
           turnUserId: ctx.userId,
-          connected: { service: done.service, label },
+          // 07.41 review IN-07: a pick of an account the person already had, said as such in the card's language.
+          connected: { service: done.service, label, language: done.language, chose: true },
           // A choice asked from a marked turn continues in a turn with the same marks (set before the append).
           tainted: marks.tainted,
           memberData: marks.memberData,

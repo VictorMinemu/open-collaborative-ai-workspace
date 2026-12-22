@@ -11,6 +11,7 @@ import type {
   ApprovalScope,
   ApprovalSummary,
   BotTaskWakeReason,
+  ConnectLanguage,
   QuestionAnswerRequest,
   QuestionState,
   QuestionView,
@@ -263,8 +264,12 @@ export interface CardAction {
   /**
    * Phase 07.41 (D-02 station 8): the asker finished connecting through a `connect` card (`cardAction.connected`). The
    * turn's sentence says it in words ("Ana connected Notion"); the service and the account label only.
+   * 07.41 review IN-07: in the request's `language`, and `chose` when the person only picked an account they already
+   * had (nothing was connected). Neither reaches the card action event, which keeps the service and the label only.
    */
-  connected?: { service: string; label: string | null } | undefined;
+  connected?:
+    | { service: string; label: string | null; language?: ConnectLanguage; chose?: boolean }
+    | undefined;
 }
 
 /**
