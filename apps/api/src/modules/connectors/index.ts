@@ -138,7 +138,6 @@ export function createConnectorsModule(
   };
 }
 
-export { memberAccounts } from "./credentials";
 export {
   type AccountReaders,
   type AccountUse,
@@ -146,6 +145,7 @@ export {
   type ResolvedAccount,
   resolveAccount,
 } from "./account-resolve";
+export { memberAccounts } from "./credentials";
 export { connectorFiles } from "./files";
 export { refuseMeeting } from "./meeting-protocol";
 
