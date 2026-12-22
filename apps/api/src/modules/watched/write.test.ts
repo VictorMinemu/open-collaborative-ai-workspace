@@ -168,12 +168,14 @@ describe("runCompareAndSet", () => {
     ).toEqual({ kind: "written", recordId: "SO-10442" });
   });
 
-  it("the bound account no longer holds when the outcome is stored: refused, no note, no conflict reported", async () => {
+  it("the bound account no longer holds when the outcome is stored: sent but unverified (no note), or no conflict", async () => {
+    // The write already happened outside: never reported as refused, and nothing read afterwards is stored or noted.
     const written = fakeIo({ records: [SEEN], stored: false });
     expect(await runCompareAndSet(written.io, row(), { "/status": "Shipped" }, OPTS)).toEqual({
-      kind: "refused",
-      code: "connector_error",
+      kind: "written_unverified",
+      recordId: "SO-10442",
     });
+    expect(written.writes).toHaveLength(1);
     expect(written.notes).toEqual([]);
     expect(written.log).not.toContain("note");
     const conflict = fakeIo({ records: [{ ...SEEN, delivery_date: "2026-10-20" }], stored: false });

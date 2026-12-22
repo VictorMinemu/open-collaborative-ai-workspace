@@ -272,6 +272,18 @@ function answerFor(out: CasResult, names: Names): Answer {
           sentence: `Updated ${out.recordId} in ${CONNECTOR(names)}.`.slice(0, 500),
         },
       };
+    // 07.40 security review: sent and accepted, but the result can't be shown here (no values, never "not saved").
+    case "written_unverified":
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          code: "written_unverified",
+          sentence:
+            `Sent the update of ${out.recordId} to ${CONNECTOR(names)}, but its result can't be shown in this ` +
+            `conversation. Tell ${names.person} the update was sent and to check it in ${CONNECTOR(names)}.`,
+        },
+      };
     case "conflict":
       return answerOf("record_changed", names);
     case "refused":
@@ -350,7 +362,12 @@ export function registerRecordRoutes(
         finishToolCall(tx, core, {
           cell,
           callId: decided.callId,
-          status: out.kind === "written" ? "ok" : out.kind === "conflict" ? "blocked" : "error",
+          status:
+            out.kind === "written" || out.kind === "written_unverified"
+              ? "ok"
+              : out.kind === "conflict"
+                ? "blocked"
+                : "error",
           durationMs: Date.now() - started,
           metadata: {
             eventId: body.eventId,

@@ -1421,6 +1421,42 @@ describe("organization-account connectors (07.14)", () => {
       expect(await cas(account)).toEqual({ kind: "written", recordId: "me" });
     });
 
+    // 07.40 security review (audit integrity): a write that happened is never reported or audited as refused.
+    it("the account leaves the audience after the write was sent: written_unverified, audited as written, nothing stored", async () => {
+      const account = (await orgConnectionRow(s, s.orgA, drive.id))?.id as string;
+      const before = await row(ww.id);
+      const refusedBefore = (await auditRows(s, s.orgA, ["watched_record.write_refused"])).filter(
+        (a) => a.resource_id === ww.id,
+      ).length;
+      s.fake.setScenario({ slow_mcp_ms: 2000 });
+      const pending = cas(account);
+      // The comparison read takes ~2 s; the write ~2 s more: the account leaves while the write is in flight.
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      await s.su.query("update app.connector_accounts set audience_kind = 'people' where id = $1", [account]);
+      let out: Awaited<ReturnType<typeof cas>>;
+      try {
+        out = await pending;
+      } finally {
+        await s.su.query("update app.connector_accounts set audience_kind = 'company' where id = $1", [
+          account,
+        ]);
+        s.fake.setScenario({});
+      }
+      expect(out).toEqual({ kind: "written_unverified", recordId: "me" });
+      const after = await row(ww.id);
+      expect(after.snapshot_hash).toBe(before.snapshot_hash);
+      expect(after.snapshot).toEqual(before.snapshot);
+      const refused = (await auditRows(s, s.orgA, ["watched_record.write_refused"])).filter(
+        (a) => a.resource_id === ww.id,
+      );
+      expect(refused).toHaveLength(refusedBefore);
+      const written = (await auditRows(s, s.orgA, ["watched_record.written"]))
+        .filter((a) => a.resource_id === ww.id)
+        .at(-1);
+      expect(written?.metadata).toMatchObject({ verified: false, accountId: account });
+      expect(JSON.stringify(written)).not.toContain("Q3 report");
+    }, 30_000);
+
     it("switched off for the organization: refused connector_error before any request", async () => {
       await ok(s.victor.request("PATCH", `/api/v1/mcp-servers/${drive.id}`, { orgEnabled: false }));
       try {

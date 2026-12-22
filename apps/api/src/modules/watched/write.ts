@@ -66,6 +66,11 @@ export type CasRefusal =
 
 export type CasResult =
   | { kind: "written"; recordId: string }
+  /**
+   * 07.40 security review (audit integrity): the write was sent and accepted, but the account it was bound to no longer
+   * answers here, so nothing read afterwards was stored, noted or shown. Never a refusal: the write happened.
+   */
+  | { kind: "written_unverified"; recordId: string }
   | { kind: "conflict"; recordId: string }
   | { kind: "refused"; code: CasRefusal };
 
@@ -317,9 +322,9 @@ async function leasedCompareAndSet(
       if (!(err instanceof CanonicalHashError)) throw err;
     }
   }
-  // The account no longer answers here: nothing read with it is stored, and no note is sent with it.
+  // The account no longer answers here: the write happened, but nothing read with it is stored and no note is sent.
   if ((await io.written(stored.fields, stored.hash, plan.labels.length)) === false)
-    return refused("connector_error");
+    return { kind: "written_unverified", recordId: w.externalRef };
 
   if (w.noteTool) {
     const noted = await io.note(noteText(opts.botName, opts.personName, plan.labels));
@@ -714,15 +719,11 @@ export async function compareAndSet(core: Core, deps: WriteDeps, p: CompareAndSe
     written: async (after, afterHash, count) => {
       const linker = await linkerHolds();
       return core.db.withTenant(ctx, async (tx) => {
-        // 07.40 security review (TOCTOU): the write happened (audited), but nothing read with an account that no longer
-        // answers here is stored; `last_written_hash` from `begin` keeps the next check from reporting the bot's write.
+        // 07.40 security review (TOCTOU, audit integrity): the write happened and is audited as written (unverified),
+        // never as refused; nothing read with an account that no longer answers here is stored. `last_written_hash`
+        // from `begin` keeps the next check from reporting the bot's own write.
         if (!linker || !(await holds(tx, p.requesterUserId))) {
-          await record(
-            tx,
-            "watched_record.written",
-            { fieldCount: count, stored: false, code: "connector_unavailable" },
-            "error",
-          );
+          await record(tx, "watched_record.written", { fieldCount: count, verified: false });
           return false;
         }
         const now = new Date().toISOString();
