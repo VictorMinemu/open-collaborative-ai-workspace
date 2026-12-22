@@ -7,6 +7,7 @@ import {
   type ConnectorAccountAudienceRefusalCode,
   connectorLabelKey,
   directoryByAlias,
+  hasChatSecret,
   normalizeConnectorUrl,
 } from "@ocw/contracts";
 import {
@@ -760,4 +761,41 @@ export function installPlan(p: {
     memberHeaderName: header,
     ...(header.toLowerCase() === "authorization" ? { memberHeaderPrefix: "Bearer " } : {}),
   };
+}
+
+// ---------------------------------------------------------------- station 1: a key typed in chat (07.41-21)
+
+/** Prefixes vendors put on keys and tokens (Stripe, OpenAI, GitHub, GitLab, Slack, AWS, Google, Notion, npm, …). */
+const KEY_PREFIX =
+  /^(?:(?:sk|pk|rk)[-_]|(?:ghp|gho|ghu|ghs|ghr|github_pat|glpat|shpat|shpss|ntn|lin_api|hf|npm|pypi)_|xox[abposr]-|glpat-|AKIA|ASIA|AIza|ya29\.|eyJ)/u;
+
+/** Shannon entropy of `text` in bits per character. */
+function entropyOf(text: string): number {
+  const counts = new Map<string, number>();
+  for (const ch of text) counts.set(ch, (counts.get(ch) ?? 0) + 1);
+  const n = [...text].length;
+  let bits = 0;
+  for (const c of counts.values()) bits -= (c / n) * Math.log2(c / n);
+  return bits;
+}
+
+/**
+ * True when `text` (a service or account name the model sent) looks like a key (Pitfall 5, T-07.41-21-02): the chat
+ * boundary's secret detector (`hasChatSecret`) finds one, or one of its words is a vendor-prefixed token of at least
+ * 16 characters, or a long random token (24+ characters of letters and digits, at least 15 % digits, high entropy;
+ * or 32+ characters of very high entropy). An address or label with `@` is a name. Conservative on purpose: such a
+ * parameter is answered "paste it in the card" and never stored, so a false positive only asks to rephrase.
+ */
+export function isSecretShaped(text: string): boolean {
+  if (hasChatSecret(text)) return true;
+  for (const word of text.split(/[\s,;]+/u)) {
+    if (word.length < 16 || word.includes("@")) continue;
+    if (KEY_PREFIX.test(word)) return true;
+    const digits = (word.match(/\d/gu) ?? []).length;
+    const letters = (word.match(/\p{L}/gu) ?? []).length;
+    const entropy = entropyOf(word);
+    if (word.length >= 24 && letters > 0 && digits / word.length >= 0.15 && entropy >= 3.5) return true;
+    if (word.length >= 32 && entropy >= 4.2) return true;
+  }
+  return false;
 }

@@ -160,6 +160,9 @@ const EN = {
   model_not_allowed: "You can't do this. Ask an admin if you need it.",
   model_outside_content:
     "After reading outside content, I can only connect things just for you or narrow who has access.",
+  // 07.41-21: a key typed in chat as a service or account name (never stored, never echoed).
+  model_key_in_chat:
+    "That looks like a key. Paste it in the card, not in the chat; ask to connect by the service's name.",
   // `ocw_connections` (07.41-13) and the audience station (07.41-18): sentences the API sends with a refusal.
   model_name_not_found: "I couldn't find a team or person called {name}.",
   model_audience_fixed: "Who uses {label} is fixed and can't be changed from here.",
@@ -312,6 +315,8 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   model_not_allowed: "No puedes hacer esto. Pídeselo a un administrador si lo necesitas.",
   model_outside_content:
     "Después de leer contenido externo, solo puedo conectar cosas para ti o reducir quién tiene acceso.",
+  model_key_in_chat:
+    "Eso parece una clave. Pégala en la tarjeta, no en el chat; pide conectar por el nombre del servicio.",
   model_name_not_found: "No encontré ningún equipo ni ninguna persona llamada {name}.",
   model_audience_fixed: "Quién usa {label} está fijado y no se puede cambiar desde aquí.",
   model_audience_empty:

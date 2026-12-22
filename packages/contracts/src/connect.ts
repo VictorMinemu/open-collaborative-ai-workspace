@@ -147,6 +147,8 @@ export const ConnectRefusal = z.enum([
   "limit_reached",
   "not_allowed",
   "outside_content",
+  /** 07.41-21: the service or account name looks like a key; it is refused, never stored or echoed. */
+  "key_in_chat",
 ]);
 export type ConnectRefusal = z.infer<typeof ConnectRefusal>;
 

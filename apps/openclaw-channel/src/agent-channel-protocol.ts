@@ -3105,6 +3105,7 @@ export const ConnectRefusal = z.enum([
   "limit_reached",
   "not_allowed",
   "outside_content",
+  "key_in_chat",
 ]);
 export type ConnectRefusal = z.infer<typeof ConnectRefusal>;
 
@@ -3187,6 +3188,8 @@ export const CONNECT_MODEL_SENTENCES: Readonly<
     not_allowed: "You can't do this. Ask an admin if you need it.",
     outside_content:
       "After reading outside content, I can only connect things just for you or narrow who has access.",
+    key_in_chat:
+      "That looks like a key. Paste it in the card, not in the chat; ask to connect by the service's name.",
   },
   es: {
     card_posted: "Hay una tarjeta en el chat para conectar {service}. Pide a la persona que la use.",
@@ -3207,6 +3210,8 @@ export const CONNECT_MODEL_SENTENCES: Readonly<
     not_allowed: "No puedes hacer esto. Pídeselo a un administrador si lo necesitas.",
     outside_content:
       "Después de leer contenido externo, solo puedo conectar cosas para ti o reducir quién tiene acceso.",
+    key_in_chat:
+      "Eso parece una clave. Pégala en la tarjeta, no en el chat; pide conectar por el nombre del servicio.",
   },
 };
 

@@ -84,6 +84,7 @@ import {
   type FindPick,
   findStation,
   installPlan,
+  isSecretShaped,
   type RegistryBinding,
   registryBindingMatches,
   registryCandidate,
@@ -1503,6 +1504,10 @@ export function registerConnectRoutes(scope: App, core: Core, deps: { perms: Per
           if (!turn || turn.privateKind) return unknownTurn(tx, "not_in_turn");
           const base = { cell, turn };
           if (!turn.tools.includes(TOOL)) return refuse(tx, { ...base, code: "tool_not_offered" });
+          // Station 1 (07.41-21, Pitfall 5): a key typed in chat as the service or the account is never looked up,
+          // stored or echoed; the fixed sentence says to paste it in the card.
+          if (isSecretShaped(body.service) || (body.account !== undefined && isSecretShaped(body.account)))
+            return refuse(tx, { ...base, code: "key_in_chat" });
 
           // T-07.41-02-05: one bot's calls, then one asker's, serialise here (always in this order), so the counts below
           // are read under them and two concurrent calls never both pass a cap. Only allowed claims count.
