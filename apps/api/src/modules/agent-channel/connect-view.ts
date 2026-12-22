@@ -20,6 +20,7 @@ import {
   FORMER_MEMBER_NAME,
   hasForbiddenConnectWord,
   Id,
+  normalizeConnectorUrl,
 } from "@ocw/contracts";
 import {
   agents,
@@ -193,27 +194,36 @@ export function connectServiceName(said: string, serverName: string): string {
     : serverName;
 }
 
+/** A bound server as the view reads it: its name and its stored address (compared through `normalizeConnectorUrl`). */
+export interface ConnectBoundServer {
+  name: string;
+  url: string | null;
+}
+
 /**
- * What the sign-in line says (07.41-23 follow-up): the person's word with the provider it signs in to, once
- * ("Outlook (Microsoft 365)"), when `service` is a known alias of a reviewed directory entry and the bound server is
- * that entry. `serverName`: the bound server's name, null when the row has a server whose name this viewer cannot read
- * (no provider then), undefined when no server is bound yet (the alias alone decides). Null = say `service`.
+ * What the sign-in line says (07.41-23 follow-up; security review): the person's word with the provider it signs in
+ * to, once ("Outlook (Microsoft 365)"), only when `service` is a known alias of a reviewed directory entry AND the
+ * server bound to the request answers at that entry's own address. Never from the alias alone: no bound server, a
+ * server this viewer cannot read, or a same-named server at another address (a public-list or member install) names
+ * no provider. Null = say `service`.
  */
 function signInServiceOf(
   service: string,
-  serverName: string | null | undefined,
+  server: ConnectBoundServer | null,
   language: ConnectLanguage,
 ): string | null {
+  if (!server?.url) return null;
   const entry = aliasEntryOf(service);
-  if (!entry || serverName === null) return null;
-  if (serverName !== undefined && serviceKeyOf(serverName) !== serviceKeyOf(entry.name)) return null;
+  if (!entry) return null;
+  const entryUrl = normalizeConnectorUrl(entry.url);
+  if (entryUrl === null || normalizeConnectorUrl(server.url) !== entryUrl) return null;
   const named = connectText(language, "service_by_provider", { service, provider: entry.name });
   return named.length <= CONNECT_LIMITS.serviceMax ? named : null;
 }
 
-/** The row's bound server name as the view reads it (`signInServiceOf`'s `serverName`). */
-const serverNameOf = (row: Pick<ConnectRequestRow, "serverId">, names: ConnectNames) =>
-  row.serverId === null ? undefined : (names.servers.get(row.serverId) ?? null);
+/** The row's bound server as this viewer reads it; null when none is bound or it is not readable. */
+const boundServerOf = (row: Pick<ConnectRequestRow, "serverId">, names: ConnectNames) =>
+  row.serverId === null ? null : (names.servers.get(row.serverId) ?? null);
 
 /**
  * 07.41-23 follow-up (UI-SPEC flow B +1): the one name every option of a single "Which team?" shares ("Soporte" for
@@ -256,11 +266,9 @@ function summaryOf(row: CardDraft): string {
 function titleOf(row: CardDraft): string {
   const question = accountQuestionOf(row);
   if (question) return connectText(row.language, question);
-  // A sign-in card is posted bound to its server, its alias kept only when the server is that entry (`connectServiceName`).
+  // The stored title never names a provider: only the per-viewer view does, from the bound server (`signInServiceOf`).
   return row.widget === "sign_in"
-    ? connectText(row.language, "sign_in_cta", {
-        service: signInServiceOf(row.service, undefined, row.language) ?? row.service,
-      })
+    ? connectText(row.language, "sign_in_cta", { service: row.service })
     : row.service;
 }
 
@@ -375,8 +383,8 @@ export interface ConnectNames {
   previousLabels: ReadonlyMap<string, string>;
   /** Request id → its card's message id (the newer card a superseded one points at). */
   cards: ReadonlyMap<string, string>;
-  /** Server id → its name, for the rows' bound servers the viewer can read (the sign-in line's provider). */
-  servers: ReadonlyMap<string, string>;
+  /** Server id → its name and address, for the rows' bound servers the viewer can read (the sign-in provider). */
+  servers: ReadonlyMap<string, ConnectBoundServer>;
 }
 
 export const emptyConnectNames = (): ConnectNames => ({
@@ -577,7 +585,7 @@ function askerViewOfRow(row: ConnectRequestRow, names: ConnectNames, now: number
         ),
         commit,
         signInService:
-          commit === "sign_in" ? signInServiceOf(row.service, serverNameOf(row, names), language) : null,
+          commit === "sign_in" ? signInServiceOf(row.service, boundServerOf(row, names), language) : null,
         named: sharedTeamNameOf(detail.data.question, detail.data.multi, stored),
       };
     }
@@ -591,7 +599,7 @@ function askerViewOfRow(row: ConnectRequestRow, names: ConnectNames, now: number
         labelKind: row.label ? labelKindOf(row.label) : "account",
         audience: line(audience),
         previousLabel: names.previousLabels.get(row.id) ?? null,
-        signInService: signInServiceOf(row.service, serverNameOf(row, names), language),
+        signInService: signInServiceOf(row.service, boundServerOf(row, names), language),
         unreviewed: candidate.success ? (candidate.data.unreviewed ?? null) : null,
         // 07.41-18 review: named people the service was not open to open it to the whole company; the card says so.
         opensServer:
@@ -831,15 +839,15 @@ export async function connectNamesOf(tx: Tx, rows: readonly ConnectRequestRow[])
     if (r.cardMessageId) cards.set(r.id, r.cardMessageId);
   }
   const serverIds = [...new Set(rows.flatMap((r) => (r.serverId ? [r.serverId] : [])))];
-  const servers = new Map(
+  const servers = new Map<string, ConnectBoundServer>(
     serverIds.length === 0
       ? []
       : (
           await tx
-            .select({ id: mcpServers.id, name: mcpServers.name })
+            .select({ id: mcpServers.id, name: mcpServers.name, url: mcpServers.url })
             .from(mcpServers)
             .where(inArray(mcpServers.id, serverIds))
-        ).map((m) => [m.id, m.name]),
+        ).map((m) => [m.id, { name: m.name, url: m.url }]),
   );
   return { units, people, bots, counts, previousLabels, cards, servers };
 }
