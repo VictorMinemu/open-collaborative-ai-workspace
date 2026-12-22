@@ -257,6 +257,8 @@ const EN = {
   work_code_approval_required: "This needs a permission it didn't get. Nothing was sent.",
   work_code_unavailable: "This stopped before anything was sent.",
   work_card_note: "This card was made by the workspace, not by {runtime}.",
+  // The approvals page: the way from a request to where it was asked.
+  work_open_session: "Open the session",
 } as const;
 
 /** A key of the copy table. */
@@ -487,6 +489,7 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   work_code_approval_required: "Esto necesita un permiso que no tuvo. No se envió nada.",
   work_code_unavailable: "Se detuvo antes de enviar nada.",
   work_card_note: "Esta tarjeta la creó el espacio de trabajo, no {runtime}.",
+  work_open_session: "Abrir la sesión",
 };
 
 /** The connect path's copy, per language. Both languages hold the same keys and the same placeholders. */

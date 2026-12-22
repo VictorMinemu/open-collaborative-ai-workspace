@@ -368,6 +368,23 @@ describe("Agent Cards for platform-owned approvals (D-08, UI-SPEC R4/R6)", () =>
   });
 });
 
+it("a fields view names the call and its session by stable ids only (07.42-17)", () => {
+  const view = { type: "fields", title: "Claude Code wants to use CRM", fields: [] };
+  const id = "00000000-0000-4000-8000-000000000001";
+  const call = {
+    sessionId: id,
+    promptId: id,
+    callId: id,
+    runtime: "claude-code",
+    author: { id, name: "Ana Prieto" },
+  };
+  expect(ApprovalView.parse({ ...view, call })).toEqual({ ...view, call });
+  for (const key of Object.keys(call))
+    expect(ApprovalView.safeParse({ ...view, call: { ...call, [key]: undefined } }).success).toBe(false);
+  for (const wrong of [{ sessionId: "../x" }, { route: "/work-zone/x" }, { accountLabel: "soporte@" }])
+    expect(ApprovalView.safeParse({ ...view, call: { ...call, ...wrong } }).success).toBe(false);
+});
+
 describe("what a fields view says will be sent", () => {
   const none = { hiddenCharacters: false, maskedSecret: false };
   const sent = { from: 2, cut: false, notices: none, json: "{}" };

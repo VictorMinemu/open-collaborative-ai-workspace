@@ -6,6 +6,7 @@ import { Id, IsoDateTime } from "./common";
 import { DELEGATE_KIND, DelegationReview } from "./delegation";
 import { MemoryProposalView } from "./memory";
 import { QuorumProgress } from "./quorum";
+import { RuntimeId } from "./session-events";
 import { ApprovalOrigin, ToolCallApprovalView } from "./tool-approvals";
 import { WorkZoneProposalView } from "./work-zone-proposals";
 
@@ -213,6 +214,20 @@ export type ApprovalSent = z.infer<typeof ApprovalSent>;
 export const sentAsShown = (sent: ApprovalSent | undefined): boolean =>
   !!sent && !sent.cut && !sent.notices.hiddenCharacters && !sent.notices.maskedSecret;
 
+/**
+ * Phase 07.42-17 (`work_connector.call`): the call of a Work Zone prompt a review is about, by stable ids, for a viewer who
+ * reads its session. The names of the service, the action and the account stay on that viewer's own route.
+ */
+export const ApprovalWorkCall = z.strictObject({
+  sessionId: Id,
+  promptId: Id,
+  callId: Id,
+  runtime: RuntimeId,
+  /** Who wrote the prompt. */
+  author: z.strictObject({ id: Id, name: z.string().max(200) }),
+});
+export type ApprovalWorkCall = z.infer<typeof ApprovalWorkCall>;
+
 /** What the approver is shown: a kind-specific view, or the generic title-and-fields view any later kind can use. */
 export const ApprovalView = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("adaptive"), review: AdaptiveReview }),
@@ -230,6 +245,8 @@ export const ApprovalView = z.discriminatedUnion("type", [
     fields: z.array(ApprovalField).max(12),
     /** Only for a viewer who may decide it. Absent = this kind does not say which fields are sent. */
     sent: ApprovalSent.optional(),
+    /** Only for a viewer who reads the session, before and after the decision. */
+    call: ApprovalWorkCall.optional(),
   }),
   // Phase 07.5: exactly the call a bot asks to run once, and a Work Zone session a bot proposes.
   ToolCallApprovalView,

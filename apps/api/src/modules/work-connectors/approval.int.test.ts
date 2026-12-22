@@ -32,7 +32,7 @@ import {
   startBridgePrompt,
 } from "../../testing-work-connectors";
 import { grantSessionActions } from "../../testing-work-session-core";
-import { setAudience, workPromptIntent } from "../../testing-workzone";
+import { setAudience, startSession, workPromptIntent } from "../../testing-workzone";
 import {
   type ConnectorCallOutcome,
   type ConnectorCallService,
@@ -489,7 +489,13 @@ describe("the rules of the organization", () => {
         const { response, id } = await asked(lease, { title: "Named canary" });
         const mine = ApprovalDetail.parse(await ok(get(ana, id)));
         expect(mine.viewerCan).toEqual([]);
-        expect(mine.view).toEqual({ type: "fields", title: "Claude Code wants to use CRM", fields: [] });
+        expect(mine.view).toEqual({
+          type: "fields",
+          title: "Claude Code wants to use CRM",
+          fields: [],
+          // Where it was asked. She reads that session, so the review can lead her there.
+          call: expect.objectContaining({ sessionId: lease.sessionId, promptId: lease.promptId }),
+        });
         expect((await decide(ana, id, "approved")).status).toBe(403);
         const theirs = await ok(get(ben, id));
         expect(theirs.viewerCan).toEqual(["decide"]);
@@ -1076,4 +1082,47 @@ describe("how many calls may wait", () => {
     for (const { id } of [...(await waiting()), { id: next.id }]) await decide(ana, id, "denied");
     expect(await next.response).toMatchObject({ code: "approval_denied" });
   }, 60_000);
+});
+
+describe("the review's way to the session", () => {
+  it("is there for whoever reads it, before and after the answer, by ids of the server", async () => {
+    const lease = await start();
+    await withRule(
+      {
+        tool_pattern: fixture().logicalTool("create_record"),
+        approver_kind: "users",
+        approver_user_ids: [benId],
+      },
+      async () => {
+        const { response, approval, id } = await asked(lease);
+        const call = {
+          sessionId: lease.sessionId,
+          promptId: lease.promptId,
+          callId: approval.resource_id,
+          runtime: "claude-code",
+          author: { id: anaId, name: "Ana Prieto" },
+        };
+        const seen = async (who: TestClient) => ApprovalDetail.parse(await ok(get(who, id))).view;
+        for (const who of [ana, ben]) expect(await seen(who)).toMatchObject({ call });
+        await allow(ben, id);
+        await response;
+        for (const who of [ana, ben]) expect(await seen(who)).toMatchObject({ fields: [], call });
+      },
+    );
+  });
+
+  it("is gone with the session: its author still finds the request, and nothing of what or where", async () => {
+    await connectBridgeAccount(s, ben, fixture().server.id);
+    const sessionId = await startSession(ana, host.device, host.projectId);
+    await setAudience(ana, sessionId, { kind: "people", userIds: [benId] });
+    const { lease } = grantOf(await startBridgePrompt(s, host, ben, sessionId));
+    const { response, id } = await asked(lease);
+    expect(await ok(get(ben, id))).toMatchObject({ view: { call: { sessionId } } });
+    await setAudience(ana, sessionId, { kind: "owner" });
+    const { view } = ApprovalDetail.parse(await ok(get(ben, id)));
+    expect(view).toEqual({ type: "fields", title: "This call is no longer available", fields: [] });
+    expect(JSON.stringify(await ok(get(ben, id)))).not.toContain(sessionId);
+    await query("update app.approval_requests set expires_at = clock_timestamp() where id = $1", [id]);
+    await response;
+  });
 });

@@ -1,4 +1,11 @@
-import type { AgentCardInput, ApprovalField, ApprovalSent, ApprovalView, RuntimeId } from "@ocw/contracts";
+import type {
+  AgentCardInput,
+  ApprovalField,
+  ApprovalSent,
+  ApprovalView,
+  ApprovalWorkCall,
+  RuntimeId,
+} from "@ocw/contracts";
 import { CONNECTOR_BRIDGE_LIMITS, sentAsShown } from "@ocw/contracts";
 import { orgMembers, type Tx, workConnectorCalls } from "@ocw/db";
 import { eq } from "drizzle-orm";
@@ -94,6 +101,20 @@ export function workConnectorCallKind(deps: {
     return cut(`${RUNTIME[view.runtime]} wants to use ${wordsOf(call.title).service ?? "a service"}`, 200);
   }
 
+  /** The way to the session, for whoever reads it now: also once the call was answered or its turn is over. */
+  async function placeOf(tx: Tx, row: ApprovalRow, viewerId: string): Promise<ApprovalWorkCall | null> {
+    const call = await callOf(tx, row);
+    const view = call && (await deps.sessions.connectorTurnView(tx, leaseOf(call)));
+    if (!call || !view?.readers.includes(viewerId)) return null;
+    return {
+      sessionId: call.workSessionId,
+      promptId: call.promptId,
+      callId: call.id,
+      runtime: view.runtime,
+      author: { id: call.authorUserId, name: cut(await nameOf(tx, call.authorUserId), 200) },
+    };
+  }
+
   /** What a decider reads before deciding: our own lines, then what is sent, and how much of it the fields show as it is. */
   function detailsOf(call: HeldCall, account: string, people: ApprovalField[]) {
     const { service, action } = wordsOf(call.title);
@@ -174,7 +195,9 @@ export function workConnectorCallKind(deps: {
     async view(tx, row, viewerId): Promise<ApprovalView> {
       const title = await titleOf(tx, row);
       const call = (await deciders(tx, row)).includes(viewerId) ? await waiting(tx, row) : null;
-      if (!call) return { type: "fields", title, fields: [] };
+      const place = await placeOf(tx, row, viewerId);
+      const where = place ? { call: place } : {};
+      if (!call) return { type: "fields", title, fields: [], ...where };
       const mine = viewerId === call.authorUserId;
       const author = await nameOf(tx, call.authorUserId);
       const account = !call.ownAccount
@@ -189,7 +212,7 @@ export function workConnectorCallKind(deps: {
           ? []
           : [{ label: "Asked by", value: cut(await nameOf(tx, call.requesterUserId), 200) }]),
       ]);
-      return { type: "fields", title, fields, sent };
+      return { type: "fields", title, fields, sent, ...where };
     },
 
     async headline(tx, row) {
