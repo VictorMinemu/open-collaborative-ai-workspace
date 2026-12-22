@@ -1,6 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { type ConnectorBridgeCapability, Id, type PermissionMode } from "@ocw/contracts";
-import { devices, projects, type Tx, tenantOf, workPrompts, workSessions } from "@ocw/db";
+import { BUILTIN_TOOLS, type ConnectorBridgeCapability, Id, type PermissionMode } from "@ocw/contracts";
+import {
+  agentToolCalls,
+  agentTurns,
+  devices,
+  projects,
+  type Tx,
+  tenantOf,
+  workPrompts,
+  workSessions,
+} from "@ocw/db";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { WorkPromptPrincipal } from "../connectors";
 import type { DeviceCommandRow, DeviceRef } from "../device";
@@ -58,6 +67,35 @@ async function deviceAndProjectLive(tx: Tx, device: DeviceRef, s: SessionRow): P
 }
 
 /**
+ * The person whose request made the bot write `p`. `botWorkSessions.requesterUserId` is only who asked for the session,
+ * and anybody the bot answers can have it prompt that session again. The prompt's operation is the bot's own tool call,
+ * recorded by the API, and that call's turn has the person. Null without such a call, or once that turn was stopped.
+ */
+async function askerOf(tx: Tx, p: Prompt): Promise<{ userId: string; tainted: boolean } | null> {
+  if (!p.operationId || !p.authorAgentId) return null;
+  const [turn] = await tx
+    .select({ userId: agentTurns.userId, tainted: agentTurns.tainted, stopped: agentTurns.stoppedAt })
+    .from(agentToolCalls)
+    .innerJoin(
+      agentTurns,
+      and(
+        eq(agentTurns.eventId, agentToolCalls.eventId),
+        eq(agentTurns.agentId, agentToolCalls.agentId),
+        eq(agentTurns.userId, agentToolCalls.userId),
+      ),
+    )
+    .where(
+      and(
+        eq(agentToolCalls.id, p.operationId),
+        eq(agentToolCalls.agentId, p.authorAgentId),
+        eq(agentToolCalls.decision, "allowed"),
+        inArray(agentToolCalls.tool, [BUILTIN_TOOLS.workSessionStart, BUILTIN_TOOLS.workSessionPrompt]),
+      ),
+    );
+  return turn && !turn.stopped ? turn : null;
+}
+
+/**
  * The people behind `p`, when each of them may act in the session now: the author and, for a bot's prompt, the person
  * who asked it. Both read the session, may prompt it and may use the prompt's permission mode on this device.
  */
@@ -71,15 +109,16 @@ async function principalOf(
 ): Promise<WorkPromptPrincipal | null> {
   const byAgent = s.startedByAgentId !== null || p.authorAgentId !== null;
   const sponsored = byAgent ? await promptSponsor(tx, perms, s, p) : null;
-  if (byAgent && !sponsored) return null;
+  const asker = sponsored ? await askerOf(tx, p) : null;
+  if (byAgent && !asker) return null;
   const authorUserId = p.authorUserId;
-  const requesterUserId = sponsored?.requesterId ?? authorUserId;
+  const requesterUserId = asker?.userId ?? authorUserId;
   const { organizationId, userId: actor } = tenantOf(tx);
   // The author's accounts are read in the author's own transaction only.
   if (actor !== null && actor !== authorUserId) return null;
   const readers = await mcpReaders(tx, perms, s);
   if (![requesterUserId, authorUserId, device.ownerUserId].every((id) => readers.includes(id))) return null;
-  const tainted = use.tainted || !!sponsored?.tainted;
+  const tainted = use.tainted || !!sponsored?.tainted || !!asker?.tainted;
   const people = [...new Set([requesterUserId, authorUserId])];
   for (const userId of people) {
     const control = await loadControlsContext(tx, perms, {

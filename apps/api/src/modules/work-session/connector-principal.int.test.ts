@@ -51,7 +51,21 @@ function here() {
     if (!granted) throw Error("No connector generation");
     return { workspace, lease: { ...workspace, generation: granted.generation }, granted };
   };
-  return { ...w, inTenant, resolve, command, grant, generations, bound, workSession };
+  /** `mcpFixture` writes the bot's prompt itself. The tool call every real one comes from is added here. */
+  const sponsored = async () => {
+    const lease = await w.sponsored();
+    const { rowCount } = await f.su.query(
+      `insert into app.agent_tool_calls (id, organization_id, event_id, agent_id, user_id, tool, source_kind, decision)
+       select p.operation_id, b.organization_id, b.origin_event_id, b.agent_id, b.requester_user_id,
+              'ocw_work_session_start', 'builtin', 'allowed'
+         from app.bot_work_sessions b join app.work_prompts p on p.work_session_id = b.work_session_id
+        where p.id = $1`,
+      [lease.promptId],
+    );
+    if (rowCount !== 1) throw Error("No tool call for the bot's prompt");
+    return lease;
+  };
+  return { ...w, sponsored, inTenant, resolve, command, grant, generations, bound, workSession };
 }
 
 describe("the connector principal of a Work Zone prompt", () => {
@@ -165,6 +179,25 @@ describe("the connector principal of a Work Zone prompt", () => {
       "update app.agent_turns set stopped_at=clock_timestamp() where event_id=(select origin_event_id from app.bot_work_sessions where work_session_id=$1)",
       [lease.sessionId],
     );
+    expect(await h.resolve(lease)).toBeNull();
+  });
+
+  it("refuses a bot's prompt that no allowed call of that bot's own accounts for", async () => {
+    const h = here();
+    const { lease } = await h.bound(h.sponsored());
+    const call = "from app.work_prompts p where p.id=$1 and c.id=p.operation_id";
+    for (const [wrong, right] of [
+      ["decision='denied'", "decision='allowed'"],
+      ["tool='ocw_work_session_read'", "tool='ocw_work_session_start'"],
+      ["agent_id=gen_random_uuid()", `agent_id='${h.f.keeperId}'`],
+      ["user_id=gen_random_uuid()", `user_id='${h.f.samId}'`],
+    ] as const) {
+      await h.f.su.query(`update app.agent_tool_calls c set ${wrong} ${call}`, [lease.promptId]);
+      expect(await h.resolve(lease), wrong).toBeNull();
+      await h.f.su.query(`update app.agent_tool_calls c set ${right} ${call}`, [lease.promptId]);
+      expect(await h.resolve(lease), right).not.toBeNull();
+    }
+    await h.f.su.query(`delete from app.agent_tool_calls c using ${call.slice(5)}`, [lease.promptId]);
     expect(await h.resolve(lease)).toBeNull();
   });
 
