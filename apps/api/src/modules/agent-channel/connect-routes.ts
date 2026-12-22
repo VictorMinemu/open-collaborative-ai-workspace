@@ -19,6 +19,7 @@ import {
   wideningOf,
 } from "../connectors";
 import type { PermissionService } from "../organization";
+import { registerConnectChoiceRoutes } from "./connect-choice-routes";
 import { failConnectRequest } from "./connect-complete";
 import { registerConnectConfirmRoutes } from "./connect-confirm-routes";
 import { loadConnectRequest, serverWideningOf, transition } from "./connect-requests";
@@ -28,8 +29,8 @@ import { updateConnectCard } from "./connect-view";
  * Phase 07.41 (D-02 station 7, D-03, R-03; CC-10 … CC-12): the person's routes on their own `connect` card, under
  * `/api/v1/connect/:requestId/…`. Every route is the asker's alone: the request is loaded as the caller under the
  * owner-only policy of `app.connect_requests`, so another member, an admin or another organization reads no row and
- * gets 404 (hidden = missing). Later widgets (choice, secret) register here too; confirm, cancel, undo and connect
- * again are `registerConnectConfirmRoutes`' (07.41-16).
+ * gets 404 (hidden = missing). Later widgets (secret) register here too; confirm, cancel, undo and connect again are
+ * `registerConnectConfirmRoutes`' (07.41-16); choose and the option search `registerConnectChoiceRoutes`' (07.41-20).
  *
  * `POST …/sign-in {actionHash}`: the tap is the one audited, hash-bound consent to exactly what the card showed.
  * 1. One tenant transaction as the caller: the request (404 when not theirs), the sign-in widget in state idle or
@@ -75,6 +76,121 @@ async function failRequest(
   });
 }
 
+/**
+ * The sign-in tap (steps 1–3 above) on `requestId` with `actionHash`, as the caller: the `sign-in` route's whole body,
+ * and 07.41-20's multi-select commit (R-03: the selection and the sign-in are one tap, so the choose route starts the
+ * sign-in of the card its selection just produced, through exactly this decision).
+ */
+export async function signInFromCard(
+  core: Core,
+  req: FastifyRequest,
+  perms: PermissionService,
+  requestId: string,
+  actionHash: string,
+): Promise<ConnectSignInAnswer> {
+  // 1. The decision, as the caller.
+  const decided = await core.db.withTenant(tenant(req), async (tx) => {
+    const row = await loadConnectRequest(tx, requestId, { lock: true });
+    if (!row) throw cardNotFound();
+    markDecided(req);
+    if (row.widget !== "sign_in" || (row.state !== "idle" && row.state !== "failed")) throw notDecidable();
+    if (row.expiresAt && Date.parse(row.expiresAt) <= Date.now()) {
+      const expired = await transition(tx, row, { widget: "sign_in", state: "expired" });
+      if (expired) await updateConnectCard(tx, core, expired);
+      return { kind: "expired" as const };
+    }
+    if (!row.actionHash || row.actionHash !== actionHash || !row.serverId) throw notDecidable();
+    if (!(await perms.can(req, tx, "connector.connect"))) {
+      await failConnectRequest(tx, core, row, "not_allowed");
+      return { kind: "not_allowed" as const };
+    }
+    const stored = ConnectorAccountAudience.safeParse(row.audience ?? { kind: "owner" });
+    const audience: ConnectorAccountAudience = stored.success ? stored.data : { kind: "owner" };
+    if (audience.kind !== "owner") {
+      const askerId = row.askerUserId;
+      const decision = row.tainted
+        ? null
+        : await decideAccountAudience(tx, perms, { kind: "user", userId: askerId }, audience);
+      const fit = decision?.allowed
+        ? await serverAudienceFit(tx, perms, {
+            serverId: row.serverId,
+            askerId,
+            audience: decision.audience,
+          })
+        : null;
+      // The server widening decided now must be exactly the one the card stated and its hash bound.
+      const consented = serverWideningOf(row.change);
+      const widening = fit ? wideningOf(fit) : null;
+      if (
+        !decision?.allowed ||
+        !fit ||
+        fit.kind === "refused" ||
+        (widening !== null && !sameServerAudience(widening, consented))
+      ) {
+        await failConnectRequest(tx, core, row, "not_allowed");
+        return { kind: "not_allowed" as const };
+      }
+      return { kind: "allowed" as const, row, audience: decision.audience, consented: widening };
+    }
+    return { kind: "allowed" as const, row, audience, consented: null };
+  });
+  if (decided.kind === "expired") throw conflict(EXPIRED, "card_expired");
+  if (decided.kind === "not_allowed") throw forbidden(NOT_ALLOWED, "not_allowed");
+  const { row, audience, consented } = decided;
+
+  // 2. The member sign-in (or, for a shared audience, the organization's), with the request in the flow record.
+  let started: Awaited<ReturnType<typeof startConnectSignIn>>;
+  try {
+    started = await startConnectSignIn(core, req, {
+      serverId: row.serverId ?? "",
+      label: row.label,
+      connect: { requestId: row.id, actionHash },
+      audience,
+      perms,
+      serverAudience: consented,
+    });
+  } catch (err) {
+    if (err instanceof HttpError) await failRequest(core, req, row.id, "service_down").catch(() => {});
+    throw err;
+  }
+  if (started.kind === "unavailable") {
+    await failRequest(core, req, row.id, "not_allowed");
+    throw forbidden(NOT_ALLOWED, "not_allowed");
+  }
+
+  // 3. Pending, the card's "Opening…" view and the one audit row.
+  const pending = await core.db
+    .withTenant(tenant(req), async (tx) => {
+      const moved = await transition(
+        tx,
+        row,
+        { widget: "sign_in", state: "pending" },
+        { station: 7, resultCode: null },
+      );
+      if (!moved) return false;
+      await updateConnectCard(tx, core, moved);
+      await core.audit.record(tx, {
+        action: "connector.connect_decided",
+        resourceType: "connect_request",
+        resourceId: row.id,
+        agentId: row.agentId,
+        // Ids and codes only: never the service, a label, a URL or an audience.
+        metadata: { requestId: row.id, widget: "sign_in", decision: "started" },
+      });
+      return true;
+    })
+    .catch(async (err: unknown) => {
+      // The flow record must never outlive a tap that did not stand.
+      await discardConnectSignIn(core, started.authorizeUrl);
+      throw err;
+    });
+  if (!pending) {
+    await discardConnectSignIn(core, started.authorizeUrl);
+    throw notDecidable();
+  }
+  return { authorizeUrl: started.authorizeUrl };
+}
+
 export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: PermissionService }): void {
   const { perms } = deps;
   app.register(
@@ -83,6 +199,8 @@ export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: P
       const scope = raw as unknown as App;
       // 07.41-16: confirm, cancel, undo and connect again (connect-confirm-routes.ts).
       registerConnectConfirmRoutes(scope, core, { perms });
+      // 07.41-20: choose and the multi-select's option search (connect-choice-routes.ts).
+      registerConnectChoiceRoutes(scope, core, { perms, signIn: signInFromCard });
       scope.post(
         "/connect/:requestId/sign-in",
         {
@@ -106,112 +224,7 @@ export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: P
         },
         async (req, reply): Promise<ConnectSignInAnswer> => {
           reply.header("cache-control", "no-store");
-          const { requestId } = req.params;
-          const { actionHash } = req.body;
-
-          // 1. The decision, as the caller.
-          const decided = await core.db.withTenant(tenant(req), async (tx) => {
-            const row = await loadConnectRequest(tx, requestId, { lock: true });
-            if (!row) throw cardNotFound();
-            markDecided(req);
-            if (row.widget !== "sign_in" || (row.state !== "idle" && row.state !== "failed"))
-              throw notDecidable();
-            if (row.expiresAt && Date.parse(row.expiresAt) <= Date.now()) {
-              const expired = await transition(tx, row, { widget: "sign_in", state: "expired" });
-              if (expired) await updateConnectCard(tx, core, expired);
-              return { kind: "expired" as const };
-            }
-            if (!row.actionHash || row.actionHash !== actionHash || !row.serverId) throw notDecidable();
-            if (!(await perms.can(req, tx, "connector.connect"))) {
-              await failConnectRequest(tx, core, row, "not_allowed");
-              return { kind: "not_allowed" as const };
-            }
-            const stored = ConnectorAccountAudience.safeParse(row.audience ?? { kind: "owner" });
-            const audience: ConnectorAccountAudience = stored.success ? stored.data : { kind: "owner" };
-            if (audience.kind !== "owner") {
-              const askerId = row.askerUserId;
-              const decision = row.tainted
-                ? null
-                : await decideAccountAudience(tx, perms, { kind: "user", userId: askerId }, audience);
-              const fit = decision?.allowed
-                ? await serverAudienceFit(tx, perms, {
-                    serverId: row.serverId,
-                    askerId,
-                    audience: decision.audience,
-                  })
-                : null;
-              // The server widening decided now must be exactly the one the card stated and its hash bound.
-              const consented = serverWideningOf(row.change);
-              const widening = fit ? wideningOf(fit) : null;
-              if (
-                !decision?.allowed ||
-                !fit ||
-                fit.kind === "refused" ||
-                (widening !== null && !sameServerAudience(widening, consented))
-              ) {
-                await failConnectRequest(tx, core, row, "not_allowed");
-                return { kind: "not_allowed" as const };
-              }
-              return { kind: "allowed" as const, row, audience: decision.audience, consented: widening };
-            }
-            return { kind: "allowed" as const, row, audience, consented: null };
-          });
-          if (decided.kind === "expired") throw conflict(EXPIRED, "card_expired");
-          if (decided.kind === "not_allowed") throw forbidden(NOT_ALLOWED, "not_allowed");
-          const { row, audience, consented } = decided;
-
-          // 2. The member sign-in (or, for a shared audience, the organization's), with the request in the flow record.
-          let started: Awaited<ReturnType<typeof startConnectSignIn>>;
-          try {
-            started = await startConnectSignIn(core, req, {
-              serverId: row.serverId ?? "",
-              label: row.label,
-              connect: { requestId: row.id, actionHash },
-              audience,
-              perms,
-              serverAudience: consented,
-            });
-          } catch (err) {
-            if (err instanceof HttpError)
-              await failRequest(core, req, row.id, "service_down").catch(() => {});
-            throw err;
-          }
-          if (started.kind === "unavailable") {
-            await failRequest(core, req, row.id, "not_allowed");
-            throw forbidden(NOT_ALLOWED, "not_allowed");
-          }
-
-          // 3. Pending, the card's "Opening…" view and the one audit row.
-          const pending = await core.db
-            .withTenant(tenant(req), async (tx) => {
-              const moved = await transition(
-                tx,
-                row,
-                { widget: "sign_in", state: "pending" },
-                { station: 7, resultCode: null },
-              );
-              if (!moved) return false;
-              await updateConnectCard(tx, core, moved);
-              await core.audit.record(tx, {
-                action: "connector.connect_decided",
-                resourceType: "connect_request",
-                resourceId: row.id,
-                agentId: row.agentId,
-                // Ids and codes only: never the service, a label, a URL or an audience.
-                metadata: { requestId: row.id, widget: "sign_in", decision: "started" },
-              });
-              return true;
-            })
-            .catch(async (err: unknown) => {
-              // The flow record must never outlive a tap that did not stand.
-              await discardConnectSignIn(core, started.authorizeUrl);
-              throw err;
-            });
-          if (!pending) {
-            await discardConnectSignIn(core, started.authorizeUrl);
-            throw notDecidable();
-          }
-          return { authorizeUrl: started.authorizeUrl };
+          return signInFromCard(core, req, perms, req.params.requestId, req.body.actionHash);
         },
       );
     },

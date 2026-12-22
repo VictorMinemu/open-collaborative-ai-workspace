@@ -6,7 +6,8 @@ import {
   CONNECT_LIMITS,
   CONNECTIONS_FLAGS,
   CONNECTOR_PROXY_MODES,
-  type ConnectChoiceQuestion,
+  ConnectAudienceWords,
+  ConnectChoiceQuestion,
   type ConnectCopyKey,
   type ConnectionsAction,
   type ConnectLanguage,
@@ -20,6 +21,7 @@ import {
 } from "@ocw/contracts";
 import { agentToolCalls, agentTurns, connectorAccounts, mcpServers, type Tx } from "@ocw/db";
 import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
+import { z } from "zod";
 import type { App, Core } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
 import { HttpError } from "../../lib/errors";
@@ -43,17 +45,26 @@ import {
   finishToolCall,
   liveTurn,
 } from "./claim";
-import { type AudienceCandidate, lineOfAccountView, resolveAudienceWords } from "./connect-audience";
+import {
+  type AudienceCandidate,
+  audienceKeyOf,
+  lineOfAccountView,
+  resolveAudienceWords,
+} from "./connect-audience";
 import { CONNECT_STATION, type ConnectStation, serviceKeyOf, understand } from "./connect-pipeline";
 import {
   actionHashOf,
   type ConnectStoredChange,
   type ConnectStoredChoice,
+  type ConnectStoredOption,
   expiresAtFor,
+  loadConnectRequest,
+  optionById,
   optionsFor,
   sortedAudience,
+  transitionConnectRequest,
 } from "./connect-requests";
-import { postConnectCard } from "./connect-view";
+import { postConnectCard, updateConnectCard } from "./connect-view";
 
 /**
  * Phase 07.41 (D-01, D-03; CC-10, CC-12; R-03, R-05, R-06): `ocw_connections`, the cell route `POST
@@ -92,7 +103,20 @@ export interface ConnectionsChoiceContext {
   action: Exclude<ConnectionsAction, "list">;
   /** The audience words of the call (null for a disconnect). */
   for: AgentChannelConnections["for"] | null;
+  /** 07.41-20: the ambiguous words already answered, by word key (`audienceKeyOf`) → the stable id picked. */
+  picked?: Record<string, string>;
 }
+
+/** The stored context of a connections choice card, as the choose route reads it back (07.41-20). */
+const StoredConnectionsChoice = z.object({
+  question: ConnectChoiceQuestion,
+  multi: z.literal(false),
+  connections: z.object({
+    action: z.enum(["grant", "revoke", "disconnect"]),
+    for: ConnectAudienceWords.nullable(),
+    picked: z.record(z.string(), z.string()).optional(),
+  }),
+});
 
 /** The value of one option of a connections choice card (server-held; the viewer sees the label only). */
 export type ConnectionsOptionValue = { accountId: string } | { kind: "unit" | "user"; id: string };
@@ -336,10 +360,45 @@ async function decide(
   },
 ): Promise<Decided> {
   const server = await serverNamed(tx, perms, p.asker, p.serviceKey);
+  if (!server)
+    return {
+      step: { kind: "outcome", outcome: "not_found", serverId: null, service: p.service, label: null },
+    };
+  return decideOn(tx, perms, {
+    asker: p.asker,
+    server,
+    service: p.service,
+    action: p.body.action,
+    words: p.body.for,
+    labelKey: p.labelKey,
+    language: p.language,
+  });
+}
+
+/**
+ * The decision on one server (`decide`'s, and 07.41-20's resume of a choice card): the accounts the asker may see, the
+ * account (by label, or the one the person tapped, `accountId`), the audience words (with the names already picked,
+ * `picked`) and the change pre-decided as the asker.
+ */
+async function decideOn(
+  tx: Tx,
+  perms: PermissionService,
+  p: {
+    asker: string;
+    server: ServerRow;
+    service: string;
+    action: ConnectionsAction;
+    words: AgentChannelConnections["for"] | undefined;
+    labelKey: string | null;
+    accountId?: string;
+    picked?: Record<string, string>;
+    language: ConnectLanguage;
+  },
+): Promise<Decided> {
+  const { server } = p;
   const notFound = (): Decided => ({
     step: { kind: "outcome", outcome: "not_found", serverId: null, service: p.service, label: null },
   });
-  if (!server) return notFound();
   const service = server.name.slice(0, CONNECT_LIMITS.serviceMax);
   const visible = await visibleRows(tx, perms, p.asker, server);
   if (!visible) return notFound();
@@ -347,7 +406,7 @@ async function decide(
     step: { kind: "outcome", outcome: "nothing_to_change", serverId: server.id, service, label },
   });
 
-  const { action } = p.body;
+  const { action } = p;
   if (action === "list") {
     const accounts = visible.who.accounts.slice(0, CONNECT_LIMITS.listAccountsMax).map((a) => {
       const line = lineOfAccountView(a.audience, p.language);
@@ -363,7 +422,9 @@ async function decide(
   // The accounts this action may name: a grant or a revoke only a shared account (07.40: a personal account, the
   // organization's primary account and a bot's keep their audience); a disconnect also the organization's accounts and
   // the asker's own. A bot's fixed account follows D-30 on its own page.
-  const named = visible.rows.filter((r) => p.labelKey === null || r.labelKey === p.labelKey);
+  const named = visible.rows.filter((r) =>
+    p.accountId !== undefined ? r.id === p.accountId : p.labelKey === null || r.labelKey === p.labelKey,
+  );
   const own = (r: AccountRow) => r.custody === "member" && r.ownerUserId === p.asker;
   const eligible = named.filter((r) =>
     action === "disconnect" ? r.custody === "org" || own(r) : isSharedAccount(r),
@@ -383,7 +444,8 @@ async function decide(
   }
   const context: ConnectionsChoiceContext = {
     action,
-    for: action === "disconnect" ? null : (p.body.for ?? null),
+    for: action === "disconnect" ? null : (p.words ?? null),
+    ...(p.picked && Object.keys(p.picked).length > 0 ? { picked: p.picked } : {}),
   };
   if (eligible.length > 1) {
     // R-06: which account; the person picks once, plan 20's choose resumes the call with it.
@@ -409,7 +471,7 @@ async function decide(
 
   let target: ConnectorAccountAudience | null = null;
   if (action !== "disconnect") {
-    const resolved = await resolveAudienceWords(tx, p.asker, p.body.for);
+    const resolved = await resolveAudienceWords(tx, p.asker, p.words, p.picked ? { picked: p.picked } : {});
     if ("unknown" in resolved)
       return {
         step: {
@@ -531,6 +593,102 @@ async function postCard(
     service,
     label,
   };
+}
+
+/**
+ * 07.41-20 (R-06, D-03): the person's answer to a connections choice card (plan 20's choose), resumed in one
+ * transaction as the asker. The tapped option's value is read from the request's own stored options: an account
+ * (`which_account`) or one candidate of an ambiguous name (`which_team` / `which_people`, settled by its id against
+ * the word the card asked about). Everything is decided again now, as at the call (`decideOn`: the accounts the asker
+ * may see, the words, 07.40's decision), and the same card moves on: to the confirmation of the change (a fresh hash
+ * bound to the account and the change), or to the next ambiguous name. Nothing is applied here. Null = the request is
+ * not an open connections choice, or the option is not one of its own.
+ */
+export async function resumeConnectionsChoice(
+  core: Core,
+  perms: PermissionService,
+  ctx: { organizationId: string; userId: string },
+  requestId: string,
+  optionId: string,
+): Promise<ConnectionsStep | null> {
+  return core.db.withTenant(ctx, async (tx) => {
+    const request = await loadConnectRequest(tx, requestId, { lock: true });
+    if (request?.intent !== "connections" || request.widget !== "choice") return null;
+    if (request.state !== "idle" && request.state !== "pending") return null;
+    if (request.expiresAt !== null && new Date(request.expiresAt).getTime() <= Date.now()) return null;
+    const stored = StoredConnectionsChoice.safeParse(request.change);
+    const option = optionById((request.options ?? []) as ConnectStoredOption[], optionId);
+    if (!stored.success || !option || !request.serverId) return null;
+    const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, request.serverId));
+    if (!server) return null;
+    const { question, connections } = stored.data;
+    const value = option.value as ConnectionsOptionValue;
+    const language = request.language as ConnectLanguage;
+    let accountId: string | undefined;
+    let picked = { ...(connections.picked ?? {}) };
+    if ("accountId" in value) {
+      if (question !== "which_account") return null;
+      accountId = value.accountId;
+    } else {
+      if (question !== "which_team" && question !== "which_people") return null;
+      if (!request.accountId) return null;
+      accountId = request.accountId;
+      // The word this card asked about is the first one still ambiguous; the tapped id must be one of its matches.
+      const open = await resolveAudienceWords(tx, ctx.userId, connections.for ?? undefined, { picked });
+      if (!("ambiguous" in open) || !open.ambiguous.candidates.some((c) => c.id === value.id)) return null;
+      picked = { ...picked, [audienceKeyOf(open.ambiguous.word)]: value.id };
+    }
+    const decided = await decideOn(tx, perms, {
+      asker: ctx.userId,
+      server,
+      service: request.service,
+      action: connections.action,
+      words: connections.for ?? undefined,
+      labelKey: null,
+      accountId,
+      picked,
+      language,
+    });
+    if ("step" in decided) return decided.step;
+    const { card } = decided;
+    const label = card.account ? card.account.label.slice(0, CONNECT_LIMITS.labelMax) : null;
+    const actionHash =
+      card.widget === "confirm" && card.account
+        ? connectionsHashOf({
+            requestId: request.id,
+            accountId: card.account.id,
+            change: card.change as ConnectStoredChange,
+          })
+        : actionHashOf({ requestId: request.id, serverId: server.id, label, audience: null, wayIn: null });
+    const moved = await transitionConnectRequest(tx, {
+      requestId: request.id,
+      expectedUpdatedAt: request.updatedAt,
+      set: {
+        station: card.station,
+        widget: card.widget,
+        state: "idle",
+        serverId: server.id,
+        label,
+        accountId: card.account?.id ?? null,
+        audience: card.audience as Record<string, unknown> | null,
+        options: card.options,
+        change: card.change as unknown as Record<string, unknown>,
+        actionHash,
+        expiresAt: expiresAtFor(card.widget),
+        resultCode: null,
+      },
+    });
+    if (!moved) return null;
+    await updateConnectCard(tx, core, moved);
+    return {
+      kind: "card",
+      widget: card.widget,
+      requestId: moved.id,
+      serverId: server.id,
+      service: moved.service,
+      label,
+    };
+  });
 }
 
 /** A claim refusal's reason as the model's closed code. */

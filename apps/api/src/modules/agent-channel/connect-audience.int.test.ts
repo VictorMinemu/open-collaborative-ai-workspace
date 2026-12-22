@@ -129,7 +129,7 @@ describe("a member is never asked who it is for", () => {
     expect(await viewOf(f.ana, row.card_message_id)).toMatchObject({ audience: { kind: "me" } });
   });
 
-  it("Ana for the whole company: Just for me or Ask an admin, never a card for everyone", async () => {
+  it("Ana for the whole company: Just for me, never a card for everyone (no Ask an admin: the company has Notion)", async () => {
     const ev = await anaTurn();
     const before = await world();
     const row = await cardOf(ev, { service: "Notion", for: { kind: "company" } }, "choice");
@@ -141,16 +141,15 @@ describe("a member is never asked who it is for", () => {
       server_id: null,
     });
     expect(row.change).toMatchObject({ kind: "choice", question: "over_reach", multi: false });
+    // 07.41-20 (R-02): "Ask an admin" is offered only when a proposal could be accepted; Notion is already in the
+    // company's catalog for Ana (`already_available`), so only "Just for me" is (connect-choice.int.test.ts covers the
+    // proposal for a service the company does not hold).
     expect(row.options.map((o: Json) => o.value)).toEqual([
       { kind: "audience", audience: { kind: "owner" } },
-      { kind: "ask_admin" },
     ]);
     const view = await viewOf(f.ana, row.card_message_id);
     expect(view).toMatchObject({ widget: "choice", question: "over_reach" });
-    expect(view.options.map((o: Json) => o.label)).toEqual([
-      connectText("en", "just_for_me"),
-      connectText("en", "ask_admin"),
-    ]);
+    expect(view.options.map((o: Json) => o.label)).toEqual([connectText("en", "just_for_me")]);
     // One card, no sign-in started for anyone.
     expect(await world()).toEqual({ ...before, cards: before.cards + 1, requests: before.requests + 1 });
   });

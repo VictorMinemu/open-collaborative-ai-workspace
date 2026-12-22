@@ -158,6 +158,51 @@ export type ConnectAudienceChoiceValue =
   | { kind: "ask_admin" };
 
 /**
+ * 07.41-20: the server-held value of one row of a multi-select of teams or people (`pick_audience`'s answer), and of a
+ * `ocw_connections` which-team / which-people option: the stable id of a unit or a person. Never sent to a viewer.
+ */
+export type ConnectTargetOptionValue = { kind: "unit" | "user"; id: string };
+
+/**
+ * 07.41-20: what a tapped option resumes, by the kind of its server-held value (or, for `ocw_connections`, the card's
+ * question): a service or template pick, an audience, an ambiguous name's candidate, "A team" / "Some people", "Ask an
+ * admin", a multi-select's teams or people, or a connections account or target.
+ */
+export type ConnectChoiceKind =
+  | "service"
+  | "template"
+  | "audience"
+  | "name"
+  | "pick_audience"
+  | "ask_admin"
+  | "targets"
+  | "account"
+  | "target";
+
+/**
+ * 07.41-20 (D-02, D-03): the station a choice resumes the pipeline from. Pure.
+ * - A service or template pick, a decided audience, a multi-select's teams or people and a connections account resume
+ *   at station 3 (find): the rights were just decided again, the service is found (again) for that answer.
+ * - An ambiguous name's candidate, "A team" / "Some people", "Ask an admin" and a connections target stay at station 2
+ *   (rights): the answer is decided before anything is found.
+ */
+export function resumeStationOf(kind: ConnectChoiceKind): ConnectStation {
+  switch (kind) {
+    case "service":
+    case "template":
+    case "audience":
+    case "targets":
+    case "account":
+      return CONNECT_STATION.find;
+    case "name":
+    case "pick_audience":
+    case "ask_admin":
+    case "target":
+      return CONNECT_STATION.rights;
+  }
+}
+
+/**
  * Station 2 (D-02; R-03, R-05): who the connection is for, from the facts the driver read. Pure.
  * - Nobody connects without 07.40's right to connect for themselves (`not_allowed`).
  * - Not said: a member is never asked (the owner audience). An admin or a lead gets one "Who is it for?" with only the

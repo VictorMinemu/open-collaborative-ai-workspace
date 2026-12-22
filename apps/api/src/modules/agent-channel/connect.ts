@@ -6,6 +6,7 @@ import {
   CONNECT_FLAGS,
   CONNECT_LIMITS,
   CONNECTOR_DIRECTORY,
+  ConnectAudienceWords,
   type ConnectChoiceQuestion,
   type ConnectOutcome,
   type ConnectorAccountAudience,
@@ -30,7 +31,8 @@ import {
   tenantOf,
   unitMemberships,
 } from "@ocw/db";
-import { and, count, eq, sql } from "drizzle-orm";
+import { and, count, eq, isNotNull, sql } from "drizzle-orm";
+import { z } from "zod";
 import type { App, Core } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
 import {
@@ -51,6 +53,7 @@ import {
   serverAudienceFit,
   wideningOf,
 } from "../connectors";
+import { usableMcpServerSql } from "../mcp";
 import { createPermissionService, orgResource, type PermissionService } from "../organization";
 import { type CellPrincipal, cellOf } from "./auth";
 import {
@@ -61,7 +64,7 @@ import {
   finishToolCall,
   liveTurn,
 } from "./claim";
-import { resolveAudienceWords } from "./connect-audience";
+import { audienceKeyOf, resolveAudienceWords } from "./connect-audience";
 import {
   type AudienceFacts,
   type AudienceStep,
@@ -195,6 +198,8 @@ interface ConnectDraft {
   pick?: FindPick;
   /** What the tapped public-list option showed (host, version, registry time): checked before any preview or install. */
   shown?: RegistryBinding;
+  /** 07.41-20: a template's values the person already chose (a which-workspace tap), by variable name. */
+  chosen?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -395,6 +400,8 @@ async function registryStation(
             name: entry.name,
             workspace: draft.understood.workspace,
             chosen: { ...chosen },
+            // 07.41-20: the row the service tap was bound to; the value tap is checked against it again.
+            ...(expected ? { shown: expected } : {}),
           },
         },
       };
@@ -529,8 +536,14 @@ async function locatePick(core: Core, draft: ConnectDraft, pick: FindPick): Prom
       },
     };
   }
-  // A tapped option (draft.pick): bound to what its card showed.
-  return registryStation(core, draft, pick.name, {}, draft.pick ? (draft.shown ?? null) : undefined);
+  // A tapped option (draft.pick): bound to what its card showed; a template value tap adds its value (07.41-20).
+  return registryStation(
+    core,
+    draft,
+    pick.name,
+    draft.chosen ?? {},
+    draft.pick ? (draft.shown ?? null) : undefined,
+  );
 }
 
 /**
@@ -592,8 +605,16 @@ async function installGate(
             value: { kind: "ask_admin" },
           },
         ],
-        // Plan 20's proposal needs the address; it stays on the server (owner-only row), never in a view.
-        candidate: { source: install.source, name: install.registry?.name ?? null, url: plan.url },
+        // The proposal "Ask an admin" files (07.41-20); it stays on the server (owner-only row), never in a view.
+        candidate: {
+          ask: {
+            source: "registry",
+            url: plan.url,
+            ...(install.registry
+              ? { registryName: install.registry.name, registryVersion: install.registry.version }
+              : {}),
+          } satisfies ConnectAskAdmin,
+        },
       },
     };
   }
@@ -903,7 +924,12 @@ async function runStations(
       serverAudienceFit(tx, perms, { serverId: server.id, askerId: d.turn.userId, audience }),
     );
     if (fit.kind === "refused")
-      return choiceStep(core, d, overReachChoice(d.understood.language, wordsOf(d.understood.audience)));
+      // The service is in the catalog already (the asker's to use): a proposal would be refused, so no Ask an admin.
+      return choiceStep(
+        core,
+        d,
+        overReachChoice(d.understood.language, wordsOf(d.understood.audience), null),
+      );
     widening = { serverAudience: wideningOf(fit) };
   }
 
@@ -933,21 +959,226 @@ async function runStations(
 }
 
 /**
+ * 07.41-20 (R-02): what "Ask an admin" files, kept server-side on the request (`candidate.ask`), never in a view: the
+ * address of one reviewed directory entry or one public-list row, with what labels it for the admins.
+ */
+export const ConnectAskAdmin = z.strictObject({
+  source: z.enum(["directory", "registry"]),
+  url: z.string().min(1).max(2048),
+  directoryId: z.string().min(1).max(120).optional(),
+  registryName: z.string().min(1).max(200).optional(),
+  registryVersion: z.string().min(1).max(100).optional(),
+});
+export type ConnectAskAdmin = z.infer<typeof ConnectAskAdmin>;
+
+/** The proposal a request's "Ask an admin" option files, or null when the request holds none. */
+export function askAdminOf(request: Pick<ConnectRequestRow, "candidate">): ConnectAskAdmin | null {
+  const parsed = ConnectAskAdmin.safeParse((request.candidate as { ask?: unknown } | null)?.ask);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Whether a member proposal for `url` could be accepted now, as `createConnectorProposal` decides it (R-02): an address
+ * a member may propose, held by no catalog server the asker may use (`already_available`). In the asker's transaction.
+ */
+async function proposable(core: Core, tx: Tx, asker: string, url: string): Promise<boolean> {
+  const key = normalizeConnectorUrl(url);
+  if (!key || !isInstallableUrl(core, url)) return false;
+  const held = await tx
+    .select({ url: mcpServers.url })
+    .from(mcpServers)
+    .where(and(isNotNull(mcpServers.url), usableMcpServerSql(asker)));
+  return !held.some((r) => r.url !== null && normalizeConnectorUrl(r.url) === key);
+}
+
+/**
+ * 07.41-20 (R-02): what station 2's over-reach may offer to ask an admin for, found without fetching or installing
+ * anything: one reviewed directory entry, or one public-list row at a fixed address, that the asker's company does not
+ * hold for them yet. A catalog service (the company has it), several candidates, a template or a tainted turn offer no
+ * proposal: "Ask an admin" is never shown when it would be refused.
+ */
+async function askAdminTargetOf(core: Core, draft: ConnectDraft): Promise<ConnectAskAdmin | null> {
+  if (draft.tainted) return null;
+  const ctx = { organizationId: draft.organizationId, userId: draft.turn.userId };
+  const asker = draft.turn.userId;
+  const rows = await core.db.withTenant(ctx, (tx) => askerCatalog(tx, asker));
+  const mirror = await searchRegistryMirror(core, draft.understood.service).catch(
+    () => ({ state: "off" }) as const,
+  );
+  const found = findStation({
+    words: draft.understood.service,
+    catalog: rows.map(({ server, usable, memberInstalled }) => ({
+      serverId: server.id,
+      name: server.name,
+      urlKey: server.url ? normalizeConnectorUrl(server.url) : null,
+      usable,
+      memberInstalled,
+    })),
+    mirror: mirror.state === "ok" ? mirror.hits : [],
+  });
+  let target: ConnectAskAdmin | null = null;
+  if ("pick" in found && found.pick.source === "directory") {
+    const { entryId } = found.pick;
+    const entry = CONNECTOR_DIRECTORY.find((e) => e.id === entryId);
+    if (entry?.kind === "mcp") target = { source: "directory", directoryId: entry.id, url: entry.url };
+  } else if ("choose" in found && found.choose.length === 1) {
+    const only = found.choose[0]?.pick;
+    const entry = only?.source === "registry" ? await registryMirrorEntry(core, only.name) : null;
+    if (entry && !entry.templated)
+      target = {
+        source: "registry",
+        url: entry.template,
+        registryName: entry.name,
+        registryVersion: entry.version,
+      };
+  }
+  if (!target) return null;
+  const url = target.url;
+  return (await core.db.withTenant(ctx, (tx) => proposable(core, tx, asker, url))) ? target : null;
+}
+
+/** 07.41-20: what a person's decision resumes a connect request with. */
+export type ConnectResume =
+  /** A tapped option of the request's own open choice card, by its opaque id (its value is read server-side). */
+  | { optionId: string }
+  /** A multi-select's commit: the teams or people the choose route read from the card's own options. */
+  | { audience: ConnectorAccountAudience };
+
+/** What a decision changes in the pipeline's state before the stations run again. */
+interface Resumed {
+  pick?: FindPick;
+  shown?: RegistryBinding;
+  chosen?: Readonly<Record<string, string>>;
+  /** The audience the person chose (decided again as the asker before anything runs). */
+  audience?: ConnectorAccountAudience;
+  /** Another ambiguous word: the same card asks which, again. */
+  again?: ChoiceSpec;
+  refuse?: ConnectRefusal;
+}
+
+/** What a template value card keeps for its resume (`registryStation`'s which-workspace candidate). */
+const TemplateCandidate = z.object({
+  name: z.string().min(1).max(200),
+  chosen: z.record(z.string(), z.string()).optional(),
+  shown: z
+    .object({ host: z.string(), version: z.string(), updatedAtRegistry: z.string() })
+    .nullable()
+    .optional(),
+});
+
+/** What a station 2 name card keeps for its resume: the call's words and the names already picked (by key). */
+const NameCandidate = z.object({
+  for: ConnectAudienceWords,
+  picked: z.record(z.string(), z.string()).optional(),
+});
+
+/**
+ * The open choice card's option `optionId`, read from the request's own stored options: the request must be a connect
+ * request whose card is a choice, idle or pending (the choose route moves it to pending first) and not expired.
+ */
+function openOption(
+  request: ConnectRequestRow,
+  optionId: string,
+): { choice: ConnectStoredChoice; value: ChoiceValue } | null {
+  if (request.intent !== "connect") return null;
+  if (request.widget !== "choice" || (request.state !== "idle" && request.state !== "pending")) return null;
+  if (request.expiresAt !== null && new Date(request.expiresAt).getTime() <= Date.now()) return null;
+  const detail = ConnectStoredChoice.safeParse(request.change);
+  if (!detail.success) return null;
+  const option = optionById((request.options ?? []) as ConnectStoredOption[], optionId);
+  if (!option) return null;
+  return { choice: detail.data, value: option.value as ChoiceValue };
+}
+
+/**
+ * What the person's decision means for the pipeline, in the asker's transaction; null when it resumes nothing (not an
+ * open choice of this kind, or an id the card does not hold). An ambiguous name's candidate is re-resolved by its id
+ * against the words the card kept (`resolveAudienceWords` with `picked`): another ambiguous word asks again, an id that
+ * no longer names that word is refused.
+ */
+async function resumedOf(
+  tx: Tx,
+  asker: string,
+  request: ConnectRequestRow,
+  resume: ConnectResume,
+): Promise<Resumed | null> {
+  if ("audience" in resume) {
+    if (request.intent !== "connect" || request.widget !== "choice") return null;
+    if (request.state !== "idle" && request.state !== "pending") return null;
+    if (request.expiresAt !== null && new Date(request.expiresAt).getTime() <= Date.now()) return null;
+    const detail = ConnectStoredChoice.safeParse(request.change);
+    if (!detail.success || !detail.data.multi) return null;
+    return { audience: resume.audience };
+  }
+  const open = openOption(request, resume.optionId);
+  if (!open) return null;
+  const { choice, value } = open;
+  switch (value.kind) {
+    case "service":
+      if (choice.question !== "which_service") return null;
+      return value.shown ? { pick: value.pick, shown: value.shown } : { pick: value.pick };
+    case "template": {
+      if (choice.question !== "which_workspace") return null;
+      const kept = TemplateCandidate.safeParse(request.candidate);
+      if (!kept.success) return null;
+      return {
+        pick: { source: "registry", name: kept.data.name },
+        // A tap without its row's binding is bound to nothing: the row is asked again (`rebind`).
+        ...(kept.data.shown ? { shown: kept.data.shown } : {}),
+        chosen: { ...(kept.data.chosen ?? {}), [value.variable]: value.value },
+      };
+    }
+    case "audience":
+      if (choice.question !== "who_for" && choice.question !== "over_reach") return null;
+      return { audience: value.audience };
+    case "name": {
+      if (choice.multi || (choice.question !== "which_team" && choice.question !== "which_people"))
+        return null;
+      const kept = NameCandidate.safeParse(request.candidate);
+      if (!kept.success) return null;
+      const picked = { ...(kept.data.picked ?? {}), [audienceKeyOf(value.word)]: value.id };
+      const resolved = await resolveAudienceWords(tx, asker, kept.data.for, { picked });
+      if ("audience" in resolved) return { audience: resolved.audience };
+      if ("unknown" in resolved) return { refuse: "not_allowed" };
+      const { ambiguous } = resolved;
+      return {
+        again: {
+          question: ambiguous.kind === "teams" ? "which_team" : "which_people",
+          station: CONNECT_STATION.rights,
+          options: ambiguous.candidates.slice(0, CONNECT_LIMITS.storedOptionsMax).map((c) => ({
+            label: c.name.slice(0, 120),
+            detail: c.detail ? c.detail.slice(0, CONNECT_LIMITS.optionDetailMax) : null,
+            value: { kind: "name", word: ambiguous.word, id: c.id },
+          })),
+          candidate: { for: kept.data.for, picked },
+          audience: null,
+        },
+      };
+    }
+    default:
+      // "A team" / "Some people" and "Ask an admin" are the choose route's own (no station runs for them).
+      return null;
+  }
+}
+
+/**
  * Resumes a request after a person's decision (plans 05, 15, 18, 20): loads it as its asker (`ctx.userId`; anyone else
  * finds nothing), rebuilds the pipeline's state from the row and runs the stations from `fromStation` on. Station 2 is
  * re-decided as the asker, so a right lost since the card was posted stops the request.
  *
- * 07.41-15 review: `chosen` is the option the person tapped on a service choice card, by its opaque id. Its value is
- * read from the request's own stored options (never from the caller), and station 3 then runs for exactly that pick:
- * a public-list row is checked again (address, catalog, switch), previewed and installed only now, after the tap. An
- * id that is not a stored service option, or a request that is not an open service choice, resumes nothing.
+ * `chosen` (07.41-15 review, 07.41-20) is the person's decision. An option is read from the request's own stored
+ * options by its opaque id (never a value from the caller): a service pick runs station 3 for exactly that pick (a
+ * public-list row is checked again, previewed and installed only now, bound to what its card showed); a template value
+ * fills the row's address with it (bound the same way); an audience ("Just me", "Whole company", "Just for me") or an
+ * ambiguous name's candidate becomes the audience, decided again now; a multi-select's teams or people likewise. An id
+ * that is not an open option of that kind, or a request that is not an open choice, resumes nothing.
  */
 export async function advanceConnect(
   core: Core,
   ctx: { organizationId: string; userId: string },
   requestId: string,
   fromStation: ConnectStation,
-  chosen?: { optionId: string },
+  chosen?: ConnectResume,
 ): Promise<ConnectStep> {
   const perms = createPermissionService(core);
   const loaded = await core.db.withTenant(ctx, async (tx) => {
@@ -958,41 +1189,56 @@ export async function advanceConnect(
     const server = request.serverId
       ? ((await tx.select().from(mcpServers).where(eq(mcpServers.id, request.serverId)))[0] ?? null)
       : null;
-    const audience = (request.audience as ConnectorAccountAudience | null) ?? { kind: "owner" };
+    const resumed: Resumed | null = chosen ? await resumedOf(tx, ctx.userId, request, chosen) : {};
+    if (!resumed) return null;
+    const audience = resumed.audience ??
+      (request.audience as ConnectorAccountAudience | null) ?? { kind: "owner" };
     const rights = await decideAccountAudience(tx, perms, { kind: "user", userId: ctx.userId }, audience);
-    return { request, turn, server, rights };
+    return { request, turn, server, rights, resumed };
   });
   if (!loaded) return { kind: "refused", code: "not_in_turn", station: fromStation };
+  const { request, turn, resumed } = loaded;
+  const understood = understand({
+    service: request.service,
+    ...(request.label ? { account: request.label } : {}),
+    language: request.language,
+    // The workspace the person named, kept on the request by a service or template choice (D-04).
+    ...(workspaceOf(request.candidate) ? { workspace: workspaceOf(request.candidate) as string } : {}),
+  });
+  if (resumed.refuse) return { kind: "refused", code: resumed.refuse, station: CONNECT_STATION.rights };
+  if (resumed.again) {
+    const draft: ConnectDraft = {
+      organizationId: ctx.organizationId,
+      turn,
+      understood,
+      tainted: request.tainted,
+      audience: { kind: "owner" },
+      request,
+      server: null,
+      wayIn: null,
+    };
+    return choiceStep(core, draft, resumed.again);
+  }
   if (!loaded.rights.allowed)
     return { kind: "refused", code: "not_allowed", station: CONNECT_STATION.rights };
   // R-05: a request from a tainted turn is only ever for its asker.
-  if (loaded.request.tainted && loaded.rights.audience.kind !== "owner")
+  if (request.tainted && loaded.rights.audience.kind !== "owner")
     return { kind: "refused", code: "outside_content", station: CONNECT_STATION.rights };
-  const { request, turn } = loaded;
-  let picked: { pick: FindPick; shown?: RegistryBinding } | null = null;
-  if (chosen) {
-    picked = chosenServicePick(request, chosen.optionId);
-    if (!picked) return { kind: "refused", code: "not_in_turn", station: fromStation };
-  }
   return runStations(
     core,
     perms,
     {
       organizationId: ctx.organizationId,
       turn,
-      understood: understand({
-        service: request.service,
-        ...(request.label ? { account: request.label } : {}),
-        language: request.language,
-        // The workspace the person named, kept on the request by a service or template choice (D-04).
-        ...(workspaceOf(request.candidate) ? { workspace: workspaceOf(request.candidate) as string } : {}),
-      }),
+      understood,
       tainted: request.tainted,
       audience: loaded.rights.audience,
       request,
       server: loaded.server,
       wayIn: request.wayIn,
-      ...(picked ? { pick: picked.pick, ...(picked.shown ? { shown: picked.shown } : {}) } : {}),
+      ...(resumed.pick ? { pick: resumed.pick } : {}),
+      ...(resumed.shown ? { shown: resumed.shown } : {}),
+      ...(resumed.chosen ? { chosen: resumed.chosen } : {}),
     },
     fromStation,
   );
@@ -1002,25 +1248,6 @@ export async function advanceConnect(
 function workspaceOf(candidate: unknown): string | null {
   const parsed = ConnectWorkspace.safeParse((candidate as { workspace?: unknown } | null)?.workspace);
   return parsed.success ? parsed.data : null;
-}
-
-/**
- * The pick behind a tapped option of an open service choice card: the request must still be a `which_service` choice,
- * idle or pending (the decision route moves it to pending first), and the id one of its own stored options whose value
- * is a service pick. Null otherwise.
- */
-function chosenServicePick(
-  request: ConnectRequestRow,
-  optionId: string,
-): { pick: FindPick; shown?: RegistryBinding } | null {
-  if (request.widget !== "choice" || (request.state !== "idle" && request.state !== "pending")) return null;
-  if (request.expiresAt !== null && new Date(request.expiresAt).getTime() <= Date.now()) return null;
-  const detail = ConnectStoredChoice.safeParse(request.change);
-  if (!detail.success || detail.data.question !== "which_service") return null;
-  const option = optionById((request.options ?? []) as ConnectStoredOption[], optionId);
-  const value = option?.value as ChoiceValue | undefined;
-  if (value?.kind !== "service") return null;
-  return value.shown ? { pick: value.pick, shown: value.shown } : { pick: value.pick };
 }
 
 // ---------------------------------------------------------------- 07.41-18: station 2 (who it is for)
@@ -1095,10 +1322,14 @@ async function audienceFactsOf(
   return facts;
 }
 
-/** The over-reach choice (UI-SPEC flow D): "Just for me" or "Ask an admin"; the words are kept for plan 20. */
+/**
+ * The over-reach choice (UI-SPEC flow D): "Just for me", and "Ask an admin" only when a proposal could be accepted
+ * (`ask`, 07.41-20, R-02); the words and the proposal are kept server-side for the choose route.
+ */
 function overReachChoice(
   language: ConnectUnderstood["language"],
   words: Record<string, unknown>,
+  ask: ConnectAskAdmin | null,
 ): ChoiceSpec {
   return {
     question: "over_reach",
@@ -1109,9 +1340,11 @@ function overReachChoice(
         detail: null,
         value: { kind: "audience", audience: { kind: "owner" } },
       },
-      { label: connectText(language, "ask_admin"), detail: null, value: { kind: "ask_admin" } },
+      ...(ask
+        ? [{ label: connectText(language, "ask_admin"), detail: null, value: { kind: "ask_admin" } as const }]
+        : []),
     ],
-    candidate: { for: words },
+    candidate: { for: words, ...(ask ? { ask } : {}) },
     audience: null,
   };
 }
@@ -1121,10 +1354,11 @@ function audienceChoice(
   language: ConnectUnderstood["language"],
   step: Extract<AudienceStep, { choose: string }>,
   words: Record<string, unknown>,
+  ask: ConnectAskAdmin | null,
 ): ChoiceSpec {
   switch (step.choose) {
     case "over_reach":
-      return overReachChoice(language, words);
+      return overReachChoice(language, words, ask);
     case "who_for": {
       const option = {
         me: { key: "who_me", value: { kind: "audience", audience: { kind: "owner" } } },
@@ -1360,8 +1594,19 @@ export function registerConnectRoutes(scope: App, core: Core, deps: { perms: Per
         wayIn: null,
       };
       const step = await ("choose" in station2
-        ? // A station 2 question is the card; nothing is found, previewed or installed before the answer.
-          choiceStep(core, draft, audienceChoice(understood.language, station2, wordsOf(understood.audience)))
+        ? // A station 2 question is the card; nothing is found, previewed or installed before the answer. An
+          // over-reach offers "Ask an admin" only when a proposal for the service could be accepted (07.41-20).
+          (async () =>
+            choiceStep(
+              core,
+              draft,
+              audienceChoice(
+                understood.language,
+                station2,
+                wordsOf(understood.audience),
+                station2.choose === "over_reach" ? await askAdminTargetOf(core, draft) : null,
+              ),
+            ))()
         : runStations(core, deps.perms, draft, CONNECT_STATION.find)
       ).catch((err: unknown): ConnectStep => {
         // A code only: the model reads a closed stop, the log never carries the service or a URL.

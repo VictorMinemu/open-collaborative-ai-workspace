@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { connectText } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   createFakeMcpRegistry,
@@ -44,7 +43,6 @@ async function turn(who: TestClient, dm: string, agentId: string): Promise<Json>
   return f.turnOf(who, dm, agentId, { text: `conecta algo ${randomUUID().slice(0, 6)}` });
 }
 const victorTurn = () => turn(f.s.victor, agent.atlasDm, agent.atlas);
-const alexTurn = () => turn(f.s.alex, agent.orionDm, agent.orion);
 const anaTurn = () => turn(f.ana, f.novaDm, f.novaId);
 
 const requestRow = async (id: string) => (await f.requests()).find((r) => r.id === id) as Json;
@@ -55,7 +53,11 @@ const viewOf = async (who: TestClient, messageId: string) =>
 /** Calls `ocw_connect` and expects a posted card of `widget`; answers the request row. */
 async function cardOf(ev: Json, body: Json, widget: string): Promise<Json> {
   const res: Res = await f.connect(ev, body);
-  expect(res.body, JSON.stringify(res.body)).toMatchObject({ ok: true, outcome: "card_posted", card: widget });
+  expect(res.body, JSON.stringify(res.body)).toMatchObject({
+    ok: true,
+    outcome: "card_posted",
+    card: widget,
+  });
   const row = await requestOf(ev);
   expect(row, "the new request").toBeTruthy();
   return row as Json;
@@ -64,7 +66,11 @@ async function cardOf(ev: Json, body: Json, widget: string): Promise<Json> {
 /** Calls `ocw_connections` and expects a posted card of `widget`; answers the request row. */
 async function connectionsCardOf(ev: Json, body: Json, widget: string): Promise<Json> {
   const res: Res = await f.connections(ev, body);
-  expect(res.body, JSON.stringify(res.body)).toMatchObject({ ok: true, outcome: "card_posted", card: widget });
+  expect(res.body, JSON.stringify(res.body)).toMatchObject({
+    ok: true,
+    outcome: "card_posted",
+    card: widget,
+  });
   const row = await requestOf(ev);
   expect(row, "the new request").toBeTruthy();
   return row as Json;
@@ -243,7 +249,9 @@ describe("resumeStationOf", () => {
 describe("who it is for: one tap and the same card carries on", () => {
   it("Víctor taps Just me: the same card becomes his own sign-in, audited once, no card action for the bot", async () => {
     const row = await cardOf(await victorTurn(), { service: "Notion" }, "choice");
-    const res = await choose(f.s.victor, row, [optionOf(row, { kind: "audience", audience: { kind: "owner" } })]);
+    const res = await choose(f.s.victor, row, [
+      optionOf(row, { kind: "audience", audience: { kind: "owner" } }),
+    ]);
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(res.body).toEqual({ next: "card" });
     expect(await requestRow(row.id)).toMatchObject({
@@ -290,7 +298,11 @@ describe("who it is for: one tap and the same card carries on", () => {
         optionOf(row, { kind: "audience", audience: { kind: "company" } }),
       ]);
       expect(res.status).toBe(403);
-      expect(await requestRow(row.id)).toMatchObject({ widget: "choice", state: "failed", result_code: "not_allowed" });
+      expect(await requestRow(row.id)).toMatchObject({
+        widget: "choice",
+        state: "failed",
+        result_code: "not_allowed",
+      });
     } finally {
       await f.s.su.query(
         "delete from app.permission_rules where organization_id = $1 and subject_id = $2 and permission = 'mcp.manage'",
@@ -313,9 +325,7 @@ describe("who it is for: one tap and the same card carries on", () => {
       commit: "sign_in",
     });
     // Every team and department of the company, by stable id, never another organization's.
-    expect((moved.options as Json[]).map((o) => o.value.id).sort()).toEqual(
-      Object.values(unit).sort(),
-    );
+    expect((moved.options as Json[]).map((o) => o.value.id).sort()).toEqual(Object.values(unit).sort());
     const view = await viewOf(f.s.victor, row.card_message_id);
     expect(view).toMatchObject({ widget: "choice", multi: true, searchable: "teams", commit: "sign_in" });
     expect(view.total).toBe(6);
@@ -409,8 +419,15 @@ describe("over-reach: Just for me, or Ask an admin only when a proposal can be a
     const res = await choose(f.ben, row, [optionOf(row, { kind: "ask_admin" })]);
     expect(res.body).toEqual({ next: "card" });
     expect(await proposalsOf(f.benId)).toHaveLength(before);
-    expect(await requestRow(row.id)).toMatchObject({ widget: "choice", state: "failed", result_code: "not_allowed" });
-    expect((await viewOf(f.ben, row.card_message_id)).error).toEqual({ code: "not_allowed", retryable: false });
+    expect(await requestRow(row.id)).toMatchObject({
+      widget: "choice",
+      state: "failed",
+      result_code: "not_allowed",
+    });
+    expect((await viewOf(f.ben, row.card_message_id)).error).toEqual({
+      code: "not_allowed",
+      retryable: false,
+    });
   });
 
   it("the switch is off: Ask an admin files a public-list proposal", async () => {
@@ -426,7 +443,9 @@ describe("over-reach: Just for me, or Ask an admin only when a proposal can be a
     });
     expect(await requestRow(row.id)).toMatchObject({ widget: "receipt", outcome: "asked_admin" });
     // Nothing was installed.
-    const servers = await f.s.su.query("select id from app.mcp_servers where url = 'https://offly.example/mcp'");
+    const servers = await f.s.su.query(
+      "select id from app.mcp_servers where url = 'https://offly.example/mcp'",
+    );
     expect(servers.rows).toHaveLength(0);
   });
 });
@@ -444,9 +463,8 @@ describe("which service and which template value", () => {
     await ok(choose(f.ana, asked, [optionOf(asked, { kind: "template", value: "eu" })]));
     const keyed = await requestRow(row.id);
     expect(keyed).toMatchObject({ widget: "secret", state: "idle", way_in: "key" });
-    const [server] = (
-      await f.s.su.query("select * from app.mcp_servers where id = $1", [keyed.server_id])
-    ).rows as Json[];
+    const [server] = (await f.s.su.query("select * from app.mcp_servers where id = $1", [keyed.server_id]))
+      .rows as Json[];
     expect(server).toMatchObject({ url: "https://eu.region.test/mcp", created_by: f.anaId });
     const audits = await decidedAudits(row.id);
     expect(audits.map((a) => a.metadata.decision)).toEqual(["chosen", "chosen"]);
@@ -489,13 +507,21 @@ describe("ocw_connections: which account and which name resume the confirmation"
       },
     });
     expect(confirm.action_hash).not.toBe(row.action_hash);
-    expect(await viewOf(f.s.victor, row.card_message_id)).toMatchObject({ widget: "confirm", change: "grant" });
+    expect(await viewOf(f.s.victor, row.card_message_id)).toMatchObject({
+      widget: "confirm",
+      change: "grant",
+    });
   });
 
   it("which team: the tapped candidate is the target of the confirmation", async () => {
     const row = await connectionsCardOf(
       await victorTurn(),
-      { action: "grant", service: "Zendesk", account: "soporte@", for: { kind: "teams", names: ["Calidad"] } },
+      {
+        action: "grant",
+        service: "Zendesk",
+        account: "soporte@",
+        for: { kind: "teams", names: ["Calidad"] },
+      },
       "choice",
     );
     expect(row.change).toMatchObject({ question: "which_team" });
@@ -540,12 +566,13 @@ describe("only the asker, only the card's own options, once", () => {
   });
 
   it("an expired card: 409 card_expired, marked expired", async () => {
-    await f.s.su.query("update app.connect_requests set expires_at = now() - interval '1 minute' where id = $1", [
-      row.id,
-    ]);
+    await f.s.su.query(
+      "update app.connect_requests set expires_at = now() - interval '1 minute' where id = $1",
+      [row.id],
+    );
     const res = await choose(f.s.victor, row, [optionOf(row, { kind: "audience" })]);
     expect(res.status).toBe(409);
-    expect(res.body).toMatchObject({ code: "card_expired" });
+    expect(res.body).toMatchObject({ error: { code: "card_expired" } });
     expect(await requestRow(row.id)).toMatchObject({ state: "expired" });
   });
 });
