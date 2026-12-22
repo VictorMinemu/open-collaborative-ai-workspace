@@ -122,6 +122,7 @@ import { useMe, useMembers } from "@/lib/queries";
 import { useSkillDraftDiff } from "@/lib/skill-chat-queries";
 import { cn } from "@/lib/utils";
 import { useDevices, useWorkZoneOrgSync } from "@/lib/workzone-queries";
+import { ConnectCard, connectKindLabelOf, connectLeadOf, connectPillOf } from "./connect-card";
 import { connectorOfferPillOf } from "./connector-offer-body";
 import { ConnectorOfferCard } from "./connector-offer-card";
 import { ConnectorSetupCard, connectorSetupPillOf } from "./connector-setup-card";
@@ -2299,6 +2300,12 @@ function OrdinaryAgentCard({
   const plain = platform && !link && !signIn && !live && !task && !hr && !question && !profile && !skillDraft;
   const connectorOffer = plain && card.kind === "connector_offer" ? (card.connectorOffer ?? null) : null;
   const connectorSetup = plain && card.kind === "connector_setup" ? (card.connectorSetup ?? null) : null;
+  // 07.41-08 (D-03, R-03): the connect card with its per-viewer view renders as `ConnectCard` (its pill, kind word and
+  // accessible name in the card's language); without the view the generic frame shows the stored summary.
+  const connect = plain && card.kind === "connect" ? (card.connect ?? null) : null;
+  const connectOpen =
+    connect?.viewerIsAsker === true && (connect.state === "idle" || connect.state === "failed");
+  const connectNow = useNow(connectOpen ? connect.expiresAt : null);
   const viewerId = useMe({ enabled: false }).data?.user.id ?? null;
   const automation = link && linkedKind === "automation" ? automationForViewer(card, link, viewerId) : null;
   // An open profile (pending, blocked, stale) reads Expired on its own at its expiry, like a question.
@@ -2330,7 +2337,9 @@ function OrdinaryAgentCard({
           ? connectorOfferPillOf(connectorOffer)
           : connectorSetup
             ? connectorSetupPillOf(connectorSetup)
-            : null);
+            : connect
+              ? connectPillOf(connect, connectNow)
+              : null);
   // One body of the 07.26 kinds: it shows its own lines, so the frame's notices, fields and approval parts stay out.
   const own = !!ownPill;
   const projectedPill = questionPill ?? ownPill ?? (research ? researchPill(research.phase) : null);
@@ -2396,7 +2405,7 @@ function OrdinaryAgentCard({
           >
             <KindIcon className="size-3.5 shrink-0" aria-hidden />
             <span className={cn("truncate", badge && "shrink-0")} data-testid="agent-card-kind">
-              {kind.label}
+              {connect ? connectKindLabelOf(connect) : kind.label}
             </span>
             {badge ? <WorkspaceBadge id={`${summaryId}-workspace`} /> : null}
           </span>
@@ -2431,9 +2440,16 @@ function OrdinaryAgentCard({
           <h3
             id={`${summaryId}-title`}
             data-testid="agent-card-title"
-            className="break-words font-semibold text-[15px] leading-snug"
+            // The connect card has no visible title (UI-SPEC anatomy): its lead names the card for screen readers.
+            className={connect ? "sr-only" : "break-words font-semibold text-[15px] leading-snug"}
           >
-            {question ? <UntrustedText text={question.question} /> : (automation?.title ?? card.title)}
+            {question ? (
+              <UntrustedText text={question.question} />
+            ) : connect ? (
+              connectLeadOf(connect)
+            ) : (
+              (automation?.title ?? card.title)
+            )}
           </h3>
         )}
         {notices.map((n, i) => (
@@ -2554,6 +2570,8 @@ function OrdinaryAgentCard({
         <ConnectorOfferCard messageId={messageId} card={card} view={connectorOffer} agent={agent} />
       ) : connectorSetup ? (
         <ConnectorSetupCard messageId={messageId} card={card} view={connectorSetup} agent={agent} />
+      ) : connect ? (
+        <ConnectCard messageId={messageId} card={card} view={connect} now={connectNow} />
       ) : hasActions || card.decision ? (
         <div
           data-testid="agent-card-actions"

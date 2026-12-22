@@ -121,6 +121,11 @@ export function connectPillOf(
   }
 }
 
+/** The kind row's word ("Connection" / "Conexión") in the card's language. */
+export function connectKindLabelOf(view: View): string {
+  return connectText(connectLanguageOf(view), "kind_label");
+}
+
 /** The card's accessible name (the frame's title, visually hidden): who is connecting what, or the stored summary. */
 export function connectLeadOf(view: View): string {
   const language = connectLanguageOf(view);
