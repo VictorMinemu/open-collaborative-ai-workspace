@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { startFixtureTemplateDatabase } from "@ocw/db/testing";
 import pg from "pg";
 import { expect } from "vitest";
 import {
@@ -121,6 +122,154 @@ export async function pumpSandboxEvents(s: SandboxStack): Promise<PassResult> {
   return events.runOnce({ waitMs: 0 });
 }
 
+interface SandboxTemplateMeta {
+  authSecret: string;
+  encryptionKey: string;
+  orgA: string;
+  orgB: string;
+  victorId: string;
+  samId: string;
+  alexId: string;
+  eveId: string;
+  scoutId: string;
+  samDm: string;
+  cookies: Record<"victor" | "sam" | "alex" | "eve", [string, string][]>;
+}
+
+function buildSandboxHandle(
+  stack: TestStack,
+  sandboxd: FakeSandboxdServer,
+  su: pg.Client,
+  logs: string[],
+  ids: {
+    orgA: string;
+    orgB: string;
+    victor: TestClient;
+    sam: TestClient;
+    alex: TestClient;
+    eve: TestClient;
+    victorId: string;
+    samId: string;
+    alexId: string;
+    eveId: string;
+    scoutId: string;
+    samDm: string;
+  },
+): SandboxStack {
+  const { orgA, victor, sam, victorId, scoutId, samDm } = ids;
+  const setBotSandbox = async (agentId: string, on: boolean) => {
+    await su.query(
+      "update app.agents set capabilities = capabilities || jsonb_build_object('sandbox', $2::boolean) where id = $1",
+      [agentId, on],
+    );
+  };
+  const newBot = async (name: string) => {
+    const username = name.toLowerCase().replace(/[^a-z0-9]/gu, "");
+    const id = (
+      await ok(
+        victor.request("POST", "/api/v1/agents", {
+          name,
+          username,
+          instructions: `You are ${name}.`,
+          modelProvider: "mock",
+          modelId: "mock-1",
+        }) as Promise<Res>,
+      )
+    ).id as string;
+    await setBotSandbox(id, true);
+    const dm = (
+      await ok(sam.request("POST", "/api/v1/dms", { participants: [{ kind: "agent", id }] }) as Promise<Res>)
+    ).id as string;
+    return { id, dm };
+  };
+  const cell = async (path: string, body: unknown, token = SANDBOX_CELL_TOKEN): Promise<Res> => {
+    const res = await fetch(`${stack.baseUrl}/agent-channel/v1${path}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const text = await res.text();
+    return { status: res.status, body: text ? (JSON.parse(text) as Json) : null };
+  };
+  const turnOf = async (
+    who: TestClient,
+    conversationId: string,
+    agentId = scoutId,
+    opts: TurnOpts = {},
+  ): Promise<Json> => {
+    await finishFixtureTurns(stack, su, conversationId, agentId);
+    const msg = await ok(
+      who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
+        body: opts.body ?? `please run it ${randomUUID().slice(0, 6)}`,
+        ...(opts.attachmentIds ? { attachmentIds: opts.attachmentIds } : {}),
+      }) as Promise<Res>,
+    );
+    const rows = (
+      await su.query(
+        "select payload from app.stream_events where stream_id = $1 and type = 'agent.mention.v1' and payload->'message'->>'id' = $2 and payload->'agent'->>'id' = $3",
+        [`cell:${orgA}`, msg.id, agentId],
+      )
+    ).rows;
+    expect(rows).toHaveLength(1);
+    return rows[0].payload as Json;
+  };
+  const setPolicy = async (p: { enabled?: boolean; maxSandboxes?: number; killed?: boolean }) => {
+    await su.query(
+      `insert into app.sandbox_policies (organization_id) values ($1) on conflict (organization_id) do nothing`,
+      [orgA],
+    );
+    if (p.enabled !== undefined) {
+      await su.query("update app.sandbox_policies set enabled = $2 where organization_id = $1", [
+        orgA,
+        p.enabled,
+      ]);
+    }
+    if (p.maxSandboxes !== undefined) {
+      await su.query("update app.sandbox_policies set max_sandboxes = $2 where organization_id = $1", [
+        orgA,
+        p.maxSandboxes,
+      ]);
+    }
+    if (p.killed !== undefined) {
+      await su.query(
+        "update app.sandbox_policies set killed_at = $2, killed_by = $3 where organization_id = $1",
+        [orgA, p.killed ? new Date().toISOString() : null, p.killed ? victorId : null],
+      );
+    }
+  };
+  return {
+    stack,
+    sandboxd,
+    su,
+    orgA: ids.orgA,
+    orgB: ids.orgB,
+    victor: ids.victor,
+    sam: ids.sam,
+    alex: ids.alex,
+    eve: ids.eve,
+    victorId: ids.victorId,
+    samId: ids.samId,
+    alexId: ids.alexId,
+    eveId: ids.eveId,
+    scoutId,
+    samDm,
+    logs,
+    cell,
+    turnOf,
+    setPolicy,
+    setBotSandbox,
+    newBot,
+    async stop() {
+      await su.end().catch(() => {});
+      try {
+        await stack.stop();
+      } finally {
+        await sandboxd.stop();
+      }
+    },
+  };
+}
+
 export async function startSandboxStack(
   opts: {
     env?: Record<string, string>;
@@ -131,6 +280,104 @@ export async function startSandboxStack(
 ): Promise<SandboxStack> {
   const sandboxd = await startFakeSandboxd();
   const logs: string[] = [];
+  const canUseTemplate = !opts.env?.BETTER_AUTH_SECRET && !opts.env?.OCW_ENCRYPTION_KEY;
+  const templated = canUseTemplate
+    ? await startFixtureTemplateDatabase<SandboxTemplateMeta>("sandbox", async (tplDb) => {
+        const seedStack = await startTestStack({
+          db: tplDb,
+          env: {
+            OCW_MODEL_PROVIDER: "mock",
+            OCW_CELL_TOKEN: SANDBOX_CELL_TOKEN,
+            LOG_LEVEL: "silent",
+          },
+        });
+        const su = new pg.Client({ connectionString: seedStack.db.superuserUrl });
+        await su.connect();
+        try {
+          const seeded = await seedSandboxData(seedStack, su);
+          return {
+            authSecret: seedStack.env.BETTER_AUTH_SECRET,
+            encryptionKey: seedStack.env.OCW_ENCRYPTION_KEY,
+            orgA: seeded.orgA,
+            orgB: seeded.orgB,
+            victorId: seeded.victorId,
+            samId: seeded.samId,
+            alexId: seeded.alexId,
+            eveId: seeded.eveId,
+            scoutId: seeded.scoutId,
+            samDm: seeded.samDm,
+            cookies: {
+              victor: [...seeded.victor.cookies.entries()],
+              sam: [...seeded.sam.cookies.entries()],
+              alex: [...seeded.alex.cookies.entries()],
+              eve: [...seeded.eve.cookies.entries()],
+            },
+          };
+        } finally {
+          await su.end();
+          await seedStack.stop();
+        }
+      })
+    : undefined;
+
+  if (templated) {
+    const { db, meta } = templated;
+    let stack: TestStack;
+    try {
+      stack = await startTestStack({
+        db,
+        env: {
+          BETTER_AUTH_SECRET: meta.authSecret,
+          OCW_ENCRYPTION_KEY: meta.encryptionKey,
+          OCW_MODEL_PROVIDER: "mock",
+          OCW_CELL_TOKEN: SANDBOX_CELL_TOKEN,
+          OCW_SANDBOX_URL: sandboxd.url,
+          OCW_SANDBOX_TOKEN: sandboxd.token,
+          LOG_LEVEL: opts.logLevel ?? "info",
+          ...opts.env,
+        },
+        logStream: { write: (line: string) => void logs.push(line) },
+        ...(opts.browserBudgetsMs ? { browserBudgetsMs: opts.browserBudgetsMs } : {}),
+        ...(opts.sandboxBudgetsMs ? { sandboxBudgetsMs: opts.sandboxBudgetsMs } : {}),
+      });
+    } catch (err) {
+      await db.stop().catch(() => {});
+      await sandboxd.stop();
+      throw err;
+    }
+    const su = new pg.Client({ connectionString: stack.db.superuserUrl });
+    try {
+      await su.connect();
+      for (const orgId of [meta.orgA, meta.orgB]) {
+        await pushPolicy(stack.built.core, stack.built.sandbox.client, orgId);
+      }
+      const client = (key: keyof SandboxTemplateMeta["cookies"]) =>
+        new TestClient(stack.baseUrl, undefined, meta.cookies[key]);
+      return buildSandboxHandle(stack, sandboxd, su, logs, {
+        orgA: meta.orgA,
+        orgB: meta.orgB,
+        victor: client("victor"),
+        sam: client("sam"),
+        alex: client("alex"),
+        eve: client("eve"),
+        victorId: meta.victorId,
+        samId: meta.samId,
+        alexId: meta.alexId,
+        eveId: meta.eveId,
+        scoutId: meta.scoutId,
+        samDm: meta.samDm,
+      });
+    } catch (err) {
+      await su.end().catch(() => {});
+      try {
+        await stack.stop();
+      } finally {
+        await sandboxd.stop();
+      }
+      throw err;
+    }
+  }
+
   let stack: TestStack;
   try {
     stack = await startTestStack({
@@ -153,7 +400,11 @@ export async function startSandboxStack(
   const su = new pg.Client({ connectionString: stack.db.superuserUrl });
   try {
     await su.connect();
-    return await prepare(stack, sandboxd, su, logs);
+    const seeded = await seedSandboxData(stack, su);
+    for (const orgId of [seeded.orgA, seeded.orgB]) {
+      await pushPolicy(stack.built.core, stack.built.sandbox.client, orgId);
+    }
+    return buildSandboxHandle(stack, sandboxd, su, logs, seeded);
   } catch (err) {
     await su.end().catch(() => {});
     try {
@@ -165,12 +416,7 @@ export async function startSandboxStack(
   }
 }
 
-async function prepare(
-  stack: TestStack,
-  sandboxd: FakeSandboxdServer,
-  su: pg.Client,
-  logs: string[],
-): Promise<SandboxStack> {
+async function seedSandboxData(stack: TestStack, su: pg.Client) {
   const victor = new TestClient(stack.baseUrl);
   const setup = await ok(
     victor.request("POST", "/api/v1/setup", {
@@ -200,7 +446,6 @@ async function prepare(
   const [alex, alexId] = await joinAs("alex@example.test", "Alex Kim");
   const [eve, eveId] = await joinAs("eve@example.test", "Eve Black");
 
-  // Organization B: Eve moves into her own organization as its admin.
   const orgB = randomUUID();
   await su.query("insert into auth.organization (id, name, slug) values ($1, 'Evil', $2)", [
     orgB,
@@ -219,125 +464,25 @@ async function prepare(
   await su.query("update auth.session set active_organization_id = $1 where user_id = $2", [orgB, eveId]);
   expect((await ok(eve.request("GET", "/api/v1/me/permissions") as Promise<Res>)).role).toBe("admin");
 
-  const setBotSandbox = async (agentId: string, on: boolean) => {
-    await su.query(
-      "update app.agents set capabilities = capabilities || jsonb_build_object('sandbox', $2::boolean) where id = $1",
-      [agentId, on],
-    );
-  };
-  const newBot = async (name: string) => {
-    const username = name.toLowerCase().replace(/[^a-z0-9]/gu, "");
-    const id = (
-      await ok(
-        victor.request("POST", "/api/v1/agents", {
-          name,
-          username,
-          instructions: `You are ${name}.`,
-          modelProvider: "mock",
-          modelId: "mock-1",
-        }) as Promise<Res>,
-      )
-    ).id as string;
-    await setBotSandbox(id, true);
-    const dm = (
-      await ok(sam.request("POST", "/api/v1/dms", { participants: [{ kind: "agent", id }] }) as Promise<Res>)
-    ).id as string;
-    return { id, dm };
-  };
-  const scout = await newBot("Scout");
-
-  const cell = async (path: string, body: unknown, token = SANDBOX_CELL_TOKEN): Promise<Res> => {
-    const res = await fetch(`${stack.baseUrl}/agent-channel/v1${path}`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const text = await res.text();
-    return { status: res.status, body: text ? (JSON.parse(text) as Json) : null };
-  };
-
-  const turnOf = async (
-    who: TestClient,
-    conversationId: string,
-    agentId = scout.id,
-    opts: TurnOpts = {},
-  ): Promise<Json> => {
-    await finishFixtureTurns(stack, su, conversationId, agentId);
-    const msg = await ok(
-      who.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
-        body: opts.body ?? `please run it ${randomUUID().slice(0, 6)}`,
-        ...(opts.attachmentIds ? { attachmentIds: opts.attachmentIds } : {}),
+  const scoutId = (
+    await ok(
+      victor.request("POST", "/api/v1/agents", {
+        name: "Scout",
+        username: "scout",
+        instructions: "You are Scout.",
+        modelProvider: "mock",
+        modelId: "mock-1",
       }) as Promise<Res>,
-    );
-    const rows = (
-      await su.query(
-        "select payload from app.stream_events where stream_id = $1 and type = 'agent.mention.v1' and payload->'message'->>'id' = $2 and payload->'agent'->>'id' = $3",
-        [`cell:${orgA}`, msg.id, agentId],
-      )
-    ).rows;
-    expect(rows).toHaveLength(1);
-    return rows[0].payload as Json;
-  };
-
-  const setPolicy = async (p: { enabled?: boolean; maxSandboxes?: number; killed?: boolean }) => {
-    await su.query(
-      `insert into app.sandbox_policies (organization_id) values ($1) on conflict (organization_id) do nothing`,
-      [orgA],
-    );
-    if (p.enabled !== undefined) {
-      await su.query("update app.sandbox_policies set enabled = $2 where organization_id = $1", [
-        orgA,
-        p.enabled,
-      ]);
-    }
-    if (p.maxSandboxes !== undefined) {
-      await su.query("update app.sandbox_policies set max_sandboxes = $2 where organization_id = $1", [
-        orgA,
-        p.maxSandboxes,
-      ]);
-    }
-    if (p.killed !== undefined) {
-      await su.query(
-        "update app.sandbox_policies set killed_at = $2, killed_by = $3 where organization_id = $1",
-        [orgA, p.killed ? new Date().toISOString() : null, p.killed ? victorId : null],
-      );
-    }
-  };
-
-  // sandboxd holds no default policy. In production the events consumer pushes every organization's policy on its first
-  // poll; the app starts none under NODE_ENV=test, so the fixture does that push once here.
-  for (const orgId of [orgA, orgB]) await pushPolicy(stack.built.core, stack.built.sandbox.client, orgId);
-
-  return {
-    stack,
-    sandboxd,
-    su,
-    orgA,
-    orgB,
-    victor,
-    sam,
-    alex,
-    eve,
-    victorId,
-    samId,
-    alexId,
-    eveId,
-    scoutId: scout.id,
-    samDm: scout.dm,
-    logs,
-    cell,
-    turnOf,
-    setPolicy,
-    setBotSandbox,
-    newBot,
-    async stop() {
-      await su.end().catch(() => {});
-      // The fake server closes whatever the stack's stop does; the stack's failure is still reported.
-      try {
-        await stack.stop();
-      } finally {
-        await sandboxd.stop();
-      }
-    },
-  };
+    )
+  ).id as string;
+  await su.query(
+    "update app.agents set capabilities = capabilities || jsonb_build_object('sandbox', true) where id = $1",
+    [scoutId],
+  );
+  const samDm = (
+    await ok(
+      sam.request("POST", "/api/v1/dms", { participants: [{ kind: "agent", id: scoutId }] }) as Promise<Res>,
+    )
+  ).id as string;
+  return { orgA, orgB, victor, sam, alex, eve, victorId, samId, alexId, eveId, scoutId, samDm };
 }

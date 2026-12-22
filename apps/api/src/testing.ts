@@ -33,6 +33,8 @@ export interface TestStack {
 }
 
 export interface TestStackOptions {
+  /** Pre-created database (e.g. cloned from a pre-seeded fixture template); `stop()` stops it as usual. */
+  db?: TestDatabase;
   /** A real local runtime needs the issuer to equal the loopback origin before the API is built. */
   useListenerOrigin?: true;
   messagingWorker?: ConnectWorker;
@@ -139,7 +141,10 @@ async function startTestRedis(): Promise<TestRedis> {
 /** Real PostgreSQL 18 + Redis 8 (testcontainers) and the full API listening on a random port. */
 export async function startTestStack(opts: TestStackOptions = {}): Promise<TestStack> {
   // Both containers or neither (WINDOWS #213): a failed start stops the one that came up.
-  const [db, redis] = await startAllOrNone([startTestDatabase(startWithPorts), startTestRedis()]);
+  const [db, redis] = await startAllOrNone([
+    opts.db ? Promise.resolve(opts.db) : startTestDatabase(startWithPorts),
+    startTestRedis(),
+  ]);
   const stopContainers = () => Promise.allSettled([db.stop(), redis.stop()]);
   try {
     return await buildStack(db, redis, opts, stopContainers);
@@ -230,7 +235,12 @@ export class TestClient {
   constructor(
     private readonly baseUrl: string,
     private readonly origin: string = WEB_ORIGIN,
-  ) {}
+    initialCookies?: readonly (readonly [string, string])[],
+  ) {
+    if (initialCookies) {
+      for (const [k, v] of initialCookies) this.cookies.set(k, v);
+    }
+  }
 
   get cookieHeader() {
     return [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; ");

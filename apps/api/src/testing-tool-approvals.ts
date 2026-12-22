@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { startFixtureTemplateDatabase } from "@ocw/db/testing";
 import pg from "pg";
 import { expect } from "vitest";
 import type { ApprovalOutcome, ToolCallSource } from "./modules/tool-approval";
-import { finishFixtureTurns, TEST_SETUP_TOKEN, TestClient } from "./testing";
+import { finishFixtureTurns, startTestStack, TEST_SETUP_TOKEN, TestClient } from "./testing";
 import { type AiStack, seedPlan, startAiStack } from "./testing-ai";
 import { invite } from "./testing-workzone";
 
@@ -67,22 +68,34 @@ export async function ok(
   return r.body as Json;
 }
 
-export async function startToolApprovalFixture(
-  testHost?: string,
-  options: string[] | Record<string, string> = [],
-): Promise<Fixture> {
-  const inventoryUrls = Array.isArray(options) ? options : [];
-  const settings = Array.isArray(options) ? undefined : options;
-  const stack = await startAiStack({
-    env: {
-      ...settings,
-      OCW_CELL_TOKEN: CELL_TOKEN,
-      ...(inventoryUrls.length ? { OCW_INVENTORY_ENDPOINTS: inventoryUrls.join(",") } : {}),
-      ...(testHost ? { OCW_EGRESS_TEST_HOSTS: `${testHost}=127.0.0.1` } : {}),
-    },
-  });
-  const su = new pg.Client({ connectionString: stack.db.superuserUrl });
-  await su.connect();
+interface ToolApprovalTemplateMeta {
+  authSecret: string;
+  encryptionKey: string;
+  orgA: string;
+  orgB: string;
+  victorId: string;
+  samId: string;
+  martaId: string;
+  luisId: string;
+  danaId: string;
+  eveId: string;
+  sales: string;
+  salesEast: string;
+  marketing: string;
+  keeperId: string;
+  notesId: string;
+  dm: string;
+  cookies: Record<"victor" | "sam" | "marta" | "luis" | "dana" | "eve", [string, string][]>;
+}
+
+async function seedToolApprovalOnStack(
+  stack: {
+    baseUrl: string;
+    db: { superuserUrl: string };
+    env: { BETTER_AUTH_SECRET: string; OCW_ENCRYPTION_KEY: string; OCW_PUBLIC_WEB_URL: string };
+  },
+  su: pg.Client,
+) {
   const victor = new TestClient(stack.baseUrl, stack.env.OCW_PUBLIC_WEB_URL);
   const setup = await ok(
     victor.request("POST", "/api/v1/setup", {
@@ -96,35 +109,35 @@ export async function startToolApprovalFixture(
   const orgA = (setup.organization as Json).id as string;
   const victorId = (setup.user as Json).id as string;
   const { client: sam, userId: samId } = await invite(
-    stack,
+    stack as AiStack,
     victor,
     "sam@example.test",
     "Sam Lee",
     "standard",
   );
   const { client: marta, userId: martaId } = await invite(
-    stack,
+    stack as AiStack,
     victor,
     "marta@example.test",
     "Marta Gil",
     "lead",
   );
   const { client: luis, userId: luisId } = await invite(
-    stack,
+    stack as AiStack,
     victor,
     "luis@example.test",
     "Luis Mora",
     "standard",
   );
   const { client: dana, userId: danaId } = await invite(
-    stack,
+    stack as AiStack,
     victor,
     "dana@example.test",
     "Dana Cole",
     "standard",
   );
   const { client: eve, userId: eveId } = await invite(
-    stack,
+    stack as AiStack,
     victor,
     "eve@example.test",
     "Eve Black",
@@ -179,9 +192,8 @@ export async function startToolApprovalFixture(
   const dm = (
     await ok(sam.request("POST", "/api/v1/dms", { participants: [{ kind: "agent", id: keeperId }] }))
   ).id as string;
+
   return {
-    stack,
-    su,
     orgA,
     orgB,
     victor,
@@ -202,7 +214,135 @@ export async function startToolApprovalFixture(
     keeperId,
     notesId,
     dm,
-    source: { kind: "mcp", id: notesId, target: SAFE },
+  };
+}
+
+export async function startToolApprovalFixture(
+  testHost?: string,
+  options: string[] | Record<string, string> = [],
+): Promise<Fixture> {
+  const inventoryUrls = Array.isArray(options) ? options : [];
+  const settings = Array.isArray(options) ? undefined : options;
+  const canUseTemplate = !settings?.BETTER_AUTH_SECRET && !settings?.OCW_ENCRYPTION_KEY;
+  const templated = canUseTemplate
+    ? await startFixtureTemplateDatabase<ToolApprovalTemplateMeta>("tool_approval", async (tplDb) => {
+        const seedStack = await startTestStack({
+          db: tplDb,
+          env: {
+            OCW_MODEL_PROVIDER: "mock",
+            OCW_CELL_TOKEN: CELL_TOKEN,
+            OCW_CHATGPT_API_BASE_URL: "http://127.0.0.1:1/v1",
+            OCW_CHATGPT_AUTH_BASE_URL: "http://127.0.0.1:1/siwc",
+          },
+        });
+        const su = new pg.Client({ connectionString: seedStack.db.superuserUrl });
+        await su.connect();
+        try {
+          const seeded = await seedToolApprovalOnStack(seedStack, su);
+          return {
+            authSecret: seedStack.env.BETTER_AUTH_SECRET,
+            encryptionKey: seedStack.env.OCW_ENCRYPTION_KEY,
+            orgA: seeded.orgA,
+            orgB: seeded.orgB,
+            victorId: seeded.victorId,
+            samId: seeded.samId,
+            martaId: seeded.martaId,
+            luisId: seeded.luisId,
+            danaId: seeded.danaId,
+            eveId: seeded.eveId,
+            sales: seeded.sales,
+            salesEast: seeded.salesEast,
+            marketing: seeded.marketing,
+            keeperId: seeded.keeperId,
+            notesId: seeded.notesId,
+            dm: seeded.dm,
+            cookies: {
+              victor: [...seeded.victor.cookies.entries()],
+              sam: [...seeded.sam.cookies.entries()],
+              marta: [...seeded.marta.cookies.entries()],
+              luis: [...seeded.luis.cookies.entries()],
+              dana: [...seeded.dana.cookies.entries()],
+              eve: [...seeded.eve.cookies.entries()],
+            },
+          };
+        } finally {
+          await su.end();
+          await seedStack.stop();
+        }
+      })
+    : undefined;
+
+  if (templated) {
+    const { db, meta } = templated;
+    let stack: AiStack;
+    try {
+      stack = await startAiStack({
+        db,
+        env: {
+          BETTER_AUTH_SECRET: meta.authSecret,
+          OCW_ENCRYPTION_KEY: meta.encryptionKey,
+          ...settings,
+          OCW_CELL_TOKEN: CELL_TOKEN,
+          ...(inventoryUrls.length ? { OCW_INVENTORY_ENDPOINTS: inventoryUrls.join(",") } : {}),
+          ...(testHost ? { OCW_EGRESS_TEST_HOSTS: `${testHost}=127.0.0.1` } : {}),
+        },
+      });
+    } catch (err) {
+      await db.stop().catch(() => {});
+      throw err;
+    }
+    const su = new pg.Client({ connectionString: stack.db.superuserUrl });
+    try {
+      await su.connect();
+    } catch (err) {
+      await stack.stop().catch(() => {});
+      throw err;
+    }
+    const client = (key: keyof ToolApprovalTemplateMeta["cookies"]) =>
+      new TestClient(stack.baseUrl, stack.env.OCW_PUBLIC_WEB_URL, meta.cookies[key]);
+    return {
+      stack,
+      su,
+      orgA: meta.orgA,
+      orgB: meta.orgB,
+      victor: client("victor"),
+      sam: client("sam"),
+      marta: client("marta"),
+      luis: client("luis"),
+      dana: client("dana"),
+      eve: client("eve"),
+      victorId: meta.victorId,
+      samId: meta.samId,
+      martaId: meta.martaId,
+      luisId: meta.luisId,
+      danaId: meta.danaId,
+      eveId: meta.eveId,
+      sales: meta.sales,
+      salesEast: meta.salesEast,
+      marketing: meta.marketing,
+      keeperId: meta.keeperId,
+      notesId: meta.notesId,
+      dm: meta.dm,
+      source: { kind: "mcp", id: meta.notesId, target: SAFE },
+    };
+  }
+
+  const stack = await startAiStack({
+    env: {
+      ...settings,
+      OCW_CELL_TOKEN: CELL_TOKEN,
+      ...(inventoryUrls.length ? { OCW_INVENTORY_ENDPOINTS: inventoryUrls.join(",") } : {}),
+      ...(testHost ? { OCW_EGRESS_TEST_HOSTS: `${testHost}=127.0.0.1` } : {}),
+    },
+  });
+  const su = new pg.Client({ connectionString: stack.db.superuserUrl });
+  await su.connect();
+  const seeded = await seedToolApprovalOnStack(stack, su);
+  return {
+    stack,
+    su,
+    ...seeded,
+    source: { kind: "mcp", id: seeded.notesId, target: SAFE },
   };
 }
 

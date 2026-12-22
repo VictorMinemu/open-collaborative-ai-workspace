@@ -61,6 +61,8 @@ export async function startAllOrNone<const T extends readonly Stoppable[]>(
 
 /** Provided by the integration project's global setup: one migrated server per worker slot. */
 export const SHARED_SERVERS_KEY = "ocwTestPgServers";
+/** Provided for isolated integration runs so boot-spy tests never observe an extra lazy template seed. */
+export const DISABLE_FIXTURE_TEMPLATES_KEY = "ocwDisableFixtureTemplates";
 /** Set to 1 (in the process, or by a test before it starts its database) for a container per database. */
 export const DEDICATED_ENV = "OCW_TEST_PG_DEDICATED";
 const TEMPLATE_DB = "ocw_template";
@@ -82,6 +84,8 @@ interface SharedServers {
 /** One started server of a shared set, held by this process alone until `release()` (safe to call twice). */
 export interface Lease {
   server: SharedServer;
+  index: number;
+  leasesDir: string;
   release(): void;
 }
 
@@ -201,6 +205,8 @@ export async function leaseSharedServer(key: string): Promise<Lease | undefined>
       let held = true;
       return {
         server,
+        index,
+        leasesDir: leases,
         release: () => {
           // A second stop() must never free a lease another file has taken since.
           if (!held) return;
@@ -216,7 +222,7 @@ export async function leaseSharedServer(key: string): Promise<Lease | undefined>
   return undefined;
 }
 
-async function cloneTestDatabase({ server, release }: Lease): Promise<TestDatabase> {
+async function cloneFromTemplate({ server, release }: Lease, templateDb: string): Promise<TestDatabase> {
   const name = `ocw_${randomBytes(6).toString("hex")}`;
   const url = (user: string, pw: string, db: string) =>
     `postgres://${user}:${pw}@${server.host}:${server.port}/${db}`;
@@ -232,7 +238,7 @@ async function cloneTestDatabase({ server, release }: Lease): Promise<TestDataba
   const drop = () => admin(`drop database if exists ${name} with (force)`);
   const superuserUrl = url("postgres", "postgres", name);
   try {
-    await admin(`create database ${name} template ${TEMPLATE_DB}`);
+    await admin(`create database ${name} template ${templateDb}`);
     // A clone keeps the template's objects but not its database-level grants: the bootstrap applies them again.
     await bootstrapRoles(superuserUrl, PW);
   } catch (err) {
@@ -253,6 +259,88 @@ async function cloneTestDatabase({ server, release }: Lease): Promise<TestDataba
       }
     },
   };
+}
+
+async function cloneTestDatabase(lease: Lease): Promise<TestDatabase> {
+  return cloneFromTemplate(lease, TEMPLATE_DB);
+}
+
+/**
+ * Seeds a named fixture template database once per shared PostgreSQL worker slot (on first use) and returns
+ * a fresh isolated clone of it along with the JSON-serializable metadata `seed()` returned.
+ * Returns `undefined` when no shared server can be leased (e.g. `OCW_TEST_PG_DEDICATED=1` or outside globalSetup),
+ * letting callers fall back to their standard uncached seed path.
+ */
+export async function startFixtureTemplateDatabase<M>(
+  templateKey: string,
+  seed: (db: TestDatabase) => Promise<M>,
+): Promise<{ db: TestDatabase; meta: M } | undefined> {
+  if (process.env.OCW_TEST_NO_FIXTURE_TEMPLATES === "1") return undefined;
+  try {
+    const { inject } = await import("vitest");
+    if ((inject as (key: string) => unknown)(DISABLE_FIXTURE_TEMPLATES_KEY) === "1") return undefined;
+  } catch {}
+  const lease = await leaseSharedServer(SHARED_SERVERS_KEY);
+  if (!lease) return undefined;
+  const safeKey = templateKey.replace(/[^a-z0-9_]/gi, "_").toLowerCase();
+  const tplDb = `ocw_tpl_${safeKey}`;
+  const metaFile = join(lease.leasesDir, `tpl-${lease.index}-${safeKey}.json`);
+  const { host, port } = lease.server;
+  const url = (user: string, pw: string, db: string) => `postgres://${user}:${pw}@${host}:${port}/${db}`;
+  const admin = async (sql: string) => {
+    const client = new pg.Client({ connectionString: url("postgres", "postgres", "postgres") });
+    await client.connect();
+    try {
+      await client.query(sql);
+    } finally {
+      await client.end();
+    }
+  };
+
+  let meta: M;
+  try {
+    let cached: string | undefined;
+    try {
+      cached = readFileSync(metaFile, "utf8");
+    } catch {}
+    if (cached !== undefined) {
+      meta = JSON.parse(cached) as M;
+    } else {
+      await admin(`drop database if exists ${tplDb} with (force)`);
+      await admin(`create database ${tplDb} template ${TEMPLATE_DB}`);
+      const superuserUrl = url("postgres", "postgres", tplDb);
+      await bootstrapRoles(superuserUrl, PW);
+      const tplHandle: TestDatabase = {
+        superuserUrl,
+        migratorUrl: url("ocw_migrator", PW.migrator, tplDb),
+        appUrl: url("ocw_app", PW.app, tplDb),
+        authUrl: url("ocw_auth", PW.auth, tplDb),
+        stop: async () => {},
+      };
+      try {
+        meta = await seed(tplHandle);
+      } catch (err) {
+        await admin(`drop database if exists ${tplDb} with (force)`).catch(() => {});
+        throw err;
+      }
+      // Terminate any lingering connections to the template DB before cloning from it.
+      await admin(
+        `select pg_terminate_backend(pid) from pg_stat_activity where datname = '${tplDb}' and pid <> pg_backend_pid()`,
+      );
+      const fd = openSync(metaFile, "wx");
+      try {
+        writeSync(fd, JSON.stringify(meta));
+      } finally {
+        closeSync(fd);
+      }
+    }
+  } catch (err) {
+    lease.release();
+    throw err;
+  }
+
+  const db = await cloneFromTemplate(lease, tplDb);
+  return { db, meta };
 }
 
 /**

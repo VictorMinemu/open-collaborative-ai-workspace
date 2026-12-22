@@ -2,6 +2,7 @@ import type { TestProject } from "vitest/node";
 import { SHARED_REDIS_KEY, startSharedTestRedis } from "../../apps/api/src/testing-redis.ts";
 import {
   DEDICATED_ENV,
+  DISABLE_FIXTURE_TEMPLATES_KEY,
   SHARED_SERVERS_KEY,
   startAllOrNone,
   startSharedTestServers,
@@ -21,6 +22,7 @@ export default async function setup(project: TestProject): Promise<(() => Promis
   const provide = project.provide as (key: string, value: string) => void;
   provide(SHARED_SERVERS_KEY, servers.env);
   provide(SHARED_REDIS_KEY, redis.env);
+  if (project.name === "integration-isolated") provide(DISABLE_FIXTURE_TEMPLATES_KEY, "1");
   return async () => {
     await Promise.all([servers.stop(), redis.stop()]);
   };

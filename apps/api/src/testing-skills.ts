@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { skillManifestSha256 } from "@ocw/contracts";
+import { startFixtureTemplateDatabase } from "@ocw/db/testing";
 import pg from "pg";
 import { expect } from "vitest";
 import { sha256Hex } from "./lib/crypto";
@@ -62,12 +63,129 @@ export interface SkillsStack {
   stop(): Promise<void>;
 }
 
+interface SkillsTemplateMeta {
+  authSecret: string;
+  encryptionKey: string;
+  orgA: string;
+  orgB: string;
+  samId: string;
+  anaId: string;
+  miaId: string;
+  liaId: string;
+  leoId: string;
+  sales: string;
+  finance: string;
+  cookies: Record<"sam" | "ana" | "mia" | "lia" | "leo", [string, string][]>;
+}
+
 /** The personas' organizations, people and units on a fresh stack (see the file header). */
 export async function startSkillsStack(
   opts: { storage?: boolean; env?: Record<string, string>; logLevel?: string } = {},
 ): Promise<SkillsStack> {
   const storage = opts.storage ? await startTestStorage() : null;
   const logs: string[] = [];
+  const canUseTemplate = !opts.env?.BETTER_AUTH_SECRET && !opts.env?.OCW_ENCRYPTION_KEY;
+  const templated = canUseTemplate
+    ? await startFixtureTemplateDatabase<SkillsTemplateMeta>("skills", async (tplDb) => {
+        const seedStack = await startTestStack({
+          db: tplDb,
+          env: { OCW_MODEL_PROVIDER: "mock", LOG_LEVEL: "silent" },
+        });
+        const su = new pg.Client({ connectionString: seedStack.db.superuserUrl });
+        await su.connect();
+        try {
+          const seeded = await prepare(seedStack, su, null, []);
+          return {
+            authSecret: seedStack.env.BETTER_AUTH_SECRET,
+            encryptionKey: seedStack.env.OCW_ENCRYPTION_KEY,
+            orgA: seeded.orgA,
+            orgB: seeded.orgB,
+            samId: seeded.samId,
+            anaId: seeded.anaId,
+            miaId: seeded.miaId,
+            liaId: seeded.liaId,
+            leoId: seeded.leoId,
+            sales: seeded.sales,
+            finance: seeded.finance,
+            cookies: {
+              sam: [...seeded.sam.cookies.entries()],
+              ana: [...seeded.ana.cookies.entries()],
+              mia: [...seeded.mia.cookies.entries()],
+              lia: [...seeded.lia.cookies.entries()],
+              leo: [...seeded.leo.cookies.entries()],
+            },
+          };
+        } finally {
+          await su.end();
+          await seedStack.stop();
+        }
+      })
+    : undefined;
+
+  if (templated) {
+    const { db, meta } = templated;
+    let stack: TestStack;
+    try {
+      stack = await startTestStack({
+        db,
+        env: {
+          BETTER_AUTH_SECRET: meta.authSecret,
+          OCW_ENCRYPTION_KEY: meta.encryptionKey,
+          OCW_MODEL_PROVIDER: "mock",
+          LOG_LEVEL: opts.logLevel ?? "info",
+          ...(storage?.env ?? {}),
+          ...opts.env,
+        },
+        logStream: { write: (line: string) => void logs.push(line) },
+      });
+    } catch (err) {
+      await db.stop().catch(() => {});
+      await storage?.stop();
+      throw err;
+    }
+    const su = new pg.Client({ connectionString: stack.db.superuserUrl });
+    try {
+      await su.connect();
+    } catch (err) {
+      try {
+        await stack.stop();
+      } finally {
+        await storage?.stop();
+      }
+      throw err;
+    }
+    const client = (key: keyof SkillsTemplateMeta["cookies"]) =>
+      new TestClient(stack.baseUrl, undefined, meta.cookies[key]);
+    return {
+      stack,
+      su,
+      storage,
+      orgA: meta.orgA,
+      orgB: meta.orgB,
+      sam: client("sam"),
+      ana: client("ana"),
+      mia: client("mia"),
+      lia: client("lia"),
+      leo: client("leo"),
+      samId: meta.samId,
+      anaId: meta.anaId,
+      miaId: meta.miaId,
+      liaId: meta.liaId,
+      leoId: meta.leoId,
+      sales: meta.sales,
+      finance: meta.finance,
+      logs,
+      async stop() {
+        await su.end().catch(() => {});
+        try {
+          await stack.stop();
+        } finally {
+          await storage?.stop();
+        }
+      },
+    };
+  }
+
   let stack: TestStack;
   try {
     stack = await startTestStack({
