@@ -65,6 +65,10 @@ import { statedHostHolds } from "./public-list";
  * sign-in (`startConnectSignIn` with the audience and that widening: principal `organization`, `shared`). Nothing is
  * widened at the tap: the server opens only where the account is sealed (`completeSharedSignIn` →
  * `widenServerAudience`, under the server row's lock). Any refusal fails the request `not_allowed` and answers 403.
+ *
+ * 07.41-25 (gap A): a card for one bot (its fixed account, ADR-0062's exception). Step 1 decides D-30 again
+ * (`decideAccountAudience`'s bot branch); step 2 starts the bot's sign-in (principal `bot`, the request in the record),
+ * whose callback decides D-30 once more before and while it seals the account for the bot.
  */
 
 /** Taps per member and minute (each one may reach the provider's discovery once). */
@@ -111,6 +115,9 @@ export async function decideTapAudience(
   const askerId = row.askerUserId;
   const decision = await decideAccountAudience(tx, perms, { kind: "user", userId: askerId }, audience);
   if (!decision.allowed) return null;
+  // 07.41-25 (gap A): a bot's fixed account is D-30's, decided again just above; it never widens the server (the sign-in
+  // and the key path check the server holds a bot account).
+  if (decision.audience.kind === "bot") return { audience: decision.audience, consented: null };
   const fit = await serverAudienceFit(tx, perms, {
     serverId: row.serverId,
     askerId,

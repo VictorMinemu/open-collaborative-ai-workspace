@@ -101,6 +101,11 @@ export const ConnectAudienceWords = z.discriminatedUnion("kind", [
     kind: z.literal("people"),
     names: z.array(plainText(1, 120)).min(1).max(CONNECT_LIMITS.peopleNamesMax),
   }),
+  /**
+   * 07.41-25 (gap A; ADR-0115 §1 "one bot", ADR-0062's stated exception): the bot's fixed account, used by that bot
+   * whoever asks it. Resolved to a stable id among the bots the asker may read.
+   */
+  z.strictObject({ kind: z.literal("bot"), name: plainText(1, 80) }),
 ]);
 export type ConnectAudienceWords = z.infer<typeof ConnectAudienceWords>;
 
@@ -270,6 +275,8 @@ export const ConnectChoiceQuestion = z.enum([
    * The card says so and that an admin can share it; the only option is "Just for me".
    */
   "keeps_own_use",
+  /** 07.41-25 (gap A): more than one bot the asker may read answers to the name. */
+  "which_bot",
 ]);
 export type ConnectChoiceQuestion = z.infer<typeof ConnectChoiceQuestion>;
 

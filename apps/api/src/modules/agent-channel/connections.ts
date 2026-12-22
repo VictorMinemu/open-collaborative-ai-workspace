@@ -25,7 +25,7 @@ import { z } from "zod";
 import type { App, Core } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
 import { HttpError } from "../../lib/errors";
-import { whoCanUse } from "../connectors";
+import { mayConfigureBotAccount, whoCanUse } from "../connectors";
 // 07.40's manage decisions and audience reader are not on the connectors module's public index yet (plan 11 owns that
 // file in this wave); they are the same functions its manage routes use, imported read-only from their own files.
 import {
@@ -45,6 +45,7 @@ import {
   finishToolCall,
   liveTurn,
 } from "./claim";
+import { connectForBot } from "./connect";
 import {
   type AudienceCandidate,
   audienceKeyOf,
@@ -125,15 +126,17 @@ const StoredConnectionsChoice = z.object({
 });
 
 /** The value of one option of a connections choice card (server-held; the viewer sees the label only). */
-export type ConnectionsOptionValue = { accountId: string } | { kind: "unit" | "user"; id: string };
+export type ConnectionsOptionValue = { accountId: string } | { kind: "unit" | "user" | "bot"; id: string };
 
 /** What one call ended with. */
 export type ConnectionsStep =
   | {
       kind: "card";
-      widget: Extract<ConnectWidget, "confirm" | "choice">;
+      /** A confirm or a choice; 07.41-25: a bot grant's sign-in or key card (`connectForBot`). */
+      widget: ConnectWidget;
       requestId: string | null;
-      serverId: string;
+      /** Null for a bot grant's which-bot card (no server is found before the answer). */
+      serverId: string | null;
       service: string;
       label: string | null;
     }
@@ -214,6 +217,18 @@ export async function planConnectionsChange(
 ): Promise<ConnectionsPlan> {
   const principal = { kind: "user" as const, userId: p.asker };
   const { row } = p;
+  if (row.custody === "bot") {
+    // 07.41-25 (gap A): a bot's fixed account keeps its one audience (the bot); removing the bot's use of it (revoke or
+    // disconnect) is the bot's Disconnect, which D-30 decides. A grant never moves it.
+    const agentId = row.agentId;
+    if (p.action === "grant" || !agentId) return { kind: "refused", sentence: "model_audience_fixed" };
+    if (p.action === "revoke" && (p.target?.kind !== "bot" || p.target.agentId !== agentId))
+      return { kind: "nothing" };
+    if ((await mayConfigureBotAccount(tx, perms, { userId: p.asker, agentId })) !== "allowed")
+      return { kind: "refused", sentence: "model_not_allowed" };
+    const bot: ConnectorAccountAudience = { kind: "bot", agentId };
+    return { kind: "change", change: { kind: "disconnect", target: bot, before: bot, after: null } };
+  }
   if (p.action === "disconnect") {
     if (row.custody === "member") {
       if (row.ownerUserId !== p.asker) return { kind: "refused", sentence: "model_not_allowed" };
@@ -437,6 +452,79 @@ async function decideOn(
     return { step: { kind: "listed", serverId: server.id, service, accounts } };
   }
 
+  // 07.41-25 (gap A): "remove the Soporte bot" names one bot's fixed account by the bot, among the accounts the asker
+  // may see (07.40's `whoCanUse` lists a bot's account only to those D-30 allows); a grant for a bot is `connectForBot`'s.
+  if (p.words?.kind === "bot" && action !== "grant") {
+    const resolved = await resolveAudienceWords(tx, p.asker, p.words, {
+      perms,
+      ...(p.picked ? { picked: p.picked } : {}),
+    });
+    if ("unknown" in resolved)
+      return {
+        step: {
+          kind: "refused",
+          code: "not_allowed",
+          sentence: connectText(p.language, "model_bot_not_found", { name: resolved.unknown.word }),
+          serverId: server.id,
+        },
+      };
+    if ("ambiguous" in resolved) {
+      const picks = resolved.ambiguous.candidates.slice(0, CONNECT_LIMITS.storedOptionsMax);
+      return {
+        card: {
+          widget: "choice",
+          station: CONNECT_STATION.rights,
+          server,
+          account: null,
+          change: choiceOf(
+            "which_bot",
+            {
+              action,
+              for: p.words,
+              ...(p.picked && Object.keys(p.picked).length > 0 ? { picked: p.picked } : {}),
+            },
+            picks.length,
+          ),
+          options: optionsFor(
+            picks.map((c: AudienceCandidate) => ({
+              label: c.name.slice(0, 120),
+              detail: c.detail ? c.detail.slice(0, 120) : null,
+              value: { kind: "bot", id: c.id } satisfies ConnectionsOptionValue,
+            })),
+          ),
+          audience: null,
+        },
+      };
+    }
+    const target = resolved.audience;
+    const held = visible.rows.find(
+      (r) => r.custody === "bot" && target.kind === "bot" && r.agentId === target.agentId,
+    );
+    if (!held) return nothing();
+    const plan = await planConnectionsChange(tx, perms, { asker: p.asker, row: held, action, target });
+    if (plan.kind === "nothing") return nothing(held.label);
+    if (plan.kind === "refused")
+      return {
+        step: {
+          kind: "refused",
+          code: "not_allowed",
+          sentence: connectText(p.language, plan.sentence, { label: held.label, service }),
+          serverId: server.id,
+        },
+      };
+    return {
+      card: {
+        widget: "confirm",
+        station: CONNECT_STATION.signIn,
+        server,
+        account: held,
+        change: plan.change,
+        options: [],
+        audience: plan.change.after,
+      },
+    };
+  }
+
   // The accounts this action may name: a grant or a revoke only a shared account (07.40: a personal account, the
   // organization's primary account and a bot's keep their audience); a disconnect also the organization's accounts and
   // the asker's own. A bot's fixed account follows D-30 on its own page.
@@ -650,6 +738,12 @@ export async function resumeConnectionsChoice(
     if ("accountId" in value) {
       if (question !== "which_account") return null;
       accountId = value.accountId;
+    } else if (value.kind === "bot") {
+      // 07.41-25: which bot's fixed account; the tapped id must still be one of the word's matches.
+      if (question !== "which_bot" || connections.for?.kind !== "bot") return null;
+      const open = await resolveAudienceWords(tx, ctx.userId, connections.for, { picked, perms });
+      if (!("ambiguous" in open) || !open.ambiguous.candidates.some((c) => c.id === value.id)) return null;
+      picked = { ...picked, [audienceKeyOf(open.ambiguous.word)]: value.id };
     } else {
       if (question !== "which_team" && question !== "which_people") return null;
       if (!request.accountId) return null;
@@ -875,6 +969,47 @@ export function registerConnectionsRoutes(scope: App, core: Core, deps: { perms:
 
       const started = Date.now();
       const step = await (async (): Promise<ConnectionsStep> => {
+        if (body.action === "grant" && body.for?.kind === "bot") {
+          // 07.41-25 (gap A): "give Atlas access to soporte@" connects the bot's fixed account: `ocw_connect`'s own path.
+          const connected = await connectForBot(core, deps.perms, {
+            organizationId: cell.organizationId,
+            turn,
+            tainted: claimed.tainted,
+            body: {
+              service: body.service,
+              ...(body.account ? { account: body.account } : {}),
+              ...(body.language ? { language: body.language } : {}),
+              for: body.for,
+            },
+          });
+          if ("refuse" in connected)
+            return {
+              kind: "refused",
+              code: connected.refuse,
+              ...(connected.unknownName
+                ? { sentence: connectText(language, "model_bot_not_found", { name: connected.unknownName }) }
+                : {}),
+              serverId: null,
+            };
+          const s = connected.step;
+          if (s.kind === "refused") return { kind: "refused", code: s.code, serverId: null };
+          if (s.kind === "outcome")
+            return {
+              kind: "outcome",
+              outcome: s.outcome,
+              serverId: s.serverId,
+              service: s.service,
+              label: s.label,
+            };
+          return {
+            kind: "card",
+            widget: s.widget,
+            requestId: s.requestId,
+            serverId: s.serverId,
+            service: s.service,
+            label: s.label,
+          };
+        }
         const decided = await core.db.withTenant(ctx, (tx) =>
           decide(tx, deps.perms, {
             asker: turn.userId,

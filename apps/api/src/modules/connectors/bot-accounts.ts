@@ -185,6 +185,24 @@ export async function botAccountServer(
   return locked;
 }
 
+/**
+ * 07.41-25 (gap A): `botAccountServer`'s rule as a value for the connect path (it never throws): the server, usable by
+ * the transaction's user, in a per-member mode (`mode` when given), or null.
+ */
+export async function botAccountServerOrNull(
+  tx: Tx,
+  serverId: string,
+  mode?: Extract<ConnectorAuthMode, "per_member_oauth" | "per_member_secret">,
+  lock = false,
+): Promise<ServerRow | null> {
+  try {
+    return await botAccountServer(tx, serverId, mode, lock);
+  } catch (err) {
+    if (err instanceof HttpError) return null;
+    throw err;
+  }
+}
+
 /** Whether the server's catalog is still empty (the first connection probes it). */
 async function hasNoTools(tx: Tx, serverId: string): Promise<boolean> {
   const [tool] = await tx
@@ -313,6 +331,24 @@ export async function startBotOAuth(
 export type BotSignInError = ConnectorErrorCode | "bot_account_not_allowed";
 
 /**
+ * 07.41-25 (gap A): the chat `connect` card a bot sign-in started from (`flow.connect`), answered as the flow's own user
+ * (the callback builds it through the chat bridge; this file never imports the card). Each answers the browser's next
+ * stop (the card's chat), or null when the card could not be answered (then the bot's page, as before).
+ */
+export interface BotSignInCard {
+  fail(code: BotSignInError): Promise<string | null>;
+  complete(accountId: string, providerLabel: string | null): Promise<string | null>;
+}
+
+/** How a bot sign-in's failure reads on its `connect` card (as `connectFailureOf`, plus D-30's refusal). */
+export function connectBotFailureOf(code: BotSignInError): "vendor_cancel" | "service_down" | "not_allowed" {
+  if (code === "access_denied") return "vendor_cancel";
+  if (code === "flow_expired" || code === "bot_account_not_allowed" || code === "session_mismatch")
+    return "not_allowed";
+  return "service_down";
+}
+
+/**
  * A bot sign-in that failed at the callback: logged and audited by ids and a closed code (`principal: "bot"`), then the
  * browser lands on the bot's page with the code. Never a token, a code or provider text.
  */
@@ -322,6 +358,7 @@ export async function botSignInFailed(
   reply: FastifyReply,
   flow: FlowRecord,
   code: BotSignInError,
+  card?: BotSignInCard,
 ) {
   const agentId = flow.agentId ?? "";
   req.log.info({ serverId: flow.serverId, agentId, code, principal: "bot" }, "connector callback refused");
@@ -335,7 +372,13 @@ export async function botSignInFailed(
       }),
     )
     .catch(() => {});
-  return reply.redirect(botLandingUrl(core, agentId, { connector: flow.serverId, error: code }), 302);
+  // 07.41-25: a sign-in started from a `connect` card fails its card too and lands in its chat; a session mismatch never
+  // touches the card (as a member's).
+  const location = card && code !== "session_mismatch" ? await card.fail(code) : null;
+  return reply.redirect(
+    location ?? botLandingUrl(core, agentId, { connector: flow.serverId, error: code }),
+    302,
+  );
 }
 
 /**
@@ -356,8 +399,9 @@ export async function completeBotSignIn(
   flow: FlowRecord,
   session: Pick<AuthContext, "sessionId" | "clientKind">,
   q: { code?: string | undefined; error?: string | undefined },
+  card?: BotSignInCard,
 ) {
-  const failed = (code: BotSignInError) => botSignInFailed(core, req, reply, flow, code);
+  const failed = (code: BotSignInError) => botSignInFailed(core, req, reply, flow, code, card);
   const agentId = flow.agentId;
   if (!agentId) return failed("flow_expired");
   const ctx = {
@@ -401,7 +445,7 @@ export async function completeBotSignIn(
     return failed(err instanceof ConnectorOAuthError ? err.code : "token_exchange_failed");
   }
 
-  let stored: "forbidden" | "gone" | "failed" | { needsProbe: boolean };
+  let stored: "forbidden" | "gone" | "failed" | { needsProbe: boolean; accountId: string };
   try {
     stored = await core.db.withTenant(ctx, async (tx) => {
       if ((await mayNow(tx)) !== "allowed") return "forbidden" as const;
@@ -425,7 +469,7 @@ export async function completeBotSignIn(
         await setOAuthStatus(tx, server.id, null);
       }
       await auditBotAccountConnected(core, tx, row);
-      return { needsProbe: await hasNoTools(tx, flow.serverId) };
+      return { needsProbe: await hasNoTools(tx, flow.serverId), accountId: row.id };
     });
   } catch {
     stored = "failed";
@@ -448,7 +492,9 @@ export async function completeBotSignIn(
       url: flow.discovered.serverUrl,
     });
   }
-  return reply.redirect(botLandingUrl(core, agentId, { connector: flow.serverId }), 302);
+  // 07.41-25: saved and probed, so a `connect` card becomes the receipt and the bot continues, in the chat.
+  const location = card ? await card.complete(stored.accountId, bundle.accountLabel ?? null) : null;
+  return reply.redirect(location ?? botLandingUrl(core, agentId, { connector: flow.serverId }), 302);
 }
 
 // ---------------------------------------------------------------- the guided sheet (07.26-30: D-30, D-32, D-45)

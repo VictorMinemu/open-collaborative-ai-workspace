@@ -29,7 +29,7 @@ import { getMcpServer, mcpReadOptions, mcpServerUsable, setOAuthStatus, usableMc
 import type { PermissionService } from "../organization";
 import { orgResource } from "../organization";
 import { registerAccountRoutes } from "./accounts";
-import { botSignInFailed, completeBotSignIn } from "./bot-accounts";
+import { type BotSignInCard, botSignInFailed, completeBotSignIn, connectBotFailureOf } from "./bot-accounts";
 import { clientMetadataDocument } from "./client-metadata";
 import { answerConnectCard as answerCard, connectFailureOf } from "./connect-api";
 import {
@@ -257,7 +257,7 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
         f.principal === "organization"
           ? orgSignInFailed(core, req, reply, f, code)
           : f.principal === "bot"
-            ? botSignInFailed(core, req, reply, f, code)
+            ? botSignInFailed(core, req, reply, f, code, botCard())
             : f.connect && code === "issuer_mismatch"
               ? connectFailed(code)
               : failed(code);
@@ -270,6 +270,36 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
        */
       const answerConnectCard = (act: (cards: ConnectCards, tx: Tx) => Promise<{ route: string | null }>) =>
         answerCard(core, req, f, act);
+      /**
+       * 07.41-25 (gap A): a bot's fixed account sign-in started from a `connect` card answers that card the same way (the
+       * one `answerConnectCard`), as the flow's own user; undefined for every other bot sign-in (the bot's page).
+       */
+      const botCard = (): BotSignInCard | undefined => {
+        const connect = f.connect;
+        if (!connect) return undefined;
+        return {
+          fail: (code) =>
+            answerConnectCard((cards, tx) =>
+              cards.fail(tx, {
+                requestId: connect.requestId,
+                actionHash: connect.actionHash,
+                userId: f.userId,
+                code: connectBotFailureOf(code),
+              }),
+            ),
+          complete: (accountId, providerLabel) =>
+            answerConnectCard((cards, tx) =>
+              cards.complete(tx, {
+                requestId: connect.requestId,
+                actionHash: connect.actionHash,
+                userId: f.userId,
+                serverId: f.serverId,
+                accountId,
+                providerLabel,
+              }),
+            ),
+        };
+      };
       /** `failed`, then the card fails too (vendor cancel, service down, or no longer allowed) and the chat opens. */
       const connectFailed = async (code: ConnectorErrorCode) => {
         const connect = f.connect;
@@ -309,7 +339,7 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
         return sharedFailed("issuer_mismatch");
       }
       if (f.principal === "organization") return completeOrgSignIn(core, perms, req, reply, f, session, q);
-      if (f.principal === "bot") return completeBotSignIn(core, perms, req, reply, f, session, q);
+      if (f.principal === "bot") return completeBotSignIn(core, perms, req, reply, f, session, q, botCard());
       // 07.41-05: a sign-in started from a `connect` card fails its card too (`connectFailed` = `failed` without it).
       const memberFailed = f.connect ? connectFailed : failed;
       if (q.error)

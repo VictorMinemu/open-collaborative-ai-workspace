@@ -263,6 +263,22 @@ async function catalogStation(
     // A server the organization's own headers or an inventory adapter answer: nobody signs in, it is usable already.
     return { step: outcome(found, "already_connected", CONNECT_STATION.find) };
   }
+  if (draft.audience.kind === "bot") {
+    // 07.41-25 (gap A): one fixed account per bot and server (07.26 D-29); a connected one is already there.
+    const [held] = await tx
+      .select({ id: connectorAccounts.id })
+      .from(connectorAccounts)
+      .where(
+        and(
+          eq(connectorAccounts.serverId, server.id),
+          eq(connectorAccounts.custody, "bot"),
+          eq(connectorAccounts.agentId, draft.audience.agentId),
+          eq(connectorAccounts.status, "connected"),
+        ),
+      )
+      .limit(1);
+    return held ? { step: outcome(found, "already_connected", CONNECT_STATION.find) } : { server };
+  }
   if (draft.audience.kind !== "owner") {
     // 07.41-18: a shared account by that name exists already on this server (names are unique among shared accounts);
     // without a name, a new shared account gets the first free one.
@@ -893,6 +909,9 @@ async function runStations(
     if ("choice" in found) return choiceStep(core, d, found.choice);
     if ("rebind" in found) return rebindStep(core, d, found.rebind);
     if ("install" in found) {
+      // 07.41-25 (gap A): a bot's fixed account is set only on a server the company already has (07.26 D-29); nothing
+      // is installed for it by chat.
+      if (d.audience.kind === "bot") return outcome(d, "not_available_here", CONNECT_STATION.find);
       const done = await installStations(core, perms, d, found.install);
       if ("step" in done) return done.step;
       if ("choice" in done) return choiceStep(core, d, done.choice);
@@ -934,7 +953,8 @@ async function runStations(
   // (`ConnectServerWidening`), stated on the card when it opens the service to the whole company, bound into the
   // action hash, and written only where the shared account is sealed (security review).
   let widening: { serverAudience: McpServerAudience | null } | undefined;
-  if (d.audience.kind !== "owner") {
+  // 07.41-25: a bot's fixed account never widens the server (the bot's callers are decided per call, as today).
+  if (d.audience.kind !== "owner" && d.audience.kind !== "bot") {
     const audience = d.audience;
     const fit = await core.db.withTenant(ctx, (tx) =>
       serverAudienceFit(tx, perms, { serverId: server.id, askerId: d.turn.userId, audience }),
@@ -1162,7 +1182,12 @@ async function resumedOf(
         return null;
       return { audience: value.audience };
     case "name": {
-      if (choice.multi || (choice.question !== "which_team" && choice.question !== "which_people"))
+      if (
+        choice.multi ||
+        (choice.question !== "which_team" &&
+          choice.question !== "which_people" &&
+          choice.question !== "which_bot")
+      )
         return null;
       const kept = NameCandidate.safeParse(request.candidate);
       if (!kept.success) return null;
@@ -1173,7 +1198,7 @@ async function resumedOf(
       const { ambiguous } = resolved;
       return {
         again: {
-          question: ambiguous.kind === "teams" ? "which_team" : "which_people",
+          question: questionOfNames(ambiguous.kind),
           station: CONNECT_STATION.rights,
           options: ambiguous.candidates.slice(0, CONNECT_LIMITS.storedOptionsMax).map((c) => ({
             label: c.name.slice(0, 120),
@@ -1303,7 +1328,14 @@ function wordsOf(draft: ConnectAudienceDraft): Record<string, unknown> {
     case "teams":
     case "people":
       return { kind: draft.kind, names: [...draft.names] };
+    case "bot":
+      return { kind: "bot", name: draft.name };
   }
+}
+
+/** The choice question that asks which of several names was meant. */
+function questionOfNames(kind: "teams" | "people" | "bots"): "which_team" | "which_people" | "which_bot" {
+  return kind === "teams" ? "which_team" : kind === "people" ? "which_people" : "which_bot";
 }
 
 /** True when the asker leads at least one unit of their organization (a lead may connect for the units they lead). */
@@ -1339,6 +1371,29 @@ async function audienceFactsOf(
 ): Promise<AudienceFacts> {
   const user = { kind: "user" as const, userId: p.asker };
   const owner = await decideAccountAudience(tx, perms, user, { kind: "owner" });
+  if (p.said?.kind === "bot") {
+    // 07.41-25 (gap A): who may set a bot's fixed account is D-30's (`decideAccountAudience`'s bot branch); connecting by
+    // chat at all stays the asker's own right, as every connect card's tap checks it. Nothing is resolved after outside
+    // content.
+    const facts: AudienceFacts = {
+      said: p.said,
+      tainted: p.tainted,
+      mayConnect: owner.allowed,
+      admin: false,
+      lead: false,
+      resolution: null,
+      decision: null,
+    };
+    if (p.tainted || !owner.allowed) return facts;
+    const resolution = await resolveAudienceWords(tx, p.asker, p.words, { perms });
+    facts.resolution = resolution;
+    if (!("audience" in resolution)) return facts;
+    const decided = await decideAccountAudience(tx, perms, user, resolution.audience);
+    facts.decision = decided.allowed
+      ? { allowed: true, audience: decided.audience }
+      : { allowed: false, code: decided.refusal.code };
+    return facts;
+  }
   const facts: AudienceFacts = {
     said: p.said,
     tainted: p.tainted,
@@ -1422,6 +1477,7 @@ function audienceChoice(
     }
     case "which_team":
     case "which_people":
+    case "which_bot":
       return {
         question: step.choose,
         station: CONNECT_STATION.rights,
@@ -1434,6 +1490,63 @@ function audienceChoice(
         audience: null,
       };
   }
+}
+
+/**
+ * 07.41-25 (gap A): `ocw_connections`' "give <bot> access to <account>" is the bot's fixed account connected by chat, so
+ * it runs exactly `ocw_connect`'s station 2 and stations 3–6 for the bot (this file's one path), on a turn the
+ * connections route already claimed: D-30 decides, an unseen bot reads as not found, several ask which, and the card is
+ * the same sign-in or key card. Never applies anything.
+ */
+export async function connectForBot(
+  core: Core,
+  perms: PermissionService,
+  p: {
+    organizationId: string;
+    turn: AgentTurnRow;
+    tainted: boolean;
+    body: Pick<AgentChannelConnect, "service" | "account" | "language" | "for">;
+  },
+): Promise<{ step: ConnectStep } | { refuse: ConnectRefusal; unknownName?: string }> {
+  const understood = understand(p.body);
+  if (understood.audience.kind !== "bot") return { refuse: "not_allowed" };
+  // R-05: a bot audience widens access; the caller refuses it after outside content first, and so does station 2.
+  const ctx = { organizationId: p.organizationId, userId: p.turn.userId };
+  const station2 = await core.db.withTenant(ctx, async (tx) =>
+    audienceStation(
+      await audienceFactsOf(tx, perms, {
+        asker: p.turn.userId,
+        words: p.body.for,
+        said: understood.audience,
+        tainted: p.tainted,
+      }),
+    ),
+  );
+  if ("refuse" in station2)
+    return station2.unknownName
+      ? { refuse: station2.refuse, unknownName: station2.unknownName }
+      : { refuse: station2.refuse };
+  const draft: ConnectDraft = {
+    organizationId: p.organizationId,
+    turn: p.turn,
+    understood,
+    tainted: p.tainted,
+    audience: "audience" in station2 ? station2.audience : { kind: "owner" },
+    request: null,
+    server: null,
+    wayIn: null,
+  };
+  if ("choose" in station2) {
+    if (station2.choose !== "which_bot") return { refuse: "not_allowed" };
+    return {
+      step: await choiceStep(
+        core,
+        draft,
+        audienceChoice(understood.language, station2, wordsOf(understood.audience), null),
+      ),
+    };
+  }
+  return { step: await runStations(core, perms, draft, CONNECT_STATION.find) };
 }
 
 /** A claim refusal's reason as the model's closed code. */
@@ -1597,9 +1710,12 @@ export function registerConnectRoutes(scope: App, core: Core, deps: { perms: Per
               code: station2.refuse,
               ...(station2.unknownName
                 ? {
-                    sentence: connectText(understood.language, "model_name_not_found", {
-                      name: station2.unknownName,
-                    }),
+                    // 07.41-25: an unseen, another organization's or an unknown bot reads the same (LO-07).
+                    sentence: connectText(
+                      understood.language,
+                      understood.audience.kind === "bot" ? "model_bot_not_found" : "model_name_not_found",
+                      { name: station2.unknownName },
+                    ),
                   }
                 : {}),
             });

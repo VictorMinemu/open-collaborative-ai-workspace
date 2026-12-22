@@ -48,7 +48,9 @@ export type ConnectAudienceDraft =
   | { kind: "owner" }
   | { kind: "company" }
   | { kind: "teams"; names: string[] }
-  | { kind: "people"; names: string[] };
+  | { kind: "people"; names: string[] }
+  /** 07.41-25 (gap A): one bot's fixed account (ADR-0062's stated exception), by the bot's name. */
+  | { kind: "bot"; name: string };
 
 /** Station 1's result: the call's words, normalised. */
 export interface ConnectUnderstood {
@@ -79,6 +81,8 @@ function audienceOf(words: ConnectAudienceWords | undefined): ConnectAudienceDra
       return { kind: "teams", names: [...words.names] };
     case "people":
       return { kind: "people", names: [...words.names] };
+    case "bot":
+      return { kind: "bot", name: words.name };
   }
 }
 
@@ -114,8 +118,8 @@ export interface AudienceNameCandidate {
 /** What the person's words resolved to, by stable ids (`resolveAudienceWords`). */
 export type AudienceResolution =
   | { audience: ConnectorAccountAudience }
-  | { ambiguous: { kind: "teams" | "people"; word: string; candidates: AudienceNameCandidate[] } }
-  | { unknown: { kind: "teams" | "people"; word: string } };
+  | { ambiguous: { kind: "teams" | "people" | "bots"; word: string; candidates: AudienceNameCandidate[] } }
+  | { unknown: { kind: "teams" | "people" | "bots"; word: string } };
 
 /**
  * What station 2 reads, in the asker's tenant transaction, before it decides: the words (null = the person did not say
@@ -143,7 +147,7 @@ export type AudienceStep =
   | { audience: ConnectorAccountAudience }
   | { choose: "who_for"; options: WhoForOption[] }
   | { choose: "over_reach" }
-  | { choose: "which_team" | "which_people"; word: string; candidates: AudienceNameCandidate[] }
+  | { choose: "which_team" | "which_people" | "which_bot"; word: string; candidates: AudienceNameCandidate[] }
   | { refuse: "not_allowed" | "outside_content"; unknownName?: string };
 
 /**
@@ -194,6 +198,7 @@ export type ConnectChoiceKind =
  *   except a target it cannot find, which is a name not found.
  */
 export function audienceStation(f: AudienceFacts): AudienceStep {
+  if (f.said?.kind === "bot") return botAudienceStation(f);
   if (!f.mayConnect) return { refuse: "not_allowed" };
   if (f.said === null) {
     if (!f.tainted && f.admin) return { choose: "who_for", options: ["me", "company", "team", "people"] };
@@ -217,6 +222,27 @@ export function audienceStation(f: AudienceFacts): AudienceStep {
   if (d === null) return { refuse: "not_allowed" };
   if (d.allowed) return { audience: d.audience };
   return d.code === "target_not_found" ? { refuse: "not_allowed" } : { choose: "over_reach" };
+}
+
+/**
+ * 07.41-25 (gap A; ADR-0115 §1 "one bot", ADR-0062's stated exception): station 2 for a bot's fixed account. Who may
+ * set it is D-30 (the `bot` branch of 07.40's decision, `mayConfigureBotAccount`); connecting by chat at all is the
+ * asker's own right, as for every audience. After outside content it is a widening (`outside_content`). A bot the asker may not read, of
+ * another organization or that does not exist answers `not_allowed` with its name (LO-07: one "not found" sentence);
+ * several readable bots by that name ask which; a bot D-30 refuses is `not_allowed`, no card (no over-reach: an admin
+ * does not take a bot's account over by proposal).
+ */
+function botAudienceStation(f: AudienceFacts): AudienceStep {
+  if (!f.mayConnect) return { refuse: "not_allowed" };
+  if (f.tainted) return { refuse: "outside_content" };
+  const r = f.resolution;
+  if (r === null) return { refuse: "not_allowed" };
+  if ("unknown" in r) return { refuse: "not_allowed", unknownName: r.unknown.word };
+  if ("ambiguous" in r)
+    return { choose: "which_bot", word: r.ambiguous.word, candidates: r.ambiguous.candidates };
+  const d = f.decision;
+  if (d?.allowed && d.audience.kind === "bot") return { audience: d.audience };
+  return { refuse: "not_allowed" };
 }
 
 /**

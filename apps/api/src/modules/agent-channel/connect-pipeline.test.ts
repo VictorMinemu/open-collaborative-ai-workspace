@@ -21,7 +21,9 @@ import {
   serverSourceOf,
   signinKindOf,
   templateStation,
+  understand,
   wayInStation,
+  widensAccess,
 } from "./connect-pipeline";
 
 /**
@@ -927,6 +929,79 @@ describe("audienceStation", () => {
         }),
       ),
     ).toEqual({ refuse: "not_allowed" });
+  });
+});
+
+/**
+ * 07.41-25 (gap A): station 2 for one bot's fixed account. D-30 decides (the resolver's bot branch); an unseen or unknown
+ * bot reads as a name not found; several ask which; a refusal is never the over-reach card; outside content refuses.
+ */
+describe("audienceStation for a bot", () => {
+  const bot: ConnectorAccountAudience = { kind: "bot", agentId: "agent-soporte" };
+  const said: ConnectAudienceDraft = { kind: "bot", name: "Soporte" };
+  const facts = (over: Partial<AudienceFacts> = {}): AudienceFacts => ({
+    said,
+    tainted: false,
+    mayConnect: true,
+    admin: false,
+    lead: false,
+    resolution: null,
+    decision: null,
+    ...over,
+  });
+
+  it("an allowed bot is the decided audience, for a member who owns it as for an admin", () => {
+    expect(
+      audienceStation(facts({ resolution: { audience: bot }, decision: { allowed: true, audience: bot } })),
+    ).toEqual({ audience: bot });
+    expect(
+      audienceStation(
+        facts({ admin: true, resolution: { audience: bot }, decision: { allowed: true, audience: bot } }),
+      ),
+    ).toEqual({ audience: bot });
+  });
+
+  it("D-30's refusal is not_allowed with no card (never the over-reach choice), and so is no right to connect", () => {
+    expect(
+      audienceStation(
+        facts({
+          admin: true,
+          resolution: { audience: bot },
+          decision: { allowed: false, code: "audience_not_allowed" },
+        }),
+      ),
+    ).toEqual({ refuse: "not_allowed" });
+    expect(
+      audienceStation(
+        facts({ resolution: { audience: bot }, decision: { allowed: false, code: "target_not_found" } }),
+      ),
+    ).toEqual({ refuse: "not_allowed" });
+    expect(audienceStation(facts({ mayConnect: false }))).toEqual({ refuse: "not_allowed" });
+    expect(audienceStation(facts({ resolution: null }))).toEqual({ refuse: "not_allowed" });
+  });
+
+  it("an unseen or unknown bot answers its name not found; several by that name ask which", () => {
+    expect(audienceStation(facts({ resolution: { unknown: { kind: "bots", word: "Atlas" } } }))).toEqual({
+      refuse: "not_allowed",
+      unknownName: "Atlas",
+    });
+    const candidates = [
+      { id: "a1", name: "Soporte", detail: "@soporte" },
+      { id: "a2", name: "Soporte", detail: "@soporte-2" },
+    ];
+    expect(
+      audienceStation(facts({ resolution: { ambiguous: { kind: "bots", word: "Soporte", candidates } } })),
+    ).toEqual({ choose: "which_bot", word: "Soporte", candidates });
+  });
+
+  it("after outside content a bot audience is a widening: outside_content (R-05)", () => {
+    expect(
+      audienceStation(
+        facts({ tainted: true, resolution: { audience: bot }, decision: { allowed: true, audience: bot } }),
+      ),
+    ).toEqual({ refuse: "outside_content" });
+    expect(widensAccess(said)).toBe(true);
+    expect(understand({ service: "Gmail", for: { kind: "bot", name: "Soporte" } }).audience).toEqual(said);
   });
 });
 

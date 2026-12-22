@@ -54,6 +54,7 @@ const QUESTION: Record<ConnectChoiceQuestion, ConnectCopyKey> = {
   nothing_selectable: "nothing_selectable",
   registry_off_ask_admin: "registry_off_ask_admin",
   keeps_own_use: "keeps_own_use",
+  which_bot: "which_bot",
 };
 
 /** The question; "Which Soporte?" when every option of a single team choice shares one name (the server's `named`). */

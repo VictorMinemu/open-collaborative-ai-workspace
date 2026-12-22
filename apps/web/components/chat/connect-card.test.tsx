@@ -402,6 +402,37 @@ describe("connect card: state lines and receipts", () => {
   });
 });
 
+/**
+ * 07.41-25 (gap A): a card that sets one bot's fixed account states ADR-0062's exception on the sign-in line, tied to
+ * the button, and again on the receipt; both languages.
+ */
+describe("connect card: one bot's account (07.41-25)", () => {
+  const BOT_LINE: ConnectAudienceLine = { kind: "bot", names: ["Soporte"], more: 0, people: null };
+
+  it("the sign-in card says only that bot will use the account, whoever asks it, tied to the button", () => {
+    const out = render(signIn({ label: "info@", labelKind: "mailbox", audience: BOT_LINE }));
+    const described = String(control("connect-sign-in")["aria-describedby"]).split(" ");
+    expect(described.map((id) => textById(out, id))).toContain(
+      "Only the Soporte bot will use this account, whoever asks it.",
+    );
+    h.controls.clear();
+    expect(text(render(signIn({ audience: BOT_LINE }, "es")))).toContain(
+      "Solo el bot Soporte usará esta cuenta, la pida quien la pida.",
+    );
+  });
+
+  it("the receipt names the bot and says it again; no people count", () => {
+    const out = text(render(receipt({ label: "info@", audience: BOT_LINE })));
+    expect(out).toContain("info@ is connected for Soporte");
+    expect(out).toContain("Only the Soporte bot will use this account, whoever asks it.");
+    expect(out).not.toContain("people can use it now");
+    h.controls.clear();
+    expect(text(render(receipt({ label: "info@", audience: BOT_LINE }, "es")))).toContain(
+      "Solo el bot Soporte usará esta cuenta, la pida quien la pida.",
+    );
+  });
+});
+
 describe("connect card: other readers", () => {
   it("a reader sees who is connecting what in a muted line: no button, no audience, no hash", () => {
     const out = render(reader());

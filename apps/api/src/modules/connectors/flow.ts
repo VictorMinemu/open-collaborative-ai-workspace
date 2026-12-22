@@ -88,7 +88,9 @@ export const HEADER_VALUE_RE = /^[\t\x20-\x7e\x80-\xff]+$/u;
  * written before it completes as before, and a record carrying it for another principal or another user does not parse.
  * `connect` (07.41-05) is the connect request a member sign-in completes; optional likewise. 07.41-18: a shared
  * account's `organization` sign-in (with `shared`) completes one too (an admin or a lead connecting for a team or the
- * company, the audience decided again at the callback); any other principal with it does not parse.
+ * company, the audience decided again at the callback); 07.41-25: and a bot's fixed account sign-in (a person D-30
+ * allows connecting an account for a bot by talking, decided again at the callback); any other principal with it does
+ * not parse.
  */
 export const FlowRecord = z
   .object({
@@ -132,8 +134,12 @@ export const FlowRecord = z
     (r) =>
       r.connect === undefined ||
       r.principal === "member" ||
+      r.principal === "bot" ||
       (r.principal === "organization" && r.shared !== undefined),
-    { message: "a connect request is completed only by a member sign-in or a shared account's sign-in" },
+    {
+      message:
+        "a connect request is completed only by a member, a shared account's or a bot account's sign-in",
+    },
   );
 export type FlowRecord = z.infer<typeof FlowRecord>;
 
@@ -274,7 +280,13 @@ export async function startOAuthFlow(
          */
         connect?: FlowConnect;
       }
-    | { server: ServerRow; principal: "bot"; agentId: string },
+    | {
+        server: ServerRow;
+        principal: "bot";
+        agentId: string;
+        /** 07.41-25: the connect request a bot's fixed account sign-in completes (a `connect` card for a bot). */
+        connect?: FlowConnect;
+      },
 ): Promise<{ authorizeUrl: string }> {
   const { server, principal } = p;
   const auth = authOf(req);
@@ -399,7 +411,8 @@ export async function startOAuthFlow(
     ...(p.principal === "bot" ? { agentId: p.agentId } : {}),
     ...(p.principal === "member" && p.account ? { account: p.account } : {}),
     ...(p.principal === "organization" && p.shared ? { shared: FlowShared.parse(p.shared) } : {}),
-    ...((p.principal === "member" || (p.principal === "organization" && p.shared)) && p.connect
+    ...((p.principal === "member" || p.principal === "bot" || (p.principal === "organization" && p.shared)) &&
+    p.connect
       ? { connect: FlowConnect.parse(p.connect) }
       : {}),
     verifier: started.codeVerifier,

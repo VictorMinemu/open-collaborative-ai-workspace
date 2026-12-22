@@ -106,7 +106,8 @@ async function requestOf(
 
 /**
  * 07.41 review HI-02: whether the Undo route can remove the account a connect just saved (read as the asker): their own
- * personal account, or a shared one (07.40's shared disconnect, decided again at the tap). Anything else gets no Undo.
+ * personal account, or a shared one (07.40's shared disconnect, decided again at the tap). 07.41-25: or a bot's fixed
+ * account (the bot's Disconnect, D-30 decided again at the tap). Anything else gets no Undo.
  */
 async function undoable(tx: Tx, accountId: string, userId: string): Promise<boolean> {
   const [account] = await tx
@@ -119,7 +120,11 @@ async function undoable(tx: Tx, accountId: string, userId: string): Promise<bool
     .where(eq(connectorAccounts.id, accountId))
     .limit(1);
   if (!account) return false;
-  return (account.custody === "member" && account.ownerUserId === userId) || isSharedAccount(account);
+  return (
+    (account.custody === "member" && account.ownerUserId === userId) ||
+    account.custody === "bot" ||
+    isSharedAccount(account)
+  );
 }
 
 /** See the file's comment: the receipt, then the bot's card action. */

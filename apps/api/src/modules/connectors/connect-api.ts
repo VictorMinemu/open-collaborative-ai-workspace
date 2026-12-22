@@ -48,6 +48,7 @@ import {
 import { orgResource, type PermissionService } from "../organization";
 import { decideAccountAudience } from "./account-rights";
 import { createSharedAccount } from "./account-store";
+import { auditBotAccountConnected, botAccountServerOrNull, mayConfigureBotAccount } from "./bot-accounts";
 import {
   addressFor,
   catalogUsable,
@@ -56,7 +57,7 @@ import {
   nameRestricted,
   ruleRowsOf,
 } from "./catalog-rules";
-import { perMemberServer, storeConnection } from "./credentials";
+import { perMemberServer, storeBotConnection, storeConnection } from "./credentials";
 import {
   connectFlowKey,
   type FlowConnect,
@@ -216,6 +217,26 @@ export async function startConnectSignIn(
 ): Promise<ConnectSignInStart> {
   const userId = req.auth?.userId ?? "";
   const audience = p.audience ?? { kind: "owner" as const };
+  if (audience.kind === "bot") {
+    // 07.41-25 (gap A): a bot's fixed account, as its Settings sheet starts it (`startBotOAuth`): D-30 decided again now
+    // and a per-member OAuth server the asker may use, then the bot's sign-in carrying the connect request.
+    const perms = p.perms;
+    if (!perms) return { kind: "unavailable" };
+    const server = await core.db.withTenant(tenant(req), async (tx) => {
+      if ((await mayConfigureBotAccount(tx, perms, { userId, agentId: audience.agentId })) !== "allowed")
+        return null;
+      const row = await botAccountServerOrNull(tx, p.serverId, "per_member_oauth");
+      return row?.orgEnabled ? row : null;
+    });
+    if (!server) return { kind: "unavailable" };
+    const started = await startOAuthFlow(core, req, {
+      server,
+      principal: "bot",
+      agentId: audience.agentId,
+      connect: p.connect,
+    });
+    return { kind: "started", authorizeUrl: started.authorizeUrl };
+  }
   if (audience.kind !== "owner") {
     const perms = p.perms;
     if (!perms) return { kind: "unavailable" };
@@ -848,9 +869,16 @@ export async function saveConnectSecret(
 ): Promise<ConnectSecretResult> {
   const askerId = p.ctx.userId;
   if (!askerId) return { kind: "unavailable" };
-  const shared = p.audience.kind !== "owner";
-  const server = await core.db.withTenant(p.ctx, (tx) =>
-    keyServerFor(tx, perms, p.serverId, askerId, shared),
+  // 07.41-25 (gap A): a bot's fixed account takes the member key path's server rule (per-member key, usable by the
+  // asker), D-30 decided before and again at the seal, and is sealed for the bot (`storeBotConnection`).
+  const botId = p.audience.kind === "bot" ? p.audience.agentId : null;
+  const shared = p.audience.kind !== "owner" && botId === null;
+  const forBot = async (tx: Tx): Promise<boolean> =>
+    botId === null ||
+    ((await mayConfigureBotAccount(tx, perms, { userId: askerId, agentId: botId })) === "allowed" &&
+      (await botAccountServerOrNull(tx, p.serverId, "per_member_secret")) !== null);
+  const server = await core.db.withTenant(p.ctx, async (tx) =>
+    (await forBot(tx)) ? keyServerFor(tx, perms, p.serverId, askerId, shared) : null,
   );
   if (!server?.url) return { kind: "unavailable" };
   const url = server.url;
@@ -886,7 +914,18 @@ export async function saveConnectSecret(
         throw new SealAbort("unavailable");
       const bundle = { kind: "secret" as const, value: p.value, serverUrl: url };
       let id: string;
-      if (!shared) {
+      if (botId !== null) {
+        if (!(await forBot(tx))) throw new SealAbort("unavailable");
+        const row = await storeBotConnection(tx, core, {
+          agentId: botId,
+          serverId: now.id,
+          bundle,
+          connectedBy: askerId,
+          connectedAs: null,
+        });
+        await auditBotAccountConnected(core, tx, row);
+        id = row.id;
+      } else if (!shared) {
         const row = await storeConnection(tx, core, {
           userId: askerId,
           serverId: now.id,

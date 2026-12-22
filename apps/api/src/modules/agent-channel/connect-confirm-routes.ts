@@ -19,7 +19,7 @@ import { type App, authOf, type Core, tenant } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
 import { randomToken } from "../../lib/crypto";
 import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
-import { decideAccountAudience } from "../connectors";
+import { decideAccountAudience, disconnectBotAccount, mayConfigureBotAccount } from "../connectors";
 // 07.40's manage decisions and writers are not on the connectors module's public index (plan 13's note): they are the
 // very functions its manage routes (`account-routes.ts`) call, imported from their own files.
 import {
@@ -247,7 +247,9 @@ type ConfirmPlan =
   | { kind: "revoke"; account: AccountRow; removed: { kind: "units" | "people"; ids: string[] } }
   | { kind: "disconnect_shared"; account: AccountRow }
   | { kind: "disconnect_member"; account: AccountRow }
-  | { kind: "disconnect_org"; account: AccountRow };
+  | { kind: "disconnect_org"; account: AccountRow }
+  /** 07.41-25 (gap A): a bot's fixed account, removed through the bot's own Disconnect (D-30 decided again inside). */
+  | { kind: "disconnect_bot"; account: AccountRow; agentId: string };
 
 const refusedBy = (decision: AccountAudienceDecision): ConfirmPlan | null =>
   decision.allowed ? null : { kind: "refused", error: refusalError(decision.refusal) };
@@ -268,6 +270,16 @@ async function decideConfirm(
     if (account.ownerUserId !== principal.userId)
       return { kind: "refused", error: forbidden(NOT_ALLOWED, "audience_not_allowed") };
     return { kind: "disconnect_member", account };
+  }
+  if (change.kind === "disconnect" && account.custody === "bot") {
+    // 07.41-25 (gap A): still the bot's account the card named, and D-30 still allows the asker (never a second rule).
+    const agentId = account.agentId;
+    if (!agentId || change.before.kind !== "bot" || change.before.agentId !== agentId)
+      return { kind: "refused", error: changedSince() };
+    const may = await mayConfigureBotAccount(tx, perms, { userId: principal.userId, agentId });
+    if (may === "not_found") return { kind: "refused", error: changedSince() };
+    if (may !== "allowed") return { kind: "refused", error: forbidden(NOT_ALLOWED, "audience_not_allowed") };
+    return { kind: "disconnect_bot", account, agentId };
   }
   if (account.custody !== "org") return { kind: "refused", error: conflict(NOT_ALLOWED, "audience_fixed") };
   const current = await accountAudienceOf(tx, account);
@@ -494,7 +506,11 @@ export function registerConnectConfirmRoutes(
           await failPending(tx, core, pending, "not_allowed", plan.error.code);
           return { kind: "error" as const, error: plan.error };
         }
-        if (plan.kind === "disconnect_member" || plan.kind === "disconnect_org") {
+        if (
+          plan.kind === "disconnect_member" ||
+          plan.kind === "disconnect_org" ||
+          plan.kind === "disconnect_bot"
+        ) {
           // 07.40's member removal and organization disconnect run their own transactions: the card shows the
           // change under way, and the receipt follows once they have answered.
           await updateConnectCard(tx, core, pending);
@@ -550,25 +566,37 @@ export function registerConnectConfirmRoutes(
         return { ok: true };
       }
 
-      // A personal account or the organization's primary account: 07.40's own disconnects, then the receipt.
+      // A personal account, the organization's primary account or (07.41-25) a bot's fixed account: their own
+      // disconnects, then the receipt.
       const { plan, pending, change } = decided;
       let removed = false;
       let failure: ConnectErrorCode | null = null;
       try {
         const result =
-          plan.kind === "disconnect_member"
-            ? await disconnect(core, {
+          plan.kind === "disconnect_bot"
+            ? await disconnectBotAccount(core, perms, {
                 organizationId,
                 userId,
+                agentId: plan.agentId,
                 serverId: plan.account.serverId,
-                connectionId: plan.account.id,
+              }).catch((err: unknown) => {
+                // 404: the account or the bot is gone; 403: D-30 no longer allows the asker. Nothing was removed.
+                if (err instanceof HttpError) return null;
+                throw err;
               })
-            : await disconnectOrg(core, {
-                organizationId,
-                serverId: plan.account.serverId,
-                actingUserId: userId,
-                accountId: plan.account.id,
-              });
+            : plan.kind === "disconnect_member"
+              ? await disconnect(core, {
+                  organizationId,
+                  userId,
+                  serverId: plan.account.serverId,
+                  connectionId: plan.account.id,
+                })
+              : await disconnectOrg(core, {
+                  organizationId,
+                  serverId: plan.account.serverId,
+                  actingUserId: userId,
+                  accountId: plan.account.id,
+                });
         removed = result !== null;
         if (!removed) failure = "not_allowed";
       } catch {
@@ -704,6 +732,31 @@ export function registerConnectConfirmRoutes(
             await auditDecision(tx, core, undone, "receipt", "undone");
             return { kind: "done" as const, grant, serverId: account.serverId };
           }
+          // 07.41-25 (gap A): Undo of a bot's fixed account this card connected removes it through the bot's own
+          // Disconnect (`disconnectBotAccount`: D-30 decided again as the tapper, then its own transactions), only while
+          // it is still the bot's account the card connected (else `changed_since`).
+          if (account?.custody === "bot") {
+            const connectedFor = oldAudienceOf(row);
+            if (connectedFor?.kind !== "bot" || connectedFor.agentId !== account.agentId) {
+              await dropUndo(tx, core, row);
+              return { kind: "error" as const, error: changedSince() };
+            }
+            const pending = await transition(
+              tx,
+              row,
+              { widget: "receipt", state: "pending" },
+              { undoHash: null },
+            );
+            if (!pending) throw notDecidable();
+            await updateConnectCard(tx, core, pending);
+            return {
+              kind: "later" as const,
+              pending,
+              account,
+              bot: connectedFor.agentId,
+              undoHash: row.undoHash,
+            };
+          }
           // Undo of a personal connect removes that account, the asker's own, through 07.40's member removal (its
           // own transactions): the hash is spent now, so a second tap finds nothing to undo.
           if (account?.custody !== "member" || account.ownerUserId !== userId) {
@@ -718,7 +771,7 @@ export function registerConnectConfirmRoutes(
           );
           if (!pending) throw notDecidable();
           await updateConnectCard(tx, core, pending);
-          return { kind: "later" as const, pending, account, undoHash: row.undoHash };
+          return { kind: "later" as const, pending, account, bot: null, undoHash: row.undoHash };
         }
 
         const change = ConnectStoredChange.safeParse(row.change);
@@ -788,25 +841,41 @@ export function registerConnectConfirmRoutes(
         return { ok: true };
       }
 
-      // Undo of a connect: the member's own Disconnect (`connector.disconnected`), then the receipt.
-      const { pending, account } = decided;
-      let failure: "gone" | "error" | null = null;
+      // Undo of a connect: the member's own Disconnect (`connector.disconnected`), or the bot's (07.41-25,
+      // `connector.bot_account_disconnected`, D-30 decided again inside), then the receipt.
+      const { pending, account, bot } = decided;
+      let failure: "gone" | "refused" | "error" | null = null;
       try {
-        const removed = await disconnect(core, {
-          organizationId,
-          userId,
-          serverId: account.serverId,
-          connectionId: account.id,
-        });
-        if (!removed) failure = "gone";
-      } catch {
-        failure = "error";
+        if (bot !== null) {
+          await disconnectBotAccount(core, perms, {
+            organizationId,
+            userId,
+            agentId: bot,
+            serverId: account.serverId,
+          });
+        } else {
+          const removed = await disconnect(core, {
+            organizationId,
+            userId,
+            serverId: account.serverId,
+            connectionId: account.id,
+          });
+          if (!removed) failure = "gone";
+        }
+      } catch (err) {
+        // A bot Disconnect answers 404 when the account or the bot is gone, 403 when D-30 no longer allows the tapper.
+        failure =
+          err instanceof HttpError && err.statusCode === 404
+            ? "gone"
+            : err instanceof HttpError && err.statusCode === 403
+              ? "refused"
+              : "error";
       }
       await core.db.withTenant(tenant(req), async (tx) => {
         const current = await loadConnectRequest(tx, pending.id, { lock: true });
         if (current?.widget !== "receipt" || current.state !== "pending") return;
         const set: Omit<ConnectRequestChange, "widget" | "state"> =
-          failure === "error"
+          failure === "error" || failure === "refused"
             ? // The account is still there: Undo stays offered, with the same hash, for another try.
               { undoHash: decided.undoHash }
             : failure === "gone"
@@ -822,11 +891,12 @@ export function registerConnectConfirmRoutes(
             done,
             "receipt",
             "refused",
-            failure === "gone" ? "changed_since" : "service_down",
+            failure === "gone" ? "changed_since" : failure === "refused" ? "not_allowed" : "service_down",
           );
         else await auditDecision(tx, core, done, "receipt", "undone");
       });
       if (failure === "gone") throw changedSince();
+      if (failure === "refused") throw forbidden(NOT_ALLOWED, "not_allowed");
       if (failure) throw conflict("The service did not answer. Try again later.", "service_down");
       return { ok: true };
     },

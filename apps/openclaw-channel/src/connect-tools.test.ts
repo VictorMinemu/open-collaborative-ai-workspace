@@ -228,6 +228,48 @@ describe("ocw_connect and ocw_connections: thin, closed callers of /connect and 
     ]);
   });
 
+  it("07.41-25: a bot by name is sent as said for connect and connections; the schema offers the bot kind and its name", async () => {
+    const { connectCalls, connectionsCalls, begin, connect, connections } = recording();
+    begin();
+    const forParam = connect().parameters.properties.for as {
+      properties: { kind: { enum: string[] }; name?: { maxLength: number } };
+    };
+    expect(forParam.properties.kind.enum).toEqual(["me", "company", "teams", "people", "bot"]);
+    expect(forParam.properties.name?.maxLength).toBe(80);
+    await connect().execute("call_1", {
+      service: "Gmail",
+      account: "info@",
+      for: { kind: "bot", name: "Soporte" },
+      language: "en",
+    });
+    await connections().execute("call_2", {
+      action: "grant",
+      service: "Gmail",
+      account: "soporte@",
+      for: { kind: "bot", name: "Atlas" },
+    });
+    expect(connectCalls).toEqual([
+      {
+        eventId: EVENT,
+        agentId: NOVA,
+        service: "Gmail",
+        account: "info@",
+        for: { kind: "bot", name: "Soporte" },
+        language: "en",
+      },
+    ]);
+    expect(connectionsCalls).toEqual([
+      {
+        eventId: EVENT,
+        agentId: NOVA,
+        action: "grant",
+        service: "Gmail",
+        account: "soporte@",
+        for: { kind: "bot", name: "Atlas" },
+      },
+    ]);
+  });
+
   it("invalid params are refused locally and nothing is sent", async () => {
     const { connectCalls, connectionsCalls, begin, connect, connections } = recording();
     begin();
@@ -240,6 +282,10 @@ describe("ocw_connect and ocw_connections: thin, closed callers of /connect and 
       { service: "Notion", for: { kind: "everyone" } },
       { service: "Notion", for: { kind: "teams", names: [] } },
       { service: "Notion", for: { kind: "me", ids: [OTHER_BOT] } },
+      { service: "Notion", for: { kind: "bot" } },
+      { service: "Notion", for: { kind: "bot", name: "" } },
+      { service: "Notion", for: { kind: "bot", name: "Soporte", id: OTHER_BOT } },
+      { service: "Notion", for: { kind: "bot", names: ["Soporte"] } },
       { service: "Notion", workspace: "acme.example.com" },
       { service: "Notion", workspace: "https://acme" },
       { service: "Notion", language: "fr" },

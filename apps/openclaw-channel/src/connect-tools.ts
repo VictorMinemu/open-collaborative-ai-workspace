@@ -77,8 +77,8 @@ export const CONNECT_TOOL_SENTENCES = {
   unknown_turn: "This conversation turn is no longer active.",
   unreachable: "The workspace could not be reached, so nothing was connected or changed.",
   unreadable: "The workspace answered in a form I can't read, so I can't tell what happened.",
-  bad_connect: `ocw_connect takes the service's name (${CONNECT_LIMITS.serviceMin} to ${CONNECT_LIMITS.serviceMax} characters, one line), and optionally an account name, for (me, company, or teams or people with their names), language (es or en) and a workspace name (one word, letters, digits and hyphens).`,
-  bad_connections: `ocw_connections takes an action (list, grant, revoke or disconnect) and the service's name (${CONNECT_LIMITS.serviceMin} to ${CONNECT_LIMITS.serviceMax} characters, one line), and optionally an account name, for (me, company, or teams or people with their names) and language (es or en).`,
+  bad_connect: `ocw_connect takes the service's name (${CONNECT_LIMITS.serviceMin} to ${CONNECT_LIMITS.serviceMax} characters, one line), and optionally an account name, for (me, company, teams or people with their names, or a bot with its name), language (es or en) and a workspace name (one word, letters, digits and hyphens).`,
+  bad_connections: `ocw_connections takes an action (list, grant, revoke or disconnect) and the service's name (${CONNECT_LIMITS.serviceMin} to ${CONNECT_LIMITS.serviceMax} characters, one line), and optionally an account name, for (me, company, teams or people with their names, or a bot with its name) and language (es or en).`,
   widget: {
     en: {
       choice: "The card asks them to pick an option.",
@@ -317,14 +317,20 @@ const FOR = {
   type: "object",
   additionalProperties: false,
   description:
-    "Only when the person said who it is for: me, the whole company, or teams or people by the names they said.",
+    "Only when the person said who it is for: me, the whole company, teams or people by the names they said, or one bot by its name (that bot's own account, whoever asks it).",
   properties: {
-    kind: { type: "string", enum: ["me", "company", "teams", "people"] },
+    kind: { type: "string", enum: ["me", "company", "teams", "people", "bot"] },
     names: {
       type: "array",
       maxItems: CONNECT_LIMITS.peopleNamesMax,
       items: { type: "string", minLength: 1, maxLength: 120 },
       description: `For teams (up to ${CONNECT_LIMITS.teamNamesMax}) or people (up to ${CONNECT_LIMITS.peopleNamesMax}): their names as said.`,
+    },
+    name: {
+      type: "string",
+      minLength: 1,
+      maxLength: 80,
+      description: "For a bot: its name as said.",
     },
   },
   required: ["kind"],

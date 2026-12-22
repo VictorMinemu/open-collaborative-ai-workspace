@@ -344,6 +344,11 @@ describe("connect choice: single (W1)", () => {
     h.controls.clear();
     expect(text(render(single({ question: "which_workspace" }, "es")))).toContain("¿Qué espacio de Zendesk?");
     h.controls.clear();
+    // 07.41-25: several bots by one name.
+    expect(text(render(single({ question: "which_bot" })))).toContain("Which bot?");
+    h.controls.clear();
+    expect(text(render(single({ question: "which_bot" }, "es")))).toContain("¿Qué bot?");
+    h.controls.clear();
     const es = text(render(single({}, "es")));
     expect(es).toContain("¿Para quién es?");
     expect(es).not.toContain("Who is it for?");
@@ -613,6 +618,14 @@ describe("connect secret: the sealed field (W3)", () => {
         ).toContain(line);
       }
     }
+  });
+
+  it("07.41-25: a key card for one bot says only that bot will use the account, whoever asks it, tied to the field", () => {
+    const out = render(secret({ audience: { kind: "bot", names: ["Soporte"], more: 0, people: null } }));
+    const described = String(control("connect-secret-field")["aria-describedby"]).split(" ");
+    expect(described.map((id) => textById(out, id))).toContain(
+      "Only the Soporte bot will use this account, whoever asks it.",
+    );
   });
 
   it("a key card that opens the service to the whole company says so, tied to the field (07.41-21 review)", () => {

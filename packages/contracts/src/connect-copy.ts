@@ -54,6 +54,7 @@ const EN = {
   which_mailbox: "Which mailbox?",
   which_account: "Which account?",
   which_people: "Which people?",
+  which_bot: "Which bot?",
   which_service: "Which one do you mean?",
   // A public-list option: the whole host, the publisher's verified namespace, and that nobody reviewed it (07.41-15).
   registry_option_detail: "{host} · {publisher} · not reviewed",
@@ -81,7 +82,8 @@ const EN = {
   audience_company: "For the whole company · {n} people",
   audience_teams: "For {names} · {n} people",
   audience_people: "For {names}",
-  audience_bot: "Only {name} uses it",
+  // ADR-0062's stated exception, said on every card that sets a bot's fixed account (07.41-25).
+  audience_bot: "Only the {name} bot will use this account, whoever asks it.",
   names_and: "{first} and {last}",
   names_and_more: "{names} and {n} more",
   former_team: "Former team",
@@ -189,6 +191,7 @@ const EN = {
     "That looks like a key. Paste it in the card, not in the chat; ask to connect by the service's name.",
   // `ocw_connections` (07.41-13) and the audience station (07.41-18): sentences the API sends with a refusal.
   model_name_not_found: "I couldn't find a team or person called {name}.",
+  model_bot_not_found: "I couldn't find a bot called {name}.",
   model_audience_fixed: "Who uses {label} is fixed and can't be changed from here.",
   model_audience_empty:
     "{label} needs at least one team or person. If no one should use it, disconnect it instead.",
@@ -244,6 +247,7 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   which_mailbox: "¿Qué buzón?",
   which_account: "¿Qué cuenta?",
   which_people: "¿Qué personas?",
+  which_bot: "¿Qué bot?",
   which_service: "¿Cuál de ellos quieres decir?",
   registry_option_detail: "{host} · {publisher} · sin revisar",
   which_workspace: "¿Qué espacio de {service}?",
@@ -269,7 +273,7 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   audience_company: "Para toda la empresa · {n} personas",
   audience_teams: "Para {names} · {n} personas",
   audience_people: "Para {names}",
-  audience_bot: "Solo {name} la usa",
+  audience_bot: "Solo el bot {name} usará esta cuenta, la pida quien la pida.",
   names_and: "{first} y {last}",
   names_and_more: "{names} y {n} más",
   former_team: "Equipo anterior",
@@ -364,6 +368,7 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   model_key_in_chat:
     "Eso parece una clave. Pégala en la tarjeta, no en el chat; pide conectar por el nombre del servicio.",
   model_name_not_found: "No encontré ningún equipo ni ninguna persona llamada {name}.",
+  model_bot_not_found: "No encontré ningún bot llamado {name}.",
   model_audience_fixed: "Quién usa {label} está fijado y no se puede cambiar desde aquí.",
   model_audience_empty:
     "{label} necesita al menos un equipo o una persona. Si nadie debe usarla, desconéctala.",

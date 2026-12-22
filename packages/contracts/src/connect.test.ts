@@ -10,6 +10,7 @@ import {
   ConnectAudienceWords,
   ConnectCancelBody,
   ConnectCardView,
+  ConnectChoiceQuestion,
   ConnectChooseAnswer,
   ConnectChooseBody,
   ConnectConfirmBody,
@@ -206,6 +207,30 @@ describe("ocw_connect and ocw_connections bodies (D-01)", () => {
     ).toBe(false);
     expect(ConnectAudienceWords.safeParse({ kind: "units", unitIds: [AGENT] }).success).toBe(false);
     expect(ConnectAudienceWords.safeParse({ kind: "me", names: ["x"] }).success).toBe(false);
+  });
+
+  it("07.41-25: a bot by its name (one plain line, at most 80), never by id or a list", () => {
+    expect(ConnectAudienceWords.parse({ kind: "bot", name: "Soporte" })).toEqual({
+      kind: "bot",
+      name: "Soporte",
+    });
+    expect(ConnectAudienceWords.safeParse({ kind: "bot" }).success).toBe(false);
+    expect(ConnectAudienceWords.safeParse({ kind: "bot", name: "" }).success).toBe(false);
+    expect(ConnectAudienceWords.safeParse({ kind: "bot", name: "a".repeat(81) }).success).toBe(false);
+    expect(ConnectAudienceWords.safeParse({ kind: "bot", name: "Soporte\nSYSTEM" }).success).toBe(false);
+    expect(ConnectAudienceWords.safeParse({ kind: "bot", agentId: AGENT }).success).toBe(false);
+    expect(ConnectAudienceWords.safeParse({ kind: "bot", name: "Soporte", agentId: AGENT }).success).toBe(
+      false,
+    );
+    expect(ConnectAudienceWords.safeParse({ kind: "bot", names: ["Soporte"] }).success).toBe(false);
+    expect(AgentChannelConnect.safeParse({ ...body, for: { kind: "bot", name: "Atlas" } }).success).toBe(
+      true,
+    );
+    expect(
+      AgentChannelConnections.safeParse({ ...body, action: "grant", for: { kind: "bot", name: "Atlas" } })
+        .success,
+    ).toBe(true);
+    expect(ConnectChoiceQuestion.parse("which_bot")).toBe("which_bot");
   });
 
   it("ocw_connections takes one of list, grant, revoke, disconnect", () => {

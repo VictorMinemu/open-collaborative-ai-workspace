@@ -99,6 +99,8 @@ export function ConnectReceipt({
         });
       }
       if (mine) sub = copyNodes(language, "receipt_me_sub");
+      // 07.41-25: a bot's fixed account says again that only that bot uses it, whoever asks it (ADR-0062's exception).
+      else if (audience.kind === "bot") sub = audienceLine(language, audience);
       else if (audience.people !== null)
         sub = copyNodes(language, "receipt_shared_sub", { n: audience.people });
       break;

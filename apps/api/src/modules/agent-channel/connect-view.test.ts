@@ -5,6 +5,7 @@ import {
   ConnectCardView,
   ConnectState,
   ConnectWidget,
+  connectText,
   FORMER_MEMBER_NAME,
   FORMER_TEAM_NAME,
   hasForbiddenConnectWord,
@@ -727,10 +728,85 @@ describe("the 07.41 copy table (D-05, R-07)", () => {
         "which_workspace",
         "over_reach",
         "nothing_selectable",
+        "keeps_own_use",
+        "which_bot",
       ] as const) {
         expect(CONNECT_COPY[lang][q], `${lang}.${q}`).toBeTruthy();
       }
     }
+  });
+
+  it("07.41-25: a bot's card states ADR-0062's exception, and the model hears a bot not found, in both languages", () => {
+    expect(connectText("en", "audience_bot", { name: "Soporte" })).toBe(
+      "Only the Soporte bot will use this account, whoever asks it.",
+    );
+    expect(connectText("es", "audience_bot", { name: "Soporte" })).toBe(
+      "Solo el bot Soporte usará esta cuenta, la pida quien la pida.",
+    );
+    expect(connectText("en", "model_bot_not_found", { name: "Atlas" })).toBe(
+      "I couldn't find a bot called Atlas.",
+    );
+    expect(connectText("es", "model_bot_not_found", { name: "Atlas" })).toBe(
+      "No encontré ningún bot llamado Atlas.",
+    );
+    for (const lang of ["en", "es"] as const)
+      for (const key of ["audience_bot", "which_bot", "model_bot_not_found"] as const)
+        expect(hasForbiddenConnectWord(CONNECT_COPY[lang][key]), `${lang}.${key}`).toBe(false);
+  });
+});
+
+/**
+ * 07.41-25 (gap A): a sign-in or key card for one bot's fixed account names the bot (by its stable id, never a word the
+ * model sent), so the card can state that only that bot uses the account, whoever asks it; a bot gone since reads as a
+ * former bot. The bot's id never reaches a reader.
+ */
+describe("a card for one bot (07.41-25)", () => {
+  const bot = { kind: "bot", agentId: BOT } as const;
+  it("the sign-in and key cards carry the bot's line; a reader sees neither the bot nor its id", () => {
+    const signIn = viewOf(row({ widget: "sign_in", audience: bot }), ASKER, names, NOW);
+    expect(signIn).toMatchObject({
+      widget: "sign_in",
+      audience: { kind: "bot", names: ["Finanzas"], more: 0, people: null },
+    });
+    const secret = viewOf(row({ widget: "secret", audience: bot }), ASKER, names, NOW);
+    expect(secret).toMatchObject({ widget: "secret", audience: { kind: "bot", names: ["Finanzas"] } });
+    const theirs = JSON.stringify(viewOf(row({ widget: "sign_in", audience: bot }), OTHER, names, NOW));
+    for (const leak of [BOT, "Finanzas"]) expect(theirs).not.toContain(leak);
+  });
+
+  it("a bot deleted since reads as a former bot, never its id", () => {
+    const gone = { kind: "bot", agentId: randomUUID() } as const;
+    const v = viewOf(row({ widget: "sign_in", audience: gone }), ASKER, names, NOW);
+    expect(v).toMatchObject({ audience: { kind: "bot", names: [connectText("en", "former_bot")] } });
+    expect(JSON.stringify(v)).not.toContain(gone.agentId);
+  });
+
+  it("which bot: the choice card asks it, with the bots' names and usernames as options", () => {
+    const options = optionsFor([
+      { label: "Soporte", detail: "@soporte", value: { kind: "name", word: "Soporte", id: randomUUID() } },
+      { label: "Soporte", detail: "@soporte-2", value: { kind: "name", word: "Soporte", id: randomUUID() } },
+    ]);
+    const v = viewOf(
+      row({
+        widget: "choice",
+        audience: null,
+        options,
+        change: {
+          kind: "choice",
+          question: "which_bot",
+          multi: false,
+          searchable: null,
+          commit: null,
+          selectedIds: [],
+          total: 2,
+        },
+      }),
+      ASKER,
+      names,
+      NOW,
+    );
+    expect(v).toMatchObject({ widget: "choice", question: "which_bot", total: 2 });
+    expect(JSON.stringify(v)).toContain("@soporte-2");
   });
 });
 

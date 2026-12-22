@@ -7,8 +7,9 @@ import {
   FORMER_MEMBER_NAME,
   FORMER_TEAM_NAME,
 } from "@ocw/contracts";
-import { orgMembers, orgUnits, type Tx, tenantOf, unitMemberships } from "@ocw/db";
+import { agents, orgMembers, orgUnits, type Tx, tenantOf, unitMemberships } from "@ocw/db";
 import { and, asc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
+import { mayConfigureBotAccount } from "../connectors";
 import { orgResource, type PermissionService } from "../organization";
 import { emptyConnectNames, namedLineOf } from "./connect-view";
 
@@ -33,10 +34,13 @@ export interface AudienceCandidate {
   detail: string | null;
 }
 
+/** The kinds of names a word can be (07.41-25: `bots`, one bot's fixed account). */
+export type AudienceNameKind = "teams" | "people" | "bots";
+
 export type AudienceWordsResolution =
   | { audience: ConnectorAccountAudience }
-  | { ambiguous: { kind: "teams" | "people"; word: string; candidates: AudienceCandidate[] } }
-  | { unknown: { kind: "teams" | "people"; word: string } };
+  | { ambiguous: { kind: AudienceNameKind; word: string; candidates: AudienceCandidate[] } }
+  | { unknown: { kind: AudienceNameKind; word: string } };
 
 /** How a word and a name are compared: NFKC, lowercase, inner whitespace collapsed, trimmed. */
 export function audienceKeyOf(value: string): string {
@@ -44,8 +48,14 @@ export function audienceKeyOf(value: string): string {
 }
 
 /** The same normalisation in SQL, for an exact match on the indexed side. */
-const keySql = (column: SQL | typeof orgUnits.name | typeof orgMembers.displayName) =>
-  sql`btrim(regexp_replace(lower(normalize(${column}, NFKC)), '\\s+', ' ', 'g'))`;
+const keySql = (
+  column:
+    | SQL
+    | typeof orgUnits.name
+    | typeof orgMembers.displayName
+    | typeof agents.name
+    | typeof agents.username,
+) => sql`btrim(regexp_replace(lower(normalize(${column}, NFKC)), '\\s+', ' ', 'g'))`;
 
 const keysArray = (keys: readonly string[]) =>
   sql`array[${sql.join(
@@ -115,8 +125,37 @@ async function membersNamed(tx: Tx, keys: readonly string[]) {
 }
 
 /**
+ * 07.41-25 (gap A; LO-07): the live bots of the organization named `key` (by name, or by username with or without its
+ * `@`) that the asker may read (`bot.read`, through D-30's own decision: `not_found` is exactly "not readable", so
+ * someone else's personal agent never resolves), with the username as the detail. Another organization's bot never
+ * matches (explicit organization filter and RLS).
+ */
+async function botsNamed(tx: Tx, perms: PermissionService, asker: string, key: string) {
+  const { organizationId } = tenantOf(tx);
+  const bare = key.startsWith("@") ? key.slice(1) : key;
+  const rows = await tx
+    .select({ id: agents.id, name: agents.name, username: agents.username })
+    .from(agents)
+    .where(
+      and(
+        eq(agents.organizationId, organizationId),
+        isNull(agents.deletedAt),
+        sql`(${keySql(agents.name)} = ${key} or ${keySql(agents.username)} = ${bare})`,
+      ),
+    )
+    .orderBy(asc(agents.name), asc(agents.id));
+  const seen: AudienceCandidate[] = [];
+  for (const r of rows) {
+    if ((await mayConfigureBotAccount(tx, perms, { userId: asker, agentId: r.id })) === "not_found") continue;
+    seen.push({ id: r.id, name: r.name, detail: `@${r.username}` });
+  }
+  return seen;
+}
+
+/**
  * The audience the person's words name, by stable ids, among what the asker (the transaction's user) can read:
  * - no words or `me`: the asker alone (`owner`); `company`: the company;
+ * - `bot` (07.41-25): one bot the asker may read (`botsNamed`); none = `unknown`, two or more = `ambiguous`;
  * - `teams` / `people`: every word must name exactly one unit or active member. The first word naming none answers
  *   `unknown`; the first naming two or more answers `ambiguous` with its candidates (a choice card asks which). Ids are
  *   de-duplicated and sorted.
@@ -143,6 +182,16 @@ export async function resolveAudienceWords(
       return { audience: { kind: "owner" } };
     case "company":
       return { audience: { kind: "company" } };
+    case "bot": {
+      const key = audienceKeyOf(words.name);
+      const shown = words.name.normalize("NFKC").trim();
+      const all = key.length > 0 ? await botsNamed(tx, opts.perms, asker, key) : [];
+      const picked = opts.picked && Object.hasOwn(opts.picked, key) ? opts.picked[key] : undefined;
+      const hits = picked === undefined ? all : all.filter((r) => r.id === picked);
+      if (hits.length === 0) return { unknown: { kind: "bots", word: shown } };
+      if (hits.length > 1) return { ambiguous: { kind: "bots", word: shown, candidates: hits } };
+      return { audience: { kind: "bot", agentId: (hits[0] as AudienceCandidate).id } };
+    }
     case "teams":
     case "people": {
       const kind = words.kind;

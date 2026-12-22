@@ -3051,6 +3051,8 @@ export const ConnectAudienceWords = z.discriminatedUnion("kind", [
     kind: z.literal("people"),
     names: z.array(connectPlainText(1, 120)).min(1).max(CONNECT_LIMITS.peopleNamesMax),
   }),
+  /** 07.41-25: one bot's fixed account, used by that bot whoever asks it (ADR-0062's stated exception). */
+  z.strictObject({ kind: z.literal("bot"), name: connectPlainText(1, 80) }),
 ]);
 export type ConnectAudienceWords = z.infer<typeof ConnectAudienceWords>;
 
@@ -3224,10 +3226,10 @@ export const CONNECTIONS_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEf
 
 /** Plugin-local: what the model is told about `ocw_connect` (D-01, D-05; no URL, key or technical step). */
 export const CONNECT_TOOL_DESCRIPTION =
-  "Use this whenever the person wants to connect or sign in to a service (an app they use, such as Notion or Outlook). It posts a card the person taps to sign in or paste their key; never ask for links, keys or passwords in the chat. Give the service's name as they said it, and an account name (like info@) only when they named one. Pass `for` only when the person said who it is for (themselves, the whole company, teams or people by name). Pass `language` as the language of this conversation (es or en). Use ocw_connector_find only to look up what exists, and ocw_connections to say who can use a service or to give, remove or disconnect access.";
+  "Use this whenever the person wants to connect or sign in to a service (an app they use, such as Notion or Outlook). It posts a card the person taps to sign in or paste their key; never ask for links, keys or passwords in the chat. Give the service's name as they said it, and an account name (like info@) only when they named one. Pass `for` only when the person said who it is for (themselves, the whole company, teams or people by name, or one bot by its name, for that bot's own account). Pass `language` as the language of this conversation (es or en). Use ocw_connector_find only to look up what exists, and ocw_connections to say who can use a service or to give, remove or disconnect access.";
 /** Plugin-local: what the model is told about `ocw_connections` (D-01, D-05, R-05). */
 export const CONNECTIONS_TOOL_DESCRIPTION =
-  "Use this to say who can use a connected service (action list), or to give, remove or disconnect access (grant, revoke, disconnect). A change posts a card the person confirms; nothing changes until they do. Give the service's name, the account name when there is more than one, and `for` only when the person said who. Pass `language` as the language of this conversation (es or en). Use ocw_connect to connect a new account; never ask for links, keys or passwords in the chat.";
+  "Use this to say who can use a connected service (action list), or to give, remove or disconnect access (grant, revoke, disconnect). A change posts a card the person confirms; nothing changes until they do. Give the service's name, the account name when there is more than one, and `for` only when the person said who (teams, people or one bot by name). Pass `language` as the language of this conversation (es or en). Use ocw_connect to connect a new account; never ask for links, keys or passwords in the chat.";
 
 // ---------------------------------------------------------------- reminders (Phase 07.24)
 
