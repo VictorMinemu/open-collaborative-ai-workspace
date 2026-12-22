@@ -247,6 +247,8 @@ export const ConnectChoiceQuestion = z.enum([
   "which_workspace",
   "over_reach",
   "nothing_selectable",
+  /** 07.41-15 (R-02): the organization turned public-list installs off; the only option is "Ask an admin". */
+  "registry_off_ask_admin",
 ]);
 export type ConnectChoiceQuestion = z.infer<typeof ConnectChoiceQuestion>;
 

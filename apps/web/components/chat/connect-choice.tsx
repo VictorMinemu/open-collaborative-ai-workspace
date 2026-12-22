@@ -52,6 +52,7 @@ const QUESTION: Record<ConnectChoiceQuestion, ConnectCopyKey> = {
   which_workspace: "which_workspace",
   over_reach: "over_reach",
   nothing_selectable: "nothing_selectable",
+  registry_off_ask_admin: "registry_off_ask_admin",
 };
 
 function questionNodes(language: ConnectLanguage, view: ChoiceView): ReactNode {
