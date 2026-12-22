@@ -13,6 +13,7 @@ import { assertNoGlobalFetch, auditRows, type Json, join, ok, type Res } from ".
 import { syncRegistryMirror } from "../connectors";
 import { applyRegistryRows, type RegistryApplyRow } from "../connectors/registry-mirror";
 import { CONNECT_STATION, resumeStationOf } from "./connect-pipeline";
+import { actionHashOf } from "./connect-requests";
 
 /**
  * 07.41-20 (D-02, D-03, R-02, R-03, R-06; CC-11, CC-12; T-07.41-20-01 … -05): the choice decisions that resume the
@@ -591,8 +592,9 @@ async function multiSelect(
   who: TestClient,
   ask: () => Promise<Json>,
   pick: "teams" | "people",
+  service = "Notion",
 ): Promise<Json> {
-  const row = await cardOf(await ask(), { service: "Notion", account: `${pick}@` }, "choice");
+  const row = await cardOf(await ask(), { service, account: `${pick}@` }, "choice");
   await ok(choose(who, row, [optionOf(row, { kind: "pick_audience", pick })]));
   return requestRow(row.id);
 }
@@ -722,5 +724,81 @@ describe("a multi-select commits straight into the sign-in (R-03)", () => {
     expect((await options(f.s.eve, row, "sop")).status).toBe(404);
     const single = await cardOf(await victorTurn(), { service: "Notion" }, "choice");
     expect((await options(f.s.victor, single, "sop")).status).toBe(409);
+  });
+});
+
+describe("the commit starts the sign-in only when the sign-in card has nothing new to say (security review, 07.41-20)", () => {
+  let pizarra: Json;
+  let lista: Json;
+
+  beforeAll(async () => {
+    // An admin's server for Soporte and Comercial only (Víctor joins Comercial; Sam, in Ventas, may not use it), and an
+    // OAuth server installed from the public list (its sign-in card shows the host and "not reviewed").
+    await ok(
+      f.s.victor.request("POST", `/api/v1/units/${unit.comercial}/members`, {
+        userId: f.s.victorId,
+        role: "member",
+      }),
+    );
+    pizarra = await f.registerService("Pizarra", {
+      audience: { kind: "units", unitIds: [unit.soporte, unit.comercial] },
+    });
+    lista = await f.registerService("Lista");
+    await f.s.su.query("update app.mcp_servers set registry_name = 'io.github.fake/lista' where id = $1", [
+      lista.id,
+    ]);
+  });
+
+  it("an admin picks Sam on a server Sam may not use: the card says it opens to the whole company, no sign-in yet", async () => {
+    const row = await multiSelect(f.s.victor, victorTurn, "people", "Pizarra");
+    const found = await ok(options(f.s.victor, row, "sam"));
+    const res = await choose(f.s.victor, row, [found.options[0].id]);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toEqual({ next: "card" });
+    const signing = await requestRow(row.id);
+    expect(signing).toMatchObject({
+      widget: "sign_in",
+      state: "idle",
+      server_id: pizarra.id,
+      audience: { kind: "people", userIds: [f.s.samId] },
+      change: { kind: "server_audience", to: { kind: "everyone" } },
+    });
+    expect(await flowOf(row.id)).toBeUndefined();
+    expect(await viewOf(f.s.victor, signing.card_message_id as string)).toMatchObject({
+      widget: "sign_in",
+      opensServer: "company",
+    });
+    // The person taps the sign-in card they now see, with its own hash.
+    expect(await f.signInViaCard(f.s.victor, signing.card_message_id as string)).toContain("/mcp-oauth/");
+  });
+
+  it("a public-list server: the card shows its host and 'not reviewed' first, bound into the hash", async () => {
+    const row = await multiSelect(f.s.victor, victorTurn, "teams", "Lista");
+    const found = await ok(options(f.s.victor, row, "sop"));
+    const res = await choose(f.s.victor, row, [found.options[0].id]);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toEqual({ next: "card" });
+    const signing = await requestRow(row.id);
+    const unreviewed = { host: new URL(lista.url as string).hostname, publisher: "io.github.fake" };
+    expect(signing).toMatchObject({ widget: "sign_in", state: "idle", candidate: { unreviewed } });
+    expect(await flowOf(row.id)).toBeUndefined();
+    expect(await viewOf(f.s.victor, signing.card_message_id as string)).toMatchObject({ unreviewed });
+    const bound = {
+      requestId: row.id as string,
+      serverId: lista.id as string,
+      label: "teams@",
+      audience: { kind: "units", unitIds: [unit.soporte] } as const,
+      wayIn: signing.way_in as never,
+    };
+    expect(signing.action_hash).toBe(actionHashOf({ ...bound, unreviewed }));
+    expect(signing.action_hash).not.toBe(actionHashOf(bound));
+  });
+
+  it("a plain team on a catalog server Soporte may use: still one call to the sign-in", async () => {
+    const row = await multiSelect(f.s.victor, victorTurn, "teams", "Pizarra");
+    const found = await ok(options(f.s.victor, row, "sop"));
+    const res = await choose(f.s.victor, row, [found.options[0].id]);
+    expect(Object.keys(res.body ?? {})).toEqual(["authorizeUrl"]);
+    expect(await requestRow(row.id)).toMatchObject({ widget: "sign_in", state: "pending", change: null });
   });
 });
