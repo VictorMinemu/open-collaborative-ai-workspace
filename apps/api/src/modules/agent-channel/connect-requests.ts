@@ -48,6 +48,8 @@ export function sortedAudience(audience: ConnectorAccountAudience): ConnectorAcc
  * audience (ids sorted) and the way in, so a tap consents to exactly what the card showed. Computed by the API only.
  * 07.41-18 review: when the card also opens the server itself (`serverAudience`, the audience the server would be
  * widened to), that is bound too; a card that opens nothing hashes exactly as before.
+ * 07.41-20 review: a public-list server's host and namespace the card shows (`ConnectUnreviewed`) are bound the same
+ * way, so a sign-in hash never covers a host the card did not state; a reviewed or catalog server hashes as before.
  */
 export function actionHashOf(p: {
   requestId: string;
@@ -56,6 +58,7 @@ export function actionHashOf(p: {
   audience: ConnectorAccountAudience | null;
   wayIn: ConnectWayIn | null;
   serverAudience?: McpServerAudience | null;
+  unreviewed?: ConnectUnreviewed | null;
 }): string {
   return canonicalHash({
     v: 1,
@@ -65,6 +68,7 @@ export function actionHashOf(p: {
     audience: p.audience ? sortedAudience(p.audience) : null,
     wayIn: p.wayIn,
     ...(p.serverAudience ? { serverAudience: sortedServerAudience(p.serverAudience) } : {}),
+    ...(p.unreviewed ? { unreviewed: { host: p.unreviewed.host, publisher: p.unreviewed.publisher } } : {}),
   });
 }
 

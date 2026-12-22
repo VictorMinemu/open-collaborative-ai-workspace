@@ -31,6 +31,7 @@ import {
 } from "./connect-pipeline";
 import {
   type ConnectRequestRow,
+  ConnectStoredCandidate,
   ConnectStoredChoice,
   type ConnectStoredOption,
   expiresAtFor,
@@ -38,6 +39,7 @@ import {
   optionById,
   optionsFor,
   optionView,
+  serverWideningOf,
   transition,
   transitionConnectRequest,
 } from "./connect-requests";
@@ -66,7 +68,10 @@ import { type ConnectionsStep, resumeConnectionsChoice } from "./connections";
  *    - "A team" / "Some people": the same card becomes a searchable multi-select of the units or people the asker may
  *      give it to (opaque ids, `commit: "sign_in"`);
  *    - a multi-select's teams or people: `advanceConnect` with that audience; when its card is the sign-in, the sign-in
- *      starts in the same call (`signIn`, the sign-in tap's own decision) and the answer is `{authorizeUrl}` (R-03);
+ *      starts in the same call (`signIn`, the sign-in tap's own decision) and the answer is `{authorizeUrl}` (R-03),
+ *      but only when that sign-in card has nothing the choice card did not state (security review): a server widening
+ *      (`serverWideningOf`, "This opens X to the whole company") or a public-list host (`candidate.unreviewed`, "host ·
+ *      publisher · not reviewed") answers `{next: "card"}`, and the asker taps the sign-in card with its own hash;
  *    - "Ask an admin": the kept member proposal (`createConnectorProposal` as the caller, with the request's chat and
  *      agent); the card becomes the "I asked your admins" receipt, or the fixed failed line when it is refused;
  *    - an `ocw_connections` account or name: `resumeConnectionsChoice`, and the same card becomes the confirmation.
@@ -315,6 +320,16 @@ async function searchTargets(
 }
 
 const targetKey = (v: ConnectTargetOptionValue) => `${v.kind}:${v.id}`;
+
+/**
+ * Whether a sign-in request's card states something a multi-select's commit did not (security review, 07.41-20): a
+ * widening of the server's own audience, or a public-list server's host and namespace. Such a card is shown, not tapped.
+ */
+function discloses(row: ConnectRequestRow): boolean {
+  if (serverWideningOf(row.change)) return true;
+  const candidate = ConnectStoredCandidate.safeParse(row.candidate ?? {});
+  return !candidate.success || candidate.data.unreviewed !== undefined;
+}
 
 /**
  * The request's stored options with `rows` merged in: a unit or person already stored keeps its opaque id (so a
@@ -648,12 +663,13 @@ export function registerConnectChoiceRoutes(
         step.widget === "sign_in" &&
         step.requestId === requestId
       ) {
-        const hash = await core.db.withTenant(
-          tenant(req),
-          async (tx) => (await loadConnectRequest(tx, requestId))?.actionHash ?? null,
-        );
-        if (!hash) throw notDecidable();
-        return deps.signIn(core, req, perms, requestId, hash);
+        const signing = await core.db.withTenant(tenant(req), (tx) => loadConnectRequest(tx, requestId));
+        if (!signing?.actionHash) throw notDecidable();
+        // Security review: a sign-in card that says more than the choice card did (it opens the server wider, or the
+        // server is a public-list install shown with its host and "not reviewed") is shown first, never tapped for
+        // the asker; the person signs in from that card, with its own hash.
+        if (discloses(signing)) return { next: "card" as const };
+        return deps.signIn(core, req, perms, requestId, signing.actionHash);
       }
       return settle(req, requestId, step);
     },

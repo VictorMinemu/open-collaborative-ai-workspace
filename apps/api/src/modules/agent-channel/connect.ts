@@ -11,6 +11,7 @@ import {
   type ConnectOutcome,
   type ConnectorAccountAudience,
   type ConnectRefusal,
+  type ConnectUnreviewed,
   type ConnectWidget,
   ConnectWorkspace,
   connectModelSentence,
@@ -708,6 +709,8 @@ async function cardStep(
     audience?: ConnectorAccountAudience | null;
     /** The server audience this card's tap would widen the server to (07.41-18 review), bound into the hash. */
     serverAudience?: McpServerAudience | null;
+    /** A public-list server's host and namespace this card shows (07.41-20 review), bound into the hash. */
+    unreviewed?: ConnectUnreviewed | null;
     idempotencyKey: string;
   },
 ): Promise<ConnectStep> {
@@ -734,6 +737,7 @@ async function cardStep(
       audience,
       wayIn: spec.wayIn,
       serverAudience: spec.serverAudience,
+      unreviewed: spec.unreviewed,
     });
 
   if (d.request) {
@@ -941,7 +945,7 @@ async function runStations(
     wayIn,
     service: server.name,
     // 07.41-15 review: a public-list install's host and namespace, shown on the card (`ConnectStoredCandidate`).
-    ...(unreviewed ? { candidate: { unreviewed } } : {}),
+    ...(unreviewed ? { candidate: { unreviewed }, unreviewed } : {}),
     ...(widening
       ? {
           serverAudience: widening.serverAudience,

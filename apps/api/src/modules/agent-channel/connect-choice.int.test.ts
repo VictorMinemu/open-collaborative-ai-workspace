@@ -783,12 +783,12 @@ describe("the commit starts the sign-in only when the sign-in card has nothing n
     expect(signing).toMatchObject({ widget: "sign_in", state: "idle", candidate: { unreviewed } });
     expect(await flowOf(row.id)).toBeUndefined();
     expect(await viewOf(f.s.victor, signing.card_message_id as string)).toMatchObject({ unreviewed });
-    const bound = {
+    const bound: Parameters<typeof actionHashOf>[0] = {
       requestId: row.id as string,
       serverId: lista.id as string,
       label: "teams@",
-      audience: { kind: "units", unitIds: [unit.soporte] } as const,
-      wayIn: signing.way_in as never,
+      audience: { kind: "units", unitIds: [unit.soporte] },
+      wayIn: signing.way_in as Parameters<typeof actionHashOf>[0]["wayIn"],
     };
     expect(signing.action_hash).toBe(actionHashOf({ ...bound, unreviewed }));
     expect(signing.action_hash).not.toBe(actionHashOf(bound));
