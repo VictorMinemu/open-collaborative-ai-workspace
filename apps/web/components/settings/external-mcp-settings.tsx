@@ -1,10 +1,10 @@
 "use client";
 import {
+  type ExternalMcpScope,
   Id,
   type McpPolicyUpdate,
   type McpSettings,
   mcpPolicyAction,
-  type OcwMcpScope,
   OcwMcpTarget,
 } from "@ocw/contracts";
 import { useId, useState } from "react";
@@ -24,7 +24,7 @@ export function policyChange(
   settings: Settings,
   client: Client,
   enabled: boolean,
-  scopes: OcwMcpScope[],
+  scopes: ExternalMcpScope[],
   resources: OcwMcpTarget[],
 ): McpPolicyUpdate {
   return {

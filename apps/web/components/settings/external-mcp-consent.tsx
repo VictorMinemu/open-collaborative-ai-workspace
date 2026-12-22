@@ -1,5 +1,5 @@
 "use client";
-import type { McpAccess, McpConsent, OcwMcpScope, OcwMcpTarget } from "@ocw/contracts";
+import type { ExternalMcpScope, McpAccess, McpConsent, OcwMcpTarget } from "@ocw/contracts";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { McpOperations, targetName } from "./external-mcp-options";
@@ -18,7 +18,7 @@ export function ExternalMcpConsent({
   busy,
   onAction,
 }: MemberControls & { pending: NonNullable<AccessView["pending"]>; client: Registered }) {
-  const [scopes, setScopes] = useState<OcwMcpScope[]>([]);
+  const [scopes, setScopes] = useState<ExternalMcpScope[]>([]);
   const [resources, setResources] = useState<OcwMcpTarget[]>([]);
   const [expiresAt, setExpiresAt] = useState("");
   const [expired, setExpired] = useState(false);

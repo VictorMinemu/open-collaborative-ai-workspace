@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { canonicalJson, McpClientId, OcwMcpScope } from "@ocw/contracts";
+import { canonicalJson, ExternalMcpScope, McpClientId } from "@ocw/contracts";
 import { decodeProtectedHeader, importJWK, type JWTPayload, jwtVerify } from "jose";
 import { z } from "zod";
 import { discoverMcpIssuer, type IssuerCore, issuerJson } from "./oauth-discovery";
@@ -43,7 +43,7 @@ export type McpIdentity = {
   clientId: string;
   issuedAt: number;
   expiresAt: number;
-  scopes: OcwMcpScope[];
+  scopes: ExternalMcpScope[];
 };
 function routeKey(core: IssuerCore, policy: EnabledMcpPolicy, client: string, subject: string) {
   return createHmac("sha256", core.env.OCW_ENCRYPTION_KEY)
@@ -131,7 +131,7 @@ async function access(
   const entries = data.scope.split(" ");
   if (!entries.length || new Set(entries).size !== entries.length) return null;
   if (linking && (entries.length !== 1 || entries[0] !== "openid")) return null;
-  const scopes = linking ? [] : entries.map((s) => OcwMcpScope.parse(s));
+  const scopes = linking ? [] : entries.map((s) => ExternalMcpScope.parse(s));
   const grant: SignedGrant = {
     client,
     sub: data.sub,

@@ -1,4 +1,4 @@
-import { McpScopes, type OcwMcpCall, OcwMcpScope, type OcwMcpTarget } from "@ocw/contracts";
+import { ExternalMcpScope, McpScopes, type OcwMcpCall, type OcwMcpTarget } from "@ocw/contracts";
 import { mcpSubjectLinks, mcpUserConsents, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { PermissionService } from "../organization";
@@ -68,7 +68,7 @@ export function externalAuthority(
       if (!found) return null;
       const { link, consent } = found;
       const personal = McpScopes.parse(consent.scopes);
-      const permitted = OcwMcpScope.options.filter(
+      const permitted = ExternalMcpScope.options.filter(
         (scope) => scopes.includes(scope) && client.scopes.includes(scope) && personal.includes(scope),
       );
       if (!permitted.length || Date.parse(consent.expiresAt) <= Date.now() || expiresAt * 1000 <= Date.now())

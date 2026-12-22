@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { type McpConsent, type McpPolicyUpdate, OcwMcpScope, type OcwMcpTarget } from "@ocw/contracts";
+import { ExternalMcpScope, type McpConsent, type McpPolicyUpdate, type OcwMcpTarget } from "@ocw/contracts";
 import { identityAccess } from "./testing-external-mcp";
 import { keysTask } from "./testing-keys";
 import { afterCutoff, fixtureAuthorization, sdkWorkspace } from "./testing-mcp-client";
@@ -44,7 +44,7 @@ export function toolsFixture(files?: {
     });
     policy = {
       ...identityAccess(),
-      scopes: OcwMcpScope.options.slice(),
+      scopes: ExternalMcpScope.options.slice(),
       resources: [
         { kind: "conversation", id: channel },
         { kind: "conversation", id: f.dm },
@@ -61,7 +61,7 @@ export function toolsFixture(files?: {
     const { f, consent, prepare, read, server } = setup;
     const grant = async (
       resources: OcwMcpTarget[] = policy.resources,
-      scopes: OcwMcpScope[] = policy.scopes,
+      scopes: ExternalMcpScope[] = policy.scopes,
       pending?: McpConsent,
     ) => {
       const body = pending ?? (await prepare());

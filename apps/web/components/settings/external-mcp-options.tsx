@@ -1,5 +1,5 @@
 "use client";
-import { OcwMcpScope, type OcwMcpTarget } from "@ocw/contracts";
+import { ExternalMcpScope, type OcwMcpTarget } from "@ocw/contracts";
 import { changesWorkspace, mcpOperationLabels } from "@/lib/external-mcp";
 
 const targetNames: Record<OcwMcpTarget["kind"], string> = {
@@ -16,12 +16,12 @@ export function targetName(target: OcwMcpTarget) {
 export { targetNames };
 export function McpOperations({
   scopes,
-  allowed = OcwMcpScope.options,
+  allowed = ExternalMcpScope.options,
   onChange,
 }: {
-  scopes: OcwMcpScope[];
-  allowed?: readonly OcwMcpScope[];
-  onChange: (list: OcwMcpScope[]) => void;
+  scopes: ExternalMcpScope[];
+  allowed?: readonly ExternalMcpScope[];
+  onChange: (list: ExternalMcpScope[]) => void;
 }) {
   return (
     <div className="grid gap-3 sm:grid-cols-2">

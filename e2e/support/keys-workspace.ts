@@ -34,6 +34,8 @@ const operationLabels: Record<OcwMcpScope, string> = {
   "memory:read": "Read memory",
   "memory:propose": "Propose memory changes",
   "files:read": "Read files",
+  "connectors:connect": "Connect services",
+  "connectors:manage": "Manage who uses them",
 };
 const path = (session: string) => `/api/v1/work-sessions/${session}`;
 const sessionUrl = (id: string) => `${BASE_URL}/work-zone/${id}`;
