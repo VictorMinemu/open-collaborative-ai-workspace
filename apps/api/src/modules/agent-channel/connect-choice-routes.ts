@@ -3,6 +3,8 @@ import {
   ConnectChooseAnswer,
   ConnectChooseBody,
   type ConnectLanguage,
+  ConnectOptionsAnswer,
+  ConnectOptionsQuery,
   type ConnectorAccountAudience,
   type ConnectSignInAnswer,
   connectText,
@@ -35,7 +37,9 @@ import {
   loadConnectRequest,
   optionById,
   optionsFor,
+  optionView,
   transition,
+  transitionConnectRequest,
 } from "./connect-requests";
 import { updateConnectCard } from "./connect-view";
 import { type ConnectionsStep, resumeConnectionsChoice } from "./connections";
@@ -76,6 +80,7 @@ import { type ConnectionsStep, resumeConnectionsChoice } from "./connections";
  */
 
 const CHOOSE_PER_MINUTE = 30;
+const OPTIONS_PER_MINUTE = 60;
 /** The most units or people one search reads before answering its page (a lead's rights are decided per unit). */
 const SEARCH_SCAN_MAX = 200;
 const CARD_NOT_FOUND = "Card not found";
@@ -307,6 +312,39 @@ async function searchTargets(
     });
   }
   return { rows, total: allowed.length };
+}
+
+const targetKey = (v: ConnectTargetOptionValue) => `${v.kind}:${v.id}`;
+
+/**
+ * The request's stored options with `rows` merged in: a unit or person already stored keeps its opaque id (so a
+ * selection survives a new search), a new one gets a fresh id. Past `storedOptionsMax`, the oldest options not in this
+ * answer are dropped first. Answers the merged list and the stored option of each row, in `rows`' order.
+ */
+function mergeOptions(
+  stored: readonly ConnectStoredOption[],
+  rows: readonly TargetRow[],
+): { options: ConnectStoredOption[]; shown: ConnectStoredOption[] } {
+  const byKey = new Map<string, ConnectStoredOption>();
+  for (const o of stored) {
+    const value = TargetValue.safeParse(o.value);
+    if (value.success) byKey.set(targetKey(value.data), o);
+  }
+  const fresh = rows.filter((r) => !byKey.has(targetKey(r.value)));
+  const minted = optionsFor(fresh.map((r) => ({ label: r.label, detail: r.detail, value: r.value })));
+  minted.forEach((o, i) => {
+    const row = fresh[i];
+    if (row) byKey.set(targetKey(row.value), o);
+  });
+  const shown = rows.map((r) => byKey.get(targetKey(r.value)) as ConnectStoredOption);
+  const keep = new Set(shown.map((o) => o.id));
+  let options = [...stored, ...minted];
+  while (options.length > CONNECT_LIMITS.storedOptionsMax) {
+    const drop = options.findIndex((o) => !keep.has(o.id));
+    if (drop < 0) break;
+    options = [...options.slice(0, drop), ...options.slice(drop + 1)];
+  }
+  return { options, shown };
 }
 
 // ---------------------------------------------------------------- the routes
@@ -603,7 +641,71 @@ export function registerConnectChoiceRoutes(
         throw err;
       }
 
+      // R-03: a multi-select's commit is the sign-in itself, in this same call, through the sign-in tap's decision.
+      if (
+        classified.kind === "targets" &&
+        step.kind === "card" &&
+        step.widget === "sign_in" &&
+        step.requestId === requestId
+      ) {
+        const hash = await core.db.withTenant(
+          tenant(req),
+          async (tx) => (await loadConnectRequest(tx, requestId))?.actionHash ?? null,
+        );
+        if (!hash) throw notDecidable();
+        return deps.signIn(core, req, perms, requestId, hash);
+      }
       return settle(req, requestId, step);
+    },
+  );
+
+  scope.get(
+    "/connect/:requestId/options",
+    {
+      config: {
+        authz: "user" as const,
+        rateLimit: {
+          max: OPTIONS_PER_MINUTE,
+          timeWindow: "1 minute",
+          hook: "preHandler" as const,
+          keyGenerator: (r: FastifyRequest) => `connect-options:${r.auth?.userId ?? r.ip}`,
+        },
+      },
+      onRequest: core.identity.requireUser,
+      schema: {
+        tags: ["chat"],
+        params: z.object({ requestId: Id }),
+        querystring: ConnectOptionsQuery,
+        response: { 200: ConnectOptionsAnswer },
+      },
+    },
+    async (req, reply): Promise<ConnectOptionsAnswer> => {
+      reply.header("cache-control", "no-store");
+      const { requestId } = req.params;
+      const { userId } = authOf(req);
+      return core.db.withTenant(tenant(req), async (tx) => {
+        const row = await loadConnectRequest(tx, requestId, { lock: true });
+        if (!row) throw cardNotFound();
+        markDecided(req);
+        if (row.widget !== "choice" || row.state !== "idle" || lapsed(row)) throw notDecidable();
+        const detail = ConnectStoredChoice.safeParse(row.change);
+        if (!detail.success || !detail.data.multi || !detail.data.searchable) throw notDecidable();
+        const found = await searchTargets(tx, perms, {
+          asker: userId,
+          kind: detail.data.searchable,
+          q: req.query.q,
+          limit: CONNECT_LIMITS.optionsMax,
+          language: row.language as ConnectLanguage,
+        });
+        const merged = mergeOptions((row.options ?? []) as ConnectStoredOption[], found.rows);
+        const stored = await transitionConnectRequest(tx, {
+          requestId: row.id,
+          expectedUpdatedAt: row.updatedAt,
+          set: { options: merged.options },
+        });
+        if (!stored) throw notDecidable();
+        return { options: merged.shown.map(optionView), total: found.total };
+      });
     },
   );
 }

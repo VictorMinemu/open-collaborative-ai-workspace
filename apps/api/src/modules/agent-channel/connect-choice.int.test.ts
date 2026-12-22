@@ -614,8 +614,8 @@ describe("a multi-select commits straight into the sign-in (R-03)", () => {
 
     const res = await choose(f.s.victor, row, [found.options[0].id]);
     expect(res.status, JSON.stringify(res.body)).toBe(200);
-    expect(Object.keys(res.body)).toEqual(["authorizeUrl"]);
-    expect((res.body.authorizeUrl as string).startsWith(`${f.s.fakeBase}/mcp-oauth/`)).toBe(true);
+    expect(Object.keys(res.body ?? {})).toEqual(["authorizeUrl"]);
+    expect(String(res.body?.authorizeUrl).startsWith(`${f.s.fakeBase}/mcp-oauth/`)).toBe(true);
     const signing = await requestRow(row.id);
     expect(signing).toMatchObject({
       widget: "sign_in",
@@ -708,7 +708,7 @@ describe("a multi-select commits straight into the sign-in (R-03)", () => {
     const found = await ok(options(f.s.victor, row, "ort"));
     expect(found).toMatchObject({ total: 1, options: [{ label: "Ben Ortega", detail: "Soporte" }] });
     const res = await choose(f.s.victor, row, [found.options[0].id]);
-    expect(Object.keys(res.body)).toEqual(["authorizeUrl"]);
+    expect(Object.keys(res.body ?? {})).toEqual(["authorizeUrl"]);
     expect(await requestRow(row.id)).toMatchObject({
       widget: "sign_in",
       state: "pending",
