@@ -1,7 +1,16 @@
-import type { ConnectorAccountAudience } from "@ocw/contracts";
+import {
+  CONNECT_LIMITS,
+  type ConnectOption,
+  ConnectOptionId,
+  type ConnectorAccountAudience,
+  type ConnectState,
+  type ConnectWidget,
+} from "@ocw/contracts";
 import { connectRequests, type Tx, tenantOf } from "@ocw/db";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { canonicalHash } from "../../lib/canonical-json";
+import { randomToken } from "../../lib/crypto";
+import { conflict } from "../../lib/errors";
 import type { ConnectWayIn } from "./connect-pipeline";
 
 /**
@@ -132,4 +141,235 @@ export async function transitionConnectRequest(
     )
     .returning();
   return row ?? null;
+}
+
+// ---------------------------------------------------------------- transitions (07.41-06; D-03, UI-SPEC state vocabulary)
+
+/** Where a request stands: the widget its card shows and that widget's state. */
+export interface ConnectPosition {
+  widget: ConnectWidget;
+  state: ConnectState;
+}
+
+const pos = (widget: ConnectWidget, state: ConnectState): ConnectPosition => ({ widget, state });
+
+/** The widgets a card asks with (a receipt answers; it never expires nor is replaced). */
+const ASKING_WIDGETS = ["choice", "sign_in", "secret", "confirm"] as const;
+
+/**
+ * Every move a request may make (T-07.41-06-04); `assertConnectTransition` refuses any other pair. Per the UI-SPEC:
+ * - choice: idle → pending → the next widget idle (a follow-up choice, the sign-in, the secret or the confirmation),
+ *   the sign-in itself when a multi-select's commit is the sign-in (R-03, one tap), the asked-admin receipt, failed or
+ *   cancelled; a retryable failed choice → pending (Try again);
+ * - sign_in, secret: idle or failed → pending → the receipt (done) or failed;
+ * - confirm: idle → pending → the receipt (done), cancelled, or failed (the right was lost meanwhile);
+ * - receipt: done → pending (Undo or Connect again) → done (undone, or the undo did not apply), or the sign-in or the
+ *   secret again (Connect again);
+ * - any asking widget idle or failed → superseded or expired, and a pending one left past its expiry → expired.
+ */
+export const CONNECT_TRANSITIONS: ReadonlyArray<readonly [ConnectPosition, ConnectPosition]> = Object.freeze([
+  [pos("choice", "idle"), pos("choice", "pending")],
+  [pos("choice", "pending"), pos("choice", "idle")],
+  [pos("choice", "pending"), pos("sign_in", "idle")],
+  [pos("choice", "pending"), pos("secret", "idle")],
+  [pos("choice", "pending"), pos("confirm", "idle")],
+  [pos("choice", "pending"), pos("sign_in", "pending")],
+  [pos("choice", "pending"), pos("receipt", "done")],
+  [pos("choice", "pending"), pos("choice", "failed")],
+  [pos("choice", "pending"), pos("choice", "cancelled")],
+  [pos("choice", "failed"), pos("choice", "pending")],
+  ...(["sign_in", "secret"] as const).flatMap((w) => [
+    [pos(w, "idle"), pos(w, "pending")] as const,
+    [pos(w, "failed"), pos(w, "pending")] as const,
+    [pos(w, "pending"), pos("receipt", "done")] as const,
+    [pos(w, "pending"), pos(w, "failed")] as const,
+  ]),
+  [pos("confirm", "idle"), pos("confirm", "pending")],
+  [pos("confirm", "pending"), pos("receipt", "done")],
+  [pos("confirm", "pending"), pos("confirm", "cancelled")],
+  [pos("confirm", "pending"), pos("confirm", "failed")],
+  [pos("receipt", "done"), pos("receipt", "pending")],
+  [pos("receipt", "pending"), pos("receipt", "done")],
+  [pos("receipt", "pending"), pos("sign_in", "idle")],
+  [pos("receipt", "pending"), pos("secret", "idle")],
+  ...ASKING_WIDGETS.flatMap((w) => [
+    [pos(w, "idle"), pos(w, "superseded")] as const,
+    [pos(w, "idle"), pos(w, "expired")] as const,
+    [pos(w, "failed"), pos(w, "superseded")] as const,
+    [pos(w, "failed"), pos(w, "expired")] as const,
+    [pos(w, "pending"), pos(w, "expired")] as const,
+  ]),
+]);
+
+const moveKey = (from: ConnectPosition, to: ConnectPosition) =>
+  `${from.widget}:${from.state}>${to.widget}:${to.state}`;
+const ALLOWED_MOVES: ReadonlySet<string> = new Set(
+  CONNECT_TRANSITIONS.map(([from, to]) => moveKey(from, to)),
+);
+
+/** True when the table lists the move. */
+export function canConnectTransition(from: ConnectPosition, to: ConnectPosition): boolean {
+  return ALLOWED_MOVES.has(moveKey(from, to));
+}
+
+/** Throws `invalid_transition` (409) for any move the table does not list. */
+export function assertConnectTransition(from: ConnectPosition, to: ConnectPosition): void {
+  if (!canConnectTransition(from, to)) throw conflict("This card can't do that now", "invalid_transition");
+}
+
+/**
+ * Moves `row` to `to` (plus `set`), checked against the table, optimistically on the row's `updated_at`. A row whose
+ * card already expired (`expires_at` passed) may only become expired or superseded (`card_expired`, 409). Null = the
+ * row changed meanwhile, or is not the caller's.
+ */
+export async function transition(
+  tx: Tx,
+  row: ConnectRequestRow,
+  to: ConnectPosition,
+  set: Omit<ConnectRequestChange, "widget" | "state"> = {},
+  now = Date.now(),
+): Promise<ConnectRequestRow | null> {
+  assertConnectTransition({ widget: row.widget, state: row.state }, to);
+  const lapsed = row.expiresAt !== null && new Date(row.expiresAt).getTime() <= now;
+  if (lapsed && to.state !== "expired" && to.state !== "superseded")
+    throw conflict("This card expired", "card_expired");
+  return transitionConnectRequest(tx, {
+    requestId: row.id,
+    expectedUpdatedAt: row.updatedAt,
+    set: { ...set, widget: to.widget, state: to.state },
+  });
+}
+
+// ---------------------------------------------------------------- expiry (UI-SPEC expiry table)
+
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
+
+/** How long each widget's card waits for its asker; a receipt does not expire. */
+export const CONNECT_EXPIRY_MS: Readonly<Record<ConnectWidget, number | null>> = Object.freeze({
+  choice: 24 * HOUR,
+  sign_in: 24 * HOUR,
+  secret: 24 * HOUR,
+  confirm: 30 * MINUTE,
+  receipt: null,
+});
+
+/** The Undo window after a change is done. */
+export const CONNECT_UNDO_MS = 24 * HOUR;
+
+/** The widget's expiry duration (ms), or null for a receipt. */
+export function expiryFor(widget: ConnectWidget): number | null {
+  return CONNECT_EXPIRY_MS[widget];
+}
+
+/** When a card of `widget` posted (or moved) at `now` expires, as an ISO time; null for a receipt. */
+export function expiresAtFor(widget: ConnectWidget, now = Date.now()): string | null {
+  const ms = expiryFor(widget);
+  return ms === null ? null : new Date(now + ms).toISOString();
+}
+
+/** Until when a change done at `doneAt` (a date, epoch ms or a database time) can be undone: 24 hours later. */
+export function undoUntil(doneAt: Date | number | string): string {
+  const at =
+    doneAt instanceof Date
+      ? doneAt.getTime()
+      : typeof doneAt === "number"
+        ? doneAt
+        : new Date(doneAt).getTime();
+  if (!Number.isFinite(at)) throw new Error("undoUntil without a valid time");
+  return new Date(at + CONNECT_UNDO_MS).toISOString();
+}
+
+// ---------------------------------------------------------------- options (T-07.41-06-03)
+
+/** One option as the request keeps it: the viewer's option plus the server-held value. */
+export interface ConnectStoredOption {
+  id: string;
+  label: string;
+  detail: string | null;
+  value: unknown;
+}
+
+/**
+ * Mints the stored options of a choice: one opaque id per option (16 random bytes, base64url), the value kept on the
+ * server only. At most `CONNECT_LIMITS.storedOptionsMax`; a label is 1–120 characters, a detail at most 120.
+ */
+export function optionsFor(
+  values: ReadonlyArray<{ label: string; detail?: string | null; value: unknown }>,
+): ConnectStoredOption[] {
+  if (values.length > CONNECT_LIMITS.storedOptionsMax) throw new Error("too many connect options");
+  return values.map((v) => {
+    if (v.label.length < 1 || v.label.length > 120) throw new Error("connect option label length");
+    const detail = v.detail ?? null;
+    if (detail !== null && (detail.length < 1 || detail.length > 120))
+      throw new Error("connect option detail length");
+    return { id: randomToken(16), label: v.label, detail, value: v.value };
+  });
+}
+
+/** The option as a viewer sees it: never its value. */
+export function optionView(option: Pick<ConnectStoredOption, "id" | "label" | "detail">): ConnectOption {
+  return { id: option.id, label: option.label, detail: option.detail };
+}
+
+/** The stored option with this opaque id; null for an unknown or malformed id. */
+export function optionById(
+  options: ReadonlyArray<ConnectStoredOption>,
+  id: string,
+): ConnectStoredOption | null {
+  if (!ConnectOptionId.safeParse(id).success) return null;
+  return options.find((o) => o.id === id) ?? null;
+}
+
+// ---------------------------------------------------------------- supersede
+
+/** A service name or label as compared for supersede: trimmed, NFKC, case-folded. */
+export function connectKeyOf(text: string | null | undefined): string {
+  return (text ?? "").normalize("NFKC").trim().toLowerCase();
+}
+
+/**
+ * A newer request replaces the asker's open cards for the same service and label (UI-SPEC "superseded"): every request
+ * of the transaction's user, other than `newRequestId`, still idle or failed, whose normalised service and label match,
+ * becomes `superseded` with `superseded_by = newRequestId`. Another person's rows are never touched (owner RLS and the
+ * asker filter), nor a pending, done or closed one. Answers the rows it moved; the caller updates their cards
+ * (`updateConnectCard`).
+ */
+export async function supersede(
+  tx: Tx,
+  p: { askerId: string; service: string; label: string | null; newRequestId: string },
+): Promise<ConnectRequestRow[]> {
+  const { userId } = tenantOf(tx);
+  if (!userId || userId !== p.askerId) return [];
+  const service = connectKeyOf(p.service);
+  const label = connectKeyOf(p.label);
+  const open = await tx
+    .select({ id: connectRequests.id, widget: connectRequests.widget, state: connectRequests.state })
+    .from(connectRequests)
+    .where(
+      and(
+        eq(connectRequests.askerUserId, userId),
+        ne(connectRequests.id, p.newRequestId),
+        inArray(connectRequests.state, ["idle", "failed"]),
+        inArray(connectRequests.widget, [...ASKING_WIDGETS]),
+        sql`lower(btrim(normalize(${connectRequests.service}, NFKC))) = ${service}`,
+        sql`lower(btrim(normalize(coalesce(${connectRequests.label}, ''), NFKC))) = ${label}`,
+      ),
+    )
+    .for("update");
+  if (open.length === 0) return [];
+  return tx
+    .update(connectRequests)
+    .set({ state: "superseded", supersededBy: p.newRequestId, updatedAt: sql`clock_timestamp()` })
+    .where(
+      and(
+        eq(connectRequests.askerUserId, userId),
+        inArray(
+          connectRequests.id,
+          open.map((r) => r.id),
+        ),
+        inArray(connectRequests.state, ["idle", "failed"]),
+      ),
+    )
+    .returning();
 }
