@@ -4,6 +4,7 @@ import {
   type AudienceFacts,
   allowedAfterOutsideContent,
   audienceStation,
+  choiceStopOf,
   CONNECT_CHOICES_MAX,
   type ConnectAudienceDraft,
   type FindCatalogServer,
@@ -602,15 +603,16 @@ describe("wayInStation: the way in, from the preview and the service's sign-in k
     expect(wayInStation(null, "key")).toEqual({ wayIn: "key" });
   });
 
-  it("no client the company could use is advanced connections (07.43 stub); no https or no answer is not here", () => {
+  it("no client the company could use is advanced connections (07.43 stub); no https is not here; no answer is down", () => {
     expect(wayInStation({ kind: "stop", code: "needs_client" }, "oauth")).toEqual({
       stop: "advanced_not_yet",
     });
     expect(wayInStation({ kind: "stop", code: "https_required" }, "oauth")).toEqual({
       stop: "not_available_here",
     });
+    // 07.41 review LO-01: a service that does not answer is down for now (Try again), not "unavailable here".
     expect(wayInStation({ kind: "stop", code: "unreachable" }, "oauth")).toEqual({
-      stop: "not_available_here",
+      stop: "service_down",
     });
     expect(wayInStation(null, "oauth")).toEqual({ stop: "not_available_here" });
     expect(wayInStation(null, "none")).toEqual({ stop: "not_available_here" });
@@ -1000,5 +1002,40 @@ describe("isSecretShaped: a key typed in chat is never a service or account name
     ]) {
       expect(isSecretShaped(text), text).toBe(false);
     }
+  });
+});
+
+describe("07.41 review ME-03: how a choice that resumed into a stop ends its card", () => {
+  it("only a rights refusal says 'not allowed'; a service that does not answer can be tried again", () => {
+    expect(choiceStopOf({ kind: "refused", code: "not_allowed" })).toEqual({
+      then: "failed",
+      code: "not_allowed",
+      rights: true,
+    });
+    expect(choiceStopOf({ kind: "refused", code: "outside_content" })).toEqual({
+      then: "failed",
+      code: "not_allowed",
+      rights: true,
+    });
+    expect(choiceStopOf({ kind: "refused", code: "limit_reached" })).toEqual({ then: "idle" });
+    expect(choiceStopOf({ kind: "outcome", outcome: "already_connected" })).toEqual({ then: "cancelled" });
+    expect(choiceStopOf({ kind: "outcome", outcome: "nothing_to_change" })).toEqual({ then: "cancelled" });
+    expect(choiceStopOf({ kind: "outcome", outcome: "service_down" })).toEqual({
+      then: "failed",
+      code: "service_down",
+      rights: false,
+    });
+    for (const outcome of ["advanced_not_yet", "needs_workspace"] as const)
+      expect(choiceStopOf({ kind: "outcome", outcome })).toEqual({
+        then: "failed",
+        code: outcome,
+        rights: false,
+      });
+    for (const outcome of ["not_available_here", "not_found", "has_api_not_yet", "listed"] as const)
+      expect(choiceStopOf({ kind: "outcome", outcome })).toEqual({
+        then: "failed",
+        code: "not_available_here",
+        rights: false,
+      });
   });
 });

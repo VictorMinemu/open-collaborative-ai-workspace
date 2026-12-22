@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ConnectOutcome, ConnectRefusal } from "./connect";
+import { ConnectErrorCode, ConnectOutcome, ConnectRefusal } from "./connect";
 import {
   CONNECT_COPY,
   connectLanguage,
@@ -83,6 +83,27 @@ describe("CONNECT_COPY (D-05, R-07)", () => {
     expect(copy.es.service_by_provider).toBe("{service} ({provider})");
     expect(CONNECT_COPY.en.which_named).toBe("Which {name}?");
     expect(CONNECT_COPY.es.which_named).toBe("¿Qué {name}?");
+  });
+});
+
+describe("07.41 review LO-01, ME-03: stops say what stopped, not that connecting is off", () => {
+  it("a service that does not answer is its own outcome and card error; the stops name the service", () => {
+    expect(ConnectOutcome.options).toContain("service_down");
+    for (const code of ["not_available_here", "advanced_not_yet", "needs_workspace"] as const)
+      expect(ConnectErrorCode.options).toContain(code);
+    for (const lang of ["en", "es"] as const) {
+      for (const code of ["service_down", "not_available_here", "already_connected"] as const)
+        expect(connectModelSentence(lang, code, { service: "Notion" }), `${lang}.${code}`).toContain(
+          "Notion",
+        );
+      for (const code of ["not_available_here", "advanced_not_yet", "needs_workspace"] as const)
+        expect(connectText(lang, `error_${code}`, { service: "Notion" }), `${lang}.${code}`).toContain(
+          "Notion",
+        );
+    }
+    // The audience may be a team: the sentence never says "this person".
+    expect(CONNECT_COPY.en.model_already_connected).not.toMatch(/person/u);
+    expect(CONNECT_COPY.es.model_already_connected).not.toMatch(/persona/u);
   });
 });
 
