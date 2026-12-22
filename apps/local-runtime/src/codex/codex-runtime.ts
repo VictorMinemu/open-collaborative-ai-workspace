@@ -321,7 +321,15 @@ export interface CodexRuntimeOptions extends FullAccessGateOptions {
   catalogHome?: () => string | null | Promise<string | null>;
   /** 07.13 (PD-08): where the browser shim runs from (default: this process's interpreter, entry and OCW home). */
   browserShim?: CodexBrowserShim;
+  /** Tests only: a shorter `CONNECTOR_START_MS`. */
+  connectorStartMs?: number;
 }
+
+/**
+ * 07.42: how long the first turn of an app-server may wait for the `ocw_connectors` shim. Codex 0.172.0 and 0.179.0 give
+ * a server about one second after `turn/start`, then ask the model without its tools, and a busy device needs more.
+ */
+const CONNECTOR_START_MS = 10_000;
 
 /** How long the one `account/rateLimits/read` after a slot app-server starts may take (PD-09). */
 const RATE_LIMITS_READ_TIMEOUT_MS = 15_000;
@@ -496,6 +504,10 @@ interface Session {
   connectorShim: ConnectorShim | null;
   /** The tool set (grant digest) the running app-server was started for, whether or not it got a capability. */
   connectorsLaunched: string | null;
+  /** Settles when Codex has said how that shim's start went; null = said, or not waited for any more. */
+  connectorStart: { settled: Promise<void>; settle(): void } | null;
+  /** Ends the wait of the turn that is about to start (an interrupt). */
+  endConnectorWait: (() => void) | null;
   sessionTools: SessionToolsHandle | null;
   /** 07.13.1.1 (PD-08): the running app-server was started with the `ocw_session` overrides. */
   sessionToolsOn: boolean;
@@ -949,6 +961,8 @@ export class CodexRuntime implements AgentRuntime {
       connectors,
       connectorShim: connector.shim,
       connectorsLaunched: connector.wanted,
+      connectorStart: null,
+      endConnectorWait: null,
       sessionTools,
       sessionToolsOn: sessionArgs.length > 0,
       skills,
@@ -1258,6 +1272,7 @@ export class CodexRuntime implements AgentRuntime {
     const s = this.get(sessionId);
     if (!s.running) return;
     s.interruptRequested = true;
+    s.endConnectorWait?.();
     this.settleAll(s, "deny", "Interrupted");
     const turnId = s.mapper.currentTurnId;
     if (!turnId) return;
@@ -1505,6 +1520,8 @@ export class CodexRuntime implements AgentRuntime {
   private attach(s: Session, proc: AppServerProcess): void {
     s.proc = proc;
     s.exited = new Promise<void>((resolve) => proc.once("exit", () => resolve()));
+    const start = Promise.withResolvers<void>();
+    s.connectorStart = s.connectorShim ? { settled: start.promise, settle: start.resolve } : null;
     const peer: JsonRpcPeer = new JsonRpcPeer(proc.stdout, proc.stdin, {
       onNotification: (n) => {
         if (!s.retired.has(peer)) this.onNotification(s, n);
@@ -1751,6 +1768,35 @@ export class CodexRuntime implements AgentRuntime {
       this.settleSkills(s);
     }
     this.syncImageInput(s);
+  }
+
+  /** 07.42: the connector shim of a new process is up, or Codex gave up on it, before the model is asked. */
+  private async connectorsStarted(s: Session): Promise<void> {
+    const start = s.connectorStart;
+    if (!start) return;
+    let timer: NodeJS.Timeout | undefined;
+    const late = await Promise.race([
+      Promise.race([start.settled, s.exited]).then(() => false),
+      new Promise<boolean>((resolve) => {
+        s.endConnectorWait = () => resolve(false);
+        timer = setTimeout(() => resolve(true), this.opts.connectorStartMs ?? CONNECTOR_START_MS);
+      }),
+    ]);
+    clearTimeout(timer);
+    s.endConnectorWait = null;
+    if (!late) return;
+    s.connectorStart = null;
+    this.log.warn("codex connector tools are still starting; the turn goes on without them", {
+      sessionId: s.id,
+    });
+  }
+
+  private noteConnectorStart(s: Session, n: JsonRpcNotification): void {
+    if (!s.connectorStart || n.method !== "mcpServer/startupStatus/updated") return;
+    const { name, status } = (n.params ?? {}) as { name?: unknown; status?: unknown };
+    if (name !== CONNECTOR_BRIDGE_SERVER || status === "starting") return;
+    s.connectorStart.settle();
+    s.connectorStart = null;
   }
 
   /**
@@ -2014,6 +2060,21 @@ export class CodexRuntime implements AgentRuntime {
       // 07.18 D-08: an account asked for during the last turn moves the session before this one; 07.13 PD-08: so does
       // a change of the browser's availability; 07.11 D-03a: a retired session resumes its thread on a new app-server.
       await this.prepareTurn(s, mode);
+      if (s.connectorStart) {
+        await this.connectorsStarted(s);
+        if (s.running?.promptId !== prompt.promptId) return; // the process ended, and the prompt with it
+        if (s.interruptRequested) {
+          this.emit(s, {
+            type: "prompt.completed",
+            promptId: prompt.promptId,
+            usage: { inputTokens: 0, outputTokens: 0 },
+            interrupted: true,
+          });
+          s.mapper.currentPromptId = null;
+          this.onTurnComplete(s);
+          return;
+        }
+      }
       if (s.checkout) await s.checkout.assertCurrent();
       this.assertAuthorized(s, mode);
       s.policyMode = mode;
@@ -2065,6 +2126,7 @@ export class CodexRuntime implements AgentRuntime {
   private onNotification(s: Session, n: JsonRpcNotification): void {
     // 07.18 (PD-05): limits and usage first, so a limit reaches the server before this turn's prompt.completed.
     this.noteAccount(s, n);
+    this.noteConnectorStart(s, n);
     // 07.13.1.1.4 review WR-05: a steer the item shows Codex took is confirmed before this turn can end.
     this.noteSteerItem(s, n);
     for (const ev of s.mapper.map(n)) {
