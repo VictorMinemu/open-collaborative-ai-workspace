@@ -210,5 +210,12 @@ export async function startSecondInstance(
   );
   await built.app.listen({ host: "127.0.0.1", port: 0 });
   const { port } = built.app.server.address() as AddressInfo;
-  return { built, baseUrl: `http://127.0.0.1:${port}`, stop: () => built.close() };
+  return {
+    built,
+    baseUrl: `http://127.0.0.1:${port}`,
+    stop: () => {
+      built.app.server.closeAllConnections();
+      return built.close();
+    },
+  };
 }

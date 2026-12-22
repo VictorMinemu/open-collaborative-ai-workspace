@@ -220,6 +220,8 @@ async function buildStack(
     baseUrl: `http://127.0.0.1:${port}`,
     async stop() {
       // The containers stop whatever the app's close does (WINDOWS #213); its failure is still reported.
+      // Close idle/lingering test HTTP keep-alive or SSE sockets so Fastify's server.close() never stalls 72 s.
+      built.app.server.closeAllConnections();
       try {
         await built.close();
       } finally {

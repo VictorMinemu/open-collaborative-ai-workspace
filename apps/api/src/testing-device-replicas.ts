@@ -68,6 +68,7 @@ export async function startDeviceReplicas(options: TestStackOptions = {}): Promi
   const stack = await startTestStack(options);
   let second: BuiltApp | undefined;
   async function stop() {
+    second?.app.server.closeAllConnections();
     try {
       await second?.close();
     } finally {
