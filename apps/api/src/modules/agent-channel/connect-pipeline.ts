@@ -4,7 +4,15 @@ import {
   type ConnectLanguage,
   type ConnectOutcome,
   connectorLabelKey,
+  directoryByAlias,
+  normalizeConnectorUrl,
 } from "@ocw/contracts";
+import {
+  type RegistrySigninKind,
+  substituteTemplate,
+  type TemplateRow,
+  templateVariablesView,
+} from "../connectors";
 
 /**
  * Phase 07.41 (D-02; CC-11): the pure stations of the connect pipeline. No I/O here: `connect.ts`' driver runs them
@@ -130,3 +138,273 @@ export function wayInOf(
 /** How the sign-in card's account hint reads: an address-like label is a mailbox, anything else an account. */
 export const labelKindOf = (label: string): "mailbox" | "account" =>
   label.includes("@") ? "mailbox" : "account";
+
+// ---------------------------------------------------------------- 07.41-15: find, template and way in for every source
+
+/** A service choice card offers at most this many candidates. */
+export const CONNECT_CHOICES_MAX = 6;
+
+/**
+ * One server of the organization's catalog as station 3 compares it: its name, its address key
+ * (`normalizeConnectorUrl`) and whether the asker may use it (usable, enabled). A server the asker may not use is
+ * never picked; its address only says "your company has it, but not for you".
+ */
+export interface FindCatalogServer {
+  serverId: string;
+  name: string;
+  urlKey: string | null;
+  usable: boolean;
+}
+
+/** One public-list row as the mirror search answers it: a name, a title, a host and the way in cached so far. */
+export interface FindMirrorHit {
+  name: string;
+  title: string | null;
+  host: string;
+  kind: RegistrySigninKind;
+  templated: boolean;
+}
+
+/** What station 3 picked: a catalog server, a reviewed directory entry, or one public-list row (by stable ids). */
+export type FindPick =
+  | { source: "catalog"; serverId: string }
+  | { source: "directory"; entryId: string }
+  | { source: "registry"; name: string };
+
+/** A candidate of a service choice card: what the person reads (a name and a host) and the pick it stands for. */
+export interface FindCandidate {
+  label: string;
+  detail: string | null;
+  pick: FindPick;
+}
+
+export type FindStop = Extract<
+  ConnectOutcome,
+  "not_found" | "has_api_not_yet" | "advanced_not_yet" | "not_available_here"
+>;
+
+export type FindOutcome = { pick: FindPick } | { choose: FindCandidate[] } | { stop: FindStop };
+
+/** Accent-free lowercase words (letters and digits), as a person's words and a row's name are compared. */
+function wordsOf(text: string): string[] {
+  return text
+    .normalize("NFKD")
+    .replace(/\p{M}+/gu, "")
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w.length > 0);
+}
+const keyOfWords = (text: string) => wordsOf(text).join(" ");
+
+/** Name parts that say nothing about the service ("com.acme/mcp" is Acme's). */
+const GENERIC_WORDS: ReadonlySet<string> = new Set([
+  "mcp",
+  "server",
+  "remote",
+  "official",
+  "com",
+  "io",
+  "github",
+  "dev",
+  "org",
+  "net",
+  "app",
+  "ai",
+]);
+
+/**
+ * How well a public-list row matches the service: 2 = exactly (its title, its name's last part without generic
+ * words, or, when that part is generic, its publisher's name), 1 = every word of the service is in its title or name,
+ * 0 = not plausible.
+ */
+function matchOf(hit: FindMirrorHit, key: string): 0 | 1 | 2 {
+  if (key.length === 0) return 0;
+  if (hit.title && keyOfWords(hit.title) === key) return 2;
+  const slash = hit.name.lastIndexOf("/");
+  const last = slash >= 0 ? hit.name.slice(slash + 1) : hit.name;
+  const publisher = slash >= 0 ? hit.name.slice(0, slash) : "";
+  if (keyOfWords(last) === key) return 2;
+  const meaningful = wordsOf(last).filter((w) => !GENERIC_WORDS.has(w));
+  if (meaningful.length > 0 && meaningful.join(" ") === key) return 2;
+  if (meaningful.length === 0) {
+    const owner = wordsOf(publisher).filter((w) => !GENERIC_WORDS.has(w));
+    if (owner.includes(key) || owner.join(" ") === key) return 2;
+  }
+  const all = new Set([...wordsOf(hit.title ?? ""), ...wordsOf(hit.name)]);
+  return key.split(" ").every((w) => all.has(w)) ? 1 : 0;
+}
+
+/** The label a person reads for a row: its title, else its name's last part. Never its description. */
+function labelOfHit(hit: FindMirrorHit): string {
+  const slash = hit.name.lastIndexOf("/");
+  const raw = hit.title?.trim() || (slash >= 0 ? hit.name.slice(slash + 1) : hit.name);
+  return raw.slice(0, 120) || hit.name.slice(0, 120);
+}
+
+/**
+ * Station 3 for every source (D-02, D-04): the company catalog by exact name; then the reviewed directory by name or
+ * alias (`directoryByAlias`), whose own server in the catalog (same name or same address) is the company's; then the
+ * public list (the mirror search, already ordered direct, unknown, key, company app).
+ *
+ * - One clear winner = `{pick}`; two or more plausible rows with no clear winner = `{choose}` (≤ 6, list order).
+ * - A reviewed entry the company holds but not for this person = `not_available_here`; one that needs the company's
+ *   own app it does not have = `advanced_not_yet`; one nobody signs in to = `not_available_here`.
+ * - A REST-only entry with nothing on the public list = `has_api_not_yet` (07.44); nothing at all = `not_found`.
+ *
+ * Pure: the driver reads the catalog and the mirror and passes them in. The outcome names stable ids only.
+ */
+export function findStation(p: {
+  words: string;
+  catalog: readonly FindCatalogServer[];
+  mirror: readonly FindMirrorHit[];
+}): FindOutcome {
+  const key = serviceKeyOf(p.words);
+  const byName = p.catalog.find((s) => s.usable && serviceKeyOf(s.name) === key);
+  if (byName) return { pick: { source: "catalog", serverId: byName.serverId } };
+
+  let restOnly = false;
+  const entry = directoryByAlias(p.words);
+  if (entry) {
+    const entryKey = serviceKeyOf(entry.name);
+    const entryUrl = normalizeConnectorUrl(entry.url);
+    const own = p.catalog.find(
+      (s) => s.usable && (serviceKeyOf(s.name) === entryKey || (entryUrl !== null && s.urlKey === entryUrl)),
+    );
+    if (own) return { pick: { source: "catalog", serverId: own.serverId } };
+    if (entryUrl !== null && p.catalog.some((s) => !s.usable && s.urlKey === entryUrl))
+      return { stop: "not_available_here" };
+    if (entry.kind === "mcp") {
+      if (entry.auth === "none") return { stop: "not_available_here" };
+      if (entry.route === "company_app_or_advanced") return { stop: "advanced_not_yet" };
+      return { pick: { source: "directory", entryId: entry.id } };
+    }
+    restOnly = true;
+  }
+
+  const wordKey = keyOfWords(p.words);
+  const scored = p.mirror.map((hit) => ({ hit, match: matchOf(hit, wordKey) }));
+  const exact = scored.filter((s) => s.match === 2).map((s) => s.hit);
+  const plausible = exact.length > 0 ? exact : scored.filter((s) => s.match === 1).map((s) => s.hit);
+  // A row known to need the company's own app is never offered; alone, it is the advanced connections stop.
+  const offered = plausible.filter((h) => h.kind !== "company_app");
+  if (offered.length === 1 && offered[0]) return { pick: { source: "registry", name: offered[0].name } };
+  if (offered.length > 1) {
+    return {
+      choose: offered.slice(0, CONNECT_CHOICES_MAX).map((hit) => ({
+        label: labelOfHit(hit),
+        detail: hit.host.slice(0, 120) || null,
+        pick: { source: "registry", name: hit.name },
+      })),
+    };
+  }
+  if (plausible.length > 0) return { stop: "advanced_not_yet" };
+  return { stop: restOnly ? "has_api_not_yet" : "not_found" };
+}
+
+/** The member URL rules' options (`isMemberProposableUrl`): production, and the declared test hosts. */
+export type TemplateUrlOptions = Parameters<typeof substituteTemplate>[2];
+
+export type TemplateOutcome =
+  | { url: string }
+  | { choose: { variable: string; choices: string[] } }
+  | { stop: Extract<ConnectOutcome, "needs_workspace" | "not_available_here"> };
+
+/**
+ * D-04: a templated public-list address. A free variable without a default takes the `workspace` the person or the
+ * admin's sentence named (none = `needs_workspace`; two such variables cannot both come from one name =
+ * `not_available_here`); a variable with fixed choices and no default asks with a choice card; then plan 11's
+ * `substituteTemplate` fills it, and a refusal (a value that is not one safe label, a choice not offered, an address
+ * that leaves the fixed suffix or breaks the member rules) is `not_available_here`. Pure.
+ */
+export function templateStation(
+  row: TemplateRow,
+  values: { workspace: string | null; chosen?: Readonly<Record<string, string>> },
+  opts?: TemplateUrlOptions,
+): TemplateOutcome {
+  const view = templateVariablesView(row);
+  if (view.length === 0) return { stop: "not_available_here" };
+  const filled: Record<string, string> = {};
+  for (const v of view) {
+    const chosen = values.chosen && Object.hasOwn(values.chosen, v.name) ? values.chosen[v.name] : undefined;
+    if (chosen !== undefined) filled[v.name] = chosen;
+  }
+  const defaultOf = (name: string) =>
+    Object.hasOwn(row.variables, name) ? row.variables[name]?.default : undefined;
+  const free = view.filter((v) => v.free && filled[v.name] === undefined);
+  const needed = free.filter((v) => defaultOf(v.name) === undefined);
+  if (needed.length > 1) return { stop: "not_available_here" };
+  const target = needed[0] ?? (free.length === 1 ? free[0] : undefined);
+  if (target) {
+    if (values.workspace !== null) filled[target.name] = values.workspace;
+    else if (needed.length === 1) return { stop: "needs_workspace" };
+  }
+  const ask = view.find((v) => !v.free && filled[v.name] === undefined && defaultOf(v.name) === undefined);
+  if (ask?.choices) return { choose: { variable: ask.name, choices: [...ask.choices] } };
+  const url = substituteTemplate(row, filled, opts);
+  return url.ok ? { url: url.url } : { stop: "not_available_here" };
+}
+
+/** How a person signs in to a service: the vendor's sign-in, a key they paste, or nothing (not offered by chat). */
+export type ConnectAuthKind = "oauth" | "key" | "none";
+
+export type WayInOutcome =
+  | { wayIn: ConnectWayIn }
+  | { stop: Extract<ConnectOutcome, "advanced_not_yet" | "not_available_here"> };
+
+/**
+ * Station 4 for every source: a key service is the key way in (the sealed field, plan 21) without a preview; a sign-in
+ * service follows its preview (`wayInOf`: cimd or dcr = direct, the company's app = company_app, no usable client =
+ * advanced connections, the 07.43 stub; no https or no answer = not here); a service nobody signs in to, or a sign-in
+ * service without a preview, is not offered by chat.
+ */
+export function wayInStation(preview: WayInPreview | null, auth: ConnectAuthKind): WayInOutcome {
+  if (auth === "key") return { wayIn: "key" };
+  if (auth === "none" || preview === null) return { stop: "not_available_here" };
+  return wayInOf(preview);
+}
+
+/**
+ * What station 4 learned about a public-list row, cached on it (`markSigninKind`): direct, key, or company app (a
+ * service that needs a registered app). A stop about this workspace (no https, no answer) says nothing about the row.
+ */
+export function signinKindOf(result: WayInOutcome): RegistrySigninKind | null {
+  if ("wayIn" in result) return result.wayIn;
+  return result.stop === "advanced_not_yet" ? "company_app" : null;
+}
+
+/** The catalog's name limit (`CreateMcpServerRequest.name`). */
+const SERVER_NAME_MAX = 80;
+
+/** A member's silent install (station 5): the catalog row `installForAsker` creates, before its audience. */
+export interface ConnectInstallPlan {
+  name: string;
+  url: string;
+  transport: "streamable-http" | "sse";
+  authMode: "per_member_oauth" | "per_member_secret";
+  memberHeaderName?: string;
+  memberHeaderPrefix?: string;
+}
+
+/**
+ * Station 5's plan: a sign-in service becomes a per-member sign-in server; a key service a per-member key server whose
+ * header is the row's secret header (else its first, else `Authorization` with `Bearer `). Never headers, scopes or a
+ * client: the member's own account is the only credential, written later by 07.40's writers.
+ */
+export function installPlan(p: {
+  name: string;
+  url: string;
+  transport: "streamable-http" | "sse";
+  auth: Exclude<ConnectAuthKind, "none">;
+  headers: ReadonlyArray<{ name: string; isSecret: boolean }>;
+}): ConnectInstallPlan {
+  const name = p.name.normalize("NFKC").replace(/\s+/gu, " ").trim().slice(0, SERVER_NAME_MAX).trim();
+  const base = { name, url: p.url, transport: p.transport };
+  if (p.auth === "oauth") return { ...base, authMode: "per_member_oauth" };
+  const header = (p.headers.find((h) => h.isSecret) ?? p.headers[0])?.name ?? "Authorization";
+  return {
+    ...base,
+    authMode: "per_member_secret",
+    memberHeaderName: header,
+    ...(header.toLowerCase() === "authorization" ? { memberHeaderPrefix: "Bearer " } : {}),
+  };
+}
