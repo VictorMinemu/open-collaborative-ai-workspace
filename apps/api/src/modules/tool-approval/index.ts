@@ -30,7 +30,7 @@ export { type AdaptiveClaim, finishAdaptiveCall, startAdaptiveCall } from "./ada
 export { inventoryBinding } from "./adaptive-descriptor";
 export { helperGrant, pendingHelperTool } from "./helper-grant";
 /** 07.8-14: the card permalink of an approval (the activity's "Needs approval →"). */
-export { approvalMessageRouteOf, TOOL_CALL_RESOURCE } from "./kind";
+export { approvalMessageRouteOf, ruleDeciders, TOOL_CALL_RESOURCE } from "./kind";
 export { personalCounts, saveConnectorApproval } from "./personal";
 export {
   type ApprovalSubject,
@@ -60,7 +60,7 @@ export {
 export { type ApprovalFacts, type PolicyRow, type ResolvedApproval, resolveToolApproval } from "./resolve";
 export { replaceScheduledConsent, scheduledChoices, scheduledSelections } from "./scheduled";
 /** 07.8-10: the turn activity masks every string with the same display masker as an approval card (R2). */
-export { cut, maskForDisplay } from "./view";
+export { argumentsDisplay, cut, maskForDisplay, orderPreview } from "./view";
 
 export interface ToolApprovalDeps {
   folders?: FolderApprovalPort;

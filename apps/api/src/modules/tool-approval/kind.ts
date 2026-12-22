@@ -440,6 +440,16 @@ export async function decidersOf(
     .sort();
 }
 
+/**
+ * 07.42-13 (ADR-0117 §4): who a rule names for a call that no bot turn made. `requesterId` stands where the rule says
+ * "requester", and for no rule at all.
+ */
+export const ruleDeciders = async (
+  tx: Tx,
+  requesterId: string,
+  rule: ResolvedApproval | null,
+): Promise<string[]> => decidersOf(tx, { requestedForUserId: requesterId }, rule, await ruleUnit(tx, rule));
+
 /** "Waiting for …" for the rule that applies now (only active members are named). */
 export async function waitingForOf(
   tx: Tx,

@@ -39,6 +39,13 @@ export const CONNECTOR_BRIDGE_LIMITS = {
   messageChars: 300,
   /** Calls of one session waiting for an answer. */
   inflight: 4,
+  /**
+   * Calls that may wait for a person's approval at once; one more is refused with `cap_reached` before anybody is asked.
+   * A prompt keeps one of its `inflight` calls for a tool that asks nobody. A device keeps most of the 24 connections of
+   * its control socket: a Codex call holds one of them until it is answered.
+   */
+  waitingPerPrompt: 3,
+  waitingPerDevice: 8,
   callsPerPrompt: 100,
   /** Request ids one lease remembers. */
   leaseCalls: 1024,
@@ -210,7 +217,11 @@ export const WorkConnectorCallView = z.strictObject({
   action: z.string().max(CONNECTOR_BRIDGE_LIMITS.titleChars).nullable(),
   /** False = it may change something. */
   readOnly: z.boolean().nullable(),
-  /** The account that answered, as it was called then; null when none was chosen. */
+  /**
+   * The account the call used or asks to use, as it was called then. Null when none was chosen, and for the author's own
+   * account seen by anyone else: one nobody renamed carries the service's name for it, often an e-mail address. A shared
+   * account keeps its label.
+   */
   accountLabel: z.string().max(60).nullable(),
   /** The viewer wrote the prompt and the account is their own, not one shared with them. */
   ownAccount: z.boolean(),

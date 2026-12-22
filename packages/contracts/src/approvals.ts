@@ -209,6 +209,11 @@ export const ApprovalView = z.discriminatedUnion("type", [
     type: z.literal("fields"),
     title: z.string().trim().min(1).max(200),
     fields: z.array(ApprovalField).max(12),
+    /**
+     * Phase 07.42 (`work_connector.call`): every argument of the action as pretty JSON, masked, for a viewer who may
+     * decide it. The fields cut long values, so a review shows this too.
+     */
+    argumentsJson: z.string().max(65_536).optional(),
   }),
   // Phase 07.5: exactly the call a bot asks to run once, and a Work Zone session a bot proposes.
   ToolCallApprovalView,
