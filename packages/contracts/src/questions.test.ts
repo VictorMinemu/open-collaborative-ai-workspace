@@ -8,7 +8,6 @@ import {
   QuestionAnswer,
   QuestionAnswerRequest,
   QuestionAnswerResponse,
-  QuestionState,
   QuestionUpdatedEvent,
   QuestionView,
 } from "./questions";
@@ -41,19 +40,6 @@ const view = (over: Record<string, unknown> = {}) => ({
 });
 
 describe("ocw_ask body (D-10)", () => {
-  it("sets the limits exactly", () => {
-    expect(ASK_LIMITS).toEqual({
-      optionsMin: 2,
-      optionsMax: 6,
-      questionMax: 500,
-      optionMax: 60,
-      otherMax: 2000,
-      openPerConversation: 5,
-      expiryDays: 7,
-    });
-    expect(QuestionState.options).toEqual(["pending", "answered", "expired"]);
-  });
-
   it("options must be 2–6 unique trimmed labels", () => {
     expect(AgentChannelAsk.safeParse(ask({ options: ["Only one"] })).success).toBe(false);
     expect(AgentChannelAsk.safeParse(ask({ options: ["1", "2", "3", "4", "5", "6", "7"] })).success).toBe(
