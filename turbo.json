@@ -7,7 +7,7 @@
       "outputs": [".next/**", "!.next/cache/**", "dist/**"]
     },
     "typecheck": {
-      "dependsOn": [],
+      "dependsOn": ["^typecheck"],
       "outputs": []
     },
     "//#typecheck:e2e": {
