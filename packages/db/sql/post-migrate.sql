@@ -11891,8 +11891,8 @@ BEGIN
   -- or bot connection row lands on the connector_accounts row with the same id, so code still writing the earlier tables
   -- and code reading the new one agree. SECURITY DEFINER as ocw_migrator, fixed search_path; each acts only on the
   -- organization of the row that fired it. An update copies credential and status columns only (and a member's label and
-  -- default): never custody, method, audience, owner, bot or creator. Servers whose headers are rendered in the cell hold no
-  -- account (R-07).
+  -- default, and an organization row's sign-in method): never custody, audience, owner, bot or creator. Servers whose
+  -- headers are rendered in the cell hold no account (R-07).
   CREATE OR REPLACE FUNCTION app.mirror_connector_connection() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   BEGIN
@@ -11901,6 +11901,12 @@ BEGIN
        WHERE a.organization_id = OLD.organization_id AND a.id = OLD.id AND a.custody = 'member';
       RETURN OLD;
     END IF;
+    -- 07.40-17: the API writes connector_accounts alone, so an earlier row is stale from then on. Its secret nulled by
+    -- the foreign key (the secret removed with its account) changes nothing here, and an update never re-creates an
+    -- account the API deleted.
+    IF TG_OP = 'UPDATE' AND NEW.secret_id IS NULL AND (to_jsonb(NEW) - 'secret_id') = (to_jsonb(OLD) - 'secret_id') THEN
+      RETURN NEW;
+    END IF;
     UPDATE app.connector_accounts a SET
       label = NEW.label, label_key = NEW.label_key, is_default = NEW.is_default, aad_form = NEW.aad_form,
       authorization_id = NEW.authorization_id, status = NEW.status, secret_id = NEW.secret_id, issuer = NEW.issuer,
@@ -11908,7 +11914,7 @@ BEGIN
       access_expires_at = NEW.access_expires_at, last_error = NEW.last_error, connected_at = NEW.connected_at,
       updated_at = NEW.updated_at, last_used_at = NEW.last_used_at
      WHERE a.organization_id = NEW.organization_id AND a.id = NEW.id AND a.custody = 'member';
-    IF FOUND THEN RETURN NEW; END IF;
+    IF FOUND OR TG_OP = 'UPDATE' THEN RETURN NEW; END IF;
     INSERT INTO app.connector_accounts (id, organization_id, server_id, custody, method, audience_kind, owner_user_id,
       label, label_key, is_default, aad_form, authorization_id, status, secret_id, issuer, client_id, scopes,
       account_label, access_expires_at, last_error, created_by, connected_at, created_at, updated_at, last_used_at)
@@ -11941,13 +11947,19 @@ BEGIN
        WHERE a.organization_id = OLD.organization_id AND a.id = OLD.id AND a.custody = 'org';
       RETURN OLD;
     END IF;
+    -- 07.40-17: the API writes connector_accounts alone, so an earlier row is stale from then on. Its secret nulled by
+    -- the foreign key (the secret removed with its account) changes nothing here, and an update never re-creates an
+    -- account the API deleted.
+    IF TG_OP = 'UPDATE' AND NEW.secret_id IS NULL AND (to_jsonb(NEW) - 'secret_id') = (to_jsonb(OLD) - 'secret_id') THEN
+      RETURN NEW;
+    END IF;
     UPDATE app.connector_accounts a SET
-      status = NEW.status, secret_id = NEW.secret_id, issuer = NEW.issuer, client_id = NEW.client_id,
+      method = NEW.method, status = NEW.status, secret_id = NEW.secret_id, issuer = NEW.issuer, client_id = NEW.client_id,
       token_endpoint = NEW.token_endpoint, scopes = NEW.scopes, account_label = NEW.account_label,
       access_expires_at = NEW.access_expires_at, last_error = NEW.last_error, connected_at = NEW.connected_at,
       updated_at = NEW.updated_at, last_used_at = NEW.last_used_at
      WHERE a.organization_id = NEW.organization_id AND a.id = NEW.id AND a.custody = 'org';
-    IF FOUND THEN RETURN NEW; END IF;
+    IF FOUND OR TG_OP = 'UPDATE' THEN RETURN NEW; END IF;
     IF NOT EXISTS (SELECT 1 FROM app.mcp_servers s
        WHERE s.organization_id = NEW.organization_id AND s.id = NEW.server_id AND s.auth_mode <> 'org_secret') THEN
       RETURN NEW;
@@ -11987,13 +11999,19 @@ BEGIN
        WHERE a.organization_id = OLD.organization_id AND a.id = OLD.id AND a.custody = 'bot';
       RETURN OLD;
     END IF;
+    -- 07.40-17: the API writes connector_accounts alone, so an earlier row is stale from then on. Its secret nulled by
+    -- the foreign key (the secret removed with its account) changes nothing here, and an update never re-creates an
+    -- account the API deleted.
+    IF TG_OP = 'UPDATE' AND NEW.secret_id IS NULL AND (to_jsonb(NEW) - 'secret_id') = (to_jsonb(OLD) - 'secret_id') THEN
+      RETURN NEW;
+    END IF;
     UPDATE app.connector_accounts a SET
       status = NEW.status, secret_id = NEW.secret_id, issuer = NEW.issuer, client_id = NEW.client_id,
       scopes = NEW.scopes, account_label = NEW.connected_as, access_expires_at = NEW.access_expires_at,
       last_error = NEW.last_error, connected_at = NEW.connected_at, updated_at = NEW.updated_at,
       last_used_at = NEW.last_used_at
      WHERE a.organization_id = NEW.organization_id AND a.id = NEW.id AND a.custody = 'bot';
-    IF FOUND THEN RETURN NEW; END IF;
+    IF FOUND OR TG_OP = 'UPDATE' THEN RETURN NEW; END IF;
     SELECT l.label, l.label_key INTO v_label, v_key FROM app.connector_account_label(NEW.connected_as, 'Bot account') l;
     INSERT INTO app.connector_accounts (id, organization_id, server_id, custody, method, audience_kind, agent_id, label,
       label_key, aad_form, status, secret_id, issuer, client_id, scopes, account_label, access_expires_at, last_error,

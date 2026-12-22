@@ -2,8 +2,12 @@ import { randomUUID } from "node:crypto";
 import {
   AgentChannelEventTypes,
   type AgentChannelMcpProbeResult,
+  accountMethodForMode,
   CELL_MODES,
   type CellMcpServer,
+  CONNECTOR_ACCOUNT_AAD_FORMS,
+  type ConnectorAccountCustody,
+  type ConnectorAccountMethod,
   type ConnectorAuthFailure,
   type ConnectorAuthMode,
   type ConnectorOAuthClientInput,
@@ -35,7 +39,6 @@ import {
   connectorAccounts,
   connectorBotConnections,
   connectorOAuthClients,
-  connectorOrgConnections,
   mcpServers,
   mcpServerTools,
   orgMembers,
@@ -649,34 +652,105 @@ function orgConnectionExists(method: OrgConnectionMethod, what: string): HttpErr
 }
 
 /**
- * Deletes the organization's connection of a server and its sealed bundle in the caller's transaction (07.14 D-08,
- * PD-11), as `clearConnections` does for members, and audits the disconnect with its reason. Nothing is revoked at the
- * provider (`revoked: false`): only the admin's Disconnect in the connectors module revokes. Returns the method, or
- * null when there was no connection.
+ * Deletes the accounts of a server (07.40 D-05, Pitfall 10) in the caller's organization, in the caller's transaction:
+ * those of one server and/or one bot whose custody is listed, through `app.clear_connector_accounts` (SECURITY DEFINER:
+ * every member's own accounts too, past the owner-only policy, only on these `mcp.manage` paths and bot deletion). Returns
+ * the ids of their sealed secrets, which the caller removes. The connectors module's `clearAccounts` is the same call;
+ * this module does not depend on that one.
  */
-async function clearOrgConnection(
+async function clearAccounts(
+  tx: Tx,
+  p: { serverId: string | null; agentId: string | null; custodies: readonly ConnectorAccountCustody[] },
+): Promise<string[]> {
+  if (p.serverId === null && p.agentId === null) throw new Error("clearAccounts needs a server or a bot");
+  if (p.custodies.length === 0) throw new Error("clearAccounts needs a custody");
+  const custodies = sql.join(
+    [...new Set(p.custodies)].map((c) => sql`${c}`),
+    sql`, `,
+  );
+  const res = await tx.execute(
+    sql`select secret_id from app.clear_connector_accounts(${p.serverId}::uuid, ${p.agentId}::uuid, array[${custodies}]::text[])`,
+  );
+  return (res.rows as Array<{ secret_id: string | null }>).flatMap((r) => (r.secret_id ? [r.secret_id] : []));
+}
+
+/**
+ * Deletes a server's organization-custody accounts and their sealed bundles in the caller's transaction (07.14 D-08,
+ * PD-11; 07.40-17), as `clearConnections` does for members. A URL change or a delete takes every one of them (a token or
+ * key belongs to the URL it was granted for, shared team accounts included); a mode switch takes the organization's own
+ * account (AAD form 3, as before 07.40) and every shared account whose method the new mode no longer takes (`keep`, the
+ * new mode's method), and keeps those it still takes. Each is audited with the reason: `connector.org_disconnected` for
+ * the organization's own account, `connector.account_disconnected` for a shared one. Nothing is revoked at the provider
+ * (`revoked: false`): only an admin's Disconnect in the connectors module revokes.
+ */
+async function clearOrgAccounts(
   core: Core,
   tx: Tx,
   serverId: string,
   reason: ClearReason,
-): Promise<OrgConnectionMethod | null> {
-  const [removed] = await tx
-    .delete(connectorOrgConnections)
-    .where(eq(connectorOrgConnections.serverId, serverId))
-    .returning({
-      id: connectorOrgConnections.id,
-      method: connectorOrgConnections.method,
-      secretId: connectorOrgConnections.secretId,
-    });
-  if (!removed) return null;
-  if (removed.secretId) await core.secrets.remove(tx, removed.secretId);
-  await core.audit.record(tx, {
-    action: "connector.org_disconnected",
-    resourceType: "connector_org_connection",
-    resourceId: removed.id,
-    metadata: { serverId, method: removed.method, revoked: false, reason },
-  });
-  return removed.method;
+  keep: ConnectorAccountMethod | null,
+): Promise<void> {
+  // The server row is already held (`findServer(tx, id, true)`); the accounts next, as every store and refresh takes them.
+  const rows = await tx
+    .select({
+      id: connectorAccounts.id,
+      aadForm: connectorAccounts.aadForm,
+      method: connectorAccounts.method,
+      audienceKind: connectorAccounts.audienceKind,
+      secretId: connectorAccounts.secretId,
+    })
+    .from(connectorAccounts)
+    .where(and(eq(connectorAccounts.serverId, serverId), eq(connectorAccounts.custody, "org")))
+    .orderBy(asc(connectorAccounts.createdAt), asc(connectorAccounts.id))
+    .for("update");
+  const gone = rows.filter(
+    (r) =>
+      reason !== "mode_changed" ||
+      r.aadForm === CONNECTOR_ACCOUNT_AAD_FORMS.orgLegacy ||
+      keep === null ||
+      r.method !== keep,
+  );
+  if (gone.length === 0) return;
+  const secretIds =
+    gone.length === rows.length
+      ? await clearAccounts(tx, { serverId, agentId: null, custodies: ["org"] })
+      : (
+          await tx
+            .delete(connectorAccounts)
+            .where(
+              inArray(
+                connectorAccounts.id,
+                gone.map((r) => r.id),
+              ),
+            )
+            .returning({ secretId: connectorAccounts.secretId })
+        ).flatMap((r) => (r.secretId ? [r.secretId] : []));
+  for (const secretId of secretIds) await core.secrets.remove(tx, secretId);
+  for (const r of gone) {
+    await core.audit.record(
+      tx,
+      r.aadForm === CONNECTOR_ACCOUNT_AAD_FORMS.orgLegacy
+        ? {
+            action: "connector.org_disconnected",
+            resourceType: "connector_org_connection",
+            resourceId: r.id,
+            metadata: { serverId, method: r.method, revoked: false, reason },
+          }
+        : {
+            action: "connector.account_disconnected",
+            resourceType: "connector_account",
+            resourceId: r.id,
+            metadata: {
+              serverId,
+              accountId: r.id,
+              audience: r.audienceKind,
+              method: r.method,
+              revoked: false,
+              reason,
+            },
+          },
+    );
+  }
 }
 
 // ---------------------------------------------------------------- probe
@@ -1185,7 +1259,9 @@ export async function updateMcpServer(
   // Every credential change of a per-member server clears its members (confirmed above) and its bots' fixed accounts
   // (07.26 D-45: no confirmation, a bot's account is re-set on the sheet), whatever the member count.
   if (isPerMemberMode(from) && credentialChange) await clearConnections(core, tx, id, reason);
-  if (orgMethod !== null) await clearOrgConnection(core, tx, id, reason);
+  // The organization-custody accounts (07.40-17): the organization's own (confirmed above when it is shown) and the
+  // shared ones, every one of them on a URL change, those the new mode cannot use on a mode switch.
+  if (credentialChange) await clearOrgAccounts(core, tx, id, reason, accountMethodForMode(to));
 
   await core.audit.record(tx, {
     action: "mcp.server.updated",
@@ -1231,7 +1307,7 @@ export async function deleteMcpServer(
   const orgMethod = await orgConnectionMethodOf(tx, id);
   if (orgMethod !== null && opts.clearConnections !== true) throw orgConnectionExists(orgMethod, "delete it");
   // Before the server row: its cascade would drop the connection row but leave the sealed bundle behind.
-  await clearOrgConnection(core, tx, id, "server_deleted");
+  await clearOrgAccounts(core, tx, id, "server_deleted", null);
   await clearConnections(core, tx, id, "server_deleted");
   await removeOAuthClients(core, tx, id);
   await tx

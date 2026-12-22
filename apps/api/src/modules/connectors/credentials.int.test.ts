@@ -861,18 +861,19 @@ describe("organization custody (07.14)", () => {
     const memberSecret = (await connectionRow(s, s.victorId, org.id))?.secret_id;
     const before = (await fakeStats(s)).tokenRequests;
     try {
-      await s.su.query("update app.connector_org_connections set secret_id = $1 where server_id = $2", [
-        memberSecret,
-        org.id,
-      ]);
+      // The credentials live in the account model (07.40-17): the swap is made there.
+      await s.su.query(
+        "update app.connector_accounts set secret_id = $1 where server_id = $2 and custody = 'org' and aad_form = 3",
+        [memberSecret, org.id],
+      );
       expect(await accessTokenFor(core, orgKey())).toEqual({ ok: false, reason: "needs_reconnect" });
       // The member's key path, with the org secret on the member row and the server read as a member one.
-      await s.su.query("update app.connector_org_connections set secret_id = $1 where server_id = $2", [
-        orgSecret,
-        org.id,
-      ]);
       await s.su.query(
-        "update app.connector_connections set secret_id = $1 where user_id = $2 and server_id = $3",
+        "update app.connector_accounts set secret_id = $1 where server_id = $2 and custody = 'org' and aad_form = 3",
+        [orgSecret, org.id],
+      );
+      await s.su.query(
+        "update app.connector_accounts set secret_id = $1 where custody = 'member' and owner_user_id = $2 and server_id = $3",
         [orgSecret, s.victorId, org.id],
       );
       await s.su.query("update app.mcp_servers set auth_mode = 'per_member_oauth' where id = $1", [org.id]);
@@ -882,10 +883,10 @@ describe("organization custody (07.14)", () => {
       });
     } finally {
       await s.su.query("update app.mcp_servers set auth_mode = 'org_oauth' where id = $1", [org.id]);
-      await s.su.query("delete from app.connector_connections where user_id = $1 and server_id = $2", [
-        s.victorId,
-        org.id,
-      ]);
+      await s.su.query(
+        "delete from app.connector_accounts where custody = 'member' and owner_user_id = $1 and server_id = $2",
+        [s.victorId, org.id],
+      );
       await s.su.query("delete from app.secrets where id = $1", [memberSecret]);
     }
     expect((await fakeStats(s)).tokenRequests).toEqual(before);

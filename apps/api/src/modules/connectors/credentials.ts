@@ -18,7 +18,6 @@ import {
   connectorBotConnections,
   connectorConnections,
   connectorOAuthClients,
-  connectorOrgConnections,
   mcpServers,
   memberAccountShares,
   type Tx,
@@ -52,8 +51,8 @@ import {
  *   Migrated credentials retain the form without a connection id until explicitly replaced. Every query is
  *   keyed by the member's own user id inside `withTenant({ organizationId, userId })`: tenant RLS plus the restrictive
  *   owner-only policy (`post-migrate.sql`) make another member's row invisible (WINDOWS #170).
- * - **Organization** (`OrgConnectionKey`): `connector_org_connections`, one row per server, AAD
- *   `${org}:org:connector:${serverId}`, read inside `withTenant({ organizationId, userId: actingUserId })` (tenant
+ * - **Organization** (`OrgConnectionKey`): the server's organization account sealed per server (07.40: custody `org`,
+ *   AAD form 3 in `connector_accounts`, one per server), AAD `${org}:org:connector:${serverId}`, read inside `withTenant({ organizationId, userId: actingUserId })` (tenant
  *   RLS). The AADs cannot collide: a member AAD's second segment is a user UUID, never the literal `org`, so a bundle
  *   swapped from one principal to the other never opens.
  * - **Bot** (`BotConnectionKey`, 07.26 D-29, D-31): `connector_bot_connections`, one fixed account per (bot,
@@ -75,7 +74,6 @@ import {
  */
 
 type ConnectionRow = typeof connectorConnections.$inferSelect;
-type OrgConnectionRow = typeof connectorOrgConnections.$inferSelect;
 type BotConnectionRow = typeof connectorBotConnections.$inferSelect;
 type ServerRow = typeof mcpServers.$inferSelect;
 
@@ -685,7 +683,6 @@ const aadOf = (organizationId: string, row: CredentialRow) =>
 /** The earlier table an account is still written through (its mirror keeps both equal), or null for a new account. */
 function legacyTableOf(aadForm: number) {
   if (aadForm === 1 || aadForm === 2) return connectorConnections;
-  if (aadForm === 3) return connectorOrgConnections;
   if (aadForm === 5) return connectorBotConnections;
   return null;
 }
@@ -1037,10 +1034,33 @@ export async function storeConnection(
 }
 
 /**
- * Seals the organization's bundle and upserts the server's one organization row (`connected`, `last_error` null,
- * `connected_by` = the admin), re-sealing in place (07.14 D-06). The caller holds the server row lock
- * (`orgAccountServer(tx, id, true)`), so concurrent stores for a server are serialized: the last one wins, with the
- * same secret id.
+ * A display name for a new account (07.40 D-01): the provider's name with control and format characters removed, at
+ * most 60 characters, else `fallback`; then the first of it, `fallback`, `fallback 2`, … not yet taken among `taken`
+ * label keys. The same rule the earlier tables' mirror applied, so an account keeps the name it would have had.
+ */
+function freeLabel(
+  raw: string | null,
+  fallback: string,
+  taken: ReadonlySet<string>,
+): { label: string; labelKey: string } {
+  let name = Array.from((raw ?? "").replace(/[\p{Cc}\p{Cf}]/gu, "").trim())
+    .slice(0, 60)
+    .join("");
+  if (name.length > 60) name = Array.from(name).slice(0, 30).join("");
+  const parsed = ConnectorAccountLabel.safeParse(name);
+  let label = parsed.success ? parsed.data : fallback;
+  for (let n = 1; taken.has(connectorLabelKey(label)); n++) label = n === 1 ? fallback : `${fallback} ${n}`;
+  return { label, labelKey: connectorLabelKey(label) };
+}
+
+/**
+ * Seals the organization's bundle and upserts the server's one organization account sealed per server (07.14 D-06;
+ * 07.40 D-05: custody `org`, audience `company`, AAD form 3, written to `connector_accounts` only). A first sign-in
+ * names it after the provider's account, else the first free "Company", "Company 2", … among the server's shared
+ * accounts; a reconnect re-seals in place and replaces only its credential fields (method, state, issuer, client,
+ * scopes, provider label, expiry, `connected_at`), keeping its id, label, audience and creator. The caller holds the
+ * server row lock (`orgAccountServer(tx, id, true)`), so concurrent stores for a server are serialized: the last one
+ * wins, with the same secret id.
  */
 export async function storeOrgConnection(
   tx: Tx,
@@ -1052,7 +1072,7 @@ export async function storeOrgConnection(
     /** Client credentials: the scopes the token was granted (the row shows them), else the bundle's. */
     grantedScopes?: string[];
   },
-): Promise<OrgConnectionRow> {
+): Promise<AccountRow> {
   const { organizationId } = tenantOf(tx);
   if (!ORG_KINDS.has(p.bundle.kind)) throw new Error("not an organization credential");
   const previous = await orgAccount(tx, p.serverId, true);
@@ -1080,19 +1100,37 @@ export async function storeOrgConnection(
     accountLabel: oauth?.accountLabel ?? null,
     accessExpiresAt: expiresAt ? new Date(expiresAt).toISOString() : null,
     lastError: null,
-    connectedBy: p.connectedBy,
     connectedAt: now,
     updatedAt: now,
   };
+  if (previous) {
+    const [row] = await tx
+      .update(connectorAccounts)
+      .set(values)
+      .where(eq(connectorAccounts.id, previous.id))
+      .returning();
+    if (!row) throw new Error("organization account update returned no row");
+    return row;
+  }
+  const taken = await tx
+    .select({ labelKey: connectorAccounts.labelKey })
+    .from(connectorAccounts)
+    .where(and(eq(connectorAccounts.serverId, p.serverId), eq(connectorAccounts.custody, "org")));
   const [row] = await tx
-    .insert(connectorOrgConnections)
-    .values({ organizationId, serverId: p.serverId, ...values })
-    .onConflictDoUpdate({
-      target: [connectorOrgConnections.organizationId, connectorOrgConnections.serverId],
-      set: values,
+    .insert(connectorAccounts)
+    .values({
+      organizationId,
+      serverId: p.serverId,
+      custody: "org",
+      audienceKind: "company",
+      aadForm: CONNECTOR_ACCOUNT_AAD_FORMS.orgLegacy,
+      ...freeLabel(values.accountLabel, "Company", new Set(taken.map((t) => t.labelKey))),
+      createdBy: p.connectedBy,
+      createdAt: now,
+      ...values,
     })
     .returning();
-  if (!row) throw new Error("organization connection upsert returned no row");
+  if (!row) throw new Error("organization account insert returned no row");
   return row;
 }
 
@@ -1801,8 +1839,8 @@ export async function disconnectOrg(
   const key: OrgConnectionKey = { ...p, principal: "organization" };
   const store = storeOf(key);
   const sameVersion = (
-    a: Pick<OrgConnectionRow, "id" | "secretId" | "updatedAt">,
-    b: Pick<OrgConnectionRow, "id" | "secretId" | "updatedAt">,
+    a: Pick<AccountRow, "id" | "secretId" | "updatedAt">,
+    b: Pick<AccountRow, "id" | "secretId" | "updatedAt">,
   ) => a.id === b.id && a.secretId === b.secretId && a.updatedAt === b.updatedAt;
   for (let attempt = 0; attempt < DISCONNECT_ATTEMPTS; attempt++) {
     const found = await core.db.withTenant(store.tenant, async (tx) => {
