@@ -3,12 +3,24 @@
 import {
   accountSwitchedSentence,
   type WorkApproval,
+  type WorkConnectorCallState,
   type WorkPrompt,
   type WorkSession,
   type WorkTranscriptItem,
 } from "@ocw/contracts";
 import { Check, CircleAlert, Copy, Hand, ShieldCheck, ShieldX, Sparkles } from "lucide-react";
-import { Fragment, memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  memo,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { MessageAttachments } from "@/components/chat/attachments/attachment-grid";
 import { FileCard } from "@/components/chat/attachments/file-card";
 import { Lightbox } from "@/components/chat/attachments/lightbox";
@@ -18,17 +30,19 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useCopy } from "@/hooks/use-copy";
 import { answerKey } from "@/lib/live-answers";
-import { useMembers } from "@/lib/queries";
+import { useMe, useMembers } from "@/lib/queries";
 import type { LiveSession } from "@/lib/use-live-session";
 import { cn } from "@/lib/utils";
 import type { useWorkTranscript } from "@/lib/workzone-queries";
 import { AgentAuthorLine, OutsideContentChip } from "./agent-author-line";
+import { ConnectCardRow, ConnectorCallItem, ConnectorPlaces } from "./connector-rows";
 import { Markdown } from "./markdown";
 import { RUNTIMES, RuntimeLogo } from "./meta";
 import { ProposedByLine } from "./proposed-by-line";
 import { QueuedBubbles } from "./queued-bubbles";
 import { ThreadResetLine } from "./scratch";
 import {
+  CONNECTOR_TOOL,
   hasSummaryDetails,
   missingStart,
   modeLabels,
@@ -42,6 +56,8 @@ import {
 import { ThoughtLine } from "./thought-line";
 import {
   buildTurnView,
+  type ConnectorCallPlace,
+  connectorCalls,
   liveTurnId,
   looseSteering,
   type SteerMark as SteerMarkState,
@@ -75,6 +91,17 @@ export type Item = { key: string; at?: string } & (
       done: { ok: boolean; summary: string; output?: string | undefined } | null;
     }
   | { kind: "approval"; approval: WorkApproval | undefined; tool: string; summary: string }
+  /** 07.42-17: one connector call, at its first event, as it stands now. */
+  | {
+      kind: "connector";
+      callId: string;
+      promptId: string;
+      state: WorkConnectorCallState;
+      approvalId: string | null;
+      prompt: WorkPrompt | undefined;
+    }
+  /** 07.42-17: one connect card, at its first event. */
+  | { kind: "connect"; requestId: string }
   | {
       kind: "turn";
       promptId: string;
@@ -128,6 +155,11 @@ export function buildItems(
   const interrupted = [...(state.confirmed ?? [])]
     .filter(([, p]) => p.interrupted)
     .sort(([, left], [, right]) => left.firstSeq - right.firstSeq);
+  /** 07.42-17: read only once a call shows up; most sessions have none. */
+  let calls: Map<string, ConnectorCallPlace> | null = null;
+  const shown = new Set<string>();
+  /** The runtime's own rows for connector calls: their `tool.completed` goes with them. */
+  const hidden = new Set<string>();
   let pending = 0;
   function insertThrough(seq: number) {
     while (pending < interrupted.length && interrupted[pending]![1].firstSeq <= seq) {
@@ -194,6 +226,10 @@ export function buildItems(
         break;
       }
       case "tool.started": {
+        if (e.name === CONNECTOR_TOOL) {
+          hidden.add(e.toolUseId);
+          break;
+        }
         const t: Extract<Item, { kind: "tool" }> = {
           kind: "tool",
           key,
@@ -207,12 +243,36 @@ export function buildItems(
         break;
       }
       case "tool.completed": {
+        if (hidden.has(e.toolUseId)) break;
         const t = tools.get(e.toolUseId);
         const done = { ok: e.ok, summary: e.ok ? "Tool completed" : "Tool failed" };
         if (t) t.done = done;
         else items.push({ kind: "tool", key, at, name: "Tool", summary: done.summary, done });
         break;
       }
+      case "connector.call": {
+        if (shown.has(e.callId)) break;
+        shown.add(e.callId);
+        calls ??= connectorCalls(orderedEvents(state.events), state.prompts);
+        const { promptId = null, state: now = e.state, approvalId = null } = calls.get(e.callId) ?? {};
+        if (promptId === null) break;
+        items.push({
+          kind: "connector",
+          key: `c${e.callId}`,
+          at,
+          callId: e.callId,
+          promptId,
+          state: now,
+          approvalId,
+          prompt: prompts.get(promptId),
+        });
+        break;
+      }
+      case "connector.card":
+        if (shown.has(e.cardId)) break;
+        shown.add(e.cardId);
+        items.push({ kind: "connect", key: `k${e.cardId}`, at, requestId: e.cardId });
+        break;
       case "approval.requested":
         items.push({
           kind: "approval",
@@ -478,6 +538,15 @@ function HistoryTimeline({ history, onClose }: { history: HistoryResult; onClose
   );
 }
 
+const HISTORY_CALL: Record<WorkConnectorCallState, string> = {
+  awaiting_approval: "waiting for approval",
+  running: "started",
+  ok: "completed",
+  refused: "not used",
+  failed: "failed",
+  unknown: "outcome unknown",
+};
+
 /** Chronological records are read-only. A historical request never renders a live approval or a tool action. */
 function HistoryRow({ row, nameOf }: { row: WorkTranscriptItem; nameOf: (id: string) => string | null }) {
   if (row.kind === "title") return <p className="font-medium">{row.text}</p>;
@@ -524,6 +593,10 @@ function HistoryRow({ row, nameOf }: { row: WorkTranscriptItem; nameOf: (id: str
     case "tool.started":
     case "tool.requested":
       return `${toolCategory(event.name)} ${event.type === "tool.started" ? "started" : "requested"}`;
+    case "connector.call":
+      return `Connector ${HISTORY_CALL[event.state]}`;
+    case "connector.card":
+      return "Connection updated";
     case "command.started":
       return "Command started";
     case "approval.requested":
@@ -984,6 +1057,9 @@ function StreamItem({ item, session }: { item: Item; session: WorkSession }) {
       return <CompactToolRow item={item} />;
     case "approval":
       return <ApprovalLine item={item} />;
+    case "connector":
+    case "connect":
+      return <ConnectorItem item={item} session={session} />;
     case "turn":
       return (
         <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
@@ -1015,6 +1091,46 @@ function StreamItem({ item, session }: { item: Item; session: WorkSession }) {
         </div>
       );
   }
+}
+
+/**
+ * 07.42-17: a connector call or a connect card, by its id: what it says is this viewer's own read. It arrives after the
+ * event that placed it, so a viewer at the end of the timeline is kept there once it has its height.
+ */
+function ConnectorItem({
+  item,
+  session,
+}: {
+  item: Extract<Item, { kind: "connector" | "connect" }>;
+  session: WorkSession;
+}) {
+  const viewerId = useMe({ enabled: false }).data?.user.id ?? null;
+  const { inBanner, onGrow } = useContext(ConnectorPlaces);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const node = box.current;
+    if (!node) return;
+    const observer = new ResizeObserver(() => onGrow());
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [onGrow]);
+  return (
+    <div ref={box} className="min-w-0 empty:hidden">
+      {item.kind === "connect" ? (
+        <ConnectCardRow sessionId={session.id} requestId={item.requestId} runtime={session.runtime} />
+      ) : (
+        <ConnectorCallItem
+          sessionId={session.id}
+          promptId={item.promptId}
+          callId={item.callId}
+          runtime={session.runtime}
+          author={{ id: item.prompt?.authorUserId ?? "", name: item.prompt?.authorName ?? "Someone" }}
+          viewerId={viewerId}
+          inBanner={inBanner === item.callId}
+        />
+      )}
+    </div>
+  );
 }
 
 function ApprovalLine({ item }: { item: Extract<Item, { kind: "approval" }> }) {

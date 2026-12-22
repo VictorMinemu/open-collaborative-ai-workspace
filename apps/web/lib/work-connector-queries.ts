@@ -27,8 +27,19 @@ const refused = (error: unknown) => isApiError(error) && error.status >= 400 && 
 /** 60 card readings a minute per person: one too many is asked for again after this. */
 const TOO_MANY_MS = 30_000;
 
-/** `GET /work-sessions/:id/connector-calls?promptId=`: the calls of one prompt, the oldest first. */
-export function connectorCallsOptions(sessionId: string, promptId: string | null, viewer: string | null) {
+const POLL_MS = 4_000;
+const GOES_ON: ReadonlySet<string> = new Set(["awaiting_approval", "running"]);
+
+/**
+ * `GET /work-sessions/:id/connector-calls?promptId=`: the calls of one prompt, the oldest first. `poll`: away from the
+ * session's own page nothing says that a call moved on, so it is asked again until every call ended.
+ */
+export function connectorCallsOptions(
+  sessionId: string,
+  promptId: string | null,
+  viewer: string | null,
+  { poll = false }: { poll?: boolean } = {},
+) {
   return queryOptions({
     queryKey: [...callsKey(sessionId), promptId, viewer] as const,
     enabled: !!viewer && !!promptId,
@@ -38,8 +49,11 @@ export function connectorCallsOptions(sessionId: string, promptId: string | null
         { schema: WorkConnectorCallsResponse, signal },
       ),
     select: (answer) => answer.calls,
-    // Read again on every event of a call.
+    // Read again on every event of a call, and on coming back: nobody listened meanwhile.
     staleTime: Number.POSITIVE_INFINITY,
+    refetchOnMount: "always",
+    refetchInterval: ({ state }) =>
+      poll && state.data?.calls.some((call) => GOES_ON.has(call.state)) ? POLL_MS : false,
     retry: (failures, error) => !refused(error) && failures < 2,
   });
 }
@@ -76,9 +90,9 @@ function useReadAgain(sessionId: string, queryKey: readonly unknown[]) {
   }, [qc, generation]);
 }
 
-export function useConnectorCalls(sessionId: string, promptId: string | null) {
+export function useConnectorCalls(sessionId: string, promptId: string | null, how: { poll?: boolean } = {}) {
   const { viewer } = useWorkSessionScope(sessionId);
-  const options = connectorCallsOptions(sessionId, promptId, viewer);
+  const options = connectorCallsOptions(sessionId, promptId, viewer, how);
   useReadAgain(sessionId, options.queryKey);
   return useQuery(options);
 }

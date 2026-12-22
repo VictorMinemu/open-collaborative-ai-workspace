@@ -12,7 +12,7 @@ import {
   type WorkConnectorCallView,
 } from "@ocw/contracts";
 import { Ban, Check, ChevronDown, CircleHelp, Clock, Plug, ShieldAlert, X } from "lucide-react";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { createContext, type ReactNode, useId, useRef, useState } from "react";
 import { RequestNotices } from "@/components/approvals/tool-call-view";
 import { untrustedNodes } from "@/components/approvals/untrusted-text";
 import {
@@ -52,6 +52,14 @@ export interface CallAuthor {
   id: string;
   name: string;
 }
+
+/** What the rows of a timeline need from the session around them (07.42-17). */
+export const ConnectorPlaces = createContext<{
+  /** The call the banner asks about: its row only says whose turn it is. */
+  inBanner: string | null;
+  /** A row got its height, which it only has once this viewer's own read of it arrived. */
+  onGrow: () => void;
+}>({ inBanner: null, onGrow: () => undefined });
 
 interface CallProps {
   runtime: RuntimeId;
@@ -589,15 +597,40 @@ export function ConnectorCallItem({
   promptId,
   callId,
   inBanner = false,
+  poll = false,
   ...who
-}: CallProps & { sessionId: string; promptId: string; callId: string; inBanner?: boolean }) {
-  const call = useConnectorCalls(sessionId, promptId).data?.find((c) => c.callId === callId);
+}: CallProps & {
+  sessionId: string;
+  promptId: string;
+  callId: string;
+  inBanner?: boolean;
+  /** Away from the session's own page, where no event says that the call moved on. */
+  poll?: boolean;
+}) {
+  const call = useConnectorCalls(sessionId, promptId, { poll }).data?.find((c) => c.callId === callId);
   if (!call) return null;
   return call.approvalId ? (
     <ConnectorApprovalRow call={call} inBanner={inBanner} {...who} />
   ) : (
     <ConnectorCallRow call={call} {...who} />
   );
+}
+
+/** The banner's call by its id, like `ConnectorCallItem`. Nothing until this viewer's own reading of it is there. */
+export function ConnectorCallBanner({
+  sessionId,
+  promptId,
+  callId,
+  ...props
+}: CallProps & {
+  sessionId: string;
+  promptId: string;
+  callId: string;
+  pendingCount: number;
+  onAnswered: () => void;
+}) {
+  const call = useConnectorCalls(sessionId, promptId).data?.find((c) => c.callId === callId);
+  return call?.approvalId ? <ConnectorApprovalBanner call={call} {...props} /> : null;
 }
 
 /**

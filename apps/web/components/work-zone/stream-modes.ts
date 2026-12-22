@@ -22,6 +22,11 @@ export function orderedEvents(events: readonly WorkSessionEventRecord[]) {
 
 // The shared timeline carries category and success only. Never restore arguments
 // or tool output from old cached records when a reader changes display modes.
+/**
+ * 07.42-17: the API's word for the runtime's own row of a connector call. `connector.call` is that call's only row, so
+ * this one is never drawn.
+ */
+export const CONNECTOR_TOOL = "Connector";
 const categories = new Set([
   "Bash",
   "Read",
@@ -76,6 +81,8 @@ function keepInSummary(item: Item) {
       return item.done?.ok === false;
     case "approval":
       return item.approval?.status !== "approved";
+    case "connector":
+      return item.state !== "ok";
     case "assistant":
       return !!item.interrupted || !!item.streaming;
     case "thinking":

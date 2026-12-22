@@ -924,6 +924,7 @@ describe("07.26 kinds: Profile opens the card, Connector reviews in place (D-61,
   it("kindMeta: memory.profile is Profile with IdCard, connector.add is Connector with Plug", () => {
     expect(kindMeta("memory.profile").label).toBe("Profile");
     expect(kindMeta("connector.add").label).toBe("Connector");
+    expect(kindMeta("work_connector.call").label).toBe("Connector");
     const icon = (kind: string) => {
       const Icon = kindMeta(kind).icon;
       return renderToStaticMarkup(<Icon />);

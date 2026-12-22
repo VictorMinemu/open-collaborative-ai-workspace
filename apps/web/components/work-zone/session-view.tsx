@@ -29,7 +29,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useAskMyAgent } from "@/components/chat/ask-my-agent";
 import { DropZone } from "@/components/chat/attachments/drop-zone";
 import { EmptyState } from "@/components/common/empty-state";
@@ -49,6 +49,7 @@ import { type LiveSession, useLiveSession } from "@/lib/use-live-session";
 import { useOfferContext } from "@/lib/use-open-context";
 import { useWorkSessionActivity, useWorkSessionFollow, workCanViewChanges } from "@/lib/use-work-live";
 import { cn } from "@/lib/utils";
+import { connectReturnOf } from "@/lib/work-zone-routes";
 import {
   activeTurn,
   resetDiffViews,
@@ -67,6 +68,7 @@ import { ApprovalBanner } from "./approval-banner";
 import { ChangesCard } from "./changes-card";
 import { CheckoutActions } from "./checkout-choice";
 import { Composer, type ComposerApi } from "./composer";
+import { ConnectorCallBanner, ConnectorPlaces } from "./connector-rows";
 import { EventStream } from "./event-stream";
 import { FullAccessBadge } from "./full-access-badge";
 import {
@@ -103,6 +105,7 @@ import { projectInitials } from "./session-sidebar";
 import { SessionUsageIndicator } from "./session-usage";
 import { firstSteerable } from "./steer";
 import { type ReadingSpot, readingAnchor, type StreamMode } from "./stream-modes";
+import { connectorCalls, oldestWaiting } from "./timeline-model";
 import { anchorDelta, anchorTarget, type PromptSpot, promptSpotState } from "./timeline-rows";
 import { VisibilityChip } from "./visibility/visibility-chip";
 
@@ -502,6 +505,11 @@ function LoadedSession({
     session.status !== "archived";
 
   const pending = state.approvals.filter((a) => a.status === "pending");
+  // 07.42-17: the banner asks one question at a time, the runtime's own or a connector call's.
+  const calls = useMemo(() => connectorCalls(state.events, state.prompts), [state.events, state.prompts]);
+  const asked = oldestWaiting(pending, calls);
+  const askedCall = asked?.call ?? null;
+  const askedPrompt = askedCall && state.prompts.find((p) => p.id === askedCall.promptId);
   const waiting = queuedPrompts(state.prompts);
   const queued = waiting.length;
   // Never fetch or display private folder contents through the ordinary checkout query.
@@ -675,12 +683,48 @@ function LoadedSession({
   const promptSignature = state.prompts.map((p) => `${p.id}:${p.status}:${p.steeredInto ?? ""}`).join(",");
   // Review WR-07: a summed length, never a join of every streamed text on each delta.
   const streamedChars = Object.values(state.streaming).reduce((n, text) => n + text.length, 0);
-  const contentSize = `${state.events.length}:${streamedChars}:${pending.length}:${promptSignature}`;
+  const contentSize = `${state.events.length}:${streamedChars}:${asked?.count ?? 0}:${promptSignature}`;
   // biome-ignore lint/correctness/useExhaustiveDependencies: scroll when the content grows
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
   }, [contentSize]);
+  const inBanner = askedCall?.callId ?? null;
+  const places = useMemo(
+    () => ({
+      inBanner,
+      onGrow: () => {
+        const el = scroller.current;
+        if (el && pinned.current) el.scrollTop = el.scrollHeight;
+      },
+    }),
+    [inBanner],
+  );
+
+  // 07.42-17: back from a sign-in, at the card it began on. The card is there once this viewer's read of it arrived.
+  useEffect(() => {
+    const el = scroller.current;
+    const requestId = connectReturnOf(window.location.search);
+    if (!el || !requestId) return;
+    const show = () => {
+      const card = el.querySelector<HTMLElement>(
+        `[data-testid="connect-card-row"][data-request-id="${requestId}"]`,
+      );
+      if (!card) return false;
+      pinned.current = false;
+      card.scrollIntoView({ block: "center" });
+      card.querySelector<HTMLElement>('[data-testid="connect-card-title"]')?.focus({ preventScroll: true });
+      // Once: a reload later on opens the session where it stands.
+      window.history.replaceState(window.history.state, "", window.location.pathname);
+      return true;
+    };
+    if (show()) return;
+    const observer = new MutationObserver(() => {
+      if (show()) observer.disconnect();
+    });
+    observer.observe(el, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, []);
 
   const content = (
     <ScratchControls
@@ -765,40 +809,42 @@ function LoadedSession({
               // The stream fades under the borderless header (ref-4).
               className="scrollbar-thin min-h-0 flex-1 overflow-y-auto [mask-image:linear-gradient(to_bottom,transparent,black_20px)]"
             >
-              <EventStream
-                history={history}
-                activityButton={
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    type="button"
-                    data-testid="open-activity"
-                    aria-expanded={openTab === "activity"}
-                    aria-haspopup={wide ? undefined : "dialog"}
-                    className="min-h-[44px] min-w-[44px] px-2 lg:min-h-8"
-                    onClick={(event) =>
-                      openTab === "activity" ? closePanel() : openPanel("activity", event.currentTarget)
-                    }
-                  >
-                    <Activity aria-hidden />
-                    <span className="max-[380px]:sr-only">Activity</span>
-                  </Button>
-                }
-                mode={mode}
-                onModeChange={changeMode}
-                state={queueState}
-                session={session}
-                canPrompt={canSteer}
-                changesCard={
-                  !checkout ? null : (
-                    <ChangesCard
-                      changes={cardChanges}
-                      diffStat={session.diffStat}
-                      onOpenDiff={() => openPanel("changes")}
-                    />
-                  )
-                }
-              />
+              <ConnectorPlaces value={places}>
+                <EventStream
+                  history={history}
+                  activityButton={
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      type="button"
+                      data-testid="open-activity"
+                      aria-expanded={openTab === "activity"}
+                      aria-haspopup={wide ? undefined : "dialog"}
+                      className="min-h-[44px] min-w-[44px] px-2 lg:min-h-8"
+                      onClick={(event) =>
+                        openTab === "activity" ? closePanel() : openPanel("activity", event.currentTarget)
+                      }
+                    >
+                      <Activity aria-hidden />
+                      <span className="max-[380px]:sr-only">Activity</span>
+                    </Button>
+                  }
+                  mode={mode}
+                  onModeChange={changeMode}
+                  state={queueState}
+                  session={session}
+                  canPrompt={canSteer}
+                  changesCard={
+                    !checkout ? null : (
+                      <ChangesCard
+                        changes={cardChanges}
+                        diffStat={session.diffStat}
+                        onOpenDiff={() => openPanel("changes")}
+                      />
+                    )
+                  }
+                />
+              </ConnectorPlaces>
             </div>
             <SessionMemoryStrip session={session} />
             <div ref={dock} className="grid grid-cols-[minmax(0,1fr)] gap-3 pt-1">
@@ -815,13 +861,33 @@ function LoadedSession({
                   />
                 </div>
               ) : null}
-              {pending[0] ? (
+              {asked && askedCall ? (
+                <ConnectorCallBanner
+                  key={askedCall.callId}
+                  sessionId={session.id}
+                  promptId={askedCall.promptId}
+                  callId={askedCall.callId}
+                  runtime={session.runtime}
+                  author={{
+                    id: askedPrompt?.authorUserId ?? "",
+                    name: askedPrompt?.authorName ?? "Someone",
+                  }}
+                  viewerId={viewerId}
+                  pendingCount={asked.count}
+                  onAnswered={() =>
+                    // The pressed button is about to go; the call's own row says how it goes on.
+                    scroller.current
+                      ?.querySelector<HTMLElement>(`[data-call-id="${askedCall.callId}"]`)
+                      ?.focus({ preventScroll: true })
+                  }
+                />
+              ) : asked?.approval ? (
                 <ApprovalBanner
                   sessionId={session.id}
-                  approval={pending[0]}
-                  pendingCount={pending.length}
-                  key={pending[0].id}
-                  canDecide={canAnswerApproval(session.id, pending[0], canDecide)}
+                  approval={asked.approval}
+                  pendingCount={asked.count}
+                  key={asked.approval.id}
+                  canDecide={canAnswerApproval(session.id, asked.approval, canDecide)}
                   agentLabel={RUNTIMES[session.runtime].label}
                   deciderHint={deciderHint}
                   viewerId={online ? viewerId : null}

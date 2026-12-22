@@ -102,6 +102,28 @@ describe("the calls of a prompt", () => {
     expect(seen.getCurrentResult().data).toEqual([call()]);
   });
 
+  it("reads them again when they come back on screen: nothing said what changed meanwhile (07.42-17)", async () => {
+    get.mockResolvedValueOnce({ calls: [call()] }).mockResolvedValue({ calls: [call({ state: "ok" })] });
+    watch(connectorCallsOptions(SESSION, PROMPT, viewer(qc)));
+    await settle();
+    stop.pop()?.();
+    const seen = watch(connectorCallsOptions(SESSION, PROMPT, viewer(qc)));
+    await settle();
+    expect(seen.getCurrentResult().data).toEqual([call({ state: "ok" })]);
+  });
+
+  it("away from the session's stream it asks again while a call goes on, and stops when it ended (07.42-17)", () => {
+    const every = (state: string, how?: { poll: boolean }) => {
+      const { refetchInterval } = connectorCallsOptions(SESSION, PROMPT, viewer(qc), how);
+      const query = { state: { data: { calls: [call({ state: "ok" }), call({ state })] } } };
+      return typeof refetchInterval === "function" ? refetchInterval(query as never) : refetchInterval;
+    };
+    expect(every("awaiting_approval", { poll: true })).toBe(4_000);
+    expect(every("running", { poll: true })).toBe(4_000);
+    expect(every("refused", { poll: true })).toBe(false);
+    expect(every("running")).toBe(false);
+  });
+
   it("asks nothing before somebody is signed in or without a prompt", async () => {
     watch(connectorCallsOptions(SESSION, PROMPT, null));
     watch(connectorCallsOptions(SESSION, null, viewer(qc)));

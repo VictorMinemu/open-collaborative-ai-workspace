@@ -56,7 +56,7 @@ export function kindMeta(kind: string): { label: string; icon: LucideIcon } {
   if (kind === "question") return { label: "Question", icon: MessageCircleQuestionMark };
   // 07.26 (D-61, UI-SPEC § 2.5, § 7.5).
   if (kind === "memory.profile") return { label: "Profile", icon: IdCard };
-  if (kind === "connector.add") return { label: "Connector", icon: Plug };
+  if (kind === "connector.add" || kind === "work_connector.call") return { label: "Connector", icon: Plug };
   // 07.27 (D-27, D-46, UI-SPEC § 6.4): a skill to save (its card) or to publish (its review sheet).
   if (kind === "skill.save" || kind === "skill.publish") return { label: "Skill", icon: Puzzle };
   if (kind.startsWith("hr.")) return { label: "HR", icon: Wallet };
@@ -112,6 +112,7 @@ function itemFacts(item: InboxItem) {
       kind: "question",
       title: q.question,
       context: null,
+      person: null,
       agent: { id: item.agent.id, name: item.agent.name, color: item.agent.color },
       createdAt: new Date(new Date(q.expiresAt).getTime() - QUESTION_LIFETIME_MS).toISOString(),
       expiresAt: q.expiresAt,
@@ -128,6 +129,8 @@ function itemFacts(item: InboxItem) {
       ? `${a.subagent.name} requested ${h?.title ?? "an approval"}`
       : (h?.title ?? "Approval request"),
     context: h?.context ?? null,
+    // 07.42-17: a runtime asks for the person who wrote its prompt.
+    person: a.kind === "work_connector.call" ? a.requestedBy.displayName : null,
     agent:
       a.requestedBy.agentId && agentName ? { id: a.requestedBy.agentId, name: agentName, color: null } : null,
     createdAt: a.createdAt,
@@ -331,7 +334,7 @@ export function ApprovalItem({
               <span className="min-w-0 truncate font-medium text-foreground">{facts.agent.name}</span>
             </span>
           ) : (
-            <span className="font-medium text-foreground">System</span>
+            <span className="font-medium text-foreground">{facts.person ?? "System"}</span>
           )}
           <span aria-hidden>·</span>
           <span className="flex shrink-0 items-center gap-1">

@@ -67,17 +67,17 @@ const BOX_LABEL: Record<ApprovalsBox, string> = {
 const KINDS: readonly ApprovalsKind[] = ["all", "action", "work_zone"];
 const KIND_LABEL: Record<ApprovalsKind, string> = { all: "All", action: "Actions", work_zone: "Work Zone" };
 /** The `kinds` filter each value asks the API for (never `memory.write`). */
-const KIND_FILTER: Record<ApprovalsKind, string> = {
+export const KIND_FILTER: Record<ApprovalsKind, string> = {
   all: ACTION_KINDS,
   action: "tool.call,agent.delegate_change",
-  work_zone: "work_zone.start",
+  work_zone: "work_zone.start,work_connector.call",
 };
 const PAGE_SIZE = 30;
 
 /** Empty copy per tab and filter (UI-SPEC Copywriting "Empty tabs"). */
 function emptyCopy(box: ApprovalsBox, kind: ApprovalsKind): { title: string; body: string } {
   if (kind === "action") return { title: "No actions here.", body: "" };
-  if (kind === "work_zone") return { title: "No Work Zone proposals here.", body: "" };
+  if (kind === "work_zone") return { title: "No Work Zone requests here.", body: "" };
   switch (box) {
     case "review":
       return {
@@ -137,7 +137,8 @@ export function sortBox(box: ApprovalsBox, items: readonly ApprovalSummary[]): A
 const CHIP_ICON: Record<string, LucideIcon> = { plug: Plug, globe: Globe, package: Package };
 
 /** The kind glyph of a row (UI-SPEC: `Hand` for actions, `SquareTerminal` for Work Zone). */
-const kindIcon = (kind: string): LucideIcon => (kind === "work_zone.start" ? SquareTerminal : Hand);
+const kindIcon = (kind: string): LucideIcon =>
+  kind === "work_zone.start" ? SquareTerminal : kind === "work_connector.call" ? Plug : Hand;
 
 /**
  * A row's accessible name (UI-SPEC "Accessibility Contract › Inbox"): "Start a session in billing-api, Scout for you,

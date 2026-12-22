@@ -6,6 +6,8 @@ import {
   type ApprovalDetail,
   type ApprovalOrigin,
   type ApprovalRequestStatus,
+  type ApprovalWorkCall,
+  connectText,
   MINI_APP_APPROVAL_KINDS,
   type ToolCallApprovalView,
   type WorkZoneProposalView as WorkZoneProposal,
@@ -68,7 +70,11 @@ import {
 } from "@/lib/approval-queries";
 import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
+import { sessionHref } from "@/lib/work-zone-routes";
 import { useDevices } from "@/lib/workzone-queries";
+import { browserLanguage } from "../chat/connect-card";
+import { ConnectorCallItem } from "../work-zone/connector-rows";
+import { RUNTIMES } from "../work-zone/meta";
 import { ApprovalOutcomeReport } from "./approval-permissions";
 import { DelegatedChangeActions, DelegatedChangeView } from "./delegated-change";
 import { LookupReview } from "./lookup-review";
@@ -466,6 +472,8 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
       />
     );
   }
+  if (detail.view.type === "fields" && detail.view.call)
+    return <ConnectorCallReview detail={detail} call={detail.view.call} back={back} />;
   // Any other kind: the title and the generic fields.
   return (
     <ReviewFrame
@@ -481,6 +489,62 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
       footer={null}
     >
       {detail.view.type === "fields" ? <FieldsView view={detail.view} /> : null}
+    </ReviewFrame>
+  );
+}
+
+/**
+ * A Work Zone connector call (07.42-17, ADR-0117 §4). The question is the session's own component, so it is answered
+ * here by the same rules and on the same route: the server says who may, a change is open to read first, and one tap is
+ * one answer to exactly what is on screen. The API adds `call` only for a viewer who reads the session.
+ */
+function ConnectorCallReview({
+  detail,
+  call,
+  back,
+}: {
+  detail: ApprovalDetail;
+  call: ApprovalWorkCall;
+  back: ReactNode;
+}) {
+  const viewerId = useMe({ enabled: false }).data?.user.id ?? null;
+  const language = browserLanguage();
+  const view = detail.view.type === "fields" ? detail.view : null;
+  // The server's own line, never one that will be sent.
+  const service = view?.fields.slice(0, view.sent?.from ?? 0).find((f) => f.label === "Service")?.value;
+  return (
+    <ReviewFrame
+      detail={detail}
+      title={
+        service
+          ? connectText(language, "work_wants_to_use", { runtime: RUNTIMES[call.runtime].label, service })
+          : (view?.title ?? "")
+      }
+      titled={false}
+      back={back}
+      testId="approval-review"
+      meta={<MetaLine detail={detail} origin={null} />}
+      footer={null}
+    >
+      <div className="grid min-w-0 max-w-3xl gap-4">
+        <ConnectorCallItem
+          sessionId={call.sessionId}
+          promptId={call.promptId}
+          callId={call.callId}
+          runtime={call.runtime}
+          author={call.author}
+          viewerId={viewerId}
+          poll
+        />
+        <Link
+          href={sessionHref(call.sessionId)}
+          data-testid="approval-open-session"
+          className={cn(buttonVariants({ variant: "outline" }), "w-fit max-lg:h-11 max-md:w-full")}
+        >
+          {connectText(language, "work_open_session")}
+          <ArrowRight aria-hidden />
+        </Link>
+      </div>
     </ReviewFrame>
   );
 }
@@ -551,9 +615,12 @@ function ReviewFrame({
   footer,
   testId,
   headingRef,
+  titled = true,
 }: {
   detail: ApprovalDetail;
   title: string;
+  /** False when the body says its own title and state: then the heading is only heard. */
+  titled?: boolean;
   back: ReactNode;
   meta: ReactNode;
   notice?: ReactNode;
@@ -589,11 +656,15 @@ function ReviewFrame({
                 ref={headingRef}
                 tabIndex={-1}
                 data-testid="approval-title"
-                className="min-w-0 break-words rounded-sm font-semibold text-lg leading-7 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+                className={cn(
+                  titled
+                    ? "min-w-0 break-words rounded-sm font-semibold text-lg leading-7 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+                    : "sr-only",
+                )}
               >
                 {title}
               </h1>
-              {detail.quorum ? null : (
+              {detail.quorum || !titled ? null : (
                 <ApprovalPill
                   kind={detail.kind}
                   status={detail.status}
