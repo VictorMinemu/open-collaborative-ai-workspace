@@ -333,6 +333,12 @@ interface Session {
   connectorsRegistered: string | null;
   /** A configured (non-sdk) server named `ocw_connectors` runs in this session: its tools are always denied. */
   connectorsShadowed: boolean;
+  /**
+   * The grant digest each running sub-agent of this process started under (null = none, or not known). The CLI routes a
+   * call by the server's name, so an agent left in the background by one author's prompt would reach the server of the
+   * next author's.
+   */
+  connectorAgents: Map<string, string | null>;
   /** Stops listening to the bridge relay's `onChange`. */
   connectorsUnsubscribe: () => void;
   sessionTools: SessionToolsHandle | null;
@@ -735,6 +741,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       connectors,
       connectorsRegistered: null,
       connectorsShadowed: false,
+      connectorAgents: new Map(),
       connectorsUnsubscribe: () => undefined,
       sessionTools: options.sessionTools ?? null,
       sessionRegistered: null,
@@ -816,7 +823,10 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       allowDangerouslySkipPermissions: bypass,
       includePartialMessages: true,
       canUseTool: this.makeCanUseTool(s, current),
-      hooks: { PreToolUse: [{ hooks: [this.makePreToolUseHook(s, current)] }] },
+      hooks: {
+        PreToolUse: [{ hooks: [this.makePreToolUseHook(s, current)] }],
+        ...(s.connectors ? this.connectorAgentHooks(s) : {}),
+      },
       // No UI can answer free-form questions yet; the model must ask in its reply instead.
       disallowedTools: ["AskUserQuestion"],
       // 07.13.1.1.6 (D-05, ADR-0053): the CLI writes a folded steer back (a replayed user frame) only with this flag,
@@ -934,6 +944,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     options.abortController = s.abort;
     s.input = new AsyncQueue<SDKUserMessage>();
     s.servers = options.mcpServers ?? {};
+    s.connectorAgents.clear();
     const q = this.queryFn({ prompt: s.input, options });
     s.dormant = false;
     s.q = q;
@@ -1938,6 +1949,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       add(CONNECTOR_BRIDGE_SERVER, wantConnectors === s.connectorsRegistered, () => {
         const server = createClaudeConnectorsServer({
           version: RUNTIME_VERSION,
+          digest: wantConnectors,
           current: () =>
             !s.stopping && !s.dormant && s.servers[CONNECTOR_BRIDGE_SERVER] === server
               ? this.currentConnectors(s)
@@ -1997,6 +2009,25 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     return snapshot?.digest === s.connectorsRegistered && this.bridgesConnectors(s)
       ? (snapshot ?? null)
       : null;
+  }
+
+  /**
+   * Notes which grant each sub-agent starts under. While an agent of another grant still runs, a new one may be its
+   * child, and the hook does not say: it belongs to nobody then.
+   */
+  private connectorAgentHooks(s: Session): NonNullable<Options["hooks"]> {
+    const started: HookCallback = async (input) => {
+      if (input.hook_event_name !== "SubagentStart") return {};
+      const digest = this.currentConnectors(s)?.digest ?? null;
+      const alone = [...s.connectorAgents.values()].every((other) => other === digest);
+      s.connectorAgents.set(input.agent_id, alone ? digest : null);
+      return {};
+    };
+    const stopped: HookCallback = async (input) => {
+      if (input.hook_event_name === "SubagentStop") s.connectorAgents.delete(input.agent_id);
+      return {};
+    };
+    return { SubagentStart: [{ hooks: [started] }], SubagentStop: [{ hooks: [stopped] }] };
   }
 
   private async syncServers(s: Session): Promise<void> {
@@ -2092,6 +2123,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     s: Session,
     toolName: string,
     server: { name: string; source: string } | undefined,
+    agentId: string | undefined,
   ): string | null {
     const name = ourServerOf(toolName);
     const fromUs = server?.source === "sdk" && server.name === name;
@@ -2104,8 +2136,11 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         ? null
         : "Workspace tools are unavailable.";
     }
-    if (name === CONNECTOR_BRIDGE_SERVER)
-      return fromUs && this.currentConnectors(s) ? null : CONNECTOR_STATUS_TEXT.unavailable;
+    if (name === CONNECTOR_BRIDGE_SERVER) {
+      const live = this.currentConnectors(s);
+      const own = agentId === undefined || s.connectorAgents.get(agentId) === live?.digest;
+      return fromUs && live && own ? null : CONNECTOR_STATUS_TEXT.unavailable;
+    }
     if (name === WORK_BROWSER_MCP_SERVER) {
       const ours = s.browser !== null && s.browserRegistered && !s.browserShadowed && fromUs;
       return ours ? null : WORK_BROWSER_REFUSAL_TEXT.not_allowed;
@@ -2155,7 +2190,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       // 07.13 (A-4), 07.13.1.1 (Pitfall 8): consulted in every mode, bypass included, so a foreign `ocw_browser` or
       // `ocw_session` never runs.
       const foreign = isOurToolName(input.tool_name)
-        ? this.ourToolDenyReason(s, input.tool_name, input.mcp_server)
+        ? this.ourToolDenyReason(s, input.tool_name, input.mcp_server, input.agent_id)
         : null;
       if (foreign) {
         return {
@@ -2194,7 +2229,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       // 07.13.1.1 (Pitfall 7): the same for `ocw_session`, whose relay and the API decide every rename.
       // 07.42 (ADR-0117 §4): and for `ocw_connectors`: the API decides each call and asks for its approvals itself.
       if (isOurToolName(toolName)) {
-        const foreign = this.ourToolDenyReason(s, toolName, mcpServer);
+        const foreign = this.ourToolDenyReason(s, toolName, mcpServer, options.agentID);
         if (foreign) return { behavior: "deny", message: foreign };
         if (!workspaceToolLabel(toolName)) return { behavior: "allow", updatedInput: input };
       }

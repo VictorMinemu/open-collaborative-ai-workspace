@@ -4164,7 +4164,7 @@ export class Daemon {
       s.runtime.capabilities.supportsSteer &&
       !!s.runtime.steer;
     this.workspaceMcp.retire(cmd.sessionId);
-    // 07.42 (ADR-0117 §1): a steer joins the running turn, which keeps its connector tools.
+    // 07.42 (ADR-0117 §1): a steer may keep the running turn's grant; `onPrompt` decides, before the runtime reads it.
     if (!steer) this.connectorBridge.retire(cmd.sessionId);
     // P-10: images go to the adapter in memory only, and only to a runtime that can take them.
     if (prompt.images?.length && !s.runtime.capabilities.supportsImages) {

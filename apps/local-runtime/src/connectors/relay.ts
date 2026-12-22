@@ -80,8 +80,9 @@ export class ConnectorBridgeRelay {
 
   /**
    * The grant of a prompt (`promptId` null = of the session's start). Absent or unreadable retires the bridge. A steer
-   * joins the running turn and keeps that turn's grant, whatever it carries (ADR-0117 §1): when the steer may not use
-   * those accounts, the API revokes the generation.
+   * joins the running turn and never brings a grant of its own. The device does not know who wrote it, so it keeps the
+   * turn's grant only when the steer names that very generation (ADR-0117 §1: the same author's steer); any other steer
+   * retires it. Call this before the runtime can read the steer.
    */
   onPrompt(
     id: string,
@@ -89,7 +90,11 @@ export class ConnectorBridgeRelay {
     value: ConnectorBridgeGrant | undefined,
     { steer = false }: { steer?: boolean } = {},
   ): void {
-    if (steer) return;
+    if (steer) {
+      const current = this.sessions.get(id)?.binding?.grant.generation;
+      if (value?.generation !== current) this.retire(id);
+      return;
+    }
     const parsed = ConnectorBridgeGrant.safeParse(value);
     if (!parsed.success) {
       this.retire(id);
