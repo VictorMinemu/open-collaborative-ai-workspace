@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   addressFor,
   catalogUsable,
+  isMemberInstall,
   isMemberPersonalInstall,
   nameRestricted,
   ruleRowsOf,
@@ -52,6 +53,21 @@ describe("isMemberPersonalInstall", () => {
     expect(isMemberPersonalInstall({ ...mine, installOrigin: "admin" }, only)).toBe(false);
     expect(isMemberPersonalInstall(mine, [{ kind: "everyone", targetId: "" }])).toBe(false);
     expect(isMemberPersonalInstall(mine, [...only, { kind: "user", targetId: "someone-else" }])).toBe(false);
+  });
+});
+
+describe("isMemberInstall (07.41 review HI-03): who decided, not who may use it now", () => {
+  const ana = "00000000-0000-4000-8000-0000000000a1";
+  const mine = { installOrigin: "member", createdBy: ana, orgEnabled: true };
+
+  it("a member's install is a member's whatever its audience: a lead opening it to their team decides nothing for others", () => {
+    expect(isMemberInstall(mine)).toBe(true);
+  });
+
+  it("an admin's server (an admin re-scoping a member's install records it as theirs) or a disabled one is an admin's", () => {
+    expect(isMemberInstall({ ...mine, installOrigin: "admin" })).toBe(false);
+    expect(isMemberInstall({ ...mine, orgEnabled: false })).toBe(false);
+    expect(isMemberInstall({ ...mine, createdBy: null })).toBe(false);
   });
 });
 

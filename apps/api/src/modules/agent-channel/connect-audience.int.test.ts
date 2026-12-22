@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { TestClient } from "../../testing";
 import { type ConnectFixture, startConnectFixture } from "../../testing-connect";
 import { assertNoGlobalFetch, type Json, ok, type Res } from "../../testing-connectors";
+import { askerCatalog, installForAsker } from "../connectors";
 import { resolveAudienceWords } from "./connect-audience";
 import { actionHashOf } from "./connect-requests";
 
@@ -436,6 +437,84 @@ describe("a shared sign-in saves exactly the audience the card stated", () => {
       connected: { service: "Tablero", label: "soporte@" },
     });
     expect(JSON.stringify(actions[0])).not.toMatch(/https?:|fake-mcp|access_token|refresh/iu);
+  });
+
+  it("07.41 review HI-03: the lead's install opened to Soporte stays his; Ana, outside Soporte, still gets her own", async () => {
+    // The previous case opened Alex's own install to Soporte, the one team he leads: a lead's act, never an admin's.
+    expect(await serverAudience(linear.id)).toEqual([`unit:${unit.soporte}`]);
+    const [stored] = (
+      await f.s.su.query("select install_origin, url from app.mcp_servers where id = $1", [linear.id])
+    ).rows as Json[];
+    expect(stored?.install_origin).toBe("member");
+    const core = f.s.stack.built.core;
+    const asAna = { organizationId: f.s.orgA, userId: f.anaId };
+
+    // Ana may not use it, and it restricts her nothing: neither its name nor its address.
+    const catalog = await core.db.withTenant(asAna, (tx) => askerCatalog(tx, f.anaId));
+    expect(catalog.find((r) => r.server.id === linear.id)).toMatchObject({
+      usable: false,
+      memberInstalled: true,
+    });
+    const asked = await f.connect(await anaTurn(), { service: "Tablero" });
+    expect(asked.body?.outcome, JSON.stringify(asked.body)).not.toBe("not_available_here");
+    const done = await core.db.withTenant(asAna, (tx) =>
+      installForAsker(core, tx, {
+        source: "directory",
+        askerId: f.anaId,
+        words: ["Tablero"],
+        plan: {
+          name: "Tablero",
+          url: stored?.url as string,
+          transport: "streamable-http",
+          authMode: "per_member_oauth",
+        },
+      }),
+    );
+    try {
+      expect(done).toMatchObject({ kind: "installed" });
+      if (done.kind === "installed") expect(await serverAudience(done.serverId)).toEqual([`user:${f.anaId}`]);
+      // Alex's install is untouched.
+      expect(await serverAudience(linear.id)).toEqual([`unit:${unit.soporte}`]);
+    } finally {
+      if (done.kind === "installed")
+        await f.s.su.query("delete from app.mcp_servers where id = $1", [done.serverId]);
+    }
+  });
+
+  it("07.41 review HI-03: an admin re-scoping a member's install in Settings makes it an admin's decision", async () => {
+    const pizarron = await f.registerService("Pizarrón", { audience: { kind: "user", userId: f.s.alexId } });
+    await personalInstallOf(pizarron.id, f.s.alexId);
+    await ok(
+      f.s.victor.request("PUT", `/api/v1/mcp-servers/${pizarron.id}/audience`, {
+        kind: "units",
+        unitIds: [unit.soporte],
+      }),
+    );
+    const [stored] = (
+      await f.s.su.query("select install_origin, url from app.mcp_servers where id = $1", [pizarron.id])
+    ).rows as Json[];
+    expect(stored?.install_origin).toBe("admin");
+    const core = f.s.stack.built.core;
+    const asAna = { organizationId: f.s.orgA, userId: f.anaId };
+    const catalog = await core.db.withTenant(asAna, (tx) => askerCatalog(tx, f.anaId));
+    expect(catalog.find((r) => r.server.id === pizarron.id)).toMatchObject({
+      usable: false,
+      memberInstalled: false,
+    });
+    const done = await core.db.withTenant(asAna, (tx) =>
+      installForAsker(core, tx, {
+        source: "directory",
+        askerId: f.anaId,
+        words: ["Pizarrón"],
+        plan: {
+          name: "Pizarrón",
+          url: stored?.url as string,
+          transport: "streamable-http",
+          authMode: "per_member_oauth",
+        },
+      }),
+    );
+    expect(done).toEqual({ kind: "held" });
   });
 
   it("the vendor signs in as another account: saved under the provider's name, and the receipt says so with Undo", async () => {
