@@ -71,9 +71,10 @@ import { adapterCheckout, type CheckoutBinding, reserveCheckout } from "./checko
 import { ClaudeCodeRuntime } from "./claude/claude-runtime.js";
 import { ClaudeEventMapper } from "./claude/mapper.js";
 import { secretDenyReason } from "./claude/tool-policy.js";
-import { type AppServerProcess, CodexRuntime } from "./codex/codex-runtime.js";
+import { type AppServerProcess, CodexRuntime, codexShimFor } from "./codex/codex-runtime.js";
 import { CodexEventMapper } from "./codex/mapper.js";
 import { setBrowserOptIn, setFullAccessOptIn, setIsolatedServer, setRuntimeUpdatesLevel } from "./config.js";
+import { connectorControlCall } from "./connectors/mcp-shim.js";
 import { serviceControlAuthority } from "./control-secret.js";
 import {
   authenticatedControlRequest,
@@ -113,6 +114,8 @@ import {
 import type { SelfUpdateOptions } from "./maintenance/self-update-job.js";
 import type { ProtectedRelease } from "./maintenance/supervision.js";
 import { MODEL_PROXY_MIN_CLI } from "./model-proxy-cli.js";
+import { readConnectorShim } from "./ocw-mcp/shim-token.js";
+import { ScriptedAppServer } from "./ocw-mcp/testing-app-server.js";
 import type {
   AgentRuntime,
   EventSink,
@@ -6808,6 +6811,137 @@ describe("07.42-07 the connector bridge over the Device Link (ADR-0117)", () => 
       expect(h.calls()).toHaveLength(1);
     },
   );
+});
+
+describe("07.42-09 the connector bridge for Codex: the shim's control family (ADR-0117)", () => {
+  const TOOL = "crm__whoami";
+  const tools = [
+    {
+      name: TOOL,
+      title: "CRM · whoami",
+      description: "",
+      inputSchema: { type: "object" },
+      readOnly: true,
+    },
+  ];
+  const grant = (digest = "a".repeat(64)) => ({
+    version: 1 as const,
+    generation: randomUUID(),
+    digest,
+    tools,
+  });
+  const codexDaemon = async (version: string) => {
+    await daemon.stop();
+    const servers: ScriptedAppServer[] = [];
+    daemon = await Daemon.create({
+      home,
+      ...server.paired,
+      runtimes: [
+        new CodexRuntime({
+          codexPath: join(home, "synthetic-codex"),
+          detect: async () => ({ id: "codex", installed: true, loggedIn: true, version }),
+          browserShim: codexShimFor(home),
+          spawnAppServer: ({ args }) => {
+            const next = new ScriptedAppServer(args ?? []);
+            // The model catalog is read by a process of its own, without a session's arguments.
+            if (args?.length) servers.push(next);
+            return next;
+          },
+        }),
+      ],
+      env: { CODEX_HOME: join(home, "codex-default") },
+      logger: silentLogger,
+      controlSocket: socketPath(),
+    });
+    return servers;
+  };
+
+  it("lists and calls through the socket under the prompt's own grant, and ends with the session", async () => {
+    const servers = await codexDaemon("0.172.0");
+    const { localId: projectLocalId } = await daemon.registry.add(project);
+    // Left by a daemon that was killed.
+    const stale = join(home, "run", "connectors-mcp", randomUUID());
+    mkdirSync(stale, { recursive: true, mode: 0o700 });
+    writeFileSync(join(stale, `${randomUUID()}.cap`), `${"c".repeat(64)}\n`, { mode: 0o600 });
+    await daemon.start();
+    expect(existsSync(stale)).toBe(false);
+    const announced = { version: 1, runtimes: ["codex"] };
+    expect((await server.frame("hello")).connectorBridge).toEqual(announced);
+
+    const sessionId = randomUUID();
+    const deliver = async (kind: CommandFrame["kind"], payload: Record<string, unknown>) => {
+      const id = randomUUID();
+      server.send({ id, kind, sessionId, payload });
+      expect(await fileAck(id)).toEqual({ type: "ack", commandId: id, ok: true });
+    };
+    const prompt = async (connectors = grant()) => {
+      const target = { promptId: randomUUID(), attemptId: randomUUID() };
+      await deliver("prompt", { promptId: target.promptId, text: "run", controlTarget: target, connectors });
+      return { promptId: target.promptId, ...connectors };
+    };
+    const capability = async (args: readonly string[] | undefined) => {
+      const env = args?.find((x) => x.startsWith("mcp_servers.ocw_connectors.env=")) ?? "";
+      const pairs = [...env.matchAll(/(OCW_\w+)=("[^"]*")/g)].map(([, k, v]) => [k, JSON.parse(v ?? "")]);
+      return readConnectorShim(Object.fromEntries(pairs));
+    };
+    await deliver("session.start", {
+      projectLocalId,
+      runtime: "codex",
+      permissionMode: "default",
+      connectors: grant(),
+    });
+    const auth = await capability(servers[0]?.args);
+    const list = () => connectorControlCall(socketPath(), { ...auth, cmd: "connectorToolList" }, 3000);
+    const call = (args: Record<string, unknown> = {}) =>
+      connectorControlCall(
+        socketPath(),
+        { ...auth, cmd: "connectorToolCall", name: TOOL, arguments: args },
+        5000,
+      );
+    // The start's grant shows the tools and runs nothing.
+    expect(await list()).toMatchObject({ ok: true, result: tools });
+    expect(await call()).toMatchObject({ ok: true, result: { status: "unavailable" } });
+
+    const answers = async (turn: { promptId: string; generation: string }, args = {}) => {
+      const pending = call(args);
+      const frame = await server.frame("connector.call", (f) => f.generation === turn.generation);
+      expect(frame).toMatchObject({ sessionId, promptId: turn.promptId, name: TOOL, arguments: args });
+      const { requestId } = frame;
+      const response = { status: "ok" as const, content: "Ana", truncated: false, isError: false };
+      const lease = { sessionId, promptId: turn.promptId, generation: turn.generation };
+      server.push({ type: "connector.result", ...lease, requestId, response });
+      expect(await pending).toMatchObject({ ok: true, result: response });
+    };
+    const first = await prompt();
+    await answers(first, { note: "private-argument" });
+    servers[0]?.completeTurn();
+    const completed = (promptId: string) =>
+      server.frame("event", (f) => f.event.type === "prompt.completed" && f.event.promptId === promptId);
+    await completed(first.promptId);
+    // The next prompt's generation, through the same process and the same capability.
+    const second = await prompt();
+    await answers(second);
+    expect(servers).toHaveLength(1);
+    servers[0]?.completeTurn();
+    await completed(second.promptId);
+
+    // Another author, the same tools: the old capability is worth nothing, and Codex starts again.
+    await prompt(grant("b".repeat(64)));
+    await vi.waitFor(() => expect(servers).toHaveLength(2));
+    expect(await call()).toMatchObject({ ok: true, result: { status: "unavailable" } });
+    expect(server.allFrames.filter((f) => f.type === "connector.call")).toHaveLength(2);
+    expect(JSON.stringify(server.allFrames.filter((f) => f.type === "event"))).not.toContain("private-");
+    const dir = join(home, "run", "connectors-mcp", sessionId);
+    await vi.waitFor(() => expect(readdirSync(dir)).toHaveLength(1));
+    await daemon.stop();
+    expect(existsSync(dir)).toBe(false);
+  }, 20_000);
+
+  it("announces Codex only on a version that passes the gate", async () => {
+    await codexDaemon("0.171.0");
+    await daemon.start();
+    expect((await server.frame("hello")).connectorBridge).toEqual({ version: 1, runtimes: [] });
+  });
 });
 
 describe("07.17.1.1 session.file.read: one contained file streams to the server under the device JWT", () => {
