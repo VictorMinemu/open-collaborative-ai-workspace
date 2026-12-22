@@ -77,14 +77,36 @@ export interface WorkspaceMcpHandle {
  */
 export interface ConnectorBridgeSnapshot {
   readonly generation: string;
+  /** The prompt this grant belongs to. Null = the session's start: it shows the tools, it runs no call. */
+  readonly promptId: string | null;
   readonly digest: string;
   readonly tools: readonly BridgeTool[];
   /** One call, decided by the API. Never throws. `unknown` = it may have run. */
   invoke(name: string, args: unknown, signal?: AbortSignal): Promise<ConnectorCallResponse>;
 }
+/**
+ * 07.42-09: the capability of one Codex process for `ocw_connectors`. It names the author's tool set (`digest`) and not
+ * one prompt, so it outlives a turn; each list and call still needs a live grant with that digest.
+ */
+export interface ConnectorShim {
+  session: string;
+  project: string;
+  digest: string;
+  tokenFile: string;
+  /** False = its process can serve nothing any more: it was withdrawn, or it asked for its tools without a live grant. */
+  usable(): boolean;
+  close(): Promise<void>;
+}
 /** 07.42: what an adapter gets for one session's `ocw_connectors` server. A null snapshot = no tools now. */
 export interface ConnectorBridgeHandle {
   snapshot(): ConnectorBridgeSnapshot | null;
+  /**
+   * How many prompts lost their grant before they ended (another author's steer, a revoke, an interrupt, a lost link).
+   * What such a prompt left running may belong to someone else, so nothing issued before the last one works again.
+   */
+  cuts(): number;
+  /** A capability for a separate process (Codex); absent for a runtime that calls in process. */
+  shim?(): Promise<ConnectorShim | null>;
   onChange(listener: () => void): () => void;
 }
 

@@ -35,6 +35,7 @@ interface Binding {
 interface Session {
   handle: ConnectorBridgeHandle;
   binding: Binding | null;
+  cuts: number;
   listeners: Set<() => void>;
 }
 interface Pending {
@@ -61,9 +62,11 @@ export class ConnectorBridgeRelay {
     if (current) return current;
     const s: Session = {
       binding: null,
+      cuts: 0,
       listeners: new Set(),
       handle: {
         snapshot: () => s.binding?.snapshot ?? null,
+        cuts: () => s.cuts,
         onChange: (listener) => {
           s.listeners.add(listener);
           return () => s.listeners.delete(listener);
@@ -108,6 +111,7 @@ export class ConnectorBridgeRelay {
       started: false,
       snapshot: Object.freeze({
         generation: grant.generation,
+        promptId,
         digest: grant.digest,
         tools: Object.freeze([...grant.tools]),
         invoke: (name: string, args: unknown, signal?: AbortSignal) =>
@@ -123,12 +127,14 @@ export class ConnectorBridgeRelay {
   }
 
   onTurnEnded(id: string, promptId: string): void {
-    if (this.sessions.get(id)?.binding?.promptId === promptId) this.retire(id);
+    const s = this.sessions.get(id);
+    if (s?.binding?.promptId === promptId) this.bind(s, null, { ended: true });
   }
 
-  private bind(s: Session, next: Binding | null): void {
+  private bind(s: Session, next: Binding | null, { ended = false }: { ended?: boolean } = {}): void {
     const old = s.binding;
     if (old === next) return;
+    if (old?.promptId && !ended && old.grant.digest !== next?.grant.digest) s.cuts++;
     s.binding = next;
     if (old) for (const call of [...this.pending.values()]) if (call.binding === old) call.finish();
     for (const listener of s.listeners) {

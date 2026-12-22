@@ -1,4 +1,4 @@
-import { LocalControlCommand, LocalControlRequest, OcwMcpCall } from "@ocw/contracts";
+import { ConnectorCallFrame, LocalControlCommand, LocalControlRequest, OcwMcpCall } from "@ocw/contracts";
 import {
   controlExchange,
   controlListener,
@@ -45,6 +45,8 @@ const shim = {
   token: z.string().regex(/^[a-f0-9]{64}$/),
 };
 const workspace = { ...shim, project: z.string().regex(/^[a-f0-9]{64}$/), generation: z.uuid() };
+// 07.42: the author's tool set and not a generation, which is new for every prompt.
+const connectors = { ...shim, project: workspace.project, digest: z.string().regex(/^[a-f0-9]{64}$/) };
 
 // Each command belongs to exactly one local shim family. The owning relay
 // checks the live session and grant on every request, including legacy lists.
@@ -59,6 +61,13 @@ export const ToolRequestSchema = z.discriminatedUnion("cmd", [
   }),
   z.strictObject({ ...workspace, cmd: z.literal("workspaceToolList") }),
   z.strictObject({ ...workspace, cmd: z.literal("workspaceToolCall"), call: OcwMcpCall }),
+  z.strictObject({ ...connectors, cmd: z.literal("connectorToolList") }),
+  z.strictObject({
+    ...connectors,
+    cmd: z.literal("connectorToolCall"),
+    name: ConnectorCallFrame.shape.name,
+    arguments: ConnectorCallFrame.shape.arguments,
+  }),
 ]);
 export type ToolRequest = z.infer<typeof ToolRequestSchema>;
 const families = {
@@ -67,6 +76,8 @@ const families = {
   sessionToolCall: "session",
   workspaceToolList: "workspace",
   workspaceToolCall: "workspace",
+  connectorToolList: "connectors",
+  connectorToolCall: "connectors",
 } as const satisfies Record<ToolRequest["cmd"], string>;
 
 export const ToolFrame = z
@@ -74,7 +85,7 @@ export const ToolFrame = z
     type: z.literal("tool"),
     version: z.literal(1),
     id: z.uuid(),
-    role: z.enum(["browser", "session", "workspace"]),
+    role: z.enum(["browser", "session", "workspace", "connectors"]),
     deadline: z.int().positive(),
     request: ToolRequestSchema,
   })

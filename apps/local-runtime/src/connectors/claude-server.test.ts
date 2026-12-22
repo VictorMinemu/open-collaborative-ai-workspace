@@ -32,6 +32,7 @@ async function fixture(respond: (name: string, args: unknown) => ConnectorCallRe
   const invoked: Array<{ name: string; args: unknown }> = [];
   const snapshot: ConnectorBridgeSnapshot = {
     generation: randomUUID(),
+    promptId: randomUUID(),
     digest: "a".repeat(64),
     tools,
     invoke: async (name, args) => {
