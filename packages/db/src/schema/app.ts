@@ -905,6 +905,11 @@ export const botPolicies = appSchema.table(
     conversationFreshSessionOnFailure: boolean("conversation_fresh_session_on_failure")
       .notNull()
       .default(true),
+    /**
+     * Phase 07.41 (R-02, ADR-0115): members may add services from the public registry mirror by talking. On by
+     * default for every organization; an admin turns it off in Settings.
+     */
+    memberRegistryInstalls: boolean("member_registry_installs").notNull().default(true),
   },
   (t) => [
     check("bot_policies_egress_private_hosts_check", sql`cardinality(${t.egressPrivateHosts}) <= 64`),
@@ -13436,6 +13441,94 @@ export const mcpInstallationState = appSchema.table(
       "mcp_installation_state_generation_ck",
       sql`${t.singleton} and ${t.generation}>0 and ${t.operatorGeneration}>=0`,
     ),
+  ],
+);
+
+/**
+ * Phase 07.41 (D-04, R-07; ADR-0115): the install's one copy of the public MCP registry. Global (no organization_id):
+ * public data only, the latest acceptable remote per server name. Every request reads it (`registry_read` in
+ * post-migrate); only the hourly tick writes it, through the SECURITY DEFINER `app.mcp_registry_apply`, which refuses
+ * a tenant or user context. `url_variables` keeps the non-secret template inputs (`{name: {choices?, isRequired,
+ * default?}}`; secret and file-path variables are dropped before apply) and `header_inputs` the header names only,
+ * never a value. `signin_kind` caches the way in, checked lazily at connect time. Search reads `search_text` through
+ * the pg_trgm GIN index created in post-migrate and skips `deprecated` rows.
+ */
+export const mcpRegistryServers = appSchema.table(
+  "mcp_registry_servers",
+  {
+    name: text("name").primaryKey(),
+    version: text("version").notNull(),
+    title: text("title"),
+    description: text("description"),
+    websiteUrl: text("website_url"),
+    remoteType: text("remote_type").notNull(),
+    remoteUrlTemplate: text("remote_url_template").notNull(),
+    urlVariables: jsonb("url_variables").$type<Record<string, unknown>>().notNull().default({}),
+    headerInputs: jsonb("header_inputs").$type<unknown[]>().notNull().default([]),
+    status: text("status").notNull().default("active"),
+    updatedAtRegistry: ts("updated_at_registry").notNull(),
+    searchText: text("search_text").notNull(),
+    signinKind: text("signin_kind").notNull().default("unknown"),
+    signinCheckedAt: ts("signin_checked_at"),
+    syncedAt: ts("synced_at").notNull().defaultNow(),
+  },
+  (t) => [
+    check("mcp_registry_servers_name_ck", sql`char_length(${t.name}) between 1 and 200`),
+    check("mcp_registry_servers_version_ck", sql`char_length(${t.version}) between 1 and 255`),
+    check("mcp_registry_servers_title_ck", sql`char_length(${t.title}) <= 200`),
+    check("mcp_registry_servers_description_ck", sql`char_length(${t.description}) <= 1000`),
+    check(
+      "mcp_registry_servers_website_url_ck",
+      sql`char_length(${t.websiteUrl}) <= 2048 and ${t.websiteUrl} ~ '^https?://'`,
+    ),
+    check("mcp_registry_servers_remote_type_ck", sql`${t.remoteType} in ('streamable_http', 'sse')`),
+    check(
+      "mcp_registry_servers_remote_url_template_ck",
+      sql`char_length(${t.remoteUrlTemplate}) <= 2048 and ${t.remoteUrlTemplate} ~ '^https?://'`,
+    ),
+    check(
+      "mcp_registry_servers_url_variables_ck",
+      sql`jsonb_typeof(${t.urlVariables}) = 'object' and octet_length(${t.urlVariables}::text) <= 16384
+        and jsonb_array_length(jsonb_path_query_array(${t.urlVariables}, '$.keyvalue()')) <= 16
+        and not jsonb_path_exists(${t.urlVariables}, 'strict $.keyvalue() ? (!(@.key like_regex "^[A-Za-z_][A-Za-z0-9_]{0,63}$"))')
+        and not jsonb_path_exists(${t.urlVariables}, 'strict $.* ? (@.type() != "object")')
+        and not jsonb_path_exists(${t.urlVariables}, 'lax $.* ? (!exists(@.isRequired) || @.isRequired.type() != "boolean" || (exists(@.default) && @.default.type() != "string") || (exists(@.choices) && (@.choices.type() != "array" || @.choices.size() > 20 || @.choices[*].type() != "string")) || exists(@.keyvalue() ? (@.key != "choices" && @.key != "isRequired" && @.key != "default")))')`,
+    ),
+    check(
+      "mcp_registry_servers_header_inputs_ck",
+      sql`jsonb_typeof(${t.headerInputs}) = 'array' and jsonb_array_length(${t.headerInputs}) <= 8
+        and not jsonb_path_exists(${t.headerInputs}, 'strict $[*] ? (@.type() != "object")')
+        and not jsonb_path_exists(${t.headerInputs}, 'lax $[*] ? (!exists(@.name) || !exists(@.isSecret) || @.name.type() != "string" || @.isSecret.type() != "boolean" || !(@.name like_regex "^[A-Za-z0-9-]{1,100}$") || exists(@.keyvalue() ? (@.key != "name" && @.key != "isSecret")))')`,
+    ),
+    check("mcp_registry_servers_status_ck", sql`${t.status} in ('active', 'deprecated')`),
+    check("mcp_registry_servers_search_text_ck", sql`char_length(${t.searchText}) between 1 and 600`),
+    check(
+      "mcp_registry_servers_signin_kind_ck",
+      sql`${t.signinKind} in ('direct', 'company_app', 'key', 'unknown')`,
+    ),
+  ],
+);
+
+/**
+ * Phase 07.41 (D-04): the registry sync's singleton. `checkpoint` advances only after the last page of a window;
+ * `pending_since` / `pending_cursor` resume an unfinished window. Written only through the SECURITY DEFINER
+ * `app.mcp_registry_checkpoint`, under the same no-tenant, no-user guard as the apply. The row is seeded in post-migrate.
+ */
+export const mcpRegistrySync = appSchema.table(
+  "mcp_registry_sync",
+  {
+    id: smallint("id").primaryKey().default(1),
+    checkpoint: ts("checkpoint"),
+    pendingSince: ts("pending_since"),
+    pendingCursor: text("pending_cursor"),
+    lastOkAt: ts("last_ok_at"),
+    lastErrorCode: text("last_error_code"),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    check("mcp_registry_sync_singleton_ck", sql`${t.id} = 1`),
+    check("mcp_registry_sync_pending_cursor_ck", sql`char_length(${t.pendingCursor}) between 1 and 512`),
+    check("mcp_registry_sync_error_code_ck", sql`${t.lastErrorCode} ~ '^[a-z_]{1,40}$'`),
   ],
 );
 

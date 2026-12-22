@@ -182,6 +182,8 @@ const CONNECTOR_ACCOUNTS_CONTRACT = "20261222190000_connector_accounts_contract"
 const CONNECTOR_ACCOUNT_AUDIENCE_ORG_GUARD = "20261222200000_connector_account_audience_org_guard";
 /** 07.41 (D-02, D-03): the owner-only connect requests and the `connect` card kind. */
 const CONNECT_REQUESTS = "20261223090000_connect_requests";
+/** 07.41 (D-04, R-02): the global registry mirror, its guarded writers and `bot_policies.member_registry_installs`. */
+const REGISTRY_MIRROR = "20261223100000_registry_mirror";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -295,6 +297,7 @@ const HEAD_ONLY = [
   CONNECTOR_ACCOUNTS_CONTRACT,
   CONNECTOR_ACCOUNT_AUDIENCE_ORG_GUARD,
   CONNECT_REQUESTS,
+  REGISTRY_MIRROR,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2517,6 +2520,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         CONNECTOR_ACCOUNTS_CONTRACT,
         CONNECTOR_ACCOUNT_AUDIENCE_ORG_GUARD,
         CONNECT_REQUESTS,
+        REGISTRY_MIRROR,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

@@ -2042,7 +2042,29 @@ describe("tenant isolation (RLS)", () => {
     const scoped = await orgScopedTables();
     // Installation generation is deployment-wide, even while the last organization is disabled.
     const installations = ["app.mcp_installation_state", "app.mini_app_policies"];
-    expect([...scoped.map((t) => t.tbl), ...installations].sort()).toEqual(all.rows.map((r) => r.tbl).sort());
+    // Phase 07.41 (D-04): the public registry mirror is global too. ocw_app may only read it; its guarded writers
+    // are proven in registry-mirror.int.test.ts.
+    const publicMirror = ["app.mcp_registry_servers", "app.mcp_registry_sync"];
+    expect([...scoped.map((t) => t.tbl), ...installations, ...publicMirror].sort()).toEqual(
+      all.rows.map((r) => r.tbl).sort(),
+    );
+    const mirror = await migrator.query(
+      `select relrowsecurity,relforcerowsecurity,
+      has_table_privilege('ocw_app',oid,'select') as app_read,
+      has_table_privilege('ocw_app',oid,'insert,update,delete,truncate') as app_write,
+      has_table_privilege('ocw_auth',oid,'select,insert,update,delete,truncate') as auth
+      from pg_class where oid=any($1::regclass[])`,
+      [publicMirror],
+    );
+    expect(mirror.rows).toEqual(
+      publicMirror.map(() => ({
+        relrowsecurity: true,
+        relforcerowsecurity: true,
+        app_read: true,
+        app_write: false,
+        auth: false,
+      })),
+    );
     const singleton = await migrator.query(
       `select relrowsecurity,relforcerowsecurity,
       has_table_privilege('ocw_app',oid,'select,insert,update,delete,truncate') as app,

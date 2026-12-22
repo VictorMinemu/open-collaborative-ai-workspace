@@ -12047,3 +12047,151 @@ BEGIN
   REVOKE TRUNCATE ON app.connect_requests FROM ocw_app;
 END
 $connect$;
+
+-- ---------------------------------------------------------------- registry mirror (Phase 07.41, D-04, R-07, ADR-0115)
+--
+-- One copy of the public MCP registry per install. Both tables are global (no organization_id, so the tenant loop
+-- above leaves them alone) and hold public data only: registry rows with header names, never values, and the sync
+-- cursor. Every request reads them (`registry_read`, no tenant needed). Nobody writes them directly: the generic grant
+-- at the top of this file is taken back, and only the two SECURITY DEFINER writers below change them. Both refuse a
+-- tenant or a user context, the same guard as app.purge_web_cache: only the hourly global tick may call them.
+-- Upgrade rehearsals replay this file on schemas from before 07.41: the section applies only once the tables exist.
+DO $registry$
+BEGIN
+  IF to_regclass('app.mcp_registry_servers') IS NULL OR to_regclass('app.mcp_registry_sync') IS NULL THEN RETURN; END IF;
+
+  ALTER TABLE app.mcp_registry_servers ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE app.mcp_registry_servers FORCE ROW LEVEL SECURITY;
+  ALTER TABLE app.mcp_registry_sync ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE app.mcp_registry_sync FORCE ROW LEVEL SECURITY;
+  DROP POLICY IF EXISTS registry_read ON app.mcp_registry_servers;
+  CREATE POLICY registry_read ON app.mcp_registry_servers AS PERMISSIVE FOR SELECT TO ocw_app USING (true);
+  DROP POLICY IF EXISTS registry_read ON app.mcp_registry_sync;
+  CREATE POLICY registry_read ON app.mcp_registry_sync AS PERMISSIVE FOR SELECT TO ocw_app USING (true);
+  REVOKE ALL ON app.mcp_registry_servers, app.mcp_registry_sync FROM ocw_app, ocw_auth, PUBLIC;
+  GRANT SELECT ON app.mcp_registry_servers, app.mcp_registry_sync TO ocw_app;
+
+  -- Fuzzy search over the server's short name and title (pg_trgm lives in schema app). Serves `search_text
+  -- OPERATOR(app.%) $q` and `OPERATOR(app.<%)`; search excludes `deprecated` rows in the query.
+  CREATE INDEX IF NOT EXISTS mcp_registry_servers_search_trgm
+    ON app.mcp_registry_servers USING gin (search_text app.gin_trgm_ops);
+
+  INSERT INTO app.mcp_registry_sync (id) VALUES (1) ON CONFLICT DO NOTHING;
+
+  -- Applies one page of registry rows (at most 500), upserting by name. Monotonic: a row older than the stored
+  -- `updated_at_registry` changes nothing, so an old page never rolls a newer row back. `status: deleted` removes the
+  -- row (moderation removals); `deprecated` is kept and hidden from search. A row that breaks a CHECK, a closed value
+  -- or a type is skipped and counted, never stored. `signin_kind`, when given, caches the way in; when omitted, a
+  -- refresh of the same version and address keeps it, and any change of either resets it to unknown.
+  CREATE OR REPLACE FUNCTION app.mcp_registry_apply(p_rows jsonb) RETURNS jsonb
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = app, pg_temp AS $fn$
+  DECLARE
+    r jsonb;
+    n int;
+    v_at timestamptz;
+    v_status text;
+    v_kind text;
+    v_upserted int := 0;
+    v_removed int := 0;
+    v_hidden int := 0;
+    v_skipped int := 0;
+  BEGIN
+    IF nullif(current_setting('app.organization_id', true), '') IS NOT NULL
+       OR nullif(current_setting('app.user_id', true), '') IS NOT NULL THEN
+      RAISE EXCEPTION 'the registry mirror is written only without a tenant or a user' USING ERRCODE = '42501';
+    END IF;
+    IF p_rows IS NULL OR jsonb_typeof(p_rows) <> 'array' OR jsonb_array_length(p_rows) > 500 THEN
+      RAISE EXCEPTION 'registry rows must be a JSON array of at most 500' USING ERRCODE = '22023';
+    END IF;
+    FOR r IN SELECT e FROM jsonb_array_elements(p_rows) AS e LOOP
+      BEGIN
+        IF jsonb_typeof(r) IS DISTINCT FROM 'object'
+           OR jsonb_typeof(r -> 'name') IS DISTINCT FROM 'string'
+           OR jsonb_typeof(r -> 'status') IS DISTINCT FROM 'string'
+           OR jsonb_typeof(r -> 'updated_at_registry') IS DISTINCT FROM 'string'
+           OR EXISTS (SELECT 1 FROM unnest(ARRAY['version', 'title', 'description', 'website_url', 'remote_type',
+                                                 'remote_url_template', 'search_text', 'signin_kind']) AS k(key)
+                       WHERE jsonb_typeof(r -> k.key) NOT IN ('string', 'null')) THEN
+          v_skipped := v_skipped + 1;
+          CONTINUE;
+        END IF;
+        v_status := r ->> 'status';
+        v_at := (r ->> 'updated_at_registry')::timestamptz;
+        IF v_status = 'deleted' THEN
+          DELETE FROM app.mcp_registry_servers s WHERE s.name = r ->> 'name' AND s.updated_at_registry <= v_at;
+          GET DIAGNOSTICS n = ROW_COUNT;
+          v_removed := v_removed + n;
+          CONTINUE;
+        END IF;
+        v_kind := r ->> 'signin_kind';
+        INSERT INTO app.mcp_registry_servers AS s (name, version, title, description, website_url, remote_type,
+            remote_url_template, url_variables, header_inputs, status, updated_at_registry, search_text, signin_kind,
+            signin_checked_at, synced_at)
+        VALUES (r ->> 'name', r ->> 'version', r ->> 'title', r ->> 'description', r ->> 'website_url',
+            r ->> 'remote_type', r ->> 'remote_url_template', coalesce(r -> 'url_variables', '{}'::jsonb),
+            coalesce(r -> 'header_inputs', '[]'::jsonb), v_status, v_at, r ->> 'search_text',
+            coalesce(v_kind, 'unknown'), CASE WHEN v_kind IS NOT NULL AND v_kind <> 'unknown' THEN now() END, now())
+        ON CONFLICT (name) DO UPDATE SET
+          version = excluded.version,
+          title = excluded.title,
+          description = excluded.description,
+          website_url = excluded.website_url,
+          remote_type = excluded.remote_type,
+          remote_url_template = excluded.remote_url_template,
+          url_variables = excluded.url_variables,
+          header_inputs = excluded.header_inputs,
+          status = excluded.status,
+          updated_at_registry = excluded.updated_at_registry,
+          search_text = excluded.search_text,
+          signin_kind = CASE
+            WHEN v_kind IS NOT NULL THEN excluded.signin_kind
+            WHEN (s.version, s.remote_type, s.remote_url_template, s.url_variables, s.header_inputs)
+                 IS DISTINCT FROM (excluded.version, excluded.remote_type, excluded.remote_url_template,
+                                   excluded.url_variables, excluded.header_inputs) THEN 'unknown'
+            ELSE s.signin_kind END,
+          signin_checked_at = CASE
+            WHEN v_kind IS NOT NULL THEN excluded.signin_checked_at
+            WHEN (s.version, s.remote_type, s.remote_url_template, s.url_variables, s.header_inputs)
+                 IS DISTINCT FROM (excluded.version, excluded.remote_type, excluded.remote_url_template,
+                                   excluded.url_variables, excluded.header_inputs) THEN NULL
+            ELSE s.signin_checked_at END,
+          synced_at = now()
+        WHERE s.updated_at_registry <= excluded.updated_at_registry;
+        GET DIAGNOSTICS n = ROW_COUNT;
+        IF v_status = 'deprecated' THEN v_hidden := v_hidden + n; ELSE v_upserted := v_upserted + n; END IF;
+      EXCEPTION WHEN integrity_constraint_violation OR data_exception THEN
+        v_skipped := v_skipped + 1;
+      END;
+    END LOOP;
+    RETURN jsonb_build_object('upserted', v_upserted, 'removed', v_removed, 'hidden', v_hidden, 'skipped', v_skipped);
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.mcp_registry_apply(jsonb) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.mcp_registry_apply(jsonb) TO ocw_app;
+
+  -- Sets the singleton's cursor state as given (the tick reads it first and passes what it keeps). The CHECKs bound
+  -- the cursor (512) and close the error code to `^[a-z_]{1,40}$`.
+  CREATE OR REPLACE FUNCTION app.mcp_registry_checkpoint(p_checkpoint timestamptz, p_pending_since timestamptz,
+    p_pending_cursor text, p_last_ok_at timestamptz, p_error_code text) RETURNS void
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = app, pg_temp AS $fn$
+  BEGIN
+    IF nullif(current_setting('app.organization_id', true), '') IS NOT NULL
+       OR nullif(current_setting('app.user_id', true), '') IS NOT NULL THEN
+      RAISE EXCEPTION 'the registry mirror is written only without a tenant or a user' USING ERRCODE = '42501';
+    END IF;
+    INSERT INTO app.mcp_registry_sync AS s (id, checkpoint, pending_since, pending_cursor, last_ok_at,
+        last_error_code, updated_at)
+    VALUES (1, p_checkpoint, p_pending_since, p_pending_cursor, p_last_ok_at, p_error_code, now())
+    ON CONFLICT (id) DO UPDATE SET
+      checkpoint = excluded.checkpoint,
+      pending_since = excluded.pending_since,
+      pending_cursor = excluded.pending_cursor,
+      last_ok_at = excluded.last_ok_at,
+      last_error_code = excluded.last_error_code,
+      updated_at = now();
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.mcp_registry_checkpoint(timestamptz, timestamptz, text, timestamptz, text) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.mcp_registry_checkpoint(timestamptz, timestamptz, text, timestamptz, text) TO ocw_app;
+END
+$registry$;
