@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { CONNECTOR_DIRECTORY, ConnectorDirectoryEntry, findDirectoryEntries } from "./connector-directory";
+import {
+  CONNECTOR_DIRECTORY,
+  ConnectorDirectoryEntry,
+  directoryByAlias,
+  findDirectoryEntries,
+} from "./connector-directory";
 import { CONNECTOR_FIND_LIMITS, ConnectorDirectoryId, normalizeConnectorUrl } from "./connectors";
 import { isAllowedInjectionHeader, VaultInjectionScheme } from "./keychain";
 
@@ -8,7 +13,7 @@ const ids = (q: string) => findDirectoryEntries(q).map((e) => e.id);
 describe("the curated OCW directory (07.26 D-25 step 3, D-59)", () => {
   it("at least 15 entries, unique ids and unique normalised URLs, every URL https", () => {
     expect(CONNECTOR_DIRECTORY.length).toBeGreaterThanOrEqual(15);
-    expect(CONNECTOR_DIRECTORY.filter((e) => e.kind === "mcp")).toHaveLength(19);
+    expect(CONNECTOR_DIRECTORY.filter((e) => e.kind === "mcp")).toHaveLength(26);
     expect(CONNECTOR_DIRECTORY.filter((e) => e.kind === "rest")).toHaveLength(2);
     const seenIds = new Set<string>();
     const seenUrls = new Set<string>();
@@ -76,7 +81,9 @@ describe("the curated OCW directory (07.26 D-25 step 3, D-59)", () => {
       expect(entry.aliases.length, entry.id).toBeGreaterThanOrEqual(1);
       expect(entry.aliases.length, entry.id).toBeLessThanOrEqual(8);
       for (const alias of entry.aliases) expect(alias, entry.id).toBe(alias.toLowerCase());
-      expect(entry.checkedOn, entry.id).toBe("2026-12-11");
+      // The 07.26 entries keep their review date; the 07.41 route-marked entries carry the day they were checked.
+      if (entry.route === undefined) expect(entry.checkedOn, entry.id).toBe("2026-12-11");
+      else expect(entry.checkedOn >= "2026-12-21", entry.id).toBe(true);
       expect(["oauth", "key", "none"], entry.id).toContain(entry.auth);
       if (entry.kind === "mcp") {
         expect(entry.transport, entry.id).toBeDefined();
@@ -148,5 +155,159 @@ describe("the curated OCW directory (07.26 D-25 step 3, D-59)", () => {
     expect(() =>
       (CONNECTOR_DIRECTORY as ConnectorDirectoryEntry[]).push(found[0] as ConnectorDirectoryEntry),
     ).toThrow();
+  });
+});
+
+// Google runs one remote MCP server per product, so each product is its own reviewed entry (one URL per entry).
+const GOOGLE = [
+  "gmail-mcp",
+  "google-drive-mcp",
+  "google-calendar-mcp",
+  "google-docs-mcp",
+  "google-sheets-mcp",
+] as const;
+const ROUTED = [...GOOGLE, "microsoft-365-mcp", "slack-mcp"] as const;
+const byAlias = (words: string) => directoryByAlias(words)?.id ?? null;
+const entryById = (id: string) => CONNECTOR_DIRECTORY.find((e) => e.id === id) as ConnectorDirectoryEntry;
+
+describe("07.41 reviewed Google, Microsoft 365 and Slack entries and aliases (D-04, D-02 station 3)", () => {
+  it("adds Google, Microsoft 365 and Slack, each needing the company's own app or advanced connections", () => {
+    for (const id of ROUTED) {
+      const entry = CONNECTOR_DIRECTORY.find((e) => e.id === id);
+      expect(entry, id).toBeDefined();
+      expect(entry, id).toMatchObject({
+        kind: "mcp",
+        route: "company_app_or_advanced",
+        auth: "oauth",
+        transport: "streamable-http",
+      });
+      expect(entry?.authNote, id).toBeTruthy();
+      expect(entry?.checkedOn, id).toBe("2026-12-22");
+      expect(ConnectorDirectoryEntry.safeParse(entry).success, id).toBe(true);
+    }
+  });
+
+  it("each vendor URL is the one its own documentation names", () => {
+    expect(entryById("microsoft-365-mcp")).toMatchObject({
+      name: "Microsoft 365",
+      url: "https://workiq.svc.cloud.microsoft/mcp",
+      docsUrl: "https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/mcp/overview",
+    });
+    expect(entryById("slack-mcp")).toMatchObject({
+      name: "Slack",
+      url: "https://mcp.slack.com/mcp",
+      docsUrl: "https://docs.slack.dev/ai/slack-mcp-server/",
+    });
+    const google: Record<(typeof GOOGLE)[number], string> = {
+      "gmail-mcp": "https://gmailmcp.googleapis.com/mcp/v1",
+      "google-drive-mcp": "https://drivemcp.googleapis.com/mcp/v1",
+      "google-calendar-mcp": "https://calendarmcp.googleapis.com/mcp/v1",
+      "google-docs-mcp": "https://docsmcp.googleapis.com/mcp/v1",
+      "google-sheets-mcp": "https://sheetsmcp.googleapis.com/mcp/v1",
+    };
+    for (const id of GOOGLE) {
+      expect(entryById(id), id).toMatchObject({
+        url: google[id],
+        docsUrl: "https://developers.google.com/workspace/guides/configure-mcp-servers",
+      });
+    }
+  });
+
+  it("every other entry omits the route marker", () => {
+    const others = CONNECTOR_DIRECTORY.filter((e) => !(ROUTED as readonly string[]).includes(e.id));
+    expect(others).toHaveLength(21);
+    for (const entry of others) expect(entry.route, entry.id).toBeUndefined();
+  });
+
+  it("the schema allows route only on an MCP entry and only from the enum", () => {
+    const mcp = entryById("notion-mcp");
+    expect(ConnectorDirectoryEntry.safeParse({ ...mcp, route: "direct" }).success).toBe(true);
+    expect(ConnectorDirectoryEntry.safeParse({ ...mcp, route: "company_app_or_advanced" }).success).toBe(
+      true,
+    );
+    expect(ConnectorDirectoryEntry.safeParse({ ...mcp, route: "composio" }).success).toBe(false);
+    expect(ConnectorDirectoryEntry.safeParse({ ...mcp, route: "" }).success).toBe(false);
+    const rest = entryById("github-api");
+    expect(ConnectorDirectoryEntry.safeParse({ ...rest, route: "direct" }).success).toBe(false);
+    expect(ConnectorDirectoryEntry.safeParse({ ...rest, route: "company_app_or_advanced" }).success).toBe(
+      false,
+    );
+  });
+
+  it("directoryByAlias resolves a service word to one reviewed entry", () => {
+    expect(byAlias("Outlook")).toBe("microsoft-365-mcp");
+    expect(byAlias("outlook mail")).toBe("microsoft-365-mcp");
+    expect(byAlias("Teams")).toBe("microsoft-365-mcp");
+    expect(byAlias("OneDrive")).toBe("microsoft-365-mcp");
+    expect(byAlias("info@ de Outlook")).toBe("microsoft-365-mcp");
+    expect(byAlias("Microsoft 365")).toBe("microsoft-365-mcp");
+    expect(byAlias("gmail")).toBe("gmail-mcp");
+    expect(byAlias("  GMAIL  ")).toBe("gmail-mcp");
+    expect(byAlias("Google Drive")).toBe("google-drive-mcp");
+    expect(byAlias("drive")).toBe("google-drive-mcp");
+    expect(byAlias("google calendar")).toBe("google-calendar-mcp");
+    expect(byAlias("Google Docs")).toBe("google-docs-mcp");
+    expect(byAlias("sheets")).toBe("google-sheets-mcp");
+    expect(byAlias("slack")).toBe("slack-mcp");
+    expect(byAlias("Sláck")).toBe("slack-mcp");
+    expect(byAlias("notion")).toBe("notion-mcp");
+    expect(byAlias("jira")).toBe("atlassian-mcp");
+    expect(byAlias("zzz")).toBeNull();
+    expect(byAlias("")).toBeNull();
+    expect(byAlias("x")).toBeNull();
+  });
+
+  it("matches whole aliases or names only, never part of a word", () => {
+    expect(byAlias("outlooks")).toBeNull();
+    expect(byAlias("slacker")).toBeNull();
+    expect(byAlias("teamspeak")).toBeNull();
+    expect(byAlias("mygmail")).toBeNull();
+    expect(byAlias("notio")).toBeNull();
+    expect(byAlias("google")).toBeNull();
+  });
+
+  it("a name beats an alias, the longer name wins, and two vendors by alias alone resolve to none", () => {
+    expect(byAlias("holded")).toBe("holded-mcp");
+    expect(byAlias("Holded API")).toBe("holded-api");
+    expect(byAlias("github")).toBe("github-mcp");
+    expect(byAlias("cloudflare")).toBe("cloudflare-mcp");
+    expect(byAlias("cloudflare docs")).toBe("cloudflare-docs-mcp");
+    // Outlook (Microsoft) and calendar (Google) by alias alone: ambiguous, the find station asks instead.
+    expect(byAlias("outlook calendar")).toBeNull();
+    for (const entry of CONNECTOR_DIRECTORY) expect(byAlias(entry.name), entry.id).toBe(entry.id);
+  });
+
+  it("an alias is never shared by two entries, apart from the 07.26 same-vendor pairs", () => {
+    const owners = new Map<string, Set<string>>();
+    for (const entry of CONNECTOR_DIRECTORY) {
+      for (const term of [...entry.aliases, entry.name.toLowerCase()]) {
+        const set = owners.get(term) ?? new Set<string>();
+        set.add(entry.id);
+        owners.set(term, set);
+      }
+    }
+    const shared = [...owners].filter(([, set]) => set.size > 1).map(([term]) => term);
+    expect(shared.sort()).toEqual(["cloudflare", "github", "holded"]);
+    for (const id of ROUTED) {
+      for (const alias of entryById(id).aliases) {
+        expect(owners.get(alias)?.size, `${id} ${alias}`).toBe(1);
+        expect(byAlias(alias), `${id} ${alias}`).toBe(id);
+      }
+    }
+  });
+
+  it("returns the frozen directory entry itself, never a copy", () => {
+    const entry = directoryByAlias("outlook");
+    expect(entry).toBe(entryById("microsoft-365-mcp"));
+    expect(Object.isFrozen(entry)).toBe(true);
+  });
+
+  it("findDirectoryEntries finds the new entries by their words", () => {
+    expect(ids("slack")).toEqual(["slack-mcp"]);
+    expect(ids("gmail")).toEqual(["gmail-mcp"]);
+    expect(ids("outlook")).toEqual(["microsoft-365-mcp"]);
+    expect(ids("teams")).toEqual(["microsoft-365-mcp"]);
+    expect(ids("drive")).toEqual(["google-drive-mcp"]);
+    expect(ids("google")).toEqual([...GOOGLE]);
   });
 });
