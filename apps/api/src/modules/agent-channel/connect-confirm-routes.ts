@@ -1,9 +1,11 @@
 import {
+  ConnectAgainBody,
   ConnectCancelBody,
   ConnectConfirmBody,
   ConnectDecisionAnswer,
   type ConnectErrorCode,
-  type ConnectorAccountAudience,
+  ConnectorAccountAudience,
+  ConnectUndoBody,
   type ConnectWidget,
   Id,
 } from "@ocw/contracts";
@@ -16,6 +18,7 @@ import { type App, authOf, type Core, tenant } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
 import { randomToken } from "../../lib/crypto";
 import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
+import { decideAccountAudience } from "../connectors";
 // 07.40's manage decisions and writers are not on the connectors module's public index (plan 13's note): they are the
 // very functions its manage routes (`account-routes.ts`) call, imported from their own files.
 import {
@@ -35,11 +38,13 @@ import {
 } from "../connectors/account-store";
 import { disconnect, disconnectOrg } from "../connectors/credentials";
 import type { PermissionService } from "../organization";
+import { newUndoHash } from "./connect-complete";
 import { CONNECT_STATION } from "./connect-pipeline";
 import {
   type ConnectRequestChange,
   type ConnectRequestRow,
   ConnectStoredChange,
+  expiresAtFor,
   loadConnectRequest,
   sortedAudience,
   transition,
@@ -68,8 +73,9 @@ import { connectionsHashOf } from "./connections";
  * - `undo {undoHash}` (one use: the hash is cleared in the transaction that applies the undo): reverses exactly the
  *   diff the confirm stored (`change.applied`) or, for a connect receipt, removes that account through the member's own
  *   `disconnect`. Refused 409 `undo_expired` after the window, 409 `changed_since` when the account's audience changed
- *   since (its version: the audience kind and every target row with its creation time), and 07.40's code when the right
- *   is gone; a refusal removes Undo from the receipt and changes nothing else.
+ *   since (its version: the audience kind and every target row with its creation time; Undo then disappears from the
+ *   receipt and nothing else changes), and 07.40's code when the right is gone (nothing changes; the next tap decides
+ *   again).
  * - `connect-again {actionHash}`: a disconnect receipt (or an undone connect) becomes the sign-in widget again with the
  *   old label and audience and a fresh hash, after station 2 (`decideAccountAudience`) is decided again.
  */
@@ -79,6 +85,7 @@ const CONNECT_DECISIONS_PER_MINUTE = 30;
 const CARD_NOT_FOUND = "Card not found";
 const NOT_DECIDABLE = "This card can't do that";
 const EXPIRED = "This card expired. Ask again to make the change.";
+const UNDO_EXPIRED = "This change can no longer be undone.";
 const CHANGED_SINCE = "Access to this account changed since. Nothing was changed.";
 const NOT_ALLOWED = "You can't do this anymore. Ask an admin if you need it.";
 
@@ -110,10 +117,6 @@ const withTargets = (kind: "units" | "people", ids: readonly string[]): SharedAu
   kind === "units"
     ? { kind: "units", unitIds: [...new Set(ids)].sort() }
     : { kind: "people", userIds: [...new Set(ids)].sort() };
-
-/** A fresh one-use Undo hash (64 hex characters, the contract's `ActionHash`). */
-const newUndoHash = (requestId: string): string =>
-  canonicalHash({ v: 1, undo: requestId, nonce: randomToken(16) });
 
 /**
  * What a confirm applied, kept next to the stored change (`change.applied`, not strict), so Undo reverses exactly that:
@@ -319,6 +322,98 @@ async function failPending(
   await auditDecision(tx, core, pending, "confirm", "refused", auditCode);
 }
 
+/**
+ * Undo is refused for good (`changed_since`): the receipt stays what it was, without Undo, and records why (the
+ * existing "not allowed" result); nothing else changes.
+ */
+async function dropUndo(tx: Tx, core: Core, row: ConnectRequestRow): Promise<void> {
+  const pending = await transition(tx, row, { widget: "receipt", state: "pending" });
+  const done = pending
+    ? await transition(
+        tx,
+        pending,
+        { widget: "receipt", state: "done" },
+        { undoHash: null, undoUntil: null, resultCode: "not_allowed" },
+      )
+    : null;
+  if (done) await updateConnectCard(tx, core, done);
+  await auditDecision(tx, core, row, "receipt", "refused", "changed_since");
+}
+
+/** How an Undo reverses exactly what its confirm applied, and the audience it leaves. */
+type UndoPlan =
+  | { kind: "refused"; error: HttpError }
+  | { kind: "change"; from: ConnectorAccountAudience; to: SharedAudience; audience: ConnectorAccountAudience }
+  | { kind: "revoke"; targets: "units" | "people"; ids: string[]; audience: ConnectorAccountAudience };
+
+/**
+ * Decides an Undo again, now, as the asker, on the account's current audience (which the version check found to be the
+ * one the confirm left):
+ * - a grant that added targets: they are removed (`revokeAccountTarget` each), decided like a revoke (the current and
+ *   the remaining audience); one that widened to everyone goes back to the card's "before" (`decideAudienceChange`);
+ * - a revoke: the removed targets are added back (`decideAudienceChange` to the current audience plus them), only while
+ *   the asker may still give them.
+ */
+async function decideUndo(
+  tx: Tx,
+  perms: PermissionService,
+  principal: Principal,
+  account: AccountRow,
+  change: ConnectStoredChange,
+  applied: ConnectApplied,
+): Promise<UndoPlan> {
+  const current = await accountAudienceOf(tx, account);
+  const refused = (d: AccountAudienceDecision): UndoPlan | null =>
+    d.allowed ? null : { kind: "refused", error: refusalError(d.refusal) };
+
+  if (change.kind === "grant" && applied.added?.kind === "company") {
+    const before = change.before;
+    if (before.kind !== "units" && before.kind !== "people")
+      return { kind: "refused", error: changedSince() };
+    const denied = refused(await decideAudienceChange(tx, perms, principal, current, before));
+    if (denied) return denied;
+    return { kind: "change", from: current, to: before, audience: before };
+  }
+  if (change.kind === "grant" && applied.added && "ids" in applied.added) {
+    const { kind, ids } = applied.added;
+    if (current.kind !== kind) return { kind: "refused", error: changedSince() };
+    const adding = new Set(ids);
+    const present = targetsOf(current).filter((id) => adding.has(id));
+    const rest = targetsOf(current).filter((id) => !adding.has(id));
+    if (present.length !== adding.size) return { kind: "refused", error: changedSince() };
+    if (rest.length === 0) return { kind: "refused", error: conflict(NOT_ALLOWED, "audience_empty") };
+    const remaining = withTargets(kind, rest);
+    const manage = refused(await decideAccountManage(tx, perms, principal, current));
+    if (manage) return manage;
+    const narrowed = refused(await decideAccountManage(tx, perms, principal, remaining));
+    if (narrowed) return narrowed;
+    return { kind: "revoke", targets: kind, ids: present, audience: remaining };
+  }
+  if (change.kind === "revoke" && applied.removed) {
+    const { kind, ids } = applied.removed;
+    if (current.kind !== kind) return { kind: "refused", error: changedSince() };
+    const to = withTargets(kind, [...targetsOf(current), ...ids]);
+    const denied = refused(await decideAudienceChange(tx, perms, principal, current, to));
+    if (denied) return denied;
+    return { kind: "change", from: current, to, audience: to };
+  }
+  return { kind: "refused", error: notDecidable() };
+}
+
+/**
+ * The audience Connect again asks for: a disconnected account's audience before the disconnect (a connections card's
+ * "before"), or the connect request's own (the asker alone when none was stored). Null when it cannot be read.
+ */
+function oldAudienceOf(row: ConnectRequestRow): ConnectorAccountAudience | null {
+  if (row.intent === "connections") {
+    const change = ConnectStoredChange.safeParse(row.change);
+    return change.success ? change.data.before : null;
+  }
+  if (row.audience === null) return { kind: "owner" };
+  const stored = ConnectorAccountAudience.safeParse(row.audience);
+  return stored.success ? stored.data : null;
+}
+
 /** The route options every decision shares (a fresh config per route: the rate-limit plugin appends to it). */
 function decisionRoute<B extends z.ZodTypeAny>(core: Core, body: B) {
   return {
@@ -521,6 +616,229 @@ export function registerConnectConfirmRoutes(
         if (!cancelled) throw notDecidable();
         await updateConnectCard(tx, core, cancelled);
         await auditDecision(tx, core, cancelled, "confirm", "cancelled");
+        return null;
+      });
+      if (refused) throw refused;
+      return { ok: true };
+    },
+  );
+  // ------------------------------------------------------------------------------------------------ undo
+  scope.post(
+    "/connect/:requestId/undo",
+    decisionRoute(core, ConnectUndoBody),
+    async (req, reply): Promise<ConnectDecisionAnswer> => {
+      reply.header("cache-control", "no-store");
+      const { requestId } = req.params;
+      const { undoHash } = req.body;
+      const { organizationId, userId } = authOf(req);
+      const principal: Principal = { kind: "user", userId };
+
+      const decided = await core.db.withTenant(tenant(req), async (tx) => {
+        const row = await loadConnectRequest(tx, requestId, { lock: true });
+        if (!row) throw cardNotFound();
+        markDecided(req);
+        if (
+          row.widget !== "receipt" ||
+          row.state !== "done" ||
+          !row.undoHash ||
+          row.undoHash !== undoHash ||
+          (row.outcome !== "connected" && row.outcome !== "granted" && row.outcome !== "revoked")
+        )
+          throw notDecidable();
+        if (!row.undoUntil || Date.parse(row.undoUntil) <= Date.now())
+          return { kind: "error" as const, error: conflict(UNDO_EXPIRED, "undo_expired") };
+
+        if (row.outcome === "connected") {
+          // Undo of a connect removes that account, the asker's own, through 07.40's member removal (its own
+          // transactions): the hash is spent now, so a second tap finds nothing to undo.
+          const account = await heldAccount(tx, row.accountId);
+          if (account?.custody !== "member" || account.ownerUserId !== userId) {
+            await dropUndo(tx, core, row);
+            return { kind: "error" as const, error: changedSince() };
+          }
+          const pending = await transition(
+            tx,
+            row,
+            { widget: "receipt", state: "pending" },
+            { undoHash: null },
+          );
+          if (!pending) throw notDecidable();
+          await updateConnectCard(tx, core, pending);
+          return { kind: "later" as const, pending, account, undoHash: row.undoHash };
+        }
+
+        const change = ConnectStoredChange.safeParse(row.change);
+        const applied = ConnectApplied.safeParse((row.change as { applied?: unknown } | null)?.applied);
+        if (!change.success || !applied.success) throw notDecidable();
+        const account = await heldAccount(tx, row.accountId);
+        // T-07.41-16-04: someone else's edit since (any audience write moves the version) is never undone over.
+        if (
+          !account ||
+          !isSharedAccount(account) ||
+          (await audienceVersionOf(tx, account.id)) !== applied.data.version
+        ) {
+          await dropUndo(tx, core, row);
+          return { kind: "error" as const, error: changedSince() };
+        }
+        const plan = await decideUndo(tx, perms, principal, account, change.data, applied.data);
+        if (plan.kind === "refused") {
+          await auditDecision(tx, core, row, "receipt", "refused", plan.error.code);
+          return { kind: "error" as const, error: plan.error };
+        }
+        if (plan.kind === "change") {
+          await changeAccountAudience(tx, core, {
+            row: account,
+            from: plan.from,
+            to: plan.to,
+            changedBy: userId,
+          });
+        } else {
+          for (const id of plan.ids) {
+            await revokeAccountTarget(tx, core, {
+              row: account,
+              kind: plan.targets === "units" ? "unit" : "user",
+              targetId: id,
+            });
+          }
+        }
+        const pending = await transition(
+          tx,
+          row,
+          { widget: "receipt", state: "pending" },
+          { undoHash: null },
+        );
+        const undone = pending
+          ? await transition(
+              tx,
+              pending,
+              { widget: "receipt", state: "done" },
+              {
+                outcome: "undone",
+                audience: plan.audience as Record<string, unknown>,
+                undoHash: null,
+                undoUntil: null,
+                resultCode: null,
+              },
+            )
+          : null;
+        if (!undone) throw notDecidable();
+        await updateConnectCard(tx, core, undone);
+        await auditDecision(tx, core, undone, "receipt", "undone");
+        return { kind: "done" as const };
+      });
+
+      if (decided.kind === "error") throw decided.error;
+      if (decided.kind === "done") return { ok: true };
+
+      // Undo of a connect: the member's own Disconnect (`connector.disconnected`), then the receipt.
+      const { pending, account } = decided;
+      let failure: "gone" | "error" | null = null;
+      try {
+        const removed = await disconnect(core, {
+          organizationId,
+          userId,
+          serverId: account.serverId,
+          connectionId: account.id,
+        });
+        if (!removed) failure = "gone";
+      } catch {
+        failure = "error";
+      }
+      await core.db.withTenant(tenant(req), async (tx) => {
+        const current = await loadConnectRequest(tx, pending.id, { lock: true });
+        if (current?.widget !== "receipt" || current.state !== "pending") return;
+        const set: Omit<ConnectRequestChange, "widget" | "state"> =
+          failure === "error"
+            ? // The account is still there: Undo stays offered, with the same hash, for another try.
+              { undoHash: decided.undoHash }
+            : failure === "gone"
+              ? { undoHash: null, undoUntil: null, resultCode: "not_allowed" }
+              : { outcome: "undone", undoHash: null, undoUntil: null, resultCode: null };
+        const done = await transition(tx, current, { widget: "receipt", state: "done" }, set);
+        if (!done) return;
+        await updateConnectCard(tx, core, done);
+        if (failure)
+          await auditDecision(
+            tx,
+            core,
+            done,
+            "receipt",
+            "refused",
+            failure === "gone" ? "changed_since" : "service_down",
+          );
+        else await auditDecision(tx, core, done, "receipt", "undone");
+      });
+      if (failure === "gone") throw changedSince();
+      if (failure) throw conflict("The service did not answer. Try again later.", "service_down");
+      return { ok: true };
+    },
+  );
+
+  // ------------------------------------------------------------------------------------------------ connect again
+  scope.post(
+    "/connect/:requestId/connect-again",
+    decisionRoute(core, ConnectAgainBody),
+    async (req, reply): Promise<ConnectDecisionAnswer> => {
+      reply.header("cache-control", "no-store");
+      const { requestId } = req.params;
+      const { actionHash } = req.body;
+      const { userId } = authOf(req);
+      const refused = await core.db.withTenant(tenant(req), async (tx) => {
+        const row = await loadConnectRequest(tx, requestId, { lock: true });
+        if (!row) throw cardNotFound();
+        markDecided(req);
+        // R-04: Connect again follows a disconnect, or an undone connect; never a grant or a revoke.
+        const reconnectable =
+          row.outcome === "disconnected" || (row.outcome === "undone" && row.intent === "connect");
+        if (
+          row.widget !== "receipt" ||
+          row.state !== "done" ||
+          !reconnectable ||
+          !row.serverId ||
+          !row.actionHash ||
+          row.actionHash !== actionHash
+        )
+          throw notDecidable();
+        const audience = oldAudienceOf(row);
+        if (!audience) throw notDecidable();
+        // Station 2 again: the old audience is decided now, as the asker.
+        const rights = await decideAccountAudience(tx, perms, { kind: "user", userId }, audience);
+        if (!rights.allowed) {
+          await auditDecision(tx, core, row, "receipt", "refused", rights.refusal.code);
+          return refusalError(rights.refusal);
+        }
+        const pending = await transition(tx, row, { widget: "receipt", state: "pending" });
+        const signIn = pending
+          ? await transition(
+              tx,
+              pending,
+              { widget: "sign_in", state: "idle" },
+              {
+                station: CONNECT_STATION.signIn,
+                audience: rights.audience as Record<string, unknown>,
+                // A fresh hash: a flow record or a tap of the earlier sign-in never completes this one.
+                actionHash: canonicalHash({
+                  v: 1,
+                  requestId: row.id,
+                  serverId: row.serverId,
+                  label: row.label,
+                  audience: sortedAudience(rights.audience),
+                  wayIn: row.wayIn,
+                  again: randomToken(16),
+                }),
+                expiresAt: expiresAtFor("sign_in"),
+                outcome: null,
+                undoHash: null,
+                undoUntil: null,
+                accountId: null,
+                providerLabel: null,
+                resultCode: null,
+              },
+            )
+          : null;
+        if (!signIn) throw notDecidable();
+        await updateConnectCard(tx, core, signIn);
+        await auditDecision(tx, core, signIn, "receipt", "connect_again");
         return null;
       });
       if (refused) throw refused;

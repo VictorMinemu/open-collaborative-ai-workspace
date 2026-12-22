@@ -32,6 +32,7 @@ import {
 
 let f: ConnectFixture;
 const unit = { ops: "", soporte: "", ventas: "" };
+let notion: Json;
 
 const post = (who: TestClient, requestId: string, action: string, body: Json): Promise<Res> =>
   who.request("POST", `/api/v1/connect/${requestId}/${action}`, body);
@@ -129,6 +130,7 @@ async function confirm(row: Json): Promise<void> {
 
 beforeAll(async () => {
   f = await startConnectFixture();
+  notion = await f.registerService("Notion");
   const mk = async (kind: string, name: string, parentId: string | null) =>
     (await ok(f.s.victor.request("POST", "/api/v1/units", { kind, name, parentId }))).id as string;
   unit.ops = await mk("department", "Ops", null);
@@ -358,6 +360,10 @@ describe("confirm applies exactly the change the card showed, once", () => {
       connectAgain: true,
     });
     expect(await cardActionsOf(row.card_message_id)).toHaveLength(1);
+    // Undo is refused on a disconnect receipt, whatever is sent.
+    const undo = await post(f.ana, row.id, "undo", { undoHash: "a".repeat(64) });
+    expect(undo.status).toBe(409);
+    expect(undo.body?.error?.code).toBe("card_not_decidable");
   });
 
   it("Ana disconnects her own personal account through 07.40's member removal", async () => {
@@ -384,5 +390,268 @@ describe("confirm applies exactly the change the card showed, once", () => {
     expect((await decidedAudits(row.id)).map((a) => a.metadata)).toEqual([
       { requestId: row.id, widget: "confirm", decision: "confirmed" },
     ]);
+  });
+});
+
+/** Ana's view of the receipt `row` turned into, with its Undo hash. */
+async function undoHashOf(row: Json): Promise<string> {
+  const view = await viewOf(f.ana, row.card_message_id);
+  expect(view, "a receipt offering Undo").toMatchObject({
+    widget: "receipt",
+    undo: { undoHash: expect.any(String) },
+  });
+  return view.undo.undoHash as string;
+}
+
+describe("Undo reverses only that person's own fresh change, once, within 24 hours", () => {
+  it("Undo of a grant removes exactly the targets it added; a second Undo answers 409", async () => {
+    const account = await seed("undo-grant@", [unit.soporte]);
+    const row = await grantVentas("undo-grant@");
+    await confirm(row);
+    const undoHash = await undoHashOf(row);
+    const before = await changeAudits(account.id);
+
+    const res = await post(f.ana, row.id, "undo", { undoHash });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toEqual({ ok: true });
+    expect(await audienceOf(account.id)).toEqual([`unit:${unit.soporte}`]);
+    const changes = (await changeAudits(account.id)).slice(before.length);
+    expect(changes.map((a) => a.action)).toEqual(["connector.account_access_revoked"]);
+    expect(changes[0]?.metadata).toMatchObject({ kind: "unit", targetId: unit.ventas });
+    expect(await requestRow(row.id)).toMatchObject({
+      widget: "receipt",
+      state: "done",
+      outcome: "undone",
+      undo_hash: null,
+      undo_until: null,
+    });
+    expect(await viewOf(f.ana, row.card_message_id)).toMatchObject({
+      outcome: "undone",
+      audience: { kind: "teams", names: ["Soporte"] },
+      undo: null,
+      connectAgain: false,
+    });
+    expect((await decidedAudits(row.id)).map((a) => a.metadata)).toEqual([
+      { requestId: row.id, widget: "confirm", decision: "confirmed" },
+      { requestId: row.id, widget: "receipt", decision: "undone" },
+    ]);
+
+    const again = await post(f.ana, row.id, "undo", { undoHash });
+    expect(again.status).toBe(409);
+    expect(again.body?.error?.code).toBe("card_not_decidable");
+    expect(await audienceOf(account.id)).toEqual([`unit:${unit.soporte}`]);
+    expect(await decidedAudits(row.id)).toHaveLength(2);
+    // Connect again belongs to a disconnect: a grant's receipt answers 409.
+    const reconnect = await post(f.ana, row.id, "connect-again", { actionHash: row.action_hash });
+    expect(reconnect.status).toBe(409);
+    expect(reconnect.body?.error?.code).toBe("card_not_decidable");
+  });
+
+  it("Undo of a revoke re-adds exactly the removed targets, only while Ana may still share them (403 otherwise)", async () => {
+    const account = await seed("undo-revoke@", [unit.soporte, unit.ventas]);
+    const row = await revokeVentas("undo-revoke@");
+    await confirm(row);
+    expect(await audienceOf(account.id)).toEqual([`unit:${unit.soporte}`]);
+    const undoHash = await undoHashOf(row);
+
+    await withDenies([{ userId: f.anaId, permission: "connector.share" }], async () => {
+      const res = await post(f.ana, row.id, "undo", { undoHash });
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+      expect(res.body?.error?.code).toBe("audience_not_allowed");
+    });
+    expect(await audienceOf(account.id)).toEqual([`unit:${unit.soporte}`]);
+    expect(await requestRow(row.id)).toMatchObject({ outcome: "revoked", undo_hash: undoHash });
+
+    const res = await post(f.ana, row.id, "undo", { undoHash });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(await audienceOf(account.id)).toEqual([`unit:${unit.soporte}`, `unit:${unit.ventas}`].sort());
+    expect(await requestRow(row.id)).toMatchObject({ outcome: "undone", undo_hash: null });
+    expect(await viewOf(f.ana, row.card_message_id)).toMatchObject({
+      outcome: "undone",
+      audience: { kind: "teams", names: ["Soporte", "Ventas"] },
+      undo: null,
+    });
+    expect((await decidedAudits(row.id)).map((a) => a.metadata.decision)).toEqual([
+      "confirmed",
+      "refused",
+      "undone",
+    ]);
+  });
+
+  it("Undo after 24 hours answers 409 and the view no longer offers it", async () => {
+    const account = await seed("undo-late@", [unit.soporte]);
+    const row = await grantVentas("undo-late@");
+    await confirm(row);
+    const undoHash = await undoHashOf(row);
+    await f.s.su.query(
+      "update app.connect_requests set undo_until = now() - interval '1 minute' where id = $1",
+      [row.id],
+    );
+    expect(await viewOf(f.ana, row.card_message_id)).toMatchObject({ outcome: "granted", undo: null });
+    const res = await post(f.ana, row.id, "undo", { undoHash });
+    expect(res.status, JSON.stringify(res.body)).toBe(409);
+    expect(res.body?.error?.code).toBe("undo_expired");
+    expect(await audienceOf(account.id)).toEqual([`unit:${unit.soporte}`, `unit:${unit.ventas}`].sort());
+    expect(await requestRow(row.id)).toMatchObject({ outcome: "granted" });
+  });
+
+  it("another person's edit since answers 409 changed_since: nothing changes and Undo disappears", async () => {
+    const account = await seed("undo-changed@", [unit.soporte]);
+    const row = await grantVentas("undo-changed@");
+    await confirm(row);
+    const undoHash = await undoHashOf(row);
+    // Víctor (admin) removes Soporte on the Connections page.
+    await ok(
+      f.s.victor.request("DELETE", `/api/v1/connector-accounts/${account.id}/audience/unit/${unit.soporte}`),
+    );
+    const before = await changeAudits(account.id);
+
+    const res = await post(f.ana, row.id, "undo", { undoHash });
+    expect(res.status, JSON.stringify(res.body)).toBe(409);
+    expect(res.body?.error?.code).toBe("changed_since");
+    expect(await audienceOf(account.id)).toEqual([`unit:${unit.ventas}`]);
+    expect(await changeAudits(account.id)).toEqual(before);
+    expect(await requestRow(row.id)).toMatchObject({
+      widget: "receipt",
+      state: "done",
+      outcome: "granted",
+      undo_hash: null,
+      result_code: "not_allowed",
+    });
+    expect(await viewOf(f.ana, row.card_message_id)).toMatchObject({ outcome: "granted", undo: null });
+    expect((await decidedAudits(row.id)).at(-1)?.metadata).toEqual({
+      requestId: row.id,
+      widget: "receipt",
+      decision: "refused",
+      code: "changed_since",
+    });
+    // The hash is gone: a retry is not decidable.
+    expect((await post(f.ana, row.id, "undo", { undoHash })).status).toBe(409);
+  });
+
+  it("Ben, another organization and an unknown id answer 404 to Undo and Connect again; nothing changes", async () => {
+    const account = await seed("undo-guard@", [unit.soporte]);
+    const row = await grantVentas("undo-guard@");
+    await confirm(row);
+    const undoHash = await undoHashOf(row);
+    for (const who of [f.ben, f.s.eve]) {
+      expect((await post(who, row.id, "undo", { undoHash })).status).toBe(404);
+      expect((await post(who, row.id, "connect-again", { actionHash: row.action_hash })).status).toBe(404);
+    }
+    expect((await post(f.ana, randomUUID(), "undo", { undoHash })).status).toBe(404);
+    expect((await post(f.ana, row.id, "undo", { undoHash: "0".repeat(64) })).status).toBe(409);
+    expect((await post(f.ana, row.id, "undo", { undoHash: "nope" })).status).toBe(400);
+    expect(await audienceOf(account.id)).toEqual([`unit:${unit.soporte}`, `unit:${unit.ventas}`].sort());
+    expect(await requestRow(row.id)).toMatchObject({ outcome: "granted", undo_hash: undoHash });
+  });
+});
+
+describe("Connect again: a disconnect (or an undone connect) becomes the sign-in again", () => {
+  it("Undo of a connect removes that account; Connect again turns the card into the sign-in with the old label", async () => {
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta mi Notion" });
+    const asked = await f.connect(ev, { service: "Notion" });
+    expect(asked.body, JSON.stringify(asked.body)).toMatchObject({ ok: true, card: "sign_in" });
+    const row = (await f.requests()).find((r) => r.turn_event_id === ev.eventId) as Json;
+    const authorizeUrl = await f.signInViaCard(f.ana, row.card_message_id);
+    expect((await f.finishSignIn(f.ana, authorizeUrl)).status).toBe(302);
+
+    const connected = await requestRow(row.id);
+    expect(connected).toMatchObject({ widget: "receipt", state: "done", outcome: "connected" });
+    expect(connected.undo_hash).toMatch(/^[0-9a-f]{64}$/u);
+    expect(new Date(connected.undo_until).getTime()).toBeGreaterThan(Date.now() + 23 * 3600_000);
+    const accountId = connected.account_id as string;
+    expect(await accountExists(accountId)).toBe(true);
+    const undoHash = await undoHashOf(row);
+
+    const res = await post(f.ana, row.id, "undo", { undoHash });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(await accountExists(accountId)).toBe(false);
+    expect((await changeAudits(accountId)).map((a) => a.action)).toEqual(["connector.disconnected"]);
+    expect(await requestRow(row.id)).toMatchObject({ outcome: "undone", undo_hash: null });
+    expect(await viewOf(f.ana, row.card_message_id)).toMatchObject({
+      widget: "receipt",
+      outcome: "undone",
+      undo: null,
+      connectAgain: true,
+    });
+    expect((await post(f.ana, row.id, "undo", { undoHash })).status).toBe(409);
+
+    // Connect again: the same card, the sign-in widget, the old label and audience, a fresh hash.
+    const stale = await post(f.ana, row.id, "connect-again", { actionHash: "0".repeat(64) });
+    expect(stale.status).toBe(409);
+    const again = await post(f.ana, row.id, "connect-again", { actionHash: row.action_hash });
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    expect(again.body).toEqual({ ok: true });
+    const back = await requestRow(row.id);
+    expect(back).toMatchObject({
+      widget: "sign_in",
+      state: "idle",
+      station: 6,
+      server_id: notion.id,
+      label: row.label,
+      audience: { kind: "owner" },
+      outcome: null,
+      undo_hash: null,
+      undo_until: null,
+      account_id: null,
+    });
+    expect(back.action_hash).toMatch(/^[0-9a-f]{64}$/u);
+    expect(back.action_hash).not.toBe(row.action_hash);
+    expect(new Date(back.expires_at).getTime()).toBeGreaterThan(Date.now() + 23 * 3600_000);
+    expect((await cardRow(row.card_message_id)).status).toBe("pending");
+    expect(await viewOf(f.ana, row.card_message_id)).toMatchObject({
+      widget: "sign_in",
+      state: "idle",
+      actionHash: back.action_hash,
+      audience: { kind: "me" },
+    });
+    expect((await decidedAudits(row.id)).map((a) => a.metadata)).toEqual([
+      { requestId: row.id, widget: "sign_in", decision: "started" },
+      { requestId: row.id, widget: "receipt", decision: "undone" },
+      { requestId: row.id, widget: "receipt", decision: "connect_again" },
+    ]);
+    // A second Connect again answers 409; the next tap is the sign-in itself.
+    expect((await post(f.ana, row.id, "connect-again", { actionHash: row.action_hash })).status).toBe(409);
+    const url = await f.signInViaCard(f.ana, row.card_message_id);
+    expect(new URL(url).pathname).toContain("/mcp-oauth/");
+  });
+
+  it("after a disconnect, Connect again restores the sign-in with the old label and audience, decided again", async () => {
+    await seed("again@", [unit.soporte]);
+    const row = await confirmCard({ action: "disconnect", account: "again@" });
+    await confirm(row);
+    const receipt = await viewOf(f.ana, row.card_message_id);
+    expect(receipt).toMatchObject({ outcome: "disconnected", connectAgain: true, undo: null });
+
+    // Station 2 again: without the right to share with Soporte, nothing changes.
+    await withDenies([{ userId: f.anaId, permission: "connector.share" }], async () => {
+      const res = await post(f.ana, row.id, "connect-again", { actionHash: receipt.actionHash });
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+      expect(res.body?.error?.code).toBe("audience_not_allowed");
+    });
+    expect(await requestRow(row.id)).toMatchObject({ widget: "receipt", outcome: "disconnected" });
+
+    const res = await post(f.ana, row.id, "connect-again", { actionHash: receipt.actionHash });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const back = await requestRow(row.id);
+    expect(back).toMatchObject({
+      widget: "sign_in",
+      state: "idle",
+      label: "again@",
+      audience: { kind: "units", unitIds: [unit.soporte] },
+    });
+    expect(back.action_hash).not.toBe(row.action_hash);
+    expect(await viewOf(f.ana, row.card_message_id)).toMatchObject({
+      widget: "sign_in",
+      state: "idle",
+      label: "again@",
+      audience: { kind: "teams", names: ["Soporte"] },
+    });
+    const audits = await decidedAudits(row.id);
+    expect(audits.map((a) => a.metadata.decision)).toEqual(["confirmed", "refused", "connect_again"]);
+    for (const a of audits)
+      expect(Object.keys(a.metadata).sort()).toEqual(
+        a.metadata.code ? ["code", "decision", "requestId", "widget"] : ["decision", "requestId", "widget"],
+      );
   });
 });

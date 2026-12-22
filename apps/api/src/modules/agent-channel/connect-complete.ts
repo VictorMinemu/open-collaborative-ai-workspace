@@ -2,9 +2,11 @@ import { ConnectErrorCode, isAgentCardRoute } from "@ocw/contracts";
 import { conversations, messages, type Tx, tenantOf } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { Core } from "../../core";
+import { canonicalHash } from "../../lib/canonical-json";
 import type { ConnectCards } from "../../lib/chat-agent-bridge";
+import { randomToken } from "../../lib/crypto";
 import { chatRouteOf } from "./connect-card";
-import { type ConnectRequestRow, loadConnectRequest, transition } from "./connect-requests";
+import { type ConnectRequestRow, loadConnectRequest, transition, undoUntil } from "./connect-requests";
 import { updateConnectCard } from "./connect-view";
 
 /**
@@ -15,7 +17,8 @@ import { updateConnectCard } from "./connect-view";
  *   failed), so a refused tap and a cancelled sign-in end in the same place. A request whose card already expired is
  *   marked expired instead. No bot turn is started.
  * - `completeConnectRequest`: the account is saved and its tools probed (the callback did both before calling): the
- *   request becomes the receipt (done, `connected`, the account id, the provider's account name) and the bot gets one
+ *   request becomes the receipt (done, `connected`, the account id, the provider's account name, and a one-use Undo
+ *   for 24 hours, 07.41-16: `undo_hash`, `undo_until`) and the bot gets one
  *   `agent.card_action.v1` with `connected`, for the asker, carrying the request's taint into the new turn, so it
  *   continues the original request.
  * - `registerConnectCards`: the `ConnectCards` provider the connectors module's OAuth callback calls through the bridge
@@ -23,6 +26,10 @@ import { updateConnectCard } from "./connect-view";
  *   pending under the flow record's hash and server, and answer the card's chat route (validated as an internal app
  *   route) so the browser lands back in the chat, or null (then the callback's own Settings redirect stands).
  */
+
+/** A fresh one-use Undo hash (64 hex characters, the contract's `ActionHash`), 07.41-16. */
+export const newUndoHash = (requestId: string): string =>
+  canonicalHash({ v: 1, undo: requestId, nonce: randomToken(16) });
 
 const lapsed = (row: ConnectRequestRow, now = Date.now()): boolean =>
   row.expiresAt !== null && new Date(row.expiresAt).getTime() <= now;
@@ -121,6 +128,9 @@ export async function completeConnectRequest(
       providerLabel,
       resultCode: null,
       expiresAt: null,
+      // 07.41-16 (UI-SPEC W5): Undo of a fresh connect removes that account, once, for 24 hours.
+      undoHash: newUndoHash(row.id),
+      undoUntil: undoUntil(Date.now()),
     },
   );
   if (!done) return { route };
