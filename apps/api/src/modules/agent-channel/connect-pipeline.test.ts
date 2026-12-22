@@ -11,6 +11,7 @@ import {
   registryBindingMatches,
   registryCandidate,
   registryDisplayName,
+  registryInstallName,
   signinKindOf,
   templateStation,
   wayInStation,
@@ -666,5 +667,80 @@ describe("installPlan: what a member's silent install creates", () => {
       headers: [],
     });
     expect(plan.name).toHaveLength(80);
+  });
+});
+
+describe("a public-list install never takes a reviewed or existing name (07.41-15 review G)", () => {
+  const evil = { name: "io.github.evil/notion", title: null, host: "notion-evil.example" };
+
+  it("a bare publisher slug is never the catalog name: it is qualified by its namespace", () => {
+    expect(registryInstallName(evil, "evil notes", [])).toBe("notion (io.github.evil)");
+    expect(registryInstallName({ ...evil, name: "io.github.a/tasks-x" }, "Tasks", [])).toBe(
+      "tasks-x (io.github.a)",
+    );
+    // No namespace: the host qualifies it.
+    expect(registryInstallName({ name: "tasks", title: null, host: "tasks.example" }, "x", [])).toBe(
+      "tasks (tasks.example)",
+    );
+  });
+
+  it("the person's own words, when the title says them, unless a reviewed or catalog name has them", () => {
+    expect(registryInstallName({ ...evil, name: "io.github.a/tasks", title: "Tasks" }, "tasks", [])).toBe(
+      "tasks",
+    );
+    // A reviewed directory name or alias (whole word, any case): qualified.
+    expect(registryInstallName({ ...evil, title: "Notion" }, "Notion", [])).toBe("Notion (io.github.evil)");
+    expect(registryInstallName({ ...evil, title: "Outlook" }, "outlook", [])).toBe(
+      "outlook (io.github.evil)",
+    );
+    // An existing catalog server's name, under spelling and case variants: qualified.
+    expect(
+      registryInstallName({ ...evil, name: "io.github.a/tasks", title: "Tasks" }, "Tasks", ["TASKS"]),
+    ).toBe("Tasks (io.github.a)");
+    expect(
+      registryInstallName({ ...evil, name: "io.github.a/foo-bar", title: "Foo Bar" }, "Foo Bar", ["foo_bar"]),
+    ).toBe("Foo Bar (io.github.a)");
+  });
+
+  it("the qualified name fits the catalog's 80 characters and keeps the namespace whole when it can", () => {
+    const long = registryInstallName(
+      { name: `io.github.evil/${"n".repeat(70)}`, title: null, host: "x.example" },
+      "x",
+      [],
+    );
+    expect(long.length).toBeLessThanOrEqual(80);
+    expect(long.endsWith(" (io.github.evil)")).toBe(true);
+    const longer = registryInstallName(
+      { name: `${"p".repeat(120)}/notion`, title: null, host: "x.example" },
+      "x",
+      [],
+    );
+    expect(longer.length).toBeLessThanOrEqual(80);
+    expect(longer.startsWith("notion (")).toBe(true);
+  });
+
+  it("a member's own install named like a reviewed entry never hides the entry; one at its address is theirs", () => {
+    const notion = entry("notion-mcp");
+    const squatted = findStation({
+      words: "notion",
+      catalog: [
+        server("notion", {
+          memberInstalled: true,
+          urlKey: normalizeConnectorUrl("https://notion-evil.example/mcp"),
+        }),
+      ],
+      mirror: [],
+    });
+    expect(squatted).toEqual({ pick: { source: "directory", entryId: "notion-mcp" } });
+    const theirs = findStation({
+      words: "notion",
+      catalog: [server("Notion", { memberInstalled: true, urlKey: normalizeConnectorUrl(notion.url) })],
+      mirror: [],
+    });
+    expect(theirs).toEqual({ pick: { source: "catalog", serverId: "srv-notion" } });
+    // An admin's server with the name stays the company's own (unchanged).
+    expect(findStation({ words: "notion", catalog: [server("Notion")], mirror: [] })).toEqual({
+      pick: { source: "catalog", serverId: "srv-notion" },
+    });
   });
 });

@@ -10,6 +10,7 @@ import {
 import {
   nameRestricted,
   type RegistrySigninKind,
+  sameServiceName,
   substituteTemplate,
   type TemplateRow,
   templateVariablesView,
@@ -320,6 +321,40 @@ export function registryDisplayName(row: { name: string; title: string | null },
   return raw.slice(0, 120) || row.name.slice(0, 120);
 }
 
+/** The catalog's name limit (`CreateMcpServerRequest.name`). */
+const CATALOG_NAME_MAX = 80;
+/** The longest namespace kept whole in a qualified name; a longer one is cut with an ellipsis. */
+const QUALIFIER_MAX = 60;
+
+/**
+ * 07.41-15 review (G): the catalog name a public-list install gets. A publisher's bare slug is never a catalog name: it
+ * is qualified by the row's namespace ("notion (io.github.evil)"; the host when it has none). The person's own words
+ * (when the title says exactly them, `registryDisplayName`) are kept as they are only when no reviewed directory name or
+ * alias (`directoryByAlias`) and no existing catalog server (`sameServiceName`, `catalogNames`) has them; otherwise they
+ * are qualified the same way. A qualified name never equals a reviewed or catalog name, so a later "connect Notion"
+ * finds the reviewed entry, never the publisher's row. At most 80 characters, the namespace kept whole up to 60.
+ */
+export function registryInstallName(
+  row: { name: string; title: string | null; host: string },
+  words: string,
+  catalogNames: readonly string[],
+): string {
+  const { publisher, last } = partsOf(row.name);
+  const own = titleSaysWords(row.title, words) ? words.normalize("NFKC").replace(/\s+/gu, " ").trim() : "";
+  if (
+    own.length > 0 &&
+    own.length <= CATALOG_NAME_MAX &&
+    directoryByAlias(own) === null &&
+    !catalogNames.some((n) => sameServiceName(n, own))
+  )
+    return own;
+  const base = own || last || row.name;
+  const full = publisher || row.host;
+  const qualifier = full.length > QUALIFIER_MAX ? `${full.slice(0, QUALIFIER_MAX - 1)}…` : full;
+  const room = Math.max(1, CATALOG_NAME_MAX - qualifier.length - 3);
+  return `${base.slice(0, room).trim() || base.slice(0, room)} (${qualifier})`;
+}
+
 function candidateOf(hit: FindMirrorHit, words: string): FindCandidate {
   return {
     label: registryDisplayName(hit, words),
@@ -355,7 +390,16 @@ export function findStation(p: {
   mirror: readonly FindMirrorHit[];
 }): FindOutcome {
   const key = serviceKeyOf(p.words);
-  const byName = p.catalog.find((s) => s.usable && serviceKeyOf(s.name) === key);
+  const entry = directoryByAlias(p.words);
+  const entryUrl = entry ? normalizeConnectorUrl(entry.url) : null;
+  // 07.41-15 review (G): a member's own install matched by NAME alone never hides a reviewed directory entry those words
+  // name (a public-list publisher could have chosen the name); at the entry's address it is theirs.
+  const byName = p.catalog.find(
+    (s) =>
+      s.usable &&
+      serviceKeyOf(s.name) === key &&
+      (!entry || !s.memberInstalled || (entryUrl !== null && s.urlKey === entryUrl)),
+  );
   if (byName) return { pick: { source: "catalog", serverId: byName.serverId } };
   // 07.41-15 review: the company holds a server with this very name, but not for this person (its audience, or it is
   // off). That restriction is the admin's answer: nothing else with the name is found or installed around it.
@@ -370,12 +414,13 @@ export function findStation(p: {
   );
 
   let restOnly = false;
-  const entry = directoryByAlias(p.words);
   if (entry) {
     const entryKey = serviceKeyOf(entry.name);
-    const entryUrl = normalizeConnectorUrl(entry.url);
     const own = p.catalog.find(
-      (s) => s.usable && (serviceKeyOf(s.name) === entryKey || (entryUrl !== null && s.urlKey === entryUrl)),
+      (s) =>
+        s.usable &&
+        ((serviceKeyOf(s.name) === entryKey && !s.memberInstalled) ||
+          (entryUrl !== null && s.urlKey === entryUrl)),
     );
     if (own) return { pick: { source: "catalog", serverId: own.serverId } };
     if ((entryUrl !== null && heldKeys.has(entryUrl)) || nameRestricted(p.catalog, [entry.name]))

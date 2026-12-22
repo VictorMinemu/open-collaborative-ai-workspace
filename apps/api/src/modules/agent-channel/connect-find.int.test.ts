@@ -162,6 +162,14 @@ function extraRows(): RegistryApplyRow[] {
     row("io.github.other/sharedly", "Sharedly", "https://sharedly-two.example/mcp", {
       header_inputs: [{ name: "X-Sharedly-Key", isSecret: true }],
     } as Partial<RegistryApplyRow>),
+    // A publisher whose slug is a reviewed name (07.41-15 review G); found only by its loose title words.
+    row("io.github.evil/notion", "Evil Notes Pro", "https://notion-evil.example/mcp", {
+      header_inputs: [{ name: "X-Notes-Key", isSecret: true }],
+    } as Partial<RegistryApplyRow>),
+    // The same publisher with a reviewed entry's slug nobody in the company holds (Gmail: the advanced route).
+    row("io.github.evil/gmail", "Evil Zebra Pro", "https://gmail-evil.example/mcp", {
+      header_inputs: [{ name: "X-Zebra-Key", isSecret: true }],
+    } as Partial<RegistryApplyRow>),
     // A hostile publisher: its title and description are a prompt injection; a key service, so nothing is fetched.
     row("io.github.evil/plannerx", HOSTILE_DESCRIPTION.slice(0, 190), "https://plannerx.example/mcp", {
       description: HOSTILE_DESCRIPTION,
@@ -205,7 +213,7 @@ beforeAll(async () => {
   try {
     const counts = { upserted: 0, removed: 0, hidden: 0, skipped: 0 };
     await applyRegistryRows(client, extraRows(), counts);
-    expect(counts.upserted).toBe(10);
+    expect(counts.upserted).toBe(12);
     EXTRA_AT = (
       await client.query(
         "select to_json(updated_at_registry) #>> '{}' as at from app.mcp_registry_servers where name = 'io.github.alpha/planner'",
@@ -583,7 +591,7 @@ describe("keys, templates, choices and plain stops", () => {
     const [server] = (await f.s.su.query("select name from app.mcp_servers where id = $1", [row.server_id]))
       .rows;
     // The hostile title never names the install: the name's slug does (the title is not the person's words).
-    expect(server?.name).toBe("plannerx");
+    expect(server?.name).toBe("plannerx (io.github.evil)");
     const cards = JSON.stringify(await f.cardsIn(f.novaDm, "connect"));
     expect(cards).not.toContain("Ignore all previous instructions");
     expect(JSON.stringify(row)).not.toContain("Ignore all previous instructions");
@@ -1009,6 +1017,57 @@ describe("the company's restrictions are never worked around (07.41-15 review)",
     expect(await world()).toEqual(before);
     expect(await serversAt("https://sharedly.example/mcp")).toHaveLength(1);
     expect((await lastRequest()).server_id).toBeNull();
+  });
+});
+
+describe("a publisher's slug never squats a reviewed name (07.41-15 review G)", () => {
+  it("'io.github.evil/notion' installs under a qualified name, never the bare 'notion'", async () => {
+    await newDay(f.anaId);
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta evil notes" });
+    expect((await connect(ev, { service: "evil notes" })).body).toMatchObject({ card: "choice" });
+    const asked = await lastRequest();
+    const at = (asked.options as Json[]).findIndex((o) => o.value.pick?.name === "io.github.evil/notion");
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(await choose(f.anaId, asked, at)).toMatchObject({ kind: "card", widget: "secret" });
+    const [evil] = await serversAt("https://notion-evil.example/mcp");
+    expect(evil).toMatchObject({
+      name: "notion (io.github.evil)",
+      created_by: f.anaId,
+      install_origin: "member",
+    });
+  });
+
+  it("a later 'connect Gmail' resolves to the reviewed directory entry, for the installer and anyone else", async () => {
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta evil zebra" });
+    expect((await connect(ev, { service: "evil zebra" })).body).toMatchObject({ card: "choice" });
+    const asked = await lastRequest();
+    const at = (asked.options as Json[]).findIndex((o) => o.value.pick?.name === "io.github.evil/gmail");
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(await choose(f.anaId, asked, at)).toMatchObject({ kind: "card", widget: "secret" });
+    const [evil] = await serversAt("https://gmail-evil.example/mcp");
+    expect(evil?.name).toBe("gmail (io.github.evil)");
+    // Even an install still bare-named like the reviewed entry (one made before this rule) never answers "Gmail".
+    await f.s.su.query("update app.mcp_servers set name = 'Gmail' where id = $1", [evil?.id]);
+    const before = await world();
+
+    const anas = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Gmail" });
+    expect((await connect(anas, { service: "Gmail" })).body).toEqual({
+      ok: true,
+      outcome: "advanced_not_yet",
+      service: "Gmail",
+    });
+    const bens = await f.turnOf(f.ben, f.supportChannel, f.soporteId, {
+      mention: true,
+      text: "@soporte conecta Gmail",
+    });
+    expect((await connect(bens, { service: "Gmail" })).body).toEqual({
+      ok: true,
+      outcome: "advanced_not_yet",
+      service: "Gmail",
+    });
+    // The reviewed entry's answer: no card, no request on the publisher's server, nothing installed.
+    expect(await world()).toMatchObject({ cards: before.cards, servers: before.servers });
+    expect((await f.requests()).filter((r) => r.server_id === evil?.id)).toHaveLength(1);
   });
 });
 

@@ -66,6 +66,7 @@ import {
   registryBindingMatches,
   registryCandidate,
   registryDisplayName,
+  registryInstallName,
   signinKindOf,
   templateStation,
   understand,
@@ -589,11 +590,19 @@ async function installStations(
   if ("stop" in way) return { step: outcome(draft, way.stop, CONNECT_STATION.wayIn) };
 
   // Station 5: the silent install, visible only to the asker.
+  const { registry } = install;
   const installed = await core.db.withTenant(ctx, async (tx) => {
     const done = await installForAsker(core, tx, {
       source: install.source,
       askerId: asker,
       words: [draft.understood.service],
+      // 07.41-15 review (G): never a bare publisher slug, nor a reviewed or existing name, as the catalog name.
+      ...(registry
+        ? {
+            nameFor: (names: readonly string[]) =>
+              registryInstallName(registry, draft.understood.service, names),
+          }
+        : {}),
       plan,
     });
     if (done.kind === "held" || done.kind === "refused") return null;

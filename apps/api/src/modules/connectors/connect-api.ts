@@ -294,6 +294,12 @@ export async function installForAsker(
     askerId: string;
     /** The person's words for the service (the request's), checked against admin-restricted names with the plan's. */
     words?: readonly string[];
+    /**
+     * 07.41-15 review (G): the catalog name for the new server given every catalog server's name, read in this
+     * transaction (a public-list install is qualified when a reviewed or existing name has its words). Absent = the
+     * plan's name.
+     */
+    nameFor?: (catalogNames: readonly string[]) => string;
     plan: {
       name: string;
       url: string;
@@ -323,6 +329,7 @@ export async function installForAsker(
 
   const input = CreateMcpServerRequest.safeParse({
     ...p.plan,
+    name: p.nameFor ? p.nameFor(catalog.map((r) => r.server.name)) : p.plan.name,
     headers: [],
     audience: { kind: "user", userId: p.askerId },
   });
