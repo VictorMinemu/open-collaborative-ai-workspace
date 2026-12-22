@@ -1,6 +1,20 @@
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 import { integrationWorkers } from "./scripts/vitest/integration-workers.ts";
+import { findIsolatedTestFiles } from "./scripts/vitest/isolated-files.mjs";
+
+const ROOT = dirname(fileURLToPath(import.meta.url));
+const isolated = findIsolatedTestFiles(ROOT);
+const intWorkers = integrationWorkers();
+const intIsoWorkers = Math.min(4, intWorkers);
+
+const webCommon = {
+  // apps/web components rendered to static markup (renderToStaticMarkup, no DOM). Vite 8 transforms with
+  // oxc; apps/web's tsconfig says `jsx: preserve` (Next compiles it), so the runtime is set here.
+  oxc: { jsx: { runtime: "automatic" as const } },
+  resolve: { alias: { "@": fileURLToPath(new URL("./apps/web", import.meta.url)) } },
+};
 
 export default defineConfig({
   test: {
@@ -13,42 +27,86 @@ export default defineConfig({
         test: {
           name: "unit",
           include: ["packages/*/src/**/*.test.ts", "apps/*/src/**/*.test.ts", "e2e/support/**/*.test.ts"],
-          exclude: ["**/*.int.test.ts", "**/node_modules/**"],
+          exclude: ["**/*.int.test.ts", "**/node_modules/**", ...isolated.unit],
           environment: "node",
+          isolate: false,
           // Shared CI runners can take seconds for a file's first local HTTP/WebSocket round trip.
           testTimeout: 15_000,
         },
       },
+      ...(isolated.unit.length > 0
+        ? [
+            {
+              test: {
+                name: "unit-isolated",
+                include: isolated.unit,
+                environment: "node",
+                isolate: true,
+                testTimeout: 15_000,
+              },
+            },
+          ]
+        : []),
       {
         test: {
           name: "integration",
           include: ["packages/*/src/**/*.int.test.ts", "apps/*/src/**/*.int.test.ts"],
+          exclude: ["**/node_modules/**", ...isolated.integration],
           environment: "node",
+          isolate: false,
           testTimeout: 60_000,
           hookTimeout: 180_000,
           // Each worker slot gets one migrated PostgreSQL server and one Redis for the whole run: every file clones the
           // template database and empties the Redis (about 0.1 s) instead of starting containers and applying all
-          // migrations (about 6 s). Files still run in their own worker process, alone on their slot's servers; a
-          // bounded number run at once. OCW_INTEGRATION_WORKERS=1 restores the serial order; OCW_TEST_PG_DEDICATED=1
-          // containers per file.
+          // migrations (about 6 s). Clean files reuse the loaded module graph across files in their worker (`isolate: false`),
+          // avoiding ~2 s of API module re-imports per file. Files that mock modules or mutate globals/env/timers run in
+          // `integration-isolated` with `isolate: true`.
           globalSetup: ["./scripts/vitest/integration-setup.ts"],
-          maxWorkers: integrationWorkers(),
+          maxWorkers: intWorkers,
           // A separate group, so this cap never limits the unit and web projects.
           sequence: { groupOrder: 1 },
         },
       },
+      ...(isolated.integration.length > 0
+        ? [
+            {
+              test: {
+                name: "integration-isolated",
+                include: isolated.integration,
+                environment: "node",
+                isolate: true,
+                testTimeout: 60_000,
+                hookTimeout: 180_000,
+                globalSetup: ["./scripts/vitest/integration-setup.ts"],
+                maxWorkers: intIsoWorkers,
+                sequence: { groupOrder: 2 },
+              },
+            },
+          ]
+        : []),
       {
-        // apps/web components rendered to static markup (renderToStaticMarkup, no DOM). Vite 8 transforms with
-        // oxc; apps/web's tsconfig says `jsx: preserve` (Next compiles it), so the runtime is set here.
-        oxc: { jsx: { runtime: "automatic" } },
-        resolve: { alias: { "@": fileURLToPath(new URL("./apps/web", import.meta.url)) } },
+        ...webCommon,
         test: {
           name: "web",
           include: ["apps/web/**/*.test.{ts,tsx}"],
-          exclude: ["**/node_modules/**", "apps/web/.next*/**"],
+          exclude: ["**/node_modules/**", "apps/web/.next*/**", ...isolated.web],
           environment: "node",
+          isolate: false,
         },
       },
+      ...(isolated.web.length > 0
+        ? [
+            {
+              ...webCommon,
+              test: {
+                name: "web-isolated",
+                include: isolated.web,
+                environment: "node",
+                isolate: true,
+              },
+            },
+          ]
+        : []),
     ],
   },
 });

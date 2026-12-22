@@ -21,6 +21,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, extname, join, relative, resolve } from "node:path";
+import { fileNeedsIsolation } from "./vitest/isolated-files.mjs";
 
 const CACHE_VERSION = 1;
 const SKIP_DIRS = new Set(["node_modules", "dist", "build", "out", ".turbo", ".cache", "coverage", ".git"]);
@@ -84,10 +85,12 @@ function walkFiles(root, relDir, filterFn, out = []) {
 export function discoverTestFiles(root) {
   const files = [];
   const seen = new Set();
-  const add = (rel, project) => {
+  const add = (rel, baseProject) => {
     if (seen.has(rel)) return;
     seen.add(rel);
-    files.push({ file: rel, project });
+    const isolated = fileNeedsIsolation(readFileSync(join(root, rel), "utf8"));
+    const project = isolated ? `${baseProject}-isolated` : baseProject;
+    files.push({ file: rel, project, baseProject });
   };
 
   for (const top of ["packages", "apps"]) {
@@ -547,8 +550,9 @@ export function computeTestFingerprints(root, testFiles = discoverTestFiles(root
 
     const h = createHash("sha256");
     h.update(`project:${project}\0global:${globalHash}\0graph:${sum.graphHash}\n`);
-    if (project === "integration" || sum.touchesDb) h.update(`db:${dbAssetsHash}\n`);
-    if (project === "integration" || sum.touchesInfra) h.update(`infra:${infraAssetsHash}\n`);
+    const isInt = project === "integration" || project === "integration-isolated";
+    if (isInt || sum.touchesDb) h.update(`db:${dbAssetsHash}\n`);
+    if (isInt || sum.touchesInfra) h.update(`infra:${infraAssetsHash}\n`);
     if (sum.touchesInstallScript) h.update(`install:${installScriptHash}\n`);
     for (const ws of [...sum.workspaces].sort()) {
       h.update(`ws:${ws}:${getWorkspaceAssetsHash(ws)}\n`);

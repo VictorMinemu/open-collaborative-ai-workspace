@@ -59,10 +59,13 @@ export function stages(args = []) {
 }
 
 /** Runs one shell command step. `live` streams output; otherwise prints whole at completion. */
-function runCommandStep({ name, command: [cmd, ...args] }, live, suffix = "") {
+function runCommandStep({ name, command: [cmd, ...args], env }, live, suffix = "") {
   const started = Date.now();
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { stdio: live ? "inherit" : ["ignore", "pipe", "pipe"] });
+    const child = spawn(cmd, args, {
+      stdio: live ? "inherit" : ["ignore", "pipe", "pipe"],
+      ...(env ? { env } : {}),
+    });
     const output = [];
     child.stdout?.on("data", (chunk) => output.push(chunk));
     child.stderr?.on("data", (chunk) => output.push(chunk));
@@ -103,9 +106,17 @@ export async function runCachedTestStep(step, { root = process.cwd(), live = tru
   const argBytes = plan.toRun.reduce((sum, p) => sum + p.length + 1, 0);
   const narrow = reusedCount > 0 && argBytes <= MAX_TEST_ARG_BYTES;
   const projectArgs = [];
+  const childEnv = { ...process.env };
   if (narrow) {
     const projects = [...new Set(plan.toRun.map((f) => plan.entries.get(f)?.project).filter(Boolean))];
     for (const p of projects) projectArgs.push("--project", p);
+    const intDirty = plan.toRun.filter((f) => {
+      const p = plan.entries.get(f)?.project;
+      return p === "integration" || p === "integration-isolated";
+    }).length;
+    if (intDirty > 0 && !childEnv.OCW_INTEGRATION_WORKERS) {
+      childEnv.OCW_INTEGRATION_WORKERS = String(Math.min(8, Math.max(1, intDirty)));
+    }
   }
   const command = [
     "pnpm",
@@ -121,7 +132,7 @@ export async function runCachedTestStep(step, { root = process.cwd(), live = tru
 
   const actualSummary = narrow ? summary : `(${total} ran, 0 reused)`;
   try {
-    const ok = await runCommandStep({ name: step.name, command }, live, actualSummary);
+    const ok = await runCommandStep({ name: step.name, command, env: childEnv }, live, actualSummary);
     recordPassedFromVitestReport(root, reportPath, plan.entries, plan.cached);
     return ok;
   } finally {

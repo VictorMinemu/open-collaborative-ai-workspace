@@ -15,7 +15,8 @@ import { integrationWorkers } from "./integration-workers.ts";
  */
 export default async function setup(project: TestProject): Promise<(() => Promise<void>) | undefined> {
   if (process.env[DEDICATED_ENV] === "1") return undefined;
-  const count = integrationWorkers();
+  const base = integrationWorkers();
+  const count = project.name === "integration-isolated" ? Math.min(4, base) : base;
   const [servers, redis] = await startAllOrNone([startSharedTestServers(count), startSharedTestRedis(count)]);
   const provide = project.provide as (key: string, value: string) => void;
   provide(SHARED_SERVERS_KEY, servers.env);
