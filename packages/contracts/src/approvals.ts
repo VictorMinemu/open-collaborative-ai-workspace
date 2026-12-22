@@ -194,6 +194,25 @@ export const ApprovalField = z.object({
 });
 export type ApprovalField = z.infer<typeof ApprovalField>;
 
+/**
+ * Phase 07.42 (`work_connector.call`): which fields of a generic view are what will be sent, set by the server alone. The
+ * labels of those come from whoever asks for the action, so a label never tells them from the server's own lines.
+ */
+export const ApprovalSent = z.object({
+  /** `fields` from this one on are sent; those before it are the server's. */
+  from: z.int().min(0).max(12),
+  /** A name or a value was shortened, or one was left out. `json` has all of it. */
+  cut: z.boolean(),
+  notices: z.object({ hiddenCharacters: z.boolean(), maskedSecret: z.boolean() }),
+  /** Everything that is sent, as pretty JSON: masked, with hidden characters shown. */
+  json: z.string().max(65_536),
+});
+export type ApprovalSent = z.infer<typeof ApprovalSent>;
+
+/** Whether the fields show all that is sent, exactly as it is. False without the server's word for it. */
+export const sentAsShown = (sent: ApprovalSent | undefined): boolean =>
+  !!sent && !sent.cut && !sent.notices.hiddenCharacters && !sent.notices.maskedSecret;
+
 /** What the approver is shown: a kind-specific view, or the generic title-and-fields view any later kind can use. */
 export const ApprovalView = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("adaptive"), review: AdaptiveReview }),
@@ -209,11 +228,8 @@ export const ApprovalView = z.discriminatedUnion("type", [
     type: z.literal("fields"),
     title: z.string().trim().min(1).max(200),
     fields: z.array(ApprovalField).max(12),
-    /**
-     * Phase 07.42 (`work_connector.call`): every argument of the action as pretty JSON, masked, for a viewer who may
-     * decide it. The fields cut long values, so a review shows this too.
-     */
-    argumentsJson: z.string().max(65_536).optional(),
+    /** Only for a viewer who may decide it. Absent = this kind does not say which fields are sent. */
+    sent: ApprovalSent.optional(),
   }),
   // Phase 07.5: exactly the call a bot asks to run once, and a Work Zone session a bot proposes.
   ToolCallApprovalView,

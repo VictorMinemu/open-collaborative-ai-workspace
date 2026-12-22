@@ -11,7 +11,9 @@ import {
   ApprovalMode,
   ApprovalRequestStatus,
   ApprovalRequestUpdatedEvent,
+  ApprovalView,
   KNOWN_APPROVAL_KINDS,
+  sentAsShown,
 } from "./approvals";
 import { EventTypes } from "./realtime";
 import { ApprovalStatus as WorkZoneApprovalStatus } from "./work-session";
@@ -363,5 +365,28 @@ describe("Agent Cards for platform-owned approvals (D-08, UI-SPEC R4/R6)", () =>
     for (const bad of ["https://evil.example/memory", "//evil.example", "/memoryx", "/memory/../settings"]) {
       expect(isAgentCardRoute(bad), bad).toBe(false);
     }
+  });
+});
+
+describe("what a fields view says will be sent", () => {
+  const none = { hiddenCharacters: false, maskedSecret: false };
+  const sent = { from: 2, cut: false, notices: none, json: "{}" };
+  const view = { type: "fields", title: "x", fields: [{ label: "a", value: "b" }] } as const;
+
+  it("is optional, and all of it is there or none", () => {
+    expect(ApprovalView.parse(view)).toEqual(view);
+    expect(ApprovalView.parse({ ...view, sent })).toEqual({ ...view, sent });
+    for (const key of Object.keys(sent))
+      expect(ApprovalView.safeParse({ ...view, sent: { ...sent, [key]: undefined } }).success).toBe(false);
+    for (const from of [-1, 1.5, 13])
+      expect(ApprovalView.safeParse({ ...view, sent: { ...sent, from } }).success).toBe(false);
+  });
+
+  it("counts as shown whole only when the server says that nothing was changed for the screen", () => {
+    expect(sentAsShown(sent)).toBe(true);
+    expect(sentAsShown(undefined)).toBe(false);
+    expect(sentAsShown({ ...sent, cut: true })).toBe(false);
+    expect(sentAsShown({ ...sent, notices: { ...none, hiddenCharacters: true } })).toBe(false);
+    expect(sentAsShown({ ...sent, notices: { ...none, maskedSecret: true } })).toBe(false);
   });
 });

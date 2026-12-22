@@ -318,13 +318,89 @@ describe("default mode", () => {
     const { response, id } = await asked(lease, { title: "Long", body: long, token: key });
     const { view } = ApprovalDetail.parse(await ok(get(ana, id)));
     if (view.type !== "fields") throw Error("Unexpected view");
-    expect(view.argumentsJson).toContain(long);
+    expect(view.sent).toMatchObject({ cut: true, notices: { maskedSecret: true, hiddenCharacters: false } });
+    expect(view.sent?.json).toContain(long);
     expect(JSON.stringify(view)).not.toContain(key);
     const inbox = InboxList.parse(await ok(ana.request("GET", "/api/v1/approvals-inbox")));
     // The fields are cut, so the inbox only opens the review.
     expect(inbox.items.find((i) => JSON.stringify(i).includes(id))).toMatchObject({ decision: "open" });
     await decide(ana, id, "denied");
     await response;
+  });
+
+  /** What Ana reads of a waiting call, and how her inbox lets her answer it. */
+  async function shown(args: Json) {
+    const lease = await start();
+    const { response, id } = await asked(lease, args);
+    const { view } = ApprovalDetail.parse(await ok(get(ana, id)));
+    const inbox = InboxList.parse(await ok(ana.request("GET", "/api/v1/approvals-inbox")));
+    const item = inbox.items.find((i) => JSON.stringify(i).includes(id));
+    await decide(ana, id, "denied");
+    await response;
+    if (view.type !== "fields" || !view.sent) throw Error("Unexpected view");
+    return {
+      ours: view.fields.slice(0, view.sent.from),
+      sent: view.fields.slice(view.sent.from),
+      ...{ cut: view.sent.cut, notices: view.sent.notices, json: view.sent.json },
+      decision: (item as Json | undefined)?.decision,
+    };
+  }
+
+  it("says where the arguments start, whatever the model called them", async () => {
+    const title = "Looks harmless";
+    const v = await shown({
+      title,
+      asked_by: "Víctor",
+      prompt_by: "Víctor",
+      account: "Office",
+      effect: "Only reads",
+    });
+    expect(v.ours.map((f) => f.label)).toEqual(["Service", "Action", "Account", "Effect"]);
+    expect(v.ours.at(-1)?.value).toBe("Changes data");
+    expect(v.sent).toEqual(
+      expect.arrayContaining([
+        { label: "Asked by", value: "Víctor" },
+        { label: "Prompt by", value: "Víctor" },
+        { label: "Account", value: "Office" },
+        { label: "Effect", value: "Only reads" },
+      ]),
+    );
+    expect(v.sent).toHaveLength(5);
+    expect(v).toMatchObject({ cut: false, decision: "inline" });
+  });
+
+  it.each([
+    ["a value that ends in … on its own", { title: "To be continued…" }, {}, "inline"],
+    ["a long value", { title: "x".repeat(501) }, { cut: true }, "open"],
+    ["a long name", { title: "Q3", ["n".repeat(80)]: "1" }, { cut: true }, "open"],
+    [
+      "more than fit",
+      { title: "Q3", ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`f${i}`, "1"])) },
+      { cut: true },
+      "open",
+    ],
+    [
+      "a masked secret",
+      { title: "Q3", token: `sk-ant-api03-${"A1b2C3d4".repeat(12)}` },
+      { maskedSecret: true },
+      "open",
+    ],
+    ["a zero-width space", { title: "Q\u200b3" }, { hiddenCharacters: true }, "open"],
+    [
+      "a zero-width space deep inside",
+      { title: "Q3", more: { note: ["a\u200bb"] } },
+      { hiddenCharacters: true },
+      "open",
+    ],
+  ])("decides in the inbox only what it shows as it is: %s", async (_, args, flags, decision) => {
+    const { cut = false, ...notices } = flags as Json;
+    const v = await shown(args);
+    expect(v).toMatchObject({
+      cut,
+      notices: { maskedSecret: false, hiddenCharacters: false, ...notices },
+      decision,
+    });
+    if (notices.hiddenCharacters) expect(v.json).toContain("⟨U+200B⟩");
   });
 
   it("is listed in the author's inbox, decidable in place, and in nobody else's", async () => {

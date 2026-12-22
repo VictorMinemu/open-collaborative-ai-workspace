@@ -1,5 +1,5 @@
-import type { AgentCardInput, ApprovalField, ApprovalView, RuntimeId } from "@ocw/contracts";
-import { CONNECTOR_BRIDGE_LIMITS } from "@ocw/contracts";
+import type { AgentCardInput, ApprovalField, ApprovalSent, ApprovalView, RuntimeId } from "@ocw/contracts";
+import { CONNECTOR_BRIDGE_LIMITS, sentAsShown } from "@ocw/contracts";
 import { orgMembers, type Tx, workConnectorCalls } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import { sha256Hex } from "../../lib/crypto";
@@ -23,6 +23,7 @@ export const WORK_CONNECTOR_CALL_KIND = "work_connector.call";
 
 const RUNTIME: Record<RuntimeId, string> = { "claude-code": "Claude Code", codex: "Codex" };
 const FIELDS = 12;
+const LABEL = 60;
 
 const leaseOf = (call: CallRow) => ({
   sessionId: call.workSessionId,
@@ -93,7 +94,7 @@ export function workConnectorCallKind(deps: {
     return cut(`${RUNTIME[view.runtime]} wants to use ${wordsOf(call.title).service ?? "a service"}`, 200);
   }
 
-  /** What a decider reads before deciding. `whole` = the fields say everything there is to say. */
+  /** What a decider reads before deciding: our own lines, then what is sent, and how much of it the fields show as it is. */
   function detailsOf(call: HeldCall, account: string, people: ApprovalField[]) {
     const { service, action } = wordsOf(call.title);
     const args = parse(call.argumentsCanonical);
@@ -106,10 +107,24 @@ export function workConnectorCallKind(deps: {
     ];
     const preview = orderPreview(args);
     const shown = preview.fields.slice(0, FIELDS - fields.length);
+    const all = argumentsDisplay(args);
+    const sent: ApprovalSent = {
+      from: fields.length,
+      cut:
+        preview.truncated ||
+        shown.length < preview.fields.length ||
+        // A label that long may have lost its end.
+        shown.some((f) => f.label.length >= LABEL),
+      // Of every argument, also those the fields leave out and those deep inside a value.
+      notices: {
+        hiddenCharacters: preview.notices.hiddenCharacters || all.hidden,
+        maskedSecret: preview.notices.maskedSecret || all.masked,
+      },
+      json: all.json,
+    };
     return {
       fields: [...fields, ...shown.map((f) => ({ label: f.label, value: f.value.trim() || "(empty)" }))],
-      argumentsJson: argumentsDisplay(args).json,
-      whole: !preview.truncated && shown.length === preview.fields.length,
+      sent,
     };
   }
 
@@ -168,13 +183,13 @@ export function workConnectorCallKind(deps: {
           ? `${call.accountLabel} (your account)`
           : `${cut(author, 200)}'s own account`;
       // A bot writes its sponsor's prompts for whoever asked it: the sponsor sees for whom his account is used.
-      const { fields, argumentsJson } = detailsOf(call, account, [
+      const { fields, sent } = detailsOf(call, account, [
         ...(mine ? [] : [{ label: "Prompt by", value: cut(author, 200) }]),
         ...(call.requesterUserId === call.authorUserId
           ? []
           : [{ label: "Asked by", value: cut(await nameOf(tx, call.requesterUserId), 200) }]),
       ]);
-      return { type: "fields", title, fields, argumentsJson };
+      return { type: "fields", title, fields, sent };
     },
 
     async headline(tx, row) {
@@ -188,7 +203,7 @@ export function workConnectorCallKind(deps: {
 
     /**
      * Never posted: a session has no conversation card. The inbox asks it whether a yes or a no is enough here, which it
-     * is not when the fields leave something out.
+     * is not when the fields do not show everything as it is sent.
      */
     async card(tx, row) {
       const call = await waiting(tx, row);
@@ -203,7 +218,7 @@ export function workConnectorCallKind(deps: {
       };
       // Counted with both lines about people, the most any decider sees.
       const people = ["Prompt by", "Asked by"].map((label) => ({ label, value: "-" }));
-      return { card, inlineDecision: !!call && detailsOf(call, "-", people).whole };
+      return { card, inlineDecision: !!call && sentAsShown(detailsOf(call, "-", people).sent) };
     },
 
     isPrivate: async () => true,
