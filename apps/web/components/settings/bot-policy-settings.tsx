@@ -25,7 +25,7 @@ import {
   Save,
 } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -36,7 +36,7 @@ import { errorMessage } from "@/lib/api";
 import { useModels } from "@/lib/bots-queries";
 import { useBotPolicy, useUpdateBotPolicy } from "@/lib/capability-queries";
 import { useCan, usePermissions } from "@/lib/permissions";
-import { cn } from "@/lib/utils";
+import { cn, relativeTime } from "@/lib/utils";
 import { DelegatedBots } from "./delegated-bots";
 import { NumberField, Section, SwitchRow } from "./settings-primitives";
 
@@ -156,8 +156,12 @@ export const CONVERSATION_SWITCHES: Array<{ key: ConversationSwitch; label: stri
 const KEEP_TOKENS_MIN = BOT_CONVERSATION_LIMITS.keepRecentTokensMin;
 const KEEP_TOKENS_MAX = BOT_CONVERSATION_LIMITS.keepRecentTokensMax;
 
-export const toDraft = ({ updatedAt: _u, availableSearchProviders: _a, ...rest }: BotPolicyView): Draft =>
-  rest;
+export const toDraft = ({
+  updatedAt: _u,
+  availableSearchProviders: _a,
+  registryList: _l,
+  ...rest
+}: BotPolicyView): Draft => rest;
 // Web search owns the provider. Keep it in a compatible draft, but ignore it in both dirty checks and saves.
 const same = (a: Draft, b: Draft) =>
   JSON.stringify({ ...a, searchProvider: b.searchProvider }) === JSON.stringify(b);
@@ -195,7 +199,24 @@ export function toPolicyBody(draft: Draft, saved: Draft, restrictModels: boolean
     }
   }
   if (Object.keys(conversations).length > 0) body.conversations = conversations;
+  if (draft.memberRegistryInstalls !== saved.memberRegistryInstalls) {
+    body.memberRegistryInstalls = draft.memberRegistryInstalls;
+  }
   return body;
+}
+
+/** The public list's line next to its switch (07.41-12, D-04), in plain words (D-05). */
+export function publicListLine(list: BotPolicyView["registryList"], now: number = Date.now()): string {
+  switch (list.state) {
+    case "off":
+      return "Off for this installation";
+    case "never":
+      return "Not updated yet";
+    case "error":
+      return "Couldn't update: we'll try again within the hour";
+    case "ok":
+      return list.lastOkAt ? `Updated ${relativeTime(list.lastOkAt, now)}` : "Not updated yet";
+  }
 }
 
 /**
@@ -504,6 +525,18 @@ export function PolicyForm({
         </div>
       </Section>
 
+      <Section title="Connections" description="What members may connect by asking their bots.">
+        <div className="overflow-hidden rounded-2xl border bg-card shadow-xs">
+          <ul className="divide-y">
+            <PublicListRow
+              checked={draft.memberRegistryInstalls}
+              list={policy.registryList}
+              onChange={(memberRegistryInstalls) => setDraft((d) => ({ ...d, memberRegistryInstalls }))}
+            />
+          </ul>
+        </div>
+      </Section>
+
       <Section
         title="Personal bot limits"
         description="Limits for the private assistant each member can create."
@@ -642,6 +675,58 @@ export function PolicyForm({
         </Button>
       </div>
     </div>
+  );
+}
+
+/**
+ * 07.41-12 (R-02): "Members can add services from the public list", with the list's state line. Saved with the page's
+ * Save like every other row. When the list is off for this installation the switch is disabled and the line says why.
+ */
+function PublicListRow({
+  checked,
+  list,
+  onChange,
+}: {
+  checked: boolean;
+  list: BotPolicyView["registryList"];
+  onChange: (v: boolean) => void;
+}) {
+  const id = useId();
+  const off = list.state === "off";
+  const label = "Members can add services from the public list";
+  return (
+    <li
+      data-testid="policy-public-list"
+      className="flex min-h-11 items-center justify-between gap-4 px-4 py-3"
+    >
+      <span className="min-w-0">
+        <span className="block font-medium text-sm">{label}</span>
+        <span id={`${id}-hint`} className="block text-muted-foreground text-xs leading-snug">
+          When off, members ask an admin instead.
+        </span>
+        <span
+          id={`${id}-state`}
+          className={cn(
+            "mt-1 flex items-center gap-1.5 text-xs leading-snug",
+            list.state === "error" ? "text-destructive" : "text-muted-foreground",
+          )}
+        >
+          {off ? <Lock className="size-3 shrink-0" aria-hidden /> : null}
+          <span>
+            {publicListLine(list)}
+            {off ? ". The public list isn't available here." : null}
+          </span>
+        </span>
+      </span>
+      <Switch
+        checked={checked}
+        onCheckedChange={onChange}
+        disabled={off}
+        aria-label={label}
+        aria-describedby={`${id}-hint ${id}-state`}
+        data-testid="policy-member-registry-installs"
+      />
+    </li>
   );
 }
 
