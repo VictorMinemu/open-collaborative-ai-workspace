@@ -14,7 +14,7 @@ import {
 import { and, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { CanonicalHashError, canonicalHash } from "../../lib/canonical-json";
-import { type AccountUse, resolveAccount } from "../connectors";
+import { type AccountUse, orgAccountHolds, resolveAccount } from "../connectors";
 import { watchAuthority } from "./accounts";
 import { changedFields, conflictCard } from "./cards";
 import { type CallOutcome, callWith, type ReadOutcome, readRecord } from "./check";
@@ -156,10 +156,24 @@ export interface CasIo {
   begin(expected: string, predicted: string): Promise<boolean>;
   /** Undoes `begin` after a write that did not happen. */
   abort(predicted: string): Promise<void>;
-  /** The record changed elsewhere: the Not saved card and the snapshot moved to `after` (`erp`: the ERP refused). */
-  conflict(after: Record<string, unknown>, afterHash: string, by: "snapshot" | "erp"): Promise<void>;
-  /** The write happened: the new snapshot and `last_written_hash`. */
-  written(after: Record<string, unknown>, afterHash: string, fieldCount: number): Promise<void>;
+  /**
+   * The record changed elsewhere: the Not saved card and the snapshot moved to `after` (`erp`: the ERP refused).
+   * `false`: the account the values were read with no longer answers here, so nothing was stored or posted.
+   */
+  conflict(
+    after: Record<string, unknown>,
+    afterHash: string,
+    by: "snapshot" | "erp",
+  ): Promise<boolean | undefined>;
+  /**
+   * The write happened: the new snapshot and `last_written_hash`. `false`: the account no longer answers here, so the
+   * values read with it were not stored (the write itself is audited).
+   */
+  written(
+    after: Record<string, unknown>,
+    afterHash: string,
+    fieldCount: number,
+  ): Promise<boolean | undefined>;
   /** The note-back's outcome (audited; never undoes the write). */
   noted(ok: boolean, code: string | null): Promise<void>;
 }
@@ -256,7 +270,7 @@ async function leasedCompareAndSet(
   }
   // Changed elsewhere since the last check: never overwritten (AUTO-04).
   if (now.hash !== expected) {
-    await io.conflict(now.fields, now.hash, "snapshot");
+    if ((await io.conflict(now.fields, now.hash, "snapshot")) === false) return refused("connector_error");
     return { kind: "conflict", recordId: w.externalRef };
   }
   // A check moved the snapshot between our read and now: it reported a change, so this is a conflict too.
@@ -281,7 +295,8 @@ async function leasedCompareAndSet(
     if (again.ok) {
       try {
         const latest = hashOf(again.record, w.fields);
-        await io.conflict(latest.fields, latest.hash, "erp");
+        if ((await io.conflict(latest.fields, latest.hash, "erp")) === false)
+          return refused("connector_error");
       } catch (err) {
         if (!(err instanceof CanonicalHashError)) throw err;
       }
@@ -302,7 +317,9 @@ async function leasedCompareAndSet(
       if (!(err instanceof CanonicalHashError)) throw err;
     }
   }
-  await io.written(stored.fields, stored.hash, plan.labels.length);
+  // The account no longer answers here: nothing read with it is stored, and no note is sent with it.
+  if ((await io.written(stored.fields, stored.hash, plan.labels.length)) === false)
+    return refused("connector_error");
 
   if (w.noteTool) {
     const noted = await io.note(noteText(opts.botName, opts.personName, plan.labels));
@@ -461,6 +478,23 @@ export async function compareAndSet(core: Core, deps: WriteDeps, p: CompareAndSe
   // rules resolved (the approved one when the route bound it); a per-member write keeps the requester's account.
   const org = isOrgCredentialMode(server.authMode);
   const connectionId = org ? loaded.connectionId : p.connectionId;
+  /** Whether the bound organization account still answers for `userId` here (always true for a per-member write). */
+  const holds = async (tx: Tx, userId: string) =>
+    !org ||
+    (connectionId !== null &&
+      (await orgAccountHolds(tx, {
+        server,
+        userId,
+        conversationId: w.conversationId,
+        accountId: connectionId,
+      })));
+  /** The linker (whose account the comparison reads used) still resolves to the bound account, in their own lens. */
+  const linkerHolds = async () =>
+    !org ||
+    w.checkAsUserId === p.requesterUserId ||
+    core.db.withTenant({ organizationId: p.organizationId, userId: w.checkAsUserId }, (tx) =>
+      holds(tx, w.checkAsUserId),
+    );
   const fields = rowFields(w);
   const audit = {
     conversationId: w.conversationId,
@@ -583,8 +617,11 @@ export async function compareAndSet(core: Core, deps: WriteDeps, p: CompareAndSe
           .set({ lastWrittenHash: w.lastWrittenHash })
           .where(and(eq(watchedRecords.id, w.id), eq(watchedRecords.lastWrittenHash, predicted)));
       }),
-    conflict: (after, afterHash, by) =>
-      core.db.withTenant(ctx, async (tx) => {
+    conflict: async (after, afterHash, by) => {
+      const linker = await linkerHolds();
+      return core.db.withTenant(ctx, async (tx) => {
+        // 07.40 security review (TOCTOU): values read with an account that no longer answers here are never posted.
+        if (!linker || !(await holds(tx, p.requesterUserId))) return false;
         const [locked] = await tx
           .select()
           .from(watchedRecords)
@@ -671,9 +708,23 @@ export async function compareAndSet(core: Core, deps: WriteDeps, p: CompareAndSe
           })
           .where(eq(watchedRecords.id, w.id));
         await emitUpdated(core, tx, w);
-      }),
-    written: (after, afterHash, count) =>
-      core.db.withTenant(ctx, async (tx) => {
+        return true;
+      });
+    },
+    written: async (after, afterHash, count) => {
+      const linker = await linkerHolds();
+      return core.db.withTenant(ctx, async (tx) => {
+        // 07.40 security review (TOCTOU): the write happened (audited), but nothing read with an account that no longer
+        // answers here is stored; `last_written_hash` from `begin` keeps the next check from reporting the bot's write.
+        if (!linker || !(await holds(tx, p.requesterUserId))) {
+          await record(
+            tx,
+            "watched_record.written",
+            { fieldCount: count, stored: false, code: "connector_unavailable" },
+            "error",
+          );
+          return false;
+        }
         const now = new Date().toISOString();
         const moved = await tx
           .update(watchedRecords)
@@ -700,7 +751,9 @@ export async function compareAndSet(core: Core, deps: WriteDeps, p: CompareAndSe
         }
         await record(tx, "watched_record.written", { fieldCount: count });
         await emitUpdated(core, tx, w);
-      }),
+        return true;
+      });
+    },
     noted: (ok, code) =>
       core.db.withTenant(ctx, (tx) =>
         ok

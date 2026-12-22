@@ -1311,6 +1311,34 @@ describe("organization-account connectors (07.14)", () => {
     expect(["ok", "changed"]).toContain((await row(w.id)).last_status);
   });
 
+  // 07.40 security review (TOCTOU): the account a check read with is checked again before its result is disclosed.
+  it("the organization account the read used leaves the audience while the read is in flight: nothing stored or posted", async () => {
+    await forceCheck(w.id);
+    const before = await row(w.id);
+    const changes = (await auditRows(s, s.orgA, ["watched_record.changed"])).length;
+    s.fake.setScenario({ slow_mcp_ms: 1500 });
+    const pending = forceCheck(w.id);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    // The account the read used leaves the watch's audience (named people, nobody named) while the read is in flight.
+    const account = (await orgConnectionRow(s, s.orgA, drive.id))?.id as string;
+    await s.su.query("update app.connector_accounts set audience_kind = 'people' where id = $1", [account]);
+    try {
+      await pending;
+    } finally {
+      await s.su.query("update app.connector_accounts set audience_kind = 'company' where id = $1", [
+        account,
+      ]);
+    }
+    const after = await row(w.id);
+    expect(after.last_status).toBe("error");
+    expect(after.snapshot_hash).toBe(before.snapshot_hash);
+    expect((await lastFailure(w.id))?.metadata).toMatchObject({ code: "connector_unavailable" });
+    expect((await auditRows(s, s.orgA, ["watched_record.changed"])).length).toBe(changes);
+    s.fake.setScenario({});
+    await forceCheck(w.id);
+    expect(["ok", "changed"]).toContain((await row(w.id)).last_status);
+  });
+
   describe("write-back (compare-and-set) with the organization's account", () => {
     let ww: Json;
     const changes = { "/title": "Q3 report" } as const;

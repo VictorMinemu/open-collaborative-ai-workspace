@@ -25,6 +25,7 @@ import {
   type McpAuth,
   McpUpstreamError,
   markNeedsReconnect,
+  orgAccountHolds,
   resolveAccount,
   touchCredential,
 } from "../connectors";
@@ -124,17 +125,37 @@ type WatchAccess = {
   conversationId: string;
   /**
    * A per-member connector: the member's own account. An organization-account connector: the organization account the
-   * call is bound to (a write-back's approved account), or null to resolve it (a check).
+   * call is bound to (a write-back's approved account), or null to resolve it (a check), after which the call stays
+   * bound to the account it resolved.
    */
   connectionId: string | null;
   server: ServerRow;
 };
 
-// A queued dispatch, credential refresh, retry or in-flight read can outlive the grant.
-async function checkAccess(core: Core, p: WatchAccess): Promise<ReadFailure | null> {
+/**
+ * A queued dispatch, credential refresh, retry or in-flight read can outlive the grant. For an organization-account
+ * connector, `orgAccount` (the account the call is bound to) must still be the account `userId` resolves to for the
+ * watch's readers (07.40 security review, TOCTOU): a team account the readers left no longer answers.
+ */
+async function checkAccess(
+  core: Core,
+  p: WatchAccess,
+  orgAccount: string | null = null,
+): Promise<ReadFailure | null> {
   const org = isOrgCredentialMode(p.server.authMode);
-  const access = await core.db.withTenant({ organizationId: p.organizationId, userId: p.userId }, (tx) =>
-    watchAuthority(tx, p.server, p.userId, p.conversationId, org ? null : p.connectionId),
+  const access = await core.db.withTenant(
+    { organizationId: p.organizationId, userId: p.userId },
+    async (tx) => {
+      const a = await watchAuthority(tx, p.server, p.userId, p.conversationId, org ? null : p.connectionId);
+      if (a.code || !org || orgAccount === null) return a;
+      const holds = await orgAccountHolds(tx, {
+        server: p.server,
+        userId: p.userId,
+        conversationId: p.conversationId,
+        accountId: orgAccount,
+      });
+      return holds ? a : ({ code: "connector_error" } as const);
+    },
   );
   if (access.code === "connector_error") return fail("error", "connector_unavailable");
   if (access.code)
@@ -162,7 +183,8 @@ export async function callWith(
   },
 ): Promise<CallOutcome> {
   const principal = { organizationId: p.organizationId, userId: p.userId };
-  const denied = await checkAccess(core, p);
+  const org = isOrgCredentialMode(p.server.authMode);
+  const denied = await checkAccess(core, p, org ? p.connectionId : null);
   if (denied) return denied;
   const call = { name: p.tool, arguments: p.arguments };
   const target = targetOf(p.server);
@@ -182,7 +204,6 @@ export async function callWith(
     }
   }
 
-  const org = isOrgCredentialMode(p.server.authMode);
   if (org && !p.server.orgEnabled) return fail("error", "connector_unavailable");
   // 07.40 review MD-03 (D-04): an organization mode resolves the organization's account the way the proxy does (the
   // candidates in `userId`'s audience, a team or named-people account only where every reader of the watch's
@@ -209,6 +230,8 @@ export async function callWith(
     key = credentialKeyOf(p.server, principal, { connectionId: p.connectionId });
     if (p.connectionId) account = { accountId: p.connectionId, audience: "owner", surface: "watched_record" };
   }
+  // From here on the call is bound to the account it resolved: every re-check asks for that same account.
+  const bound = org && account ? account.accountId : null;
   const refusedCredential = (reason: string): ReadFailure => ({
     ...(org ? fail("error", "connector_unavailable") : fail("not_connected", reason)),
     ...(account ? { account } : {}),
@@ -223,7 +246,7 @@ export async function callWith(
     if (token.url !== target.url) return refusedCredential("needs_reconnect");
     let result: Awaited<ReturnType<typeof run>>;
     try {
-      const stale = await checkAccess(core, p);
+      const stale = await checkAccess(core, p, bound);
       if (stale) return stale;
       result = await withToken(token);
     } catch (err) {
@@ -232,7 +255,7 @@ export async function callWith(
       const fresh = await forceRefresh(core, key);
       if (!fresh.ok || fresh.url !== target.url) return refusedCredential("needs_reconnect");
       try {
-        const stale = await checkAccess(core, p);
+        const stale = await checkAccess(core, p, bound);
         if (stale) return stale;
         result = await withToken(fresh);
       } catch (retryErr) {
@@ -273,7 +296,11 @@ export async function readWith(
     ...(p.timeoutMs !== undefined ? { timeoutMs: p.timeoutMs } : {}),
   });
   if (!called.ok) return called;
-  const read = (await checkAccess(core, p)) ?? parseResult(called.result);
+  // 07.40 security review (TOCTOU): an organization account is re-checked as the very account the read used.
+  const orgAccount = isOrgCredentialMode(p.server.authMode) ? (called.account?.accountId ?? null) : null;
+  if (isOrgCredentialMode(p.server.authMode) && orgAccount === null)
+    return fail("error", "connector_unavailable");
+  const read = (await checkAccess(core, p, orgAccount)) ?? parseResult(called.result);
   return called.account ? { ...read, account: called.account } : read;
 }
 
@@ -434,6 +461,21 @@ export async function checkWatchedRecord(
           "not_connected",
           current.code === "member_account" ? "share_revoked" : "needs_reconnect",
         );
+      // 07.40 security review (TOCTOU): the organization account the read used must still be the one the watch's
+      // readers resolve to, here, before anything read with it is stored or posted.
+      if (
+        isOrgCredentialMode(server.authMode) &&
+        !(
+          outcome.account &&
+          (await orgAccountHolds(tx, {
+            server,
+            userId: w.checkAsUserId,
+            conversationId: w.conversationId,
+            accountId: outcome.account.accountId,
+          }))
+        )
+      )
+        return failed("error", "connector_unavailable");
 
       const fields = w.fields as unknown as WatchedField[];
       const projection = projectFields(outcome.record, fields);

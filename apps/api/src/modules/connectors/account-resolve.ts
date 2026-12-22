@@ -125,3 +125,30 @@ export async function resolveAccount(
     use: { accountId: account.accountId, audience: account.audienceKind, surface: p.surface },
   };
 }
+
+/**
+ * 07.40 security review (TOCTOU): whether `accountId` is still the organization account `userId` resolves to on this
+ * server for the readers of `conversationId`. A check or a write-back asks again before it stores or discloses a result
+ * read with that account. The transaction must be `userId`'s own.
+ */
+export async function orgAccountHolds(
+  tx: Tx,
+  p: {
+    server: { id: string; accountChoice: ConnectorAccountChoice };
+    userId: string;
+    conversationId: string;
+    accountId: string;
+  },
+): Promise<boolean> {
+  const resolved = await resolveAccount(tx, {
+    server: p.server,
+    userId: p.userId,
+    custodies: ORG_ONLY,
+    readers: { kind: "conversation", conversationId: p.conversationId },
+    surface: "watched_record",
+    boundAccountId: p.accountId,
+  });
+  return "account" in resolved && resolved.account.accountId === p.accountId;
+}
+
+const ORG_ONLY: ReadonlySet<ConnectorAccountCustody> = new Set(["org"]);

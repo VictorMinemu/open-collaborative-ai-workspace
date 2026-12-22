@@ -142,6 +142,7 @@ export { memberAccounts } from "./credentials";
 export {
   type AccountReaders,
   type AccountUse,
+  orgAccountHolds,
   type ResolvedAccount,
   resolveAccount,
 } from "./account-resolve";
