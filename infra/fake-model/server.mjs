@@ -96,6 +96,12 @@ import { createFakeBackground } from "./fake-background.mjs";
 // Fake MCP server (fake-mcp.mjs): `/mcp` (streamable HTTP) and `/sse` + `/sse/messages` (HTTP+SSE), tools
 // `echo` (read-only) and `write_note` (destructive).
 //
+// Keyed MCP (07.41-23, test-only): `/keyed/mcp` is the fake MCP behind one key the spec sets, sent either as
+//   `X-Api-Key: <key>` (the registry's `io.github.fake/keyed` record) or `Authorization: Bearer <key>` (a catalog
+//   per-member key server). Until a key is set every request answers 401. `POST /keyed/__control {key: string | null}`
+//   sets the accepted key (null forgets it and resets the counts); `GET /keyed/__control` answers
+//   `{keySet, accepted, rejected}`. The key is never logged, stored beyond memory or echoed.
+//
 // Fake ClawHub (fake-clawhub.mjs): the marketplace's read-only `/api/v1/*` routes from fixtures/clawhub.
 //
 // Fake Sign in with ChatGPT (fake-siwc.mjs, 05-05): OIDC discovery, authorize, token, JWKS and revoke under `/siwc`.
@@ -1059,6 +1065,14 @@ export function createFakeModelServer(opts = {}) {
     }),
   );
   const publication = createFakeMcp?.({ publication: true, token: "faw-demo-2701" });
+  // 07.41-23: the keyed MCP (see the header): one in-memory key, counts only.
+  const keyed = createFakeMcp?.() ?? null;
+  const keyedState = { key: null, accepted: 0, rejected: 0 };
+  const keyedCounts = () => ({
+    keySet: keyedState.key !== null,
+    accepted: keyedState.accepted,
+    rejected: keyedState.rejected,
+  });
   const ledgers = new Map(
     ["2701", "8844"].map((invoiceAccount) => {
       const token = "faw-demo-" + invoiceAccount;
@@ -1135,6 +1149,45 @@ export function createFakeModelServer(opts = {}) {
           return;
         }
         instance.handle(req, res, new URL("/mcp", url));
+        return;
+      }
+      if (keyed && url.pathname === "/keyed/__control") {
+        if (req.method === "GET") return sendJson(res, 200, keyedCounts(), { "cache-control": "no-store" });
+        if (req.method !== "POST")
+          return sendJson(res, 405, { error: { message: "fake-model: GET or POST" } });
+        const body = await readBody(req).catch(() => null);
+        const key = body && typeof body === "object" ? body.key : undefined;
+        if (key === null) {
+          keyedState.key = null;
+          keyedState.accepted = 0;
+          keyedState.rejected = 0;
+        } else if (typeof key === "string" && key.length > 0 && key.length <= 4096 && !/[\r\n]/u.test(key)) {
+          keyedState.key = key;
+        } else {
+          return sendJson(res, 400, {
+            error: { message: "fake-model: keyed control needs {key: string | null}" },
+          });
+        }
+        return sendJson(res, 200, keyedCounts(), { "cache-control": "no-store" });
+      }
+      if (keyed && url.pathname === "/keyed/mcp") {
+        const auth = req.headers.authorization ?? "";
+        const sent = req.headers["x-api-key"] ?? (auth.startsWith("Bearer ") ? auth.slice(7) : "");
+        if (keyedState.key === null || sent !== keyedState.key) {
+          keyedState.rejected += 1;
+          req.resume();
+          return sendJson(
+            res,
+            401,
+            { error: "unauthorized" },
+            { "www-authenticate": 'Bearer realm="ocw-fake-keyed"' },
+          );
+        }
+        keyedState.accepted += 1;
+        // The fake MCP checks no token of its own here; the key was checked above and is not passed on.
+        delete req.headers.authorization;
+        delete req.headers["x-api-key"];
+        keyed(req, res, new URL("/mcp", url));
         return;
       }
       if (publication && url.pathname === "/publication/mcp") {

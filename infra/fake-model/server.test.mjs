@@ -1635,3 +1635,75 @@ describe("fake forge (07.27-08: the skills import's archive downloads)", () => {
     assert.match((await missing.json()).error.message, /no route GET \/nowhere/u);
   });
 });
+
+describe("/keyed/mcp (07.41-23: a service that takes only the key the spec sets)", () => {
+  let server;
+  let base;
+  before(async () => {
+    server = createFakeModelServer();
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    base = `http://127.0.0.1:${server.address().port}`;
+  });
+  after(() => {
+    server.closeAllConnections();
+    return new Promise((r) => server.close(r));
+  });
+
+  const control = (body) =>
+    fetch(`${base}/keyed/__control`, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  const init = (headers) =>
+    fetch(`${base}/keyed/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...headers,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "test", version: "1" },
+        },
+      }),
+    });
+
+  it("refuses every key until one is set, then takes only that key (bearer or X-Api-Key), and never echoes it", async () => {
+    const key = `ocw-canary-${"9a".repeat(8)}`;
+    assert.equal((await init({ authorization: `Bearer ${key}` })).status, 401);
+    const set = await control({ key });
+    assert.equal(set.status, 200);
+    assert.deepEqual(await set.json(), { keySet: true, accepted: 0, rejected: 1 });
+    assert.equal((await init({ authorization: "Bearer wrong-key" })).status, 401);
+    assert.equal((await init({})).status, 401);
+    const bearer = await init({ authorization: `Bearer ${key}` });
+    assert.equal(bearer.status, 200);
+    const header = await init({ "x-api-key": key });
+    assert.equal(header.status, 200);
+    const text = await header.text();
+    assert.ok(!text.includes(key));
+    const state = await control();
+    assert.equal(state.status, 200);
+    const counts = await state.json();
+    assert.deepEqual(counts, { keySet: true, accepted: 2, rejected: 3 });
+    assert.ok(!JSON.stringify(counts).includes(key));
+  });
+
+  it("a reset forgets the key and the counts; a bad control body is refused", async () => {
+    assert.deepEqual(await (await control({ key: null })).json(), {
+      keySet: false,
+      accepted: 0,
+      rejected: 0,
+    });
+    assert.equal((await control({ key: 12 })).status, 400);
+    assert.equal((await control({ key: "" })).status, 400);
+    assert.equal((await init({ "x-api-key": "anything" })).status, 401);
+  });
+});
