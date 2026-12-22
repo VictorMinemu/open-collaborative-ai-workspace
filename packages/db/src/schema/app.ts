@@ -9911,6 +9911,19 @@ export const connectorAccountAudiences = appSchema.table(
 
 const CONNECT_HASH_CHECK = (column: AnyPgColumn) => sql`(${column} is null or ${column} ~ '^[0-9a-f]{64}$')`;
 
+const CONNECT_WIDGETS = ["choice", "sign_in", "secret", "confirm", "receipt"] as const;
+const CONNECT_STATES = ["idle", "pending", "done", "failed", "expired", "superseded", "cancelled"] as const;
+const CONNECT_OUTCOMES = [
+  "connected",
+  "granted",
+  "revoked",
+  "disconnected",
+  "undone",
+  "asked_admin",
+] as const;
+const CONNECT_CHANGES = ["grant", "revoke", "disconnect"] as const;
+const CONNECT_WORK_TOOLS = ["connect", "connections"] as const;
+
 /**
  * Phase 07.41 (ADR-0115 §2; D-01, D-02, D-03): one `ocw_connect` / `ocw_connections` request, the persisted state of the
  * fixed pipeline (`station` 1–8: understand, rights, find, way in, install, sign-in, save, continue) and of the one
@@ -9921,6 +9934,10 @@ const CONNECT_HASH_CHECK = (column: AnyPgColumn) => sql`(${column} is null or ${
  * `change` never reach a browser or the model; views are composed from them. `action_hash` binds the next decision
  * (service, label, audience, way in), `undo_hash` the one-use Undo until `undo_until`. `account_id` has no foreign key:
  * an Undo removes the account and the receipt keeps the id. No secret is ever stored here.
+ *
+ * Phase 07.42 (ADR-0117 §6): a request answers one of two things, never both (`connect_requests_target_ck`): a bot's turn
+ * in a chat, or a prompt of a Work Zone session. A session request has no message; its readers' copy is
+ * `connect_session_cards`.
  */
 export const connectRequests = appSchema.table(
   "connect_requests",
@@ -9928,19 +9945,21 @@ export const connectRequests = appSchema.table(
     id: id(),
     organizationId: orgId(),
     askerUserId: uuid("asker_user_id").notNull(),
-    agentId: uuid("agent_id").notNull(),
-    turnEventId: uuid("turn_event_id").notNull(),
-    conversationId: uuid("conversation_id").notNull(),
+    agentId: uuid("agent_id"),
+    turnEventId: uuid("turn_event_id"),
+    conversationId: uuid("conversation_id"),
+    workSessionId: uuid("work_session_id"),
+    promptId: uuid("prompt_id"),
+    /** Session requests: asking the same thing again from the same prompt answers this request (a sha256). */
+    idempotencyKey: text("idempotency_key"),
     /** The thread the card was posted in (channels); null in a DM or an agent chat. */
     threadRootId: uuid("thread_root_id"),
     /** The card's message, once posted. */
     cardMessageId: uuid("card_message_id"),
     intent: text("intent", { enum: ["connect", "connections", "account_choice"] }).notNull(),
     station: smallint("station").notNull(),
-    widget: text("widget", { enum: ["choice", "sign_in", "secret", "confirm", "receipt"] }).notNull(),
-    state: text("state", {
-      enum: ["idle", "pending", "done", "failed", "expired", "superseded", "cancelled"],
-    }).notNull(),
+    widget: text("widget", { enum: CONNECT_WIDGETS }).notNull(),
+    state: text("state", { enum: CONNECT_STATES }).notNull(),
     /** The service as the person said it (display only). */
     service: text("service").notNull(),
     serverId: uuid("server_id"),
@@ -9953,9 +9972,7 @@ export const connectRequests = appSchema.table(
       .notNull()
       .default([]),
     change: jsonb("change").$type<Record<string, unknown>>(),
-    outcome: text("outcome", {
-      enum: ["connected", "granted", "revoked", "disconnected", "undone", "asked_admin"],
-    }),
+    outcome: text("outcome", { enum: CONNECT_OUTCOMES }),
     actionHash: text("action_hash"),
     undoHash: text("undo_hash"),
     undoUntil: ts("undo_until"),
@@ -10006,9 +10023,32 @@ export const connectRequests = appSchema.table(
       columns: [t.organizationId, t.serverId],
       foreignColumns: [mcpServers.organizationId, mcpServers.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "connect_requests_session_fk",
+      columns: [t.organizationId, t.workSessionId],
+      foreignColumns: [workSessions.organizationId, workSessions.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "connect_requests_prompt_fk",
+      columns: [t.organizationId, t.workSessionId, t.promptId],
+      foreignColumns: [workPrompts.organizationId, workPrompts.workSessionId, workPrompts.id],
+    }).onDelete("cascade"),
     unique("connect_requests_card_message_uq").on(t.organizationId, t.cardMessageId),
+    // What `connect_session_cards` points at: its session and its asker are always the request's.
+    unique("connect_requests_session_card_uq").on(t.organizationId, t.id, t.workSessionId, t.askerUserId),
+    uniqueIndex("connect_requests_session_key_uq")
+      .on(t.organizationId, t.askerUserId, t.workSessionId, t.idempotencyKey)
+      .where(sql`${t.workSessionId} is not null`),
     index("connect_requests_asker_state_idx").on(t.organizationId, t.askerUserId, t.state),
     check("connect_requests_intent_ck", sql`${t.intent} in ('connect','connections','account_choice')`),
+    check(
+      "connect_requests_target_ck",
+      sql`(num_nonnulls(${t.agentId},${t.turnEventId},${t.conversationId}) = 3
+          and num_nonnulls(${t.workSessionId},${t.promptId},${t.idempotencyKey}) = 0)
+        or (num_nonnulls(${t.workSessionId},${t.promptId},${t.idempotencyKey}) = 3
+          and num_nonnulls(${t.agentId},${t.turnEventId},${t.conversationId},${t.threadRootId},${t.cardMessageId}) = 0
+          and ${t.intent} <> 'account_choice')`,
+    ),
     check("connect_requests_station_ck", sql`${t.station} between 1 and 8`),
     check(
       "connect_requests_widget_ck",
@@ -10029,7 +10069,7 @@ export const connectRequests = appSchema.table(
     check("connect_requests_language_ck", sql`${t.language} in ('es','en')`),
     check(
       "connect_requests_hashes_ck",
-      sql`${CONNECT_HASH_CHECK(t.actionHash)} and ${CONNECT_HASH_CHECK(t.undoHash)}`,
+      sql`${CONNECT_HASH_CHECK(t.actionHash)} and ${CONNECT_HASH_CHECK(t.undoHash)} and ${CONNECT_HASH_CHECK(t.idempotencyKey)}`,
     ),
     check("connect_requests_undo_ck", sql`${t.undoHash} is null or ${t.undoUntil} is not null`),
     check(
@@ -10046,6 +10086,84 @@ export const connectRequests = appSchema.table(
         and (${t.audience} is null or jsonb_typeof(${t.audience}) = 'object')
         and (${t.change} is null or jsonb_typeof(${t.change}) = 'object')`,
     ),
+  ],
+);
+
+/**
+ * Phase 07.42 (ADR-0117 §6): what the readers of a session see of a connect card started there, one row per session
+ * request. `connect_requests` is its asker's alone, and a session card has no message to carry these fields. Exactly the
+ * coarse fields a chat card stores: never a label, an audience, an option, a hash, an account, a server or an error.
+ * `service` is the service as the person said it, or its name in the catalog.
+ *
+ * Read by whoever may read the session, written by the asker only (RESTRICTIVE policies in post-migrate). The API writes
+ * it in the transaction that changes the request.
+ */
+export const connectSessionCards = appSchema.table(
+  "connect_session_cards",
+  {
+    requestId: uuid("request_id").primaryKey(),
+    organizationId: orgId(),
+    workSessionId: uuid("work_session_id").notNull(),
+    askerUserId: uuid("asker_user_id").notNull(),
+    widget: text("widget", { enum: CONNECT_WIDGETS }).notNull(),
+    state: text("state", { enum: CONNECT_STATES }).notNull(),
+    service: text("service").notNull(),
+    expiresAt: ts("expires_at"),
+    outcome: text("outcome", { enum: CONNECT_OUTCOMES }),
+    change: text("change", { enum: CONNECT_CHANGES }),
+    /** When the request last changed: dates a sign-in that nobody finished. */
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "connect_session_cards_request_fk",
+      columns: [t.organizationId, t.requestId, t.workSessionId, t.askerUserId],
+      foreignColumns: [
+        connectRequests.organizationId,
+        connectRequests.id,
+        connectRequests.workSessionId,
+        connectRequests.askerUserId,
+      ],
+    }).onDelete("cascade"),
+    index("connect_session_cards_session_idx").on(t.organizationId, t.workSessionId),
+    check("connect_session_cards_widget_ck", textIn(t.widget, CONNECT_WIDGETS)),
+    check("connect_session_cards_state_ck", textIn(t.state, CONNECT_STATES)),
+    check(
+      "connect_session_cards_outcome_ck",
+      sql`${t.outcome} is null or ${textIn(t.outcome, CONNECT_OUTCOMES)}`,
+    ),
+    check(
+      "connect_session_cards_change_ck",
+      sql`${t.change} is null or ${textIn(t.change, CONNECT_CHANGES)}`,
+    ),
+    check("connect_session_cards_service_ck", sql`char_length(${t.service}) between 2 and 80`),
+  ],
+);
+
+/**
+ * Phase 07.42 (ADR-0117 §6): the allowed `connect` and `connections` calls a person made from Work Zone. A bot's calls are
+ * rows of `agent_tool_calls`; the daily limit counts both. Append-only and its owner's alone (post-migrate). Session and
+ * prompt are plain ids: deleting a session does not give a person their calls back.
+ */
+export const connectWorkCalls = appSchema.table(
+  "connect_work_calls",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    workSessionId: uuid("work_session_id").notNull(),
+    promptId: uuid("prompt_id").notNull(),
+    tool: text("tool", { enum: CONNECT_WORK_TOOLS }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "connect_work_calls_user_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    index("connect_work_calls_day_idx").on(t.organizationId, t.userId, t.tool, t.createdAt),
+    check("connect_work_calls_tool_ck", textIn(t.tool, CONNECT_WORK_TOOLS)),
   ],
 );
 

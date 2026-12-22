@@ -12048,6 +12048,47 @@ BEGIN
 END
 $connect$;
 
+-- Connect from a session (Phase 07.42, ADR-0117 §6). Both tables carry organization_id, so the loop at the top gives them
+-- ENABLE + FORCE RLS and tenant_isolation.
+-- - `connect_session_cards`: a request stays its asker's alone (above), so what the session's other readers see of its
+--   card is this copy of its coarse fields. A row is read by whoever has one of the seeing relations of the
+--   `work_sessions` backstop, decided by `app.work_session_access` alone; a transaction without a user reads none. Only
+--   the asker writes it, and only a reader of the session starts one. The asker keeps reading their own row after losing
+--   the session: PostgreSQL judges an UPDATE by the SELECT policy too, and the last state of a sign-in that was already
+--   under way must still land. It tells them nothing their own request does not. The route decides what is shown.
+-- - `connect_work_calls`: a person's own calls, append-only, so nobody but the clock gives a call back.
+-- TRUNCATE ignores RLS, so the app role never truncates either.
+DO $connect_work$
+BEGIN
+  IF to_regclass('app.connect_session_cards') IS NULL THEN RETURN; END IF;
+
+  DROP POLICY IF EXISTS session_readers ON app.connect_session_cards;
+  CREATE POLICY session_readers ON app.connect_session_cards AS RESTRICTIVE FOR SELECT
+    USING (asker_user_id = nullif(current_setting('app.user_id', true), '')::uuid
+      OR app.work_session_access(work_session_id, nullif(current_setting('app.user_id', true), '')::uuid)
+         && ARRAY['creator', 'creator_left', 'device_owner', 'viewer', 'admin']::text[]);
+  DROP POLICY IF EXISTS asker_insert ON app.connect_session_cards;
+  CREATE POLICY asker_insert ON app.connect_session_cards AS RESTRICTIVE FOR INSERT
+    WITH CHECK (asker_user_id = nullif(current_setting('app.user_id', true), '')::uuid
+      AND app.work_session_access(work_session_id, nullif(current_setting('app.user_id', true), '')::uuid)
+          && ARRAY['creator', 'creator_left', 'device_owner', 'viewer', 'admin']::text[]);
+  DROP POLICY IF EXISTS asker_update ON app.connect_session_cards;
+  CREATE POLICY asker_update ON app.connect_session_cards AS RESTRICTIVE FOR UPDATE
+    USING (asker_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (asker_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+  DROP POLICY IF EXISTS asker_delete ON app.connect_session_cards;
+  CREATE POLICY asker_delete ON app.connect_session_cards AS RESTRICTIVE FOR DELETE
+    USING (asker_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+  REVOKE TRUNCATE ON app.connect_session_cards FROM ocw_app;
+
+  DROP POLICY IF EXISTS personal_owner_only ON app.connect_work_calls;
+  CREATE POLICY personal_owner_only ON app.connect_work_calls AS RESTRICTIVE FOR ALL
+    USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+  REVOKE UPDATE, DELETE, TRUNCATE ON app.connect_work_calls FROM ocw_app;
+END
+$connect_work$;
+
 -- ---------------------------------------------------------------- registry mirror (Phase 07.41, D-04, R-07, ADR-0115)
 --
 -- One copy of the public MCP registry per install. Both tables are global (no organization_id, so the tenant loop
