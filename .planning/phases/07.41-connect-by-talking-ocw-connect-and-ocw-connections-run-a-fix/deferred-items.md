@@ -12,3 +12,4 @@
   **Resolved (07.41-15 review fix):** the fixture now asks `done` before `older` and `newer` in another conversation, and
   asserts that the driver's own supersede left `older`, `otherLabel` and `done` alone. Every original expectation about
   the view holds; the suite passes 10/10.
+- From 07.41-18 security fixes: when a lead opens their own personal install to a sub-team they are not in, the server audience becomes exactly that sub-team and the lead loses their own use of it (the server audience model holds units or one user, not both). Options for 07.43: refuse with ask-admin when the asker would lose use, or let the server audience hold units + the creator.
