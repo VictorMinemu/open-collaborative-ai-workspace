@@ -354,6 +354,28 @@ describe("saved, probed, and the bot continues", () => {
     expect(turn?.tainted).toBe(true);
   });
 
+  it("07.41 review HI-01: marks the asking turn gained after the card carry into the continued turn", async () => {
+    await f.registerService("Coda");
+    const { ev, messageId, row } = await ask("Coda");
+    expect(row.tainted).toBe(false);
+    // Later in the same turn the bot read outside content, a member's data and a session's output.
+    await f.s.su.query(
+      "update app.agent_turns set tainted = true, member_data = true, session_output_read = true where event_id = $1",
+      [ev.eventId],
+    );
+    await f.finishSignIn(f.ana, await f.signInViaCard(f.ana, messageId));
+    expect(await requestRow(row.id)).toMatchObject({ state: "done", outcome: "connected" });
+    const actions = await cardActionsOf(messageId);
+    expect(actions).toHaveLength(1);
+    const [turn] = (
+      await f.s.su.query(
+        "select tainted, member_data, session_output_read from app.agent_turns where event_id = $1",
+        [actions[0]?.eventId],
+      )
+    ).rows as Json[];
+    expect(turn).toEqual({ tainted: true, member_data: true, session_output_read: true });
+  });
+
   it("a channel card lands back in its thread", async () => {
     const service = await f.registerService("Asana");
     const ev = await f.turnOf(f.ana, f.supportChannel, f.soporteId, {

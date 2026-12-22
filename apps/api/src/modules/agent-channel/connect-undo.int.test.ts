@@ -324,6 +324,26 @@ describe("confirm applies exactly the change the card showed, once", () => {
     expect(await audienceOf(account.id)).toEqual([`unit:${unit.soporte}`]);
   });
 
+  it("07.41 review HI-01: marks the asking turn gained after the card carry into the confirmed turn", async () => {
+    await seed("marks@", [unit.soporte]);
+    const row = await grantVentas("marks@");
+    expect(row.tainted).toBe(false);
+    await f.s.su.query(
+      "update app.agent_turns set tainted = true, member_data = true, session_output_read = true where event_id = $1",
+      [row.turn_event_id],
+    );
+    await confirm(row);
+    const actions = await cardActionsOf(row.card_message_id);
+    expect(actions).toHaveLength(1);
+    const [turn] = (
+      await f.s.su.query(
+        "select tainted, member_data, session_output_read from app.agent_turns where event_id = $1",
+        [actions[0]?.eventId],
+      )
+    ).rows as Json[];
+    expect(turn).toEqual({ tainted: true, member_data: true, session_output_read: true });
+  });
+
   it("Revoke confirm removes Ventas through 07.40 and offers Undo", async () => {
     const account = await seed("revoke@", [unit.soporte, unit.ventas]);
     const row = await revokeVentas("revoke@");
