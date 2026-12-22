@@ -7,11 +7,12 @@
 //   node scripts/verify.mjs --warm [N] [--project P]   # fill up to N uncached test files into the cache in one bounded batch
 // Runs at a lower priority, so a long run never slows the person's other apps.
 import { spawn } from "node:child_process";
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { setPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { planCachedTests, recordPassedFromVitestReport } from "./verify-cache.mjs";
+import { acquireLock } from "./gate/lib.mjs";
+import { planCachedTests, recordPassedFromVitestReport, verifyCacheDir } from "./verify-cache.mjs";
 
 const MAX_TEST_ARG_BYTES = 250_000;
 const USAGE =
@@ -188,7 +189,21 @@ export async function runCachedTestStep(step, { root = process.cwd(), live = tru
   const actualSummary = narrow ? summary : `(${total} ran, 0 reused)`;
   try {
     const ok = await runCommandStep({ name: step.name, command, env: childEnv }, live, actualSummary);
-    recordPassedFromVitestReport(root, reportPath, plan.entries, plan.cached, plan.meta);
+    // Only serialize publication. Unit, web and integration batches can run at the same time.
+    const dir = verifyCacheDir(root);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const release = await acquireLock(join(dir, "results.lock"), { pollMs: 25, timeoutMs: 5000 });
+    try {
+      recordPassedFromVitestReport(
+        root,
+        reportPath,
+        plan.entries,
+        step.noCache ? null : plan.cached,
+        plan.meta,
+      );
+    } finally {
+      release();
+    }
     return ok;
   } finally {
     rmSync(reportPath, { force: true });

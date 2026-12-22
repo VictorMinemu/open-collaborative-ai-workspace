@@ -328,3 +328,28 @@ test("resolveProjectSplitMode keeps isolated files in the base project on focuse
     web: false,
   });
 });
+
+test("overlapping batches keep each other's passes and drop a later failure", () => {
+  const root = mkdtempSync(join(tmpdir(), "ocw-overlap-"));
+  try {
+    mkdirSync(join(root, "apps/api/src"), { recursive: true });
+    const files = ["a", "b", "c"].map((name) => `apps/api/src/${name}.test.ts`);
+    for (const file of files) writeFileSync(join(root, file), "export const x = 1;");
+    const record = (plan, file, status = "passed") => {
+      const path = join(root, "report.json");
+      const result = { name: join(root, file), status, assertionResults: [{ status }] };
+      writeFileSync(path, JSON.stringify({ testResults: [result] }));
+      recordPassedFromVitestReport(root, path, plan.entries, plan.cached, plan.meta);
+    };
+    record(planCachedTests(root), files[0]);
+    const slow = planCachedTests(root);
+    const fast = planCachedTests(root);
+    record(fast, files[1]);
+    record(slow, files[2]);
+    assert.deepEqual(planCachedTests(root).reused, files);
+    record(slow, files[1], "failed");
+    assert.deepEqual(planCachedTests(root).toRun, [files[1]]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -878,20 +878,25 @@ export function recordPassedFromVitestReport(root, reportPath, entries, existing
   }
   if (!Array.isArray(report?.testResults)) return 0;
 
+  // A different batch may have finished since this one started. Re-read under the
+  // writer lock, retaining only exact input matches. A forced run starts empty.
+  const latest = existingCache === null ? null : loadVerifyCacheState(root);
   const next = new Map();
   for (const [file, info] of entries) {
-    if (info.key && existingCache.get(file) === info.key) {
+    if (info.key && latest?.passed.get(file) === info.key) {
       next.set(file, info.key);
     }
   }
 
   let stored = 0;
   for (const r of report.testResults) {
-    if (r?.status !== "passed") continue;
-    const assertions = Array.isArray(r.assertionResults) ? r.assertionResults : [];
-    if (assertions.length === 0) continue;
-    if (assertions.some((a) => a?.status === "failed")) continue;
+    if (typeof r?.name !== "string") continue;
     const rel = toPosix(relative(root, r.name));
+    next.delete(rel);
+    if (r.status !== "passed") continue;
+    const assertions = Array.isArray(r.assertionResults) ? r.assertionResults : [];
+    if (!assertions.some((a) => a?.status === "passed")) continue;
+    if (assertions.some((a) => a?.status === "failed")) continue;
     const info = entries.get(rel);
     if (info?.key) {
       next.set(rel, info.key);
