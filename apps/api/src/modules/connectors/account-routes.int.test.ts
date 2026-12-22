@@ -11,7 +11,9 @@ import {
   type ConnectorsStack,
   callback,
   fails,
+  fakeStats,
   type Json,
+  join,
   ok,
   orgConnectionRow,
   PRE_REGISTERED_CC,
@@ -21,6 +23,7 @@ import {
   registerOrgConnector,
   startConnectorsStack,
 } from "../../testing-connectors";
+import { accountCandidates } from "./account-store";
 
 /**
  * 07.40-13 (D-02, D-06, R-03; CC-02, CC-06), success criterion 2 over HTTP: `POST /api/v1/connectors/:id/accounts`
@@ -183,10 +186,12 @@ beforeAll(async () => {
 }, 240000);
 
 beforeEach(async () => {
-  // The shared-account bucket is per person and minute; the cases below create more than one minute allows.
+  // The shared-account and manage buckets are per person and minute; the cases below send more than one minute allows.
   const redis = s.stack.built.core.bus.pub;
-  const keys = await redis.keys("ocw:rl:*account-shared:*");
-  if (keys.length > 0) await redis.del(keys);
+  for (const bucket of ["account-shared", "account-manage"]) {
+    const keys = await redis.keys(`ocw:rl:*${bucket}:*`);
+    if (keys.length > 0) await redis.del(keys);
+  }
 });
 
 afterAll(async () => {
@@ -668,5 +673,530 @@ describe("audit (CC-06)", () => {
       expect(text).not.toContain(WRONG_KEY);
       expect(text).not.toContain(CC_SECRET);
     }
+  });
+});
+
+/**
+ * 07.40-16 (D-02, D-06, R-03, R-04, R-07; CC-02, CC-06): the manage surface 07.41 builds on. Re-targeting (company ↔
+ * units ↔ people only, old and new audience both decided), revoking one unit or person (never the last one),
+ * disconnecting any account (a shared one itself, the others through today's disconnects and their audits) and "who
+ * can use X" (members see what they may use plus their own, kind only; admins and leads of the account's units see
+ * names and counts; nobody sees another person's personal account). Every successful write is audited once; a refused
+ * one changes nothing; another tenant's ids and another person's personal account answer 404 on every route.
+ *
+ * Added cast: Ada (member of no unit), Gus (a member deactivated later), Finanzas (a team bot).
+ */
+describe("manage shared accounts and who can use them (07.40-16)", () => {
+  let ada: TestClient;
+  let adaId = "";
+  let desk: Json;
+  let finanzasId = "";
+  let deskBotAccount = "";
+
+  const put = (as: TestClient, accountId: string, audience: Json): Promise<Res> =>
+    as.request("PUT", `/api/v1/connector-accounts/${accountId}/audience`, audience);
+  const revoke = (as: TestClient, accountId: string, kind: string, targetId: string): Promise<Res> =>
+    as.request("DELETE", `/api/v1/connector-accounts/${accountId}/audience/${kind}/${targetId}`);
+  const remove = (as: TestClient, accountId: string): Promise<Res> =>
+    as.request("DELETE", `/api/v1/connector-accounts/${accountId}`);
+  const who = (as: TestClient, serverId: string): Promise<Res> =>
+    as.request("GET", `/api/v1/connectors/${serverId}/who`);
+
+  const keyService = (as: TestClient, name: string): Promise<Json> =>
+    ok(
+      as.request("POST", "/api/v1/mcp-servers", {
+        name,
+        transport: "streamable-http",
+        url: `http://fake-mcp:${keyedPort}/mcp`,
+        authMode: "per_member_secret",
+        memberHeaderName: "Authorization",
+        memberHeaderPrefix: "Bearer ",
+      }),
+    );
+
+  const shared = async (as: TestClient, serverId: string, label: string, audience: Json): Promise<string> =>
+    (await ok(create(as, serverId, { label, secret: TEAM_KEY, audience }))).account.id as string;
+
+  const personal = async (as: TestClient, serverId: string, label: string): Promise<string> =>
+    (await ok(create(as, serverId, { label, secret: TEAM_KEY }))).account.id as string;
+
+  const botAccountOf = async (agentId: string, serverId: string): Promise<string> =>
+    (
+      await s.su.query(
+        "select id from app.connector_accounts where custody = 'bot' and agent_id = $1 and server_id = $2",
+        [agentId, serverId],
+      )
+    ).rows[0].id as string;
+
+  /** The labels `userId`'s next call on the server may resolve (the one candidates rule every connector path reads). */
+  const usable = async (userId: string, serverId: string): Promise<string[]> => {
+    const { core } = s.stack.built;
+    const candidates = await core.db.withTenant({ organizationId: s.orgA, userId }, (tx) =>
+      accountCandidates(tx, { serverId, userId, agentId: null }),
+    );
+    return candidates.map((c) => c.label).sort();
+  };
+
+  const MANAGE_ACTIONS = [
+    "connector.account_audience_changed",
+    "connector.account_access_revoked",
+    "connector.account_disconnected",
+    "connector.disconnected",
+    "connector.org_disconnected",
+    "connector.bot_account_disconnected",
+  ];
+  const auditOf = async (action: string, accountId: string) =>
+    (await auditRows(s, s.orgA, [action])).filter((r) => r.resource_id === accountId);
+
+  /** Accounts with their audience kind, every target, every secret and every manage audit row, in both tenants. */
+  async function snapshot(): Promise<Json> {
+    const rows = async (q: string, p: unknown[] = []) => (await s.su.query(q, p)).rows;
+    return {
+      accounts: await rows(
+        "select id, audience_kind, status, secret_id from app.connector_accounts order by id",
+      ),
+      targets: await rows(
+        "select account_id, kind, target_id from app.connector_account_audiences order by account_id, kind, target_id",
+      ),
+      secrets: await rows("select id from app.secrets order by id"),
+      audits: await rows("select count(*)::int as n from app.audit_events where action = any($1)", [
+        MANAGE_ACTIONS,
+      ]),
+    };
+  }
+
+  /** A refused write: its status and code, and nothing changed anywhere. */
+  async function unchanged(res: () => Promise<Res>, status: number, code: string): Promise<void> {
+    const before = await snapshot();
+    await fails(res(), status, code);
+    expect(await snapshot()).toEqual(before);
+  }
+
+  beforeAll(async () => {
+    [ada, adaId] = await join(s, "ada@example.test", "Ada Lovelace");
+    desk = await keyService(s.victor, "Zendesk");
+    finanzasId = (
+      await ok(
+        s.victor.request("POST", "/api/v1/agents", {
+          name: "Finanzas",
+          username: "finanzas",
+          instructions: "You are Finanzas.",
+          modelProvider: "mock",
+          modelId: "mock-1",
+        }),
+      )
+    ).id as string;
+    await ok(
+      s.victor.request("PUT", `/api/v1/agents/${finanzasId}/connectors/${desk.id}/secret`, {
+        value: TEAM_KEY,
+      }),
+    );
+    deskBotAccount = await botAccountOf(finanzasId, desk.id);
+  }, 120000);
+
+  describe("change an account's audience (R-03)", () => {
+    it("an admin moves info@ from the company to Soporte: Ada's next call no longer resolves it; audited once", async () => {
+      const info = await shared(s.victor, desk.id, "info@", company);
+      expect(await usable(adaId, desk.id)).toContain("info@");
+
+      const res = await ok(put(s.victor, info, units(soporte)));
+      expect(res.account).toMatchObject({
+        id: info,
+        label: "info@",
+        audience: { kind: "units", units: [{ id: soporte, name: "Soporte" }] },
+        own: true,
+        canManage: true,
+        people: 2,
+      });
+      expect(await usable(adaId, desk.id)).not.toContain("info@");
+      expect(await usable(s.alexId, desk.id)).toContain("info@");
+      expect((await accountRow(info)).audience_kind).toBe("units");
+      expect(await targetsOf(info)).toEqual([`unit:${soporte}`]);
+
+      const audited = await auditOf("connector.account_audience_changed", info);
+      expect(audited).toHaveLength(1);
+      expect(audited[0]?.user_id).toBe(s.victorId);
+      // Víctor, Sam, Alex and Ada before; Sam and Alex (Soporte) after.
+      expect(audited[0]?.metadata).toEqual({
+        serverId: desk.id,
+        accountId: info,
+        from: "company",
+        to: "units",
+        targetCount: 1,
+        peopleBefore: 4,
+        peopleAfter: 2,
+      });
+    });
+
+    it("an admin re-targets between units, named people and the company; each change replaces the targets", async () => {
+      const moving = await shared(s.victor, desk.id, "moving@", units(soporte));
+      await ok(put(s.victor, moving, units(ventas, soporteN2)));
+      expect(await targetsOf(moving)).toEqual([`unit:${soporteN2}`, `unit:${ventas}`].sort());
+      await ok(put(s.victor, moving, people(adaId)));
+      expect(await targetsOf(moving)).toEqual([`user:${adaId}`]);
+      expect(await usable(adaId, desk.id)).toContain("moving@");
+      expect(await usable(s.alexId, desk.id)).not.toContain("moving@");
+      await ok(put(s.victor, moving, company));
+      expect(await targetsOf(moving)).toEqual([]);
+      expect((await accountRow(moving)).audience_kind).toBe("company");
+      expect(await auditOf("connector.account_audience_changed", moving)).toHaveLength(3);
+
+      // The same audience again is answered as it is and changes (and audits) nothing.
+      const before = await snapshot();
+      const same = await ok(put(s.victor, moving, company));
+      expect(same.account.audience).toEqual({ kind: "company" });
+      expect(await snapshot()).toEqual(before);
+    });
+
+    it("the lead of Soporte moves a Soporte account to the unit below, never to the company, a sibling or the parent", async () => {
+      const acct = await shared(s.sam, desk.id, "lead-move@", units(soporte));
+      for (const audience of [
+        company,
+        units(ventas),
+        units(ops),
+        units(soporteN2, ventas),
+        people(s.alexId),
+      ]) {
+        await unchanged(() => put(s.sam, acct, audience), 403, "audience_not_allowed");
+      }
+      const moved = await ok(put(s.sam, acct, units(soporteN2)));
+      expect(moved.account.audience).toEqual({
+        kind: "units",
+        units: [{ id: soporteN2, name: "Soporte N2" }],
+      });
+      expect(await targetsOf(acct)).toEqual([`unit:${soporteN2}`]);
+      expect(await auditOf("connector.account_audience_changed", acct)).toHaveLength(1);
+    });
+
+    it("a lead cannot move an account out of an audience they could not have given; a member changes nothing", async () => {
+      const all = await shared(s.victor, desk.id, "all@", company);
+      await unchanged(() => put(s.sam, all, units(soporte)), 403, "audience_not_allowed");
+      await unchanged(() => put(s.alex, all, people(s.alexId)), 403, "audience_not_allowed");
+      await unchanged(() => put(s.alex, all, units(soporte)), 403, "audience_not_allowed");
+    });
+
+    it("a target of another tenant is not found and changes nothing", async () => {
+      const acct = await shared(s.victor, desk.id, "tenant-check@", company);
+      await unchanged(() => put(s.victor, acct, units(foreignUnit)), 404, "target_not_found");
+      await unchanged(() => put(s.victor, acct, people(s.eveId)), 404, "target_not_found");
+    });
+
+    it("a personal or a bot account keeps its audience; so does the organization's primary account", async () => {
+      const mine = await personal(s.alex, desk.id, "alex-own");
+      await unchanged(() => put(s.alex, mine, company), 409, "audience_fixed");
+      await unchanged(() => put(s.alex, mine, people(s.alexId, adaId)), 409, "audience_fixed");
+      await unchanged(() => put(s.victor, deskBotAccount, company), 409, "audience_fixed");
+      const primary = await orgConnectionRow(s, s.orgA, orgOAuthServer.id);
+      expect(primary).toBeDefined();
+      await unchanged(() => put(s.victor, primary?.id, units(soporte)), 409, "audience_fixed");
+    });
+  });
+
+  describe("revoke one unit or person", () => {
+    it("revoking Ventas leaves Soporte; the last target cannot be revoked; audited once", async () => {
+      const two = await shared(s.victor, desk.id, "two-teams@", units(soporte, ventas));
+      // The lead of Soporte could not have given Ventas: the account is not theirs to narrow.
+      await unchanged(() => revoke(s.sam, two, "unit", ventas), 403, "audience_not_allowed");
+
+      const res = await ok(revoke(s.victor, two, "unit", ventas));
+      expect(res.account.audience).toEqual({ kind: "units", units: [{ id: soporte, name: "Soporte" }] });
+      expect(await targetsOf(two)).toEqual([`unit:${soporte}`]);
+      const audited = await auditOf("connector.account_access_revoked", two);
+      expect(audited).toHaveLength(1);
+      expect(audited[0]?.metadata).toEqual({
+        serverId: desk.id,
+        accountId: two,
+        kind: "unit",
+        targetId: ventas,
+        peopleBefore: 2,
+        peopleAfter: 2,
+      });
+
+      // T-07.40-16-05: an empty audience is never left behind.
+      await unchanged(() => revoke(s.victor, two, "unit", soporte), 409, "audience_empty");
+      await unchanged(() => revoke(s.victor, two, "unit", ventas), 404, "target_not_found");
+      await unchanged(() => revoke(s.victor, two, "user", s.alexId), 404, "target_not_found");
+    });
+
+    it("revoking a person stops their next call", async () => {
+      const pair = await shared(s.victor, desk.id, "pair@", people(s.alexId, adaId));
+      expect(await usable(adaId, desk.id)).toContain("pair@");
+      await ok(revoke(s.victor, pair, "user", adaId));
+      expect(await usable(adaId, desk.id)).not.toContain("pair@");
+      expect(await usable(s.alexId, desk.id)).toContain("pair@");
+      expect(await auditOf("connector.account_access_revoked", pair)).toHaveLength(1);
+    });
+
+    it("a company account has no target to revoke; personal and bot accounts keep their audience", async () => {
+      const all = await shared(s.victor, desk.id, "nobody-to-revoke@", company);
+      await unchanged(() => revoke(s.victor, all, "unit", soporte), 404, "target_not_found");
+      await unchanged(() => revoke(s.victor, deskBotAccount, "unit", soporte), 409, "audience_fixed");
+      const mine = (
+        await s.su.query(
+          "select id from app.connector_accounts where custody = 'member' and owner_user_id = $1 and server_id = $2 and label = 'alex-own'",
+          [s.alexId, desk.id],
+        )
+      ).rows[0].id as string;
+      await unchanged(() => revoke(s.alex, mine, "user", s.alexId), 409, "audience_fixed");
+    });
+  });
+
+  describe("disconnect", () => {
+    it("a shared key account: its row, targets and secret go; audited once; a member who uses it cannot", async () => {
+      const acct = await shared(s.sam, desk.id, "gone@", units(soporte));
+      const row = await accountRow(acct);
+      await unchanged(() => remove(s.alex, acct), 403, "audience_not_allowed");
+      await unchanged(() => remove(ada, acct), 404, "account_not_found");
+
+      expect(await ok(remove(s.sam, acct))).toEqual({ defaultAccountId: null });
+      expect(await accountRow(acct)).toBeUndefined();
+      expect(await targetsOf(acct)).toEqual([]);
+      const secret = await s.su.query("select count(*)::int as n from app.secrets where id = $1", [
+        row.secret_id,
+      ]);
+      expect(secret.rows[0].n).toBe(0);
+      expect(await usable(s.alexId, desk.id)).not.toContain("gone@");
+      const audited = await auditOf("connector.account_disconnected", acct);
+      expect(audited).toHaveLength(1);
+      expect(audited[0]?.metadata).toEqual({
+        serverId: desk.id,
+        accountId: acct,
+        audience: "units",
+        method: "secret",
+      });
+    });
+
+    it("a shared sign-in account is revoked at the provider once it is deleted", async () => {
+      const started = await ok(create(s.victor, oauthServer.id, { label: "bye@", audience: company }));
+      const done = await callback(s, await authorize(s, started.authorizeUrl), s.victor);
+      expect(done.location, done.location).toContain(`connected=${oauthServer.id}`);
+      const row = (
+        await s.su.query(
+          "select * from app.connector_accounts where server_id = $1 and custody = 'org' and label = 'bye@'",
+          [oauthServer.id],
+        )
+      ).rows[0] as Json;
+      const before = (await fakeStats(s)).revocations;
+      await ok(remove(s.victor, row.id));
+      expect((await fakeStats(s)).revocations).toBe(before + 1);
+      expect(await accountRow(row.id)).toBeUndefined();
+      const audited = await auditOf("connector.account_disconnected", row.id);
+      expect(audited).toHaveLength(1);
+      expect(audited[0]?.metadata).toMatchObject({ audience: "company", method: "oauth" });
+    });
+
+    it("the organization's primary account goes through the organization disconnect", async () => {
+      const primary = await orgConnectionRow(s, s.orgA, orgOAuthServer.id);
+      if (!primary) throw new Error("no primary organization account");
+      await unchanged(() => remove(s.alex, primary.id), 403, "audience_not_allowed");
+      await ok(remove(s.victor, primary.id));
+      expect(await orgConnectionRow(s, s.orgA, orgOAuthServer.id)).toBeUndefined();
+      expect(await auditOf("connector.org_disconnected", primary.id)).toHaveLength(1);
+      expect(await auditOf("connector.account_disconnected", primary.id)).toHaveLength(0);
+    });
+
+    it("a personal account only by its owner, with today's audit", async () => {
+      const mine = await personal(s.alex, desk.id, "temp-own");
+      await unchanged(() => remove(s.victor, mine), 404, "account_not_found");
+      await unchanged(() => remove(s.sam, mine), 404, "account_not_found");
+      await ok(remove(s.alex, mine));
+      expect(await accountRow(mine)).toBeUndefined();
+      expect(await auditOf("connector.disconnected", mine)).toHaveLength(1);
+    });
+
+    it("a bot's account under D-30, with today's audit", async () => {
+      await unchanged(() => remove(s.alex, deskBotAccount), 403, "bot_account_not_allowed");
+      await ok(remove(s.victor, deskBotAccount));
+      expect(await accountRow(deskBotAccount)).toBeUndefined();
+      const audited = await auditOf("connector.bot_account_disconnected", deskBotAccount);
+      expect(audited).toHaveLength(1);
+      expect(audited[0]?.metadata).toEqual({ agentId: finanzasId, serverId: desk.id });
+    });
+  });
+
+  describe("who can use X (R-04, R-07)", () => {
+    let help: Json;
+    let gusId = "";
+    let temp = "";
+    const ids: Record<string, string> = {};
+
+    const entries = (body: Json): Record<string, Json> =>
+      Object.fromEntries((body.accounts as Json[]).map((a) => [a.label as string, a]));
+
+    beforeAll(async () => {
+      help = await keyService(s.victor, "Freshdesk");
+      temp = (
+        await ok(s.victor.request("POST", "/api/v1/units", { kind: "team", name: "Temp", parentId: ops }))
+      ).id as string;
+      gusId = (await join(s, "gus@example.test", "Gus Grey"))[1];
+      ids.info = await shared(s.victor, help.id, "info@", company);
+      ids.soporte = await shared(s.sam, help.id, "soporte@", units(soporte));
+      ids.ventas = await shared(s.victor, help.id, "ventas@", units(ventas));
+      ids.pair = await shared(s.victor, help.id, "pair@", people(adaId, s.samId));
+      ids.old = await shared(s.victor, help.id, "old@", units(temp, ventas));
+      ids.goneMember = await shared(s.victor, help.id, "gone-member@", people(gusId, adaId));
+      ids.alexOwn = await personal(s.alex, help.id, "alex-own");
+      ids.samOwn = await personal(s.sam, help.id, "sam-own");
+      await ok(
+        s.victor.request("PUT", `/api/v1/agents/${finanzasId}/connectors/${help.id}/secret`, {
+          value: TEAM_KEY,
+        }),
+      );
+      ids.bot = await botAccountOf(finanzasId, help.id);
+      // A deleted unit and a deactivated member keep their target rows, named "Former team" / "Former member".
+      await ok(s.victor.request("DELETE", `/api/v1/units/${temp}`));
+      await s.su.query(
+        "update app.org_members set deactivated_at = now() where organization_id = $1 and user_id = $2",
+        [s.orgA, gusId],
+      );
+    }, 120000);
+
+    it("a member sees the accounts they can use, kind only, and their own", async () => {
+      const body = await ok(who(s.alex, help.id));
+      expect(body).toMatchObject({ serverId: help.id, personalAccounts: null, cellManaged: false });
+      const seen = entries(body);
+      expect(Object.keys(seen).sort()).toEqual(["alex-own", "info@", "soporte@"]);
+      expect(seen["alex-own"]).toEqual({
+        id: ids.alexOwn,
+        label: "alex-own",
+        audience: { kind: "owner" },
+        status: "connected",
+        own: true,
+        canManage: true,
+        people: 1,
+      });
+      expect(seen["info@"]).toMatchObject({
+        audience: { kind: "company" },
+        own: false,
+        canManage: false,
+        people: null,
+      });
+      expect(seen["soporte@"]).toMatchObject({
+        audience: { kind: "units" },
+        own: false,
+        canManage: false,
+        people: null,
+      });
+      expect(seen["soporte@"]?.audience).not.toHaveProperty("units");
+
+      const forAda = entries(await ok(who(ada, help.id)));
+      expect(Object.keys(forAda).sort()).toEqual(["gone-member@", "info@", "pair@"]);
+      expect(forAda["pair@"]?.audience).toEqual({ kind: "people" });
+    });
+
+    it("an admin sees every shared and bot account with names and counts, and how many personal accounts exist", async () => {
+      const body = await ok(who(s.victor, help.id));
+      expect(body).toMatchObject({ serverId: help.id, personalAccounts: 2, cellManaged: false });
+      const text = JSON.stringify(body);
+      for (const hidden of ["alex-own", "sam-own", ids.alexOwn, ids.samOwn, "secret", "issuer", "scopes"]) {
+        expect(text).not.toContain(hidden);
+      }
+      const seen = Object.fromEntries((body.accounts as Json[]).map((a) => [a.id as string, a]));
+      expect(Object.keys(seen).sort()).toEqual(
+        [ids.info, ids.soporte, ids.ventas, ids.pair, ids.old, ids.goneMember, ids.bot].sort(),
+      );
+      expect(seen[ids.info as string]).toMatchObject({
+        audience: { kind: "company" },
+        own: true,
+        canManage: true,
+        people: 4,
+      });
+      expect(seen[ids.soporte as string]).toMatchObject({
+        audience: { kind: "units", units: [{ id: soporte, name: "Soporte" }] },
+        own: false,
+        canManage: true,
+        people: 2,
+      });
+      expect(seen[ids.ventas as string]).toMatchObject({ canManage: true, people: 0 });
+      const byId = (xs: Json[]) => [...xs].sort((a, b) => String(a.id).localeCompare(String(b.id)));
+      expect(byId(seen[ids.pair as string]?.audience.people)).toEqual(
+        byId([
+          { id: adaId, name: "Ada Lovelace" },
+          { id: s.samId, name: "Sam Lee" },
+        ]),
+      );
+      expect(seen[ids.pair as string]?.people).toBe(2);
+      expect(byId(seen[ids.old as string]?.audience.units)).toEqual(
+        byId([
+          { id: temp, name: "Former team" },
+          { id: ventas, name: "Ventas" },
+        ]),
+      );
+      expect(byId(seen[ids.goneMember as string]?.audience.people)).toEqual(
+        byId([
+          { id: adaId, name: "Ada Lovelace" },
+          { id: gusId, name: "Former member" },
+        ]),
+      );
+      expect(seen[ids.goneMember as string]?.people).toBe(1);
+      expect(seen[ids.bot as string]).toMatchObject({
+        audience: { kind: "bot", agentId: finanzasId, name: "Finanzas" },
+        canManage: true,
+      });
+    });
+
+    it("a lead sees full detail only for accounts on the units they lead", async () => {
+      const body = await ok(who(s.sam, help.id));
+      expect(body).toMatchObject({ personalAccounts: null, cellManaged: false });
+      const seen = entries(body);
+      expect(Object.keys(seen).sort()).toEqual(["info@", "pair@", "sam-own", "soporte@"]);
+      expect(seen["soporte@"]).toMatchObject({
+        audience: { kind: "units", units: [{ id: soporte, name: "Soporte" }] },
+        own: true,
+        canManage: true,
+        people: 2,
+      });
+      expect(seen["info@"]).toMatchObject({ canManage: false, people: null });
+      expect(seen["pair@"]).toMatchObject({ audience: { kind: "people" }, canManage: false, people: null });
+      expect(seen["sam-own"]).toMatchObject({ own: true, canManage: true });
+    });
+
+    it("an org_secret server answers cellManaged within its server audience", async () => {
+      const cell = await ok(
+        s.victor.request("POST", "/api/v1/mcp-servers", {
+          name: "Cell Rendered",
+          transport: "streamable-http",
+          url: `http://fake-mcp:${keyedPort}/mcp`,
+          authMode: "org_secret",
+        }),
+      );
+      expect(await ok(who(ada, cell.id))).toEqual({
+        serverId: cell.id,
+        accounts: [],
+        personalAccounts: null,
+        cellManaged: true,
+      });
+      await ok(s.victor.request("PUT", `/api/v1/mcp-servers/${cell.id}/audience`, units(soporte)));
+      await fails(who(ada, cell.id), 404, "connector_not_found");
+      expect((await ok(who(s.alex, cell.id))).cellManaged).toBe(true);
+      expect((await ok(who(s.victor, cell.id))).cellManaged).toBe(true);
+    });
+  });
+
+  describe("another tenant's or another person's ids are not found (T-07.40-16-02)", () => {
+    it("every route answers 404 and changes nothing", async () => {
+      const foreign = await shared(s.eve, foreignServer.id, "evil@", company);
+      const alexOwn = (
+        await s.su.query(
+          "select id from app.connector_accounts where custody = 'member' and owner_user_id = $1 and server_id = $2 and label = 'alex-own'",
+          [s.alexId, desk.id],
+        )
+      ).rows[0].id as string;
+      const unknown = "01890000-0000-7000-8000-000000000000";
+      for (const [as, id] of [
+        [s.victor, foreign],
+        [s.victor, alexOwn],
+        [s.sam, alexOwn],
+        [s.victor, unknown],
+      ] as const) {
+        await unchanged(() => put(as, id, company), 404, "account_not_found");
+        await unchanged(() => revoke(as, id, "unit", soporte), 404, "account_not_found");
+        await unchanged(() => remove(as, id), 404, "account_not_found");
+      }
+      await fails(who(s.victor, foreignServer.id), 404, "connector_not_found");
+      await fails(who(s.eve, desk.id), 404, "connector_not_found");
+      // Eve's account is untouched by every attempt.
+      expect(await accountRow(foreign)).toMatchObject({ organization_id: s.orgB, audience_kind: "company" });
+    });
   });
 });
