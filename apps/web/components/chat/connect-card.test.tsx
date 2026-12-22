@@ -387,8 +387,8 @@ describe("connect card: state lines and receipts", () => {
     expect(text(out)).toContain("Your Notion is connected");
     expect(text(out)).toContain("Only you can use it");
     expect(out).toContain("text-success-text");
-    // Undo and Connect again are plan 17's: no button yet.
-    expect(out).not.toContain("<button");
+    // Plan 17 adds the receipt's one button, Undo, while the window is open (connect-confirm.test.tsx); nothing else.
+    expect([...h.controls.keys()]).toEqual(["connect-undo"]);
     const mismatch = text(render(receipt({ label: "soporte@", providerLabel: "ventas@" })));
     expect(mismatch).toContain("Connected as ventas@ (you asked for soporte@).");
     const shared = text(render(receipt({ label: "soporte@", audience: TEAM_LINE })));

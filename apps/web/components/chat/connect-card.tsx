@@ -11,7 +11,6 @@ import {
   connectLanguage,
   connectText,
 } from "@ocw/contracts";
-import { CircleCheck } from "lucide-react";
 import { type ReactNode, useId } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -21,7 +20,6 @@ import { ConnectChoice } from "./connect-choice";
 import { ConnectConfirm } from "./connect-confirm";
 import {
   audienceLine,
-  audienceNames,
   BODY,
   copyNodes,
   errorKey,
@@ -30,12 +28,13 @@ import {
   Monogram,
   type Vars,
 } from "./connect-parts";
+import { ConnectReceipt } from "./connect-receipt";
 import { ConnectSecret } from "./connect-secret";
 
 /**
  * The `connect` card (07.41 D-03, D-05, R-03; UI-SPEC "Shared card anatomy", W2, W5, state vocabulary): one platform
- * message whose per-viewer view moves through five widgets. This body renders the sign-in widget, the basic receipt,
- * the read-only variant for every other reader and the shared state lines; the choice widget (plan 14,
+ * message whose per-viewer view moves through five widgets. This body renders the sign-in widget, the receipt (plan 17,
+ * `connect-receipt.tsx`), the read-only variant for every other reader and the shared state lines; the choice widget (plan 14,
  * `connect-choice.tsx`), the sealed secret (plan 14, `connect-secret.tsx`) and the confirmation (plan 17,
  * `connect-confirm.tsx`) own their padding and footer. Every word comes from `CONNECT_COPY` in the view's language;
  * service names, labels and audience names go through `untrustedNodes` (text only, never a link). Nothing is
@@ -237,64 +236,6 @@ function SignInBody({
   );
 }
 
-/** W5 (without Undo or Connect again, plan 17): what happened, and who can use it now. */
-function ReceiptBody({ view }: { view: Extract<Asker, { widget: "receipt" }> }) {
-  const language = view.language;
-  const label = view.label ?? view.service;
-  const audience = view.audience;
-  const mine = audience === null || audience.kind === "me";
-  let headline: ReactNode;
-  let sub: ReactNode = null;
-  switch (view.outcome) {
-    case "connected":
-      if (mine) {
-        headline = copyNodes(language, "receipt_me", { service: view.service });
-        sub = copyNodes(language, "receipt_me_sub");
-      } else {
-        headline = copyNodes(language, "receipt_shared", {
-          label,
-          audience: audienceNames(language, audience),
-        });
-        sub =
-          audience.people === null ? null : copyNodes(language, "receipt_shared_sub", { n: audience.people });
-      }
-      break;
-    case "granted":
-    case "revoked":
-      headline = copyNodes(language, view.outcome === "granted" ? "receipt_granted" : "receipt_revoked", {
-        names: audience ? audienceNames(language, audience) : "",
-        label,
-      });
-      break;
-    case "disconnected":
-      headline = copyNodes(language, "receipt_disconnected", { label });
-      break;
-    case "undone":
-      headline = copyNodes(language, "receipt_undone", { service: view.service });
-      break;
-    case "asked_admin":
-      return <p className={BODY}>{copyNodes(language, "asked_admin")}</p>;
-  }
-  return (
-    <div className="grid min-w-0 gap-1">
-      <p
-        data-testid="connect-receipt"
-        tabIndex={-1}
-        className="flex min-w-0 items-start gap-1.5 font-medium text-sm text-success-text leading-5 outline-none"
-      >
-        <CircleCheck className="mt-0.5 size-4 shrink-0" aria-hidden />
-        <span className="min-w-0 break-words">{headline}</span>
-      </p>
-      {sub ? <p className={HINT}>{sub}</p> : null}
-      {view.providerLabel && view.label ? (
-        <p data-testid="connect-mismatch" className={HINT}>
-          {copyNodes(language, "mismatch", { actual: view.providerLabel, label: view.label })}
-        </p>
-      ) : null}
-    </div>
-  );
-}
-
 /** The fixed line of a closed card (expired, replaced, cancelled) or of a finished widget with no receipt of its own. */
 function StateLine({ view, shown }: { view: Asker; shown: ConnectState }) {
   const language = view.language;
@@ -313,33 +254,15 @@ function StateLine({ view, shown }: { view: Asker; shown: ConnectState }) {
   );
 }
 
-/** A widget whose renderer is a later plan's: the stored summary (and the server's error); the frame shows the pill. */
-function SummaryBody({ view, shown }: { view: Asker; shown: ConnectState }) {
-  const language = view.language;
-  const label = "label" in view && view.label ? view.label : view.service;
-  const error = shown === "failed" ? (view.error ?? null) : null;
-  return (
-    <div className="grid min-w-0 gap-1">
-      <p className={BODY}>
-        {copyNodes(language, `summary_${view.widget}`, { service: view.service, label })}
-      </p>
-      {error ? (
-        <p data-testid="connect-error" className={HINT}>
-          {copyNodes(language, errorKey(error.code), { service: view.service })}
-        </p>
-      ) : null}
-    </div>
-  );
-}
-
 const CLOSED: readonly ConnectState[] = ["expired", "superseded", "cancelled"];
 
 function AskerBody({ messageId, view, shown }: { messageId: string; view: Asker; shown: ConnectState }) {
   if (CLOSED.includes(shown)) return <StateLine view={view} shown={shown} />;
-  if (view.widget === "receipt") return <ReceiptBody view={view} />;
+  if (view.widget === "receipt") return <ConnectReceipt messageId={messageId} view={view} shown={shown} />;
   if (shown === "done") return <StateLine view={view} shown={shown} />;
   if (view.widget === "sign_in") return <SignInBody messageId={messageId} view={view} shown={shown} />;
-  return <SummaryBody view={view} shown={shown} />;
+  // Choice, secret and confirm own their frame (`ownFrameBody`); nothing else reaches here.
+  return null;
 }
 
 /** A widget that owns its padding and its footer band (choice, secret, confirm), or null for the padded bodies. */
