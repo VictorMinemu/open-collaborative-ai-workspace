@@ -15,8 +15,8 @@ import {
   ReadersPreview,
   usesConnectorProxy,
 } from "@ocw/contracts";
-import { connectorConnections, mcpServers, mcpServerTools, type Tx, tenantOf } from "@ocw/db";
-import { asc, eq, inArray } from "drizzle-orm";
+import { connectorAccounts, mcpServers, mcpServerTools, type Tx, tenantOf } from "@ocw/db";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
@@ -78,7 +78,11 @@ const CallbackQuery = z.object({
 });
 
 type ServerRow = typeof mcpServers.$inferSelect;
-type ConnectionRow = typeof connectorConnections.$inferSelect;
+/** What a member's own account shows on the listing (a stored member row or its `connector_accounts` twin). */
+type MemberAccountView = Pick<
+  typeof connectorAccounts.$inferSelect,
+  "connectedAt" | "lastUsedAt" | "scopes" | "accountLabel" | "lastError"
+> & { status: "connected" | "needs_reconnect" };
 
 function oauthStatusOf(core: Core, server: ServerRow): MemberConnector["oauthStatus"] {
   if (server.authMode !== "per_member_oauth") return null;
@@ -86,7 +90,7 @@ function oauthStatusOf(core: Core, server: ServerRow): MemberConnector["oauthSta
   return server.oauthStatus ?? "ready";
 }
 
-function memberConnectorOf(core: Core, server: ServerRow, row: ConnectionRow | null): MemberConnector {
+function memberConnectorOf(core: Core, server: ServerRow, row: MemberAccountView | null): MemberConnector {
   const key = server.authMode === "per_member_secret";
   return {
     serverId: server.id,
@@ -161,10 +165,14 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
           // Member modes only: an organization-account server is the organization's, never a member's (07.14).
           .where(inArray(mcpServers.authMode, [...PER_MEMBER_MODES]))
           .orderBy(asc(mcpServers.name), asc(mcpServers.createdAt));
-        const rows = await tx
-          .select()
-          .from(connectorConnections)
-          .where(eq(connectorConnections.userId, userId));
+        // The caller's own member-custody accounts (07.40 D-04): RLS and the restrictive owner policy hide every other
+        // member's, and the owner filter keeps this listing to the caller even for a lens that could read more.
+        const rows = (
+          await tx
+            .select()
+            .from(connectorAccounts)
+            .where(and(eq(connectorAccounts.custody, "member"), eq(connectorAccounts.ownerUserId, userId)))
+        ).flatMap((r) => (r.status === "pending" ? [] : [{ ...r, status: r.status }]));
         const byServer = new Map(rows.filter((r) => r.isDefault).map((r) => [r.serverId, r]));
         const listed = servers.filter(
           ({ server, usable }) => (canConnect && usable) || byServer.has(server.id),

@@ -1,5 +1,11 @@
-import { type CardFile, type CardListEntry, isPerMemberMode } from "@ocw/contracts";
-import { connectorBotConnections, connectorConnections, mcpServers, mcpServerTools } from "@ocw/db";
+import {
+  type CardFile,
+  type CardListEntry,
+  type ConnectorAuthMode,
+  isOrgCredentialMode,
+  isPerMemberMode,
+} from "@ocw/contracts";
+import { mcpServers, mcpServerTools } from "@ocw/db";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { type CardFileProvider, type CardReader, cardMarkdown, cardTitle } from "../../lib/file-card";
 import {
@@ -13,6 +19,8 @@ import {
 } from "../bot-capabilities";
 import { agentResource, loadPrincipalFacts } from "../organization";
 import { loadToolApprovalPolicies, resolveToolApproval } from "../tool-approval";
+import { ACCOUNT_CHOICE_LABELS_MAX, type AccountCandidate, pickAccount } from "./account-choice";
+import { accountCandidates } from "./account-store";
 
 /** A private turn's tool set, intersected with current audience and bot grants. Never project credential rows. */
 async function visible({ tx, userId, agentId, perms, req }: CardReader, only?: string) {
@@ -53,51 +61,65 @@ async function visible({ tx, userId, agentId, perms, req }: CardReader, only?: s
     .from(mcpServers)
     .where(and(inArray(mcpServers.id, ids), sql`app.mcp_server_usable(${mcpServers.id},${userId}::uuid)`))
     .orderBy(asc(mcpServers.name));
-  const fixed = await tx
-    .select({ id: connectorBotConnections.serverId })
-    .from(connectorBotConnections)
-    .where(
-      and(
-        eq(connectorBotConnections.agentId, agentId),
-        inArray(connectorBotConnections.serverId, ids),
-        eq(connectorBotConnections.status, "connected"),
-      ),
-    );
-  const members = await tx
-    .select({
-      serverId: connectorConnections.serverId,
-      label: connectorConnections.label,
-      isDefault: connectorConnections.isDefault,
-      status: connectorConnections.status,
-    })
-    .from(connectorConnections)
-    .where(and(eq(connectorConnections.userId, userId), inArray(connectorConnections.serverId, ids)))
-    .orderBy(asc(connectorConnections.connectedAt));
-  return servers.map((server) => {
-    const botAccount = fixed.some((f) => f.id === server.id);
-    const own = isPerMemberMode(server.mode) && !botAccount;
-    const rows = own ? members.filter((m) => m.serverId === server.id) : [];
-    const status = botAccount
-      ? "Agent account"
-      : !own
-        ? "Connected"
-        : !rows.length
-          ? "Not connected"
-          : rows.some((r) => r.status === "needs_reconnect")
-            ? "Needs reconnecting"
-            : rows.length > 1
-              ? rows.length + " accounts"
-              : "Connected";
-    return {
+  const answers: Array<
+    ServerAccounts & { id: string; title: string; tools: Set<string>; host: string | null }
+  > = [];
+  for (const server of servers) {
+    // The viewer's own lens only (`withTenant` of this user): the SQL function answers nothing for anyone else.
+    const candidates = await accountCandidates(tx, { serverId: server.id, userId, agentId });
+    answers.push({
       id: server.id,
       title: cardTitle(server.name),
       tools: allowed.get(server.id) ?? new Set<string>(),
-      status,
       host: server.url ? new URL(server.url).hostname : null,
-      accounts: rows.map((r) => ({ label: cardTitle(r.label), isDefault: r.isDefault })),
-      organizationAccount: !own && !botAccount,
+      ...accountsOf(server.mode, candidates),
+    });
+  }
+  return answers;
+}
+
+interface ServerAccounts {
+  status: string;
+  accounts: Array<{ label: string; isDefault: boolean }>;
+  organizationAccount: boolean;
+}
+
+/**
+ * What one server's card says about the accounts that would answer for this viewer (07.40 D-03, D-04), from their
+ * candidates only: the agent's own connected account first, then (member servers) the viewer's own accounts as before,
+ * else (organization-credential servers) the most specific shared account, every tied one when a person has to choose.
+ * Never another member's own account: the candidates never hold one. Servers without accounts (cell headers, public
+ * inventory) keep answering as the organization's.
+ */
+function accountsOf(mode: ConnectorAuthMode, candidates: readonly AccountCandidate[]): ServerAccounts {
+  if (candidates.some((c) => c.custody === "bot" && c.status === "connected"))
+    return { status: "Agent account", accounts: [], organizationAccount: false };
+  const labelOf = (c: AccountCandidate) => ({ label: cardTitle(c.label), isDefault: c.isDefault });
+  if (isPerMemberMode(mode)) {
+    const rows = candidates.filter((c) => c.audienceKind === "owner").slice(0, ACCOUNT_CHOICE_LABELS_MAX);
+    const status = !rows.length
+      ? "Not connected"
+      : rows.some((r) => r.status === "needs_reconnect")
+        ? "Needs reconnecting"
+        : rows.length > 1
+          ? rows.length + " accounts"
+          : "Connected";
+    return { status, accounts: rows.map(labelOf), organizationAccount: false };
+  }
+  if (!isOrgCredentialMode(mode)) return { status: "Connected", accounts: [], organizationAccount: true };
+  const pick = pickAccount(candidates);
+  if ("none" in pick) return { status: "Not connected", accounts: [], organizationAccount: false };
+  if ("refused" in pick)
+    return {
+      status: pick.accounts.length + " accounts",
+      accounts: pick.accounts.map((label) => ({ label: cardTitle(label), isDefault: false })),
+      organizationAccount: true,
     };
-  });
+  return {
+    status: pick.account.status === "needs_reconnect" ? "Needs reconnecting" : "Connected",
+    accounts: [{ label: cardTitle(pick.account.label), isDefault: false }],
+    organizationAccount: true,
+  };
 }
 async function describeForFiles(reader: CardReader): Promise<CardListEntry[]> {
   return (await visible(reader)).map(({ id, title, status }) => ({
