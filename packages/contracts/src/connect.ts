@@ -318,6 +318,17 @@ export const ConnectChoiceView = z.strictObject({
   commit: z.enum(["sign_in", "continue"]).nullable(),
 });
 
+/**
+ * 07.41-15 review: what the sign-in and key cards of a public-list (unreviewed) install show before the person acts:
+ * the WHOLE host the server answers at (a template's filled host) and the namespace the public list verified, read
+ * with "not reviewed" (`registry_option_detail`). Server-composed from the installed address; never a URL or a path.
+ */
+export const ConnectUnreviewed = z.strictObject({
+  host: z.string().min(1).max(253),
+  publisher: z.string().min(1).max(200),
+});
+export type ConnectUnreviewed = z.infer<typeof ConnectUnreviewed>;
+
 /** W2: the sign-in button; the tap is the consent to exactly this audience (R-03). */
 export const ConnectSignInView = z.strictObject({
   ...askerBase,
@@ -328,6 +339,8 @@ export const ConnectSignInView = z.strictObject({
   audience: ConnectAudienceLine,
   /** The label of the asker's other account of this service connected in the last 10 minutes (same-service hint). */
   previousLabel: labelOrNull,
+  /** A public-list install's host and namespace (`ConnectUnreviewed`); absent or null for reviewed and catalog ones. */
+  unreviewed: ConnectUnreviewed.nullable().optional(),
 });
 
 /** W3: the sealed secret field. Its value goes to the secret store only; never in a view. */
@@ -340,6 +353,8 @@ export const ConnectSecretView = z.strictObject({
   /** Where to find the key, server-composed from the reviewed directory ("Holded → Settings → Developers"). */
   hint: z.string().min(1).max(200).nullable(),
   audience: ConnectAudienceLine,
+  /** A public-list install's host and namespace (`ConnectUnreviewed`); absent or null for reviewed and catalog ones. */
+  unreviewed: ConnectUnreviewed.nullable().optional(),
 });
 
 /** W4: the confirmation of a grant, revoke or disconnect; the card itself is the confirmation. */

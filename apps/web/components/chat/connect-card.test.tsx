@@ -550,3 +550,32 @@ describe("connect card: no technical words (D-05, R-07)", () => {
     expect(rendered).toBeGreaterThan(150);
   });
 });
+
+describe("connect card: an unreviewed public-list service (07.41-15 review)", () => {
+  const unreviewed = { host: "acme.tpl.test", publisher: "io.github.fake" };
+
+  it("the sign-in shows the whole filled host, the namespace and 'not reviewed' before the tap, tied to the button", () => {
+    const out = render(signIn({ unreviewed }));
+    const [line] = tagsOf(out, "connect-unreviewed");
+    expect(line).toBeDefined();
+    expect(line).toContain("wrap-anywhere");
+    expect(line).not.toContain("truncate");
+    expect(text(out)).toContain("acme.tpl.test · io.github.fake · not reviewed");
+    // Before the button, and read with it.
+    expect(out.indexOf('data-testid="connect-unreviewed"')).toBeLessThan(
+      out.indexOf('data-testid="connect-sign-in"'),
+    );
+    const described = String(control("connect-sign-in")["aria-describedby"]).split(" ");
+    expect(described.map((id) => textById(out, id))).toContain(
+      "acme.tpl.test · io.github.fake · not reviewed",
+    );
+    expect(text(render(signIn({ unreviewed }, "es")))).toContain(
+      "acme.tpl.test · io.github.fake · sin revisar",
+    );
+  });
+
+  it("a reviewed or catalog service shows no such line", () => {
+    expect(tagsOf(render(signIn()), "connect-unreviewed")).toEqual([]);
+    expect(tagsOf(render(signIn({ unreviewed: null })), "connect-unreviewed")).toEqual([]);
+  });
+});

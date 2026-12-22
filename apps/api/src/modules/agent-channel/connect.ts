@@ -70,6 +70,7 @@ import {
   signinKindOf,
   templateStation,
   understand,
+  unreviewedOf,
   wayInOf,
   wayInStation,
   widensAccess,
@@ -564,7 +565,13 @@ async function installStations(
   draft: ConnectDraft,
   install: InstallDraft,
 ): Promise<
-  { server: CatalogServer; wayIn: ConnectWayIn | null } | { choice: ChoiceSpec } | { step: ConnectStep }
+  | {
+      server: CatalogServer;
+      wayIn: ConnectWayIn | null;
+      unreviewed?: { host: string; publisher: string } | null;
+    }
+  | { choice: ChoiceSpec }
+  | { step: ConnectStep }
 > {
   const ctx = { organizationId: draft.organizationId, userId: draft.turn.userId };
   const asker = draft.turn.userId;
@@ -610,7 +617,9 @@ async function installStations(
     return server ?? null;
   });
   if (!installed) return { step: outcome(draft, "not_available_here", CONNECT_STATION.install) };
-  return { server: installed, wayIn: way.wayIn };
+  // A public-list install's card shows the filled host and the verified namespace before the sign-in or the key.
+  const unreviewed = registry && installed.url ? unreviewedOf(registry.name, installed.url) : null;
+  return { server: installed, wayIn: way.wayIn, unreviewed };
 }
 
 /** The widget a way in asks with: the vendor's sign-in, or the sealed key field. */
@@ -784,6 +793,7 @@ async function runStations(
   const ctx = { organizationId: draft.organizationId, userId: draft.turn.userId };
   let d = draft;
   let previewed = false;
+  let unreviewed: { host: string; publisher: string } | null = null;
 
   if (from <= CONNECT_STATION.find || !d.server) {
     const found = d.pick ? await locatePick(core, d, d.pick) : await locate(core, perms, d);
@@ -796,6 +806,7 @@ async function runStations(
       if ("choice" in done) return choiceStep(core, d, done.choice);
       d = { ...d, server: done.server, wayIn: done.wayIn ?? d.wayIn };
       previewed = done.wayIn !== null;
+      unreviewed = "unreviewed" in done ? (done.unreviewed ?? null) : null;
     } else {
       d = { ...d, server: found.server };
     }
@@ -821,6 +832,8 @@ async function runStations(
     server,
     wayIn,
     service: server.name,
+    // 07.41-15 review: a public-list install's host and namespace, shown on the card (`ConnectStoredCandidate`).
+    ...(unreviewed ? { candidate: { unreviewed } } : {}),
     // One card per (turn, server, label): a retry of the same call answers the card already posted.
     idempotencyKey: `${d.turn.eventId}:${server.id}:${d.understood.labelKey ?? ""}`,
   });

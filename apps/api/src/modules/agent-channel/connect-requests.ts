@@ -6,6 +6,7 @@ import {
   ConnectOptionId,
   ConnectorAccountAudience,
   type ConnectState,
+  ConnectUnreviewed,
   type ConnectWidget,
 } from "@ocw/contracts";
 import { connectRequests, type Tx, tenantOf } from "@ocw/db";
@@ -124,8 +125,14 @@ export const ConnectStoredChange = z.object({
 });
 export type ConnectStoredChange = z.infer<typeof ConnectStoredChange>;
 
-/** The part of `candidate` a secret card shows: where to find the key, from the reviewed directory (display only). */
-export const ConnectStoredCandidate = z.object({ keyHint: z.string().min(1).max(200).optional() });
+/**
+ * The part of `candidate` a sign-in or secret card shows: where to find the key, from the reviewed directory, and a
+ * public-list install's host and verified namespace (07.41-15 review; display only).
+ */
+export const ConnectStoredCandidate = z.object({
+  keyHint: z.string().min(1).max(200).optional(),
+  unreviewed: ConnectUnreviewed.optional(),
+});
 export type ConnectStoredCandidate = z.infer<typeof ConnectStoredCandidate>;
 
 /** What a transition may change (never the asker, the agent, the turn, the conversation or the intent). */

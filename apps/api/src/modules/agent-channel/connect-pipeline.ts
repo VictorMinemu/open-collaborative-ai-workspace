@@ -355,6 +355,23 @@ export function registryInstallName(
   return `${base.slice(0, room).trim() || base.slice(0, room)} (${qualifier})`;
 }
 
+/**
+ * What the sign-in or key card of a public-list install shows before the person acts (07.41-15 review): the host the
+ * installed address answers at (a template's FILLED host) and the namespace the public list verified (the host when the
+ * row has none). Null when the address has no host or either part would not fit the view.
+ */
+export function unreviewedOf(registryName: string, url: string): { host: string; publisher: string } | null {
+  let host: string;
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  const publisher = partsOf(registryName).publisher || host;
+  if (host.length === 0 || host.length > CANDIDATE_HOST_MAX || publisher.length > 200) return null;
+  return { host, publisher };
+}
+
 function candidateOf(hit: FindMirrorHit, words: string): FindCandidate {
   return {
     label: registryDisplayName(hit, words),

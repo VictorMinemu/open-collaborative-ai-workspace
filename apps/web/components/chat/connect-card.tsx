@@ -26,6 +26,7 @@ import {
   HINT,
   localErrorOf,
   Monogram,
+  UnreviewedLine,
   type Vars,
 } from "./connect-parts";
 import { ConnectReceipt } from "./connect-receipt";
@@ -159,12 +160,14 @@ function SignInBody({
   const accountId = `${id}-account`;
   const sameId = `${id}-same`;
   const audienceId = `${id}-audience`;
+  const unreviewedId = `${id}-unreviewed`;
   const busy = shown === "pending" || signIn.isPending || signIn.isSuccess;
   const local = localErrorOf(signIn.error);
   const serverError = shown === "failed" ? (view.error ?? null) : null;
   const failed = shown === "failed" && !busy;
   const canRetry = !failed || serverError === null || serverError.retryable;
   const describedBy = [
+    view.unreviewed ? unreviewedId : null,
     view.label ? accountId : null,
     view.label && view.previousLabel ? sameId : null,
     audienceId,
@@ -184,6 +187,9 @@ function SignInBody({
         <p data-testid="connect-error" className={BODY}>
           {copyNodes(language, errorKey(local), { service: view.service })}
         </p>
+      ) : null}
+      {view.unreviewed ? (
+        <UnreviewedLine id={unreviewedId} language={language} unreviewed={view.unreviewed} />
       ) : null}
       {canRetry ? (
         <Button

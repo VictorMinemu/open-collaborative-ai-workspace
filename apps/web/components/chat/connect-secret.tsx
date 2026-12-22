@@ -10,7 +10,17 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useConnectSecretSubmit } from "@/lib/connect-queries";
 import { cn } from "@/lib/utils";
-import { ACTION, BODY, copyNodes, errorKey, FOOTER, FOOTER_ROW, HINT, localErrorOf } from "./connect-parts";
+import {
+  ACTION,
+  BODY,
+  copyNodes,
+  errorKey,
+  FOOTER,
+  FOOTER_ROW,
+  HINT,
+  localErrorOf,
+  UnreviewedLine,
+} from "./connect-parts";
 
 /**
  * W3, the sealed secret field (07.41 D-03, Pitfall 5; UI-SPEC W3): a service key pasted in the chat card goes straight
@@ -80,6 +90,7 @@ export function ConnectSecret({
             ? copyNodes(language, "secret_lead_hint", { service: view.service, hint: view.hint })
             : copyNodes(language, "secret_lead", { service: view.service })}
         </p>
+        {view.unreviewed ? <UnreviewedLine language={language} unreviewed={view.unreviewed} /> : null}
         {canRetry ? (
           <div className="grid min-w-0 gap-1.5">
             <Label htmlFor={fieldId}>

@@ -128,3 +128,26 @@ export function Monogram({ service }: { service: string }) {
     </span>
   );
 }
+
+/**
+ * 07.41-15 review: a public-list (unreviewed) install's whole filled host, the namespace the public list verified and
+ * "not reviewed", shown on its sign-in and key cards before the person acts. It wraps, never truncates.
+ */
+export function UnreviewedLine({
+  id,
+  language,
+  unreviewed,
+}: {
+  id?: string;
+  language: ConnectLanguage;
+  unreviewed: { host: string; publisher: string };
+}) {
+  return createElement(
+    "p",
+    { id, "data-testid": "connect-unreviewed", className: `${HINT} wrap-anywhere` },
+    connectText(language, "registry_option_detail", {
+      host: unreviewed.host,
+      publisher: unreviewed.publisher,
+    }),
+  );
+}

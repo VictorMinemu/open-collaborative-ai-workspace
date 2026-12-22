@@ -488,3 +488,35 @@ describe("decision route bodies", () => {
     ).toBe(false);
   });
 });
+
+describe("an unreviewed public-list service's sign-in and key cards (07.41-15 review)", () => {
+  const unreviewed = { host: "acme.tpl.test", publisher: "io.github.fake" };
+
+  it("carry the filled host and the verified namespace the person checks before signing in or pasting a key", () => {
+    for (const view of [examples.sign_in, examples.secret]) {
+      expect(ConnectCardView.safeParse({ ...view, unreviewed }).success, view.widget).toBe(true);
+      expect(ConnectCardView.safeParse({ ...view, unreviewed: null }).success, view.widget).toBe(true);
+      // A reviewed or catalog service has none (older rows too).
+      expect(ConnectCardView.safeParse(view).success, view.widget).toBe(true);
+    }
+  });
+
+  it("only the host and the namespace, each within its limits; never anything else", () => {
+    const bad = [
+      { ...unreviewed, url: "https://acme.tpl.test/mcp" },
+      { ...unreviewed, host: "" },
+      { ...unreviewed, host: "a".repeat(254) },
+      { ...unreviewed, publisher: "" },
+      { ...unreviewed, publisher: "p".repeat(201) },
+      { host: unreviewed.host },
+    ];
+    for (const value of bad) {
+      expect(
+        ConnectCardView.safeParse({ ...examples.sign_in, unreviewed: value }).success,
+        JSON.stringify(value),
+      ).toBe(false);
+    }
+    // Never on another widget.
+    expect(ConnectCardView.safeParse({ ...examples.confirm, unreviewed }).success).toBe(false);
+  });
+});

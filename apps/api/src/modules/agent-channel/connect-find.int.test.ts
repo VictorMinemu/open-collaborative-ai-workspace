@@ -521,6 +521,12 @@ describe("keys, templates, choices and plain stops", () => {
     );
     expect(asked.candidate).toEqual({ workspace: "acme" });
     expect(await choose(f.anaId, asked)).toMatchObject({ kind: "card", widget: "secret" });
+    // The key card shows the FILLED host and the verified namespace before the key is pasted (07.41-15 review).
+    const keyCard = (await ok(f.readCard(f.ana, asked.card_message_id))).connect as Json;
+    expect(keyCard).toMatchObject({
+      widget: "secret",
+      unreviewed: { host: "acme.tpl.test", publisher: "io.github.fake" },
+    });
     const [server] = await serversAt("https://acme.tpl.test/mcp");
     expect(server).toMatchObject({
       name: "Tenantly",
@@ -656,7 +662,12 @@ describe("the reviewed directory and the company's own catalog keep their one ta
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta PayPal de nuevo" });
     const res = await connect(ev, { service: "PayPal" });
     expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "PayPal", card: "secret" });
-    expect(await lastRequest()).toMatchObject({ widget: "secret", state: "idle" });
+    const row = await lastRequest();
+    expect(row).toMatchObject({ widget: "secret", state: "idle" });
+    // A reviewed entry's card carries no "not reviewed" line.
+    expect(
+      ((await ok(f.readCard(f.ana, row.card_message_id))).connect as Json).unreviewed ?? null,
+    ).toBeNull();
   });
 
   it("'conecta Outlook' with the company's Microsoft 365 posts the sign-in at once: one tap", async () => {

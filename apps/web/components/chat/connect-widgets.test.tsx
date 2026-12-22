@@ -763,3 +763,16 @@ describe("connect secret: the sealed field (W3)", () => {
     }
   });
 });
+
+describe("connect secret: an unreviewed public-list service (07.41-15 review)", () => {
+  it("shows the whole filled host, the namespace and 'not reviewed' before the field", () => {
+    const out = render(secret({ unreviewed: { host: "acme.tpl.test", publisher: "io.github.fake" } }));
+    const [line] = tagsOf(out, "connect-unreviewed");
+    expect(line).toContain("wrap-anywhere");
+    expect(text(out)).toContain("acme.tpl.test · io.github.fake · not reviewed");
+    expect(out.indexOf('data-testid="connect-unreviewed"')).toBeLessThan(
+      out.indexOf('data-testid="connect-secret-field"'),
+    );
+    expect(tagsOf(render(secret()), "connect-unreviewed")).toEqual([]);
+  });
+});

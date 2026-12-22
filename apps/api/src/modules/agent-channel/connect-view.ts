@@ -468,8 +468,9 @@ function askerViewOfRow(row: ConnectRequestRow, names: ConnectNames, now: number
         commit: detail.data.multi ? (detail.data.commit ?? "continue") : null,
       };
     }
-    case "sign_in":
+    case "sign_in": {
       if (audience === undefined) return null;
+      const candidate = ConnectStoredCandidate.safeParse(row.candidate ?? {});
       return {
         ...base,
         widget: "sign_in",
@@ -477,7 +478,9 @@ function askerViewOfRow(row: ConnectRequestRow, names: ConnectNames, now: number
         labelKind: row.label ? labelKindOf(row.label) : "account",
         audience: line(audience),
         previousLabel: names.previousLabels.get(row.id) ?? null,
+        unreviewed: candidate.success ? (candidate.data.unreviewed ?? null) : null,
       };
+    }
     case "secret": {
       if (audience === undefined) return null;
       const candidate = ConnectStoredCandidate.safeParse(row.candidate ?? {});
@@ -488,6 +491,7 @@ function askerViewOfRow(row: ConnectRequestRow, names: ConnectNames, now: number
         fieldLabel: "service_key",
         hint: candidate.success ? (candidate.data.keyHint ?? null) : null,
         audience: line(audience),
+        unreviewed: candidate.success ? (candidate.data.unreviewed ?? null) : null,
       };
     }
     case "confirm": {
