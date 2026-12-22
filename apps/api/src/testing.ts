@@ -23,6 +23,33 @@ import { leaseTestRedis, newTestRedis, type TestRedis } from "./testing-redis";
 export const TEST_SETUP_TOKEN = "test-setup-token-0123456789";
 export const WEB_ORIGIN = "http://localhost:3999";
 
+/**
+ * Whether a fixture stack with the given options can safely reuse a pre-seeded PostgreSQL template database
+ * and its pre-signed `http://localhost:3999` / `http://localhost:4999` session cookies. Any override that
+ * changes auth signing, cookie security (`https://` URLs or non-test `NODE_ENV`), trusted origins, encryption
+ * keys, setup token or model provider must seed fresh instead.
+ */
+export function canUseFixtureTemplate(
+  opts: { env?: Record<string, string>; useListenerOrigin?: boolean } = {},
+): boolean {
+  if (opts.useListenerOrigin) return false;
+  const env = opts.env;
+  if (!env) return true;
+  if (
+    env.BETTER_AUTH_SECRET ||
+    env.OCW_ENCRYPTION_KEY ||
+    env.OCW_PUBLIC_API_URL ||
+    env.OCW_PUBLIC_WEB_URL ||
+    env.OCW_TRUSTED_ORIGINS ||
+    env.OCW_SETUP_TOKEN
+  ) {
+    return false;
+  }
+  if (env.NODE_ENV && env.NODE_ENV !== "test") return false;
+  if (env.OCW_MODEL_PROVIDER && env.OCW_MODEL_PROVIDER !== "mock") return false;
+  return true;
+}
+
 export interface TestStack {
   db: TestDatabase;
   redis: TestRedis;

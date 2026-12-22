@@ -4,7 +4,13 @@ import { startFixtureTemplateDatabase } from "@ocw/db/testing";
 import pg from "pg";
 import { expect } from "vitest";
 import { sha256Hex } from "./lib/crypto";
-import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "./testing";
+import {
+  canUseFixtureTemplate,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "./testing";
 import { startTestStorage, type TestStorage } from "./testing-storage";
 
 /**
@@ -84,7 +90,7 @@ export async function startSkillsStack(
 ): Promise<SkillsStack> {
   const storage = opts.storage ? await startTestStorage() : null;
   const logs: string[] = [];
-  const canUseTemplate = !opts.env?.BETTER_AUTH_SECRET && !opts.env?.OCW_ENCRYPTION_KEY;
+  const canUseTemplate = canUseFixtureTemplate({ env: opts.env });
   const templated = canUseTemplate
     ? await startFixtureTemplateDatabase<SkillsTemplateMeta>("skills", async (tplDb) => {
         const seedStack = await startTestStack({
@@ -155,7 +161,7 @@ export async function startSkillsStack(
       throw err;
     }
     const client = (key: keyof SkillsTemplateMeta["cookies"]) =>
-      new TestClient(stack.baseUrl, undefined, meta.cookies[key]);
+      new TestClient(stack.baseUrl, stack.env.OCW_PUBLIC_WEB_URL, meta.cookies[key]);
     return {
       stack,
       su,
@@ -222,7 +228,7 @@ async function prepare(
   storage: TestStorage | null,
   logs: string[],
 ): Promise<SkillsStack> {
-  const sam = new TestClient(stack.baseUrl);
+  const sam = new TestClient(stack.baseUrl, stack.env.OCW_PUBLIC_WEB_URL);
   const setup = await ok(
     sam.request("POST", "/api/v1/setup", {
       token: TEST_SETUP_TOKEN,
@@ -238,7 +244,7 @@ async function prepare(
     const inv = await ok(
       sam.request("POST", "/api/v1/invitations", { email, role: "standard" }) as Promise<Res>,
     );
-    const c = new TestClient(stack.baseUrl);
+    const c = new TestClient(stack.baseUrl, stack.env.OCW_PUBLIC_WEB_URL);
     const acc = await ok(
       c.request("POST", `/api/v1/invitations/${inv.id}/accept`, {
         name,

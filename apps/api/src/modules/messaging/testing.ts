@@ -6,7 +6,7 @@ import { startFixtureTemplateDatabase } from "@ocw/db/testing";
 import pg from "pg";
 import { afterAll, beforeAll } from "vitest";
 import { WebSocket } from "ws";
-import { startTestStack, TestClient, type TestStackOptions } from "../../testing";
+import { canUseFixtureTemplate, startTestStack, TestClient, type TestStackOptions } from "../../testing";
 import { setupAdmin } from "../../testing-dictation";
 import { addMember } from "../../testing-hr";
 
@@ -21,7 +21,7 @@ interface MessagingTemplateMeta {
 }
 
 async function startMessaging(options: TestStackOptions) {
-  const canUseTemplate = !options.env?.BETTER_AUTH_SECRET && !options.env?.OCW_ENCRYPTION_KEY;
+  const canUseTemplate = canUseFixtureTemplate(options);
   const templated = canUseTemplate
     ? await startFixtureTemplateDatabase<MessagingTemplateMeta>("messaging", async (tplDb) => {
         const seedStack = await startTestStack({
@@ -73,12 +73,12 @@ async function startMessaging(options: TestStackOptions) {
     try {
       await su.connect();
       const admin = {
-        client: new TestClient(stack.baseUrl, undefined, meta.adminCookies),
+        client: new TestClient(stack.baseUrl, stack.env.OCW_PUBLIC_WEB_URL, meta.adminCookies),
         organizationId: meta.org,
         userId: meta.adminUserId,
       };
       const member = {
-        client: new TestClient(stack.baseUrl, undefined, meta.memberCookies),
+        client: new TestClient(stack.baseUrl, stack.env.OCW_PUBLIC_WEB_URL, meta.memberCookies),
         userId: meta.memberUserId,
       };
       const org = meta.org;

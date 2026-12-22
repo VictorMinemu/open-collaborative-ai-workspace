@@ -11,7 +11,14 @@ import {
 } from "../../../infra/fake-model/fake-sandboxd.mjs";
 import type { BrowserBudgets, SandboxBudgets } from "./modules/agent-channel";
 import { type PassResult, pushPolicy } from "./modules/sandbox";
-import { finishFixtureTurns, startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "./testing";
+import {
+  canUseFixtureTemplate,
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "./testing";
 
 /**
  * Shared fixture of the bot sandbox integration tests (07.8-05; later 10, 11, 14, 18): the full API on real PostgreSQL
@@ -280,7 +287,7 @@ export async function startSandboxStack(
 ): Promise<SandboxStack> {
   const sandboxd = await startFakeSandboxd();
   const logs: string[] = [];
-  const canUseTemplate = !opts.env?.BETTER_AUTH_SECRET && !opts.env?.OCW_ENCRYPTION_KEY;
+  const canUseTemplate = canUseFixtureTemplate({ env: opts.env });
   const templated = canUseTemplate
     ? await startFixtureTemplateDatabase<SandboxTemplateMeta>("sandbox", async (tplDb) => {
         const seedStack = await startTestStack({
@@ -352,7 +359,7 @@ export async function startSandboxStack(
         await pushPolicy(stack.built.core, stack.built.sandbox.client, orgId);
       }
       const client = (key: keyof SandboxTemplateMeta["cookies"]) =>
-        new TestClient(stack.baseUrl, undefined, meta.cookies[key]);
+        new TestClient(stack.baseUrl, stack.env.OCW_PUBLIC_WEB_URL, meta.cookies[key]);
       return buildSandboxHandle(stack, sandboxd, su, logs, {
         orgA: meta.orgA,
         orgB: meta.orgB,
@@ -417,7 +424,7 @@ export async function startSandboxStack(
 }
 
 async function seedSandboxData(stack: TestStack, su: pg.Client) {
-  const victor = new TestClient(stack.baseUrl);
+  const victor = new TestClient(stack.baseUrl, stack.env.OCW_PUBLIC_WEB_URL);
   const setup = await ok(
     victor.request("POST", "/api/v1/setup", {
       token: TEST_SETUP_TOKEN,
@@ -433,7 +440,7 @@ async function seedSandboxData(stack: TestStack, su: pg.Client) {
     const inv = await ok(
       victor.request("POST", "/api/v1/invitations", { email, role: "standard" }) as Promise<Res>,
     );
-    const c = new TestClient(stack.baseUrl);
+    const c = new TestClient(stack.baseUrl, stack.env.OCW_PUBLIC_WEB_URL);
     const acc = await ok(
       c.request("POST", `/api/v1/invitations/${inv.id}/accept`, {
         name,

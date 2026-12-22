@@ -3,7 +3,13 @@ import { startFixtureTemplateDatabase } from "@ocw/db/testing";
 import pg from "pg";
 import { expect } from "vitest";
 import type { ApprovalOutcome, ToolCallSource } from "./modules/tool-approval";
-import { finishFixtureTurns, startTestStack, TEST_SETUP_TOKEN, TestClient } from "./testing";
+import {
+  canUseFixtureTemplate,
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+} from "./testing";
 import { type AiStack, seedPlan, startAiStack } from "./testing-ai";
 import { invite } from "./testing-workzone";
 
@@ -223,7 +229,7 @@ export async function startToolApprovalFixture(
 ): Promise<Fixture> {
   const inventoryUrls = Array.isArray(options) ? options : [];
   const settings = Array.isArray(options) ? undefined : options;
-  const canUseTemplate = !settings?.BETTER_AUTH_SECRET && !settings?.OCW_ENCRYPTION_KEY;
+  const canUseTemplate = canUseFixtureTemplate({ env: settings });
   const templated = canUseTemplate
     ? await startFixtureTemplateDatabase<ToolApprovalTemplateMeta>("tool_approval", async (tplDb) => {
         const seedStack = await startTestStack({
