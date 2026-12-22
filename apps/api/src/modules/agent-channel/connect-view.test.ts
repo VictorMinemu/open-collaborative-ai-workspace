@@ -354,6 +354,61 @@ describe("confirm (W4)", () => {
   });
 });
 
+describe("confirm (W4): every target kind carries what the card needs to name it truthfully (CWE-451)", () => {
+  const confirmOf = (change: Record<string, unknown>, viewNames: ConnectNames = names) => {
+    const v = viewOf(row({ widget: "confirm", label: "soporte@", change }), ASKER, viewNames, NOW);
+    if (v?.viewerIsAsker !== true || v.widget !== "confirm") throw new Error("not a confirm view");
+    return v;
+  };
+
+  it("a company grant: the company kind with the server's people count, never names", () => {
+    const v = confirmOf({
+      kind: "grant",
+      target: { kind: "company" },
+      before: { kind: "units", unitIds: [SOPORTE] },
+      after: { kind: "company" },
+    });
+    expect(v.target).toEqual({ kind: "company", names: [], more: 0, people: 23 });
+  });
+
+  it("a grant to me names the asker as a person (planConnectionsChange), counted by the server or not at all", () => {
+    const change = {
+      kind: "grant",
+      target: { kind: "people", userIds: [ASKER] },
+      before: { kind: "people", userIds: [ANA] },
+      after: { kind: "people", userIds: [ANA, ASKER] },
+    };
+    expect(confirmOf(change).target).toEqual({ kind: "people", names: ["Lucía Gil"], more: 0, people: null });
+    const counted: ConnectNames = {
+      ...names,
+      counts: new Map([...names.counts, [connectAudienceKey({ kind: "people", userIds: [ASKER] }), 1]]),
+    };
+    expect(confirmOf(change, counted).target).toEqual({
+      kind: "people",
+      names: ["Lucía Gil"],
+      more: 0,
+      people: 1,
+    });
+  });
+
+  it("a disconnect of the asker's own account is the me kind; of a bot's, the bot's name and no count", () => {
+    const own = { kind: "owner" };
+    expect(confirmOf({ kind: "disconnect", target: own, before: own, after: null }).target).toEqual({
+      kind: "me",
+      names: [],
+      more: 0,
+      people: null,
+    });
+    const bot = { kind: "bot", agentId: BOT };
+    expect(confirmOf({ kind: "disconnect", target: bot, before: bot, after: null }).target).toEqual({
+      kind: "bot",
+      names: ["Finanzas"],
+      more: 0,
+      people: null,
+    });
+  });
+});
+
 describe("receipt (W5)", () => {
   it("the outcome, the audience and Undo while its window is open", () => {
     const v = viewOf(widgetRow("receipt", "done"), ASKER, names, NOW);

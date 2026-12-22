@@ -36,30 +36,73 @@ import {
 
 type ConfirmView = Extract<ConnectAskerView, { widget: "confirm" }>;
 
-/** How many people a line reaches: the server's count, or the named entries when it was not counted. */
-const countOf = (line: ConnectAudienceLine) => line.people ?? line.names.length + line.more;
+/**
+ * Whether a line names who it reaches (CWE-451: consent to an effect the person can check). The asker and the whole
+ * company always can; teams, people and a bot only through the names the server sent.
+ */
+const nameable = (line: ConnectAudienceLine) =>
+  line.kind === "me" || line.kind === "company" || line.names.length > 0;
 
 /** Everyone who uses it, inside the disconnect sentence: "Soporte, 4 people", "whole company, 23 people". */
 function usersOf(language: ConnectLanguage, line: ConnectAudienceLine): string {
   if (line.kind === "me") return connectText(language, "audience_me");
   const names =
     line.kind === "company" ? audienceNames(language, line) : joinNames(language, line.names, line.more);
-  return line.people === null
+  return line.people === null || line.kind === "bot"
     ? names
     : `${names}, ${connectText(language, "cta_n_people", { n: line.people })}`;
 }
 
-/** The effect sentence, word for word from the copy table. */
-function effectNodes(view: ConfirmView): ReactNode {
+/**
+ * Who a grant or revoke reaches, by the target's kind: the asker ("You"), the whole company (`audienceNames`), one bot
+ * (its name, never a people count) or the named teams or people. `people` is the server's count only: it is never
+ * made up from the number of names, and a line without one reads without a number.
+ */
+function grantee(
+  language: ConnectLanguage,
+  line: ConnectAudienceLine,
+): { kind: "me" } | { kind: "named"; names: string; people: number | null } {
+  switch (line.kind) {
+    case "me":
+      return { kind: "me" };
+    case "company": {
+      // Our own words, not a name: capitalised at the start of the sentence ("Whole company", "Toda la empresa").
+      const words = audienceNames(language, line);
+      return {
+        kind: "named",
+        names: words.charAt(0).toLocaleUpperCase(language) + words.slice(1),
+        people: line.people,
+      };
+    }
+    case "bot":
+      return { kind: "named", names: line.names[0] ?? "", people: null };
+    case "teams":
+    case "people":
+      return { kind: "named", names: joinNames(language, line.names, line.more), people: line.people };
+  }
+}
+
+/** The effect sentence, word for word from the copy table; null when the target names nobody (never confirmable). */
+function effectNodes(view: ConfirmView): ReactNode | null {
   const language = view.language;
+  if (!nameable(view.target)) return null;
   if (view.change === "disconnect")
     return copyNodes(language, "confirm_disconnect", {
       label: view.label,
       audience: usersOf(language, view.target),
     });
-  return copyNodes(language, view.change === "grant" ? "confirm_grant" : "confirm_revoke", {
-    names: joinNames(language, view.target.names, view.target.more),
-    n: countOf(view.target),
+  const grant = view.change === "grant";
+  const who = grantee(language, view.target);
+  if (who.kind === "me")
+    return copyNodes(language, grant ? "confirm_grant_me" : "confirm_revoke_me", { label: view.label });
+  if (who.people === null)
+    return copyNodes(language, grant ? "confirm_grant_uncounted" : "confirm_revoke_uncounted", {
+      names: who.names,
+      label: view.label,
+    });
+  return copyNodes(language, grant ? "confirm_grant" : "confirm_revoke", {
+    names: who.names,
+    n: who.people,
     label: view.label,
   });
 }
@@ -90,12 +133,13 @@ export function ConnectConfirm({
   const code = local ?? serverError?.code ?? null;
   const canRetry = serverError === null || serverError.retryable || local !== null;
   const commit = COMMIT[view.change];
+  const effect = effectNodes(view);
 
   return (
     <div className="min-w-0" aria-busy={busy || undefined}>
       <div className="grid min-w-0 gap-2 px-3.5 pb-3.5">
         <p id={leadId} tabIndex={-1} className={cn(BODY, "outline-none")}>
-          {effectNodes(view)}
+          {effect ?? copyNodes(language, "confirm_unnamed")}
         </p>
         {code !== null ? (
           <p data-testid="connect-error" className={BODY}>
@@ -121,9 +165,11 @@ export function ConnectConfirm({
               type="button"
               variant={commit.variant}
               data-testid="connect-confirm-commit"
-              disabled={busy}
+              disabled={busy || effect === null}
               aria-describedby={leadId}
-              onClick={() => confirm.mutate({ actionHash: view.actionHash })}
+              onClick={() => {
+                if (effect !== null) confirm.mutate({ actionHash: view.actionHash });
+              }}
               className={ACTION}
             >
               {committing ? <Spinner className="motion-reduce:animate-none" /> : null}

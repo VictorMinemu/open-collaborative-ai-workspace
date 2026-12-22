@@ -320,6 +320,114 @@ describe("connect confirm (W4)", () => {
   });
 });
 
+describe("connect confirm (W4): the sentence names the target by its kind, never a made-up count", () => {
+  const COMPANY: ConnectAudienceLine = { kind: "company", names: [], more: 0, people: 23 };
+  const ME_TARGET: ConnectAudienceLine = { kind: "me", names: [], more: 0, people: null };
+  const BOT: ConnectAudienceLine = { kind: "bot", names: ["Finanzas"], more: 0, people: null };
+  const UNCOUNTED: ConnectAudienceLine = {
+    kind: "teams",
+    names: ["Ventas", "Soporte"],
+    more: 2,
+    people: null,
+  };
+
+  const lead = (out: string) => textById(out, String(control("connect-confirm-commit")["aria-describedby"]));
+
+  it("a company grant reads the whole company with its people count", () => {
+    const out = render(confirm({ target: COMPANY, before: SOPORTE, after: COMPANY }));
+    expect(lead(out)).toBe("Whole company (23 people) will be able to use soporte@.");
+    expect(control("connect-confirm-commit").disabled).toBeFalsy();
+    h.controls.clear();
+    const es = render(confirm({ target: COMPANY, before: SOPORTE, after: COMPANY }, "es"));
+    expect(lead(es)).toBe("Toda la empresa (23 personas) podrá usar soporte@.");
+  });
+
+  it("a company target without a count names the company and no number", () => {
+    const out = render(
+      confirm({ target: { ...COMPANY, people: null }, after: { ...COMPANY, people: null } }),
+    );
+    expect(lead(out)).toBe("Whole company will be able to use soporte@.");
+    expect(text(out)).not.toMatch(/\d+ people/);
+  });
+
+  it("a me target reads the person themselves, never a people count", () => {
+    const grant = render(confirm({ target: ME_TARGET }));
+    expect(lead(grant)).toBe("You will be able to use soporte@.");
+    expect(text(grant)).not.toMatch(/\(\d+ people\)/);
+    expect(control("connect-confirm-commit").disabled).toBeFalsy();
+    h.controls.clear();
+    expect(lead(render(revoke({ target: ME_TARGET })))).toBe("You will no longer use soporte@.");
+    h.controls.clear();
+    expect(lead(render(confirm({ target: ME_TARGET }, "es")))).toBe("Podrás usar soporte@.");
+    h.controls.clear();
+    expect(lead(render(revoke({ target: ME_TARGET }, "es")))).toBe("Dejarás de usar soporte@.");
+  });
+
+  it("a bot target reads the bot's name and no people count, even when one came along", () => {
+    const out = render(confirm({ target: { ...BOT, people: 3 } }));
+    expect(lead(out)).toBe("Finanzas will be able to use soporte@.");
+    expect(text(out)).not.toMatch(/people/);
+    h.controls.clear();
+    expect(lead(render(revoke({ target: BOT }, "es")))).toBe("Finanzas dejará de usar soporte@.");
+  });
+
+  it("an uncounted line names who it names and never turns names plus more into a count", () => {
+    const out = render(confirm({ target: UNCOUNTED }));
+    expect(lead(out)).toBe("Ventas, Soporte and 2 more will be able to use soporte@.");
+    expect(text(out)).not.toContain("(4 people)");
+    expect(text(out)).not.toMatch(/\(\d+ people\)/);
+    h.controls.clear();
+    const es = render(revoke({ target: UNCOUNTED }, "es"));
+    expect(lead(es)).toBe("Ventas, Soporte y 2 más dejará de usar soporte@.");
+    expect(text(es)).not.toMatch(/\d+ personas/);
+  });
+
+  it("a target that names nobody is never offered as an enabled commit", async () => {
+    for (const view of [
+      confirm({ target: { kind: "teams", names: [], more: 3, people: 9 } }),
+      revoke({ target: { kind: "people", names: [], more: 0, people: null } }),
+      confirm({ target: { kind: "bot", names: [], more: 0, people: null } }),
+      disconnect({ target: { kind: "teams", names: [], more: 2, people: 5 } }),
+    ]) {
+      h.controls.clear();
+      const out = render(view);
+      expect(control("connect-confirm-commit").disabled, view.change).toBe(true);
+      expect(control("connect-cancel").disabled, view.change).toBeFalsy();
+      expect(lead(out)).toBe(
+        "This change can't be shown in full here, so it can't be confirmed. Ask me again.",
+      );
+      expect(text(out)).not.toMatch(/will be able|will no longer|will stop working/);
+      // Even a press that slipped past the disabled button posts nothing.
+      (control("connect-confirm-commit").onClick as () => void)();
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    expect(api.post).not.toHaveBeenCalled();
+    h.controls.clear();
+    expect(lead(render(confirm({ target: { kind: "teams", names: [], more: 3, people: 9 } }, "es")))).toBe(
+      "Este cambio no se puede mostrar completo aquí, así que no se puede confirmar. Pídemelo de nuevo.",
+    );
+  });
+
+  it("no forbidden word for any target kind, change or language", () => {
+    const targets = [COMPANY, { ...COMPANY, people: null }, ME_TARGET, BOT, UNCOUNTED, VENTAS];
+    for (const language of ["en", "es"] as const) {
+      for (const target of [...targets, { kind: "teams" as const, names: [], more: 1, people: 2 }]) {
+        for (const view of [
+          confirm({ target }, language),
+          revoke({ target }, language),
+          disconnect({ target }, language),
+        ]) {
+          h.controls.clear();
+          const words = text(render(view));
+          expect(hasForbiddenConnectWord(words), `${language} ${view.change} ${target.kind}: ${words}`).toBe(
+            false,
+          );
+        }
+      }
+    }
+  });
+});
+
 // ---------------------------------------------------------------- W5: the complete receipt
 
 type Receipt = Extract<ConnectAskerView, { widget: "receipt" }>;
