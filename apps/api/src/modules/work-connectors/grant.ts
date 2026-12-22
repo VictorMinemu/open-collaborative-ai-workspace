@@ -1,0 +1,212 @@
+import {
+  BridgeTool,
+  BridgeToolName,
+  CONNECTOR_BRIDGE_LIMITS,
+  CONNECTOR_PROXY_MODES,
+  ConnectorBridgeGrant,
+  isInventoryMode,
+} from "@ocw/contracts";
+import { mcpServers, mcpServerTools, type Tx } from "@ocw/db";
+import { and, eq, inArray } from "drizzle-orm";
+import { canonicalHash } from "../../lib/canonical-json";
+import {
+  type AccountFilter,
+  accountCovers,
+  type ConnectorCallService,
+  type WorkPromptPrincipal,
+} from "../connectors";
+import { structuralInputSchema, usableMcpServerSql } from "../mcp";
+import { orgResource, type PermissionService } from "../organization";
+import { withoutAddresses, withoutSchemaAddresses } from "./addresses";
+
+/**
+ * Phase 07.42-05 (ADR-0117 §1, §2, §5; D-02, D-05): the connector tools one prompt offers. The grant goes to the device
+ * and holds tool names, words and schemas only. What a name stands for (`entries`) stays in this process.
+ *
+ * `usableTools` and `accountFilterOf` are the rules of the grant AND of every call: a call decides them again.
+ * Everything here runs in the author's own transaction; in anyone else's there is no account, so no tool.
+ */
+
+type ServerRow = typeof mcpServers.$inferSelect;
+type ToolRow = typeof mcpServerTools.$inferSelect;
+export interface UsableTool {
+  server: ServerRow;
+  tool: ToolRow;
+}
+
+export interface ConnectorEntry {
+  serverId: string;
+  /** The service's own name for the tool. */
+  toolName: string;
+  /** `<safe>__<tool>`: how rules, approvals and the audit name it. */
+  logicalTool: string;
+  /** False = it may change something. The API's classification, never the publisher's of an unreviewed server. */
+  readOnly: boolean;
+  title: string;
+  /** The model's arguments as the service gets them. `requestedLabel` is absent when no account was named. */
+  prepare(args: Record<string, unknown>): { arguments: Record<string, unknown>; requestedLabel?: string };
+}
+
+export interface MintedGrant {
+  grant: ConnectorBridgeGrant;
+  entries: ReadonlyMap<string, ConnectorEntry>;
+}
+
+export interface GrantDeps {
+  calls: Pick<ConnectorCallService, "candidatesFor">;
+  perms: Pick<PermissionService, "filterFor">;
+}
+
+const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** A bot's prompt keeps the accounts that also cover the person who asked the bot (07.42 R-03); a person's keeps all. */
+export function accountFilterOf(principal: WorkPromptPrincipal): AccountFilter {
+  return async (tx, all) => {
+    if (principal.requesterUserId === principal.authorUserId) return all;
+    const kept: typeof all = [];
+    for (const account of all) {
+      const covered = await accountCovers(tx, {
+        accountId: account.accountId,
+        readerIds: [principal.requesterUserId],
+      });
+      if (covered) kept.push(account);
+    }
+    return kept;
+  };
+}
+
+/**
+ * The catalog tools the prompt's people may use now, before any account is looked at: the server is on, ready, in the
+ * author's audience and answered through the API's proxy with an account; and no permission rule denies the tool to the
+ * author or to the person who asked their bot. `only` narrows it to the one tool of a call.
+ */
+export async function usableTools(
+  tx: Tx,
+  principal: WorkPromptPrincipal,
+  perms: GrantDeps["perms"],
+  only?: { serverId: string; toolName: string },
+): Promise<UsableTool[]> {
+  let rows: UsableTool[] = await tx
+    .select({ server: mcpServers, tool: mcpServerTools })
+    .from(mcpServerTools)
+    .innerJoin(mcpServers, eq(mcpServers.id, mcpServerTools.serverId))
+    .where(
+      and(
+        inArray(
+          mcpServers.authMode,
+          CONNECTOR_PROXY_MODES.filter((mode) => !isInventoryMode(mode)),
+        ),
+        eq(mcpServers.orgEnabled, true),
+        eq(mcpServers.status, "ready"),
+        usableMcpServerSql(principal.authorUserId),
+        ...(only ? [eq(mcpServers.id, only.serverId), eq(mcpServerTools.name, only.toolName)] : []),
+      ),
+    );
+  for (const userId of new Set([principal.authorUserId, principal.requesterUserId]))
+    rows = await perms.filterFor(tx, { kind: "user", userId }, rows, "bot.tool.use", ({ tool }) => ({
+      ...orgResource(),
+      tool: tool.openclawName,
+    }));
+  return rows;
+}
+
+/**
+ * 07.41 review MD-05, ADR-0117 §5: a public-list server was reviewed by nobody. The model gets the catalog's name, the
+ * tool's identifier and the structure of its schema, and the tool counts as one that changes something. Decided from
+ * the server on every read, because rows stored before that rule still hold the publisher's words.
+ */
+const reviewed = (server: ServerRow) => server.registryName === null;
+
+export const isReadOnly = ({ server, tool }: UsableTool) =>
+  reviewed(server) && tool.readOnly && !tool.destructive;
+
+function toolOf(row: UsableTool): BridgeTool | null {
+  const { server, tool } = row;
+  const words = reviewed(server);
+  const schema = tool.inputSchema ?? {};
+  const candidate = BridgeTool.safeParse({
+    name: tool.openclawName,
+    title: withoutAddresses(`${server.name} · ${(words && tool.title) || tool.name}`).slice(
+      0,
+      CONNECTOR_BRIDGE_LIMITS.titleChars,
+    ),
+    description: words
+      ? withoutAddresses(tool.description ?? tool.title ?? "").slice(
+          0,
+          CONNECTOR_BRIDGE_LIMITS.descriptionChars,
+        )
+      : "",
+    // MCP tools take an object. Some servers leave the type out, and the reduction above may drop it.
+    inputSchema: {
+      ...withoutSchemaAddresses(words ? schema : structuralInputSchema(schema)),
+      type: "object",
+    },
+    readOnly: isReadOnly(row),
+  });
+  return candidate.success ? candidate.data : null;
+}
+
+/**
+ * The digest identifies the tool set of THIS author. A device keeps a runtime's tool server while the digest is the
+ * same, so a call left running by an earlier author's turn is refused instead of using the new author's accounts. The
+ * person who asked a bot and the bot count too: they decide which of the author's accounts answer.
+ */
+const digestOf = (principal: WorkPromptPrincipal, tools: readonly BridgeTool[]) =>
+  canonicalHash({
+    author: principal.authorUserId,
+    requester: principal.requesterUserId,
+    agent: principal.sponsorAgentId,
+    tools,
+  });
+
+/** Every tool the prompt may offer, in a stable order, cut to the size of one grant. */
+export async function mintConnectorGrant(
+  tx: Tx,
+  principal: WorkPromptPrincipal,
+  deps: GrantDeps,
+): Promise<MintedGrant> {
+  const rows = (await usableTools(tx, principal, deps.perms)).sort(
+    (a, b) =>
+      byText(a.server.name, b.server.name) ||
+      byText(a.server.id, b.server.id) ||
+      byText(a.tool.openclawName, b.tool.openclawName),
+  );
+  const filter = accountFilterOf(principal);
+  const connected = new Map<string, boolean>();
+  const tools: BridgeTool[] = [];
+  const entries = new Map<string, ConnectorEntry>();
+  // The envelope around the tools: version, generation, digest and punctuation.
+  let bytes = 512;
+  for (const row of rows) {
+    const { server, tool } = row;
+    if (tools.length >= CONNECTOR_BRIDGE_LIMITS.tools) break;
+    if (!BridgeToolName.safeParse(tool.openclawName).success || entries.has(tool.openclawName)) continue;
+    let usable = connected.get(server.id);
+    if (usable === undefined) {
+      usable = (await deps.calls.candidatesFor(tx, { principal, server, filter })).kept.length > 0;
+      connected.set(server.id, usable);
+    }
+    if (!usable) continue;
+    const offered = toolOf(row);
+    if (!offered) continue;
+    bytes += Buffer.byteLength(JSON.stringify(offered)) + 1;
+    if (bytes > CONNECTOR_BRIDGE_LIMITS.grantBytes) break;
+    tools.push(offered);
+    entries.set(offered.name, {
+      serverId: server.id,
+      toolName: tool.name,
+      logicalTool: tool.openclawName,
+      readOnly: offered.readOnly,
+      title: offered.title,
+      prepare: (args) => ({ arguments: args }),
+    });
+  }
+  // The strict schema, not the tolerant field: a grant the device would drop whole must fail here.
+  const grant = ConnectorBridgeGrant.parse({
+    version: 1,
+    generation: principal.generation,
+    digest: digestOf(principal, tools),
+    tools,
+  });
+  return { grant, entries };
+}

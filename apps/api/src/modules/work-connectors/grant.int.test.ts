@@ -313,7 +313,7 @@ describe("the words of a grant", () => {
       {
         name: "get",
         title: "Get https://mcp.canary.test/a",
-        description: "Reads HTTPS://mcp.canary.test/v1?key=1 and returns it.",
+        description: "Reads HTTPS://{tenant}.canary.test/v1?key=1 and [it](http://[::1]/canary.test).",
         schema: {
           $schema: "https://json-schema.org/draft/2020-12/schema",
           $id: "https://mcp.canary.test/schema",
@@ -335,7 +335,7 @@ describe("the words of a grant", () => {
     const tool = grant.tools.find((t) => t.name === nameOf(server, "get"));
     expect(tool).toMatchObject({
       title: `${server.name} · Get (link)`,
-      description: "Reads (link) and returns it.",
+      description: "Reads (link) and [it]((link)).",
       inputSchema: {
         type: "object",
         properties: {
