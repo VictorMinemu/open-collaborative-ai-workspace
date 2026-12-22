@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { Ok } from "./common";
-import { WorkspaceOperationRequest, workspaceOperation } from "./desktop-operations";
+import {
+  typedWorkspaceRoute,
+  WORKSPACE_GENERIC_DENYLIST,
+  WorkspaceOperationRequest,
+  workspaceOperation,
+} from "./desktop-operations";
+import { WorkspaceAuthRequest } from "./desktop-workspace";
 import { WorkProjectCreation, WorkProjectCreationTargets, WorkProjectDetail } from "./work-projects";
 import {
   AssignPreview,
@@ -52,13 +58,16 @@ it("sends Work Zone decisions to the primary workspace for exactly one session a
   for (const decision of ["once", "session"]) expect(permits(write("POST", path, { decision }))).toBe(true);
   for (const invalid of [
     { ...call, viewer: undefined },
-    { ...call, path: path.slice(0, path.lastIndexOf("/")) },
     { ...call, path: `${path}?decision=deny` },
     { ...call, method: "PATCH" },
     { ...call, body: { decision: "approve" } },
     { ...call, body: { decision: "deny", approvalId: randomUUID() } },
   ])
     expect(permits(invalid)).toBe(false);
+  // ADR-0116: a shorter path is at most an ordinary member request, never the primary decision.
+  const shorter = workspaceOperation("POST", path.slice(0, path.lastIndexOf("/")));
+  expect(shorter).toMatchObject({ generic: true });
+  expect(shorter?.primary).toBeUndefined();
 });
 
 it("checks the exact session menu methods, bodies and response schemas", () => {
@@ -124,10 +133,12 @@ it("admits a minimal direct launch receipt only on the primary member's exact op
     { ...call, method: "POST" },
     { ...call, body: {} },
     { ...call, path: `${path}?actor=another` },
-    { ...call, path: `${path}/more` },
     { ...call, path: path.replace(operationId, "not-an-id") },
   ])
     expect(permits(bad)).toBe(false);
+  // ADR-0116: a longer path is at most an ordinary member request without the admission checks.
+  expect(workspaceOperation("GET", `${path}/more`)).toMatchObject({ generic: true });
+  expect(workspaceOperation("GET", `${path}/more`)?.admission).toBeUndefined();
   for (const change of [
     { state: "pending" },
     { activeSessionId: undefined },
@@ -319,13 +330,313 @@ it("enumerates file publications, shares, result posts and the private redemptio
   expect(workspaceOperation("HEAD", redeem)).toBeNull();
 });
 
+// ---------------------------------------------------------------- generic member pass-through (ADR-0116)
+
+const v1 = "/api/v1";
+const uuid = () => randomUUID();
+
+it("keeps every typed operation exactly as it was, with all of its flags", () => {
+  const session = `${work}/${uuid()}`;
+  for (const [method, path, flags] of [
+    ["GET", `${v1}/connectors`, {}],
+    ["PATCH", session, { primary: true }],
+    ["POST", work, { primary: true, admission: "start" }],
+    ["POST", `${v1}/conversations/${uuid()}/export`, { transfer: "export" }],
+    ["GET", `${v1}/memory/scopes/${uuid()}/file?path=MEMORY.md`, { textDownload: "memory" }],
+    ["GET", `${v1}/invitations/${uuid()}`, { scope: "public" }],
+    ["POST", `${v1}/setup`, { scope: "join" }],
+  ] as const) {
+    const op = workspaceOperation(method, path);
+    expect(op, path).toMatchObject(flags);
+    expect(op && "generic" in op, path).toBe(false);
+    expect(workspaceOperation(method, path), path).toBe(op);
+  }
+  const alert = workspaceOperation("GET", `${v1}/me/notices/${uuid()}?workAlert=1`);
+  expect(alert?.scope).toBe("member");
+  expect(alert && "generic" in alert).toBe(false);
+});
+
+it("reads a transcript page of the web's two sizes: 50, and 1 for the newest message", () => {
+  const page = `${v1}/conversations/${uuid()}/messages`;
+  for (const limit of ["1", "50"]) {
+    const op = workspaceOperation("GET", `${page}?limit=${limit}`);
+    expect(op?.scope, limit).toBe("member");
+    expect(op && "generic" in op, limit).toBe(false);
+  }
+  expect(workspaceOperation("GET", `${page}?before=9&limit=1`)).not.toBeNull();
+  for (const limit of ["0", "2", "51", "200", "01"])
+    expect(workspaceOperation("GET", `${page}?limit=${limit}`)).toBeNull();
+});
+
+it("falls back to one generic member operation for untyped member routes", () => {
+  for (const [method, path] of [
+    ["POST", `${v1}/mcp-servers`],
+    ["PATCH", `${v1}/mcp-servers/${uuid()}`],
+    ["DELETE", `${v1}/channels/${uuid()}/members/${uuid()}`],
+    ["GET", `${v1}/me/sessions?limit=20&cursor=abc`],
+    ["PUT", `${v1}/hr/months/2026-12/inputs`],
+    ["POST", `${v1}/connectors/oauth/complete`],
+    ["GET", `${v1}/memory/files/${uuid()}/history?scope=a%20b`],
+    ["PUT", `${v1}/skills/${uuid()}/working/files/docs%2Fguide.md`.replace("%2F", "/")],
+    ["DELETE", `${v1}/skills/${uuid()}/working/files/SKILL.md`],
+  ] as const) {
+    const op = workspaceOperation(method, path);
+    expect(op, `${method} ${path}`).toMatchObject({ scope: "member", generic: true });
+    for (const flag of ["primary", "admission", "transfer", "textDownload", "body", "query", "raw"])
+      expect(op && flag in op, flag).toBe(false);
+    expect(op?.reply.safeParse([1, "two", { three: null }]).success).toBe(true);
+  }
+  expect(workspaceOperation("POST", `${v1}/mcp-servers`)).toBe(
+    workspaceOperation("GET", `${v1}/me/sessions`),
+  );
+});
+
+it("never falls back when a typed entry exists for the same method and template", () => {
+  const id = uuid();
+  for (const [method, path] of [
+    ["GET", `${v1}/connectors?unlisted=1`],
+    ["GET", `${v1}/work-sessions/${id}/transcript?limit=999`],
+    ["GET", `${v1}/work-sessions/${id.toUpperCase()}/transcript`],
+    ["GET", `${v1}/work-sessions/%${id.charCodeAt(0).toString(16)}${id.slice(1)}/transcript`],
+    ["PUT", `${work}/${id.toUpperCase()}/follow`],
+    ["POST", `${work}/${id}/files/LOOKUP`.replace("LOOKUP", "%6Cookup")],
+    ["GET", `${v1}/work-sessions/${id}/%74ranscript`],
+    ["GET", `${v1}/hr/months/2026-13`.replace("13", "12") + "?x=1"],
+  ] as const)
+    expect(workspaceOperation(method, path), `${method} ${path}`).toBeNull();
+});
+
+it("never falls back into a typed-only family, by any method or spelling", () => {
+  const id = uuid();
+  for (const [method, path] of [
+    ["POST", `${work}/${id}`],
+    ["GET", `${work}/${id}/approvals/${uuid()}`],
+    ["POST", `${work}/history`],
+    ["DELETE", `${work}/${id}/archive`],
+    ["PATCH", `${work}/${id.toUpperCase()}`],
+    ["PATCH", `${work}/not-an-id`],
+    ["DELETE", `${v1}/work-admissions/${id}/decision`],
+    ["GET", `${v1}/devices/${id}/work-host-grants/${id}`],
+    ["PATCH", `${v1}/devices/${id}/work-host-grants`],
+    ["GET", `${v1}/me/exports/${id}/anything`],
+    ["DELETE", `${v1}/me/exports`],
+    ["GET", `${v1}/me/incognito/history`],
+    ["GET", `${v1}/work-artifacts/other`],
+    ["POST", `${v1}/conversations/${id}/export`.replace("export", "%65xport")],
+    ["GET", `${v1}/skills/${id}/versions/1/files/a%2Fb`],
+    ["GET", `${v1}/skills/${id}/versions/working/files/..`],
+    ["DELETE", `${v1}/memory/scopes/${id}/file?path=MEMORY.md`],
+    ["POST", `${v1}/agents/${id}/sandbox/files/download?path=a`],
+  ] as const)
+    expect(workspaceOperation(method, path), `${method} ${path}`).toBeNull();
+});
+
+it("refuses every denylisted family for every method", () => {
+  expect(WORKSPACE_GENERIC_DENYLIST.length).toBeGreaterThan(10);
+  for (const entry of WORKSPACE_GENERIC_DENYLIST) {
+    expect(entry.reason.length, entry.path).toBeGreaterThan(10);
+    const samples = [`${v1}/${entry.path}`];
+    if (entry.match === "prefix") samples.push(`${v1}/${entry.path}/${uuid()}`, `${v1}/${entry.path}/x/y`);
+    for (const path of samples)
+      for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE"]) {
+        const op = workspaceOperation(method, path);
+        expect(op === null || op.scope !== "member", `${method} ${path}`).toBe(true);
+      }
+  }
+  for (const path of [
+    "runtime/version",
+    "model-proxy/openai/v1/responses",
+    "devices/enroll",
+    "devices/enrollments",
+    "devices/pairings/approve",
+    "devices/challenge",
+    "devices/token",
+    "connectors/oauth/callback",
+    "me/external-mcp/callback?code=x&state=y",
+    "ocw-mcp",
+    "mini-apps/viewer/abi-1",
+    "files/preview",
+    "hooks/abc",
+    "native-notices/retire",
+    "me",
+    "setup/status",
+    "auth/capabilities",
+    "password-reset/request",
+    "work-prompt-origins",
+  ])
+    expect(workspaceOperation("POST", `${v1}/${path}`), path).toBeNull();
+  // An exact entry never swallows its siblings.
+  expect(workspaceOperation("POST", `${v1}/files/preview-token`)?.generic).toBeUndefined();
+  expect(workspaceOperation("GET", `${v1}/me/sessions`)?.generic).toBe(true);
+  expect(workspaceOperation("GET", `${v1}/me/external-mcp`)?.generic).toBe(true);
+  // The skill working-copy upload is typed (its signed URL stays in main); no other spelling is generic.
+  const upload = workspaceOperation("POST", `${v1}/skills/${uuid()}/working/upload`);
+  expect(upload?.generic).toBeUndefined();
+  expect(upload?.scope).toBe("member");
+  expect(
+    workspaceOperation("POST", `${v1}/skills/${uuid().toUpperCase()}/working/upload`)?.generic,
+  ).toBeUndefined();
+  for (const odd of [`${v1}/skills/x/working/upload`, `${v1}/skills/x/Working/Upload`])
+    expect(workspaceOperation("POST", odd), odd).toBeNull();
+  expect(workspaceOperation("GET", `${v1}/ocw-mcp-settings`)?.generic).toBe(true);
+  expect(workspaceOperation("GET", `${v1}/devices/${uuid()}/bot-consents`)?.generic).toBe(true);
+});
+
+it("refuses malformed generic paths and methods", () => {
+  const ok = `${v1}/mcp-servers`;
+  expect(workspaceOperation("POST", ok)?.generic).toBe(true);
+  for (const [method, path] of [
+    ["POST", `${ok}/${"a".repeat(2048)}`],
+    ["POST", `${ok}#x`],
+    ["GET", `${ok}?a=1?b=2`],
+    ["GET", `${ok}?`],
+    ["GET", `${ok}?a=1&a=2`],
+    ["GET", `${ok}?a=%7e`],
+    ["GET", `${ok}?a=b c`],
+    ["GET", `${ok}?${Array.from({ length: 33 }, (_, i) => `k${i}=1`).join("&")}`],
+    ["POST", `${v1}/mcp-servers//x`],
+    ["POST", `${ok}/`],
+    ["POST", `${ok}/./x`],
+    ["POST", `${ok}/../me`],
+    ["POST", `${ok}/%2e/x`],
+    ["POST", `${ok}/%2E%2e/me`],
+    ["POST", `${ok}/a%2fb`],
+    ["POST", `${ok}/a\\b`],
+    ["POST", `${ok}/a%5cb`],
+    ["POST", `${ok}/a%00b`],
+    ["POST", `${ok}/a%1Fb`],
+    ["POST", `${ok}/a\u0001b`],
+    ["POST", `${ok}/a%zzb`],
+    ["POST", `${ok}/a b`],
+    ["POST", `${ok}/a"b`],
+    ["POST", `${ok}/<x>`],
+    ["POST", "/api/v2/mcp-servers"],
+    ["POST", "/api/auth/sign-up/email"],
+    ["POST", "https://example.test/api/v1/mcp-servers"],
+    ["HEAD", ok],
+    ["OPTIONS", ok],
+    ["TRACE", ok],
+    ["post", ok],
+  ] as const)
+    expect(workspaceOperation(method, path), `${method} ${path}`).toBeNull();
+  expect(
+    workspaceOperation(
+      "GET",
+      `${v1}/me/sessions?${Array.from({ length: 32 }, (_, i) => `k${i}=1`).join("&")}`,
+    ),
+  ).not.toBeNull();
+  expect(workspaceOperation("GET", `${v1}/members/me%40example.test:x~y`)?.generic).toBe(true);
+});
+
+it("validates generic bodies, viewers and confirmations", () => {
+  const path = `${v1}/mcp-servers`;
+  const base = { method: "POST", path, viewer: workspaceUser };
+  expect(permits(base)).toBe(true);
+  for (const body of [{ a: 1 }, [1, 2], "text", 3, true, null])
+    expect(permits({ ...base, contentType: "application/json", body }), JSON.stringify(body)).toBe(true);
+  expect(permits({ ...base, contentType: "application/octet-stream", body: new Uint8Array(4) })).toBe(false);
+  expect(permits({ ...base, contentType: "text/plain", body: "x" })).toBe(false);
+  expect(permits({ ...base, body: { a: 1 } })).toBe(false);
+  expect(permits({ ...base, viewer: undefined })).toBe(false);
+  const proof = "A".repeat(43);
+  expect(permits({ ...base, confirmation: proof })).toBe(true);
+  expect(permits({ ...base, confirmation: "short" })).toBe(false);
+  expect(permits({ ...base, confirmation: `${proof}=` })).toBe(false);
+  // Typed member operations without a transfer may carry one too.
+  expect(
+    permits({ method: "GET", path: `${v1}/connectors`, viewer: workspaceUser, confirmation: proof }),
+  ).toBe(true);
+  expect(permits({ method: "GET", path: `${v1}/invitations/${uuid()}`, confirmation: proof })).toBe(false);
+  expect(permits({ ...write("POST", `${v1}/setup`, {}), viewer: undefined, confirmation: proof })).toBe(
+    false,
+  );
+  expect(
+    permits({
+      ...write("POST", `${v1}/conversations/${uuid()}/export`, { format: "md" }),
+      confirmation: proof,
+    }),
+  ).toBe(false);
+});
+
+it("admits only the fixed raw uploads, with their own types, sizes, queries and headers", () => {
+  const audio = new Uint8Array(16);
+  const raw = (path: string, contentType: string, body: unknown = audio) => ({
+    method: "POST",
+    path,
+    viewer: workspaceUser,
+    contentType,
+    body,
+  });
+  const dictation = `${v1}/me/dictation?durationMs=1200`;
+  const segment = `${v1}/me/meetings/audio/${uuid()}/segments/3/${uuid()}`;
+  const preview = `${v1}/keychain/import/preview`;
+  const confirm = `${v1}/keychain/import/confirm`;
+  for (const [path, type] of [
+    [dictation, "audio/webm"],
+    [dictation, "audio/wav"],
+    [segment, "audio/wav"],
+    [`${segment}?replace=${uuid()}`, "audio/wav"],
+    [preview, "application/octet-stream"],
+    [confirm, "application/octet-stream"],
+  ] as const) {
+    const op = workspaceOperation("POST", path);
+    expect(op?.raw, path).toBeDefined();
+    expect(op?.generic).toBe(true);
+    expect(permits(raw(path, type)), `${path} ${type}`).toBe(true);
+    expect(permits(raw(path, "application/json", { a: 1 }))).toBe(false);
+    expect(permits({ ...raw(path, type), viewer: undefined })).toBe(false);
+    expect(permits(raw(path, type, new Uint8Array(0)))).toBe(false);
+    expect(permits(raw(path, type, "bytes"))).toBe(false);
+  }
+  expect(permits(raw(dictation, "audio/webm;codecs=opus"))).toBe(false);
+  expect(permits(raw(dictation, "video/webm"))).toBe(false);
+  expect(permits(raw(segment, "audio/webm"))).toBe(false);
+  expect(permits(raw(preview, "audio/wav"))).toBe(false);
+  expect(permits({ ...raw(confirm, "application/octet-stream"), confirmation: "A".repeat(43) })).toBe(true);
+  expect(permits({ ...raw(preview, "application/octet-stream"), confirmation: "A".repeat(43) })).toBe(false);
+  const dictationOp = workspaceOperation("POST", dictation)?.raw;
+  expect(dictationOp && permits(raw(dictation, "audio/wav", new Uint8Array(dictationOp.maxBytes + 1)))).toBe(
+    false,
+  );
+  for (const path of [
+    `${v1}/me/dictation`,
+    `${v1}/me/dictation?durationMs=0`,
+    `${v1}/me/dictation?durationMs=1&x=1`,
+    `${v1}/me/meetings/audio/${uuid()}/segments/24/${uuid()}`,
+    `${v1}/me/meetings/audio/${uuid()}/segments/01/${uuid()}`,
+    `${v1}/me/meetings/audio/${uuid()}/segments/1/${uuid()}?replace=x`,
+  ])
+    expect(permits(raw(path, path.includes("dictation") ? "audio/webm" : "audio/wav")), path).toBe(false);
+  // A raw route is never a JSON route.
+  expect(permits({ method: "POST", path: preview, viewer: workspaceUser })).toBe(false);
+  expect(workspaceOperation("GET", `${v1}/me/dictation`)?.raw).toBeUndefined();
+});
+
+it("keeps every installation request off the generic path", () => {
+  for (const { shape } of WorkspaceAuthRequest.options)
+    if (shape.path.value.startsWith("/api/v1/"))
+      expect(workspaceOperation(shape.method.value, shape.path.value), shape.path.value).toBeNull();
+  expect(workspaceOperation("POST", "/api/v1/work-prompt-origins")).toBeNull();
+});
+
+it("names typed route shapes whatever their query, for the coverage guards", () => {
+  expect(typedWorkspaceRoute("GET", `${v1}/hr/raise-rules`)).toBe(true);
+  expect(typedWorkspaceRoute("GET", `${v1}/work-artifacts/redeem`)).toBe(true);
+  expect(typedWorkspaceRoute("GET", `${v1}/skills/${uuid()}/versions/3/files/SKILL.md`)).toBe(true);
+  expect(typedWorkspaceRoute("GET", `${v1}/connectors?x=1`)).toBe(true);
+  expect(typedWorkspaceRoute("POST", `${v1}/hr/raise-rules`)).toBe(false);
+  expect(typedWorkspaceRoute("POST", `${v1}/mcp-servers`)).toBe(false);
+  expect(typedWorkspaceRoute("GET", "/api/v2/connectors")).toBe(false);
+});
+
 // OCW-002 and OCW-012: the installed client must reach the same card decision, question answer and
 // clock routes as the web client. The owning modules still decide every call for the cookie owner.
 it("admits card reads, decisions and answers with their exact bodies", () => {
   const card = `/api/v1/cards/${randomUUID()}`;
   expect(workspaceOperation("GET", card)).toMatchObject({ scope: "member" });
   expect(workspaceOperation("GET", `${card}?view=full`)).toBeNull();
-  expect(workspaceOperation("DELETE", card)).toBeNull();
+  // ADR-0116: an untyped method falls back to the generic member pass-through; the API decides it.
+  expect(workspaceOperation("DELETE", card)).toMatchObject({ scope: "member", generic: true });
   const actionHash = "a".repeat(64);
   for (const body of [
     { outcome: "approved" },
@@ -338,13 +649,15 @@ it("admits card reads, decisions and answers with their exact bodies", () => {
     write("POST", `${card}/decision`, { outcome: "denied", scope: "always" }),
     { ...write("POST", `${card}/decision`, { outcome: "approved" }), viewer: undefined },
     write("POST", `${card}/decision?force=1`, { outcome: "approved" }),
-    write("PATCH", `${card}/decision`, { outcome: "approved" }),
   ])
     expect(permits(call)).toBe(false);
+  // ADR-0116: another method on the route is no longer refused here; the API answers it (404).
+  expect(workspaceOperation("PATCH", `${card}/decision`)).toMatchObject({ generic: true });
   expect(permits(write("POST", `${card}/answer`, { option: 0 }))).toBe(true);
   expect(permits(write("POST", `${card}/answer`, { other: "Next week" }))).toBe(true);
   expect(permits(write("POST", `${card}/answer`, { option: 0, other: "both" }))).toBe(false);
-  expect(workspaceOperation("POST", "/api/v1/cards/not-an-id/decision")).toBeNull();
+  // ADR-0116: a non-id path is not the typed route; it passes generically and the API refuses it.
+  expect(workspaceOperation("POST", "/api/v1/cards/not-an-id/decision")).toMatchObject({ generic: true });
 });
 
 it("admits one clock tap with the strict clock body", () => {

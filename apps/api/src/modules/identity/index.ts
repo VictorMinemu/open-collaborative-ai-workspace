@@ -1,7 +1,12 @@
 import type { RedisBus } from "../../lib/redis";
 import { registerPrivateActions } from "./private-action";
 
-export { confirmPrivateAction, privatePerson, withPrivateSession } from "./private-action";
+export {
+  confirmPrivateAction,
+  installedMemberRequest,
+  privatePerson,
+  withPrivateSession,
+} from "./private-action";
 
 import type { TenantDb } from "@ocw/db";
 import type { ApiModule } from "../../core";

@@ -2,6 +2,7 @@
 
 import {
   ConnectorAccountRemoved,
+  type ConnectorLoopback,
   ConnectStartResponse,
   type CreateMemberAccountShareRequest,
   isAgentCardRoute,
@@ -66,8 +67,11 @@ function useInvalidateConnections() {
 /** `POST /connectors/:id/connect` → the authorize URL; the caller sends the whole page there (no popup). */
 export function useConnect() {
   return useMutation({
-    mutationFn: (serverId: string) =>
-      api.post(`/api/v1/connectors/${serverId}/connect`, { schema: ConnectStartResponse }),
+    mutationFn: ({ serverId, loopback }: { serverId: string; loopback?: ConnectorLoopback | undefined }) =>
+      api.post(`/api/v1/connectors/${serverId}/connect`, {
+        ...(loopback ? { body: { loopback } } : {}),
+        schema: ConnectStartResponse,
+      }),
   });
 }
 

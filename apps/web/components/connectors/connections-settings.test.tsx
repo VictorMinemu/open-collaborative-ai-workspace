@@ -5,7 +5,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as ButtonModule from "@/components/ui/button";
 import type * as ApiModule from "@/lib/api";
+import { ApiRequestError, api } from "@/lib/api";
+import type * as ConfigModule from "@/lib/config";
 import { connectorKeys, selectedShareAccount } from "@/lib/connector-queries";
+import type * as DesktopModule from "@/lib/desktop";
 import { queryKeys } from "@/lib/queries";
 import { ConnectionsSettings, connectionsArrivalTargets } from "./connections-settings";
 
@@ -37,6 +40,13 @@ const h = vi.hoisted(() => ({
   seeds: new Map<unknown, unknown>(),
   dialog: null as Record<string, unknown> | null,
   mine: null as Record<string, unknown> | null,
+  /** ADR-0116: the installed workspace bridge is present. */
+  installed: false,
+  desktop: null as Record<string, unknown> | null,
+  signInState: { kind: "idle" } as Record<string, unknown>,
+  start: vi.fn(),
+  cancel: vi.fn(),
+  onEnd: null as ((end: Record<string, unknown>) => void) | null,
 }));
 
 vi.mock("react", async (importOriginal) => {
@@ -66,6 +76,21 @@ vi.mock("@/lib/api", async (importOriginal) => {
   return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
 });
 vi.mock("@/lib/permissions", () => ({ useCan: () => false }));
+vi.mock("@/lib/config", async (importOriginal) => {
+  const actual = await importOriginal<typeof ConfigModule>();
+  const base = actual.getRuntimeConfig();
+  return { ...actual, getRuntimeConfig: () => (h.installed ? { ...base, workspace: {} } : base) };
+});
+vi.mock("@/lib/desktop", async (importOriginal) => {
+  const actual = await importOriginal<typeof DesktopModule>();
+  return { ...actual, useDesktop: () => h.desktop };
+});
+vi.mock("@/lib/connector-installed-signin", () => ({
+  useInstalledConnectorSignIn: (onEnd: (end: Record<string, unknown>) => void) => {
+    h.onEnd = onEnd;
+    return { state: h.signInState, start: h.start, cancel: h.cancel };
+  },
+}));
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
 vi.mock("@/components/ui/button", async (importOriginal) => {
   const actual = await importOriginal<typeof ButtonModule>();
@@ -144,6 +169,13 @@ beforeEach(() => {
   h.seeds.clear();
   h.dialog = null;
   h.mine = null;
+  h.installed = false;
+  h.desktop = null;
+  h.signInState = { kind: "idle" };
+  h.start.mockReset();
+  h.cancel.mockReset();
+  h.onEnd = null;
+  vi.unstubAllGlobals();
 });
 
 it("keeps inaccessible accounts visible for removal without offering a connection", () => {
@@ -262,5 +294,118 @@ describe("connectionsArrivalTargets (R17)", () => {
     expect(of("connected=S1&connector=S1").highlight).toBeNull();
     expect(of("connector=S1&share=X").highlight).toBeNull();
     expect(of("").highlight).toBeNull();
+  });
+});
+
+describe("connector sign-in in the installed desktop app (ADR-0116)", () => {
+  const FLOW = "7a1e2b3c-4d5e-4f60-8a71-0000000000f1";
+  const AUTHORIZE = "https://idp.example/authorize?state=s";
+  const oauthConnector = {
+    name: "CRM",
+    safeName: "crm",
+    serverId: SERVER,
+    status: "not_connected",
+    authMode: "per_member_oauth",
+    connectedAt: null,
+    lastUsedAt: null,
+    scopes: [],
+    oauthStatus: "ready",
+    secretHeaderName: null,
+    secretHeaderPrefix: null,
+    accountLabel: null,
+    reconnectReason: null,
+    accountCount: 0,
+    usable: true,
+  } as unknown as MemberConnectorList["connectors"][number];
+  const assign = vi.fn();
+  const stubWindow = () => {
+    assign.mockReset();
+    vi.stubGlobal("window", { location: { origin: "http://localhost:3999", search: "", assign } });
+  };
+  const settle = async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  };
+
+  it("shows the normal Connect button, never the browser hand-off", () => {
+    h.installed = true;
+    h.desktop = { isDesktop: true };
+    const out = render({ connectors: [oauthConnector] });
+    expect(text(out)).not.toContain("Connect in browser");
+    expect(out).not.toContain(`connector-desktop-hint-${SERVER}`);
+    expect(control(`connector-connect-${SERVER}`).children).toBe("Connect");
+  });
+
+  type Request = (loopback?: { port: number; flowToken: string }) => Promise<unknown>;
+  const LOOPBACK = { port: 51234, flowToken: "T".repeat(43) };
+
+  it("Connect hands the start to the installed sign-in, which sends main's loopback with it", async () => {
+    h.installed = true;
+    stubWindow();
+    vi.mocked(api.post).mockResolvedValueOnce({ authorizeUrl: AUTHORIZE, flowId: FLOW });
+    h.start.mockImplementationOnce(async (request: Request) => {
+      await request(LOOPBACK);
+      return "installed";
+    });
+    render({ connectors: [oauthConnector] });
+    (control(`connector-connect-${SERVER}`).onClick as () => void)();
+    await settle();
+    expect(h.start).toHaveBeenCalledWith(expect.any(Function), SERVER);
+    expect(api.post).toHaveBeenCalledWith(
+      `/api/v1/connectors/${SERVER}/connect`,
+      expect.objectContaining({ body: { loopback: LOOPBACK } }),
+    );
+    expect(assign).not.toHaveBeenCalled();
+    expect(h.sets).toContain(null);
+  });
+
+  it("without a loopback the start goes out bare, and a refused start shows the error banner", async () => {
+    h.installed = true;
+    stubWindow();
+    vi.mocked(api.post).mockResolvedValueOnce({ authorizeUrl: AUTHORIZE });
+    h.start.mockImplementationOnce(async (request: Request) => {
+      await request(undefined);
+      return "browser";
+    });
+    render({ connectors: [oauthConnector] });
+    (control(`connector-connect-${SERVER}`).onClick as () => void)();
+    await settle();
+    expect(vi.mocked(api.post).mock.calls.at(-1)?.[1]).not.toHaveProperty("body");
+    h.start.mockImplementationOnce(async () => {
+      throw new ApiRequestError(409, "wrong_auth_mode", "x");
+    });
+    (control(`connector-connect-${SERVER}`).onClick as () => void)();
+    await settle();
+    expect(h.sets).toContainEqual({ kind: "error", code: "wrong_auth_mode", serverId: SERVER });
+  });
+
+  it("while waiting, the row says so and Cancel stops it", () => {
+    h.installed = true;
+    h.signInState = { kind: "waiting", flowId: FLOW, subject: SERVER };
+    const out = render({ connectors: [oauthConnector] });
+    expect(text(out)).toContain("Waiting for your browser…");
+    expect(out).toContain(`connector-waiting-${SERVER}`);
+    expect(h.controls.has(`connector-connect-${SERVER}`)).toBe(false);
+    const cancel = control(`connector-cancel-${SERVER}`);
+    expect(cancel.children).toBe("Cancel");
+    (cancel.onClick as () => void)();
+    expect(h.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("the sign-in's end shows the connected banner, or the error banner with its code", () => {
+    h.installed = true;
+    render({ connectors: [oauthConnector] });
+    h.onEnd?.({ kind: "connected", serverId: SERVER, accountId: FLOW });
+    expect(h.sets).toContainEqual({ kind: "success", serverId: SERVER, back: null });
+    h.onEnd?.({ kind: "failed", code: "access_denied", subject: SERVER });
+    expect(h.sets).toContainEqual({ kind: "error", code: "access_denied", serverId: SERVER });
+  });
+
+  it("a plain desktop window keeps the Connect in browser hand-off", () => {
+    h.desktop = { isDesktop: true };
+    stubWindow();
+    const out = render({ connectors: [oauthConnector] });
+    expect(text(out)).toContain("Connect in browser");
+    expect(out).toContain(`/settings/connections?connect=${SERVER}`);
+    expect(out).toContain(`connector-desktop-hint-${SERVER}`);
   });
 });

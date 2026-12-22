@@ -12,6 +12,7 @@ import {
   skillImportQueryOptions,
   skillImportRefetchInterval,
   skillQueryKeys,
+  WorkingUploadAnswer,
 } from "./skills-queries";
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -237,5 +238,18 @@ describe("textLineCounts: the +N −M of a modified file in Save version (UI-SPE
     expect(textLineCounts("a\nb\nc\n", "a\nc\n")).toEqual({ added: 0, removed: 1 });
     expect(textLineCounts("a\nb\nc\n", "a\nB\nc\nd\n")).toEqual({ added: 2, removed: 1 });
     expect(textLineCounts("", "x\ny\n")).toEqual({ added: 2, removed: 0 });
+  });
+});
+
+describe("the working-copy upload answer", () => {
+  it("is a URL to send the bytes to, or null when storage already holds them", () => {
+    expect(WorkingUploadAnswer.parse({ uploadUrl: "https://object.invalid/abc", headers: {} })).toEqual({
+      uploadUrl: "https://object.invalid/abc",
+    });
+    expect(WorkingUploadAnswer.parse({ uploadUrl: null, headers: {}, expiresAt: null })).toEqual({
+      uploadUrl: null,
+    });
+    expect(() => WorkingUploadAnswer.parse({ uploadUrl: "not a url" })).toThrow();
+    expect(() => WorkingUploadAnswer.parse({})).toThrow();
   });
 });

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { IMPORT_LIMITS } from "./assistant-import";
 import { WorkspaceViewer } from "./desktop-operations";
+import { PrivateActionProof } from "./private-action";
 
 export const WORKSPACE_CHUNK_BYTES = 48 * 1024;
 const item = { id: z.uuid() };
@@ -13,6 +14,13 @@ const command = z.discriminatedUnion("op", [
     body: z.unknown().optional(),
     size: z.int().nonnegative().max(IMPORT_LIMITS.hardMaxBytes).optional(),
     textVersion: z.union([z.int().positive(), z.string().regex(/^[0-9a-f]{64}$/)]).optional(),
+    /** ADR-0116 raw uploads only: one of the operation's fixed types, its proof and its fixed extra headers. */
+    contentType: z.string().max(128).optional(),
+    confirmation: PrivateActionProof.shape.proof.optional(),
+    headers: z
+      .record(z.string().regex(/^x-ocw-[a-z-]{1,48}$/), z.string().max(4096))
+      .refine((headers) => Object.keys(headers).length <= 4)
+      .optional(),
   }),
   z.strictObject({ ...item, op: z.literal("write"), bytes: z.base64().min(4).max(65536) }),
   z.strictObject({ ...item, op: z.literal("finish") }),

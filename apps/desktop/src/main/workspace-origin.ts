@@ -6,6 +6,7 @@ import { BrowserWindow, dialog, protocol, type Session, session } from "electron
 import { z } from "zod";
 import { WorkspaceChannels as WORKSPACE_IPC } from "../shared/channels";
 import { deriveApiUrl, normalizeServerUrl } from "../shared/urls";
+import { connectorLoopbackCommand } from "./connector-loopback";
 import { createInstalledViewers, type InstalledViewers } from "./preview-origin";
 import { guardInstalledFrames, installedActions, installedPreferences } from "./security";
 import {
@@ -272,6 +273,13 @@ export function createInstalledWindow(input: WorkspaceWindow) {
         contents.ipc.handle(WORKSPACE_IPC.route, (event) => (secure.trusted(event) ? input.path : null));
       contents.ipc.handle(WORKSPACE_IPC.socket, (event, input: unknown) => secure.socket(event, input));
       contents.ipc.handle(WORKSPACE_IPC.request, (event, input: unknown) => secure.request(event, input));
+      // ADR-0116: a connector sign-in's release reaches only this machine's loopback; only the authorized member's
+      // main window (where Connections and account dialogs live) may open one.
+      if (role === "main")
+        contents.ipc.handle(WORKSPACE_IPC.connectorLoopback, (event, input: unknown) => {
+          const valid = secure.authorize(event);
+          return valid ? connectorLoopbackCommand(input, valid) : null;
+        });
     }
     await win.loadURL(LOGIN);
     if (!live() || contents.getURL() !== LOGIN) throw new Error("Workspace navigation failed");

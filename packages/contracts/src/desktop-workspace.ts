@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ConnectorLoopbackCommand } from "./connectors";
 import { WorkspaceTransferRequest } from "./desktop-transfer";
 
 export {
@@ -11,7 +12,15 @@ export {
 
 import { WorkspaceOperationRequest, WorkspaceViewer } from "./desktop-operations";
 
-export { WorkspaceViewer, workspaceOperation, workspaceViewerKey } from "./desktop-operations";
+export {
+  type RawUpload,
+  typedWorkspaceRoute,
+  WORKSPACE_GENERIC_DENYLIST,
+  type WorkspaceOperation,
+  WorkspaceViewer,
+  workspaceOperation,
+  workspaceViewerKey,
+} from "./desktop-operations";
 
 import { RequestPasswordResetRequest, SignInRequest } from "./identity";
 
@@ -72,4 +81,9 @@ export interface WorkspaceBridge {
   request(input: WorkspaceRequest): Promise<WorkspaceReply>;
   socket(command: WorkspaceSocketCommand): Promise<boolean>;
   subscribe(listener: (event: WorkspaceSocketEvent) => void): () => void;
+  /**
+   * ADR-0116: main's one-shot 127.0.0.1 listener for an installed connector sign-in. `prepare` answers
+   * `{ port, flowToken }`, `await` a `ConnectorLoopbackResult`; anything else answers null. Absent on older builds.
+   */
+  connectorLoopback?(command: ConnectorLoopbackCommand): Promise<unknown>;
 }

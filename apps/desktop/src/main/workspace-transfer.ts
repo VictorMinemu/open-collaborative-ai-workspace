@@ -14,6 +14,7 @@ import {
   PERSONAL_EXPORT_LIMITS,
   PersonalExportReceipt,
   PersonalExportStatus,
+  PRIVATE_CONFIRMATION_HEADER,
   SANDBOX_LIMITS,
   SAVED_FILES_MAX_BYTES,
   SESSION_ARTIFACT_DOCUMENT_MAX_BYTES,
@@ -48,6 +49,8 @@ interface Network {
   objects(): Session;
   chooseSave?(name: string): Promise<string | undefined>;
   readJson(response: Response, active: () => boolean, limit: number): Promise<unknown>;
+  /** The API's standard error fields only (ADR-0116). */
+  forwardError?(response: Response, active: () => boolean): Promise<WorkspaceReply>;
 }
 
 interface ObjectGrant {
@@ -117,6 +120,8 @@ const limits = {
   csv: miniAppLimits.exportBytes,
   zip: STORE_SKILL_LIMITS.versionBytes * 50,
   sandbox: 64 * 1024,
+  // ADR-0116: the JSON reply of a raw member upload, the same bound as a generic member reply.
+  raw: 2 * 1024 * 1024,
 };
 
 // The `proxy` profile serves the bucket on the workspace origin (OCW_S3_PUBLIC_URL equals
@@ -257,6 +262,34 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
         downloadUrl: ticket({ url, method: "GET", expires: Date.now() + 60_000, maximum: bytes }, true),
       });
     }
+    // ADR-0116: a skill working-copy binary. The presigned PUT becomes a main-held ticket for exactly the declared
+    // size and type; `uploadUrl: null` (bytes already stored) passes through.
+    if (/^\/api\/v1\/skills\/[^/]+\/working\/upload$/.test(path) && typeof record.uploadUrl === "string") {
+      const answer = z
+        .object({ uploadUrl: z.string(), headers: z.record(z.string(), z.string()), expiresAt: z.string() })
+        .parse(record);
+      const input = z
+        .object({ bytes: number.positive().max(STORE_SKILL_LIMITS.binaryBytes), contentType: z.string() })
+        .parse(body);
+      const headers = Object.entries(answer.headers);
+      if (
+        headers.length > 1 ||
+        headers.some(([name, value]) => name.toLowerCase() !== "content-type" || value !== input.contentType)
+      )
+        throw new Error("Unexpected upload header");
+      const uploadUrl = ticket(
+        {
+          url: answer.uploadUrl,
+          method: "PUT",
+          size: input.bytes,
+          maximum: input.bytes,
+          contentType: input.contentType,
+          expires: Date.parse(answer.expiresAt),
+        },
+        true,
+      );
+      return result(200, { ...record, uploadUrl });
+    }
     if (record.upload && /\/(?:attachments|imports|skill-imports)$/.test(path)) {
       const upload = z
         .object({
@@ -304,8 +337,14 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
     return reply;
   }
 
+  /**
+   * Drops an upload's buffered chunks on every exit (finish, cancel, a refused write, expiry, close), zero-filled first:
+   * dictation and meeting audio and key files stay in memory only for their request (ADR-0052). The renderer's base64
+   * IPC strings cannot be wiped.
+   */
   function releaseParts(stream: Stream) {
     if (stream.parts) {
+      for (const part of stream.parts) part.fill(0);
       pendingBytes -= stream.input.size ?? 0;
       stream.parts = undefined;
     }
@@ -669,7 +708,7 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
     const { method, path, body, id } = stream.input;
     const grant = stream.grant;
     const operation = grant ? null : workspaceOperation(method, path);
-    if (!grant && !operation?.transfer && !operation?.textDownload) return result(403);
+    if (!grant && !operation?.transfer && !operation?.textDownload && !operation?.raw) return result(403);
     if (grant && grant.expires <= Date.now()) return result(403);
     if (operation?.transfer === "artifact") return prepareArtifact(stream);
     if (operation?.transfer === "archive") return prepareArchive(stream);
@@ -683,8 +722,10 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
     const permit = { url, method, active: stream.active };
     pending.add(permit);
     stream.release = () => pending.delete(permit);
+    const raw = operation?.raw;
     const type =
       grant?.contentType ??
+      (raw ? stream.input.contentType : undefined) ??
       (bytes ? "application/octet-stream" : body !== undefined ? "application/json" : undefined);
     const headers: Record<string, string> = object
       ? {}
@@ -692,6 +733,11 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
           "x-ocw-workspace": "installed",
           "x-ocw-client": "desktop",
           "x-ocw-viewer": owner,
+          // Validated against the operation's own header schemas when the stream opened.
+          ...(raw ? stream.input.headers : {}),
+          ...(raw && stream.input.confirmation !== undefined
+            ? { [PRIVATE_CONFIRMATION_HEADER]: stream.input.confirmation }
+            : {}),
         };
     if (type) headers["content-type"] = type;
     const payload = bytes ?? (body !== undefined ? JSON.stringify(body) : undefined);
@@ -716,6 +762,17 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
       (response.status >= 300 && response.status < 400)
     )
       return refuse(502);
+    // ADR-0116: a raw member upload answers with the API's own JSON or its standard error, then ends.
+    if (raw) {
+      const reply = !response.ok
+        ? ((await network.forwardError?.(response, stream.active)) ?? refuse(response.status))
+        : response.status === 200
+          ? result(200, await network.readJson(response, stream.active, stream.maximum))
+          : refuse(502);
+      const live = stream.active();
+      end(id);
+      return live ? reply : result(403);
+    }
     if (!response.ok) return refuse(response.status);
     if (grant?.method === "PUT") {
       end(id);
@@ -872,7 +929,22 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
       if (streams.size >= maxActive) return result(429);
       const grant = grants.get(step.path);
       const operation = grant ? null : workspaceOperation(step.method, step.path);
-      const kind = operation?.transfer ?? operation?.textDownload;
+      const raw = operation?.raw;
+      const kind = operation?.transfer ?? operation?.textDownload ?? (raw ? "raw" : undefined);
+      // Only a raw upload names its content type, proof and fixed extra headers.
+      if (
+        raw
+          ? step.method !== "POST" ||
+            step.size === undefined ||
+            step.size < 1 ||
+            step.size > raw.maxBytes ||
+            "body" in step ||
+            !raw.types.includes(step.contentType ?? "") ||
+            (step.confirmation !== undefined && !raw.confirmation) ||
+            !z.strictObject(raw.headers ?? {}).safeParse(step.headers ?? {}).success
+          : step.contentType !== undefined || step.confirmation !== undefined || step.headers !== undefined
+      )
+        return result(400);
       if (
         kind === "archive" &&
         (!primary() || step.method !== "GET" || operation?.reply !== PersonalExportStatus)
@@ -903,7 +975,7 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
         if (kind === "sandbox") {
           if (step.size === undefined || step.size > SANDBOX_LIMITS.uploadMaxBytes || "body" in step)
             return result(400);
-        } else {
+        } else if (kind !== "raw") {
           if (
             step.size !== undefined ||
             !WorkspaceRequest.safeParse({
@@ -961,9 +1033,10 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
           part.byteLength > WORKSPACE_CHUNK_BYTES ||
           stream.size + part.byteLength > stream.input.size ||
           part.toString("base64") !== step.bytes
-        )
+        ) {
+          part.fill(0);
           response = result(413);
-        else {
+        } else {
           stream.size += part.byteLength;
           stream.parts.push(part);
           response = result(200);
@@ -971,8 +1044,15 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
       } else if (stream.input.size !== stream.size) response = result(400);
       else {
         const data = Buffer.concat(stream.parts, stream.size);
+        const raw = !stream.grant && !!workspaceOperation(stream.input.method, stream.input.path)?.raw;
+        if (raw) for (const part of stream.parts) part.fill(0);
         stream.parts.length = 0;
-        response = await send(stream, data);
+        try {
+          response = await send(stream, data);
+        } finally {
+          // Audio and key exports stay in memory only, and only for this request (ADR-0052).
+          if (raw) data.fill(0);
+        }
         releaseParts(stream);
         stream.size = 0;
       }
