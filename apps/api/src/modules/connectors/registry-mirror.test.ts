@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { cut, httpsLink, isRowDataError } from "./registry-mirror";
+import {
+  cut,
+  httpsLink,
+  isRowDataError,
+  type RegistryMirrorCore,
+  syncRegistryMirror,
+} from "./registry-mirror";
 
 /**
  * 07.41-11 hardening: a registry string the database cannot hold (U+0000, a lone surrogate) must never reach
@@ -68,5 +74,44 @@ describe("isRowDataError", () => {
     expect(isRowDataError(Object.assign(new Error("x"), { code: "57P01" }))).toBe(false);
     expect(isRowDataError(new Error("connection terminated"))).toBe(false);
     expect(isRowDataError(null)).toBe(false);
+  });
+});
+
+describe("syncRegistryMirror's lock (07.41 review LO-05)", () => {
+  /** A pooled client that takes the lock, fails the run, and answers the unlock as told; records how it is released. */
+  function fakeCore(unlock: "ok" | "fails") {
+    const released: Array<boolean | Error | undefined> = [];
+    const client = {
+      query: async (sql: string) => {
+        if (sql.includes("pg_try_advisory_lock")) return { rows: [{ ok: true }] };
+        if (sql.includes("pg_advisory_unlock")) {
+          if (unlock === "fails") throw new Error("connection reset");
+          return { rows: [{ pg_advisory_unlock: true }] };
+        }
+        throw new Error("database unavailable");
+      },
+      release: (destroy?: boolean | Error) => {
+        released.push(destroy);
+      },
+    };
+    const noop = () => {};
+    const core = {
+      env: { mcpRegistryUrl: "https://registry.example.test" },
+      db: { pool: { connect: async () => client } },
+      log: { warn: noop, info: noop, error: noop, debug: noop },
+    } as unknown as RegistryMirrorCore;
+    return { core, released };
+  }
+
+  it("a connection whose unlock failed is destroyed, never returned to the pool still holding the lock", async () => {
+    const { core, released } = fakeCore("fails");
+    expect(await syncRegistryMirror(core)).toMatchObject({ state: "error", errorCode: "database_error" });
+    expect(released).toEqual([true]);
+  });
+
+  it("a connection that unlocked goes back to the pool", async () => {
+    const { core, released } = fakeCore("ok");
+    expect(await syncRegistryMirror(core)).toMatchObject({ state: "error", errorCode: "database_error" });
+    expect(released).toEqual([undefined]);
   });
 });
