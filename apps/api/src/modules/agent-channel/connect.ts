@@ -108,6 +108,7 @@ import {
   loadConnectRequest,
   optionById,
   optionsFor,
+  sortedAudience,
   sortedServerAudience,
   supersede,
   transition,
@@ -833,6 +834,15 @@ async function rebindStep(core: Core, d: ConnectDraft, spec: ChoiceSpec): Promis
   return choiceStep(core, { ...d, request: null, pick: undefined, shown: undefined }, spec);
 }
 
+/**
+ * 07.41 review LO-03: what an idempotency key binds besides the turn, so a second call in the same turn for another
+ * audience or way in posts its own card instead of answering the first one: a short digest of the sorted audience and
+ * the way in. The tap stays bound by the action hash either way.
+ */
+function cardBindingOf(audience: ConnectorAccountAudience, wayIn: ConnectWayIn | null): string {
+  return canonicalHash({ a: sortedAudience(audience), w: wayIn }).slice(0, 16);
+}
+
 /** A choice card of station 2 or 3 (several services, a template value, or "Ask an admin"). */
 function choiceStep(core: Core, d: ConnectDraft, spec: ChoiceSpec): Promise<ConnectStep> {
   const options = optionsFor(spec.options.map((o) => ({ label: o.label, detail: o.detail, value: o.value })));
@@ -856,8 +866,8 @@ function choiceStep(core: Core, d: ConnectDraft, spec: ChoiceSpec): Promise<Conn
     change: change as unknown as Record<string, unknown>,
     candidate: spec.candidate,
     ...(spec.audience !== undefined ? { audience: spec.audience } : {}),
-    // One choice card per (turn, question, options): a retry answers the card already posted.
-    idempotencyKey: `${d.turn.eventId}:choice:${key.slice(0, 32)}`,
+    // One choice card per (turn, question, options, audience, way in): a retry answers the card already posted.
+    idempotencyKey: `${d.turn.eventId}:choice:${key.slice(0, 32)}:${cardBindingOf(d.audience, d.wayIn)}`,
   });
 }
 
@@ -961,8 +971,8 @@ async function runStations(
             : null,
         }
       : {}),
-    // One card per (turn, server, label): a retry of the same call answers the card already posted.
-    idempotencyKey: `${d.turn.eventId}:${server.id}:${d.understood.labelKey ?? ""}`,
+    // One card per (turn, server, label, audience, way in): a retry of the same call answers the card already posted.
+    idempotencyKey: `${d.turn.eventId}:${server.id}:${d.understood.labelKey ?? ""}:${cardBindingOf(d.audience, wayIn)}`,
   });
 }
 
