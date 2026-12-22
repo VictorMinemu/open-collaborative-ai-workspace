@@ -1011,6 +1011,38 @@ describe("MCP registry and import size (07.26, D-25, D-50, D-51)", () => {
   };
   const MiB = 1024 * 1024;
 
+  it("OCW_COMPOSIO_BASE_URL defaults to the company service and can be disabled", () => {
+    expect(loadEnv(base).composioBaseUrl).toBe("https://backend.composio.dev");
+    for (const value of ["", "  ", " OFF ", "off"]) {
+      expect(loadEnv({ ...base, OCW_COMPOSIO_BASE_URL: value }).composioBaseUrl).toBeNull();
+    }
+    expect(loadEnv({ ...base, OCW_COMPOSIO_BASE_URL: "https://EXAMPLE.org/prefix/" }).composioBaseUrl).toBe(
+      "https://example.org/prefix",
+    );
+  });
+
+  it("OCW_COMPOSIO_BASE_URL requires clean https except on explicit test hosts", () => {
+    for (const value of [
+      "http://example.org",
+      "https://me@example.org",
+      "https://example.org/?",
+      "https://example.org/#",
+      "file:///path",
+    ]) {
+      expect(() => loadEnv({ ...base, OCW_COMPOSIO_BASE_URL: value })).toThrow(/OCW_COMPOSIO_BASE_URL/);
+    }
+    const testHost = {
+      ...base,
+      OCW_COMPOSIO_BASE_URL: "http://fake-mcp:4291/composio",
+      OCW_EGRESS_TEST_HOSTS: "fake-mcp=127.0.0.1",
+    };
+    expect(loadEnv(testHost).composioBaseUrl).toBe(testHost.OCW_COMPOSIO_BASE_URL);
+    expect(() => loadEnv({ ...testHost, NODE_ENV: "production" })).toThrow(/OCW_COMPOSIO_BASE_URL/);
+    expect(() => loadEnv({ ...testHost, OCW_EGRESS_TEST_HOSTS: "other=127.0.0.1" })).toThrow(
+      /OCW_COMPOSIO_BASE_URL/,
+    );
+  });
+
   it("OCW_MCP_REGISTRY_URL defaults to https://registry.modelcontextprotocol.io", () => {
     expect(loadEnv(base).mcpRegistryUrl).toBe("https://registry.modelcontextprotocol.io");
     expect(loadEnv({ ...base, OCW_MCP_REGISTRY_URL: undefined }).mcpRegistryUrl).toBe(

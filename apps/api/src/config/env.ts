@@ -59,36 +59,40 @@ export const MCP_REGISTRY_DEFAULT_URL = "https://registry.modelcontextprotocol.i
  * http(s) URL with no credentials, query or fragment, normalised to origin plus path without a trailing slash.
  * EnvSchema's superRefine accepts `http:` only for an `OCW_EGRESS_TEST_HOSTS` host outside production.
  */
-export const McpRegistryUrl = z
-  .string()
-  .optional()
-  .transform((raw, ctx): string | null => {
-    if (raw === undefined) return MCP_REGISTRY_DEFAULT_URL;
-    const v = raw.trim();
-    if (v === "" || v.toLowerCase() === "off") return null;
-    let url: URL | null = null;
-    try {
-      url = new URL(v);
-    } catch {
-      url = null;
-    }
-    if (
-      !url ||
-      (url.protocol !== "https:" && url.protocol !== "http:") ||
-      url.username !== "" ||
-      url.password !== "" ||
-      // `?` and `#` with nothing after them parse as empty search/hash; the raw text decides.
-      /[?#@]/.test(v)
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        message:
-          "must be an https URL with no credentials, query or fragment (e.g. https://registry.modelcontextprotocol.io), or off",
-      });
-      return z.NEVER;
-    }
-    return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
-  });
+const optionalServiceUrl = (defaultUrl: string) =>
+  z
+    .string()
+    .optional()
+    .transform((raw, ctx): string | null => {
+      if (raw === undefined) return defaultUrl;
+      const v = raw.trim();
+      if (v === "" || v.toLowerCase() === "off") return null;
+      let url: URL | null = null;
+      try {
+        url = new URL(v);
+      } catch {
+        url = null;
+      }
+      if (
+        !url ||
+        (url.protocol !== "https:" && url.protocol !== "http:") ||
+        url.username !== "" ||
+        url.password !== "" ||
+        // `?` and `#` with nothing after them parse as empty search/hash; the raw text decides.
+        /[?#@]/.test(v)
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          message: `must be an https URL with no credentials, query or fragment (e.g. ${defaultUrl}), or off`,
+        });
+        return z.NEVER;
+      }
+      return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+    });
+
+export const McpRegistryUrl = optionalServiceUrl(MCP_REGISTRY_DEFAULT_URL);
+export const COMPOSIO_DEFAULT_URL = "https://backend.composio.dev";
+export const ComposioBaseUrl = optionalServiceUrl(COMPOSIO_DEFAULT_URL);
 /** Phase 07.26-08 (D-15, D-50): the assistant import's upload limit when none is configured (64 MiB). */
 export const IMPORT_DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
 /** Phase 07.26-08 (D-15, D-50): no import may ever be larger than this (256 MiB), whatever is configured. */
@@ -605,6 +609,7 @@ export const EnvSchema = z
      * registry step off. Read as `mcpRegistryUrl` (see McpRegistryUrl).
      */
     OCW_MCP_REGISTRY_URL: McpRegistryUrl,
+    OCW_COMPOSIO_BASE_URL: ComposioBaseUrl,
     /** Operator-vetted v1 availability adapters. Empty by default. Only full canonical endpoint URLs. */
     OCW_INVENTORY_ENDPOINTS: z
       .string()
@@ -934,13 +939,15 @@ export const EnvSchema = z
         });
       }
     }
-    // The registry is a public https host; http only for a declared egress test host outside production (07.26, D-51).
-    if (v.OCW_MCP_REGISTRY_URL?.startsWith("http:")) {
-      const host = new URL(v.OCW_MCP_REGISTRY_URL).hostname.toLowerCase();
+    // Plain HTTP only for a declared egress test host outside production.
+    for (const field of ["OCW_MCP_REGISTRY_URL", "OCW_COMPOSIO_BASE_URL"] as const) {
+      const url = v[field];
+      if (!url?.startsWith("http:")) continue;
+      const host = new URL(url).hostname.toLowerCase();
       if (v.NODE_ENV === "production" || !v.OCW_EGRESS_TEST_HOSTS.has(host)) {
         ctx.addIssue({
           code: "custom",
-          path: ["OCW_MCP_REGISTRY_URL"],
+          path: [field],
           message: "must be https (http only for a test host outside production)",
         });
       }
@@ -1056,6 +1063,7 @@ export const EnvSchema = z
     OCW_AI_SEARXNG_URL: v.OCW_AI_SEARXNG_URL ?? v.OCW_SEARXNG_URL,
     /** The MCP registry base URL, or null when the registry step is off (07.26, D-25). */
     mcpRegistryUrl: v.OCW_MCP_REGISTRY_URL,
+    composioBaseUrl: v.OCW_COMPOSIO_BASE_URL,
     mcpOAuth: readMcpOAuthPolicy(v),
     /** The effective import upload limit in bytes (07.26, D-15, D-50). */
     importMaxBytes:

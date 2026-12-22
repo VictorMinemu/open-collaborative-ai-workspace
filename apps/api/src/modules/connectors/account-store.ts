@@ -38,12 +38,17 @@ import { botAccountRights } from "./bot-accounts";
 import {
   accountAad,
   accountVersionOf,
+  checkAccountLabel,
   clientSecretFor,
+  freeLabel,
+  memberAccounts,
   orgAccountServer,
   perMemberServer,
+  revokeProviderAccount,
   StoredBundle,
 } from "./credentials";
 import { revokeToken, type TokenBundle } from "./oauth";
+import type { ProviderAccountRef, ProviderContext } from "./providers/types";
 
 /**
  * The account store of 07.40 (D-01, D-03, D-05; CC-01, CC-03): the caller's candidates for one call, read only through
@@ -438,8 +443,8 @@ async function audienceTargets(
 // ------------------------------------------------- 07.40-16: change, revoke, disconnect and "who can use X" (D-06)
 
 /** A row whose audience the manage routes may change: a shared organization-custody account sealed since 07.40. */
-export const isSharedAccount = (row: Pick<AccountRow, "custody" | "aadForm">): boolean =>
-  row.custody === "org" && row.aadForm === CONNECTOR_ACCOUNT_AAD_FORMS.org;
+export const isSharedAccount = (row: Pick<AccountRow, "custody" | "aadForm" | "method">): boolean =>
+  row.custody === "org" && (row.aadForm === CONNECTOR_ACCOUNT_AAD_FORMS.org || row.method === "provider");
 
 /** The audience stored for an account, by stable ids (targets in id order; a gone target is still listed). */
 export async function accountAudienceOf(
@@ -583,10 +588,12 @@ export async function revokeAccountTarget(
 }
 
 /** What a disconnected shared account's grant needs to be revoked at its issuer, after the delete has committed. */
-export interface SharedGrant {
-  bundle: TokenBundle;
-  clientSecret: string | undefined;
-}
+export type SharedGrant =
+  | { providerRef: ProviderAccountRef; actor: ProviderContext }
+  | {
+      bundle: TokenBundle;
+      clientSecret: string | undefined;
+    };
 
 /**
  * The grant to revoke for a shared account's sealed bundle (RFC 7009): an OAuth grant's refresh token (else its access
@@ -595,6 +602,19 @@ export interface SharedGrant {
  * another method has nothing to revoke.
  */
 async function sharedGrantOf(tx: Tx, core: Core, row: AccountRow): Promise<SharedGrant | null> {
+  if (row.method === "provider" && row.providerExternalId) {
+    const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, row.serverId));
+    if (server?.connectionProvider && server.providerToolkit)
+      return {
+        actor: tenantOf(tx),
+        providerRef: {
+          accountId: row.id,
+          toolkit: server.providerToolkit,
+          externalAccountId: row.providerExternalId,
+          provider: server.connectionProvider,
+        },
+      };
+  }
   if (!row.secretId) return null;
   let bundle: StoredBundle;
   try {
@@ -691,6 +711,7 @@ export async function revokeSharedGrant(
   grant: SharedGrant | null,
 ): Promise<boolean> {
   if (!grant) return false;
+  if ("providerRef" in grant) return revokeProviderAccount(core, grant.actor, serverId, grant.providerRef);
   const revoked = await revokeToken(egressFor(core.env), grant.bundle, grant.clientSecret).catch(() => false);
   core.log.info({ serverId, revoked }, "shared connector account revoked at its issuer after a disconnect");
   return revoked;
@@ -868,4 +889,85 @@ export async function accountEntryFor(
   if (!row) return null;
   const candidates = await accountCandidates(tx, { serverId: row.serverId, userId, agentId: null });
   return entryFor(tx, perms, { userId, usable: new Set(candidates.map((c) => c.accountId)) }, row);
+}
+
+/** Save only the opaque provider identity. All principal and audience checks run again in the callback transaction. */
+export async function storeProviderAccount(
+  tx: Tx,
+  core: Core,
+  p: {
+    userId: string;
+    serverId: string;
+    accountId: string;
+    externalAccountId: string;
+    label: string | null;
+    audience: ConnectorAccountAudience;
+  },
+) {
+  const { organizationId } = tenantOf(tx);
+  const { audience } = p;
+  const personal = audience.kind === "owner";
+  const rows = personal
+    ? await memberAccounts(tx, p.userId, p.serverId, true)
+    : await tx
+        .select({
+          id: connectorAccounts.id,
+          label: connectorAccounts.label,
+          labelKey: connectorAccounts.labelKey,
+        })
+        .from(connectorAccounts)
+        .where(and(eq(connectorAccounts.serverId, p.serverId), eq(connectorAccounts.custody, "org")));
+  const { label, labelKey } = freeLabel(
+    p.label,
+    personal ? "Account 1" : "Company",
+    new Set(rows.map((r) => r.labelKey)),
+  );
+  if (personal) checkAccountLabel(rows, p.label ?? label);
+  else if (audience.kind !== "bot") await assertSharedLabelFree(tx, p.serverId, p.label ?? label);
+  const targets =
+    audience.kind === "owner" || audience.kind === "bot" ? [] : await audienceTargets(tx, audience);
+  const [row] = await tx
+    .insert(connectorAccounts)
+    .values({
+      id: p.accountId,
+      organizationId,
+      serverId: p.serverId,
+      method: "provider",
+      providerExternalId: p.externalAccountId,
+      custody: personal ? "member" : audience.kind === "bot" ? "bot" : "org",
+      ownerUserId: personal ? p.userId : null,
+      agentId: audience.kind === "bot" ? audience.agentId : null,
+      audienceKind: audience.kind,
+      createdBy: p.userId,
+      status: "connected",
+      isDefault: personal && rows.length === 0,
+      label,
+      labelKey,
+      connectedAt: new Date().toISOString(),
+    })
+    .returning();
+  if (!row) throw new Error("provider account not saved");
+  if (targets.length)
+    await tx.insert(connectorAccountAudiences).values(
+      targets.map((t) => ({
+        organizationId,
+        accountId: row.id,
+        kind: t.kind,
+        targetId: t.id,
+        createdBy: p.userId,
+      })),
+    );
+  await core.audit.record(tx, {
+    action: "connector.account_created",
+    resourceType: "connector_account",
+    resourceId: row.id,
+    metadata: {
+      accountId: row.id,
+      serverId: p.serverId,
+      method: row.method,
+      audience: row.audienceKind,
+      targetCount: targets.length,
+    },
+  });
+  return row;
 }

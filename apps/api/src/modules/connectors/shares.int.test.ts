@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
+  completeHostedSignIn,
+  ensureAdvancedRequest,
+  FAKE_COMPOSIO_KEY,
+  saveComposioKey,
+  startAdvancedStack,
+} from "../../testing-advanced";
+import {
   assertNoGlobalFetch,
   auditRows,
   type ConnectorsStack,
@@ -13,9 +20,9 @@ import {
   PRE_REGISTERED_CC,
   registerConnector,
   registerOrgConnector,
-  startConnectorsStack,
 } from "../../testing-connectors";
 import { confirmedVault } from "../../testing-vault";
+import { ensureProviderServer } from "./advanced/servers";
 import { accountCandidates, activeShare, type SharedAccountAudience, storeSharedAccount } from "./index";
 
 /**
@@ -53,7 +60,7 @@ const ownAccountRows = (serverId: string, userId: string) =>
   );
 
 beforeAll(async () => {
-  s = await startConnectorsStack();
+  s = await startAdvancedStack();
   const [, joId] = await join(s, "jo@example.test", "Jo Diaz");
   const [, kaiId] = await join(s, "kai@example.test", "Kai Moe");
   crm = await registerConnector(s);
@@ -299,8 +306,23 @@ describe("organization B (WINDOWS #169)", () => {
       }),
       201,
     );
+    const core = s.stack.built.core;
+    const actor = { organizationId: s.orgA, userId: s.victorId };
+    const { waiterId } = await core.db.withTenant(actor, (tx) =>
+      ensureAdvancedRequest(core, tx, { ...actor, toolkit: "gmail", connectRequestId: null }),
+    );
+    await ok(saveComposioKey(s, FAKE_COMPOSIO_KEY));
+    const hosted = await core.db.withTenant(actor, (tx) =>
+      ensureProviderServer(tx, core, { name: "Gmail", toolkit: "gmail", actorUserId: s.victorId }),
+    );
     const snapshot = async () =>
       JSON.stringify([
+        (
+          await s.su.query(
+            "select provider, secret_id, status from app.connection_providers where organization_id=$1",
+            [s.orgA],
+          )
+        ).rows,
         (
           await s.su.query("select * from app.connector_accounts where organization_id = $1 order by id", [
             s.orgA,
@@ -324,6 +346,45 @@ describe("organization B (WINDOWS #169)", () => {
     const cases: Record<string, () => Promise<void>> = {
       "GET /api/v1/connectors": async () => {
         expect((await ok(s.eve.request("GET", "/api/v1/connectors"))).connectors).toEqual([]);
+      },
+      "GET /api/v1/connectors/advanced": async () => {
+        expect(await ok(s.eve.request("GET", "/api/v1/connectors/advanced"))).toEqual({
+          state: "off",
+          waitingCount: 0,
+          services: [],
+        });
+      },
+      "PUT /api/v1/connectors/advanced/key": async () => {
+        await fails(saveComposioKey(s, "rejected-for-organization-b", s.eve), 422, "key_rejected");
+      },
+      "DELETE /api/v1/connectors/advanced": async () => {
+        await ok(s.eve.request("DELETE", "/api/v1/connectors/advanced"), 204);
+      },
+      "POST /api/v1/connectors/advanced/waiters/:p/cancel": async () => {
+        await fails(
+          s.eve.request("POST", `/api/v1/connectors/advanced/waiters/${waiterId}/cancel`, {
+            requestId: waiterId,
+          }),
+          404,
+        );
+      },
+      "POST /api/v1/connectors/:p/accounts/:p/probe": async () => {
+        await fails(
+          s.eve.request("POST", `/api/v1/connectors/${hosted}/accounts/${aShare.resourceId}/probe`),
+          404,
+        );
+      },
+      "POST /api/v1/connectors/:p/advanced/sign-in": async () => {
+        await fails(
+          s.eve.request("POST", `/api/v1/connectors/${hosted}/advanced/sign-in`, {}),
+          409,
+          "not_allowed",
+        );
+      },
+      "GET /api/v1/connectors/advanced/callback": async () => {
+        const flow = await ok(s.victor.request("POST", `/api/v1/connectors/${hosted}/advanced/sign-in`, {}));
+        const res = await completeHostedSignIn(s, flow.authorizeUrl, s.eve);
+        expect(res.location).toContain("error=session_mismatch");
       },
       "POST /api/v1/connectors/:p/connect": async () => {
         await fails(s.eve.request("POST", `/api/v1/connectors/${crm.id}/connect`), 404);
@@ -462,7 +523,9 @@ describe("organization B (WINDOWS #169)", () => {
     expect(registered).toEqual(Object.keys(cases).sort());
     for (const [k, mode] of s.stack.built.authz.routes) {
       if (!owned(k)) continue;
-      expect(mode, k).toBe(k.includes("/oauth/") ? "public" : "user");
+      expect(mode, k).toBe(
+        k.includes("/oauth/") || k === "GET /api/v1/connectors/advanced/callback" ? "public" : "user",
+      );
     }
     for (const run of Object.values(cases)) await run();
     expect(await snapshot()).toBe(before);

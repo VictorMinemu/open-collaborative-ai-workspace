@@ -1,6 +1,14 @@
 "use client";
 
-import type { ApprovalSummary, InboxItem, InboxWhere } from "@ocw/contracts";
+import {
+  type ApprovalSummary,
+  advancedInboxMeta,
+  connectLanguage,
+  connectText,
+  type InboxItem,
+  type InboxWhere,
+} from "@ocw/contracts";
+
 import {
   ArrowUpRight,
   FolderPlus,
@@ -13,6 +21,7 @@ import {
   NotebookPen,
   Package,
   Plug,
+  PlugZap,
   Puzzle,
   SquareTerminal,
   TriangleAlert,
@@ -45,8 +54,12 @@ import {
   OUTCOME_WORDS,
 } from "./approval-item-decision";
 
+const language = () => connectLanguage(typeof navigator === "undefined" ? null : navigator.language);
+
 /** What a kind is called on an item, with its glyph (UI-SPEC § 3.2 "Kind"). Unknown kinds read "Request". */
 export function kindMeta(kind: string): { label: string; icon: LucideIcon } {
+  if (kind === "connection_request")
+    return { label: connectText(language(), "advanced_title"), icon: PlugZap };
   if (kind === "tool.call") return { label: "Action", icon: Hand };
   if (kind === "memory.write") return { label: "Memory", icon: NotebookPen };
   if (kind === "automation.create") return { label: "Automation", icon: Workflow };
@@ -105,6 +118,20 @@ const QUESTION_LIFETIME_MS = 7 * DAY;
 
 /** The facts every item shows, from either kind of entry. */
 function itemFacts(item: InboxItem) {
+  if (item.type === "connection_request") {
+    const request = item.request;
+    return {
+      id: request.id,
+      kind: item.type,
+      title: connectText(language(), "summary_turn_on"),
+      context: advancedInboxMeta(language(), request),
+      person: null,
+      agent: null,
+      createdAt: request.openedAt,
+      expiresAt: request.expiresAt,
+      chips: [],
+    };
+  }
   if (item.type === "question") {
     const q = item.question;
     return {
@@ -259,7 +286,10 @@ export function ApprovalItem({
   // other item, field or cached conversation) ever names or links one. A profile's Open is that message already (U-4),
   // and so is a skill to save (07.27, § 6.4).
   const goToMessage =
-    pointer && facts.kind !== "memory.profile" && facts.kind !== "skill.save" ? (
+    pointer &&
+    item.type !== "connection_request" &&
+    facts.kind !== "memory.profile" &&
+    facts.kind !== "skill.save" ? (
       <Link
         href={pointer.route}
         data-testid="approval-item-go"
@@ -294,6 +324,16 @@ export function ApprovalItem({
   const answerable = item.type === "question" && pointer !== null;
 
   let decisions: ReactNode = null;
+  if (item.type === "connection_request") {
+    decisions = (
+      <Link
+        href={pointer?.route ?? "/settings/connections#advanced"}
+        className={cn(buttonVariants({ variant: "outline", size: "sm" }), "max-lg:h-11 max-md:w-full")}
+      >
+        {connectText(language(), pointer ? "advanced_open" : "advanced_open_settings")}
+      </Link>
+    );
+  }
   if (item.type === "approval") {
     decisions =
       outcome === "changed" ? (
@@ -341,7 +381,7 @@ export function ApprovalItem({
             <KindIcon aria-hidden className="size-3" />
             {meta.label}
           </span>
-          {pointer ? (
+          {pointer && item.type !== "connection_request" ? (
             <span
               data-testid="approval-item-where"
               className="min-w-0 truncate max-md:basis-full max-md:order-last"

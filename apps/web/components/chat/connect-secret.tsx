@@ -1,8 +1,8 @@
 "use client";
 
-import { type ConnectAskerView, type ConnectState, connectText } from "@ocw/contracts";
+import { type ConnectAskerView, type ConnectLanguage, type ConnectState, connectText } from "@ocw/contracts";
 import { Eye, EyeOff } from "lucide-react";
-import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -44,24 +44,80 @@ export function ConnectSecret({
   shown: ConnectState;
 }) {
   const language = view.language;
-  const id = useId();
-  const fieldId = `${id}-field`;
-  const storeId = `${id}-store`;
-  const errorId = `${id}-error`;
-  const opensId = `${id}-opens`;
-  const audienceId = `${id}-audience`;
-  const opens = view.opensServer === "company";
-  const field = useRef<HTMLInputElement>(null);
-  // Booleans only: whether the field holds anything, and whether the key is shown on this screen.
-  const [filled, setFilled] = useState(false);
-  const [revealed, setRevealed] = useState(false);
   const secret = useConnectSecretSubmit(host);
   const busy = shown === "pending" || secret.isPending || secret.isSuccess;
   const serverError = shown === "failed" && !busy ? (view.error ?? null) : null;
   const local = busy ? null : localErrorOf(secret.error);
   const code = local ?? serverError?.code ?? null;
   const canRetry = serverError === null || serverError.retryable || local !== null;
-  const invalid = code !== null;
+  const opens = view.opensServer === "company";
+  return (
+    <SealedKeyField
+      language={language}
+      opens={opens}
+      busy={busy}
+      canRetry={canRetry}
+      label={connectText(language, "secret_field", { service: view.service })}
+      cta={connectText(language, "secret_cta")}
+      error={code !== null ? copyNodes(language, errorKey(code), { service: view.service }) : null}
+      onSubmit={(value) => secret.submit(value, { requestId: view.requestId, actionHash: view.actionHash })}
+      lead={(audienceId, opensId) => (
+        <>
+          <p tabIndex={-1} className={cn(BODY, "outline-none")}>
+            {view.hint
+              ? copyNodes(language, "secret_lead_hint", { service: view.service, hint: view.hint })
+              : copyNodes(language, "secret_lead", { service: view.service })}
+          </p>
+          {view.unreviewed ? <UnreviewedLine language={language} unreviewed={view.unreviewed} /> : null}
+          <p id={audienceId} data-testid="connect-audience" className={HINT}>
+            {audienceLine(language, view.audience)}
+          </p>
+          {opens ? (
+            <p id={opensId} data-testid="connect-opens-server" className={HINT}>
+              {copyNodes(language, "opens_to_company", { service: view.service })}
+            </p>
+          ) : null}
+        </>
+      )}
+    />
+  );
+}
+
+export function SealedKeyField({
+  language,
+  busy,
+  canRetry = true,
+  advanced = false,
+  opens = false,
+  label,
+  cta,
+  lead,
+  error,
+  onSubmit,
+}: {
+  language: ConnectLanguage;
+  busy: boolean;
+  canRetry?: boolean;
+  advanced?: boolean;
+  opens?: boolean;
+  label: string;
+  cta: string;
+  lead: (audienceId: string, opensId: string) => ReactNode;
+  error: ReactNode;
+  onSubmit: (value: string) => void;
+}) {
+  const id = useId();
+  const fieldId = `${id}-field`;
+  const storeId = `${id}-store`;
+  const errorId = `${id}-error`;
+  const opensId = `${id}-opens`;
+  const audienceId = `${id}-audience`;
+
+  const field = useRef<HTMLInputElement>(null);
+  // Booleans only: whether the field holds anything, and whether the key is shown on this screen.
+  const [filled, setFilled] = useState(false);
+  const [revealed, setRevealed] = useState(false);
+  const invalid = Boolean(error);
 
   // A rejected key: the empty field takes focus so the person can paste again.
   useEffect(() => {
@@ -75,7 +131,7 @@ export function ConnectSecret({
     input.value = "";
     setFilled(false);
     setRevealed(false);
-    if (value) secret.submit(value, { requestId: view.requestId, actionHash: view.actionHash });
+    if (value) onSubmit(value);
   };
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
@@ -89,39 +145,29 @@ export function ConnectSecret({
   return (
     <div className="min-w-0" aria-busy={busy || undefined}>
       <div className="grid min-w-0 gap-2 px-3.5 pb-3.5">
-        <p tabIndex={-1} className={cn(BODY, "outline-none")}>
-          {view.hint
-            ? copyNodes(language, "secret_lead_hint", { service: view.service, hint: view.hint })
-            : copyNodes(language, "secret_lead", { service: view.service })}
-        </p>
-        {view.unreviewed ? <UnreviewedLine language={language} unreviewed={view.unreviewed} /> : null}
-        <p id={audienceId} data-testid="connect-audience" className={HINT}>
-          {audienceLine(language, view.audience)}
-        </p>
-        {opens ? (
-          <p id={opensId} data-testid="connect-opens-server" className={HINT}>
-            {copyNodes(language, "opens_to_company", { service: view.service })}
-          </p>
-        ) : null}
+        {lead(audienceId, opensId)}
         {canRetry ? (
           <div className="grid min-w-0 gap-1.5">
-            <Label htmlFor={fieldId}>
-              {connectText(language, "secret_field", { service: view.service })}
-            </Label>
+            <Label htmlFor={fieldId}>{label}</Label>
             <div className="flex min-w-0 items-center gap-2">
               <Input
                 ref={field}
                 id={fieldId}
                 data-testid="connect-secret-field"
                 type={revealed ? "text" : "password"}
-                autoComplete="new-password"
+                autoComplete={advanced ? "off" : "new-password"}
                 spellCheck={false}
                 autoCapitalize="off"
                 autoCorrect="off"
                 inputMode="text"
                 readOnly={busy}
                 aria-invalid={invalid || undefined}
-                aria-describedby={[storeId, audienceId, opens ? opensId : null, invalid ? errorId : null]
+                aria-describedby={[
+                  storeId,
+                  advanced ? null : audienceId,
+                  opens ? opensId : null,
+                  invalid ? errorId : null,
+                ]
                   .filter(Boolean)
                   .join(" ")}
                 onInput={(e) => setFilled(e.currentTarget.value.trim() !== "")}
@@ -150,9 +196,9 @@ export function ConnectSecret({
             </p>
           </div>
         ) : null}
-        {code !== null ? (
+        {error ? (
           <p id={errorId} data-testid="connect-error" className={BODY}>
-            {copyNodes(language, errorKey(code), { service: view.service })}
+            {error}
           </p>
         ) : null}
         <p className="sr-only" aria-live="polite">
@@ -166,13 +212,15 @@ export function ConnectSecret({
               type="button"
               variant="default"
               data-testid="connect-secret-submit"
-              aria-describedby={[audienceId, opens ? opensId : null].filter(Boolean).join(" ")}
+              aria-describedby={
+                advanced ? storeId : [audienceId, opens ? opensId : null].filter(Boolean).join(" ")
+              }
               disabled={busy || !filled}
               onClick={submit}
               className={ACTION}
             >
               {busy ? <Spinner className="motion-reduce:animate-none" /> : null}
-              {busy ? checking : connectText(language, "secret_cta")}
+              {busy ? checking : cta}
             </Button>
           </div>
         </div>

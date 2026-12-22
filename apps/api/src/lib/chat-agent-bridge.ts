@@ -291,6 +291,11 @@ export interface SignInCards {
  * No registration = the callback lands in Settings as before.
  */
 export interface ConnectCards {
+  /** A private advanced-connection wait. Only a current, idle card can become a sign-in. */
+  wakeAdvanced(
+    tx: Tx,
+    input: { requestId: string; action: "release" | "cancel" | "expire" },
+  ): Promise<boolean>;
   /** The account was saved (and its tools probed): the request is done, the card a receipt, the bot continues. */
   complete(
     tx: Tx,

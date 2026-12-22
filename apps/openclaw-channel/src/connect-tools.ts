@@ -85,6 +85,8 @@ export const CONNECT_TOOL_SENTENCES = {
       sign_in: "They sign in from the card.",
       secret: "They paste their key into the card, never into the chat.",
       confirm: "They confirm the change on the card; nothing changes until they do.",
+      waiting_admin: "The card shows the request sent to your admins.",
+      turn_on: "You can turn on advanced connections from the card.",
       receipt: "The card shows what changed.",
     },
     es: {
@@ -92,6 +94,8 @@ export const CONNECT_TOOL_SENTENCES = {
       sign_in: "Inicia sesión desde la tarjeta.",
       secret: "Pega su clave en la tarjeta, nunca en el chat.",
       confirm: "Confirma el cambio en la tarjeta; no cambia nada hasta entonces.",
+      waiting_admin: "La tarjeta muestra la solicitud enviada a tus administradores.",
+      turn_on: "Puedes activar las conexiones avanzadas desde la tarjeta.",
       receipt: "La tarjeta muestra lo que cambió.",
     },
   } satisfies Record<ConnectLanguage, Record<ConnectWidget, string>>,

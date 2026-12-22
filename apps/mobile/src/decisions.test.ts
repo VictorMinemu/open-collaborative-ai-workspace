@@ -4,6 +4,8 @@ import { InboxItem } from "../../../packages/contracts/src/approvals-inbox";
 import { decisionMessage, handoffReview, reviewDecision, submitDecision } from "./decisions";
 import { type Access, MobileError, type Request } from "./identity";
 
+import { approvalLine } from "./presentation";
+
 const owner = { sessionId: randomUUID(), organizationId: randomUUID(), userId: randomUUID() };
 const agent = randomUUID(),
   id = randomUUID(),
@@ -104,6 +106,23 @@ const detail = { ...approval, view };
 const linkPath = "/cards/" + cardId;
 const approvalPath = "/approvals/" + id;
 
+it("offers no phone operation on advanced requests and rechecks the live card route", async () => {
+  for (const target of [pointer, null]) {
+    const row = InboxItem.parse({
+      type: "connection_request",
+      request: { id, waitingCount: 2, openedAt: now, expiresAt: later },
+      pointer: target,
+    });
+    const f = fixture(row);
+    expect(approvalLine(row).title).toBe("Turn on advanced connections");
+    const shown = await f.open();
+    expect(shown).toMatchObject({ type: "connection_request", path: target?.route ?? null });
+    await expect(submitDecision(f.access, shown, approve)).rejects.toThrow();
+    expect(f.posts()).toEqual([]);
+    if (target) expect(await handoffReview(f.access, await f.open())).toBe(target.route);
+    else await expect(handoffReview(f.access, await f.open())).rejects.toThrow();
+  }
+});
 function fixture(item: unknown = row) {
   const state: { item: unknown; detail: unknown; card: unknown; reply: unknown | (() => never) } = {
     item,

@@ -2,6 +2,8 @@ import "./browser-csp";
 
 export * from "./account-pool";
 export * from "./adaptive-review";
+export * from "./advanced-connections";
+export * from "./advanced-toolkits";
 export * from "./agent";
 export * from "./agent-cards";
 export * from "./agent-chains";

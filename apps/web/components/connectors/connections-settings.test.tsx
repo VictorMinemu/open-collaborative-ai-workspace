@@ -5,8 +5,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as ButtonModule from "@/components/ui/button";
 import type * as ApiModule from "@/lib/api";
-import { connectorKeys, selectedShareAccount } from "@/lib/connector-queries";
+import { api } from "@/lib/api";
+import { connectorKeys, selectedShareAccount, useDisconnect } from "@/lib/connector-queries";
 import { queryKeys } from "@/lib/queries";
+import { ConnectionsPage } from "./connections-page";
 import { ConnectionsSettings, connectionsArrivalTargets } from "./connections-settings";
 
 /**
@@ -66,6 +68,10 @@ vi.mock("@/lib/api", async (importOriginal) => {
   return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
 });
 vi.mock("@/lib/permissions", () => ({ useCan: () => false }));
+vi.mock("@/components/shell/module-gate", async (original) => ({
+  ...(await original<typeof import("@/components/shell/module-gate")>()),
+  useModule: () => "off",
+}));
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
 vi.mock("@/components/ui/button", async (importOriginal) => {
   const actual = await importOriginal<typeof ButtonModule>();
@@ -144,6 +150,109 @@ beforeEach(() => {
   h.seeds.clear();
   h.dialog = null;
   h.mine = null;
+});
+
+it("keeps the full Connections page open with Bots off until the last hosted account is removed", async () => {
+  const qc = client(false);
+  const id = "7a1e2b3c-4d5e-4f60-8a71-0000000000e2";
+  qc.setQueryData(connectorKeys.shares, { shares: [] });
+  qc.setQueryData(connectorKeys.list, {
+    ...qc.getQueryData<MemberConnectorList>(connectorKeys.list),
+    hostedAccounts: [{ id, serverId: SERVER, name: "Gmail", status: "connected", label: "Home" }],
+  });
+  let confirm!: ReturnType<typeof useDisconnect>["mutateAsync"];
+  function Page() {
+    confirm = useDisconnect().mutateAsync;
+    return <ConnectionsPage />;
+  }
+  const renderPage = () =>
+    renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <Page />
+      </QueryClientProvider>,
+    );
+  const html = renderPage();
+  expect(html).toContain('data-testid="connections-withdraw-only"');
+  expect(html).not.toContain('id="advanced"');
+  prop<() => void>(control(`connector-disconnect-${id}`), "onClick")();
+  const target = h.sets.at(-1);
+  expect(target).toMatchObject({ serverId: SERVER, accountIds: [id] });
+  vi.mocked(api.del).mockResolvedValue({});
+  await confirm(target as Parameters<typeof confirm>[0]);
+  expect(api.del).toHaveBeenCalledExactlyOnceWith(
+    `/api/v1/connectors/${SERVER}/accounts/${id}`,
+    expect.anything(),
+  );
+  expect(renderPage()).toContain('data-testid="module-off"');
+  qc.clear();
+});
+
+it("retries loading tools only for the eligible hosted account and refreshes its status", async () => {
+  const qc = client(true);
+  const account = {
+    id: "7a1e2b3c-4d5e-4f60-8a71-0000000000e3",
+    serverId: SERVER,
+    name: "Gmail",
+    status: "connected",
+    label: "Work",
+  };
+  const list = qc.getQueryData<MemberConnectorList>(connectorKeys.list);
+  const screen = (canConnect: boolean, retryProbe: boolean) => {
+    qc.setQueryData(connectorKeys.list, {
+      ...list,
+      canConnect,
+      hostedAccounts: [retryProbe ? { ...account, retryProbe: true } : account],
+    });
+    return renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <ConnectionsSettings />
+      </QueryClientProvider>,
+    );
+  };
+  expect(screen(false, true)).not.toContain("Retry loading tools");
+  expect(screen(true, false)).not.toContain("Retry loading tools");
+  expect(screen(true, true)).toContain("Retry loading tools");
+  vi.mocked(api.post).mockResolvedValue(undefined);
+  prop<() => void>(control(`connector-retry-tools-${account.id}`), "onClick")();
+  await vi.waitFor(() => expect(qc.getQueryState(connectorKeys.list)?.isInvalidated).toBe(true));
+  expect(api.post).toHaveBeenCalledExactlyOnceWith(
+    `/api/v1/connectors/${SERVER}/accounts/${account.id}/probe`,
+  );
+  expect(h.controls.has(`connector-disconnect-${account.id}`)).toBe(true);
+  qc.clear();
+});
+
+it("offers only withdrawal for each labeled personal hosted account after access is removed", () => {
+  const qc = client(false);
+  const hostedAccounts = ["Personal", "Studio"].map((label, i) => ({
+    id: `7a1e2b3c-4d5e-4f60-8a71-0000000000e${i + 2}`,
+    serverId: SERVER,
+    name: "Gmail",
+    status: "connected",
+    label,
+  }));
+  qc.setQueryData(connectorKeys.list, {
+    ...qc.getQueryData<MemberConnectorList>(connectorKeys.list),
+    hostedAccounts,
+  });
+  const html = renderToStaticMarkup(
+    <QueryClientProvider client={qc}>
+      <ConnectionsSettings />
+    </QueryClientProvider>,
+  );
+  expect(html).not.toContain("connections-empty");
+  expect(html).not.toContain("connector-connect-");
+  expect(html).not.toContain("connector-replace-");
+  for (const account of hostedAccounts) {
+    expect(text(html)).toContain(account.label);
+    prop<() => void>(control(`connector-disconnect-${account.id}`), "onClick")();
+    expect(h.sets.at(-1)).toMatchObject({
+      name: "Gmail",
+      label: account.label,
+      serverId: SERVER,
+      accountIds: [account.id],
+    });
+  }
 });
 
 it("keeps inaccessible accounts visible for removal without offering a connection", () => {

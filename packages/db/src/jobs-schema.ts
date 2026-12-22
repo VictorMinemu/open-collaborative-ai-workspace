@@ -134,6 +134,9 @@ export const JOB_QUEUE_NAMES = [
   // 07.41 (D-04, ADR-0115): the hourly public registry mirror sync, a global tick with an empty payload (the worker and
   // its schedule are registered by 07.41-11; off when OCW_MCP_REGISTRY_URL is off).
   "connector_registry.sync",
+  "advanced_connection.notify_admins",
+  "advanced_connection.wake",
+  "advanced_connection.expire",
 ] as const;
 export type JobQueueName = (typeof JOB_QUEUE_NAMES)[number];
 

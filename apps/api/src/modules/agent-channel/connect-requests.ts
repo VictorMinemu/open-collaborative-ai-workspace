@@ -289,7 +289,7 @@ export interface ConnectPosition {
 const pos = (widget: ConnectWidget, state: ConnectState): ConnectPosition => ({ widget, state });
 
 /** The widgets a card asks with (a receipt answers; it never expires nor is replaced). */
-const ASKING_WIDGETS = ["choice", "sign_in", "secret", "confirm"] as const;
+const ASKING_WIDGETS = ["choice", "sign_in", "secret", "confirm", "waiting_admin", "turn_on"] as const;
 
 /**
  * Every move a request may make (T-07.41-06-04); `assertConnectTransition` refuses any other pair. Per the UI-SPEC:
@@ -305,6 +305,11 @@ const ASKING_WIDGETS = ["choice", "sign_in", "secret", "confirm"] as const;
 export const CONNECT_TRANSITIONS: ReadonlyArray<readonly [ConnectPosition, ConnectPosition]> = Object.freeze([
   [pos("choice", "idle"), pos("choice", "pending")],
   [pos("choice", "pending"), pos("choice", "idle")],
+  [pos("choice", "pending"), pos("waiting_admin", "idle")],
+  [pos("choice", "pending"), pos("turn_on", "idle")],
+  [pos("waiting_admin", "idle"), pos("waiting_admin", "cancelled")],
+  [pos("waiting_admin", "idle"), pos("sign_in", "idle")],
+  [pos("turn_on", "idle"), pos("sign_in", "idle")],
   [pos("choice", "pending"), pos("sign_in", "idle")],
   [pos("choice", "pending"), pos("secret", "idle")],
   [pos("choice", "pending"), pos("confirm", "idle")],
@@ -329,6 +334,8 @@ export const CONNECT_TRANSITIONS: ReadonlyArray<readonly [ConnectPosition, Conne
   [pos("receipt", "pending"), pos("receipt", "done")],
   [pos("receipt", "pending"), pos("sign_in", "idle")],
   [pos("receipt", "pending"), pos("secret", "idle")],
+  [pos("receipt", "pending"), pos("waiting_admin", "idle")],
+  [pos("receipt", "pending"), pos("turn_on", "idle")],
   ...ASKING_WIDGETS.flatMap((w) => [
     [pos(w, "idle"), pos(w, "superseded")] as const,
     [pos(w, "idle"), pos(w, "expired")] as const,
@@ -386,6 +393,8 @@ const HOUR = 60 * MINUTE;
 export const CONNECT_EXPIRY_MS: Readonly<Record<ConnectWidget, number | null>> = Object.freeze({
   choice: 24 * HOUR,
   sign_in: 24 * HOUR,
+  waiting_admin: 14 * 24 * HOUR,
+  turn_on: 14 * 24 * HOUR,
   secret: 24 * HOUR,
   confirm: 30 * MINUTE,
   receipt: null,

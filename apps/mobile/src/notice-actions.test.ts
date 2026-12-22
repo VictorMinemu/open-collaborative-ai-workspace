@@ -4,6 +4,15 @@ import type { Notice } from "../../../packages/contracts/src/notices";
 import type { Request } from "./identity";
 import { changeNotice, noticeDestination, readNotice } from "./notice-actions";
 
+it("opens advanced connection Settings from a current system notice", async () => {
+  const seen: Notice = {
+    ...item,
+    kind: "connections.advanced_requested",
+    source: "system",
+    link: { kind: "advanced_connections" },
+  };
+  expect(await noticeDestination(async () => seen, seen)).toBe("/settings/connections#advanced");
+});
 const item: Notice = {
   id: randomUUID(),
   kind: "reminder",

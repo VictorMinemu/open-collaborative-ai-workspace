@@ -16,7 +16,7 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef } from "react";
 import { api } from "./api";
-import { refreshCard } from "./card-queries";
+import { cardKeys, refreshCard } from "./card-queries";
 
 /**
  * Phase 07.41 (D-03, D-05, R-03; UI-SPEC W2): the `connect` card's decision routes. Every route acts on one request by
@@ -48,10 +48,12 @@ export function connectRoute(
 export type ConnectHost = { messageId: string } | { requestId: string };
 
 /** Reads the card again for this viewer after a decision, a refusal or a return from the vendor. */
-export function refreshConnectCard(qc: QueryClient, host: ConnectHost): Promise<void> {
-  return "messageId" in host
-    ? refreshCard(qc, host.messageId)
-    : qc.invalidateQueries({ queryKey: connectRequestKeys.view(host.requestId) });
+export async function refreshConnectCard(qc: QueryClient, host: ConnectHost): Promise<void> {
+  if ("requestId" in host) return qc.invalidateQueries({ queryKey: connectRequestKeys.view(host.requestId) });
+  // An earlier live read can still be returning the previous widget when a choice
+  // commits. Do not let that response stand in for the read after the decision.
+  await qc.cancelQueries({ queryKey: cardKeys.card(host.messageId), exact: true });
+  return refreshCard(qc, host.messageId);
 }
 
 /** The same, unchanged between renders for the same card: a caller may build its `host` anew each time. */

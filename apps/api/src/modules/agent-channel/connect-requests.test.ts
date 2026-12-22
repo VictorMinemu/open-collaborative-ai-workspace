@@ -27,6 +27,11 @@ const ALLOWED: ReadonlyArray<readonly [ConnectPosition, ConnectPosition]> = [
   // choice idle → pending → next widget idle (a follow-up question, sign-in, secret or confirmation) | failed | cancelled.
   [at("choice", "idle"), at("choice", "pending")],
   [at("choice", "pending"), at("choice", "idle")],
+  [at("choice", "pending"), at("waiting_admin", "idle")],
+  [at("choice", "pending"), at("turn_on", "idle")],
+  [at("waiting_admin", "idle"), at("waiting_admin", "cancelled")],
+  [at("waiting_admin", "idle"), at("sign_in", "idle")],
+  [at("turn_on", "idle"), at("sign_in", "idle")],
   [at("choice", "pending"), at("sign_in", "idle")],
   [at("choice", "pending"), at("secret", "idle")],
   [at("choice", "pending"), at("confirm", "idle")],
@@ -58,8 +63,10 @@ const ALLOWED: ReadonlyArray<readonly [ConnectPosition, ConnectPosition]> = [
   [at("receipt", "pending"), at("receipt", "done")],
   [at("receipt", "pending"), at("sign_in", "idle")],
   [at("receipt", "pending"), at("secret", "idle")],
+  [at("receipt", "pending"), at("waiting_admin", "idle")],
+  [at("receipt", "pending"), at("turn_on", "idle")],
   // Any idle or failed widget (and a pending one left past its expiry) → superseded | expired; never a receipt.
-  ...(["choice", "sign_in", "secret", "confirm"] as const).flatMap((w) => [
+  ...(["choice", "sign_in", "secret", "confirm", "waiting_admin", "turn_on"] as const).flatMap((w) => [
     [at(w, "idle"), at(w, "superseded")] as const,
     [at(w, "idle"), at(w, "expired")] as const,
     [at(w, "failed"), at(w, "superseded")] as const,
@@ -103,7 +110,7 @@ describe("CONNECT_TRANSITIONS (D-03, UI-SPEC state vocabulary)", () => {
         for (const to of allPositions) expect(canConnectTransition(at(widget, state), to)).toBe(false);
       }
     }
-    for (const w of ["choice", "sign_in", "secret", "confirm"] as const) {
+    for (const w of ["choice", "sign_in", "secret", "confirm", "waiting_admin", "turn_on"] as const) {
       expect(canConnectTransition(at(w, "idle"), at("receipt", "done"))).toBe(false);
       expect(canConnectTransition(at(w, "idle"), at(w, "done"))).toBe(false);
     }

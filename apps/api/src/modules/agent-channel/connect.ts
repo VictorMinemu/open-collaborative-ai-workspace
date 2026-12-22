@@ -17,8 +17,10 @@ import {
   ConnectWorkspace,
   connectModelSentence,
   connectText,
+  directoryByAlias,
   isOrgCredentialMode,
   isPerMemberMode,
+  isProviderHostedMode,
   type McpServerAudience,
   normalizeConnectorUrl,
   usesOAuthSignIn,
@@ -30,7 +32,9 @@ import type { App, Core } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
 import {
   addressFor,
+  advancedWayIn,
   askerCatalog,
+  attachAdvancedWaiter,
   botCredentialHeld,
   decideAccountAudience,
   installForAsker,
@@ -44,6 +48,7 @@ import {
   registryMirrorEntry,
   resolveAccount,
   ruleRowsOf,
+  sameServiceName,
   searchRegistryMirror,
   serverAudienceFit,
   wideningOf,
@@ -273,7 +278,7 @@ async function catalogStation(
       ),
     };
   }
-  if (!isPerMemberMode(server.authMode)) {
+  if (!isPerMemberMode(server.authMode) && !isProviderHostedMode(server.authMode)) {
     // A server the organization's own headers or an inventory adapter answer: nobody signs in, it is usable already.
     return { step: outcome(found, "already_connected", CONNECT_STATION.find) };
   }
@@ -466,14 +471,31 @@ async function locate(core: Core, perms: PermissionService, draft: ConnectDraft)
   const asker = askerOf(draft.origin);
   const ctx = { organizationId: draft.organizationId, userId: asker };
   const rows = await core.db.withTenant(ctx, (tx) => askerCatalog(tx, asker));
-  const catalog: FindCatalogServer[] = rows.map(({ server, usable, memberInstalled }) => ({
-    serverId: server.id,
-    name: server.name,
-    urlKey: server.url ? normalizeConnectorUrl(server.url) : null,
-    // `askerCatalog` already applied the one effective usability (`catalogUsable`, 07.41-15 review H).
-    usable,
-    memberInstalled,
-  }));
+  // A hosted server left by an earlier request must never shadow a company application
+  // registered later, including a suite such as Microsoft 365 reached by an alias.
+  const entry = directoryByAlias(draft.understood.service);
+  const registered =
+    entry &&
+    rows.some(
+      ({ server, memberInstalled }) =>
+        !memberInstalled &&
+        !isProviderHostedMode(server.authMode) &&
+        (sameServiceName(server.name, entry.name) ||
+          sameServiceName(server.name, draft.understood.service) ||
+          (server.url && normalizeConnectorUrl(server.url) === normalizeConnectorUrl(entry.url))),
+    );
+  const catalog: FindCatalogServer[] = rows
+    .filter(
+      ({ server }) => !(registered || !core.env.composioBaseUrl) || !isProviderHostedMode(server.authMode),
+    )
+    .map(({ server, usable, memberInstalled }) => ({
+      serverId: server.id,
+      name: server.name,
+      urlKey: server.url ? normalizeConnectorUrl(server.url) : null,
+      // `askerCatalog` already applied the one effective usability (`catalogUsable`, 07.41-15 review H).
+      usable,
+      memberInstalled,
+    }));
   // The mirror is local; off (no registry) or unreadable reads as no rows.
   const mirror = await searchRegistryMirror(core, draft.understood.service).catch(
     () => ({ state: "off" }) as const,
@@ -788,7 +810,10 @@ async function cardStep(
           ...(spec.candidate !== undefined ? { candidate: spec.candidate } : {}),
         },
       });
-      if (row) await updateConnectCard(tx, core, row);
+      if (row) {
+        await attachAdvancedWaiter(core, tx, row);
+        await updateConnectCard(tx, core, row);
+      }
       return row;
     });
     return moved ? card(moved.id) : { kind: "refused", code: "not_in_turn", station: spec.station };
@@ -904,6 +929,41 @@ function choiceStep(
   });
 }
 
+async function advancedStep(
+  core: Core,
+  perms: PermissionService,
+  d: ConnectDraft,
+  prior: ConnectStep,
+  serverId?: string,
+): Promise<ConnectStep> {
+  if (
+    !serverId &&
+    (prior.kind !== "outcome" || !["advanced_not_yet", "has_api_not_yet"].includes(prior.outcome))
+  )
+    return prior;
+  if (d.audience.kind === "bot") return outcome(d, "not_available_here", CONNECT_STATION.wayIn);
+  const ctx = { organizationId: d.organizationId, userId: askerOf(d.origin) };
+  const said = d.understood.service;
+  const entryId = directoryByAlias(said)?.id ?? "";
+  const next = await core.db.withTenant(ctx, (tx) =>
+    advancedWayIn(core, tx, { ...ctx, entryId, said, serverId }),
+  );
+  if (next.kind === "unavailable") return prior;
+  if (next.kind === "refused") return outcome(d, "not_available_here", CONNECT_STATION.wayIn);
+  const { server } = next;
+  if (!serverId) {
+    const current = await core.db.withTenant(ctx, (tx) => catalogStation(tx, d, server));
+    if ("step" in current) return current.step;
+  }
+  return runStations(
+    core,
+    perms,
+    { ...d, server, wayIn: "advanced" },
+    CONNECT_STATION.signIn,
+    next.kind === "ready" ? "sign_in" : next.kind,
+  );
+}
+
 /**
  * Runs the stations from `from` on. Each station that reads the database does so in the asker's own transaction; the
  * way-in preview (station 4) runs outside any transaction, through the egress guard. Station 6 posts the sign-in or
@@ -914,6 +974,7 @@ async function runStations(
   perms: PermissionService,
   draft: ConnectDraft,
   from: ConnectStation,
+  advancedWidget?: "sign_in" | "waiting_admin" | "turn_on",
 ): Promise<ConnectStep> {
   const ctx = { organizationId: draft.organizationId, userId: askerOf(draft.origin) };
   let d = draft;
@@ -922,7 +983,7 @@ async function runStations(
 
   if (from <= CONNECT_STATION.find || !d.server) {
     const found = d.pick ? await locatePick(core, d, d.pick) : await locate(core, perms, d);
-    if ("step" in found) return found.step;
+    if ("step" in found) return advancedStep(core, perms, d, found.step);
     if ("choice" in found) return choiceStep(core, perms, d, found.choice);
     if ("rebind" in found) return rebindStep(core, perms, d, found.rebind);
     if ("install" in found) {
@@ -930,7 +991,7 @@ async function runStations(
       // is installed for it by chat.
       if (d.audience.kind === "bot") return outcome(d, "not_available_here", CONNECT_STATION.find);
       const done = await installStations(core, perms, d, found.install);
-      if ("step" in done) return done.step;
+      if ("step" in done) return advancedStep(core, perms, d, done.step);
       if ("choice" in done) return choiceStep(core, perms, d, done.choice);
       d = { ...d, server: done.server, wayIn: done.wayIn ?? d.wayIn };
       previewed = done.wayIn !== null;
@@ -956,12 +1017,14 @@ async function runStations(
   }
   unreviewed = gate.unreviewed;
 
+  if (!advancedWidget && isProviderHostedMode(server.authMode))
+    return advancedStep(core, perms, d, outcome(d, "not_available_here", CONNECT_STATION.wayIn), server.id);
   if (!previewed && (from <= CONNECT_STATION.wayIn || !d.wayIn)) {
     // A key server needs no preview: its way in is the sealed field (plan 21).
     const way = usesOAuthSignIn(server.authMode)
       ? wayInOf(await previewWayIn(core, ctx, server.id))
       : ({ wayIn: "key" } as const);
-    if ("stop" in way) return outcome(d, way.stop, CONNECT_STATION.wayIn);
+    if ("stop" in way) return advancedStep(core, perms, d, outcome(d, way.stop, CONNECT_STATION.wayIn));
     d = { ...d, wayIn: way.wayIn };
   }
   const wayIn = d.wayIn;
@@ -997,7 +1060,7 @@ async function runStations(
 
   // Station 6: the sign-in (or key) card, bound to the server, the label, the audience and the way in.
   return cardStep(core, perms, d, {
-    widget: widgetOf(wayIn),
+    widget: advancedWidget ?? widgetOf(wayIn),
     station: CONNECT_STATION.signIn,
     server,
     wayIn,

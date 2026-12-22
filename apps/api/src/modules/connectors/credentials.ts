@@ -13,6 +13,7 @@ import {
   connectorLabelKey,
   isOrgCredentialMode,
   isPerMemberMode,
+  isProviderHostedMode,
 } from "@ocw/contracts";
 import {
   connectorAccounts,
@@ -29,6 +30,8 @@ import { canonicalHash } from "../../lib/canonical-json";
 import { egressFor, hostPortOf } from "../../lib/egress";
 import { conflict, HttpError, notFound } from "../../lib/errors";
 import { reconnectReasonOfCode } from "../mcp";
+import { providerToken } from "./advanced/credentials";
+import type { McpTarget } from "./mcp-client";
 import {
   type ClientCredentialsToken,
   ConnectorOAuthError,
@@ -41,6 +44,8 @@ import {
   type TokenBundle,
   type TokenEndpointDiscovery,
 } from "./oauth";
+import { connectionProviderFor, providerState } from "./providers/registry";
+import type { ProviderAccountRef, ProviderContext } from "./providers/types";
 
 /**
  * Custody of connector credentials for members, organizations and bots (ADR-0025, 0036, 0062, 0066).
@@ -80,7 +85,7 @@ export const connectionAad = (
   userId: string,
   serverId: string,
   connectionId?: string,
-) => `${organizationId}:${userId}:connector:${serverId}${connectionId ? ":" + connectionId : ""}`;
+) => `${organizationId}:${userId}:connector:${serverId}${connectionId ? `:${connectionId}` : ""}`;
 /** The organization's AAD for a server's shared account (07.14 PD-04). */
 export const orgConnectionAad = (organizationId: string, serverId: string) =>
   `${organizationId}:org:connector:${serverId}`;
@@ -93,7 +98,7 @@ export interface AccountSealFacts {
   organizationId: string;
   serverId: string;
   id: string;
-  aadForm: number;
+  aadForm: number | null;
   ownerUserId: string | null;
   agentId: string | null;
 }
@@ -414,7 +419,14 @@ export function credentialKeyOf(
  * refuses when the server it is about to call has another URL.
  */
 export type AccessToken =
-  | { ok: true; headerName: string; headerValue: string; secretParts: string[]; url: string }
+  | {
+      ok: true;
+      headerName: string;
+      headerValue: string;
+      secretParts: string[];
+      url: string;
+      target?: McpTarget;
+    }
   | { ok: false; reason: "not_connected" | "needs_reconnect" };
 
 /** The authorization server could not be reached for a refresh: nothing was cleared, try again later. */
@@ -673,7 +685,15 @@ const anyBotAccount = (tx: Tx, agentId: string, serverId: string, lock = false) 
 /** The fields of a credential row the shared custody code reads: a `connector_accounts` row holding a credential. */
 type CredentialRow = Pick<
   LiveAccountRow,
-  "id" | "serverId" | "status" | "secretId" | "aadForm" | "ownerUserId" | "agentId" | "method"
+  | "id"
+  | "serverId"
+  | "status"
+  | "secretId"
+  | "aadForm"
+  | "ownerUserId"
+  | "agentId"
+  | "method"
+  | "providerExternalId"
 >;
 
 type CredentialUpdate = Partial<
@@ -710,7 +730,12 @@ const SHARED_KINDS: ReadonlySet<StoredBundle["kind"]> = new Set(["oauth", "secre
  * used only on an organization-credential server; member and bot credentials only on a per-member server.
  */
 async function custodyServer(tx: Tx, key: CredentialKey): Promise<ServerRow | null> {
-  if (keyCustody(key) !== "org") return perMemberServer(tx, key.serverId);
+  if (keyCustody(key) !== "org" || isAccountKey(key)) {
+    const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, key.serverId));
+    if (!server) return null;
+    if (isProviderHostedMode(server.authMode)) return isAccountKey(key) ? server : null;
+    if (keyCustody(key) !== "org") return isPerMemberMode(server.authMode) ? server : null;
+  }
   const org = await orgAccountServer(tx, key.serverId);
   if (org || !isAccountKey(key)) return org;
   const server = await perMemberServer(tx, key.serverId);
@@ -732,7 +757,8 @@ async function custodyServer(tx: Tx, key: CredentialKey): Promise<ServerRow | nu
     : null;
 }
 /** 07.40: the one bundle kind an account's stored method may hold. */
-const METHOD_KINDS: Readonly<Record<ConnectorAccountMethod, StoredBundle["kind"]>> = {
+const METHOD_KINDS: Readonly<Record<ConnectorAccountMethod, StoredBundle["kind"] | null>> = {
+  provider: null,
   oauth: "oauth",
   secret: "secret",
   client_credentials: "client_credentials",
@@ -980,7 +1006,7 @@ export async function memberAccounts(
       .orderBy(asc(connectorAccounts.createdAt), asc(connectorAccounts.id));
   if (lock) {
     await tx.execute(
-      sql`select pg_advisory_xact_lock(hashtextextended(${"connector-accounts:" + userId + ":" + serverId},0))`,
+      sql`select pg_advisory_xact_lock(hashtextextended(${`connector-accounts:${userId}:${serverId}`},0))`,
     );
   }
   const rows = lock ? await q().for("update") : await q();
@@ -1091,7 +1117,7 @@ export async function storeConnection(
  * most 60 characters, else `fallback`; then the first of it, `fallback`, `fallback 2`, … not yet taken among `taken`
  * label keys. The same rule the earlier tables' mirror applied, so an account keeps the name it would have had.
  */
-function freeLabel(
+export function freeLabel(
   raw: string | null,
   fallback: string,
   taken: ReadonlySet<string>,
@@ -1685,6 +1711,7 @@ async function current(
   store: CredentialStore,
 ): Promise<
   | { kind: "refused"; reason: "not_connected" | "needs_reconnect" }
+  | { kind: "provider"; ref: ProviderAccountRef }
   | { kind: "ready"; server: ServerRow; row: CredentialRow; bundle: StoredBundle }
 > {
   let dropped: DroppedGrant | null = null;
@@ -1694,6 +1721,7 @@ async function current(
       tx,
     ): Promise<
       | { kind: "refused"; reason: "not_connected" | "needs_reconnect" }
+      | { kind: "provider"; ref: ProviderAccountRef }
       | { kind: "ready"; server: ServerRow; row: CredentialRow; bundle: StoredBundle }
     > => {
       const server = await store.server(tx);
@@ -1701,6 +1729,25 @@ async function current(
       const row = await store.row(tx);
       if (!row) return { kind: "refused", reason: "not_connected" };
       if (row.status !== "connected") return { kind: "refused", reason: "needs_reconnect" };
+      if (isProviderHostedMode(server.authMode)) {
+        if (
+          row.method !== "provider" ||
+          !row.providerExternalId ||
+          !server.providerToolkit ||
+          !server.connectionProvider ||
+          server.url !== core.env.composioBaseUrl
+        )
+          return { kind: "refused", reason: "needs_reconnect" };
+        return {
+          kind: "provider",
+          ref: {
+            provider: server.connectionProvider,
+            accountId: row.id,
+            externalAccountId: row.providerExternalId,
+            toolkit: server.providerToolkit,
+          },
+        };
+      }
       const bundle = await openBundle(tx, core, store, row);
       if (!bundle) return { kind: "refused", reason: "needs_reconnect" };
       if (!boundTo(server, bundle)) {
@@ -1734,6 +1781,7 @@ async function current(
 export async function accessTokenFor(core: Core, p: CredentialKey): Promise<AccessToken> {
   const store = storeOf(p);
   const c = await current(core, store);
+  if (c.kind === "provider") return providerToken(core, store.tenant, c.ref, false);
   if (c.kind === "refused") return { ok: false, reason: c.reason };
   if (c.bundle.kind === "secret" || fresh(c.bundle)) return headerFor(c.server, c.bundle);
   return refreshSerialized(core, store, c.row, null);
@@ -1747,6 +1795,7 @@ export async function accessTokenFor(core: Core, p: CredentialKey): Promise<Acce
 export async function forceRefresh(core: Core, p: CredentialKey): Promise<AccessToken> {
   const store = storeOf(p);
   const c = await current(core, store);
+  if (c.kind === "provider") return providerToken(core, store.tenant, c.ref, true);
   if (c.kind === "refused") return { ok: false, reason: c.reason };
   if (c.bundle.kind === "secret") return headerFor(c.server, c.bundle);
   return refreshSerialized(core, store, c.row, { staleToken: c.bundle.accessToken ?? "" });
@@ -1837,7 +1886,8 @@ export async function disconnect(
   const ctx = { organizationId: p.organizationId, userId: p.userId };
   const store = storeOf(p);
   const found = await core.db.withTenant(ctx, async (tx) => {
-    if (!(await perMemberServer(tx, p.serverId))) return null;
+    const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, p.serverId));
+    if (!server || (!isPerMemberMode(server.authMode) && !isProviderHostedMode(server.authMode))) return null;
     const row = await ownConnection(tx, p.userId, p.serverId, false, p.connectionId);
     if (!row) return null;
     const bundle = await openBundle(tx, core, store, row);
@@ -1845,14 +1895,26 @@ export async function disconnect(
       bundle?.kind === "oauth"
         ? await clientSecretFor(tx, core, p.serverId, bundle.issuer, bundle.clientId)
         : undefined;
-    return { bundle, clientSecret, id: row.id, updatedAt: row.updatedAt };
+    const ref =
+      row.method === "provider" &&
+      row.providerExternalId &&
+      server.connectionProvider &&
+      server.providerToolkit
+        ? {
+            accountId: row.id,
+            externalAccountId: row.providerExternalId,
+            provider: server.connectionProvider,
+            toolkit: server.providerToolkit,
+          }
+        : null;
+    return { bundle, clientSecret, id: row.id, updatedAt: row.updatedAt, ref };
   });
   if (!found) return null;
   const revoked =
     found.bundle?.kind === "oauth"
       ? await revokeToken(egressFor(core.env), tokenBundleOf(found.bundle), found.clientSecret)
       : false;
-  return core.db.withTenant(ctx, async (tx) => {
+  const removed = await core.db.withTenant(ctx, async (tx) => {
     const rows = await memberAccounts(tx, p.userId, p.serverId, true);
     const row = rows.find((r) => r.id === found.id);
     if (row && row.updatedAt !== found.updatedAt)
@@ -1875,17 +1937,48 @@ export async function disconnect(
       )
       .returning({ id: memberAccountShares.id });
     await core.audit.record(tx, {
-      action: "connector.disconnected",
+      action: found.ref ? "connector.account_disconnected" : "connector.disconnected",
       resourceType: "connector_connection",
       resourceId: row.id,
       metadata: {
         serverId: p.serverId,
-        revoked,
+        accountId: row.id,
+        ...(found.ref ? { method: "provider" } : { revoked }),
         ...(shares.length > 0 ? { sharesRevoked: shares.length } : {}),
       },
     });
     return { revoked, defaultAccountId: next?.id ?? null };
   });
+  if (removed && found.ref) removed.revoked = await revokeProviderAccount(core, ctx, p.serverId, found.ref);
+  return removed;
+}
+
+/** The local removal has committed. Record the provider's separate outcome without any external identifiers. */
+export async function revokeProviderAccount(
+  core: Core,
+  ctx: ProviderContext,
+  serverId: string,
+  ref: ProviderAccountRef,
+): Promise<boolean> {
+  const provider = connectionProviderFor(core);
+  const enabled = provider && (await core.db.withTenant(ctx, (tx) => providerState(tx, core))) === "on";
+  const outcome =
+    provider && enabled
+      ? await provider.revoke(ctx, ref).then(
+          () => "revoked" as const,
+          () => "failed" as const,
+        )
+      : "unavailable";
+  await core.db.withTenant(ctx, (tx) =>
+    core.audit.record(tx, {
+      action: "connector.provider_revocation",
+      resourceType: "connector_account",
+      resourceId: ref.accountId,
+      result: outcome === "revoked" ? "success" : "error",
+      metadata: { serverId, accountId: ref.accountId, outcome },
+    }),
+  );
+  return outcome === "revoked";
 }
 
 /** How many times Disconnect re-reads and revokes a connection that changed under it before answering 409. */

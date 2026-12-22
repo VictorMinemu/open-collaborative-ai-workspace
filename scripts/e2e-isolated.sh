@@ -449,6 +449,8 @@ export OCW_HR_FX_ECB_URL="http://fake-fx:$FAKE_PORT/fx/ecb/eurofxref-daily.xml"
 # 07.26 D-25: connector search reads the fake MCP registry (the fake's /registry/), reached as fake-registry through
 # the API's egress guard. TEST-ONLY: the API refuses an http registry URL when NODE_ENV is production.
 export OCW_MCP_REGISTRY_URL="http://fake-registry:$FAKE_PORT/registry"
+# TEST-ONLY: advanced connections use the local Composio fixture.
+export OCW_COMPOSIO_BASE_URL="http://fake-mcp:$FAKE_PORT/composio"
 # 07.27 (D-29, D-50): a skills import from an allowed `fake-forge.test` Git URL downloads its archive from the fake's
 # forge routes (Gitea shape), reached as fake-forge.test through the API's egress guard. The spec adds fake-forge.test
 # to the organization's allowed Git sites itself (an allowed Git site needs two DNS labels, so not a bare `fake-forge`).

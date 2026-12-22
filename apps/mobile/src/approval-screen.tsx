@@ -4,7 +4,7 @@ import { ASK_LIMITS } from "../../../packages/contracts/src/questions";
 import type { Choice, Review } from "./decisions";
 import { Action, Copy, Entry, Group, Page, Stack } from "./native-ui";
 import type { Navigation } from "./navigation";
-import { instant, quorumLines, readerLabel } from "./presentation";
+import { advancedWords, instant, quorumLines, readerLabel } from "./presentation";
 
 type Request = Extract<Review, { type: "approval" }>;
 type Question = Extract<Review, { type: "question" }>;
@@ -221,6 +221,18 @@ function Answer({ nav, review }: { nav: Navigation; review: Question }) {
 }
 
 export function ApprovalScreen({ nav, review }: Props) {
+  if (review.type === "connection_request") {
+    const words = advancedWords();
+    return (
+      <Page title={words.summary_turn_on} testID="ocw.connection-request" back={() => nav.list("approvals")}>
+        {review.path ? (
+          <Action label={words.advanced_open} kind="main" onPress={() => nav.handoff(review)} />
+        ) : (
+          <Copy>{words.advanced_web}</Copy>
+        )}
+      </Page>
+    );
+  }
   if (review.type === "question") return <Answer nav={nav} review={review} />;
   if (review.type === "approval") return <Decide nav={nav} review={review} />;
   return (

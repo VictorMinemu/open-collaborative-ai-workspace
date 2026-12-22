@@ -6,6 +6,7 @@ import {
   isInventoryMode,
   isOrgCredentialMode,
   isPerMemberMode,
+  isProviderHostedMode,
   ReusableScope,
   type ReusableScope as Scope,
 } from "@ocw/contracts";
@@ -37,12 +38,18 @@ type ConsentRow = {
   connectedAt: string;
   status: string;
   custody: ConnectorAccountCustody;
-  aadForm: number;
+  aadForm: number | null;
   method: string;
 };
 
 function credential(row: ConsentRow | undefined, mode: typeof mcpServers.$inferSelect.authMode) {
-  if (!row?.secretId || row.status !== "connected") return null;
+  if (row?.status !== "connected") return null;
+  // A hosted account is identified by the OCW account and connection epoch. No per-member secret exists.
+  if (isProviderHostedMode(mode))
+    return row.method === "provider" && row.secretId === null && row.aadForm === null
+      ? [row.id, "provider", new Date(row.connectedAt).toISOString()]
+      : null;
+  if (!row.secretId || row.method === "provider") return null;
   // 07.40-17: on a per-member server an organization-held account counts only when it is a shared one (AAD form 4)
   // whose method the server's mode still takes, exactly when the credential module would open it there.
   if (
@@ -61,7 +68,7 @@ function credential(row: ConsentRow | undefined, mode: typeof mcpServers.$inferS
 function custodiesOf(
   mode: typeof mcpServers.$inferSelect.authMode,
 ): ReadonlySet<ConnectorAccountCustody> | null {
-  if (isPerMemberMode(mode)) return MEMBER_CUSTODIES;
+  if (isPerMemberMode(mode) || isProviderHostedMode(mode)) return MEMBER_CUSTODIES;
   if (isOrgCredentialMode(mode)) return ORG_CUSTODIES;
   return null;
 }

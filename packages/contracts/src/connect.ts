@@ -5,7 +5,7 @@ import { Id, IsoDateTime } from "./common";
 /**
  * Phase 07.41 (ADR-0115 §2; D-01, D-03, D-05; CC-10, CC-12, CC-14): connect by talking. Two Agent Channel tools,
  * `ocw_connect` and `ocw_connections`, run a fixed server pipeline and post one platform-owned `connect` card that moves
- * through five widgets (choice, sign-in, secret, confirmation, receipt). The model sends closed words only (a service
+ * through its widgets, including the advanced connection request. The model sends closed words only (a service
  * name, an account label, audience words, a language) and reads closed codes and labels back: never a URL, a host, a
  * key, a token or an id. Every id is minted server-side and kept in `app.connect_requests`.
  *
@@ -166,8 +166,16 @@ export const ConnectRefusal = z.enum([
 ]);
 export type ConnectRefusal = z.infer<typeof ConnectRefusal>;
 
-/** The card's five widgets (D-03); one card moves through them (choice → sign-in or secret → receipt). */
-export const ConnectWidget = z.enum(["choice", "sign_in", "secret", "confirm", "receipt"]);
+/** One card changes widgets as the request progresses, e.g. waiting_admin → sign_in → receipt. */
+export const ConnectWidget = z.enum([
+  "choice",
+  "sign_in",
+  "secret",
+  "confirm",
+  "receipt",
+  "waiting_admin",
+  "turn_on",
+]);
 export type ConnectWidget = z.infer<typeof ConnectWidget>;
 
 /** The UI-SPEC state vocabulary, shared by every widget. */
@@ -282,6 +290,7 @@ export type ConnectChoiceQuestion = z.infer<typeof ConnectChoiceQuestion>;
 
 /** A retryable or final failure the card words from the copy table (offline is the browser's own). */
 export const ConnectErrorCode = z.enum([
+  "account_label_taken",
   "vendor_cancel",
   "service_down",
   "key_rejected",
@@ -371,6 +380,7 @@ export type ConnectUnreviewed = z.infer<typeof ConnectUnreviewed>;
 export const ConnectSignInView = z.strictObject({
   ...askerBase,
   widget: z.literal("sign_in"),
+  advancedOn: z.literal(true).optional(),
   label: labelOrNull,
   /** How the account hint reads: "Use the {label} mailbox." or "Use the {label} account." */
   labelKind: z.enum(["mailbox", "account"]),
@@ -439,6 +449,28 @@ export const ConnectReceiptView = z.strictObject({
   connectAgain: z.boolean(),
 });
 
+/** Advanced requests remain on the member's original card until sign-in. */
+export const ConnectWaitingAdminView = z.strictObject({
+  ...askerBase,
+  widget: z.literal("waiting_admin"),
+  state: z.enum(["idle", "cancelled", "expired"]),
+  waiterId: Id,
+  admins: z
+    .strictObject({ names: z.array(displayName).min(1).max(2), more: z.number().int().nonnegative() })
+    .nullable(),
+});
+export const ConnectTurnOnView = z.strictObject({
+  ...askerBase,
+  widget: z.literal("turn_on"),
+  state: z.enum(["idle", "pending", "done", "expired"]),
+  requesters: z.strictObject({ first: displayName, more: z.number().int().nonnegative() }),
+  services: z.array(displayName).min(1).max(3),
+  moreServices: z.boolean(),
+  waitingCount: z.number().int().nonnegative(),
+  turnedOnBy: displayName.nullable(),
+  savedByViewer: z.boolean(),
+});
+
 /** The asker's view: the widget's full state. */
 export const ConnectAskerView = z.discriminatedUnion("widget", [
   ConnectChoiceView,
@@ -446,6 +478,8 @@ export const ConnectAskerView = z.discriminatedUnion("widget", [
   ConnectSecretView,
   ConnectConfirmView,
   ConnectReceiptView,
+  ConnectWaitingAdminView,
+  ConnectTurnOnView,
 ]);
 export type ConnectAskerView = z.infer<typeof ConnectAskerView>;
 

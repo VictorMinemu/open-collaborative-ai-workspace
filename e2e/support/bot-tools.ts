@@ -117,7 +117,11 @@ export async function openTeamBotSheet(page: Page, name: string) {
 
 export async function clearMcpServers(admin: APIRequestContext) {
   const list = (await (await admin.get("/api/v1/mcp-servers")).json()) as { servers: Array<{ id: string }> };
-  for (const s of list.servers) expect((await admin.delete(`/api/v1/mcp-servers/${s.id}`)).ok()).toBe(true);
+  // Earlier journeys can leave test accounts attached to their servers on the same isolated stack.
+  for (const s of list.servers) {
+    const res = await admin.delete(`/api/v1/mcp-servers/${s.id}?clearConnections=true`);
+    expect(res.ok(), `clear fixture server ${s.id}: ${res.status()}`).toBe(true);
+  }
 }
 
 type PluginRow = { id: string; packageName: string; status: string; version: string };

@@ -46,6 +46,8 @@ const PUBLIC_ROUTES = [
   // 07.17.1-03 (D-03, PD-16): a server's daemon fetches the served bundle's npm lockfile to update itself.
   "GET /api/v1/runtime/npm-shrinkwrap.json",
   // 07.4-10: the OAuth callback checks the member's session against the flow by hand; the CIMD document is public.
+  // Hosted returns consume an opaque single-use state before checking the session and connected account.
+  "GET /api/v1/connectors/advanced/callback",
   "GET /api/v1/connectors/oauth/callback",
   "GET /api/v1/connectors/oauth/client-metadata.json",
   // 07.6-10 (D-02, D-07): another app posts signed webhooks; the Standard Webhooks signature is the authentication.

@@ -142,6 +142,9 @@ function widgetRow(widget: ConnectWidget, state: ConnectState): ConnectRequestRo
           total: 23,
         },
       });
+    case "waiting_admin":
+    case "turn_on":
+      return row({ widget, state, wayIn: "advanced" });
     case "sign_in":
       return row({ widget, state, label: "soporte@", audience: { kind: "units", unitIds: [SOPORTE] } });
     case "secret":
@@ -182,6 +185,13 @@ function widgetRow(widget: ConnectWidget, state: ConnectState): ConnectRequestRo
 
 describe("viewOf: every widget × state (D-03)", () => {
   for (const widget of ConnectWidget.options) {
+    // Waiting and activation views require live, viewer-specific permissions.
+    if (widget === "waiting_admin" || widget === "turn_on") {
+      it(`${widget} with no live audience never exposes owner details`, () => {
+        expect(viewOf(widgetRow(widget, "idle"), ASKER, names, NOW)).toBeNull();
+      });
+      continue;
+    }
     for (const state of ConnectState.options) {
       it(`${widget} · ${state}: a contract-valid asker view and a bare reader view`, () => {
         const r = widgetRow(widget, state);

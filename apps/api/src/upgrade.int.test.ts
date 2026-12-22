@@ -193,6 +193,8 @@ const WORK_CONNECTOR_GENERATION = "20261227090000_work_connector_generation";
 const WORK_CONNECTOR_CALLS = "20261227100000_work_connector_calls";
 /** 07.42 (ADR-0117 §6): a connect request may answer a Work Zone prompt; its readers' card and the calls that count. */
 const CONNECT_WORK_TARGET = "20261227110000_connect_work_target";
+const ADVANCED_CONNECTIONS = "20261228090000_advanced_connections";
+const ADVANCED_REQUESTS = "20261228100000_advanced_connection_requests";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -312,6 +314,8 @@ const HEAD_ONLY = [
   WORK_CONNECTOR_GENERATION,
   WORK_CONNECTOR_CALLS,
   CONNECT_WORK_TARGET,
+  ADVANCED_CONNECTIONS,
+  ADVANCED_REQUESTS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2541,6 +2545,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         WORK_CONNECTOR_GENERATION,
         WORK_CONNECTOR_CALLS,
         CONNECT_WORK_TARGET,
+        ADVANCED_CONNECTIONS,
+        ADVANCED_REQUESTS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

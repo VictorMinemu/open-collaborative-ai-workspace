@@ -68,6 +68,8 @@ function linkOf(row: NoticeRow): NoticeLink | null {
       return { kind: "usage" };
     case "meeting":
       return row.linkRefId ? { kind: "meeting", occurrenceId: row.linkRefId } : null;
+    case "advanced_connections":
+      return { kind: "advanced_connections" };
     case "account_pool":
       return { kind: "account_pool" };
     case "connector_proposal":

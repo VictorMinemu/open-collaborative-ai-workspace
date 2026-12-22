@@ -5,6 +5,7 @@ import { Suspense } from "react";
 import { ModuleOff, ModuleSkeleton, useModule } from "@/components/shell/module-gate";
 import { PageHeader } from "@/components/shell/page-header";
 import { useConnectors, useShares } from "@/lib/connector-queries";
+import { AdvancedConnectionsSettings } from "./advanced-connections-settings";
 import { ConnectionsSettings } from "./connections-settings";
 
 /**
@@ -22,7 +23,9 @@ export function ConnectionsPage() {
   if (off) {
     if (connectors.isPending || shares.isPending) return <ModuleSkeleton />;
     const nothingLeft =
-      (connectors.data?.connectors.length ?? 0) === 0 && (shares.data?.shares.length ?? 0) === 0;
+      (connectors.data?.connectors.length ?? 0) === 0 &&
+      (connectors.data?.hostedAccounts?.length ?? 0) === 0 &&
+      (shares.data?.shares.length ?? 0) === 0;
     if (nothingLeft) return <ModuleOff module="bots" />;
   }
   return (
@@ -35,6 +38,7 @@ export function ConnectionsPage() {
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
         <Suspense fallback={null}>
           <ConnectionsSettings />
+          {!off ? <AdvancedConnectionsSettings /> : null}
         </Suspense>
       </div>
     </>

@@ -12,13 +12,18 @@ import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, type Core, tenant } from "../../core";
+import { canonicalHash } from "../../lib/canonical-json";
+import { randomToken } from "../../lib/crypto";
 import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import {
+  advancedEnabled,
   botCredentialHeld,
   decideAccountAudience,
   discardConnectSignIn,
+  releaseAtTap,
   sameServerAudience,
   serverAudienceFit,
+  startAdvancedSignIn,
   startConnectSignIn,
   wideningOf,
 } from "../connectors";
@@ -99,10 +104,11 @@ async function failRequest(
   req: FastifyRequest,
   requestId: string,
   code: ConnectErrorCode,
+  expectedUpdatedAt: string,
 ): Promise<void> {
   await core.db.withTenant(tenant(req), async (tx) => {
     const row = await loadAnyConnectRequest(tx, requestId, { lock: true });
-    if (row) await failConnectRequest(tx, core, row, code);
+    if (row?.updatedAt === expectedUpdatedAt) await failConnectRequest(tx, core, row, code);
   });
 }
 
@@ -168,7 +174,17 @@ export async function signInFromCard(
 ): Promise<ConnectSignInAnswer> {
   // 1. The decision, as the caller.
   const decided = await core.db.withTenant(tenant(req), async (tx) => {
-    const loaded = await loadDecidableRequest(tx, perms, requestId, { lock: true });
+    let loaded = await loadDecidableRequest(tx, perms, requestId, { lock: true });
+    if (
+      (loaded?.widget === "turn_on" || loaded?.widget === "waiting_admin") &&
+      loaded.wayIn === "advanced" &&
+      loaded.state === "idle" &&
+      loaded.actionHash === actionHash &&
+      (await advancedEnabled(tx, core)) &&
+      (loaded.widget === "turn_on" || (await releaseAtTap(tx, core, requestId)))
+    ) {
+      loaded = await transition(tx, loaded, { widget: "sign_in", state: "idle" });
+    }
     if (!loaded) throw cardNotFound();
     markDecided(req);
     // 07.41 review ME-02: a sign-in abandoned at the vendor (its flow record lapsed, so no callback can complete it)
@@ -211,22 +227,37 @@ export async function signInFromCard(
   const { row, audience, consented } = decided;
 
   // 2. The member sign-in (or, for a shared audience, the organization's), with the request in the flow record.
-  let started: Awaited<ReturnType<typeof startConnectSignIn>>;
+  // A delayed return must only complete the pending attempt created by this tap.
+  const attemptHash =
+    row.wayIn === "advanced" ? canonicalHash({ actionHash, attempt: randomToken(16) }) : actionHash;
+  let started: Awaited<ReturnType<typeof startConnectSignIn>> & { discard?: () => Promise<number> };
   try {
-    started = await startConnectSignIn(core, req, {
-      serverId: row.serverId ?? "",
-      label: row.label,
-      connect: { requestId: row.id, actionHash },
-      audience,
-      perms,
-      serverAudience: consented,
-    });
+    started =
+      row.wayIn === "advanced"
+        ? await startAdvancedSignIn(core, perms, {
+            organizationId: row.organizationId,
+            userId: row.askerUserId,
+            serverId: row.serverId ?? "",
+            label: row.label,
+            connect: { requestId: row.id, actionHash: attemptHash },
+            serverAudience: consented ?? undefined,
+            audience,
+          })
+        : await startConnectSignIn(core, req, {
+            serverId: row.serverId ?? "",
+            label: row.label,
+            connect: { requestId: row.id, actionHash },
+            audience,
+            perms,
+            serverAudience: consented,
+          });
   } catch (err) {
-    if (err instanceof HttpError) await failRequest(core, req, row.id, "service_down").catch(() => {});
+    if (err instanceof HttpError)
+      await failRequest(core, req, row.id, "service_down", row.updatedAt).catch(() => {});
     throw err;
   }
   if (started.kind === "unavailable") {
-    await failRequest(core, req, row.id, "not_allowed");
+    await failRequest(core, req, row.id, "not_allowed", row.updatedAt);
     throw forbidden(NOT_ALLOWED, "not_allowed");
   }
 
@@ -239,7 +270,7 @@ export async function signInFromCard(
         tx,
         row,
         { widget: "sign_in", state: "pending" },
-        { station: 7, resultCode: null },
+        { station: 7, resultCode: null, actionHash: attemptHash },
       );
       if (!moved) return "moved";
       await updateConnectCard(tx, core, moved);
@@ -255,11 +286,11 @@ export async function signInFromCard(
     })
     .catch(async (err: unknown) => {
       // The flow record must never outlive a tap that did not stand.
-      await discardConnectSignIn(core, started.authorizeUrl);
+      await (started.discard ? started.discard() : discardConnectSignIn(core, started.authorizeUrl));
       throw err;
     });
   if (pending !== "started") {
-    await discardConnectSignIn(core, started.authorizeUrl);
+    await (started.discard ? started.discard() : discardConnectSignIn(core, started.authorizeUrl));
     throw pending === "gone" ? cardNotFound() : notDecidable();
   }
   return { authorizeUrl: started.authorizeUrl };
@@ -299,7 +330,9 @@ export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: P
         async (req, reply): Promise<ConnectCardView> => {
           reply.header("cache-control", "no-store");
           const { requestId } = req.params;
-          const view = await core.db.withTenant(tenant(req), (tx) => sessionCardView(tx, perms, requestId));
+          const view = await core.db.withTenant(tenant(req), (tx) =>
+            sessionCardView(tx, perms, requestId, core),
+          );
           if (!view) throw cardNotFound();
           markDecided(req);
           return view;

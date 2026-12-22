@@ -296,6 +296,10 @@ export const JOB_QUEUES = {
   "device.reconcile_sessions": z.strictObject({ organizationId: Id, deviceId: Id, ownerUserId: Id }),
   // Phase 07.41 (D-04, ADR-0115): the hourly registry mirror sync. Public data, no tenant: the payload is empty.
   "connector_registry.sync": Empty,
+  // 07.43-06,11. The request and waiter stay under tenant RLS, workers only receive their ids.
+  "advanced_connection.notify_admins": z.strictObject({ organizationId: Id, requestId: Id }),
+  "advanced_connection.wake": z.strictObject({ organizationId: Id, waiterId: Id, userId: Id }),
+  "advanced_connection.expire": Empty,
 } as const satisfies Record<JobQueueName, z.ZodType>;
 
 export type QueueName = keyof typeof JOB_QUEUES;
@@ -360,6 +364,7 @@ export type TickQueue =
   | "personal_export.sweep"
   | "adaptive_review.sweep"
   | "connector_proposal.expire"
+  | "advanced_connection.expire"
   | "messaging.tick"
   | "connector_registry.sync";
 

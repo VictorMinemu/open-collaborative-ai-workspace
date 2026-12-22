@@ -78,8 +78,11 @@ export interface ConnectFixture {
   stop(): Promise<void>;
 }
 
-export async function startConnectFixture(env: Record<string, string> = {}): Promise<ConnectFixture> {
-  const s = await startConnectorsStack({ env: { OCW_CELL_TOKEN: CONNECT_CELL_TOKEN, ...env } });
+export async function startConnectFixture(
+  env: Record<string, string> = {},
+  stack?: ConnectorsStack,
+): Promise<ConnectFixture> {
+  const s = stack ?? (await startConnectorsStack({ env: { OCW_CELL_TOKEN: CONNECT_CELL_TOKEN, ...env } }));
   try {
     const [ana, anaId] = await join(s, "ana@example.test", "Ana Ruiz");
     const [ben, benId] = await join(s, "ben@example.test", "Ben Ortega");

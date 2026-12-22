@@ -263,6 +263,28 @@ describe("ApprovalsPage (UI-SPEC § 3.5)", () => {
     expect(out).not.toContain("approval-item-go");
   });
 
+  it("opens advanced requests only at their card or Settings without exposing a name", () => {
+    for (const pointer of [
+      null,
+      {
+        conversationId: id(1),
+        cardMessageId: id(2),
+        route: "/agent/c/" + id(1),
+        where: { kind: "dm" as const, name: "Hidden" },
+      },
+    ]) {
+      const row: InboxItem = {
+        type: "connection_request",
+        request: { id: id(3), waitingCount: 2, openedAt: at(-3), expiresAt: at(30) },
+        pointer,
+      };
+      const out = render({ data: { items: [row], total: 1, byConversation: {} } });
+      expect(out).toContain("Turn on advanced connections");
+      expect(out).toContain("2 people waiting");
+      expect(out).toContain(pointer?.route ?? "/settings/connections#advanced");
+      expect(out).not.toMatch(/Hidden|Go to message|>Approve<|>Deny</);
+    }
+  });
   it("names where the item was raised and links to the message when the server sent a pointer", () => {
     const withPointer: InboxItem = {
       ...item(1),

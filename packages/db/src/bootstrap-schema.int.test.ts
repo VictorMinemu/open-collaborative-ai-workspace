@@ -697,6 +697,7 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
       "connector.approved",
       "connector.rejected",
       "connector.expired",
+      "connections.advanced_requested",
       "work_session.scratch_expiring",
       "messaging.assigned",
       "meeting.due",
@@ -724,7 +725,7 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
         ...skillNoticeKinds,
       ].sort(),
     );
-    expect(await checkLiterals("app.notices", "notices_kind_check")).toHaveLength(29);
+    expect(await checkLiterals("app.notices", "notices_kind_check")).toHaveLength(30);
     expect(await checkLiterals("app.notice_mutes", "notice_mutes_kind_check")).toEqual(
       [
         "agent.notice",

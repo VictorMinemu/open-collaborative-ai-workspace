@@ -13,6 +13,28 @@ import { WorkConnectorCallCode } from "./work-connectors";
 const placeholders = (s: string) => [...s.matchAll(/\{([a-z]+)\}/g)].map((m) => m[1]).sort();
 
 describe("CONNECT_COPY (D-05, R-07)", () => {
+  it("limits the provider name to the admin card and Settings in both languages", () => {
+    for (const lang of ["en", "es"] as const) {
+      const copy = CONNECT_COPY[lang];
+      expect(copy.advanced_waiting).toContain("{admins}");
+      expect(copy.advanced_settings_waiting).toContain("{services}");
+      expect(copy.advanced_inbox_meta).toContain("{date}");
+      expect(
+        Object.keys(copy)
+          .filter((key) => /composio/i.test(copy[key as keyof typeof copy]))
+          .sort(),
+      ).toEqual(
+        [
+          "advanced_admin_lead",
+          "advanced_disclosure",
+          "advanced_field",
+          "advanced_off_note",
+          "advanced_setup",
+          "advanced_settings_disclosure",
+        ].sort(),
+      );
+    }
+  });
   it("both languages have exactly the same keys", () => {
     expect(Object.keys(CONNECT_COPY.es).sort()).toEqual(Object.keys(CONNECT_COPY.en).sort());
     expect(Object.keys(CONNECT_COPY.en).length).toBeGreaterThan(40);

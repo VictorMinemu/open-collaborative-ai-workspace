@@ -10,6 +10,7 @@ import {
   ConnectorOAuthClientView,
   ConnectorOAuthStatus,
   ConnectorOAuthUrls,
+  isProviderHostedMode,
   jsonBytes,
   McpServerAudience,
   OrgConnection,
@@ -192,6 +193,12 @@ function checkConnectorAuth(
   ctx: z.RefinementCtx,
   memberHeaderRequired: boolean,
 ): void {
+  if (isProviderHostedMode(mode))
+    ctx.addIssue({
+      code: "custom",
+      path: ["authMode"],
+      message: "Advanced services are managed from Connections",
+    });
   const proxied = usesConnectorProxy(mode);
   if (proxied && v.transport === "sandboxed-stdio") {
     ctx.addIssue({ code: "custom", path: ["authMode"], message: STDIO_MESSAGE });

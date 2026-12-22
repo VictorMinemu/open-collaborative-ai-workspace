@@ -1,12 +1,14 @@
 import { ConnectErrorCode, isAgentCardRoute } from "@ocw/contracts";
-import { connectorAccounts, conversations, messages, type Tx, tenantOf } from "@ocw/db";
+import { connectorAccounts, conversations, messageCardFollows, messages, type Tx, tenantOf } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { Core } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
 import type { ConnectCards } from "../../lib/chat-agent-bridge";
 import { randomToken } from "../../lib/crypto";
+import { createConversationAccess } from "../chat";
 import { accountVersionOf } from "../connectors";
 import { isSharedAccount } from "../connectors/account-store";
+import { notifyUsers } from "../notification";
 import type { PermissionService } from "../organization";
 import { chatRouteOf, sessionRouteOf } from "./connect-card";
 import { continuationMarks } from "./connect-marks";
@@ -14,6 +16,7 @@ import { readsSession } from "./connect-origin";
 import { providerLabelMismatch } from "./connect-pipeline";
 import {
   type AnyConnectRequestRow,
+  expiresAtFor,
   isSessionRequest,
   loadAnyConnectRequest,
   transition,
@@ -145,6 +148,7 @@ async function undoable(tx: Tx, accountId: string, userId: string, version: stri
       custody: connectorAccounts.custody,
       ownerUserId: connectorAccounts.ownerUserId,
       aadForm: connectorAccounts.aadForm,
+      method: connectorAccounts.method,
       connectedAt: connectorAccounts.connectedAt,
     })
     .from(connectorAccounts)
@@ -246,9 +250,54 @@ export async function failConnectSignIn(
   return { route };
 }
 
+/** Wakes act under the asker's RLS lens. The server, audience, label and hash were
+ * bound at the original ask and are checked again at the tap and callback. */
+async function wakeAdvanced(tx: Tx, core: Core, p: Parameters<ConnectCards["wakeAdvanced"]>[1]) {
+  const row = await loadAnyConnectRequest(tx, p.requestId, { lock: true });
+  if (row?.widget !== "waiting_admin" || row.wayIn !== "advanced" || row.state !== "idle") return false;
+  const expired = p.action === "expire" || lapsed(row);
+  const release = !expired && p.action === "release" && !!row.serverId && !!row.actionHash;
+  const next = release
+    ? await transition(
+        tx,
+        row,
+        { widget: "sign_in", state: "idle" },
+        { station: 6, expiresAt: expiresAtFor("sign_in") },
+      )
+    : await transition(
+        tx,
+        row,
+        { widget: "waiting_admin", state: expired ? "expired" : "cancelled" },
+        { actionHash: null },
+      );
+  if (!next) return false;
+  await updateConnectCard(tx, core, next);
+  // Idle → idle leaves the coarse status unchanged, so updateConnectCard will not notify.
+  if (release && !isSessionRequest(next) && next.cardMessageId) {
+    const followers = await tx
+      .select({ userId: messageCardFollows.userId })
+      .from(messageCardFollows)
+      .where(eq(messageCardFollows.messageId, next.cardMessageId));
+    await notifyUsers(
+      tx,
+      { core, access: createConversationAccess(core) },
+      {
+        kind: "card_updated",
+        connectionReady: true,
+        conversationId: next.conversationId,
+        messageId: next.cardMessageId,
+        actor: { kind: "agent", id: next.agentId },
+        userIds: [next.askerUserId, ...followers.map((r) => r.userId)],
+      },
+    );
+  }
+  return release;
+}
+
 /** Registers the `ConnectCards` provider (once, at module creation). */
 export function registerConnectCards(core: Core, perms: PermissionService): void {
   core.chatAgent.registerConnectCards({
+    wakeAdvanced: (tx, input) => wakeAdvanced(tx, core, input),
     complete: (tx, input) => completeConnectRequest(tx, core, perms, input),
     fail: (tx, input) => failConnectSignIn(tx, core, perms, input),
   });

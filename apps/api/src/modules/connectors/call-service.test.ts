@@ -1,4 +1,5 @@
 import {
+  ADVANCED_CALL_REFUSALS,
   CONNECTOR_TOOL_LIMITS,
   type ConnectorAccountAudienceKind,
   type ConnectorAccountCustody,
@@ -20,6 +21,7 @@ import {
 } from "./call-service";
 import { type AccessToken, type AccountKey, ConnectorTokenUnavailableError } from "./credentials";
 import { McpUpstreamError, shapeToolResult } from "./mcp-client";
+import { ConnectionProviderError } from "./providers/types";
 
 /**
  * 07.42-01 (D-03, CC-22): the outcomes of the one connector call core, pinned with injected fakes before the code left
@@ -34,7 +36,7 @@ const SERVER = "00000000-0000-4000-8000-0000000000d0";
 const CATALOG = "https://mcp.example.test/mcp";
 const HOSTED = "https://hosted.example.test/session/mcp";
 
-const core = { env: {} } as unknown as Core;
+const core = { env: { composioBaseUrl: CATALOG } } as unknown as Core;
 const tx = {} as Tx;
 
 const bot: BotTurnPrincipal = {
@@ -100,6 +102,7 @@ async function run(
 ) {
   const calls: Parameters<ConnectorCallDeps["callTool"]>[] = [];
   const marks: Parameters<ConnectorCallDeps["markNeedsReconnect"]>[1][] = [];
+  let failures = 0;
   let refreshes = 0;
   const steps = [...(p.steps ?? [ANSWER])];
   const answerOf = async (t: CallToken | Error): Promise<AccessToken> => {
@@ -107,6 +110,9 @@ async function run(
     return t;
   };
   const service = createConnectorCallService(core, {
+    markNeedsKey: async () => {
+      failures++;
+    },
     accessTokenFor: () => answerOf(p.tokens?.first ?? token()),
     forceRefresh: () => {
       refreshes += 1;
@@ -132,7 +138,7 @@ async function run(
     fixed: p.fixed ?? null,
     ...(p.signal ? { signal: p.signal } : {}),
   });
-  return { outcome, calls, marks, refreshes, urls: calls.map((c) => c[1].url) };
+  return { outcome, calls, marks, failures, refreshes, urls: calls.map((c) => c[1].url) };
 }
 
 describe("execute: the request", () => {
@@ -336,6 +342,50 @@ describe("execute: where the credential goes", () => {
     });
     expect(outcome).toMatchObject({ kind: "refused", reason: "needs_reconnect" });
     expect(urls).toEqual([HOSTED]);
+  });
+});
+
+describe("execute: a provider session", () => {
+  const firstUrl = `${CATALOG}/session`;
+  const session = (url = firstUrl) =>
+    token({
+      headerName: "x-api-key",
+      url,
+      target: { url, provider: "composio", transport: "streamable-http" },
+    });
+  it.each([CATALOG, HOSTED, "http://mcp.example.test/session"])("never sends the key to %s", async (url) => {
+    const result = await run({ tokens: { first: session(url) } });
+    expect(result.urls).toEqual([]);
+  });
+  it("recreates a missing session once and never falls back", async () => {
+    const next = `${firstUrl}2`;
+    const missing = new ConnectionProviderError("not_found");
+    const result = await run({
+      tokens: { first: session(), refreshed: session(next) },
+      steps: [missing, missing],
+    });
+    expect(result.urls).toEqual([firstUrl, next]);
+    expect(result.refreshes).toBe(1);
+    expect(result.marks).toEqual([]);
+    const lost = await run({ tokens: { first: session(), refreshed: fresh() }, steps: [missing] });
+    expect(lost.urls).toEqual([firstUrl]);
+  });
+  it.each([
+    ["invalid_key", "advanced_needs_key"],
+    ["plan_limit", "advanced_plan_limit"],
+    ["unreachable", "advanced_unreachable"],
+    ["rate_limited", "advanced_busy"],
+  ] as const)("maps %s and never marks a member account", async (code, reason) => {
+    const error = new ConnectionProviderError(code, undefined, 0);
+    const result = await run({ tokens: { first: session() }, steps: [error, error] });
+    expect(result.outcome).toMatchObject({
+      kind: "answer",
+      answer: { isError: true, content: ADVANCED_CALL_REFUSALS[reason] },
+    });
+    expect(result.calls.length).toBe(code === "rate_limited" ? 2 : 1);
+    expect(result.refreshes).toBe(0);
+    expect(result.failures).toBe(code === "invalid_key" ? 1 : 0);
+    expect(result.marks).toEqual([]);
   });
 });
 

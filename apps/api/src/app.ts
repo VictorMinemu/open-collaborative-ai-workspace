@@ -684,7 +684,11 @@ export async function buildApp(
   // register their kinds on `approvals.service`.
   const approvals = createApprovalModule(core);
   // Phase 07.24 (D-01, D-02): the viewer-wide approvals inbox, read-only over the approval module's public interface.
-  const approvalsInbox = createApprovalsInboxModule(core, { approvals: approvals.service });
+  let advancedInbox: ReturnType<typeof createConnectorsModule>["advancedInbox"] | null = null;
+  const approvalsInbox = createApprovalsInboxModule(core, {
+    approvals: approvals.service,
+    advancedConnections: () => advancedInbox,
+  });
   // Phase 07.27 (D-21, D-22, D-36): the skill store, built once the approval module (where `skill.save` and
   // `skill.publish` register) and the artifact storage exist, and before the work-session module and the Agent Channel,
   // which both read skills through it.
@@ -804,6 +808,7 @@ export async function buildApp(
   // Phase 07.4: members' own connector accounts; 07.26 (D-27): its proposals reach the Agent Channel's connector cards.
   const webResearch = createWebResearchModule(core);
   const connectors = createConnectorsModule(core, { approvals: approvals.service });
+  advancedInbox = connectors.advancedInbox;
   const growth = createMemoryGrowthModule(core, {
     reactions: chatPublic.ownerReactionSignals,
     perms,

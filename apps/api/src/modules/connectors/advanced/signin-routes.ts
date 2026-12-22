@@ -1,0 +1,277 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import {
+  AdvancedSignInRequest,
+  AdvancedSignInResponse,
+  CONNECT_SIGN_IN_WAIT_MS,
+  ComposioToolkitSlug,
+  ConnectorAccountAudience,
+  ConnectorAccountLabel,
+  connectorOAuthUrls,
+  Id,
+  IdParams,
+  isAgentCardRoute,
+  isProviderHostedMode,
+  McpServerAudience,
+} from "@ocw/contracts";
+import { connectionProviders, connectRequests, mcpServers, type Tx } from "@ocw/db";
+import { eq } from "drizzle-orm";
+import { z } from "zod";
+import { type App, authOf, type Core } from "../../../core";
+import { conflict, HttpError } from "../../../lib/errors";
+import { mcpServerUsable } from "../../mcp";
+import { orgResource, type PermissionService } from "../../organization";
+import { decideAccountAudience } from "../account-rights";
+import { storeProviderAccount } from "../account-store";
+import { sameServerAudience, serverAudienceFit, wideningOf, widenServerAudience } from "../connect-api";
+import { accountVersionOf } from "../credentials";
+import { FlowConnect, settingsUrl } from "../flow";
+import { probeHostedAccount } from "../probe";
+import { isProviderUrl } from "../providers/composio";
+import { connectionProviderFor, markNeedsKey } from "../providers/registry";
+import { ConnectionProviderError } from "../providers/types";
+import { advancedLimit } from "./key-routes";
+
+const Flow = z.strictObject({
+  organizationId: Id,
+  userId: Id,
+  serverId: Id,
+  accountId: Id,
+  toolkit: ComposioToolkitSlug,
+  externalAccountId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  label: ConnectorAccountLabel.nullable(),
+  audience: ConnectorAccountAudience,
+  connect: FlowConnect.optional(),
+  serverAudience: McpServerAudience.optional(),
+  keyVersion: z.string(),
+});
+type Flow = z.infer<typeof Flow>;
+type Start = Pick<
+  Flow,
+  "organizationId" | "userId" | "serverId" | "label" | "audience" | "connect" | "serverAudience"
+>;
+const flowKey = (state: string) => `ocw:advanced:flow:${state}`;
+const refused = () => conflict("This connection is no longer available", "not_allowed");
+async function eligible(tx: Tx, core: Core, perms: PermissionService, p: Start, finish = false) {
+  const [server] = await tx
+    .select()
+    .from(mcpServers)
+    .where(eq(mcpServers.id, p.serverId))
+    .for(finish ? "update" : "share");
+  if (
+    !server?.orgEnabled ||
+    !isProviderHostedMode(server.authMode) ||
+    !server.providerToolkit ||
+    server.url !== core.env.composioBaseUrl ||
+    !(await mcpServerUsable(tx, p.serverId, p.userId))
+  )
+    throw refused();
+  const [key] = await tx
+    .select()
+    .from(connectionProviders)
+    .where(eq(connectionProviders.provider, "composio"))
+    .for("share");
+  if (key?.status !== "on") throw refused();
+  const principal = { kind: "user" as const, userId: p.userId };
+  if (!(await perms.decide(tx, principal, "connector.connect", orgResource())).allowed) throw refused();
+  const allowed = await decideAccountAudience(tx, perms, principal, p.audience);
+  if (!allowed.allowed || allowed.audience.kind !== p.audience.kind) throw refused();
+  if (p.audience.kind !== "bot" && p.audience.kind !== "owner") {
+    const check = { serverId: p.serverId, askerId: p.userId, audience: p.audience };
+    if (finish) {
+      if (!(await widenServerAudience(core, tx, perms, { ...check, consented: p.serverAudience ?? null })))
+        throw refused();
+    } else {
+      const fit = await serverAudienceFit(tx, perms, check);
+      if (
+        fit.kind === "refused" ||
+        (fit.kind !== "covered" && !sameServerAudience(wideningOf(fit), p.serverAudience ?? null))
+      )
+        throw refused();
+    }
+  }
+  if (finish && p.connect) {
+    const [row] = await tx
+      .select()
+      .from(connectRequests)
+      .where(eq(connectRequests.id, p.connect.requestId))
+      .for("update");
+    if (
+      !row ||
+      row.askerUserId !== p.userId ||
+      row.serverId !== server.id ||
+      row.actionHash !== p.connect.actionHash ||
+      row.wayIn !== "advanced" ||
+      row.state !== "pending" ||
+      row.widget !== "sign_in" ||
+      (row.expiresAt && Date.parse(row.expiresAt) <= Date.now())
+    )
+      throw refused();
+  }
+  return { toolkit: server.providerToolkit, keyVersion: key.updatedAt };
+}
+export async function startAdvancedSignIn(core: Core, perms: PermissionService, input: Start) {
+  const { organizationId, userId } = input;
+  const ctx = { organizationId, userId };
+  const provider = connectionProviderFor(core);
+  const base = core.env.composioBaseUrl;
+  if (!provider || !base || !connectorOAuthUrls(core.env.OCW_PUBLIC_API_URL).oauthAvailable) throw refused();
+  const facts = await core.db.withTenant(ctx, (tx) => eligible(tx, core, perms, input));
+  const accountId = randomUUID();
+  const state = randomBytes(32).toString("base64url");
+  const callbackUrl = `${core.env.OCW_PUBLIC_API_URL.replace(/\/+$/u, "")}/api/v1/connectors/advanced/callback?state=${state}`;
+  const link = await provider
+    .connectLink(ctx, { toolkit: facts.toolkit, accountId, callbackUrl })
+    .catch(async (error: unknown) => {
+      if (error instanceof ConnectionProviderError && error.code === "invalid_key")
+        await markNeedsKey(core, ctx, new Date(facts.keyVersion));
+      throw new HttpError(503, "provider_unreachable", "Could not start sign-in");
+    });
+  const ttl = Math.min(
+    input.connect ? CONNECT_SIGN_IN_WAIT_MS / 1000 : 1800,
+    Math.floor((link.expiresAt.getTime() - Date.now()) / 1000),
+  );
+  if (!Number.isFinite(ttl) || ttl <= 0 || !isProviderUrl(base, link.authorizeUrl)) throw refused();
+  const flow = Flow.parse({ ...input, ...facts, accountId, externalAccountId: link.externalAccountId });
+  if (
+    !(await core.bus.pub.set(flowKey(state), JSON.stringify(flow), {
+      condition: "NX",
+      expiration: { type: "EX", value: ttl },
+    }))
+  )
+    throw refused();
+  return {
+    kind: "started" as const,
+    authorizeUrl: link.authorizeUrl,
+    discard: () => core.bus.pub.del(flowKey(state)),
+  };
+}
+const Query = z.object({
+  state: z.string().regex(/^[\w-]{43}$/),
+  connected_account_id: z.string().optional(),
+  status: z.string().optional(),
+});
+export function registerAdvancedSignIn(app: App, core: Core, perms: PermissionService) {
+  const tags = ["connectors"];
+  app.post(
+    "/connectors/:id/advanced/sign-in",
+    {
+      logLevel: "info",
+      config: { authz: "user", rateLimit: advancedLimit("advanced-signin") },
+      preHandler: [core.identity.requireUser, perms.requirePermission("connector.connect")],
+      schema: {
+        tags,
+        body: AdvancedSignInRequest,
+        params: IdParams,
+        response: { 200: AdvancedSignInResponse },
+      },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      const { organizationId, userId } = authOf(req);
+      const { authorizeUrl } = await startAdvancedSignIn(core, perms, {
+        organizationId,
+        userId,
+        serverId: req.params.id,
+        label: req.body.label ?? null,
+        audience: { kind: "owner" },
+      });
+      return { authorizeUrl };
+    },
+  );
+  app.get(
+    "/connectors/advanced/callback",
+    { config: { authz: "public" }, logLevel: "info", schema: { tags, hide: true } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store").header("referrer-policy", "no-referrer");
+      const q = Query.safeParse(req.query);
+      const raw = q.success ? await core.bus.pub.getDel(flowKey(q.data.state)) : null;
+      let f: Flow;
+      try {
+        f = Flow.parse(JSON.parse(raw ?? "null"));
+      } catch {
+        return reply.redirect(settingsUrl(core, "member", { error: "flow_expired" }), 302);
+      }
+      const { userId, organizationId, serverId, accountId, externalAccountId, toolkit, connect } = f;
+      const ctx = { organizationId, userId };
+      const cards = connect ? core.chatAgent.connectCards() : null;
+      const link = (route: string | null, fallback: string) =>
+        reply.redirect(
+          route && isAgentCardRoute(route)
+            ? core.env.OCW_PUBLIC_WEB_URL.replace(/\/+$/u, "") + route
+            : fallback,
+          302,
+        );
+      const fail = async (code: string) => {
+        const route = await core.db.withTenant(ctx, async (tx) => {
+          await core.audit.record(tx, {
+            action: "connector.connect_failed",
+            resourceType: "mcp_server",
+            resourceId: serverId,
+            metadata: { serverId, code },
+          });
+          if (!cards || !connect || code === "session_mismatch") return null;
+          return (
+            await cards.fail(tx, {
+              ...connect,
+              userId,
+              code:
+                code === "access_denied"
+                  ? "vendor_cancel"
+                  : code === "not_allowed" || code === "account_label_taken"
+                    ? code
+                    : "service_down",
+            })
+          ).route;
+        });
+        return link(route, settingsUrl(core, "member", { error: code, connector: serverId }));
+      };
+      const session = await core.identity.authenticate(req.headers).catch(() => null);
+      if (session?.organizationId !== organizationId || session.userId !== userId)
+        return fail("session_mismatch");
+      if (!q.success || q.data.status === "failed" || q.data.connected_account_id !== externalAccountId)
+        return fail("access_denied");
+      const provider = connectionProviderFor(core);
+      const ref = { provider: "composio" as const, accountId, externalAccountId, toolkit };
+      if (
+        !provider ||
+        (await provider.status(ctx, ref).catch(async (error: unknown) => {
+          if (error instanceof ConnectionProviderError && error.code === "invalid_key")
+            await markNeedsKey(core, ctx, new Date(f.keyVersion));
+          return null;
+        })) !== "active"
+      )
+        return fail("token_exchange_failed");
+      let saved: Awaited<ReturnType<typeof storeProviderAccount>>;
+      try {
+        saved = await core.db.withTenant(ctx, async (tx) => {
+          const current = await eligible(tx, core, perms, f, true);
+          if (current.toolkit !== toolkit || current.keyVersion !== f.keyVersion) throw refused();
+          return storeProviderAccount(tx, core, f);
+        });
+      } catch (error) {
+        // A known refusal rolls back the transaction. A lost commit acknowledgement
+        // is ambiguous, so never delete a remote grant on an unknown storage error.
+        if (!(error instanceof HttpError)) return fail("token_exchange_failed");
+        await provider.revoke(ctx, ref).catch(() => undefined);
+        return fail(error.code === "account_label_taken" ? error.code : "not_allowed");
+      }
+      const probed = await probeHostedAccount(core, f);
+      const route =
+        cards && connect
+          ? (
+              await core.db.withTenant(ctx, (tx) =>
+                cards.complete(tx, {
+                  ...connect,
+                  userId,
+                  serverId,
+                  accountId,
+                  accountVersion: accountVersionOf(saved),
+                  providerLabel: null,
+                }),
+              )
+            ).route
+          : null;
+      return link(probed.ok ? route : null, settingsUrl(core, "member", { connected: serverId }));
+    },
+  );
+}

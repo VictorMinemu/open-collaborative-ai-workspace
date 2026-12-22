@@ -114,6 +114,10 @@ it("rejects arbitrary targets, credentials, encoded separators and paths that no
     "https://other.invalid",
   ])
     expect(() => workspaceUrl(workspace, path)).toThrow();
+  expect(workspaceUrl(workspace, "/settings/connections#advanced")).toBe(
+    workspace.origin + "/settings/connections#advanced",
+  );
+  expect(() => workspaceUrl(workspace, "/settings/connections#other")).toThrow();
   expect(workspaceUrl(workspace, "/approvals/" + notice.id)).toBe(
     workspace.origin + "/approvals/" + notice.id,
   );

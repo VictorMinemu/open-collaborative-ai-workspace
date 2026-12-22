@@ -728,6 +728,24 @@ People can import skills from the Skills section in two ways:
 Each person can import 5 times a day. Imported skills become that person's own skills and are marked as outside content
 until someone reviews them.
 
+## Advanced connections (Composio)
+
+Some services require a registered application before people can sign in. IT can register the company's own
+application in **Settings → MCP servers**. For supported services without a company application, an admin can
+enable the company's free or paid Composio account once, in **Settings → Connections** or on the request card
+in their personal agent chat. Each person then signs in on Composio's page from the original request.
+
+The API tests the key before replacing any working key. It seals the key in the organization's secret store
+and sends it only to Composio. Bots and devices never receive it. Composio keeps the connected accounts and
+counts them against the company's plan. There is no token export. Moving away requires people to sign in again.
+Composio required customers to replace keys following its
+[May 2026 incident](https://composio.dev/blog/composio-may-2026-security-incident).
+
+Turning advanced connections off deletes the local key and leaves the accounts at Composio untouched.
+To remove the option for the entire installation, set `OCW_COMPOSIO_BASE_URL=off`. Other connection paths
+remain available. The default is `https://backend.composio.dev`. The API's outbound network policy must
+allow the provider and its session hosts. Never put the organization's key in this URL.
+
 ## Private chat, meeting sources and usage
 
 Follow the [operations guide](operations/chat-meetings-usage-and-mobile.md) to review private processing,

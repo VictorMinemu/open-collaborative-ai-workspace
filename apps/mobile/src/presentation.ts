@@ -1,5 +1,13 @@
 import type { InboxItem } from "../../../packages/contracts/src/approvals-inbox";
+import {
+  advancedInboxMeta,
+  CONNECT_COPY,
+  connectLanguage,
+} from "../../../packages/contracts/src/connect-copy";
 import type { QuorumProgress } from "../../../packages/contracts/src/quorum";
+
+const language = () => connectLanguage(Intl.DateTimeFormat().resolvedOptions().locale);
+export const advancedWords = () => CONNECT_COPY[language()];
 
 // Plain system text, including malicious control characters in names and labels.
 export function displayText(value: string) {
@@ -16,6 +24,17 @@ export function instant(iso: string) {
   return `${date.getUTCDate()} ${months[date.getUTCMonth()]} ${date.getUTCFullYear()}, ${two(date.getUTCHours())}:${two(date.getUTCMinutes())} UTC`;
 }
 export function approvalLine(row: InboxItem) {
+  if (row.type === "connection_request") {
+    const words = advancedWords();
+    return {
+      title: words.summary_turn_on,
+      kind: words.advanced_title,
+      actor: advancedInboxMeta(language(), row.request),
+      agent: null,
+      expires: instant(row.request.expiresAt),
+      origin: null,
+    };
+  }
   const origin = row.pointer?.where.name ?? null;
   if (row.type === "question")
     return {

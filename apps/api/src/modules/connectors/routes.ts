@@ -6,6 +6,7 @@ import {
   connectorOAuthUrls,
   IdParams,
   isOrgCredentialMode,
+  isProviderHostedMode,
   McpServer,
   MemberAccountShare,
   MemberAccountShareList,
@@ -28,7 +29,10 @@ import { createConversationAccess } from "../chat";
 import { getMcpServer, mcpReadOptions, mcpServerUsable, setOAuthStatus, usableMcpServerSql } from "../mcp";
 import type { PermissionService } from "../organization";
 import { orgResource } from "../organization";
+import { pickAccount } from "./account-choice";
+import { accountCandidates } from "./account-store";
 import { registerAccountRoutes } from "./accounts";
+import { advancedLimit } from "./advanced/key-routes";
 import { type BotSignInCard, botSignInFailed, completeBotSignIn, connectBotFailureOf } from "./bot-accounts";
 import { clientMetadataDocument } from "./client-metadata";
 import { answerConnectCard as answerCard, connectFailureOf } from "./connect-api";
@@ -67,7 +71,8 @@ import {
   type TokenBundle,
 } from "./oauth";
 import { completeOrgSignIn, orgSignInFailed } from "./org-routes";
-import { probeConnector } from "./probe";
+import { probeConnector, probeHostedAccount } from "./probe";
+import { providerState } from "./providers/registry";
 import { createShare, listShares, previewReaders, revokeShare, type SharesDeps } from "./shares";
 import { registerConnectorSheetRoutes } from "./sheet";
 
@@ -117,6 +122,60 @@ function memberConnectorOf(core: Core, server: ServerRow, row: MemberAccountView
 }
 
 const missing = () => notFound("Connector not found", "connector_not_found");
+
+/** Settings retries always resolve the current audience and pin the selected ID before opening a session. */
+async function retryHostedProbe(
+  core: Core,
+  actor: { organizationId: string; userId: string },
+  serverId: string,
+  ownerAccountId?: string,
+) {
+  const { organizationId, userId } = actor;
+  const ctx = { organizationId, userId };
+  const account = await core.db.withTenant(ctx, async (tx) => {
+    const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, serverId));
+    if (
+      !server?.orgEnabled ||
+      !isProviderHostedMode(server.authMode) ||
+      server.url !== core.env.composioBaseUrl ||
+      (ownerAccountId && (server.status !== "error" || (await providerState(tx, core)) !== "on"))
+    )
+      throw missing();
+    const candidates = await accountCandidates(tx, { serverId, userId, agentId: null });
+    const chosen = pickAccount({
+      candidates,
+      boundAccountId: ownerAccountId,
+      accountChoice: server.accountChoice,
+    });
+    if (ownerAccountId && (!("account" in chosen) || chosen.account.custody !== "member")) throw missing();
+    if (!("account" in chosen)) throw credentialError("not_connected", server);
+    if (chosen.account.status !== "connected") throw credentialError("needs_reconnect", server);
+    return chosen.account;
+  });
+  const { accountId, audienceKind } = account;
+  const result = await probeHostedAccount(core, {
+    ...ctx,
+    serverId,
+    accountId,
+    audience: { kind: audienceKind },
+  });
+  await core.db.withTenant(ctx, (tx) =>
+    core.audit.record(tx, {
+      action: "connector.probed",
+      resourceType: "mcp_server",
+      resourceId: serverId,
+      result: result.ok ? "success" : "error",
+      metadata: {
+        serverId,
+        accountId,
+        audience: audienceKind,
+        surface: "settings_probe",
+        ...(result.code ? { code: result.code } : {}),
+      },
+    }),
+  );
+  return result;
+}
 
 /** A per-member connector of the caller's organization in the expected mode: 404 when absent, 409 in another mode. */
 async function serverIn(tx: Tx, id: string, mode?: ServerRow["authMode"], lock = false): Promise<ServerRow> {
@@ -176,15 +235,56 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
         // member's, and the owner filter keeps this listing to the caller even for a lens that could read more.
         const rows = (
           await tx
-            .select()
+            .select({
+              account: connectorAccounts,
+              name: mcpServers.name,
+              mode: mcpServers.authMode,
+              inventory: mcpServers.status,
+              enabled: mcpServers.orgEnabled,
+              base: mcpServers.url,
+              usable: usableMcpServerSql(userId),
+            })
             .from(connectorAccounts)
+            .innerJoin(mcpServers, eq(mcpServers.id, connectorAccounts.serverId))
             .where(and(eq(connectorAccounts.custody, "member"), eq(connectorAccounts.ownerUserId, userId)))
-        ).flatMap((r) => (r.status === "pending" ? [] : [{ ...r, status: r.status }]));
+            .orderBy(asc(mcpServers.name), asc(connectorAccounts.label))
+        ).flatMap(({ account: r, name, mode, inventory, enabled, base, usable }) =>
+          r.status === "pending"
+            ? []
+            : [
+                {
+                  ...r,
+                  status: r.status,
+                  name,
+                  mode,
+                  retry:
+                    r.method === "provider" &&
+                    r.status === "connected" &&
+                    inventory === "error" &&
+                    enabled &&
+                    usable &&
+                    base === core.env.composioBaseUrl,
+                },
+              ],
+        );
+        const retryEnabled =
+          canConnect && rows.some((r) => r.retry) && (await providerState(tx, core)) === "on";
         const byServer = new Map(rows.filter((r) => r.isDefault).map((r) => [r.serverId, r]));
         const listed = servers.filter(
           ({ server, usable }) => (canConnect && usable) || byServer.has(server.id),
         );
         return {
+          // Hosted sign-ins are individual withdrawal targets, even after access narrows.
+          hostedAccounts: rows
+            .filter((r) => r.method === "provider" && isProviderHostedMode(r.mode))
+            .map(({ id, serverId, name, label, status, retry }) => ({
+              id,
+              serverId,
+              name,
+              label,
+              status,
+              ...(retry && retryEnabled ? { retryProbe: true as const } : {}),
+            })),
           connectors: listed.map(({ server: s, usable }) => ({
             ...memberConnectorOf(core, s, byServer.get(s.id) ?? null),
             usable: usable && canConnect,
@@ -571,6 +671,21 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
     },
   );
 
+  // An owner can retry a failed first inventory. Never expose the admin server DTO on this route.
+  app.post(
+    "/connectors/:id/accounts/:accountId/probe",
+    {
+      preHandler: [...member.preHandler],
+      config: { ...member.config, rateLimit: advancedLimit("advanced-retry") },
+      schema: { tags, params: IdParams.extend({ accountId: IdParams.shape.id }) },
+    },
+    async (req, reply) => {
+      const result = await retryHostedProbe(core, authOf(req), req.params.id, req.params.accountId);
+      if (!result.ok) throw new HttpError(502, "connector_unavailable", "Could not load tools. Try again.");
+      return reply.code(204).send();
+    },
+  );
+
   // Settings › MCP servers "Re-probe" of a proxied connector (UI-SPEC R6; 07.14 D-05): a member-mode connector with the
   // admin's OWN connection only, an organization-account one with the organization connection Settings shows (07.40
   // review MD-03: the per-server account, else the oldest company-wide shared account, as `primaryOrgAccountKey`
@@ -587,8 +702,14 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
       const server = await core.db.withTenant(tenant(req), async (tx) => {
         const [row] = await tx.select().from(mcpServers).where(eq(mcpServers.id, req.params.id)).limit(1);
         if (!row || !usesConnectorProxy(row.authMode)) throw missing();
+        if (isProviderHostedMode(row.authMode) && !(await perms.can(req, tx, "connector.connect")))
+          throw missing();
         return row;
       });
+      if (isProviderHostedMode(server.authMode)) {
+        await retryHostedProbe(core, auth, server.id);
+        return core.db.withTenant(tenant(req), (tx) => getMcpServer(tx, server.id, mcpReadOptions(core)));
+      }
       const primary = isOrgCredentialMode(server.authMode)
         ? await core.db.withTenant(tenant(req), (tx) => primaryOrgAccountKey(tx, server.id, auth.userId))
         : null;

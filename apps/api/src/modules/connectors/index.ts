@@ -2,6 +2,11 @@ import type { ApiModule, Core } from "../../core";
 import type { ApprovalService } from "../approval";
 import { createPermissionService } from "../organization";
 import { registerAccountManageRoutes } from "./account-routes";
+import { type AdvancedInboxSource, createAdvancedInbox } from "./advanced/inbox";
+import { registerAdvancedJobs } from "./advanced/jobs";
+import { registerAdvancedKeys } from "./advanced/key-routes";
+import { registerAdvancedSignIn } from "./advanced/signin-routes";
+import { registerAdvancedWaiters } from "./advanced/waiter-routes";
 import { registerBotAccountRoutes } from "./bot-account-routes";
 
 export {
@@ -143,15 +148,20 @@ export { accountAudience, activeShare, readersOf } from "./shares";
 export function createConnectorsModule(
   core: Core,
   deps: { approvals: ApprovalService },
-): ApiModule & { proposals: ConnectorProposals } {
+): ApiModule & { proposals: ConnectorProposals; advancedInbox: AdvancedInboxSource } {
   const perms = createPermissionService(core);
   const proposals = registerProposals(core, { perms, approvals: deps.approvals });
   // 07.41-11 (D-04, R-07): the hourly registry mirror; nothing is scheduled when the registry is off.
   const registryMirror = registerRegistryMirror(core);
+  registerAdvancedJobs(core);
   return {
     name: "connectors",
     proposals,
+    advancedInbox: createAdvancedInbox(core),
     register(app) {
+      registerAdvancedWaiters(app, core);
+      registerAdvancedKeys(app, core, perms);
+      registerAdvancedSignIn(app, core, perms);
       if (registryMirror) {
         // After the job runtime started (root hooks run first): a worker that never synced starts at once.
         app.addHook("onReady", async () => {
@@ -187,6 +197,17 @@ export {
   disconnectSharedAccount,
   revokeAccountTarget,
 } from "./account-store";
+export {
+  adminNoticeViews,
+  adminTurnOnView,
+  advancedEnabled,
+  memberAdvancedView,
+} from "./advanced/card-views";
+export { type AdvancedInboxSource, createAdvancedInbox } from "./advanced/inbox";
+export { createAdvancedJobs } from "./advanced/jobs";
+export { ensureAdvancedRequest } from "./advanced/requests";
+export { startAdvancedSignIn } from "./advanced/signin-routes";
+export { advancedWayIn, attachAdvancedWaiter, releaseAtTap } from "./advanced/way-in";
 export * from "./catalog-rules";
 export * from "./connect-api";
 export { memberAccounts } from "./credentials";

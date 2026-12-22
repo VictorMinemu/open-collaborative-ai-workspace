@@ -12,11 +12,13 @@ import {
   connectLanguage,
   connectText,
 } from "@ocw/contracts";
-import { type ReactNode, useId } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { useCancelAdvancedWaiter } from "@/lib/advanced-queries";
 import { type ConnectHost, useConnectPendingRefresh, useConnectSignIn } from "@/lib/connect-queries";
 import { cn } from "@/lib/utils";
+import { AdvancedConnectionsCard } from "./advanced-connections-card";
 import { ConnectChoice } from "./connect-choice";
 import { ConnectConfirm } from "./connect-confirm";
 import {
@@ -25,6 +27,7 @@ import {
   copyNodes,
   errorKey,
   HINT,
+  joinNames,
   localErrorOf,
   Monogram,
   UnreviewedLine,
@@ -116,6 +119,7 @@ export function connectPillOf(
   const t = (key: ConnectCopyKey, vars?: Vars) => connectText(language, key, vars);
   switch (connectShownState(view, now)) {
     case "idle":
+      if (view.widget === "waiting_admin") return { status: "pending", label: t("advanced_pill") };
       return view.viewerIsAsker
         ? { status: "pending", label: t("pill_idle") }
         : { status: "pending", label: t("pill_idle_reader", { name: view.askerName }) };
@@ -131,6 +135,7 @@ export function connectPillOf(
         ),
       };
     case "done": {
+      if (view.widget === "turn_on") return { status: "succeeded", label: t("advanced_settings_on") };
       const key = doneKey(view);
       // "I asked your admins" is done for the asker but still waits on an admin: the amber waiting tone, no ping.
       return { status: key === "pill_asked_admin" ? "pending" : "succeeded", label: t(key) };
@@ -148,7 +153,10 @@ export function connectPillOf(
 
 /** The kind row's word ("Connection" / "Conexión") in the card's language. */
 export function connectKindLabelOf(view: View): string {
-  return connectText(connectLanguageOf(view), "kind_label");
+  return connectText(
+    connectLanguageOf(view),
+    view.widget === "waiting_admin" || view.widget === "turn_on" ? "advanced_title" : "kind_label",
+  );
 }
 
 /** The card's accessible name (the frame's title, visually hidden): who is connecting what, or the stored summary. */
@@ -201,6 +209,7 @@ function SignInBody({
 
   return (
     <div className="grid min-w-0 gap-2" aria-busy={busy || undefined}>
+      {view.advancedOn ? <p className={BODY}>{copyNodes(language, "advanced_on")}</p> : null}
       {serverError || failed ? (
         <p data-testid="connect-error" className={BODY}>
           {copyNodes(language, errorKey(serverError?.code ?? "vendor_cancel"), { service: view.service })}
@@ -275,7 +284,9 @@ function StateLine({ view, shown }: { view: Asker; shown: ConnectState }) {
   const language = view.language;
   const key: ConnectCopyKey =
     shown === "expired"
-      ? "expired"
+      ? view.widget === "waiting_admin"
+        ? "advanced_expired"
+        : "expired"
       : shown === "superseded"
         ? "superseded"
         : shown === "cancelled"
@@ -290,8 +301,46 @@ function StateLine({ view, shown }: { view: Asker; shown: ConnectState }) {
 
 const CLOSED: readonly ConnectState[] = ["expired", "superseded", "cancelled"];
 
+function WaitingAdmin({
+  host,
+  view,
+}: {
+  host: ConnectHost;
+  view: Extract<Asker, { widget: "waiting_admin" }>;
+}) {
+  const cancel = useCancelAdvancedWaiter(host, view.waiterId, view.requestId);
+  const { language, admins, service } = view;
+  return (
+    <>
+      <p className={BODY}>
+        {copyNodes(language, "advanced_waiting", {
+          service,
+          admins: admins
+            ? joinNames(language, admins.names, admins.more)
+            : connectText(language, "advanced_admins"),
+        })}
+      </p>
+      {cancel.isError ? (
+        <p className={HINT} role="alert">
+          {copyNodes(language, "advanced_error")}
+        </p>
+      ) : null}
+      <Button
+        type="button"
+        variant="link"
+        className="justify-self-start px-0 max-lg:h-11"
+        data-testid="advanced-cancel"
+        disabled={cancel.isPending}
+        onClick={() => cancel.mutate()}
+      >
+        {copyNodes(language, "advanced_cancel")}
+      </Button>
+    </>
+  );
+}
 function AskerBody({ host, view, shown }: { host: ConnectHost; view: Asker; shown: ConnectState }) {
   if (CLOSED.includes(shown)) return <StateLine view={view} shown={shown} />;
+  if (view.widget === "waiting_admin") return <WaitingAdmin host={host} view={view} />;
   if (view.widget === "receipt") return <ConnectReceipt host={host} view={view} shown={shown} />;
   if (shown === "done") return <StateLine view={view} shown={shown} />;
   if (view.widget === "sign_in") return <SignInBody host={host} view={view} shown={shown} />;
@@ -309,6 +358,7 @@ function ownFrameBody({
   view: Asker;
   shown: ConnectState;
 }): ReactNode {
+  if (view.widget === "turn_on") return <AdvancedConnectionsCard host={host} view={view} shown={shown} />;
   if (CLOSED.includes(shown) || shown === "done") return null;
   if (view.widget === "choice") return <ConnectChoice host={host} view={view} shown={shown} />;
   if (view.widget === "secret") return <ConnectSecret host={host} view={view} shown={shown} />;
@@ -331,6 +381,20 @@ export function ConnectCard({
 } & ({ messageId: string; card: AgentCard } | { host: ConnectHost })) {
   const host: ConnectHost = "host" in where ? where.host : { messageId: where.messageId };
   const shown = connectShownState(view, now ?? Date.now());
+  const previousWaiter = useRef<string | null>(null);
+  const [ready, setReady] = useState<string | null>(null);
+  useEffect(() => {
+    if (
+      view.viewerIsAsker &&
+      view.widget === "sign_in" &&
+      view.advancedOn &&
+      previousWaiter.current === view.requestId
+    ) {
+      setReady(connectText(view.language, "advanced_ready", { service: view.service }));
+    } else if (view.widget !== "sign_in") setReady(null);
+    previousWaiter.current =
+      view.viewerIsAsker && view.widget === "waiting_admin" && shown === "idle" ? view.requestId : null;
+  }, [view, shown]);
   const frame = "min-w-0 fade-in-0 animate-in duration-150 motion-reduce:animate-none";
   if (!view.viewerIsAsker) {
     const language = browserLanguage();
@@ -361,6 +425,9 @@ export function ConnectCard({
       data-state={shown}
       className={frame}
     >
+      <span aria-live="polite" className="sr-only">
+        {ready}
+      </span>
       {own ? (
         <div key={`${view.widget}:${shown}`} className="min-w-0">
           {own}

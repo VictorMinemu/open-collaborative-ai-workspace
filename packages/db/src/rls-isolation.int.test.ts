@@ -1482,6 +1482,27 @@ async function seedOrg(c: pg.Client, org: string) {
     [org, user, ws, opPrompt],
   );
 
+  // 07.43. One provider and an advanced request in each tenant.
+  const advanced = randomUUID();
+  const providerSecret = randomUUID();
+  await q(
+    "insert into app.secrets(id,organization_id,name,kind,ciphertext,iv,tag) values($1,$2,'advanced','connection_provider_key','c','i','t')",
+    [providerSecret, org],
+  );
+  await q(
+    "insert into app.connection_providers(organization_id,provider,secret_id,status,tested_at,set_by) values($1,'composio',$2,'needs_key',now(),$3)",
+    [org, providerSecret, user],
+  );
+  await q("insert into app.advanced_connection_requests(id,organization_id) values($1,$2)", [advanced, org]);
+  await q(
+    "insert into app.advanced_connection_waiters(organization_id,request_id,user_id,toolkit) values($1,$2,$3,'gmail')",
+    [org, advanced, user],
+  );
+  await q(
+    "insert into app.advanced_connection_admin_cards(organization_id,request_id,admin_user_id,message_id) values($1,$2,$3,$4)",
+    [org, advanced, user, msg],
+  );
+
   // Phase 07.27 (D-04, D-15, D-17, D-26, D-38, D-46, D-58, D-59): the member's personal skill with its one version and
   // `SKILL.md`, a use share to Engineering, the member's own offer and install, a pending publish review to Engineering,
   // one use by their personal agent, a Work Zone bundle of that version, a pending agent draft in the agent's DM, a
@@ -2281,6 +2302,7 @@ describe("tenant isolation (RLS)", () => {
                   tbl === "app.assistant_imports" ||
                   tbl === "app.assistant_import_files" ||
                   tbl === "app.connector_proposals" ||
+                  tbl === "app.advanced_connection_waiters" ||
                   CONNECT_TABLES.includes(tbl as (typeof CONNECT_TABLES)[number]) ||
                   CONNECT_WORK_TABLES.includes(tbl as (typeof CONNECT_WORK_TABLES)[number]) ||
                   [
@@ -3307,6 +3329,7 @@ describe("tenant isolation (RLS)", () => {
     );
     expect(restrictive.rows).toEqual(
       [
+        "advanced_connection_waiters",
         "agent_vault_grants",
         "approval_consents",
         "approval_push_subscriptions",

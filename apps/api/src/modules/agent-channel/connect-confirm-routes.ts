@@ -8,6 +8,7 @@ import {
   ConnectUndoBody,
   type ConnectWidget,
   Id,
+  isProviderHostedMode,
   usesOAuthSignIn,
 } from "@ocw/contracts";
 import { connectorAccountAudiences, connectorAccounts, mcpServers, type Tx, tenantOf } from "@ocw/db";
@@ -21,6 +22,8 @@ import { randomToken } from "../../lib/crypto";
 import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import {
   accountVersionOf,
+  advancedWayIn,
+  attachAdvancedWaiter,
   decideAccountAudience,
   disconnectBotAccount,
   mayConfigureBotAccount,
@@ -1000,9 +1003,23 @@ export function registerConnectConfirmRoutes(
           );
           return forbidden(NOT_ALLOWED, "not_allowed");
         }
-        const keyed = row.wayIn === "key" || !usesOAuthSignIn(server.authMode);
-        const widget = keyed ? ("secret" as const) : ("sign_in" as const);
-        const wayIn = keyed ? ("key" as const) : row.wayIn;
+        const hosted = isProviderHostedMode(server.authMode)
+          ? await advancedWayIn(core, tx, {
+              organizationId: row.organizationId,
+              userId,
+              serverId: server.id,
+              entryId: "",
+              said: row.service,
+            })
+          : null;
+        if (hosted?.kind === "unavailable" || hosted?.kind === "refused") {
+          await auditDecision(tx, core, row, "receipt", "refused", "not_allowed");
+          return forbidden(NOT_ALLOWED, "not_allowed");
+        }
+        const keyed = !hosted && (row.wayIn === "key" || !usesOAuthSignIn(server.authMode));
+        const widget: ConnectWidget =
+          hosted && hosted.kind !== "ready" ? hosted.kind : keyed ? "secret" : "sign_in";
+        const wayIn = hosted ? "advanced" : keyed ? "key" : row.wayIn;
         const candidate = {
           ...Object.fromEntries(
             // The earlier receipt's account version names a credential this new sign-in never sealed.
@@ -1058,6 +1075,7 @@ export function registerConnectConfirmRoutes(
             )
           : null;
         if (!signIn) throw notDecidable();
+        if (hosted) await attachAdvancedWaiter(core, tx, signIn);
         await updateConnectCard(tx, core, signIn);
         await auditDecision(tx, core, signIn, "receipt", "connect_again");
         return null;

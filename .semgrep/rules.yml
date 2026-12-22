@@ -393,6 +393,23 @@ rules:
       exclude:
         - "*.test.ts"
 
+  - id: ocw.connection-provider-key
+    languages: [typescript]
+    severity: ERROR
+    message: >-
+      ADR-0115 §4, 07.43 D-02. Only providers/composio.ts seals, reveals and sends the company's Composio
+      key. The advanced key routes call sealComposioKey. Other code uses connectionProviderFor.
+    pattern-either:
+      - pattern-regex: 'connection_provider:'
+      - pattern: sealComposioKey(...)
+      - pattern: revealComposioKey(...)
+    paths:
+      exclude:
+        - /apps/api/src/modules/connectors/providers/composio.ts
+        - /apps/api/src/modules/connectors/advanced/key-routes.ts
+        - "*.test.ts"
+        - "*.int.test.ts"
+
   - id: ocw.exceljs-confined
     languages: [typescript, javascript]
     severity: ERROR

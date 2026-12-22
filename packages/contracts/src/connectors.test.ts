@@ -68,6 +68,7 @@ import {
   InstantiateAgentTemplateResponse,
   isOrgCredentialMode,
   isPerMemberMode,
+  isProviderHostedMode,
   McpServer,
   McpServerList,
   McpServerStatus,
@@ -88,6 +89,7 @@ import {
   PROPOSAL_SENTENCES,
   PROPOSAL_TEST_FAILURE_SENTENCES,
   PROPOSAL_TEST_FAILURES,
+  PROVIDER_HOSTED_MODES,
   ProposalApproveRequest,
   ProposalAuthSettings,
   ProposalRefusalCode,
@@ -118,6 +120,7 @@ describe("connector vocabulary (07.4 D-01, CONN-01)", () => {
       "org_oauth",
       "org_client_credentials",
       "inventory_public",
+      "provider_hosted",
     ]);
     expect(ConnectorOAuthStatus.options).toEqual(["ready", "needs_client", "https_required", "error"]);
     expect(ConnectionStatus.options).toEqual(["not_connected", "connected", "needs_reconnect"]);
@@ -166,6 +169,7 @@ describe("auth-mode predicates and mode lists (07.14 D-01, D-16)", () => {
     { cell: boolean; proxy: boolean; member: boolean; orgCredential: boolean; signIn: boolean }
   > = {
     inventory_public: { cell: false, proxy: true, member: false, orgCredential: false, signIn: false },
+    provider_hosted: { cell: false, proxy: true, member: false, orgCredential: false, signIn: false },
     org_secret: { cell: true, proxy: false, member: false, orgCredential: false, signIn: false },
     per_member_oauth: { cell: false, proxy: true, member: true, orgCredential: false, signIn: true },
     per_member_secret: { cell: false, proxy: true, member: true, orgCredential: false, signIn: false },
@@ -186,6 +190,7 @@ describe("auth-mode predicates and mode lists (07.14 D-01, D-16)", () => {
       expect(isPerMemberMode(mode)).toBe(row.member);
       expect(isOrgCredentialMode(mode)).toBe(row.orgCredential);
       expect(usesOAuthSignIn(mode)).toBe(row.signIn);
+      expect(isProviderHostedMode(mode)).toBe(mode === "provider_hosted");
     });
   });
 
@@ -196,6 +201,7 @@ describe("auth-mode predicates and mode lists (07.14 D-01, D-16)", () => {
       [PER_MEMBER_MODES, isPerMemberMode],
       [ORG_CREDENTIAL_MODES, isOrgCredentialMode],
       [OAUTH_SIGN_IN_MODES, usesOAuthSignIn],
+      [PROVIDER_HOSTED_MODES, isProviderHostedMode],
     ];
     for (const [list, pred] of lists) {
       expect(list).toEqual(ConnectorAuthMode.options.filter(pred));

@@ -1,5 +1,5 @@
 import { AgentCardInput, connectText, isAgentCardRoute, isDirectKind } from "@ocw/contracts";
-import { agents, agentTurns, conversations, messages } from "@ocw/db";
+import { agents, agentTurns, conversations, messages, type Tx } from "@ocw/db";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { PostAgentMessageInput } from "../../lib/chat-agent-bridge";
@@ -13,6 +13,7 @@ export async function postConnectorTurnCard(
   organizationId: string,
   turn: AgentTurnRow,
   input: PostAgentMessageInput,
+  afterPosted?: (tx: Tx) => Promise<void>,
 ): Promise<boolean> {
   if (
     turn.privateKind ||
@@ -42,6 +43,8 @@ export async function postConnectorTurnCard(
       .for("share");
     if (!current) return false;
     await core.chatAgent.postAgentMessageIn(tx, input);
+    // Additional events must come after the message has claimed its stream sequence.
+    await afterPosted?.(tx);
     return true;
   });
 }

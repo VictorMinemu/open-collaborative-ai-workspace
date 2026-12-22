@@ -500,6 +500,7 @@ export async function twoUnitsNamed(
   admin: APIRequestContext,
   name: string,
   parents: readonly [string, string] = ["Operaciones", "Ventas"],
+  createdTeams: string[] = [],
 ): Promise<[string, string]> {
   const ids: string[] = [];
   for (const parent of parents) {
@@ -521,6 +522,7 @@ export async function twoUnitsNamed(
       const res = await admin.post("/api/v1/units", { data: { kind: "team", name, parentId } });
       expect(res.ok(), `create ${name} in ${parent}: ${await res.text()}`).toBe(true);
       id = ((await res.json()) as { id: string }).id;
+      createdTeams.push(id);
     }
     ids.push(id);
   }

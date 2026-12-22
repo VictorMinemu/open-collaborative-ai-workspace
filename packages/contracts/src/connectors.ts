@@ -26,6 +26,7 @@ export const ConnectorAuthMode = z.enum([
   "org_oauth",
   "org_client_credentials",
   "inventory_public",
+  "provider_hosted",
 ]);
 export type ConnectorAuthMode = z.infer<typeof ConnectorAuthMode>;
 
@@ -70,6 +71,10 @@ function modesWhere(pred: (mode: ConnectorAuthMode) => boolean): readonly Connec
 }
 
 /** The predicates as mode lists, in `ConnectorAuthMode` order, for SQL (`inArray(mcpServers.authMode, LIST)`). */
+export function isProviderHostedMode(mode: ConnectorAuthMode): boolean {
+  return mode === "provider_hosted";
+}
+export const PROVIDER_HOSTED_MODES = modesWhere(isProviderHostedMode);
 export const CELL_MODES: readonly ConnectorAuthMode[] = modesWhere(rendersInCell);
 export const CONNECTOR_PROXY_MODES: readonly ConnectorAuthMode[] = modesWhere(usesConnectorProxy);
 export const PER_MEMBER_MODES: readonly ConnectorAuthMode[] = modesWhere(isPerMemberMode);
@@ -294,9 +299,21 @@ export const MemberConnector = z.object({
 });
 export type MemberConnector = z.infer<typeof MemberConnector>;
 
+/** An owner's existing hosted sign-in, for display and withdrawal only. */
+export const MemberHostedAccount = z.strictObject({
+  id: Id,
+  serverId: Id,
+  name: z.string(),
+  label: z.string().min(1).max(60),
+  status: z.enum(["connected", "needs_reconnect"]),
+  retryProbe: z.literal(true).optional(),
+});
+export type MemberHostedAccount = z.infer<typeof MemberHostedAccount>;
+
 /** `GET /api/v1/connectors`. */
 export const MemberConnectorList = z.object({
   connectors: z.array(MemberConnector),
+  hostedAccounts: z.array(MemberHostedAccount).optional(),
   oauth: ConnectorOAuthUrls,
   /**
    * 07.4-14 (WINDOWS #196): false when the caller may not connect (`connector.connect` denied, e.g. Bots off). The list

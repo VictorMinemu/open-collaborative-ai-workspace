@@ -2241,7 +2241,7 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
                              'automation.model_refused', 'automation.done', 'task.finished', 'task.stopped',
                              'system.agent_chat_opened', 'onboarding.paused', 'connector.proposed',
                              'connector.expired', 'skill.required', 'skill.review_requested','work_session.scratch_expiring', 'messaging.assigned','meeting.due','usage.budget',
-                             'work_session.follow']::text[])
+                             'connections.advanced_requested','work_session.follow']::text[])
            AND coalesce((SELECT pp.digest_enabled FROM app.person_preferences pp
                           WHERE pp.organization_id = ctx.org AND pp.user_id = p_user), false),
          p_dedupe_key
@@ -2257,7 +2257,7 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
                                  'system.agent_chat_opened', 'onboarding.paused', 'connector.proposed',
                                  'connector.approved', 'connector.rejected', 'connector.expired', 'skill.offered',
                                  'skill.required', 'skill.review_requested', 'skill.review_decided', 'work_session.scratch_expiring', 'messaging.assigned','meeting.due','usage.budget',
-                                 'work_session.follow']::text[])
+                                 'connections.advanced_requested','work_session.follow']::text[])
              AND EXISTS (SELECT 1 FROM app.notice_mutes nm
                           WHERE nm.organization_id = ctx.org AND nm.user_id = p_user AND nm.kind = p_kind))
   -- Deduplicate on the producer key and, for follow, the original occurrence across epochs.
@@ -11811,7 +11811,7 @@ BEGIN
            WHERE t.organization_id = a.organization_id AND t.account_id = a.id AND t.kind = 'unit'
              AND app.mcp_target_matches(a.organization_id, p_user, 'unit', t.target_id)), 0)
         ELSE 0 END,
-      a.is_default, a.status, a.aad_form = 3
+      a.is_default, a.status, coalesce(a.aad_form = 3, false)
     FROM app.connector_accounts a
     WHERE a.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
       AND a.server_id = p_server AND a.status <> 'pending'
@@ -12317,3 +12317,114 @@ BEGIN
   REVOKE TRUNCATE ON app.work_connector_calls FROM ocw_app;
 END
 $work_connector_calls$;
+
+-- Advanced connections. The generic loop enables and forces tenant RLS.
+DO $providers$
+BEGIN
+  IF to_regclass('app.connection_providers') IS NULL THEN RETURN; END IF;
+  REVOKE TRUNCATE ON app.connection_providers FROM ocw_app;
+END
+$providers$;
+
+-- An advanced connection request coalesces asks for the organization. The service waits themselves
+-- remain private even from admins. Only bounded summaries and the ids needed for delivery cross RLS.
+DO $advanced$
+BEGIN
+  IF to_regclass('app.advanced_connection_requests') IS NULL THEN RETURN; END IF;
+  REVOKE TRUNCATE ON app.advanced_connection_requests, app.advanced_connection_waiters,
+    app.advanced_connection_admin_cards FROM ocw_app;
+  DROP POLICY IF EXISTS personal_owner_only ON app.advanced_connection_waiters;
+  CREATE POLICY personal_owner_only ON app.advanced_connection_waiters AS RESTRICTIVE FOR ALL
+    USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+
+  -- The nullable FK must belong to the same member and tenant (FK existence alone bypasses RLS).
+  CREATE OR REPLACE FUNCTION app.advanced_waiter_owner() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+  BEGIN
+    IF NEW.connect_request_id IS NOT NULL AND NOT EXISTS (
+      SELECT FROM app.connect_requests c WHERE c.id=NEW.connect_request_id
+        AND c.organization_id=NEW.organization_id AND c.asker_user_id=NEW.user_id
+    ) THEN
+      RAISE EXCEPTION 'invalid waiting card' USING ERRCODE='23503';
+    END IF;
+    RETURN NEW;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.advanced_waiter_owner() FROM PUBLIC;
+  DROP TRIGGER IF EXISTS advanced_waiter_owner ON app.advanced_connection_waiters;
+  CREATE TRIGGER advanced_waiter_owner BEFORE INSERT OR UPDATE OF connect_request_id, organization_id, user_id
+    ON app.advanced_connection_waiters FOR EACH ROW EXECUTE FUNCTION app.advanced_waiter_owner();
+
+  CREATE OR REPLACE FUNCTION app.advanced_request_summary(p_org uuid, p_request uuid)
+  RETURNS TABLE (waiting_count integer, user_ids uuid[], toolkits text[], opened_at timestamptz, expires_at timestamptz)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    -- Keep the bounded details for the final card after release/expiry. Withdrawn waits are private.
+    WITH visible AS (
+      SELECT w.user_id, w.toolkit, w.created_at, w.status FROM app.advanced_connection_waiters w
+      JOIN app.advanced_connection_requests a ON a.organization_id=w.organization_id AND a.id=w.request_id
+      WHERE w.organization_id=p_org AND w.request_id=p_request
+        AND ((w.status='waiting' AND w.created_at > now()-interval '14 days')
+          OR (a.closed_reason='key_saved' AND w.status='released')
+          OR (a.closed_reason='no_waiters' AND w.status='expired'))
+        AND p_org=nullif(current_setting('app.organization_id',true),'')::uuid
+    )
+    SELECT (SELECT count(DISTINCT l.user_id)::integer FROM visible l WHERE l.status='waiting'),
+      ARRAY(SELECT l.user_id FROM visible l GROUP BY l.user_id ORDER BY min(l.created_at),l.user_id LIMIT 2),
+      ARRAY(SELECT l.toolkit FROM visible l GROUP BY l.toolkit ORDER BY min(l.created_at),l.toolkit LIMIT 4),
+      r.opened_at, coalesce((SELECT max(l.created_at) FROM visible l),r.opened_at) + interval '14 days'
+    FROM app.advanced_connection_requests r
+    WHERE r.id=p_request AND r.organization_id=p_org
+      AND p_org=nullif(current_setting('app.organization_id',true),'')::uuid
+  $fn$;
+  REVOKE ALL ON FUNCTION app.advanced_request_summary(uuid,uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.advanced_request_summary(uuid,uuid) TO ocw_app;
+
+  CREATE OR REPLACE FUNCTION app.advanced_request_waiters(p_org uuid, p_request uuid)
+  RETURNS TABLE (waiter_id uuid, user_id uuid, connect_request_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT w.id, w.user_id, w.connect_request_id FROM app.advanced_connection_waiters w
+    WHERE w.organization_id=p_org AND w.request_id=p_request AND w.status='waiting'
+      AND w.created_at > now()-interval '14 days'
+      AND p_org=nullif(current_setting('app.organization_id',true),'')::uuid
+  $fn$;
+  REVOKE ALL ON FUNCTION app.advanced_request_waiters(uuid,uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.advanced_request_waiters(uuid,uuid) TO ocw_app;
+
+  -- Global tick only. Lock parent requests first, just like join and save. A request can also
+  -- become empty through cancellation without a single waiter expiring on this tick.
+  CREATE OR REPLACE FUNCTION app.expire_advanced_waiters(p_now timestamptz)
+  RETURNS TABLE (organization_id uuid,request_id uuid,waiter_id uuid,user_id uuid,connect_request_id uuid)
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  BEGIN
+    IF nullif(current_setting('app.organization_id',true),'') IS NOT NULL
+       OR nullif(current_setting('app.user_id',true),'') IS NOT NULL THEN
+      RAISE EXCEPTION 'global tick only' USING ERRCODE='42501';
+    END IF;
+    -- An earlier tick can commit the expiry but fail to refresh a card in the subsequent
+    -- member transaction. Revisit only still-idle cards, which the handler locks and rechecks.
+    RETURN QUERY
+      SELECT w.organization_id,w.request_id,w.id,w.user_id,w.connect_request_id
+      FROM app.advanced_connection_waiters w JOIN app.connect_requests c
+        ON c.id=w.connect_request_id AND c.organization_id=w.organization_id AND c.asker_user_id=w.user_id
+      WHERE w.status='expired' AND c.widget='waiting_admin' AND c.state='idle';
+    PERFORM 1 FROM app.advanced_connection_requests r
+      WHERE r.status='open' AND NOT EXISTS (
+        SELECT FROM app.advanced_connection_waiters w
+        WHERE w.request_id=r.id AND w.status='waiting' AND w.created_at>p_now-interval '14 days'
+      ) ORDER BY r.id FOR UPDATE;
+    RETURN QUERY
+      UPDATE app.advanced_connection_waiters w SET status='expired',ended_at=p_now
+      WHERE w.status='waiting' AND w.created_at <= p_now-interval '14 days'
+      RETURNING w.organization_id,w.request_id,w.id,w.user_id,w.connect_request_id;
+    RETURN QUERY
+      UPDATE app.advanced_connection_requests r SET status='closed',closed_reason='no_waiters',closed_at=p_now
+      WHERE r.status='open' AND NOT EXISTS (SELECT FROM app.advanced_connection_waiters w
+        WHERE w.request_id=r.id AND w.status='waiting')
+      RETURNING r.organization_id,r.id,NULL::uuid,NULL::uuid,NULL::uuid;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.expire_advanced_waiters(timestamptz) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.expire_advanced_waiters(timestamptz) TO ocw_app;
+END
+$advanced$;

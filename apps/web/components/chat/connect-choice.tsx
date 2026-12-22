@@ -93,9 +93,9 @@ function errorLineOf(view: ChoiceView, shown: ConnectState, err: unknown, busy: 
   return { line, canRetry };
 }
 
-const CHIP =
+export const CHIP =
   "h-auto min-h-8 max-w-full whitespace-normal rounded-full px-3 py-1 text-left font-medium text-[13px] leading-5 max-lg:min-h-11";
-const SELECTED =
+export const SELECTED =
   "border-primary bg-primary/5 text-primary-text disabled:opacity-100 data-disabled:opacity-100";
 
 /** Single choice: one chip tap is one audited call. */

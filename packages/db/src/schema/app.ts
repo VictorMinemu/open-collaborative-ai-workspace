@@ -1358,6 +1358,7 @@ export const agentMemories = appSchema.table(
 
 /** Whose credential an MCP server call uses (`mcp_servers_auth_mode_check`; `ConnectorAuthMode` in contracts). */
 const MCP_AUTH_MODES = [
+  "provider_hosted",
   "org_secret",
   "per_member_oauth",
   "per_member_secret",
@@ -1418,6 +1419,8 @@ export const mcpServers = appSchema.table(
     createdAt: createdAt(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
     authMode: text("auth_mode", { enum: MCP_AUTH_MODES }).notNull().default("org_secret"),
+    connectionProvider: text("connection_provider", { enum: ["composio"] }),
+    providerToolkit: text("provider_toolkit"),
     /** `per_member_secret`: the header each member's own key is sent in, and an optional value prefix (`Bearer `). */
     memberHeaderName: text("member_header_name"),
     memberHeaderPrefix: text("member_header_prefix"),
@@ -1464,6 +1467,15 @@ export const mcpServers = appSchema.table(
     check("mcp_servers_transport_check", sql`${t.transport} in ('streamable-http','sse','sandboxed-stdio')`),
     check("mcp_servers_status_check", sql`${t.status} in ('pending','probing','ready','error')`),
     check("mcp_servers_auth_mode_check", sql`${t.authMode} in (${sqlList(MCP_AUTH_MODES)})`),
+    check(
+      "mcp_servers_provider_ck",
+      sql`case when ${t.authMode} = 'provider_hosted'
+        then coalesce(${t.connectionProvider} = 'composio' and ${t.providerToolkit} ~ '^[a-z0-9_]{1,64}$', false)
+        else ${t.connectionProvider} is null and ${t.providerToolkit} is null end`,
+    ),
+    uniqueIndex("mcp_servers_provider_uq")
+      .on(t.organizationId, t.connectionProvider, t.providerToolkit)
+      .where(sql`connection_provider is not null`),
     check(
       "mcp_servers_auth_mode_transport_check",
       sql`${t.authMode} = 'org_secret' or ${t.transport} <> 'sandboxed-stdio'`,
@@ -1601,6 +1613,7 @@ export const agentCredentials = appSchema.table(
 
 /** What a sealed `app.secrets` row holds (the `secrets_kind_check` list). */
 const SECRET_KINDS = [
+  "connection_provider_key",
   "provider_api_key",
   "mcp_credential",
   "user_model_credential",
@@ -1655,6 +1668,31 @@ export const secrets = appSchema.table(
     check("secrets_kind_check", sql`${t.kind} in (${sql.raw(SECRET_KINDS.map((k) => `'${k}'`).join(","))})`),
     /** Phase 07.8: target of composite foreign keys that carry the organization (FKs bypass RLS). */
     unique("secrets_org_id_uq").on(t.organizationId, t.id),
+  ],
+);
+
+/** One sealed key per organization and provider. Absence means off. */
+export const connectionProviders = appSchema.table(
+  "connection_providers",
+  {
+    organizationId: orgId(),
+    provider: text("provider", { enum: ["composio"] }).notNull(),
+    secretId: uuid("secret_id").notNull(),
+    status: text("status", { enum: ["on", "needs_key"] }).notNull(),
+    testedAt: ts("tested_at").notNull(),
+    setBy: uuid("set_by").notNull(),
+    setAt: ts("set_at").notNull().defaultNow(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.provider] }),
+    check("connection_providers_provider_ck", sql`${t.provider} = 'composio'`),
+    check("connection_providers_status_ck", sql`${t.status} in ('on','needs_key')`),
+    foreignKey({
+      name: "connection_providers_secret_fk",
+      columns: [t.organizationId, t.secretId],
+      foreignColumns: [secrets.organizationId, secrets.id],
+    }),
   ],
 );
 
@@ -3979,6 +4017,7 @@ const NOTICE_KINDS = [
   "system.account_needs_sign_in",
   "system.setup_token_expiring",
   "system.agent_chat_opened",
+  "connections.advanced_requested",
   "digest.daily",
   "follow_up.due",
   // Phase 07.26 (D-03, D-27, D-28): the interview paused after 14 idle days; a proposal proposed, approved, rejected or
@@ -4017,6 +4056,7 @@ const MUTABLE_NOTICE_KINDS = [
   "task.finished",
   "task.stopped",
   "system.agent_chat_opened",
+  "connections.advanced_requested",
   "onboarding.paused",
   "connector.proposed",
   "connector.approved",
@@ -4091,6 +4131,7 @@ export const notices = appSchema.table(
         "scheduled",
         "account_pool",
         "connector_proposal",
+        "advanced_connections",
         "connector",
         "skill",
         "skill_review",
@@ -4158,7 +4199,7 @@ export const notices = appSchema.table(
             or (${t.linkKind} = 'message' and ${t.linkConversationId} is not null and ${t.linkRefId} is not null)
             or (${t.linkKind} in ('automation','scheduled','connector_proposal','connector','skill','skill_review','follow_up','approval','work_approval','work_session','messaging_thread','meeting')
               and ${t.linkConversationId} is null and ${t.linkRefId} is not null)
-            or (${t.linkKind} in ('account_pool','messaging_queue','usage') and ${t.linkConversationId} is null and ${t.linkRefId} is null)))`,
+            or (${t.linkKind} in ('account_pool','messaging_queue','usage','advanced_connections') and ${t.linkConversationId} is null and ${t.linkRefId} is null)))`,
     ),
     check("notices_state_check", sql`${t.state} in ('open','seen','snoozed','done')`),
     check("notices_snooze_check", sql`(${t.state} = 'snoozed') = (${t.snoozedUntil} is not null)`),
@@ -9781,7 +9822,8 @@ export const connectorAccounts = appSchema.table(
     organizationId: orgId(),
     serverId: uuid("server_id").notNull(),
     custody: text("custody", { enum: ["member", "org", "bot"] }).notNull(),
-    method: text("method", { enum: ["oauth", "secret", "client_credentials"] }).notNull(),
+    method: text("method", { enum: ["oauth", "secret", "client_credentials", "provider"] }).notNull(),
+    providerExternalId: text("provider_external_id"),
     audienceKind: text("audience_kind", {
       enum: ["owner", "company", "units", "people", "bot"],
     }).notNull(),
@@ -9792,7 +9834,7 @@ export const connectorAccounts = appSchema.table(
     label: text("label").notNull(),
     labelKey: text("label_key").notNull(),
     isDefault: boolean("is_default").notNull().default(false),
-    aadForm: smallint("aad_form").notNull(),
+    aadForm: smallint("aad_form"),
     /** A new credential for this same handle supersedes earlier meeting selections. Never a login secret. */
     authorizationId: uuid("authorization_id").notNull().default(sql`uuidv7()`),
     status: text("status", { enum: ["pending", "connected", "needs_reconnect"] }).notNull(),
@@ -9843,7 +9885,20 @@ export const connectorAccounts = appSchema.table(
       foreignColumns: [agents.organizationId, agents.id],
     }).onDelete("cascade"),
     check("connector_accounts_custody_ck", sql`${t.custody} in ('member','org','bot')`),
-    check("connector_accounts_method_ck", sql`${t.method} in ('oauth','secret','client_credentials')`),
+    check(
+      "connector_accounts_method_ck",
+      sql`${t.method} in ('oauth','secret','client_credentials','provider')`,
+    ),
+    uniqueIndex("connector_accounts_provider_external_uq")
+      .on(t.organizationId, t.providerExternalId)
+      .where(sql`provider_external_id is not null`),
+    check(
+      "connector_accounts_provider_ck",
+      sql`case when ${t.method} = 'provider'
+        then ${t.secretId} is null and ${t.aadForm} is null
+          and coalesce(${t.providerExternalId} ~ '^[A-Za-z0-9_-]{1,128}$', false)
+        else ${t.providerExternalId} is null and ${t.aadForm} is not null end`,
+    ),
     check(
       "connector_accounts_audience_kind_ck",
       sql`${t.audienceKind} in ('owner','company','units','people','bot')`,
@@ -9855,12 +9910,14 @@ export const connectorAccounts = appSchema.table(
       "connector_accounts_custody_coherence_ck",
       sql`coalesce(
         (${t.custody} = 'member' and ${t.audienceKind} = 'owner' and ${t.ownerUserId} is not null
-          and ${t.agentId} is null and ${t.aadForm} in (1,2) and ${t.method} in ('oauth','secret'))
+          and ${t.agentId} is null and (${t.method} = 'provider'
+            or (${t.aadForm} in (1,2) and ${t.method} in ('oauth','secret'))))
         or (${t.custody} = 'bot' and ${t.audienceKind} = 'bot' and ${t.agentId} is not null
-          and ${t.ownerUserId} is null and ${t.aadForm} = 5 and ${t.method} in ('oauth','secret'))
+          and ${t.ownerUserId} is null and (${t.method} = 'provider'
+            or (${t.aadForm} = 5 and ${t.method} in ('oauth','secret'))))
         or (${t.custody} = 'org' and ${t.audienceKind} in ('company','units','people') and ${t.ownerUserId} is null
           and ${t.agentId} is null and (
-            (${t.aadForm} in (3,4) and ${t.method} in ('oauth','client_credentials'))
+            ${t.method} = 'provider' or (${t.aadForm} in (3,4) and ${t.method} in ('oauth','client_credentials'))
             or (${t.aadForm} = 4 and ${t.method} = 'secret'))),
         false)`,
     ),
@@ -9911,7 +9968,15 @@ export const connectorAccountAudiences = appSchema.table(
 
 const CONNECT_HASH_CHECK = (column: AnyPgColumn) => sql`(${column} is null or ${column} ~ '^[0-9a-f]{64}$')`;
 
-const CONNECT_WIDGETS = ["choice", "sign_in", "secret", "confirm", "receipt"] as const;
+const CONNECT_WIDGETS = [
+  "choice",
+  "sign_in",
+  "secret",
+  "confirm",
+  "receipt",
+  "waiting_admin",
+  "turn_on",
+] as const;
 const CONNECT_STATES = ["idle", "pending", "done", "failed", "expired", "superseded", "cancelled"] as const;
 const CONNECT_OUTCOMES = [
   "connected",
@@ -9966,7 +10031,7 @@ export const connectRequests = appSchema.table(
     candidate: jsonb("candidate").$type<Record<string, unknown>>(),
     label: text("label"),
     audience: jsonb("audience").$type<Record<string, unknown>>(),
-    wayIn: text("way_in", { enum: ["direct", "company_app", "key"] }),
+    wayIn: text("way_in", { enum: ["direct", "company_app", "key", "advanced"] }),
     options: jsonb("options")
       .$type<Array<{ id: string; label: string; detail: string | null; value: unknown }>>()
       .notNull()
@@ -10050,17 +10115,14 @@ export const connectRequests = appSchema.table(
           and ${t.intent} <> 'account_choice')`,
     ),
     check("connect_requests_station_ck", sql`${t.station} between 1 and 8`),
-    check(
-      "connect_requests_widget_ck",
-      sql`${t.widget} in ('choice','sign_in','secret','confirm','receipt')`,
-    ),
+    check("connect_requests_widget_ck", textIn(t.widget, CONNECT_WIDGETS)),
     check(
       "connect_requests_state_ck",
       sql`${t.state} in ('idle','pending','done','failed','expired','superseded','cancelled')`,
     ),
     check(
       "connect_requests_way_in_ck",
-      sql`${t.wayIn} is null or ${t.wayIn} in ('direct','company_app','key')`,
+      sql`${t.wayIn} is null or ${t.wayIn} in ('direct','company_app','key','advanced')`,
     ),
     check(
       "connect_requests_outcome_ck",
@@ -17299,5 +17361,90 @@ export const workResultCards = appSchema.table(
       sql`(source_kind='ai_chat')=(launch_message_id is not null)
     and (launch_message_id is null)=(launch_generation is null)`,
     ),
+  ],
+);
+
+/** One shared request, private service waits, and an independent card per deciding admin. */
+export const advancedConnectionRequests = appSchema.table(
+  "advanced_connection_requests",
+  {
+    id: id(),
+    organizationId: orgId(),
+    status: text("status", { enum: ["open", "closed"] })
+      .notNull()
+      .default("open"),
+    closedReason: text("closed_reason", { enum: ["key_saved", "no_waiters", "turned_off"] }),
+    closedBy: uuid("closed_by"),
+    openedAt: ts("opened_at").notNull().defaultNow(),
+    closedAt: ts("closed_at"),
+  },
+  (t) => [
+    unique("advanced_connection_requests_org_id_uq").on(t.organizationId, t.id),
+    uniqueIndex("advanced_connection_requests_open_uq").on(t.organizationId).where(sql`status='open'`),
+    check(
+      "advanced_connection_requests_status_ck",
+      sql`coalesce(
+    (status='open' and closed_reason is null and closed_at is null and closed_by is null)
+    or (status='closed' and closed_at is not null and closed_reason in ('key_saved','turned_off','no_waiters')
+      and (closed_reason='key_saved')=(closed_by is not null)),false)`,
+    ),
+  ],
+);
+
+export const advancedConnectionWaiters = appSchema.table(
+  "advanced_connection_waiters",
+  {
+    id: id(),
+    organizationId: orgId(),
+    requestId: uuid("request_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    toolkit: text("toolkit").notNull(),
+    connectRequestId: uuid("connect_request_id").references(() => connectRequests.id, {
+      onDelete: "set null",
+    }),
+    status: text("status", { enum: ["waiting", "released", "cancelled", "expired"] })
+      .notNull()
+      .default("waiting"),
+    createdAt: createdAt(),
+    endedAt: ts("ended_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "advanced_connection_waiters_request_fk",
+      columns: [t.organizationId, t.requestId],
+      foreignColumns: [advancedConnectionRequests.organizationId, advancedConnectionRequests.id],
+    }).onDelete("cascade"),
+    unique("advanced_connection_waiters_user_toolkit_uq").on(t.requestId, t.userId, t.toolkit),
+    index("advanced_connection_waiters_due_idx").on(t.createdAt).where(sql`status='waiting'`),
+    check("advanced_connection_waiters_toolkit_ck", sql`toolkit ~ '^[a-z0-9_]{1,64}$'`),
+    check(
+      "advanced_connection_waiters_status_ck",
+      sql`status in ('waiting','released','cancelled','expired') and (status='waiting')=(ended_at is null)`,
+    ),
+  ],
+);
+
+export const advancedConnectionAdminCards = appSchema.table(
+  "advanced_connection_admin_cards",
+  {
+    id: id(),
+    organizationId: orgId(),
+    requestId: uuid("request_id").notNull(),
+    adminUserId: uuid("admin_user_id").notNull(),
+    messageId: uuid("message_id").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "advanced_connection_admin_cards_request_fk",
+      columns: [t.organizationId, t.requestId],
+      foreignColumns: [advancedConnectionRequests.organizationId, advancedConnectionRequests.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "advanced_connection_admin_cards_message_fk",
+      columns: [t.organizationId, t.messageId],
+      foreignColumns: [messages.organizationId, messages.id],
+    }).onDelete("cascade"),
+    unique("advanced_connection_admin_cards_user_uq").on(t.requestId, t.adminUserId),
   ],
 );

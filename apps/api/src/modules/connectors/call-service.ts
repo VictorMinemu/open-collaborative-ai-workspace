@@ -1,4 +1,5 @@
 import {
+  ADVANCED_CALL_REFUSALS,
   type AgentChannelConnectorCallResponse,
   type AgentChannelToolRefusal,
   type ConnectorAccountAudienceKind,
@@ -18,6 +19,7 @@ import {
   pickAccount,
 } from "./account-choice";
 import { accountCandidates } from "./account-store";
+import { AdvancedRefusal, handleProviderError } from "./advanced/credentials";
 import {
   type AccessToken,
   type AccountKey,
@@ -27,6 +29,9 @@ import {
   markNeedsReconnect,
 } from "./credentials";
 import { callTool, type McpTarget, McpUpstreamError } from "./mcp-client";
+import { isProviderUrl } from "./providers/composio";
+import { markNeedsKey } from "./providers/registry";
+import { ConnectionProviderError } from "./providers/types";
 
 /**
  * 07.42-01 (D-03, CC-22; ADR-0115 §3): the one core that chooses the account of a connector call and runs the call,
@@ -169,6 +174,7 @@ export interface ConnectorCallDeps {
   accessTokenFor: (core: Core, key: AccountKey) => Promise<CallToken>;
   forceRefresh: (core: Core, key: AccountKey) => Promise<CallToken>;
   markNeedsReconnect: typeof markNeedsReconnect;
+  markNeedsKey: typeof markNeedsKey;
   callTool: typeof callTool;
 }
 
@@ -293,6 +299,7 @@ export function createConnectorCallService(
     accessTokenFor,
     forceRefresh,
     markNeedsReconnect,
+    markNeedsKey,
     callTool,
     ...overrides,
   };
@@ -363,6 +370,44 @@ export function createConnectorCallService(
         const token = await deps.accessTokenFor(core, key);
         if (!token.ok) return refused(token.reason);
         if (elsewhere(server, token)) return refused("needs_reconnect");
+        if (token.target?.provider || (token.target && token.headerName.toLowerCase() === "x-api-key")) {
+          let current = token;
+          let recreated = false;
+          let waited = false;
+          const base = core.env.composioBaseUrl;
+          while (true) {
+            if (
+              !base ||
+              base !== server.url ||
+              !current.target?.provider ||
+              current.target.transport !== "streamable-http" ||
+              current.headerName !== "x-api-key" ||
+              current.url === base ||
+              current.url !== current.target.url ||
+              !isProviderUrl(base, current.url)
+            )
+              return refused("needs_reconnect");
+            try {
+              return answered(await run(current));
+            } catch (error) {
+              if (error instanceof ConnectionProviderError && error.code === "not_found" && !recreated) {
+                recreated = true;
+                const replacement = await deps.forceRefresh(core, key);
+                if (!replacement.ok) return refused("needs_reconnect");
+                current = replacement;
+                continue;
+              }
+              await handleProviderError(error, waited, () =>
+                deps.markNeedsKey(
+                  core,
+                  { organizationId: key.organizationId, userId: key.actingUserId },
+                  new Date(started),
+                ),
+              );
+              waited = true;
+            }
+          }
+        }
         try {
           return answered(await run(token));
         } catch (err) {
@@ -387,9 +432,11 @@ export function createConnectorCallService(
       };
 
       const result = await attempt().catch((err: unknown) =>
-        err instanceof McpUpstreamError && err.code === "insufficient_scope"
-          ? answered(insufficientScopeAnswer(err, key.custody, fixed), true)
-          : ({ kind: "failed", ...connectorFailureOf(err) } as const),
+        err instanceof AdvancedRefusal
+          ? answered({ content: ADVANCED_CALL_REFUSALS[err.reason], isError: true, truncated: false })
+          : err instanceof McpUpstreamError && err.code === "insufficient_scope"
+            ? answered(insufficientScopeAnswer(err, key.custody, fixed), true)
+            : ({ kind: "failed", ...connectorFailureOf(err) } as const),
       );
       return { ...result, sent, durationMs: Date.now() - started };
     },

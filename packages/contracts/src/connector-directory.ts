@@ -445,7 +445,7 @@ export const CONNECTOR_DIRECTORY: readonly ConnectorDirectoryEntry[] = Object.fr
 );
 
 /** Trim, drop diacritics (NFKD), lowercase and collapse spaces. */
-function normalizeQuery(raw: string): string {
+export function normalizeQuery(raw: string): string {
   return raw.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
 }
 

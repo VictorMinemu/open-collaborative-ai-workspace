@@ -269,7 +269,7 @@ export type WayInPreview =
   | { kind: "stop"; code: "needs_client" | "https_required" | "unreachable" };
 
 /** How the person gets in: the vendor's sign-in (`direct`), the company's own app, or a key (plans 15, 21). */
-export type ConnectWayIn = "direct" | "company_app" | "key";
+export type ConnectWayIn = "advanced" | "direct" | "company_app" | "key";
 
 /** Station 4: the way in, or the closed stop the model reads. */
 export function wayInOf(
@@ -771,7 +771,7 @@ export function wayInStation(preview: WayInPreview | null, auth: ConnectAuthKind
 export function signinKindOf(result: WayInOutcome, row: { templated: boolean }): RegistrySigninKind | null {
   if ("wayIn" in result && result.wayIn === "key") return "key";
   if (row.templated) return null;
-  if ("wayIn" in result) return result.wayIn;
+  if ("wayIn" in result) return result.wayIn === "advanced" ? null : result.wayIn;
   return result.stop === "advanced_not_yet" ? "company_app" : null;
 }
 

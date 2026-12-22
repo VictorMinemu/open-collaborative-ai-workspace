@@ -1,9 +1,9 @@
-import { type InboxItem, InboxList } from "../../../packages/contracts/src/approvals-inbox";
+import { type InboxItem, InboxList, inboxItemId } from "../../../packages/contracts/src/approvals-inbox";
 import { NoticeCount, NoticeList, NoticeTab } from "../../../packages/contracts/src/notices";
 import { type Access, MobileError, type Principal, sameOwner } from "./identity";
 
 export function itemId(row: InboxItem) {
-  return row.type === "approval" ? row.approval.id : row.question.id;
+  return inboxItemId(row);
 }
 export function itemKey(row: InboxItem) {
   return row.type + "." + itemId(row);
@@ -14,6 +14,7 @@ export async function loadApprovals(access: Access) {
   const { items, total } = list.data;
   if (new Set(items.map(itemKey)).size !== items.length) throw new MobileError("invalid");
   for (const item of items) {
+    if (item.type === "connection_request") continue;
     if (item.type === "approval") {
       if (item.approval.status !== "pending") throw new MobileError("changed");
     } else if (

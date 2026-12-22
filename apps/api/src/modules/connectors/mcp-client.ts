@@ -11,6 +11,8 @@ import {
 } from "@ocw/contracts";
 import { type Egress, EgressRefusedError, hostPortOf } from "../../lib/egress";
 import { inventoryOutput } from "../../lib/reviewed-inventory";
+import { providerHttpError } from "./providers/composio";
+import type { ConnectionProviderError } from "./providers/types";
 
 /**
  * The API's MCP tool client for connectors (CONN-03, D-06, D-07).
@@ -79,6 +81,8 @@ export class McpUpstreamError extends Error {
 export interface McpTarget {
   url: string;
   transport: "streamable-http" | "sse";
+  /** A provider session only accepts requests for its exact URL. */
+  provider?: "composio";
 }
 
 export interface McpAuth {
@@ -261,11 +265,12 @@ async function withClient<T>(
   else opts.signal?.addEventListener("abort", onAbort, { once: true });
 
   const observed: Observed = { upstream: null, refusal: null };
+  let providerFailure: ConnectionProviderError | undefined;
   let close: (() => Promise<void>) | undefined;
   try {
     const url = new URL(target.url);
     const guarded = egress.bound({
-      privateAllow: [hostPortOf(url)],
+      privateAllow: target.provider ? [] : [hostPortOf(url)],
       maxBytes: TRANSPORT_MAX_BYTES,
       timeoutMs: opts.timeoutMs,
     });
@@ -274,11 +279,18 @@ async function withClient<T>(
     const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
       const signal = init?.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
       let res: Response;
+      if (target.provider && new URL(input instanceof Request ? input.url : String(input)).href !== url.href)
+        throw new McpUpstreamError("egress_refused");
       try {
         res = await guarded(input, { ...init, signal });
       } catch (err) {
         observed.refusal ??= findRefusal(err);
         throw err;
+      }
+      if (target.provider && !res.ok && init?.method === "POST") {
+        // Preserve the closed classification before the SDK discards status and response headers.
+        providerFailure = await providerHttpError(res, url.host);
+        throw providerFailure;
       }
       if (res.status === 401 || res.status === 403) {
         observed.upstream = { status: res.status, challenge: res.headers.get("www-authenticate") };
@@ -319,6 +331,7 @@ async function withClient<T>(
       aborted,
     ]);
   } catch (err) {
+    if (providerFailure) throw providerFailure;
     throw toUpstreamError(err, { aborted: controller.signal.aborted, observed, secrets });
   } finally {
     clearTimeout(timer);

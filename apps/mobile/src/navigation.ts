@@ -31,9 +31,10 @@ export function workspaceUrl(workspace: Workspace, path: string) {
   const { platform, origin, appId, environment } = workspace;
   if (
     startMobile(platform, environment, origin, appId).screen !== "signed-out" ||
-    !/^\/(?:approvals|agent|bots|work-zone|settings|skills|messaging)(?:\/[A-Za-z0-9_-]+)*(?:\?[a-zA-Z]+=[A-Za-z0-9_-]+(?:&[a-zA-Z]+=[A-Za-z0-9_-]+)*)?$/u.test(
-      path,
-    )
+    (path !== "/settings/connections#advanced" &&
+      !/^\/(?:approvals|agent|bots|work-zone|settings|skills|messaging)(?:\/[A-Za-z0-9_-]+)*(?:\?[a-zA-Z]+=[A-Za-z0-9_-]+(?:&[a-zA-Z]+=[A-Za-z0-9_-]+)*)?$/u.test(
+        path,
+      ))
   )
     throw new MobileError("invalid");
   const target = new URL(path, origin);

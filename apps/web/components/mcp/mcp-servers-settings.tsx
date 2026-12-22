@@ -110,6 +110,7 @@ type Arrival = {
 };
 
 const MODE_BADGE: Record<McpServer["authMode"], string | null> = {
+  provider_hosted: "Advanced connection (Composio)",
   org_secret: null,
   per_member_oauth: "Member sign-in",
   per_member_secret: "Member key",

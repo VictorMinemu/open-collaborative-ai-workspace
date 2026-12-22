@@ -56,8 +56,8 @@ const COMPOSABLE = NoticeKind.options;
 describe("notice kinds (D-06, D-07, UI-SPEC § 6.7)", () => {
   it("the follow notice is composable, mutable and digestible on install and upgrade", () => {
     const kind = "work_session.follow";
-    expect(NoticeKind.options.slice(-3)).toEqual(["meeting.due", "usage.budget", kind]);
-    expect(MUTABLE_NOTICE_KINDS.at(-1)).toBe(kind);
+    expect(NoticeKind.options.slice(-4, -1)).toEqual(["meeting.due", "usage.budget", kind]);
+    expect(MUTABLE_NOTICE_KINDS.at(-2)).toBe(kind);
     expect(NOTICE_KINDS[kind]).toEqual({
       source: "system",
       mutable: true,
@@ -111,7 +111,18 @@ describe("notice kinds (D-06, D-07, UI-SPEC § 6.7)", () => {
 
   it("lists the kinds of the closed list, each with its source, flags and mute label", () => {
     // 07.26 appended five, 07.27 four (the skill kinds, CD-5).
-    expect(NoticeKind.options).toHaveLength(29);
+    expect(NoticeKind.options).toHaveLength(30);
+    const advanced = "connections.advanced_requested";
+    expect(MUTABLE_NOTICE_KINDS.at(-1)).toBe(advanced);
+    expect(NOTICE_KINDS[advanced]).toEqual({
+      source: "system",
+      mutable: true,
+      digestible: true,
+      label: "Advanced connections",
+    });
+    expect(composeNoticeTitle(advanced, { person: "Ana" })).toBe("Ana is waiting for advanced connections");
+    expect(NoticeLink.parse({ kind: "advanced_connections" })).toEqual({ kind: "advanced_connections" });
+    expect(NoticeLink.safeParse({ kind: "advanced_connections", id: ID }).success).toBe(false);
     expect(NOTICE_KINDS["messaging.assigned"]).toMatchObject({
       source: "system",
       mutable: true,

@@ -129,6 +129,20 @@ const reader = (
 function anyWidget(widget: ConnectWidget, state: ConnectState, language: ConnectLanguage): ConnectCardView {
   const b = base(language, state);
   switch (widget) {
+    case "waiting_admin":
+      return { ...b, widget, state: "idle", waiterId: REQUEST, admins: null };
+    case "turn_on":
+      return {
+        ...b,
+        widget,
+        state: "idle",
+        requesters: { first: "Lee", more: 1 },
+        services: ["Gmail"],
+        moreServices: false,
+        waitingCount: 2,
+        turnedOnBy: null,
+        savedByViewer: false,
+      };
     case "sign_in":
       return signIn({ state, label: "info@", labelKind: "mailbox", previousLabel: "ventas@" }, language);
     case "receipt":
@@ -160,6 +174,37 @@ function anyWidget(widget: ConnectWidget, state: ConnectState, language: Connect
   }
 }
 
+it("shows the waiting card in both languages, sends one cancel and refreshes only on settlement", async () => {
+  const waiting: Extract<ConnectAskerView, { widget: "waiting_admin" }> = {
+    ...base("en", "idle"),
+    widget: "waiting_admin",
+    state: "idle",
+    waiterId: "7a1e2b3c-4d5e-4f60-8a71-000000000401",
+    admins: { names: ["Lee", "Mei"], more: 3 },
+  };
+  expect(connectPillOf(waiting).label).toBe("Waiting for an admin");
+  const out = render(waiting);
+  expect(out).not.toMatch(/composio/i);
+  expect(text(out)).toContain("Lee, Mei and 3 more");
+  expect(text(out)).toContain("Cancel request");
+  vi.mocked(api.post).mockResolvedValue(null);
+  vi.mocked(api.get).mockResolvedValue(card);
+  (control("advanced-cancel").onClick as () => void)();
+  await vi.waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
+  expect(api.post).toHaveBeenCalledExactlyOnceWith(
+    `/api/v1/connectors/advanced/waiters/${waiting.waiterId}/cancel`,
+    { body: { requestId: REQUEST } },
+  );
+  expect(text(render({ ...waiting, admins: null, language: "es" }))).toContain("tus administradores");
+  expect(text(render({ ...waiting, admins: null }))).toContain("your admins");
+  expect(text(render({ ...waiting, state: "expired" }))).toContain("No admin turned it on in time");
+  expect(render({ ...waiting, state: "cancelled" })).not.toContain("<button");
+  expect(render(reader("idle", "waiting_admin"))).not.toContain("<button");
+  expect(text(render(signIn({ advancedOn: true })))).toContain("Advanced connections are on.");
+  expect(text(render(signIn({ advancedOn: true }, "es")))).toContain(
+    "Las conexiones avanzadas ya están activas.",
+  );
+});
 function client(): QueryClient {
   return new QueryClient({
     defaultOptions: { queries: { retry: false, retryOnMount: false }, mutations: { retry: false } },

@@ -9,6 +9,57 @@ import type { ConnectLanguage, ConnectOutcome, ConnectRefusal } from "./connect"
  */
 
 const EN = {
+  // Advanced connections (07.43).
+  summary_waiting_admin: "An admin has been asked to turn on advanced connections for {service}.",
+  summary_turn_on: "Turn on advanced connections",
+  advanced_title: "Advanced connections",
+  advanced_waiting:
+    "{service} needs advanced connections, which an admin turns on once for the whole company. I've asked {admins} and I'll tell you here when it's ready.",
+  advanced_admins: "your admins",
+  advanced_more: "{names} and {n} more",
+  advanced_pill: "Waiting for an admin",
+  advanced_cancel: "Cancel request",
+  advanced_expired: "No admin turned it on in time. Ask me again whenever you want.",
+  advanced_on: "Advanced connections are on.",
+  advanced_ready: "{service} is ready to connect.",
+  advanced_admin_single: "{requester} wants to connect {services}.",
+  advanced_admin_many: "{requester} and {n} more want to connect {services}.",
+  advanced_more_services: "{services} and more",
+  advanced_admin_lead:
+    "That needs advanced connections: a Composio account for the whole company, free or paid. Turn it on?",
+  advanced_disclosure: "These accounts are kept by Composio and count against your company's Composio plan.",
+  advanced_start: "Turn it on",
+  advanced_later: "Not now",
+  advanced_still: "Still waiting: {n} people. You can turn it on here or from Approvals.",
+  advanced_still_one: "Still waiting: 1 person. You can turn it on here or from Approvals.",
+  advanced_setup:
+    "1. Create the account at composio.dev (opens in a new tab). 2. Paste the key it shows you here.",
+  advanced_field: "Composio key",
+  advanced_submit: "Turn on for the company",
+  advanced_off_note: "Turning it off later deletes the key here. The accounts stay in your Composio.",
+  advanced_done: "Advanced connections are on",
+  advanced_done_line: "I told {requester}. {service} and many more services now connect in one tap.",
+  advanced_by: "Turned on by {name}",
+  advanced_closed: "Nobody is waiting for it anymore.",
+  advanced_inbox_meta: "{n} people waiting · since {date}",
+  advanced_inbox_one: "1 person waiting · since {date}",
+  advanced_open: "Open",
+  advanced_open_settings: "Open Settings",
+  advanced_web: "Turn this on in Settings on the web.",
+  advanced_settings_disclosure:
+    "Accounts connected through Composio are kept by Composio, not here. They can't be exported: if you stop using Composio, people sign in again. In May 2026 Composio asked every customer to replace their keys after a security incident.",
+  advanced_settings_on: "On",
+  advanced_settings_off: "Off",
+  advanced_settings_needs_key: "Needs a new key",
+  advanced_settings_unavailable: "Not available on this {host}",
+  advanced_settings_waiting: "{n} people are waiting for {services}",
+  advanced_settings_one: "1 person is waiting for {services}",
+  advanced_settings_replace: "Replace key",
+  advanced_settings_turn_off: "Turn off",
+  advanced_settings_confirm: "Turn off advanced connections?",
+  advanced_settings_it: "Prefer your company's own app for a service? IT can still register it in",
+  advanced_settings_cancel: "Cancel",
+  advanced_error: "Something went wrong. Try again.",
   // Kind row and pill words (UI-SPEC "State vocabulary").
   kind_label: "Connection",
   workspace_badge: "Created by the workspace",
@@ -143,6 +194,8 @@ const EN = {
   expired: "This expired. Ask me again to connect {service}.",
   // Errors.
   error_vendor_cancel: "You didn't finish signing in to {service}.",
+  error_account_label_taken:
+    "You already have a {service} account with that name. Ask to connect with a different name.",
   error_service_down: "{service} isn't answering right now. Try again in a few minutes.",
   error_key_rejected: "That key didn't work. Copy it again from {service} and paste it here.",
   error_not_allowed: "You can't do this anymore. Ask an admin if you need it.",
@@ -265,6 +318,59 @@ const EN = {
 export type ConnectCopyKey = keyof typeof EN;
 
 const ES: Readonly<Record<ConnectCopyKey, string>> = {
+  // Advanced connections (07.43).
+  summary_waiting_admin:
+    "Se ha pedido a un administrador que active las conexiones avanzadas para {service}.",
+  summary_turn_on: "Activar las conexiones avanzadas",
+  advanced_title: "Conexiones avanzadas",
+  advanced_waiting:
+    "{service} necesita las conexiones avanzadas, que un administrador activa una vez para toda la empresa. Se lo he pedido a {admins} y te aviso aquí cuando esté listo.",
+  advanced_admins: "tus administradores",
+  advanced_more: "{names} y {n} más",
+  advanced_pill: "Esperando a un administrador",
+  advanced_cancel: "Cancelar petición",
+  advanced_expired: "Ningún administrador lo activó a tiempo. Pídemelo de nuevo cuando quieras.",
+  advanced_on: "Las conexiones avanzadas ya están activas.",
+  advanced_ready: "{service} ya se puede conectar.",
+  advanced_admin_single: "{requester} quiere conectar {services}.",
+  advanced_admin_many: "{requester} y {n} más quieren conectar {services}.",
+  advanced_more_services: "{services} y más",
+  advanced_admin_lead:
+    "Eso necesita las conexiones avanzadas: una cuenta de Composio para toda la empresa, gratis o de pago. ¿La activo?",
+  advanced_disclosure: "Estas cuentas las guarda Composio y cuentan en el plan de Composio de tu empresa.",
+  advanced_start: "Activar",
+  advanced_later: "Ahora no",
+  advanced_still: "Siguen esperando {n} personas. Puedes activarlo aquí o desde Aprobaciones.",
+  advanced_still_one: "Sigue esperando 1 persona. Puedes activarlo aquí o desde Aprobaciones.",
+  advanced_setup:
+    "1. Crea la cuenta en composio.dev (se abre en otra pestaña). 2. Pega aquí la clave que te muestre.",
+  advanced_field: "Clave de Composio",
+  advanced_submit: "Activar para la empresa",
+  advanced_off_note: "Si luego lo desactivas, se borra la clave aquí. Las cuentas siguen en tu Composio.",
+  advanced_done: "Las conexiones avanzadas están activas",
+  advanced_done_line:
+    "Se lo he dicho a {requester}. {service} y muchos más servicios se conectan ahora con un toque.",
+  advanced_by: "Activado por {name}",
+  advanced_closed: "Ya nadie lo está esperando.",
+  advanced_inbox_meta: "{n} personas esperando · desde {date}",
+  advanced_inbox_one: "1 persona esperando · desde {date}",
+  advanced_open: "Abrir",
+  advanced_open_settings: "Abrir Ajustes",
+  advanced_web: "Actívalo en Ajustes en la web.",
+  advanced_settings_disclosure:
+    "Las cuentas conectadas con Composio las guarda Composio, no este espacio. No se pueden exportar: si dejas Composio, la gente vuelve a iniciar sesión. En mayo de 2026 Composio pidió a todos sus clientes cambiar las claves tras un incidente de seguridad.",
+  advanced_settings_on: "Activadas",
+  advanced_settings_off: "Desactivadas",
+  advanced_settings_needs_key: "Necesita una clave nueva",
+  advanced_settings_unavailable: "No disponible en este {host}",
+  advanced_settings_waiting: "{n} personas esperan {services}",
+  advanced_settings_one: "1 persona espera {services}",
+  advanced_settings_replace: "Cambiar la clave",
+  advanced_settings_turn_off: "Desactivar",
+  advanced_settings_confirm: "¿Desactivar las conexiones avanzadas?",
+  advanced_settings_it: "¿Prefieres la aplicación de tu empresa para un servicio? TI puede registrarla en",
+  advanced_settings_cancel: "Cancelar",
+  advanced_error: "Algo salió mal. Inténtalo de nuevo.",
   kind_label: "Conexión",
   workspace_badge: "Creada por el espacio de trabajo",
   workspace_badge_note: "Esta tarjeta la creó el espacio de trabajo, no el bot.",
@@ -385,6 +491,8 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   go_to_newer: "Ir a la nueva",
   expired: "Caducó. Pídeme de nuevo conectar {service}.",
   error_vendor_cancel: "No terminaste de iniciar sesión en {service}.",
+  error_account_label_taken:
+    "Ya tienes una cuenta de {service} con ese nombre. Pide conectarla con otro nombre.",
   error_service_down: "{service} no responde ahora. Inténtalo de nuevo en unos minutos.",
   error_key_rejected: "Esa clave no funcionó. Cópiala de nuevo en {service} y pégala aquí.",
   error_not_allowed: "Ya no puedes hacer esto. Pídeselo a un administrador si lo necesitas.",
@@ -507,6 +615,20 @@ export const FORBIDDEN_CONNECT_WORDS =
 /** True when `text` holds a forbidden technical word. */
 export function hasForbiddenConnectWord(text: string): boolean {
   return FORBIDDEN_CONNECT_WORDS.test(text);
+}
+
+export function advancedInboxMeta(
+  language: ConnectLanguage,
+  request: { waitingCount: number; openedAt: string },
+) {
+  return connectText(language, request.waitingCount === 1 ? "advanced_inbox_one" : "advanced_inbox_meta", {
+    n: request.waitingCount,
+    date: new Date(request.openedAt).toLocaleDateString(language, {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    }),
+  });
 }
 
 /** The web's language: `es` when the browser's language starts with `es`, otherwise `en` (no i18n framework). */

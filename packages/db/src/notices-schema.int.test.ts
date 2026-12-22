@@ -31,6 +31,7 @@ type Q = (text: string, values?: unknown[]) => Promise<pg.QueryResult>;
 
 /** The § 3.4 notice kinds, their sources and the kinds a person may mute. */
 const NOTICE_KINDS = [
+  "connections.advanced_requested",
   "agent.notice",
   "automation.run_failed",
   "automation.paused",
@@ -48,6 +49,7 @@ const NOTICE_KINDS = [
 ] as const;
 const NOTICE_SOURCES = ["agent", "automation", "task", "reminder", "system", "follow_up"] as const;
 const MUTABLE_NOTICE_KINDS = [
+  "connections.advanced_requested",
   "agent.notice",
   "automation.run_failed",
   "automation.paused",

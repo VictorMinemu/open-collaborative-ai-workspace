@@ -3113,7 +3113,15 @@ export const ConnectRefusal = z.enum([
 export type ConnectRefusal = z.infer<typeof ConnectRefusal>;
 
 /** Contracts `ConnectWidget`: the card's five widgets. */
-export const ConnectWidget = z.enum(["choice", "sign_in", "secret", "confirm", "receipt"]);
+export const ConnectWidget = z.enum([
+  "choice",
+  "sign_in",
+  "secret",
+  "confirm",
+  "receipt",
+  "waiting_admin",
+  "turn_on",
+]);
 export type ConnectWidget = z.infer<typeof ConnectWidget>;
 
 /** Contracts `ConnectAudienceLineKind`. */

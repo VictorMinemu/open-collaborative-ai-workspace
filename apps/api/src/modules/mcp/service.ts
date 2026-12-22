@@ -22,6 +22,7 @@ import {
   isInventoryMode,
   isOrgCredentialMode,
   isPerMemberMode,
+  isProviderHostedMode,
   jsonBytes,
   MCP_INPUT_SCHEMA_MAX_BYTES,
   type McpHeaderInput,
@@ -175,7 +176,7 @@ async function primaryOrgAccounts(tx: Tx, serverId?: string): Promise<Map<string
   const out = new Map<string, PrimaryOrgAccount>();
   for (const { a, connectedByName } of rows) {
     if (out.has(a.serverId)) continue;
-    if (a.method === "secret" || a.status === "pending") continue; // excluded by the query; narrows the types
+    if ((a.method !== "oauth" && a.method !== "client_credentials") || a.status === "pending") continue;
     out.set(a.serverId, { ...a, method: a.method, status: a.status, connectedByName });
   }
   return out;
@@ -275,7 +276,10 @@ function toDto(row: ServerRow, extras: DtoExtras, opts: McpReadOptions): McpServ
         hasSecret: c.clientSecretId !== null,
         method: c.method,
       })),
-    memberConnections: isPerMemberMode(row.authMode) ? (extras.connections.get(row.id) ?? 0) : 0,
+    memberConnections:
+      isPerMemberMode(row.authMode) || isProviderHostedMode(row.authMode)
+        ? (extras.connections.get(row.id) ?? 0)
+        : 0,
     orgConnection: isOrgCredentialMode(row.authMode) ? (extras.orgConnections.get(row.id) ?? null) : null,
     authFailure: row.authFailure ?? null,
   };
@@ -991,6 +995,8 @@ export async function createMcpServer(
 ): Promise<McpServer> {
   const ctx = tenantOf(tx);
   const mode = input.authMode;
+  if (isProviderHostedMode(mode))
+    throw badRequest("Advanced services are managed from Connections", "provider_managed");
   if (isInventoryMode(mode)) {
     if (!checked || checked.url !== validateInventoryInstall(core, input)) throw inventoryError();
   } else if (checked) throw inventoryError();
@@ -1116,6 +1122,12 @@ export async function updateMcpServer(
   const from = row.authMode;
   const to = input.authMode ?? from;
   const modeChanged = to !== from;
+  if (
+    (isProviderHostedMode(from) || isProviderHostedMode(to)) &&
+    (modeChanged || (input.url !== undefined && input.url !== row.url))
+  ) {
+    throw badRequest("Advanced services are managed from Connections", "provider_managed");
+  }
   if (
     (isInventoryMode(from) || isInventoryMode(to)) &&
     (modeChanged ||
@@ -1392,7 +1404,7 @@ export async function deleteMcpServer(
  */
 export async function probeMcpServer(core: Core, tx: Tx, id: string): Promise<McpServer> {
   const row = await findServer(tx, id);
-  if (isPerMemberMode(row.authMode)) {
+  if (isPerMemberMode(row.authMode) || isProviderHostedMode(row.authMode)) {
     throw conflict("A member connector is probed with a member's own account", "member_connector");
   }
   if (!rendersInCell(row.authMode)) {

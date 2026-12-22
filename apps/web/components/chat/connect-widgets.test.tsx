@@ -15,7 +15,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiRequestError, api } from "@/lib/api";
-import { CONNECT_OPTIONS_DEBOUNCE_MS, connectOptionsQuery, connectRequestKeys } from "@/lib/connect-queries";
+import { cardKeys } from "@/lib/card-queries";
+import {
+  CONNECT_OPTIONS_DEBOUNCE_MS,
+  connectOptionsQuery,
+  connectRequestKeys,
+  refreshConnectCard,
+} from "@/lib/connect-queries";
 import { ConnectCard } from "./connect-card";
 import { checklistRows } from "./connect-choice";
 
@@ -252,6 +258,19 @@ afterEach(() => {
 });
 
 describe("connect choice: single (W1)", () => {
+  it("reads a post-decision snapshot even if an earlier card read is in flight", async () => {
+    const qc = client();
+    const queryKey = cardKeys.card(MESSAGE);
+    const initial = Promise.withResolvers<AgentCard>();
+    const earlier = qc.fetchQuery({ queryKey, queryFn: () => initial.promise }).catch(() => undefined);
+    vi.mocked(api.get).mockResolvedValue({ ...card, version: 2 });
+    const after = refreshConnectCard(qc, { messageId: MESSAGE });
+    initial.resolve(card);
+    await Promise.all([earlier, after]);
+    expect(qc.getQueryData<AgentCard>(queryKey)?.version).toBe(2);
+    qc.clear();
+  });
+
   it("chips show label and detail in a group labelled by the question; there is no Continue button", () => {
     const out = render(
       single({ options: [opt(21, "Soporte", "Operaciones"), opt(22, "Soporte", "Ventas")] }),
@@ -591,6 +610,44 @@ function cacheTrace(qc: QueryClient) {
 const CONSOLE = ["log", "info", "warn", "error", "debug"] as const;
 
 describe("connect secret: the sealed field (W3)", () => {
+  it.each(["success", "error"] as const)(
+    "clears the advanced key immediately and excludes it from cache, toasts and live regions on %s",
+    async (outcome) => {
+      const qc = client();
+      const trace = cacheTrace(qc);
+      vi.mocked(api.get).mockResolvedValue({});
+      if (outcome === "error")
+        vi.mocked(api.put).mockRejectedValue(new ApiRequestError(422, "key_rejected", CANARY));
+      else vi.mocked(api.put).mockResolvedValue({ state: "on" });
+      const view = {
+        ...base("en", "idle"),
+        widget: "turn_on",
+        state: "idle",
+        requesters: { first: "Iris", more: 0 },
+        services: ["Gmail"],
+        moreServices: false,
+        waitingCount: 1,
+        turnedOnBy: null,
+        savedByViewer: false,
+      } as const;
+      h.field = { value: CANARY, focus: vi.fn() };
+      h.seeds.set("ask", "key");
+      const html = render({ ...view, services: [...view.services] }, qc);
+      expect(html).toContain('aria-live="polite"');
+      (control("connect-secret-submit").onClick as () => void)();
+      expect(h.field.value).toBe("");
+      await vi.waitFor(() => expect(qc.getMutationCache().getAll()[0]?.state.status).toBe(outcome));
+      expect(api.put).toHaveBeenCalledExactlyOnceWith(
+        "/api/v1/connectors/advanced/key",
+        expect.objectContaining({ body: { value: CANARY } }),
+      );
+      for (const entry of [...trace.seen, trace.now(), html, JSON.stringify(h.sets)])
+        expect(entry).not.toContain(CANARY);
+      for (const notify of [toast, toast.success, toast.error]) expect(notify).not.toHaveBeenCalled();
+      qc.clear();
+    },
+  );
+
   it("the key card says who the key is for before the field, tied to the field and the button (07.41-21 review)", () => {
     const cases: Array<[Secret["audience"], string]> = [
       [{ kind: "me", names: [], more: 0, people: 1 }, "Only you can use it"],

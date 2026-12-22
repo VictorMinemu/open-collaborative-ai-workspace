@@ -467,9 +467,15 @@ test("flow B with two teams named Soporte: card 2 first asks which, one tap; 3 t
   let w: World | null = null;
   let cell: FakeCellPlugin | null = null;
   let chat: Chat | null = null;
+  const createdTeams: string[] = [];
   try {
     w = await world();
-    const [opsSoporte, ventasSoporte] = await twoUnitsNamed(w.sam, "Soporte", ["Operaciones", "Ventas"]);
+    const [opsSoporte, ventasSoporte] = await twoUnitsNamed(
+      w.sam,
+      "Soporte",
+      ["Operaciones", "Ventas"],
+      createdTeams,
+    );
     expect(opsSoporte).toBe(w.soporte);
     const ms = await seedMicrosoftCompanyApp(w.sam);
     const atlas = await freshConnectAgent(SAM_ADMIN, w.sam, w.samId, "Atlas");
@@ -537,6 +543,8 @@ test("flow B with two teams named Soporte: card 2 first asks which, one tap; 3 t
   } finally {
     await fakeSignsInAs(null).catch(() => undefined);
     await closeAll(cell, chat?.context ?? null);
+    // The next viewport starts with one Soporte again. Only remove teams this case created.
+    if (w) for (const id of createdTeams) expect((await w.sam.delete(`/api/v1/units/${id}`)).ok()).toBe(true);
     await dispose(w);
   }
 });

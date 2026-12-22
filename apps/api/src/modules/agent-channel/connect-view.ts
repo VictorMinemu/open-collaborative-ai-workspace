@@ -43,6 +43,13 @@ import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
+import {
+  adminNoticeViews,
+  adminTurnOnView,
+  advancedEnabled,
+  attachAdvancedWaiter,
+  memberAdvancedView,
+} from "../connectors";
 import type { PermissionService } from "../organization";
 import { wsTopic } from "../work-session";
 import { updatePlatformCardNotified } from "./card-followers";
@@ -357,49 +364,57 @@ export async function postConnectCard(
   };
   let inserted: ConnectRequestRow | null = null;
   try {
-    const posted = await postConnectorTurnCard(core, p.organizationId, turn, {
-      agentId: turn.agentId,
-      conversationId: turn.conversationId,
-      // Flat conversations (DMs, group DMs, AI chats) ignore it; a channel turn answers in the asker's thread.
-      threadRootId: turn.messageId,
-      body: summaryOf(draft),
-      idempotencyKey: `connect-request:${sha256Hex(p.idempotencyKey).slice(0, 32)}`,
-      inReplyToMessageId: turn.messageId,
-      onBehalfOfUserId: turn.userId,
-      cardPlatformOwned: true,
-      card: {
-        kind: "connect",
-        title: titleOf(draft),
-        summary: summaryOf(draft),
-        status: connectCardStatus(request.state),
-        fields: connectCardFields({
-          id: request.id,
-          askerUserId: turn.userId,
-          widget: request.widget,
-          state: request.state,
-          service: request.service,
-          expiresAt: request.expiresAt ?? null,
-          outcome: request.outcome ?? null,
-          change: request.change ?? null,
-        }),
-        actions: [],
+    const posted = await postConnectorTurnCard(
+      core,
+      p.organizationId,
+      turn,
+      {
+        agentId: turn.agentId,
+        conversationId: turn.conversationId,
+        // Flat conversations (DMs, group DMs, AI chats) ignore it; a channel turn answers in the asker's thread.
+        threadRootId: turn.messageId,
+        body: summaryOf(draft),
+        idempotencyKey: `connect-request:${sha256Hex(p.idempotencyKey).slice(0, 32)}`,
+        inReplyToMessageId: turn.messageId,
+        onBehalfOfUserId: turn.userId,
+        cardPlatformOwned: true,
+        card: {
+          kind: "connect",
+          title: titleOf(draft),
+          summary: summaryOf(draft),
+          status: connectCardStatus(request.state),
+          fields: connectCardFields({
+            id: request.id,
+            askerUserId: turn.userId,
+            widget: request.widget,
+            state: request.state,
+            service: request.service,
+            expiresAt: request.expiresAt ?? null,
+            outcome: request.outcome ?? null,
+            change: request.change ?? null,
+          }),
+          actions: [],
+        },
+        origin: { kind: turn.originKind, refId: turn.originRef, turnEventId: turn.eventId },
+        // The row is the turn's human's (the post's transaction runs as them), inserted right after the message.
+        onInserted: async (tx, messageId) => {
+          // Security review (07.41-22): the taint is read again in the posting transaction; it only ever goes up.
+          const [live] = await tx
+            .select({ tainted: agentTurns.tainted })
+            .from(agentTurns)
+            .where(eq(agentTurns.eventId, turn.eventId))
+            .limit(1);
+          inserted = await createConnectRequest(tx, {
+            ...request,
+            tainted: request.tainted === true || live?.tainted === true,
+            cardMessageId: messageId,
+          });
+        },
       },
-      origin: { kind: turn.originKind, refId: turn.originRef, turnEventId: turn.eventId },
-      // The row is the turn's human's (the post's transaction runs as them), inserted right after the message.
-      onInserted: async (tx, messageId) => {
-        // Security review (07.41-22): the taint is read again in the posting transaction; it only ever goes up.
-        const [live] = await tx
-          .select({ tainted: agentTurns.tainted })
-          .from(agentTurns)
-          .where(eq(agentTurns.eventId, turn.eventId))
-          .limit(1);
-        inserted = await createConnectRequest(tx, {
-          ...request,
-          tainted: request.tainted === true || live?.tainted === true,
-          cardMessageId: messageId,
-        });
+      async (tx) => {
+        if (inserted) await attachAdvancedWaiter(core, tx, inserted);
       },
-    });
+    );
     if (!posted) return { posted: false, messageId: null, requestId: null };
     const row = inserted as ConnectRequestRow | null;
     return { posted: true, messageId: row?.cardMessageId ?? null, requestId: row?.id ?? null };
@@ -504,6 +519,7 @@ async function postSessionCard(
         idempotencyKey,
         tainted: request.tainted === true || live.tainted,
       });
+      await attachAdvancedWaiter(core, tx, row);
       await tx.insert(connectSessionCards).values({
         requestId: row.id,
         organizationId,
@@ -715,6 +731,7 @@ const ERROR_RETRYABLE: Readonly<Record<ConnectErrorCode, boolean>> = {
   service_down: true,
   key_rejected: true,
   not_allowed: false,
+  account_label_taken: false,
   insecure_install: false,
   not_available_here: false,
   advanced_not_yet: false,
@@ -835,6 +852,7 @@ function askerViewOfRow(row: AnyConnectRequestRow, names: ConnectNames, now: num
       return {
         ...base,
         widget: "sign_in",
+        ...(row.wayIn === "advanced" ? { advancedOn: true } : {}),
         label: row.label,
         labelKind: row.label ? labelKindOf(row.label) : "account",
         audience: line(audience),
@@ -1101,8 +1119,37 @@ export async function connectNamesOf(tx: Tx, rows: readonly AnyConnectRequestRow
 }
 
 /** The `connect` views of `messageIds` as `viewerId` sees them (see the file's comment). */
+async function ownerView(
+  tx: Tx,
+  core: Core,
+  perms: PermissionService,
+  row: AnyConnectRequestRow,
+  viewerId: string,
+  names: ConnectNames,
+  now = Date.now(),
+) {
+  if (row.askerUserId !== viewerId || tenantOf(tx).userId !== viewerId) return null;
+  if (row.wayIn === "advanced" && row.widget === "sign_in" && !(await advancedEnabled(tx, core))) return null;
+  if (row.widget !== "turn_on" && row.widget !== "waiting_admin") return viewOf(row, viewerId, names, now);
+  const base = {
+    requestId: row.id,
+    service: row.service,
+    language: row.language,
+    expiresAt: isoOf(row.expiresAt),
+    actionHash: row.actionHash,
+  };
+  if (row.widget === "waiting_admin") {
+    const current = await memberAdvancedView(tx, core, perms, base);
+    return current === "ready" ? viewOf({ ...row, widget: "sign_in" }, viewerId, names, now) : current;
+  }
+  if (row.state === "idle" && (await advancedEnabled(tx, core)))
+    return viewOf({ ...row, widget: "sign_in" }, viewerId, names, now);
+  return adminTurnOnView(tx, core, perms, base);
+}
 async function connectViewsOf(
   tx: Tx,
+  core: Core,
+  perms: PermissionService,
   messageIds: string[],
   viewerId: string,
 ): Promise<Map<string, ConnectCardView>> {
@@ -1126,6 +1173,10 @@ async function connectViewsOf(
     const header = connectCardHeaderOf(c.fields);
     return header ? [{ messageId: c.messageId, header, updatedAt: c.updatedAt }] : [];
   });
+  if (parsed.length < cards.length) {
+    const unknown = cards.filter((c) => !connectCardHeaderOf(c.fields)).map((c) => c.messageId);
+    for (const [id, view] of await adminNoticeViews(tx, core, perms, unknown, viewerId)) out.set(id, view);
+  }
   if (parsed.length === 0) return out;
   const now = Date.now();
 
@@ -1168,7 +1219,8 @@ async function connectViewsOf(
     let view: ConnectCardView | null = null;
     if (header.askerId === viewerId) {
       const row = byId.get(header.requestId);
-      if (row && row.cardMessageId === messageId) view = viewOf(row, viewerId, ownNames, now);
+      if (row && row.cardMessageId === messageId)
+        view = await ownerView(tx, core, perms, row, viewerId, ownNames, now);
     } else {
       // The reader cannot read the owner-only row: the view comes from the card's own field.
       const checked = ConnectCardView.safeParse(
@@ -1201,11 +1253,15 @@ export async function sessionCardView(
   tx: Tx,
   perms: PermissionService,
   requestId: string,
+  core: Core,
 ): Promise<ConnectCardView | null> {
   const { userId } = tenantOf(tx);
   if (!userId) return null;
   const own = await loadDecidableRequest(tx, perms, requestId);
-  if (own) return isSessionRequest(own) ? viewOf(own, userId, await connectNamesOf(tx, [own])) : null;
+  if (own)
+    return isSessionRequest(own)
+      ? await ownerView(tx, core, perms, own, userId, await connectNamesOf(tx, [own]))
+      : null;
   const [card] = await tx
     .select()
     .from(connectSessionCards)
@@ -1233,8 +1289,8 @@ export async function sessionCardView(
 }
 
 /** Registers the `connect` card's per-viewer view (once, at module creation). */
-export function registerConnectCardView(core: Core): void {
+export function registerConnectCardView(core: Core, perms: PermissionService): void {
   core.chatAgent.registerCardView("connect", {
-    viewsOf: (tx, messageIds, viewerId) => connectViewsOf(tx, messageIds, viewerId),
+    viewsOf: (tx, messageIds, viewerId) => connectViewsOf(tx, core, perms, messageIds, viewerId),
   });
 }

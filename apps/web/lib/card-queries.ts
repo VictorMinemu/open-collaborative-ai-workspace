@@ -176,7 +176,9 @@ const at = (c: AgentCard) => Date.parse(c.updatedAt) || 0;
 export function useAgentCard(messageId: string, card: AgentCard): AgentCard {
   const qc = useQueryClient();
   const passive = isMiniAppCard(card.kind);
-  const known = card.viewerCan !== undefined;
+  // mergeMessage retains viewerCan on a live update. A connect card still needs the
+  // viewer's widget from the new version before it can replace the waiting state.
+  const known = card.viewerCan !== undefined && (card.kind !== "connect" || card.connect != null);
   const viewer = useQuery({
     queryKey: cardKeys.card(messageId),
     queryFn: ({ signal }) => api.get(`/api/v1/cards/${messageId}`, { schema: AgentCardSchema, signal }),

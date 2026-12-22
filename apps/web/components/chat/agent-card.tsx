@@ -234,7 +234,15 @@ const decidedFmt = new Intl.DateTimeFormat("en", {
   minute: "2-digit",
 });
 
-export function StatusPill({ status, label }: { status: AgentCardStatus; label?: string | undefined }) {
+export function StatusPill({
+  status,
+  label,
+  waiting,
+}: {
+  status: AgentCardStatus;
+  label?: string | undefined;
+  waiting?: boolean;
+}) {
   const s = STATUS[status] ?? STATUS.info;
   // 07.6 (R1): a platform-owned card's own word ("No reply", "Received"); the tone stays the status's.
   const word = label ?? s.label;
@@ -250,17 +258,21 @@ export function StatusPill({ status, label }: { status: AgentCardStatus; label?:
         s.tone,
       )}
     >
-      <span aria-hidden className="relative inline-flex size-1.5">
-        {status === "running" ? (
-          <span
-            className={cn(
-              "absolute inset-0 animate-ping rounded-full opacity-60 motion-reduce:hidden",
-              s.dot,
-            )}
-          />
-        ) : null}
-        <span className={cn("relative inline-flex size-1.5 rounded-full", s.dot)} />
-      </span>
+      {waiting ? (
+        <Hourglass aria-hidden className="size-3.5" />
+      ) : (
+        <span aria-hidden className="relative inline-flex size-1.5">
+          {status === "running" ? (
+            <span
+              className={cn(
+                "absolute inset-0 animate-ping rounded-full opacity-60 motion-reduce:hidden",
+                s.dot,
+              )}
+            />
+          ) : null}
+          <span className={cn("relative inline-flex size-1.5 rounded-full", s.dot)} />
+        </span>
+      )}
       {word}
     </span>
   );
@@ -2426,7 +2438,11 @@ function OrdinaryAgentCard({
               badge && "flex-wrap gap-y-1",
             )}
           >
-            <KindIcon className="size-3.5 shrink-0" aria-hidden />
+            {connect?.widget === "waiting_admin" || connect?.widget === "turn_on" ? (
+              <PlugZap className="size-3.5 shrink-0" aria-hidden />
+            ) : (
+              <KindIcon className="size-3.5 shrink-0" aria-hidden />
+            )}
             <span className={cn("truncate", badge && "shrink-0")} data-testid="agent-card-kind">
               {connect ? connectKindLabelOf(connect) : kind.label}
             </span>
@@ -2457,7 +2473,12 @@ function OrdinaryAgentCard({
               />
             </div>
           ) : (
-            <StatusPill key={`${pillStatus}:${statusLabel ?? ""}`} status={pillStatus} label={statusLabel} />
+            <StatusPill
+              key={`${pillStatus}:${statusLabel ?? ""}`}
+              status={pillStatus}
+              label={statusLabel}
+              waiting={connect?.widget === "waiting_admin" && pillStatus === "pending"}
+            />
           )}
         </div>
         {live ? (

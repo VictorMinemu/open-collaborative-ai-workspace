@@ -398,7 +398,7 @@ export function createAgentChannelModule(
   const connectorProposals = opts.connectorProposals ?? null;
   registerConnectorCards(core, { perms, proposals: connectorProposals });
   // 07.41 (D-03): the `connect` card's per-viewer view (07.41-02).
-  registerConnectCardView(core);
+  registerConnectCardView(core, perms);
   // 07.41 (D-02 station 8): a member sign-in started from a `connect` card answers that card (07.41-05).
   registerConnectCards(core, perms);
   // 07.17.1.1.2-11 (PD-13): a background sandbox command a task waits on wakes it when sandboxd says it ended (inside

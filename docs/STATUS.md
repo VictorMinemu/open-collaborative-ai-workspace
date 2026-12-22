@@ -1122,6 +1122,12 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   it also covers the requester. Plan mode blocks writes and default mode asks before each write. The API keeps
   credentials and checks the approved account again before sending the call.
 
+- **07.43 Advanced connections** ([ADR-0115](adr/0115-conversational-connectors.md)). A member asking for a service
+  such as Gmail can request activation from their chat. Admins get one shared request in their personal agent chats
+  and approvals inbox. Saving a verified company key lets each member sign in on the original card. Bots and Work Zone
+  use the same account and approval checks. [Self-hosting settings](INSTALL.md#advanced-connections-composio) cover
+  where accounts are kept and how to disable the provider.
+
 - **08 Device trust and Work Zone permissions** ([local checks](../.planning/phases/08-device-trust-protocol-and-work-zone-permissions/08-VALIDATION.md), integration in progress).
   The service ties device work to the current connection. Two API replicas exercised replacement,
   reconnect and withdrawal while waiting for browser, usage and workspace tool results.

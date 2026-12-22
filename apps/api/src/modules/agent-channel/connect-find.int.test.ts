@@ -195,6 +195,8 @@ beforeAll(async () => {
   const port = (registryServer.address() as AddressInfo).port;
   try {
     f = await startConnectFixture({
+      // Keep proving the directory-only installation. Provider routing has its own integration suite.
+      OCW_COMPOSIO_BASE_URL: "off",
       OCW_MCP_REGISTRY_URL: `http://fake-mcp:${port}/registry`,
     });
   } catch (err) {

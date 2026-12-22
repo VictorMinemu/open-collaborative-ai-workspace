@@ -220,6 +220,13 @@ try {
   if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
   console.warn("fake-model: fake-mcp-registry.mjs not found, /registry routes disabled");
 }
+let createFakeComposio = null;
+try {
+  ({ createFakeComposio } = await import("./fake-composio.mjs"));
+} catch (error) {
+  if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+  console.warn("fake-model: fake-composio.mjs not found, /composio routes disabled");
+}
 // And the fake Git forge of the skills import (07.27-08).
 let createFakeForge = null;
 try {
@@ -1112,6 +1119,7 @@ export function createFakeModelServer(opts = {}) {
   const registry =
     createFakeMcpRegistry?.({ fakeMcpUrl: opts.registryFakeMcpUrl ?? `http://fake-mcp:${PORT}/mcp` }) ?? null;
   const forge = createFakeForge?.() ?? null;
+  const composio = createFakeComposio?.({ publicBase: `http://fake-mcp:${PORT}` });
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     try {
@@ -1209,6 +1217,7 @@ export function createFakeModelServer(opts = {}) {
       if (siwc?.(req, res, url)) return;
       if (fx?.(req, res, url)) return;
       if (registry?.(req, res, url)) return;
+      if (composio?.(req, res, url)) return;
       if (req.method === "GET" && (url.pathname === "/health" || url.pathname === "/healthz"))
         return sendJson(res, 200, { ok: true });
       if (url.pathname === "/__fake/upstream-behaviour" && behaviours) {

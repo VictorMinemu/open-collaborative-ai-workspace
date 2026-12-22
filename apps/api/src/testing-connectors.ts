@@ -84,6 +84,14 @@ export async function startConnectorsStack(
   opts: {
     /** Extra env vars for the API (e.g. `OCW_CELL_TOKEN` for the Agent Channel proxy tests). */
     env?: Record<string, string>;
+    mount?: (base: string) => {
+      env: Record<string, string>;
+      handle: (
+        req: import("node:http").IncomingMessage,
+        res: import("node:http").ServerResponse,
+        url: URL,
+      ) => boolean;
+    };
     /** Log level of the captured API output (default `info`; the leak sweep reads `debug`). */
     logLevel?: string;
     /** Extra fake options (the leak sweep's canary keychain credentials); the pre-registered clients stay. */
@@ -110,7 +118,7 @@ export async function startConnectorsStack(
       return;
     }
     const url = new URL(req.url ?? "/", "http://fake-mcp");
-    if (!fake.handle(req, res, url)) {
+    if (!extra?.handle(req, res, url) && !fake.handle(req, res, url)) {
       res.writeHead(404);
       res.end();
     }
@@ -118,6 +126,7 @@ export async function startConnectorsStack(
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const fakePort = (server.address() as AddressInfo).port;
 
+  const extra = opts.mount?.(`http://fake-mcp:${fakePort}`);
   const realFetch = globalThis.fetch;
   const globalFakeCalls: string[] = [];
   vi.stubGlobal("fetch", (input: string | URL | Request, init?: RequestInit) => {
@@ -145,6 +154,7 @@ export async function startConnectorsStack(
         OCW_PUBLIC_API_URL: PUBLIC_API_URL,
         OCW_EGRESS_TEST_HOSTS: "fake-mcp=127.0.0.1",
         LOG_LEVEL: opts.logLevel ?? "info",
+        ...extra?.env,
         ...opts.env,
       },
       logStream: { write: (line: string) => void logs.push(line) },

@@ -6,6 +6,7 @@ import {
   type ConnectorAuthMode,
   isOrgCredentialMode,
   isPerMemberMode,
+  isProviderHostedMode,
   usesConnectorProxy,
   usesOAuthSignIn,
 } from "./connectors";
@@ -22,7 +23,7 @@ export const ConnectorAccountCustody = z.enum(["member", "org", "bot"]);
 export type ConnectorAccountCustody = z.infer<typeof ConnectorAccountCustody>;
 
 /** How the credential was obtained: an OAuth sign-in, a key, or OAuth client credentials. */
-export const ConnectorAccountMethod = z.enum(["oauth", "secret", "client_credentials"]);
+export const ConnectorAccountMethod = z.enum(["oauth", "secret", "client_credentials", "provider"]);
 export type ConnectorAccountMethod = z.infer<typeof ConnectorAccountMethod>;
 
 /**
@@ -67,6 +68,7 @@ export type ConnectorCallSurface = z.infer<typeof ConnectorCallSurface>;
  * literal mode comparison (Semgrep `ocw.raw-auth-mode`).
  */
 export function accountMethodForMode(mode: ConnectorAuthMode): ConnectorAccountMethod | null {
+  if (isProviderHostedMode(mode)) return "provider";
   if (!usesConnectorProxy(mode)) return null;
   if (usesOAuthSignIn(mode)) return "oauth";
   if (isOrgCredentialMode(mode)) return "client_credentials";

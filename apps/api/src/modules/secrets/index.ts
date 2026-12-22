@@ -52,6 +52,7 @@ export interface SecretsService {
       kind:
         | "user_model_credential"
         | "connector_credential"
+        | "connection_provider_key"
         | "vault_item"
         | "browser_session"
         | "webhook_secret"
