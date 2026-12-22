@@ -518,7 +518,12 @@ describe("Undo reverses only that person's own fresh change, once, within 24 hou
       undo_hash: null,
       result_code: "not_allowed",
     });
-    expect(await viewOf(f.ana, row.card_message_id)).toMatchObject({ outcome: "granted", undo: null });
+    // The asker's card says why: the existing "no longer allowed" line, final.
+    expect(await viewOf(f.ana, row.card_message_id)).toMatchObject({
+      outcome: "granted",
+      undo: null,
+      error: { code: "not_allowed", retryable: false },
+    });
     expect((await decidedAudits(row.id)).at(-1)?.metadata).toEqual({
       requestId: row.id,
       widget: "receipt",

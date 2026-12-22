@@ -388,8 +388,15 @@ const ERROR_RETRYABLE: Readonly<Record<ConnectErrorCode, boolean>> = {
   insecure_install: false,
 };
 
+/**
+ * The asker's error line. A failed card reads its closed code. A done receipt reads one code only: `not_allowed`,
+ * which 07.41-16 records when an Undo is refused for good (`changed_since`) and the receipt stays without Undo; any
+ * other code on a receipt is stale and never shown. Readers never get an error (`readerViewOf` has none).
+ */
 function errorOf(row: ConnectRequestRow): ConnectAskerView["error"] {
-  if (row.state !== "failed" || !row.resultCode) return null;
+  if (!row.resultCode) return null;
+  const refusedUndo = row.widget === "receipt" && row.state === "done" && row.resultCode === "not_allowed";
+  if (row.state !== "failed" && !refusedUndo) return null;
   const code = ConnectErrorCode.safeParse(row.resultCode);
   return code.success ? { code: code.data, retryable: ERROR_RETRYABLE[code.data] } : null;
 }

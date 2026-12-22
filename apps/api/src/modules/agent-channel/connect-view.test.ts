@@ -462,6 +462,37 @@ describe("receipt (W5)", () => {
     });
   });
 
+  it("an Undo refused for good (changed_since) shows the asker the not-allowed line, without Undo; never a reader", () => {
+    // 07.41-16 dropUndo: the receipt stays done, without its Undo hash or window, and records not_allowed.
+    const refused = row({
+      ...widgetRow("receipt", "done"),
+      outcome: "granted",
+      undoHash: null,
+      undoUntil: null,
+      resultCode: "not_allowed",
+    });
+    expect(viewOf(refused, ASKER, names, NOW)).toMatchObject({
+      widget: "receipt",
+      state: "done",
+      outcome: "granted",
+      undo: null,
+      error: { code: "not_allowed", retryable: false },
+    });
+    const reader = viewOf(refused, OTHER, names, NOW);
+    expect(reader).toMatchObject({ viewerIsAsker: false, widget: "receipt", state: "done" });
+    expect(Object.keys(reader ?? {})).not.toContain("error");
+    // A plain receipt reads no error; a done receipt never shows a code it cannot carry (only not_allowed).
+    expect(viewOf(widgetRow("receipt", "done"), ASKER, names, NOW)).toMatchObject({ error: null });
+    expect(
+      viewOf({ ...widgetRow("receipt", "done"), resultCode: "vendor_cancel" }, ASKER, names, NOW),
+    ).toMatchObject({ error: null });
+    expect(viewOf({ ...widgetRow("receipt", "done"), resultCode: "weird" }, ASKER, names, NOW)).toMatchObject(
+      {
+        error: null,
+      },
+    );
+  });
+
   it("a superseded card points at the newer card, when the asker can see it", () => {
     expect(viewOf(row({ state: "superseded", supersededBy: NEWER }), ASKER, names, NOW)).toMatchObject({
       supersededBy: NEWER_CARD,
