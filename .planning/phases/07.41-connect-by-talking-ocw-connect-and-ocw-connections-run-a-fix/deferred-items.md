@@ -13,3 +13,4 @@
   asserts that the driver's own supersede left `older`, `otherLabel` and `done` alone. Every original expectation about
   the view holds; the suite passes 10/10.
 - From 07.41-18 security fixes: when a lead opens their own personal install to a sub-team they are not in, the server audience becomes exactly that sub-team and the lead loses their own use of it (the server audience model holds units or one user, not both). Options for 07.43: refuse with ask-admin when the asker would lose use, or let the server audience hold units + the creator.
+- From the 07.41 review (IN-04) → **07.43**: the secret card's "where to find your key" hint (`keyHint`) is designed end to end (contract, copy, web, tests) but never produced: it needs a per-provider hint in the reviewed directory (`connector-directory.ts`). 07.43 adds the field and fills it for every key-based directory entry.
