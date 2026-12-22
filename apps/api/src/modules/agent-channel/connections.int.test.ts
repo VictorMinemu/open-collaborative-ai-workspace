@@ -623,6 +623,41 @@ describe("grant, revoke and disconnect post one confirm card; nothing changes be
     expect(await world()).toEqual(before);
   });
 
+  it("07.41 review LO-07: without the right to see teams or people, a real name answers exactly as an unknown one", async () => {
+    const denied: string[] = [];
+    for (const permission of ["unit.read", "member.read"]) {
+      const res = await f.s.su.query(
+        `insert into app.permission_rules (organization_id, scope_unit_id, subject_kind, subject_id, permission, effect)
+         values ($1, null, 'user', $2, $3, 'deny') returning id`,
+        [f.s.orgA, f.anaId, permission],
+      );
+      denied.push(res.rows[0].id as string);
+    }
+    try {
+      const before = await world();
+      for (const [kind, name] of [
+        ["teams", "Ventas"],
+        ["teams", "Calidad"],
+        ["people", "Sam Lee"],
+      ] as const) {
+        const res = await f.connections(await anaTurn(), {
+          action: "grant",
+          service: "Zendesk",
+          for: { kind, names: [name] },
+          language: "es",
+        });
+        expect(res.body, `${kind} ${name}`).toEqual({
+          ok: false,
+          code: "not_allowed",
+          sentence: connectText("es", "model_name_not_found", { name }),
+        });
+      }
+      expect(await world()).toEqual(before);
+    } finally {
+      await f.s.su.query("delete from app.permission_rules where id = any($1::uuid[])", [denied]);
+    }
+  });
+
   it("an ambiguous team name posts a choice card of the candidate units (plan 20 resumes it)", async () => {
     const ev = await anaTurn();
     const before = await world();
