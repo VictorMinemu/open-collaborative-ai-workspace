@@ -8,6 +8,7 @@ import {
   FORBIDDEN_CONNECT_WORDS,
   hasForbiddenConnectWord,
 } from "./connect-copy";
+import { WorkConnectorCallCode } from "./work-connectors";
 
 const placeholders = (s: string) => [...s.matchAll(/\{([a-z]+)\}/g)].map((m) => m[1]).sort();
 
@@ -159,6 +160,60 @@ describe("the forbidden-word rule", () => {
     ]) {
       expect(hasForbiddenConnectWord(ok), ok).toBe(false);
     }
+  });
+});
+
+describe('Work Zone copy (07.42; 07.41-UI-SPEC "Work Zone rendering")', () => {
+  it("the approval and the call row read exactly as the UI-SPEC says", () => {
+    const vars = { runtime: "Claude Code", service: "Zendesk", label: "soporte@", name: "Ana" };
+    const spec = [
+      ["work_wants_to_use", "Claude Code wants to use Zendesk", "Claude Code quiere usar Zendesk"],
+      ["work_changes_data", "Changes data", "Cambia datos"],
+      ["work_account", "As soporte@", "Como soporte@"],
+      ["work_account_yours", "As your account", "Con tu cuenta"],
+      ["work_call_account", "as soporte@", "como soporte@"],
+      ["work_see_details", "See details", "Ver detalles"],
+      ["work_allow", "Allow", "Permitir"],
+      ["work_dont_allow", "Don't allow", "No permitir"],
+      ["pill_idle_reader", "Waiting for Ana", "Esperando a Ana"],
+      ["work_allowed_by", "Allowed by Ana", "Permitido por Ana"],
+      ["work_code_approval_denied", "Not allowed. Nothing was sent.", "No permitido. No se envió nada."],
+      [
+        "work_code_approval_expired",
+        "No answer in time. Nothing was sent.",
+        "Sin respuesta a tiempo. No se envió nada.",
+      ],
+      [
+        "work_code_plan_mode",
+        "This session is only planning, so Zendesk can't change anything.",
+        "Esta sesión solo planifica, así que Zendesk no puede cambiar nada.",
+      ],
+    ] as const;
+    for (const [key, en, es] of spec) {
+      expect(connectText("en", key, vars), key).toBe(en);
+      expect(connectText("es", key, vars), key).toBe(es);
+    }
+  });
+
+  it("an account of the author's own says whose it is, with its label only where the reader may see one", () => {
+    expect(connectText("en", "work_call_account_theirs", { name: "Ana" })).toBe("as Ana's account");
+    expect(connectText("es", "work_call_account_theirs", { name: "Ana" })).toBe("con la cuenta de Ana");
+    expect(connectText("en", "work_call_account_yours_named", { label: "a@b.es" })).toBe(
+      "as your account (a@b.es)",
+    );
+    expect(connectText("es", "work_call_account_yours_named", { label: "a@b.es" })).toBe(
+      "con tu cuenta (a@b.es)",
+    );
+  });
+
+  it("every way a call can end has a sentence, and none shows its code", () => {
+    for (const lang of ["en", "es"] as const)
+      for (const code of WorkConnectorCallCode.options) {
+        const sentence = connectText(lang, `work_code_${code}`, { service: "Zendesk" });
+        expect(sentence, `${lang}.${code}`).toMatch(/\.$/);
+        expect(sentence.length, `${lang}.${code}`).toBeLessThanOrEqual(90);
+        expect(sentence, `${lang}.${code}`).not.toMatch(/[_{}]/);
+      }
   });
 });
 
