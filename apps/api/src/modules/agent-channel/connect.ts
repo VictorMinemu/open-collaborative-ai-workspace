@@ -1626,9 +1626,10 @@ export function registerConnectRoutes(scope: App, core: Core, deps: { perms: Per
           { eventId: turn.eventId, code: (err as { code?: string })?.code ?? "error" },
           "connect failed",
         );
+        // 07.41 review LO-01: something failed on the way, so try again later (never "connecting is off here").
         return {
           kind: "outcome",
-          outcome: "not_available_here",
+          outcome: "service_down",
           station: CONNECT_STATION.find,
           serverId: null,
           service: understood.service,

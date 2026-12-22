@@ -3093,6 +3093,7 @@ export const ConnectOutcome = z.enum([
   "needs_workspace",
   "listed",
   "nothing_to_change",
+  "service_down",
 ]);
 export type ConnectOutcome = z.infer<typeof ConnectOutcome>;
 
@@ -3172,14 +3173,15 @@ export const CONNECT_MODEL_SENTENCES: Readonly<
 > = {
   en: {
     card_posted: "A card to connect {service} is now in the chat. Ask the person to use it.",
-    already_connected: "{service} is already connected for this person.",
+    already_connected: "{service} is already connected.",
     not_found: "I couldn't find a service called {service}.",
     has_api_not_yet: "{service} can't be connected by chat yet.",
     advanced_not_yet: "{service} needs advanced connections, which your company hasn't turned on yet.",
-    not_available_here: "Connecting by chat isn't available on this workspace. An admin can help.",
+    not_available_here: "{service} can't be connected by chat here. An admin can help.",
     needs_workspace: "{service} needs the name of your company's workspace. Ask the person for it.",
     listed: "Here is who can use {service}.",
     nothing_to_change: "Nothing to change for {service}.",
+    service_down: "{service} isn't answering right now. Try again in a few minutes.",
     not_in_turn: "Connecting isn't available on this turn.",
     tool_not_offered: "Connecting isn't available to you here.",
     turn_stopped: "This turn was stopped.",
@@ -3193,15 +3195,15 @@ export const CONNECT_MODEL_SENTENCES: Readonly<
   },
   es: {
     card_posted: "Hay una tarjeta en el chat para conectar {service}. Pide a la persona que la use.",
-    already_connected: "{service} ya está conectado para esta persona.",
+    already_connected: "{service} ya está conectado.",
     not_found: "No encontré ningún servicio llamado {service}.",
     has_api_not_yet: "{service} todavía no se puede conectar desde el chat.",
     advanced_not_yet: "{service} necesita conexiones avanzadas, que tu empresa aún no ha activado.",
-    not_available_here:
-      "Conectar desde el chat no está disponible en este espacio. Un administrador puede ayudar.",
+    not_available_here: "{service} no se puede conectar desde el chat aquí. Un administrador puede ayudar.",
     needs_workspace: "{service} necesita el nombre del espacio de tu empresa. Pídeselo a la persona.",
     listed: "Esto es quién puede usar {service}.",
     nothing_to_change: "No hay nada que cambiar en {service}.",
+    service_down: "{service} no responde ahora. Inténtalo de nuevo en unos minutos.",
     not_in_turn: "Conectar no está disponible en este turno.",
     tool_not_offered: "Conectar no está disponible para ti aquí.",
     turn_stopped: "Este turno se detuvo.",

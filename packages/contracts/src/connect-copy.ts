@@ -137,6 +137,10 @@ const EN = {
   error_key_rejected: "That key didn't work. Copy it again from {service} and paste it here.",
   error_not_allowed: "You can't do this anymore. Ask an admin if you need it.",
   error_insecure_install: "Connecting by chat needs a secure address for this workspace. Ask your admin.",
+  // 07.41 review ME-03: a choice that ended in a stop that is not about the person's rights.
+  error_not_available_here: "{service} can't be connected from the chat here. An admin can help.",
+  error_advanced_not_yet: "{service} needs advanced connections, which your company hasn't turned on yet.",
+  error_needs_workspace: "{service} needs the name of your company's workspace. Ask me again with it.",
   error_offline: "You're offline. Try again when you're back online.",
   // The stored card summary (message body: search, notices, screen readers), per widget.
   summary_choice: "Connecting {service}: pick an option.",
@@ -149,11 +153,13 @@ const EN = {
   summary_which_account: "Pick the {service} account to use.",
   // The model's sentence for every outcome and refusal (`connectModelSentence`).
   model_card_posted: "A card to connect {service} is now in the chat. Ask the person to use it.",
-  model_already_connected: "{service} is already connected for this person.",
+  model_already_connected: "{service} is already connected.",
   model_not_found: "I couldn't find a service called {service}.",
   model_has_api_not_yet: "{service} can't be connected by chat yet.",
   model_advanced_not_yet: "{service} needs advanced connections, which your company hasn't turned on yet.",
-  model_not_available_here: "Connecting by chat isn't available on this workspace. An admin can help.",
+  model_not_available_here: "{service} can't be connected by chat here. An admin can help.",
+  // 07.41 review LO-01: the service did not answer, or something failed on the way.
+  model_service_down: "{service} isn't answering right now. Try again in a few minutes.",
   model_needs_workspace: "{service} needs the name of your company's workspace. Ask the person for it.",
   model_listed: "Here is who can use {service}.",
   model_nothing_to_change: "Nothing to change for {service}.",
@@ -300,6 +306,11 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   error_not_allowed: "Ya no puedes hacer esto. Pídeselo a un administrador si lo necesitas.",
   error_insecure_install:
     "Conectar desde el chat necesita una dirección segura para este espacio. Pídeselo a tu administrador.",
+  error_not_available_here:
+    "{service} no se puede conectar desde el chat aquí. Un administrador puede ayudarte.",
+  error_advanced_not_yet: "{service} necesita conexiones avanzadas, que tu empresa aún no ha activado.",
+  error_needs_workspace:
+    "{service} necesita el nombre del espacio de tu empresa. Pídemelo de nuevo con ese nombre.",
   error_offline: "No tienes conexión. Inténtalo cuando vuelvas a estar en línea.",
   summary_choice: "Conectando {service}: elige una opción.",
   summary_sign_in: "Inicia sesión con {service} para conectarlo.",
@@ -309,12 +320,13 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   summary_which_mailbox: "Elige el buzón de {service} que quieres usar.",
   summary_which_account: "Elige la cuenta de {service} que quieres usar.",
   model_card_posted: "Hay una tarjeta en el chat para conectar {service}. Pide a la persona que la use.",
-  model_already_connected: "{service} ya está conectado para esta persona.",
+  model_already_connected: "{service} ya está conectado.",
   model_not_found: "No encontré ningún servicio llamado {service}.",
   model_has_api_not_yet: "{service} todavía no se puede conectar desde el chat.",
   model_advanced_not_yet: "{service} necesita conexiones avanzadas, que tu empresa aún no ha activado.",
   model_not_available_here:
-    "Conectar desde el chat no está disponible en este espacio. Un administrador puede ayudar.",
+    "{service} no se puede conectar desde el chat aquí. Un administrador puede ayudar.",
+  model_service_down: "{service} no responde ahora. Inténtalo de nuevo en unos minutos.",
   model_needs_workspace: "{service} necesita el nombre del espacio de tu empresa. Pídeselo a la persona.",
   model_listed: "Esto es quién puede usar {service}.",
   model_nothing_to_change: "No hay nada que cambiar en {service}.",

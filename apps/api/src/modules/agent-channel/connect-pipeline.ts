@@ -1,10 +1,12 @@
 import {
   type AgentChannelConnect,
   type ConnectAudienceWords,
+  type ConnectErrorCode,
   type ConnectLanguage,
   type ConnectOutcome,
   type ConnectorAccountAudience,
   type ConnectorAccountAudienceRefusalCode,
+  type ConnectRefusal,
   connectorLabelKey,
   directoryByAlias,
   hasChatSecret,
@@ -287,15 +289,68 @@ export type ConnectWayIn = "direct" | "company_app" | "key";
 /** Station 4: the way in, or the closed stop the model reads. */
 export function wayInOf(
   preview: WayInPreview,
-): { wayIn: ConnectWayIn } | { stop: Extract<ConnectOutcome, "advanced_not_yet" | "not_available_here"> } {
+):
+  | { wayIn: ConnectWayIn }
+  | { stop: Extract<ConnectOutcome, "advanced_not_yet" | "not_available_here" | "service_down"> } {
   switch (preview.kind) {
     case "direct":
       return { wayIn: "direct" };
     case "company_app":
       return { wayIn: "company_app" };
     case "stop":
-      // No client the company could use (07.43's advanced connections); no HTTPS or no answer: not on this workspace.
-      return { stop: preview.code === "needs_client" ? "advanced_not_yet" : "not_available_here" };
+      // No client the company could use (07.43's advanced connections); no HTTPS: not on this workspace; no answer
+      // (07.41 review LO-01): the service is down for now, try again later.
+      return {
+        stop:
+          preview.code === "needs_client"
+            ? "advanced_not_yet"
+            : preview.code === "unreachable"
+              ? "service_down"
+              : "not_available_here",
+      };
+  }
+}
+
+/**
+ * 07.41 review ME-03: how a choice card whose resume ended without a new card ends. Only a refusal about the person's
+ * rights (`not_allowed`, `outside_content`) fails it "not allowed" (403); any other refusal leaves the card as it was
+ * (back to idle, nothing decided); nothing to do cancels it; every other stop fails it with its own code: a service
+ * that does not answer can be tried again (`service_down`), advanced connections and a missing workspace name say so,
+ * and anything else is "can't be connected from the chat here".
+ */
+export type ChoiceStop =
+  | { state: "idle" }
+  | { state: "cancelled" }
+  | {
+      state: "failed";
+      code: Extract<
+        ConnectErrorCode,
+        "not_allowed" | "service_down" | "not_available_here" | "advanced_not_yet" | "needs_workspace"
+      >;
+      rights: boolean;
+    };
+
+export function choiceStopOf(
+  step:
+    | { kind: "outcome"; outcome: ConnectOutcome }
+    | { kind: "refused"; code: ConnectRefusal }
+    | { kind: "listed" },
+): ChoiceStop {
+  if (step.kind === "listed") return { state: "failed", code: "not_available_here", rights: false };
+  if (step.kind === "refused")
+    return step.code === "not_allowed" || step.code === "outside_content"
+      ? { state: "failed", code: "not_allowed", rights: true }
+      : { state: "idle" };
+  switch (step.outcome) {
+    case "already_connected":
+    case "nothing_to_change":
+      return { state: "cancelled" };
+    case "service_down":
+    case "advanced_not_yet":
+    case "needs_workspace":
+      return { state: "failed", code: step.outcome, rights: false };
+    default:
+      return { state: "failed", code: "not_available_here", rights: false };
   }
 }
 
@@ -703,12 +758,12 @@ export type ConnectAuthKind = "oauth" | "key" | "none";
 
 export type WayInOutcome =
   | { wayIn: ConnectWayIn }
-  | { stop: Extract<ConnectOutcome, "advanced_not_yet" | "not_available_here"> };
+  | { stop: Extract<ConnectOutcome, "advanced_not_yet" | "not_available_here" | "service_down"> };
 
 /**
  * Station 4 for every source: a key service is the key way in (the sealed field, plan 21) without a preview; a sign-in
  * service follows its preview (`wayInOf`: cimd or dcr = direct, the company's app = company_app, no usable client =
- * advanced connections, the 07.43 stub; no https or no answer = not here); a service nobody signs in to, or a sign-in
+ * advanced connections, the 07.43 stub; no https = not here; no answer = down for now); a service nobody signs in to, or a sign-in
  * service without a preview, is not offered by chat.
  */
 export function wayInStation(preview: WayInPreview | null, auth: ConnectAuthKind): WayInOutcome {

@@ -504,6 +504,9 @@ const ERROR_RETRYABLE: Readonly<Record<ConnectErrorCode, boolean>> = {
   key_rejected: true,
   not_allowed: false,
   insecure_install: false,
+  not_available_here: false,
+  advanced_not_yet: false,
+  needs_workspace: false,
 };
 
 /**

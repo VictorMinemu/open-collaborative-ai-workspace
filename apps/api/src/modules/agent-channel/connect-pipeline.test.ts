@@ -4,9 +4,9 @@ import {
   type AudienceFacts,
   allowedAfterOutsideContent,
   audienceStation,
-  choiceStopOf,
   CONNECT_CHOICES_MAX,
   type ConnectAudienceDraft,
+  choiceStopOf,
   type FindCatalogServer,
   type FindMirrorHit,
   findStation,
@@ -1008,32 +1008,32 @@ describe("isSecretShaped: a key typed in chat is never a service or account name
 describe("07.41 review ME-03: how a choice that resumed into a stop ends its card", () => {
   it("only a rights refusal says 'not allowed'; a service that does not answer can be tried again", () => {
     expect(choiceStopOf({ kind: "refused", code: "not_allowed" })).toEqual({
-      then: "failed",
+      state: "failed",
       code: "not_allowed",
       rights: true,
     });
     expect(choiceStopOf({ kind: "refused", code: "outside_content" })).toEqual({
-      then: "failed",
+      state: "failed",
       code: "not_allowed",
       rights: true,
     });
-    expect(choiceStopOf({ kind: "refused", code: "limit_reached" })).toEqual({ then: "idle" });
-    expect(choiceStopOf({ kind: "outcome", outcome: "already_connected" })).toEqual({ then: "cancelled" });
-    expect(choiceStopOf({ kind: "outcome", outcome: "nothing_to_change" })).toEqual({ then: "cancelled" });
+    expect(choiceStopOf({ kind: "refused", code: "limit_reached" })).toEqual({ state: "idle" });
+    expect(choiceStopOf({ kind: "outcome", outcome: "already_connected" })).toEqual({ state: "cancelled" });
+    expect(choiceStopOf({ kind: "outcome", outcome: "nothing_to_change" })).toEqual({ state: "cancelled" });
     expect(choiceStopOf({ kind: "outcome", outcome: "service_down" })).toEqual({
-      then: "failed",
+      state: "failed",
       code: "service_down",
       rights: false,
     });
     for (const outcome of ["advanced_not_yet", "needs_workspace"] as const)
       expect(choiceStopOf({ kind: "outcome", outcome })).toEqual({
-        then: "failed",
+        state: "failed",
         code: outcome,
         rights: false,
       });
     for (const outcome of ["not_available_here", "not_found", "has_api_not_yet", "listed"] as const)
       expect(choiceStopOf({ kind: "outcome", outcome })).toEqual({
-        then: "failed",
+        state: "failed",
         code: "not_available_here",
         rights: false,
       });

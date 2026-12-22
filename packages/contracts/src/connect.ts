@@ -142,6 +142,8 @@ export const ConnectOutcome = z.enum([
   "needs_workspace",
   "listed",
   "nothing_to_change",
+  /** 07.41 review LO-01: the service did not answer (or something failed on the way): try again later. */
+  "service_down",
 ]);
 export type ConnectOutcome = z.infer<typeof ConnectOutcome>;
 
@@ -273,6 +275,14 @@ export const ConnectErrorCode = z.enum([
   "key_rejected",
   "not_allowed",
   "insecure_install",
+  /**
+   * 07.41 review ME-03: a choice that resumed into a stop that is not about the person's rights says which one (none of
+   * them can be tried again from the same card): the service can't be connected by chat here, it needs advanced
+   * connections, or it needs the company's workspace name.
+   */
+  "not_available_here",
+  "advanced_not_yet",
+  "needs_workspace",
 ]);
 export type ConnectErrorCode = z.infer<typeof ConnectErrorCode>;
 

@@ -312,6 +312,8 @@ describe("the model's answers (D-01: closed codes and labels only)", () => {
       "needs_workspace",
       "listed",
       "nothing_to_change",
+      // 07.41 review LO-01: the service did not answer, try again later.
+      "service_down",
     ]);
     expect([...ConnectRefusal.options]).toEqual([
       "not_in_turn",

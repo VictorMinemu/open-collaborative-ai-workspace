@@ -28,6 +28,7 @@ import {
   CONNECT_STATION,
   type ConnectChoiceKind,
   type ConnectTargetOptionValue,
+  choiceStopOf,
   resumeStationOf,
 } from "./connect-pipeline";
 import {
@@ -384,26 +385,24 @@ export function registerConnectChoiceRoutes(
     step: ConnectStep | ConnectionsStep,
   ): Promise<ConnectChooseAnswer> {
     if (step.kind === "card") return { next: "card" };
-    const rights =
-      step.kind === "refused" && (step.code === "not_allowed" || step.code === "outside_content");
-    const nothingToDo =
-      step.kind === "outcome" &&
-      (step.outcome === "already_connected" || step.outcome === "nothing_to_change");
+    // 07.41 review ME-03: only a refusal about the person's rights reads "not allowed"; every other stop says its own.
+    const stop = choiceStopOf(step);
+    const rights = stop.state === "failed" && stop.rights;
     await core.db.withTenant(tenant(req), async (tx) => {
       const current = await loadConnectRequest(tx, requestId, { lock: true });
       if (current?.widget !== "choice" || current.state !== "pending") return;
-      if (nothingToDo || (step.kind === "refused" && !rights)) {
+      if (stop.state !== "failed") {
         // Nothing to do (cancelled), or the card moved on meanwhile (back to idle, nothing decided).
         const moved = await transition(
           tx,
           current,
-          { widget: "choice", state: nothingToDo ? "cancelled" : "idle" },
+          { widget: "choice", state: stop.state },
           { resultCode: null },
         );
         if (moved) await updateConnectCard(tx, core, moved);
         return;
       }
-      await failConnectRequest(tx, core, current, "not_allowed");
+      await failConnectRequest(tx, core, current, stop.code);
     });
     if (rights) throw forbidden(NOT_ALLOWED, "not_allowed");
     if (step.kind === "refused") throw notDecidable();
