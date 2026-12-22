@@ -62,6 +62,8 @@ import { ADMIN } from "./env";
  * - Flow B: Sam (admin) says one sentence; two sign-in cards in sentence order; two taps; 07.40's "who can use" holds
  *   exactly the audience each card stated (T-07.41-23-03). With two teams named Soporte, card 2 first asks which: 3 taps.
  * - Flow C: "Conecta Outlook" with no details: Who is it for? → A team → check Soporte → sign in for Soporte: 3 taps.
+ * - One name per request (07.41-23 follow-up): whichever way it goes, every card says "Outlook" as the person said it;
+ *   only the sign-in line adds the provider once, "Outlook (Microsoft 365)". Two teams named Soporte ask "¿Qué Soporte?".
  * - Flow D: Ana (standard) asks for the whole company: one tap keeps it for her; on a service the company does not hold,
  *   one tap asks an admin and the proposal is in the admin's list.
  * - Flow E: Ana's agent uses Gmail while two team mailboxes fit: one "Which mailbox?" card, one tap; the next call in the
@@ -229,6 +231,9 @@ test.afterAll(() => {
   if (saved.length > 0) console.log(`[connect-shared] screenshots: ${saved.join(", ")}`);
 });
 
+/** The sign-in line when the person says Outlook: their word, with the provider once (07.41-23 follow-up). */
+const OUTLOOK_SIGN_IN = connectText(ES, "service_by_provider", { service: "Outlook", provider: MICROSOFT });
+
 /** Sam's sentence for two mailboxes (UI-SPEC flow B), with the two calls the model makes for it, in order. */
 const TWO_MAILBOXES = `Conecta info@ de Outlook a toda la empresa y soporte@ solo al equipo Soporte ${connectCall(
   {
@@ -259,7 +264,8 @@ test("flow B: one sentence, two sign-in cards in order, two taps; who can use ea
       ["info@", "soporte@"].map((label) => ({
         ok: true,
         outcome: "card_posted",
-        service: MICROSOFT,
+        // The person's word, as after a question card (07.41-23 follow-up).
+        service: "Outlook",
         label,
         card: "sign_in",
       })),
@@ -299,7 +305,7 @@ test("flow B: one sentence, two sign-in cards in order, two taps; who can use ea
     );
     for (const card of [first, second]) {
       await expect(card.getByTestId("connect-sign-in")).toHaveAccessibleName(
-        connectText(ES, "sign_in_cta", { service: MICROSOFT }),
+        connectText(ES, "sign_in_cta", { service: OUTLOOK_SIGN_IN }),
       );
     }
     expect((await whoCanUse(w.sam, ms.id)).accounts).toEqual([]);
@@ -315,7 +321,7 @@ test("flow B: one sentence, two sign-in cards in order, two taps; who can use ea
       connectText(ES, "receipt_shared", { label: "info@", audience: companyWords(ES) }),
     );
     await expect(firstDone).toContainText(connectText(ES, "receipt_shared_sub", { n: everyone }));
-    await expect(agentMessages(page, `Connected ${MICROSOFT} (info@). Continuing.`).last()).toBeVisible(WAIT);
+    await expect(agentMessages(page, "Connected Outlook (info@). Continuing.").last()).toBeVisible(WAIT);
     expect(teamsOf(await whoCanUse(w.sam, ms.id), "info@")).toEqual(["company"]);
     expect(teamsOf(await whoCanUse(w.sam, ms.id), "soporte@")).toBeNull();
 
@@ -323,7 +329,7 @@ test("flow B: one sentence, two sign-in cards in order, two taps; who can use ea
     const secondNow = connectCards(page).nth(1);
     await cardIs(secondNow, "sign_in");
     await expect(secondNow.getByTestId("connect-card")).toContainText(
-      connectText(ES, "same_service_hint", { service: MICROSOFT, previous: "info@", label: "soporte@" }),
+      connectText(ES, "same_service_hint", { service: "Outlook", previous: "info@", label: "soporte@" }),
     );
     await fakeSignsInAs("soporte@fake-mcp.test");
     expect(await tapControl(page, secondNow.getByTestId("connect-sign-in"))).toBe(2);
@@ -334,9 +340,7 @@ test("flow B: one sentence, two sign-in cards in order, two taps; who can use ea
       connectText(ES, "receipt_shared", { label: "soporte@", audience: "Soporte" }),
     );
     await expect(secondDone).toContainText(connectText(ES, "receipt_shared_sub", { n: 2 }));
-    await expect(agentMessages(page, `Connected ${MICROSOFT} (soporte@). Continuing.`).last()).toBeVisible(
-      WAIT,
-    );
+    await expect(agentMessages(page, "Connected Outlook (soporte@). Continuing.").last()).toBeVisible(WAIT);
 
     // T-07.41-23-03: each account's audience is exactly what its card stated.
     const who = await whoCanUse(w.sam, ms.id);
@@ -375,7 +379,7 @@ test("flow C: “Conecta Outlook” with no details: Who is it for? → A team �
     const { page } = chat;
 
     const [asked] = await say(page, cell, atlas.id, `Conecta Outlook ${connectCall({ service: "Outlook" })}`);
-    // A question card names the service as the person said it; the server's name comes once one is picked.
+    // Every card names the service as the person said it, as flow B's do (07.41-23 follow-up).
     expect(asked?.body).toEqual({ ok: true, outcome: "card_posted", service: "Outlook", card: "choice" });
     const card = connectCards(page).last();
     await cardIs(card, "choice");
@@ -415,7 +419,7 @@ test("flow C: “Conecta Outlook” with no details: Who is it for? → A team �
     await expect(soporte).toHaveAttribute("aria-pressed", "true");
     const commit = card.getByTestId("connect-choice-commit");
     await expect(commit).toHaveAccessibleName(
-      connectText(ES, "sign_in_cta_for", { service: "Outlook", audience: "Soporte" }),
+      connectText(ES, "sign_in_cta_for", { service: OUTLOOK_SIGN_IN, audience: "Soporte" }),
     );
     expect((await whoCanUse(w.sam, ms.id)).accounts).toEqual([]);
     await evidence(page, card, "0741-shared-multi-select");
@@ -477,14 +481,18 @@ test("flow B with two teams named Soporte: card 2 first asks which, one tap; 3 t
     await cardIs(first, "sign_in");
     await cardIs(second, "choice");
     const which = await askerView(w.sam, await cardMessageId(second));
-    expect(which).toMatchObject({ question: "which_team", multi: false });
+    expect(which).toMatchObject({ question: "which_team", multi: false, named: "Soporte" });
     expect(
       (which.options as Array<{ label: string; detail: string }>).map((o) => [o.label, o.detail]).sort(),
     ).toEqual([
       ["Soporte", "Operaciones"],
       ["Soporte", "Ventas"],
     ]);
-    await expect(second.getByTestId("connect-card")).toContainText(connectText(ES, "which_team"));
+    // 07.41-23 follow-up: the UI-SPEC's "¿Qué Soporte?", never the generic "¿Qué equipo?".
+    await expect(second.getByTestId("connect-card")).toContainText(
+      connectText(ES, "which_named", { name: "Soporte" }),
+    );
+    await expect(second.getByTestId("connect-card")).not.toContainText(connectText(ES, "which_team"));
     await expect(chipOf(second, "Operaciones")).toHaveCount(1);
     await expect(chipOf(second, "Ventas")).toHaveCount(1);
     await evidence(page, second, "0741-shared-which-team");
@@ -495,6 +503,12 @@ test("flow B with two teams named Soporte: card 2 first asks which, one tap; 3 t
     await expect(second.getByTestId("connect-audience")).toHaveText(
       connectText(ES, "audience_teams", { names: "Soporte", n: 2 }),
     );
+    // Both cards sign in under the same name, whichever asked a question first.
+    for (const c of [first, second]) {
+      await expect(c.getByTestId("connect-sign-in")).toHaveAccessibleName(
+        connectText(ES, "sign_in_cta", { service: OUTLOOK_SIGN_IN }),
+      );
+    }
 
     await fakeSignsInAs("info@fake-mcp.test");
     expect(await tapControl(page, first.getByTestId("connect-sign-in"))).toBe(2);
@@ -545,7 +559,7 @@ test("flow D: a member who asks for the whole company keeps it for herself in on
       nova.id,
       `Conecta Outlook para toda la empresa ${connectCall({ service: "Outlook", for: { kind: "company" } })}`,
     );
-    // A question card names the service as the person said it; the server's name comes once one is picked.
+    // A question card names the service as the person said it, and so does every card after it.
     expect(asked?.body).toEqual({ ok: true, outcome: "card_posted", service: "Outlook", card: "choice" });
     const card = connectCards(page).last();
     await cardIs(card, "choice");
