@@ -303,6 +303,30 @@ describe("07.41 review ME-01: Connect again on a key service asks for the key ag
   });
 });
 
+describe("07.41 review ME-04: the key goes only to the host the card showed", () => {
+  it("the public-list server's address changed after the card: 409 changed_since, nothing reaches either host", async () => {
+    const listed = await registerKeyService("Libreto");
+    await f.s.su.query("update app.mcp_servers set registry_name = 'io.github.fake/libreto' where id = $1", [
+      listed.id,
+    ]);
+    const row = await anaCard("Libreto");
+    const shown = new URL(keyedUrl).hostname;
+    expect(row.candidate).toMatchObject({ unreviewed: { host: shown, publisher: "io.github.fake" } });
+    const moved = new URL(keyedUrl);
+    moved.hostname = "elsewhere.fake-mcp.test";
+    await f.s.su.query("update app.mcp_servers set url = $2 where id = $1", [listed.id, moved.toString()]);
+    const hits = keyedHits;
+    const before = await stored();
+
+    const res = await post(f.ana, row.id, { actionHash: row.action_hash, value: KEY });
+    expect(res.status, JSON.stringify(res.body)).toBe(409);
+    expect(res.body?.error?.code).toBe("changed_since");
+    expect(keyedHits).toBe(hits);
+    expect(await stored()).toEqual(before);
+    expect(await requestRow(row.id)).toMatchObject({ widget: "secret", state: "failed" });
+  });
+});
+
 describe("a key that does not work stores nothing and the card asks again", () => {
   it("Factorial answers 401: 409 key_rejected, nothing stored, the card says so; a new key then works", async () => {
     const factorial = await registerKeyService("Factorial");

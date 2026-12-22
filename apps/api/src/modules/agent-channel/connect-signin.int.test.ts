@@ -266,6 +266,28 @@ const toolCount = async (serverId: string) =>
   (await f.s.su.query("select count(*)::int as n from app.mcp_server_tools where server_id = $1", [serverId]))
     .rows[0]?.n as number;
 
+describe("07.41 review ME-04: the sign-in goes only to the host the card showed", () => {
+  it("the public-list server's address changed after the card: 409 changed_since, no flow, the card fails", async () => {
+    const listed = await f.registerService("Cuartilla");
+    await f.s.su.query(
+      "update app.mcp_servers set registry_name = 'io.github.fake/cuartilla' where id = $1",
+      [listed.id],
+    );
+    const { row } = await ask("Cuartilla");
+    expect(row.candidate).toMatchObject({ unreviewed: { publisher: "io.github.fake" } });
+    const moved = new URL(listed.url as string);
+    moved.hostname = "elsewhere.fake-mcp.test";
+    await f.s.su.query("update app.mcp_servers set url = $2 where id = $1", [listed.id, moved.toString()]);
+    const flows = (await f.flowRecords()).length;
+
+    const res = await f.tap(f.ana, row.id, row.action_hash);
+    expect(res.status, JSON.stringify(res.body)).toBe(409);
+    expect(res.body?.error?.code).toBe("changed_since");
+    expect((await f.flowRecords()).length).toBe(flows);
+    expect(await requestRow(row.id)).toMatchObject({ widget: "sign_in", state: "failed" });
+  });
+});
+
 describe("saved, probed, and the bot continues", () => {
   it("Ana signs in: one account just for her, the receipt, the chat, and one card action after the tools", async () => {
     const service = await f.registerService("Figma");
