@@ -120,6 +120,7 @@ const EN = {
   receipt_revoked: "{names} no longer uses {label}",
   receipt_disconnected: "{label} is disconnected",
   receipt_undone: "Undone. {service} is no longer connected.",
+  receipt_undone_change: "Undone. Access to {label} is back as it was.",
   undo_until: "You can undo until {time}.",
   mismatch: "Connected as {actual} (you asked for {label}).",
   // Shared state lines.
@@ -273,6 +274,7 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   receipt_revoked: "{names} ya no usa {label}",
   receipt_disconnected: "{label} está desconectado",
   receipt_undone: "Deshecho. {service} ya no está conectado.",
+  receipt_undone_change: "Deshecho. El acceso a {label} vuelve a estar como antes.",
   undo_until: "Puedes deshacerlo hasta las {time}.",
   mismatch: "Conectado como {actual} (pediste {label}).",
   read_only: "Solo {name} puede responder.",

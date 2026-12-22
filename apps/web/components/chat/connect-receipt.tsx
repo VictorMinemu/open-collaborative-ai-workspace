@@ -14,7 +14,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { useConnectDecision } from "@/lib/connect-queries";
 import { useMe } from "@/lib/queries";
 import { deviceTimeZone } from "@/lib/time-zone";
-import { audienceNames, BODY, copyNodes, errorKey, HINT, localErrorOf } from "./connect-parts";
+import { audienceLine, audienceNames, BODY, copyNodes, errorKey, HINT, localErrorOf } from "./connect-parts";
 
 /**
  * W5, the receipt (07.41 D-03, R-04, Pitfall 8; UI-SPEC W5): the headline says what happened (success style, check
@@ -113,7 +113,14 @@ export function ConnectReceipt({
       headline = copyNodes(language, "receipt_disconnected", { label });
       break;
     case "undone":
-      headline = copyNodes(language, "receipt_undone", { service: view.service });
+      // An undone connect offers Connect again (the server sets it for a connect's undo only); an undone grant or
+      // revoke left the account connected, so it says the access is back as it was and who uses it now.
+      if (view.connectAgain) {
+        headline = copyNodes(language, "receipt_undone", { service: view.service });
+      } else {
+        headline = copyNodes(language, "receipt_undone_change", { label });
+        if (audience !== null) sub = audienceLine(language, audience);
+      }
       break;
     case "asked_admin":
       return <p className={BODY}>{copyNodes(language, "asked_admin")}</p>;

@@ -6,6 +6,7 @@ import {
   ConnectDecisionAnswer,
   type ConnectLanguage,
   type ConnectState,
+  connectText,
   hasForbiddenConnectWord,
 } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -606,6 +607,22 @@ describe("connect receipt (W5)", () => {
     expect(h.controls.has("connect-undo")).toBe(false);
     expect(control("connect-again").variant).toBe("link");
     expect(text(out)).toContain("Connect again");
+  });
+
+  it("an undone grant or revoke says the access is back as it was and who uses it now, never that it is disconnected", () => {
+    for (const language of ["en", "es"] as const) {
+      const out = render(
+        receipt(
+          { outcome: "undone", label: "soporte@", audience: SOPORTE, undo: null, connectAgain: false },
+          language,
+        ),
+      );
+      expect(text(out)).toContain(connectText(language, "receipt_undone_change", { label: "soporte@" }));
+      expect(text(out)).not.toContain(connectText(language, "receipt_undone", { service: "Notion" }));
+      expect(text(out)).toMatch(language === "en" ? /For Soporte · 4 people/u : /Para Soporte · 4 personas/u);
+      expect(h.controls.has("connect-undo")).toBe(false);
+      expect(h.controls.has("connect-again")).toBe(false);
+    }
   });
 
   it("a disconnect receipt never offers Undo; Connect again posts /connect-again {actionHash} and stays on the page", async () => {
