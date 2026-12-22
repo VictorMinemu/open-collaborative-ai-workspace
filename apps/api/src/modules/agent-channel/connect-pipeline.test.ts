@@ -953,6 +953,29 @@ describe("isSecretShaped: a key typed in chat is never a service or account name
     }
   });
 
+  it("the same key in compatibility forms, glued to an address, or hiding on either side of an @ (07.41-21 review)", () => {
+    const stripe = ["sk", "live", "51HxQ2bL9xY7pQ3vR8tK2mN4"].join("_");
+    const random = ["ocw", "canary", "7c1f", "4e9a2b6d8f0c3a5e7b9d1f2a4c6e8b0d"].join("-");
+    // Fullwidth forms (U+FF01..U+FF5E) fold to ASCII under NFKC, as the stored name does.
+    const fullwidth = (text: string) =>
+      Array.from(text, (ch) => {
+        const code = ch.codePointAt(0) ?? 0;
+        return code >= 0x21 && code <= 0x7e ? String.fromCodePoint(code + 0xfee0) : ch;
+      }).join("");
+    for (const text of [
+      fullwidth(stripe),
+      fullwidth(random),
+      `${stripe}@x`,
+      `${stripe}@empresa.es`,
+      `${random}@empresa.es`,
+      `soporte@${random}.com`,
+      `${random}@`,
+      `Holded ${fullwidth(random)}`,
+    ]) {
+      expect(isSecretShaped(text), text).toBe(true);
+    }
+  });
+
   it("names: services, labels, addresses and teams stay names", () => {
     for (const text of [
       "Notion",
@@ -967,6 +990,13 @@ describe("isSecretShaped: a key typed in chat is never a service or account name
       "Cuenta de Soporte N2",
       "Zendesk Sell",
       "Outlook de Ventas",
+      "john.doe.sales2026@company-europe.com",
+      "ana.ruiz@autofy.ing",
+      "soporte.n2@empresa.es",
+      "Ｈｏｌｄｅｄ",
+      "acme-tenant",
+      "Ana Ruiz",
+      "Equipo de Soporte",
     ]) {
       expect(isSecretShaped(text), text).toBe(false);
     }

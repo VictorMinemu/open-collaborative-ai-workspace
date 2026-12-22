@@ -564,6 +564,10 @@ describe("the key reaches only the secret store (the canary sweep)", () => {
       [{ service: KEY }, "en"],
       [{ service: "Holded", account: KEY, language: "es" }, "es"],
       [{ service: `Holded ${WRONG}` }, "en"],
+      // 07.41-21 review: the workspace and every name in `for` are kept and echoed too.
+      [{ service: "Holded", workspace: KEY }, "en"],
+      [{ service: "Holded", for: { kind: "teams", names: ["Soporte", KEY] } }, "en"],
+      [{ service: "Holded", for: { kind: "people", names: [WRONG] } }, "en"],
     ] as const) {
       const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta esto" });
       const res = await f.connect(ev, body);
