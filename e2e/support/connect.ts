@@ -4,10 +4,9 @@ import type { ConnectLanguage } from "../../packages/contracts/src/connect";
 import { connectText, hasForbiddenConnectWord } from "../../packages/contracts/src/connect-copy";
 import type { ConnectorWhoCanUse } from "../../packages/contracts/src/connector-accounts";
 import { API_URL } from "../tests/env";
-import { type Actor, userIdOf } from "./actors";
+import type { Actor } from "./actors";
 import { FAKE_MCP_HOST, FAKE_URL, freshPersonalBot } from "./bot-tools";
 import type { FakeCellPlugin, TurnToolRequest } from "./fake-cell-plugin";
-import { asSuperuser } from "./superuser";
 
 /**
  * Phase 07.41 (D-01, D-03, D-05; CC-10, CC-14): the shared e2e helpers of "connect by talking" (plan 10's tracer, and
@@ -468,62 +467,28 @@ export async function fakeKeyedAccepts(
   return (await res.json()) as { keySet: boolean; accepted: number; rejected: number };
 }
 
-/** Whether plan 12's switch is on the bot policy view (`GET /api/v1/bot-policy`); null when the view lacks it. */
-async function registrySwitchView(
-  admin: APIRequestContext,
-): Promise<{ on: boolean | null; state: string | null }> {
+/** The public list switch and the list's state on the bot policy view (`GET /api/v1/bot-policy`, 07.41-12). */
+async function registrySwitchView(admin: APIRequestContext): Promise<{ on: boolean; state: string }> {
   const res = await admin.get("/api/v1/bot-policy");
   expect(res.ok(), `bot policy: ${res.status()}`).toBe(true);
-  const view = (await res.json()) as {
-    memberRegistryInstalls?: boolean;
-    registryList?: { state?: string };
-  };
-  return {
-    on: typeof view.memberRegistryInstalls === "boolean" ? view.memberRegistryInstalls : null,
-    state: view.registryList?.state ?? null,
-  };
+  const view = (await res.json()) as { memberRegistryInstalls: boolean; registryList: { state: string } };
+  return { on: view.memberRegistryInstalls, state: view.registryList.state };
 }
 
-/**
- * R-02's organization switch, "members may add services from the public list". Through plan 12's
- * `PUT /api/v1/bot-policy` when the view carries it; until then the column the connect pipeline reads
- * (`bot_policies.member_registry_installs`) is set directly on the isolated database, as the API's own tests do.
- */
+/** R-02's organization switch, "members may add services from the public list", as an admin sets it (07.41-12). */
 export async function setRegistryInstalls(admin: APIRequestContext, on: boolean): Promise<void> {
-  if ((await registrySwitchView(admin)).on !== null) {
-    const res = await admin.put("/api/v1/bot-policy", { data: { memberRegistryInstalls: on } });
-    expect(res.ok(), `switch: ${res.status()} ${await res.text()}`).toBe(true);
-    expect((await registrySwitchView(admin)).on).toBe(on);
-    return;
-  }
-  const userId = await userIdOf(admin);
-  const { rowCount } = await asSuperuser(
-    `insert into app.bot_policies (organization_id, member_registry_installs)
-       select m.organization_id, $2 from app.org_members m where m.user_id = $1
-     on conflict (organization_id) do update set member_registry_installs = excluded.member_registry_installs`,
-    [userId, on],
-  );
-  expect(rowCount, "the admin's organization").toBe(1);
+  const res = await admin.put("/api/v1/bot-policy", { data: { memberRegistryInstalls: on } });
+  expect(res.ok(), `switch: ${res.status()} ${await res.text()}`).toBe(true);
+  expect((await registrySwitchView(admin)).on).toBe(on);
 }
 
-/**
- * Waits until the public list mirror finished a sync (plan 11's first run at the API's start): plan 12's
- * `registryList.state` when the policy view has it, else the mirror's own status row on the isolated database.
- */
+/** Waits until the public list mirror finished a sync (plan 11's first run at the API's start), as Settings shows it. */
 export async function waitMirrorSynced(admin: APIRequestContext): Promise<void> {
   await expect
-    .poll(
-      async () => {
-        const { state } = await registrySwitchView(admin);
-        if (state !== null) return state;
-        const { rows } = await asSuperuser<{ ok: boolean; error: string | null }>(
-          "select last_ok_at is not null as ok, last_error_code as error from app.mcp_registry_sync where id = 1",
-          [],
-        );
-        return rows[0] ? (rows[0].error ? "error" : rows[0].ok ? "ok" : "never") : "never";
-      },
-      { timeout: 60_000, message: "the public list mirror synced" },
-    )
+    .poll(async () => (await registrySwitchView(admin)).state, {
+      timeout: 60_000,
+      message: "the public list mirror synced",
+    })
     .toBe("ok");
 }
 
