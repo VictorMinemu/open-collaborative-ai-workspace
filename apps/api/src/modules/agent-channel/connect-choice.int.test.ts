@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { connectText } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   createFakeMcpRegistry,
@@ -8,7 +9,7 @@ import {
 } from "../../../../../infra/fake-model/fake-mcp-registry.mjs";
 import type { TestClient } from "../../testing";
 import { type ConnectFixture, seedSharedZendesk, startConnectFixture } from "../../testing-connect";
-import { assertNoGlobalFetch, auditRows, type Json, ok, type Res } from "../../testing-connectors";
+import { assertNoGlobalFetch, auditRows, type Json, join, ok, type Res } from "../../testing-connectors";
 import { syncRegistryMirror } from "../connectors";
 import { applyRegistryRows, type RegistryApplyRow } from "../connectors/registry-mirror";
 import { CONNECT_STATION, resumeStationOf } from "./connect-pipeline";
@@ -43,6 +44,7 @@ async function turn(who: TestClient, dm: string, agentId: string): Promise<Json>
   return f.turnOf(who, dm, agentId, { text: `conecta algo ${randomUUID().slice(0, 6)}` });
 }
 const victorTurn = () => turn(f.s.victor, agent.atlasDm, agent.atlas);
+const alexTurn = () => turn(f.s.alex, agent.orionDm, agent.orion);
 const anaTurn = () => turn(f.ana, f.novaDm, f.novaId);
 
 const requestRow = async (id: string) => (await f.requests()).find((r) => r.id === id) as Json;
@@ -574,5 +576,151 @@ describe("only the asker, only the card's own options, once", () => {
     expect(res.status).toBe(409);
     expect(res.body).toMatchObject({ error: { code: "card_expired" } });
     expect(await requestRow(row.id)).toMatchObject({ state: "expired" });
+  });
+});
+
+// ---------------------------------------------------------------- Task 2: the multi-select and its search
+
+const options = (who: TestClient, row: Json, q: string) =>
+  who.request("GET", `/api/v1/connect/${row.id}/options?q=${encodeURIComponent(q)}`);
+const flowOf = async (requestId: string) =>
+  (await f.flowRecords()).find((r) => (r.connect as Json | undefined)?.requestId === requestId);
+
+/** Asks `ask` for Notion with no audience and taps "A team" / "Some people": answers the multi-select's row. */
+async function multiSelect(
+  who: TestClient,
+  ask: () => Promise<Json>,
+  pick: "teams" | "people",
+): Promise<Json> {
+  const row = await cardOf(await ask(), { service: "Notion", account: `${pick}@` }, "choice");
+  await ok(choose(who, row, [optionOf(row, { kind: "pick_audience", pick })]));
+  return requestRow(row.id);
+}
+
+describe("a multi-select commits straight into the sign-in (R-03)", () => {
+  it("Víctor searches 'sop', checks Soporte and taps the commit: one call answers where to sign in", async () => {
+    const row = await multiSelect(f.s.victor, victorTurn, "teams");
+    const found = await ok(options(f.s.victor, row, "sop"));
+    expect(found.total).toBe(1);
+    expect(found.options).toEqual([
+      {
+        id: optionOf(row, { kind: "unit", id: unit.soporte }),
+        label: "Soporte",
+        detail: connectText(row.language, "cta_n_people", { n: "2" }),
+      },
+    ]);
+    // Opaque ids only: never a unit's stable id.
+    expect(JSON.stringify(found)).not.toContain(unit.soporte);
+
+    const res = await choose(f.s.victor, row, [found.options[0].id]);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(Object.keys(res.body)).toEqual(["authorizeUrl"]);
+    expect((res.body.authorizeUrl as string).startsWith(`${f.s.fakeBase}/mcp-oauth/`)).toBe(true);
+    const signing = await requestRow(row.id);
+    expect(signing).toMatchObject({
+      widget: "sign_in",
+      state: "pending",
+      server_id: notion.id,
+      label: "teams@",
+      audience: { kind: "units", unitIds: [unit.soporte] },
+    });
+    expect(await flowOf(row.id)).toMatchObject({
+      principal: "organization",
+      userId: f.s.victorId,
+      shared: { label: "teams@", audience: { kind: "units", unitIds: [unit.soporte] } },
+      connect: { requestId: row.id, actionHash: signing.action_hash },
+    });
+    expect((await decidedAudits(row.id)).map((a) => a.metadata.decision)).toEqual([
+      "chosen",
+      "chosen",
+      "started",
+    ]);
+    expect(await cardActionsOf(row.card_message_id)).toHaveLength(0);
+  });
+
+  it("a search result is stored on the request, so a team created after the card can be found and chosen", async () => {
+    const row = await multiSelect(f.s.victor, victorTurn, "teams");
+    const norte = (
+      await ok(
+        f.s.victor.request("POST", "/api/v1/units", {
+          kind: "team",
+          name: "Soporte Norte",
+          parentId: unit.ops,
+        }),
+      )
+    ).id as string;
+    const found = await ok(options(f.s.victor, row, "norte"));
+    expect(found.options.map((o: Json) => o.label)).toEqual(["Soporte Norte"]);
+    const again = await ok(options(f.s.victor, row, "soporte"));
+    // The same team keeps its id from one search to the next.
+    expect(again.options.find((o: Json) => o.label === "Soporte Norte")?.id).toBe(found.options[0].id);
+    const stored = await requestRow(row.id);
+    expect((stored.options as Json[]).find((o) => o.id === found.options[0].id)?.value).toEqual({
+      kind: "unit",
+      id: norte,
+    });
+    await f.s.su.query("delete from app.org_units where id = $1", [norte]);
+  });
+
+  it("an empty selection is refused by the body (400)", async () => {
+    const row = await multiSelect(f.s.victor, victorTurn, "teams");
+    expect((await choose(f.s.victor, row, [])).status).toBe(400);
+  });
+
+  it("Alex (a lead) sees only the teams he leads; another card's id is 400; Soporte once he no longer leads it is 403", async () => {
+    const row = await multiSelect(f.s.alex, alexTurn, "teams");
+    expect((row.options as Json[]).map((o) => o.value)).toEqual([{ kind: "unit", id: unit.soporte }]);
+    expect(await ok(options(f.s.alex, row, ""))).toMatchObject({ total: 1 });
+    expect((await ok(options(f.s.alex, row, "ventas"))).options).toEqual([]);
+
+    const victors = await multiSelect(f.s.victor, victorTurn, "teams");
+    const ventas = optionOf(victors, { kind: "unit", id: unit.ventas });
+    expect((await choose(f.s.alex, row, [ventas])).status).toBe(400);
+
+    await f.s.su.query(
+      "update app.unit_memberships set role = 'member' where unit_id = $1 and user_id = $2",
+      [unit.soporte, f.s.alexId],
+    );
+    try {
+      const res = await choose(f.s.alex, row, [optionOf(row, { kind: "unit", id: unit.soporte })]);
+      expect(res.status).toBe(403);
+      expect(await requestRow(row.id)).toMatchObject({
+        widget: "choice",
+        state: "failed",
+        result_code: "not_allowed",
+      });
+      expect(await flowOf(row.id)).toBeUndefined();
+    } finally {
+      await f.s.su.query(
+        "update app.unit_memberships set role = 'lead' where unit_id = $1 and user_id = $2",
+        [unit.soporte, f.s.alexId],
+      );
+    }
+  });
+
+  it("people search answers active members only, with their team, and commits into a sign-in for them", async () => {
+    const [, beaId] = await join(f.s, "bea@example.test", "Bea Ortiz");
+    await f.s.su.query(
+      "update app.org_members set deactivated_at = now() where organization_id = $1 and user_id = $2",
+      [f.s.orgA, beaId],
+    );
+    const row = await multiSelect(f.s.victor, victorTurn, "people");
+    const found = await ok(options(f.s.victor, row, "ort"));
+    expect(found).toMatchObject({ total: 1, options: [{ label: "Ben Ortega", detail: "Soporte" }] });
+    const res = await choose(f.s.victor, row, [found.options[0].id]);
+    expect(Object.keys(res.body)).toEqual(["authorizeUrl"]);
+    expect(await requestRow(row.id)).toMatchObject({
+      widget: "sign_in",
+      state: "pending",
+      audience: { kind: "people", userIds: [f.benId] },
+    });
+  });
+
+  it("the search answers the asker only: Ben and Eve get 404; a single choice has no search (409)", async () => {
+    const row = await multiSelect(f.s.victor, victorTurn, "teams");
+    expect((await options(f.ben, row, "sop")).status).toBe(404);
+    expect((await options(f.s.eve, row, "sop")).status).toBe(404);
+    const single = await cardOf(await victorTurn(), { service: "Notion" }, "choice");
+    expect((await options(f.s.victor, single, "sop")).status).toBe(409);
   });
 });
