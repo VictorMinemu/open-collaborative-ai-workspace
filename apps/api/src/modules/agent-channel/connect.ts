@@ -16,6 +16,7 @@ import {
   connectText,
   isOrgCredentialMode,
   isPerMemberMode,
+  type McpServerAudience,
   normalizeConnectorUrl,
   usesOAuthSignIn,
 } from "@ocw/contracts";
@@ -48,6 +49,7 @@ import {
   ruleRowsOf,
   searchRegistryMirror,
   serverAudienceFit,
+  wideningOf,
 } from "../connectors";
 import { createPermissionService, orgResource, type PermissionService } from "../organization";
 import { type CellPrincipal, cellOf } from "./auth";
@@ -93,12 +95,14 @@ import {
 import {
   actionHashOf,
   type ConnectRequestRow,
+  type ConnectServerWidening,
   ConnectStoredChoice,
   type ConnectStoredOption,
   expiresAtFor,
   loadConnectRequest,
   optionById,
   optionsFor,
+  sortedServerAudience,
   supersede,
   transition,
   transitionConnectRequest,
@@ -679,6 +683,8 @@ async function cardStep(
     candidate?: Record<string, unknown> | null;
     /** The request's audience while this card asks (07.41-18); default the draft's. */
     audience?: ConnectorAccountAudience | null;
+    /** The server audience this card's tap would widen the server to (07.41-18 review), bound into the hash. */
+    serverAudience?: McpServerAudience | null;
     idempotencyKey: string;
   },
 ): Promise<ConnectStep> {
@@ -698,7 +704,14 @@ async function cardStep(
     label,
   });
   const hashOf = (requestId: string) =>
-    actionHashOf({ requestId, serverId, label, audience, wayIn: spec.wayIn });
+    actionHashOf({
+      requestId,
+      serverId,
+      label,
+      audience,
+      wayIn: spec.wayIn,
+      serverAudience: spec.serverAudience,
+    });
 
   if (d.request) {
     const request = d.request;
@@ -878,7 +891,10 @@ async function runStations(
   if (!wayIn) return outcome(d, "not_available_here", CONNECT_STATION.wayIn);
 
   // 07.41-18 (station 2 on the server): a shared audience the server's own audience does not cover must be one the asker
-  // may widen it to (widened only at the tap, the consent); otherwise "Just for me" / "Ask an admin".
+  // may widen it to; otherwise "Just for me" / "Ask an admin". The widening is decided here, stored on the request
+  // (`ConnectServerWidening`), stated on the card when it opens the service to the whole company, bound into the
+  // action hash, and written only where the shared account is sealed (security review).
+  let widening: { serverAudience: McpServerAudience | null } | undefined;
   if (d.audience.kind !== "owner") {
     const audience = d.audience;
     const fit = await core.db.withTenant(ctx, (tx) =>
@@ -886,6 +902,7 @@ async function runStations(
     );
     if (fit.kind === "refused")
       return choiceStep(core, d, overReachChoice(d.understood.language, wordsOf(d.understood.audience)));
+    widening = { serverAudience: wideningOf(fit) };
   }
 
   // Station 6: the sign-in (or key) card, bound to the server, the label, the audience and the way in.
@@ -897,6 +914,17 @@ async function runStations(
     service: server.name,
     // 07.41-15 review: a public-list install's host and namespace, shown on the card (`ConnectStoredCandidate`).
     ...(unreviewed ? { candidate: { unreviewed } } : {}),
+    ...(widening
+      ? {
+          serverAudience: widening.serverAudience,
+          change: widening.serverAudience
+            ? ({
+                kind: "server_audience",
+                to: sortedServerAudience(widening.serverAudience),
+              } satisfies ConnectServerWidening)
+            : null,
+        }
+      : {}),
     // One card per (turn, server, label): a retry of the same call answers the card already posted.
     idempotencyKey: `${d.turn.eventId}:${server.id}:${d.understood.labelKey ?? ""}`,
   });

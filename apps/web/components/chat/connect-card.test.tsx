@@ -274,6 +274,14 @@ describe("connect card: sign-in (W2)", () => {
     expect(text(render(signIn({ label: "Ventas" })))).toContain("Use the Ventas account.");
   });
 
+  it("a card that opens the service to the whole company says so, tied to the button (07.41-18 review)", () => {
+    const out = render(signIn({ audience: TEAM_LINE, opensServer: "company" }));
+    const described = String(control("connect-sign-in")["aria-describedby"]).split(" ");
+    expect(described.map((id) => textById(out, id))).toContain("This opens Notion to the whole company.");
+    h.controls.clear();
+    expect(text(render(signIn({ opensServer: null })))).not.toContain("whole company");
+  });
+
   it("in Spanish every word is the Spanish row", () => {
     const out = text(render(signIn({}, "es")));
     expect(out).toContain("Inicia sesión con Notion");

@@ -8,6 +8,7 @@ import {
   type ConnectState,
   ConnectUnreviewed,
   type ConnectWidget,
+  McpServerAudience,
 } from "@ocw/contracts";
 import { connectRequests, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
@@ -45,6 +46,8 @@ export function sortedAudience(audience: ConnectorAccountAudience): ConnectorAcc
 /**
  * The hash a sign-in (or the next decision) must carry (R-03): bound to the request, the server, the label, the
  * audience (ids sorted) and the way in, so a tap consents to exactly what the card showed. Computed by the API only.
+ * 07.41-18 review: when the card also opens the server itself (`serverAudience`, the audience the server would be
+ * widened to), that is bound too; a card that opens nothing hashes exactly as before.
  */
 export function actionHashOf(p: {
   requestId: string;
@@ -52,6 +55,7 @@ export function actionHashOf(p: {
   label: string | null;
   audience: ConnectorAccountAudience | null;
   wayIn: ConnectWayIn | null;
+  serverAudience?: McpServerAudience | null;
 }): string {
   return canonicalHash({
     v: 1,
@@ -60,7 +64,29 @@ export function actionHashOf(p: {
     label: p.label,
     audience: p.audience ? sortedAudience(p.audience) : null,
     wayIn: p.wayIn,
+    ...(p.serverAudience ? { serverAudience: sortedServerAudience(p.serverAudience) } : {}),
   });
+}
+
+/** A server audience with its unit ids sorted, so equal audiences hash and compare the same. */
+export function sortedServerAudience(audience: McpServerAudience): McpServerAudience {
+  return audience.kind === "units" ? { kind: "units", unitIds: [...audience.unitIds].sort() } : audience;
+}
+
+/**
+ * 07.41-18 review: what a sign-in request stores in `change` when its tap also widens the server's own audience (the
+ * audience the server becomes, decided when the card was posted, shown on the card, bound into the action hash).
+ */
+export const ConnectServerWidening = z.strictObject({
+  kind: z.literal("server_audience"),
+  to: McpServerAudience,
+});
+export type ConnectServerWidening = z.infer<typeof ConnectServerWidening>;
+
+/** The server audience a request's card consented to widen to, or null (nothing to widen, or another kind of change). */
+export function serverWideningOf(change: unknown): McpServerAudience | null {
+  const parsed = ConnectServerWidening.safeParse(change);
+  return parsed.success ? sortedServerAudience(parsed.data.to) : null;
 }
 
 /** Inserts one request for the transaction's user (the asker); the caller mints the id. */

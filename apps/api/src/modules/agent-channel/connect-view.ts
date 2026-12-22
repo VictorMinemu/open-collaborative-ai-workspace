@@ -45,6 +45,7 @@ import {
   createConnectRequest,
   expiryFor,
   optionView,
+  serverWideningOf,
 } from "./connect-requests";
 
 /**
@@ -479,6 +480,9 @@ function askerViewOfRow(row: ConnectRequestRow, names: ConnectNames, now: number
         audience: line(audience),
         previousLabel: names.previousLabels.get(row.id) ?? null,
         unreviewed: candidate.success ? (candidate.data.unreviewed ?? null) : null,
+        // 07.41-18 review: named people the service was not open to open it to the whole company; the card says so.
+        opensServer:
+          audience?.kind === "people" && serverWideningOf(row.change)?.kind === "everyone" ? "company" : null,
       };
     }
     case "secret": {

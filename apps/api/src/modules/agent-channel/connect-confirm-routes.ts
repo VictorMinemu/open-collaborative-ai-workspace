@@ -46,6 +46,7 @@ import {
   ConnectStoredChange,
   expiresAtFor,
   loadConnectRequest,
+  serverWideningOf,
   sortedAudience,
   transition,
   undoUntil,
@@ -828,6 +829,8 @@ export function registerConnectConfirmRoutes(
                 }),
                 expiresAt: expiresAtFor("sign_in"),
                 outcome: null,
+                // 07.41-18 review: a server widening the first card stated is not this card's (its hash binds none).
+                ...(serverWideningOf(row.change) ? { change: null } : {}),
                 undoHash: null,
                 undoUntil: null,
                 accountId: null,

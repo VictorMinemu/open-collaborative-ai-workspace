@@ -519,4 +519,11 @@ describe("an unreviewed public-list service's sign-in and key cards (07.41-15 re
     // Never on another widget.
     expect(ConnectCardView.safeParse({ ...examples.confirm, unreviewed }).success).toBe(false);
   });
+
+  it("07.41-18 review: a sign-in card may state that it opens the service to the whole company, nothing else", () => {
+    expect(ConnectCardView.safeParse({ ...examples.sign_in, opensServer: "company" }).success).toBe(true);
+    expect(ConnectCardView.safeParse({ ...examples.sign_in, opensServer: null }).success).toBe(true);
+    expect(ConnectCardView.safeParse({ ...examples.sign_in, opensServer: "everyone" }).success).toBe(false);
+    expect(ConnectCardView.safeParse({ ...examples.confirm, opensServer: "company" }).success).toBe(false);
+  });
 });

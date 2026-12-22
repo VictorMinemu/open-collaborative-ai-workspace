@@ -191,6 +191,8 @@ export async function startConnectSignIn(
     connect: FlowConnect;
     audience?: ConnectorAccountAudience | null;
     perms?: PermissionService;
+    /** The server audience the card consented to widen to (`serverAudienceFit`), carried to the sealing step. */
+    serverAudience?: McpServerAudience | null;
   },
 ): Promise<ConnectSignInStart> {
   const userId = req.auth?.userId ?? "";
@@ -219,7 +221,12 @@ export async function startConnectSignIn(
     const started = await startOAuthFlow(core, req, {
       server: shared.server,
       principal: "organization",
-      shared: { label: shared.label, audience: shared.audience, createdBy: userId },
+      shared: {
+        label: shared.label,
+        audience: shared.audience,
+        createdBy: userId,
+        ...(p.serverAudience ? { serverAudience: p.serverAudience } : {}),
+      },
       connect: p.connect,
     });
     return { kind: "started", authorizeUrl: started.authorizeUrl };
@@ -283,17 +290,36 @@ export async function sharedLabelFor(
  * - `covered`: everyone may use it, or every unit of the account audience sits under one of its units, or every named
  *   person may use it already; the owner audience is the asker's own (they found it in their catalog).
  * - `widen`: only an admin (`mcp.manage`) widens a server: to everyone for the company, by adding the units for teams.
+ * - `open_to_company`: an admin's account for named people the server is not open to. The server's audience has no
+ *   "these people" form, so it would become everyone: never silently (security review, 07.41-18). The card states it
+ *   ("This opens {service} to the whole company."), the request stores it and the action hash binds it.
  *   The one exception (security review, 07.41-18): the asker's own personal install (`ownPersonalInstall`: origin
  *   `member`, created by them, its audience exactly them), which they may open to teams 07.40 lets them give
  *   (`decideAccountAudience`), exactly those teams. Never more than 50 units.
  * - `refused`: anything else, so the card offers "Just for me" / "Ask an admin": a non-admin on a server an admin set,
- *   any company or people audience from a non-admin, a team they could not have given in full.
+ *   any company or people audience from a non-admin (named people never become everyone), a team they could not have
+ *   given in full.
  * Read only: `widenServerAudience` writes it, deciding it again under the server row's lock.
  */
 export type ServerAudienceFit =
   | { kind: "covered" }
   | { kind: "widen"; to: McpServerAudience }
+  | { kind: "open_to_company"; to: { kind: "everyone" } }
   | { kind: "refused" };
+
+/** The audience a fit widens the server to, or null when it widens nothing. */
+export function wideningOf(fit: ServerAudienceFit): McpServerAudience | null {
+  return fit.kind === "widen" || fit.kind === "open_to_company" ? fit.to : null;
+}
+
+/** Equal server audiences (unit ids compared as sets); null equals only null. */
+export function sameServerAudience(a: McpServerAudience | null, b: McpServerAudience | null): boolean {
+  if (a === null || b === null) return a === b;
+  if (a.kind === "user" && b.kind === "user") return a.userId === b.userId;
+  if (a.kind === "units" && b.kind === "units")
+    return [...a.unitIds].sort().join() === [...b.unitIds].sort().join();
+  return a.kind === "everyone" && b.kind === "everyone";
+}
 
 export async function serverAudienceFit(
   tx: Tx,
@@ -326,8 +352,8 @@ export async function serverAudienceFit(
     if (!decided.allowed || decided.audience.kind !== "units") return { kind: "refused" };
     return { kind: "widen", to: { kind: "units", unitIds: [...new Set(decided.audience.unitIds)].sort() } };
   }
-  if (audience.kind === "company" || audience.kind === "people")
-    return { kind: "widen", to: { kind: "everyone" } };
+  if (audience.kind === "company") return { kind: "widen", to: { kind: "everyone" } };
+  if (audience.kind === "people") return { kind: "open_to_company", to: { kind: "everyone" } };
   const unitIds = [...new Set([...have, ...audience.unitIds])].sort();
   if (unitIds.length > 50) return { kind: "refused" };
   return { kind: "widen", to: { kind: "units", unitIds } };
@@ -366,25 +392,32 @@ async function unitPaths(tx: Tx, ids: readonly string[]): Promise<Map<string, st
 }
 
 /**
- * Writes `serverAudienceFit`'s widening, decided again in this transaction as the asker (the tap's consent, R-03),
- * through `updateMcpServer` (which audits `connector.audience_changed` and `mcp.server.updated` as for any audience
- * change). True when the server now covers the audience; false when the asker may not widen it.
+ * Writes the widening a card consented to (`consented`, the server audience it stated and its hash bound), decided
+ * again in this transaction as the asker through `serverAudienceFit`, through `updateMcpServer` (which audits
+ * `connector.audience_changed` and `mcp.server.updated` as for any audience change). True when the server now covers
+ * the audience; false when it no longer may be widened, or the widening decided now is not exactly the consented one.
  */
 export async function widenServerAudience(
   core: Core,
   tx: Tx,
   perms: PermissionService,
-  p: { serverId: string; askerId: string; audience: ConnectorAccountAudience },
+  p: {
+    serverId: string;
+    askerId: string;
+    audience: ConnectorAccountAudience;
+    consented: McpServerAudience | null;
+  },
 ): Promise<boolean> {
   const fit = await serverAudienceFit(tx, perms, p);
   if (fit.kind === "refused") return false;
-  if (fit.kind === "covered") return true;
+  const to = wideningOf(fit);
+  if (to === null) return true;
+  if (!sameServerAudience(to, p.consented)) return false;
   // The rule once more, right before the write: an admin, or the asker's own personal install opened to teams.
   const admin = (await perms.decide(tx, { kind: "user", userId: p.askerId }, "mcp.manage", orgResource()))
     .allowed;
-  if (!admin && (fit.to.kind !== "units" || !(await ownPersonalInstall(tx, p.serverId, p.askerId))))
-    return false;
-  await updateMcpServer(core, tx, p.serverId, UpdateMcpServerRequest.parse({ audience: fit.to }));
+  if (!admin && (to.kind !== "units" || !(await ownPersonalInstall(tx, p.serverId, p.askerId)))) return false;
+  await updateMcpServer(core, tx, p.serverId, UpdateMcpServerRequest.parse({ audience: to }));
   return true;
 }
 

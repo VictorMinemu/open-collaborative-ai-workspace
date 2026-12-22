@@ -13,14 +13,16 @@ import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import {
   decideAccountAudience,
   discardConnectSignIn,
+  sameServerAudience,
   serverAudienceFit,
   startConnectSignIn,
+  wideningOf,
   widenServerAudience,
 } from "../connectors";
 import type { PermissionService } from "../organization";
 import { failConnectRequest } from "./connect-complete";
 import { registerConnectConfirmRoutes } from "./connect-confirm-routes";
-import { loadConnectRequest, transition } from "./connect-requests";
+import { loadConnectRequest, serverWideningOf, transition } from "./connect-requests";
 import { updateConnectCard } from "./connect-view";
 
 /**
@@ -138,17 +140,25 @@ export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: P
                     audience: decision.audience,
                   })
                 : null;
-              if (!decision?.allowed || !fit || fit.kind === "refused") {
+              // The server widening decided now must be exactly the one the card stated and its hash bound.
+              const consented = serverWideningOf(row.change);
+              const widening = fit ? wideningOf(fit) : null;
+              if (
+                !decision?.allowed ||
+                !fit ||
+                fit.kind === "refused" ||
+                (widening !== null && !sameServerAudience(widening, consented))
+              ) {
                 await failConnectRequest(tx, core, row, "not_allowed");
                 return { kind: "not_allowed" as const };
               }
-              return { kind: "allowed" as const, row, audience: decision.audience };
+              return { kind: "allowed" as const, row, audience: decision.audience, consented: widening };
             }
-            return { kind: "allowed" as const, row, audience };
+            return { kind: "allowed" as const, row, audience, consented: null };
           });
           if (decided.kind === "expired") throw conflict(EXPIRED, "card_expired");
           if (decided.kind === "not_allowed") throw forbidden(NOT_ALLOWED, "not_allowed");
-          const { row, audience } = decided;
+          const { row, audience, consented } = decided;
 
           // 2. The member sign-in (or, for a shared audience, the organization's), with the request in the flow record.
           let started: Awaited<ReturnType<typeof startConnectSignIn>>;
@@ -159,6 +169,7 @@ export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: P
               connect: { requestId: row.id, actionHash },
               audience,
               perms,
+              serverAudience: consented,
             });
           } catch (err) {
             if (err instanceof HttpError)
@@ -188,6 +199,7 @@ export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: P
                   serverId: row.serverId ?? "",
                   askerId: row.askerUserId,
                   audience,
+                  consented,
                 }))
               ) {
                 widenRefused = true;

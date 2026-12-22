@@ -4,6 +4,7 @@ import {
   type ConnectorErrorCode,
   connectorOAuthUrls,
   isOrgCredentialMode,
+  McpServerAudience,
 } from "@ocw/contracts";
 import { connectorOAuthClients, type mcpServers, type Tx } from "@ocw/db";
 import { and, eq } from "drizzle-orm";
@@ -50,6 +51,11 @@ export const FlowShared = z.strictObject({
   label: ConnectorAccountLabel,
   audience: ConnectorAccountAudienceChange,
   createdBy: z.string(),
+  /**
+   * 07.41-18 review: the server audience the connect card stated and its hash bound (`serverAudienceFit`'s widening),
+   * written only where the shared account is sealed, and only if the widening decided there is exactly this one.
+   */
+  serverAudience: McpServerAudience.optional(),
 });
 export type FlowShared = z.infer<typeof FlowShared>;
 

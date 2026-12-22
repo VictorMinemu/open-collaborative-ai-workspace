@@ -161,6 +161,7 @@ function SignInBody({
   const sameId = `${id}-same`;
   const audienceId = `${id}-audience`;
   const unreviewedId = `${id}-unreviewed`;
+  const opensId = `${id}-opens`;
   const busy = shown === "pending" || signIn.isPending || signIn.isSuccess;
   const local = localErrorOf(signIn.error);
   const serverError = shown === "failed" ? (view.error ?? null) : null;
@@ -171,6 +172,7 @@ function SignInBody({
     view.label ? accountId : null,
     view.label && view.previousLabel ? sameId : null,
     audienceId,
+    view.opensServer === "company" ? opensId : null,
   ]
     .filter(Boolean)
     .join(" ");
@@ -235,6 +237,11 @@ function SignInBody({
       <p id={audienceId} data-testid="connect-audience" className={HINT}>
         {audienceLine(language, view.audience)}
       </p>
+      {view.opensServer === "company" ? (
+        <p id={opensId} data-testid="connect-opens-server" className={HINT}>
+          {copyNodes(language, "opens_to_company", { service: view.service })}
+        </p>
+      ) : null}
       <p className="sr-only" aria-live="polite">
         {busy ? opening : ""}
       </p>

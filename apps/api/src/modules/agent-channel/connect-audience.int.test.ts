@@ -621,3 +621,77 @@ describe("only an admin opens a server an admin set (security review, 07.41-18)"
     expect((await f.flowRecords()).filter((r) => r.serverId === jira.id)).toEqual([]);
   });
 });
+
+describe("named people never silently open a server to everyone (security review, 07.41-18)", () => {
+  let pizarra: Json;
+  let agenda: Json;
+
+  beforeAll(async () => {
+    // An admin's server for Soporte and Comercial (Víctor joins Comercial; Sam, in Ventas, may not use it), and
+    // Alex's own install.
+    await ok(
+      f.s.victor.request("POST", `/api/v1/units/${unit.comercial}/members`, {
+        userId: f.s.victorId,
+        role: "member",
+      }),
+    );
+    pizarra = await f.registerService("Pizarra", {
+      audience: { kind: "units", unitIds: [unit.soporte, unit.comercial] },
+    });
+    agenda = await f.registerService("Agenda", { audience: { kind: "user", userId: f.s.alexId } });
+    await personalInstallOf(agenda.id, f.s.alexId);
+  });
+
+  it("a lead for a named person on his own install: Just for me or Ask an admin, the server untouched", async () => {
+    const row = await cardOf(
+      await alexTurn(),
+      { service: "Agenda", for: { kind: "people", names: ["Ben Ortega"] } },
+      "choice",
+    );
+    expect(row.change).toMatchObject({ question: "over_reach" });
+    expect(await serverAudience(agenda.id)).toEqual([`user:${f.s.alexId}`]);
+  });
+
+  it("an admin for Sam: the card says it opens the service to the whole company, bound into the hash", async () => {
+    const row = await cardOf(
+      await victorTurn(),
+      { service: "Pizarra", account: "sam@", for: { kind: "people", names: ["Sam Lee"] } },
+      "sign_in",
+    );
+    expect(row.audience).toEqual({ kind: "people", userIds: [f.s.samId] });
+    expect(row.change).toEqual({ kind: "server_audience", to: { kind: "everyone" } });
+    expect(row.action_hash).toBe(
+      actionHashOf({
+        requestId: row.id,
+        serverId: pizarra.id,
+        label: "sam@",
+        audience: { kind: "people", userIds: [f.s.samId] },
+        wayIn: row.way_in,
+        serverAudience: { kind: "everyone" },
+      }),
+    );
+    const view = await viewOf(f.s.victor, row.card_message_id);
+    expect(view).toMatchObject({ widget: "sign_in", opensServer: "company" });
+    expect((await serverAudience(pizarra.id)).sort()).toEqual(
+      [`unit:${unit.soporte}`, `unit:${unit.comercial}`].sort(),
+    );
+
+    const authorizeUrl = await f.signInViaCard(f.s.victor, row.card_message_id);
+    expect(await flowOf(row.id)).toMatchObject({ shared: { serverAudience: { kind: "everyone" } } });
+    expect((await f.finishSignIn(f.s.victor, authorizeUrl)).status).toBe(302);
+    expect(await serverAudience(pizarra.id)).toEqual([]);
+    expect(await sharedAccounts(pizarra.id)).toMatchObject([
+      { label: "sam@", audience_kind: "people", targets: [`user:${f.s.samId}`] },
+    ]);
+  });
+
+  it("an admin for a person who already may use it: no line, nothing opened", async () => {
+    const row = await cardOf(
+      await victorTurn(),
+      { service: "Pizarra", account: "ben@", for: { kind: "people", names: ["Ben Ortega"] } },
+      "sign_in",
+    );
+    expect(row.change).toBeNull();
+    expect(await viewOf(f.s.victor, row.card_message_id)).toMatchObject({ opensServer: null });
+  });
+});

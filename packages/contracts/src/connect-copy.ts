@@ -84,6 +84,7 @@ const EN = {
   account_hint_mailbox: "Use the {label} mailbox.",
   account_hint_account: "Use the {label} account.",
   same_service_hint: "If {service} signs you in as {previous}, switch to {label} there.",
+  opens_to_company: "This opens {service} to the whole company.",
   opening: "Opening {service}…",
   // W3: secret.
   secret_lead: "Paste your {service} key.",
@@ -240,6 +241,7 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   account_hint_mailbox: "Usa el buzón {label}.",
   account_hint_account: "Usa la cuenta {label}.",
   same_service_hint: "Si {service} entra como {previous}, cambia a {label} allí.",
+  opens_to_company: "Esto abre {service} a toda la empresa.",
   opening: "Abriendo {service}…",
   secret_lead: "Pega tu clave de {service}.",
   secret_lead_hint: "Pega tu clave de {service} ({hint}).",

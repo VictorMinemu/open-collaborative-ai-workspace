@@ -341,6 +341,12 @@ export const ConnectSignInView = z.strictObject({
   previousLabel: labelOrNull,
   /** A public-list install's host and namespace (`ConnectUnreviewed`); absent or null for reviewed and catalog ones. */
   unreviewed: ConnectUnreviewed.nullable().optional(),
+  /**
+   * 07.41-18 review: the tap also opens the service itself to the whole company (named people the service was not
+   * open to, decided by an admin), stated before the tap ("This opens {service} to the whole company."); bound into
+   * the action hash. Absent or null otherwise.
+   */
+  opensServer: z.literal("company").nullable().optional(),
 });
 
 /** W3: the sealed secret field. Its value goes to the secret store only; never in a view. */

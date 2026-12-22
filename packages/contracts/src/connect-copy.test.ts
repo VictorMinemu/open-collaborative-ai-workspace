@@ -48,6 +48,8 @@ describe("CONNECT_COPY (D-05, R-07)", () => {
     expect(CONNECT_COPY.es.kind_label).toBe("Conexión");
     expect(CONNECT_COPY.en.sign_in_cta).toBe("Sign in with {service}");
     expect(CONNECT_COPY.es.sign_in_cta).toBe("Inicia sesión con {service}");
+    expect(CONNECT_COPY.en.opens_to_company).toBe("This opens {service} to the whole company.");
+    expect(CONNECT_COPY.es.opens_to_company).toBe("Esto abre {service} a toda la empresa.");
     expect(CONNECT_COPY.en.audience_me).toBe("Only you can use it");
     expect(CONNECT_COPY.es.audience_me).toBe("Solo tú podrás usarla");
     expect(CONNECT_COPY.es.opening).toBe("Abriendo {service}…");
