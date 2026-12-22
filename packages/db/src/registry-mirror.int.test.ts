@@ -11,7 +11,7 @@ import { startTestDatabase, type TestDatabase } from "./testing";
  */
 
 let tdb: TestDatabase;
-/** ocw_migrator: BYPASSRLS, used to seed and inspect. */
+/** ocw_migrator: the migrator role (it skips row level security), used to seed and inspect. */
 let db: pg.Client;
 /** ocw_app: the API's role, no RLS bypass. */
 let app: pg.Client;
