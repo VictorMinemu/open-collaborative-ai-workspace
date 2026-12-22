@@ -32,6 +32,7 @@ import {
 import {
   agents,
   botToolGrants,
+  connectorAccounts,
   connectorBotConnections,
   connectorOAuthClients,
   connectorOrgConnections,
@@ -127,27 +128,67 @@ export function reconnectReasonOfCode(lastError: string | null): ConnectorReconn
 
 const iso = (t: string | null) => (t ? new Date(t).toISOString() : null);
 
+type AccountRow = typeof connectorAccounts.$inferSelect;
+type PrimaryOrgAccount = AccountRow & {
+  method: OrgConnectionMethod;
+  status: "connected" | "needs_reconnect";
+  /** The display name of the member who connected it, while they are still a member of the organization. */
+  connectedByName: string | null;
+};
+
 /**
- * The organization's connection per server (all, or one), as the `mcp.manage` DTO shows it (D-06, D-11): the state,
- * the account label, the client-credential identifiers and who connected it, by name from the organization's members.
- * Never the sealed bundle or its id: only whether one is stored. Tenant RLS scopes it to this organization.
+ * The organization connection of each server (all, or one), on the account model (07.40 D-05, D-06): the server's
+ * primary company account, which is the organization-custody row with AAD form 3 (the admin's sign-in, migrated from
+ * `connector_org_connections` with its id), else the oldest organization-custody account whose audience is the whole
+ * company. A team or named-people account is never the organization connection, so adding one changes nothing here.
+ * Tenant RLS scopes it to this organization; a pending row (no credential yet) is never shown.
  */
-async function orgConnectionsOf(tx: Tx, serverId?: string): Promise<Map<string, OrgConnection>> {
+async function primaryOrgAccounts(tx: Tx, serverId?: string): Promise<Map<string, PrimaryOrgAccount>> {
   const rows = await tx
-    .select({ c: connectorOrgConnections, connectedByName: orgMembers.displayName })
-    .from(connectorOrgConnections)
+    .select({ a: connectorAccounts, connectedByName: orgMembers.displayName })
+    .from(connectorAccounts)
     .leftJoin(
       orgMembers,
       and(
-        eq(orgMembers.organizationId, connectorOrgConnections.organizationId),
-        eq(orgMembers.userId, connectorOrgConnections.connectedBy),
+        eq(orgMembers.organizationId, connectorAccounts.organizationId),
+        eq(orgMembers.userId, connectorAccounts.createdBy),
       ),
     )
-    .where(serverId ? eq(connectorOrgConnections.serverId, serverId) : undefined);
+    .where(
+      and(
+        eq(connectorAccounts.custody, "org"),
+        inArray(connectorAccounts.method, ["oauth", "client_credentials"]),
+        inArray(connectorAccounts.status, ["connected", "needs_reconnect"]),
+        sql`(${connectorAccounts.aadForm} = 3 or ${connectorAccounts.audienceKind} = 'company')`,
+        serverId ? eq(connectorAccounts.serverId, serverId) : undefined,
+      ),
+    )
+    .orderBy(
+      asc(connectorAccounts.serverId),
+      desc(sql`${connectorAccounts.aadForm} = 3`),
+      asc(connectorAccounts.createdAt),
+      asc(connectorAccounts.id),
+    );
+  const out = new Map<string, PrimaryOrgAccount>();
+  for (const { a, connectedByName } of rows) {
+    if (out.has(a.serverId)) continue;
+    if (a.method === "secret" || a.status === "pending") continue; // excluded by the query; narrows the types
+    out.set(a.serverId, { ...a, method: a.method, status: a.status, connectedByName });
+  }
+  return out;
+}
+
+/**
+ * The organization's connection per server (all, or one), as the `mcp.manage` DTO shows it (D-06, D-11): the state,
+ * the account label, the client-credential identifiers and who connected it, by name from the organization's members.
+ * Never the sealed bundle or its id: only whether one is stored. Read from the server's primary company account
+ * (`primaryOrgAccounts`), with the same fields as before the account model (07.40 D-06).
+ */
+async function orgConnectionsOf(tx: Tx, serverId?: string): Promise<Map<string, OrgConnection>> {
   const out = new Map<string, OrgConnection>();
-  for (const { c, connectedByName } of rows) {
+  for (const [id, c] of await primaryOrgAccounts(tx, serverId)) {
     const cc = c.method === "client_credentials";
-    out.set(c.serverId, {
+    out.set(id, {
       method: c.method,
       status: c.status,
       accountLabel: c.accountLabel,
@@ -156,7 +197,7 @@ async function orgConnectionsOf(tx: Tx, serverId?: string): Promise<Map<string, 
       scopes: [...c.scopes],
       // The admin who connected it, while they are still a member of the organization.
       connectedBy:
-        c.connectedBy && connectedByName !== null ? { id: c.connectedBy, name: connectedByName } : null,
+        c.createdBy && c.connectedByName !== null ? { id: c.createdBy, name: c.connectedByName } : null,
       connectedAt: iso(c.connectedAt),
       lastUsedAt: iso(c.lastUsedAt),
       reconnectReason: c.status === "needs_reconnect" ? reconnectReasonOfCode(c.lastError) : null,
@@ -542,6 +583,8 @@ function connectionsExist(count: number, what: string): HttpError {
  * are destroyed locally, never revoked (no egress inside a transaction; mcp does not depend on the connectors module).
  */
 async function clearBotConnections(core: Core, tx: Tx, serverId: string): Promise<void> {
+  // Locks the earlier rows first, then their mirrored accounts go with the delete: the order every writer and the
+  // refresh take (earlier row, then account). Reading `connector_accounts` `for update` here would invert it.
   const bots = await tx
     .select({ id: connectorBotConnections.id, agentId: connectorBotConnections.agentId })
     .from(connectorBotConnections)
@@ -587,13 +630,12 @@ async function clearConnections(core: Core, tx: Tx, serverId: string, reason: Cl
   return removed.length;
 }
 
-/** The method of a server's organization connection, if one is stored (07.14 PD-05; tenant RLS). */
+/**
+ * The method of a server's organization connection, if one is stored (07.14 PD-05; tenant RLS): the primary company
+ * account the settings show (07.40 D-06), so the confirmation asks exactly when the admin sees a connection.
+ */
 async function orgConnectionMethodOf(tx: Tx, serverId: string): Promise<OrgConnectionMethod | null> {
-  const [row] = await tx
-    .select({ method: connectorOrgConnections.method })
-    .from(connectorOrgConnections)
-    .where(eq(connectorOrgConnections.serverId, serverId));
-  return row?.method ?? null;
+  return (await primaryOrgAccounts(tx, serverId)).get(serverId)?.method ?? null;
 }
 
 /** 409 `org_connection_exists` with the method, so the admin confirms before the organization's account goes (D-08). */
