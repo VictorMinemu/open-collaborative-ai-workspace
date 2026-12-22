@@ -9,6 +9,7 @@ import { registerBoardTool } from "./board-tool.js";
 import { registerBrowserTools } from "./browser-tools.js";
 import { registerCardTool } from "./card-tool.js";
 import { registerChatOpenTool } from "./chat-open-tool.js";
+import { registerConnectTools } from "./connect-tools.js";
 import { registerConnectorFindTool } from "./connector-find-tool.js";
 import { registerConnectorTools } from "./connector-tools.js";
 import { registerConsultTool } from "./consult-tool.js";
@@ -99,6 +100,9 @@ export function registerFull(
   registerConnectorFindTool(api, { guard, client });
   // 07.27 (D-11): any bot drafts a skill for the turn's asker as a card they save. Thin caller: the API decides.
   registerSkillDraftTool(api, { guard, client });
+  // 07.41 (D-01, ADR-0115 §2): any bot connects a service the person names, or shows and changes who uses it, through
+  // a card the person taps. Thin callers: the API runs the fixed pipeline and decides each call.
+  registerConnectTools(api, { guard, client });
   registerDelegationTool(api, { guard, client });
   registerMiniAppTools(api, { guard, client });
   // 07.24 (D-19): personal bots set, list and cancel their owner's reminders and scheduled tasks. The API decides.

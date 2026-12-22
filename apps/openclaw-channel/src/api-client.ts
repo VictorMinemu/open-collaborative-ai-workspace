@@ -19,12 +19,16 @@ import {
   type AgentChannelChatOpen,
   AgentChannelChatOpenResponse,
   AgentChannelCompactionResult,
+  type AgentChannelConnect,
+  type AgentChannelConnections,
+  AgentChannelConnectionsResponse,
   type AgentChannelConnectorCall,
   AgentChannelConnectorCallResponse,
   type AgentChannelConnectorFind,
   AgentChannelConnectorFindResponse,
   type AgentChannelConnectorList,
   AgentChannelConnectorListResponse,
+  AgentChannelConnectResponse,
   type AgentChannelConsultRequest,
   AgentChannelConsultResponse,
   type AgentChannelContextRead,
@@ -389,6 +393,14 @@ export const SKILL_DRAFT_REQUEST_TIMEOUT_MS = 15_000;
  * (5 s, cached) and may post one card: four times the registry's budget, still under OpenClaw's per-tool budget.
  */
 export const CONNECTOR_FIND_REQUEST_TIMEOUT_MS = 20_000;
+
+/**
+ * 07.41 (D-01): one `/connect` call runs the fixed pipeline (the catalog, the way-in preview through egress, the request
+ * row) and posts one card; one `/connections` call reads or stages one change and may post one card. The find budget
+ * plus the preview's discovery for connect, the notice budget for connections, both under OpenClaw's per-tool budget.
+ */
+export const CONNECT_REQUEST_TIMEOUT_MS = 30_000;
+export const CONNECTIONS_REQUEST_TIMEOUT_MS = 15_000;
 
 /**
  * 07.24 (D-19): one `/reminders`, `/reminders/list` or `/reminders/cancel` call is one short transaction (a create or a
@@ -1504,6 +1516,30 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
         CONNECTOR_FIND_REQUEST_TIMEOUT_MS,
       );
       return AgentChannelConnectorFindResponse.parse(raw);
+    },
+    /**
+     * `ocw_connect` (07.41 D-01, R-05): the turn's ids and the model's closed words (service, account label, audience
+     * words, language, workspace name); the API decides as the turn's asker (rights, audience, way in, 3 a turn and 30 a
+     * day, taint), posts the `connect` card and answers one closed outcome plus labels (the mirror drops any other key).
+     * One attempt (a retry after a lost answer could post a second card). Refusals are a 200 `{ok: false, code,
+     * sentence}` (a 4xx carrying that body rides on the error); an ended turn throws (404 `unknown_turn`). Never logs
+     * the body or the answer.
+     */
+    async connect(body: AgentChannelConnect, signal?: AbortSignal): Promise<AgentChannelConnectResponse> {
+      const raw = await request("POST", "/connect", body, signal, 1, CONNECT_REQUEST_TIMEOUT_MS);
+      return AgentChannelConnectResponse.parse(raw);
+    },
+    /**
+     * `ocw_connections` (07.41 D-01, R-05): the turn's ids, the action and the model's closed words; the API decides as
+     * the turn's asker (5 a turn and 60 a day; after outside content only list and narrowing), answers a list with
+     * labels and audience names only, or posts the confirmation card. One attempt, as connect.
+     */
+    async connections(
+      body: AgentChannelConnections,
+      signal?: AbortSignal,
+    ): Promise<AgentChannelConnectionsResponse> {
+      const raw = await request("POST", "/connections", body, signal, 1, CONNECTIONS_REQUEST_TIMEOUT_MS);
+      return AgentChannelConnectionsResponse.parse(raw);
     },
     /**
      * `ocw_reminder_create|list|cancel` (07.24 D-18, D-19, D-31): the turn's ids and the reminder's own fields (a local

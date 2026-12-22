@@ -2410,6 +2410,9 @@ const PLUGIN_TOOLS = [
   "ocw_connector_find",
   // 07.27 (D-11): any bot drafts a skill for the turn's asker, turn-scoped.
   "ocw_skill_draft",
+  // 07.41 (D-01): any bot connects a service, or shows and changes who uses it, through a card; turn-scoped.
+  "ocw_connect",
+  "ocw_connections",
   "ocw_delegate_bot",
   "ocw_app_draft",
   "ocw_app_query",
