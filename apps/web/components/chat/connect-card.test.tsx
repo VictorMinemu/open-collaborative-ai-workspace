@@ -425,6 +425,27 @@ describe("connect card: other readers", () => {
   });
 });
 
+describe("connect card: other readers see how it ended (07.41 review ME-06)", () => {
+  it("a finished disconnect reads Disconnected, and the line says Ana is disconnecting it", () => {
+    const done: ConnectCardView = {
+      ...reader("done", "receipt"),
+      outcome: "disconnected",
+      change: "disconnect",
+    };
+    expect(connectPillOf(done)).toEqual({ status: "succeeded", label: "Disconnected" });
+    expect(connectLeadOf(done)).toBe("Ana is disconnecting Notion.");
+    expect(text(render(done))).toContain("Ana is disconnecting Notion.");
+  });
+
+  it("a confirmation reads that Ana is changing who can use it; an asked-admin receipt waits for an admin", () => {
+    const confirm: ConnectCardView = { ...reader("idle", "confirm"), change: "grant" };
+    expect(connectLeadOf(confirm)).toBe("Ana is changing who can use Notion.");
+    const asked: ConnectCardView = { ...reader("done", "receipt"), outcome: "asked_admin" };
+    expect(connectPillOf(asked)).toEqual({ status: "pending", label: "Waiting for an admin" });
+    expect(connectPillOf(reader("done", "receipt"))).toEqual({ status: "succeeded", label: "Connected" });
+  });
+});
+
 describe("connect card: widgets of later plans", () => {
   it("the choice widget renders its own chips (07.41-14, connect-widgets.test.tsx), with the waiting pill", () => {
     const out = render(anyWidget("choice", "idle", "en"));

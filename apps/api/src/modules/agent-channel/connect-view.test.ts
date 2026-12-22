@@ -14,7 +14,10 @@ import { type ConnectRequestRow, optionsFor } from "./connect-requests";
 import {
   type ConnectNames,
   connectAudienceKey,
+  connectCardFields,
+  connectCardHeaderOf,
   connectServiceName,
+  connectStatusLabelOf,
   emptyConnectNames,
   viewOf,
 } from "./connect-view";
@@ -199,6 +202,9 @@ describe("viewOf: every widget × state (D-03)", () => {
           state,
           askerName: "Lucía Gil",
           service: r.service,
+          // 07.41 review ME-06: what kind of change it is and how it ended, coarse (never a label or an audience).
+          ...(widget === "confirm" ? { change: "grant" } : {}),
+          ...(widget === "receipt" && state === "done" ? { outcome: "connected" } : {}),
         });
         const text = JSON.stringify(theirs);
         for (const leak of [HASH, UNDO_HASH, r.id, "soporte@", "Soporte", SOPORTE, "options", "audience"])
@@ -239,6 +245,51 @@ describe("viewOf: every widget × state (D-03)", () => {
   it("a gone asker reads Former member to other readers", () => {
     const r = row({ askerUserId: GONE_USER });
     expect(viewOf(r, OTHER, names, NOW)).toMatchObject({ askerName: FORMER_MEMBER_NAME });
+  });
+});
+
+describe("07.41 review ME-06: readers see how a card ended and what kind of change it is", () => {
+  it("a reader of a disconnect receipt reads disconnected; of a confirm, its change; never a label or an audience", () => {
+    const disconnect = {
+      ...widgetRow("receipt", "done"),
+      intent: "connections" as const,
+      outcome: "disconnected" as const,
+      change: { ...widgetRow("confirm", "idle").change, kind: "disconnect", after: null },
+    };
+    expect(viewOf(disconnect, OTHER, names, NOW)).toEqual({
+      viewerIsAsker: false,
+      widget: "receipt",
+      state: "done",
+      askerName: "Lucía Gil",
+      service: "Outlook",
+      outcome: "disconnected",
+      change: "disconnect",
+    });
+    expect(
+      viewOf({ ...widgetRow("receipt", "done"), outcome: "asked_admin" }, OTHER, names, NOW),
+    ).toMatchObject({
+      outcome: "asked_admin",
+    });
+    // An open card has no outcome yet.
+    expect(viewOf(widgetRow("sign_in", "pending"), OTHER, names, NOW)).not.toHaveProperty("outcome");
+  });
+
+  it("the card's own field carries the same coarse words, so a reader who cannot read the request gets them", () => {
+    const r = {
+      ...widgetRow("receipt", "done"),
+      outcome: "granted" as const,
+      change: widgetRow("confirm", "idle").change,
+    };
+    const header = connectCardHeaderOf(connectCardFields(r));
+    expect(header).toMatchObject({ outcome: "granted", change: "grant" });
+    expect(JSON.stringify(header)).not.toMatch(/soporte@|Soporte|audience|label/u);
+  });
+
+  it("the stored pill of an asked-admin receipt waits for an admin, and fits the card's pill in both languages", () => {
+    const asked = { ...widgetRow("receipt", "done"), outcome: "asked_admin" as const };
+    expect(connectStatusLabelOf(asked)).toBe(CONNECT_COPY.en.pill_asked_admin);
+    expect(connectStatusLabelOf({ ...asked, language: "es" })).toBe(CONNECT_COPY.es.pill_asked_admin);
+    expect(CONNECT_COPY.es.pill_asked_admin.length).toBeLessThanOrEqual(24);
   });
 });
 
