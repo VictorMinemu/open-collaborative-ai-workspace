@@ -1770,6 +1770,30 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC § 2.1, �
     expect(bot).not.toContain('data-testid="connect-card"');
   });
 
+  it("the workspace badge and its screen-reader line speak the connect card's language; other cards stay English (07.41 gap 2)", () => {
+    /** The badge's visible text and the text of the element its `aria-describedby` names. */
+    const badgeOf = (html: string) => {
+      const id =
+        /data-testid="agent-card-workspace"[^>]*aria-describedby="([^"]+)"|aria-describedby="([^"]+)"[^>]*data-testid="agent-card-workspace"/.exec(
+          html,
+        );
+      const describedBy = id?.[1] ?? id?.[2] ?? "";
+      const note = new RegExp(`id="${describedBy}"[^>]*>([^<]*)<`).exec(html)?.[1] ?? null;
+      return { badge: textOf(html, "agent-card-workspace"), note };
+    };
+    const es = badgeOf(render(connectCard(connectView()), "c", { me: ANA, author: NOVA }));
+    expect(es).toEqual({
+      badge: "Creada por el espacio de trabajo",
+      note: "Esta tarjeta la creó el espacio de trabajo, no el bot.",
+    });
+    const english = { badge: "Created by the workspace", note: "This card was made by the workspace, not by the bot." };
+    const enView = { ...connectView(), language: "en" } as AgentCard["connect"];
+    expect(badgeOf(render(connectCard(enView), "c", { me: ANA, author: NOVA }))).toEqual(english);
+    // A connect card without its view knows no language, and a non-connect card is English (the app UI is).
+    expect(badgeOf(render(connectCard(undefined), "c", { me: ANA }))).toEqual(english);
+    expect(badgeOf(render(setupCard(setupView("member")), "c", { me: ANA, author: NOVA }))).toEqual(english);
+  });
+
   it("keepViewerView keeps the viewer's connect view across a live update that carries none", () => {
     const kept = keepViewerView(connectCard(undefined, { version: 2 }), connectCard(connectView()));
     expect(kept.connect).toEqual(connectView());
