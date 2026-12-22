@@ -6,6 +6,8 @@ export default defineConfig({
   test: {
     // A stray .only silently narrows `pnpm verify` to one test; refuse it everywhere, locally as in CI (D-08).
     allowOnly: false,
+    // Transformed modules stay on disk between runs, keyed by their content: a second run skips that work.
+    fsModuleCache: true,
     projects: [
       {
         test: {
@@ -24,10 +26,11 @@ export default defineConfig({
           environment: "node",
           testTimeout: 60_000,
           hookTimeout: 180_000,
-          // Each worker slot gets one migrated PostgreSQL server for the whole run, and every file clones its template
-          // database (about 0.2 s) instead of starting a container and applying all migrations (about 6 s). Files still
-          // run in their own worker process with their own database (and their own Redis); a bounded number run at
-          // once. OCW_INTEGRATION_WORKERS=1 restores the serial order; OCW_TEST_PG_DEDICATED=1 a container per file.
+          // Each worker slot gets one migrated PostgreSQL server and one Redis for the whole run: every file clones the
+          // template database and empties the Redis (about 0.1 s) instead of starting containers and applying all
+          // migrations (about 6 s). Files still run in their own worker process, alone on their slot's servers; a
+          // bounded number run at once. OCW_INTEGRATION_WORKERS=1 restores the serial order; OCW_TEST_PG_DEDICATED=1
+          // containers per file.
           globalSetup: ["./scripts/vitest/integration-setup.ts"],
           maxWorkers: integrationWorkers(),
           // A separate group, so this cap never limits the unit and web projects.

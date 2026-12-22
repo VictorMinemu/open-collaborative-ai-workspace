@@ -9,7 +9,7 @@ import {
   WorkSessionDetail,
 } from "@ocw/contracts";
 import { startAllOrNone, startTestDatabase, type TestDatabase } from "@ocw/db/testing";
-import { RedisContainer, type StartedRedisContainer } from "@testcontainers/redis";
+import type { StartedRedisContainer } from "@testcontainers/redis";
 import type pg from "pg";
 import { getContainerRuntimeClient } from "testcontainers";
 import { type BuiltApp, buildApp } from "./app";
@@ -18,13 +18,14 @@ import { createEnvFileSecretStore } from "./lib/secret-store";
 import type { BrowserBudgets, SandboxBudgets } from "./modules/agent-channel";
 import type { ConnectWorker } from "./modules/messaging";
 import type { CloneLookup } from "./modules/work-session";
+import { leaseTestRedis, newTestRedis, type TestRedis } from "./testing-redis";
 
 export const TEST_SETUP_TOKEN = "test-setup-token-0123456789";
 export const WEB_ORIGIN = "http://localhost:3999";
 
 export interface TestStack {
   db: TestDatabase;
-  redis: StartedRedisContainer;
+  redis: TestRedis;
   env: Env;
   built: BuiltApp;
   baseUrl: string;
@@ -130,13 +131,15 @@ async function startWithPorts<T extends { stop(): Promise<unknown> }>(
   }
 }
 
+/** The worker slot's shared Redis, emptied; a container of its own outside the integration run's global setup. */
+async function startTestRedis(): Promise<TestRedis> {
+  return (await leaseTestRedis()) ?? startWithPorts(newTestRedis, publishedRedisPort);
+}
+
 /** Real PostgreSQL 18 + Redis 8 (testcontainers) and the full API listening on a random port. */
 export async function startTestStack(opts: TestStackOptions = {}): Promise<TestStack> {
   // Both containers or neither (WINDOWS #213): a failed start stops the one that came up.
-  const [db, redis] = await startAllOrNone([
-    startTestDatabase(startWithPorts),
-    startWithPorts(() => new RedisContainer("redis:8"), publishedRedisPort),
-  ]);
+  const [db, redis] = await startAllOrNone([startTestDatabase(startWithPorts), startTestRedis()]);
   const stopContainers = () => Promise.allSettled([db.stop(), redis.stop()]);
   try {
     return await buildStack(db, redis, opts, stopContainers);
@@ -163,7 +166,7 @@ async function loopbackPort(): Promise<number> {
 
 async function buildStack(
   db: TestDatabase,
-  redis: StartedRedisContainer,
+  redis: TestRedis,
   opts: TestStackOptions,
   stopContainers: () => Promise<unknown>,
 ): Promise<TestStack> {

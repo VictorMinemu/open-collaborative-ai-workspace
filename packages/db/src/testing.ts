@@ -52,7 +52,10 @@ export const SHARED_SERVERS_KEY = "ocwTestPgServers";
 export const DEDICATED_ENV = "OCW_TEST_PG_DEDICATED";
 const TEMPLATE_DB = "ocw_template";
 
-interface SharedServer {
+/** Settings for a server that only ever holds one run's throwaway data: no disk syncs, nothing to survive a crash. */
+const THROWAWAY = ["fsync=off", "synchronous_commit=off", "full_page_writes=off"];
+
+export interface SharedServer {
   host: string;
   port: number;
 }
@@ -63,9 +66,34 @@ interface SharedServers {
   servers: SharedServer[];
 }
 
-interface Lease {
+/** One started server of a shared set, held by this process alone until `release()` (safe to call twice). */
+export interface Lease {
   server: SharedServer;
   release(): void;
+}
+
+/** What a global setup provides for a set of started servers, and how it stops them. */
+export interface SharedSet {
+  env: string;
+  stop(): Promise<void>;
+}
+
+/** Makes started servers leasable, one process at a time each. */
+export function shareServers(
+  started: readonly (Stoppable & { getHost(): string; getPort(): number })[],
+): SharedSet {
+  const leases = mkdtempSync(join(tmpdir(), "ocw-test-leases-"));
+  const shared: SharedServers = {
+    leases,
+    servers: started.map((c) => ({ host: c.getHost(), port: c.getPort() })),
+  };
+  return {
+    env: JSON.stringify(shared),
+    stop: async () => {
+      await Promise.allSettled(started.map((c) => c.stop()));
+      rmSync(leases, { recursive: true, force: true });
+    },
+  };
 }
 
 /**
@@ -74,13 +102,14 @@ interface Lease {
  * (about 6 s, far more under load). Only one database uses a server at a time, so cluster-wide views such as
  * pg_stat_activity and pg_locks still show that file's connections alone.
  */
-export async function startSharedTestServers(count: number): Promise<{ env: string; stop(): Promise<void> }> {
+export async function startSharedTestServers(count: number): Promise<SharedSet> {
   const started = await startAllOrNone(
     Array.from({ length: count }, async () => {
       const container = await new PostgreSqlContainer(POSTGRES_TEST_IMAGE)
         .withDatabase(TEMPLATE_DB)
         .withUsername("postgres")
         .withPassword("postgres")
+        .withCommand(["postgres", ...THROWAWAY.flatMap((setting) => ["-c", setting])])
         .start();
       try {
         const host = container.getHost();
@@ -98,18 +127,7 @@ export async function startSharedTestServers(count: number): Promise<{ env: stri
       return container;
     }),
   );
-  const leases = mkdtempSync(join(tmpdir(), "ocw-pg-leases-"));
-  const shared: SharedServers = {
-    leases,
-    servers: started.map((c) => ({ host: c.getHost(), port: c.getPort() })),
-  };
-  return {
-    env: JSON.stringify(shared),
-    stop: async () => {
-      await Promise.allSettled(started.map((c) => c.stop()));
-      rmSync(leases, { recursive: true, force: true });
-    },
-  };
+  return shareServers(started);
 }
 
 function alive(pid: number): boolean {
@@ -149,15 +167,16 @@ function tryLease(dir: string, index: number): boolean {
 }
 
 /**
- * An exclusive lease on one of the integration run's shared servers, or undefined outside its global setup or when
- * every server is in use. One database per server at a time, so cluster-wide views (pg_stat_activity, pg_locks) and
- * role changes never see another file. Vitest's worker ids are only a hint: they are not unique across projects.
+ * An exclusive lease on one of the servers the integration run shares under `key`, or undefined outside its global
+ * setup, when every server is in use, or with OCW_TEST_PG_DEDICATED=1. One user per server at a time, so cluster-wide
+ * views (pg_stat_activity, pg_locks, Redis MONITOR) and role changes never see another file. Vitest's worker ids are
+ * only a hint: they are not unique across projects.
  */
-async function leaseSharedServer(): Promise<Lease | undefined> {
-  if (!process.env.VITEST_POOL_ID) return undefined;
+export async function leaseSharedServer(key: string): Promise<Lease | undefined> {
+  if (!process.env.VITEST_POOL_ID || process.env[DEDICATED_ENV] === "1") return undefined;
   // Provided by the integration project's global setup (scripts/vitest/integration-setup.ts).
   const { inject } = await import("vitest");
-  const raw = (inject as (key: string) => unknown)(SHARED_SERVERS_KEY);
+  const raw = (inject as (key: string) => unknown)(key);
   if (typeof raw !== "string" || !raw) return undefined;
   const { leases, servers } = JSON.parse(raw) as SharedServers;
   const first = Math.max(0, Number(process.env.VITEST_POOL_ID) - 1);
@@ -166,9 +185,13 @@ async function leaseSharedServer(): Promise<Lease | undefined> {
     const server = servers[index];
     if (server && tryLease(leases, index)) {
       const file = join(leases, `${index}.lock`);
+      let held = true;
       return {
         server,
         release: () => {
+          // A second stop() must never free a lease another file has taken since.
+          if (!held) return;
+          held = false;
           try {
             unlinkSync(file);
           } catch {}
@@ -176,7 +199,7 @@ async function leaseSharedServer(): Promise<Lease | undefined> {
       };
     }
   }
-  console.warn(`${SHARED_SERVERS_KEY}: every shared server is in use; starting a container of its own`);
+  console.warn(`${key}: every shared server is in use; starting a container of its own`);
   return undefined;
 }
 
@@ -228,7 +251,7 @@ export async function startTestDatabase(
   start?: (create: () => PostgreSqlContainer) => Promise<StartedPostgreSqlContainer>,
   { dedicated = false }: { dedicated?: boolean } = {},
 ): Promise<TestDatabase> {
-  const lease = dedicated || process.env[DEDICATED_ENV] === "1" ? undefined : await leaseSharedServer();
+  const lease = dedicated ? undefined : await leaseSharedServer(SHARED_SERVERS_KEY);
   if (lease) return cloneTestDatabase(lease);
   return startDedicatedDatabase(start ?? ((create) => create().start()));
 }
