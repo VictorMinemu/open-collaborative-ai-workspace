@@ -795,3 +795,74 @@ describe("the server opens only where the account is sealed, under its row lock 
     expect(await requestRow(row.id)).toMatchObject({ state: "failed", result_code: "not_allowed" });
   });
 });
+
+describe("07.41 review HI-02: Undo of a shared connect is the shared disconnect, decided again", () => {
+  const undo = (who: TestClient, requestId: string, undoHash: string) =>
+    who.request("POST", `/api/v1/connect/${requestId}/undo`, { undoHash });
+
+  it("Víctor's company account: Undo removes it through 07.40's shared disconnect, once", async () => {
+    const row = await cardOf(
+      await victorTurn(),
+      { service: "Notion", account: "undo@", for: { kind: "company" } },
+      "sign_in",
+    );
+    const authorizeUrl = await f.signInViaCard(f.s.victor, row.card_message_id);
+    expect((await f.finishSignIn(f.s.victor, authorizeUrl)).status).toBe(302);
+    const account = (await sharedAccounts(notion.id)).find((a) => a.label === "undo@") as Json;
+    expect(account).toMatchObject({ audience_kind: "company" });
+    const receipt = await viewOf(f.s.victor, row.card_message_id);
+    expect(receipt.undo).toMatchObject({ undoHash: expect.any(String) });
+
+    const res = await undo(f.s.victor, row.id, receipt.undo.undoHash);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect((await sharedAccounts(notion.id)).some((a) => a.id === account.id)).toBe(false);
+    const disconnected = await f.s.su.query(
+      "select count(*)::int as n from app.audit_events where action = 'connector.account_disconnected' and resource_id = $1",
+      [account.id],
+    );
+    expect(disconnected.rows[0]?.n).toBe(1);
+    expect(await requestRow(row.id)).toMatchObject({ outcome: "undone", undo_hash: null, undo_until: null });
+    expect(await viewOf(f.s.victor, row.card_message_id)).toMatchObject({
+      outcome: "undone",
+      undo: null,
+      connectAgain: true,
+    });
+    expect((await undo(f.s.victor, row.id, receipt.undo.undoHash)).status).toBe(409);
+  });
+
+  it("a lead: Undo is decided again (403 without the right, nothing removed); a change since answers changed_since", async () => {
+    const libreta = await f.registerService("Libreta", { audience: { kind: "user", userId: f.s.alexId } });
+    await personalInstallOf(libreta.id, f.s.alexId);
+    const row = await cardOf(
+      await alexTurn(),
+      { service: "Libreta", account: "deshacer@", for: { kind: "teams", names: ["Soporte"] } },
+      "sign_in",
+    );
+    expect((await f.finishSignIn(f.s.alex, await f.signInViaCard(f.s.alex, row.card_message_id))).status).toBe(
+      302,
+    );
+    const [account] = await sharedAccounts(libreta.id);
+    expect(account).toMatchObject({ label: "deshacer@", targets: [`unit:${unit.soporte}`] });
+    const receipt = await viewOf(f.s.alex, row.card_message_id);
+    expect(receipt.undo).toMatchObject({ undoHash: expect.any(String) });
+
+    await withDenies([{ userId: f.s.alexId, permission: "connector.share" }], async () => {
+      const res = await undo(f.s.alex, row.id, receipt.undo.undoHash);
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+    });
+    expect(await sharedAccounts(libreta.id)).toHaveLength(1);
+    expect(await requestRow(row.id)).toMatchObject({ outcome: "connected", undo_hash: receipt.undo.undoHash });
+
+    // Víctor adds Ventas meanwhile: the account is no longer what Alex connected.
+    await f.s.su.query(
+      `insert into app.connector_account_audiences (organization_id, account_id, kind, target_id, created_by)
+       values ($1, $2, 'unit', $3, $4)`,
+      [f.s.orgA, account?.id, unit.ventas, f.s.victorId],
+    );
+    const res = await undo(f.s.alex, row.id, receipt.undo.undoHash);
+    expect(res.status, JSON.stringify(res.body)).toBe(409);
+    expect(res.body?.error?.code).toBe("changed_since");
+    expect(await sharedAccounts(libreta.id)).toHaveLength(1);
+    expect((await viewOf(f.s.alex, row.card_message_id)).undo).toBeNull();
+  });
+});
