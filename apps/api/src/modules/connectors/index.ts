@@ -1,16 +1,20 @@
 import type { ApiModule, Core } from "../../core";
 import type { ApprovalService } from "../approval";
 import { createPermissionService } from "../organization";
+import { registerAccountManageRoutes } from "./account-routes";
 import { registerBotAccountRoutes } from "./bot-account-routes";
 
 export {
   ACCOUNT_CHOICE_LABELS_MAX,
   type AccountCandidate,
   type AccountPick,
+  type AccountPickRefusal,
+  type PickAccountInput,
   pickAccount,
 } from "./account-choice";
 export {
   type AccountOffer,
+  accountAudienceOf,
   accountCandidates,
   accountCovers,
   accountInAudience,
@@ -20,6 +24,7 @@ export {
   SHARED_ACCOUNT_TARGETS_MAX,
   type SharedAccountAudience,
   storeSharedAccount,
+  whoCanUse,
 } from "./account-store";
 export {
   type BotAccountPermission,
@@ -127,6 +132,8 @@ export function createConnectorsModule(
       registerOrgConnectionRoutes(app, core, perms);
       registerProposalRoutes(app, core, { perms, approvals: deps.approvals });
       registerBotAccountRoutes(app, core, { perms });
+      // 07.40-16 (D-06): change, revoke, disconnect and "who can use X" for connector accounts.
+      registerAccountManageRoutes(app, core, perms);
     },
   };
 }

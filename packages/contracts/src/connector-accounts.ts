@@ -200,7 +200,10 @@ export const ConnectorAccountCreated = z.union([
 ]);
 export type ConnectorAccountCreated = z.infer<typeof ConnectorAccountCreated>;
 
-/** Why an audience was refused: fixed (409), empty (422), not allowed (403), a target missing in this tenant (404). */
+/**
+ * Why an audience was refused: fixed (409), empty (409: an account's last target stays), not allowed (403), a target
+ * missing in this tenant (404).
+ */
 export const CONNECTOR_ACCOUNT_AUDIENCE_REFUSAL_CODES = [
   "audience_fixed",
   "audience_empty",

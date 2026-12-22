@@ -187,12 +187,27 @@ export async function decideAudienceChange(
   from: ConnectorAccountAudience,
   to: ConnectorAccountAudienceChange,
 ): Promise<AccountAudienceDecision> {
-  if (from.kind === "owner" || from.kind === "bot") {
-    return { allowed: false, refusal: { code: "audience_fixed", status: 409 } };
-  }
-  const before = await decide(tx, perms, principal, await liveAudience(tx, from), false);
+  const before = await decideAccountManage(tx, perms, principal, from);
   if (!before.allowed) return before;
   return decide(tx, perms, principal, to, false);
+}
+
+/**
+ * Whether `principal` may manage (narrow, re-target or remove) a shared account whose audience is `current`: the
+ * "from" half of `decideAudienceChange`. A personal or bot account answers 409 `audience_fixed` (their owner's and
+ * D-30's rules apply instead); otherwise the caller must be able to give the current audience, without targets that are
+ * gone and without self-normalization (none left = `company`, admins only).
+ */
+export async function decideAccountManage(
+  tx: Tx,
+  perms: PermissionService,
+  principal: PrincipalRef,
+  current: ConnectorAccountAudience,
+): Promise<AccountAudienceDecision> {
+  if (current.kind === "owner" || current.kind === "bot") {
+    return { allowed: false, refusal: { code: "audience_fixed", status: 409 } };
+  }
+  return decide(tx, perms, principal, await liveAudience(tx, current), false);
 }
 
 /** The stored audience without targets that no longer exist in this tenant; none left = `company`. */

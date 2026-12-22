@@ -1,27 +1,42 @@
 import {
   accountMethodForMode,
   CONNECTOR_ACCOUNT_AAD_FORMS,
+  CONNECTOR_WHO_CAN_USE_MAX,
   type ConnectorAccount,
+  type ConnectorAccountAudience,
   ConnectorAccountAudienceKind,
+  type ConnectorAccountAudienceView,
   ConnectorAccountCustody,
+  type ConnectorAccountEntry,
   ConnectorAccountLabel,
   type ConnectorAccountMethod,
+  type ConnectorWhoCanUse,
   connectorLabelKey,
+  FORMER_MEMBER_NAME,
+  FORMER_TEAM_NAME,
+  rendersInCell,
 } from "@ocw/contracts";
 import {
   connectorAccountAudiences,
   connectorAccounts,
+  mcpServers,
   orgMembers,
   orgUnits,
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
+import { egressFor } from "../../lib/egress";
 import { badRequest, conflict, notFound } from "../../lib/errors";
+import { mcpServerUsable } from "../mcp";
+import { orgResource, type PermissionService } from "../organization";
 import type { AccountCandidate } from "./account-choice";
-import { accountAad, orgAccountServer, perMemberServer, StoredBundle } from "./credentials";
+import { decideAccountManage } from "./account-rights";
+import { botAccountRights } from "./bot-accounts";
+import { accountAad, clientSecretFor, orgAccountServer, perMemberServer, StoredBundle } from "./credentials";
+import { revokeToken, type TokenBundle } from "./oauth";
 
 /**
  * The account store of 07.40 (D-01, D-03, D-05; CC-01, CC-03): the caller's candidates for one call, read only through
@@ -397,4 +412,439 @@ async function audienceTargets(
     .where(and(inArray(orgMembers.userId, ids), isNull(orgMembers.deactivatedAt)));
   if (found.length !== ids.length) throw notFound("Member not found");
   return ids.map((id) => ({ kind: "user" as const, id }));
+}
+
+// ------------------------------------------------- 07.40-16: change, revoke, disconnect and "who can use X" (D-06)
+
+/** A row whose audience the manage routes may change: a shared organization-custody account sealed since 07.40. */
+export const isSharedAccount = (row: Pick<AccountRow, "custody" | "aadForm">): boolean =>
+  row.custody === "org" && row.aadForm === CONNECTOR_ACCOUNT_AAD_FORMS.org;
+
+/** The audience stored for an account, by stable ids (targets in id order; a gone target is still listed). */
+export async function accountAudienceOf(
+  tx: Tx,
+  row: Pick<AccountRow, "id" | "audienceKind" | "agentId">,
+): Promise<ConnectorAccountAudience> {
+  switch (row.audienceKind) {
+    case "owner":
+      return { kind: "owner" };
+    case "company":
+      return { kind: "company" };
+    case "bot":
+      if (!row.agentId) throw new Error("a bot account without its bot");
+      return { kind: "bot", agentId: row.agentId };
+    case "units":
+      return { kind: "units", unitIds: await targetIdsOf(tx, row.id, "unit") };
+    case "people":
+      return { kind: "people", userIds: await targetIdsOf(tx, row.id, "user") };
+  }
+}
+
+async function targetIdsOf(tx: Tx, accountId: string, kind: "unit" | "user"): Promise<string[]> {
+  const rows = await tx
+    .select({ id: connectorAccountAudiences.targetId })
+    .from(connectorAccountAudiences)
+    .where(
+      and(
+        eq(connectorAccountAudiences.organizationId, tenantOf(tx).organizationId),
+        eq(connectorAccountAudiences.accountId, accountId),
+        eq(connectorAccountAudiences.kind, kind),
+      ),
+    )
+    .orderBy(asc(connectorAccountAudiences.targetId));
+  return rows.map((r) => r.id);
+}
+
+const targetsOfAudience = (a: ConnectorAccountAudience): string[] =>
+  a.kind === "units" ? [...a.unitIds].sort() : a.kind === "people" ? [...a.userIds].sort() : [];
+
+const sameAudience = (a: ConnectorAccountAudience, b: ConnectorAccountAudience): boolean =>
+  a.kind === b.kind && targetsOfAudience(a).join(",") === targetsOfAudience(b).join(",");
+
+/**
+ * Re-targets a shared account (R-03: company ↔ units ↔ people): its targets are replaced and its audience kind set in
+ * the caller's transaction, then `connector.account_audience_changed` is audited once with the kinds, the target count
+ * and how many people could use it before and after (ids and counts only). False, with nothing written or audited, when
+ * the audience is already `to`. The caller holds the row (`for update`) and has decided both audiences
+ * (`decideAudienceChange`). Targets must be the tenant's and active (404 otherwise).
+ */
+export async function changeAccountAudience(
+  tx: Tx,
+  core: Core,
+  p: { row: AccountRow; from: ConnectorAccountAudience; to: SharedAccountAudience; changedBy: string },
+): Promise<boolean> {
+  if (!isSharedAccount(p.row)) throw new Error("only a shared account changes its audience");
+  if (sameAudience(p.from, p.to)) return false;
+  const { organizationId } = tenantOf(tx);
+  const targets = await audienceTargets(tx, p.to);
+  const peopleBefore = await accountPeople(tx, { accountId: p.row.id });
+  await tx
+    .delete(connectorAccountAudiences)
+    .where(
+      and(
+        eq(connectorAccountAudiences.organizationId, organizationId),
+        eq(connectorAccountAudiences.accountId, p.row.id),
+      ),
+    );
+  await tx
+    .update(connectorAccounts)
+    .set({ audienceKind: p.to.kind, updatedAt: new Date().toISOString() })
+    .where(eq(connectorAccounts.id, p.row.id));
+  if (targets.length > 0) {
+    await tx.insert(connectorAccountAudiences).values(
+      targets.map((t) => ({
+        organizationId,
+        accountId: p.row.id,
+        kind: t.kind,
+        targetId: t.id,
+        createdBy: p.changedBy,
+      })),
+    );
+  }
+  await core.audit.record(tx, {
+    action: "connector.account_audience_changed",
+    resourceType: "connector_account",
+    resourceId: p.row.id,
+    metadata: {
+      serverId: p.row.serverId,
+      accountId: p.row.id,
+      from: p.from.kind,
+      to: p.to.kind,
+      targetCount: targets.length,
+      peopleBefore,
+      peopleAfter: await accountPeople(tx, { accountId: p.row.id }),
+    },
+  });
+  return true;
+}
+
+/**
+ * Removes one unit or person from a shared account's audience and audits `connector.account_access_revoked` once (ids
+ * and counts only). The caller holds the row, checked that the target is in the audience and is not the last one
+ * (T-07.40-16-05: an audience is never left empty), and decided the change.
+ */
+export async function revokeAccountTarget(
+  tx: Tx,
+  core: Core,
+  p: { row: AccountRow; kind: "unit" | "user"; targetId: string },
+): Promise<void> {
+  if (!isSharedAccount(p.row)) throw new Error("only a shared account narrows its audience");
+  const peopleBefore = await accountPeople(tx, { accountId: p.row.id });
+  const gone = await tx
+    .delete(connectorAccountAudiences)
+    .where(
+      and(
+        eq(connectorAccountAudiences.organizationId, tenantOf(tx).organizationId),
+        eq(connectorAccountAudiences.accountId, p.row.id),
+        eq(connectorAccountAudiences.kind, p.kind),
+        eq(connectorAccountAudiences.targetId, p.targetId),
+      ),
+    )
+    .returning({ id: connectorAccountAudiences.targetId });
+  if (gone.length !== 1) throw notFound("Not in this account's audience", "target_not_found");
+  await tx
+    .update(connectorAccounts)
+    .set({ updatedAt: new Date().toISOString() })
+    .where(eq(connectorAccounts.id, p.row.id));
+  await core.audit.record(tx, {
+    action: "connector.account_access_revoked",
+    resourceType: "connector_account",
+    resourceId: p.row.id,
+    metadata: {
+      serverId: p.row.serverId,
+      accountId: p.row.id,
+      kind: p.kind,
+      targetId: p.targetId,
+      peopleBefore,
+      peopleAfter: await accountPeople(tx, { accountId: p.row.id }),
+    },
+  });
+}
+
+/** What a disconnected shared account's grant needs to be revoked at its issuer, after the delete has committed. */
+export interface SharedGrant {
+  bundle: TokenBundle;
+  clientSecret: string | undefined;
+}
+
+/**
+ * The grant to revoke for a shared account's sealed bundle (RFC 7009): an OAuth grant's refresh token (else its access
+ * token) with the confidential client's secret, while that client is still known; a client-credentials token with its
+ * own client secret, at the endpoint published with the pinned issuer. A key, a seal that does not open or a bundle of
+ * another method has nothing to revoke.
+ */
+async function sharedGrantOf(tx: Tx, core: Core, row: AccountRow): Promise<SharedGrant | null> {
+  if (!row.secretId) return null;
+  let bundle: StoredBundle;
+  try {
+    bundle = StoredBundle.parse(
+      JSON.parse(
+        await core.secrets.revealSealed(
+          tx,
+          row.secretId,
+          accountAad({
+            organizationId: row.organizationId,
+            serverId: row.serverId,
+            id: row.id,
+            aadForm: row.aadForm,
+            ownerUserId: null,
+            agentId: null,
+          }),
+        ),
+      ),
+    );
+  } catch {
+    return null;
+  }
+  if (bundle.kind !== row.method) return null;
+  if (bundle.kind === "oauth") {
+    if (!bundle.revocationEndpoint) return null;
+    const clientSecret = await clientSecretFor(tx, core, row.serverId, bundle.issuer, bundle.clientId);
+    if (bundle.authMethod !== "none" && clientSecret === undefined) return null;
+    return {
+      bundle: {
+        accessToken: bundle.accessToken,
+        ...(bundle.refreshToken ? { refreshToken: bundle.refreshToken } : {}),
+        expiresAt: bundle.expiresAt,
+        scopes: bundle.scopes,
+        issuer: bundle.issuer,
+        clientId: bundle.clientId,
+        resource: bundle.resource,
+        tokenEndpoint: bundle.tokenEndpoint,
+        revocationEndpoint: bundle.revocationEndpoint,
+        authMethod: bundle.authMethod,
+        accountLabel: null,
+      },
+      clientSecret,
+    };
+  }
+  if (bundle.kind === "client_credentials") {
+    if (!bundle.accessToken || !bundle.revocationEndpoint) return null;
+    return {
+      bundle: {
+        accessToken: bundle.accessToken,
+        expiresAt: bundle.expiresAt ?? null,
+        scopes: bundle.scopes,
+        issuer: bundle.issuer ?? "",
+        clientId: bundle.clientId,
+        resource: bundle.resource,
+        tokenEndpoint: bundle.tokenEndpoint,
+        revocationEndpoint: bundle.revocationEndpoint,
+        authMethod: bundle.authMethod,
+        accountLabel: null,
+      },
+      clientSecret: bundle.clientSecret,
+    };
+  }
+  return null;
+}
+
+/**
+ * Disconnects a shared account (D-06): in the caller's transaction, with the row held (`for update`, so a refresh waits
+ * and then finds nothing), its grant is read, the row (and with it its targets) and its sealed secret are deleted, and
+ * `connector.account_disconnected` is audited once (ids, audience kind and method only). Returns what to revoke at the
+ * issuer once the transaction has committed (`revokeSharedGrant`), never inside it. The caller decided the right.
+ */
+export async function disconnectSharedAccount(
+  tx: Tx,
+  core: Core,
+  row: AccountRow,
+): Promise<SharedGrant | null> {
+  if (!isSharedAccount(row)) throw new Error("not a shared account");
+  const grant = await sharedGrantOf(tx, core, row);
+  await tx.delete(connectorAccounts).where(eq(connectorAccounts.id, row.id));
+  if (row.secretId) await core.secrets.remove(tx, row.secretId);
+  await core.audit.record(tx, {
+    action: "connector.account_disconnected",
+    resourceType: "connector_account",
+    resourceId: row.id,
+    metadata: { serverId: row.serverId, accountId: row.id, audience: row.audienceKind, method: row.method },
+  });
+  return grant;
+}
+
+/** Best-effort revocation of a disconnected shared account's grant, outside any transaction; logged as a code only. */
+export async function revokeSharedGrant(
+  core: Core,
+  serverId: string,
+  grant: SharedGrant | null,
+): Promise<boolean> {
+  if (!grant) return false;
+  const revoked = await revokeToken(egressFor(core.env), grant.bundle, grant.clientSecret).catch(() => false);
+  core.log.info({ serverId, revoked }, "shared connector account revoked at its issuer after a disconnect");
+  return revoked;
+}
+
+// ---------------------------------------------------------------- "who can use X" (R-04, R-07)
+
+interface Viewer {
+  userId: string;
+  /** The accounts the viewer's own next call on this server may resolve (`accountCandidates`). */
+  usable: ReadonlySet<string>;
+}
+
+/** Unit and person names for one viewer: a deleted unit or a deactivated member is a "Former" one. */
+async function targetNames(
+  tx: Tx,
+  kind: "unit" | "user",
+  ids: readonly string[],
+): Promise<Map<string, string>> {
+  if (ids.length === 0) return new Map();
+  const { organizationId } = tenantOf(tx);
+  const rows =
+    kind === "unit"
+      ? await tx
+          .select({ id: orgUnits.id, name: orgUnits.name })
+          .from(orgUnits)
+          .where(and(eq(orgUnits.organizationId, organizationId), inArray(orgUnits.id, [...ids])))
+      : await tx
+          .select({ id: orgMembers.userId, name: orgMembers.displayName })
+          .from(orgMembers)
+          .where(
+            and(
+              eq(orgMembers.organizationId, organizationId),
+              inArray(orgMembers.userId, [...ids]),
+              isNull(orgMembers.deactivatedAt),
+            ),
+          );
+  return new Map(rows.map((r) => [r.id, r.name]));
+}
+
+/** The audience as a viewer who may manage the account sees it: every target named. */
+async function namedView(tx: Tx, audience: ConnectorAccountAudience): Promise<ConnectorAccountAudienceView> {
+  if (audience.kind === "units") {
+    if (audience.unitIds.length === 0) return { kind: "units" };
+    const names = await targetNames(tx, "unit", audience.unitIds);
+    return {
+      kind: "units",
+      units: audience.unitIds.map((id) => ({ id, name: names.get(id) ?? FORMER_TEAM_NAME })),
+    };
+  }
+  if (audience.kind === "people") {
+    if (audience.userIds.length === 0) return { kind: "people" };
+    const names = await targetNames(tx, "user", audience.userIds);
+    return {
+      kind: "people",
+      people: audience.userIds.map((id) => ({ id, name: names.get(id) ?? FORMER_MEMBER_NAME })),
+    };
+  }
+  if (audience.kind === "bot") throw new Error("a bot audience is named from its bot");
+  return audience;
+}
+
+/**
+ * One account as `viewer` sees it, or null when they may not see it (R-04). A personal account is its owner's alone (RLS
+ * already hides everyone else's). A bot's account is seen only by who may set it (D-30). A shared account is seen by
+ * the people it serves, its creator and whoever may manage it; only a manager sees its targets by name and how many
+ * people may use it, everyone else its kind alone. Never a secret reference, an issuer, scopes or another person's label.
+ */
+async function entryFor(
+  tx: Tx,
+  perms: PermissionService,
+  viewer: Viewer,
+  row: AccountRow,
+): Promise<ConnectorAccountEntry | null> {
+  if (row.status === "pending") return null;
+  const principal = { kind: "user" as const, userId: viewer.userId };
+  let audience: ConnectorAccountAudienceView;
+  let canManage: boolean;
+  let own: boolean;
+  if (row.custody === "member") {
+    if (row.ownerUserId !== viewer.userId) return null;
+    audience = { kind: "owner" };
+    canManage = true;
+    own = true;
+  } else if (row.custody === "bot") {
+    if (!row.agentId) return null;
+    const rights = await botAccountRights(tx, perms, { userId: viewer.userId, agentId: row.agentId });
+    if (!rights || rights.refused !== null) return null;
+    audience = { kind: "bot", agentId: row.agentId, name: rights.bot.name };
+    canManage = true;
+    own = row.createdBy === viewer.userId;
+  } else {
+    const stored = await accountAudienceOf(tx, row);
+    canManage = (await decideAccountManage(tx, perms, principal, stored)).allowed;
+    own = row.createdBy === viewer.userId;
+    if (!canManage && !own && !viewer.usable.has(row.id)) return null;
+    audience = canManage
+      ? await namedView(tx, stored)
+      : { kind: stored.kind as "company" | "units" | "people" };
+  }
+  return {
+    id: row.id,
+    label: row.label,
+    audience,
+    status: row.status,
+    own,
+    canManage,
+    people: canManage ? await accountPeople(tx, { accountId: row.id }) : null,
+  };
+}
+
+/** The server "who can use X" answers for: 404 outside the tenant or when the caller may neither use nor manage it. */
+async function whoServer(tx: Tx, perms: PermissionService, userId: string, serverId: string) {
+  const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, serverId)).limit(1);
+  const admin = (await perms.decide(tx, { kind: "user", userId }, "mcp.manage", orgResource())).allowed;
+  if (!server || (!admin && !(await mcpServerUsable(tx, server.id, userId))))
+    throw notFound("Connector not found", "connector_not_found");
+  return { server, admin };
+}
+
+/**
+ * "Who can use X" for one server (D-06, R-04, R-07), in the caller's own tenant transaction: the accounts the caller
+ * may see (`entryFor`), ordered by label, at most `CONNECTOR_WHO_CAN_USE_MAX`; how many people hold a personal account
+ * on it, for `mcp.manage` only (else null; never their labels); and whether the server's credential is rendered in the
+ * cell (`org_secret`, R-07): such a server holds no account and its visibility is its server audience.
+ */
+export async function whoCanUse(
+  tx: Tx,
+  perms: PermissionService,
+  p: { userId: string; serverId: string },
+): Promise<ConnectorWhoCanUse> {
+  const { server, admin } = await whoServer(tx, perms, p.userId, p.serverId);
+  if (rendersInCell(server.authMode))
+    return { serverId: server.id, accounts: [], personalAccounts: null, cellManaged: true };
+  const candidates = await accountCandidates(tx, { serverId: server.id, userId: p.userId, agentId: null });
+  const viewer: Viewer = { userId: p.userId, usable: new Set(candidates.map((c) => c.accountId)) };
+  const rows = await tx
+    .select()
+    .from(connectorAccounts)
+    .where(
+      and(
+        eq(connectorAccounts.organizationId, tenantOf(tx).organizationId),
+        eq(connectorAccounts.serverId, server.id),
+      ),
+    )
+    .orderBy(asc(connectorAccounts.labelKey), asc(connectorAccounts.id));
+  const accounts: ConnectorAccountEntry[] = [];
+  for (const row of rows) {
+    if (accounts.length >= CONNECTOR_WHO_CAN_USE_MAX) break;
+    const entry = await entryFor(tx, perms, viewer, row);
+    if (entry) accounts.push(entry);
+  }
+  let personalAccounts: number | null = null;
+  if (admin) {
+    const res = await tx.execute(
+      sql`select connections from app.connector_connection_counts(${server.id}::uuid)`,
+    );
+    personalAccounts = z
+      .object({ connections: z.coerce.number().int().nonnegative() })
+      .array()
+      .parse(res.rows)
+      .reduce((n, r) => n + r.connections, 0);
+  }
+  return { serverId: server.id, accounts, personalAccounts, cellManaged: false };
+}
+
+/** One account as `userId` sees it after a change they made (their own tenant transaction). */
+export async function accountEntryFor(
+  tx: Tx,
+  perms: PermissionService,
+  userId: string,
+  accountId: string,
+): Promise<ConnectorAccountEntry | null> {
+  const [row] = await tx.select().from(connectorAccounts).where(eq(connectorAccounts.id, accountId)).limit(1);
+  if (!row) return null;
+  const candidates = await accountCandidates(tx, { serverId: row.serverId, userId, agentId: null });
+  return entryFor(tx, perms, { userId, usable: new Set(candidates.map((c) => c.accountId)) }, row);
 }
