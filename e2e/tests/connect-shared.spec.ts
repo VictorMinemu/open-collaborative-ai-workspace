@@ -62,8 +62,9 @@ import { ADMIN } from "./env";
  * - Flow B: Sam (admin) says one sentence; two sign-in cards in sentence order; two taps; 07.40's "who can use" holds
  *   exactly the audience each card stated (T-07.41-23-03). With two teams named Soporte, card 2 first asks which: 3 taps.
  * - Flow C: "Conecta Outlook" with no details: Who is it for? → A team → check Soporte → sign in for Soporte: 3 taps.
- * - One name per request (07.41-23 follow-up): whichever way it goes, every card says "Outlook" as the person said it;
- *   only the sign-in line adds the provider once, "Outlook (Microsoft 365)". Two teams named Soporte ask "¿Qué Soporte?".
+ * - One name per request (07.41-23 follow-up): whichever way it goes, every card says "Outlook" as the person said it.
+ *   The sign-in line adds "(Microsoft 365)" only for a server at Microsoft's own address, so never against the fake here.
+ *   Two teams named Soporte ask "¿Qué Soporte?".
  * - Flow D: Ana (standard) asks for the whole company: one tap keeps it for her; on a service the company does not hold,
  *   one tap asks an admin and the proposal is in the admin's list.
  * - Flow E: Ana's agent uses Gmail while two team mailboxes fit: one "Which mailbox?" card, one tap; the next call in the
@@ -231,8 +232,11 @@ test.afterAll(() => {
   if (saved.length > 0) console.log(`[connect-shared] screenshots: ${saved.join(", ")}`);
 });
 
-/** The sign-in line when the person says Outlook: their word, with the provider once (07.41-23 follow-up). */
-const OUTLOOK_SIGN_IN = connectText(ES, "service_by_provider", { service: "Outlook", provider: MICROSOFT });
+/**
+ * The sign-in line when the person says Outlook (07.41-23 follow-up): their word. The provider is added only for a server
+ * at the reviewed entry's own address; the company app here answers at the fake's, so it reads "Outlook" alone.
+ */
+const OUTLOOK_SIGN_IN = "Outlook";
 
 /** Sam's sentence for two mailboxes (UI-SPEC flow B), with the two calls the model makes for it, in order. */
 const TWO_MAILBOXES = `Conecta info@ de Outlook a toda la empresa y soporte@ solo al equipo Soporte ${connectCall(
