@@ -7,12 +7,16 @@ import { ControlSocketServer, controlSocketPath } from "../control-socket.js";
 import { WorkspaceMcpRelay } from "./relay.js";
 import { WorkspaceShimRegistry, workspaceShimEnv } from "./shim-token.js";
 
-export async function shimFixture(clean: Array<() => Promise<void>>, answer?: () => OcwMcpResponse) {
+export async function shimFixture(
+  clean: Array<() => Promise<void>>,
+  answer?: () => OcwMcpResponse,
+  granted: readonly OcwMcpScope[] = OcwMcpScope.options,
+) {
   const home = await mkdtemp(join(tmpdir(), "ocw-stdio-"));
   clean.push(() => rm(home, { recursive: true, force: true }));
   const session = randomUUID(),
     memberId = randomUUID(),
-    scopes = OcwMcpScope.options.slice();
+    scopes = granted.slice();
   let localId = `lp_${randomUUID()}`;
   let calls = 0;
   const relay = new WorkspaceMcpRelay({

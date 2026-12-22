@@ -1,4 +1,4 @@
-import { OcwMcpScope, WorkSessionDetail } from "@ocw/contracts";
+import { ExternalMcpScope, WorkSessionDetail } from "@ocw/contracts";
 import { expect, it } from "vitest";
 import { eventually } from "../../testing-device";
 import { fixtureMcp, mcpFixture } from "../../testing-workspace-mcp";
@@ -12,7 +12,7 @@ it("keeps the resolved operations on the acting member's detail and clears them 
   const status = async (client: typeof f.sam) =>
     WorkSessionDetail.parse((await client.request("GET", path)).body).workspaceMcpStatus;
   const active = await status(f.sam);
-  expect(active).toEqual({ status: "available", operations: OcwMcpScope.options });
+  expect(active).toEqual({ status: "available", operations: ExternalMcpScope.options });
   expect(await status(f.victor)).toEqual({ status: "unavailable" });
   expect((await f.eve.request("GET", path)).status).toBe(404);
   const shared = await f.su.query("select payload from app.stream_events where stream_id=$1", [

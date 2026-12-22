@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { McpPolicyUpdate, type McpSettings } from "@ocw/contracts";
+import { ExternalMcpScope, McpPolicyUpdate, type McpSettings, OcwMcpScope } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
+import { mcpOperationLabels } from "@/lib/external-mcp";
 import { permissionKeys } from "@/lib/permissions";
 import { queryKeys } from "@/lib/queries";
+import { McpOperations } from "./external-mcp-options";
 import { ExternalMcpPolicyView, ExternalMcpSettings, policyChange } from "./external-mcp-settings";
 
 it.each(["session", "permissions"])(
@@ -100,4 +102,22 @@ it("shows the pinned identity, operations and generation, and binds a disable to
     { resource: "*" },
   ])
     expect(McpPolicyUpdate.safeParse({ ...change, ...extra }).success).toBe(false);
+});
+it("offers a client exactly the ten external operations and names the workspace-only ones for a session", () => {
+  const html = renderToStaticMarkup(<McpOperations scopes={[]} onChange={() => {}} />);
+  expect(html.match(/<input/g)).toHaveLength(10);
+  for (const scope of ExternalMcpScope.options) expect(html).toContain(mcpOperationLabels[scope]);
+  expect(Object.keys(mcpOperationLabels).sort()).toEqual(OcwMcpScope.options.toSorted());
+  expect(mcpOperationLabels["connectors:connect"]).toBe("Connect services");
+  expect(mcpOperationLabels["connectors:manage"]).toBe("Manage who uses them");
+  const policy = renderToStaticMarkup(
+    <ExternalMcpPolicyView settings={configured} onUpdate={async () => {}} />,
+  );
+  for (const page of [html, policy]) {
+    expect(page).not.toContain("Connect services");
+    expect(page).not.toContain("Manage who uses them");
+  }
+  const change = policyChange(configured, client, true, ["identity:read"], []);
+  expect(McpPolicyUpdate.safeParse(change).success).toBe(true);
+  expect(McpPolicyUpdate.safeParse({ ...change, scopes: ["connectors:connect"] }).success).toBe(false);
 });

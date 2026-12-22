@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { ApprovalDetail, OcwMcpResponse, workspaceCatalog } from "@ocw/contracts";
+import { ApprovalDetail, ExternalMcpScope, OcwMcpResponse, workspaceCatalog } from "@ocw/contracts";
 import { expect, it } from "vitest";
 import { setMcpAccess } from "../../testing-external-mcp";
 import { toolsFixture } from "../../testing-mcp-tools";
@@ -11,7 +11,9 @@ it("uses all owner modules and the same catalog, keeps origins and refuses unsup
   const { policy, channel, f, scopeId, noteId, taskId, grant, revoke } = setup();
   const { sdk, call, id } = await grant();
   try {
-    expect((await sdk.listTools()).tools.map((t) => t.name)).toEqual(workspaceCatalog().map((t) => t.name));
+    expect((await sdk.listTools()).tools.map((t) => t.name)).toEqual(
+      workspaceCatalog(ExternalMcpScope.options).map((t) => t.name),
+    );
     expect(await call("whoami", {})).toMatchObject({ status: "ok", result: { memberId: f.samId } });
     const blank = { conversationId: channel };
     const post = { ...blank, clientMessageId: randomUUID(), body: "Synthetic account review" };
