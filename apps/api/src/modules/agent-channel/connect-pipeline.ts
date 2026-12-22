@@ -259,24 +259,6 @@ export function providerLabelMismatch(requested: string | null, actual: string |
   return matches ? null : got.slice(0, 200);
 }
 
-/** One server of the company catalog the asker may use, as station 3 compares it. */
-export interface ConnectCatalogEntry {
-  serverId: string;
-  name: string;
-  authMode: string;
-}
-
-/**
- * Station 3 (company catalog): the asker's usable server whose name equals the service as said (normalised). Ties
- * (two servers with the same name) keep the catalog's order (name, then id), so the answer is stable. Null = no match.
- */
-export function rankCatalog<T extends ConnectCatalogEntry>(
-  entries: readonly T[],
-  serviceKey: string,
-): T | null {
-  return entries.find((e) => serviceKeyOf(e.name) === serviceKey) ?? null;
-}
-
 /** What the way-in preview found (`connectors/connect-api.ts` `previewWayIn`): a direct sign-in, the company's app, or a stop. */
 export type WayInPreview =
   | { kind: "direct" }
