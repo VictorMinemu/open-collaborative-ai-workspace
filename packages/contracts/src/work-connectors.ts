@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { Id } from "./common";
+import { Id, IsoDateTime } from "./common";
 import { fitsMcpBytes } from "./ocw-mcp";
+import { WorkConnectorCallState } from "./session-events";
 
 /**
  * Phase 07.42 (ADR-0115 §3, D-01 to D-03): the wire contract of the Work Zone connector bridge, the `ocw_connectors`
@@ -183,3 +184,43 @@ export const ConnectorRevokeFrame = z.strictObject({
   generation: Id,
 });
 export type ConnectorRevokeFrame = z.infer<typeof ConnectorRevokeFrame>;
+
+/** Why a call was refused or failed: what the device was told, or the reason behind an answer that carries none. */
+export const WorkConnectorCallCode = z.enum([
+  ...ConnectorBridgeRefusal.options,
+  "invalid",
+  "denied",
+  "approval_required",
+  "unavailable",
+  /** The service answered with its own error. */
+  "service_error",
+]);
+export type WorkConnectorCallCode = z.infer<typeof WorkConnectorCallCode>;
+
+/**
+ * One call as a reader of the session sees it, from their own route only (ADR-0117 §3): never on `ws:`, and never with
+ * arguments or what the service answered.
+ */
+export const WorkConnectorCallView = z.strictObject({
+  callId: Id,
+  promptId: Id,
+  state: WorkConnectorCallState,
+  /** These three are null together, for a name that was not in the prompt's grant. */
+  service: z.string().max(CONNECTOR_BRIDGE_LIMITS.titleChars).nullable(),
+  action: z.string().max(CONNECTOR_BRIDGE_LIMITS.titleChars).nullable(),
+  /** False = it may change something. */
+  readOnly: z.boolean().nullable(),
+  /** The account that answered, as it was called then; null when none was chosen. */
+  accountLabel: z.string().max(60).nullable(),
+  /** The viewer wrote the prompt and the account is their own, not one shared with them. */
+  ownAccount: z.boolean(),
+  approvalId: Id.nullable(),
+  refusalCode: WorkConnectorCallCode.nullable(),
+  createdAt: IsoDateTime,
+  finishedAt: IsoDateTime.nullable(),
+});
+export type WorkConnectorCallView = z.infer<typeof WorkConnectorCallView>;
+
+/** The calls of one prompt, the oldest first. */
+export const WorkConnectorCallsResponse = z.strictObject({ calls: z.array(WorkConnectorCallView) });
+export type WorkConnectorCallsResponse = z.infer<typeof WorkConnectorCallsResponse>;
