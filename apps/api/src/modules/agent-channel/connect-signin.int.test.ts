@@ -115,6 +115,30 @@ describe("the sign-in tap is the consent and starts the flow", () => {
     expect(await decidedAudits(tapped.row.id)).toHaveLength(1);
   });
 
+  it("07.41 review ME-02: a sign-in abandoned at the vendor reads Try again once its flow lapsed, and a tap starts it again", async () => {
+    await f.registerService("Trello");
+    const { messageId, row } = await ask("Trello");
+    await f.signInViaCard(f.ana, messageId);
+    // Ana closed the vendor's page: no callback ever comes. Ten minutes later the flow record is gone.
+    await f.s.su.query(
+      "update app.connect_requests set updated_at = updated_at - interval '11 minutes' where id = $1",
+      [row.id],
+    );
+    expect((await ok(f.readCard(f.ana, messageId))).connect).toMatchObject({
+      widget: "sign_in",
+      state: "failed",
+      error: { code: "vendor_cancel", retryable: true },
+    });
+    const flows = (await f.flowRecords()).length;
+    const again = await f.signInViaCard(f.ana, messageId);
+    expect(new URL(again).pathname).toContain("/mcp-oauth/");
+    expect((await f.flowRecords()).length).toBe(flows + 1);
+    expect(await requestRow(row.id)).toMatchObject({ state: "pending", result_code: null });
+    expect((await decidedAudits(row.id)).map((a) => a.metadata.decision)).toEqual(["started", "started"]);
+    // A fresh pending sign-in still refuses a second tap.
+    expect((await f.tap(f.ana, row.id, row.action_hash)).status).toBe(409);
+  });
+
   it("Ben, another organization and an unknown id answer 404; a stale hash 409; none writes a flow record", async () => {
     const { row } = await ask();
     const flows = (await f.flowRecords()).length;
