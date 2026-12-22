@@ -58,6 +58,7 @@ export {
   accountGroupCheck,
   type CurrentTurnTools,
   cellAgentCapabilities,
+  conversationReaders,
   currentTurn,
   currentTurnTools,
   inChannel,

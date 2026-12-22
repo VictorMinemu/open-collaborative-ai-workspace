@@ -39,6 +39,7 @@ import {
   credentialKeyOf,
   credentialStatusFor,
   mayConfigureBotAccount,
+  resolveAccount,
 } from "../connectors";
 import { effectiveVaultItems } from "../keychain";
 import { isMemberProposableUrl, usableMcpServerSql } from "../mcp";
@@ -402,6 +403,8 @@ export async function ownKeyFor(
   return hit ? { id: hit.id, label: hit.name } : null;
 }
 
+const SHARED_CUSTODY: ReadonlySet<"org"> = new Set(["org"]);
+
 /**
  * D-25 step 1: the tenant's proxied, enabled servers whose name or directory host matches, with the asker's state; with
  * a bot, a per-member server the bot holds a fixed account for (connected or needing a reconnect) reads `bot_account`
@@ -435,12 +438,24 @@ async function catalogHits(
     const host = hostOf(server.url);
     if (!host) continue;
     if (!server.name.toLowerCase().includes(q) && !directoryHosts.has(host)) continue;
-    const askerState: ConnectorFindState = isOrgCredentialMode(server.authMode)
+    let askerState: ConnectorFindState = isOrgCredentialMode(server.authMode)
       ? "organization"
       : await credentialStatusFor(
           tx,
           credentialKeyOf(server, { organizationId: p.organizationId, userId: p.asker }),
         );
+    // 07.40 review MD-03 / W-3: without an own account, a shared organization-held account in the asker's audience
+    // (company, team or named people; the account resolution the proxy uses) is the asker's state, never a Connect card.
+    if (askerState === "not_connected") {
+      const shared = await resolveAccount(tx, {
+        server,
+        userId: p.asker,
+        custodies: SHARED_CUSTODY,
+        readers: { kind: "caller" },
+        surface: "bot_turn",
+      });
+      if ("account" in shared) askerState = shared.account.status;
+    }
     const botAccount =
       p.agentId !== null && isPerMemberMode(server.authMode)
         ? await botConnectionFor(tx, p.agentId, server.id)

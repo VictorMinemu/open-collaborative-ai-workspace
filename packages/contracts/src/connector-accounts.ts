@@ -54,9 +54,10 @@ export type ConnectorAccountAadForm =
 
 /**
  * Where a connector call ran, audited with every call through a shared account (D-04). `bot_turn` = the Agent Channel
- * connector proxy; later phases add surfaces additively.
+ * connector proxy; `watched_record` = a watched record's check or write-back; `settings_probe` = Settings › MCP servers
+ * Re-probe (07.40 review MD-03). Later phases add surfaces additively.
  */
-export const ConnectorCallSurface = z.enum(["bot_turn"]);
+export const ConnectorCallSurface = z.enum(["bot_turn", "watched_record", "settings_probe"]);
 export type ConnectorCallSurface = z.infer<typeof ConnectorCallSurface>;
 
 /**

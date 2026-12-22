@@ -4,6 +4,7 @@ import {
   CONNECTOR_ACCOUNT_AAD_FORMS,
   CONNECTOR_ACCOUNTS_MAX,
   type ConnectionStatus,
+  type ConnectorAccountAudienceKind,
   type ConnectorAccountCustody,
   ConnectorAccountLabel,
   type ConnectorAccountMethod,
@@ -601,6 +602,31 @@ async function primaryOrgAccount(
     .limit(1);
   const [row] = lock ? await q.for("update") : await q;
   return live(row);
+}
+
+/**
+ * The key of the organization connection Settings shows (`primaryOrgAccount`), for Settings › MCP servers Re-probe
+ * (07.40 review MD-03): an `AccountKey` of exactly that account, opened under its own AAD form, with its audience for
+ * the audit. Null when the server has none. The caller has decided `mcp.manage`.
+ */
+export async function primaryOrgAccountKey(
+  tx: Tx,
+  serverId: string,
+  actingUserId: string,
+): Promise<{ key: AccountKey; audience: ConnectorAccountAudienceKind } | null> {
+  const row = await primaryOrgAccount(tx, serverId);
+  if (!row) return null;
+  return {
+    key: {
+      principal: "account",
+      accountId: row.id,
+      custody: "org",
+      organizationId: tenantOf(tx).organizationId,
+      serverId,
+      actingUserId,
+    },
+    audience: row.audienceKind,
+  };
 }
 
 /** A bot's fixed account of a server in any status (a `pending` choice included; tenant RLS), optionally locked. */

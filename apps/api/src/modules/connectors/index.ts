@@ -139,6 +139,12 @@ export function createConnectorsModule(
 }
 
 export { memberAccounts } from "./credentials";
+export {
+  type AccountReaders,
+  type AccountUse,
+  type ResolvedAccount,
+  resolveAccount,
+} from "./account-resolve";
 export { connectorFiles } from "./files";
 export { refuseMeeting } from "./meeting-protocol";
 

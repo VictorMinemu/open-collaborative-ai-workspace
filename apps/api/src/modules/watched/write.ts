@@ -14,7 +14,7 @@ import {
 import { and, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { CanonicalHashError, canonicalHash } from "../../lib/canonical-json";
-import { credentialKeyOf, credentialStatusFor } from "../connectors";
+import { type AccountUse, resolveAccount } from "../connectors";
 import { watchAuthority } from "./accounts";
 import { changedFields, conflictCard } from "./cards";
 import { type CallOutcome, callWith, type ReadOutcome, readRecord } from "./check";
@@ -297,6 +297,8 @@ async function leasedCompareAndSet(
 
 // ---------------------------------------------------------------- the DB side
 
+const ORG_CUSTODY: ReadonlySet<"org"> = new Set(["org"]);
+
 const rowFields = (w: WatchedRow) => w.fields as unknown as WatchedField[];
 
 /**
@@ -333,9 +335,17 @@ async function prepareRecordWrite(
   if (tools) return { code: "tool_not_allowed" };
   // 07.14 (D-04, D-08): the organization's own account needs no member connection or share, only a usable
   // organization connection. Its refusal is never "connect your account": no member can fix it.
+  // 07.40 review MD-03 (D-04): the account the write-back resolves (`callWith` resolves it again the same way).
   if (isOrgCredentialMode(server.authMode)) {
-    const key = credentialKeyOf(server, { organizationId: w.organizationId, userId: p.requesterUserId });
-    if ((await credentialStatusFor(tx, key)) !== "connected") return { code: "connector_error" };
+    const resolved = await resolveAccount(tx, {
+      server,
+      userId: p.requesterUserId,
+      custodies: ORG_CUSTODY,
+      readers: { kind: "conversation", conversationId: w.conversationId },
+      surface: "watched_record",
+    });
+    if (!("account" in resolved) || resolved.account.status !== "connected")
+      return { code: "connector_error" };
   }
   // The linker must keep the account that provided the snapshot. Other writers use
   // their own account, chosen once and bound to the claim before any network work.
@@ -431,6 +441,8 @@ export async function compareAndSet(core: Core, deps: WriteDeps, p: CompareAndSe
     agentId: p.agent.id,
     ...(p.eventId ? { eventId: p.eventId } : {}),
   };
+  // 07.40 review MD-03 (D-04): the account the last write-back call used (its id, audience and surface), audited.
+  let used: AccountUse | undefined;
   const record = (tx: Tx, action: string, metadata: Record<string, unknown>, result?: "denied" | "error") =>
     core.audit.record(tx, {
       action,
@@ -441,10 +453,10 @@ export async function compareAndSet(core: Core, deps: WriteDeps, p: CompareAndSe
       resourceType: "watched_record",
       resourceId: w.id,
       ...(result ? { result } : {}),
-      metadata: { ...audit, ...metadata },
+      metadata: { ...audit, ...(used ?? {}), ...metadata },
     });
-  const call = (tool: string, args: Record<string, unknown>) =>
-    callWith(core, {
+  const call = async (tool: string, args: Record<string, unknown>) => {
+    const out = await callWith(core, {
       organizationId: p.organizationId,
       userId: p.requesterUserId,
       connectionId: p.connectionId,
@@ -454,6 +466,9 @@ export async function compareAndSet(core: Core, deps: WriteDeps, p: CompareAndSe
       arguments: args,
       timeoutMs: CALL_TIMEOUT_MS,
     });
+    if (out.account) used = out.account;
+    return out;
+  };
   const fieldCount = Object.keys(p.changes).length;
   /** This write's lease, while held (its expiry doubles as the owner's token: `release` frees only its own). */
   let held: string | null = null;

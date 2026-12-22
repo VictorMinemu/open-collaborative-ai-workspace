@@ -5,6 +5,7 @@ import {
   CreateMemberAccountShareRequest,
   connectorOAuthUrls,
   IdParams,
+  isOrgCredentialMode,
   McpServer,
   MemberAccountShare,
   MemberAccountShareList,
@@ -32,11 +33,14 @@ import { clientMetadataDocument } from "./client-metadata";
 import {
   accessTokenFor,
   ConnectorTokenUnavailableError,
+  type CredentialKey,
   clientSecretFor,
   credentialKeyOf,
+  credentialReference,
   disconnect,
   oauthBundleOf,
   perMemberServer,
+  primaryOrgAccountKey,
   reconnectReasonOf,
   storeConnection,
 } from "./credentials";
@@ -471,7 +475,9 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
   );
 
   // Settings › MCP servers "Re-probe" of a proxied connector (UI-SPEC R6; 07.14 D-05): a member-mode connector with the
-  // admin's OWN connection only, an organization-account one with the organization's credential.
+  // admin's OWN connection only, an organization-account one with the organization connection Settings shows (07.40
+  // review MD-03: the per-server account, else the oldest company-wide shared account, as `primaryOrgAccountKey`
+  // resolves it), audited `connector.probed` with the account id, its audience and the surface.
   app.post(
     "/connectors/:id/probe",
     {
@@ -486,7 +492,11 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
         if (!row || !usesConnectorProxy(row.authMode)) throw missing();
         return row;
       });
-      const key = credentialKeyOf(server, auth);
+      const primary = isOrgCredentialMode(server.authMode)
+        ? await core.db.withTenant(tenant(req), (tx) => primaryOrgAccountKey(tx, server.id, auth.userId))
+        : null;
+      if (isOrgCredentialMode(server.authMode) && !primary) throw credentialError("not_connected", server);
+      const key: CredentialKey = primary?.key ?? credentialKeyOf(server, auth);
       const token = await accessTokenFor(core, key).catch((err) => {
         if (err instanceof ConnectorTokenUnavailableError) {
           throw new HttpError(
@@ -498,12 +508,28 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
         throw err;
       });
       if (!token.ok) throw credentialError(token.reason, server);
-      await probeConnector(
+      const probed = await probeConnector(
         core,
         { organizationId: auth.organizationId, userId: auth.userId, serverId: server.id },
         token,
       );
-      return core.db.withTenant(tenant(req), (tx) => getMcpServer(tx, req.params.id, mcpReadOptions(core)));
+      return core.db.withTenant(tenant(req), async (tx) => {
+        const used = primary ? { id: primary.key.accountId } : await credentialReference(tx, key);
+        await core.audit.record(tx, {
+          action: "connector.probed",
+          resourceType: "mcp_server",
+          resourceId: server.id,
+          ...(probed.ok ? {} : { result: "error" as const }),
+          metadata: {
+            serverId: server.id,
+            accountId: used?.id ?? null,
+            audience: primary?.audience ?? "owner",
+            surface: "settings_probe",
+            ...(probed.code ? { code: probed.code } : {}),
+          },
+        });
+        return getMcpServer(tx, req.params.id, mcpReadOptions(core));
+      });
     },
   );
 

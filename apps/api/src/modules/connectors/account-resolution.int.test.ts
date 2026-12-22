@@ -1,4 +1,5 @@
-import type { Tx } from "@ocw/db";
+import { mcpServers, type Tx } from "@ocw/db";
+import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { finishFixtureTurns } from "../../testing";
 import {
@@ -34,6 +35,7 @@ import {
 } from "../connectors";
 import { connectorAuthorities, consentAccount } from "../tool-approval/eligibility";
 import { toolCallHashTuple } from "../tool-approval/kind";
+import { callWith } from "../watched";
 import { storeBotConnection } from "./credentials";
 
 /**
@@ -776,6 +778,83 @@ describe("every account kind answers through one resolver (07.40-14, D-03, D-04)
     } finally {
       await s.su.query("delete from app.tool_approval_policies where id=$1", [policy.id]);
     }
+  });
+
+  // 07.40 review MD-03 (D-04): the connector paths outside the bot proxy resolve accounts the way the proxy does.
+  it("a watched-record read on an organization server uses soporte@ only where every reader is in Soporte, audited", async () => {
+    const { core } = s.stack.built;
+    const row = await core.db.withTenant({ organizationId: s.orgA, userId: s.samId }, async (tx) => {
+      const [r] = await tx.select().from(mcpServers).where(eq(mcpServers.id, server.id)).limit(1);
+      return r;
+    });
+    if (!row) throw new Error("server row");
+    const read = (conversationId: string) =>
+      callWith(core, {
+        organizationId: s.orgA,
+        userId: s.samId,
+        conversationId,
+        connectionId: null,
+        server: row,
+        tool: "whoami",
+        arguments: {},
+      });
+    const subjectIn = (out: Awaited<ReturnType<typeof read>>) => {
+      expect(out.ok, JSON.stringify(out)).toBe(true);
+      return out.ok ? (JSON.parse(out.result.content).subject as string) : "";
+    };
+    // `desk`: Víctor and Sam, both in Soporte.
+    const covered = await read(desk);
+    expect(subjectIn(covered)).toBe(SOPORTE_SUBJECT);
+    expect(covered.account).toEqual({
+      accountId: soporteAccountId,
+      audience: "units",
+      surface: "watched_record",
+    });
+    // `ops`: Alex reads too, so the company account answers, as the bot's own call does there.
+    const open = await read(opsId);
+    expect(subjectIn(open)).not.toBe(SOPORTE_SUBJECT);
+    expect(open.account).toEqual({
+      accountId: companyAccountId,
+      audience: "company",
+      surface: "watched_record",
+    });
+  });
+
+  it("Re-probe uses the company account Settings shows when there is no per-server account, audited", async () => {
+    const wiki = await registerOrgConnector(s, { name: "Acme Wiki" });
+    const { core } = s.stack.built;
+    const bundle = await ccBundle();
+    const ops = await core.db.withTenant({ organizationId: s.orgA, userId: s.victorId }, (tx) =>
+      storeSharedAccount(tx, core, {
+        serverId: wiki.id,
+        label: "ops@",
+        audience: { kind: "company" },
+        method: "client_credentials",
+        // biome-ignore lint/suspicious/noExplicitAny: the test builds the sealed bundle literally
+        bundle: bundle as any,
+        createdBy: s.victorId,
+      }),
+    );
+    const probed = await ok(s.victor.request("POST", `/api/v1/connectors/${wiki.id}/probe`));
+    expect(probed.status).toBe("ready");
+    const audit = (await auditRows(s, s.orgA, ["connector.probed"])).at(-1);
+    expect(audit?.metadata).toMatchObject({
+      serverId: wiki.id,
+      accountId: ops.id,
+      audience: "company",
+      surface: "settings_probe",
+    });
+    expect(JSON.stringify(audit)).not.toMatch(/fakeat_|Bearer/u);
+  });
+
+  it("ocw_connector_find reports a shared account in the asker's audience as connected (W-3)", async () => {
+    const catalog = async (who: { request: ConnectorsStack["victor"]["request"] }) =>
+      (
+        (await ok(who.request("POST", "/api/v1/connectors/find", { query: "Tickets" }))).result
+          .catalog as Json[]
+      ).find((c) => c.name === "Tickets");
+    // Alex has no own Tickets account; info@ is the company's.
+    expect(await catalog(s.alex)).toMatchObject({ state: "connected" });
   });
 
   it("Sam's own default answers in his DM; in a channel only Soporte reads, soporte@", async () => {

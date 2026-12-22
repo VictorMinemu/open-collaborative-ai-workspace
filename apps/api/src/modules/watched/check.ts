@@ -15,14 +15,17 @@ import { egressFor } from "../../lib/egress";
 import { ensureAgentDm } from "../chat";
 import {
   type AccessToken,
+  type AccountUse,
   accessTokenFor,
   ConnectorTokenUnavailableError,
+  type CredentialKey,
   callTool,
   credentialKeyOf,
   forceRefresh,
   type McpAuth,
   McpUpstreamError,
   markNeedsReconnect,
+  resolveAccount,
   touchCredential,
 } from "../connectors";
 import { orgSecretHeaders } from "../mcp";
@@ -61,9 +64,13 @@ const READ_TIMEOUT_MS = 30_000;
 /** Due watches handled per tick (the tick runs every five minutes). */
 const TICK_BATCH = 500;
 
-export type ReadOutcome =
+export type ReadOutcome = (
   | { ok: true; record: unknown }
-  | { ok: false; status: Extract<WatchedStatus, "not_connected" | "unreachable" | "error">; code: string };
+  | { ok: false; status: Extract<WatchedStatus, "not_connected" | "unreachable" | "error">; code: string }
+) & {
+  /** 07.40 review MD-03 (D-04): the account the read used (its id, audience and surface), for the audit rows. */
+  account?: AccountUse;
+};
 
 type ReadFailure = Extract<ReadOutcome, { ok: false }>;
 
@@ -106,9 +113,10 @@ export function parseResult(result: { content: string; truncated: boolean; isErr
 }
 
 /** A connector tool's raw answer (or why it could not be called). */
-export type CallOutcome =
+export type CallOutcome = (
   | { ok: true; result: { content: string; truncated: boolean; isError: boolean } }
-  | Extract<ReadOutcome, { ok: false }>;
+  | Extract<ReadOutcome, { ok: false }>
+) & { account?: AccountUse };
 
 type WatchAccess = {
   organizationId: string;
@@ -171,10 +179,33 @@ export async function callWith(
 
   const org = isOrgCredentialMode(p.server.authMode);
   if (org && !p.server.orgEnabled) return fail("error", "connector_unavailable");
-  // The organization's key for the organization modes, `userId`'s own for the member modes; never the other one.
-  const key = credentialKeyOf(p.server, principal, { connectionId: p.connectionId });
-  const refusedCredential = (reason: string): ReadFailure =>
-    org ? fail("error", "connector_unavailable") : fail("not_connected", reason);
+  // 07.40 review MD-03 (D-04): an organization mode resolves the organization's account the way the proxy does (the
+  // candidates in `userId`'s audience, a team or named-people account only where every reader of the watch's
+  // conversation is in its audience, then `pickAccount`); a member mode keeps `userId`'s own bound account (the share
+  // rule, checked by `checkAccess`). Never another person's account.
+  let key: CredentialKey;
+  let account: AccountUse | undefined;
+  if (org) {
+    const resolved = await core.db.withTenant(principal, (tx) =>
+      resolveAccount(tx, {
+        server: p.server,
+        userId: p.userId,
+        custodies: ORG_CUSTODY,
+        readers: { kind: "conversation", conversationId: p.conversationId },
+        surface: "watched_record",
+      }),
+    );
+    if (!("account" in resolved)) return fail("error", "connector_unavailable");
+    key = resolved.key;
+    account = resolved.use;
+  } else {
+    key = credentialKeyOf(p.server, principal, { connectionId: p.connectionId });
+    if (p.connectionId) account = { accountId: p.connectionId, audience: "owner", surface: "watched_record" };
+  }
+  const refusedCredential = (reason: string): ReadFailure => ({
+    ...(org ? fail("error", "connector_unavailable") : fail("not_connected", reason)),
+    ...(account ? { account } : {}),
+  });
   const unauthorized = (err: unknown) => err instanceof McpUpstreamError && err.code === "unauthorized";
   const withToken = (t: Extract<AccessToken, { ok: true }>) =>
     run({ headerName: t.headerName, headerValue: t.headerValue }, t.secretParts);
@@ -206,11 +237,13 @@ export async function callWith(
     await core.db.withTenant({ organizationId: p.organizationId, userId: p.userId }, (tx) =>
       touchCredential(tx, key),
     );
-    return { ok: true, result };
+    return { ok: true, result, ...(account ? { account } : {}) };
   } catch (err) {
-    return upstreamFailure(err);
+    return { ...upstreamFailure(err), ...(account ? { account } : {}) };
   }
 }
+
+const ORG_CUSTODY: ReadonlySet<"org"> = new Set(["org"]);
 
 /** Reads one record through a connector as `userId`: `callWith` on the read tool, its answer parsed as JSON. */
 export async function readWith(
@@ -233,7 +266,8 @@ export async function readWith(
     ...(p.timeoutMs !== undefined ? { timeoutMs: p.timeoutMs } : {}),
   });
   if (!called.ok) return called;
-  return (await checkAccess(core, p)) ?? parseResult(called.result);
+  const read = (await checkAccess(core, p)) ?? parseResult(called.result);
+  return called.account ? { ...read, account: called.account } : read;
 }
 
 /** A watch's read: the share rule first for per-member connectors (Pitfall 8), then the connector. */
@@ -345,6 +379,8 @@ export async function checkWatchedRecord(
         cardMessageId: w.cardMessageId,
         source: p.source,
       };
+      // 07.40 review MD-03 (D-04): the account the read used, its audience and the surface.
+      const accountMeta = outcome.account ?? {};
 
       const failed = async (status: Extract<ReadOutcome, { ok: false }>["status"], code: string) => {
         await tx
@@ -360,7 +396,7 @@ export async function checkWatchedRecord(
             resourceId: w.id,
             userId: w.checkAsUserId,
             result: code === TOOL_NOT_ALLOWED ? "denied" : "error",
-            metadata: { ...auditMeta, status, code },
+            metadata: { ...auditMeta, ...accountMeta, status, code },
           });
         }
         // Only the linker can fix their own connection; a revoked share is their own choice (nothing to tell). The
@@ -492,7 +528,7 @@ export async function checkWatchedRecord(
         resourceType: "watched_record",
         resourceId: w.id,
         userId: w.checkAsUserId,
-        metadata: { ...auditMeta, fieldCount: changed.length },
+        metadata: { ...auditMeta, ...accountMeta, fieldCount: changed.length },
       });
       await emitUpdated(core, tx, w);
     },
