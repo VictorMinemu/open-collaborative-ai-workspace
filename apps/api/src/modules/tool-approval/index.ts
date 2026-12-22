@@ -52,6 +52,7 @@ export {
   type ApprovalForCallInput,
   type ApprovalOutcome,
   approvalForCall,
+  sharedAccountGrant,
   sharedConnectorGrant,
   type ToolCallSource,
   usableGrantArgs,

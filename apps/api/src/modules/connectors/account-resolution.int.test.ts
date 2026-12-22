@@ -720,6 +720,64 @@ describe("every account kind answers through one resolver (07.40-14, D-03, D-04)
     }
   });
 
+  // 07.40 review MD-01: the re-run of an approved call is delivered inside the approver's decision transaction. Sam has
+  // no account of his own here; soporte@ (every reader of `desk` is in Soporte) is the bound account, so the re-run
+  // offers the tool and the call runs on exactly that account.
+  it("an admin's approval of a call on soporte@ re-runs with the tool offered and the bound account", async () => {
+    const [policy] = (
+      await s.su.query(
+        `insert into app.tool_approval_policies
+           (organization_id, tool_pattern, mode, approver_kind, approver_user_ids, created_by, updated_by)
+         values ($1, $2, 'always', 'admins', '{}', $3, $3) returning id`,
+        [s.orgA, `${tsafe}__whoami`, s.victorId],
+      )
+    ).rows;
+    try {
+      const exec = (eventId: string) =>
+        cell("/connectors/call", {
+          eventId,
+          agentId: scoutId,
+          connector: tsafe,
+          tool: "whoami",
+          arguments: { detail: "reviewed" },
+          toolCallId: "client-reviewed",
+        });
+      const asked = await exec((await turnOf(s.sam, desk, true)).eventId);
+      expect(asked.body?.error?.code, JSON.stringify(asked.body)).toBe("approval_required");
+      const id = asked.body?.error.details.approval.id as string;
+      const [row] = (
+        await s.su.query(
+          "select a.action_hash, a.card_message_id, t.connection_id from app.approval_requests a join app.tool_call_approvals t on t.id=a.resource_id where a.id=$1",
+          [id],
+        )
+      ).rows;
+      expect(row.connection_id).toBe(helpId);
+      await ok(
+        s.victor.request("POST", `/api/v1/approvals/${id}/decision`, {
+          outcome: "approved",
+          actionHash: row.action_hash,
+        }),
+      );
+      const [delivery] = (
+        await s.su.query(
+          "select payload from app.stream_events where stream_id=$1 and type='agent.card_action.v1' and payload->'cardAction'->>'messageId'=$2",
+          [`cell:${s.orgA}`, row.card_message_id],
+        )
+      ).rows;
+      expect(delivery.payload.turn.tools).toContain(`${tsafe}__whoami`);
+      const ran = await exec(delivery.payload.eventId);
+      expect(ran.status, JSON.stringify(ran.body)).toBe(200);
+      expect(subjectOf(ran)).toBe(subject.soporte);
+      await audited(s.samId, { accountId: helpId, audience: "units", credential: "organization" });
+      // The approver's transaction never offers the team account for anything else, nor outside its audience.
+      expect(delivery.payload.turn.withheld ?? []).not.toContainEqual(
+        expect.objectContaining({ tool: `${tsafe}__whoami` }),
+      );
+    } finally {
+      await s.su.query("delete from app.tool_approval_policies where id=$1", [policy.id]);
+    }
+  });
+
   it("Sam's own default answers in his DM; in a channel only Soporte reads, soporte@", async () => {
     expect((await connectOAuth(s, s.sam, tickets.id)).status).toBe(302);
     samOwn = (

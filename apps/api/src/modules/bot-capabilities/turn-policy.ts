@@ -110,7 +110,12 @@ import {
   type PrincipalRef,
 } from "../organization";
 import { sandboxAvailable } from "../sandbox";
-import { approvalModesFor, scheduledSelections, sharedConnectorGrant } from "../tool-approval";
+import {
+  approvalModesFor,
+  scheduledSelections,
+  sharedAccountGrant,
+  sharedConnectorGrant,
+} from "../tool-approval";
 import {
   type AccountGroupReason,
   type AccountsHere,
@@ -741,6 +746,18 @@ export async function computeTurn(
           userId: p.humanUserId,
         })
       : null;
+  // 07.40 review MD-01: a re-run delivered inside the approver's decision transaction reads no offers for the asker; the
+  // shared organization-held account its live grant is bound to (still in the asker's audience) is offered for that one
+  // tool, and the conversation rule below still decides it.
+  const grantedAccount =
+    member && p.messageId && p.conversationId
+      ? await sharedAccountGrant(tx, {
+          messageId: p.messageId,
+          conversationId: p.conversationId,
+          agentId: p.agentId,
+          userId: p.humanUserId,
+        })
+      : null;
   /** Fails closed without a conversation (the rule cannot be decided). */
   const memberMay = (kind: TurnWithheldResource["kind"], id: string, tool?: string) =>
     member !== null &&
@@ -831,7 +848,15 @@ export async function computeTurn(
       continue;
     }
     const source = sources.get(`${t.sourceKind}:${t.sourceId}`);
-    const accounts = source && proxiedSource(source) ? (accountsByServer.get(source.sourceId) ?? []) : [];
+    let accounts = source && proxiedSource(source) ? (accountsByServer.get(source.sourceId) ?? []) : [];
+    if (
+      source &&
+      proxiedSource(source) &&
+      grantedAccount?.serverId === source.sourceId &&
+      grantedAccount.tool === t.tool &&
+      !accounts.some((a) => a.accountId === grantedAccount.account.accountId)
+    )
+      accounts = [...accounts, { serverId: source.sourceId, ...grantedAccount.account }];
     if (source && accounts.length > 0) {
       // 07.40-11 (D-04, R-02): decided per account. The asker's own account where they alone read or shared it (their
       // explicit, audited choice covers that audience); a team or named-people account only where every reader is in its
