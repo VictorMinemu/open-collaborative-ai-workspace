@@ -950,6 +950,47 @@ describe("07.41 review HI-02: Undo of a shared connect is the shared disconnect,
     expect(await sharedAccounts(libreta.id)).toHaveLength(1);
     expect((await viewOf(f.s.alex, row.card_message_id)).undo).toBeNull();
   });
+
+  it("the company account is re-sealed with a newer sign-in after the receipt: Undo answers changed_since, nothing removed", async () => {
+    const pizarra = await f.registerService("Pizarra");
+    const row = await cardOf(
+      await victorTurn(),
+      { service: "Pizarra", account: "pizarra@", for: { kind: "company" } },
+      "sign_in",
+    );
+    expect(
+      (await f.finishSignIn(f.s.victor, await f.signInViaCard(f.s.victor, row.card_message_id))).status,
+    ).toBe(302);
+    const [connected] = await sharedAccounts(pizarra.id);
+    expect(connected).toMatchObject({ label: "pizarra@", audience_kind: "company" });
+    const receipt = await viewOf(f.s.victor, row.card_message_id);
+    expect(receipt.undo).toMatchObject({ undoHash: expect.any(String) });
+
+    // A newer sign-in re-sealed in place (07.40's `storeOrgConnection` re-seals a company account so): same row, a
+    // new credential and `connected_at`. The receipt's Undo was offered for the account as it was connected.
+    await f.s.su.query(
+      "update app.connector_accounts set connected_at = connected_at + interval '1 minute', account_label = 'otra@' where id = $1",
+      [connected?.id],
+    );
+    const [replaced] = await sharedAccounts(pizarra.id);
+    expect(replaced?.id).toBe(connected?.id);
+    expect(replaced?.connected_at).not.toEqual(connected?.connected_at);
+
+    const res = await undo(f.s.victor, row.id, receipt.undo.undoHash);
+    expect(res.status, JSON.stringify(res.body)).toBe(409);
+    expect(res.body?.error?.code).toBe("changed_since");
+    expect(await sharedAccounts(pizarra.id)).toEqual([replaced]);
+    expect(
+      (
+        await f.s.su.query(
+          "select count(*)::int as n from app.audit_events where action = 'connector.account_disconnected' and resource_id = $1",
+          [connected?.id],
+        )
+      ).rows[0]?.n,
+    ).toBe(0);
+    expect(await requestRow(row.id)).toMatchObject({ outcome: "connected", undo_hash: null });
+    expect((await viewOf(f.s.victor, row.card_message_id)).undo).toBeNull();
+  });
 });
 
 describe("07.41 review LO-07: a name the asker may not see answers like a name that names nobody", () => {
