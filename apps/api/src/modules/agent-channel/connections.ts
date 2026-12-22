@@ -276,23 +276,35 @@ export async function planConnectionsChange(
 }
 
 /**
- * The service the person named, among the proxied servers of the asker's organization they may use or (with
- * `mcp.manage`) manage, by exact normalised name; ties keep the catalog's order (name, then id). Null = not found.
+ * The service the person named, by exact normalised name, among the organization's proxied servers that are on and
+ * that the asker may use, or (with `mcp.manage`) the company's own servers (`install_origin = 'admin'`), never another
+ * member's install the admin may not use (07.41 review MD-07). With several of the same name, the first of:
+ * 1. a company server the asker may use;
+ * 2. the asker's own install;
+ * 3. another server the asker may use (a member's install its lead opened to the asker's team);
+ * 4. a company server the asker manages but may not use.
+ * Within one rank, the catalog's order (name, then id). Null = not found.
  */
 async function serverNamed(tx: Tx, perms: PermissionService, asker: string, serviceKey: string) {
   const admin = (await perms.decide(tx, { kind: "user", userId: asker }, "mcp.manage", orgResource()))
     .allowed;
-  const servers = await tx
-    .select()
+  const rows = await tx
+    .select({ server: mcpServers, usable: usableMcpServerSql(asker) })
     .from(mcpServers)
-    .where(
-      and(
-        inArray(mcpServers.authMode, [...CONNECTOR_PROXY_MODES]),
-        admin ? undefined : usableMcpServerSql(asker),
-      ),
-    )
+    .where(and(inArray(mcpServers.authMode, [...CONNECTOR_PROXY_MODES]), eq(mcpServers.orgEnabled, true)))
     .orderBy(asc(mcpServers.name), asc(mcpServers.id));
-  return servers.find((s) => serviceKeyOf(s.name) === serviceKey) ?? null;
+  const rank = ({ server, usable }: (typeof rows)[number]): number | null => {
+    const company = server.installOrigin === "admin";
+    if (usable === true) return company ? 0 : server.createdBy === asker ? 1 : 2;
+    return admin && company ? 3 : null;
+  };
+  let best: { server: ServerRow; rank: number } | null = null;
+  for (const row of rows) {
+    if (serviceKeyOf(row.server.name) !== serviceKey) continue;
+    const r = rank(row);
+    if (r !== null && (best === null || r < best.rank)) best = { server: row.server, rank: r };
+  }
+  return best?.server ?? null;
 }
 
 /** The accounts of the server one action may act on, as the asker may see them (07.40's `whoCanUse`). */
