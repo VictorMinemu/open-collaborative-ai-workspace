@@ -586,6 +586,35 @@ function cacheTrace(qc: QueryClient) {
 const CONSOLE = ["log", "info", "warn", "error", "debug"] as const;
 
 describe("connect secret: the sealed field (W3)", () => {
+  it("the key card says who the key is for before the field, tied to the field and the button (07.41-21 review)", () => {
+    const cases: Array<[Secret["audience"], string]> = [
+      [{ kind: "me", names: [], more: 0, people: 1 }, "Only you can use it"],
+      [{ kind: "company", names: [], more: 0, people: 12 }, "For the whole company · 12 people"],
+      [{ kind: "teams", names: ["Soporte"], more: 0, people: 4 }, "For Soporte · 4 people"],
+      [
+        { kind: "people", names: ["Sam Lee", "Ben Ortega"], more: 0, people: 2 },
+        "For Sam Lee and Ben Ortega",
+      ],
+    ];
+    for (const [audience, line] of cases) {
+      h.controls.clear();
+      const out = render(secret({ audience }));
+      const [shown] = tagsOf(out, "connect-audience");
+      expect(shown, line).toBeTruthy();
+      // Before the field.
+      expect(out.indexOf('data-testid="connect-audience"')).toBeLessThan(
+        out.indexOf('data-testid="connect-secret-field"'),
+      );
+      for (const testId of ["connect-secret-field", "connect-secret-submit"]) {
+        const described = String(control(testId)["aria-describedby"]).split(" ");
+        expect(
+          described.map((id) => textById(out, id)),
+          `${testId}: ${line}`,
+        ).toContain(line);
+      }
+    }
+  });
+
   it("a key card that opens the service to the whole company says so, tied to the field (07.41-21 review)", () => {
     const out = render(secret({ opensServer: "company" }));
     const described = String(control("connect-secret-field")["aria-describedby"]).split(" ");
