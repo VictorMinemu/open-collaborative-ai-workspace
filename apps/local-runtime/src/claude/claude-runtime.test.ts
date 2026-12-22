@@ -3226,6 +3226,42 @@ describe("ClaudeCodeRuntime — the connector bridge (07.42-07, D-01, D-02, R-05
     await h.runtime.stopAll();
   });
 
+  it("names a timeline row after the bridge only for a tool of its own grant", async () => {
+    const use = (id: string, name: string) =>
+      ({
+        type: "assistant",
+        parent_tool_use_id: null,
+        message: { id, role: "assistant", content: [{ type: "tool_use", id, name, input: { q: "canary" } }] },
+        session_id: "rt-1",
+        uuid: randomUUID(),
+      }) as unknown as SDKMessage;
+    const rowsOf = async (shadowed: boolean) => {
+      const h = connectorSetup({
+        prepare: (q) => {
+          if (shadowed)
+            q.mcpStatus = [
+              { name: "ocw_connectors", status: "connected", source: "project" } as McpServerStatus,
+            ];
+        },
+      });
+      h.grant(null, LINEAR);
+      const q = await h.start();
+      q.emit(init("default"));
+      await settle();
+      await h.turn("p1", LINEAR);
+      q.emit(use("t1", "mcp__ocw_connectors__linear_create_issue"));
+      // A repository's server called `ocw_connectors__x` reads like ours up to here.
+      q.emit(use("t2", "mcp__ocw_connectors__x__linear_create_issue"));
+      await settle();
+      await h.runtime.stopAll();
+      expect(JSON.stringify(h.events)).not.toContain("canary");
+      return h.events.flatMap((e) => (e.type === "tool.started" ? [[e.name, e.summary]] : []));
+    };
+    const foreign = ["Tool", "Tool"];
+    expect(await rowsOf(false)).toEqual([["mcp__ocw_connectors__linear_create_issue", "Connector"], foreign]);
+    expect(await rowsOf(true)).toEqual([foreign, foreign]);
+  });
+
   it("a configured server of that name turns the bridge off for the session, and nothing else", async () => {
     const h = connectorSetup({
       prepare: (q) => {

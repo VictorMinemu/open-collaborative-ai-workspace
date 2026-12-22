@@ -24,7 +24,7 @@ import {
   WorkSessionTool,
 } from "@ocw/contracts";
 import { INVALID_REQUEST_TEXT } from "../browser/tools.js";
-import { CONNECTOR_ROW_SUMMARY, connectorToolLabel } from "../connectors/tools.js";
+import { CONNECTOR_ROW_SUMMARY, connectorToolLabel, FOREIGN_CONNECTOR_ROW } from "../connectors/tools.js";
 import { TOOL_OUTPUT_READ_MAX_BYTES, truncateBytes } from "../sanitize.js";
 import {
   canonicalSessionTool,
@@ -280,6 +280,12 @@ export class ClaudeEventMapper {
   private stream?: AssistantText;
   private lastCumulativeCostUsd = 0;
 
+  /**
+   * 07.42-17: whether a name of `ocw_connectors` is a tool of the bridge now. The session's timeline shows a call of the
+   * bridge from the API's own record, so another server's tool must never pass for one.
+   */
+  constructor(private readonly ownsConnectorTool: (name: string) => boolean = () => true) {}
+
   map(message: SDKMessage): SessionEvent[] {
     const msg = message as unknown as Loose;
     const type = String(msg.type);
@@ -417,7 +423,10 @@ export class ClaudeEventMapper {
         // 07.42 (D-01): `mcp__ocw_connectors__<name>` and a fixed label, never the arguments.
         const connector = connectorToolLabel(name);
         if (connector) {
-          out.push({ type: "tool.started", toolUseId, name: connector, summary: CONNECTOR_ROW_SUMMARY });
+          const [row, summary] = this.ownsConnectorTool(connector)
+            ? [connector, CONNECTOR_ROW_SUMMARY]
+            : [FOREIGN_CONNECTOR_ROW, FOREIGN_CONNECTOR_ROW];
+          out.push({ type: "tool.started", toolUseId, name: row, summary });
           continue;
         }
         const browser = browserToolOf(name);

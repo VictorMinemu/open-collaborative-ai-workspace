@@ -699,7 +699,12 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       retired: new WeakSet(),
       dormant: false,
       input,
-      mapper: new ClaudeEventMapper(),
+      mapper: new ClaudeEventMapper(
+        (name) =>
+          this.currentConnectors(session)?.tools.some(
+            (t) => name === `mcp__${CONNECTOR_BRIDGE_SERVER}__${t.name}`,
+          ) === true,
+      ),
       sink,
       abort,
       queue: [],

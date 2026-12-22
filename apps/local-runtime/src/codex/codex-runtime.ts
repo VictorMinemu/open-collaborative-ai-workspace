@@ -934,7 +934,7 @@ export class CodexRuntime implements AgentRuntime {
       proc,
       threadId: "",
       turnless: !options.resumeRuntimeSessionId,
-      mapper: new CodexEventMapper(),
+      mapper: new CodexEventMapper(() => session.connectorShim !== null),
       sink,
       queue: [],
       running: null,

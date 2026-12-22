@@ -600,11 +600,11 @@ describe("a Work Zone session on a real daemon and a real API", () => {
       { type: "tool.started", toolUseId, name: PREFIX + whoami.name, summary: "Connector" },
       { type: "tool.completed", toolUseId, ok: true, summary: expect.any(String) },
     ]);
-    // Everyone who reads the session sees the API's generic row: the minted name says which service was used, and that
-    // is for each viewer's own route (ADR-0117 section 3).
+    // Everyone who reads the session gets the API's fixed category: the minted name says which service was used, and that
+    // is for each viewer's own route (ADR-0117 section 3). The web shows the API's own `connector.call` instead.
     const events = detail.events.map((e: Json) => e.event) as Json[];
     expect(events.filter((e) => e.type.startsWith("tool."))).toEqual([
-      { type: "tool.started", toolUseId, name: "Tool", summary: "Tool started" },
+      { type: "tool.started", toolUseId, name: "Connector", summary: "Tool started" },
       { type: "tool.completed", toolUseId, ok: true, summary: "Tool completed" },
     ]);
     for (const timeline of [sent, detail.events])

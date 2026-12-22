@@ -417,16 +417,22 @@ describe("a question of Codex about a call", () => {
     expect((await question(servers[0], "docs"))?.result).toEqual({ answers: {} });
     expect(logs.join("\n")).not.toContain("private-argument");
     const rows = events.filter((e) => e.type === "tool.started" && e.name.includes("ocw_connectors"));
+    expect(rows).toHaveLength(1);
     expect(JSON.stringify(rows)).not.toContain("private-argument");
   });
 
   it("is declined for a configured server of the same name while the bridge is off", async () => {
-    const { servers, send, running } = await setup({
+    const { servers, send, running, events } = await setup({
       files: { "project/.codex/config.toml": '[mcp_servers.ocw_connectors]\ncommand = "theirs"\n' },
     });
     await send(bridgeGrant());
     await running(1);
     expect((await ask(servers[0], "ocw_connectors"))?.result).toMatchObject({ action: "decline" });
     expect((await question(servers[0], "ocw_connectors"))?.result).toEqual({ answers: {} });
+    // Its row does not pass for one of the bridge.
+    expect(events.filter((e) => e.type === "tool.started")).toMatchObject([
+      { name: "Tool", summary: "Tool" },
+    ]);
+    expect(JSON.stringify(events)).not.toContain("private-argument");
   });
 });

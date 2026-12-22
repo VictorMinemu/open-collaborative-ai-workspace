@@ -1,5 +1,5 @@
 import { CONNECTOR_BRIDGE_SERVER, OCW_MCP_SERVER } from "@ocw/contracts";
-import { CONNECTOR_ROW_SUMMARY, connectorToolLabel } from "../connectors/tools.js";
+import { CONNECTOR_ROW_SUMMARY, connectorToolLabel, FOREIGN_CONNECTOR_ROW } from "../connectors/tools.js";
 import { workspaceToolLabel, workspaceToolState } from "../ocw-mcp/tools.js";
 // Maps `codex app-server` notifications to the Unified Session Event Protocol. Pure and stateful
 // per session; tested against recorded fixtures. Output is NOT sanitised yet (the daemon does it).
@@ -356,6 +356,9 @@ export class CodexEventMapper {
   >();
   private lastContextWindow: number | null = null;
 
+  /** 07.42-17: whether `ocw_connectors` is our shim in the running app-server, not a configured server of that name. */
+  constructor(private readonly connectorsAreOurs: () => boolean = () => true) {}
+
   map(n: JsonRpcNotification): SessionEvent[] {
     if (IGNORED.has(n.method)) {
       if (n.method === "turn/started") {
@@ -403,6 +406,19 @@ export class CodexEventMapper {
         // An identifier reused for another kind no longer identifies a command.
         this.commands.delete(item.id);
         this.items.set(item.id, item);
+        if (
+          item.type === "mcpToolCall" &&
+          item.server === CONNECTOR_BRIDGE_SERVER &&
+          !this.connectorsAreOurs()
+        )
+          return [
+            {
+              type: "tool.started",
+              toolUseId: item.id,
+              name: FOREIGN_CONNECTOR_ROW,
+              summary: FOREIGN_CONNECTOR_ROW,
+            },
+          ];
         const name = toolNameForItem(item);
         return name ? [{ type: "tool.started", toolUseId: item.id, name, summary: summarizeItem(item) }] : [];
       }

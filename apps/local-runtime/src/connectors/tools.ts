@@ -22,6 +22,8 @@ export const CONNECTOR_SERVER_INSTRUCTIONS =
 
 /** The only text a connector tool's timeline row carries besides its name. */
 export const CONNECTOR_ROW_SUMMARY = "Connector";
+/** The name and the summary of a tool that only reads like the bridge's: a server of the project, or no grant any more. */
+export const FOREIGN_CONNECTOR_ROW = "Tool";
 
 export const CONNECTOR_STATUS_TEXT = {
   invalid: "The call was not sent: the tool or its arguments are not valid here.",
