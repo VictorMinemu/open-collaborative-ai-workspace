@@ -26,6 +26,11 @@ import {
  * The pick is never skipped because it needs reconnecting: the caller refuses then, it never falls back to the next
  * candidate (a credential checked for another account is never sent). Refusals use the existing wire codes only (the
  * pinned cell plugin parses that list).
+ *
+ * 07.41-22 (R-06): `chosenAccountId`, the account the person chose on an account-choice card in this conversation, only
+ * settles the tie steps 3 and 5 would refuse, and only when it is one of the tied candidates; it never beats an earlier
+ * step, and a choice that is no longer among the candidates is ignored (the tie refuses again). `accountChoiceTie` names
+ * the tied candidates behind an `account_choice_required` refusal (the same ones its labels name), for that card.
  */
 
 export interface AccountCandidate {
@@ -60,6 +65,8 @@ export interface PickAccountInput {
   boundAccountId?: string | null | undefined;
   /** The server's rule; "ask" refuses when the person has several own accounts and named none. */
   accountChoice?: ConnectorAccountChoice | undefined;
+  /** 07.41-22: the person's stored choice in this conversation; settles a tie only (see the file's comment). */
+  chosenAccountId?: string | null | undefined;
 }
 
 /** Labels returned with a refusal (the Agent Channel listing's bound). */
@@ -71,70 +78,94 @@ const DEFAULT_SELECTOR = "default";
 const byLabel = (a: AccountCandidate, b: AccountCandidate) =>
   a.label.localeCompare(b.label) || a.accountId.localeCompare(b.accountId);
 const byRank = (a: AccountCandidate, b: AccountCandidate) => b.rank - a.rank || byLabel(a, b);
-const labelsOf = (cs: readonly AccountCandidate[]) =>
-  cs.slice(0, ACCOUNT_CHOICE_LABELS_MAX).map((c) => c.label);
+const tieOf = (cs: readonly AccountCandidate[]) => cs.slice(0, ACCOUNT_CHOICE_LABELS_MAX);
+const labelsOf = (cs: readonly AccountCandidate[]) => tieOf(cs).map((c) => c.label);
+
+/** A pick, with the tied candidates behind an `account_choice_required` refusal (empty otherwise). */
+interface Decided {
+  pick: AccountPick;
+  tie: AccountCandidate[];
+}
+const decided = (pick: AccountPick): Decided => ({ pick, tie: [] });
+
+/** A tie for the person to choose: the stored choice when it is one of them, else the refusal with their labels. */
+function tieFor(tied: readonly AccountCandidate[], chosenAccountId: string | null | undefined): Decided {
+  const chosen = chosenAccountId ? tied.find((c) => c.accountId === chosenAccountId) : undefined;
+  if (chosen) return decided({ account: chosen });
+  return { pick: { refused: "account_choice_required", accounts: labelsOf(tied) }, tie: tieOf(tied) };
+}
 
 /** The most specific of `shared`, or the tie at the top rank (labels sorted), or nothing. */
-function mostSpecific(shared: readonly AccountCandidate[]): AccountPick | null {
+function mostSpecific(shared: readonly AccountCandidate[], chosenAccountId?: string | null): Decided | null {
   if (shared.length === 0) return null;
   const top = Math.max(...shared.map((c) => c.rank));
   const best = shared.filter((c) => c.rank === top);
   const [only] = best;
-  if (best.length === 1 && only) return { account: only };
-  return { refused: "account_choice_required", accounts: labelsOf([...best].sort(byLabel)) };
+  if (best.length === 1 && only) return decided({ account: only });
+  return tieFor([...best].sort(byLabel), chosenAccountId);
 }
 
-export function pickAccount(input: readonly AccountCandidate[] | PickAccountInput): AccountPick {
-  const { candidates, requestedLabel, boundAccountId, accountChoice }: PickAccountInput = isInput(input)
-    ? input
-    : { candidates: input };
+function decide(input: PickAccountInput): Decided {
+  const { candidates, requestedLabel, boundAccountId, accountChoice, chosenAccountId } = input;
   const own = candidates.filter((c) => c.audienceKind === "owner").sort(byLabel);
   const shared = candidates.filter((c) => SHARED.has(c.audienceKind)).sort(byRank);
   const ownDefault = own.find((c) => c.isDefault);
-  const notFound = (): AccountPick => ({
-    refused: "account_not_found",
-    accounts: labelsOf([...own, ...shared]),
-  });
+  const notFound = (): Decided =>
+    decided({
+      refused: "account_not_found",
+      accounts: labelsOf([...own, ...shared]),
+    });
 
   // 0. The turn's bot's fixed account.
   const bot = candidates.find((c) => c.audienceKind === "bot");
   if (bot) {
-    if (requestedLabel !== undefined) return { refused: "account_not_applicable", accounts: [] };
-    return { account: bot };
+    if (requestedLabel !== undefined) return decided({ refused: "account_not_applicable", accounts: [] });
+    return decided({ account: bot });
   }
 
   // 1. The account an approval is bound to.
   if (typeof boundAccountId === "string") {
     const bound = candidates.find((c) => c.accountId === boundAccountId);
-    return bound ? { account: bound } : notFound();
+    return bound ? decided({ account: bound }) : notFound();
   }
   if (boundAccountId === null) {
     const legacy = own.length
       ? ownDefault
       : candidates.find((c) => c.legacyOrg && c.audienceKind === "company");
-    return legacy ? { account: legacy } : notFound();
+    return legacy ? decided({ account: legacy }) : notFound();
   }
 
-  // 2. A named account.
+  // 2. A named account (a tie among equally named shared accounts is never settled by a stored choice).
   if (requestedLabel !== undefined) {
     const key = connectorLabelKey(requestedLabel);
-    if (key === DEFAULT_SELECTOR) return ownDefault ? { account: ownDefault } : notFound();
+    if (key === DEFAULT_SELECTOR) return ownDefault ? decided({ account: ownDefault }) : notFound();
     const named = own.find((c) => connectorLabelKey(c.label) === key);
-    if (named) return { account: named };
+    if (named) return decided({ account: named });
     return mostSpecific(shared.filter((c) => connectorLabelKey(c.label) === key)) ?? notFound();
   }
 
-  // 3. The server asks when the person has several own accounts.
-  if (accountChoice === "ask" && own.length > 1)
-    return { refused: "account_choice_required", accounts: labelsOf(own) };
+  // 3. The server asks when the person has several own accounts (the person's stored choice settles it).
+  if (accountChoice === "ask" && own.length > 1) return tieFor(own, chosenAccountId);
 
   // 4. The person's own default.
-  if (ownDefault) return { account: ownDefault };
+  if (ownDefault) return decided({ account: ownDefault });
 
-  // 5. The most specific shared account, or a tie for the person to choose.
-  const pick = mostSpecific(shared);
+  // 5. The most specific shared account, or a tie for the person to choose (or settled by their stored choice).
+  const pick = mostSpecific(shared, chosenAccountId);
   if (pick) return pick;
-  return own.length ? notFound() : { none: true };
+  return own.length ? notFound() : decided({ none: true });
+}
+
+export function pickAccount(input: readonly AccountCandidate[] | PickAccountInput): AccountPick {
+  return decide(isInput(input) ? input : { candidates: input }).pick;
+}
+
+/**
+ * 07.41-22 (R-06): the candidates behind `pickAccount`'s `account_choice_required` for the same input (the ones its
+ * labels name, in the same order, at most five), so a choice card offers exactly those; empty for any other answer.
+ */
+export function accountChoiceTie(input: PickAccountInput): AccountCandidate[] {
+  return decide(input).tie;
 }
 
 function isInput(input: readonly AccountCandidate[] | PickAccountInput): input is PickAccountInput {

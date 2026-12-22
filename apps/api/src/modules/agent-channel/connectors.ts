@@ -48,6 +48,7 @@ import {
   type AccountKey,
   accessTokenFor,
   accountCandidates,
+  accountChoiceTie,
   botConfigurerName,
   botConnectionFor,
   botReconnectSentence,
@@ -76,6 +77,14 @@ import { proxyActivity } from "./activity-report";
 import { type CellPrincipal, cellOf } from "./auth";
 import { noTrigger } from "./cards";
 import { type AgentTurnRow, auditUnknownTurn, claimToolCall, finishToolCall, liveTurn } from "./claim";
+import {
+  ACCOUNT_CHOICE_ASKED,
+  type AccountChoicePlan,
+  accountChoiceTurn,
+  latestAccountChoice,
+  planAccountChoice,
+  postAccountChoice,
+} from "./connect-account-choice";
 import { type ConnectCardReason, postConnectCard } from "./connect-card";
 import { awaitHelperApproval } from "./subagent-return";
 import {
@@ -139,6 +148,12 @@ import {
  * account is used by id (`AccountKey`) and bound into the approval (`connectionId`) whatever its custody; one that needs
  * reconnecting refuses, never another account. Claims and completions carry `accountId`, `audience`, `surface` and
  * `credential`. The model sees labels only.
+ *
+ * Phase 07.41-22 (R-06): on a turn a person waits on (`accountChoiceTurn`), the person's stored choice in this
+ * conversation (`latestAccountChoice`) settles a tie `pickAccount` would refuse, and a tie with no usable choice posts
+ * ONE "Which mailbox?" card offering exactly the tied accounts (`accountChoiceTie`, after this same filter) instead of a
+ * bare refusal (`connect-account-choice.ts`); the 409 keeps `account_choice_required` with the card's labels and says
+ * the person was asked. Automation runs and private turns keep 07.40's refusal unchanged.
  */
 
 const tags = ["agent-channel"];
@@ -471,6 +486,13 @@ type CallDecided =
       details?: Record<string, unknown>;
       /** 07.14 PD-10: the 409's sentence when it is not the code's fixed one (an org mode's missing credential). */
       message?: string;
+      /** 07.41-22 (R-06): the person is asked on a choice card (posted after the transaction when `plan.post`). */
+      accountChoice?: {
+        turn: AgentTurnRow;
+        server: ServerRow;
+        tie: AccountCandidate[];
+        plan: AccountChoicePlan;
+      };
     }
   | {
       go: {
@@ -939,16 +961,41 @@ export async function callConnector(
       // by the same conversation filter turn policy offered the tool with; then the account an approved card is bound
       // to, the label the request names, the server's ask rule, the person's own default and the most specific shared
       // account (`pickAccount`). Refused before the claim, so the turn is neither counted nor tainted.
+      // 07.41-22 (R-06): on a turn a person waits on, their stored choice in this conversation settles a tie only.
       const here = await hereOf(tx, perms, turn);
       const { all, kept } = await usableAccounts(tx, turn, server, here, logical);
-      const pick = pickAccount({
+      const asks = accountChoiceTurn(turn);
+      const pickInput = {
         candidates: kept,
         requestedLabel: body.account,
         boundAccountId: await boundAccountOf(tx, turn, server, logical),
         accountChoice: server.accountChoice,
-      });
+        chosenAccountId: asks
+          ? await latestAccountChoice(tx, {
+              askerId: turn.userId,
+              conversationId: turn.conversationId,
+              serverId: server.id,
+            })
+          : null,
+      };
+      const pick = pickAccount(pickInput);
       if ("refused" in pick) {
         await refuse(pick.refused, flags);
+        if (pick.refused === "account_choice_required" && asks) {
+          // The tie the refusal names, for the person to choose on one card (never a model choice).
+          const tie = accountChoiceTie(pickInput);
+          const plan = await planAccountChoice(tx, {
+            askerId: turn.userId,
+            conversationId: turn.conversationId,
+            serverId: server.id,
+            tie,
+          });
+          return {
+            refused: pick.refused,
+            details: { accounts: pick.accounts },
+            accountChoice: { turn, server, tie, plan },
+          };
+        }
         return { refused: pick.refused, details: { accounts: pick.accounts } };
       }
       if ("none" in pick) {
@@ -1048,10 +1095,21 @@ export async function callConnector(
         reason: decided.card.reason,
       });
     }
+    // 07.41-22 (R-06): the person is asked on a card (already waiting, or posted now); a card that cannot be posted
+    // leaves 07.40's sentence.
+    let asked = false;
+    if ("accountChoice" in decided && decided.accountChoice) {
+      const { turn, server, tie, plan } = decided.accountChoice;
+      asked = plan.post
+        ? await postAccountChoice(core, { organizationId: cell.organizationId, turn, server, tie, plan })
+        : tie.length > 1;
+    }
     throw new HttpError(
       409,
       decided.refused,
-      ("message" in decided ? decided.message : undefined) ?? MESSAGES[decided.refused],
+      asked
+        ? ACCOUNT_CHOICE_ASKED
+        : (("message" in decided ? decided.message : undefined) ?? MESSAGES[decided.refused]),
       "details" in decided ? decided.details : undefined,
     );
   }

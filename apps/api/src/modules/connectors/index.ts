@@ -9,6 +9,7 @@ export {
   type AccountCandidate,
   type AccountPick,
   type AccountPickRefusal,
+  accountChoiceTie,
   type PickAccountInput,
   pickAccount,
 } from "./account-choice";

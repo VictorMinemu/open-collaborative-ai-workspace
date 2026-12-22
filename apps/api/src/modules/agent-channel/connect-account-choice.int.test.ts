@@ -107,6 +107,12 @@ const choicesOf = async (userId: string, conversationId: string) =>
     )
   ).rows as Json[];
 
+/** The labels a 409 names, sorted. */
+const labelsOf = (r: Res): string[] => [...((r.body?.error?.details?.accounts ?? []) as string[])].sort();
+
+/** A request row's stored options (superuser read). */
+const optionsOf = (row: Json | undefined): Json[] => (row?.options ?? []) as Json[];
+
 /** `who`'s view of a card (the `connect` part). */
 const viewOf = async (who: ConnectorsStack["sam"], messageId: string) =>
   (await ok(who.request("GET", `/api/v1/cards/${messageId}`))).connect as Json;
@@ -276,11 +282,7 @@ describe("two fitting accounts become one choice card (Task 1)", () => {
     expect(refused.status, JSON.stringify(refused.body)).toBe(409);
     expect(refused.body?.error.code).toBe("account_choice_required");
     expect(refused.body?.error.message).toMatch(ASKED);
-    expect([...(refused.body?.error.details.accounts as string[])].sort()).toEqual([
-      "info@",
-      "soporte@",
-      "ventas@",
-    ]);
+    expect(labelsOf(refused)).toEqual(["info@", "soporte@", "ventas@"]);
     assertNoAccountIds(refused.body);
     expect(await completedCount()).toBe(before);
 
@@ -296,7 +298,9 @@ describe("two fitting accounts become one choice card (Task 1)", () => {
       service: "Gmail",
     });
     // The options keep the account ids on the server only; the hash binds the shown accounts.
-    const values = (request?.options as Json[]).map((o) => o.value.accountId).sort();
+    const values = optionsOf(request)
+      .map((o) => o.value.accountId)
+      .sort();
     expect(values).toEqual([account.soporte, account.info, account.ventas].sort());
     expect(request?.action_hash).toBe(
       canonicalHash({
@@ -305,7 +309,7 @@ describe("two fitting accounts become one choice card (Task 1)", () => {
         intent: "account_choice",
         serverId: server.id,
         accountIds: values,
-        options: (request?.options as Json[]).map((o) => o.id),
+        options: optionsOf(request).map((o) => o.id),
       }),
     );
     samCard = String(request?.card_message_id);
@@ -337,11 +341,13 @@ describe("two fitting accounts become one choice card (Task 1)", () => {
     const samEv = await turnOf(s.sam, opsId, true);
     const sam = await call(samEv.eventId);
     expect(sam.status, JSON.stringify(sam.body)).toBe(409);
-    expect([...(sam.body?.error.details.accounts as string[])].sort()).toEqual(["info@", "soporte@"]);
+    expect(labelsOf(sam)).toEqual(["info@", "soporte@"]);
     const [samOps] = await choicesOf(s.samId, opsId);
-    expect((samOps?.options as Json[]).map((o) => o.value.accountId).sort()).toEqual(
-      [account.soporte, account.info].sort(),
-    );
+    expect(
+      optionsOf(samOps)
+        .map((o) => o.value.accountId)
+        .sort(),
+    ).toEqual([account.soporte, account.info].sort());
 
     const alex = await call((await turnOf(s.alex, opsId, true)).eventId);
     expect(alex.status, JSON.stringify(alex.body)).toBe(409);
@@ -357,7 +363,7 @@ describe("two fitting accounts become one choice card (Task 1)", () => {
     expect(JSON.stringify(reader)).not.toContain(String(samOps?.id));
     const stolen = await s.alex.request("POST", `/api/v1/connect/${samOps?.id}/choose`, {
       actionHash: samOps?.action_hash,
-      optionIds: [(samOps?.options as Json[])[0]?.id],
+      optionIds: [optionsOf(samOps)[0]?.id],
     });
     expect(stolen.status).toBe(404);
   });
@@ -452,7 +458,7 @@ describe("one tap decides the mailbox for the rest of the conversation (Task 2)"
     const refused = await call(ev.eventId);
     expect(refused.status, JSON.stringify(refused.body)).toBe(409);
     expect(refused.body?.error.message).toMatch(ASKED);
-    expect([...(refused.body?.error.details.accounts as string[])].sort()).toEqual(["info@", "ventas@"]);
+    expect(labelsOf(refused)).toEqual(["info@", "ventas@"]);
     const rows = await choicesOf(s.samId, samDm);
     expect(rows).toHaveLength(2);
     const fresh = rows[1] as Json;
