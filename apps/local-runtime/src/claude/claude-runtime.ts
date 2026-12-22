@@ -316,13 +316,14 @@ interface Session {
   browserShadowed: boolean;
   /** Queries whose MCP servers were already checked for a shadowing `ocw_browser` (once per launch). */
   browserChecked: WeakSet<QueryHandle>;
+  /** Our in-process servers as the current CLI process last got them, by name: the one instance each call may use. */
+  servers: Record<string, McpServerConfig>;
   /** Stops listening to the manager's `onAvailableChange`. */
   browserUnsubscribe: () => void;
   /** 07.13.1.1 (PD-08): the session's `ocw_session` tools; null = none. Offered only while the relay says `offered`. */
   workspace: WorkspaceMcpHandle | null;
   workspaceRegistered: string | null;
   workspaceShadowed: boolean;
-  workspaceInstance: number;
   workspaceUnsubscribe: () => void;
   sessionTools: SessionToolsHandle | null;
   /** The description of the `ocw_session` server the current CLI process has (null = not registered). */
@@ -715,10 +716,10 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       browserShadowed: false,
       browserChecked: new WeakSet(),
       browserUnsubscribe: () => undefined,
+      servers: {},
       workspace,
       workspaceRegistered: null,
       workspaceShadowed: false,
-      workspaceInstance: 0,
       workspaceUnsubscribe: () => undefined,
       sessionTools: options.sessionTools ?? null,
       sessionRegistered: null,
@@ -739,6 +740,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     this.syncImageInput(session);
     if (session.checkout) await session.checkout.waitForWriter();
     const sdkOptions = this.launchOptions(session, mode.data, session.resumeId);
+    session.servers = sdkOptions.mcpServers ?? {};
     const q = this.queryFn({ prompt: input, options: sdkOptions });
     session.q = q;
     this.sessions.set(session.id, session);
@@ -823,7 +825,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     };
     // 07.13 (PD-07), 07.13.1.1 (PD-08): our in-process servers (`ocw_browser` while the manager offers it,
     // `ocw_session` while the relay does), always together; project servers stay as they are.
-    const ours = this.ourServers(s);
+    const ours = this.ourServers(s, true);
     s.workspaceRegistered = OCW_MCP_SERVER in ours ? (s.workspace?.snapshot()?.generation ?? null) : null;
     s.browserRegistered = WORK_BROWSER_MCP_SERVER in ours;
     s.sessionRegistered = this.wantedSession(s);
@@ -888,7 +890,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
 
   /** Closes the current query so that its end is not the session's end (relaunch, retirement). */
   private async closeQuery(s: Session): Promise<void> {
-    s.workspaceInstance++;
+    s.servers = {};
     const old = s.q;
     if (old) s.retired.add(old);
     s.input.close();
@@ -913,6 +915,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     s.abort = new AbortController();
     options.abortController = s.abort;
     s.input = new AsyncQueue<SDKUserMessage>();
+    s.servers = options.mcpServers ?? {};
     const q = this.queryFn({ prompt: s.input, options });
     s.dormant = false;
     s.q = q;
@@ -1143,7 +1146,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       await s.done.catch(() => undefined);
     }
     s.browserUnsubscribe();
-    s.workspaceInstance++;
+    s.servers = {};
     s.workspaceUnsubscribe();
     s.sessionUnsubscribe();
     this.sessions.delete(sessionId);
@@ -1818,7 +1821,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
 
   private finish(s: Session, error: string | null): void {
     s.browserUnsubscribe();
-    s.workspaceInstance++;
+    s.servers = {};
     s.workspaceUnsubscribe();
     s.sessionUnsubscribe();
     this.settleAllApprovals(s, "deny", "Session ended");
@@ -1886,28 +1889,40 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   /**
    * Every server of ours that is on: `ocw_browser` while the manager says `available`, `ocw_session` while the relay
    * offers it. The SDK replaces the whole dynamic set on `setMcpServers`, so every call passes both (Pitfall 8).
+   * A server that did not change keeps its instance; a new process (`launching`) gets new ones.
    */
-  private ourServers(s: Session): Record<string, McpServerConfig> {
+  private ourServers(s: Session, launching = false): Record<string, McpServerConfig> {
     const out: Record<string, McpServerConfig> = {};
-    const serial = ++s.workspaceInstance;
+    const add = (name: string, unchanged: boolean, create: () => McpServerConfig) => {
+      out[name] = (!launching && unchanged && s.servers[name]) || create();
+    };
+    const { browser, sessionTools } = s;
     const snapshot = this.wantedWorkspace(s);
     if (snapshot) {
-      out[OCW_MCP_SERVER] = createClaudeOcwServer(snapshot, {
-        version: RUNTIME_VERSION,
-        current: () =>
-          !s.stopping &&
-          !s.dormant &&
-          serial === s.workspaceInstance &&
-          s.workspaceRegistered === snapshot.generation &&
-          this.wantedWorkspace(s) === snapshot,
-        readOnly: () => s.applied.permissionMode === "plan",
+      add(OCW_MCP_SERVER, snapshot.generation === s.workspaceRegistered, () => {
+        const server = createClaudeOcwServer(snapshot, {
+          version: RUNTIME_VERSION,
+          current: () =>
+            !s.stopping &&
+            !s.dormant &&
+            s.servers[OCW_MCP_SERVER] === server &&
+            s.workspaceRegistered === snapshot.generation &&
+            this.wantedWorkspace(s) === snapshot,
+          readOnly: () => s.applied.permissionMode === "plan",
+        });
+        return server;
       });
     }
-    if (s.browser?.available) {
-      out[WORK_BROWSER_MCP_SERVER] = browserMcpServer(s.browser, { version: RUNTIME_VERSION });
+    if (browser?.available) {
+      add(WORK_BROWSER_MCP_SERVER, s.browserRegistered, () =>
+        browserMcpServer(browser, { version: RUNTIME_VERSION }),
+      );
     }
-    if (s.sessionTools && this.wantedSession(s) !== null) {
-      out[WORK_SESSION_MCP_SERVER] = sessionMcpServer(s.sessionTools, { version: RUNTIME_VERSION });
+    const wantSession = this.wantedSession(s);
+    if (sessionTools && wantSession !== null) {
+      add(WORK_SESSION_MCP_SERVER, wantSession === s.sessionRegistered, () =>
+        sessionMcpServer(sessionTools, { version: RUNTIME_VERSION }),
+      );
     }
     return out;
   }
@@ -1940,6 +1955,10 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     try {
       const next = this.ourServers(s);
       s.workspaceRegistered = null;
+      // The SDK ignores a new instance under a name it already has: a changed server is taken out first, then put in.
+      const kept = Object.entries(next).filter(([name, server]) => (s.servers[name] ?? server) === server);
+      if (kept.length < Object.keys(next).length) await q.setMcpServers(Object.fromEntries(kept));
+      s.servers = next;
       const change = await q.setMcpServers(next);
       if (
         OCW_MCP_SERVER in next &&
@@ -1982,7 +2001,6 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     }
     const shadowed = (name: string) => servers.some((st) => st.name === name && !isSdkServer(st));
     if (s.workspace && shadowed(OCW_MCP_SERVER)) {
-      s.workspaceInstance++;
       s.workspaceShadowed = true;
       this.onOurServersChange(s);
     }
