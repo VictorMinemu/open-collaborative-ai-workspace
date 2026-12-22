@@ -178,6 +178,8 @@ const CONNECTOR_ACCOUNTS = "20261222090000_connector_accounts";
 const CONNECTOR_ACCOUNTS_ORG_SECRET = "20261222100000_connector_accounts_org_secret";
 /** 07.40 migration B (D-05): drops the earlier connection tables once the backfill is proven. */
 const CONNECTOR_ACCOUNTS_CONTRACT = "20261222190000_connector_accounts_contract";
+/** 07.40 review LO-03: drops audience targets naming another organization's unit or a non-member. */
+const CONNECTOR_ACCOUNT_AUDIENCE_ORG_GUARD = "20261222200000_connector_account_audience_org_guard";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -289,6 +291,7 @@ const HEAD_ONLY = [
   CONNECTOR_ACCOUNTS,
   CONNECTOR_ACCOUNTS_ORG_SECRET,
   CONNECTOR_ACCOUNTS_CONTRACT,
+  CONNECTOR_ACCOUNT_AUDIENCE_ORG_GUARD,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2509,6 +2512,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         CONNECTOR_ACCOUNTS,
         CONNECTOR_ACCOUNTS_ORG_SECRET,
         CONNECTOR_ACCOUNTS_CONTRACT,
+        CONNECTOR_ACCOUNT_AUDIENCE_ORG_GUARD,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

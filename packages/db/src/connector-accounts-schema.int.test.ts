@@ -378,6 +378,35 @@ describe("Phase 07.40 connector account constraints", () => {
     expect(await t(acc.bot, "unit", a.child)).toBe(CHECK);
   });
 
+  it("a target names a unit or a member of the account's own organization, never another's or none (07.40 review LO-03)", async () => {
+    const t = (accountId: string, kind: string, targetId: string) =>
+      sqlState(
+        "insert into app.connector_account_audiences (organization_id, account_id, kind, target_id, created_by) values ($1, $2, $3, $4, $5)",
+        [a.id, accountId, kind, targetId, a.admin],
+      );
+    expect(await t(acc.childUnits, "unit", b.child)).toBe(CHECK);
+    expect(await t(acc.childUnits, "unit", randomUUID())).toBe(CHECK);
+    expect(await t(acc.named, "user", b.outsider)).toBe(CHECK);
+    expect(await t(acc.named, "user", randomUUID())).toBe(CHECK);
+    // An own unit and an own member still go in; an existing row cannot be pointed at another organization's target.
+    expect(await t(acc.childUnits, "unit", a.parent)).toBeNull();
+    expect(await t(acc.named, "user", a.childMember)).toBeNull();
+    expect(
+      await sqlState(
+        "update app.connector_account_audiences set target_id = $1 where account_id = $2 and target_id = $3",
+        [b.childMember, acc.named, a.childMember],
+      ),
+    ).toBe(CHECK);
+    await db.query("delete from app.connector_account_audiences where account_id = $1 and target_id = $2", [
+      acc.childUnits,
+      a.parent,
+    ]);
+    await db.query("delete from app.connector_account_audiences where account_id = $1 and target_id = $2", [
+      acc.named,
+      a.childMember,
+    ]);
+  });
+
   it("changing an account's audience kind drops the targets of the earlier kind (never widens, never keeps a stale target)", async () => {
     const srv = await server(a.id);
     const id = await account(a.id, { server: srv, custody: "org", audience: "units" });

@@ -11762,7 +11762,8 @@ BEGIN
   REVOKE ALL ON FUNCTION app.connector_account_label(text, text) FROM PUBLIC;
 
   -- A unit target only on a `units` account, a person only on a `people` account: a target never silently turns another
-  -- kind of account into a shared one. AFTER the row: the tenant policy refuses a cross-tenant row first.
+  -- kind of account into a shared one; and only a unit or member of the same organization. AFTER the row: the tenant
+  -- policy refuses a cross-tenant row first.
   CREATE OR REPLACE FUNCTION app.check_connector_account_audience() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   BEGIN
@@ -11770,6 +11771,16 @@ BEGIN
        WHERE a.organization_id = NEW.organization_id AND a.id = NEW.account_id
          AND ((NEW.kind = 'unit' AND a.audience_kind = 'units') OR (NEW.kind = 'user' AND a.audience_kind = 'people'))) THEN
       RAISE EXCEPTION 'connector_account_audience_kind' USING ERRCODE = 'check_violation';
+    END IF;
+    -- 07.40 review LO-03: the target is a unit or a member of the account's own organization, on insert and on every
+    -- update. A unit deleted later leaves its row (it then matches nobody); a target never names another tenant's id.
+    IF NEW.kind = 'unit' AND NOT EXISTS (SELECT 1 FROM app.org_units u
+       WHERE u.id = NEW.target_id AND u.organization_id = NEW.organization_id) THEN
+      RAISE EXCEPTION 'connector_account_audience_target' USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.kind = 'user' AND NOT EXISTS (SELECT 1 FROM app.org_members m
+       WHERE m.user_id = NEW.target_id AND m.organization_id = NEW.organization_id) THEN
+      RAISE EXCEPTION 'connector_account_audience_target' USING ERRCODE = 'check_violation';
     END IF;
     RETURN NEW;
   END
