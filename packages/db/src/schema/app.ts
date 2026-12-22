@@ -7952,6 +7952,124 @@ export const workBrowsers = appSchema.table(
   ],
 );
 
+// ---------------------------------------------------------------- connector calls (Phase 07.42)
+
+/** `awaiting_approval` and `running` are open; every other state is final. As `@ocw/contracts` `WorkConnectorCallState`. */
+const CONNECTOR_CALL_STATES = [
+  "awaiting_approval",
+  "running",
+  "ok",
+  "refused",
+  "failed",
+  "unknown",
+] as const;
+/** Why a call was refused or failed. As `@ocw/contracts` `WorkConnectorCallCode`. */
+const CONNECTOR_CALL_CODES = [
+  "not_connected",
+  "needs_reconnect",
+  "account_choice_required",
+  "account_not_found",
+  "approval_denied",
+  "approval_expired",
+  "plan_mode",
+  "cap_reached",
+  "insufficient_scope",
+  "blocked",
+  "error",
+  "invalid",
+  "denied",
+  "approval_required",
+  "unavailable",
+  "service_error",
+] as const;
+const textIn = (column: AnyPgColumn, values: readonly string[]) =>
+  sql`${column} in (${sql.raw(values.map((v) => `'${v}'`).join(","))})`;
+
+/**
+ * Phase 07.42 (ADR-0117 §3; D-03): one row per call of a Work Zone prompt over the connector bridge. `request_id` is the
+ * device's: a frame that comes twice finds the first row, so it never reaches the service again. The rows of a prompt are
+ * what its cap counts. Behind the session's audience (RESTRICTIVE `audience_backstop` in post-migrate).
+ *
+ * The tool is known by the catalog's key, `server_id` + `tool_name` (the service's own name). `logical_tool` is the name
+ * rules and the audit used at that moment. The name the grant gave the model is not kept: it can change between grants.
+ * `title` and `account_label` are what readers see, as they were then. The ids of the server and the account have no
+ * foreign key, so the history survives both (as `tool_call_approvals`). All tool columns are null for a name outside the
+ * grant. Never a result. `arguments_canonical` only while a person decides the call.
+ */
+export const workConnectorCalls = appSchema.table(
+  "work_connector_calls",
+  {
+    id: id(),
+    organizationId: orgId(),
+    workSessionId: uuid("work_session_id").notNull(),
+    promptId: uuid("prompt_id").notNull(),
+    authorUserId: uuid("author_user_id").notNull(),
+    /** The person who asked the bot; the author for a person's own prompt. */
+    requesterUserId: uuid("requester_user_id").notNull(),
+    sponsorAgentId: uuid("sponsor_agent_id"),
+    deviceId: uuid("device_id").notNull(),
+    generation: uuid("generation").notNull(),
+    requestId: uuid("request_id").notNull(),
+    serverId: uuid("server_id"),
+    toolName: text("tool_name"),
+    logicalTool: text("logical_tool"),
+    title: text("title"),
+    readOnly: boolean("read_only"),
+    /** Null until the account is chosen. */
+    accountId: uuid("account_id"),
+    accountLabel: text("account_label"),
+    /** The account is the author's own, not one shared with them. */
+    ownAccount: boolean("own_account"),
+    state: text("state", { enum: CONNECTOR_CALL_STATES }).notNull(),
+    refusalCode: text("refusal_code", { enum: CONNECTOR_CALL_CODES }),
+    approvalId: uuid("approval_id"),
+    argumentsCanonical: text("arguments_canonical"),
+    argumentsSha256: text("arguments_sha256").notNull(),
+    createdAt: createdAt(),
+    finishedAt: ts("finished_at"),
+  },
+  (t) => [
+    unique("work_connector_calls_request_uq").on(t.organizationId, t.requestId),
+    index("work_connector_calls_prompt_idx").on(t.organizationId, t.workSessionId, t.promptId),
+    foreignKey({
+      name: "work_connector_calls_session_fk",
+      columns: [t.organizationId, t.workSessionId],
+      foreignColumns: [workSessions.organizationId, workSessions.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "work_connector_calls_prompt_fk",
+      columns: [t.organizationId, t.workSessionId, t.promptId],
+      foreignColumns: [workPrompts.organizationId, workPrompts.workSessionId, workPrompts.id],
+    }).onDelete("cascade"),
+    check("work_connector_calls_state_ck", textIn(t.state, CONNECTOR_CALL_STATES)),
+    check(
+      "work_connector_calls_code_ck",
+      sql`(${t.refusalCode} is not null) = (${t.state} in ('refused','failed'))
+        and (${t.refusalCode} is null or ${textIn(t.refusalCode, CONNECTOR_CALL_CODES)})`,
+    ),
+    check(
+      "work_connector_calls_finished_ck",
+      sql`(${t.finishedAt} is null) = (${t.state} in ('awaiting_approval','running'))`,
+    ),
+    check(
+      "work_connector_calls_tool_ck",
+      sql`num_nonnulls(${t.serverId},${t.toolName},${t.logicalTool},${t.title},${t.readOnly}) in (0,5)
+        and (${t.title} is null or char_length(${t.title}) between 1 and 120)`,
+    ),
+    check(
+      "work_connector_calls_account_ck",
+      sql`num_nonnulls(${t.accountId},${t.accountLabel},${t.ownAccount}) in (0,3)
+        and (${t.accountLabel} is null or char_length(${t.accountLabel}) between 1 and 60)`,
+    ),
+    check(
+      "work_connector_calls_arguments_ck",
+      sql`${t.argumentsCanonical} is null
+        or (${t.state} = 'awaiting_approval' and octet_length(${t.argumentsCanonical}) <= 32768)`,
+    ),
+    check("work_connector_calls_arguments_sha256_ck", sql`${t.argumentsSha256} ~ '^[0-9a-f]{64}$'`),
+  ],
+);
+
 // ---------------------------------------------------------------- HR (Phase 07.19)
 
 /** A user column of the HR tables: the person's account may be deleted; the HR row stays, unattributed. */

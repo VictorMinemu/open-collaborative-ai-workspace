@@ -12259,3 +12259,20 @@ BEGIN
   GRANT EXECUTE ON FUNCTION app.mcp_registry_checkpoint(timestamptz, timestamptz, text, timestamptz, text) TO ocw_app;
 END
 $registry$;
+
+-- Connector calls of Work Zone prompts (Phase 07.42, ADR-0117 §3; D-03). `work_connector_calls` carries organization_id,
+-- so the loop at the top gives it ENABLE + FORCE RLS and `tenant_isolation`. A row names a person's account, so it also
+-- follows its session's audience, as the session's prompts do; a user-less system transaction passes through the session
+-- policy's own rule. TRUNCATE ignores RLS, and the rows are what keeps a replayed frame from calling a service twice and
+-- what a prompt's cap counts, so the app role never truncates them.
+DO $work_connector_calls$
+BEGIN
+  IF to_regclass('app.work_connector_calls') IS NULL THEN RETURN; END IF;
+
+  DROP POLICY IF EXISTS audience_backstop ON app.work_connector_calls;
+  CREATE POLICY audience_backstop ON app.work_connector_calls AS RESTRICTIVE FOR ALL
+    USING (EXISTS (SELECT 1 FROM app.work_sessions s WHERE s.id = work_connector_calls.work_session_id))
+    WITH CHECK (EXISTS (SELECT 1 FROM app.work_sessions s WHERE s.id = work_connector_calls.work_session_id));
+  REVOKE TRUNCATE ON app.work_connector_calls FROM ocw_app;
+END
+$work_connector_calls$;
