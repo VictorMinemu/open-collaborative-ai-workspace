@@ -113,7 +113,7 @@ import {
   transition,
   transitionConnectRequest,
 } from "./connect-requests";
-import { postConnectCard, updateConnectCard } from "./connect-view";
+import { connectServiceName, postConnectCard, updateConnectCard } from "./connect-view";
 import { publicListGate } from "./public-list";
 
 /**
@@ -945,7 +945,9 @@ async function runStations(
     station: CONNECT_STATION.signIn,
     server,
     wayIn,
-    service: server.name,
+    // 07.41-23 follow-up: the person's word when it is a known alias of this server's directory entry ("Outlook"), as a
+    // card that asked a question first keeps it; else the server's name. One name on every card of the request.
+    service: connectServiceName(d.understood.service, server.name),
     // 07.41-15 review: a public-list install's host and namespace, shown on the card (`ConnectStoredCandidate`).
     ...(unreviewed ? { candidate: { unreviewed }, unreviewed } : {}),
     ...(widening
