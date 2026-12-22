@@ -210,6 +210,11 @@ export function substituteTemplate(
   return url === null ? REFUSED : { ok: true, url };
 }
 
+/** The host a person may be shown for a template: its fixed suffix (the whole host when no variable is in it). */
+export function templateSuffix(template: string): string | null {
+  return parseTemplate(template)?.suffix ?? null;
+}
+
 /** What a choice card may show: each variable's name, its fixed choices (or null) and whether it is free. */
 export function templateVariablesView(row: TemplateRow): TemplateVariableView[] {
   const parsed = parseTemplate(row.template);

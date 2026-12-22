@@ -46,6 +46,7 @@ export { recoveryConnections } from "./recovery";
 import { registerOrgConnectionRoutes } from "./org-routes";
 import { registerProposalRoutes } from "./proposal-routes";
 import { type ConnectorProposals, registerProposals } from "./proposals";
+import { registerRegistryMirror } from "./registry-mirror";
 import { registerConnectorRoutes } from "./routes";
 
 export {
@@ -124,10 +125,22 @@ export function createConnectorsModule(
 ): ApiModule & { proposals: ConnectorProposals } {
   const perms = createPermissionService(core);
   const proposals = registerProposals(core, { perms, approvals: deps.approvals });
+  // 07.41-11 (D-04, R-07): the hourly registry mirror; nothing is scheduled when the registry is off.
+  const registryMirror = registerRegistryMirror(core);
   return {
     name: "connectors",
     proposals,
     register(app) {
+      if (registryMirror) {
+        // After the job runtime started (root hooks run first): a worker that never synced starts at once.
+        app.addHook("onReady", async () => {
+          await registryMirror.start();
+        });
+        app.addHook("onClose", async () => {
+          registryMirror.stop();
+          await registryMirror.settled();
+        });
+      }
       registerConnectorRoutes(app, core, perms);
       registerOrgConnectionRoutes(app, core, perms);
       registerProposalRoutes(app, core, { perms, approvals: deps.approvals });
@@ -158,4 +171,29 @@ export { memberAccounts } from "./credentials";
 export { connectorFiles } from "./files";
 export { refuseMeeting } from "./meeting-protocol";
 export { meetingSource } from "./meeting-source";
+export {
+  markSigninKind,
+  REGISTRY_MIRROR_LIMITS,
+  type RegistryMirrorEntry,
+  type RegistryMirrorHit,
+  type RegistryMirrorSearch,
+  type RegistryMirrorStatus,
+  type RegistrySigninKind,
+  registryMirrorEntry,
+  registryMirrorStatus,
+  searchRegistryMirror,
+  syncRegistryMirror,
+} from "./registry-mirror";
+export {
+  type AcceptedTemplate,
+  acceptTemplate,
+  isSafeTemplateValue,
+  substituteTemplate,
+  type TemplateRow,
+  type TemplateUrl,
+  type TemplateVariable,
+  type TemplateVariableView,
+  templateSuffix,
+  templateVariablesView,
+} from "./registry-template";
 export { connectorNotesFor } from "./sheet";
