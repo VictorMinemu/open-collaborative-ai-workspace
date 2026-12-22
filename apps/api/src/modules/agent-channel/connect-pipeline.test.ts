@@ -770,6 +770,26 @@ describe("a public-list install never takes a reviewed or existing name (07.41-1
       pick: { source: "catalog", serverId: "srv-notion" },
     });
   });
+
+  it("the company's server wins over a member's install of the same name, whatever the catalog's order (MD-07)", () => {
+    const company = server("Pizarra", { serverId: "srv-company" });
+    const member = server("Pizarra", {
+      serverId: "srv-member",
+      memberInstalled: true,
+      urlKey: normalizeConnectorUrl("https://pizarra-own.example/mcp"),
+    });
+    for (const catalog of [
+      [company, member],
+      [member, company],
+    ])
+      expect(findStation({ words: "pizarra", catalog, mirror: [] })).toEqual({
+        pick: { source: "catalog", serverId: "srv-company" },
+      });
+    // A company server the asker may not use is no candidate: their own install answers.
+    expect(
+      findStation({ words: "pizarra", catalog: [{ ...company, usable: false }, member], mirror: [] }),
+    ).toEqual({ pick: { source: "catalog", serverId: "srv-member" } });
+  });
 });
 
 describe("a template's host pattern (07.41-15 review E)", () => {

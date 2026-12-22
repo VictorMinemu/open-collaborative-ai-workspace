@@ -952,17 +952,17 @@ describe("07.41 review HI-02: Undo of a shared connect is the shared disconnect,
   });
 
   it("the company account is re-sealed with a newer sign-in after the receipt: Undo answers changed_since, nothing removed", async () => {
-    const pizarra = await f.registerService("Pizarra");
+    const caballete = await f.registerService("Caballete");
     const row = await cardOf(
       await victorTurn(),
-      { service: "Pizarra", account: "pizarra@", for: { kind: "company" } },
+      { service: "Caballete", account: "caballete@", for: { kind: "company" } },
       "sign_in",
     );
     expect(
       (await f.finishSignIn(f.s.victor, await f.signInViaCard(f.s.victor, row.card_message_id))).status,
     ).toBe(302);
-    const [connected] = await sharedAccounts(pizarra.id);
-    expect(connected).toMatchObject({ label: "pizarra@", audience_kind: "company" });
+    const [connected] = await sharedAccounts(caballete.id);
+    expect(connected).toMatchObject({ label: "caballete@", audience_kind: "company" });
     const receipt = await viewOf(f.s.victor, row.card_message_id);
     expect(receipt.undo).toMatchObject({ undoHash: expect.any(String) });
 
@@ -972,14 +972,14 @@ describe("07.41 review HI-02: Undo of a shared connect is the shared disconnect,
       "update app.connector_accounts set connected_at = connected_at + interval '1 minute', account_label = 'otra@' where id = $1",
       [connected?.id],
     );
-    const [replaced] = await sharedAccounts(pizarra.id);
+    const [replaced] = await sharedAccounts(caballete.id);
     expect(replaced?.id).toBe(connected?.id);
     expect(replaced?.connected_at).not.toEqual(connected?.connected_at);
 
     const res = await undo(f.s.victor, row.id, receipt.undo.undoHash);
     expect(res.status, JSON.stringify(res.body)).toBe(409);
     expect(res.body?.error?.code).toBe("changed_since");
-    expect(await sharedAccounts(pizarra.id)).toEqual([replaced]);
+    expect(await sharedAccounts(caballete.id)).toEqual([replaced]);
     expect(
       (
         await f.s.su.query(

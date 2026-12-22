@@ -612,12 +612,14 @@ export function findStation(p: {
   const entryUrl = entry ? normalizeConnectorUrl(entry.url) : null;
   // 07.41-15 review (G): a member's own install matched by NAME alone never hides a reviewed directory entry those words
   // name (a public-list publisher could have chosen the name); at the entry's address it is theirs.
-  const byName = p.catalog.find(
+  const named = p.catalog.filter(
     (s) =>
       s.usable &&
       serviceKeyOf(s.name) === key &&
       (!entry || !s.memberInstalled || (entryUrl !== null && s.urlKey === entryUrl)),
   );
+  // Several of the same name: the company's server first, like `ocw_connections` (07.41 review MD-07).
+  const byName = named.find((s) => !s.memberInstalled) ?? named[0];
   if (byName) return { pick: { source: "catalog", serverId: byName.serverId } };
   // 07.41-15 review: the company holds a server with this very name, but not for this person (its audience, or it is
   // off). That restriction is the admin's answer: nothing else with the name is found or installed around it.
