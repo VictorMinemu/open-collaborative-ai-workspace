@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { connectText } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createFakeMcp } from "../../../../../infra/fake-model/fake-mcp.mjs";
 import type { TestClient } from "../../testing";
@@ -490,5 +491,147 @@ describe("a shared key: the audience decided again at the tap, the server opened
         [unit.soporte, f.s.alexId],
       );
     }
+  });
+});
+
+describe("the key reaches only the secret store (the canary sweep)", () => {
+  it("a key typed in chat as the service or the account is refused with the fixed sentence and never kept", async () => {
+    for (const [body, language] of [
+      [{ service: KEY }, "en"],
+      [{ service: "Holded", account: KEY, language: "es" }, "es"],
+      [{ service: `Holded ${WRONG}` }, "en"],
+    ] as const) {
+      const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta esto" });
+      const res = await f.connect(ev, body);
+      modelAnswers.push(res.body as Json);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        ok: false,
+        code: "key_in_chat",
+        sentence: connectText(language, "model_key_in_chat"),
+      });
+      expect((await f.requests()).filter((r) => r.turn_event_id === ev.eventId)).toEqual([]);
+    }
+    // An account name is not a key: "soporte@" and "facturas@empresa.es" still post a card.
+    await registerKeyService("Contasimple");
+    for (const account of ["soporte@", "facturas@empresa.es"]) {
+      const row = await anaCard("Contasimple", { account });
+      expect(row.label).toBe(account);
+    }
+  });
+
+  it("a 400 (a line break, a body that is not JSON, an unknown field) and a 409 (a stale hash) echo nothing", async () => {
+    const row = await anaCard("Holded", { account: "otra@" });
+    const view = await viewOf(f.ana, row.card_message_id);
+    const answers: Res[] = [
+      await post(f.ana, view.requestId, { actionHash: view.actionHash, value: `${KEY}\nmore` }),
+      await post(f.ana, view.requestId, { actionHash: view.actionHash, value: KEY, extra: KEY }),
+      await post(f.ana, view.requestId, { actionHash: "0".repeat(64), value: KEY }),
+    ];
+    const raw = await fetch(`${f.s.stack.baseUrl}/api/v1/connect/${view.requestId}/secret`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: f.ana.cookieHeader },
+      body: `{"actionHash":"${view.actionHash}","value":"${KEY}`,
+    });
+    answers.push({ status: raw.status, body: JSON.parse(await raw.text()) as Json });
+    expect(answers.map((a) => a.status)).toEqual([400, 400, 409, 400]);
+    expect(answers.map((a) => a.body?.error?.code)).toEqual([
+      "invalid_key",
+      "invalid_key",
+      "card_not_decidable",
+      "invalid_key",
+    ]);
+    for (const a of answers) expect(JSON.stringify(a.body)).not.toContain(CANARY);
+  });
+
+  it("after a success, a rejection, a 400 and a 409: the key is in no row, Redis key or value, log line, publish or model answer", async () => {
+    // Every table the API writes (app, auth and the job queue): messages, cards, audit, connect requests, cell and
+    // realtime events (stream_events) included. Sealed secrets are ciphertext, so the plain key is nowhere.
+    const tables = (
+      await f.s.su.query(
+        `select table_schema, table_name from information_schema.tables
+          where table_type = 'BASE TABLE' and table_schema in ('app', 'auth', 'pgboss') order by 1, 2`,
+      )
+    ).rows as Array<{ table_schema: string; table_name: string }>;
+    expect(tables.map((t) => `${t.table_schema}.${t.table_name}`)).toEqual(
+      expect.arrayContaining([
+        "app.messages",
+        "app.message_cards",
+        "app.audit_events",
+        "app.connect_requests",
+        "app.stream_events",
+        "app.secrets",
+      ]),
+    );
+    const leaks: string[] = [];
+    for (const t of tables) {
+      const n = Number(
+        (
+          await f.s.su.query(
+            `select count(*)::int as n from "${t.table_schema}"."${t.table_name}" r where r::text like $1`,
+            [`%${CANARY}%`],
+          )
+        ).rows[0]?.n,
+      );
+      if (n > 0) leaks.push(`${t.table_schema}.${t.table_name}`);
+    }
+    expect(leaks).toEqual([]);
+    // The sweep is real: the secret rows exist and the requests were done, failed and refused above.
+    expect(
+      Number((await f.s.su.query("select count(*)::int as n from app.secrets")).rows[0]?.n),
+    ).toBeGreaterThan(0);
+    const states = new Set((await f.requests()).map((r) => `${r.widget}:${r.state}`));
+    expect([...states]).toEqual(expect.arrayContaining(["receipt:done", "secret:failed"]));
+
+    // Every Redis key and value (SCAN), whatever its type.
+    const redis = f.s.stack.built.core.bus.pub;
+    const send = (args: string[]) => redis.sendCommand(args) as Promise<unknown>;
+    const seen: string[] = [];
+    let cursor = "0";
+    do {
+      const [next, keys] = (await send(["SCAN", cursor, "COUNT", "500"])) as [string, string[]];
+      cursor = String(next);
+      for (const key of keys) {
+        const type = String(await send(["TYPE", key]));
+        const value =
+          type === "string"
+            ? await send(["GET", key])
+            : type === "hash"
+              ? await send(["HGETALL", key])
+              : type === "list"
+                ? await send(["LRANGE", key, "0", "-1"])
+                : type === "set"
+                  ? await send(["SMEMBERS", key])
+                  : type === "zset"
+                    ? await send(["ZRANGE", key, "0", "-1"])
+                    : type === "stream"
+                      ? await send(["XRANGE", key, "-", "+"])
+                      : null;
+        seen.push(`${key} ${JSON.stringify(value)}`);
+      }
+    } while (cursor !== "0");
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.filter((line) => line.includes(CANARY))).toEqual([]);
+
+    // The request logger at debug level: incoming requests, responses and errors of every secret call above.
+    const logs = f.s.logs;
+    // The secret calls' request ids (their incoming lines carry the route), then those requests' completed statuses.
+    const reqIdOf = (line: string) => /"reqId":"([^"]+)"/u.exec(line)?.[1] ?? null;
+    const secretReqs = new Set(
+      logs.filter((l) => l.includes("/api/v1/connect/:requestId/secret")).flatMap((l) => reqIdOf(l) ?? []),
+    );
+    const statuses = new Set(
+      logs
+        .filter((l) => secretReqs.has(reqIdOf(l) ?? ""))
+        .flatMap((l) => /"statusCode":(\d{3})/u.exec(l)?.[1] ?? []),
+    );
+    expect([...statuses]).toEqual(expect.arrayContaining(["200", "400", "409"]));
+    expect(logs.filter((l) => l.includes(CANARY))).toEqual([]);
+
+    // Every realtime publish, every cell event (stream_events, swept above) and every answer the model got.
+    expect(published.length).toBeGreaterThan(0);
+    expect(published.filter((m) => m.includes(CANARY))).toEqual([]);
+    expect(modelAnswers.length).toBeGreaterThan(0);
+    expect(JSON.stringify(modelAnswers)).not.toContain(CANARY);
   });
 });

@@ -3,13 +3,14 @@ import { describe, expect, it } from "vitest";
 import {
   type AudienceFacts,
   allowedAfterOutsideContent,
-  type ConnectAudienceDraft,
   audienceStation,
   CONNECT_CHOICES_MAX,
+  type ConnectAudienceDraft,
   type FindCatalogServer,
   type FindMirrorHit,
   findStation,
   installPlan,
+  isSecretShaped,
   nameRestricted,
   providerLabelMismatch,
   registryBindingMatches,
@@ -930,5 +931,44 @@ describe("providerLabelMismatch", () => {
     expect(providerLabelMismatch("Ventas", "ventas@fake-mcp.test")).toBeNull();
     expect(providerLabelMismatch("soporte@", null)).toBeNull();
     expect(providerLabelMismatch("soporte@", "   ")).toBeNull();
+  });
+});
+
+describe("isSecretShaped: a key typed in chat is never a service or account name (07.41-21)", () => {
+  it("keys: known prefixes, long random tokens, the chat secret detector's findings", () => {
+    for (const text of [
+      "ocw-canary-7c1f-4e9a2b6d8f0c3a5e7b9d1f2a4c6e8b0d",
+      "Holded ocw-canary-7c1f-rejected-1b3d5f7a9c2e4f6a8b0d2c4e",
+      ["sk", "proj", "4f9a2b6d8f0c3a5e7b9d1f2a"].join("-"),
+      ["sk", "live", "51HxQ2bL9xY7pQ3vR8tK2mN4"].join("_"),
+      ["ghp", "1A2b3C4d5E6f7G8h9I0jK1l2M3n4O5p6Q7r8"].join("_"),
+      ["xoxb", "1234567890", "0987654321", "AbCdEfGhIjKlMnOp"].join("-"),
+      ["AKIA", "IOSFODNN7EXAMPLE"].join(""),
+      ["ntn", "4f9a2b6d8f0c3a5e7b9d1f2a4c6e"].join("_"),
+      ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0In0", "c2lnbmF0dXJl"].join("."),
+      "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "Q2hhbmdlTWVQbGVhc2VUaGlzSXNBU2VjcmV0S2V5",
+    ]) {
+      expect(isSecretShaped(text), text).toBe(true);
+    }
+  });
+
+  it("names: services, labels, addresses and teams stay names", () => {
+    for (const text of [
+      "Notion",
+      "Microsoft 365",
+      "Microsoft365BusinessPremium",
+      "Google Workspace",
+      "Holded",
+      "info@",
+      "soporte@",
+      "facturas@empresa.es",
+      "ventas-europa-2026",
+      "Cuenta de Soporte N2",
+      "Zendesk Sell",
+      "Outlook de Ventas",
+    ]) {
+      expect(isSecretShaped(text), text).toBe(false);
+    }
   });
 });

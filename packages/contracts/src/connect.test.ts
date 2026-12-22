@@ -321,6 +321,7 @@ describe("the model's answers (D-01: closed codes and labels only)", () => {
       "limit_reached",
       "not_allowed",
       "outside_content",
+      "key_in_chat",
     ]);
     expect([...ConnectWidget.options]).toEqual(["choice", "sign_in", "secret", "confirm", "receipt"]);
     expect([...ConnectState.options]).toEqual([
