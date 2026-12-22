@@ -1,6 +1,6 @@
-import { RedisContainer, type StartedRedisContainer } from "@testcontainers/redis";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { RedisBus } from "../../lib/redis";
+import { startTestRedis, type TestRedis } from "../../testing-redis";
 import {
   cooldownUntil,
   dailyBudgetLeft,
@@ -10,10 +10,10 @@ import {
 } from "./limits";
 
 describe("public provider quotas on Redis", () => {
-  let server: StartedRedisContainer;
+  let server: TestRedis;
   let bus: RedisBus;
   beforeAll(async () => {
-    server = await new RedisContainer("redis:8").start();
+    server = await startTestRedis();
     bus = await RedisBus.connect(server.getConnectionUrl());
   });
   afterAll(async () => {
@@ -58,7 +58,7 @@ describe("public provider quotas on Redis", () => {
 
 describe("provider-declared backoff", () => {
   it("backs off across tenants and accounts for the smallest remote quota", async () => {
-    const server = await new RedisContainer("redis:8").start();
+    const server = await startTestRedis();
     const bus = await RedisBus.connect(server.getConnectionUrl());
     try {
       await recordProviderLimit(bus.pub, "stackexchange", 300, 8, 7000);

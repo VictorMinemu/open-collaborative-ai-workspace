@@ -1,12 +1,12 @@
-import { RedisContainer } from "@testcontainers/redis";
 import { expect, it } from "vitest";
 import { RedisBus } from "../../../lib/redis";
+import { startTestRedis } from "../../../testing-redis";
 import { startFakeWeb, webTestEnv } from "../testing";
 import { fetchPage } from "./fetch";
 import { robotsAllows } from "./robots";
 
 it("honors robots per hop in scheduled reads, leaves direct reads interactive, caches one day per organization", async () => {
-  const server = await new RedisContainer("redis:8").start();
+  const server = await startTestRedis();
   const bus = await RedisBus.connect(server.getConnectionUrl());
   const fake = await startFakeWeb();
   try {

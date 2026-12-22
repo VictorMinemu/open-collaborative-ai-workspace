@@ -8,7 +8,6 @@ import { checkSchema, createTenantDb, localMigrations, type TenantDb } from "@oc
 import { bootstrapRoles, JOB_QUEUE_NAMES, MIGRATIONS_DIR, runMigrations } from "@ocw/db/migrate";
 import { POSTGRES_TEST_IMAGE, startAllOrNone } from "@ocw/db/testing";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
-import { RedisContainer, type StartedRedisContainer } from "@testcontainers/redis";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
@@ -24,6 +23,7 @@ import { orgResource, unitResource, workSessionResource } from "./modules/organi
 import { decide } from "./modules/organization/permissions/resolve";
 import { TestClient, type TestStack } from "./testing";
 import { FakeDevice, pairTestDevice } from "./testing-device";
+import { startTestRedis, type TestRedis } from "./testing-redis";
 import { deviceBarrier } from "./testing-work-session-core";
 
 /**
@@ -736,7 +736,7 @@ async function checkRecoveredWorkspace(stack: TestStack, t: CheckoutTenant, othe
 
 describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
   let pgc: StartedPostgreSqlContainer;
-  let redis: StartedRedisContainer;
+  let redis: TestRedis;
   let urls: { superuser: string; migrator: string; app: string; auth: string };
   let before: Map<string, number>;
   let originalAuditIds: string[];
@@ -791,7 +791,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         .withUsername("postgres")
         .withPassword("postgres")
         .start(),
-      new RedisContainer("redis:8").start(),
+      startTestRedis(),
     ]);
     const url = (u: string, p: string) => `postgres://${u}:${p}@${pgc.getHost()}:${pgc.getPort()}/ocw`;
     urls = {

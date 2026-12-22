@@ -17,6 +17,11 @@ export interface TestRedis {
 
 export const newTestRedis = () => new RedisContainer("redis:8");
 
+/** The worker slot's shared Redis, emptied; a container of its own outside the integration run's global setup. */
+export async function startTestRedis(): Promise<TestRedis> {
+  return (await leaseTestRedis()) ?? newTestRedis().start();
+}
+
 /** Starts `count` Redis servers once per integration run; `leaseTestRedis` hands them out. */
 export async function startSharedTestRedis(count: number): Promise<SharedSet> {
   return shareServers(await startAllOrNone(Array.from({ length: count }, () => newTestRedis().start())));

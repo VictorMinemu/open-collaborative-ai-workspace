@@ -1,6 +1,6 @@
-import { RedisContainer, type StartedRedisContainer } from "@testcontainers/redis";
 import { createClient } from "redis";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { startTestRedis, type TestRedis } from "../testing-redis";
 import { RATE_LIMIT_PREFIX, RedisRateLimitStore, redisRateLimitStore } from "./rate-limit-store";
 import type { RedisClient } from "./redis";
 
@@ -10,11 +10,11 @@ import type { RedisClient } from "./redis";
  * on one Redis) share one counter. Real Redis 8 (testcontainers).
  */
 
-let redis: StartedRedisContainer;
+let redis: TestRedis;
 let client: RedisClient;
 
 beforeAll(async () => {
-  redis = await new RedisContainer("redis:8").start();
+  redis = await startTestRedis();
   // Docker can still be opening the host port when Redis reports ready. Bound startup retries,
   // and let connect() reject on exhaustion. Errors after setup must still fail the suite.
   client = createClient({

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { RedisContainer } from "@testcontainers/redis";
 import { expect, it } from "vitest";
 import { RedisBus } from "../../lib/redis";
+import { startTestRedis } from "../../testing-redis";
 import {
   lastQuery,
   lookupSearch,
@@ -17,7 +17,7 @@ const scope = { kind: "task" as const, key: randomUUID() };
 const meta = { kind: "quick_fact" as const, language: "es" as const, version: 2 };
 const query = "Obras de Galdós";
 it("separates tenants, settings, queries, scopes and minutes 11 through 15 without preserving snippets", async () => {
-  const container = await new RedisContainer("redis:8").start();
+  const container = await startTestRedis();
   const bus = await RedisBus.connect(container.getConnectionUrl());
   try {
     const redis = bus.pub;

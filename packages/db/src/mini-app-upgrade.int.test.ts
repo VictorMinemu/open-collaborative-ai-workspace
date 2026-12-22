@@ -2,14 +2,13 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { expect, it } from "vitest";
 import { bootstrapRoles, MIGRATIONS_DIR, runMigrations } from "./migrate";
 import { seedMiniAppTenant } from "./mini-app-fixture";
-import { POSTGRES_TEST_IMAGE } from "./testing";
+import { startEmptyTestDatabase } from "./testing";
 
 const names = readdirSync(MIGRATIONS_DIR)
   .filter((n) => /^\d{14}_/.test(n))
@@ -28,13 +27,9 @@ it("has a single direct predecessor", ancestry);
 
 it("upgrades the immediate predecessor without altering existing Files, questions, skills or approvals and reapplies policy SQL", async () => {
   ancestry();
-  const container = await new PostgreSqlContainer(POSTGRES_TEST_IMAGE)
-    .withDatabase("ocw")
-    .withUsername("postgres")
-    .withPassword("postgres")
-    .start();
+  const container = await startEmptyTestDatabase();
   const passwords = { migrator: "mini-migrator-test", app: "mini-app-test", auth: "mini-auth-test" };
-  const url = new URL(container.getConnectionUri());
+  const url = new URL(container.superuserUrl);
   url.username = "ocw_migrator";
   url.password = passwords.migrator;
   const migratorUrl = String(url);
@@ -42,7 +37,7 @@ it("upgrades the immediate predecessor without altering existing Files, question
   const folder = mkdtempSync(join(tmpdir(), "mini-app-upgrade-"));
   const links: string[] = [];
   try {
-    await bootstrapRoles(container.getConnectionUri(), passwords);
+    await bootstrapRoles(container.superuserUrl, passwords);
     for (const name of names.slice(0, target)) {
       const link = join(folder, name);
       symlinkSync(join(MIGRATIONS_DIR, name), link, "junction");

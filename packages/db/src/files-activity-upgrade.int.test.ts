@@ -2,13 +2,12 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { ConnectorAccountLabel, connectorLabelKey } from "@ocw/contracts";
-import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { expect, it } from "vitest";
 import { bootstrapRoles, MIGRATIONS_DIR, runMigrations } from "./migrate";
-import { POSTGRES_TEST_IMAGE } from "./testing";
+import { startEmptyTestDatabase } from "./testing";
 
 async function beforeAccounts(pool: pg.Pool) {
   const folders = readdirSync(MIGRATIONS_DIR).filter((name) => /^\d{14}_/.test(name));
@@ -30,14 +29,9 @@ async function beforeAccounts(pool: pg.Pool) {
 }
 
 it("upgrades real single-account rows and their shares, keeping labels usable and sealed bytes unchanged", async () => {
-  const container = await new PostgreSqlContainer(POSTGRES_TEST_IMAGE)
-    .withDatabase("ocw")
-    .withUsername("postgres")
-    .withPassword("postgres")
-    .start();
+  const container = await startEmptyTestDatabase();
   const passwords = { migrator: "files-migrator-test", app: "files-app-test", auth: "files-auth-test" };
-  const url = (name: string, pw: string) =>
-    "postgres://" + name + ":" + pw + "@" + container.getHost() + ":" + container.getPort() + "/ocw";
+  const url = (name: string, pw: string) => container.url(name, pw);
   const migratorUrl = url("ocw_migrator", passwords.migrator);
   const pool = new pg.Pool({ connectionString: migratorUrl, max: 1 });
   try {

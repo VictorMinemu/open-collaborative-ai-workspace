@@ -20,6 +20,19 @@ export interface TestDatabase {
   stop(): Promise<void>;
 }
 
+/** An empty, unmigrated database on the worker's shared PostgreSQL server (or a dedicated container). */
+export interface EmptyTestDatabase {
+  container?: StartedPostgreSqlContainer;
+  host: string;
+  port: number;
+  database: string;
+  superuserUrl: string;
+  url(user: string, password: string, db?: string): string;
+  /** Creates an additional empty database on the same server, dropped automatically on `stop()`. */
+  createExtraDatabase(prefix?: string): Promise<string>;
+  stop(): Promise<void>;
+}
+
 const PW = { migrator: "migrator-test-pw", app: "app-test-pw", auth: "auth-test-pw" };
 
 /** Anything a test starts that must be stopped (a started container, a test database, a stack). */
@@ -283,6 +296,94 @@ async function startDedicatedDatabase(
     migratorUrl,
     appUrl: url("ocw_app", PW.app),
     authUrl: url("ocw_auth", PW.auth),
+    stop: async () => {
+      await container.stop();
+    },
+  };
+}
+
+/**
+ * An empty (unmigrated) PostgreSQL 18 database with pgvector available on the worker slot's shared server,
+ * avoiding a dedicated Docker container for upgrade/migration tests. Falls back to a fresh container outside
+ * the integration project's global setup or when `OCW_TEST_PG_DEDICATED=1`.
+ */
+export async function startEmptyTestDatabase(): Promise<EmptyTestDatabase> {
+  const lease = await leaseSharedServer(SHARED_SERVERS_KEY);
+  if (lease) {
+    const { host, port } = lease.server;
+    const database = `ocw_empty_${randomBytes(6).toString("hex")}`;
+    const url = (user: string, pw: string, db = database) => `postgres://${user}:${pw}@${host}:${port}/${db}`;
+    const admin = async (sql: string) => {
+      const client = new pg.Client({ connectionString: url("postgres", "postgres", "postgres") });
+      await client.connect();
+      try {
+        await client.query(sql);
+      } finally {
+        await client.end();
+      }
+    };
+    const created = [database];
+    const dropAll = async () => {
+      for (const db of created.reverse()) {
+        await admin(`drop database if exists ${db} with (force)`).catch(() => {});
+      }
+    };
+    try {
+      await admin(`create database ${database}`);
+    } catch (err) {
+      await dropAll();
+      lease.release();
+      throw err;
+    }
+    return {
+      host,
+      port,
+      database,
+      superuserUrl: url("postgres", "postgres"),
+      url,
+      createExtraDatabase: async (prefix = "extra") => {
+        const extra = `ocw_${prefix.replace(/[^a-z0-9_]/gi, "")}_${randomBytes(6).toString("hex")}`;
+        await admin(`create database ${extra}`);
+        created.push(extra);
+        return extra;
+      },
+      stop: async () => {
+        try {
+          await dropAll();
+        } finally {
+          lease.release();
+        }
+      },
+    };
+  }
+
+  const database = "ocw";
+  const container = await new PostgreSqlContainer(POSTGRES_TEST_IMAGE)
+    .withDatabase(database)
+    .withUsername("postgres")
+    .withPassword("postgres")
+    .start();
+  const host = container.getHost();
+  const port = container.getPort();
+  const url = (user: string, pw: string, db = database) => `postgres://${user}:${pw}@${host}:${port}/${db}`;
+  return {
+    container,
+    host,
+    port,
+    database,
+    superuserUrl: url("postgres", "postgres"),
+    url,
+    createExtraDatabase: async (prefix = "extra") => {
+      const extra = `ocw_${prefix.replace(/[^a-z0-9_]/gi, "")}_${randomBytes(6).toString("hex")}`;
+      const client = new pg.Client({ connectionString: url("postgres", "postgres", "postgres") });
+      await client.connect();
+      try {
+        await client.query(`create database ${extra}`);
+      } finally {
+        await client.end();
+      }
+      return extra;
+    },
     stop: async () => {
       await container.stop();
     },

@@ -2,13 +2,12 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { ConnectorAccountLabel, connectorLabelKey } from "@ocw/contracts";
-import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { expect, it } from "vitest";
 import { bootstrapRoles, MIGRATIONS_DIR, runMigrations } from "./migrate";
-import { POSTGRES_TEST_IMAGE } from "./testing";
+import { startEmptyTestDatabase } from "./testing";
 
 // Phase 07.40 (D-05, CC-05, success criterion 3): migration A must lose nothing. A real database is migrated to the
 // folder just before `_connector_accounts`, seeded with every legacy account shape and every row that names an
@@ -55,18 +54,13 @@ type Expected = {
 };
 
 it("upgrades every legacy member, organization and bot account losslessly and keeps every reference joining", async () => {
-  const container = await new PostgreSqlContainer(POSTGRES_TEST_IMAGE)
-    .withDatabase("ocw")
-    .withUsername("postgres")
-    .withPassword("postgres")
-    .start();
+  const container = await startEmptyTestDatabase();
   const passwords = {
     migrator: "accounts-migrator-test",
     app: "accounts-app-test",
     auth: "accounts-auth-test",
   };
-  const url = (name: string, pw: string) =>
-    `postgres://${name}:${pw}@${container.getHost()}:${container.getPort()}/ocw`;
+  const url = (name: string, pw: string) => container.url(name, pw);
   const migratorUrl = url("ocw_migrator", passwords.migrator);
   const pool = new pg.Pool({ connectionString: migratorUrl, max: 1 });
   try {
