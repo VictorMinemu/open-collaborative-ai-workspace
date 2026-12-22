@@ -619,10 +619,20 @@ describe("wayInStation: the way in, from the preview and the service's sign-in k
   });
 
   it("the way in found is cached on the row only when it says something about the service", () => {
-    expect(signinKindOf({ wayIn: "direct" })).toBe("direct");
-    expect(signinKindOf({ wayIn: "key" })).toBe("key");
-    expect(signinKindOf({ stop: "advanced_not_yet" })).toBe("company_app");
-    expect(signinKindOf({ stop: "not_available_here" })).toBeNull();
+    const plain = { templated: false };
+    expect(signinKindOf({ wayIn: "direct" }, plain)).toBe("direct");
+    expect(signinKindOf({ wayIn: "key" }, plain)).toBe("key");
+    expect(signinKindOf({ stop: "advanced_not_yet" }, plain)).toBe("company_app");
+    expect(signinKindOf({ stop: "not_available_here" }, plain)).toBeNull();
+  });
+
+  it("a template filled with one company's workspace speaks for that company only: never cached (07.41 review LO-04)", () => {
+    const templated = { templated: true };
+    expect(signinKindOf({ wayIn: "direct" }, templated)).toBeNull();
+    expect(signinKindOf({ wayIn: "company_app" }, templated)).toBeNull();
+    expect(signinKindOf({ stop: "advanced_not_yet" }, templated)).toBeNull();
+    // A key row's way in is the row's own header, never a preview: the same for every company.
+    expect(signinKindOf({ wayIn: "key" }, templated)).toBe("key");
   });
 });
 
