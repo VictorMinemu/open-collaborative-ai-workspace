@@ -3119,20 +3119,20 @@ records the implementation, focused test results and the remaining combined inte
 **Requirements**: CC-01, CC-02, CC-03, CC-04, CC-05, CC-06
 **Depends on:** Phase 07.39
 **Design:** docs/adr/0115-conversational-connectors.md
-**Plans:** 20 plans
+**Plans:** 10/20 plans executed
 
 Plans:
 
-- [ ] 07.40-01-PLAN.md — W1 · Tracer: connector_accounts + mirror triggers, candidates function, one shared company account used by a bot end-to-end with audit
-- [ ] 07.40-02-PLAN.md — W2 · Audience SQL functions (in-audience, covers, offers, people, clear) and rewritten counts/impact/background checks
-- [ ] 07.40-03-PLAN.md — W2 · Upgrade proof: every org, member and bot connection migrates byte-identical (AAD forms 1/2/3/5)
-- [ ] 07.40-04-PLAN.md — W2 · TDD pickAccount: bot, binding, label, ask rule, own default, shared rank, tie choice
-- [ ] 07.40-05-PLAN.md — W2 · connector.share grain, D-06 contracts and decideAccountAudience
-- [ ] 07.40-06-PLAN.md — W2 · Credential reads switched per custody; account DTO
-- [ ] 07.40-07-PLAN.md — W2 · Person context, templates and watched accounts read connector_accounts
-- [ ] 07.40-08-PLAN.md — W2 · Files, listings, meetings, recovery and shares read connector_accounts
-- [ ] 07.40-09-PLAN.md — W2 · MCP service org and bot reads; web formats
-- [ ] 07.40-10-PLAN.md — W2 · Regression reads in bot, records, org sign-in and recovery tests
+- [x] 07.40-01-PLAN.md — W1 · Tracer: connector_accounts + mirror triggers, candidates function, one shared company account used by a bot end-to-end with audit
+- [x] 07.40-02-PLAN.md — W2 · Audience SQL functions (in-audience, covers, offers, people, clear) and rewritten counts/impact/background checks
+- [x] 07.40-03-PLAN.md — W2 · Upgrade proof: every org, member and bot connection migrates byte-identical (AAD forms 1/2/3/5)
+- [x] 07.40-04-PLAN.md — W2 · TDD pickAccount: bot, binding, label, ask rule, own default, shared rank, tie choice
+- [x] 07.40-05-PLAN.md — W2 · connector.share grain, D-06 contracts and decideAccountAudience
+- [x] 07.40-06-PLAN.md — W2 · Credential reads switched per custody; account DTO
+- [x] 07.40-07-PLAN.md — W2 · Person context, templates and watched accounts read connector_accounts
+- [x] 07.40-08-PLAN.md — W2 · Files, listings, meetings, recovery and shares read connector_accounts
+- [x] 07.40-09-PLAN.md — W2 · MCP service org and bot reads; web formats
+- [x] 07.40-10-PLAN.md — W2 · Regression reads in bot, records, org sign-in and recovery tests
 - [ ] 07.40-11-PLAN.md — W3 · accountsUsableHere and per-account turn offer (every reader in audience)
 - [ ] 07.40-12-PLAN.md — W3 · Approval binding by account id; bot account kind
 - [ ] 07.40-13-PLAN.md — W3 · Shared accounts by key or client credentials via POST /connectors/:id/accounts
