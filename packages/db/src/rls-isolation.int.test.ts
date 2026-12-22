@@ -1466,6 +1466,21 @@ async function seedOrg(c: pg.Client, org: string) {
     `insert into app.connect_requests (organization_id, asker_user_id, agent_id, turn_event_id, conversation_id, intent, station, widget, state, service, server_id, label, audience, way_in, action_hash, language, expires_at) values ($1, $2, $3, $4, $5, 'connect', 6, 'sign_in', 'idle', 'CRM', $6, 'Account 1', '{"kind":"owner"}', 'direct', $7, 'es', now() + interval '24 hours')`,
     [org, user, personal, eventId, dm, crm, "c".repeat(64)],
   );
+  // Phase 07.42 (ADR-0117 §6): the same member's request from the session's bound prompt, what its readers see of it, and
+  // the call that counts against their day.
+  const sessionRequest = randomUUID();
+  await q(
+    `insert into app.connect_requests (id, organization_id, asker_user_id, work_session_id, prompt_id, idempotency_key, intent, station, widget, state, service, server_id, label, audience, way_in, action_hash, expires_at) values ($1, $2, $3, $4, $5, $6, 'connect', 6, 'sign_in', 'idle', 'CRM', $7, 'Account 2', '{"kind":"owner"}', 'direct', $6, now() + interval '24 hours')`,
+    [sessionRequest, org, user, ws, opPrompt, "d".repeat(64), crm],
+  );
+  await q(
+    "insert into app.connect_session_cards (request_id, organization_id, work_session_id, asker_user_id, widget, state, service, expires_at) values ($1, $2, $3, $4, 'sign_in', 'idle', 'CRM', now() + interval '24 hours')",
+    [sessionRequest, org, ws, user],
+  );
+  await q(
+    "insert into app.connect_work_calls (organization_id, user_id, work_session_id, prompt_id, tool) values ($1, $2, $3, $4, 'connect')",
+    [org, user, ws, opPrompt],
+  );
 
   // Phase 07.27 (D-04, D-15, D-17, D-26, D-38, D-46, D-58, D-59): the member's personal skill with its one version and
   // `SKILL.md`, a use share to Engineering, the member's own offer and install, a pending publish review to Engineering,
@@ -1817,6 +1832,12 @@ const CONNECTOR_TABLES = [
 
 /** Phase 07.41 (D-02, D-03): a connect request is its asker's alone (tenant policy + restrictive owner policy). */
 const CONNECT_TABLES = ["app.connect_requests"] as const;
+
+/**
+ * Phase 07.42 (ADR-0117 §6): what a session's readers see of a connect card started there, and a person's own calls. A
+ * transaction without a user reads and writes neither.
+ */
+const CONNECT_WORK_TABLES = ["app.connect_session_cards", "app.connect_work_calls"] as const;
 
 const WORK_ZONE_VISIBILITY_TABLES = [
   "app.work_project_settings",
@@ -2261,6 +2282,7 @@ describe("tenant isolation (RLS)", () => {
                   tbl === "app.assistant_import_files" ||
                   tbl === "app.connector_proposals" ||
                   CONNECT_TABLES.includes(tbl as (typeof CONNECT_TABLES)[number]) ||
+                  CONNECT_WORK_TABLES.includes(tbl as (typeof CONNECT_WORK_TABLES)[number]) ||
                   [
                     "app.key_use_requests",
                     "app.key_use_grants",
@@ -3293,6 +3315,8 @@ describe("tenant isolation (RLS)", () => {
         "browser_sessions",
         // 07.41 (D-02): a connect request, on its own `asker_user_id`.
         "connect_requests",
+        // 07.42 (ADR-0117 §6): the connect calls a person made from Work Zone.
+        "connect_work_calls",
         "connector_accounts",
         "connector_approval_preferences",
         "dictation_user_preferences",
@@ -5093,7 +5117,7 @@ describe("tenant isolation (RLS)", () => {
     // The seeded request gives the agent, turn and conversation Ana's own request reuses (FKs ignore RLS).
     const seeded = (
       await migrator.query(
-        "select asker_user_id, agent_id, turn_event_id, conversation_id, server_id from app.connect_requests where organization_id = $1",
+        "select asker_user_id, agent_id, turn_event_id, conversation_id, server_id from app.connect_requests where organization_id = $1 and work_session_id is null",
         [A],
       )
     ).rows[0];
@@ -5235,7 +5259,7 @@ describe("tenant isolation (RLS)", () => {
   it("Phase 07.41: connect_requests checks refuse an unknown widget, state, intent, way in, station or hash", async () => {
     const seeded = (
       await migrator.query(
-        "select organization_id, asker_user_id, agent_id, turn_event_id, conversation_id from app.connect_requests where organization_id = $1",
+        "select organization_id, asker_user_id, agent_id, turn_event_id, conversation_id from app.connect_requests where organization_id = $1 and work_session_id is null",
         [A],
       )
     ).rows[0];
@@ -5284,6 +5308,231 @@ describe("tenant isolation (RLS)", () => {
         }),
       ).rejects.toThrow(/connect_requests_json_ck/);
       await migrator.query("rollback to savepoint s");
+    } finally {
+      await migrator.query("rollback");
+    }
+  });
+
+  it("Phase 07.42: a session's connect card is read by the session's readers only and written by its asker only; the request and the calls stay the asker's (ADR-0117 §6)", async () => {
+    const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
+    for (const tbl of CONNECT_WORK_TABLES) {
+      expect(scoped.get(tbl), tbl).toMatchObject({ rls: true, force: true });
+      const { rows } = await migrator.query(
+        "select permissive, cmd from pg_policies where schemaname = 'app' and tablename = $1 and policyname <> 'tenant_isolation' order by cmd",
+        [tbl.slice("app.".length)],
+      );
+      expect(
+        rows.every((r) => r.permissive === "RESTRICTIVE"),
+        tbl,
+      ).toBe(true);
+      expect(rows.length, tbl).toBeGreaterThan(0);
+    }
+    const seeded = (
+      await migrator.query(
+        "select request_id, work_session_id, asker_user_id from app.connect_session_cards where organization_id = $1",
+        [A],
+      )
+    ).rows[0];
+    const { request_id: request, work_session_id: session, asker_user_id: asker } = seeded;
+    // A second admin may read the session (07.9's explicit admin relation); a plain member outside it may not.
+    const [reader, outsider] = [randomUUID(), randomUUID()];
+    for (const [id, role] of [
+      [reader, "admin"],
+      [outsider, "standard"],
+    ] as const) {
+      await migrator.query("insert into auth.user (id, name, email) values ($1, 'P', $2)", [
+        id,
+        `${id}@example.test`,
+      ]);
+      await migrator.query(
+        "insert into app.org_members (organization_id, user_id, display_name, role) values ($1, $2, 'P', $3)",
+        [A, id, role],
+      );
+    }
+    const n = (org: string, as: string | null, text: string, values: unknown[]) =>
+      inTenant(org, () => app.query(text, values).then((r) => r.rowCount), as);
+    const card = "select 1 from app.connect_session_cards where request_id = $1";
+    const own = "select 1 from app.connect_requests where id = $1";
+    const calls = "select 1 from app.connect_work_calls where user_id = $1";
+    try {
+      // [who, tenant, user] → [card, request, calls] each of them reads.
+      for (const [who, org, as, sees] of [
+        ["the asker", A, asker, [1, 1, 1]],
+        ["another reader of the session", A, reader, [1, 0, 0]],
+        ["a member outside the session", A, outsider, [0, 0, 0]],
+        ["a transaction without a user", A, null, [0, 0, 0]],
+        ["the asker in another organization", B, asker, [0, 0, 0]],
+      ] as const) {
+        const read = [
+          await n(org, as, card, [request]),
+          await n(org, as, own, [request]),
+          await n(org, as, calls, [asker]),
+        ];
+        expect(read, who).toEqual(sees);
+        if (who === "the asker") continue;
+        expect(
+          await n(org, as, "update app.connect_session_cards set state = 'done' where request_id = $1", [
+            request,
+          ]),
+          `${who} update`,
+        ).toBe(0);
+        expect(
+          await n(org, as, "delete from app.connect_session_cards where request_id = $1", [request]),
+          `${who} delete`,
+        ).toBe(0);
+        // Nobody writes one in the asker's name, nor a call against their day.
+        await expect(
+          n(
+            org,
+            as,
+            "insert into app.connect_session_cards (request_id, organization_id, work_session_id, asker_user_id, widget, state, service) values ($1, $2, $3, $4, 'choice', 'idle', 'CRM')",
+            [request, A, session, asker],
+          ),
+          `${who} insert`,
+        ).rejects.toThrow(/row-level security/);
+        await expect(
+          n(
+            org,
+            as,
+            "insert into app.connect_work_calls (organization_id, user_id, work_session_id, prompt_id, tool) values ($1, $2, $3, $3, 'connect')",
+            [A, asker, session],
+          ),
+          `${who} call`,
+        ).rejects.toThrow(/row-level security/);
+      }
+      expect(
+        await n(A, asker, "update app.connect_session_cards set state = 'done' where request_id = $1", [
+          request,
+        ]),
+      ).toBe(1);
+      // Even in their own name, someone outside the session puts no card in it.
+      await expect(
+        n(
+          A,
+          outsider,
+          "insert into app.connect_session_cards (request_id, organization_id, work_session_id, asker_user_id, widget, state, service) values ($1, $2, $3, $4, 'choice', 'idle', 'CRM')",
+          [randomUUID(), A, session, outsider],
+        ),
+      ).rejects.toThrow(/row-level security/);
+      // Who asked and lost the session since keeps the coarse copy of their own request: its last state still lands there.
+      const lost = randomUUID();
+      await migrator.query(
+        `insert into app.connect_requests (id, organization_id, asker_user_id, work_session_id, prompt_id, idempotency_key, intent, station, widget, state, service)
+         select $1, organization_id, $2, work_session_id, prompt_id, idempotency_key, 'connect', 6, 'sign_in', 'pending', 'CRM' from app.connect_requests where id = $3`,
+        [lost, outsider, request],
+      );
+      await migrator.query(
+        "insert into app.connect_session_cards (request_id, organization_id, work_session_id, asker_user_id, widget, state, service) values ($1, $2, $3, $4, 'sign_in', 'pending', 'CRM')",
+        [lost, A, session, outsider],
+      );
+      expect(
+        await n(A, outsider, "update app.connect_session_cards set state = 'done' where request_id = $1", [
+          lost,
+        ]),
+      ).toBe(1);
+      expect(await n(A, outsider, card, [request])).toBe(0);
+      // A card says who asked and where as its request does, never otherwise.
+      await expect(
+        n(A, asker, "update app.connect_session_cards set asker_user_id = $2 where request_id = $1", [
+          request,
+          reader,
+        ]),
+      ).rejects.toThrow(/row-level security/);
+      await expect(
+        migrator.query("update app.connect_session_cards set asker_user_id = $2 where request_id = $1", [
+          request,
+          reader,
+        ]),
+      ).rejects.toThrow(/connect_session_cards_request_fk/);
+      // The calls are append-only, and neither table is ever truncated.
+      for (const stmt of [
+        "update app.connect_work_calls set tool = 'connections'",
+        "delete from app.connect_work_calls",
+        "truncate app.connect_work_calls",
+        "truncate app.connect_session_cards",
+      ])
+        await expect(n(A, asker, stmt, []), stmt).rejects.toThrow(/permission denied/);
+    } finally {
+      for (const id of [reader, outsider]) {
+        await migrator.query("delete from app.org_members where organization_id = $1 and user_id = $2", [
+          A,
+          id,
+        ]);
+        await migrator.query("delete from auth.user where id = $1", [id]);
+      }
+    }
+  });
+
+  it("Phase 07.42: a connect request has exactly one kind of target (ADR-0117 §6)", async () => {
+    const of = async (session: boolean) =>
+      (
+        await migrator.query(
+          `select organization_id, asker_user_id, agent_id, turn_event_id, conversation_id, work_session_id, prompt_id, idempotency_key
+             from app.connect_requests where organization_id = $1 and (work_session_id is not null) = $2`,
+          [A, session],
+        )
+      ).rows[0] as Record<string, unknown>;
+    const [chat, session] = [await of(false), await of(true)];
+    const insert = (over: Record<string, unknown>) => {
+      const row: Record<string, unknown> = {
+        intent: "connect",
+        station: 6,
+        widget: "sign_in",
+        state: "idle",
+        service: "Notion",
+        ...over,
+      };
+      const cols = Object.keys(row);
+      return migrator.query(
+        `insert into app.connect_requests (${cols.join(", ")}) values (${cols.map((_, i) => `$${i + 1}`).join(", ")})`,
+        cols.map((c) => row[c]),
+      );
+    };
+    const key = "e".repeat(64);
+    await migrator.query("begin");
+    try {
+      await insert(chat);
+      await insert({ ...session, idempotency_key: key });
+      const { organization_id, asker_user_id } = chat;
+      const nobody = { organization_id, asker_user_id };
+      for (const [what, row, constraint] of [
+        ["no target", nobody, "connect_requests_target_ck"],
+        [
+          "both targets",
+          {
+            ...chat,
+            work_session_id: session.work_session_id,
+            prompt_id: session.prompt_id,
+            idempotency_key: key,
+          },
+          "connect_requests_target_ck",
+        ],
+        ["a chat without its turn", { ...chat, turn_event_id: null }, "connect_requests_target_ck"],
+        ["a session without its prompt", { ...session, prompt_id: null }, "connect_requests_target_ck"],
+        ["a session without a key", { ...session, idempotency_key: null }, "connect_requests_target_ck"],
+        [
+          "a session card in a chat",
+          { ...session, card_message_id: randomUUID() },
+          "connect_requests_target_ck",
+        ],
+        [
+          "a session card in a thread",
+          { ...session, thread_root_id: randomUUID() },
+          "connect_requests_target_ck",
+        ],
+        ["an account choice", { ...session, intent: "account_choice" }, "connect_requests_target_ck"],
+        ["a key that is no hash", { ...session, idempotency_key: "k" }, "connect_requests_hashes_ck"],
+        ["the same key again", { ...session, idempotency_key: key }, "connect_requests_session_key_uq"],
+        [
+          "another organization's session",
+          { ...session, idempotency_key: "f".repeat(64), work_session_id: randomUUID() },
+          "connect_requests_(session|prompt)_fk",
+        ],
+      ] as const) {
+        await migrator.query("savepoint s");
+        await expect(insert(row), what).rejects.toThrow(new RegExp(constraint));
+        await migrator.query("rollback to savepoint s");
+      }
     } finally {
       await migrator.query("rollback");
     }

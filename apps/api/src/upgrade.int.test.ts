@@ -191,6 +191,8 @@ const MCP_SERVER_REGISTRY_NAME = "20261223120000_mcp_server_registry_name";
 const WORK_CONNECTOR_GENERATION = "20261227090000_work_connector_generation";
 /** 07.42 (ADR-0117 §3): `work_connector_calls`, the ledger of that bridge's calls. */
 const WORK_CONNECTOR_CALLS = "20261227100000_work_connector_calls";
+/** 07.42 (ADR-0117 §6): a connect request may answer a Work Zone prompt; its readers' card and the calls that count. */
+const CONNECT_WORK_TARGET = "20261227110000_connect_work_target";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -309,6 +311,7 @@ const HEAD_ONLY = [
   MCP_SERVER_REGISTRY_NAME,
   WORK_CONNECTOR_GENERATION,
   WORK_CONNECTOR_CALLS,
+  CONNECT_WORK_TARGET,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2537,6 +2540,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         MCP_SERVER_REGISTRY_NAME,
         WORK_CONNECTOR_GENERATION,
         WORK_CONNECTOR_CALLS,
+        CONNECT_WORK_TARGET,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();
