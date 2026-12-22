@@ -10,6 +10,7 @@ import {
 } from "./agent-channel-protocol.js";
 import { type AgentChannelClient, AgentChannelHttpError } from "./api-client.js";
 import {
+  ACCOUNT_CHOICE_ASKED,
   CONNECTOR_TOOL_NAMES,
   type ConnectorToolContext,
   MEMBER_ACCOUNT,
@@ -571,6 +572,60 @@ describe("refusals are fixed sentences (CONN-04, D-03, T-07.4-09-04)", () => {
     const r = await tool("ocw_connector_call").execute("tc-1", CALL);
     expect(text(r)).toBe(REFUSAL_SENTENCE[code]);
     expect(JSON.stringify(r)).not.toContain(CANARY);
+  });
+
+  it("account_choice_required with a posted card (07.41-22 follow-up): the model waits, never asks again with ocw_ask", async () => {
+    const fail = async () => {
+      throw new AgentChannelHttpError(
+        409,
+        "/connectors/call",
+        `409 ${CANARY}`,
+        "account_choice_required",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        ["info@", "soporte@"],
+        true,
+      );
+    };
+    const { begin, tool } = setup(fail);
+    begin(
+      turn({
+        tools: ["ocw_connector_call", "m1a2b3c4d__whoami"],
+        toolFlags: { m1a2b3c4d__whoami: READ },
+      }),
+    );
+    const r = await tool("ocw_connector_call").execute("tc-1", CALL);
+    expect(text(r)).toBe(ACCOUNT_CHOICE_ASKED);
+    expect(text(r)).not.toContain("ocw_ask");
+    expect(JSON.stringify(r)).not.toContain(CANARY);
+    expect(r.details).toEqual({ ok: false, code: "account_choice_required" });
+  });
+
+  it("account_choice_required without a posted card keeps the ocw_ask sentence and the labels", async () => {
+    const fail = async () => {
+      throw new AgentChannelHttpError(
+        409,
+        "/connectors/call",
+        `409 ${CANARY}`,
+        "account_choice_required",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        ["info@", "soporte@"],
+      );
+    };
+    const { begin, tool } = setup(fail);
+    begin(
+      turn({
+        tools: ["ocw_connector_call", "m1a2b3c4d__whoami"],
+        toolFlags: { m1a2b3c4d__whoami: READ },
+      }),
+    );
+    const r = await tool("ocw_connector_call").execute("tc-1", CALL);
+    expect(text(r)).toBe(`${REFUSAL_SENTENCE.account_choice_required} Available accounts include info@, soporte@.`);
   });
 
   it("the connect and member-account sentences are the UI contract's", () => {

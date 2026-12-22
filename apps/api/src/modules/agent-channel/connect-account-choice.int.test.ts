@@ -294,6 +294,8 @@ describe("two fitting accounts become one choice card (Task 1)", () => {
     expect(refused.status, JSON.stringify(refused.body)).toBe(409);
     expect(refused.body?.error.code).toBe("account_choice_required");
     expect(refused.body?.error.message).toMatch(ASKED);
+    // The plugin's signal that the card is posted: the model waits instead of asking again (07.41-22 follow-up).
+    expect(refused.body?.error.details?.asked).toBe(true);
     expect(labelsOf(refused)).toEqual(["info@", "soporte@", "ventas@"]);
     assertNoAccountIds(refused.body);
     expect(await completedCount()).toBe(before);
