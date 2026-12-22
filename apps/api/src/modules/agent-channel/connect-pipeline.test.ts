@@ -1,13 +1,16 @@
 import { CONNECTOR_DIRECTORY, normalizeConnectorUrl } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import {
+  type AudienceFacts,
   allowedAfterOutsideContent,
+  audienceStation,
   CONNECT_CHOICES_MAX,
   type FindCatalogServer,
   type FindMirrorHit,
   findStation,
   installPlan,
   nameRestricted,
+  providerLabelMismatch,
   registryBindingMatches,
   registryCandidate,
   registryDisplayName,
@@ -770,5 +773,161 @@ describe("a template's host pattern (07.41-15 review E)", () => {
       ],
     });
     expect(out).toMatchObject({ choose: [{ host: "evil-{team}.desk.example" }] });
+  });
+});
+
+/**
+ * 07.41-18 (D-02 station 2, R-03, R-05; CC-11): who a connection is for, decided from the role facts the driver read.
+ * A member is never asked; an admin or lead who did not say gets "Who is it for?"; over-reach becomes "Just for me" /
+ * "Ask an admin"; after outside content only the asker's own account.
+ */
+describe("audienceStation", () => {
+  const units = { kind: "units", unitIds: ["u-soporte"] } as const;
+  const facts = (over: Partial<AudienceFacts> = {}): AudienceFacts => ({
+    said: null,
+    tainted: false,
+    mayConnect: true,
+    admin: false,
+    lead: false,
+    resolution: null,
+    decision: null,
+    ...over,
+  });
+
+  it("a member who did not say is never asked: the owner audience", () => {
+    expect(audienceStation(facts())).toEqual({ audience: { kind: "owner" } });
+    expect(audienceStation(facts({ said: { kind: "owner" } }))).toEqual({ audience: { kind: "owner" } });
+  });
+
+  it("nobody connects without the right to connect at all", () => {
+    expect(audienceStation(facts({ mayConnect: false }))).toEqual({ refuse: "not_allowed" });
+    expect(audienceStation(facts({ mayConnect: false, admin: true }))).toEqual({ refuse: "not_allowed" });
+  });
+
+  it("an admin who did not say gets Who is it for? with every audience; a lead with just me and a team", () => {
+    expect(audienceStation(facts({ admin: true }))).toEqual({
+      choose: "who_for",
+      options: ["me", "company", "team", "people"],
+    });
+    expect(audienceStation(facts({ lead: true }))).toEqual({ choose: "who_for", options: ["me", "team"] });
+    expect(audienceStation(facts({ admin: true, lead: true }))).toEqual({
+      choose: "who_for",
+      options: ["me", "company", "team", "people"],
+    });
+    // Saying "me" is an answer: no question.
+    expect(audienceStation(facts({ admin: true, said: { kind: "owner" } }))).toEqual({
+      audience: { kind: "owner" },
+    });
+  });
+
+  it("after outside content: the asker's own account only; no question that offers more (R-05)", () => {
+    expect(audienceStation(facts({ admin: true, tainted: true }))).toEqual({ audience: { kind: "owner" } });
+    expect(
+      audienceStation(
+        facts({
+          admin: true,
+          tainted: true,
+          said: { kind: "company" },
+          resolution: { audience: { kind: "company" } },
+          decision: { allowed: true, audience: { kind: "company" } },
+        }),
+      ),
+    ).toEqual({ refuse: "outside_content" });
+  });
+
+  it("an allowed audience is the decided one; a refused one is the over-reach choice", () => {
+    const said = { kind: "teams", names: ["Soporte"] } as const;
+    expect(
+      audienceStation(
+        facts({
+          lead: true,
+          said,
+          resolution: { audience: units },
+          decision: { allowed: true, audience: units },
+        }),
+      ),
+    ).toEqual({ audience: units });
+    expect(
+      audienceStation(
+        facts({
+          said: { kind: "company" },
+          resolution: { audience: { kind: "company" } },
+          decision: { allowed: false, code: "audience_not_allowed" },
+        }),
+      ),
+    ).toEqual({ choose: "over_reach" });
+    expect(
+      audienceStation(
+        facts({
+          lead: true,
+          said,
+          resolution: { audience: units },
+          decision: { allowed: false, code: "audience_not_allowed" },
+        }),
+      ),
+    ).toEqual({ choose: "over_reach" });
+  });
+
+  it("an unknown name answers not found for that name; an ambiguous one asks which (a member: over-reach)", () => {
+    const said = { kind: "teams", names: ["Soporte"] } as const;
+    expect(
+      audienceStation(
+        facts({ admin: true, said, resolution: { unknown: { kind: "teams", word: "Nadie" } } }),
+      ),
+    ).toEqual({ refuse: "not_allowed", unknownName: "Nadie" });
+    const candidates = [
+      { id: "u1", name: "Soporte", detail: "Operaciones" },
+      { id: "u2", name: "Soporte", detail: "Ventas" },
+    ];
+    expect(
+      audienceStation(
+        facts({
+          admin: true,
+          said,
+          resolution: { ambiguous: { kind: "teams", word: "Soporte", candidates } },
+        }),
+      ),
+    ).toEqual({ choose: "which_team", word: "Soporte", candidates });
+    expect(
+      audienceStation(
+        facts({
+          admin: true,
+          said: { kind: "people", names: ["Ana"] },
+          resolution: { ambiguous: { kind: "people", word: "Ana", candidates } },
+        }),
+      ),
+    ).toMatchObject({ choose: "which_people" });
+    expect(
+      audienceStation(
+        facts({ said, resolution: { ambiguous: { kind: "teams", word: "Soporte", candidates } } }),
+      ),
+    ).toEqual({ choose: "over_reach" });
+    // A target the decision cannot find is a name not found, never an over-reach.
+    expect(
+      audienceStation(
+        facts({
+          admin: true,
+          said,
+          resolution: { audience: units },
+          decision: { allowed: false, code: "target_not_found" },
+        }),
+      ),
+    ).toEqual({ refuse: "not_allowed" });
+  });
+});
+
+/** 07.41-18 (Pitfall 8): the account the provider signed in as, against the one the person asked for. */
+describe("providerLabelMismatch", () => {
+  it("names the provider's account only when it is not the one asked for", () => {
+    expect(providerLabelMismatch("soporte@", "ventas@fake-mcp.test")).toBe("ventas@fake-mcp.test");
+    expect(providerLabelMismatch("soporte@", "soporte@fake-mcp.test")).toBeNull();
+    expect(providerLabelMismatch("Soporte@", "SOPORTE@fake-mcp.test")).toBeNull();
+    expect(providerLabelMismatch("info@acme.test", "info@acme.test")).toBeNull();
+    expect(providerLabelMismatch("info@acme.test", "info@other.test")).toBe("info@other.test");
+    // Nothing asked, a name that is not an address, or nothing reported: nothing to compare.
+    expect(providerLabelMismatch(null, "ventas@fake-mcp.test")).toBeNull();
+    expect(providerLabelMismatch("Ventas", "ventas@fake-mcp.test")).toBeNull();
+    expect(providerLabelMismatch("soporte@", null)).toBeNull();
+    expect(providerLabelMismatch("soporte@", "   ")).toBeNull();
   });
 });

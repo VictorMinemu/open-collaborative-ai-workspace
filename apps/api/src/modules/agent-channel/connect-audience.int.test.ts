@@ -1,0 +1,312 @@
+import { randomUUID } from "node:crypto";
+import { connectText } from "@ocw/contracts";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { TestClient } from "../../testing";
+import { type ConnectFixture, startConnectFixture } from "../../testing-connect";
+import { assertNoGlobalFetch, type Json, ok, type Res } from "../../testing-connectors";
+import { resolveAudienceWords } from "./connect-audience";
+import { actionHashOf } from "./connect-requests";
+
+/**
+ * 07.41-18 (D-02 station 2 and the save station, R-03, R-05, Pitfall 8; CC-11, CC-12; T-07.41-18-01 … -05): who a
+ * connection is for, by talking.
+ * - A member is never asked: it is theirs. Asking for more than they may give is the "Just for me" / "Ask an admin"
+ *   choice, never a card for the wider audience.
+ * - An admin or lead who does not say gets one "Who is it for?" choice (only the audiences their role allows). When
+ *   they do say, the sign-in card states that audience, and the tap is the consent to it (R-03).
+ * - Names resolve by stable ids in the asker's tenant: an ambiguous one asks which, an unknown one says so.
+ * - After outside content in the turn only the asker's own account can be started (R-05).
+ * - The action hash binds the audience by sorted ids.
+ *
+ * Cast (organization A): Víctor (admin, his personal agent Atlas); Ana (standard member, Nova); Alex leads Soporte
+ * (his personal agent Orion), Ben is in Soporte, Sam in Ventas. Ops is a department over Soporte, Ventas and one
+ * "Calidad"; Comercial is another department with its own "Calidad" (an ambiguous name).
+ *
+ * Real PostgreSQL + Redis; the fake OAuth-protected MCP server in-process (Notion), reached only through egress.
+ */
+
+let f: ConnectFixture;
+let notion: Json;
+const unit = { ops: "", soporte: "", ventas: "", calidadOps: "", comercial: "", calidadCom: "" };
+const agent = { atlas: "", atlasDm: "", orion: "", orionDm: "" };
+
+/** `who` asks their agent in a fresh turn; answers the event. */
+async function turn(who: TestClient, dm: string, agentId: string): Promise<Json> {
+  return f.turnOf(who, dm, agentId, { text: `conecta algo ${randomUUID().slice(0, 6)}` });
+}
+const victorTurn = () => turn(f.s.victor, agent.atlasDm, agent.atlas);
+const alexTurn = () => turn(f.s.alex, agent.orionDm, agent.orion);
+const anaTurn = () => turn(f.ana, f.novaDm, f.novaId);
+
+/** The request a turn's call created (or undefined). */
+const requestOf = async (ev: Json) => (await f.requests()).find((r) => r.turn_event_id === ev.eventId);
+const viewOf = async (who: TestClient, messageId: string) =>
+  (await ok(f.readCard(who, messageId))).connect as Json;
+const serverAudience = async (serverId: string) =>
+  (
+    await f.s.su.query(
+      "select kind || ':' || target_id as k from app.mcp_server_audiences where server_id = $1 order by 1",
+      [serverId],
+    )
+  ).rows.map((r) => r.k as string);
+const world = async () => ({
+  cards: Number(
+    (await f.s.su.query("select count(*)::int as n from app.message_cards where kind = 'connect'")).rows[0]
+      ?.n,
+  ),
+  requests: (await f.requests()).length,
+  flows: (await f.flowRecords()).length,
+});
+
+/** Calls `ocw_connect` and expects a posted card of `widget`; answers the request row. */
+async function cardOf(ev: Json, body: Json, widget: string): Promise<Json> {
+  const res: Res = await f.connect(ev, body);
+  expect(res.body, JSON.stringify(res.body)).toMatchObject({
+    ok: true,
+    outcome: "card_posted",
+    card: widget,
+  });
+  const row = await requestOf(ev);
+  expect(row, "the new request").toBeTruthy();
+  return row as Json;
+}
+
+beforeAll(async () => {
+  f = await startConnectFixture();
+  notion = await f.registerService("Notion");
+  const mk = async (kind: string, name: string, parentId: string | null) =>
+    (await ok(f.s.victor.request("POST", "/api/v1/units", { kind, name, parentId }))).id as string;
+  unit.ops = await mk("department", "Ops", null);
+  unit.soporte = await mk("team", "Soporte", unit.ops);
+  unit.ventas = await mk("team", "Ventas", unit.ops);
+  unit.calidadOps = await mk("team", "Calidad", unit.ops);
+  unit.comercial = await mk("department", "Comercial", null);
+  unit.calidadCom = await mk("team", "Calidad", unit.comercial);
+  await f.s.su.query("update app.org_members set role = 'lead' where organization_id = $1 and user_id = $2", [
+    f.s.orgA,
+    f.s.alexId,
+  ]);
+  await ok(
+    f.s.victor.request("POST", `/api/v1/units/${unit.soporte}/members`, { userId: f.s.alexId, role: "lead" }),
+  );
+  for (const [unitId, userId] of [
+    [unit.soporte, f.benId],
+    [unit.ventas, f.s.samId],
+  ] as const) {
+    await ok(f.s.victor.request("POST", `/api/v1/units/${unitId}/members`, { userId, role: "member" }));
+  }
+  const atlas = await ok(f.s.victor.request("POST", "/api/v1/agents/personal", { name: "Atlas" }));
+  const orion = await ok(f.s.alex.request("POST", "/api/v1/agents/personal", { name: "Orion" }));
+  agent.atlas = atlas.agent.id as string;
+  agent.atlasDm = atlas.dmId as string;
+  agent.orion = orion.agent.id as string;
+  agent.orionDm = orion.dmId as string;
+  await f.s.su.query("update app.agents set status = 'ready' where id = any($1)", [
+    [agent.atlas, agent.orion],
+  ]);
+}, 240_000);
+
+beforeEach(async () => {
+  // Many asks by the same people in one file: the per-day cap is not what this file tests.
+  await f.s.su.query("delete from app.agent_tool_calls where tool = 'ocw_connect'");
+  const redis = f.s.stack.built.core.bus.pub;
+  for (const key of await redis.keys("ocw:rl:*connect-*")) await redis.del(key);
+});
+
+afterEach(() => {
+  assertNoGlobalFetch(f.s);
+  f.s.fake.setScenario({});
+});
+
+afterAll(async () => {
+  await f?.stop();
+});
+
+describe("a member is never asked who it is for", () => {
+  it("Ana without words for anyone: the sign-in card for her alone", async () => {
+    const row = await cardOf(await anaTurn(), { service: "Notion" }, "sign_in");
+    expect(row).toMatchObject({ widget: "sign_in", station: 6, audience: { kind: "owner" } });
+    expect(await viewOf(f.ana, row.card_message_id)).toMatchObject({ audience: { kind: "me" } });
+  });
+
+  it("Ana for the whole company: Just for me or Ask an admin, never a card for everyone", async () => {
+    const ev = await anaTurn();
+    const before = await world();
+    const row = await cardOf(ev, { service: "Notion", for: { kind: "company" } }, "choice");
+    expect(row).toMatchObject({
+      widget: "choice",
+      state: "idle",
+      station: 2,
+      audience: null,
+      server_id: null,
+    });
+    expect(row.change).toMatchObject({ kind: "choice", question: "over_reach", multi: false });
+    expect(row.options.map((o: Json) => o.value)).toEqual([
+      { kind: "audience", audience: { kind: "owner" } },
+      { kind: "ask_admin" },
+    ]);
+    const view = await viewOf(f.ana, row.card_message_id);
+    expect(view).toMatchObject({ widget: "choice", question: "over_reach" });
+    expect(view.options.map((o: Json) => o.label)).toEqual([
+      connectText("en", "just_for_me"),
+      connectText("en", "ask_admin"),
+    ]);
+    // One card, no sign-in started for anyone.
+    expect(await world()).toEqual({ ...before, cards: before.cards + 1, requests: before.requests + 1 });
+  });
+});
+
+describe("a lead connects for the teams she leads", () => {
+  it("Alex for Soporte: the sign-in card states the team and its people, bound to the account", async () => {
+    const ev = await alexTurn();
+    const row = await cardOf(
+      ev,
+      { service: "Notion", account: "soporte@", for: { kind: "teams", names: ["soporte"] } },
+      "sign_in",
+    );
+    expect(row).toMatchObject({
+      station: 6,
+      label: "soporte@",
+      server_id: notion.id,
+      audience: { kind: "units", unitIds: [unit.soporte] },
+    });
+    expect(await viewOf(f.s.alex, row.card_message_id)).toMatchObject({
+      widget: "sign_in",
+      label: "soporte@",
+      labelKind: "mailbox",
+      audience: { kind: "teams", names: ["Soporte"], people: 2 },
+    });
+    // Nothing is shared before the tap: the server's own audience is unchanged.
+    expect(await serverAudience(notion.id)).toEqual([]);
+  });
+
+  it("Alex for Ventas (he does not lead it) gets the over-reach choice", async () => {
+    const row = await cardOf(
+      await alexTurn(),
+      { service: "Notion", for: { kind: "teams", names: ["Ventas"] } },
+      "choice",
+    );
+    expect(row.change).toMatchObject({ question: "over_reach" });
+  });
+
+  it("Alex without saying who: Who is it for? with Just me and A team only", async () => {
+    const row = await cardOf(await alexTurn(), { service: "Notion" }, "choice");
+    expect(row).toMatchObject({ station: 2, audience: null });
+    expect(row.change).toMatchObject({ question: "who_for" });
+    expect(row.options.map((o: Json) => o.value)).toEqual([
+      { kind: "audience", audience: { kind: "owner" } },
+      { kind: "pick_audience", pick: "teams" },
+    ]);
+  });
+});
+
+describe("an admin connects for anyone", () => {
+  it("Víctor without saying who: Who is it for? with every audience, in his language", async () => {
+    const row = await cardOf(await victorTurn(), { service: "Notion", language: "es" }, "choice");
+    expect(row.change).toMatchObject({ question: "who_for", multi: false });
+    expect(row.options.map((o: Json) => o.label)).toEqual([
+      connectText("es", "who_me"),
+      connectText("es", "who_company"),
+      connectText("es", "who_team"),
+      connectText("es", "who_people"),
+    ]);
+    expect(row.options.map((o: Json) => o.value)).toEqual([
+      { kind: "audience", audience: { kind: "owner" } },
+      { kind: "audience", audience: { kind: "company" } },
+      { kind: "pick_audience", pick: "teams" },
+      { kind: "pick_audience", pick: "people" },
+    ]);
+    // Saying "me" is an answer.
+    await cardOf(await victorTurn(), { service: "Notion", for: { kind: "me" } }, "sign_in");
+  });
+
+  it("Víctor for the whole company: the sign-in card says everyone in the company", async () => {
+    const row = await cardOf(
+      await victorTurn(),
+      { service: "Notion", account: "info@", for: { kind: "company" } },
+      "sign_in",
+    );
+    expect(row).toMatchObject({ audience: { kind: "company" }, label: "info@" });
+    const view = await viewOf(f.s.victor, row.card_message_id);
+    expect(view.audience).toMatchObject({ kind: "company" });
+    expect(view.audience.people).toBeGreaterThanOrEqual(5);
+  });
+
+  it("the action hash binds the audience by sorted ids", async () => {
+    const row = await cardOf(
+      await victorTurn(),
+      { service: "Notion", account: "dos@", for: { kind: "teams", names: ["Ventas", "Soporte"] } },
+      "sign_in",
+    );
+    const audience = { kind: "units", unitIds: [unit.soporte, unit.ventas].sort() };
+    expect(row.audience).toEqual(audience);
+    const bound = { requestId: row.id, serverId: notion.id, label: "dos@", wayIn: row.way_in };
+    expect(row.action_hash).toBe(actionHashOf({ ...bound, audience }));
+    expect(row.action_hash).not.toBe(actionHashOf({ ...bound, audience: { kind: "owner" } }));
+    expect(row.action_hash).not.toBe(
+      actionHashOf({ ...bound, audience: { kind: "units", unitIds: [unit.soporte] } }),
+    );
+  });
+
+  it("an ambiguous team name asks which, with what tells them apart; an unknown one says so", async () => {
+    const row = await cardOf(
+      await victorTurn(),
+      { service: "Notion", for: { kind: "teams", names: ["Calidad"] } },
+      "choice",
+    );
+    expect(row).toMatchObject({ station: 2, audience: null });
+    expect(row.change).toMatchObject({ question: "which_team" });
+    expect(row.candidate).toMatchObject({ for: { kind: "teams", names: ["Calidad"] } });
+    expect(row.options.map((o: Json) => [o.label, o.detail]).sort()).toEqual([
+      ["Calidad", "Comercial"],
+      ["Calidad", "Ops"],
+    ]);
+    expect(
+      row.options.map((o: Json) => o.value).sort((a: Json, b: Json) => a.id.localeCompare(b.id)),
+    ).toEqual(
+      [
+        { kind: "name", word: "Calidad", id: unit.calidadCom },
+        { kind: "name", word: "Calidad", id: unit.calidadOps },
+      ].sort((a, b) => a.id.localeCompare(b.id)),
+    );
+
+    const ev = await victorTurn();
+    const before = await world();
+    const res = await f.connect(ev, { service: "Notion", for: { kind: "teams", names: ["Nadie"] } });
+    expect(res.body).toEqual({
+      ok: false,
+      code: "not_allowed",
+      sentence: connectText("en", "model_name_not_found", { name: "Nadie" }),
+    });
+    expect(await world()).toEqual(before);
+  });
+
+  it("a picked candidate resolves the ambiguous word to that id (plan 20's resume)", async () => {
+    const resolved = await f.s.stack.built.core.db.withTenant(
+      { organizationId: f.s.orgA, userId: f.s.victorId },
+      (tx) =>
+        resolveAudienceWords(
+          tx,
+          f.s.victorId,
+          { kind: "teams", names: ["Calidad", "Ventas"] },
+          {
+            picked: { calidad: unit.calidadOps },
+          },
+        ),
+    );
+    expect(resolved).toEqual({ audience: { kind: "units", unitIds: [unit.calidadOps, unit.ventas].sort() } });
+  });
+});
+
+describe("after outside content, only the asker's own account (R-05)", () => {
+  it("Víctor's tainted turn: the company is refused with no card; without words it is his own sign-in, unasked", async () => {
+    const ev = await victorTurn();
+    await f.s.su.query("update app.agent_turns set tainted = true where event_id = $1", [ev.eventId]);
+    const before = await world();
+    const res = await f.connect(ev, { service: "Notion", for: { kind: "company" } });
+    expect(res.body).toMatchObject({ ok: false, code: "outside_content" });
+    expect(await world()).toEqual(before);
+    const row = await cardOf(ev, { service: "Notion" }, "sign_in");
+    expect(row).toMatchObject({ audience: { kind: "owner" }, tainted: true });
+  });
+});
