@@ -13,6 +13,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/lib/api";
 import { ConnectCard, connectPillOf } from "./connect-card";
+import { undoTimeText } from "./connect-receipt";
 
 /**
  * The connect card's confirmation (W4) and receipt (W5) widgets (07.41 D-03, R-03, R-04, Pitfall 8; UI-SPEC W4, W5),
@@ -313,6 +314,204 @@ describe("connect confirm (W4)", () => {
             render({ ...view, error: state === "failed" ? { code: "service_down", retryable: true } : null }),
           );
           expect(hasForbiddenConnectWord(words), `${language} ${state}: ${words}`).toBe(false);
+        }
+      }
+    }
+  });
+});
+
+// ---------------------------------------------------------------- W5: the complete receipt
+
+type Receipt = Extract<ConnectAskerView, { widget: "receipt" }>;
+
+const UNDO_HASH = "b".repeat(64);
+/** 17:40 UTC: 18:40 in Madrid in winter. */
+const UNTIL = "2099-12-22T17:40:00.000Z";
+const ME: ConnectAudienceLine = { kind: "me", names: [], more: 0, people: 1 };
+
+function receipt(over: Partial<Receipt> = {}, language: ConnectLanguage = "en"): Receipt {
+  return {
+    ...base(language, "done"),
+    service: "Notion",
+    expiresAt: null,
+    widget: "receipt",
+    outcome: "connected",
+    label: null,
+    audience: ME,
+    providerLabel: null,
+    undo: { until: UNTIL, undoHash: UNDO_HASH },
+    connectAgain: false,
+    ...over,
+  };
+}
+
+/** The browser's own zone in this run, and one that surely differs from it. */
+const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const otherZone = browserZone === "Europe/Madrid" ? "America/New_York" : "Europe/Madrid";
+
+function withZone(timeZone: string | null): QueryClient {
+  const qc = client();
+  qc.setQueryData(["me"], { timeZone });
+  return qc;
+}
+
+describe("connect receipt (W5)", () => {
+  it("undoTimeText localizes the time in the person's zone and names the zone only when the browser runs in another", () => {
+    expect(undoTimeText(UNTIL, "es", { timeZone: "Europe/Madrid", browserZone: "Europe/Madrid" })).toBe(
+      "18:40",
+    );
+    expect(undoTimeText(UNTIL, "es", { timeZone: "Europe/Madrid", browserZone: "America/New_York" })).toBe(
+      "18:40 (Madrid)",
+    );
+    expect(
+      undoTimeText(UNTIL, "en", { timeZone: "America/New_York", browserZone: "America/New_York" }),
+    ).toMatch(/^12:40\sPM$/);
+    expect(
+      undoTimeText(UNTIL, "en", { timeZone: "America/Los_Angeles", browserZone: "Europe/Madrid" }),
+    ).toMatch(/^9:40\sAM \(Los Angeles\)$/);
+    // An unknown stored zone falls back to the browser's, which needs no name.
+    expect(undoTimeText(UNTIL, "es", { timeZone: "Mars/Olympus", browserZone: "Europe/Madrid" })).toBe(
+      "18:40",
+    );
+  });
+
+  it("a fresh connect keeps plan 08's headline and audience, and adds a link-style Undo described by the window line", () => {
+    const out = render(receipt(), withZone(browserZone));
+    expect(text(out)).toContain("Your Notion is connected");
+    expect(text(out)).toContain("Only you can use it");
+    const [headline] = tagsOf(out, "connect-receipt");
+    expect(headline).toContain("text-success-text");
+    expect(headline).toContain('tabindex="-1"');
+    const undo = control("connect-undo");
+    expect(undo.variant).toBe("link");
+    expect(undo.disabled).toBeFalsy();
+    expect(text(out)).toContain("Undo");
+    const time = undoTimeText(UNTIL, "en", { timeZone: browserZone, browserZone });
+    expect(textById(out, String(undo["aria-describedby"]))).toBe(`You can undo until ${time}.`);
+    expect(h.controls.has("connect-again")).toBe(false);
+  });
+
+  it("the window line names the person's zone when it differs from the browser's, in Spanish too", () => {
+    const out = render(receipt({}, "es"), withZone(otherZone));
+    const time = undoTimeText(UNTIL, "es", { timeZone: otherZone, browserZone });
+    expect(time).toMatch(/\(.+\)$/);
+    expect(text(out)).toContain(`Puedes deshacerlo hasta las ${time}.`);
+    expect(text(out)).toContain("Deshacer");
+  });
+
+  it("pressing Undo posts /undo {undoHash} once, reads the card again and never navigates", async () => {
+    vi.mocked(api.post).mockResolvedValue({ ok: true });
+    vi.mocked(api.get).mockResolvedValue({});
+    render(receipt());
+    (control("connect-undo").onClick as () => void)();
+    await vi.waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    expect(api.post).toHaveBeenCalledWith(`/api/v1/connect/${REQUEST}/undo`, {
+      body: { undoHash: UNDO_HASH },
+      schema: ConnectDecisionAnswer,
+    });
+    await vi.waitFor(() =>
+      expect(api.get).toHaveBeenCalledWith(`/api/v1/cards/${MESSAGE}`, expect.anything()),
+    );
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("while the receipt is pending Undo is disabled and spins", () => {
+    const out = render(receipt({ state: "pending" }));
+    expect(control("connect-undo").disabled).toBe(true);
+    expect(out).toContain("motion-reduce:animate-none");
+  });
+
+  it("grant and revoke receipts keep Undo too", () => {
+    const VENTAS_LINE: ConnectAudienceLine = { kind: "teams", names: ["Ventas"], more: 0, people: 6 };
+    for (const outcome of ["granted", "revoked"] as const) {
+      h.controls.clear();
+      const out = render(receipt({ outcome, label: "soporte@", audience: VENTAS_LINE }));
+      expect(text(out)).toContain(
+        outcome === "granted" ? "Ventas can now use soporte@" : "Ventas no longer uses soporte@",
+      );
+      expect(h.controls.has("connect-undo")).toBe(true);
+    }
+  });
+
+  it("the undone receipt reads Undone. Notion is no longer connected. and offers Connect again", () => {
+    const out = render(receipt({ outcome: "undone", undo: null, connectAgain: true }));
+    expect(text(out)).toContain("Undone. Notion is no longer connected.");
+    expect(h.controls.has("connect-undo")).toBe(false);
+    expect(control("connect-again").variant).toBe("link");
+    expect(text(out)).toContain("Connect again");
+  });
+
+  it("a disconnect receipt never offers Undo; Connect again posts /connect-again {actionHash} and stays on the page", async () => {
+    vi.mocked(api.post).mockResolvedValue({ ok: true });
+    vi.mocked(api.get).mockResolvedValue({});
+    const out = render(
+      receipt({
+        outcome: "disconnected",
+        label: "soporte@",
+        // Even if a window came along, a disconnect is never undone (R-04).
+        undo: { until: UNTIL, undoHash: UNDO_HASH },
+        connectAgain: true,
+      }),
+    );
+    expect(text(out)).toContain("soporte@ is disconnected");
+    expect(h.controls.has("connect-undo")).toBe(false);
+    expect(text(out)).not.toContain("You can undo");
+    const again = control("connect-again");
+    expect(again.variant).toBe("link");
+    (again.onClick as () => void)();
+    await vi.waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    expect(api.post).toHaveBeenCalledWith(`/api/v1/connect/${REQUEST}/connect-again`, {
+      body: { actionHash: HASH },
+      schema: ConnectDecisionAnswer,
+    });
+    await vi.waitFor(() =>
+      expect(api.get).toHaveBeenCalledWith(`/api/v1/cards/${MESSAGE}`, expect.anything()),
+    );
+    expect(assign).not.toHaveBeenCalled();
+    h.controls.clear();
+    expect(
+      text(
+        render(receipt({ outcome: "disconnected", label: "soporte@", undo: null, connectAgain: true }, "es")),
+      ),
+    ).toContain("Conectar de nuevo");
+  });
+
+  it("a label mismatch reads Connected as … (you asked for …) in the success style, and Undo is still offered", () => {
+    const out = render(receipt({ label: "soporte@", providerLabel: "ventas@" }));
+    expect(text(out)).toContain("Connected as ventas@ (you asked for soporte@).");
+    const [mismatch] = tagsOf(out, "connect-mismatch");
+    expect(mismatch).toContain("text-success-text");
+    expect(h.controls.has("connect-undo")).toBe(true);
+  });
+
+  it("past the window (undo null) there is no Undo and no message", () => {
+    const out = render(receipt({ undo: null }));
+    expect(text(out)).toContain("Your Notion is connected");
+    expect(out).not.toContain("<button");
+    expect(text(out)).not.toContain("undo");
+    expect(text(out)).not.toContain("Undo");
+  });
+
+  it("the asked-admin receipt is one info line, never an Undo", () => {
+    const out = render(receipt({ outcome: "asked_admin", audience: null }));
+    expect(text(out)).toContain("I asked your admins. I'll tell you here when it's ready.");
+    expect(out).not.toContain("<button");
+  });
+
+  it("no forbidden word in any receipt, outcome or language", () => {
+    for (const language of ["en", "es"] as const) {
+      for (const outcome of [
+        "connected",
+        "granted",
+        "revoked",
+        "disconnected",
+        "undone",
+        "asked_admin",
+      ] as const) {
+        for (const over of [{}, { providerLabel: "ventas@" }, { undo: null, connectAgain: true }]) {
+          h.controls.clear();
+          const words = text(render(receipt({ outcome, label: "soporte@", ...over }, language)));
+          expect(hasForbiddenConnectWord(words), `${language} ${outcome}: ${words}`).toBe(false);
         }
       }
     }
