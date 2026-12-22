@@ -27,6 +27,7 @@ import {
 import { orgResource, type PermissionService } from "../organization";
 import { decideAccountAudience } from "./account-rights";
 import { assertSharedLabelFree, createSharedAccount } from "./account-store";
+import { answerConnectCard, connectOrgFailureOf } from "./connect-api";
 import {
   ccBundleFrom,
   clientSecretFor,
@@ -443,7 +444,9 @@ export async function grantClientCredentials(
  * the server's `auth_failure` (D-10, D-15), while the server is still an organization-account one; `access_denied`,
  * `flow_expired` and `session_mismatch` never are (they say nothing about the provider's setup). A shared account's
  * sign-in (07.40-15) never records it (the primary connection is another account) and lands on Settings › Connections,
- * where it was started.
+ * where it was started. 07.41-18: a shared sign-in started from a chat `connect` card (`flow.connect`, with
+ * `answerCard`) fails that card too (`connectOrgFailureOf`) and the browser goes back to the chat instead; a flow
+ * without `connect` redirects exactly as before.
  */
 export async function orgSignInFailed(
   core: Core,
@@ -451,6 +454,7 @@ export async function orgSignInFailed(
   reply: FastifyReply,
   flow: FlowRecord,
   code: OrgSignInError,
+  opts: { answerCard?: boolean } = {},
 ) {
   req.log.info({ serverId: flow.serverId, code, principal: "organization" }, "connector callback refused");
   const failure = ConnectorAuthFailure.safeParse(code);
@@ -467,6 +471,18 @@ export async function orgSignInFailed(
       }
     })
     .catch(() => {});
+  const connect = opts.answerCard ? flow.connect : undefined;
+  const location = connect
+    ? await answerConnectCard(core, req, flow, (cards, tx) =>
+        cards.fail(tx, {
+          requestId: connect.requestId,
+          actionHash: connect.actionHash,
+          userId: flow.userId,
+          code: connectOrgFailureOf(code),
+        }),
+      )
+    : null;
+  if (location) return reply.redirect(location, 302);
   return reply.redirect(
     settingsUrl(core, flow.shared ? "member" : "organization", { error: code, connector: flow.serverId }),
     302,
@@ -640,6 +656,9 @@ async function sharedSignInHolds(
  * `connector.account_created`). A grant that could not be stored is revoked at its issuer. The organization's primary
  * connection, `auth_failure` and `oauth_status` are never touched. The tools are listed with the new token only when the
  * server has none yet. The browser lands on Settings › Connections; nothing returned carries a token or code.
+ * 07.41-18: a flow carrying `connect` (a chat card's tap, ADR-0074 stations 6-8) answers that card once the account is
+ * sealed (`connectCards().complete`, with the stored label for the mismatch check) or fails it on any refusal above,
+ * and the browser goes back to the chat; the rights were decided at the tap and are decided again here, as above.
  */
 async function completeSharedSignIn(
   core: Core,
@@ -651,7 +670,8 @@ async function completeSharedSignIn(
   session: Pick<AuthContext, "sessionId" | "clientKind">,
   q: { code?: string | undefined; error?: string | undefined },
 ) {
-  const failed = (code: OrgSignInError) => orgSignInFailed(core, req, reply, flow, code);
+  const failed = (code: OrgSignInError) =>
+    orgSignInFailed(core, req, reply, flow, code, { answerCard: true });
   const ctx = {
     organizationId: flow.organizationId,
     userId: shared.createdBy,
@@ -699,13 +719,17 @@ async function completeSharedSignIn(
     return failed(authFailureOf(err));
   }
 
-  let stored: { needsProbe: boolean } | "denied" | "gone" | "failed";
+  let stored:
+    | { needsProbe: boolean; accountId: string; accountLabel: string | null }
+    | "denied"
+    | "gone"
+    | "failed";
   try {
     stored = await core.db.withTenant(ctx, async (tx) => {
       // Decided again where it is sealed: a rule or membership that changed during the code exchange wins.
       const holds = await sharedSignInHolds(tx, perms, flow, shared);
       if (holds !== "ok") return holds;
-      await createSharedAccount(tx, core, {
+      const account = await createSharedAccount(tx, core, {
         serverId: flow.serverId,
         label: shared.label,
         audience: shared.audience,
@@ -719,7 +743,7 @@ async function completeSharedSignIn(
         .from(mcpServerTools)
         .where(eq(mcpServerTools.serverId, flow.serverId))
         .limit(1);
-      return { needsProbe: !tool };
+      return { needsProbe: !tool, accountId: account.id, accountLabel: account.accountLabel };
     });
   } catch (err) {
     // A server, URL or name that changed between the check and the seal (`createSharedAccount`'s 404 / 409).
@@ -744,6 +768,21 @@ async function completeSharedSignIn(
         },
       )
     : { ok: true };
+  const connect = flow.connect;
+  const { accountId, accountLabel } = stored;
+  const location = connect
+    ? await answerConnectCard(core, req, flow, (cards, tx) =>
+        cards.complete(tx, {
+          requestId: connect.requestId,
+          actionHash: connect.actionHash,
+          userId: flow.userId,
+          serverId: flow.serverId,
+          accountId,
+          providerLabel: accountLabel,
+        }),
+      )
+    : null;
+  if (location) return reply.redirect(location, 302);
   return reply.redirect(
     settingsUrl(core, "member", { connected: flow.serverId, ...(probe.ok ? {} : { probe: "failed" }) }),
     302,

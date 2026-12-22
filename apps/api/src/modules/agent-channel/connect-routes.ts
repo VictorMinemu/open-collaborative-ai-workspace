@@ -1,10 +1,22 @@
-import { type ConnectErrorCode, ConnectSignInAnswer, ConnectSignInBody, Id } from "@ocw/contracts";
+import {
+  type ConnectErrorCode,
+  ConnectorAccountAudience,
+  ConnectSignInAnswer,
+  ConnectSignInBody,
+  Id,
+} from "@ocw/contracts";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, type Core, tenant } from "../../core";
 import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
-import { discardConnectSignIn, startConnectSignIn } from "../connectors";
+import {
+  decideAccountAudience,
+  discardConnectSignIn,
+  serverAudienceFit,
+  startConnectSignIn,
+  widenServerAudience,
+} from "../connectors";
 import type { PermissionService } from "../organization";
 import { failConnectRequest } from "./connect-complete";
 import { registerConnectConfirmRoutes } from "./connect-confirm-routes";
@@ -29,6 +41,13 @@ import { updateConnectCard } from "./connect-view";
  * 3. One tenant transaction: the request moves to pending (optimistic: a concurrent decision wins and this tap's flow
  *    record is discarded), the card shows "Opening {Service}…" and `connector.connect_decided` is audited once (ids
  *    and codes only).
+ *
+ * 07.41-18 (D-02, R-03, R-05): a card for a team, people or the whole company. The tap is the consent to exactly that
+ * audience: step 1 decides it again (`decideAccountAudience` as the caller, and the server's own audience must cover it
+ * or be one they may widen, `serverAudienceFit`; a request from a tainted turn never shares), step 2 starts the shared
+ * account sign-in (`startConnectSignIn` with the audience: principal `organization`, `shared`), and step 3 widens the
+ * server's audience if needed (`widenServerAudience`, decided once more, audited by the mcp module) in the same
+ * transaction as the pending move. Any refusal fails the request `not_allowed` and answers 403 `not_allowed`.
  */
 
 /** Taps per member and minute (each one may reach the provider's discovery once). */
@@ -105,19 +124,41 @@ export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: P
               await failConnectRequest(tx, core, row, "not_allowed");
               return { kind: "not_allowed" as const };
             }
-            return { kind: "allowed" as const, row };
+            const stored = ConnectorAccountAudience.safeParse(row.audience ?? { kind: "owner" });
+            const audience: ConnectorAccountAudience = stored.success ? stored.data : { kind: "owner" };
+            if (audience.kind !== "owner") {
+              const askerId = row.askerUserId;
+              const decision = row.tainted
+                ? null
+                : await decideAccountAudience(tx, perms, { kind: "user", userId: askerId }, audience);
+              const fit = decision?.allowed
+                ? await serverAudienceFit(tx, perms, {
+                    serverId: row.serverId,
+                    askerId,
+                    audience: decision.audience,
+                  })
+                : null;
+              if (!decision?.allowed || !fit || fit.kind === "refused") {
+                await failConnectRequest(tx, core, row, "not_allowed");
+                return { kind: "not_allowed" as const };
+              }
+              return { kind: "allowed" as const, row, audience: decision.audience };
+            }
+            return { kind: "allowed" as const, row, audience };
           });
           if (decided.kind === "expired") throw conflict(EXPIRED, "card_expired");
           if (decided.kind === "not_allowed") throw forbidden(NOT_ALLOWED, "not_allowed");
-          const { row } = decided;
+          const { row, audience } = decided;
 
-          // 2. The existing member sign-in, with the request carried in the flow record.
+          // 2. The member sign-in (or, for a shared audience, the organization's), with the request in the flow record.
           let started: Awaited<ReturnType<typeof startConnectSignIn>>;
           try {
             started = await startConnectSignIn(core, req, {
               serverId: row.serverId ?? "",
               label: row.label,
               connect: { requestId: row.id, actionHash },
+              audience,
+              perms,
             });
           } catch (err) {
             if (err instanceof HttpError)
@@ -130,6 +171,7 @@ export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: P
           }
 
           // 3. Pending, the card's "Opening…" view and the one audit row.
+          let widenRefused = false;
           const pending = await core.db
             .withTenant(tenant(req), async (tx) => {
               const moved = await transition(
@@ -139,6 +181,18 @@ export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: P
                 { station: 7, resultCode: null },
               );
               if (!moved) return false;
+              // 07.41-18: the server is opened to the audience only now, with the tap's consent (decided again here).
+              if (
+                audience.kind !== "owner" &&
+                !(await widenServerAudience(core, tx, perms, {
+                  serverId: row.serverId ?? "",
+                  askerId: row.askerUserId,
+                  audience,
+                }))
+              ) {
+                widenRefused = true;
+                throw forbidden(NOT_ALLOWED, "not_allowed");
+              }
               await updateConnectCard(tx, core, moved);
               await core.audit.record(tx, {
                 action: "connector.connect_decided",
@@ -153,6 +207,7 @@ export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: P
             .catch(async (err: unknown) => {
               // The flow record must never outlive a tap that did not stand.
               await discardConnectSignIn(core, started.authorizeUrl);
+              if (widenRefused) await failRequest(core, req, row.id, "not_allowed").catch(() => {});
               throw err;
             });
           if (!pending) {

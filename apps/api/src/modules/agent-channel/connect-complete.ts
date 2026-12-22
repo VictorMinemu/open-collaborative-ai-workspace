@@ -6,6 +6,7 @@ import { canonicalHash } from "../../lib/canonical-json";
 import type { ConnectCards } from "../../lib/chat-agent-bridge";
 import { randomToken } from "../../lib/crypto";
 import { chatRouteOf } from "./connect-card";
+import { providerLabelMismatch } from "./connect-pipeline";
 import { type ConnectRequestRow, loadConnectRequest, transition, undoUntil } from "./connect-requests";
 import { updateConnectCard } from "./connect-view";
 
@@ -17,7 +18,8 @@ import { updateConnectCard } from "./connect-view";
  *   failed), so a refused tap and a cancelled sign-in end in the same place. A request whose card already expired is
  *   marked expired instead. No bot turn is started.
  * - `completeConnectRequest`: the account is saved and its tools probed (the callback did both before calling): the
- *   request becomes the receipt (done, `connected`, the account id, the provider's account name, and a one-use Undo
+ *   request becomes the receipt (done, `connected`, the account id, the provider's account name when it is not the
+ *   one asked for, 07.41-18, and a one-use Undo
  *   for 24 hours, 07.41-16: `undo_hash`, `undo_until`) and the bot gets one
  *   `agent.card_action.v1` with `connected`, for the asker, carrying the request's taint into the new turn, so it
  *   continues the original request.
@@ -116,7 +118,10 @@ export async function completeConnectRequest(
     if (expired) await updateConnectCard(tx, core, expired);
     return { route };
   }
-  const providerLabel = p.providerLabel?.trim().slice(0, 200) || null;
+  // 07.41-18 (Pitfall 8): the provider's account name is kept only when it is not the one asked for (an address, or a
+  // `name@` local part), so the receipt shows the mismatch line with Undo; a match, or a label that names no account,
+  // stores nothing.
+  const providerLabel = providerLabelMismatch(row.label, p.providerLabel?.trim() || null);
   const done = await transition(
     tx,
     row,

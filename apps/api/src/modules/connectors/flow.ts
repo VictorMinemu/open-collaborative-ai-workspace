@@ -76,7 +76,9 @@ export const HEADER_VALUE_RE = /^[\t\x20-\x7e\x80-\xff]+$/u;
  * parse, and its state is treated as unknown. `shared` (07.40-15) is a shared account an `organization` sign-in creates
  * instead of the organization's primary connection, started by the record's own user; it is optional, so a record
  * written before it completes as before, and a record carrying it for another principal or another user does not parse.
- * `connect` (07.41-05) is the connect request a member sign-in completes; optional likewise, member principal only.
+ * `connect` (07.41-05) is the connect request a member sign-in completes; optional likewise. 07.41-18: a shared
+ * account's `organization` sign-in (with `shared`) completes one too (an admin or a lead connecting for a team or the
+ * company, the audience decided again at the callback); any other principal with it does not parse.
  */
 export const FlowRecord = z
   .object({
@@ -116,9 +118,13 @@ export const FlowRecord = z
     (r) => r.shared === undefined || (r.principal === "organization" && r.shared.createdBy === r.userId),
     { message: "a shared account is created only by an organization sign-in, by the user who started it" },
   )
-  .refine((r) => r.connect === undefined || r.principal === "member", {
-    message: "a connect request is completed only by a member sign-in",
-  });
+  .refine(
+    (r) =>
+      r.connect === undefined ||
+      r.principal === "member" ||
+      (r.principal === "organization" && r.shared !== undefined),
+    { message: "a connect request is completed only by a member sign-in or a shared account's sign-in" },
+  );
 export type FlowRecord = z.infer<typeof FlowRecord>;
 
 const MESSAGES: Record<ConnectorErrorCode, string> = {
@@ -252,7 +258,10 @@ export async function startOAuthFlow(
         account?: import("./credentials").MemberConnectionTarget;
         /** 07.40-15: an `organization` sign-in that creates this shared account instead of the primary connection. */
         shared?: FlowShared;
-        /** 07.41-05: the connect request a `member` sign-in completes (the asker's tap on a `connect` card). */
+        /**
+         * 07.41-05: the connect request a `member` sign-in completes (the asker's tap on a `connect` card); 07.41-18: or
+         * a shared account's `organization` sign-in (with `shared`).
+         */
         connect?: FlowConnect;
       }
     | { server: ServerRow; principal: "bot"; agentId: string },
@@ -380,7 +389,9 @@ export async function startOAuthFlow(
     ...(p.principal === "bot" ? { agentId: p.agentId } : {}),
     ...(p.principal === "member" && p.account ? { account: p.account } : {}),
     ...(p.principal === "organization" && p.shared ? { shared: FlowShared.parse(p.shared) } : {}),
-    ...(p.principal === "member" && p.connect ? { connect: FlowConnect.parse(p.connect) } : {}),
+    ...((p.principal === "member" || (p.principal === "organization" && p.shared)) && p.connect
+      ? { connect: FlowConnect.parse(p.connect) }
+      : {}),
     verifier: started.codeVerifier,
     redirectUri: oauthUrls.redirectUri,
     scope: scope ?? null,

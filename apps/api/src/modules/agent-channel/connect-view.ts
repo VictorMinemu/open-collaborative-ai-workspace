@@ -27,7 +27,7 @@ import {
   type Tx,
   unitMemberships,
 } from "@ocw/db";
-import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
@@ -558,7 +558,10 @@ export function viewOf(
   return checked.success ? checked.data : null;
 }
 
-/** The label of the asker's other account of this server connected in the last 10 minutes (UI-SPEC W2 hint). */
+/**
+ * The label of the asker's other account of this server connected in the last 10 minutes (UI-SPEC W2 hint): their own
+ * account, or (07.41-18) a shared account they connected for a team, people or the company.
+ */
 async function previousLabelOf(tx: Tx, row: ConnectRequestRow): Promise<string | null> {
   if (!row.serverId) return null;
   const [prev] = await tx
@@ -567,8 +570,10 @@ async function previousLabelOf(tx: Tx, row: ConnectRequestRow): Promise<string |
     .where(
       and(
         eq(connectorAccounts.serverId, row.serverId),
-        eq(connectorAccounts.custody, "member"),
-        eq(connectorAccounts.ownerUserId, row.askerUserId),
+        or(
+          and(eq(connectorAccounts.custody, "member"), eq(connectorAccounts.ownerUserId, row.askerUserId)),
+          and(eq(connectorAccounts.custody, "org"), eq(connectorAccounts.createdBy, row.askerUserId)),
+        ),
         eq(connectorAccounts.status, "connected"),
         sql`${connectorAccounts.connectedAt} > now() - ${PREVIOUS_LABEL_WINDOW}::interval`,
         ...(row.label ? [ne(connectorAccounts.label, row.label)] : []),
