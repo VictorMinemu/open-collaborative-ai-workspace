@@ -25,6 +25,8 @@ import {
   CHAT_OPEN_FLAGS,
   CHAT_OPEN_TOOL_DESCRIPTION,
   CONFINED_TOOL_FLAGS,
+  CONNECT_FLAGS,
+  CONNECTIONS_FLAGS,
   CONNECTOR_FIND_FLAGS,
   CONVERSATION_OPEN_FLAGS,
   DANGEROUS_TOOL_NAMES,
@@ -1142,10 +1144,10 @@ describe("the question, notice and reminder tools (07.24 D-10, D-19, D-31)", () 
   it("TURN_PLATFORM_RESERVE grows by 5 and the offered list never exceeds TURN_TOOLS_MAX", () => {
     expect(ASK_NOTICE_REMINDER_TOOL_NAMES).toHaveLength(5);
     // 36 since 07.26 (D-36): ocw_profile_propose, ocw_skill_read and ocw_connector_find keep their own slots; 37 since
-    // 07.27 (D-11): ocw_skill_draft keeps one more.
+    // 07.27 (D-11): ocw_skill_draft keeps one more. 63 since 07.41 (D-01): ocw_connect and ocw_connections keep two.
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
-    expect(TURN_PLATFORM_RESERVE).toBe(61);
+    expect(TURN_PLATFORM_RESERVE).toBe(63);
     expect(TURN_CATALOG_TOOLS_MAX).toBeGreaterThan(0);
   });
 
@@ -1577,13 +1579,15 @@ describe("07.26 bootstrap tools and turn blocks (D-22, D-36, D-53)", () => {
 });
 
 describe("07.27 skill draft and turn skill blocks (D-11, D-22, D-25)", () => {
-  it("BOOTSTRAP_TOOL_NAMES has exactly ocw_profile_propose, ocw_skill_read, ocw_connector_find and ocw_skill_draft", () => {
+  it("BOOTSTRAP_TOOL_NAMES has exactly ocw_profile_propose, ocw_skill_read, ocw_connector_find and ocw_skill_draft, then 07.41's two", () => {
     expect(BUILTIN_TOOLS.skillDraft).toBe("ocw_skill_draft");
     expect([...BOOTSTRAP_TOOL_NAMES]).toEqual([
       "ocw_profile_propose",
       "ocw_skill_read",
       "ocw_connector_find",
       "ocw_skill_draft",
+      "ocw_connect",
+      "ocw_connections",
     ]);
     const names = Object.values(BUILTIN_TOOLS) as string[];
     expect(names.filter((n) => n === "ocw_skill_draft")).toHaveLength(1);
@@ -1679,4 +1683,33 @@ it("OCW-009 (ADR-0112): a turn's ordinary tool calls match the sandbox and brows
   const c = await import("./index");
   expect(c.MAX_TOOL_CALLS_PER_TURN).toBe(c.SANDBOX_LIMITS.callsPerTurn);
   expect(c.MAX_TOOL_CALLS_PER_TURN).toBe(40);
+});
+
+describe("07.41 connect by talking: two reserved bootstrap slots (D-01, T-07.41-07-04)", () => {
+  it("BOOTSTRAP_TOOL_NAMES ends with ocw_connect and ocw_connections; the reserve grows by exactly 2", () => {
+    expect(BUILTIN_TOOLS.connect).toBe("ocw_connect");
+    expect(BUILTIN_TOOLS.connections).toBe("ocw_connections");
+    expect(BOOTSTRAP_TOOL_NAMES.slice(-2)).toEqual(["ocw_connect", "ocw_connections"]);
+    expect(BOOTSTRAP_TOOL_NAMES).toHaveLength(6);
+    // 61 before 07.41, so the catalog ceiling drops from 67 to 65 by design.
+    expect(TURN_PLATFORM_RESERVE).toBe(61 + 2);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 63);
+    expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
+    const names = Object.values(BUILTIN_TOOLS) as string[];
+    for (const name of ["ocw_connect", "ocw_connections"]) {
+      expect(
+        names.filter((n) => n === name),
+        name,
+      ).toHaveLength(1);
+      expect(isDangerousToolName(name), name).toBe(false);
+      expect(isDangerousToolName(name, "sandbox"), name).toBe(false);
+      expect(isApprovableTool(name), name).toBe(false);
+      expect(ToolPattern.safeParse(name).success, name).toBe(false);
+    }
+  });
+
+  it("both tools post platform cards and answer closed codes: side-effecting, trusted output", () => {
+    expect(CONNECT_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: true });
+    expect(CONNECTIONS_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: true });
+  });
 });

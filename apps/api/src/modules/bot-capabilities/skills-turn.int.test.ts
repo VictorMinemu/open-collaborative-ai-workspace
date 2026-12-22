@@ -278,10 +278,11 @@ describe("the onboarding skill is never listed (D-21, T-0726-27-T)", () => {
 });
 
 describe("the catalog ceiling equals the pinned TURN_CATALOG_TOOLS_MAX (D-36, T-0726-27-D)", () => {
-  // 07.27-03 reserved one more slot for `ocw_skill_draft` (D-11), which 07.27-10 offers on every bot's turn.
-  it("the reserve is 61 and the catalog ceiling 67 of the provider's 128", () => {
-    expect(TURN_PLATFORM_RESERVE).toBe(61);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(67);
+  // 07.27-03 reserved one more slot for `ocw_skill_draft` (D-11), which 07.27-10 offers on every bot's turn; 07.41-07
+  // reserved two more for `ocw_connect` and `ocw_connections` (D-01).
+  it("the reserve is 63 and the catalog ceiling 65 of the provider's 128", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(63);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(65);
     expect(TURN_TOOLS_MAX).toBe(128);
   });
 

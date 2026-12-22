@@ -2972,6 +2972,254 @@ export const SKILL_READ_TOOL_DESCRIPTION =
 export const CONNECTOR_FIND_TOOL_DESCRIPTION =
   "Search for a way to connect a service (an app or tool the person uses) by its name: your organization's connectors, OCW's reviewed list and the public MCP registry. A card may be posted for the person to connect or propose it.";
 
+// ---------------------------------------------------------------- connect by talking (Phase 07.41)
+
+/**
+ * Phase 07.41 (D-01, D-05, R-05; ADR-0115 §2), plan 07: mirror of what `ocw_connect` and `ocw_connections` exchange with
+ * `POST /connect` and `POST /connections`. From the contracts' `connect.ts`: `CONNECT_LIMITS`, `ConnectLanguage`,
+ * `ConnectService`, `ConnectAccountLabel`, `ConnectWorkspace`, `ConnectAudienceWords`, `AgentChannelConnect`,
+ * `ConnectionsAction`, `AgentChannelConnections`, `ConnectOutcome`, `ConnectRefusal`, `ConnectWidget`,
+ * `ConnectAudienceLineKind`, `ConnectListedAccount`, `AgentChannelConnectResponse`, `AgentChannelConnectionsResponse`;
+ * from `connect-copy.ts`: the `model_*` sentences (`CONNECT_MODEL_SENTENCES`); from `bot-capabilities.ts`:
+ * `CONNECT_FLAGS`, `CONNECTIONS_FLAGS`. Parity: plugin-contract.test.ts. The tool names live in turn-scoped-tools.ts.
+ *
+ * The bodies name only the turn's ids and the model's closed words (a service, an account label, audience words, a
+ * language, a workspace name); the routes decide everything and post the cards. The answers are closed codes and
+ * labels. Two intended differences, as the bootstrap mirror above: a refusal code from a newer API stays a string, and
+ * the answers' objects drop keys they do not know instead of refusing them, so a field a newer (or misbehaving) API
+ * adds never makes an answer unreadable and never reaches the model.
+ */
+
+/** Contracts `CONNECT_LIMITS` (connect.ts, D-01, UI-SPEC W1). */
+export const CONNECT_LIMITS = {
+  connectPerTurn: 3,
+  connectPerDay: 30,
+  connectionsPerTurn: 5,
+  connectionsPerDay: 60,
+  optionsMax: 8,
+  storedOptionsMax: 50,
+  labelMax: 60,
+  serviceMin: 2,
+  serviceMax: 80,
+  teamNamesMax: 5,
+  peopleNamesMax: 10,
+  lineNamesMax: 3,
+  listAccountsMax: 20,
+  queryMax: 80,
+} as const;
+
+/** Contracts `ConnectLanguage`: the language of the model's sentence. */
+export const ConnectLanguage = z.enum(["es", "en"]);
+export type ConnectLanguage = z.infer<typeof ConnectLanguage>;
+
+/** A C0/C1 control character or DEL (a newline included): never in a word the model typed. */
+const hasConnectControl = (v: string) => {
+  for (let i = 0; i < v.length; i++) {
+    const c = v.charCodeAt(i);
+    if (c <= 0x1f || (c >= 0x7f && c <= 0x9f)) return true;
+  }
+  return false;
+};
+const connectPlainText = (min: number, max: number) =>
+  z
+    .string()
+    .trim()
+    .min(min)
+    .max(max)
+    .refine((v) => !hasConnectControl(v), { message: "control character" });
+
+/** Contracts `ConnectService`: a service name as said ("Notion", "Microsoft 365"). */
+export const ConnectService = connectPlainText(CONNECT_LIMITS.serviceMin, CONNECT_LIMITS.serviceMax);
+/** Contracts `ConnectAccountLabel`: a name for the account ("info@", "Ventas"), never a key. */
+export const ConnectAccountLabel = connectPlainText(1, CONNECT_LIMITS.labelMax);
+/** Contracts `ConnectWorkspace` (D-04): one DNS label, never a dot, a slash, a scheme or a template brace. */
+export const ConnectWorkspace = z
+  .string()
+  .regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/, "one DNS label");
+
+/** Contracts `ConnectAudienceWords` (D-02): who it is for, in the person's words; absent means "me". */
+export const ConnectAudienceWords = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("me") }),
+  z.strictObject({ kind: z.literal("company") }),
+  z.strictObject({
+    kind: z.literal("teams"),
+    names: z.array(connectPlainText(1, 80)).min(1).max(CONNECT_LIMITS.teamNamesMax),
+  }),
+  z.strictObject({
+    kind: z.literal("people"),
+    names: z.array(connectPlainText(1, 120)).min(1).max(CONNECT_LIMITS.peopleNamesMax),
+  }),
+]);
+export type ConnectAudienceWords = z.infer<typeof ConnectAudienceWords>;
+
+/** `POST /connect` (`ocw_connect`): strict, the turn's event and bot and the model's closed words. */
+export const AgentChannelConnect = z.strictObject({
+  eventId: Id,
+  agentId: Id,
+  service: ConnectService,
+  account: ConnectAccountLabel.optional(),
+  for: ConnectAudienceWords.optional(),
+  language: ConnectLanguage.optional(),
+  workspace: ConnectWorkspace.optional(),
+});
+export type AgentChannelConnect = z.infer<typeof AgentChannelConnect>;
+
+/** Contracts `ConnectionsAction`. */
+export const ConnectionsAction = z.enum(["list", "grant", "revoke", "disconnect"]);
+export type ConnectionsAction = z.infer<typeof ConnectionsAction>;
+
+/** `POST /connections` (`ocw_connections`): strict, who can use a service and changes to that access. */
+export const AgentChannelConnections = z.strictObject({
+  eventId: Id,
+  agentId: Id,
+  action: ConnectionsAction,
+  service: ConnectService,
+  account: ConnectAccountLabel.optional(),
+  for: ConnectAudienceWords.optional(),
+  language: ConnectLanguage.optional(),
+});
+export type AgentChannelConnections = z.infer<typeof AgentChannelConnections>;
+
+/** Contracts `ConnectOutcome`: what happened, one closed code. */
+export const ConnectOutcome = z.enum([
+  "card_posted",
+  "already_connected",
+  "not_found",
+  "has_api_not_yet",
+  "advanced_not_yet",
+  "not_available_here",
+  "needs_workspace",
+  "listed",
+  "nothing_to_change",
+]);
+export type ConnectOutcome = z.infer<typeof ConnectOutcome>;
+
+/** Contracts `ConnectRefusal`: why a call was refused. */
+export const ConnectRefusal = z.enum([
+  "not_in_turn",
+  "tool_not_offered",
+  "turn_stopped",
+  "private_turn",
+  "limit_reached",
+  "not_allowed",
+  "outside_content",
+]);
+export type ConnectRefusal = z.infer<typeof ConnectRefusal>;
+
+/** Contracts `ConnectWidget`: the card's five widgets. */
+export const ConnectWidget = z.enum(["choice", "sign_in", "secret", "confirm", "receipt"]);
+export type ConnectWidget = z.infer<typeof ConnectWidget>;
+
+/** Contracts `ConnectAudienceLineKind`. */
+export const ConnectAudienceLineKind = z.enum(["me", "company", "teams", "people", "bot"]);
+export type ConnectAudienceLineKind = z.infer<typeof ConnectAudienceLineKind>;
+
+/** Contracts `ConnectListedAccount`: one account in a list answer, its label and who uses it by name (never ids). */
+export const ConnectListedAccount = z.object({
+  label: z.string().min(1).max(CONNECT_LIMITS.labelMax),
+  audience: z.object({
+    kind: ConnectAudienceLineKind,
+    names: z.array(z.string().min(1).max(200)).max(CONNECT_LIMITS.lineNamesMax),
+    more: z.number().int().nonnegative(),
+  }),
+});
+export type ConnectListedAccount = z.infer<typeof ConnectListedAccount>;
+
+const connectAnswerService = z.string().min(1).max(CONNECT_LIMITS.serviceMax).optional();
+const connectAnswerLabel = z.string().min(1).max(CONNECT_LIMITS.labelMax).optional();
+const connectRefusalAnswer = z.object({
+  ok: z.literal(false),
+  code: OpenCode,
+  sentence: z.string().max(300),
+});
+
+/** Contracts `AgentChannelConnectResponse`: one closed outcome plus labels, or a refusal. */
+export const AgentChannelConnectResponse = z.discriminatedUnion("ok", [
+  z.object({
+    ok: z.literal(true),
+    outcome: ConnectOutcome,
+    service: connectAnswerService,
+    label: connectAnswerLabel,
+    card: ConnectWidget.optional(),
+  }),
+  connectRefusalAnswer,
+]);
+export type AgentChannelConnectResponse = z.infer<typeof AgentChannelConnectResponse>;
+
+/** Contracts `AgentChannelConnectionsResponse`: as `ocw_connect`'s, plus the accounts of a `list`. */
+export const AgentChannelConnectionsResponse = z.discriminatedUnion("ok", [
+  z.object({
+    ok: z.literal(true),
+    outcome: ConnectOutcome,
+    service: connectAnswerService,
+    label: connectAnswerLabel,
+    card: ConnectWidget.optional(),
+    accounts: z.array(ConnectListedAccount).max(CONNECT_LIMITS.listAccountsMax).optional(),
+  }),
+  connectRefusalAnswer,
+]);
+export type AgentChannelConnectionsResponse = z.infer<typeof AgentChannelConnectionsResponse>;
+
+/**
+ * Contracts `CONNECT_COPY[language].model_<code>` (connect-copy.ts, D-05): the sentence the model reads for every
+ * outcome and refusal, per language, with `{service}` still to fill (connect-tools.ts fills it in one pass).
+ */
+export const CONNECT_MODEL_SENTENCES: Readonly<
+  Record<ConnectLanguage, Readonly<Record<ConnectOutcome | ConnectRefusal, string>>>
+> = {
+  en: {
+    card_posted: "A card to connect {service} is now in the chat. Ask the person to use it.",
+    already_connected: "{service} is already connected for this person.",
+    not_found: "I couldn't find a service called {service}.",
+    has_api_not_yet: "{service} can't be connected by chat yet.",
+    advanced_not_yet: "{service} needs advanced connections, which your company hasn't turned on yet.",
+    not_available_here: "Connecting by chat isn't available on this workspace. An admin can help.",
+    needs_workspace: "{service} needs the name of your company's workspace. Ask the person for it.",
+    listed: "Here is who can use {service}.",
+    nothing_to_change: "Nothing to change for {service}.",
+    not_in_turn: "Connecting isn't available on this turn.",
+    tool_not_offered: "Connecting isn't available to you here.",
+    turn_stopped: "This turn was stopped.",
+    private_turn: "Connecting isn't available in a private conversation.",
+    limit_reached: "You reached the limit for connecting for now. Try again later.",
+    not_allowed: "You can't do this. Ask an admin if you need it.",
+    outside_content:
+      "After reading outside content, I can only connect things just for you or narrow who has access.",
+  },
+  es: {
+    card_posted: "Hay una tarjeta en el chat para conectar {service}. Pide a la persona que la use.",
+    already_connected: "{service} ya está conectado para esta persona.",
+    not_found: "No encontré ningún servicio llamado {service}.",
+    has_api_not_yet: "{service} todavía no se puede conectar desde el chat.",
+    advanced_not_yet: "{service} necesita conexiones avanzadas, que tu empresa aún no ha activado.",
+    not_available_here:
+      "Conectar desde el chat no está disponible en este espacio. Un administrador puede ayudar.",
+    needs_workspace: "{service} necesita el nombre del espacio de tu empresa. Pídeselo a la persona.",
+    listed: "Esto es quién puede usar {service}.",
+    nothing_to_change: "No hay nada que cambiar en {service}.",
+    not_in_turn: "Conectar no está disponible en este turno.",
+    tool_not_offered: "Conectar no está disponible para ti aquí.",
+    turn_stopped: "Este turno se detuvo.",
+    private_turn: "Conectar no está disponible en una conversación privada.",
+    limit_reached: "Llegaste al límite para conectar por ahora. Inténtalo más tarde.",
+    not_allowed: "No puedes hacer esto. Pídeselo a un administrador si lo necesitas.",
+    outside_content:
+      "Después de leer contenido externo, solo puedo conectar cosas para ti o reducir quién tiene acceso.",
+  },
+};
+
+/** Contracts `CONNECT_FLAGS`: connecting posts a platform card; the answer is a closed code plus labels. */
+export const CONNECT_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** Contracts `CONNECTIONS_FLAGS`: a list reads platform rows; the changes post a confirmation card. */
+export const CONNECTIONS_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+
+/** Plugin-local: what the model is told about `ocw_connect` (D-01, D-05; no URL, key or technical step). */
+export const CONNECT_TOOL_DESCRIPTION =
+  "Use this whenever the person wants to connect or sign in to a service (an app they use, such as Notion or Outlook). It posts a card the person taps to sign in or paste their key; never ask for links, keys or passwords in the chat. Give the service's name as they said it, and an account name (like info@) only when they named one. Pass `for` only when the person said who it is for (themselves, the whole company, teams or people by name). Pass `language` as the language of this conversation (es or en). Use ocw_connector_find only to look up what exists, and ocw_connections to say who can use a service or to give, remove or disconnect access.";
+/** Plugin-local: what the model is told about `ocw_connections` (D-01, D-05, R-05). */
+export const CONNECTIONS_TOOL_DESCRIPTION =
+  "Use this to say who can use a connected service (action list), or to give, remove or disconnect access (grant, revoke, disconnect). A change posts a card the person confirms; nothing changes until they do. Give the service's name, the account name when there is more than one, and `for` only when the person said who. Pass `language` as the language of this conversation (es or en). Use ocw_connect to connect a new account; never ask for links, keys or passwords in the chat.";
+
 // ---------------------------------------------------------------- reminders (Phase 07.24)
 
 /**

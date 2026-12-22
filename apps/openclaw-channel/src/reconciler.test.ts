@@ -562,6 +562,8 @@ describe("capabilities in the cell (D-08 layer 1, D-09)", () => {
         "ocw_skill_read",
         "ocw_connector_find",
         "ocw_skill_draft",
+        "ocw_connect",
+        "ocw_connections",
         "ocw_delegate_bot",
         "ocw_app_draft",
         "ocw_app_query",

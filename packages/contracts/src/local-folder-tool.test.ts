@@ -53,6 +53,7 @@ it("reserves one platform slot and gives no reusable policy or dangerous alias",
   expect(isDangerousToolName("read")).toBe(true);
   expect(isDangerousToolName("write")).toBe(true);
   expect(isDangerousToolName("ocw_local_folder")).toBe(false);
-  expect(TURN_PLATFORM_RESERVE).toBe(61);
-  expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 61);
+  // 63 since 07.41 (D-01): ocw_connect and ocw_connections keep two more slots.
+  expect(TURN_PLATFORM_RESERVE).toBe(63);
+  expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 63);
 });

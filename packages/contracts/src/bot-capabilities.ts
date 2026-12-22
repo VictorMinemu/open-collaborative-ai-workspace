@@ -1203,14 +1203,16 @@ export const ASK_NOTICE_REMINDER_TOOL_NAMES = [
 export type AskNoticeReminderToolName = (typeof ASK_NOTICE_REMINDER_TOOL_NAMES)[number];
 
 /**
- * 07.26 (D-36) + 07.27 (D-11): the profile, skill read, connector-find and skill draft tools, in this order. Each keeps
- * its own reserved slot in a turn (`TURN_PLATFORM_RESERVE`).
+ * 07.26 (D-36) + 07.27 (D-11) + 07.41 (D-01): the profile, skill read, connector-find, skill draft, connect and
+ * connections tools, in this order. Each keeps its own reserved slot in a turn (`TURN_PLATFORM_RESERVE`).
  */
 export const BOOTSTRAP_TOOL_NAMES = [
   BUILTIN_TOOLS.profilePropose,
   BUILTIN_TOOLS.skillRead,
   BUILTIN_TOOLS.connectorFind,
   BUILTIN_TOOLS.skillDraft,
+  BUILTIN_TOOLS.connect,
+  BUILTIN_TOOLS.connections,
 ] as const;
 export type BootstrapToolName = (typeof BOOTSTRAP_TOOL_NAMES)[number];
 
@@ -1359,7 +1361,7 @@ export const TURN_PLATFORM_RESERVE =
   RESEARCH_TOOL_RESERVE +
   1 + // 07.38: ocw_delegate_bot, a proposal only
   1 + // 07.33 D-22: ocw_context_read
-  BOOTSTRAP_TOOL_NAMES.length; // 07.26 D-36 + 07.27 D-11: profile propose, skill read, connector find, skill draft
+  BOOTSTRAP_TOOL_NAMES.length; // 07.26 D-36 + 07.27 D-11 + 07.41 D-01: profile, skill read, find, draft, connect(ions)
 
 /** The most turn tools once the bot's MCP and plugin tools are added: the rest of `TURN_TOOLS_MAX` is reserved. */
 export const TURN_CATALOG_TOOLS_MAX = TURN_TOOLS_MAX - TURN_PLATFORM_RESERVE;
