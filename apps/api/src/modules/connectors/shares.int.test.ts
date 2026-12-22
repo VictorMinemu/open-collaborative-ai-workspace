@@ -411,6 +411,11 @@ describe("organization B (WINDOWS #169)", () => {
         await res.body?.cancel();
         expect(res.headers.get("location")).toContain("error=session_mismatch");
       },
+      // 07.40-16: who can use another organization's server is never answered, not even as an empty list.
+      "GET /api/v1/connectors/:p/who": async () => {
+        await fails(s.eve.request("GET", `/api/v1/connectors/${orgDrive.id}/who`), 404);
+        await fails(s.eve.request("GET", `/api/v1/connectors/${crm.id}/who`), 404);
+      },
       "GET /api/v1/connectors/oauth/client-metadata.json": async () => {
         // Instance-wide and public; this stack is plain http, so there is none.
         expect((await s.eve.request("GET", "/api/v1/connectors/oauth/client-metadata.json")).status).toBe(
