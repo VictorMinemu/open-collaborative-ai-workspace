@@ -1,33 +1,65 @@
 #!/usr/bin/env node
 // `pnpm verify`: every check, cheapest first, stopping at the first stage that fails.
-//   1. lint (seconds)   2. guard and typecheck at the same time, both reported   3. every test
-//   node scripts/verify.mjs --changed [ref]   # the same, but only the tests that reach a file changed since `ref`
+//   1. lint (seconds)   2. guard and typecheck at the same time, both reported   3. tests (fail-closed cache)
+//   node scripts/verify.mjs --no-cache        # run every check and every test without reusing cached passes
+//   node scripts/verify.mjs --changed [ref]   # only the tests that reach a file changed since `ref`
 //                                             # (default: uncommitted changes). For iterating; never a full verify.
 // Runs at a lower priority, so a long run never slows the person's other apps.
 import { spawn } from "node:child_process";
-import { setPriority } from "node:os";
+import { rmSync } from "node:fs";
+import { setPriority, tmpdir } from "node:os";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { planCachedTests, recordPassedFromVitestReport } from "./verify-cache.mjs";
+
+const MAX_TEST_ARG_BYTES = 250_000;
+
+/** Parses CLI flags for `verify.mjs`. */
+export function parseArgs(args = []) {
+  let noCache = process.env.OCW_VERIFY_NO_CACHE === "1";
+  let changed = false;
+  let ref;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--no-cache") {
+      noCache = true;
+    } else if (a === "--changed") {
+      if (changed) throw new Error("usage: verify.mjs [--no-cache] [--changed [ref]]");
+      changed = true;
+      const next = args[i + 1];
+      if (next && !next.startsWith("-")) {
+        ref = next;
+        i += 1;
+      } else if (next?.startsWith("-") && next !== "--no-cache") {
+        throw new Error("usage: verify.mjs [--no-cache] [--changed [ref]]");
+      }
+    } else {
+      throw new Error("usage: verify.mjs [--no-cache] [--changed [ref]]");
+    }
+  }
+  return { noCache, changed, ref };
+}
 
 /** The stages to run, in order; the steps of one stage run at the same time. */
 export function stages(args = []) {
-  const at = args.indexOf("--changed");
-  const unknown = args.filter((_, i) => i !== at && (at < 0 || i !== at + 1));
-  const ref = at >= 0 ? args[at + 1] : undefined;
-  if (unknown.length > 0 || ref?.startsWith("-")) throw new Error("usage: verify.mjs [--changed [ref]]");
+  const { noCache, changed, ref } = parseArgs(args);
+  const guardArgs = noCache ? ["pnpm", "guard", "--no-cache"] : ["pnpm", "guard"];
   // --passWithNoTests: a change no test reaches (a document) is not a failure of the quick run.
-  const changed = at >= 0 ? ["--changed", ...(ref ? [ref] : []), "--passWithNoTests"] : [];
+  const testCommand = changed
+    ? ["pnpm", "test", "--changed", ...(ref ? [ref] : []), "--passWithNoTests"]
+    : ["pnpm", "test"];
   return [
     [{ name: "lint", command: ["pnpm", "lint"] }],
     [
-      { name: "guard", command: ["pnpm", "guard"] },
+      { name: "guard", command: guardArgs },
       { name: "typecheck", command: ["pnpm", "typecheck"] },
     ],
-    [{ name: "test", command: ["pnpm", "test", ...changed] }],
+    [{ name: "test", command: testCommand, cached: !changed, noCache }],
   ];
 }
 
-/** Runs one step. `live` streams its output; otherwise it is printed whole when the step ends. */
-function runStep({ name, command: [cmd, ...args] }, live) {
+/** Runs one shell command step. `live` streams output; otherwise prints whole at completion. */
+function runCommandStep({ name, command: [cmd, ...args] }, live, suffix = "") {
   const started = Date.now();
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { stdio: live ? "inherit" : ["ignore", "pipe", "pipe"] });
@@ -36,7 +68,10 @@ function runStep({ name, command: [cmd, ...args] }, live) {
     child.stderr?.on("data", (chunk) => output.push(chunk));
     const end = (ok, why) => {
       if (output.length > 0) process.stdout.write(Buffer.concat(output));
-      console.log(`verify ${name}: ${ok ? "ok" : why} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
+      const detail = suffix ? ` ${suffix}` : "";
+      console.log(
+        `verify ${name}: ${ok ? "ok" : why}${detail} (${((Date.now() - started) / 1000).toFixed(1)} s)`,
+      );
       resolve(ok);
     };
     child.on("error", (error) => end(false, `could not start: ${error.message}`));
@@ -46,10 +81,63 @@ function runStep({ name, command: [cmd, ...args] }, live) {
   });
 }
 
+/** Runs the test stage with fail-closed per-file pass caching (or full uncached run with `--no-cache`). */
+export async function runCachedTestStep(step, { root = process.cwd(), live = true } = {}) {
+  const started = Date.now();
+  const plan = planCachedTests(root, { noCache: Boolean(step.noCache) });
+  const total = plan.entries.size;
+  const ranCount = plan.toRun.length;
+  const reusedCount = plan.reused.length;
+  const summary = `(${ranCount} ran, ${reusedCount} reused)`;
+
+  if (ranCount === 0) {
+    console.log(`verify ${step.name}: ok ${summary} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
+    return true;
+  }
+
+  console.log(
+    `verify ${step.name}: running ${ranCount}/${total} files (${reusedCount} reused${plan.uncacheable.length ? `, ${plan.uncacheable.length} uncacheable` : ""})`,
+  );
+
+  const reportPath = join(tmpdir(), `ocw-verify-report-${process.pid}-${Date.now()}.json`);
+  const argBytes = plan.toRun.reduce((sum, p) => sum + p.length + 1, 0);
+  const narrow = reusedCount > 0 && argBytes <= MAX_TEST_ARG_BYTES;
+  const projectArgs = [];
+  if (narrow) {
+    const projects = [...new Set(plan.toRun.map((f) => plan.entries.get(f)?.project).filter(Boolean))];
+    for (const p of projects) projectArgs.push("--project", p);
+  }
+  const command = [
+    "pnpm",
+    "exec",
+    "vitest",
+    "run",
+    "--reporter=default",
+    "--reporter=json",
+    `--outputFile=${reportPath}`,
+    ...projectArgs,
+    ...(narrow ? plan.toRun : []),
+  ];
+
+  const actualSummary = narrow ? summary : `(${total} ran, 0 reused)`;
+  try {
+    const ok = await runCommandStep({ name: step.name, command }, live, actualSummary);
+    recordPassedFromVitestReport(root, reportPath, plan.entries, plan.cached);
+    return ok;
+  } finally {
+    rmSync(reportPath, { force: true });
+  }
+}
+
 /** Runs the stages; false as soon as one has a failed step, after every step of that stage has reported. */
-export async function verify(plan) {
+export async function verify(plan, opts = {}) {
   for (const steps of plan) {
-    const results = await Promise.all(steps.map((step) => runStep(step, steps.length === 1)));
+    const live = steps.length === 1;
+    const results = await Promise.all(
+      steps.map((step) =>
+        step.cached ? runCachedTestStep(step, { ...opts, live }) : runCommandStep(step, live),
+      ),
+    );
     if (results.includes(false)) return false;
   }
   return true;

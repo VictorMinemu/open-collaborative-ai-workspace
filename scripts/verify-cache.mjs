@@ -1,0 +1,664 @@
+// Fail-closed per-test-file result cache for `scripts/verify.mjs`.
+//
+// Each test file's key covers:
+//   1. Global toolchain, Vitest config, lockfile, workspace configs and test-affecting env vars.
+//   2. Every file in the test's transitive static import/export/mock graph.
+//   3. Runtime assets in the test's workspace and imported workspaces (fixtures, JSON, SQL, worker scripts, etc.).
+//   4. All DB migrations/SQL/scripts (`packages/db/{drizzle,sql,scripts}`) and `infra/` for integration/DB tests.
+//
+// Fail-closed rule: any dynamic `import(expr)`, unresolved relative/workspace import, symlink, repo directory
+// walk (`readdir*` outside DB migrations) or cross-workspace/source filesystem read inside a test marks that test
+// uncacheable so it always runs. Only a clean pass with >= 1 assertion and 0 failures is ever stored.
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, extname, join, relative, resolve } from "node:path";
+
+const CACHE_VERSION = 1;
+const SKIP_DIRS = new Set(["node_modules", "dist", "build", "out", ".turbo", ".cache", "coverage", ".git"]);
+const ASSET_EXTS = new Set([
+  ".sql",
+  ".json",
+  ".jsonl",
+  ".md",
+  ".html",
+  ".css",
+  ".sh",
+  ".py",
+  ".yaml",
+  ".yml",
+  ".txt",
+  ".snap",
+  ".mjs",
+  ".cjs",
+  ".wasm",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".svg",
+  ".pdf",
+  ".zip",
+  ".ttf",
+  ".bcmap",
+  ".pfb",
+]);
+const RESOLVE_EXTS = ["", ".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".json"];
+const INDEX_FILES = ["index.ts", "index.tsx", "index.mts", "index.js", "index.mjs"];
+
+export const verifyCachePath = (root) => join(root, ".cache", "ocw-verify", "results-v1.json");
+
+const toPosix = (p) => p.replaceAll("\\", "/");
+const sha256 = (data) => createHash("sha256").update(data).digest("hex");
+
+function walkFiles(root, relDir, filterFn, out = []) {
+  const absDir = join(root, relDir);
+  if (!existsSync(absDir)) return out;
+  let entries;
+  try {
+    entries = readdirSync(absDir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  for (const entry of entries) {
+    if (SKIP_DIRS.has(entry.name) || entry.name.startsWith(".next")) continue;
+    const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      walkFiles(root, rel, filterFn, out);
+    } else if (entry.isFile() && (!filterFn || filterFn(rel))) {
+      out.push(rel);
+    }
+  }
+  return out;
+}
+
+/** Matches the test file discovery patterns in `vitest.config.ts`. */
+export function discoverTestFiles(root) {
+  const files = [];
+  const seen = new Set();
+  const add = (rel, project) => {
+    if (seen.has(rel)) return;
+    seen.add(rel);
+    files.push({ file: rel, project });
+  };
+
+  for (const top of ["packages", "apps"]) {
+    const absTop = join(root, top);
+    if (!existsSync(absTop)) continue;
+    for (const entry of readdirSync(absTop, { withFileTypes: true })) {
+      if (!entry.isDirectory() || SKIP_DIRS.has(entry.name)) continue;
+      if (top === "apps" && entry.name === "web") {
+        for (const rel of walkFiles(root, "apps/web", (r) => /\.test\.tsx?$/.test(r))) {
+          add(rel, "web");
+        }
+        continue;
+      }
+      const srcDir = `${top}/${entry.name}/src`;
+      for (const rel of walkFiles(root, srcDir, (r) => r.endsWith(".test.ts"))) {
+        add(rel, rel.endsWith(".int.test.ts") ? "integration" : "unit");
+      }
+    }
+  }
+  for (const rel of walkFiles(root, "e2e/support", (r) => r.endsWith(".test.ts"))) {
+    add(rel, "unit");
+  }
+  files.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+  return files;
+}
+
+// Single-pass comment stripper that preserves strings and template literals.
+const TOKEN_RE =
+  /("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`)|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
+const stripComments = (source) => source.replace(TOKEN_RE, (_m, str) => (str !== undefined ? str : " "));
+const stripCommentsAndStrings = (source) =>
+  source.replace(TOKEN_RE, (_m, str) => (str !== undefined ? '""' : " "));
+
+// Bounded static import/export matchers (never backtrack across unrelated statements).
+const IMPORT_FROM_RE =
+  /(?:^|[;\n])\s*(?:import|export)\s+(?:type\s+)?(?:[^;"'`]{0,400}?\s+from\s+)?["']([^"'\n]+)["']/gm;
+const CALL_IMPORT_RE =
+  /\b(?:import|require|vi\.(?:mock|doMock|importActual|importMock))\s*\(\s*["']([^"'\n]+)["']/g;
+const NEW_URL_IMPORT_RE =
+  /(?<![.$\w])import\s*\(\s*new\s+URL\(\s*["']([^"'\n]+)["']\s*,\s*import\.meta\.url\s*\)(?:\.href)?\s*\)/g;
+
+/** Extracts static module specifiers and fail-closed flags from one JS/TS source file. */
+export function analyzeSource(source) {
+  const clean = stripComments(source);
+  const specifiers = new Set();
+
+  for (const m of clean.matchAll(IMPORT_FROM_RE)) specifiers.add(m[1]);
+  for (const m of clean.matchAll(CALL_IMPORT_RE)) specifiers.add(m[1]);
+  for (const m of clean.matchAll(NEW_URL_IMPORT_RE)) specifiers.add(m[1]);
+
+  const noStaticNewUrl = clean.replace(NEW_URL_IMPORT_RE, 'import("")');
+  const noStrings = stripCommentsAndStrings(noStaticNewUrl);
+  let hasDynamicImport = false;
+  for (const m of noStrings.matchAll(/(?<![.$\w])import\s*\(\s*([^)\s])/g)) {
+    if (m[1] !== '"') {
+      hasDynamicImport = true;
+      break;
+    }
+  }
+
+  const importsFs =
+    specifiers.has("node:fs") ||
+    specifiers.has("fs") ||
+    specifiers.has("node:fs/promises") ||
+    specifiers.has("fs/promises");
+  // Only flag runtime repo reads when the file uses an actual repo path anchor (not mkdtemp/tmpdir only).
+  const hasRepoAnchor = /\b(?:import\.meta\.url|import\.meta\.dirname|__dirname|process\.cwd)\b/.test(clean);
+  const readsFs =
+    importsFs &&
+    hasRepoAnchor &&
+    /\b(?:readFileSync|readFile|readdirSync|readdir|createReadStream)\b/.test(clean);
+  const walksRepoDirs = importsFs && hasRepoAnchor && /\b(?:readdirSync|readdir)\b/.test(clean);
+  const readsOnlyDrizzleOrSql =
+    readsFs &&
+    /(?:packages\/db\/drizzle|\.\.\/drizzle|\.\.\/sql\/)/.test(clean) &&
+    !/(?:docs\/|\.planning|compose\.yaml|\.github\/|\.semgrep|scripts\/|\.tsx?["'`])/.test(clean);
+  const readsCrossWorkspaceOrSource =
+    readsFs &&
+    !readsOnlyDrizzleOrSql &&
+    /(?:docs\/|\.planning|compose\.yaml|\.github\/|\.semgrep|scripts\/|\.tsx?["'`]|native\/)/.test(clean);
+
+  return {
+    specifiers: [...specifiers],
+    hasDynamicImport,
+    walksRepoDirs: walksRepoDirs && !readsOnlyDrizzleOrSql,
+    readsCrossWorkspaceOrSource,
+  };
+}
+
+function loadWorkspacePackages(root) {
+  const map = new Map();
+  for (const top of ["packages", "apps"]) {
+    const absTop = join(root, top);
+    if (!existsSync(absTop)) continue;
+    for (const entry of readdirSync(absTop, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const pkgFile = join(absTop, entry.name, "package.json");
+      if (!existsSync(pkgFile)) continue;
+      try {
+        const pkg = JSON.parse(readFileSync(pkgFile, "utf8"));
+        if (pkg.name) {
+          map.set(pkg.name, {
+            dir: `${top}/${entry.name}`,
+            exports: pkg.exports ?? null,
+            main: pkg.main ?? null,
+          });
+        }
+      } catch {}
+    }
+  }
+  return map;
+}
+
+function resolveFileCandidate(root, absBase) {
+  const tryOne = (candidate) => {
+    try {
+      const st = lstatSync(candidate);
+      if (st.isSymbolicLink()) return { symlink: true };
+      if (st.isFile()) return { file: toPosix(relative(root, candidate)) };
+    } catch {}
+    return null;
+  };
+
+  const ext = extname(absBase);
+  if (ext === ".js" || ext === ".mjs" || ext === ".cjs" || ext === ".jsx") {
+    const stem = absBase.slice(0, -ext.length);
+    const tsAlts =
+      ext === ".mjs"
+        ? [".mts", ".mjs"]
+        : ext === ".cjs"
+          ? [".cts", ".cjs"]
+          : ext === ".jsx"
+            ? [".tsx", ".jsx"]
+            : [".ts", ".tsx", ".js"];
+    for (const alt of tsAlts) {
+      const hit = tryOne(stem + alt);
+      if (hit) return hit;
+    }
+  }
+
+  for (const suffix of RESOLVE_EXTS) {
+    const hit = tryOne(absBase + suffix);
+    if (hit) return hit;
+  }
+  for (const idx of INDEX_FILES) {
+    const hit = tryOne(join(absBase, idx));
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function resolveExportTarget(target) {
+  if (typeof target === "string") return target;
+  if (target && typeof target === "object") {
+    return target.import ?? target.default ?? target.types ?? null;
+  }
+  return null;
+}
+
+function workspaceKeyOf(relPath) {
+  const parts = relPath.split("/");
+  if ((parts[0] === "apps" || parts[0] === "packages") && parts.length >= 2) {
+    return `${parts[0]}/${parts[1]}`;
+  }
+  if (parts[0] === "e2e" && parts[1] === "support") return "e2e/support";
+  return parts[0] ?? "";
+}
+
+function hashDirectoryTree(root, relDir, fileHashes, filterFn = null) {
+  const files = walkFiles(root, relDir, filterFn);
+  const h = createHash("sha256");
+  for (const rel of files) {
+    let fh = fileHashes.get(rel);
+    if (!fh) {
+      fh = sha256(readFileSync(join(root, rel)));
+      fileHashes.set(rel, fh);
+    }
+    h.update(`${rel}\0${fh}\n`);
+  }
+  return h.digest("hex");
+}
+
+function computeGlobalHash(root, fileHashes) {
+  const h = createHash("sha256");
+  h.update(`v${CACHE_VERSION}\0${process.version}\0${process.platform}\0${process.arch}\0`);
+
+  const globalFiles = [
+    "vitest.config.ts",
+    "package.json",
+    "pnpm-lock.yaml",
+    "tsconfig.json",
+    "pnpm-workspace.yaml",
+    "packages/db/src/testing.ts",
+    "apps/api/src/testing-redis.ts",
+    ...walkFiles(root, "scripts/vitest"),
+    ...walkFiles(root, "scripts", (r) => /^scripts\/verify[^/]*\.mjs$/.test(r)),
+  ];
+  for (const top of ["packages", "apps"]) {
+    const absTop = join(root, top);
+    if (!existsSync(absTop)) continue;
+    for (const entry of readdirSync(absTop, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      for (const cfg of ["package.json", "tsconfig.json"]) {
+        const rel = `${top}/${entry.name}/${cfg}`;
+        if (existsSync(join(root, rel))) globalFiles.push(rel);
+      }
+    }
+  }
+  for (const rel of [...new Set(globalFiles)].sort()) {
+    const abs = join(root, rel);
+    if (!existsSync(abs)) {
+      h.update(`${rel}\0<absent>\n`);
+      continue;
+    }
+    let fh = fileHashes.get(rel);
+    if (!fh) {
+      fh = sha256(readFileSync(abs));
+      fileHashes.set(rel, fh);
+    }
+    h.update(`${rel}\0${fh}\n`);
+  }
+
+  const envKeys = Object.keys(process.env)
+    .filter((k) => /^(?:OCW_|VITEST_|TZ$|LANG$|NODE_ENV$)/.test(k) && k !== "OCW_VERIFY_NO_CACHE")
+    .sort();
+  for (const k of envKeys) h.update(`env:${k}=${process.env[k] ?? ""}\n`);
+
+  return h.digest("hex");
+}
+
+/**
+ * Computes fail-closed cache keys for every discovered test file under `root`.
+ * Uses Tarjan SCC condensation so shared subgraphs (e.g. `apps/api/src/app.ts`) are hashed once.
+ * Returns `{ globalHash, entries: Map<relPath, { project, key, uncacheableReason }> }`.
+ */
+export function computeTestFingerprints(root, testFiles = discoverTestFiles(root)) {
+  const fileHashes = new Map();
+  const parsedCache = new Map();
+  const workspacePackages = loadWorkspacePackages(root);
+  const globalHash = computeGlobalHash(root, fileHashes);
+
+  const dbAssetsHash = createHash("sha256")
+    .update(hashDirectoryTree(root, "packages/db/drizzle", fileHashes))
+    .update(hashDirectoryTree(root, "packages/db/sql", fileHashes))
+    .update(hashDirectoryTree(root, "packages/db/scripts", fileHashes))
+    .digest("hex");
+  const infraAssetsHash = hashDirectoryTree(root, "infra", fileHashes);
+  const installScriptHash = existsSync(join(root, "scripts/install.sh"))
+    ? sha256(readFileSync(join(root, "scripts/install.sh")))
+    : "absent";
+
+  const workspaceAssetsCache = new Map();
+  const getWorkspaceAssetsHash = (ws) => {
+    if (workspaceAssetsCache.has(ws)) return workspaceAssetsCache.get(ws);
+    const hash = hashDirectoryTree(root, ws, fileHashes, (r) => {
+      if (r.includes(".test.")) return false;
+      return ASSET_EXTS.has(extname(r).toLowerCase());
+    });
+    workspaceAssetsCache.set(ws, hash);
+    return hash;
+  };
+
+  const getFileInfo = (rel) => {
+    if (parsedCache.has(rel)) return parsedCache.get(rel);
+    const abs = join(root, rel);
+    const buf = readFileSync(abs);
+    const hash = sha256(buf);
+    fileHashes.set(rel, hash);
+    const ext = extname(rel).toLowerCase();
+    const isCode = [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"].includes(ext);
+    const analysis = isCode
+      ? analyzeSource(buf.toString("utf8"))
+      : { specifiers: [], hasDynamicImport: false, walksRepoDirs: false, readsCrossWorkspaceOrSource: false };
+    const info = { hash, ...analysis };
+    parsedCache.set(rel, info);
+    return info;
+  };
+
+  const resolveSpecifier = (fromRel, spec) => {
+    if (spec.startsWith(".")) {
+      const absBase = resolve(dirname(join(root, fromRel)), spec);
+      const hit = resolveFileCandidate(root, absBase);
+      if (!hit) return { error: `unresolved-relative:${spec}` };
+      if (hit.symlink) return { error: `symlink:${spec}` };
+      if (hit.file.startsWith("..")) return { error: `outside-repo:${spec}` };
+      return { file: hit.file };
+    }
+    if (spec.startsWith("@/") && fromRel.startsWith("apps/web/")) {
+      const absBase = resolve(root, "apps/web", spec.slice(2));
+      const hit = resolveFileCandidate(root, absBase);
+      if (!hit) return { error: `unresolved-web-alias:${spec}` };
+      if (hit.symlink) return { error: `symlink:${spec}` };
+      return { file: hit.file };
+    }
+    for (const [pkgName, meta] of workspacePackages) {
+      if (spec === pkgName || spec.startsWith(`${pkgName}/`)) {
+        const subpath = spec === pkgName ? "." : `./${spec.slice(pkgName.length + 1)}`;
+        let target = null;
+        if (meta.exports && typeof meta.exports === "object") {
+          target = resolveExportTarget(meta.exports[subpath]);
+        } else if (subpath === "." && meta.main) {
+          target = meta.main;
+        }
+        if (!target) {
+          const direct = resolveFileCandidate(root, resolve(root, meta.dir, subpath));
+          if (direct?.file) return { file: direct.file };
+          return { error: `unresolved-workspace:${spec}` };
+        }
+        const hit = resolveFileCandidate(root, resolve(root, meta.dir, target));
+        if (!hit || hit.symlink) return { error: `unresolved-workspace-target:${spec}` };
+        return { file: hit.file };
+      }
+    }
+    return { external: true };
+  };
+
+  const edges = new Map();
+  const nodeError = new Map();
+  const stack = testFiles.map((t) => t.file);
+  while (stack.length > 0) {
+    const rel = stack.pop();
+    if (edges.has(rel)) continue;
+    const info = getFileInfo(rel);
+    const deps = [];
+    let error = info.hasDynamicImport ? `dynamic-import:${rel}` : null;
+    if (!error) {
+      for (const spec of info.specifiers) {
+        const res = resolveSpecifier(rel, spec);
+        if (res.error) {
+          error = res.error;
+          break;
+        }
+        if (res.file) deps.push(res.file);
+      }
+    }
+    edges.set(rel, deps);
+    if (error) nodeError.set(rel, error);
+    for (const d of deps) {
+      if (!edges.has(d)) stack.push(d);
+    }
+  }
+
+  let nextIndex = 0;
+  const indices = new Map();
+  const lowlink = new Map();
+  const onStack = new Set();
+  const tarjanStack = [];
+  const sccOf = new Map();
+  const sccs = [];
+
+  const strongConnect = (start) => {
+    const frames = [{ node: start, idx: 0 }];
+    while (frames.length > 0) {
+      const top = frames[frames.length - 1];
+      const v = top.node;
+      if (top.idx === 0) {
+        indices.set(v, nextIndex);
+        lowlink.set(v, nextIndex);
+        nextIndex += 1;
+        tarjanStack.push(v);
+        onStack.add(v);
+      }
+      const deps = edges.get(v) ?? [];
+      if (top.idx < deps.length) {
+        const w = deps[top.idx];
+        top.idx += 1;
+        if (!indices.has(w)) {
+          frames.push({ node: w, idx: 0 });
+        } else if (onStack.has(w)) {
+          lowlink.set(v, Math.min(lowlink.get(v), indices.get(w)));
+        }
+      } else {
+        if (lowlink.get(v) === indices.get(v)) {
+          const members = [];
+          const id = sccs.length;
+          while (true) {
+            const w = tarjanStack.pop();
+            onStack.delete(w);
+            sccOf.set(w, id);
+            members.push(w);
+            if (w === v) break;
+          }
+          members.sort();
+          sccs.push(members);
+        }
+        frames.pop();
+        if (frames.length > 0) {
+          const parent = frames[frames.length - 1].node;
+          lowlink.set(parent, Math.min(lowlink.get(parent), lowlink.get(v)));
+        }
+      }
+    }
+  };
+
+  for (const rel of edges.keys()) {
+    if (!indices.has(rel)) strongConnect(rel);
+  }
+
+  const sccSummary = new Array(sccs.length);
+  for (let id = 0; id < sccs.length; id++) {
+    const members = sccs[id];
+    let error = null;
+    let touchesDb = false;
+    let touchesInfra = false;
+    let touchesInstallScript = false;
+    const workspaces = new Set();
+    const depSccs = new Set();
+
+    for (const m of members) {
+      if (!error && nodeError.has(m)) error = nodeError.get(m);
+      if (m.startsWith("packages/db/")) touchesDb = true;
+      if (m.startsWith("infra/")) touchesInfra = true;
+      if (m.endsWith("device/install-script.ts") || m.endsWith("device/distribution.ts")) {
+        touchesInstallScript = true;
+      }
+      workspaces.add(workspaceKeyOf(m));
+      for (const d of edges.get(m) ?? []) {
+        const did = sccOf.get(d);
+        if (did !== id) depSccs.add(did);
+      }
+    }
+
+    const depIds = [...depSccs].sort((a, b) => a - b);
+    for (const did of depIds) {
+      const sub = sccSummary[did];
+      if (!error && sub.error) error = sub.error;
+      if (sub.touchesDb) touchesDb = true;
+      if (sub.touchesInfra) touchesInfra = true;
+      if (sub.touchesInstallScript) touchesInstallScript = true;
+      for (const ws of sub.workspaces) workspaces.add(ws);
+    }
+
+    let graphHash = null;
+    if (!error) {
+      const h = createHash("sha256");
+      for (const m of members) h.update(`m:${m}:${fileHashes.get(m)}\n`);
+      for (const did of depIds) h.update(`d:${sccSummary[did].graphHash}\n`);
+      graphHash = h.digest("hex");
+    }
+    sccSummary[id] = { error, graphHash, touchesDb, touchesInfra, touchesInstallScript, workspaces };
+  }
+
+  const entries = new Map();
+  for (const { file, project } of testFiles) {
+    const rootInfo = getFileInfo(file);
+    let uncacheableReason = null;
+    if (rootInfo.walksRepoDirs) uncacheableReason = "test-walks-dirs";
+    else if (rootInfo.readsCrossWorkspaceOrSource) uncacheableReason = "test-reads-external-or-source";
+
+    const sum = sccSummary[sccOf.get(file)];
+    if (!uncacheableReason && sum.error) uncacheableReason = sum.error;
+
+    if (uncacheableReason) {
+      entries.set(file, { project, key: null, uncacheableReason });
+      continue;
+    }
+
+    const h = createHash("sha256");
+    h.update(`project:${project}\0global:${globalHash}\0graph:${sum.graphHash}\n`);
+    if (project === "integration" || sum.touchesDb) h.update(`db:${dbAssetsHash}\n`);
+    if (project === "integration" || sum.touchesInfra) h.update(`infra:${infraAssetsHash}\n`);
+    if (sum.touchesInstallScript) h.update(`install:${installScriptHash}\n`);
+    for (const ws of [...sum.workspaces].sort()) {
+      h.update(`ws:${ws}:${getWorkspaceAssetsHash(ws)}\n`);
+    }
+    entries.set(file, { project, key: h.digest("hex"), uncacheableReason: null });
+  }
+
+  return { globalHash, entries };
+}
+
+export function loadVerifyCache(root) {
+  const file = verifyCachePath(root);
+  if (!existsSync(file)) return new Map();
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8"));
+    if (parsed?.version !== CACHE_VERSION || !parsed.passed || typeof parsed.passed !== "object") {
+      return new Map();
+    }
+    return new Map(Object.entries(parsed.passed));
+  } catch {
+    return new Map();
+  }
+}
+
+export function saveVerifyCache(root, passedMap) {
+  const file = verifyCachePath(root);
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const payload = JSON.stringify({
+    version: CACHE_VERSION,
+    passed: Object.fromEntries(passedMap),
+  });
+  try {
+    writeFileSync(tmp, payload);
+    renameSync(tmp, file);
+  } catch {
+    try {
+      unlinkSync(tmp);
+    } catch {}
+  }
+}
+
+/**
+ * Splits discovered tests into `{ toRun, reused, uncacheable, entries, cached }`.
+ * Anything missing, mismatched, or uncacheable is placed in `toRun`.
+ */
+export function planCachedTests(root, { noCache = false } = {}) {
+  const testFiles = discoverTestFiles(root);
+  const { entries } = computeTestFingerprints(root, testFiles);
+  if (noCache) {
+    return {
+      toRun: testFiles.map((t) => t.file),
+      reused: [],
+      uncacheable: [],
+      entries,
+      cached: new Map(),
+    };
+  }
+  const cached = loadVerifyCache(root);
+  const toRun = [];
+  const reused = [];
+  const uncacheable = [];
+
+  for (const [file, info] of entries) {
+    if (!info.key) {
+      toRun.push(file);
+      uncacheable.push({ file, reason: info.uncacheableReason });
+    } else if (cached.get(file) === info.key) {
+      reused.push(file);
+    } else {
+      toRun.push(file);
+    }
+  }
+  return { toRun, reused, uncacheable, entries, cached };
+}
+
+/**
+ * Records ONLY cleanly passed test files from a Vitest JSON report into the cache.
+ * A file is stored iff `status === "passed"`, it ran at least one test, and none failed.
+ */
+export function recordPassedFromVitestReport(root, reportPath, entries, existingCache) {
+  if (!existsSync(reportPath)) return 0;
+  let report;
+  try {
+    report = JSON.parse(readFileSync(reportPath, "utf8"));
+  } catch {
+    return 0;
+  }
+  if (!Array.isArray(report?.testResults)) return 0;
+
+  const next = new Map();
+  for (const [file, info] of entries) {
+    if (info.key && existingCache.get(file) === info.key) {
+      next.set(file, info.key);
+    }
+  }
+
+  let stored = 0;
+  for (const r of report.testResults) {
+    if (r?.status !== "passed") continue;
+    const assertions = Array.isArray(r.assertionResults) ? r.assertionResults : [];
+    if (assertions.length === 0) continue;
+    if (assertions.some((a) => a?.status === "failed")) continue;
+    const rel = toPosix(relative(root, r.name));
+    const info = entries.get(rel);
+    if (info?.key) {
+      next.set(rel, info.key);
+      stored += 1;
+    }
+  }
+  saveVerifyCache(root, next);
+  return stored;
+}
