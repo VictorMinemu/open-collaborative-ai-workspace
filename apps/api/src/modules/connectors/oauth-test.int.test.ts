@@ -39,7 +39,8 @@ const issuer = () => `${s.fakeBase}/mcp-oauth`;
 async function snapshot(): Promise<Json> {
   const q = async (sql: string) => (await s.su.query(sql)).rows;
   return {
-    orgConnections: await q("select * from app.connector_org_connections order by id"),
+    // Every account of every custody (07.40, D-05): the dry run writes none.
+    accounts: await q("select * from app.connector_accounts order by id"),
     clients: await q("select * from app.connector_oauth_clients order by id"),
     secrets: await q("select * from app.secrets order by id"),
     servers: await q("select id, auth_failure, oauth_status, status from app.mcp_servers order by id"),

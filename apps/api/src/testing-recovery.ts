@@ -47,10 +47,9 @@ export function useRecovery() {
     const connectionId = String(
       (
         await s.su.query(
-          shared
-            ? "select id from app.connector_org_connections where server_id=$1"
-            : "select id from app.connector_connections where server_id=$1",
-          [serverId],
+          // The failing account, by server and custody, from the account model (07.40, D-05).
+          "select id from app.connector_accounts where server_id=$1 and custody=$2",
+          [serverId, shared ? "org" : "member"],
         )
       ).rows[0].id,
     );
