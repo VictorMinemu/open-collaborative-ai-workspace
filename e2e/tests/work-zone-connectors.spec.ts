@@ -54,8 +54,8 @@ test.describe.configure({ mode: "serial" });
 
 const ANA: Actor = { name: "Ana García", email: "ana-0742@ocw.test", password: "ana-e2e-password-123" };
 const BEN: Actor = { name: "Ben Ortega", email: "ben-0742@ocw.test", password: "ben-e2e-password-123" };
-const LABEL = "ana@tienda.example";
-const SERVICE = "Zendesk";
+const LABEL = "ana.garcia.atencion.al.cliente@tienda.example";
+const SERVICE = "Zendesk Customer Support Europe";
 const WAIT = { timeout: 20_000 };
 
 const SIZES = [
@@ -326,6 +326,20 @@ for (const size of SIZES)
         await expect(banner(page).getByTestId("connector-full")).toContainText(say.end);
         await fits(page);
         await take(page, "06-long-open");
+        if (phone) {
+          await page.setViewportSize({ width: 568, height: 375 });
+          await expectLastLine(banner(page).getByTestId("connector-full").locator("pre"));
+          await take(page, "06b-last-line");
+          for (const control of [
+            banner(page).getByTestId("connector-deny"),
+            banner(page).getByTestId("connector-allow"),
+            page.getByTestId("composer"),
+          ]) {
+            await control.scrollIntoViewIfNeeded();
+            await expect(control).toBeInViewport();
+          }
+          await page.setViewportSize(size);
+        }
         const details = banner(page).getByTestId("connector-details-toggle");
         await details.click();
         await expect(banner(page).getByTestId("connector-allow")).toBeDisabled();
@@ -429,6 +443,23 @@ async function fits(page: Page): Promise<void> {
         throw error;
       });
   await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
+}
+
+/** A long request may exist in the DOM but be clipped by a collapsed scroll area. */
+async function expectLastLine(pre: Locator): Promise<void> {
+  await expect
+    .poll(() =>
+      pre.evaluate((el) => {
+        el.scrollIntoView({ block: "end", inline: "nearest" });
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const line = Array.from(range.getClientRects()).findLast((r) => r.width > 0);
+        if (!line) return false;
+        const x = line.left + line.width / 2;
+        return [line.top + 1, line.bottom - 1].every((y) => el.contains(document.elementFromPoint(x, y)));
+      }),
+    )
+    .toBe(true);
 }
 
 async function plainWords(...parts: Locator[]): Promise<void> {

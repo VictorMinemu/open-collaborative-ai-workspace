@@ -306,7 +306,7 @@ function Details({
   const id = useId();
   if (isEmpty(details)) return <TenMinutes language={language} />;
   return (
-    <div className={cn("grid min-w-0 gap-1.5", fit && "flex min-h-0 flex-col")}>
+    <div className="grid min-w-0 gap-1.5">
       {details.full === null ? null : (
         <p data-testid="connector-shortened" className={BODY}>
           {connectText(language, "work_shortened")}
@@ -339,7 +339,7 @@ function Details({
         <TenMinutes language={language} />
       </div>
       {open ? (
-        // Long requests scroll here, so the answers stay on screen.
+        // The banner scrolls the heading and request together. A timeline row only scrolls its details.
         <div
           id={id}
           data-testid="connector-details"
@@ -348,8 +348,8 @@ function Details({
           // biome-ignore lint/a11y/noNoninteractiveTabindex: a region that scrolls must be reachable by keyboard
           tabIndex={0}
           className={cn(
-            "scrollbar-thin @container grid min-w-0 gap-2.5 overflow-y-auto rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
-            fit ? "min-h-0 content-start" : "max-h-[45dvh]",
+            "@container grid min-w-0 gap-2.5 rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+            !fit && "scrollbar-thin max-h-[45dvh] overflow-y-auto",
           )}
         >
           {details.people.length > 0 ? <ToolFieldList fields={details.people} section="value" /> : null}
@@ -448,56 +448,60 @@ function Question({
 
   return (
     <>
-      <div className="flex shrink-0 items-start gap-3 bg-warning/10 px-3.5 py-3">
-        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-warning/20 text-warning">
-          <ShieldAlert aria-hidden className="size-4.5" />
-        </span>
-        <div className="grid min-w-0 flex-1 gap-0.5 [overflow-wrap:anywhere]">
-          <p id={titleId} className="font-medium text-sm">
-            {copyNodes(language, "work_wants_to_use", { runtime: RUNTIMES[runtime].label, service })}
-          </p>
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            {call.action !== null ? (
-              <p className={cn(BODY, "min-w-0")}>{untrustedNodes(actionWords(call.action))}</p>
+      <div className={fit ? "scrollbar-thin min-h-0 overflow-y-auto" : undefined}>
+        <div className="flex items-start gap-3 bg-warning/10 px-3.5 py-3">
+          <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-warning/20 text-warning">
+            <ShieldAlert aria-hidden className="size-4.5" />
+          </span>
+          <div className="grid min-w-0 flex-1 gap-0.5 [overflow-wrap:anywhere]">
+            <p id={titleId} className="font-medium text-sm">
+              {copyNodes(language, "work_wants_to_use", { runtime: RUNTIMES[runtime].label, service })}
+            </p>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              {call.action !== null ? (
+                <p className={cn(BODY, "min-w-0")}>{untrustedNodes(actionWords(call.action))}</p>
+              ) : null}
+              {call.readOnly === false ? (
+                <Badge variant="warning">{connectText(language, "work_changes_data")}</Badge>
+              ) : null}
+            </div>
+            {account ? (
+              <p id={accountId} className={HINT}>
+                {accountNodes(language, account, author, "work_account")}
+              </p>
             ) : null}
-            {call.readOnly === false ? (
-              <Badge variant="warning">{connectText(language, "work_changes_data")}</Badge>
+            {more > 0 ? (
+              <p className={HINT}>{copyNodes(language, "work_more_waiting", { n: more })}</p>
             ) : null}
           </div>
-          {account ? (
-            <p id={accountId} className={HINT}>
-              {accountNodes(language, account, author, "work_account")}
-            </p>
-          ) : null}
-          {more > 0 ? <p className={HINT}>{copyNodes(language, "work_more_waiting", { n: more })}</p> : null}
         </div>
+        {decidable && query.data ? (
+          <div className="grid min-w-0 gap-1.5 px-3.5 py-2.5">
+            {details ? (
+              <Details
+                language={language}
+                service={service}
+                details={details}
+                open={open}
+                onOpen={setChosen}
+                fit={fit}
+              />
+            ) : (
+              <TenMinutes language={language} />
+            )}
+            {readable ? null : (
+              <p id={firstId} data-testid="connector-open-first" className={BODY}>
+                {connectText(language, details ? "work_open_first" : "work_load_failed")}
+              </p>
+            )}
+            {decide.isError ? (
+              <p role="alert" data-testid="connector-answer-failed" className={BODY}>
+                {connectText(language, "work_answer_failed")}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
       </div>
-      {decidable && query.data ? (
-        <div className={cn("grid min-w-0 gap-1.5 px-3.5 py-2.5", fit && "flex min-h-0 flex-col")}>
-          {details ? (
-            <Details
-              language={language}
-              service={service}
-              details={details}
-              open={open}
-              onOpen={setChosen}
-              fit={fit}
-            />
-          ) : (
-            <TenMinutes language={language} />
-          )}
-          {readable ? null : (
-            <p id={firstId} data-testid="connector-open-first" className={BODY}>
-              {connectText(language, details ? "work_open_first" : "work_load_failed")}
-            </p>
-          )}
-          {decide.isError ? (
-            <p role="alert" data-testid="connector-answer-failed" className={BODY}>
-              {connectText(language, "work_answer_failed")}
-            </p>
-          ) : null}
-        </div>
-      ) : null}
       {decidable || loading ? (
         <div className={cn(FOOTER, "shrink-0")} aria-busy={busy || loading || undefined}>
           {/* Two short answers fit side by side on a phone, and leave the room to what will be sent. */}
