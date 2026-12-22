@@ -7,6 +7,7 @@ import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import { discardConnectSignIn, startConnectSignIn } from "../connectors";
 import type { PermissionService } from "../organization";
 import { failConnectRequest } from "./connect-complete";
+import { registerConnectConfirmRoutes } from "./connect-confirm-routes";
 import { loadConnectRequest, transition } from "./connect-requests";
 import { updateConnectCard } from "./connect-view";
 
@@ -14,7 +15,8 @@ import { updateConnectCard } from "./connect-view";
  * Phase 07.41 (D-02 station 7, D-03, R-03; CC-10 … CC-12): the person's routes on their own `connect` card, under
  * `/api/v1/connect/:requestId/…`. Every route is the asker's alone: the request is loaded as the caller under the
  * owner-only policy of `app.connect_requests`, so another member, an admin or another organization reads no row and
- * gets 404 (hidden = missing). Later widgets (choice, secret, confirm, undo) register here too.
+ * gets 404 (hidden = missing). Later widgets (choice, secret) register here too; confirm, cancel, undo and connect
+ * again are `registerConnectConfirmRoutes`' (07.41-16).
  *
  * `POST …/sign-in {actionHash}`: the tap is the one audited, hash-bound consent to exactly what the card showed.
  * 1. One tenant transaction as the caller: the request (404 when not theirs), the sign-in widget in state idle or
@@ -58,6 +60,8 @@ export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: P
     async (raw) => {
       // Child scopes lose the Zod type provider in their inferred type; restore it.
       const scope = raw as unknown as App;
+      // 07.41-16: confirm, cancel, undo and connect again (connect-confirm-routes.ts).
+      registerConnectConfirmRoutes(scope, core, { perms });
       scope.post(
         "/connect/:requestId/sign-in",
         {
