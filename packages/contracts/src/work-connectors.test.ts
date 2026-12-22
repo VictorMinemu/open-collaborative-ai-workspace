@@ -10,6 +10,7 @@ import {
   ServerToDeviceFrame,
   SessionStartPayload,
 } from "./device-link";
+import { SERVER_ONLY_SESSION_EVENTS, SessionEvent } from "./session-events";
 import {
   BridgeToolName,
   CONNECTOR_BRIDGE_LIMITS,
@@ -21,6 +22,9 @@ import {
   ConnectorCallResponse,
   ConnectorResultFrame,
   ConnectorRevokeFrame,
+  WorkConnectorCallCode,
+  WorkConnectorCallsResponse,
+  WorkConnectorCallView,
 } from "./work-connectors";
 
 const lease = { sessionId: randomUUID(), promptId: randomUUID(), generation: randomUUID() };
@@ -343,4 +347,77 @@ describe("bounds", () => {
 
 it("audits Work Zone connector calls under their own surface", () => {
   expect(ConnectorCallSurface.parse("work_zone")).toBe("work_zone");
+});
+
+describe("the timeline of connector calls", () => {
+  const callId = randomUUID();
+  const events = [
+    { type: "connector.call", callId, state: "running" },
+    { type: "connector.call", callId, state: "awaiting_approval", approvalId: randomUUID() },
+    { type: "connector.card", cardId: randomUUID() },
+  ];
+
+  it("has events that only the API writes, with ids and a state", () => {
+    for (const event of events) {
+      expect(SessionEvent.parse(event)).toEqual(event);
+      expect(SERVER_ONLY_SESSION_EVENTS.has(event.type as SessionEvent["type"])).toBe(true);
+    }
+    expect(SessionEvent.safeParse({ type: "connector.call", callId, state: "done" }).success).toBe(false);
+    expect(SessionEvent.safeParse({ type: "connector.call", callId: "crm", state: "ok" }).success).toBe(
+      false,
+    );
+  });
+
+  it.each(["accountLabel", "label", "service", "name", "tool", "arguments", "content", "code", "authorUserId"])(
+    "refuses %s in an event",
+    (field) => {
+      for (const event of events)
+        expect(SessionEvent.safeParse({ ...event, [field]: "x" }).success).toBe(false);
+    },
+  );
+
+  const view = {
+    callId,
+    promptId: lease.promptId,
+    state: "ok",
+    service: "CRM",
+    action: "Who am I",
+    readOnly: true,
+    accountLabel: "Work",
+    ownAccount: true,
+    approvalId: null,
+    refusalCode: null,
+    createdAt: "2026-12-22T10:00:00.000Z",
+    finishedAt: "2026-12-22T10:00:01.000Z",
+  };
+
+  it("lists a prompt's calls for one viewer, without arguments or content", () => {
+    expect(WorkConnectorCallView.parse(view)).toEqual(view);
+    expect(WorkConnectorCallsResponse.parse({ calls: [view] })).toEqual({ calls: [view] });
+    // A name that was not in the grant belongs to no service.
+    const unnamed = {
+      ...view,
+      state: "refused",
+      refusalCode: "invalid",
+      service: null,
+      action: null,
+      readOnly: null,
+      accountLabel: null,
+      ownAccount: false,
+    };
+    expect(WorkConnectorCallView.parse(unnamed)).toEqual(unnamed);
+    for (const field of ["arguments", "content", "accountId", "serverId", "requestId", "message"])
+      expect(WorkConnectorCallView.safeParse({ ...view, [field]: "x" }).success).toBe(false);
+    for (const long of [
+      { service: "x".repeat(121) },
+      { action: "x".repeat(121) },
+      { accountLabel: "x".repeat(61) },
+    ])
+      expect(WorkConnectorCallView.safeParse({ ...view, ...long }).success).toBe(false);
+  });
+
+  it("can say every refusal a device can be told", () => {
+    for (const code of ConnectorBridgeRefusal.options)
+      expect(WorkConnectorCallCode.options).toContain(code);
+  });
 });

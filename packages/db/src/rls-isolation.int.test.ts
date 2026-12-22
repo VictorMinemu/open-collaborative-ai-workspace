@@ -1171,6 +1171,16 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.work_browsers (work_session_id, organization_id, origin, signin_id, signin_user_id) values ($1, $2, 'https://github.com:443', $3, $4)",
     [ws, org, wbSignin, user],
   );
+  // Phase 07.42 (ADR-0117 §3): one answered connector call of the session's bound prompt.
+  await q(
+    `insert into app.work_connector_calls
+      (organization_id, work_session_id, prompt_id, author_user_id, requester_user_id, device_id, generation, request_id,
+       server_id, tool_name, logical_tool, title, account_id, account_label, own_account, read_only, state,
+       arguments_sha256, finished_at)
+     values ($1, $2, $3, $4, $4, $5, uuidv7(), uuidv7(), $6, 'search', 'mx__search', 'Docs · Search', uuidv7(), 'Work',
+       true, true, 'ok', repeat('a', 64), now())`,
+    [org, ws, opPrompt, user, device, mcp],
+  );
 
   // Phase 07.17 (D-02, D-03): a fan-out automation posting to the channel, one Run now and the one item it opened, with
   // the channel's message as its root (the item's key is stored only as a sha256 hex).
@@ -1735,6 +1745,9 @@ const HR_TABLES = [
   "app.hr_import_templates",
   "app.hr_agenda_runs",
 ] as const;
+
+/** Phase 07.42: the ledger of the Work Zone connector bridge (tenant + the session's audience). */
+const CONNECTOR_LEDGER_TABLES = ["app.work_connector_calls"] as const;
 
 /** Phase 07.16: the bot Work Zone profile, its projects, the device consents and the bot side of a session. */
 const BOT_WORK_ZONE_TABLES = [
@@ -4742,6 +4755,55 @@ describe("tenant isolation (RLS)", () => {
         `truncate ${tbl}`,
       ).rejects.toThrow(/permission denied/);
     }
+  });
+
+  it("Phase 07.42: the connector call ledger belongs to its organization and its session's audience, is never truncated, and keeps arguments only while a person decides (ADR-0117 §3)", async () => {
+    const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
+    for (const tbl of CONNECTOR_LEDGER_TABLES) {
+      expect(scoped.get(tbl), tbl).toMatchObject({ rls: true, force: true, policies: 2 });
+      for (const [org, other] of [
+        [A, B],
+        [B, A],
+      ] as const) {
+        const { rows } = await migrator.query(
+          "select id, request_id, author_user_id from app.work_connector_calls where organization_id = $1",
+          [org],
+        );
+        expect(rows, `${tbl} seeded for ${org}`).toHaveLength(1);
+        const seen = async (tenant: string, user: string | null) =>
+          (await inTenant(tenant, () => app.query(`select id from ${tbl}`), user)).rows.map((r) => r.id);
+        // The person who may read the session, and a system transaction.
+        expect(await seen(org, rows[0].author_user_id)).toEqual([rows[0].id]);
+        expect(await seen(org, null)).toEqual([rows[0].id]);
+        // Someone outside the session, and the same person in another organization.
+        expect(await seen(org, randomUUID())).toEqual([]);
+        expect(await seen(other, rows[0].author_user_id)).toEqual([]);
+        // Nobody moves a row to another organization or writes one there.
+        await expect(
+          inTenant(org, () => app.query(`update ${tbl} set organization_id = $1`, [other])),
+        ).rejects.toThrow(/row-level security/);
+        await expect(
+          inTenant(org, () => app.query(`truncate ${tbl}`)),
+          `truncate ${tbl}`,
+        ).rejects.toThrow(/permission denied/);
+      }
+    }
+    const change = (set: string) =>
+      inTenant(A, () => app.query(`update app.work_connector_calls set ${set}`));
+    const waiting = "state = 'awaiting_approval', finished_at = null, arguments_canonical = ";
+    await expect(change("arguments_canonical = '{}'")).rejects.toThrow(/work_connector_calls_arguments_ck/);
+    await expect(change(`${waiting} repeat('a', 32769)`)).rejects.toThrow(/work_connector_calls_arguments_ck/);
+    expect((await change(`${waiting} '{}'`)).rowCount).toBe(1);
+    await expect(change("state = 'refused'")).rejects.toThrow(/work_connector_calls_code_ck/);
+    await expect(change("state = 'running'")).rejects.toThrow(/work_connector_calls_finished_ck/);
+    await expect(change("server_id = null")).rejects.toThrow(/work_connector_calls_tool_ck/);
+    await expect(change("account_id = null")).rejects.toThrow(/work_connector_calls_account_ck/);
+    const twice = `insert into app.work_connector_calls
+        (organization_id, work_session_id, prompt_id, author_user_id, requester_user_id, device_id, generation,
+         request_id, state, arguments_sha256)
+      select organization_id, work_session_id, prompt_id, author_user_id, requester_user_id, device_id, generation,
+         request_id, 'running', arguments_sha256 from app.work_connector_calls`;
+    await expect(inTenant(A, () => app.query(twice))).rejects.toThrow(/work_connector_calls_request_uq/);
   });
 
   it("Phase 07.22: project creations and invitation units are org-scoped, forced, seeded, invisible across tenants with or without a user, creations are their requester's alone, and neither is truncated (D-14, D-21)", async () => {

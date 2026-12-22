@@ -189,6 +189,8 @@ const MCP_SERVER_INSTALL_ORIGIN = "20261223110000_mcp_server_install_origin";
 const MCP_SERVER_REGISTRY_NAME = "20261223120000_mcp_server_registry_name";
 /** 07.42 (ADR-0117 §1): `work_sessions.connector_generation`, the lease of the Work Zone connector bridge. */
 const WORK_CONNECTOR_GENERATION = "20261227090000_work_connector_generation";
+/** 07.42 (ADR-0117 §3): `work_connector_calls`, the ledger of that bridge's calls. */
+const WORK_CONNECTOR_CALLS = "20261227100000_work_connector_calls";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -306,6 +308,7 @@ const HEAD_ONLY = [
   MCP_SERVER_INSTALL_ORIGIN,
   MCP_SERVER_REGISTRY_NAME,
   WORK_CONNECTOR_GENERATION,
+  WORK_CONNECTOR_CALLS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -1110,6 +1113,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
             "work_prompt_revisions",
             "work_session_allowances",
             "work_session_retirements",
+            "work_connector_calls",
           ]) {
             expect(
               (await prior.query(`select 1 from app.${table} where organization_id=$1`, [t.org])).rows,
@@ -2532,6 +2536,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         MCP_SERVER_INSTALL_ORIGIN,
         MCP_SERVER_REGISTRY_NAME,
         WORK_CONNECTOR_GENERATION,
+        WORK_CONNECTOR_CALLS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();
