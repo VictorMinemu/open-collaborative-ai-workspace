@@ -27,6 +27,7 @@ git clone https://github.com/VictorMinemu/open-collaborative-ai-workspace.git &&
 corepack enable
 pnpm install
 pnpm verify          # lint + guard + typecheck + every test; must pass before a commit
+pnpm verify:changed  # the same checks, only the tests your changes reach; for iterating (optional: a Git ref)
 ```
 
 To run the whole product locally, follow [Try it on your laptop](README.md#try-it-on-your-laptop) (`pnpm ocw setup`,

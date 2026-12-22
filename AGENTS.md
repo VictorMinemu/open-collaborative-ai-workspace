@@ -96,7 +96,7 @@ pnpm dev                # turbo dev for all apps
 pnpm lint               # biome check
 pnpm typecheck          # tsc --noEmit across workspaces
 pnpm test               # vitest
-pnpm verify             # lint + guard (Semgrep, licenses, CODEOWNERS) + typecheck + test; must pass before any commit
+pnpm verify             # lint, guard (Semgrep, licenses, CODEOWNERS), typecheck, every test; must pass before any commit. While iterating: `pnpm verify:changed [ref]` (only the affected tests)
 pnpm ocw setup && docker compose up -d --build --wait   # self-hosted stack (docs/INSTALL.md)
 pnpm gate:compose       # release gate on real images (isolated project, 34xx)
 ```
