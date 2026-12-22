@@ -114,7 +114,7 @@ export function ConnectSecret({
                 id={fieldId}
                 data-testid="connect-secret-field"
                 type={revealed ? "text" : "password"}
-                autoComplete="off"
+                autoComplete="new-password"
                 spellCheck={false}
                 autoCapitalize="off"
                 autoCorrect="off"
