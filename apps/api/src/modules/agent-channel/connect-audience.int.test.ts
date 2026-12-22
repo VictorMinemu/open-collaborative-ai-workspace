@@ -1003,3 +1003,57 @@ describe("07.41 review LO-03: one card per audience in a turn", () => {
     expect((await f.requests()).filter((r) => r.turn_event_id === ev.eventId)).toHaveLength(2);
   });
 });
+
+describe("07.41 gap B: a lead never opens their own install only to teams they are not in", () => {
+  let cuaderno: Json;
+  let turnoNoche = "";
+
+  beforeAll(async () => {
+    // "Turno noche" sits under Soporte, which Alex leads; Alex is a member of Soporte only, never of Turno noche.
+    turnoNoche = (
+      await ok(
+        f.s.victor.request("POST", "/api/v1/units", {
+          kind: "team",
+          name: "Turno noche",
+          parentId: unit.soporte,
+        }),
+      )
+    ).id as string;
+    cuaderno = await f.registerService("Cuaderno", { audience: { kind: "user", userId: f.s.alexId } });
+    await personalInstallOf(cuaderno.id, f.s.alexId);
+  });
+
+  it("Alex for Turno noche alone: no sign-in card, the card says he would lose it and only an admin can share it", async () => {
+    const before = await world();
+    const row = await cardOf(
+      await alexTurn(),
+      { service: "Cuaderno", account: "noche@", for: { kind: "teams", names: ["Turno noche"] } },
+      "choice",
+    );
+    expect(row.change).toMatchObject({ kind: "choice", question: "keeps_own_use", multi: false });
+    // Only "Just for me": the company already holds the service (his own install), so no proposal could be accepted.
+    expect(row.options.map((o: Json) => o.value)).toEqual([
+      { kind: "audience", audience: { kind: "owner" } },
+    ]);
+    const view = await viewOf(f.s.alex, row.card_message_id);
+    expect(view).toMatchObject({ widget: "choice", question: "keeps_own_use" });
+    expect(view.options.map((o: Json) => o.label)).toEqual([connectText("en", "just_for_me")]);
+    // Nothing started and nothing opened: the server audience is still Alex alone.
+    expect(await world()).toEqual({ ...before, cards: before.cards + 1, requests: before.requests + 1 });
+    expect(await serverAudience(cuaderno.id)).toEqual([`user:${f.s.alexId}`]);
+  });
+
+  it("Alex for Soporte and Turno noche: he stays in, so the sign-in card stands", async () => {
+    const row = await cardOf(
+      await alexTurn(),
+      {
+        service: "Cuaderno",
+        account: "ambos@",
+        for: { kind: "teams", names: ["Soporte", "Turno noche"] },
+      },
+      "sign_in",
+    );
+    expect(row.audience).toEqual({ kind: "units", unitIds: [unit.soporte, turnoNoche].sort() });
+    expect(row.change).toMatchObject({ kind: "server_audience" });
+  });
+});
