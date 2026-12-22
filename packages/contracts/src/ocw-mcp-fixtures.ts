@@ -74,7 +74,32 @@ export function ocwMcpExamples() {
     add("files", "files:read", { op: "inspect", ref, version }, { op: "inspect", file });
     add("files", "files:read", { op: "read", ref, version }, { op: "read", file, text: "Text" });
   }
+  const card = { state: "pending", cardId: id };
+  const summary = "info@: Soporte\nventas@: toda la empresa";
+  add("connect", "connectors:connect", { service: "Notion" }, card);
+  add(
+    "connect",
+    "connectors:connect",
+    {
+      service: "Zendesk",
+      account: "soporte@",
+      for: { kind: "teams", names: ["Soporte"] },
+      workspace: "acme",
+    },
+    { state: "done", summary: "Zendesk ya está conectado." },
+  );
+  add("connections", "connectors:manage", { action: "list", service: "Outlook" }, { state: "done", summary });
+  for (const action of ["grant", "revoke", "disconnect"])
+    add(
+      "connections",
+      "connectors:manage",
+      { action, service: "Outlook", account: "info@", for: { kind: "bot", name: "Keeper" } },
+      card,
+    );
   invalid.push(
+    { name: "connect", arguments: { service: "Notion", language: "es" } },
+    { name: "connect", arguments: { account: "info@" } },
+    { name: "connections", arguments: { action: "list", service: "Notion", workspace: "acme" } },
     { name: "other", arguments: {} },
     { name: "tasks", arguments: { op: "start", taskId: id } },
     { name: "post", arguments: { ...message, body: "🌐".repeat(2049) } },
