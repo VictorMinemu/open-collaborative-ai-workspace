@@ -2,18 +2,18 @@
 gsd_state_version: 1.0
 milestone: v1.0
 status: executing
-stopped_at: Phase 07.42 complete (19/19), ready for Phase 07.43
-last_updated: "2026-12-22T20:48:05.329Z"
-state_head: 734831c637c26c553ff17658cb2bda2c6611ca5a
+stopped_at: Phase 07.43 complete (15/15), ready for Phase 07.44
+last_updated: "2026-12-22T22:42:44.859Z"
+state_head: 9bfb371f94f055b66962ae696e540bc688d1042d
 progress:
   total_phases: 62
-  completed_phases: 13
+  completed_phases: 14
   total_plans: 1630
-  completed_plans: 1576
+  completed_plans: 1591
 last_activity: 2026-12-22
-current_phase: 07.43
-current_phase_name: advanced-connections
-last_activity_desc: Completed Work Zone connectors and verified the shared local test cache.
+current_phase: 07.44
+current_phase_name: connections-from-an-api
+last_activity_desc: Completed advanced connections and verified the admin notification and hosted consent flows.
 ---
 
 # Project State
@@ -23,7 +23,7 @@ last_activity_desc: Completed Work Zone connectors and verified the shared local
 See: .planning/PROJECT.md (updated 2026-10-02)
 
 **Core value:** AI sessions are multiplayer — a private AI chat or coding session can be shared live with colleagues, the model knows who each participant is, and everything stays attributed and auditable.
-**Current focus:** Phase 07.43 — advanced-connections
+**Current focus:** Phase 07.44 — connections-from-an-api
 
 ## Current Position
 
@@ -41,7 +41,7 @@ The [roadmap](ROADMAP.md) maps 39 requirements to 162 plans across phases 8–12
 
 **Velocity:**
 
-- Total plans completed: 1576
+- Total plans completed: 1591
 - Average duration: — min
 - Total execution time: 0.0 hours
 
@@ -56,6 +56,7 @@ The [roadmap](ROADMAP.md) maps 39 requirements to 162 plans across phases 8–12
 | 07.40 | 20 | - | - |
 | 07.41 | 25 | - | - |
 | 07.42 | 19 | - | - |
+| 07.43 | 15 | - | - |
 
 **Recent Trend:**
 
@@ -186,5 +187,5 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2026-12-22T20:48:05.329Z
-Stopped at: Phase 07.42 complete (19/19), ready for Phase 07.43
+Stopped at: Phase 07.43 complete (15/15), ready for Phase 07.44
 Resume file: .planning/research/DELIVERY-QUEUE.md

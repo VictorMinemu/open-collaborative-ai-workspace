@@ -3215,25 +3215,25 @@ Plans:
 **Requirements**: CC-30, CC-31, CC-32, CC-33, CC-34
 **Depends on:** Phase 07.42
 **Design:** docs/adr/0115-conversational-connectors.md
-**Plans:** 15 plans
+**Plans:** 15/15 plans complete
 
 Plans:
 
-- [ ] 07.43-01-PLAN.md — W1 · Fake Composio (suite + shared-server mount) and the OCW_COMPOSIO_BASE_URL switch (env, compose, e2e runner parity)
-- [ ] 07.43-02-PLAN.md — W1 · Contracts, copy and web cards: member waiting view, admin turn-on card with sealed key field, query hooks
-- [ ] 07.43-03-PLAN.md — W2 · Tracer: admin saves the Composio key (sealed, silent test) → member signs in to Gmail on the fake Composio → tool call through 07.42's ConnectorCallService, audited
-- [ ] 07.43-04-PLAN.md — W3 · Composio provider hardening (request shapes, locked-down session, error mapping, Redis session cache) + Semgrep ocw.connection-provider-key
-- [ ] 07.43-05-PLAN.md — W3 · Migration B: one open request per org, owner-only waiting rows, admin cards, definer functions, job queues, admin notice kind and link
-- [ ] 07.43-06-PLAN.md — W4 · ensureAdvancedRequest, notify_admins (one card + one notice per admin), connectors-owned inbox source
-- [ ] 07.43-07-PLAN.md — W4 · Key lifecycle: status, replace, turn off (R-04), needs-key, limits and outages for bot and Work Zone calls, provider account disconnect
-- [ ] 07.43-08-PLAN.md — W5 · Station 4 "off" branch: reviewed toolkit map, advancedWayIn, per-viewer card projections, Cancel request
-- [ ] 07.43-09-PLAN.md — W5 · Approvals inbox third source (connection_request) on API, web and mobile
-- [ ] 07.43-10-PLAN.md — W5 · Settings block: status, turn on, replace key, turn off, disclosure and IT own-app note
-- [ ] 07.43-11-PLAN.md — W6 · Close for all on save, wake waiting members, hourly expiry tick
-- [ ] 07.43-12-PLAN.md — W7 · Station 4 "on": sign-in card, tap dispatch to Composio, callback completes the 07.41 request, refusals
-- [ ] 07.43-13-PLAN.md — W8 · Leak sweep: key canary absent everywhere incl. Redis; session URLs only in the API's Redis session cache
-- [ ] 07.43-14-PLAN.md — W8 · E2E flows G and H, inbox, notice and Settings at 1440/390 light and dark
-- [ ] 07.43-15-PLAN.md — W9 · INSTALL section, AGENTS.md Connectors row rewritten in place (≤199 lines), full pnpm verify
+- [x] 07.43-01-PLAN.md — W1 · Fake Composio (suite + shared-server mount) and the OCW_COMPOSIO_BASE_URL switch (env, compose, e2e runner parity)
+- [x] 07.43-02-PLAN.md — W1 · Contracts, copy and web cards: member waiting view, admin turn-on card with sealed key field, query hooks
+- [x] 07.43-03-PLAN.md — W2 · Tracer: admin saves the Composio key (sealed, silent test) → member signs in to Gmail on the fake Composio → tool call through 07.42's ConnectorCallService, audited
+- [x] 07.43-04-PLAN.md — W3 · Composio provider hardening (request shapes, locked-down session, error mapping, Redis session cache) + Semgrep ocw.connection-provider-key
+- [x] 07.43-05-PLAN.md — W3 · Migration B: one open request per org, owner-only waiting rows, admin cards, definer functions, job queues, admin notice kind and link
+- [x] 07.43-06-PLAN.md — W4 · ensureAdvancedRequest, notify_admins (one card + one notice per admin), connectors-owned inbox source
+- [x] 07.43-07-PLAN.md — W4 · Key lifecycle: status, replace, turn off (R-04), needs-key, limits and outages for bot and Work Zone calls, provider account disconnect
+- [x] 07.43-08-PLAN.md — W5 · Station 4 "off" branch: reviewed toolkit map, advancedWayIn, per-viewer card projections, Cancel request
+- [x] 07.43-09-PLAN.md — W5 · Approvals inbox third source (connection_request) on API, web and mobile
+- [x] 07.43-10-PLAN.md — W5 · Settings block: status, turn on, replace key, turn off, disclosure and IT own-app note
+- [x] 07.43-11-PLAN.md — W6 · Close for all on save, wake waiting members, hourly expiry tick
+- [x] 07.43-12-PLAN.md — W7 · Station 4 "on": sign-in card, tap dispatch to Composio, callback completes the 07.41 request, refusals
+- [x] 07.43-13-PLAN.md — W8 · Leak sweep: key canary absent everywhere incl. Redis; session URLs only in the API's Redis session cache
+- [x] 07.43-14-PLAN.md — W8 · E2E flows G and H, inbox, notice and Settings at 1440/390 light and dark
+- [x] 07.43-15-PLAN.md — W9 · INSTALL section, AGENTS.md Connectors row rewritten in place (≤199 lines), full pnpm verify
 
 ### Phase 07.44: Connections from an API: the agent drafts a declarative connector from a service's API docs or OpenAPI, the person pastes a key, the hub runs it through egress and writes ask first (INSERTED)
 
