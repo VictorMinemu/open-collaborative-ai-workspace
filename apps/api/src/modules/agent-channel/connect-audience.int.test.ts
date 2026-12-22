@@ -978,3 +978,28 @@ describe("07.41 review LO-07: a name the asker may not see answers like a name t
     });
   });
 });
+
+describe("07.41 review LO-03: one card per audience in a turn", () => {
+  it("Víctor asks for Notion for himself, then for Soporte, in one turn: two cards, each stating its own audience", async () => {
+    const ev = await victorTurn();
+    const mine: Res = await f.connect(ev, { service: "Notion", account: "turno@", for: { kind: "me" } });
+    expect(mine.body).toMatchObject({ ok: true, outcome: "card_posted", card: "sign_in" });
+    const team: Res = await f.connect(ev, {
+      service: "Notion",
+      account: "turno@",
+      for: { kind: "teams", names: ["Soporte"] },
+    });
+    expect(team.body).toMatchObject({ ok: true, outcome: "card_posted", card: "sign_in" });
+
+    const rows = (await f.requests()).filter((r) => r.turn_event_id === ev.eventId);
+    expect(rows.map((r) => r.audience)).toEqual(
+      expect.arrayContaining([{ kind: "owner" }, { kind: "units", unitIds: [unit.soporte] }]),
+    );
+    expect(rows).toHaveLength(2);
+    expect(new Set(rows.map((r) => r.card_message_id)).size).toBe(2);
+
+    // The same call again answers its own card: still two.
+    await f.connect(ev, { service: "Notion", account: "turno@", for: { kind: "teams", names: ["Soporte"] } });
+    expect((await f.requests()).filter((r) => r.turn_event_id === ev.eventId)).toHaveLength(2);
+  });
+});
