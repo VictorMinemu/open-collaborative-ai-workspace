@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   AgentChannelWorkSessionPromptResponse,
   AgentChannelWorkSessionStartResponse,
+  ApprovalDetail,
   WORK_SESSION_GRAINS as G,
   WorkspaceMcpGrant,
 } from "@ocw/contracts";
@@ -60,6 +61,7 @@ let host: BridgeHost;
 let victor: TestClient;
 let dana: TestClient;
 let danaId: string;
+let carla: TestClient;
 let carlaId: string;
 let eli: TestClient;
 let eliId: string;
@@ -104,8 +106,13 @@ beforeAll(async () => {
   victor = s.victor;
   [dana, danaId] = await join(s, "dana@example.test", "Dana Soler");
   [eli, eliId] = await join(s, "eli@example.test", "Eli Mora");
-  const carla = await invite(s.stack, victor, "carla@example.test", "Carla Vidal", "developer");
-  carlaId = carla.userId;
+  ({ client: carla, userId: carlaId } = await invite(
+    s.stack,
+    victor,
+    "carla@example.test",
+    "Carla Vidal",
+    "developer",
+  ));
   ({ unitId: supportId } = await createTeamProject(s.stack, victor, {
     name: "Support",
     members: [{ userId: s.victorId, role: "lead" }, { userId: danaId }],
@@ -134,11 +141,11 @@ beforeAll(async () => {
   await signIn(`/api/v1/connectors/${vault.id}/accounts`, { label: PRIVATE });
   await signIn(`/api/v1/agents/${atlasId}/connectors/${crm.id}/connect`);
   await signIn(`/api/v1/agents/${atlasId}/connectors/${desk.id}/connect`);
-  await connectBridgeAccount(s, carla.client, crm.id);
+  await connectBridgeAccount(s, carla, crm.id);
   const labelled = "select * from app.connector_accounts where server_id = $1 and label = $2";
   subjects.sponsor = subjectOf(await rowOf(labelled, [crm.id, PRIVATE]));
   subjects.support = subjectOf(await rowOf(labelled, [crm.id, SHARED]));
-  subjects.carla = subjectOf(await connectionRow(s, carla.userId, crm.id));
+  subjects.carla = subjectOf(await connectionRow(s, carlaId, crm.id));
   subjects.bot = subjectOf(
     await rowOf("select * from app.connector_accounts where server_id = $1 and custody = 'bot'", [crm.id]),
   );
@@ -153,10 +160,13 @@ beforeAll(async () => {
   );
   await ok(
     victor.request("PATCH", `/api/v1/agents/${atlasId}/capabilities`, {
-      tools: [crm, vault, desk].map((server) => ({
+      tools: [
+        ...[crm, vault, desk].map((server) => ({ server, name: "whoami" })),
+        { server: crm, name: "create_record" },
+      ].map(({ server, name }) => ({
         sourceKind: "mcp",
         sourceId: server.id,
-        tool: catalogToolName(server),
+        tool: catalogToolName(server, name),
       })),
     }),
   );
@@ -170,7 +180,7 @@ beforeAll(async () => {
   ])
     await ok(victor.request("POST", `/api/v1/channels/${channelId}/members`, member));
 
-  host = await bridgeHost(s, carla.client, [s.victorId, danaId, eliId], { workspaceMcp: fixtureMcp });
+  host = await bridgeHost(s, carla, [s.victorId, danaId, eliId], { workspaceMcp: fixtureMcp });
   await s.su.query(
     `update app.devices set runtime_info = (select jsonb_agg(r || '{"steer":1}') from jsonb_array_elements(runtime_info) r)
       where id = $1`,
@@ -195,7 +205,7 @@ beforeAll(async () => {
     wakesPerSessionDay: 20,
     actOnOutsideContent: false,
   });
-  await grantBotConsent(carla.client, host.deviceId, atlasId, { allowFullAccess: false });
+  await grantBotConsent(carla, host.deviceId, atlasId, { allowFullAccess: false });
   await grantSessionActions(victor, { agentId: atlasId }, [G.VIEW, G.PROMPT, G.QUEUE]);
   await grantSessionActions(victor, s.victorId, [G.QUEUE, G.STEER]);
 }, 180_000);
@@ -353,6 +363,110 @@ describe("a prompt the bot writes for Dana", () => {
       await silent(prompt, bridgeToolName(desk), { status: "invalid" });
       expect([subjects.bot, subjects.carla]).not.toContain(await whoami(prompt));
     }
+  });
+});
+
+describe("an approval in a prompt the bot writes for Dana", () => {
+  const approvalOf = (promptId: string) =>
+    rowOf(
+      `select a.* from app.approval_requests a join app.work_connector_calls c on c.id = a.resource_id
+        where a.kind = 'work_connector.call' and c.prompt_id = $1`,
+      [promptId],
+    );
+  const outcome = async (promptId: string) =>
+    rowOf(
+      "select state, refusal_code, arguments_canonical from app.work_connector_calls where prompt_id = $1",
+      [promptId],
+    );
+  const decide = (who: TestClient, approval: Json, answer: "approved" | "denied") =>
+    who.request("POST", `/api/v1/approvals/${approval.id}/decision`, {
+      outcome: answer,
+      actionHash: approval.action_hash,
+    });
+  /** The bot may have only so many open sessions, and the tests after these need them. */
+  async function end(prompt: BridgePrompt) {
+    await complete(prompt);
+    await s.su.query("update app.work_sessions set status = 'completed' where id = $1", [prompt.sessionId]);
+  }
+  /** The bot's turn writes to the CRM, which waits for a person. */
+  async function waiting() {
+    const { prompt } = await started(dana);
+    expect(namesOf(prompt)).toContain(bridgeToolName(crm, "create_record"));
+    const response = callBridgeTool(
+      host.device,
+      grantOf(prompt).lease,
+      bridgeToolName(crm, "create_record"),
+      {
+        title: "For Dana",
+      },
+    );
+    response.catch(() => {});
+    const approval = await eventually(() => approvalOf(prompt.promptId));
+    return { prompt, response, approval };
+  }
+
+  it("is the sponsor's to give, whose account it is, and never hers or the device owner's", async () => {
+    const before = await calls();
+    const { prompt, response, approval } = await waiting();
+    expect(approval).toMatchObject({ requested_for_user_id: s.victorId, status: "pending" });
+    for (const other of [dana, eli, carla]) {
+      expect((await other.request("GET", `/api/v1/approvals/${approval.id}`)).status).toBe(404);
+      expect((await decide(other, approval, "approved")).status).toBe(404);
+    }
+    expect(await calls()).toBe(before);
+    const detail = ApprovalDetail.parse(await ok(victor.request("GET", `/api/v1/approvals/${approval.id}`)));
+    expect(detail.viewerCan).toEqual(["decide"]);
+    // He sees that it is Dana's request, and that the account is the one shared with her team.
+    expect(JSON.stringify(detail)).toContain("Dana Soler");
+    expect(JSON.stringify(detail)).toContain(SHARED);
+    expect(JSON.stringify(detail)).not.toContain(PRIVATE);
+
+    expect((await decide(victor, approval, "approved")).status).toBe(200);
+    expect(await response).toMatchObject({ status: "ok", isError: false });
+    expect(await calls()).toBe(before + 1);
+    expect(await outcome(prompt.promptId)).toMatchObject({ state: "ok", arguments_canonical: null });
+    await end(prompt);
+  });
+
+  it("does not outlive her access to the account", async () => {
+    const before = await calls();
+    const { prompt, response, approval } = await waiting();
+    await ok(victor.request("DELETE", `/api/v1/units/${supportId}/members/${danaId}`));
+    try {
+      expect((await decide(victor, approval, "approved")).status).toBe(200);
+      expect(await response).toMatchObject({ status: "refused", code: "account_not_found" });
+    } finally {
+      await ok(
+        victor.request("POST", `/api/v1/units/${supportId}/members`, { userId: danaId, role: "member" }),
+      );
+    }
+    expect(await calls()).toBe(before);
+    expect(await outcome(prompt.promptId)).toMatchObject({
+      state: "refused",
+      refusal_code: "account_not_found",
+      arguments_canonical: null,
+    });
+    await end(prompt);
+  });
+
+  it("cannot be asked of her: her own rule for the tool refuses the call", async () => {
+    const { prompt } = await started(dana);
+    const { id } = await rowOf(
+      `insert into app.tool_approval_policies (organization_id, tool_pattern, mode, approver_kind, scope_user_id)
+       values ($1, $2, 'always', 'requester', $3) returning id`,
+      [s.orgA, catalogToolName(crm), danaId],
+    );
+    try {
+      await silent(prompt, bridgeToolName(crm), { status: "denied" });
+      expect(await approvalOf(prompt.promptId)).toBeUndefined();
+      const next = (await started(dana)).prompt;
+      expect(namesOf(next)).not.toContain(bridgeToolName(crm));
+      await end(next);
+    } finally {
+      await s.su.query("delete from app.tool_approval_policies where id = $1", [id]);
+    }
+    expect(await whoami(prompt)).toBe(subjects.support);
+    await end(prompt);
   });
 });
 

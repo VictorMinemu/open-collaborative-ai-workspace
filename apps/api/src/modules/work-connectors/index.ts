@@ -4,6 +4,7 @@ import type { ConnectorCallService } from "../connectors";
 import type { PermissionService } from "../organization";
 import type { WorkSessionModule } from "../work-session";
 import { requesterRules } from "./approval-hold";
+import { workConnectorCallKind } from "./approval-kind";
 import { runWorkConnectorCall } from "./call";
 import { createDeviceConnectors, type DeviceConnectorsFactory } from "./device-calls";
 import { mintConnectorGrant } from "./grant";
@@ -26,12 +27,13 @@ export function createWorkConnectorsModule(
   deps: {
     sessions: WorkSessionModule;
     connectorCalls: ConnectorCallService;
-    /** Unused until plan 13 registers `work_connector.call`; taken now so the app wires this module once. */
+    /** Where a call asks a person (`work_connector.call`). Null: nobody can be asked, so such a call is refused. */
     approvals: ApprovalService | null;
     perms: PermissionService;
   },
 ): WorkConnectorsModule {
-  const { sessions, connectorCalls: calls, perms } = deps;
+  const { sessions, connectorCalls: calls, approvals, perms } = deps;
+  approvals?.register(workConnectorCallKind({ sessions }));
   return {
     name: "work-connectors",
     register: (app) => registerWorkConnectorRoutes(app, core, { perms }),
@@ -40,10 +42,10 @@ export function createWorkConnectorsModule(
         const requester = await requesterRules(core, principal);
         return core.db.withTenant(
           { organizationId: principal.organizationId, userId: principal.authorUserId },
-          (tx) => mintConnectorGrant(tx, principal, { calls, perms }, requester),
+          (tx) => mintConnectorGrant(tx, principal, { calls, perms, approvals }, requester),
         );
       },
-      call: (run) => runWorkConnectorCall(core, { sessions, calls, perms }, run),
+      call: (run) => runWorkConnectorCall(core, { sessions, calls, perms, approvals }, run),
     }),
   };
 }

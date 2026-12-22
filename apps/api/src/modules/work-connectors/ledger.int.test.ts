@@ -132,6 +132,7 @@ async function direct(
         arguments: over.args ?? {},
         entries,
         check: async () => {},
+        holdPlace: () => () => {},
         signal: over.signal ?? new AbortController().signal,
       },
     );
@@ -429,7 +430,7 @@ describe("the calls of one prompt", () => {
 });
 
 describe("GET /work-sessions/:id/connector-calls", () => {
-  it("names the account that answered to every reader of a shared session, and nobody else", async () => {
+  it("names the account to its owner alone, a shared one to every reader, and nothing to anybody else", async () => {
     const { s, ana, anaId, server, tool } = fixture();
     // Without a name of its own, an account is labelled with what the service calls it.
     await query(
@@ -444,8 +445,13 @@ describe("GET /work-sessions/:id/connector-calls", () => {
     const [own] = await listed(ana, lease);
     const [seen] = await listed(ben, lease);
     expect(own).toMatchObject({ accountLabel: "Work", ownAccount: true });
-    // ADR-0115 §3: in a shared session the timeline names it, by its label only.
-    expect(seen).toEqual({ ...own, ownAccount: false });
+    // Often the service's own name for it, such as an address: Ben learns that Ana used an account of hers, not which.
+    expect(seen).toEqual({ ...own, accountLabel: null, ownAccount: false });
+    // An account that others share is named to every reader of the session (ADR-0115 §3), by its label only.
+    await query("update app.work_connector_calls set own_account = false where prompt_id = $1 returning id", [
+      lease.promptId,
+    ]);
+    for (const who of [ana, ben]) expect(await listed(who, lease)).toEqual([{ ...own, ownAccount: false }]);
     expect(account.account_label).toBeTruthy();
     const body = JSON.stringify([own, seen]);
     for (const hidden of [

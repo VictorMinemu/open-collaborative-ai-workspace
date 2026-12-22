@@ -1,3 +1,4 @@
+import { strictestMode, type ToolApprovalMode } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import type { Core } from "../../core";
 import type { WorkPromptPrincipal } from "../connectors";
@@ -7,20 +8,27 @@ import {
   approvalFactsFor,
   approvalModesFor,
   loadToolApprovalPolicies,
+  type ResolvedApproval,
   resolveToolApproval,
   type StoredPolicy,
 } from "../tool-approval";
+import { decideFloor, ruleAsks } from "./floor";
 
 /**
- * THE APPROVAL HOLD, UNTIL PLAN 07.42-13 (ADR-0117 §4). A bridge call cannot ask a person yet, so everything that
- * would need one is refused, in the grant and again in every call:
+ * Phase 07.42-13 (ADR-0117 §4): whether a bridge call runs, asks a person or is refused. `verdictsFor` decides it in the
+ * grant and again in every call, and once more when an approved call is claimed.
  *
- * - a tool that may change something, in every permission mode (`plan_mode` when that is what forbids it);
- * - a tool whose ADR-0026 rule asks, `when_tainted` included once the session read outside content.
+ * The rules of the organization and its units apply to the author, to the person who asked a bot and to the bot, as one
+ * set: the strictest carries the decision and names who decides, "the requester" being the prompt's author. The own
+ * rules of either person only add. One decision by one person is all a `work_connector.call` can hold, so a call that
+ * would need anything else is refused with `approval_required`:
  *
- * Plan 13 replaces `heldTools` with its floor and the `work_connector.call` approval. Nothing else decides this.
+ * - a rule with a reviewer quorum;
+ * - an own rule of the author beside a shared rule that names somebody else, which are two consents;
+ * - an own rule, or a bot's own default, of the person who asked: they are not the author, whose accounts these are.
  */
-export type Hold = "plan_mode" | "approval_required";
+export type Verdict = "run" | "ask" | "plan_mode" | "approval_required";
+type People = Pick<WorkPromptPrincipal, "authorUserId" | "requesterUserId" | "sponsorAgentId">;
 
 /**
  * The own rules of the person who asked a bot. Only their own transaction may read them (owner-only RLS), so they are
@@ -37,35 +45,78 @@ export async function requesterRules(
   return rows.filter((r) => r.scopeUserId === requesterUserId);
 }
 
-/** Why each of `tools` may not run now; a tool that is absent may. In the author's transaction. */
-export async function heldTools(
-  tx: Tx,
-  principal: WorkPromptPrincipal,
-  tools: readonly { name: string; readOnly: boolean }[],
-  requester: readonly StoredPolicy[],
-): Promise<ReadonlyMap<string, Hold>> {
-  const held = new Map<string, Hold>();
-  const { authorUserId, requesterUserId, sponsorAgentId: agentId } = principal;
-  const policies = [...(await loadToolApprovalPolicies(tx, authorUserId)), ...requester];
+/** The units a call reaches: the bot's, the author's and the asker's. */
+async function factsOf(tx: Tx, { authorUserId, requesterUserId, sponsorAgentId }: People) {
   const facts: ApprovalFacts[] = [];
   for (const userId of new Set([authorUserId, requesterUserId]))
     facts.push(
-      agentId
-        ? await approvalFactsFor(tx, { agentId, userId })
+      sponsorAgentId
+        ? await approvalFactsFor(tx, { agentId: sponsorAgentId, userId })
         : {
-            humanUserId: userId,
             agentUnitPath: null,
             humanUnitPaths: (await loadPrincipalFacts(tx, { kind: "user", userId })).memberUnitPaths,
           },
     );
+  return {
+    agentUnitPath: facts[0]?.agentUnitPath ?? null,
+    humanUnitPaths: facts.flatMap((f) => f.humanUnitPaths),
+  };
+}
+
+/** The rule of the organization or a unit that asks for this tool now; null when none does. Reads no personal rule. */
+export async function sharedRuleAsking(
+  tx: Tx,
+  people: People,
+  tool: string,
+  tainted: boolean,
+): Promise<ResolvedApproval | null> {
+  const shared = (await loadToolApprovalPolicies(tx)).filter((r) => !r.scopeUserId);
+  const rule = resolveToolApproval(shared, await factsOf(tx, people), tool);
+  return ruleAsks(rule?.mode, tainted) ? rule : null;
+}
+
+const ownMode = (rules: readonly StoredPolicy[], userId: string, tool: string) =>
+  resolveToolApproval(
+    rules.filter((r) => r.scopeUserId === userId),
+    { humanUserId: userId, agentUnitPath: null, humanUnitPaths: [] },
+    tool,
+  )?.mode;
+
+/** The verdict on each tool, by its catalog name. In the author's transaction; `requester` is `requesterRules`. */
+export async function verdictsFor(
+  tx: Tx,
+  principal: WorkPromptPrincipal,
+  tools: readonly { name: string; readOnly: boolean }[],
+  requester: readonly StoredPolicy[],
+): Promise<ReadonlyMap<string, Verdict>> {
+  const { authorUserId, requesterUserId, sponsorAgentId: agentId, tainted, permissionMode } = principal;
+  const policies = await loadToolApprovalPolicies(tx, authorUserId);
+  const shared = policies.filter((r) => !r.scopeUserId);
+  const facts = await factsOf(tx, principal);
   // What a turn of the bot itself would ask: a personal bot's defaults and its owner's choices are not policies.
   const names = tools.map((t) => t.name);
   const bots = agentId ? await approvalModesFor(tx, { agentId, userId: requesterUserId }, names) : null;
-  for (const { name, readOnly } of tools) {
-    const modes = [bots?.get(name), ...facts.map((f) => resolveToolApproval(policies, f, name)?.mode)];
-    const asks = modes.includes("always") || (principal.tainted && modes.includes("when_tainted"));
-    if (!readOnly) held.set(name, principal.permissionMode === "plan" ? "plan_mode" : "approval_required");
-    else if (asks) held.set(name, "approval_required");
-  }
-  return held;
+  const asks = (mode: ToolApprovalMode | undefined) => ruleAsks(mode, tainted);
+
+  const verdictOn = ({ name, readOnly }: { name: string; readOnly: boolean }): Verdict => {
+    const rule = resolveToolApproval(shared, facts, name);
+    const author = ownMode(policies, authorUserId, name);
+    const asker = ownMode(requester, requesterUserId, name);
+    const bot = bots?.get(name);
+    const modes = [rule?.mode, author, asker, bot].filter((m) => m !== undefined);
+    const verdict = decideFloor({
+      mode: permissionMode,
+      readOnly,
+      rule: modes.length > 0 ? strictestMode(modes) : null,
+      tainted,
+    });
+    if (verdict !== "ask") return verdict;
+    const named = asks(rule?.mode) ? rule : null;
+    if (named?.quorumRules?.length) return "approval_required";
+    if (named && named.approverKind !== "requester" && asks(author)) return "approval_required";
+    if (requesterUserId !== authorUserId && (asks(asker) || (asks(bot) && !named)))
+      return "approval_required";
+    return "ask";
+  };
+  return new Map(tools.map((tool) => [tool.name, verdictOn(tool)]));
 }

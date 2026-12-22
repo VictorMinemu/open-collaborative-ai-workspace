@@ -58,9 +58,17 @@ const descriptionOf = (name: string) => {
 };
 const WHOAMI = descriptionOf("whoami");
 const ECHO_AUTH = descriptionOf("echo_auth");
+const CREATE = descriptionOf("create_record");
 const MODELS = [
   { value: "sonnet", displayName: "Sonnet", description: "Synthetic", supportsEffort: false },
 ] as unknown as Awaited<ReturnType<QueryHandle["initializationResult"]>>["models"];
+
+/** What the model does in a turn: how long it takes, which tools it calls, by their descriptions, and with what. */
+interface Script {
+  call: string[];
+  input?: Json;
+  think: () => Promise<unknown>;
+}
 
 interface Turn {
   /** What the bridge listed when the turn began. Null = the CLI had no such server. */
@@ -83,7 +91,7 @@ class SyntheticClaude implements QueryHandle {
 
   constructor(
     readonly params: QueryParams,
-    private readonly script: { call: string[]; think: () => Promise<unknown> },
+    private readonly script: Script,
   ) {
     for (const [name, server] of Object.entries(params.options.mcpServers ?? {}))
       this.connected.set(name, server);
@@ -133,13 +141,16 @@ class SyntheticClaude implements QueryHandle {
           message: {
             id: randomUUID(),
             role: "assistant",
-            content: [{ type: "tool_use", id, name, input: {} }],
+            content: [{ type: "tool_use", id, name, input: this.script.input ?? {} }],
           },
         });
         const refusal = await this.refusal(name, id);
         const result = refusal
           ? { isError: true, content: [{ type: "text" as const, text: refusal }] }
-          : ((await client.callTool({ name: tool.name, arguments: {} })) as CallToolResult);
+          : ((await client.callTool({
+              name: tool.name,
+              arguments: this.script.input ?? {},
+            })) as CallToolResult);
         turn.results.push(result);
         this.emit({
           type: "user",
@@ -240,7 +251,7 @@ class SyntheticCodex extends ScriptedAppServer {
 
   constructor(
     args: readonly string[],
-    private readonly script: { call: string[]; think: () => Promise<unknown> },
+    private readonly script: Script,
   ) {
     super(args);
     this.connectorStatus = "starting";
@@ -288,12 +299,12 @@ class SyntheticCodex extends ScriptedAppServer {
         id: randomUUID(),
         server: CONNECTOR_BRIDGE_SERVER,
         tool: name,
-        arguments: {},
+        arguments: this.script.input ?? {},
       };
       const report = (method: string, rest: Json) =>
         this.notify(method, { threadId: "thread-1", turnId: "turn-1", item: { ...item, ...rest } });
       report("item/started", { status: "inProgress" });
-      const result = (await client.callTool({ name, arguments: {} })) as CallToolResult;
+      const result = (await client.callTool({ name, arguments: this.script.input ?? {} })) as CallToolResult;
       turn.results.push(result);
       report("item/completed", { status: result.isError ? "failed" : "completed", result, error: null });
     }
@@ -356,7 +367,7 @@ describe("a Work Zone session on a real daemon and a real API", () => {
   const appServers: SyntheticCodex[] = [];
   /** What the adapter gave to the daemon, before the daemon's own redaction. */
   const emitted: Array<{ sessionId: string; event: SessionEvent }> = [];
-  const script = {
+  const script: Script = {
     call: [WHOAMI],
     // Calls leave the ordered chain of events, so one that overtakes `prompt.started` answers `unavailable`. No model is
     // that fast.
@@ -539,9 +550,11 @@ describe("a Work Zone session on a real daemon and a real API", () => {
     const promptId = await send(id, "Who am I in the CRM?");
     const detail = await completed(id, promptId);
 
-    // What the model saw: the read-only tools of the one connected service, under the names the API minted.
+    // What the model saw: the tools of the one connected service, under the names the API minted.
     const turn = cli().turns.at(-1);
-    expect(turn?.tools?.map((t) => t.description).sort()).toEqual([ECHO_AUTH, WHOAMI].sort());
+    expect(turn?.tools?.map((t) => t.description).sort()).toEqual([CREATE, ECHO_AUTH, WHOAMI].sort());
+    // The one that changes something is not told apart as read-only: calling it asks Ana first (the last test).
+    expect(turn?.tools?.find((t) => t.description === CREATE)?.annotations?.readOnlyHint).not.toBe(true);
     const whoami = turn?.tools?.find((t) => t.description === WHOAMI) as Tool;
     expect(whoami.annotations?.readOnlyHint).toBe(true);
 
@@ -669,7 +682,7 @@ describe("a Work Zone session on a real daemon and a real API", () => {
     const codex = () => appServers.findLast((server) => server.turns.length > 0) as SyntheticCodex;
     const turn = codex().turns.at(-1);
     expect(turn?.tools?.map((t) => t.description).sort(), logs.join("\n")).toEqual(
-      [ECHO_AUTH, WHOAMI].sort(),
+      [CREATE, ECHO_AUTH, WHOAMI].sort(),
     );
     const account = (await connectionRow(s, anaId, server.id)) as Json;
     expect(turn?.results).toHaveLength(1);
@@ -717,4 +730,48 @@ describe("a Work Zone session on a real daemon and a real API", () => {
       for (const text of texts)
         expect(text.includes(secret), "a private string reached the device or the timeline").toBe(false);
   });
+
+  it.each(["claude-code", "codex"] as const)(
+    "holds a change %s asks for until its author allows it, and runs it once",
+    async (runtime) => {
+      script.call = [CREATE];
+      script.input = { title: "Synthetic record" };
+      const id = await start({ runtime });
+      await waitFor(id, "the session never became idle", (d) => d.session.status === "idle");
+      const before = (await fakeStats(s)).mcpCalls;
+      const promptId = await send(id, "Add the record");
+      const approval = await eventually(
+        async () =>
+          (
+            await s.su.query(
+              `select a.id, a.action_hash, a.status from app.approval_requests a
+                 join app.work_connector_calls c on c.id = a.resource_id
+                where a.kind = 'work_connector.call' and c.prompt_id = $1`,
+              [promptId],
+            )
+          ).rows[0] as Json | undefined,
+      );
+      expect(approval.status).toBe("pending");
+      expect((await fakeStats(s)).mcpCalls).toBe(before);
+      expect((await detailOf(id)).prompts.find((p: Json) => p.id === promptId).status).toBe("running");
+
+      await ok(
+        ana.request("POST", `/api/v1/approvals/${approval.id}/decision`, {
+          outcome: "approved",
+          actionHash: approval.action_hash,
+        }),
+      );
+      await completed(id, promptId);
+      expect((await fakeStats(s)).mcpCalls).toBe(before + 1);
+      const turn =
+        runtime === "codex"
+          ? appServers.findLast((a) => a.turns.length > 0)?.turns.at(-1)
+          : cli().turns.at(-1);
+      expect(turn?.results).toHaveLength(1);
+      expect(turn?.results[0]?.isError, textOf(turn?.results[0])).toBe(false);
+      expect(await auditOf(promptId)).toMatchObject([
+        { user_id: anaId, metadata: { outcome: "ok", approvalId: approval.id } },
+      ]);
+    },
+  );
 });

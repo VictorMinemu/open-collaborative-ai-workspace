@@ -64,7 +64,7 @@ async function mint(principal = principalOf(), lens = principal) {
     mintConnectorGrant(tx, principal, deps, rules),
   );
 }
-/** The words of every usable tool of one server, also of those a grant holds back until they can be approved. */
+/** The words of every usable tool of one server, also of those a grant leaves out because nobody can approve them. */
 async function wordsOf(server: Json) {
   const { core } = s.stack.built;
   const rows = await core.db.withTenant({ organizationId: s.orgA, userId: s.samId }, (tx) =>
@@ -178,7 +178,7 @@ describe("which servers a grant lists", () => {
       inputSchema: LIST.schema,
       readOnly: true,
     };
-    // A tool that may change something waits for its approval (plan 13), so it is not offered.
+    // A tool that may change something needs an approval, and this module has no service to ask for one.
     expect(toolsOf(minted, server)).toEqual([list]);
     expect(await wordsOf(server)).toEqual([
       list,
@@ -359,7 +359,7 @@ describe("the words of a grant", () => {
       },
     ]);
     expect(JSON.stringify(tools)).not.toMatch(/zebra|Ignore previous/iu);
-    // Nobody reviewed them, so they count as tools that change something: none is offered before plan 13.
+    // Nobody reviewed them, so they count as tools that change something: none is offered where nobody can be asked.
     const minted = await mint();
     expect(toolsOf(minted, server)).toEqual([]);
     expect(JSON.stringify([minted.grant, [...minted.entries.values()]])).not.toMatch(
@@ -691,17 +691,14 @@ describe("over a device link", () => {
       inputSchema: LIST.schema,
       readOnly: true,
     });
-    // What it would be once a person can approve it (plan 13): the tool's identifier and nothing else.
-    expect(toolNamed(grant, open, "sync")).toBeUndefined();
-    expect(await wordsOf(open)).toEqual([
-      {
-        name: bridgeToolName(open, "sync"),
-        title: `${open.name} · sync`,
-        description: "",
-        inputSchema: { type: "object", properties: { q: {} } },
-        readOnly: false,
-      },
-    ]);
+    // The tool's identifier and the shape of its arguments, and never "it only reads": each call asks Ana first.
+    expect(toolNamed(grant, open, "sync")).toEqual({
+      name: bridgeToolName(open, "sync"),
+      title: `${open.name} · sync`,
+      description: "",
+      inputSchema: { type: "object", properties: { q: {} } },
+      readOnly: false,
+    });
   });
 
   it("changes the list only with the next prompt, and refuses an account that is gone", async () => {

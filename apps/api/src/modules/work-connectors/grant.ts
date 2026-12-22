@@ -9,6 +9,7 @@ import {
 import { mcpServers, mcpServerTools, type Tx } from "@ocw/db";
 import { and, eq, inArray } from "drizzle-orm";
 import { canonicalHash } from "../../lib/canonical-json";
+import type { ApprovalService } from "../approval";
 import {
   effectiveTools,
   findBot,
@@ -29,7 +30,7 @@ import { structuralInputSchema, usableMcpServerSql } from "../mcp";
 import { agentResource, orgResource, type PermissionService } from "../organization";
 import type { StoredPolicy } from "../tool-approval";
 import { withoutSchemaAddresses } from "./addresses";
-import { heldTools } from "./approval-hold";
+import { type Verdict, verdictsFor } from "./approval-hold";
 import { cleanWords, mintBridgeNames } from "./names";
 import {
   hasAccountField,
@@ -75,6 +76,8 @@ export interface MintedGrant {
 export interface GrantDeps {
   calls: Pick<ConnectorCallService, "candidatesFor">;
   perms: Pick<PermissionService, "filterFor">;
+  /** Who can be asked to allow a call. Without it nobody can, so what would ask is refused. */
+  approvals?: Pick<ApprovalService, "request" | "consumeGrant" | "closeGone"> | null;
 }
 
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -245,19 +248,25 @@ function choicesOf(accounts: readonly AccountCandidate[]): string[] {
   return byKey.size > 1 ? [...byKey.values()] : [];
 }
 
-/** `heldTools` for catalog rows, with the API's own classification of what only reads. */
-export const holdOf = (
+/** `verdictsFor` catalog rows, with the API's own classification of what only reads. */
+export async function verdictsOf(
   tx: Tx,
   principal: WorkPromptPrincipal,
   rows: readonly UsableTool[],
   requester: readonly StoredPolicy[],
-) =>
-  heldTools(
+  { approvals }: Pick<GrantDeps, "approvals">,
+): Promise<(row: UsableTool) => Verdict> {
+  const verdicts = await verdictsFor(
     tx,
     principal,
     rows.map((row) => ({ name: row.tool.openclawName, readOnly: isReadOnly(row) })),
     requester,
   );
+  return (row) => {
+    const verdict = verdicts.get(row.tool.openclawName) ?? "approval_required";
+    return verdict === "ask" && !approvals ? "approval_required" : verdict;
+  };
+}
 
 /**
  * The digest identifies the tool set of THIS author. A device keeps a runtime's tool server while the digest is the
@@ -273,8 +282,9 @@ const digestOf = (principal: WorkPromptPrincipal, tools: readonly BridgeTool[]) 
   });
 
 /**
- * Every tool the prompt may offer, by service name and then tool name, cut to the size of one grant. A tool that a call
- * would refuse for want of an approval (`heldTools`) is not offered. `requester` is what `requesterRules` read.
+ * Every tool the prompt may offer, by service name and then tool name, cut to the size of one grant. A tool that asks a
+ * person is offered, and so is one that plan mode refuses, because the refusal tells the model why. One whose approval
+ * nobody could give is not. `requester` is what `requesterRules` read.
  */
 export async function mintConnectorGrant(
   tx: Tx,
@@ -283,9 +293,9 @@ export async function mintConnectorGrant(
   requester: readonly StoredPolicy[],
 ): Promise<MintedGrant> {
   const usable = await usableTools(tx, principal, deps.perms);
-  const held = await holdOf(tx, principal, usable, requester);
+  const verdictOf = await verdictsOf(tx, principal, usable, requester, deps);
   const rows = usable
-    .filter((row) => !held.has(row.tool.openclawName))
+    .filter((row) => verdictOf(row) !== "approval_required")
     .sort(
       (a, b) =>
         byText(a.server.name, b.server.name) ||

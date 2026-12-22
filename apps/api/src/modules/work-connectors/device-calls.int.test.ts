@@ -489,13 +489,15 @@ async function actingAs(over: Partial<WorkPromptPrincipal>) {
             ],
           ]),
           check: async () => {},
+          holdPlace: () => () => {},
           signal: new AbortController().signal,
         },
       ),
   };
 }
 
-describe("a call that would need a person's approval", () => {
+/** This module has no approval service, so nobody can be asked: approval.int.test.ts covers the calls that are. */
+describe("a call that would need a person's approval, with nobody to ask", () => {
   it("is refused for a tool that changes something, and the tool is never offered", async () => {
     const { grant, lease, promptId } = await granted();
     expect(grant.tools.map((t) => t.name)).not.toContain(tool("create_record"));
@@ -509,17 +511,33 @@ describe("a call that would need a person's approval", () => {
     ]);
   });
 
-  it.each(["default", "acceptEdits", "auto", "fullAccess"] as const)(
-    "is refused for a change in %s mode",
+  it("is refused for a change in default mode", async () => {
+    const p = await actingAs({ permissionMode: "default" });
+    const before = await calls();
+    await whileChanging(async () => {
+      expect(await p.offered()).toEqual([]);
+      expect(await p.call()).toEqual({ status: "denied" });
+    });
+    expect(await calls()).toBe(before);
+    expect(await p.offered()).toEqual([tool()]);
+  });
+
+  it.each(["acceptEdits", "auto", "fullAccess"] as const)(
+    "in %s mode is one that a rule asks for, and no other",
     async (permissionMode) => {
       const p = await actingAs({ permissionMode });
-      const before = await calls();
       await whileChanging(async () => {
-        expect(await p.offered()).toEqual([]);
-        expect(await p.call()).toEqual({ status: "denied" });
+        const before = await calls();
+        await withRule({}, async () => {
+          expect(await p.offered()).toEqual([tool("create_record")]);
+          expect(await p.call()).toEqual({ status: "denied" });
+        });
+        expect(await calls()).toBe(before);
+        // The mode asks for nothing itself, so without a rule there is nobody to wait for.
+        expect(await p.offered()).toEqual([tool("create_record"), tool()]);
+        expect(await p.call()).toMatchObject({ status: "ok" });
+        expect(await calls()).toBe(before + 1);
       });
-      expect(await calls()).toBe(before);
-      expect(await p.offered()).toEqual([tool()]);
     },
   );
 
@@ -527,11 +545,11 @@ describe("a call that would need a person's approval", () => {
     const p = await actingAs({ permissionMode: "plan" });
     const before = await calls();
     await whileChanging(async () => {
-      expect(await p.offered()).toEqual([]);
+      // Offered all the same: the runtime learns from the answer that the mode is the reason.
+      expect(await p.offered()).toEqual([tool("create_record"), tool()]);
       expect(await p.call()).toMatchObject({ status: "refused", code: "plan_mode" });
     });
     expect(await calls()).toBe(before);
-    expect(await p.offered()).toEqual([tool()]);
     expect(await p.call()).toMatchObject({ status: "ok" });
   });
 

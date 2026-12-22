@@ -62,6 +62,8 @@ interface Lease {
   /** Every request id of this lease: none runs twice. */
   calls: Set<string>;
   pending: number;
+  /** Those of `pending` that wait for a person. */
+  waiting: number;
   life: AbortController;
 }
 
@@ -80,6 +82,26 @@ export function createDeviceConnectors(
     const leases = new Map<string, Lease>();
     let capability = hello.connectorBridge;
     let closed = false;
+    /** Calls of every session of this link that wait for a person. */
+    let waiting = 0;
+
+    /**
+     * A place among the calls that may wait for a person, or null when they are taken. Counted here, where every call of
+     * the device passes, so calls that arrive together never share a place.
+     */
+    function holdPlace(lease: Lease): (() => void) | null {
+      const { waitingPerPrompt, waitingPerDevice } = CONNECTOR_BRIDGE_LIMITS;
+      if (lease.waiting >= waitingPerPrompt || waiting >= waitingPerDevice) return null;
+      lease.waiting++;
+      waiting++;
+      let held = true;
+      return () => {
+        if (!held) return;
+        held = false;
+        lease.waiting--;
+        waiting--;
+      };
+    }
 
     async function guard(tx: Tx) {
       try {
@@ -139,6 +161,7 @@ export function createDeviceConnectors(
           arguments: frame.arguments,
           entries: lease.entries,
           check,
+          holdPlace: () => holdPlace(lease),
           signal,
         });
         const answer = response;
@@ -202,6 +225,7 @@ export function createDeviceConnectors(
                 entries: minted.entries,
                 calls: new Set(),
                 pending: 0,
+                waiting: 0,
                 life: new AbortController(),
               });
             return minted?.grant;

@@ -26,7 +26,7 @@ import type { ConnectorEntry } from "./grant";
  */
 
 const calls = workConnectorCalls;
-type CallRow = typeof calls.$inferSelect;
+export type CallRow = typeof calls.$inferSelect;
 type Ledger = Pick<Core, "realtime">;
 const OPEN = ["awaiting_approval", "running"] as const satisfies readonly WorkConnectorCallState[];
 const isOpen = (state: WorkConnectorCallState) => OPEN.some((open) => open === state);
@@ -55,8 +55,14 @@ async function announce(
   sessionId: string,
   callId: string,
   state: WorkConnectorCallState,
+  approvalId?: string,
 ): Promise<void> {
-  const event: SessionEvent = { type: "connector.call", callId, state };
+  const event: SessionEvent = {
+    type: "connector.call",
+    callId,
+    state,
+    ...(approvalId ? { approvalId } : {}),
+  };
   await core.realtime.appendEvent(tx, wsTopic(sessionId), EventTypes.workSessionEvent, {
     at: new Date().toISOString(),
     event,
@@ -147,14 +153,87 @@ export async function runCall(
   await announce(core, tx, principal.workSessionId, callId, "running");
 }
 
-/** Ends an open call, once. False when it had ended already. */
-async function close(
+/**
+ * The call waits for a person. The row holds exactly what they decide on, the arguments included, so it is written
+ * before `request` makes the approval that hashes it.
+ */
+export async function holdCall<A extends { id: string }>(
   core: Ledger,
   tx: Tx,
   principal: WorkPromptPrincipal,
   callId: string,
+  use: { account: CallAccount; readOnly: boolean; argumentsCanonical: string },
+  request: () => Promise<A>,
+): Promise<A> {
+  const held = await tx
+    .update(calls)
+    .set({
+      ...accountColumns(use.account),
+      readOnly: use.readOnly,
+      state: "awaiting_approval",
+      argumentsCanonical: use.argumentsCanonical,
+    })
+    .where(and(eq(calls.id, callId), eq(calls.state, "running")))
+    .returning({ id: calls.id });
+  if (held.length !== 1) throw Error("Connector call is not open");
+  const approval = await request();
+  await tx.update(calls).set({ approvalId: approval.id }).where(eq(calls.id, callId));
+  await announce(core, tx, principal.workSessionId, callId, "awaiting_approval", approval.id);
+  return approval;
+}
+
+/** A call as it is held, or null once it no longer waits. */
+export async function heldCall(tx: Tx, callId: string): Promise<HeldCall | null> {
+  const [row] = await tx
+    .select()
+    .from(calls)
+    .where(and(eq(calls.id, callId), eq(calls.state, "awaiting_approval")));
+  if (!row?.serverId || !row.toolName || !row.logicalTool || !row.title || !row.accountId) return null;
+  if (row.readOnly === null || row.accountLabel === null || row.argumentsCanonical === null) return null;
+  const { serverId, toolName, logicalTool, title, accountId, accountLabel, readOnly, argumentsCanonical } =
+    row;
+  return {
+    ...row,
+    serverId,
+    toolName,
+    logicalTool,
+    title,
+    accountId,
+    accountLabel,
+    readOnly,
+    argumentsCanonical,
+  };
+}
+type Held = "serverId" | "toolName" | "logicalTool" | "title" | "accountId" | "accountLabel" | "readOnly";
+export type HeldCall = CallRow & {
+  [K in Held | "argumentsCanonical"]: NonNullable<CallRow[K]>;
+};
+
+/** A person's decision was used: the call leaves now, once. The arguments they saw are kept no longer. */
+export async function claimCall(
+  core: Ledger,
+  tx: Tx,
+  principal: WorkPromptPrincipal,
+  call: Pick<HeldCall, "id" | "approvalId">,
+): Promise<void> {
+  const claimed = await tx
+    .update(calls)
+    .set({ state: "running", argumentsCanonical: null })
+    .where(and(eq(calls.id, call.id), eq(calls.state, "awaiting_approval")))
+    .returning({ id: calls.id });
+  if (claimed.length !== 1) throw Error("Connector call is not waiting");
+  await announce(core, tx, principal.workSessionId, call.id, "running", call.approvalId ?? undefined);
+}
+
+/** Ends an open call, once. False when it had ended already. `beforeEvent` appends to other people's streams. */
+async function close(
+  core: Ledger,
+  tx: Tx,
+  principal: Pick<WorkPromptPrincipal, "workSessionId">,
+  callId: string,
   outcome: CallOutcome,
   account: CallAccount | null,
+  beforeEvent?: () => Promise<unknown>,
 ): Promise<boolean> {
   const changed = await tx
     .update(calls)
@@ -166,9 +245,17 @@ async function close(
       finishedAt: sql`clock_timestamp()`,
     })
     .where(and(eq(calls.id, callId), inArray(calls.state, [...OPEN])))
-    .returning({ id: calls.id });
+    .returning({ approvalId: calls.approvalId });
   if (changed.length !== 1) return false;
-  await announce(core, tx, principal.workSessionId, callId, outcome.state);
+  await beforeEvent?.();
+  await announce(
+    core,
+    tx,
+    principal.workSessionId,
+    callId,
+    outcome.state,
+    changed[0]?.approvalId ?? undefined,
+  );
   return true;
 }
 
@@ -179,8 +266,9 @@ export async function finishCall(
   callId: string,
   outcome: CallOutcome,
   account: CallAccount | null = null,
+  beforeEvent?: () => Promise<unknown>,
 ): Promise<void> {
-  if (!(await close(core, tx, principal, callId, outcome, account)))
+  if (!(await close(core, tx, principal, callId, outcome, account, beforeEvent)))
     throw Error("Connector call is not open");
 }
 
@@ -188,21 +276,20 @@ export async function finishCall(
  * After the transaction that should have finished the call failed. Best effort: a row left open is shown as `unknown`
  * once nothing can answer it any more.
  */
-export async function closeUnknown(
+export async function closeLate(
   core: Pick<Core, "db" | "realtime">,
   principal: WorkPromptPrincipal,
   callId: string,
+  outcome: CallOutcome,
 ): Promise<void> {
   const system = { organizationId: principal.organizationId, userId: null };
-  await core.db
-    .withTenant(system, (tx) => close(core, tx, principal, callId, { state: "unknown", code: null }, null))
-    .catch(() => {});
+  await core.db.withTenant(system, (tx) => close(core, tx, principal, callId, outcome, null)).catch(() => {});
 }
 
 const iso = (time: string) => new Date(time).toISOString();
 
 /** `titleOf` (`names.ts`) joins the two. */
-function wordsOf(title: string | null): Pick<WorkConnectorCallView, "service" | "action"> {
+export function wordsOf(title: string | null): Pick<WorkConnectorCallView, "service" | "action"> {
   if (title === null) return { service: null, action: null };
   const [service = title, ...action] = title.split(" · ");
   return { service, action: action.join(" · ") || title };
@@ -230,7 +317,9 @@ export async function callsForViewer(
       state: lost ? "unknown" : row.state,
       ...wordsOf(row.title),
       readOnly: row.readOnly,
-      accountLabel: row.accountLabel,
+      // An account nobody renamed carries the service's own name for it, often an e-mail address. The author's own is
+      // theirs to see; the web says whose it was. A shared one is known to its audience by its label.
+      accountLabel: row.ownAccount === true && row.authorUserId !== p.viewerId ? null : row.accountLabel,
       ownAccount: row.ownAccount === true && row.authorUserId === p.viewerId,
       approvalId: row.approvalId,
       refusalCode: row.refusalCode === null ? null : WorkConnectorCallCode.parse(row.refusalCode),

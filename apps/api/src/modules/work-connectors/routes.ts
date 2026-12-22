@@ -14,9 +14,9 @@ const SESSION_NOT_FOUND = "Work session not found";
 /**
  * `GET /api/v1/work-sessions/:id/connector-calls?promptId=` [07.42-11] (ADR-0117 §3): the connector calls of one prompt.
  * A per-viewer surface (never on `ws:`): the session's readers only, every refusal the 404 of a missing session. In a
- * shared session it names the account that answered (ADR-0115 §3, ADR-0117 §2) by its label. Until its owner renames it,
- * that label is what the service calls the account, often an e-mail address. No ids of accounts or servers, no arguments
- * and nothing the service answered.
+ * shared session it names a shared account by its label (ADR-0115 §3, ADR-0117 §2). The author's own account is labelled
+ * for the author only: until they rename it, the label is what the service calls it, often an e-mail address. No ids of
+ * accounts or servers, no arguments and nothing the service answered.
  */
 export function registerWorkConnectorRoutes(app: App, core: Core, deps: { perms: PermissionService }): void {
   app.get(

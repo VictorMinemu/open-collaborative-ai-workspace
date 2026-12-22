@@ -263,6 +263,8 @@ const INLINE_KINDS: ReadonlySet<string> = new Set([
   "work_project.create",
   "work_project.update",
   "automation.create",
+  // 07.42-13 (ADR-0117 §4): only while its fields show the whole call.
+  "work_connector.call",
 ]);
 
 export function createApprovalService(

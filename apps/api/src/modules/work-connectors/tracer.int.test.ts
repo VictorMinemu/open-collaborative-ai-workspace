@@ -69,8 +69,8 @@ describe("a prompt on a device that announced the bridge", () => {
     expect(prompt.payload).toHaveProperty("connectors");
     const { grant, lease } = grantOf(prompt);
     expect(grant.tools.find((t) => t.name === tool())).toMatchObject({ readOnly: true });
-    // Until plan 13 can ask a person, a tool that changes something is not offered at all.
-    expect(grant.tools.map((t) => t.name)).not.toContain(tool("create_record"));
+    // One that changes something is offered too, and asks Ana before each call (approval.int.test.ts).
+    expect(grant.tools.find((t) => t.name === tool("create_record"))).toMatchObject({ readOnly: false });
     expect(await generationOf(lease.sessionId)).toBe(lease.generation);
 
     const before = await calls();
