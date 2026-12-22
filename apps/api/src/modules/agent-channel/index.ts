@@ -87,6 +87,7 @@ import { recordChainReply, registerChainCellRoutes } from "./chains";
 import { registerChatOpenRoute } from "./chats-open";
 import { registerCompactRoutes, registerConversationCompactRoutes } from "./compact";
 import { registerConnectRoutes } from "./connect";
+import { registerConnectCards } from "./connect-complete";
 import { registerConnectUserRoutes } from "./connect-routes";
 import { registerConnectCardView } from "./connect-view";
 import { registerConnectorCardRoutes, registerConnectorCards } from "./connector-cards";
@@ -393,6 +394,8 @@ export function createAgentChannelModule(
   registerConnectorCards(core, { perms, proposals: connectorProposals });
   // 07.41 (D-03): the `connect` card's per-viewer view (07.41-02).
   registerConnectCardView(core);
+  // 07.41 (D-02 station 8): a member sign-in started from a `connect` card answers that card (07.41-05).
+  registerConnectCards(core);
   // 07.17.1.1.2-11 (PD-13): a background sandbox command a task waits on wakes it when sandboxd says it ended (inside
   // the event's organization transaction, after the consumer's cursor check; the browser module's pattern).
   opts.events?.onEvent("process", (tx, event) => onProcessEvent(tx, core, event));

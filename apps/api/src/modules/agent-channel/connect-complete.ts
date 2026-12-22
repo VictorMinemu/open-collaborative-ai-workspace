@@ -1,0 +1,167 @@
+import { ConnectErrorCode, isAgentCardRoute } from "@ocw/contracts";
+import { conversations, messages, type Tx, tenantOf } from "@ocw/db";
+import { eq } from "drizzle-orm";
+import type { Core } from "../../core";
+import type { ConnectCards } from "../../lib/chat-agent-bridge";
+import { chatRouteOf } from "./connect-card";
+import { type ConnectRequestRow, loadConnectRequest, transition } from "./connect-requests";
+import { updateConnectCard } from "./connect-view";
+
+/**
+ * Phase 07.41 (D-02 stations 7–8, D-03, R-03; CC-10 … CC-12): how a connect request's sign-in ends.
+ *
+ * - `failConnectRequest`: the request fails with a closed `ConnectErrorCode` (the card words it and offers Try again
+ *   when it is retryable). An idle or failed request passes through pending (the transition table has no idle →
+ *   failed), so a refused tap and a cancelled sign-in end in the same place. A request whose card already expired is
+ *   marked expired instead. No bot turn is started.
+ * - `completeConnectRequest`: the account is saved and its tools probed (the callback did both before calling): the
+ *   request becomes the receipt (done, `connected`, the account id, the provider's account name) and the bot gets one
+ *   `agent.card_action.v1` with `connected`, for the asker, carrying the request's taint into the new turn, so it
+ *   continues the original request.
+ * - `registerConnectCards`: the `ConnectCards` provider the connectors module's OAuth callback calls through the bridge
+ *   (it never imports this module). Both act only on the transaction user's own request (owner RLS), only while it is
+ *   pending under the flow record's hash and server, and answer the card's chat route (validated as an internal app
+ *   route) so the browser lands back in the chat, or null (then the callback's own Settings redirect stands).
+ */
+
+const lapsed = (row: ConnectRequestRow, now = Date.now()): boolean =>
+  row.expiresAt !== null && new Date(row.expiresAt).getTime() <= now;
+
+/**
+ * Fails `row` with `code` and updates its card, in the caller's transaction (as the asker). Null when the request is
+ * not open (done, cancelled, superseded, expired) or moved meanwhile.
+ */
+export async function failConnectRequest(
+  tx: Tx,
+  core: Core,
+  row: ConnectRequestRow,
+  code: ConnectErrorCode,
+): Promise<ConnectRequestRow | null> {
+  const widget = row.widget;
+  let current: ConnectRequestRow | null = row;
+  if (current.state !== "idle" && current.state !== "pending" && current.state !== "failed") return null;
+  if (lapsed(current)) {
+    const expired = await transition(tx, current, { widget, state: "expired" });
+    if (expired) await updateConnectCard(tx, core, expired);
+    return null;
+  }
+  if (current.state !== "pending") current = await transition(tx, current, { widget, state: "pending" });
+  if (!current) return null;
+  const failed = await transition(tx, current, { widget, state: "failed" }, { resultCode: code });
+  if (failed) await updateConnectCard(tx, core, failed);
+  return failed;
+}
+
+/** The chat route of the request's card, the way the web builds permalinks; null unless it is an internal app route. */
+async function cardRouteOf(tx: Tx, row: ConnectRequestRow): Promise<string | null> {
+  if (!row.cardMessageId) return null;
+  const [conv] = await tx
+    .select({
+      kind: conversations.kind,
+      parentConversationId: conversations.parentConversationId,
+      rootMessageId: conversations.rootMessageId,
+    })
+    .from(conversations)
+    .where(eq(conversations.id, row.conversationId))
+    .limit(1);
+  const [message] = await tx
+    .select({ threadId: messages.threadId, deletedAt: messages.deletedAt })
+    .from(messages)
+    .where(eq(messages.id, row.cardMessageId))
+    .limit(1);
+  if (!conv || !message || message.deletedAt) return null;
+  const route = chatRouteOf({
+    kind: conv.kind,
+    conversationId: row.conversationId,
+    parentConversationId: conv.parentConversationId,
+    rootMessageId: conv.rootMessageId,
+    messageId: row.cardMessageId,
+    messageThreadId: message.threadId,
+  });
+  return route && isAgentCardRoute(route) ? route : null;
+}
+
+/** The transaction user's own request the flow record names, when the record's hash (and server) still match it. */
+async function requestOf(
+  tx: Tx,
+  p: { requestId: string; actionHash: string; userId: string; serverId?: string },
+): Promise<ConnectRequestRow | null> {
+  if (tenantOf(tx).userId !== p.userId) return null;
+  const row = await loadConnectRequest(tx, p.requestId, { lock: true });
+  if (!row || row.askerUserId !== p.userId || row.actionHash !== p.actionHash) return null;
+  if (p.serverId !== undefined && row.serverId !== p.serverId) return null;
+  return row;
+}
+
+/** See the file's comment: the receipt, then the bot's card action. */
+export async function completeConnectRequest(
+  tx: Tx,
+  core: Core,
+  p: Parameters<ConnectCards["complete"]>[1],
+): Promise<{ route: string | null }> {
+  const row = await requestOf(tx, p);
+  if (!row) return { route: null };
+  const route = await cardRouteOf(tx, row);
+  if (row.state !== "pending") return { route };
+  if (lapsed(row)) {
+    // The card expired while the person was away: the account stays saved; the card says it expired.
+    const expired = await transition(tx, row, { widget: row.widget, state: "expired" });
+    if (expired) await updateConnectCard(tx, core, expired);
+    return { route };
+  }
+  const providerLabel = p.providerLabel?.trim().slice(0, 200) || null;
+  const done = await transition(
+    tx,
+    row,
+    { widget: "receipt", state: "done" },
+    {
+      station: 8,
+      outcome: "connected",
+      accountId: p.accountId,
+      providerLabel,
+      resultCode: null,
+      expiresAt: null,
+    },
+  );
+  if (!done) return { route };
+  await updateConnectCard(tx, core, done);
+  if (done.cardMessageId) {
+    await core.chatAgent.emitCardAction(
+      tx,
+      {
+        messageId: done.cardMessageId,
+        outcome: "approved",
+        actorUserId: p.userId,
+        turnUserId: p.userId,
+        connected: { service: done.service, label: done.label },
+        // R-05: a request from a tainted turn continues in a tainted turn (set before the event is appended).
+        tainted: done.tainted,
+      },
+      tenantOf(tx).afterCommit,
+    );
+  }
+  return { route };
+}
+
+/** See the file's comment: the request fails, no turn. An unknown code fails as `service_down`. */
+export async function failConnectSignIn(
+  tx: Tx,
+  core: Core,
+  p: Parameters<ConnectCards["fail"]>[1],
+): Promise<{ route: string | null }> {
+  const row = await requestOf(tx, p);
+  if (!row) return { route: null };
+  const route = await cardRouteOf(tx, row);
+  if (row.state !== "pending") return { route };
+  const parsed = ConnectErrorCode.safeParse(p.code);
+  await failConnectRequest(tx, core, row, parsed.success ? parsed.data : "service_down");
+  return { route };
+}
+
+/** Registers the `ConnectCards` provider (once, at module creation). */
+export function registerConnectCards(core: Core): void {
+  core.chatAgent.registerConnectCards({
+    complete: (tx, input) => completeConnectRequest(tx, core, input),
+    fail: (tx, input) => failConnectSignIn(tx, core, input),
+  });
+}

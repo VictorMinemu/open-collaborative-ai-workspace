@@ -1,5 +1,4 @@
-import { ConnectSignInAnswer, ConnectSignInBody, Id } from "@ocw/contracts";
-import type { Tx } from "@ocw/db";
+import { type ConnectErrorCode, ConnectSignInAnswer, ConnectSignInBody, Id } from "@ocw/contracts";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { markDecided } from "../../authz";
@@ -7,7 +6,8 @@ import { type App, type Core, tenant } from "../../core";
 import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import { discardConnectSignIn, startConnectSignIn } from "../connectors";
 import type { PermissionService } from "../organization";
-import { type ConnectRequestRow, loadConnectRequest, transitionConnectRequest } from "./connect-requests";
+import { failConnectRequest } from "./connect-complete";
+import { loadConnectRequest, transition } from "./connect-requests";
 import { updateConnectCard } from "./connect-view";
 
 /**
@@ -39,36 +39,16 @@ const NOT_ALLOWED = "You can't do this anymore. Ask an admin if you need it.";
 const cardNotFound = () => notFound(CARD_NOT_FOUND, "card_not_found");
 const notDecidable = () => conflict(NOT_DECIDABLE, "card_not_decidable");
 
-/** The result codes a failed request keeps (the card's error line words them; `ConnectErrorCode`). */
-export type ConnectFailureCode = "vendor_cancel" | "service_down" | "not_allowed";
-
-/** Moves `row` on (optimistically) and brings its card in line, in the caller's transaction; null = it moved meanwhile. */
-async function moveRequest(
-  tx: Tx,
-  core: Core,
-  row: ConnectRequestRow,
-  set: Parameters<typeof transitionConnectRequest>[1]["set"],
-): Promise<ConnectRequestRow | null> {
-  const moved = await transitionConnectRequest(tx, {
-    requestId: row.id,
-    expectedUpdatedAt: row.updatedAt,
-    set,
-  });
-  if (moved) await updateConnectCard(tx, core, moved);
-  return moved;
-}
-
 /** Fails an open request with `code` in its own transaction (the refusal that follows must not roll it back). */
 async function failRequest(
   core: Core,
   req: FastifyRequest,
   requestId: string,
-  code: ConnectFailureCode,
+  code: ConnectErrorCode,
 ): Promise<void> {
   await core.db.withTenant(tenant(req), async (tx) => {
     const row = await loadConnectRequest(tx, requestId, { lock: true });
-    if (!row || (row.state !== "idle" && row.state !== "pending" && row.state !== "failed")) return;
-    await moveRequest(tx, core, row, { state: "failed", resultCode: code });
+    if (row) await failConnectRequest(tx, core, row, code);
   });
 }
 
@@ -112,12 +92,13 @@ export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: P
             if (row.widget !== "sign_in" || (row.state !== "idle" && row.state !== "failed"))
               throw notDecidable();
             if (row.expiresAt && Date.parse(row.expiresAt) <= Date.now()) {
-              await moveRequest(tx, core, row, { state: "expired" });
+              const expired = await transition(tx, row, { widget: "sign_in", state: "expired" });
+              if (expired) await updateConnectCard(tx, core, expired);
               return { kind: "expired" as const };
             }
             if (!row.actionHash || row.actionHash !== actionHash || !row.serverId) throw notDecidable();
             if (!(await perms.can(req, tx, "connector.connect"))) {
-              await moveRequest(tx, core, row, { state: "failed", resultCode: "not_allowed" });
+              await failConnectRequest(tx, core, row, "not_allowed");
               return { kind: "not_allowed" as const };
             }
             return { kind: "allowed" as const, row };
@@ -145,23 +126,31 @@ export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: P
           }
 
           // 3. Pending, the card's "Opening…" view and the one audit row.
-          const pending = await core.db.withTenant(tenant(req), async (tx) => {
-            const moved = await moveRequest(tx, core, row, {
-              state: "pending",
-              station: 7,
-              resultCode: null,
+          const pending = await core.db
+            .withTenant(tenant(req), async (tx) => {
+              const moved = await transition(
+                tx,
+                row,
+                { widget: "sign_in", state: "pending" },
+                { station: 7, resultCode: null },
+              );
+              if (!moved) return false;
+              await updateConnectCard(tx, core, moved);
+              await core.audit.record(tx, {
+                action: "connector.connect_decided",
+                resourceType: "connect_request",
+                resourceId: row.id,
+                agentId: row.agentId,
+                // Ids and codes only: never the service, a label, a URL or an audience.
+                metadata: { requestId: row.id, widget: "sign_in", decision: "started" },
+              });
+              return true;
+            })
+            .catch(async (err: unknown) => {
+              // The flow record must never outlive a tap that did not stand.
+              await discardConnectSignIn(core, started.authorizeUrl);
+              throw err;
             });
-            if (!moved) return false;
-            await core.audit.record(tx, {
-              action: "connector.connect_decided",
-              resourceType: "connect_request",
-              resourceId: row.id,
-              agentId: row.agentId,
-              // Ids and codes only: never the service, a label, a URL or an audience.
-              metadata: { requestId: row.id, widget: "sign_in", decision: "started" },
-            });
-            return true;
-          });
           if (!pending) {
             await discardConnectSignIn(core, started.authorizeUrl);
             throw notDecidable();

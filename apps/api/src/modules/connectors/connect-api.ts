@@ -1,4 +1,10 @@
-import { type ConnectorOAuthStatus, connectorOAuthUrls, usesOAuthSignIn } from "@ocw/contracts";
+import {
+  type ConnectErrorCode,
+  type ConnectorErrorCode,
+  type ConnectorOAuthStatus,
+  connectorOAuthUrls,
+  usesOAuthSignIn,
+} from "@ocw/contracts";
 import { mcpServers } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
@@ -145,4 +151,17 @@ export async function discardConnectSignIn(core: Core, authorizeUrl: string): Pr
     state = null;
   }
   if (state && STATE_RE.test(state)) await core.bus.pub.del(connectFlowKey(state));
+}
+
+/**
+ * How a member sign-in's failure reads on its `connect` card (a `ConnectErrorCode`): the person said no or cancelled
+ * at the provider (`vendor_cancel`, Try again), the asker may no longer connect this server (`not_allowed`, final),
+ * anything else is the provider's or the exchange's failure (`service_down`, Try again).
+ */
+export function connectFailureOf(
+  code: ConnectorErrorCode,
+): Extract<ConnectErrorCode, "vendor_cancel" | "service_down" | "not_allowed"> {
+  if (code === "access_denied") return "vendor_cancel";
+  if (code === "flow_expired") return "not_allowed";
+  return "service_down";
 }

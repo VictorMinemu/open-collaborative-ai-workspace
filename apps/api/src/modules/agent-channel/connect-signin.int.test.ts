@@ -1,7 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { type ConnectFixture, startConnectFixture } from "../../testing-connect";
-import { assertNoGlobalFetch, auditRows, type Json, ok } from "../../testing-connectors";
+import {
+  assertNoGlobalFetch,
+  auditRows,
+  authorize,
+  callback,
+  connectOAuth,
+  type Json,
+  ok,
+} from "../../testing-connectors";
 import { FlowRecord } from "../connectors/flow";
 
 /**
@@ -157,6 +165,10 @@ describe("the sign-in tap is the consent and starts the flow", () => {
       expect((await f.flowRecords()).length).toBe(flows);
       expect(await requestRow(row.id)).toMatchObject({ state: "failed", result_code: "not_allowed" });
       expect((await cardRow(messageId)).status).toBe("failed");
+      expect((await ok(f.readCard(f.ana, messageId))).connect).toMatchObject({
+        state: "failed",
+        error: { code: "not_allowed", retryable: false },
+      });
       expect(await decidedAudits(row.id)).toHaveLength(0);
     } finally {
       await f.s.su.query(
@@ -192,5 +204,186 @@ describe("the sign-in tap is the consent and starts the flow", () => {
         connect: { requestId: randomUUID(), actionHash: "a".repeat(64) },
       }).success,
     ).toBe(false);
+  });
+});
+
+const WEB = () => (f.s.stack.built.core.env.OCW_PUBLIC_WEB_URL as string).replace(/\/+$/u, "");
+const cardActionsOf = async (messageId: string) =>
+  (
+    await f.s.su.query(
+      "select payload from app.stream_events where stream_id = $1 and type = 'agent.card_action.v1' and payload->'cardAction'->>'messageId' = $2 order by seq",
+      [`cell:${f.s.orgA}`, messageId],
+    )
+  ).rows.map((r) => r.payload as Json);
+const memberAccountsOf = async (serverId: string) =>
+  (
+    await f.s.su.query(
+      "select * from app.connector_accounts where server_id = $1 and custody = 'member' and owner_user_id = $2",
+      [serverId, f.anaId],
+    )
+  ).rows as Json[];
+const toolCount = async (serverId: string) =>
+  (await f.s.su.query("select count(*)::int as n from app.mcp_server_tools where server_id = $1", [serverId]))
+    .rows[0]?.n as number;
+
+describe("saved, probed, and the bot continues", () => {
+  it("Ana signs in: one account just for her, the receipt, the chat, and one card action after the tools", async () => {
+    const service = await f.registerService("Figma");
+    const { messageId, row } = await ask("Figma");
+    const authorizeUrl = await f.signInViaCard(f.ana, messageId);
+    // The tools must be recorded before the bot is told (so the continued turn is offered them).
+    const core = f.s.stack.built.core;
+    const seen: number[] = [];
+    const original = core.chatAgent.emitCardAction.bind(core.chatAgent);
+    core.chatAgent.emitCardAction = async (tx, action, after) => {
+      seen.push(await toolCount(service.id));
+      return original(tx, action, after);
+    };
+    let done: { status: number; location: string };
+    try {
+      done = await f.finishSignIn(f.ana, authorizeUrl);
+    } finally {
+      core.chatAgent.emitCardAction = original;
+    }
+    expect(done.status).toBe(302);
+    expect(done.location).toBe(`${WEB()}/chat/dm/${f.novaDm}?m=${messageId}`);
+
+    const accounts = await memberAccountsOf(service.id);
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]).toMatchObject({ status: "connected", audience_kind: "owner" });
+
+    expect(await requestRow(row.id)).toMatchObject({
+      state: "done",
+      widget: "receipt",
+      station: 8,
+      outcome: "connected",
+      account_id: accounts[0]?.id,
+      result_code: null,
+      expires_at: null,
+      action_hash: row.action_hash,
+    });
+    expect((await cardRow(messageId)).status).toBe("succeeded");
+    expect((await ok(f.readCard(f.ana, messageId))).connect).toMatchObject({
+      viewerIsAsker: true,
+      widget: "receipt",
+      state: "done",
+      outcome: "connected",
+      audience: { kind: "me" },
+    });
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toBeGreaterThan(0);
+    const actions = await cardActionsOf(messageId);
+    expect(actions).toHaveLength(1);
+    expect(actions[0]?.cardAction).toMatchObject({
+      kind: "connect",
+      outcome: "approved",
+      connected: { service: "Figma", label: null },
+    });
+    expect(actions[0]?.message.author.id).toBe(f.anaId);
+    expect(actions[0]?.message.text).toBe("Ana Ruiz connected Figma.");
+    expect(JSON.stringify(actions[0])).not.toMatch(/https?:|fake-mcp|access_token|refresh/iu);
+    const [turn] = (
+      await f.s.su.query("select user_id, tainted from app.agent_turns where event_id = $1", [
+        actions[0]?.eventId,
+      ])
+    ).rows as Json[];
+    expect(turn).toEqual({ user_id: f.anaId, tainted: false });
+
+    // A replayed state completes nothing a second time: the flow is gone, the request and the bot unchanged.
+    const replay = await f.s.stack.built.core.bus.pub.keys("ocw:conn:oauth:*");
+    expect(replay.some((k) => k.endsWith(new URL(authorizeUrl).searchParams.get("state") ?? "-"))).toBe(
+      false,
+    );
+    expect(await cardActionsOf(messageId)).toHaveLength(1);
+  });
+
+  it("a replayed callback lands in Settings with flow_expired and starts nothing", async () => {
+    const service = await f.registerService("Miro");
+    const { messageId } = await ask("Miro");
+    const authorizeUrl = await f.signInViaCard(f.ana, messageId);
+    const back = await authorize(f.s, authorizeUrl);
+    const first = await callback(f.s, back, f.ana);
+    expect(first.location).toBe(`${WEB()}/chat/dm/${f.novaDm}?m=${messageId}`);
+    const second = await callback(f.s, back, f.ana);
+    expect(second.status).toBe(302);
+    expect(new URL(second.location).pathname).toBe("/settings/connections");
+    expect(new URL(second.location).searchParams.get("error")).toBe("flow_expired");
+    expect(await cardActionsOf(messageId)).toHaveLength(1);
+    expect(await memberAccountsOf(service.id)).toHaveLength(1);
+  });
+
+  it("the vendor's access_denied fails the card (vendor_cancel), lands in the chat and starts no turn; Try again works", async () => {
+    const service = await f.registerService("Linear");
+    const { messageId, row } = await ask("Linear");
+    const authorizeUrl = await f.signInViaCard(f.ana, messageId);
+    f.s.fake.setScenario({ deny: true });
+    const done = await f.finishSignIn(f.ana, authorizeUrl);
+    expect(done.status).toBe(302);
+    expect(done.location).toBe(`${WEB()}/chat/dm/${f.novaDm}?m=${messageId}`);
+    expect(await requestRow(row.id)).toMatchObject({
+      state: "failed",
+      widget: "sign_in",
+      result_code: "vendor_cancel",
+    });
+    expect((await cardRow(messageId)).status).toBe("failed");
+    expect((await ok(f.readCard(f.ana, messageId))).connect).toMatchObject({
+      widget: "sign_in",
+      state: "failed",
+      error: { code: "vendor_cancel", retryable: true },
+    });
+    expect(await cardActionsOf(messageId)).toHaveLength(0);
+    expect(await memberAccountsOf(service.id)).toHaveLength(0);
+    const failedAudit = (await auditRows(f.s, f.s.orgA, ["connector.connect_failed"])).at(-1);
+    expect(failedAudit?.metadata).toEqual({ serverId: service.id, code: "access_denied" });
+
+    // Try again: the same hash, from failed. The request came from a tainted turn: the continued turn starts tainted.
+    f.s.fake.setScenario({});
+    await f.s.su.query("update app.connect_requests set tainted = true where id = $1", [row.id]);
+    const again = await f.signInViaCard(f.ana, messageId);
+    expect(await requestRow(row.id)).toMatchObject({ state: "pending", result_code: null });
+    expect((await decidedAudits(row.id)).length).toBe(2);
+    const finished = await f.finishSignIn(f.ana, again);
+    expect(finished.location).toBe(`${WEB()}/chat/dm/${f.novaDm}?m=${messageId}`);
+    expect(await requestRow(row.id)).toMatchObject({ state: "done", outcome: "connected" });
+    const actions = await cardActionsOf(messageId);
+    expect(actions).toHaveLength(1);
+    const [turn] = (
+      await f.s.su.query("select tainted from app.agent_turns where event_id = $1", [actions[0]?.eventId])
+    ).rows as Json[];
+    expect(turn?.tainted).toBe(true);
+  });
+
+  it("a channel card lands back in its thread", async () => {
+    const service = await f.registerService("Asana");
+    const ev = await f.turnOf(f.ana, f.supportChannel, f.soporteId, {
+      mention: true,
+      text: "@soporte conecta mi Asana",
+    });
+    expect((await f.connect(ev, { service: "Asana" })).body).toMatchObject({ outcome: "card_posted" });
+    const row = (await f.requests()).find((r) => r.turn_event_id === ev.eventId) as Json;
+    const messageId = row.card_message_id as string;
+    const [card] = (await f.s.su.query("select thread_id from app.messages where id = $1", [messageId]))
+      .rows as Json[];
+    const done = await f.finishSignIn(f.ana, await f.signInViaCard(f.ana, messageId));
+    expect(done.location).toBe(
+      `${WEB()}/chat/${f.supportChannel}?thread=${card?.thread_id ?? messageId}&m=${messageId}`,
+    );
+    expect(await memberAccountsOf(service.id)).toHaveLength(1);
+    expect(await cardActionsOf(messageId)).toHaveLength(1);
+  });
+
+  it("a sign-in started from Settings (no connect) lands in Settings exactly as before and touches no card", async () => {
+    const service = await f.registerService("Dropbox");
+    const before = await f.s.su.query(
+      "select count(*)::int as n from app.stream_events where type = 'agent.card_action.v1'",
+    );
+    const done = await connectOAuth(f.s, f.ana, service.id);
+    expect(done.status).toBe(302);
+    expect(done.location).toBe(`${WEB()}/settings/connections?connected=${service.id}`);
+    const after = await f.s.su.query(
+      "select count(*)::int as n from app.stream_events where type = 'agent.card_action.v1'",
+    );
+    expect(after.rows[0]?.n).toBe(before.rows[0]?.n);
   });
 });

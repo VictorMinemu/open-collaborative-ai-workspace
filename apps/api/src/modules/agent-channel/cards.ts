@@ -350,15 +350,18 @@ export async function emitCardAction(
     author: { kind: "user", id: turnUserId, displayName: authorName },
     // A decision note is human-authored text: quoted after the server sentence, never reworded (UI-SPEC R4). A sign-in
     // card's outcome is said in words (07.8-21): the host only.
+    // 07.41 (D-02 station 8): a finished connect is said in words too: the service and the account label only.
     body: opts.privateReturn
       ? "A reviewed web request is ready."
-      : !a.signIn && !a.decidedBy && a.turnUserId
-        ? "The action review is complete."
-        : a.signIn
-          ? a.signIn.status === "signed_in"
-            ? `${name} signed in to ${a.signIn.host}.`
-            : `${name} chose not to sign in to ${a.signIn.host}.`
-          : `${name} ${a.outcome} “${card.title}”${a.note ? `: “${a.note}”` : ""}`,
+      : a.connected && card.kind === "connect"
+        ? `${name} connected ${a.connected.service}${a.connected.label ? ` as ${a.connected.label}` : ""}.`
+        : !a.signIn && !a.decidedBy && a.turnUserId
+          ? "The action review is complete."
+          : a.signIn
+            ? a.signIn.status === "signed_in"
+              ? `${name} signed in to ${a.signIn.host}.`
+              : `${name} chose not to sign in to ${a.signIn.host}.`
+            : `${name} ${a.outcome} “${card.title}”${a.note ? `: “${a.note}”` : ""}`,
     createdAt: new Date().toISOString(),
     delivery: flat ? "dm" : "thread",
   };
@@ -403,6 +406,7 @@ export async function emitCardAction(
         ...(a.note ? { note: a.note } : {}),
         ...(a.resultCode && a.outcome === "approved" ? { resultCode: a.resultCode.slice(0, 64) } : {}),
         ...(a.signIn && card.kind === "browser" ? { signIn: a.signIn } : {}),
+        ...(a.connected && card.kind === "connect" ? { connected: a.connected } : {}),
       },
     };
     await core.realtime.appendEvent(

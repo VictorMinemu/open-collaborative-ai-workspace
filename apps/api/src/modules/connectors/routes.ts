@@ -5,6 +5,7 @@ import {
   CreateMemberAccountShareRequest,
   connectorOAuthUrls,
   IdParams,
+  isAgentCardRoute,
   isOrgCredentialMode,
   McpServer,
   MemberAccountShare,
@@ -21,6 +22,7 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
+import type { ConnectCards } from "../../lib/chat-agent-bridge";
 import { egressFor } from "../../lib/egress";
 import { conflict, HttpError, notFound } from "../../lib/errors";
 import { createConversationAccess } from "../chat";
@@ -30,6 +32,7 @@ import { orgResource } from "../organization";
 import { registerAccountRoutes } from "./accounts";
 import { botSignInFailed, completeBotSignIn } from "./bot-accounts";
 import { clientMetadataDocument } from "./client-metadata";
+import { connectFailureOf } from "./connect-api";
 import {
   accessTokenFor,
   ConnectorTokenUnavailableError,
@@ -256,7 +259,61 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
           ? orgSignInFailed(core, req, reply, f, code)
           : f.principal === "bot"
             ? botSignInFailed(core, req, reply, f, code)
-            : failed(code);
+            : f.connect && code === "issuer_mismatch"
+              ? connectFailed(code)
+              : failed(code);
+      /**
+       * 07.41-05 (D-02 station 8): a member sign-in started from a `connect` card answers that card and lands in its chat
+       * (`f.connect` only; every other flow keeps the redirects above and below). Run as the flow's own user, whose
+       * session the callback has checked first: a session mismatch never touches the card. The route comes back
+       * validated as an internal app route; anything else falls back to the flow's usual redirect.
+       */
+      const answerConnectCard = async (
+        act: (cards: ConnectCards, tx: Tx) => Promise<{ route: string | null }>,
+      ): Promise<string | null> => {
+        const cards = f.connect ? core.chatAgent.connectCards() : null;
+        if (!cards) return null;
+        try {
+          const { route } = await core.db.withTenant(
+            { organizationId: f.organizationId, userId: f.userId },
+            (tx) => act(cards, tx),
+          );
+          return route && isAgentCardRoute(route)
+            ? `${core.env.OCW_PUBLIC_WEB_URL.replace(/\/+$/u, "")}${route}`
+            : null;
+        } catch (err) {
+          req.log.warn(
+            { serverId: f.serverId, code: (err as { code?: string })?.code ?? "error" },
+            "connect card not answered",
+          );
+          return null;
+        }
+      };
+      /** `failed`, then the card fails too (vendor cancel, service down, or no longer allowed) and the chat opens. */
+      const connectFailed = async (code: ConnectorErrorCode) => {
+        const connect = f.connect;
+        if (!connect) return failed(code);
+        req.log.info({ serverId: f.serverId, code }, "connector callback refused");
+        await core.db
+          .withTenant({ organizationId: f.organizationId, userId: f.userId }, (tx) =>
+            core.audit.record(tx, {
+              action: "connector.connect_failed",
+              resourceType: "mcp_server",
+              resourceId: f.serverId,
+              metadata: { serverId: f.serverId, code },
+            }),
+          )
+          .catch(() => {});
+        const location = await answerConnectCard((cards, tx) =>
+          cards.fail(tx, {
+            requestId: connect.requestId,
+            actionHash: connect.actionHash,
+            userId: f.userId,
+            code: connectFailureOf(code),
+          }),
+        );
+        return location ? reply.redirect(location, 302) : fail(code, f.serverId);
+      };
 
       // Account binding (T-07.4-10-01): only the user who started the flow, in the same organization, completes it.
       const session = await core.identity.authenticate(req.headers).catch(() => null);
@@ -272,8 +329,11 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
       }
       if (f.principal === "organization") return completeOrgSignIn(core, perms, req, reply, f, session, q);
       if (f.principal === "bot") return completeBotSignIn(core, perms, req, reply, f, session, q);
-      if (q.error) return failed(q.error === "access_denied" ? "access_denied" : "token_exchange_failed");
-      if (!q.code) return failed("token_exchange_failed");
+      // 07.41-05: a sign-in started from a `connect` card fails its card too (`connectFailed` = `failed` without it).
+      const memberFailed = f.connect ? connectFailed : failed;
+      if (q.error)
+        return memberFailed(q.error === "access_denied" ? "access_denied" : "token_exchange_failed");
+      if (!q.code) return memberFailed("token_exchange_failed");
 
       const ctx = {
         organizationId: f.organizationId,
@@ -295,7 +355,7 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
         const clientSecret = await clientSecretFor(tx, core, f.serverId, f.client.issuer, f.client.clientId);
         return { server, clientSecret };
       });
-      if (!prepared) return failed("flow_expired");
+      if (!prepared) return memberFailed("flow_expired");
       const { d, client } = flowAuth(f, prepared.clientSecret);
       const egress = egressFor(core.env);
       let bundle: TokenBundle;
@@ -307,14 +367,16 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
           ...(f.scope ? { scope: f.scope } : {}),
         });
       } catch (err) {
-        return failed(err instanceof ConnectorOAuthError ? err.code : "token_exchange_failed");
+        return memberFailed(err instanceof ConnectorOAuthError ? err.code : "token_exchange_failed");
       }
 
-      let stored: "gone" | { needsProbe: boolean; accountId: string };
+      let stored: "gone" | { needsProbe: boolean; accountId: string; providerLabel: string | null };
       try {
         stored = await core.db.withTenant(
           ctx,
-          async (tx): Promise<"gone" | { needsProbe: boolean; accountId: string }> => {
+          async (
+            tx,
+          ): Promise<"gone" | { needsProbe: boolean; accountId: string; providerLabel: string | null }> => {
             // Held until commit: a concurrent URL or mode change waits, or has already happened and is read here.
             const server = await perMemberServer(tx, f.serverId, true);
             if (
@@ -351,17 +413,21 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
               .from(mcpServerTools)
               .where(eq(mcpServerTools.serverId, f.serverId))
               .limit(1);
-            return { needsProbe: tool === undefined, accountId: row.id };
+            return {
+              needsProbe: tool === undefined,
+              accountId: row.id,
+              providerLabel: row.accountLabel ?? null,
+            };
           },
         );
       } catch {
         // Nothing was stored: do not leave a live grant behind at the provider.
         await revokeToken(egress, bundle, prepared.clientSecret);
-        return failed("token_exchange_failed");
+        return memberFailed("token_exchange_failed");
       }
       if (stored === "gone") {
         await revokeToken(egress, bundle, prepared.clientSecret);
-        return failed("flow_expired");
+        return memberFailed("flow_expired");
       }
       if (stored.needsProbe) {
         await probeConnector(core, f, {
@@ -369,6 +435,22 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
           headerValue: `Bearer ${bundle.accessToken}`,
           url: f.discovered.serverUrl,
         });
+      }
+      // 07.41-05 (D-02 station 8): saved and probed, so the card becomes the receipt and the bot continues, in the chat.
+      const connect = f.connect;
+      if (connect) {
+        const saved = stored;
+        const location = await answerConnectCard((cards, tx) =>
+          cards.complete(tx, {
+            requestId: connect.requestId,
+            actionHash: connect.actionHash,
+            userId: f.userId,
+            serverId: f.serverId,
+            accountId: saved.accountId,
+            providerLabel: saved.providerLabel,
+          }),
+        );
+        if (location) return reply.redirect(location, 302);
       }
       if (f.account)
         return reply.redirect(

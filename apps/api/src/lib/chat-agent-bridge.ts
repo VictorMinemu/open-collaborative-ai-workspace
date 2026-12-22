@@ -260,6 +260,11 @@ export interface CardAction {
    * it in words ("Sam signed in to panel.example"); the host only, never a cookie or anything typed.
    */
   signIn?: { status: "signed_in" | "skipped"; host: string } | undefined;
+  /**
+   * Phase 07.41 (D-02 station 8): the asker finished connecting through a `connect` card (`cardAction.connected`). The
+   * turn's sentence says it in words ("Ana connected Notion"); the service and the account label only.
+   */
+  connected?: { service: string; label: string | null } | undefined;
 }
 
 /**
@@ -271,6 +276,33 @@ export interface SignInCards {
   linkOf(tx: Tx, messageIds: readonly string[]): Promise<Map<string, AgentCardBrowserSignInLink>>;
   /** "Not now" by `userId` on the card: only its requester, only while it waits (throws the HTTP refusal). */
   skip(tx: Tx, input: { messageId: string; userId: string }): Promise<void>;
+}
+
+/**
+ * Phase 07.41 (D-02 stations 7–8, R-03): registered by agent-channel, so the connectors module's OAuth callback answers
+ * the `connect` card a member sign-in was started from without importing agent-channel. Both run in the callback's
+ * tenant transaction as the sign-in's user and act only on that user's own request, only while it is pending under
+ * the same action hash. Both answer the chat route of the card (an internal app route, already checked), or null.
+ * No registration = the callback lands in Settings as before.
+ */
+export interface ConnectCards {
+  /** The account was saved (and its tools probed): the request is done, the card a receipt, the bot continues. */
+  complete(
+    tx: Tx,
+    input: {
+      requestId: string;
+      actionHash: string;
+      userId: string;
+      serverId: string;
+      accountId: string;
+      providerLabel: string | null;
+    },
+  ): Promise<{ route: string | null }>;
+  /** The sign-in did not finish (`code` is a `ConnectErrorCode`): the request fails, no turn is started. */
+  fail(
+    tx: Tx,
+    input: { requestId: string; actionHash: string; userId: string; code: string },
+  ): Promise<{ route: string | null }>;
 }
 
 /**
@@ -577,6 +609,10 @@ export interface ChatAgentBridge {
   registerTaskCards(provider: TaskCards): void;
   /** Agent-channel's task cards, or null (no task link is shown, nobody is offered Stop). */
   taskCards(): TaskCards | null;
+  /** 07.41-05: registered once by agent-channel; a second registration throws (no silent override). */
+  registerConnectCards(provider: ConnectCards): void;
+  /** Agent-channel's `connect` cards, or null (a sign-in's callback lands in Settings as before). */
+  connectCards(): ConnectCards | null;
   registerCompactCommand(handler: CompactCommandHandler): void;
   /** Agent-channel's typed `/compact`, or null (then `/compact` is ordinary text everywhere). */
   compactCommand(): CompactCommandHandler | null;
@@ -604,6 +640,7 @@ export function createChatAgentBridge(): ChatAgentBridge {
   let negativeReaction: ((tx: Tx, messageId: string, agentId: string) => Promise<void>) | undefined;
   let signIns: SignInCards | null = null;
   let tasks: TaskCards | null = null;
+  let connects: ConnectCards | null = null;
   let compact: CompactCommandHandler | null = null;
   let hrSteps: HrCards | null = null;
   let questions: QuestionCards | null = null;
@@ -668,6 +705,11 @@ export function createChatAgentBridge(): ChatAgentBridge {
       tasks = provider;
     },
     taskCards: () => tasks,
+    registerConnectCards(provider) {
+      if (connects) throw new Error("connect cards already registered");
+      connects = provider;
+    },
+    connectCards: () => connects,
     registerCompactCommand(handler) {
       compact = handler;
     },
