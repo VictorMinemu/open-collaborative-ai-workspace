@@ -20,9 +20,11 @@ import {
  *   `GET {base}/v0.1/servers?limit=100[&updated_since=…][&cursor=…]` through the egress guard only (4 MiB, 15 s, no
  *   `privateAllow`) and follows every cursor with the same `updated_since`. A first download asks for everything.
  * - Each page is written through plan 09's guarded definers as ocw_app with no tenant and no user:
- *   `app.mcp_registry_apply` (≤ 500 rows) and `app.mcp_registry_checkpoint`. The pending cursor is saved after every
- *   page. The checkpoint moves only after the last page, to the time the window started; the next window starts ten
- *   minutes before it (the overlap; the writer is idempotent and monotonic by name and `updatedAt`).
+ *   `app.mcp_registry_apply` (≤ 500 rows) and `app.mcp_registry_checkpoint`. Registry text is cleaned first (`cut`,
+ *   `httpsLink`), and a batch the database still refuses as a whole is retried row by row (`applyRegistryRows`), so one
+ *   bad string never blocks its tombstones or the later pages. The pending cursor is saved after every page. The
+ *   checkpoint moves only after the last page, to the time the window started; the next window starts ten minutes
+ *   before it (the overlap; the writer is idempotent and monotonic by name and `updatedAt`).
  * - A run stops after 200 pages or about 4 minutes and the next one resumes from the saved cursor. A failed request or
  *   an oversized or broken answer stores `last_error_code`, keeps the checkpoint and returns: the job never throws, so
  *   pg-boss does not retry it endlessly. One run at a time per install (a session advisory lock).
@@ -154,10 +156,29 @@ type ApplyRow =
       updated_at_registry: string;
       search_text: string;
     };
+export type RegistryApplyRow = ApplyRow;
 
-/** At most `max` UTF-16 units, never ending in half a surrogate pair; blank = null. */
-function cut(text: string | undefined, max: number): string | null {
-  const trimmed = text?.trim();
+/**
+ * Whitespace controls (tab, line breaks, NEL) read as a space, so the words around them stay apart; every other C0 and
+ * C1 control character and DEL is dropped (U+0000 included, which PostgreSQL text and jsonb refuse).
+ */
+function withoutControls(text: string): string {
+  let out = "";
+  for (const ch of text) {
+    const c = ch.charCodeAt(0);
+    if ((c >= 0x09 && c <= 0x0d) || c === 0x85) out += " ";
+    else if (c > 0x1f && (c < 0x7f || c > 0x9f)) out += ch;
+  }
+  return out;
+}
+
+/**
+ * Registry text as the database can hold it: whitespace controls read as spaces, every other control character
+ * dropped, a lone surrogate replaced by U+FFFD (`toWellFormed`); then at most `max` UTF-16 units, never ending in half
+ * a surrogate pair; blank = null. One bad string can otherwise fail the whole `app.mcp_registry_apply` batch.
+ */
+export function cut(text: string | undefined, max: number): string | null {
+  const trimmed = text === undefined ? undefined : withoutControls(text.toWellFormed()).trim();
   if (!trimmed) return null;
   let out = trimmed.slice(0, max);
   const last = out.charCodeAt(out.length - 1);
@@ -165,13 +186,17 @@ function cut(text: string | undefined, max: number): string | null {
   return out;
 }
 
-function httpsLink(raw: string | undefined): string | null {
+/** An https address as the URL parser serialised it (`URL.href`: controls and lone surrogates percent-encoded). */
+export function httpsLink(raw: string | undefined): string | null {
   if (!raw || raw.length > REGISTRY_MIRROR_LIMITS.linkMax) return null;
+  let url: URL;
   try {
-    return new URL(raw).protocol === "https:" ? raw : null;
+    url = new URL(raw);
   } catch {
     return null;
   }
+  if (url.protocol !== "https:" || url.href.length > REGISTRY_MIRROR_LIMITS.linkMax) return null;
+  return url.href;
 }
 
 /** NFKC, lowercase, collapsed spaces. */
@@ -373,19 +398,56 @@ async function saveCheckpoint(client: pg.PoolClient, s: SyncState, errorCode: st
   ]);
 }
 
-async function apply(client: pg.PoolClient, rows: ApplyRow[], counts: RegistrySyncCounts): Promise<void> {
+/** A PostgreSQL data exception (SQLSTATE class 22: a value the statement cannot hold), as opposed to any other failure. */
+export function isRowDataError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === "string" && code.startsWith("22");
+}
+
+async function applyBatch(
+  client: pg.PoolClient,
+  batch: ApplyRow[],
+  counts: RegistrySyncCounts,
+): Promise<void> {
+  const { rows: out } = await client.query<{ r: RegistrySyncCounts }>(
+    "select app.mcp_registry_apply($1::jsonb) as r",
+    [JSON.stringify(batch)],
+  );
+  const r = out[0]?.r;
+  if (!r) return;
+  counts.upserted += r.upserted;
+  counts.removed += r.removed;
+  counts.hidden += r.hidden;
+  counts.skipped += r.skipped;
+}
+
+/**
+ * Applies rows in batches through `app.mcp_registry_apply`. The definer already skips a row its own checks refuse, but
+ * a value the `jsonb` parameter cannot hold fails the whole statement; such a batch is retried one row at a time and
+ * only the row the database still refuses is skipped (and counted), so the batch's tombstones and the later pages
+ * still apply. Any other failure propagates. The connection runs no transaction, so a refused statement leaves it
+ * usable.
+ */
+export async function applyRegistryRows(
+  client: pg.PoolClient,
+  rows: ApplyRow[],
+  counts: RegistrySyncCounts,
+): Promise<void> {
   for (let i = 0; i < rows.length; i += REGISTRY_MIRROR_LIMITS.applyBatch) {
     const batch = rows.slice(i, i + REGISTRY_MIRROR_LIMITS.applyBatch);
-    const { rows: out } = await client.query<{ r: RegistrySyncCounts }>(
-      "select app.mcp_registry_apply($1::jsonb) as r",
-      [JSON.stringify(batch)],
-    );
-    const r = out[0]?.r;
-    if (!r) continue;
-    counts.upserted += r.upserted;
-    counts.removed += r.removed;
-    counts.hidden += r.hidden;
-    counts.skipped += r.skipped;
+    try {
+      await applyBatch(client, batch, counts);
+    } catch (err) {
+      if (!isRowDataError(err)) throw err;
+      for (const row of batch) {
+        try {
+          await applyBatch(client, [row], counts);
+        } catch (rowErr) {
+          if (!isRowDataError(rowErr)) throw rowErr;
+          counts.skipped += 1;
+        }
+      }
+    }
   }
 }
 
@@ -452,7 +514,7 @@ export async function syncRegistryMirror(
           const names = new Set(live.map((r) => r.name));
           rows.push(...unacceptable.filter((r) => names.has(r.name)));
         }
-        await apply(client, rows, counts);
+        await applyRegistryRows(client, rows, counts);
         pages += 1;
         if (page.nextCursor !== null) {
           if (page.nextCursor === s.pending_cursor) {

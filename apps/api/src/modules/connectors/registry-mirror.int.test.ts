@@ -14,9 +14,12 @@ import {
 import { type Env, loadEnv } from "../../config/env";
 import type { Jobs } from "../../lib/jobs";
 import {
+  applyRegistryRows,
   markSigninKind,
   REGISTRY_MIRROR_LIMITS,
+  type RegistryApplyRow,
   type RegistryMirrorCore,
+  type RegistrySyncCounts,
   registerRegistryMirror,
   registryMirrorEntry,
   registryMirrorStatus,
@@ -419,5 +422,155 @@ describe("search", () => {
     registry.control({ touch: { name: "io.github.fake/tasks" } });
     expect(await syncRegistryMirror(core)).toMatchObject({ state: "done" });
     expect(await rowOf("io.github.fake/tasks")).toMatchObject({ signin_kind: "direct" });
+  });
+});
+
+describe("a registry string the database cannot hold never blocks a batch", () => {
+  const OFFICIAL = "io.modelcontextprotocol.registry/official";
+  /** The pages the crafted registry answers, in order (page n's cursor is `p<n>`). */
+  let pages: unknown[][] = [];
+  let crafted: Server;
+  let craftedCore: RegistryMirrorCore;
+
+  const live = (name: string, updatedAt: string, over: Record<string, unknown> = {}) => ({
+    server: {
+      name,
+      version: "1.0.0",
+      title: "Plain",
+      remotes: [{ type: "streamable-http", url: `http://fake-registry:${port}/keyed/mcp` }],
+      ...over,
+    },
+    _meta: { [OFFICIAL]: { status: "active", updatedAt, isLatest: true } },
+  });
+  const deleted = (name: string, updatedAt: string) => ({
+    server: { name, version: "1.0.0" },
+    _meta: { [OFFICIAL]: { status: "deleted", updatedAt, isLatest: true } },
+  });
+
+  beforeAll(async () => {
+    crafted = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://fake-registry");
+      if (url.pathname !== "/crafted/v0.1/servers") {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      const cursor = url.searchParams.get("cursor");
+      const at = cursor ? Number(cursor.slice(1)) : 0;
+      const servers = pages[at] ?? [];
+      const nextCursor = at + 1 < pages.length ? `p${at + 1}` : null;
+      // JSON.stringify writes a lone surrogate and U+0000 as escapes, exactly as a registry would send them.
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ servers, metadata: { nextCursor } }));
+    });
+    await new Promise<void>((resolve) => crafted.listen(0, "127.0.0.1", resolve));
+    const craftedPort = (crafted.address() as AddressInfo).port;
+    craftedCore = {
+      db,
+      env: envWith(`http://fake-registry:${craftedPort}/crafted`),
+      log: pino({ level: "silent" }),
+    };
+  });
+
+  afterAll(async () => {
+    crafted?.closeAllConnections();
+    await new Promise<void>((resolve) => (crafted ? crafted.close(() => resolve()) : resolve()));
+  });
+
+  beforeEach(resetMirror);
+
+  it("a NUL and a lone surrogate in a title are cleaned; the tombstone and the later page still apply", async () => {
+    pages = [[live("io.github.fake/revoked", "2026-12-01T00:00:00.000Z")]];
+    expect(await syncRegistryMirror(craftedCore)).toMatchObject({ state: "done", errorCode: null });
+    const first = await singleton();
+    expect(await rowOf("io.github.fake/revoked")).toMatchObject({ status: "active" });
+
+    pages = [
+      [
+        live("io.github.fake/nul", "2026-12-02T00:00:00.000Z", {
+          title: "Bad\u0000title",
+          description: "Line\u0000one\nline two",
+        }),
+        live("io.github.fake/lone", "2026-12-02T00:00:00.000Z", { title: "Lone \ud800 surrogate" }),
+        deleted("io.github.fake/revoked", "2026-12-02T00:00:00.000Z"),
+      ],
+      [live("io.github.fake/later", "2026-12-02T00:00:00.000Z")],
+    ];
+    const run = await syncRegistryMirror(craftedCore);
+    expect(run).toMatchObject({ state: "done", pages: 2, errorCode: null });
+    if (run.state !== "done") throw new Error("done");
+    expect(run.counts).toMatchObject({ upserted: 3, removed: 1, skipped: 0 });
+
+    expect(await rowOf("io.github.fake/revoked")).toMatchObject({
+      status: "deleted",
+      remote_url_template: null,
+    });
+    expect(await rowOf("io.github.fake/nul")).toMatchObject({
+      status: "active",
+      description: "Lineone line two",
+      search_text: "nul badtitle io github fake",
+    });
+    const nul = (
+      await su.query("select title from app.mcp_registry_servers where name = $1", ["io.github.fake/nul"])
+    ).rows[0] as { title: string };
+    expect(nul.title).toBe("Badtitle");
+    const lone = (
+      await su.query("select title from app.mcp_registry_servers where name = $1", ["io.github.fake/lone"])
+    ).rows[0] as { title: string };
+    expect(lone.title).toBe("Lone \ufffd surrogate");
+    expect(await rowOf("io.github.fake/later")).toMatchObject({ status: "active" });
+
+    const done = await singleton();
+    expect(done.checkpoint?.getTime()).toBeGreaterThan(
+      first.checkpoint?.getTime() ?? Number.POSITIVE_INFINITY,
+    );
+    expect(done).toMatchObject({ pending_cursor: null, pending_since: null, last_error_code: null });
+  });
+
+  it("a batch with one row the database rejects retries row by row: the bad row is skipped, the tombstone applies", async () => {
+    const good = (name: string, at: string): Exclude<RegistryApplyRow, { status: "deleted" }> => ({
+      name,
+      version: "1.0.0",
+      title: "Plain",
+      description: null,
+      website_url: null,
+      remote_type: "streamable_http",
+      remote_url_template: `http://fake-registry:${port}/keyed/mcp`,
+      url_variables: {},
+      header_inputs: [],
+      status: "active",
+      updated_at_registry: at,
+      search_text: "plain",
+    });
+    const client = await db.pool.connect();
+    try {
+      const seeded: RegistrySyncCounts = { upserted: 0, removed: 0, hidden: 0, skipped: 0 };
+      await applyRegistryRows(client, [good("io.github.fake/revoked", "2026-12-01T00:00:00.000Z")], seeded);
+      expect(seeded.upserted).toBe(1);
+
+      // A raw row as it would arrive without `cut` (the jsonb cast refuses U+0000 for the whole statement).
+      const counts: RegistrySyncCounts = { upserted: 0, removed: 0, hidden: 0, skipped: 0 };
+      await applyRegistryRows(
+        client,
+        [
+          { ...good("io.github.fake/bad", "2026-12-02T00:00:00.000Z"), title: "Bad\u0000title" },
+          {
+            name: "io.github.fake/revoked",
+            status: "deleted",
+            updated_at_registry: "2026-12-02T00:00:00.000Z",
+          },
+          good("io.github.fake/fine", "2026-12-02T00:00:00.000Z"),
+        ],
+        counts,
+      );
+      expect(counts).toEqual({ upserted: 1, removed: 1, hidden: 0, skipped: 1 });
+      // The connection is still usable after the refused statement (no transaction left aborted).
+      expect((await client.query<{ ok: number }>("select 1 as ok")).rows[0]?.ok).toBe(1);
+    } finally {
+      client.release();
+    }
+    expect(await rowOf("io.github.fake/revoked")).toMatchObject({ status: "deleted" });
+    expect(await rowOf("io.github.fake/bad")).toBeUndefined();
+    expect(await rowOf("io.github.fake/fine")).toMatchObject({ status: "active" });
   });
 });
