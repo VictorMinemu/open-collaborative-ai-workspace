@@ -28,6 +28,7 @@ import {
   startConnectorsStack,
 } from "../../testing-connectors";
 import { confirmedVault } from "../../testing-vault";
+import { installForAsker } from "../connectors";
 
 /**
  * 07.26-14 (AGS4-04, AGS4-07; D-25, D-26, D-34, D-61): `ocw_connector_find`, the cell route `POST
@@ -352,6 +353,60 @@ describe("variants and the catalog", () => {
       const removed = await s.victor.request("DELETE", `/api/v1/mcp-servers/${server.id}`);
       expect([200, 204]).toContain(removed.status);
     }
+  });
+});
+
+describe("a public-list server a member installed (07.41-15 review K)", () => {
+  let listlyId = "";
+  const disclosure = "listly.example · io.github.fake · not reviewed";
+  const listlyCards = async () =>
+    (await cardsIn(novaDm, "generic")).filter((c) => c.title === "Connect your Listly account");
+
+  beforeAll(async () => {
+    const core = s.stack.built.core;
+    const done = await core.db.withTenant({ organizationId: s.orgA, userId: anaId }, (tx) =>
+      installForAsker(core, tx, {
+        source: "registry",
+        askerId: anaId,
+        registryName: "io.github.fake/listly",
+        plan: {
+          name: "Listly",
+          url: "https://listly.example/mcp",
+          transport: "streamable-http",
+          authMode: "per_member_secret",
+          memberHeaderName: "X-Listly-Key",
+        },
+      }),
+    );
+    expect(done.kind).toBe("installed");
+    listlyId = done.kind === "installed" ? done.serverId : "";
+  });
+
+  afterAll(async () => {
+    await s.su.query("delete from app.mcp_servers where id = $1", [listlyId]);
+  });
+
+  it("after outside content a turn does not see it until Ana has connected it: no catalog hit, no Connect card", async () => {
+    const ev = await turnOf(ana, novaDm, novaId, { text: "connect Listly" });
+    await s.su.query("update app.agent_turns set tainted = true where event_id = $1", [ev.eventId]);
+    const before = (await listlyCards()).length;
+    const result = await findOk(ev, "Listly");
+    expect(result.catalog).toEqual([]);
+    expect(result.card).not.toBe("connect");
+    expect(result.card).not.toBe("setup");
+    expect((await listlyCards()).length).toBe(before);
+  });
+
+  it("an untainted turn's Connect card shows the host and 'not reviewed'", async () => {
+    const ev = await turnOf(ana, novaDm, novaId, { text: "connect Listly please" });
+    const result = await findOk(ev, "Listly");
+    // Never "checked" for the model: nobody reviewed a member's public-list install.
+    expect(result.catalog).toMatchObject([
+      { name: "Listly", host: "listly.example", state: "not_connected", checked: false },
+    ]);
+    expect(result.card).toBe("connect");
+    const [card] = (await listlyCards()).slice(-1);
+    expect(JSON.stringify(card?.fields)).toContain(disclosure);
   });
 });
 

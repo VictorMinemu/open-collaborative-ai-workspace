@@ -67,11 +67,9 @@ import {
   registryCandidate,
   registryDisplayName,
   registryInstallName,
-  serverSourceOf,
   signinKindOf,
   templateStation,
   understand,
-  unreviewedOf,
   wayInOf,
   wayInStation,
   widensAccess,
@@ -90,6 +88,7 @@ import {
   transitionConnectRequest,
 } from "./connect-requests";
 import { postConnectCard, updateConnectCard } from "./connect-view";
+import { publicListGate } from "./public-list";
 
 /**
  * Phase 07.41 (D-01, D-02, D-05; CC-10, CC-11; R-03, R-05): `ocw_connect`, the cell route `POST
@@ -194,23 +193,6 @@ const outcome = (
   service: service.slice(0, CONNECT_LIMITS.serviceMax),
   label: draft.understood.label,
 });
-
-/** Whether `userId` has their own connected account on the server (any label): 07.41-15 review J's taint rule. */
-async function hasOwnConnection(tx: Tx, serverId: string, userId: string): Promise<boolean> {
-  const [own] = await tx
-    .select({ id: connectorAccounts.id })
-    .from(connectorAccounts)
-    .where(
-      and(
-        eq(connectorAccounts.serverId, serverId),
-        eq(connectorAccounts.custody, MEMBER_CUSTODY),
-        eq(connectorAccounts.ownerUserId, userId),
-        eq(connectorAccounts.status, "connected"),
-      ),
-    )
-    .limit(1);
-  return own !== undefined;
-}
 
 /**
  * Station 3, the company catalog server the find station picked: a member sign-in or key server goes on to the way in
@@ -828,15 +810,14 @@ async function runStations(
   // the catalog pick, the asker's own server at the address, a resume). A server installed from the public list shows
   // its host and "not reviewed", or no card at all; after outside content it is the public list until connected, and
   // nothing (not even the way-in preview) reaches its address.
-  if (server.registryName !== null) {
-    unreviewed = server.url ? unreviewedOf(server.registryName, server.url) : null;
-    if (!unreviewed) return outcome(d, "not_available_here", CONNECT_STATION.signIn);
-    if (d.tainted) {
-      const connected = await core.db.withTenant(ctx, (tx) => hasOwnConnection(tx, server.id, d.turn.userId));
-      if (!allowedAfterOutsideContent(serverSourceOf(server, connected)))
-        return outsideContent(CONNECT_STATION.signIn);
-    }
+  // One gate with `ocw_connector_find` (`publicListGate`, review K).
+  const gate = await core.db.withTenant(ctx, (tx) => publicListGate(tx, server, d.turn.userId, d.tainted));
+  if (!gate.ok) {
+    return gate.reason === "outside_content"
+      ? outsideContent(CONNECT_STATION.signIn)
+      : outcome(d, "not_available_here", CONNECT_STATION.signIn);
   }
+  unreviewed = gate.unreviewed;
 
   if (!previewed && (from <= CONNECT_STATION.wayIn || !d.wayIn)) {
     // A key server needs no preview: its way in is the sealed field (plan 21).

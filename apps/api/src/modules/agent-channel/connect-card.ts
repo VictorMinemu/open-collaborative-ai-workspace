@@ -1,4 +1,4 @@
-import { AgentCardInput, isAgentCardRoute, isDirectKind } from "@ocw/contracts";
+import { AgentCardInput, connectText, isAgentCardRoute, isDirectKind } from "@ocw/contracts";
 import { agents, agentTurns, conversations, messages } from "@ocw/db";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Core } from "../../core";
@@ -103,8 +103,13 @@ export function connectCard(p: {
   botName: string;
   connectorName: string;
   target: string;
+  /** 07.41-15 review (K): a member's public-list install: its host and namespace, read with "not reviewed". */
+  unreviewed?: { host: string; publisher: string } | null;
 }): AgentCardInput {
   const reconnect = p.reason === "needs_reconnect";
+  const where = p.unreviewed
+    ? [{ label: "Where it connects", value: connectText("en", "registry_option_detail", p.unreviewed) }]
+    : [];
   return AgentCardInput.parse({
     kind: "generic",
     status: "info",
@@ -119,6 +124,7 @@ export function connectCard(p: {
             label: "How it works",
             value: `${p.botName} uses your account only when you ask. Results stay in your private chats unless you allow a conversation.`,
           },
+      ...where,
     ],
     actions: [{ kind: "open", label: reconnect ? "Reconnect" : "Connect", target: p.target }],
     summary: `${p.botName} needs your ${p.connectorName} account to do this. Connect it once in Settings, then ask again.`,
@@ -138,6 +144,7 @@ export async function postConnectCard(
     turn: AgentTurnRow;
     server: { id: string; name: string };
     reason: ConnectCardReason;
+    unreviewed?: { host: string; publisher: string } | null;
   },
 ): Promise<void> {
   const { turn } = p;
@@ -174,6 +181,7 @@ export async function postConnectCard(
       botName: facts.bot.name,
       connectorName: p.server.name,
       target: connectTarget(p.server.id, route),
+      unreviewed: p.unreviewed ?? null,
     });
     await postConnectorTurnCard(core, p.organizationId, turn, {
       agentId: turn.agentId,

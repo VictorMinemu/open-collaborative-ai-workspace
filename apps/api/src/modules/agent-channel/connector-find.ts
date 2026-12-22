@@ -48,6 +48,7 @@ import { type CellPrincipal, cellOf } from "./auth";
 import { type AgentTurnRow, auditUnknownTurn, claimToolCall, finishToolCall, liveTurn } from "./claim";
 import { type ConnectCardReason, postConnectCard } from "./connect-card";
 import { type ConnectorOfferDraft, postConnectorOfferCard, postConnectorSetupCard } from "./connector-cards";
+import { publicListGate } from "./public-list";
 
 /**
  * Phase 07.26 (D-25, D-26, D-34, D-51, D-59, D-61; AGS4-04, AGS4-07): finding a connector for what the person wants to
@@ -110,6 +111,10 @@ export interface CatalogHit {
   usable: boolean;
   /** Personal agents may be given its tools (a personal agent's fixed account needs it, 07.26-28). */
   personalAllowed: boolean;
+  /** 07.41-15 review (K): the public-list row a member installed it from; null for a reviewed or admin server. */
+  registryName: string | null;
+  /** Its host and verified namespace, shown as "not reviewed" on its Connect card (`publicListGate`); null otherwise. */
+  unreviewed: { host: string; publisher: string } | null;
 }
 
 /** A directory entry matched by the query, with the registry record of the same normalised URL (D-25 step 3). */
@@ -211,7 +216,8 @@ export function modelResultOf(
         host: c.host,
         auth: c.auth,
         state: c.state,
-        checked: true,
+        // A member's public-list install was never checked by anyone (07.41-15 review K).
+        checked: c.registryName === null,
       })),
     ),
     directory: modelGroup(
@@ -418,6 +424,7 @@ async function catalogHits(
     agentId: string | null;
     query: string;
     entries: readonly ConnectorDirectoryEntry[];
+    tainted: boolean;
   },
 ): Promise<CatalogHit[]> {
   const q = p.query.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
@@ -438,6 +445,10 @@ async function catalogHits(
     const host = hostOf(server.url);
     if (!host) continue;
     if (!server.name.toLowerCase().includes(q) && !directoryHosts.has(host)) continue;
+    // 07.41-15 review (K): the same gate as `ocw_connect` (`publicListGate`). After outside content a public-list server
+    // the asker has not connected is not found at all; otherwise it carries its "not reviewed" disclosure.
+    const gate = await publicListGate(tx, server, p.asker, p.tainted);
+    if (!gate.ok) continue;
     let askerState: ConnectorFindState = isOrgCredentialMode(server.authMode)
       ? "organization"
       : await credentialStatusFor(
@@ -475,6 +486,8 @@ async function catalogHits(
       perMember: isPerMemberMode(server.authMode),
       usable: !refusedSignIn,
       personalAllowed: server.personalAllowed,
+      registryName: server.registryName,
+      unreviewed: gate.unreviewed,
     });
     if (hits.length === PER_GROUP) break;
   }
@@ -493,7 +506,9 @@ async function setupFor(
   p: { asker: string; agentId: string; catalog: readonly CatalogHit[] },
 ): Promise<{ serverId: string; name: string } | null> {
   const target = p.catalog.find((c) => c.perMember);
-  if (!target) return null;
+  // 07.41-15 review (K): a fixed account for everyone who talks to the bot is never offered on a member's public-list
+  // install (not reviewed); the person connects their own account through its disclosed Connect card instead.
+  if (!target || target.registryName !== null) return null;
   if (!target.personalAllowed) {
     const [bot] = await tx
       .select({ scope: agents.scope })
@@ -513,7 +528,13 @@ export interface FoundConnectors {
   /** The offer card to post (none when the catalog matched). */
   offer: ConnectorOfferDraft | null;
   /** The catalog server whose Connect card to post: the first usable per-member server the asker has not connected. */
-  connect: { serverId: string; name: string; reason: ConnectCardReason } | null;
+  connect: {
+    serverId: string;
+    name: string;
+    reason: ConnectCardReason;
+    /** A public-list install's host and namespace, shown as "not reviewed" on the card (07.41-15 review K). */
+    unreviewed: { host: string; publisher: string } | null;
+  } | null;
   /**
    * D-33: the catalog server whose Set up card to post instead of any Connect card: the first per-member match, when the
    * turn's bot may hold a fixed account for it and the asker may configure that account (D-30). Never without a bot.
@@ -538,6 +559,8 @@ export async function findConnectors(
     agentId: string | null;
     query: string;
     registry: McpRegistrySearch;
+    /** The turn's taint as it stands (a person's own find: false), for the public-list gate (07.41-15 review K). */
+    tainted: boolean;
   },
 ): Promise<FoundConnectors> {
   const entries = findDirectoryEntries(p.query);
@@ -547,6 +570,7 @@ export async function findConnectors(
     agentId: p.agentId,
     query: p.query,
     entries,
+    tainted: p.tainted,
   });
   const restHosts = [...new Set(entries.flatMap((e) => (e.kind === "rest" ? (hostOf(e.url) ?? []) : [])))];
   const owned =
@@ -578,6 +602,7 @@ export async function findConnectors(
             serverId: first.serverId,
             name: first.name,
             reason: first.askerState === "needs_reconnect" ? "needs_reconnect" : "not_connected",
+            unreviewed: first.unreviewed,
           }
         : null,
     setup,
@@ -680,7 +705,11 @@ export function registerConnectorFindRoutes(
       // tx1, as the turn's human: the live turn, the tool, the caps and the claim.
       const claimed = await core.db.withTenant(
         ctx,
-        async (tx): Promise<AgentChannelConnectorFindResponse | { turn: AgentTurnRow; callId: string }> => {
+        async (
+          tx,
+        ): Promise<
+          AgentChannelConnectorFindResponse | { turn: AgentTurnRow; callId: string; tainted: boolean }
+        > => {
           const turn = await liveTurn(tx, core, body);
           if (!turn || turn.privateKind) return notInTurn(tx);
           const base = { cell, turn, metadata };
@@ -733,7 +762,7 @@ export function registerConnectorFindRoutes(
             ...(outsideContent ? { outsideContent: true } : {}),
           });
           if (!claim.allowed) return refusal("not_in_turn");
-          return { turn, callId: claim.callId };
+          return { turn, callId: claim.callId, tainted: outsideContent };
         },
       );
       if (!("turn" in claimed)) return claimed;
@@ -750,6 +779,7 @@ export function registerConnectorFindRoutes(
           agentId: turn.agentId,
           query: body.query,
           registry: answer,
+          tainted: claimed.tainted,
         });
         await finishToolCall(tx, core, {
           cell,
@@ -777,6 +807,7 @@ export function registerConnectorFindRoutes(
           turn,
           server: { id: outcome.connect.serverId, name: outcome.connect.name },
           reason: outcome.connect.reason,
+          unreviewed: outcome.connect.unreviewed,
         });
         card = "connect";
       } else if (outcome.offer) {
@@ -836,6 +867,8 @@ export function registerConnectorFindUserRoutes(
               agentId: null,
               query: req.body.query,
               registry: answer,
+              // The person's own search: no turn, no outside content.
+              tainted: false,
             }),
           );
           reply.header("cache-control", "no-store");

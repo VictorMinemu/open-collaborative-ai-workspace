@@ -264,6 +264,8 @@ describe("the offer (D-25, D-61, T-0726-14-S)", () => {
           perMember: true,
           usable: true,
           personalAllowed: false,
+          registryName: null,
+          unreviewed: null,
         },
       ],
       entries: findDirectoryEntries("Holded"),
