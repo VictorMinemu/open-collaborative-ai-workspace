@@ -659,24 +659,38 @@ describe("Connect again: a disconnect (or an undone connect) becomes the sign-in
     });
     expect(await requestRow(row.id)).toMatchObject({ widget: "receipt", outcome: "disconnected" });
 
+    // 07.41 review ME-01: a request from a turn that read outside content never shares again.
+    await f.s.su.query("update app.connect_requests set tainted = true where id = $1", [row.id]);
+    const tainted = await post(f.ana, row.id, "connect-again", { actionHash: receipt.actionHash });
+    expect(tainted.status, JSON.stringify(tainted.body)).toBe(403);
+    expect(await requestRow(row.id)).toMatchObject({ widget: "receipt", outcome: "disconnected" });
+    await f.s.su.query("update app.connect_requests set tainted = false where id = $1", [row.id]);
+
     const res = await post(f.ana, row.id, "connect-again", { actionHash: receipt.actionHash });
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     const back = await requestRow(row.id);
+    // 07.41 review ME-01: Zendesk takes a key, so Connect again is the key field, never a sign-in that cannot start.
     expect(back).toMatchObject({
-      widget: "sign_in",
+      widget: "secret",
       state: "idle",
+      way_in: "key",
       label: "again@",
       audience: { kind: "units", unitIds: [unit.soporte] },
     });
     expect(back.action_hash).not.toBe(row.action_hash);
     expect(await viewOf(f.ana, row.card_message_id)).toMatchObject({
-      widget: "sign_in",
+      widget: "secret",
       state: "idle",
       label: "again@",
       audience: { kind: "teams", names: ["Soporte"] },
     });
     const audits = await decidedAudits(row.id);
-    expect(audits.map((a) => a.metadata.decision)).toEqual(["confirmed", "refused", "connect_again"]);
+    expect(audits.map((a) => a.metadata.decision)).toEqual([
+      "confirmed",
+      "refused",
+      "refused",
+      "connect_again",
+    ]);
     for (const a of audits)
       expect(Object.keys(a.metadata).sort()).toEqual(
         a.metadata.code ? ["code", "decision", "requestId", "widget"] : ["decision", "requestId", "widget"],

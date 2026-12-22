@@ -271,6 +271,38 @@ describe("a working key is checked, sealed for the asker and the turn continues"
   });
 });
 
+describe("07.41 review ME-01: Connect again on a key service asks for the key again", () => {
+  it("Ana undoes her Sésamo key, taps Connect again: the key field (not a sign-in), and a key then works", async () => {
+    const sesamo = await registerKeyService("Sésamo");
+    const row = await anaCard("Sésamo");
+    expect((await post(f.ana, row.id, { actionHash: row.action_hash, value: KEY })).status).toBe(200);
+    const receipt = await viewOf(f.ana, row.card_message_id);
+    const undone = await f.ana.request("POST", `/api/v1/connect/${row.id}/undo`, {
+      undoHash: receipt.undo.undoHash,
+    });
+    expect(undone.status, JSON.stringify(undone.body)).toBe(200);
+    expect(await memberAccounts(sesamo.id, f.anaId)).toHaveLength(0);
+
+    const again = await f.ana.request("POST", `/api/v1/connect/${row.id}/connect-again`, {
+      actionHash: row.action_hash,
+    });
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    const back = await requestRow(row.id);
+    expect(back).toMatchObject({ widget: "secret", state: "idle", way_in: "key", station: 6 });
+    const view = await viewOf(f.ana, row.card_message_id);
+    expect(view).toMatchObject({ widget: "secret", state: "idle", actionHash: back.action_hash });
+
+    const res = await post(f.ana, row.id, { actionHash: view.actionHash, value: KEY });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(await memberAccounts(sesamo.id, f.anaId)).toHaveLength(1);
+    expect(await requestRow(row.id)).toMatchObject({
+      widget: "receipt",
+      state: "done",
+      outcome: "connected",
+    });
+  });
+});
+
 describe("a key that does not work stores nothing and the card asks again", () => {
   it("Factorial answers 401: 409 key_rejected, nothing stored, the card says so; a new key then works", async () => {
     const factorial = await registerKeyService("Factorial");
