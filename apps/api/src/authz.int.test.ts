@@ -139,6 +139,7 @@ describe("route authorization coverage (strict in tests)", () => {
       "GET /api/v1/work-zone/controls",
       ...[
         "assign",
+        "connector-calls",
         "controls",
         "diff",
         "memory",

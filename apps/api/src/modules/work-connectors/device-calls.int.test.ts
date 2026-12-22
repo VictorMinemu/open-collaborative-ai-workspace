@@ -472,7 +472,7 @@ async function actingAs(over: Partial<WorkPromptPrincipal>) {
         },
         {
           device: ref,
-          lease,
+          lease: { ...lease, requestId: randomUUID() },
           name: tool(),
           arguments: {},
           entries: new Map([
