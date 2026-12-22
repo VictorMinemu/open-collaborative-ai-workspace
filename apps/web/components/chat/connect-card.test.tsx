@@ -119,7 +119,10 @@ function receipt(
   };
 }
 
-const reader = (state: ConnectState = "idle", widget: ConnectWidget = "sign_in"): ConnectCardView => ({
+const reader = (
+  state: ConnectState = "idle",
+  widget: ConnectWidget = "sign_in",
+): Extract<ConnectCardView, { viewerIsAsker: false }> => ({
   viewerIsAsker: false,
   widget,
   state,
@@ -510,7 +513,8 @@ describe("connect card: pill words", () => {
     });
     expect(connectPillOf(receipt({ outcome: "asked_admin", audience: null }, "es"))).toEqual({
       status: "pending",
-      label: "Esperando a un administrador",
+      // 07.41 review ME-06: the same word is the card's stored pill, at most 24 characters.
+      label: "Esperando a un admin",
     });
   });
 

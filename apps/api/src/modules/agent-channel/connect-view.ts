@@ -5,6 +5,7 @@ import {
   type ConnectAskerView,
   type ConnectAudienceLine,
   ConnectCardView,
+  ConnectChange,
   ConnectChoiceView,
   type ConnectCopyKey,
   ConnectErrorCode,
@@ -12,7 +13,7 @@ import {
   ConnectorAccountAudience,
   type ConnectorDirectoryEntry,
   type ConnectReaderView,
-  type ConnectReceiptOutcome,
+  ConnectReceiptOutcome,
   ConnectState,
   ConnectWidget,
   connectText,
@@ -86,13 +87,26 @@ const CardHeader = z.strictObject({
   state: ConnectState,
   service: z.string().min(1).max(80),
   expiresAt: z.string().min(1).max(40).nullable(),
+  // 07.41 review ME-06: how a finished card ended and what kind of change it is (coarse words; absent on older cards).
+  outcome: ConnectReceiptOutcome.optional(),
+  change: ConnectChange.optional(),
 });
 type CardHeader = z.infer<typeof CardHeader>;
 
+/** What kind of change a confirmation (or its receipt) is, from its stored change (07.41 review ME-06). */
+function changeKindOf(change: unknown): ConnectChange | undefined {
+  const parsed = ConnectStoredChange.safeParse(change);
+  return parsed.success ? parsed.data.kind : undefined;
+}
+
 /** The card's one field for a request (no URL, server id, audience, label or hash). */
 export function connectCardFields(
-  row: Pick<ConnectRequestRow, "id" | "askerUserId" | "widget" | "state" | "service" | "expiresAt">,
+  row: Pick<
+    ConnectRequestRow,
+    "id" | "askerUserId" | "widget" | "state" | "service" | "expiresAt" | "outcome" | "change"
+  >,
 ): AgentCardField[] {
+  const change = changeKindOf(row.change);
   const header: CardHeader = {
     v: 1,
     requestId: row.id,
@@ -101,6 +115,8 @@ export function connectCardFields(
     state: row.state,
     service: row.service,
     expiresAt: row.expiresAt ? new Date(row.expiresAt).toISOString() : null,
+    ...(row.state === "done" && row.outcome ? { outcome: row.outcome } : {}),
+    ...(change ? { change } : {}),
   };
   return [{ label: CONNECT_FIELD_LABEL, value: JSON.stringify(header) }];
 }
@@ -144,11 +160,14 @@ const PILL_OF_OUTCOME: Readonly<Record<ConnectReceiptOutcome, ConnectCopyKey>> =
   revoked: "pill_revoked",
   disconnected: "pill_disconnected",
   undone: "pill_undone",
-  asked_admin: "pill_connected",
+  // 07.41 review ME-06: nothing was connected; the request waits on an admin.
+  asked_admin: "pill_asked_admin",
 };
 
 /** The shared pill (a waiting card has none: "Waiting for you" is the asker's alone, words of the per-viewer view). */
-function statusLabelOf(row: ConnectRequestRow): string | null {
+export function connectStatusLabelOf(
+  row: Pick<ConnectRequestRow, "state" | "outcome" | "widget" | "language">,
+): string | null {
   const key: ConnectCopyKey | null =
     row.state === "done"
       ? row.outcome
@@ -322,6 +341,8 @@ export async function postConnectCard(
           state: request.state,
           service: request.service,
           expiresAt: request.expiresAt ?? null,
+          outcome: request.outcome ?? null,
+          change: request.change ?? null,
         }),
         actions: [],
       },
@@ -360,7 +381,7 @@ export async function updateConnectCard(tx: Tx, core: Core, row: ConnectRequestR
   await updatePlatformCardNotified(tx, core, {
     messageId: row.cardMessageId,
     status: connectCardStatus(row.state),
-    statusLabel: statusLabelOf(row),
+    statusLabel: connectStatusLabelOf(row),
     fields: connectCardFields(row),
   });
 }
@@ -529,7 +550,14 @@ const isoOf = (value: string | null): string | null => (value ? new Date(value).
  * sign-in abandoned at the vendor (`signInAbandoned`, from when the card last moved: `since`) reads failed.
  */
 function readerViewOf(
-  p: { widget: ConnectWidget; state: ConnectState; service: string; expiresAt: string | null },
+  p: {
+    widget: ConnectWidget;
+    state: ConnectState;
+    service: string;
+    expiresAt: string | null;
+    outcome?: ConnectReceiptOutcome | undefined;
+    change?: ConnectChange | undefined;
+  },
   askerName: string,
   now: number,
   since: string | Date | null = null,
@@ -544,6 +572,9 @@ function readerViewOf(
         : p.state,
     askerName: askerName.slice(0, NAME_MAX),
     service: p.service,
+    // 07.41 review ME-06: coarse words only, so a reader never reads "Connected" on a disconnect.
+    ...(p.state === "done" && p.outcome ? { outcome: p.outcome } : {}),
+    ...(p.change ? { change: p.change } : {}),
   };
 }
 
@@ -700,7 +731,14 @@ export function viewOf(
     viewerId === row.askerUserId
       ? askerViewOfRow(row, names, now)
       : readerViewOf(
-          { ...row, expiresAt: row.widget === "receipt" ? null : isoOf(row.expiresAt) },
+          {
+            widget: row.widget,
+            state: row.state,
+            service: row.service,
+            expiresAt: row.widget === "receipt" ? null : isoOf(row.expiresAt),
+            outcome: row.outcome ?? undefined,
+            change: changeKindOf(row.change),
+          },
           names.people.get(row.askerUserId) ?? FORMER_MEMBER_NAME,
           now,
           row.updatedAt,

@@ -7,6 +7,7 @@ import {
   type ConnectCardView,
   type ConnectCopyKey,
   type ConnectLanguage,
+  type ConnectReceiptOutcome,
   type ConnectState,
   connectLanguage,
   connectText,
@@ -62,25 +63,39 @@ export function connectShownState(view: View, now: number = Date.now()): Connect
   return Date.parse(view.expiresAt) <= now ? "expired" : view.state;
 }
 
+/** The word a finished receipt's pill reads, from its outcome. */
+function outcomeKey(outcome: ConnectReceiptOutcome | undefined): ConnectCopyKey {
+  switch (outcome) {
+    case "granted":
+      return "pill_granted";
+    case "revoked":
+      return "pill_revoked";
+    case "disconnected":
+      return "pill_disconnected";
+    case "undone":
+      return "pill_undone";
+    case "asked_admin":
+      return "pill_asked_admin";
+    default:
+      return "pill_connected";
+  }
+}
+
+/**
+ * The sentence another reader reads (07.41 review ME-06): who is connecting, changing who can use, or disconnecting
+ * what, from the coarse change kind the reader view carries.
+ */
+function readerKey(view: Extract<View, { viewerIsAsker: false }>): ConnectCopyKey {
+  if (view.change === "disconnect" || view.outcome === "disconnected") return "reader_disconnecting";
+  if (view.change === "grant" || view.change === "revoke") return "reader_changing";
+  return "reader_connecting";
+}
+
 /** The word a finished card's pill reads. */
 function doneKey(view: View): ConnectCopyKey {
-  if (!view.viewerIsAsker) return "pill_connected";
-  if (view.widget === "receipt") {
-    switch (view.outcome) {
-      case "granted":
-        return "pill_granted";
-      case "revoked":
-        return "pill_revoked";
-      case "disconnected":
-        return "pill_disconnected";
-      case "undone":
-        return "pill_undone";
-      case "asked_admin":
-        return "pill_asked_admin";
-      default:
-        return "pill_connected";
-    }
-  }
+  // 07.41 review ME-06: a reader's view carries how the card ended (never "Connected" on a disconnect).
+  if (!view.viewerIsAsker) return outcomeKey(view.outcome);
+  if (view.widget === "receipt") return outcomeKey(view.outcome);
   if (view.widget === "confirm") {
     return view.change === "grant"
       ? "pill_granted"
@@ -139,7 +154,7 @@ export function connectKindLabelOf(view: View): string {
 export function connectLeadOf(view: View): string {
   const language = connectLanguageOf(view);
   if (!view.viewerIsAsker)
-    return connectText(language, "reader_connecting", { name: view.askerName, service: view.service });
+    return connectText(language, readerKey(view), { name: view.askerName, service: view.service });
   const vars = { service: view.service, label: "label" in view && view.label ? view.label : view.service };
   return connectText(language, `summary_${view.widget}`, vars);
 }
@@ -330,7 +345,7 @@ export function ConnectCard({
       >
         <div className="grid min-w-0 gap-1 px-3.5 pb-3.5">
           <p data-testid="connect-reader" className={HINT}>
-            {copyNodes(language, "reader_connecting", { name: view.askerName, service: view.service })}
+            {copyNodes(language, readerKey(view), { name: view.askerName, service: view.service })}
           </p>
           {open ? <p className={HINT}>{copyNodes(language, "read_only", { name: view.askerName })}</p> : null}
         </div>

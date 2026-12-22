@@ -447,6 +447,12 @@ export const ConnectReaderView = z.strictObject({
   state: ConnectState,
   askerName: displayName,
   service: z.string().min(1).max(CONNECT_LIMITS.serviceMax),
+  /**
+   * 07.41 review ME-06: coarse words only (never a label, an audience or an id): how a finished card ended, and what
+   * kind of change a confirmation (or its receipt) is, so a reader never reads "Connected" on a disconnect.
+   */
+  outcome: ConnectReceiptOutcome.optional(),
+  change: ConnectChange.optional(),
 });
 export type ConnectReaderView = z.infer<typeof ConnectReaderView>;
 

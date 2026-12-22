@@ -128,6 +128,9 @@ const EN = {
   // Shared state lines.
   read_only: "Only {name} can answer this.",
   reader_connecting: "{name} is connecting {service}.",
+  // 07.41 review ME-06: a reader of a confirmation (or its receipt) reads what kind of change it is.
+  reader_changing: "{name} is changing who can use {service}.",
+  reader_disconnecting: "{name} is disconnecting {service}.",
   superseded: "Replaced by a newer request.",
   go_to_newer: "Go to the newer one",
   expired: "This expired. Ask me again to connect {service}.",
@@ -204,7 +207,8 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   pill_expired: "Caducado",
   pill_superseded: "Sustituido",
   pill_cancelled: "Cancelado",
-  pill_asked_admin: "Esperando a un administrador",
+  // 07.41 review ME-06: also the card's stored pill, at most 24 characters.
+  pill_asked_admin: "Esperando a un admin",
   sign_in_cta: "Inicia sesión con {service}",
   sign_in_cta_for: "Inicia sesión con {service} para {audience}",
   service_by_provider: "{service} ({provider})",
@@ -297,6 +301,8 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   mismatch: "Conectado como {actual} (pediste {label}).",
   read_only: "Solo {name} puede responder.",
   reader_connecting: "{name} está conectando {service}.",
+  reader_changing: "{name} está cambiando quién puede usar {service}.",
+  reader_disconnecting: "{name} está desconectando {service}.",
   superseded: "Sustituida por una petición más reciente.",
   go_to_newer: "Ir a la nueva",
   expired: "Caducó. Pídeme de nuevo conectar {service}.",
