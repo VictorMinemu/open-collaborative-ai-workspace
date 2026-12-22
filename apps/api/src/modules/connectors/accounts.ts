@@ -8,7 +8,7 @@ import {
   Id,
   IdParams,
 } from "@ocw/contracts";
-import { connectorConnections, mcpServerTools, type Tx } from "@ocw/db";
+import { type connectorAccounts, connectorConnections, mcpServerTools, type Tx } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { markDecided } from "../../authz";
@@ -22,13 +22,23 @@ import {
   type MemberConnectionTarget,
   memberAccounts,
   missingAccount,
+  ownConnection,
   perMemberServer,
   storeConnection,
 } from "./credentials";
 import { HEADER_VALUE_RE, startOAuthFlow } from "./flow";
 import { probeConnector } from "./probe";
 
-export function accountDto(r: typeof connectorConnections.$inferSelect): ConnectorAccount {
+/**
+ * A member's account as the sheet shows it, from its `connector_accounts` row (07.40 D-05): never its secret, issuer or
+ * the provider's error text.
+ */
+export function accountDto(
+  r: Pick<
+    typeof connectorAccounts.$inferSelect,
+    "id" | "label" | "isDefault" | "accountLabel" | "connectedAt" | "lastUsedAt" | "scopes"
+  > & { status: "connected" | "needs_reconnect" },
+): ConnectorAccount {
   return {
     id: r.id,
     label: r.label,
@@ -59,12 +69,15 @@ async function connectKey(
   const value = secret?.trim();
   if (!value || !HEADER_VALUE_RE.test((server.memberHeaderPrefix ?? "") + value))
     throw new HttpError(400, "invalid_key", "Enter a key without line breaks");
-  const row = await storeConnection(tx, core, {
+  const stored = await storeConnection(tx, core, {
     userId,
     serverId: server.id,
     account,
     bundle: { kind: "secret", value, ...(server.url ? { serverUrl: server.url } : {}) },
   });
+  // The account as the account model holds it (the mirror wrote it in this transaction).
+  const row = await ownConnection(tx, userId, server.id, false, stored.id);
+  if (!row) throw missingAccount();
   await core.audit.record(tx, {
     action: "connector.connected",
     resourceType: "connector_connection",
@@ -162,11 +175,12 @@ export function registerAccountRoutes(app: App, core: Core, perms: PermissionSer
             .update(connectorConnections)
             .set({ isDefault: false })
             .where(eq(connectorConnections.id, previous.id));
-        const [updated] = await tx
+        // Member accounts are still written where they are kept (07.40 transition); the answer is the re-read account.
+        await tx
           .update(connectorConnections)
           .set({ ...changed, isDefault: isDefault ?? current.isDefault, updatedAt: new Date().toISOString() })
-          .where(eq(connectorConnections.id, accountId))
-          .returning();
+          .where(eq(connectorConnections.id, accountId));
+        const updated = await ownConnection(tx, userId, id, false, accountId);
         if (!updated) throw missingAccount();
         await core.audit.record(tx, {
           action: "connector.account_updated",

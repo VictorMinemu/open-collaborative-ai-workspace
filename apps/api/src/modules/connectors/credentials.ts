@@ -22,7 +22,7 @@ import {
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
 import { egressFor, hostPortOf } from "../../lib/egress";
@@ -461,14 +461,12 @@ export async function orgClientCredentialsOf(
   serverId: string,
 ): Promise<ClientCredentialsBundle | null> {
   if (!(await orgAccountServer(tx, serverId))) return null;
-  const row = await orgConnection(tx, serverId);
+  const row = await orgAccount(tx, serverId);
   if (!row?.secretId) return null;
   const { organizationId } = tenantOf(tx);
   try {
     const bundle = StoredBundle.parse(
-      JSON.parse(
-        await core.secrets.revealSealed(tx, row.secretId, orgConnectionAad(organizationId, serverId)),
-      ),
+      JSON.parse(await core.secrets.revealSealed(tx, row.secretId, aadOf(organizationId, row))),
     );
     return bundle.kind === "client_credentials" ? bundle : null;
   } catch {
@@ -476,98 +474,148 @@ export async function orgClientCredentialsOf(
   }
 }
 
+type AccountRow = typeof connectorAccounts.$inferSelect;
+/** A connector account that holds a credential (`connected` or `needs_reconnect`): a `pending` bot choice holds none. */
+type LiveAccountRow = AccountRow & { status: "connected" | "needs_reconnect" };
+/** A member's own account (custody `member`), with `userId` naming its owner as the earlier member rows did. */
+export type MemberAccountRow = LiveAccountRow & { userId: string };
+
+const live = (row: AccountRow | null | undefined): LiveAccountRow | null =>
+  row && row.status !== "pending" ? { ...row, status: row.status } : null;
+const asMember = (row: AccountRow | null | undefined): MemberAccountRow | null => {
+  const r = live(row);
+  return r?.custody === "member" && r.ownerUserId ? { ...r, userId: r.ownerUserId } : null;
+};
+const holdsCredential = () => inArray(connectorAccounts.status, ["connected", "needs_reconnect"]);
+
 /** Calls, failure notices and usage stamps must address the same account even after a default changes. */
 function memberAccountFilter(userId: string, serverId: string, connectionId?: string) {
   return and(
-    eq(connectorConnections.userId, userId),
-    eq(connectorConnections.serverId, serverId),
+    eq(connectorAccounts.custody, "member"),
+    eq(connectorAccounts.ownerUserId, userId),
+    eq(connectorAccounts.serverId, serverId),
     connectionId === undefined
-      ? eq(connectorConnections.isDefault, true)
-      : eq(connectorConnections.id, connectionId),
+      ? eq(connectorAccounts.isDefault, true)
+      : eq(connectorAccounts.id, connectionId),
   );
 }
 
-/** The member's own connection to a connector (RLS: owner only), optionally locked. */
+/**
+ * The `connector_accounts` row a credential key names (07.40 D-05), whatever its shape: an account by id (of the key's
+ * server and custody), a member's own account (`connectionId`, else the default), the organization's account sealed per
+ * server (AAD form 3, the one an organization connection became), or a bot's fixed account for (bot, server). Only a
+ * row that holds a credential.
+ */
+function accountFilter(key: CredentialKey): SQL | undefined {
+  if (isAccountKey(key))
+    return and(
+      eq(connectorAccounts.id, key.accountId),
+      eq(connectorAccounts.serverId, key.serverId),
+      eq(connectorAccounts.custody, key.custody),
+      holdsCredential(),
+    );
+  if (isBotKey(key))
+    return and(
+      eq(connectorAccounts.custody, "bot"),
+      eq(connectorAccounts.agentId, key.agentId),
+      eq(connectorAccounts.serverId, key.serverId),
+      holdsCredential(),
+    );
+  if (isOrgKey(key))
+    return and(
+      eq(connectorAccounts.custody, "org"),
+      eq(connectorAccounts.aadForm, 3),
+      eq(connectorAccounts.serverId, key.serverId),
+      holdsCredential(),
+    );
+  return and(memberAccountFilter(key.userId, key.serverId, key.connectionId), holdsCredential());
+}
+
+/**
+ * Reads the account a filter names, optionally locked. Locked, an account still written through an earlier table
+ * (forms 1, 2, 3, 5) has that table's row locked first, then its own: the order a legacy write takes them (the legacy
+ * row, then the mirror trigger's update of the account), so a refresh, a store and a disconnect never deadlock. A row
+ * that moved between the peek and the lock (a new default) is read again.
+ */
+async function readAccount(tx: Tx, where: SQL | undefined, lock = false): Promise<AccountRow | null> {
+  if (!lock) {
+    const [row] = await tx.select().from(connectorAccounts).where(where).limit(1);
+    return row ?? null;
+  }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const [peek] = await tx
+      .select({ id: connectorAccounts.id, aadForm: connectorAccounts.aadForm })
+      .from(connectorAccounts)
+      .where(where)
+      .limit(1);
+    if (!peek) return null;
+    await lockLegacyRows(tx, [peek]);
+    const [row] = await tx
+      .select()
+      .from(connectorAccounts)
+      .where(and(where, eq(connectorAccounts.id, peek.id)))
+      .for("update");
+    if (row) return row;
+  }
+  return null;
+}
+
+/** The account a credential key names (`accountFilter`), only while it holds a credential, optionally locked. */
+async function credentialAccount(tx: Tx, key: CredentialKey, lock = false): Promise<LiveAccountRow | null> {
+  return live(await readAccount(tx, accountFilter(key), lock));
+}
+
+/** The member's own account of a connector (RLS: owner only), the default unless one is named, optionally locked. */
 export async function ownConnection(
   tx: Tx,
   userId: string,
   serverId: string,
   lock = false,
   connectionId?: string,
-): Promise<ConnectionRow | null> {
-  const q = tx
-    .select()
-    .from(connectorConnections)
-    .where(memberAccountFilter(userId, serverId, connectionId))
-    .limit(1);
-  const [row] = lock ? await q.for("update") : await q;
-  return row ?? null;
+): Promise<MemberAccountRow | null> {
+  return asMember(await readAccount(tx, memberAccountFilter(userId, serverId, connectionId), lock));
 }
 
-/** The organization's connection of a server (tenant RLS), optionally locked. */
-async function orgConnection(tx: Tx, serverId: string, lock = false): Promise<OrgConnectionRow | null> {
-  const q = tx
-    .select()
-    .from(connectorOrgConnections)
-    .where(eq(connectorOrgConnections.serverId, serverId))
-    .limit(1);
-  const [row] = lock ? await q.for("update") : await q;
-  return row ?? null;
-}
+/** The organization's account of a server sealed per server (form 3; tenant RLS), optionally locked. */
+const orgAccount = (tx: Tx, serverId: string, lock = false) =>
+  credentialAccount(
+    tx,
+    { organizationId: tenantOf(tx).organizationId, serverId, principal: "organization", actingUserId: null },
+    lock,
+  );
 
-/**
- * A bot's fixed account of a server (tenant RLS), optionally locked: only a row that is a credential (`connected` or
- * `needs_reconnect`); a `pending` choice holds none.
- */
-async function botConnection(
-  tx: Tx,
-  agentId: string,
-  serverId: string,
-  lock = false,
-): Promise<(BotConnectionRow & { status: "connected" | "needs_reconnect" }) | null> {
-  const q = tx
-    .select()
-    .from(connectorBotConnections)
-    .where(
-      and(
-        eq(connectorBotConnections.agentId, agentId),
-        eq(connectorBotConnections.serverId, serverId),
-        inArray(connectorBotConnections.status, ["connected", "needs_reconnect"]),
-      ),
-    )
-    .limit(1);
-  const [row] = lock ? await q.for("update") : await q;
-  if (!row || row.status === "pending") return null;
-  return { ...row, status: row.status };
-}
+/** A bot's fixed account of a server in any status (a `pending` choice included; tenant RLS), optionally locked. */
+const anyBotAccount = (tx: Tx, agentId: string, serverId: string, lock = false) =>
+  readAccount(
+    tx,
+    and(
+      eq(connectorAccounts.custody, "bot"),
+      eq(connectorAccounts.agentId, agentId),
+      eq(connectorAccounts.serverId, serverId),
+    ),
+    lock,
+  );
 
-/** The fields of a credential row the shared custody code reads (all three tables have them). */
-interface CredentialRow {
-  aadForm?: number;
-  id: string;
-  serverId: string;
-  status: "connected" | "needs_reconnect";
-  secretId: string | null;
-  /** A `connector_accounts` row's owner, bot and method (07.40); absent on the earlier tables' rows. */
-  ownerUserId?: string | null;
-  agentId?: string | null;
-  method?: ConnectorAccountMethod;
-}
+/** The fields of a credential row the shared custody code reads: a `connector_accounts` row holding a credential. */
+type CredentialRow = Pick<
+  LiveAccountRow,
+  "id" | "serverId" | "status" | "secretId" | "aadForm" | "ownerUserId" | "agentId" | "method"
+>;
 
 type CredentialUpdate = Partial<
   Pick<ConnectionRow, "status" | "secretId" | "lastError" | "accessExpiresAt" | "scopes" | "updatedAt">
 >;
 
 /**
- * Where one principal's credential lives (PD-04): the row lookup and its lock, the server lookup in that principal's
- * modes, the AAD, the refresh lock key, the `needs_reconnect` / refreshed writes and the audit names. `refreshAttempt`,
- * `refreshSerialized`, `current` and `markInTx` are written once over it.
+ * Where one principal's credential lives (PD-04; 07.40 D-05): the account row lookup and its lock, the server lookup in
+ * that custody's modes, the AAD and refresh lock key from the row's stored form, the `needs_reconnect` / refreshed
+ * writes and the audit names. `refreshAttempt`, `refreshSerialized`, `current` and `markInTx` are written once over it.
  */
 interface CredentialStore {
   tenant: { organizationId: string; userId: string | null };
   serverId: string;
   aad: (row: CredentialRow) => string;
-  /** Bundle kinds this principal may hold: anything else fails closed. */
+  /** Bundle kinds this custody may hold (the row's method narrows them to one): anything else fails closed. */
   kinds: ReadonlySet<StoredBundle["kind"]>;
   lockKey(row: CredentialRow): string;
   server(tx: Tx): Promise<ServerRow | null>;
@@ -585,41 +633,21 @@ const METHOD_KINDS: Readonly<Record<ConnectorAccountMethod, StoredBundle["kind"]
   client_credentials: "client_credentials",
 };
 
-type AccountRow = typeof connectorAccounts.$inferSelect;
+/** The AAD a credential row was sealed with, from its stored form (07.40 D-05: nothing is ever re-sealed). */
+const aadOf = (organizationId: string, row: CredentialRow) =>
+  accountAad({
+    organizationId,
+    serverId: row.serverId,
+    id: row.id,
+    aadForm: row.aadForm,
+    ownerUserId: row.ownerUserId,
+    agentId: row.agentId,
+  });
 
-/**
- * A connector account by id (07.40), only while it is a credential (`connected` or `needs_reconnect`), of the key's
- * server and custody, in the tx's organization (RLS; a member's row only for its owner). With `lock`, an account still
- * mirrored from an earlier table (forms 1, 2, 3, 5) locks that table's row first, as the earlier code paths do, then its
- * own: both paths take the locks in the same order.
- */
-async function accountRow(
-  tx: Tx,
-  key: AccountKey,
-  lock = false,
-): Promise<(AccountRow & { status: "connected" | "needs_reconnect" }) | null> {
-  const where = and(
-    eq(connectorAccounts.id, key.accountId),
-    eq(connectorAccounts.serverId, key.serverId),
-    eq(connectorAccounts.custody, key.custody),
-    inArray(connectorAccounts.status, ["connected", "needs_reconnect"]),
-  );
-  if (lock) {
-    const [peek] = await tx
-      .select({ aadForm: connectorAccounts.aadForm })
-      .from(connectorAccounts)
-      .where(where)
-      .limit(1);
-    if (!peek) return null;
-    const legacy = legacyTableOf(peek.aadForm);
-    if (legacy)
-      await tx.select({ id: legacy.id }).from(legacy).where(eq(legacy.id, key.accountId)).for("update");
-  }
-  const q = tx.select().from(connectorAccounts).where(where).limit(1);
-  const [row] = lock ? await q.for("update") : await q;
-  if (!row || row.status === "pending") return null;
-  return { ...row, status: row.status };
-}
+// ------------------------------------------------- legacy writes (07.40 transition: until plan 17 switches writers)
+// The only place the earlier tables are named besides the store functions' writes: an account mirrored from one of them
+// (forms 1, 2, 3, 5) is locked and written there, and its mirror trigger copies the write to `connector_accounts`, so
+// both stay equal while earlier readers remain. Nothing is read from these tables.
 
 /** The earlier table an account is still written through (its mirror keeps both equal), or null for a new account. */
 function legacyTableOf(aadForm: number) {
@@ -629,6 +657,14 @@ function legacyTableOf(aadForm: number) {
   return null;
 }
 
+/** Locks the earlier tables' rows of these accounts (`for update`) before the accounts themselves are locked. */
+async function lockLegacyRows(tx: Tx, rows: ReadonlyArray<{ id: string; aadForm: number }>): Promise<void> {
+  for (const row of rows) {
+    const legacy = legacyTableOf(row.aadForm);
+    if (legacy) await tx.select({ id: legacy.id }).from(legacy).where(eq(legacy.id, row.id)).for("update");
+  }
+}
+
 /**
  * Writes an account's state where its credential is kept: an account mirrored from an earlier table is written there
  * (the mirror trigger copies it, so both stay equal while earlier readers remain), a shared account sealed since 07.40
@@ -636,10 +672,10 @@ function legacyTableOf(aadForm: number) {
  */
 async function writeAccount(
   tx: Tx,
-  row: { id: string; aadForm?: number },
+  row: { id: string; aadForm: number },
   set: CredentialUpdate & { lastUsedAt?: string },
 ): Promise<void> {
-  const legacy = legacyTableOf(row.aadForm ?? 0);
+  const legacy = legacyTableOf(row.aadForm);
   if (legacy) {
     await tx.update(legacy).set(set).where(eq(legacy.id, row.id));
     return;
@@ -647,89 +683,54 @@ async function writeAccount(
   await tx.update(connectorAccounts).set(set).where(eq(connectorAccounts.id, row.id));
 }
 
+/** Deletes an account where it is kept (an earlier table's mirror deletes the account row with it). */
+async function deleteAccount(tx: Tx, row: { id: string; aadForm: number }): Promise<void> {
+  const legacy = legacyTableOf(row.aadForm);
+  if (legacy) {
+    await tx.delete(legacy).where(eq(legacy.id, row.id));
+    return;
+  }
+  await tx.delete(connectorAccounts).where(eq(connectorAccounts.id, row.id));
+}
+
+/** Makes one of a member's accounts their default, where member accounts are kept. */
+async function makeMemberDefault(tx: Tx, accountId: string): Promise<void> {
+  await tx
+    .update(connectorConnections)
+    .set({ isDefault: true })
+    .where(eq(connectorConnections.id, accountId));
+}
+
+// ---------------------------------------------------------------- custody
+
+/**
+ * One custody implementation for every key (07.40 D-05): the key names one `connector_accounts` row (`accountFilter`);
+ * the server is looked up in the modes of its custody; the AAD and the refresh lock come from the row's stored form
+ * (forms 1, 2, 3 and 5 are the strings and Redis keys used before 07.40, so nothing is re-sealed and a rolling deploy
+ * never refreshes a rotating token twice); writes go where the credential is kept (`writeAccount`).
+ */
 function storeOf(key: CredentialKey): CredentialStore {
-  if (isAccountKey(key)) {
-    // 07.40: one account by id. The server is looked up in the modes of its custody; the AAD and the refresh lock come
-    // from the row's stored form; writes go where the credential is kept (`writeAccount`).
-    return {
-      tenant: { organizationId: key.organizationId, userId: key.actingUserId },
-      serverId: key.serverId,
-      aad: (row) =>
-        accountAad({
-          organizationId: key.organizationId,
-          serverId: row.serverId,
-          id: row.id,
-          aadForm: row.aadForm ?? 0,
-          ownerUserId: row.ownerUserId ?? null,
-          agentId: row.agentId ?? null,
-        }),
-      kinds: key.custody === "org" ? ORG_KINDS : MEMBER_KINDS,
-      lockKey: (row) => accountLockKey({ id: row.id, serverId: row.serverId, aadForm: row.aadForm ?? 0 }),
-      server: (tx) =>
-        key.custody === "org" ? orgAccountServer(tx, key.serverId) : perMemberServer(tx, key.serverId),
-      row: (tx, lock) => accountRow(tx, key, lock),
-      update: (tx, row, set) => writeAccount(tx, row, set),
-      audit: (row) =>
-        key.custody === "org"
-          ? {
-              needsReconnect: "connector.org_needs_reconnect",
-              resourceType: row.aadForm === 3 ? "connector_org_connection" : "connector_account",
-            }
-          : key.custody === "bot"
-            ? { needsReconnect: "connector.bot_needs_reconnect", resourceType: "connector_bot_connection" }
-            : { needsReconnect: "connector.needs_reconnect", resourceType: "connector_connection" },
-    };
-  }
-  if (isBotKey(key)) {
-    // A bot's fixed account (07.26 D-29): the member kinds (an OAuth grant or a key) on a per-member server only.
-    return {
-      tenant: { organizationId: key.organizationId, userId: key.actingUserId },
-      serverId: key.serverId,
-      aad: () => botConnectionAad(key.organizationId, key.agentId, key.serverId),
-      kinds: MEMBER_KINDS,
-      lockKey: (row) => botRefreshLockKey(row.id),
-      server: (tx) => perMemberServer(tx, key.serverId),
-      row: (tx, lock) => botConnection(tx, key.agentId, key.serverId, lock),
-      update: async (tx, row, set) => {
-        await tx.update(connectorBotConnections).set(set).where(eq(connectorBotConnections.id, row.id));
-      },
-      audit: () => ({
-        needsReconnect: "connector.bot_needs_reconnect",
-        resourceType: "connector_bot_connection",
-      }),
-    };
-  }
-  if (isOrgKey(key)) {
-    return {
-      tenant: { organizationId: key.organizationId, userId: key.actingUserId },
-      serverId: key.serverId,
-      aad: () => orgConnectionAad(key.organizationId, key.serverId),
-      kinds: ORG_KINDS,
-      lockKey: () => orgRefreshLockKey(key.serverId),
-      server: (tx) => orgAccountServer(tx, key.serverId),
-      row: (tx, lock) => orgConnection(tx, key.serverId, lock),
-      update: async (tx, row, set) => {
-        await tx.update(connectorOrgConnections).set(set).where(eq(connectorOrgConnections.id, row.id));
-      },
-      audit: () => ({
-        needsReconnect: "connector.org_needs_reconnect",
-        resourceType: "connector_org_connection",
-      }),
-    };
-  }
+  const custody = keyCustody(key);
+  const { organizationId, serverId } = key;
+  const userId = "principal" in key ? key.actingUserId : key.userId;
   return {
-    tenant: { organizationId: key.organizationId, userId: key.userId },
-    serverId: key.serverId,
-    aad: (row) =>
-      connectionAad(key.organizationId, key.userId, key.serverId, row.aadForm === 1 ? undefined : row.id),
-    kinds: MEMBER_KINDS,
-    lockKey: (row) => refreshLockKey(row.id),
-    server: (tx) => perMemberServer(tx, key.serverId),
-    row: (tx, lock) => ownConnection(tx, key.userId, key.serverId, lock, key.connectionId),
-    update: async (tx, row, set) => {
-      await tx.update(connectorConnections).set(set).where(eq(connectorConnections.id, row.id));
-    },
-    audit: () => ({ needsReconnect: "connector.needs_reconnect", resourceType: "connector_connection" }),
+    tenant: { organizationId, userId },
+    serverId,
+    aad: (row) => aadOf(organizationId, row),
+    kinds: custody === "org" ? ORG_KINDS : MEMBER_KINDS,
+    lockKey: (row) => accountLockKey(row),
+    server: (tx) => (custody === "org" ? orgAccountServer(tx, serverId) : perMemberServer(tx, serverId)),
+    row: (tx, lock) => credentialAccount(tx, key, lock),
+    update: (tx, row, set) => writeAccount(tx, row, set),
+    audit: (row) =>
+      custody === "org"
+        ? {
+            needsReconnect: "connector.org_needs_reconnect",
+            resourceType: row.aadForm === 3 ? "connector_org_connection" : "connector_account",
+          }
+        : custody === "bot"
+          ? { needsReconnect: "connector.bot_needs_reconnect", resourceType: "connector_bot_connection" }
+          : { needsReconnect: "connector.needs_reconnect", resourceType: "connector_connection" },
   };
 }
 
@@ -746,7 +747,7 @@ async function openBundle(
     );
     if (!store.kinds.has(bundle.kind)) return null;
     // 07.40: an account holds only the kind its stored method names.
-    return row.method === undefined || METHOD_KINDS[row.method] === bundle.kind ? bundle : null;
+    return METHOD_KINDS[row.method] === bundle.kind ? bundle : null;
   } catch {
     // A seal that does not open for this principal (AAD), a missing row or a malformed value: fail closed.
     return null;
@@ -883,20 +884,44 @@ export type MemberConnectionTarget =
   | { mode: "new"; label: string }
   | { mode: "reconnect"; connectionId: string };
 
-export async function memberAccounts(tx: Tx, userId: string, serverId: string, lock = false) {
-  const q = tx
-    .select()
-    .from(connectorConnections)
-    .where(and(eq(connectorConnections.userId, userId), eq(connectorConnections.serverId, serverId)))
-    .orderBy(asc(connectorConnections.connectedAt), asc(connectorConnections.id));
-  if (!lock) return q;
-  await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended(${"connector-accounts:" + userId + ":" + serverId},0))`,
+/**
+ * A member's own accounts of a connector, oldest first (07.40 D-05: custody `member` rows of `connector_accounts`; RLS:
+ * owner only). Locked, the per (member, server) advisory lock serializes adds, then the accounts are locked in the order
+ * a legacy write takes them (`lockLegacyRows`).
+ */
+export async function memberAccounts(
+  tx: Tx,
+  userId: string,
+  serverId: string,
+  lock = false,
+): Promise<MemberAccountRow[]> {
+  const where = and(
+    eq(connectorAccounts.custody, "member"),
+    eq(connectorAccounts.ownerUserId, userId),
+    eq(connectorAccounts.serverId, serverId),
+    holdsCredential(),
   );
-  return q.for("update");
+  const q = () =>
+    tx
+      .select()
+      .from(connectorAccounts)
+      .where(where)
+      .orderBy(asc(connectorAccounts.connectedAt), asc(connectorAccounts.id));
+  if (lock) {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${"connector-accounts:" + userId + ":" + serverId},0))`,
+    );
+    await lockLegacyRows(tx, await q());
+  }
+  const rows = lock ? await q().for("update") : await q();
+  return rows.flatMap((row) => asMember(row) ?? []);
 }
 export const missingAccount = () => notFound("Account not found", "account_not_found");
-export function checkAccountLabel(rows: ConnectionRow[], label: string, exceptId?: string) {
+export function checkAccountLabel(
+  rows: ReadonlyArray<{ id: string; label: string }>,
+  label: string,
+  exceptId?: string,
+) {
   const key = connectorLabelKey(label);
   if (rows.some((row) => row.id !== exceptId && connectorLabelKey(row.label) === key))
     throw conflict("That account name is taken", "account_label_taken");
@@ -997,7 +1022,7 @@ export async function storeOrgConnection(
 ): Promise<OrgConnectionRow> {
   const { organizationId } = tenantOf(tx);
   if (!ORG_KINDS.has(p.bundle.kind)) throw new Error("not an organization credential");
-  const previous = await orgConnection(tx, p.serverId, true);
+  const previous = await orgAccount(tx, p.serverId, true);
   const secretId = await sealInPlace(tx, core, {
     previousSecretId: previous?.secretId ?? null,
     serverId: p.serverId,
@@ -1057,14 +1082,7 @@ export async function storeBotConnection(
 ): Promise<BotConnectionRow> {
   const { organizationId } = tenantOf(tx);
   if (!MEMBER_KINDS.has(p.bundle.kind)) throw new Error("not a bot credential");
-  const [previous] = await tx
-    .select({ secretId: connectorBotConnections.secretId })
-    .from(connectorBotConnections)
-    .where(
-      and(eq(connectorBotConnections.agentId, p.agentId), eq(connectorBotConnections.serverId, p.serverId)),
-    )
-    .limit(1)
-    .for("update");
+  const previous = await anyBotAccount(tx, p.agentId, p.serverId, true);
   const secretId = await sealInPlace(tx, core, {
     previousSecretId: previous?.secretId ?? null,
     serverId: p.serverId,
@@ -1602,16 +1620,21 @@ export async function connectionStatusFor(
   const out = new Map<string, ConnectionStatus>(serverIds.map((id) => [id, "not_connected"]));
   if (serverIds.length === 0) return out;
   const rows = await tx
-    .select({ serverId: connectorConnections.serverId, status: connectorConnections.status })
-    .from(connectorConnections)
+    .select()
+    .from(connectorAccounts)
     .where(
       and(
-        eq(connectorConnections.userId, userId),
-        inArray(connectorConnections.serverId, serverIds),
-        eq(connectorConnections.isDefault, true),
+        eq(connectorAccounts.custody, "member"),
+        eq(connectorAccounts.ownerUserId, userId),
+        inArray(connectorAccounts.serverId, serverIds),
+        eq(connectorAccounts.isDefault, true),
+        holdsCredential(),
       ),
     );
-  for (const r of rows) out.set(r.serverId, r.status);
+  for (const r of rows) {
+    const row = asMember(r);
+    if (row) out.set(row.serverId, row.status);
+  }
   return out;
 }
 
@@ -1628,63 +1651,27 @@ export async function credentialStatusFor(tx: Tx, key: CredentialKey): Promise<C
  * tokens, names, endpoint addresses or caller-selected account IDs leave. */
 export async function credentialReference(tx: Tx, key: CredentialKey) {
   const serverId = key.serverId;
-  if (isAccountKey(key)) {
-    // 07.40: the account itself, only while the server is still in its custody's modes (as the earlier keys check).
-    const server =
-      key.custody === "org" ? await orgAccountServer(tx, serverId) : await perMemberServer(tx, serverId);
-    if (!server) return null;
-    const row = await accountRow(tx, key);
-    if (!row) return null;
-    const kind = key.custody === "org" ? ("organization" as const) : key.custody;
-    return { id: row.id, serverId, status: row.status, kind };
+  const custody = keyCustody(key);
+  // A member's own key reads its row whatever the server's mode, as before 07.40. Every other key counts only while the
+  // server is still in its custody's modes (a bot's `pending` choice and a server that left the member modes are no
+  // credential, 07.26 D-31).
+  if (!("principal" in key)) {
+    const row = await credentialAccount(tx, key);
+    return row ? { id: row.id, status: row.status, serverId, kind: "member" as const } : null;
   }
-  if (isBotKey(key)) {
-    // A bot's fixed account (07.26 D-31): its row, only while the server is a per-member one (a `pending` choice and
-    // a server that left the member modes are no credential).
-    if (!(await perMemberServer(tx, serverId))) return null;
-    const row = await botConnection(tx, key.agentId, serverId);
-    return row ? { id: row.id, serverId, status: row.status, kind: "bot" as const } : null;
-  }
-  if (isOrgKey(key)) {
-    if (!(await orgAccountServer(tx, serverId))) return null;
-    const row = await orgConnection(tx, serverId);
-    return row ? { id: row.id, serverId, status: row.status, kind: "organization" as const } : null;
-  }
-  const [row] = await tx
-    .select({ id: connectorConnections.id, status: connectorConnections.status })
-    .from(connectorConnections)
-    .where(memberAccountFilter(key.userId, serverId, key.connectionId));
-  return row ? { ...row, serverId, kind: "member" as const } : null;
+  const server =
+    custody === "org" ? await orgAccountServer(tx, serverId) : await perMemberServer(tx, serverId);
+  if (!server) return null;
+  const row = await credentialAccount(tx, key);
+  if (!row) return null;
+  const kind = custody === "org" ? ("organization" as const) : custody;
+  return { id: row.id, serverId, status: row.status, kind };
 }
 
 /** Stamps `last_used_at` on the credential a key names (the connector proxy, after a call). */
 export async function touchCredential(tx: Tx, key: CredentialKey): Promise<void> {
-  const lastUsedAt = new Date().toISOString();
-  if (isAccountKey(key)) {
-    const row = await accountRow(tx, key);
-    if (row) await writeAccount(tx, row, { lastUsedAt });
-    return;
-  }
-  if (isBotKey(key)) {
-    await tx
-      .update(connectorBotConnections)
-      .set({ lastUsedAt })
-      .where(
-        and(
-          eq(connectorBotConnections.agentId, key.agentId),
-          eq(connectorBotConnections.serverId, key.serverId),
-        ),
-      );
-    return;
-  }
-  if (isOrgKey(key)) {
-    await tx
-      .update(connectorOrgConnections)
-      .set({ lastUsedAt })
-      .where(eq(connectorOrgConnections.serverId, key.serverId));
-    return;
-  }
-  return touchConnection(tx, key);
+  const row = await credentialAccount(tx, key);
+  if (row) await writeAccount(tx, row, { lastUsedAt: new Date().toISOString() });
 }
 
 /** Stamps `last_used_at` on the member's connection (the connector proxy, after a call). */
@@ -1692,10 +1679,8 @@ export async function touchConnection(
   tx: Tx,
   p: { userId: string; serverId: string; connectionId?: string },
 ): Promise<void> {
-  await tx
-    .update(connectorConnections)
-    .set({ lastUsedAt: new Date().toISOString() })
-    .where(memberAccountFilter(p.userId, p.serverId, p.connectionId));
+  const row = await ownConnection(tx, p.userId, p.serverId, false, p.connectionId);
+  if (row) await writeAccount(tx, row, { lastUsedAt: new Date().toISOString() });
 }
 
 /**
@@ -1732,13 +1717,9 @@ export async function disconnect(
     if (row && row.updatedAt !== found.updatedAt)
       throw conflict("This account changed. Try again.", "connection_changed");
     if (!row) return null;
-    await tx.delete(connectorConnections).where(eq(connectorConnections.id, row.id));
+    await deleteAccount(tx, row);
     const next = rows.find((r) => r.id !== row.id && (row.isDefault || r.isDefault));
-    if (row.isDefault && next)
-      await tx
-        .update(connectorConnections)
-        .set({ isDefault: true })
-        .where(eq(connectorConnections.id, next.id));
+    if (row.isDefault && next) await makeMemberDefault(tx, next.id);
     if (row.secretId) await core.secrets.remove(tx, row.secretId);
     const shares = await tx
       .update(memberAccountShares)
@@ -1795,7 +1776,7 @@ export async function disconnectOrg(
   for (let attempt = 0; attempt < DISCONNECT_ATTEMPTS; attempt++) {
     const found = await core.db.withTenant(store.tenant, async (tx) => {
       if (!(await store.server(tx))) return null;
-      const row = await orgConnection(tx, p.serverId);
+      const row = await orgAccount(tx, p.serverId);
       if (!row) return null;
       const version = { id: row.id, secretId: row.secretId, updatedAt: row.updatedAt };
       const bundle = await openBundle(tx, core, store, row);
@@ -1817,10 +1798,10 @@ export async function disconnectOrg(
     const done = await core.db.withTenant(store.tenant, async (tx) => {
       // The server row first, as the store paths take it, then the connection row, as refreshes take it.
       if (!(await orgAccountServer(tx, p.serverId, true))) return null;
-      const row = await orgConnection(tx, p.serverId, true);
+      const row = await orgAccount(tx, p.serverId, true);
       if (!row) return null;
       if (!sameVersion(row, found.version)) return "changed" as const;
-      await tx.delete(connectorOrgConnections).where(eq(connectorOrgConnections.id, row.id));
+      await deleteAccount(tx, row);
       if (row.secretId) await core.secrets.remove(tx, row.secretId);
       await core.audit.record(tx, {
         action: "connector.org_disconnected",
@@ -1838,22 +1819,6 @@ export async function disconnectOrg(
     "org_connection_changed",
     "The organization's connection changed while disconnecting it. Try Disconnect again.",
   );
-}
-
-/** A bot's fixed-account row of a server in any status (a `pending` choice included; tenant RLS), optionally locked. */
-async function anyBotConnection(
-  tx: Tx,
-  agentId: string,
-  serverId: string,
-  lock = false,
-): Promise<BotConnectionRow | null> {
-  const q = tx
-    .select()
-    .from(connectorBotConnections)
-    .where(and(eq(connectorBotConnections.agentId, agentId), eq(connectorBotConnections.serverId, serverId)))
-    .limit(1);
-  const [row] = lock ? await q.for("update") : await q;
-  return row ?? null;
 }
 
 /**
@@ -1877,7 +1842,7 @@ export async function disconnectBotConnection(
   ) => a.id === b.id && a.secretId === b.secretId && a.updatedAt === b.updatedAt;
   for (let attempt = 0; attempt < DISCONNECT_ATTEMPTS; attempt++) {
     const found = await core.db.withTenant(store.tenant, async (tx) => {
-      const row = await anyBotConnection(tx, key.agentId, key.serverId);
+      const row = await anyBotAccount(tx, key.agentId, key.serverId);
       if (!row) return null;
       const version = { id: row.id, secretId: row.secretId, updatedAt: row.updatedAt };
       const bundle =
@@ -1894,10 +1859,10 @@ export async function disconnectBotConnection(
       ? await revokeToken(egressFor(core.env), found.revoke, found.clientSecret)
       : false;
     const done = await core.db.withTenant(store.tenant, async (tx) => {
-      const row = await anyBotConnection(tx, key.agentId, key.serverId, true);
+      const row = await anyBotAccount(tx, key.agentId, key.serverId, true);
       if (!row) return null;
       if (!sameVersion(row, found.version)) return "changed" as const;
-      await tx.delete(connectorBotConnections).where(eq(connectorBotConnections.id, row.id));
+      await deleteAccount(tx, row);
       if (row.secretId) await core.secrets.remove(tx, row.secretId);
       await core.audit.record(tx, {
         action: "connector.bot_account_disconnected",
