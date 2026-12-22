@@ -15,7 +15,6 @@ import {
 } from "@ocw/contracts";
 import {
   connectorAccounts,
-  connectorBotConnections,
   connectorConnections,
   connectorOAuthClients,
   mcpServers,
@@ -55,7 +54,7 @@ import {
  *   AAD form 3 in `connector_accounts`, one per server), AAD `${org}:org:connector:${serverId}`, read inside `withTenant({ organizationId, userId: actingUserId })` (tenant
  *   RLS). The AADs cannot collide: a member AAD's second segment is a user UUID, never the literal `org`, so a bundle
  *   swapped from one principal to the other never opens.
- * - **Bot** (`BotConnectionKey`, 07.26 D-29, D-31): `connector_bot_connections`, one fixed account per (bot,
+ * - **Bot** (`BotConnectionKey`, 07.26 D-29, D-31): custody `bot` in `connector_accounts`, one fixed account per (bot,
  *   per-member server), AAD `${org}:agent:${agentId}:connector:${serverId}`, read inside `withTenant({ organizationId,
  *   userId: actingUserId })` (tenant RLS: any asker's proxy transaction reads the bot's row). Its second segment is the
  *   literal `agent`, never a user UUID or `org`, so it collides with neither other AAD; and its third names the bot, so
@@ -74,7 +73,6 @@ import {
  */
 
 type ConnectionRow = typeof connectorConnections.$inferSelect;
-type BotConnectionRow = typeof connectorBotConnections.$inferSelect;
 type ServerRow = typeof mcpServers.$inferSelect;
 
 export const connectionAad = (
@@ -488,6 +486,20 @@ const asMember = (row: AccountRow | null | undefined): MemberAccountRow | null =
 };
 const holdsCredential = () => inArray(connectorAccounts.status, ["connected", "needs_reconnect"]);
 
+/**
+ * A bot's fixed account (custody `bot`, 07.26 D-29) as its callers name it: `connectedAs` is the provider's account
+ * label (the account's `account_label`), `connectedBy` the person who set it up (its `created_by`).
+ */
+export type BotAccountRow = AccountRow & {
+  agentId: string;
+  connectedAs: string | null;
+  connectedBy: string | null;
+};
+export const asBotAccount = (row: AccountRow | null | undefined): BotAccountRow | null =>
+  row?.custody === "bot" && row.agentId
+    ? { ...row, agentId: row.agentId, connectedAs: row.accountLabel, connectedBy: row.createdBy }
+    : null;
+
 /** Calls, failure notices and usage stamps must address the same account even after a default changes. */
 function memberAccountFilter(userId: string, serverId: string, connectionId?: string) {
   return and(
@@ -683,7 +695,6 @@ const aadOf = (organizationId: string, row: CredentialRow) =>
 /** The earlier table an account is still written through (its mirror keeps both equal), or null for a new account. */
 function legacyTableOf(aadForm: number) {
   if (aadForm === 1 || aadForm === 2) return connectorConnections;
-  if (aadForm === 5) return connectorBotConnections;
   return null;
 }
 
@@ -1135,10 +1146,12 @@ export async function storeOrgConnection(
 }
 
 /**
- * Seals a bot's fixed account (07.26 D-29) and upserts its one row for (bot, server) (`connected`, `last_error` null,
- * `connected_by` = the person who set it up, `connected_as` = the account's label when the provider gave one),
- * re-sealing in place. The caller decided D-30 and holds the server row (`perMemberServer(tx, id, true)`), so a
- * concurrent mode or URL change waits; a `pending` choice becomes the connection.
+ * Seals a bot's fixed account (07.26 D-29) and upserts its one account for (bot, server) (07.40 D-05: custody `bot`,
+ * AAD form 5, written to `connector_accounts` only): `connected`, `last_error` null, set up by `connectedBy` (its
+ * `created_by`, the person a refusal names), connected as the provider's label when it gave one (`account_label`),
+ * re-sealing in place. A new account is named after that label, else "Bot account"; a `pending` choice becomes the
+ * connection with its id and name. The caller decided D-30 and holds the server row (`perMemberServer(tx, id, true)`),
+ * so a concurrent mode or URL change waits.
  */
 export async function storeBotConnection(
   tx: Tx,
@@ -1150,7 +1163,7 @@ export async function storeBotConnection(
     connectedBy: string;
     connectedAs: string | null;
   },
-): Promise<BotConnectionRow> {
+): Promise<BotAccountRow> {
   const { organizationId } = tenantOf(tx);
   if (!MEMBER_KINDS.has(p.bundle.kind)) throw new Error("not a bot credential");
   const previous = await anyBotAccount(tx, p.agentId, p.serverId, true);
@@ -1164,10 +1177,11 @@ export async function storeBotConnection(
   const now = new Date().toISOString();
   const oauth = p.bundle.kind === "oauth" ? p.bundle : null;
   const values = {
+    method: p.bundle.kind === "secret" ? ("secret" as const) : ("oauth" as const),
     status: "connected" as const,
     secretId,
-    connectedBy: p.connectedBy,
-    connectedAs: p.connectedAs ? p.connectedAs.slice(0, 120) : null,
+    createdBy: p.connectedBy,
+    accountLabel: p.connectedAs ? p.connectedAs.slice(0, 120) : null,
     issuer: oauth?.issuer ?? null,
     clientId: oauth?.clientId ?? null,
     scopes: oauth?.scopes ?? [],
@@ -1176,20 +1190,25 @@ export async function storeBotConnection(
     connectedAt: now,
     updatedAt: now,
   };
-  const [row] = await tx
-    .insert(connectorBotConnections)
-    .values({ organizationId, agentId: p.agentId, serverId: p.serverId, ...values })
-    .onConflictDoUpdate({
-      target: [
-        connectorBotConnections.organizationId,
-        connectorBotConnections.agentId,
-        connectorBotConnections.serverId,
-      ],
-      set: values,
-    })
-    .returning();
-  if (!row) throw new Error("bot connection upsert returned no row");
-  return row;
+  const [row] = previous
+    ? await tx.update(connectorAccounts).set(values).where(eq(connectorAccounts.id, previous.id)).returning()
+    : await tx
+        .insert(connectorAccounts)
+        .values({
+          organizationId,
+          serverId: p.serverId,
+          custody: "bot",
+          audienceKind: "bot",
+          agentId: p.agentId,
+          aadForm: CONNECTOR_ACCOUNT_AAD_FORMS.bot,
+          ...freeLabel(values.accountLabel, "Bot account", new Set()),
+          createdAt: now,
+          ...values,
+        })
+        .returning();
+  const bot = asBotAccount(row);
+  if (!bot) throw new Error("bot account upsert returned no row");
+  return bot;
 }
 
 // ---------------------------------------------------------------- reconnect state
@@ -1906,8 +1925,8 @@ export async function disconnectBotConnection(
 ): Promise<{ revoked: boolean } | null> {
   const store = storeOf(key);
   const sameVersion = (
-    a: Pick<BotConnectionRow, "id" | "secretId" | "updatedAt">,
-    b: Pick<BotConnectionRow, "id" | "secretId" | "updatedAt">,
+    a: Pick<AccountRow, "id" | "secretId" | "updatedAt">,
+    b: Pick<AccountRow, "id" | "secretId" | "updatedAt">,
   ) => a.id === b.id && a.secretId === b.secretId && a.updatedAt === b.updatedAt;
   for (let attempt = 0; attempt < DISCONNECT_ATTEMPTS; attempt++) {
     const found = await core.db.withTenant(store.tenant, async (tx) => {

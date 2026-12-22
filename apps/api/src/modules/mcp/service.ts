@@ -37,7 +37,6 @@ import {
   agents,
   botToolGrants,
   connectorAccounts,
-  connectorBotConnections,
   connectorOAuthClients,
   mcpServers,
   mcpServerTools,
@@ -581,23 +580,19 @@ function connectionsExist(count: number, what: string): HttpError {
 
 /**
  * Deletes every bot's fixed account of a server and its sealed credential (07.26 D-45), in the caller's transaction:
- * the rows through `app.clear_connector_bot_connections(serverId, null)` (the caller's organization only), each
- * returned secret removed with them, one `connector.bot_account_disconnected { agentId, serverId }` per account. Tokens
- * are destroyed locally, never revoked (no egress inside a transaction; mcp does not depend on the connectors module).
+ * the accounts through `clearAccounts` (custody `bot`, the caller's organization only), each returned secret removed
+ * with them, one `connector.bot_account_disconnected { agentId, serverId }` per account. Tokens are destroyed locally,
+ * never revoked (no egress inside a transaction; mcp does not depend on the connectors module).
  */
 async function clearBotConnections(core: Core, tx: Tx, serverId: string): Promise<void> {
-  // Locks the earlier rows first, then their mirrored accounts go with the delete: the order every writer and the
-  // refresh take (earlier row, then account). Reading `connector_accounts` `for update` here would invert it.
+  // The server row is already held; the accounts next, as every store and refresh takes them.
   const bots = await tx
-    .select({ id: connectorBotConnections.id, agentId: connectorBotConnections.agentId })
-    .from(connectorBotConnections)
-    .where(eq(connectorBotConnections.serverId, serverId))
+    .select({ id: connectorAccounts.id, agentId: connectorAccounts.agentId })
+    .from(connectorAccounts)
+    .where(and(eq(connectorAccounts.serverId, serverId), eq(connectorAccounts.custody, "bot")))
     .for("update");
-  const res = await tx.execute(
-    sql`select secret_id from app.clear_connector_bot_connections(${serverId}::uuid, null::uuid)`,
-  );
-  for (const r of res.rows as Array<{ secret_id: string | null }>) {
-    if (r.secret_id) await core.secrets.remove(tx, r.secret_id);
+  for (const secretId of await clearAccounts(tx, { serverId, agentId: null, custodies: ["bot"] })) {
+    await core.secrets.remove(tx, secretId);
   }
   for (const bot of bots) {
     await core.audit.record(tx, {

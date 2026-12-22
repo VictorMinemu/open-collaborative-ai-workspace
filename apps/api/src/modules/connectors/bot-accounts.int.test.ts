@@ -383,7 +383,7 @@ describe("tracer: Sam gives Finanzas a fixed Holded key and every asker's call u
     const connected = await botRow(finanzasId, holded.id);
     expect(connected).toMatchObject({ ...botAccount(finanzasId, "secret"), status: "connected" });
     await s.su.query(
-      "update app.connector_bot_connections set status = 'needs_reconnect' where agent_id = $1 and server_id = $2",
+      "update app.connector_accounts set status = 'needs_reconnect' where agent_id = $1 and server_id = $2",
       [finanzasId, holded.id],
     );
     try {
@@ -409,7 +409,7 @@ describe("tracer: Sam gives Finanzas a fixed Holded key and every asker's call u
       expect(listedStatus(listed, holded.safeName)).toBe("needs_reconnect");
     } finally {
       await s.su.query(
-        "update app.connector_bot_connections set status = 'connected' where agent_id = $1 and server_id = $2",
+        "update app.connector_accounts set status = 'connected' where agent_id = $1 and server_id = $2",
         [finanzasId, holded.id],
       );
     }

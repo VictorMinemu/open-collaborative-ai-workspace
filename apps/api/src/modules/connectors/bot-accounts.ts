@@ -1,15 +1,17 @@
 import {
+  accountMethodForMode,
   BOT_ACCOUNT_SENTENCES,
   type BotAccountBlockedReason,
   type BotAccountModeRequest,
   BotConnectorSetup,
   BotConnectorTestResponse,
+  CONNECTOR_ACCOUNT_AAD_FORMS,
   type ConnectorAuthMode,
   type ConnectorErrorCode,
   isOrgCredentialMode,
   isPerMemberMode,
 } from "@ocw/contracts";
-import { connectorBotConnections, mcpServers, mcpServerTools, orgMembers, type Tx, tenantOf } from "@ocw/db";
+import { connectorAccounts, mcpServers, mcpServerTools, orgMembers, type Tx, tenantOf } from "@ocw/db";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { type AuthContext, authOf, type Core, tenant } from "../../core";
@@ -19,8 +21,11 @@ import { findBot, loadBotFacts } from "../bot-capabilities";
 import { mcpServerUsable, setOAuthStatus } from "../mcp";
 import { agentResource, orgResource, type PermissionService } from "../organization";
 import { connectorApprovalSettings } from "../tool-approval";
+import { clearAccounts } from "./account-store";
 import {
   accessTokenFor,
+  asBotAccount,
+  type BotAccountRow,
   ConnectorTokenUnavailableError,
   clientSecretFor,
   credentialKeyOf,
@@ -48,7 +53,8 @@ import { probeConnector } from "./probe";
  */
 
 type ServerRow = typeof mcpServers.$inferSelect;
-type BotConnectionRow = typeof connectorBotConnections.$inferSelect;
+/** A bot's fixed account (custody `bot` in `connector_accounts`), named as its callers name it. */
+type BotConnectionRow = BotAccountRow;
 
 /** What D-30 answers for a person and a bot (never throws: per-viewer views read it too). */
 export type BotAccountPermission = "allowed" | "forbidden" | "not_found";
@@ -64,18 +70,19 @@ export async function botConnectionFor(
   serverId: string,
 ): Promise<BotConnectionRow | null> {
   const [hit] = await tx
-    .select({ row: connectorBotConnections, authMode: mcpServers.authMode })
-    .from(connectorBotConnections)
-    .innerJoin(mcpServers, eq(mcpServers.id, connectorBotConnections.serverId))
+    .select({ row: connectorAccounts, authMode: mcpServers.authMode })
+    .from(connectorAccounts)
+    .innerJoin(mcpServers, eq(mcpServers.id, connectorAccounts.serverId))
     .where(
       and(
-        eq(connectorBotConnections.agentId, agentId),
-        eq(connectorBotConnections.serverId, serverId),
-        inArray(connectorBotConnections.status, ["connected", "needs_reconnect"]),
+        eq(connectorAccounts.custody, "bot"),
+        eq(connectorAccounts.agentId, agentId),
+        eq(connectorAccounts.serverId, serverId),
+        inArray(connectorAccounts.status, ["connected", "needs_reconnect"]),
       ),
     )
     .limit(1);
-  return hit && isPerMemberMode(hit.authMode) ? hit.row : null;
+  return hit && isPerMemberMode(hit.authMode) ? asBotAccount(hit.row) : null;
 }
 
 /**
@@ -481,10 +488,16 @@ const isoOrNull = (value: string | null) => (value ? new Date(value).toISOString
 async function botRowOf(tx: Tx, agentId: string, serverId: string): Promise<BotConnectionRow | null> {
   const [row] = await tx
     .select()
-    .from(connectorBotConnections)
-    .where(and(eq(connectorBotConnections.agentId, agentId), eq(connectorBotConnections.serverId, serverId)))
+    .from(connectorAccounts)
+    .where(
+      and(
+        eq(connectorAccounts.custody, "bot"),
+        eq(connectorAccounts.agentId, agentId),
+        eq(connectorAccounts.serverId, serverId),
+      ),
+    )
     .limit(1);
-  return row ?? null;
+  return asBotAccount(row);
 }
 
 /**
@@ -573,31 +586,39 @@ export async function setBotAccountMode(
   assertMayConfigure(await mayConfigureBotAccount(tx, perms, { userId: p.userId, agentId: p.agentId }));
   const server = await botAccountServer(tx, p.serverId, undefined, true);
   if (p.mode === "fixed") {
+    // A choice holds no credential: the account's method is the one the server's mode takes, its name the default.
+    const method = accountMethodForMode(server.authMode);
+    if (method !== "oauth" && method !== "secret")
+      throw conflict(BOT_ACCOUNT_SENTENCES.not_per_member, "not_per_member");
     await tx
-      .insert(connectorBotConnections)
+      .insert(connectorAccounts)
       .values({
         organizationId: tenantOf(tx).organizationId,
-        agentId: p.agentId,
         serverId: server.id,
+        custody: "bot",
+        method,
+        audienceKind: "bot",
+        agentId: p.agentId,
+        label: "Bot account",
+        labelKey: "bot account",
+        aadForm: CONNECTOR_ACCOUNT_AAD_FORMS.bot,
         status: "pending",
-        connectedBy: p.userId,
+        createdBy: p.userId,
       })
       .onConflictDoNothing({
-        target: [
-          connectorBotConnections.organizationId,
-          connectorBotConnections.agentId,
-          connectorBotConnections.serverId,
-        ],
+        target: [connectorAccounts.organizationId, connectorAccounts.agentId, connectorAccounts.serverId],
+        where: sql`custody = 'bot'`,
       });
     return;
   }
   await tx
-    .delete(connectorBotConnections)
+    .delete(connectorAccounts)
     .where(
       and(
-        eq(connectorBotConnections.agentId, p.agentId),
-        eq(connectorBotConnections.serverId, server.id),
-        eq(connectorBotConnections.status, "pending"),
+        eq(connectorAccounts.custody, "bot"),
+        eq(connectorAccounts.agentId, p.agentId),
+        eq(connectorAccounts.serverId, server.id),
+        eq(connectorAccounts.status, "pending"),
       ),
     );
 }
@@ -722,22 +743,19 @@ export async function testBotAccount(
 
 /**
  * The agent delete route's hook (D-45; `createAgentModule`'s `connectors.onBotDeleted`), in its transaction: every fixed
- * account of the bot is deleted through `app.clear_connector_bot_connections(null, agentId)` (the caller's organization
- * only) and each returned sealed secret removed with it, so the rows and the secrets commit or roll back together; one
- * `connector.bot_account_disconnected { agentId, serverId }` per account. Tokens are destroyed locally, never revoked
- * (no egress inside a transaction, as `clearConnections`).
+ * account of the bot is deleted through `app.clear_connector_accounts(null, agentId, {bot})` (`clearAccounts`, the
+ * caller's organization only) and each returned sealed secret removed with it, so the accounts and the secrets commit or
+ * roll back together; one `connector.bot_account_disconnected { agentId, serverId }` per account. Tokens are destroyed
+ * locally, never revoked (no egress inside a transaction, as the registry's clearing).
  */
 export async function onBotDeleted(core: Core, tx: Tx, agentId: string): Promise<void> {
   const rows = await tx
-    .select({ id: connectorBotConnections.id, serverId: connectorBotConnections.serverId })
-    .from(connectorBotConnections)
-    .where(eq(connectorBotConnections.agentId, agentId))
+    .select({ id: connectorAccounts.id, serverId: connectorAccounts.serverId })
+    .from(connectorAccounts)
+    .where(and(eq(connectorAccounts.custody, "bot"), eq(connectorAccounts.agentId, agentId)))
     .for("update");
-  const res = await tx.execute(
-    sql`select secret_id from app.clear_connector_bot_connections(null::uuid, ${agentId}::uuid)`,
-  );
-  for (const r of res.rows as Array<{ secret_id: string | null }>) {
-    if (r.secret_id) await core.secrets.remove(tx, r.secret_id);
+  for (const secretId of await clearAccounts(tx, { serverId: null, agentId, custodies: ["bot"] })) {
+    await core.secrets.remove(tx, secretId);
   }
   for (const row of rows) {
     await core.audit.record(tx, {

@@ -829,9 +829,7 @@ describe("every account kind answers through one resolver (07.40-14, D-03, D-04)
       const named = await callT(await turnOf(s.alex, alexDm), { account: "info@" });
       expect(named.body?.error).toMatchObject({ code: "account_not_applicable" });
 
-      await s.su.query("update app.connector_bot_connections set status='needs_reconnect' where id=$1", [
-        bot.id,
-      ]);
+      await s.su.query("update app.connector_accounts set status='needs_reconnect' where id=$1", [bot.id]);
       const before = await fakeStats(s);
       const dead = await callT(await turnOf(s.alex, alexDm));
       expect(dead.status, JSON.stringify(dead.body)).toBe(409);
@@ -841,7 +839,7 @@ describe("every account kind answers through one resolver (07.40-14, D-03, D-04)
       );
       expect((await fakeStats(s)).mcpRequests).toBe(before.mcpRequests);
     } finally {
-      await s.su.query("delete from app.connector_bot_connections where id=$1", [bot.id]);
+      await s.su.query("delete from app.connector_accounts where id=$1", [bot.id]);
     }
   });
 });

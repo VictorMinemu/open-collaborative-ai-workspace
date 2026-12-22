@@ -627,7 +627,7 @@ describe("Set up for this bot (07.26-28, D-30, D-33)", () => {
         tools: [{ sourceKind: "mcp", sourceId: holded.id, tool: `${holded.safeName}__echo` }],
       }),
     );
-    await s.su.query("delete from app.connector_bot_connections where agent_id = $1 and server_id = $2", [
+    await s.su.query("delete from app.connector_accounts where agent_id = $1 and server_id = $2", [
       finanzasId,
       holded.id,
     ]);

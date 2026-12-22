@@ -798,7 +798,7 @@ describe("in a group conversation a per-member Holded tool is withheld as member
 
   it("a fixed account that needs reconnecting is not used: Scout's tool is withheld member_account again", async () => {
     await su.query(
-      "update app.connector_bot_connections set status = 'needs_reconnect' where agent_id = $1 and server_id = $2",
+      "update app.connector_accounts set status = 'needs_reconnect' where agent_id = $1 and server_id = $2",
       [scoutId, holdedId],
     );
     try {
@@ -807,7 +807,7 @@ describe("in a group conversation a per-member Holded tool is withheld as member
       expect(holdedEntries(ev)).toEqual([holdedWithheld()]);
     } finally {
       await su.query(
-        "update app.connector_bot_connections set status = 'connected' where agent_id = $1 and server_id = $2",
+        "update app.connector_accounts set status = 'connected' where agent_id = $1 and server_id = $2",
         [scoutId, holdedId],
       );
     }
@@ -1167,14 +1167,14 @@ describe("connector offers are decided per account: a team account only where ev
       expect(JSON.stringify(ev)).not.toContain("BOOKS-BOT-KEY-CANARY");
     }
     await su.query(
-      "update app.connector_bot_connections set status = 'needs_reconnect' where agent_id = $1 and server_id = $2",
+      "update app.connector_accounts set status = 'needs_reconnect' where agent_id = $1 and server_id = $2",
       [scoutId, ids[BOOKS]],
     );
     try {
       expect(entriesOf(await ask(sam, mixedId), BOOKS)).toEqual([booksWithheld]);
     } finally {
       await su.query(
-        "update app.connector_bot_connections set status = 'connected' where agent_id = $1 and server_id = $2",
+        "update app.connector_accounts set status = 'connected' where agent_id = $1 and server_id = $2",
         [scoutId, ids[BOOKS]],
       );
     }
