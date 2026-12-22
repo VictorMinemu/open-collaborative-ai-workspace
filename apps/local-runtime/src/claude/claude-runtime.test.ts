@@ -26,6 +26,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   isSecretBasename,
+  OCW_MCP_PROTOCOL,
   originOf,
   type PermissionMode,
   type RuntimeCatalog,
@@ -33,11 +34,13 @@ import {
   type SessionBrowserGrant,
   type SessionEvent,
   WORK_BROWSER_REFUSAL_TEXT,
+  type WorkspaceMcpCallFrame,
 } from "@ocw/contracts";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AsyncQueue } from "../async-queue.js";
 import { BrowserManager, type ChildFactoryOptions, type ManagedChild } from "../browser/manager.js";
 import { silentLogger } from "../logger.js";
+import { WorkspaceMcpRelay } from "../ocw-mcp/relay.js";
 import { type AccountSignal, RuntimeError, type StartSessionOptions } from "../runtime.js";
 import { ClaudeCodeRuntime, childEnv, claudeImageInput, type QueryHandle } from "./claude-runtime.js";
 import { commandTouchesSecrets, isSecretPath, secretDenyReason, secretDenyRules } from "./tool-policy.js";
@@ -61,6 +64,8 @@ class FakeQuery implements QueryHandle {
   interrupts = 0;
   closed = false;
   constructor(readonly params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) {
+    for (const [name, server] of Object.entries(params.options.mcpServers ?? {}))
+      this.connected.set(name, server);
     void (async () => {
       for await (const m of params.prompt) {
         this.prompts.push(m);
@@ -113,7 +118,15 @@ class FakeQuery implements QueryHandle {
   }
   /** Reported by `mcpServerStatus()` (07.13 A-4). */
   mcpStatus: McpServerStatus[] = [];
+  /**
+   * The servers the CLI reaches. As in the pinned SDK (0.3.282, `Query.setMcpServers`): a name that is already there
+   * keeps its first instance, so a new instance arrives only after the name was left out once.
+   */
+  readonly connected = new Map<string, McpServerConfig>();
   setMcpServers(servers: Record<string, McpServerConfig>): Promise<unknown> {
+    for (const name of this.connected.keys()) if (!(name in servers)) this.connected.delete(name);
+    for (const [name, server] of Object.entries(servers))
+      if (!this.connected.has(name)) this.connected.set(name, server);
     this.calls.push({ method: "setMcpServers", arg: servers });
     this.log.push(`setMcpServers:${Object.keys(servers).join(",")}`);
     return Promise.resolve({ added: Object.keys(servers), removed: [], errors: {} });
@@ -2836,6 +2849,80 @@ const resultEcho = (uuids: string[], queued: number, more: Record<string, unknow
   user_message_uuids: uuids,
   queued_turn_count: queued,
   ...more,
+});
+
+describe("ClaudeCodeRuntime — a server of ours that changed reaches the CLI (07.42-07)", () => {
+  /** The `ocw` server of each prompt, called over the instance the CLI is really connected to. */
+  async function workspaceSetup() {
+    const base = setup({
+      allowFullAccess: () => true,
+      detect: () =>
+        Promise.resolve({ id: "claude-code", installed: true, version: "2.1.332", loggedIn: true }),
+    });
+    const calls: WorkspaceMcpCallFrame[] = [];
+    const relay = new WorkspaceMcpRelay({
+      send: (frame) => {
+        calls.push(frame);
+        return false;
+      },
+    });
+    const grant = (promptId: string | null) =>
+      relay.onPrompt("s1", promptId, {
+        version: 1,
+        protocol: OCW_MCP_PROTOCOL,
+        generation: randomUUID(),
+        scopes: ["identity:read"],
+      });
+    const callWhoami = async (q: FakeQuery) => {
+      const server = q.connected.get("ocw") as McpSdkServerConfigWithInstance | undefined;
+      if (!server) throw new Error("no ocw server");
+      const client = await mcpClient(server);
+      try {
+        await client.callTool({ name: "whoami", arguments: {} });
+      } finally {
+        await client.close();
+      }
+    };
+    grant(null);
+    const q = await base.start("default", { workspaceMcp: relay.forSession("s1") });
+    const turn = async (promptId: string, permissionMode?: PermissionMode) => {
+      grant(promptId);
+      await base.runtime.prompt("s1", {
+        promptId,
+        text: promptId,
+        ...(permissionMode ? { permissionMode } : {}),
+      });
+      relay.onTurnStarted("s1", promptId);
+      await settle();
+    };
+    return { ...base, q, calls, turn, callWhoami };
+  }
+
+  it("each prompt's workspace grant replaces the connected instance, and the call carries that prompt", async () => {
+    const h = await workspaceSetup();
+    for (const promptId of ["p1", "p2"]) {
+      await h.turn(promptId);
+      await h.callWhoami(h.q);
+      expect(h.calls.at(-1)?.promptId).toBe(promptId);
+      h.q.emit(result());
+      await settle();
+    }
+    expect(h.calls).toHaveLength(2);
+    await h.runtime.stopAll();
+  });
+
+  it("a relaunched process gets a live workspace server for the same turn", async () => {
+    const h = await workspaceSetup();
+    await h.runtime.configure("s1", { permissionMode: "fullAccess" });
+    const relaunched = h.queries.at(-1);
+    expect(relaunched).not.toBe(h.q);
+    // The author's cap is below Full access: this turn needs one more process.
+    await h.turn("p1", "default");
+    expect(h.queries).toHaveLength(3);
+    await h.callWhoami(h.queries.at(-1) as FakeQuery);
+    expect(h.calls.map((c) => c.promptId)).toEqual(["p1"]);
+    await h.runtime.stopAll();
+  });
 });
 
 describe("ClaudeCodeRuntime — steer (07.13.1.1.4, D-05)", () => {
