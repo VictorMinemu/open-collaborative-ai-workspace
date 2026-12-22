@@ -453,10 +453,13 @@ export const ConnectOptionsAnswer = z.strictObject({
 });
 export type ConnectOptionsAnswer = z.infer<typeof ConnectOptionsAnswer>;
 
-/** `POST …/secret`: the sealed field's value, straight to the secret store (never echoed, logged or audited). */
+/**
+ * `POST …/secret`: the sealed field's value, straight to the secret store (never echoed, logged or audited). At most
+ * 4,096 characters (07.41-21): a longer value is refused before anything reaches the service.
+ */
 export const ConnectSecretBody = z.strictObject({
   actionHash: ActionHash,
-  value: z.string().min(1).max(8192),
+  value: z.string().min(1).max(4096),
 });
 export type ConnectSecretBody = z.infer<typeof ConnectSecretBody>;
 

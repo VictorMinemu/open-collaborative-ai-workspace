@@ -12,10 +12,20 @@ import {
   type McpServerAudience,
   normalizeConnectorUrl,
   type OrgSignInError,
+  rendersInCell,
   UpdateMcpServerRequest,
   usesOAuthSignIn,
 } from "@ocw/contracts";
-import { connectorAccounts, mcpServerAudiences, mcpServers, orgUnits, type Tx, tenantOf } from "@ocw/db";
+import {
+  connectorAccounts,
+  mcpServerAudiences,
+  mcpServers,
+  mcpServerTools,
+  orgUnits,
+  type TenantCtx,
+  type Tx,
+  tenantOf,
+} from "@ocw/db";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type Core, tenant } from "../../core";
@@ -27,6 +37,7 @@ import {
   createMcpServer,
   isMemberProposableUrl,
   mcpServerUsable,
+  replaceServerTools,
   serverAudience,
   setOAuthStatus,
   updateMcpServer,
@@ -34,6 +45,7 @@ import {
 } from "../mcp";
 import { orgResource, type PermissionService } from "../organization";
 import { decideAccountAudience } from "./account-rights";
+import { createSharedAccount } from "./account-store";
 import {
   addressFor,
   catalogUsable,
@@ -41,15 +53,17 @@ import {
   nameRestricted,
   ruleRowsOf,
 } from "./catalog-rules";
-import { perMemberServer } from "./credentials";
+import { perMemberServer, storeConnection } from "./credentials";
 import {
   connectFlowKey,
   type FlowConnect,
   type FlowRecord,
+  HEADER_VALUE_RE,
   STATE_RE,
   serverClientsOf,
   startOAuthFlow,
 } from "./flow";
+import { listTools, type McpToolInfo, McpUpstreamError } from "./mcp-client";
 import { ConnectorOAuthError, discover, previewClient } from "./oauth";
 
 /**
@@ -671,4 +685,211 @@ export async function installForAsker(
     metadata: { serverId, source: p.source },
   });
   return { kind: "installed", serverId };
+}
+
+// ---------------------------------------------------------------- the sealed key (07.41-21, D-02 station 7, D-03 W3)
+
+/** The longest key the connect card takes (Pitfall 5): longer is refused before anything reaches the service. */
+export const CONNECT_KEY_MAX = 4096;
+
+/**
+ * True when `value` (already trimmed) can be a key the card takes: 1 to 4,096 characters a header value may hold, no
+ * line break or other control character but tab (`HEADER_VALUE_RE`). Checked before any read or outbound call.
+ */
+export function isConnectKeyValue(value: string): boolean {
+  return value.length > 0 && value.length <= CONNECT_KEY_MAX && HEADER_VALUE_RE.test(value);
+}
+
+/** How a key from the connect card ended (`saveConnectSecret`). Only `saved` stored anything. */
+export type ConnectSecretResult =
+  | { kind: "saved"; accountId: string }
+  /** The service refused the key (or it cannot be a header value): nothing stored, the card may ask again. */
+  | { kind: "rejected" }
+  /** The server, the right, the audience or the consented widening no longer holds: nothing stored. */
+  | { kind: "unavailable" }
+  /** The request moved meanwhile (`complete` answered false): everything rolled back. */
+  | { kind: "moved" };
+
+class SealAbort extends Error {
+  constructor(readonly kind: "unavailable" | "moved") {
+    super(kind);
+  }
+}
+
+type KeyServer = typeof mcpServers.$inferSelect;
+
+/** Whether `server` takes keys as `audience` asks, read as the asker (`askerId`) in `tx`. */
+async function keyServerFor(
+  tx: Tx,
+  perms: PermissionService,
+  serverId: string,
+  askerId: string,
+  shared: boolean,
+): Promise<KeyServer | null> {
+  const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, serverId)).limit(1);
+  if (
+    !server?.url ||
+    accountMethodForMode(server.authMode) !== "secret" ||
+    rendersInCell(server.authMode) ||
+    server.transport === "sandboxed-stdio"
+  )
+    return null;
+  if (!shared) {
+    if (server.authMode !== "per_member_secret" || !(await perMemberServer(tx, server.id))) return null;
+    return (await mcpServerUsable(tx, server.id, askerId)) ? server : null;
+  }
+  if (await mcpServerUsable(tx, server.id, askerId)) return server;
+  const manages = await perms.decide(tx, { kind: "user", userId: askerId }, "mcp.manage", orgResource());
+  return manages.allowed ? server : null;
+}
+
+/**
+ * 07.41-21 (D-02 station 7, D-03 W3, Pitfall 5; CC-11, CC-12): a key pasted into a connect card, kept only if it
+ * works. The value lives in this call's memory only: it is never logged, audited, returned, cached or stored anywhere
+ * but the sealed secret.
+ *
+ * 1. As the asker (`ctx`): the server takes keys and the asker may use it (a shared audience: or manages MCP servers).
+ * 2. Outside any transaction: the key lists the server's tools, through the egress guard, at the server's own address
+ *    only (the 07.40 shared-key check, `checkSharedKey`'s). A refusal stores nothing and caches nothing (`rejected`);
+ *    the log line carries the server id and the upstream code alone.
+ * 3. One transaction as the asker, the server row held first (`lockMcpServer`): the server is the one checked (same
+ *    address, header and mode), then 07.40's writer seals it.
+ *    - The asker alone (`owner`): `storeConnection` (the member key path: a new account named `label`, or without one
+ *      the default account), audited `connector.connected` as the Settings key route does.
+ *    - A team, people or the whole company: the audience is decided again now (`decideAccountAudience`), the server is
+ *      widened only here and only exactly as the card stated (`widenServerAudience`, `consented`), and the one shared
+ *      account is sealed (`createSharedAccount`, which audits `connector.account_created`).
+ *    The tools the check listed fill the catalog when the server has none yet, so the continued turn is offered them.
+ *    Last, `complete` (the caller's card completion) runs in the same transaction; false rolls everything back.
+ */
+export async function saveConnectSecret(
+  core: Core,
+  perms: PermissionService,
+  p: {
+    ctx: TenantCtx;
+    serverId: string;
+    label: string | null;
+    audience: ConnectorAccountAudience;
+    /** The server audience the card stated it widens the server to (bound into its hash), or null. */
+    consented: McpServerAudience | null;
+    value: string;
+    complete: (tx: Tx, accountId: string) => Promise<boolean>;
+  },
+): Promise<ConnectSecretResult> {
+  const askerId = p.ctx.userId;
+  if (!askerId) return { kind: "unavailable" };
+  const shared = p.audience.kind !== "owner";
+  const server = await core.db.withTenant(p.ctx, (tx) =>
+    keyServerFor(tx, perms, p.serverId, askerId, shared),
+  );
+  if (!server?.url) return { kind: "unavailable" };
+  const url = server.url;
+  const headerName = server.memberHeaderName ?? "Authorization";
+  const headerValue = (server.memberHeaderPrefix ?? "") + p.value;
+  if (!isConnectKeyValue(p.value) || !HEADER_VALUE_RE.test(headerValue)) return { kind: "rejected" };
+
+  let tools: McpToolInfo[];
+  try {
+    tools = await listTools(
+      egressFor(core.env),
+      { url, transport: server.transport === "sse" ? "sse" : "streamable-http" },
+      { headerName, headerValue },
+    );
+  } catch (err) {
+    const code = err instanceof McpUpstreamError ? err.code : "upstream_error";
+    core.log.info({ serverId: server.id, code }, "connect key refused");
+    return { kind: "rejected" };
+  }
+
+  try {
+    const accountId = await core.db.withTenant(p.ctx, async (tx) => {
+      if (!(await lockMcpServer(tx, server.id))) throw new SealAbort("unavailable");
+      const now = await keyServerFor(tx, perms, server.id, askerId, shared);
+      if (
+        !now ||
+        now.url !== url ||
+        now.authMode !== server.authMode ||
+        now.transport !== server.transport ||
+        (now.memberHeaderName ?? "Authorization") !== headerName ||
+        (now.memberHeaderPrefix ?? "") !== (server.memberHeaderPrefix ?? "")
+      )
+        throw new SealAbort("unavailable");
+      const bundle = { kind: "secret" as const, value: p.value, serverUrl: url };
+      let id: string;
+      if (!shared) {
+        const row = await storeConnection(tx, core, {
+          userId: askerId,
+          serverId: now.id,
+          ...(p.label ? { account: { mode: "new" as const, label: p.label } } : {}),
+          bundle,
+        });
+        await core.audit.record(tx, {
+          action: "connector.connected",
+          resourceType: "connector_connection",
+          resourceId: row.id,
+          metadata: { serverId: now.id, connectionId: row.id, method: "secret" },
+        });
+        id = row.id;
+      } else {
+        const decision = await decideAccountAudience(
+          tx,
+          perms,
+          { kind: "user", userId: askerId },
+          p.audience,
+        );
+        const decided = decision.allowed ? decision.audience : null;
+        if (!decided || (decided.kind !== "company" && decided.kind !== "units" && decided.kind !== "people"))
+          throw new SealAbort("unavailable");
+        if (
+          !(await widenServerAudience(core, tx, perms, {
+            serverId: now.id,
+            askerId,
+            audience: decided,
+            consented: p.consented,
+          }))
+        )
+          throw new SealAbort("unavailable");
+        const label = await sharedLabelFor(tx, now, p.label);
+        if (!label) throw new SealAbort("unavailable");
+        const account = await createSharedAccount(tx, core, {
+          serverId: now.id,
+          label,
+          audience: decided,
+          method: "secret",
+          bundle,
+          createdBy: askerId,
+          checkedUrl: url,
+        });
+        id = account.id;
+      }
+      // Like a first key anywhere: the catalog is filled from the first credential that works, never replaced.
+      const [tool] = await tx
+        .select({ name: mcpServerTools.name })
+        .from(mcpServerTools)
+        .where(eq(mcpServerTools.serverId, now.id))
+        .limit(1);
+      if (!tool) {
+        await replaceServerTools(
+          core,
+          tx,
+          now.id,
+          tools.map((t) => ({
+            name: t.name,
+            description: t.description,
+            readOnly: t.readOnly,
+            destructive: t.destructive,
+            inputSchema: t.inputSchema,
+          })),
+        );
+      }
+      if (!(await p.complete(tx, id))) throw new SealAbort("moved");
+      return id;
+    });
+    return { kind: "saved", accountId };
+  } catch (err) {
+    if (err instanceof SealAbort) return { kind: err.kind };
+    // A name taken, an audience target gone or the address changed while sealing (the writers' 4xx): nothing stored.
+    if (err instanceof HttpError && err.statusCode < 500) return { kind: "unavailable" };
+    throw err;
+  }
 }

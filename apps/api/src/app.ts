@@ -236,6 +236,9 @@ export async function buildApp(
             redact: [
               "req.headers.cookie",
               "req.headers.authorization",
+              // 07.41-21: the connect card's sealed key (`POST /api/v1/connect/:requestId/secret`), wherever a body
+              // is ever logged.
+              "req.body.value",
               'req.headers["x-ocw-confirmation"]',
               'req.headers["x-ocw-import-receipt"]',
               'req.headers["x-ocw-import-selection"]',

@@ -466,7 +466,8 @@ describe("decision route bodies", () => {
       false,
     );
     expect(ConnectSecretBody.safeParse({ actionHash: HASH, value: "" }).success).toBe(false);
-    expect(ConnectSecretBody.safeParse({ actionHash: HASH, value: "x".repeat(8193) }).success).toBe(false);
+    expect(ConnectSecretBody.safeParse({ actionHash: HASH, value: "x".repeat(4097) }).success).toBe(false);
+    expect(ConnectSecretBody.safeParse({ actionHash: HASH, value: "x".repeat(4096) }).success).toBe(true);
     expect(ConnectUndoBody.safeParse({ actionHash: HASH }).success).toBe(false);
     expect(ConnectOptionsQuery.safeParse({ q: "x".repeat(81) }).success).toBe(false);
     expect(ConnectOptionsQuery.parse({})).toEqual({ q: "" });

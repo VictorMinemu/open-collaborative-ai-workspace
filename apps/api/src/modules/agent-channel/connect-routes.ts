@@ -4,7 +4,9 @@ import {
   ConnectSignInAnswer,
   ConnectSignInBody,
   Id,
+  type McpServerAudience,
 } from "@ocw/contracts";
+import type { Tx } from "@ocw/db";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { markDecided } from "../../authz";
@@ -22,15 +24,17 @@ import type { PermissionService } from "../organization";
 import { registerConnectChoiceRoutes } from "./connect-choice-routes";
 import { failConnectRequest } from "./connect-complete";
 import { registerConnectConfirmRoutes } from "./connect-confirm-routes";
-import { loadConnectRequest, serverWideningOf, transition } from "./connect-requests";
+import { type ConnectRequestRow, loadConnectRequest, serverWideningOf, transition } from "./connect-requests";
+import { registerConnectSecretRoute } from "./connect-secret-route";
 import { updateConnectCard } from "./connect-view";
 
 /**
  * Phase 07.41 (D-02 station 7, D-03, R-03; CC-10 … CC-12): the person's routes on their own `connect` card, under
  * `/api/v1/connect/:requestId/…`. Every route is the asker's alone: the request is loaded as the caller under the
  * owner-only policy of `app.connect_requests`, so another member, an admin or another organization reads no row and
- * gets 404 (hidden = missing). Later widgets (secret) register here too; confirm, cancel, undo and connect again are
- * `registerConnectConfirmRoutes`' (07.41-16); choose and the option search `registerConnectChoiceRoutes`' (07.41-20).
+ * gets 404 (hidden = missing). Confirm, cancel, undo and connect again are `registerConnectConfirmRoutes`' (07.41-16);
+ * choose and the option search `registerConnectChoiceRoutes`' (07.41-20); the sealed key `registerConnectSecretRoute`'s
+ * (07.41-21, with `decideTapAudience`).
  *
  * `POST …/sign-in {actionHash}`: the tap is the one audited, hash-bound consent to exactly what the card showed.
  * 1. One tenant transaction as the caller: the request (404 when not theirs), the sign-in widget in state idle or
@@ -77,6 +81,38 @@ async function failRequest(
 }
 
 /**
+ * The audience a `sign_in` or `secret` card's tap consents to, decided again now as the asker (07.41-18, R-03, R-05),
+ * in the caller's transaction: the asker alone stands as it is; anyone else must be allowed now
+ * (`decideAccountAudience`; a request from a tainted turn never shares), and the server's own audience must cover it,
+ * or the widening decided now (`serverAudienceFit`, read only) must be exactly the one the card stated and its hash
+ * bound (`serverWideningOf`). Null = refused. Nothing is written: the widening is the sealing step's
+ * (`widenServerAudience`).
+ */
+export async function decideTapAudience(
+  tx: Tx,
+  perms: PermissionService,
+  row: ConnectRequestRow,
+): Promise<{ audience: ConnectorAccountAudience; consented: McpServerAudience | null } | null> {
+  const stored = ConnectorAccountAudience.safeParse(row.audience ?? { kind: "owner" });
+  const audience: ConnectorAccountAudience = stored.success ? stored.data : { kind: "owner" };
+  if (audience.kind === "owner") return { audience, consented: null };
+  if (row.tainted || !row.serverId) return null;
+  const askerId = row.askerUserId;
+  const decision = await decideAccountAudience(tx, perms, { kind: "user", userId: askerId }, audience);
+  if (!decision.allowed) return null;
+  const fit = await serverAudienceFit(tx, perms, {
+    serverId: row.serverId,
+    askerId,
+    audience: decision.audience,
+  });
+  if (fit.kind === "refused") return null;
+  // The server widening decided now must be exactly the one the card stated and its hash bound.
+  const widening = wideningOf(fit);
+  if (widening !== null && !sameServerAudience(widening, serverWideningOf(row.change))) return null;
+  return { audience: decision.audience, consented: widening };
+}
+
+/**
  * The sign-in tap (steps 1–3 above) on `requestId` with `actionHash`, as the caller: the `sign-in` route's whole body,
  * and 07.41-20's multi-select commit (R-03: the selection and the sign-in are one tap, so the choose route starts the
  * sign-in of the card its selection just produced, through exactly this decision).
@@ -104,35 +140,12 @@ export async function signInFromCard(
       await failConnectRequest(tx, core, row, "not_allowed");
       return { kind: "not_allowed" as const };
     }
-    const stored = ConnectorAccountAudience.safeParse(row.audience ?? { kind: "owner" });
-    const audience: ConnectorAccountAudience = stored.success ? stored.data : { kind: "owner" };
-    if (audience.kind !== "owner") {
-      const askerId = row.askerUserId;
-      const decision = row.tainted
-        ? null
-        : await decideAccountAudience(tx, perms, { kind: "user", userId: askerId }, audience);
-      const fit = decision?.allowed
-        ? await serverAudienceFit(tx, perms, {
-            serverId: row.serverId,
-            askerId,
-            audience: decision.audience,
-          })
-        : null;
-      // The server widening decided now must be exactly the one the card stated and its hash bound.
-      const consented = serverWideningOf(row.change);
-      const widening = fit ? wideningOf(fit) : null;
-      if (
-        !decision?.allowed ||
-        !fit ||
-        fit.kind === "refused" ||
-        (widening !== null && !sameServerAudience(widening, consented))
-      ) {
-        await failConnectRequest(tx, core, row, "not_allowed");
-        return { kind: "not_allowed" as const };
-      }
-      return { kind: "allowed" as const, row, audience: decision.audience, consented: widening };
+    const tap = await decideTapAudience(tx, perms, row);
+    if (!tap) {
+      await failConnectRequest(tx, core, row, "not_allowed");
+      return { kind: "not_allowed" as const };
     }
-    return { kind: "allowed" as const, row, audience, consented: null };
+    return { kind: "allowed" as const, row, audience: tap.audience, consented: tap.consented };
   });
   if (decided.kind === "expired") throw conflict(EXPIRED, "card_expired");
   if (decided.kind === "not_allowed") throw forbidden(NOT_ALLOWED, "not_allowed");
@@ -201,6 +214,8 @@ export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: P
       registerConnectConfirmRoutes(scope, core, { perms });
       // 07.41-20: choose and the multi-select's option search (connect-choice-routes.ts).
       registerConnectChoiceRoutes(scope, core, { perms, signIn: signInFromCard });
+      // 07.41-21: the sealed key field (connect-secret-route.ts), with this file's tap decision.
+      registerConnectSecretRoute(scope, core, { perms, decideTap: decideTapAudience });
       scope.post(
         "/connect/:requestId/sign-in",
         {
