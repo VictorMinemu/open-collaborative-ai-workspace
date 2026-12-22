@@ -95,13 +95,25 @@ const testBot = (as: TestClient, agentId: string, serverId: string) =>
 const putKey = (as: TestClient, agentId: string, serverId: string, value = KEY) =>
   as.request("PUT", `${base(agentId, serverId)}/secret`, { value });
 
+/** A bot's fixed account on a server, read from the account model (07.40, D-05): the custody bot row. */
 const botRow = async (agentId: string, serverId: string) =>
   (
-    await s.su.query("select * from app.connector_bot_connections where agent_id = $1 and server_id = $2", [
-      agentId,
-      serverId,
-    ])
+    await s.su.query(
+      "select * from app.connector_accounts where custody = 'bot' and agent_id = $1 and server_id = $2",
+      [agentId, serverId],
+    )
   ).rows[0] as Json | undefined;
+
+/** Every bot account's fixed shape (07.40, D-05): custody and audience bot, AAD form 5, bound to its bot only. */
+const botAccount = (agentId: string, method: "secret" | "oauth") => ({
+  custody: "bot",
+  audience_kind: "bot",
+  method,
+  aad_form: 5,
+  agent_id: agentId,
+  owner_user_id: null,
+  is_default: false,
+});
 
 const secretExists = async (id: string | null | undefined) =>
   id ? (await s.su.query("select 1 from app.secrets where id = $1", [id])).rowCount === 1 : false;
@@ -129,17 +141,15 @@ const keyServer = (name: string, extra: Json = {}) =>
   );
 
 /**
- * Every sealed connector credential of `orgId` that no member, organization or bot connection references: must stay
- * empty (T-0726-30-I).
+ * Every sealed connector credential of `orgId` that no account (member, organization or bot custody) references: must
+ * stay empty (T-0726-30-I).
  */
 const orphans = async (orgId: string) =>
   (
     await s.su.query(
       `select s.id from app.secrets s
         where s.organization_id = $1 and s.kind = 'connector_credential'
-          and not exists (select 1 from app.connector_connections c where c.secret_id = s.id)
-          and not exists (select 1 from app.connector_org_connections o where o.secret_id = s.id)
-          and not exists (select 1 from app.connector_bot_connections b where b.secret_id = s.id)`,
+          and not exists (select 1 from app.connector_accounts a where a.secret_id = s.id)`,
       [orgId],
     )
   ).rows;
@@ -332,9 +342,10 @@ describe("the account choice (D-30)", () => {
       connectedAt: expect.any(String),
     });
     expect(await botRow(finanzasId, holded.id)).toMatchObject({
+      ...botAccount(finanzasId, "secret"),
       status: "pending",
       secret_id: null,
-      connected_by: samId,
+      created_by: samId,
     });
     expect((await ok(setupOf(sam, finanzasId, holded.id))).connection?.status).toBe("pending");
 
@@ -369,9 +380,21 @@ describe("the account choice (D-30)", () => {
 
     // A connected account is never removed by choosing "each person's own account".
     await ok(chooseMode(sam, finanzasId, holded.id, "fixed"));
+    const pendingAccount = await botRow(finanzasId, holded.id);
+    expect(pendingAccount).toMatchObject({
+      ...botAccount(finanzasId, "secret"),
+      status: "pending",
+      secret_id: null,
+    });
     await ok(putKey(sam, finanzasId, holded.id));
     const connected = await botRow(finanzasId, holded.id);
-    expect(connected).toMatchObject({ status: "connected" });
+    // The key fills the pending account in place: the same account id, now connected with a sealed secret.
+    expect(connected).toMatchObject({
+      ...botAccount(finanzasId, "secret"),
+      id: pendingAccount?.id,
+      status: "connected",
+      secret_id: expect.any(String),
+    });
     const kept = await ok(chooseMode(sam, finanzasId, holded.id, "member"));
     expect(kept.account).toMatchObject({ mode: "fixed" });
     expect(kept.connection).toMatchObject({ status: "connected" });
@@ -444,11 +467,11 @@ describe("Disconnect: revoked at the provider, the row and its secret gone, audi
     const start = await ok(sam.request("POST", `${base(finanzasId, crm.id)}/connect`));
     expect((await callback(s, await authorize(s, start.authorizeUrl), sam)).status).toBe(302);
     const row = await botRow(finanzasId, crm.id);
-    expect(row).toMatchObject({ status: "connected" });
+    expect(row).toMatchObject({ ...botAccount(finanzasId, "oauth"), status: "connected" });
     expect(await secretExists(row?.secret_id)).toBe(true);
     const setup = await ok(setupOf(sam, finanzasId, crm.id));
-    expect(setup.connection).toMatchObject({ status: "connected", connectedAs: row?.connected_as });
-    expect((await ok(testBot(sam, finanzasId, crm.id))).accountLabel).toBe(row?.connected_as);
+    expect(setup.connection).toMatchObject({ status: "connected", connectedAs: row?.account_label });
+    expect((await ok(testBot(sam, finanzasId, crm.id))).accountLabel).toBe(row?.account_label);
 
     await fails(disconnectBot(mia, finanzasId, crm.id), 403, "bot_account_not_allowed");
     await fails(disconnectBot(lia, finanzasId, crm.id), 403, "bot_account_not_allowed");
@@ -491,13 +514,12 @@ describe("lifecycle: no fixed account or its secret outlives its bot, its server
 
   /** Leo's organization is never touched by organization A's clearing. */
   const leoUntouched = async () => {
-    const row = (
-      await s.su.query(
-        "select secret_id from app.connector_bot_connections where agent_id = $1 and server_id = $2",
-        [leoBot, leoServer],
-      )
-    ).rows[0] as Json | undefined;
-    expect(row).toBeDefined();
+    const row = await botRow(leoBot, leoServer);
+    expect(row).toMatchObject({
+      ...botAccount(leoBot, "secret"),
+      organization_id: s.orgB,
+      status: "connected",
+    });
     expect(await secretExists(row?.secret_id)).toBe(true);
     expect(await orphans(s.orgB)).toEqual([]);
   };
@@ -524,10 +546,11 @@ describe("lifecycle: no fixed account or its secret outlives its bot, its server
     const [cajaSecret] = await fixedSecrets([cajaId], shared.id);
     const memberSecret = (
       await s.su.query(
-        "select secret_id from app.connector_connections where user_id = $1 and server_id = $2",
+        "select secret_id from app.connector_accounts where custody = 'member' and owner_user_id = $1 and server_id = $2",
         [samId, shared.id],
       )
     ).rows[0]?.secret_id as string;
+    expect(memberSecret).toEqual(expect.any(String));
     await fails(sam.request("DELETE", `/api/v1/mcp-servers/${shared.id}`), 409, "connections_exist");
     expect(await botRow(cajaId, shared.id)).toBeDefined();
     expect(await disconnectAudits(shared.id)).toEqual([]);

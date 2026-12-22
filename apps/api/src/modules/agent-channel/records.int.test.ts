@@ -1030,10 +1030,11 @@ describe("per-member connector: written with the requester's own account, only w
     expect(notes()).toEqual(["Updated from OCW by Ops helper for Sam Lee: Status"]);
     const used = (
       await s.su.query(
-        "select last_used_at from app.connector_connections where user_id = $1 and server_id = $2",
+        "select custody, audience_kind, owner_user_id, last_used_at from app.connector_accounts where custody = 'member' and owner_user_id = $1 and server_id = $2",
         [s.samId, personal.id],
       )
     ).rows[0] as Json;
+    expect(used).toMatchObject({ custody: "member", audience_kind: "owner", owner_user_id: s.samId });
     expect(used.last_used_at).not.toBeNull();
   });
 
@@ -1041,7 +1042,7 @@ describe("per-member connector: written with the requester's own account, only w
     const path = `/api/v1/connectors/${personal.id}/accounts`;
     const first = (
       await s.su.query(
-        "select id from app.connector_connections where organization_id=$1 and server_id=$2 and user_id=$3 and is_default",
+        "select id from app.connector_accounts where organization_id=$1 and server_id=$2 and custody='member' and owner_user_id=$3 and is_default",
         [s.orgA, personal.id, s.samId],
       )
     ).rows[0].id;
@@ -1128,10 +1129,11 @@ describe("per-member connector: written with the requester's own account, only w
     expect(await botReplies(c.messageId)).toEqual([]);
     const used = (
       await s.su.query(
-        "select user_id, last_used_at from app.connector_connections where server_id = $1 order by user_id",
+        "select owner_user_id as user_id, last_used_at from app.connector_accounts where custody = 'member' and server_id = $1 order by owner_user_id",
         [personal.id],
       )
     ).rows as Json[];
+    expect(used.map((u) => u.user_id).sort()).toEqual([s.samId, s.victorId].sort());
     // Both accounts were used: Víctor's to compare (as every check reads), Sam's to write.
     for (const u of used) expect(u.last_used_at, String(u.user_id)).not.toBeNull();
     const after = await row(watched.id);
@@ -1151,7 +1153,8 @@ describe("per-member connector: written with the requester's own account, only w
     const [share] = (
       await s.su.query(
         `select s.id from app.member_account_shares s
-         join app.connector_connections c on c.id=s.resource_id and c.organization_id=s.organization_id and c.user_id=s.user_id
+         join app.connector_accounts c on c.id=s.resource_id and c.organization_id=s.organization_id
+           and c.custody='member' and c.owner_user_id=s.user_id
          where s.user_id = $1 and c.server_id = $2 and s.conversation_id = $3
            and s.resource_kind='connector' and s.revoked_at is null and c.is_default`,
         [s.victorId, personal.id, ordersId],
