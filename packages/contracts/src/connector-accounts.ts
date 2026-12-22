@@ -1,5 +1,8 @@
 import { z } from "zod";
+import { Id } from "./common";
 import {
+  ClientCredentialsInput,
+  ConnectorAccountCreate,
   type ConnectorAuthMode,
   isOrgCredentialMode,
   isPerMemberMode,
@@ -68,3 +71,140 @@ export function accountMethodForMode(mode: ConnectorAuthMode): ConnectorAccountM
   if (isPerMemberMode(mode)) return "secret";
   return null;
 }
+
+// ---------------------------------------------------------------- D-06: audiences, requests and answers (07.40-05)
+
+/** The most units or people one account's audience names (D-01). */
+export const CONNECTOR_ACCOUNT_AUDIENCE_TARGETS_MAX = 50;
+
+/** 1..50 distinct stable ids (principle 11: never names). */
+const audienceTargets = () =>
+  z
+    .array(Id)
+    .min(1)
+    .max(CONNECTOR_ACCOUNT_AUDIENCE_TARGETS_MAX)
+    .refine((ids) => new Set(ids).size === ids.length, { message: "Duplicate target" });
+
+const ownerAudience = z.strictObject({ kind: z.literal("owner") });
+const companyAudience = z.strictObject({ kind: z.literal("company") });
+const unitsAudience = z.strictObject({ kind: z.literal("units"), unitIds: audienceTargets() });
+const peopleAudience = z.strictObject({ kind: z.literal("people"), userIds: audienceTargets() });
+const botAudience = z.strictObject({ kind: z.literal("bot"), agentId: Id });
+
+/**
+ * Who may use an account, as a request names it (D-01, D-02). Decided only by `decideAccountAudience` in the API's
+ * connectors module: a member gives an account only to themselves, a lead only to the units they lead (and below), an
+ * admin (`mcp.manage`) to anyone, a bot's account follows D-30.
+ */
+export const ConnectorAccountAudience = z.discriminatedUnion("kind", [
+  ownerAudience,
+  companyAudience,
+  unitsAudience,
+  peopleAudience,
+  botAudience,
+]);
+export type ConnectorAccountAudience = z.infer<typeof ConnectorAccountAudience>;
+
+/** Re-targeting a shared account (R-03): a personal or a bot account keeps its audience (`audience_fixed`). */
+export const ConnectorAccountAudienceChange = z.discriminatedUnion("kind", [
+  companyAudience,
+  unitsAudience,
+  peopleAudience,
+]);
+export type ConnectorAccountAudienceChange = z.infer<typeof ConnectorAccountAudienceChange>;
+
+/** Removing one unit or one person from an account's audience, by stable id. */
+export const ConnectorAccountAccessRevoke = z.strictObject({
+  kind: z.enum(["unit", "user"]),
+  targetId: Id,
+});
+export type ConnectorAccountAccessRevoke = z.infer<typeof ConnectorAccountAccessRevoke>;
+
+/** The name shown for a unit or person that is gone (deleted unit, deactivated member). */
+export const FORMER_TEAM_NAME = "Former team";
+export const FORMER_MEMBER_NAME = "Former member";
+
+const namedTargets = z
+  .array(z.strictObject({ id: Id, name: z.string() }))
+  .min(1)
+  .max(CONNECTOR_ACCOUNT_AUDIENCE_TARGETS_MAX);
+
+/**
+ * An audience as one viewer sees it (mirrors `McpAudienceView`): targets are named per viewer, and a viewer who may not
+ * see them gets the kind alone.
+ */
+export const ConnectorAccountAudienceView = z.discriminatedUnion("kind", [
+  ownerAudience,
+  companyAudience,
+  z.strictObject({ kind: z.literal("units"), units: namedTargets.optional() }),
+  z.strictObject({ kind: z.literal("people"), people: namedTargets.optional() }),
+  z.strictObject({ kind: z.literal("bot"), agentId: Id, name: z.string() }),
+]);
+export type ConnectorAccountAudienceView = z.infer<typeof ConnectorAccountAudienceView>;
+
+/** A new account's OAuth client credentials: unlike the organization connection's PUT, the secret is required. */
+const NewClientCredentials = z.strictObject({
+  ...ClientCredentialsInput.shape,
+  clientSecret: ClientCredentialsInput.shape.clientSecret.unwrap(),
+});
+
+/**
+ * `POST` a connector account (D-06): the named-account create plus an optional audience (omitted = `owner`) and
+ * optional client credentials. A key and client credentials are two sign-in methods, never both.
+ */
+export const ConnectorAccountCreateRequest = z
+  .strictObject({
+    ...ConnectorAccountCreate.shape,
+    audience: ConnectorAccountAudience.optional(),
+    clientCredentials: NewClientCredentials.optional(),
+  })
+  .refine((r) => r.secret === undefined || r.clientCredentials === undefined, {
+    message: "A key and client credentials cannot be sent together",
+    path: ["clientCredentials"],
+  });
+export type ConnectorAccountCreateRequest = z.infer<typeof ConnectorAccountCreateRequest>;
+
+/** One account in "who can use X" (D-06, R-04). `people` = how many may use it; null when the viewer may not count. */
+export const ConnectorAccountEntry = z.strictObject({
+  id: Id,
+  label: z.string().min(1).max(60),
+  audience: ConnectorAccountAudienceView,
+  status: z.enum(["connected", "needs_reconnect"]),
+  /** The viewer created it. */
+  own: z.boolean(),
+  /** The viewer may change its audience or remove it. */
+  canManage: z.boolean(),
+  people: z.number().int().nonnegative().nullable(),
+});
+export type ConnectorAccountEntry = z.infer<typeof ConnectorAccountEntry>;
+
+/** The most accounts one "who can use X" answer lists. */
+export const CONNECTOR_WHO_CAN_USE_MAX = 200;
+
+/**
+ * "Who can use X" for one server (D-06, R-07): the shared accounts the viewer may see, how many personal accounts exist
+ * (managers only, else null) and whether the server's credential is rendered in the cell (`org_secret`).
+ */
+export const ConnectorWhoCanUse = z.strictObject({
+  serverId: Id,
+  accounts: z.array(ConnectorAccountEntry).max(CONNECTOR_WHO_CAN_USE_MAX),
+  personalAccounts: z.number().int().nonnegative().nullable(),
+  cellManaged: z.boolean(),
+});
+export type ConnectorWhoCanUse = z.infer<typeof ConnectorWhoCanUse>;
+
+/** A create's answer: the account, or the URL the person signs in at. */
+export const ConnectorAccountCreated = z.union([
+  z.strictObject({ account: ConnectorAccountEntry }),
+  z.strictObject({ authorizeUrl: z.string().max(16384) }),
+]);
+export type ConnectorAccountCreated = z.infer<typeof ConnectorAccountCreated>;
+
+/** Why an audience was refused: fixed (409), empty (422), not allowed (403), a target missing in this tenant (404). */
+export const CONNECTOR_ACCOUNT_AUDIENCE_REFUSAL_CODES = [
+  "audience_fixed",
+  "audience_empty",
+  "audience_not_allowed",
+  "target_not_found",
+] as const;
+export type ConnectorAccountAudienceRefusalCode = (typeof CONNECTOR_ACCOUNT_AUDIENCE_REFUSAL_CODES)[number];
