@@ -3198,7 +3198,7 @@ Plans:
 - [x] 07.42-07-PLAN.md — W2 · Tracer 5/6: daemon half (relay, in-process ocw_connectors for Claude Code, redacted mapper rows, Device Link wiring)
 - [ ] 07.42-08-PLAN.md — W4 · Tracer 6/6: Claude Code calls whoami end to end (real API + real daemon + fake SDK), audited work_zone, canary-clean
 - [ ] 07.42-09-PLAN.md — W5 · Codex: connectors-mcp stdio shim, control socket family, -c overrides, digest-keyed restart, alias reservation
-- [ ] 07.42-10-PLAN.md — W4 · Grant hardening: minted names, sanitized schemas, 256-tool cap, ocw_account ties, list changes only between turns
+- [x] 07.42-10-PLAN.md — W4 · Grant hardening: minted names, sanitized schemas, 256-tool cap, ocw_account ties, list changes only between turns
 - [ ] 07.42-11-PLAN.md — W5 · Ledger work_connector_calls: idempotence, 100 calls per prompt, taint, ids-only events, per-viewer route
 - [ ] 07.42-12-PLAN.md — W5 · Shared sessions use each prompt author's accounts; sponsored sessions only accounts covering the requester
 - [ ] 07.42-13-PLAN.md — W6 · Approval kind work_connector.call and the plan/default permission-mode floor
