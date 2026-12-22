@@ -4,9 +4,9 @@ import { resolveOcwAccount } from "./account.js";
 import {
   AgentChannelHttpError,
   ASK_REQUEST_TIMEOUT_MS,
-  choiceAskedOf,
   ATTACHMENT_READ_TIMEOUT_MS,
   CONNECTOR_FIND_REQUEST_TIMEOUT_MS,
+  choiceAskedOf,
   createAgentChannelClient,
   FILE_SEND_REQUEST_TIMEOUT_MS,
   HR_REQUEST_TIMEOUT_MS,
@@ -1650,7 +1650,9 @@ it("posts mini app operations only to the three cell routes, with no implicit re
 
 describe("choiceAskedOf: the API posted the account choice card (07.41-22 follow-up)", () => {
   it("is true only for a literal true details.asked", () => {
-    expect(choiceAskedOf(JSON.stringify({ error: { code: "account_choice_required", details: { asked: true } } }))).toBe(true);
+    expect(
+      choiceAskedOf(JSON.stringify({ error: { code: "account_choice_required", details: { asked: true } } })),
+    ).toBe(true);
     expect(choiceAskedOf(JSON.stringify({ error: { details: { asked: "true" } } }))).toBe(false);
     expect(choiceAskedOf(JSON.stringify({ error: { details: { accounts: ["a"] } } }))).toBe(false);
     expect(choiceAskedOf("not json")).toBe(false);

@@ -1107,11 +1107,13 @@ export async function callConnector(
       // The model's sentence, in the language of the card the person was asked on.
       if (posted) asked = accountChoiceAsked(plan.language);
     }
+    const details = "details" in decided ? decided.details : undefined;
     throw new HttpError(
       409,
       decided.refused,
       asked ?? ("message" in decided ? decided.message : undefined) ?? MESSAGES[decided.refused],
-      "details" in decided ? decided.details : undefined,
+      // `asked: true` tells the plugin the person was asked on a card, so the model waits instead of asking again.
+      asked && details ? { ...details, asked: true } : details,
     );
   }
 

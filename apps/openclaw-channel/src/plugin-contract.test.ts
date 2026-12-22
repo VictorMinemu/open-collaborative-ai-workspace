@@ -7772,6 +7772,7 @@ describe("07.41 connect mirror (07.41-07 ↔ connect.ts, connect-copy.ts, bot-ca
     },
     copy: (await import(contracts("connect-copy.ts"))) as {
       connectModelSentence: (language: string, code: string) => string;
+      connectText: (language: string, key: string) => string;
       hasForbiddenConnectWord: (text: string) => boolean;
     },
     caps: (await import(contracts("bot-capabilities.ts"))) as {
@@ -7855,6 +7856,9 @@ describe("07.41 connect mirror (07.41-07 ↔ connect.ts, connect-copy.ts, bot-ca
         expect(sentence, `${language} ${code}`).toBe(copy.connectModelSentence(language, code));
       }
     }
+    // 07.41-22 follow-up: the plugin's "the person was asked on a card" sentence is the copy's English line.
+    const { ACCOUNT_CHOICE_ASKED } = await import("./connector-tools.js");
+    expect(ACCOUNT_CHOICE_ASKED).toBe(copy.connectText("en", "model_account_choice_asked"));
     // The descriptions name no URL, key value or token, and never a technical word a person would read back.
     for (const d of [m.CONNECT_TOOL_DESCRIPTION, m.CONNECTIONS_TOOL_DESCRIPTION]) {
       expect(d).not.toMatch(/https?:|www\./iu);

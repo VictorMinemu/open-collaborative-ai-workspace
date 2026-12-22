@@ -205,6 +205,8 @@ export class AgentChannelHttpError extends Error {
      */
     readonly conflictCard?: AgentChannelBoardCard,
     readonly accounts?: string[],
+    /** 07.41-22 follow-up: a 409 `account_choice_required` whose card the API posted (`error.details.asked === true`). */
+    readonly choiceAsked?: boolean,
   ) {
     super(message);
     this.name = "AgentChannelHttpError";
@@ -246,7 +248,18 @@ function refusalDetailsOf(body: string): AgentChannelApprovalRefusalDetails | un
   }
 }
 
-/** `error.details.approval` of an API error body when it is a well-formed approval (07.5), else undefined. */
+/** 07.41-22 follow-up: the API posted the account choice card (`error.details.asked` is literally `true`). */
+export function choiceAskedOf(body: string): boolean {
+  try {
+    return (
+      (JSON.parse(body) as { error?: { details?: { asked?: unknown } } } | null)?.error?.details?.asked ===
+      true
+    );
+  } catch {
+    return false;
+  }
+}
+
 function accountNames(body: string) {
   try {
     const list: unknown = JSON.parse(body)?.error?.details?.accounts;
@@ -259,6 +272,8 @@ function accountNames(body: string) {
     return undefined;
   }
 }
+
+/** `error.details.approval` of an API error body when it is a well-formed approval (07.5), else undefined. */
 export function approvalOf(body: string): AgentChannelToolCallApproval | undefined {
   return refusalDetailsOf(body)?.approval;
 }
@@ -595,6 +610,7 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
           sentenceAnswerOf(raw.slice(0, 4_000)),
           res.status === 409 ? conflictCardOf(raw.slice(0, 64_000)) : undefined,
           res.status === 409 ? accountNames(raw.slice(0, 4000)) : undefined,
+          res.status === 409 ? choiceAskedOf(raw.slice(0, 4000)) : undefined,
         );
         if (!isRetryableStatus(res.status)) throw err;
         lastError = err;

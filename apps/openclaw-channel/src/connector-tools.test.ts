@@ -625,7 +625,9 @@ describe("refusals are fixed sentences (CONN-04, D-03, T-07.4-09-04)", () => {
       }),
     );
     const r = await tool("ocw_connector_call").execute("tc-1", CALL);
-    expect(text(r)).toBe(`${REFUSAL_SENTENCE.account_choice_required} Available accounts include info@, soporte@.`);
+    expect(text(r)).toBe(
+      `${REFUSAL_SENTENCE.account_choice_required} Available accounts include info@, soporte@.`,
+    );
   });
 
   it("the connect and member-account sentences are the UI contract's", () => {

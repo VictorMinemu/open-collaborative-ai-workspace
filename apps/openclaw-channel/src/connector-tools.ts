@@ -77,6 +77,9 @@ export const MEMBER_ACCOUNT =
 /** 07.4-12 (WINDOWS #191): a unit's key where someone outside that unit reads the conversation. */
 export const UNIT_AUDIENCE =
   "That key belongs to a team, and people outside that team read this conversation, so I can't use it here. Ask me in a private chat or a channel of that team.";
+/** 07.41-22 follow-up: the API posted a "Which mailbox?" card; the model waits for the person's tap, never asks again. */
+export const ACCOUNT_CHOICE_ASKED =
+  "I asked the person to choose the account on a card in this chat. Wait for their answer: you will hear back when they choose.";
 export const NO_TURN = "There is no active conversation turn, so I can't use this tool now.";
 export const UNREACHABLE = "The workspace could not be reached. Try again later.";
 
@@ -153,6 +156,9 @@ export function refusalOf(error: unknown, approval?: ApprovalContext): { code: s
           denial: error.denial,
         }),
       };
+    }
+    if (error.code === "account_choice_required" && error.choiceAsked === true) {
+      return { code: error.code, text: ACCOUNT_CHOICE_ASKED };
     }
     if (isRefusal(error.code) && error.code in REFUSAL_SENTENCE) {
       const code = error.code as keyof typeof REFUSAL_SENTENCE;
