@@ -4,15 +4,20 @@ import { type AddressInfo, connect, createServer, type Server, type Socket } fro
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { CONNECTOR_BRIDGE_SERVER, type SessionEvent } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FAKE_MCP_OAUTH_TOOLS } from "../../../infra/fake-model/fake-mcp-oauth.mjs";
 import { AsyncQueue } from "../../local-runtime/src/async-queue";
+import { CodexRuntime } from "../../local-runtime/src/codex/codex-runtime";
 import { CONNECTOR_STATUS_TEXT } from "../../local-runtime/src/connectors/tools";
+import { controlSocketPath } from "../../local-runtime/src/control-socket";
 import { ClaudeCodeRuntime, Daemon, type QueryFn, type QueryHandle } from "../../local-runtime/src/index";
+import { ScriptedAppServer } from "../../local-runtime/src/ocw-mcp/testing-app-server";
 import { type PairingReview, pairByDeviceCode } from "../../local-runtime/src/pair";
+import { testControlHost } from "../../local-runtime/src/testing-control";
 import { testDeviceSupervisor } from "../../local-runtime/src/testing-signed-device";
 import type { TestClient } from "./testing";
 import {
@@ -35,8 +40,8 @@ import { grantWorkHost, shareDevice, workPromptIntent } from "./testing-workzone
 
 /**
  * Phase 07.42-08 (ADR-0117; D-01 to D-03): the connector bridge with both halves real. A person asks, the API grants, the
- * daemon registers `ocw_connectors`, Claude Code calls the tool, and the API runs it with that person's account. Only
- * three things are fakes: the SDK's process (no CLI, no model), the OAuth service and the pairing's key store.
+ * daemon registers `ocw_connectors`, the runtime calls the tool, and the API runs it with that person's account. Only
+ * three things are fakes: the runtimes' processes (no CLI, no model), the OAuth service and the pairing's key store.
  */
 
 type QueryParams = Parameters<QueryFn>[0];
@@ -225,6 +230,86 @@ class SyntheticClaude implements QueryHandle {
   }
 }
 
+/**
+ * `codex app-server` as 0.172.0 and 0.179.0 drive an MCP server, without a model: one process per app-server, started
+ * after the thread opened, and a list and a call per turn. The process is the real `ocw-runtime connectors-mcp`.
+ */
+class SyntheticCodex extends ScriptedAppServer {
+  readonly turns: Array<Omit<Turn, "server">> = [];
+  private readonly client: Promise<Client | null>;
+
+  constructor(
+    args: readonly string[],
+    private readonly script: { call: string[]; think: () => Promise<unknown> },
+  ) {
+    super(args);
+    this.connectorStatus = "starting";
+    this.client = this.connect();
+    this.stdin.on("data", (chunk: string) => {
+      if (chunk.includes('"method":"thread/start"') || chunk.includes('"method":"thread/resume"'))
+        void this.client.then(
+          (client) => client && this.reportServer(CONNECTOR_BRIDGE_SERVER, "ready"),
+          () => this.reportServer(CONNECTOR_BRIDGE_SERVER, "failed"),
+        );
+      if (chunk.includes('"method":"turn/start"')) void this.turn().finally(() => this.completeTurn());
+    });
+  }
+
+  private override(key: string) {
+    const prefix = `mcp_servers.${CONNECTOR_BRIDGE_SERVER}.${key}=`;
+    return this.args.find((arg) => arg.startsWith(prefix))?.slice(prefix.length) ?? "";
+  }
+
+  private async connect(): Promise<Client | null> {
+    if (this.override("enabled") !== "true") return null;
+    const pairs = [...this.override("env").matchAll(/(\w+)=("(?:[^"\\]|\\.)*")/g)];
+    const client = new Client({ name: "synthetic-codex", version: "0.0.0" });
+    await client.connect(
+      new StdioClientTransport({
+        command: JSON.parse(this.override("command")),
+        args: JSON.parse(this.override("args")),
+        env: Object.fromEntries(pairs.map(([, name, value]) => [name, JSON.parse(value ?? "")])),
+        stderr: "ignore",
+      }),
+    );
+    return client;
+  }
+
+  private async turn() {
+    const client = await this.client.catch(() => null);
+    const turn: Omit<Turn, "server"> = { tools: null, results: [] };
+    this.turns.push(turn);
+    if (!client) return;
+    turn.tools = (await client.listTools()).tools;
+    await this.script.think();
+    for (const { name } of turn.tools.filter((t) => this.script.call.includes(t.description ?? ""))) {
+      const item = {
+        type: "mcpToolCall",
+        id: randomUUID(),
+        server: CONNECTOR_BRIDGE_SERVER,
+        tool: name,
+        arguments: {},
+      };
+      const report = (method: string, rest: Json) =>
+        this.notify(method, { threadId: "thread-1", turnId: "turn-1", item: { ...item, ...rest } });
+      report("item/started", { status: "inProgress" });
+      const result = (await client.callTool({ name, arguments: {} })) as CallToolResult;
+      turn.results.push(result);
+      report("item/completed", { status: result.isError ? "failed" : "completed", result, error: null });
+    }
+  }
+
+  /** What a sub-agent or a background job of this process could still do. */
+  async callNow(name: string | undefined) {
+    return (await this.client)?.callTool({ name: name ?? "", arguments: {} });
+  }
+
+  override kill(signal?: NodeJS.Signals) {
+    void this.client.then((client) => client?.close()).catch(() => {});
+    super.kill(signal);
+  }
+}
+
 const textMessage = (text: string) => ({
   id: randomUUID(),
   role: "assistant",
@@ -264,10 +349,11 @@ class PublicAddress {
   wire = () => Buffer.concat(this.received).toString("utf8");
 }
 
-describe("a Claude Code session on a real daemon and a real API", () => {
+describe("a Work Zone session on a real daemon and a real API", () => {
   const address = new PublicAddress();
   const logs: string[] = [];
   const queries: SyntheticClaude[] = [];
+  const appServers: SyntheticCodex[] = [];
   /** What the adapter gave to the daemon, before the daemon's own redaction. */
   const emitted: Array<{ sessionId: string; event: SessionEvent }> = [];
   const script = {
@@ -305,6 +391,7 @@ describe("a Claude Code session on a real daemon and a real API", () => {
     // Short: the runtime's control socket lives below it, and its path has a hard limit.
     home = realpathSync(mkdtempSync(joinPath(tmpdir(), "ocw-ct-")));
     const profile = joinPath(home, "profile");
+    testControlHost().install();
     const project = joinPath(home, "synthetic-project");
     mkdirSync(project);
     const authority = testDeviceSupervisor(origin);
@@ -341,19 +428,36 @@ describe("a Claude Code session on a real daemon and a real API", () => {
         return query;
       },
     });
-    const launch = runtime.start.bind(runtime);
-    runtime.start = (options, sink) =>
-      launch(options, (event) => {
-        emitted.push({ sessionId: options.sessionId, event });
-        sink(event);
-      });
+    const codex = new CodexRuntime({
+      codexPath: joinPath(home, "synthetic-codex"),
+      detect: async () => ({ id: "codex", installed: true, version: "0.172.0", loggedIn: true }),
+      logger,
+      browserShim: {
+        command: process.execPath,
+        entry: [joinPath(import.meta.dirname, "../../local-runtime/bin/ocw-runtime")],
+        home: profile,
+      },
+      spawnAppServer: ({ args }) => {
+        const appServer = new SyntheticCodex(args ?? [], script);
+        appServers.push(appServer);
+        return appServer;
+      },
+    });
+    for (const adapter of [runtime, codex]) {
+      const launch = adapter.start.bind(adapter);
+      adapter.start = (options, sink) =>
+        launch(options, (event) => {
+          emitted.push({ sessionId: options.sessionId, event });
+          sink(event);
+        });
+    }
     daemon = await Daemon.create({
       home: profile,
       env: { CODEX_HOME: joinPath(home, "codex"), OCW_RUNTIME_HOST: "service" },
       authority,
       config: { serverUrl: origin, deviceId, deviceKeyRef: authority.context.reference },
-      controlSocket: false,
-      runtimes: [runtime],
+      controlSocket: controlSocketPath(profile),
+      runtimes: [runtime, codex],
       logger,
       link: { backoffMinMs: 50, backoffMaxMs: 100 },
     });
@@ -364,12 +468,8 @@ describe("a Claude Code session on a real daemon and a real API", () => {
       return projects.find((p: Json) => p.name === local.name)?.id as string | undefined;
     });
     await shareDevice(s.victor, deviceId, anaId);
-    await grantWorkHost(s.stack, s.victor, {
-      deviceId,
-      projectId,
-      runtime: "claude-code",
-      maxMode: "default",
-    });
+    for (const runtime of ["claude-code", "codex"] as const)
+      await grantWorkHost(s.stack, s.victor, { deviceId, projectId, runtime, maxMode: "default" });
   }, 240_000);
 
   afterAll(async () => {
@@ -556,6 +656,65 @@ describe("a Claude Code session on a real daemon and a real API", () => {
     const answers = JSON.stringify(claude.turns.map(({ tools, results }) => ({ tools, results })));
     for (const secret of await privateStrings())
       for (const text of [address.wire(), logs.join("\n"), answers, JSON.stringify(await detailOf(id))])
+        expect(text.includes(secret), "a private string reached the device or the timeline").toBe(false);
+  });
+
+  it("gives Codex the same call through the shim's own process, for every prompt of its author", async () => {
+    script.call = [WHOAMI];
+    const id = await start({ runtime: "codex" });
+    await waitFor(id, "the session never became idle", (d) => d.session.status === "idle");
+    const first = await send(id, "Who am I in the CRM?");
+    await completed(id, first);
+    /** The process that ran the last turn. The workspace bridge (`ocw`) still starts another one for each prompt. */
+    const codex = () => appServers.findLast((server) => server.turns.length > 0) as SyntheticCodex;
+    const turn = codex().turns.at(-1);
+    expect(turn?.tools?.map((t) => t.description).sort(), logs.join("\n")).toEqual(
+      [ECHO_AUTH, WHOAMI].sort(),
+    );
+    const account = (await connectionRow(s, anaId, server.id)) as Json;
+    expect(turn?.results).toHaveLength(1);
+    expect(turn?.results[0]?.isError, textOf(turn?.results[0])).toBe(false);
+    expect(textOf(turn?.results[0])).toContain(subjectOf(account));
+    const [row, ...others] = await auditOf(first);
+    expect(others).toEqual([]);
+    expect(row).toMatchObject({
+      user_id: anaId,
+      resource_id: id,
+      metadata: { surface: "work_zone", accountId: account.id, outcome: "ok", promptId: first },
+    });
+
+    const next = await send(id, "And again?");
+    await completed(id, next);
+    expect(appServers.flatMap((server) => server.turns)).toHaveLength(2);
+    expect(textOf(codex().turns.at(-1)?.results[0])).toContain(subjectOf(account));
+    expect(await auditOf(next)).toHaveLength(1);
+
+    // Between turns the process still has its capability, and it can do nothing with it.
+    const whoami = turn?.tools?.find((t) => t.description === WHOAMI)?.name;
+    const before = (await fakeStats(s)).mcpCalls;
+    expect(await codex().callNow(whoami)).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: CONNECTOR_STATUS_TEXT.unavailable }],
+    });
+    expect((await fakeStats(s)).mcpCalls).toBe(before);
+
+    const sent = emitted.filter((e) => e.sessionId === id).map((e) => e.event);
+    expect(sent.filter((e) => e.type === "tool.started")).toEqual(
+      [first, next].map(() => ({
+        type: "tool.started",
+        toolUseId: expect.any(String),
+        name: `${PREFIX}${whoami}`,
+        summary: "Connector",
+      })),
+    );
+    const texts = [
+      address.wire(),
+      logs.join("\n"),
+      JSON.stringify(appServers.map(({ args, turns }) => ({ args, turns }))),
+      JSON.stringify([sent, await detailOf(id)]),
+    ];
+    for (const secret of await privateStrings())
+      for (const text of texts)
         expect(text.includes(secret), "a private string reached the device or the timeline").toBe(false);
   });
 });
