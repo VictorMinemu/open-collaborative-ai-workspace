@@ -180,6 +180,8 @@ const KIND: Record<AgentCardKind, { label: string; icon: ComponentType<{ classNa
   work_project_update: { label: "Project", icon: FolderSync },
   mini_app_draft: { label: "App draft", icon: FileText },
   mini_app: { label: "Mini app", icon: LayoutGrid },
+  // Phase 07.41 (D-03): the platform-owned connect card (body: `ConnectCard`, 07.41-08).
+  connect: { label: "Connection", icon: Plug },
 };
 
 /** Status pill colours: text at AA contrast on its tint in light and dark. */

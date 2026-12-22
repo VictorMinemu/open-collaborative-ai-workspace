@@ -1439,6 +1439,9 @@ describe("approval mirror parity (07.5-04: plugin ↔ packages/contracts tool-ap
     for (const extra of [
       { outcome: "denied", note: "Duplicate invoice" },
       { outcome: "approved", resultCode: "device_offline" },
+      // 07.41 (D-02 station 8): the asker finished connecting; the bot continues the original request.
+      { outcome: "approved", connected: { service: "Notion", label: null } },
+      { outcome: "approved", connected: { service: "Microsoft 365", label: "soporte@" } },
     ]) {
       const ev = { ...cardEvent, cardAction: { ...cardEvent.cardAction, grant: undefined, ...extra } };
       delete (ev.cardAction as Record<string, unknown>).grant;
@@ -5020,6 +5023,9 @@ describe("07.17.1.1.2 tasks", () => {
     // 07.27 (D-11, D-47): the skill draft card is platform-owned too.
     expect(m.AGENT_CARD_KINDS).toContain("skill_draft");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("skill_draft");
+    // 07.41 (D-03): the connect card is platform-owned and last.
+    expect(m.AGENT_CARD_KINDS.at(-1)).toBe("connect");
+    expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("connect");
     const input = {
       kind: "report",
       title: "Weekly report",
@@ -7323,12 +7329,14 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     };
     const m = await import("./agent-channel-protocol.js");
     expect([...m.AGENT_CARD_KINDS]).toEqual([...cards.AgentCardKind.options]);
-    expect(m.AGENT_CARD_KINDS.slice(-5)).toEqual([
+    // 07.41 appended connect after the 07.27 tail.
+    expect(m.AGENT_CARD_KINDS.slice(-6)).toEqual([
       "skill_draft",
       "work_project",
       "work_project_update",
       "mini_app_draft",
       "mini_app",
+      "connect",
     ]);
     // Every platform-owned kind of the contracts is a mirror kind no agent may post.
     for (const kind of cards.PLATFORM_OWNED_CARD_KINDS) {

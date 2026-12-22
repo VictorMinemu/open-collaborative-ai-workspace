@@ -2060,6 +2060,14 @@ export const AgentCardActionEvent = AgentMentionEvent.omit({ type: true }).exten
       .object({ status: z.enum(["signed_in", "skipped"]), host: z.string().min(1).max(260) })
       .optional()
       .catch(undefined),
+    /**
+     * 07.41 (D-02 station 8): the asker finished connecting through a `connect` card (the service and the account label,
+     * never a URL, a key or a token); the bot continues the original request. A malformed value reads as absent.
+     */
+    connected: z
+      .object({ service: z.string().min(1).max(80), label: z.string().min(1).max(60).nullable() })
+      .optional()
+      .catch(undefined),
   }),
 });
 export type AgentCardActionEvent = z.infer<typeof AgentCardActionEvent>;
@@ -4193,6 +4201,8 @@ export const AGENT_CARD_KINDS = [
   "work_project_update",
   "mini_app_draft",
   "mini_app",
+  // 07.41 (D-03): the connect card (`ocw_connect` / `ocw_connections`), platform-owned.
+  "connect",
 ] as const;
 export const AGENT_CARD_STATUSES = [
   "info",
