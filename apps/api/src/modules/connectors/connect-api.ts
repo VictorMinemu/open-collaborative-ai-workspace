@@ -148,7 +148,8 @@ async function previewAt(
  * registration), `company_app` (the admin's pre-registered client for this issuer), or a stop: `needs_client` (no
  * client the company could use), `https_required` (this workspace cannot receive a sign-in), `unreachable` (discovery
  * failed). The result is cached on the server's sign-in state like the Test sign-in and the member start do (a stop is
- * recorded; a success clears an earlier stop), best-effort in its own transaction (a member may not write the server).
+ * recorded; a success clears an earlier stop), best-effort in its own transaction: it is only a cache, so a failed
+ * write never fails the preview.
  */
 export async function previewWayIn(
   core: Core,
