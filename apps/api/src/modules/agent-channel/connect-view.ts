@@ -499,6 +499,9 @@ function askerViewOfRow(row: ConnectRequestRow, names: ConnectNames, now: number
         hint: candidate.success ? (candidate.data.keyHint ?? null) : null,
         audience: line(audience),
         unreviewed: candidate.success ? (candidate.data.unreviewed ?? null) : null,
+        // 07.41-21 review: the same disclosure as the sign-in card's (the save widens exactly what its hash bound).
+        opensServer:
+          audience?.kind === "people" && serverWideningOf(row.change)?.kind === "everyone" ? "company" : null,
       };
     }
     case "confirm": {

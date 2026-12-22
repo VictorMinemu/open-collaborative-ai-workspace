@@ -1,7 +1,7 @@
 import {
   ConnectDecisionAnswer,
   type ConnectErrorCode,
-  type ConnectorAccountAudience,
+  ConnectorAccountAudience,
   ConnectSecretBody,
   Id,
   type McpServerAudience,
@@ -15,7 +15,14 @@ import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import { isConnectKeyValue, saveConnectSecret } from "../connectors";
 import type { PermissionService } from "../organization";
 import { completeConnectRequest, failConnectRequest } from "./connect-complete";
-import { type ConnectRequestRow, loadConnectRequest, transition } from "./connect-requests";
+import {
+  actionHashOf,
+  type ConnectRequestRow,
+  ConnectStoredCandidate,
+  loadConnectRequest,
+  serverWideningOf,
+  transition,
+} from "./connect-requests";
 import { updateConnectCard } from "./connect-view";
 
 /**
@@ -100,6 +107,24 @@ async function secretErrorHandler(
   throw new HttpError(500, "internal", "Something went wrong");
 }
 
+/**
+ * The action hash of exactly what the stored request's card states (`actionHashOf` over the request, server, label,
+ * audience, way in, the server widening in `change` and the public-list host in `candidate`), as `cardStep` minted it.
+ */
+function statedHashOf(row: ConnectRequestRow): string {
+  const audience = ConnectorAccountAudience.safeParse(row.audience);
+  const candidate = ConnectStoredCandidate.safeParse(row.candidate ?? {});
+  return actionHashOf({
+    requestId: row.id,
+    serverId: row.serverId,
+    label: row.label,
+    audience: audience.success ? audience.data : null,
+    wayIn: row.wayIn,
+    serverAudience: serverWideningOf(row.change),
+    unreviewed: candidate.success ? (candidate.data.unreviewed ?? null) : null,
+  });
+}
+
 /** Fails an open request with `code` in its own transaction (the refusal that follows must not roll it back). */
 async function failRequest(core: Core, req: FastifyRequest, requestId: string, code: ConnectErrorCode) {
   await core.db.withTenant(tenant(req), async (tx) => {
@@ -172,6 +197,12 @@ export function registerConnectSecretRoute(
           return { kind: "expired" as const };
         }
         if (!row.actionHash || row.actionHash !== actionHash || !row.serverId) throw notDecidable();
+        // 07.41-21 review: the hash must bind everything the card states and the save does (the audience, a server
+        // widening, a public-list host), so a widening the card never showed, or a stale one, is refused.
+        if (actionHash !== statedHashOf(row)) {
+          await failConnectRequest(tx, core, row, "not_allowed");
+          return { kind: "not_allowed" as const };
+        }
         if (!(await perms.can(req, tx, "connector.connect"))) {
           await failConnectRequest(tx, core, row, "not_allowed");
           return { kind: "not_allowed" as const };

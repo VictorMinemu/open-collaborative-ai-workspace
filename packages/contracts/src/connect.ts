@@ -363,6 +363,11 @@ export const ConnectSecretView = z.strictObject({
   audience: ConnectAudienceLine,
   /** A public-list install's host and namespace (`ConnectUnreviewed`); absent or null for reviewed and catalog ones. */
   unreviewed: ConnectUnreviewed.nullable().optional(),
+  /**
+   * 07.41-21 review: as on the sign-in card, saving the key also opens the service itself to the whole company (named
+   * people the service was not open to, decided by an admin), stated before the save; bound into the action hash.
+   */
+  opensServer: z.literal("company").nullable().optional(),
 });
 
 /** W4: the confirmation of a grant, revoke or disconnect; the card itself is the confirmation. */

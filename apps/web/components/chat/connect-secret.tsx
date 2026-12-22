@@ -47,6 +47,8 @@ export function ConnectSecret({
   const fieldId = `${id}-field`;
   const storeId = `${id}-store`;
   const errorId = `${id}-error`;
+  const opensId = `${id}-opens`;
+  const opens = view.opensServer === "company";
   const field = useRef<HTMLInputElement>(null);
   // Booleans only: whether the field holds anything, and whether the key is shown on this screen.
   const [filled, setFilled] = useState(false);
@@ -91,6 +93,11 @@ export function ConnectSecret({
             : copyNodes(language, "secret_lead", { service: view.service })}
         </p>
         {view.unreviewed ? <UnreviewedLine language={language} unreviewed={view.unreviewed} /> : null}
+        {opens ? (
+          <p id={opensId} data-testid="connect-opens-server" className={HINT}>
+            {copyNodes(language, "opens_to_company", { service: view.service })}
+          </p>
+        ) : null}
         {canRetry ? (
           <div className="grid min-w-0 gap-1.5">
             <Label htmlFor={fieldId}>
@@ -109,7 +116,9 @@ export function ConnectSecret({
                 inputMode="text"
                 readOnly={busy}
                 aria-invalid={invalid || undefined}
-                aria-describedby={invalid ? `${storeId} ${errorId}` : storeId}
+                aria-describedby={[storeId, opens ? opensId : null, invalid ? errorId : null]
+                  .filter(Boolean)
+                  .join(" ")}
                 onInput={(e) => setFilled(e.currentTarget.value.trim() !== "")}
                 onKeyDown={onKeyDown}
                 onFocus={(e) => e.currentTarget.scrollIntoView?.({ block: "nearest" })}
