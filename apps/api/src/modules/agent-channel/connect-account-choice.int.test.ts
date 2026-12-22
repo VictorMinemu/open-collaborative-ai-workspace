@@ -460,6 +460,8 @@ describe("one tap decides the mailbox for the rest of the conversation (Task 2)"
       outcome: "approved",
       connected: { service: "Gmail", label: "soporte@" },
     });
+    // 07.41 review IN-07: Sam picked an account he already had; nothing was connected.
+    expect(delivery?.message.text).toBe("Sam Lee chose the soporte@ account for Gmail.");
 
     // The re-run call picks soporte@ through the stored choice.
     const rerun = await call(String(delivery?.eventId));

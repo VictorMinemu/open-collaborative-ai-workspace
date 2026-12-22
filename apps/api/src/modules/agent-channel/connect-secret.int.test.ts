@@ -774,3 +774,15 @@ describe("the key reaches only the secret store (the canary sweep)", () => {
     expect(JSON.stringify(modelAnswers)).not.toContain(CANARY);
   });
 });
+
+describe("07.41 review IN-07: the turn that continues says it in the request's language", () => {
+  it("Ana asks in Spanish and pastes Cifra's key: the bot hears it in Spanish", async () => {
+    await registerKeyService("Cifra");
+    const row = await anaCard("Cifra", { language: "es" });
+    expect((await post(f.ana, row.id, { actionHash: row.action_hash, value: KEY })).status).toBe(200);
+    const actions = await cardActionsOf(row.card_message_id);
+    expect(actions).toHaveLength(1);
+    expect(actions[0]?.message.text).toBe("Ana Ruiz conectó Cifra.");
+    expect(actions[0]?.cardAction).toMatchObject({ connected: { service: "Cifra", label: null } });
+  });
+});
