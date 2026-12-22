@@ -1,3 +1,4 @@
+import type { Tx } from "@ocw/db";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { finishFixtureTurns } from "../../testing";
 import {
@@ -14,7 +15,16 @@ import {
   registerOrgConnector,
   startConnectorsStack,
 } from "../../testing-connectors";
-import { accountCandidates, storeSharedAccount } from "../connectors";
+import {
+  type AccountOffer,
+  accountCandidates,
+  accountCovers,
+  accountInAudience,
+  accountOffers,
+  accountPeople,
+  clearAccounts,
+  storeSharedAccount,
+} from "../connectors";
 
 /**
  * 07.40-01 (D-01, D-03, D-04, D-05; CC-01, CC-03, CC-04, CC-05), the tracer: one `org_oauth` server holds the company
@@ -312,5 +322,144 @@ describe("the most specific shared account answers (success criterion 1, organiz
     const alex = await call(await turnOf(s.alex, alexDm));
     expect(alex.status, JSON.stringify(alex.body)).toBe(200);
     expect((await lastAudit(s.alexId)).done.metadata.accountId).toBe(companyAccountId);
+  });
+});
+
+describe("one typed wrapper per audience question (07.40-02, D-04, R-02, R-04)", () => {
+  const asUser = <T>(organizationId: string, userId: string | null, fn: (tx: Tx) => Promise<T>) =>
+    s.stack.built.core.db.withTenant(userId ? { organizationId, userId } : { organizationId }, fn);
+
+  it("a Soporte-only reader list is covered; adding an outsider is not; no readers is not", async () => {
+    expect(
+      await asUser(s.orgA, s.samId, (tx) =>
+        accountCovers(tx, { accountId: soporteAccountId, readerIds: [s.samId] }),
+      ),
+    ).toBe(true);
+    expect(
+      await asUser(s.orgA, s.samId, (tx) =>
+        accountCovers(tx, { accountId: soporteAccountId, readerIds: [s.samId, s.alexId] }),
+      ),
+    ).toBe(false);
+    expect(
+      await asUser(s.orgA, s.samId, (tx) =>
+        accountCovers(tx, { accountId: soporteAccountId, readerIds: [] }),
+      ),
+    ).toBe(false);
+    // The company account covers both.
+    expect(
+      await asUser(s.orgA, s.samId, (tx) =>
+        accountCovers(tx, { accountId: companyAccountId, readerIds: [s.samId, s.alexId] }),
+      ),
+    ).toBe(true);
+    // Another organization's transaction is never covered, even for Sam alone.
+    expect(
+      await asUser(s.orgB, s.eveId, (tx) =>
+        accountCovers(tx, { accountId: soporteAccountId, readerIds: [s.samId] }),
+      ),
+    ).toBe(false);
+  });
+
+  it("membership, offers and the people count answer from the one SQL rule", async () => {
+    expect(
+      await asUser(s.orgA, s.victorId, (tx) =>
+        accountInAudience(tx, { accountId: soporteAccountId, userId: s.samId }),
+      ),
+    ).toBe(true);
+    expect(
+      await asUser(s.orgA, s.victorId, (tx) =>
+        accountInAudience(tx, { accountId: soporteAccountId, userId: s.alexId }),
+      ),
+    ).toBe(false);
+    expect(
+      await asUser(s.orgB, s.eveId, (tx) =>
+        accountInAudience(tx, { accountId: soporteAccountId, userId: s.samId }),
+      ),
+    ).toBe(false);
+
+    const onServer = (offers: AccountOffer[]) =>
+      offers
+        .filter((o) => o.serverId === server.id)
+        .map((o) => o.accountId)
+        .sort();
+    const sam = await asUser(s.orgA, s.samId, (tx) =>
+      accountOffers(tx, { userId: s.samId, agentId: scoutId }),
+    );
+    expect(onServer(sam)).toContain(soporteAccountId);
+    expect(onServer(sam)).toContain(companyAccountId);
+    expect(sam.find((o) => o.accountId === soporteAccountId)).toEqual({
+      serverId: server.id,
+      accountId: soporteAccountId,
+      custody: "org",
+      audienceKind: "units",
+    });
+    const alex = await asUser(s.orgA, s.alexId, (tx) =>
+      accountOffers(tx, { userId: s.alexId, agentId: scoutId }),
+    );
+    expect(onServer(alex)).toEqual([companyAccountId]);
+    // An actorless delivery answers for the person; another person's lens answers nothing.
+    expect(
+      onServer(await asUser(s.orgA, null, (tx) => accountOffers(tx, { userId: s.samId, agentId: scoutId }))),
+    ).toEqual(onServer(sam));
+    expect(
+      await asUser(s.orgA, s.alexId, (tx) => accountOffers(tx, { userId: s.samId, agentId: scoutId })),
+    ).toEqual([]);
+
+    const soporteMembers = (
+      await s.su.query(
+        `select count(distinct um.user_id)::int as n from app.unit_memberships um
+           join app.org_units u on u.organization_id = um.organization_id and u.id = um.unit_id
+           join app.org_members m on m.organization_id = um.organization_id and m.user_id = um.user_id
+          where um.organization_id = $1 and $2 = any(u.path) and m.deactivated_at is null`,
+        [s.orgA, soporte],
+      )
+    ).rows[0].n as number;
+    expect(soporteMembers).toBeGreaterThan(0);
+    expect(await asUser(s.orgA, s.victorId, (tx) => accountPeople(tx, { accountId: soporteAccountId }))).toBe(
+      soporteMembers,
+    );
+    expect(await asUser(s.orgB, s.eveId, (tx) => accountPeople(tx, { accountId: soporteAccountId }))).toBe(0);
+  });
+
+  it("clearing needs a key, never reaches another organization, and returns the sealed secret ids it removed", async () => {
+    await expect(
+      asUser(s.orgA, s.victorId, (tx) =>
+        clearAccounts(tx, { serverId: null, agentId: null, custodies: ["org"] }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      asUser(s.orgA, s.victorId, (tx) =>
+        clearAccounts(tx, { serverId: server.id, agentId: null, custodies: [] }),
+      ),
+    ).rejects.toThrow();
+    const sealed = async () =>
+      (
+        await s.su.query(
+          "select secret_id from app.connector_accounts where server_id = $1 and custody = 'org' and secret_id is not null order by 1",
+          [server.id],
+        )
+      ).rows.map((r) => String(r.secret_id));
+    const before = await sealed();
+    expect(before.length).toBeGreaterThanOrEqual(2);
+    expect(
+      await asUser(s.orgB, s.eveId, (tx) =>
+        clearAccounts(tx, { serverId: server.id, agentId: null, custodies: ["member", "org", "bot"] }),
+      ),
+    ).toEqual([]);
+    expect(await sealed()).toEqual(before);
+    const cleared = await asUser(s.orgA, s.victorId, (tx) =>
+      clearAccounts(tx, { serverId: server.id, agentId: null, custodies: ["org"] }),
+    );
+    expect(cleared.sort()).toEqual(before);
+    expect(await sealed()).toEqual([]);
+    expect(await orgConnectionRow(s, s.orgA, server.id)).toBeFalsy();
+    // The earlier organization row goes with it (the mirror can never bring the account back).
+    expect(
+      (
+        await s.su.query(
+          "select count(*)::int as n from app.connector_org_connections where server_id = $1",
+          [server.id],
+        )
+      ).rows[0].n,
+    ).toBe(0);
   });
 });

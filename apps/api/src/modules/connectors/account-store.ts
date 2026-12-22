@@ -70,6 +70,107 @@ export async function accountCandidates(
   });
 }
 
+/**
+ * 07.40-02 (D-02, D-04; R-02, R-04): one typed wrapper per audience question, each over the one SQL function that
+ * decides it (`app.connector_account_*`, SECURITY DEFINER, organization taken from the tenant transaction). Rows are
+ * Zod-parsed; ids, kinds, booleans and counts only. None of them decides who may ASK: the caller has.
+ */
+
+/** Is `userId` in the account's audience (the server's own audience included)? Another organization's id is false. */
+export async function accountInAudience(tx: Tx, p: { accountId: string; userId: string }): Promise<boolean> {
+  const res = await tx.execute(
+    sql`select app.connector_account_in_audience(${p.accountId}::uuid, ${p.userId}::uuid) as ok`,
+  );
+  return z.object({ ok: z.boolean() }).parse(res.rows[0]).ok;
+}
+
+/**
+ * R-02: true only when EVERY reader of a conversation is in the account's audience. No readers is never covered. The
+ * caller passes the conversation's full reader list (people only, never a bot).
+ */
+export async function accountCovers(
+  tx: Tx,
+  p: { accountId: string; readerIds: readonly string[] },
+): Promise<boolean> {
+  if (p.readerIds.length === 0) return false;
+  const readers = sql.join(
+    p.readerIds.map((id) => sql`${id}::uuid`),
+    sql`, `,
+  );
+  const res = await tx.execute(
+    sql`select app.connector_account_covers(${p.accountId}::uuid, array[${readers}]::uuid[]) as ok`,
+  );
+  return z.object({ ok: z.boolean() }).parse(res.rows[0]).ok;
+}
+
+const OfferRow = z.object({
+  server_id: z.string(),
+  account_id: z.string(),
+  custody: ConnectorAccountCustody,
+  audience_kind: ConnectorAccountAudienceKind,
+});
+
+/** One account a person (or the turn's bot) may use: ids and kinds only, never a label, status or owner. */
+export interface AccountOffer {
+  serverId: string;
+  accountId: string;
+  custody: ConnectorAccountCustody;
+  audienceKind: ConnectorAccountAudienceKind;
+}
+
+/**
+ * Every account `userId` may use, plus `agentId`'s own account, across the organization's servers (pending choices
+ * excluded). The transaction must be `userId`'s own or carry no person (an actorless turn delivery); another person's
+ * lens answers nothing. The conversation rule (who reads) is the caller's, on top.
+ */
+export async function accountOffers(
+  tx: Tx,
+  p: { userId: string; agentId: string | null },
+): Promise<AccountOffer[]> {
+  const res = await tx.execute(
+    sql`select server_id, account_id, custody, audience_kind
+          from app.connector_account_offers(${p.userId}::uuid, ${p.agentId}::uuid)
+         order by server_id asc, account_id asc`,
+  );
+  return (res.rows as unknown[]).map((raw) => {
+    const r = OfferRow.parse(raw);
+    return {
+      serverId: r.server_id,
+      accountId: r.account_id,
+      custody: r.custody,
+      audienceKind: r.audience_kind,
+    };
+  });
+}
+
+/** R-04 "who can use X": how many active members are in the account's audience (0 for a bot's or a foreign account). */
+export async function accountPeople(tx: Tx, p: { accountId: string }): Promise<number> {
+  const res = await tx.execute(sql`select app.connector_account_people(${p.accountId}::uuid) as n`);
+  return z.object({ n: z.coerce.number().int().nonnegative() }).parse(res.rows[0]).n;
+}
+
+/**
+ * Deletes, in the caller's organization, the accounts of one server and/or one bot whose custody is listed (and their
+ * earlier-table rows while those still exist) and returns the ids of their sealed secrets, which the caller removes.
+ * Needs a server or a bot and at least one custody (the SQL function refuses otherwise). Only `mcp.manage` paths and
+ * bot deletion call it.
+ */
+export async function clearAccounts(
+  tx: Tx,
+  p: { serverId: string | null; agentId: string | null; custodies: readonly ConnectorAccountCustody[] },
+): Promise<string[]> {
+  if (p.serverId === null && p.agentId === null) throw new Error("clearAccounts needs a server or a bot");
+  if (p.custodies.length === 0) throw new Error("clearAccounts needs a custody");
+  const custodies = sql.join(
+    [...new Set(p.custodies)].map((c) => sql`${ConnectorAccountCustody.parse(c)}`),
+    sql`, `,
+  );
+  const res = await tx.execute(
+    sql`select secret_id from app.clear_connector_accounts(${p.serverId}::uuid, ${p.agentId}::uuid, array[${custodies}]::text[])`,
+  );
+  return (res.rows as unknown[]).map((raw) => z.object({ secret_id: z.string() }).parse(raw).secret_id);
+}
+
 /** Who a shared account is for (stable ids only). Targets are bounded and de-duplicated. */
 export type SharedAccountAudience =
   | { kind: "company" }

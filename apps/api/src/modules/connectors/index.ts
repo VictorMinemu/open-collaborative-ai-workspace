@@ -10,7 +10,13 @@ export {
   pickAccount,
 } from "./account-choice";
 export {
+  type AccountOffer,
   accountCandidates,
+  accountCovers,
+  accountInAudience,
+  accountOffers,
+  accountPeople,
+  clearAccounts,
   SHARED_ACCOUNT_TARGETS_MAX,
   type SharedAccountAudience,
   storeSharedAccount,
