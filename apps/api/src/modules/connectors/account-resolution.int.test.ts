@@ -22,7 +22,6 @@ import {
   startConnectorsStack,
 } from "../../testing-connectors";
 import { actionHash } from "../approval/hash";
-import { toolCallHashTuple } from "../tool-approval/kind";
 import {
   type AccountOffer,
   accountCandidates,
@@ -33,6 +32,7 @@ import {
   clearAccounts,
   storeSharedAccount,
 } from "../connectors";
+import { toolCallHashTuple } from "../tool-approval/kind";
 import { storeBotConnection } from "./credentials";
 
 /**
@@ -105,9 +105,13 @@ const call = (ev: Json) =>
 const subjectOf = (r: Res) => JSON.parse(String(r.body?.content)).subject as string;
 
 /** The last `bot.tool_call.completed` (and its claim) of `userId`'s whoami calls on `connector` (the first server by default). */
-async function lastAudit(userId: string, connector = safe): Promise<{ claim: Json; done: Json }> {
+async function lastAudit(
+  userId: string,
+  connector = safe,
+  tool = "whoami",
+): Promise<{ claim: Json; done: Json }> {
   const mine = (rows: Json[]) =>
-    rows.filter((r) => r.user_id === userId && r.metadata.tool === `${connector}__whoami`);
+    rows.filter((r) => r.user_id === userId && r.metadata.tool === `${connector}__${tool}`);
   const claims = mine(await auditRows(s, s.orgA, ["bot.tool_call"]));
   const done = mine(await auditRows(s, s.orgA, ["bot.tool_call.completed"]));
   return { claim: claims.at(-1) as Json, done: done.at(-1) as Json };
@@ -335,7 +339,11 @@ describe("the most specific shared account answers (success criterion 1, organiz
 });
 
 describe("approvals and consents bind the exact organization account (07.40-14, D-04, T-07.40-14-03)", () => {
-  const TOOL = () => `${safe}__whoami`;
+  // `create_record`: a tool name a reusable consent may cover (`eligibleToolName`), marked non-destructive here (the
+  // fake declares it destructive, which no consent covers). The tokens lack its scope, so the service refuses the call;
+  // what is proven is which account each call ran on and which approval answered it.
+  const TOOL = () => `${safe}__create_record`;
+  const done = async () => (await lastAudit(s.samId, safe, "create_record")).done.metadata;
   let policyId = "";
   let companyLabel = "";
 
@@ -346,8 +354,8 @@ describe("approvals and consents bind the exact organization account (07.40-14, 
       eventId: ev.eventId,
       agentId: scoutId,
       connector: safe,
-      tool: "whoami",
-      arguments: { detail },
+      tool: "create_record",
+      arguments: { text: detail },
       ...(account === undefined ? {} : { account }),
       toolCallId: `client-${detail}`,
     });
@@ -356,7 +364,7 @@ describe("approvals and consents bind the exact organization account (07.40-14, 
   /** The waiting request of a 409 `approval_required` and its stored call row. */
   async function pending(r: Res): Promise<Json> {
     expect(r.status, JSON.stringify(r.body)).toBe(409);
-    expect(r.body?.error.code).toBe("approval_required");
+    expect(r.body?.error.code, JSON.stringify(r.body)).toBe("approval_required");
     const id = r.body?.error.details.approval.id as string;
     const [row] = (
       await s.su.query(
@@ -388,18 +396,31 @@ describe("approvals and consents bind the exact organization account (07.40-14, 
   }
 
   beforeAll(async () => {
-    const saved = await ok(
-      s.sam.request("POST", "/api/v1/tool-approval-policies", {
-        scope: "me",
-        mode: "always",
-        toolPattern: TOOL(),
+    const caps = await ok(s.victor.request("GET", `/api/v1/agents/${scoutId}/capabilities`));
+    await ok(
+      s.victor.request("PATCH", `/api/v1/agents/${scoutId}/capabilities`, {
+        tools: [
+          ...caps.tools
+            .filter((t: Json) => t.granted)
+            .map((t: Json) => ({ sourceKind: t.sourceKind, sourceId: t.sourceId, tool: t.tool })),
+          { sourceKind: "mcp", sourceId: server.id, tool: TOOL() },
+        ],
       }),
-      201,
     );
-    policyId = saved.id;
     await s.su.query(
-      "update app.tool_approval_policies set reusable_scopes=ARRAY['task','hour','always'] where id=$1",
-      [policyId],
+      "update app.mcp_server_tools set destructive=false where server_id=$1 and name='create_record'",
+      [server.id],
+    );
+    // An organization rule the requester decides, whose approvals may be remembered (a person's own rule may not).
+    policyId = String(
+      (
+        await s.su.query(
+          `insert into app.tool_approval_policies
+             (organization_id, tool_pattern, mode, approver_kind, approver_user_ids, reusable_scopes, created_by, updated_by)
+           values ($1, $2, 'always', 'requester', '{}', ARRAY['task','hour','always'], $3, $3) returning id`,
+          [s.orgA, TOOL(), s.victorId],
+        )
+      ).rows[0].id,
     );
     companyLabel = String(
       (await s.su.query("select label from app.connector_accounts where id=$1", [companyAccountId])).rows[0]
@@ -409,6 +430,10 @@ describe("approvals and consents bind the exact organization account (07.40-14, 
 
   afterAll(async () => {
     await s.su.query("delete from app.tool_approval_policies where id=$1", [policyId]);
+    await s.su.query(
+      "update app.mcp_server_tools set destructive=true where server_id=$1 and name='create_record'",
+      [server.id],
+    );
   });
 
   it("a consent given on soporte@ never applies to a call that runs on the company account", async () => {
@@ -419,14 +444,13 @@ describe("approvals and consents bind the exact organization account (07.40-14, 
     );
     const rerun = await approve(first, "hour");
     const ran = await ask("consent", undefined, rerun);
-    expect(ran.status, JSON.stringify(ran.body)).toBe(200);
-    expect(subjectOf(ran)).toBe(SOPORTE_SUBJECT);
-    expect((await lastAudit(s.samId)).done.metadata.accountId).toBe(soporteAccountId);
+    expect(ran.status, JSON.stringify(ran.body)).not.toBe(409);
+    expect(await done()).toMatchObject({ accountId: soporteAccountId, audience: "units" });
 
     // The same call on soporte@ again: the consent answers.
     const again = await ask("consent", "soporte@");
-    expect(again.status, JSON.stringify(again.body)).toBe(200);
-    expect((await lastAudit(s.samId)).done.metadata.accountId).toBe(soporteAccountId);
+    expect(again.status, JSON.stringify(again.body)).not.toBe(409);
+    expect(await done()).toMatchObject({ accountId: soporteAccountId, audience: "units" });
 
     // The same arguments on the company account: a new request bound to that account, never the consent.
     const other = await pending(await ask("consent", companyLabel));
@@ -450,16 +474,22 @@ describe("approvals and consents bind the exact organization account (07.40-14, 
         botAccount: false,
       }),
     );
-    await s.su.query(
-      "update app.tool_call_approvals set connection_id=null, consent_binding=null, action_hash=$2 where id=$1",
-      [row.call_id, legacy],
-    );
-    await s.su.query("update app.approval_requests set action_hash=$2 where id=$1", [row.id, legacy]);
+    // The stored request rows are immutable (a trigger): rewritten here with triggers off for this session only, as a
+    // row written before 07.40 would read.
+    await s.su.query("set session_replication_role = replica");
+    try {
+      await s.su.query(
+        "update app.tool_call_approvals set connection_id=null, consent_binding=null, action_hash=$2 where id=$1",
+        [row.call_id, legacy],
+      );
+      await s.su.query("update app.approval_requests set action_hash=$2 where id=$1", [row.id, legacy]);
+    } finally {
+      await s.su.query("set session_replication_role = origin");
+    }
     // Sam's own default pick is a tie (soporte@ / ventas@): the legacy grant still runs, on the company account.
     const ran = await ask("legacy", undefined, rerun);
-    expect(ran.status, JSON.stringify(ran.body)).toBe(200);
-    expect(subjectOf(ran)).not.toBe(SOPORTE_SUBJECT);
-    expect((await lastAudit(s.samId)).done.metadata).toMatchObject({
+    expect(ran.status, JSON.stringify(ran.body)).not.toBe(409);
+    expect(await done()).toMatchObject({
       accountId: companyAccountId,
       audience: "company",
       credential: "organization",
@@ -616,7 +646,10 @@ describe("every account kind answers through one resolver (07.40-14, D-03, D-04)
       const tie = await callT(await turnOf(s.sam, samDm));
       expect(tie.status, JSON.stringify(tie.body)).toBe(409);
       expect(tie.body?.error).toMatchObject({ code: "account_choice_required" });
-      expect([...tie.body?.error.details.accounts].sort()).toEqual(["soporte@", "ventas@"]);
+      expect([...((tie.body?.error.details.accounts ?? []) as string[])].sort()).toEqual([
+        "soporte@",
+        "ventas@",
+      ]);
       expect((await fakeStats(s)).mcpRequests).toBe(before.mcpRequests);
     } finally {
       await drop([ventasId]);

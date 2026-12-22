@@ -10,7 +10,7 @@ import {
   CONNECTOR_PROXY_MODES,
   CONNECTOR_TOOL_LIMITS,
   type ConnectorAccountAudienceKind,
-  connectorLabelKey,
+  type ConnectorAccountCustody,
   InventoryArguments,
   isInventoryMode,
   isOrgCredentialMode,
@@ -21,7 +21,6 @@ import {
   adaptivePredictions,
   agentTurns,
   approvalRequests,
-  connectorBotConnections,
   mcpServers,
   mcpServerTools,
   type Tx,
@@ -33,29 +32,33 @@ import { egressFor } from "../../lib/egress";
 import { HttpError } from "../../lib/errors";
 import { audienceOf } from "../ai-chat";
 import { adaptiveObservation } from "../approval";
-import { currentTurn, memberAccountAllowed, memberAccountFacts } from "../bot-capabilities";
 import {
+  type AccountGroupReason,
+  type AccountHereFacts,
+  accountGroupCheck,
+  accountsUsableHere,
+  currentTurn,
+  memberAccountFacts,
+  type TurnAudience,
+} from "../bot-capabilities";
+import {
+  ACCOUNT_CHOICE_LABELS_MAX,
   type AccessToken,
   type AccountCandidate,
+  type AccountKey,
   accessTokenFor,
   accountCandidates,
-  activeShare,
   botConfigurerName,
   botConnectionFor,
   botReconnectSentence,
   type CredentialKey,
   callInventory,
   callTool,
-  connectionStatusFor,
-  credentialKeyOf,
   credentialReference,
-  credentialStatusFor,
   forceRefresh,
-  isOrgKey,
   keyCustody,
   McpUpstreamError,
   markNeedsReconnect,
-  memberAccounts,
   orgCredentialSentence,
   pickAccount,
   stripControl,
@@ -114,20 +117,28 @@ import {
  * per-member connectors their third-party descriptions taint the turn (WINDOWS #184).
  *
  * Phase 07.14 (D-04, D-07, D-08, D-13): an organization-account server (`org_oauth`, `org_client_credentials`) is
- * proxied the same way with the ORGANIZATION's credential. The principal comes only from the server's stored mode
- * (`credentialKeyOf`): an org-mode server never uses a member's credential and a member-mode server never the
- * organization's (no fallback either way). The turn's human is still the acting user (the tenant transaction, the
+ * proxied the same way with the ORGANIZATION's credential. The custodies come only from the server's stored mode
+ * (`custodiesOf`): an org-mode server never uses a member's or a bot's credential (no fallback either way). The turn's human is still the acting user (the tenant transaction, the
  * claim and the audit), audits say `credential: "organization"`, and the organization's token never reaches the cell.
  * Without a usable organization credential the 409 names the server and an admin as the one who can fix it (PD-10), and
  * no connect card is posted (no member can connect it).
  *
  * Phase 07.26 (D-29, D-31; AGS4-06): a bot may hold one fixed account for a per-member server, set by someone D-30
  * allows. tx1 reads the TURN'S OWN bot's account in use (`botConnectionFor(tx, turn.agentId, server.id)`, never a body
- * field) and passes it explicitly to `credentialKeyOf`; the same key is used outside the transaction, so every call of
+ * field) through the account candidates; the same key is used outside the transaction, so every call of
  * that bot uses that account whoever asks, and every other bot keeps the asker's account (no fallback either way: a
  * fixed account that needs reconnecting refuses, it never falls back to the asker's). Audits say `credential: "bot"`;
  * the refusal names the person who set it up and posts no connect card (no asker can fix a shared account, Pitfall
  * 16). Every other check (offered tool, policy, approval, claim, taint, the URL the credential is bound to) is unchanged.
+ *
+ * Phase 07.40 (D-03, D-04; plan 14): every custody goes through one resolver. The turn's human's candidates on the
+ * server (`accountCandidates`, in the custodies its mode runs with) are kept by the one conversation filter turn policy
+ * offered the tool with (`accountsUsableHere`, the organization's checks included: gate parity), then `pickAccount`
+ * chooses (the bot's fixed account, an approved card's account, a named label, the ask rule, the person's own default,
+ * the most specific shared account; a tie refuses `account_choice_required` with at most five labels). The chosen
+ * account is used by id (`AccountKey`) and bound into the approval (`connectionId`) whatever its custody; one that needs
+ * reconnecting refuses, never another account. Claims and completions carry `accountId`, `audience`, `surface` and
+ * `credential`. The model sees labels only.
  */
 
 const tags = ["agent-channel"];
@@ -185,51 +196,134 @@ const credentialOf = (key: CredentialKey) => {
   return custody === "org" ? "organization" : custody;
 };
 
+type CallAudit = {
+  accountId: string | null;
+  audience: ConnectorAccountAudienceKind;
+  surface: "bot_turn";
+};
+
+/** 07.40 (D-04): the account a call used, audited with every claim and completion: its id, its audience and the surface. */
+const accountAudit = (account: AccountCandidate): CallAudit => ({
+  accountId: account.accountId,
+  audience: account.audienceKind,
+  surface: "bot_turn",
+});
+
+/** No account at all: the audience the server's mode would have answered with. */
+const noAccountAudit = (server: ServerRow): CallAudit => ({
+  accountId: null,
+  audience: isOrgCredentialMode(server.authMode) ? "company" : "owner",
+  surface: "bot_turn",
+});
+
 /**
- * 07.40 (D-04): the account a call used, audited with every claim and completion: its id, its audience and the surface.
- * A key that names no account by id (a member's or a bot's earlier key) reports the audience its custody implies.
+ * The custodies a server's mode runs with (07.40 D-05): an organization-credential mode only the organization's own
+ * accounts (never a member's or a bot's, 07.14); a per-member mode the person's own, the turn's bot's fixed account
+ * (07.26) and shared organization-custody accounts sealed since 07.40 (plans 13 and 15).
  */
-function accountAudit(
-  key: CredentialKey,
-  account: { id: string } | null,
-  shared: AccountCandidate | null,
-): { accountId: string | null; audience: ConnectorAccountAudienceKind; surface: "bot_turn" } {
-  const custody = keyCustody(key);
-  const audience =
-    shared?.audienceKind ?? (custody === "org" ? "company" : custody === "bot" ? "bot" : "owner");
-  return { accountId: account?.id ?? null, audience, surface: "bot_turn" };
+const ORG_CUSTODIES: ReadonlySet<ConnectorAccountCustody> = new Set(["org"]);
+const MEMBER_CUSTODIES: ReadonlySet<ConnectorAccountCustody> = new Set(["member", "bot", "org"]);
+const custodiesOf = (server: ServerRow) =>
+  isOrgCredentialMode(server.authMode) ? ORG_CUSTODIES : MEMBER_CUSTODIES;
+
+/** The conversation as the account filter judges it, read once per request (turn policy reads the same facts). */
+interface Here {
+  facts: AccountHereFacts;
+  audience: TurnAudience | null;
+  group: (tool: string) => Promise<AccountGroupReason | null>;
+}
+
+async function hereOf(tx: Tx, perms: PermissionService, turn: AgentTurnRow): Promise<Here> {
+  const audience = turn.conversationKind === "ai_chat" ? await audienceOf(tx, turn.conversationId) : null;
+  const facts = await memberAccountFacts(
+    tx,
+    {
+      agentId: turn.agentId,
+      conversationId: turn.conversationId,
+      conversationKind: turn.conversationKind,
+      humanUserId: turn.userId,
+    },
+    audience,
+  );
+  return {
+    facts: { scopeKind: facts.scopeKind, aiChatShared: facts.aiChatShared, judged: facts.judged },
+    audience,
+    group: await accountGroupCheck(tx, perms, { agentId: turn.agentId, humanUserId: turn.userId, audience }),
+  };
 }
 
 /**
- * 07.40 (D-03, D-04): the shared organization-custody account this call uses on an organization-credential server: the
- * caller's candidates (`app.connector_account_candidates`, the server's own audience included), then the most specific
- * one (`pickAccount`). A team or named-people account is kept only where the asker alone reads the result (their DM with
- * the bot, a private AI chat): until the conversation reader rule lands it never answers in a conversation someone
- * outside its audience may read (fail closed). The company account keeps today's group checks (turn policy).
+ * 07.40 (D-03, D-04, R-02; gate parity): the accounts of one server the turn's human may use for `tool` in this
+ * conversation. `all`: their candidates (`app.connector_account_candidates`: their own, the turn's bot's, and the shared
+ * ones whose audience holds them, the server's own audience included) in the custodies the server's mode runs with;
+ * `kept`: those the one conversation filter turn policy offered the tool with keeps (`accountsUsableHere`, the
+ * organization's checks included), in candidate order (bot, own, then shared by rank). Never another person's account.
  */
-async function sharedAccountFor(tx: Tx, turn: AgentTurnRow, server: ServerRow) {
-  const all = await accountCandidates(tx, {
-    serverId: server.id,
-    userId: turn.userId,
-    agentId: turn.agentId,
-  });
-  let candidates = all.filter((c) => c.custody === "org");
-  if (candidates.some((c) => c.audienceKind !== "company")) {
-    const facts = await memberAccountFacts(
-      tx,
-      {
-        agentId: turn.agentId,
-        conversationId: turn.conversationId,
-        conversationKind: turn.conversationKind,
-        humanUserId: turn.userId,
-      },
-      turn.conversationKind === "ai_chat" ? await audienceOf(tx, turn.conversationId) : null,
-    );
-    if (!memberAccountAllowed({ ...facts, hasShare: false }))
-      candidates = candidates.filter((c) => c.audienceKind === "company");
-  }
-  return pickAccount(candidates);
+async function usableAccounts(
+  tx: Tx,
+  turn: AgentTurnRow,
+  server: ServerRow,
+  here: Here,
+  tool: string,
+): Promise<{ all: AccountCandidate[]; kept: AccountCandidate[] }> {
+  const custodies = custodiesOf(server);
+  const all = (
+    await accountCandidates(tx, { serverId: server.id, userId: turn.userId, agentId: turn.agentId })
+  ).filter((c) => custodies.has(c.custody));
+  if (all.length === 0) return { all, kept: [] };
+  const { kept } = await accountsUsableHere(
+    tx,
+    { humanUserId: turn.userId, facts: here.facts, audience: here.audience, group: () => here.group(tool) },
+    all,
+  );
+  return { all, kept };
 }
+
+/**
+ * The account an approved card re-enters with (07.5-11): the turn's trigger is that card, and its grant names the
+ * account it was approved for (any custody, 07.40-14). `undefined`: no grant; `null`: a grant signed before the account
+ * atom existed (a legacy grant, `pickAccount` allows only the person's own default or the company account sealed before
+ * 07.40); else the account id. The identity survives renaming and switching defaults.
+ */
+async function boundAccountOf(
+  tx: Tx,
+  turn: AgentTurnRow,
+  server: ServerRow,
+  tool: string,
+): Promise<string | null | undefined> {
+  const [bound] = await tx
+    .select({ id: toolCallApprovals.connectionId })
+    .from(toolCallApprovals)
+    .innerJoin(approvalRequests, eq(approvalRequests.resourceId, toolCallApprovals.id))
+    .where(
+      and(
+        eq(approvalRequests.kind, "tool.call"),
+        inArray(approvalRequests.status, ["approved", "applied"]),
+        eq(approvalRequests.cardMessageId, turn.messageId),
+        eq(toolCallApprovals.conversationId, turn.conversationId),
+        eq(toolCallApprovals.requestedForUserId, turn.userId),
+        eq(toolCallApprovals.agentId, turn.agentId),
+        eq(toolCallApprovals.sourceId, server.id),
+        eq(toolCallApprovals.tool, tool),
+      ),
+    );
+  return bound ? bound.id : undefined;
+}
+
+/** The key of one chosen account: its id and custody, never a body field (the credential module re-checks both). */
+const keyOf = (
+  account: AccountCandidate,
+  server: ServerRow,
+  turn: AgentTurnRow,
+  organizationId: string,
+): AccountKey => ({
+  principal: "account",
+  accountId: account.accountId,
+  custody: account.custody,
+  organizationId,
+  serverId: server.id,
+  actingUserId: turn.userId,
+});
 
 /** A server's admin-set name for a sentence: control characters removed, whitespace collapsed, bounded. */
 const sentenceName = (server: ServerRow) =>
@@ -239,8 +333,13 @@ const sentenceName = (server: ServerRow) =>
  * Why there is no usable credential (07.14 PD-10). A member mode keeps 07.4's sentence (the connect card tells the
  * member what to do); an org mode names the server and who can fix it, an admin, since no member can.
  */
-function credentialMessage(reason: "not_connected" | "needs_reconnect", server: ServerRow): string {
-  if (!isOrgCredentialMode(server.authMode)) return MESSAGES[reason];
+function credentialMessage(
+  reason: "not_connected" | "needs_reconnect",
+  server: ServerRow,
+  custody: ConnectorAccountCustody,
+): string {
+  // 07.40-14: a shared (organization-custody) account answers like the organization's, whatever the server's mode.
+  if (custody !== "org") return MESSAGES[reason];
   // One sentence for the proxy and Re-probe (07.14 review IN-01).
   return orgCredentialSentence(reason, sentenceName(server));
 }
@@ -315,7 +414,7 @@ function missingScopes(challenge: string | undefined): string[] {
  */
 function insufficientScopeAnswer(
   err: McpUpstreamError,
-  server: ServerRow,
+  custody: ConnectorAccountCustody,
   fixed: { setBy: string | null } | null,
 ): AgentChannelConnectorCallResponse {
   const scopes = missingScopes(err.wwwAuthenticate);
@@ -329,7 +428,7 @@ function insufficientScopeAnswer(
       isError: true,
     };
   }
-  if (isOrgCredentialMode(server.authMode)) {
+  if (custody === "org") {
     return {
       content: `The service refused this: the organization's account is missing a permission it needs${asks}. An admin can reconnect it in Settings › MCP servers.`,
       truncated: false,
@@ -379,13 +478,13 @@ type CallDecided =
         server: ServerRow;
         tool: ToolRow;
         callId: string;
-        /** The credential decided in tx1 (07.26 D-31: the bot's fixed account, the organization's or the asker's). */
-        key: CredentialKey;
+        /** The account decided in tx1 (07.40: the one resolver for every custody). */
+        key: AccountKey;
         account: AccountReference;
         /** The bot's fixed account in use, with who set it up (for the refusal sentence); null otherwise. */
         fixed: { setBy: string | null } | null;
         /** 07.40 (D-04): the account id, audience and surface every audit row of this call carries. */
-        audit: ReturnType<typeof accountAudit>;
+        audit: CallAudit;
       };
     };
 
@@ -441,76 +540,9 @@ function filteredTools(server: ServerRow, tools: readonly ToolRow[], filter: Lis
  * schemas travel only for a named `tool` or when the whole listing has at most `CONNECTOR_LIST_LIMITS.schemasUpTo`
  * tools. A filter only narrows: `tools` (the turn's offer) is the only source, so nothing else is ever listed.
  */
-/** The server may be offered because one account was shared. Only that exact account can be listed or used. */
-async function visibleAccounts(tx: Tx, turn: AgentTurnRow, serverId: string) {
-  const rows = await memberAccounts(tx, turn.userId, serverId);
-  if (!rows.length) return rows;
-  const facts = await memberAccountFacts(
-    tx,
-    {
-      agentId: turn.agentId,
-      conversationId: turn.conversationId,
-      conversationKind: turn.conversationKind,
-      humanUserId: turn.userId,
-    },
-    turn.conversationKind === "ai_chat" ? await audienceOf(tx, turn.conversationId) : null,
-  );
-  if (memberAccountAllowed({ ...facts, hasShare: false })) return rows;
-  const shared = [];
-  for (const row of rows)
-    if (
-      await activeShare(tx, {
-        userId: turn.userId,
-        conversationId: facts.judgedId,
-        resourceKind: "connector",
-        resourceId: row.id,
-      })
-    )
-      shared.push(row);
-  return shared;
-}
-
-/** An approved card re-enters as a turn whose trigger is that card. The identity survives renaming and
- * switching defaults. Older grants were signed without the account atom and can use only the default. */
-async function accountForCall(
-  tx: Tx,
-  turn: AgentTurnRow,
-  server: ServerRow,
-  tool: string,
-  name: string | undefined,
-) {
-  const rows = await visibleAccounts(tx, turn, server.id);
-  const [bound] = await tx
-    .select({ id: toolCallApprovals.connectionId })
-    .from(toolCallApprovals)
-    .innerJoin(approvalRequests, eq(approvalRequests.resourceId, toolCallApprovals.id))
-    .where(
-      and(
-        eq(approvalRequests.kind, "tool.call"),
-        inArray(approvalRequests.status, ["approved", "applied"]),
-        eq(approvalRequests.cardMessageId, turn.messageId),
-        eq(toolCallApprovals.conversationId, turn.conversationId),
-        eq(toolCallApprovals.requestedForUserId, turn.userId),
-        eq(toolCallApprovals.agentId, turn.agentId),
-        eq(toolCallApprovals.sourceId, server.id),
-        eq(toolCallApprovals.tool, tool),
-      ),
-    );
-  const accounts = rows.map((r) => r.label);
-  if (!bound && !name && server.accountChoice === "ask" && rows.length > 1)
-    return { refused: "account_choice_required" as const, accounts };
-  const label = name ? connectorLabelKey(name) : "default";
-  const row = bound?.id
-    ? rows.find((r) => r.id === bound.id)
-    : bound || label === "default"
-      ? rows.find((r) => r.isDefault)
-      : rows.find((r) => connectorLabelKey(r.label) === label);
-  if (!row && (bound || name || rows.length || (await memberAccounts(tx, turn.userId, server.id)).length))
-    return { refused: "account_not_found" as const, accounts };
-  return { row };
-}
 async function listedConnectors(
   tx: Tx,
+  perms: PermissionService,
   ctx: { organizationId: string; userId: string; agentId: string; turn: AgentTurnRow },
   tools: readonly string[],
   filter: ListFilter = {},
@@ -552,43 +584,42 @@ async function listedConnectors(
     0,
   );
   const withSchemas = filter.tool !== undefined || listedCount <= CONNECTOR_LIST_LIMITS.schemasUpTo;
-  const isOrg = (g: { server: ServerRow }) => isOrgCredentialMode(g.server.authMode);
-  const memberGroup = (g: { server: ServerRow }) => !isOrg(g) && !isInventoryMode(g.server.authMode);
-  // Member modes in one query; each org-mode server reads its one organization row.
-  const statuses = await connectionStatusFor(
-    tx,
-    ctx.userId,
-    groups.filter(memberGroup).map((g) => g.server.id),
-  );
-  for (const { server } of groups) if (isInventoryMode(server.authMode)) statuses.set(server.id, "connected");
-  for (const g of groups.filter(isOrg)) {
-    statuses.set(g.server.id, await credentialStatusFor(tx, credentialKeyOf(g.server, ctx)));
-  }
-  // 07.26 D-31: a member-mode server where this bot holds a fixed account in use reports that account, as a call would
-  // use it (the asker's own connection does not count there).
+  // 07.40 (D-03, D-04): each server reports the accounts a call could use here (the same resolver and filter as
+  // `ocw_connector_call`), own first, then shared by rank, at most five labels, never another person's; its status is the
+  // one the call would meet without a label. A bot's fixed account is the only one used (07.26 D-31): no labels then.
+  const statuses = new Map<string, AgentChannelConnectorEntry["status"]>();
   const accountMap = new Map<string, { name: string; default: boolean }[]>();
-  const memberIds = groups.filter(memberGroup).map((g) => g.server.id);
-  if (memberIds.length > 0) {
-    const fixed = await tx
-      .select({ serverId: connectorBotConnections.serverId, status: connectorBotConnections.status })
-      .from(connectorBotConnections)
-      .where(
-        and(
-          eq(connectorBotConnections.agentId, ctx.agentId),
-          inArray(connectorBotConnections.serverId, memberIds),
-          inArray(connectorBotConnections.status, ["connected", "needs_reconnect"]),
-        ),
-      );
-    for (const f of fixed) if (f.status !== "pending") statuses.set(f.serverId, f.status);
-    for (const id of memberIds) {
-      if (fixed.some((f) => f.serverId === id)) continue;
-      const visible = await visibleAccounts(tx, ctx.turn, id);
-      accountMap.set(
-        id,
-        visible.map((r) => ({ name: r.label, default: r.isDefault })),
-      );
-      statuses.set(id, visible.find((r) => r.isDefault)?.status ?? visible[0]?.status ?? "not_connected");
+  const here = groups.some((g) => !isInventoryMode(g.server.authMode))
+    ? await hereOf(tx, perms, ctx.turn)
+    : null;
+  for (const g of groups) {
+    if (isInventoryMode(g.server.authMode) || !here) {
+      statuses.set(g.server.id, "connected");
+      continue;
     }
+    // The organization's checks are per tool: an account usable for one listed tool is listed.
+    let kept: AccountCandidate[] = [];
+    let all: AccountCandidate[] = [];
+    for (const t of (g.kept.length > 0 ? g.kept : g.tools).slice(
+      0,
+      CONNECTOR_TOOL_LIMITS.toolsPerConnector,
+    )) {
+      const usable = await usableAccounts(tx, ctx.turn, g.server, here, t.openclawName);
+      all = usable.all;
+      const ids = new Set(kept.map((a) => a.accountId));
+      kept = all.filter((a) => ids.has(a.accountId) || usable.kept.some((k) => k.accountId === a.accountId));
+      if (kept.length === all.length) break;
+    }
+    const pick = pickAccount({ candidates: kept });
+    statuses.set(g.server.id, "account" in pick ? pick.account.status : (kept[0]?.status ?? "not_connected"));
+    if (kept.length > 0 && !kept.some((a) => a.audienceKind === "bot"))
+      accountMap.set(
+        g.server.id,
+        kept.slice(0, ACCOUNT_CHOICE_LABELS_MAX).map((a) => ({
+          name: a.label.slice(0, 60),
+          default: a.audienceKind === "owner" && a.isDefault,
+        })),
+      );
   }
   const connectors = groups.map(({ server, tools: serverTools, kept }) => ({
     connector: server.safeName,
@@ -697,6 +728,7 @@ export function registerConnectorRoutes(
           const offeredOnTurn = new Set(turn.tools);
           const { connectors, schemas } = await listedConnectors(
             tx,
+            perms,
             { organizationId: cell.organizationId, userId: turn.userId, agentId: turn.agentId, turn },
             now.tools.filter((t) => offeredOnTurn.has(t)),
             { connector: body.connector, query: body.query, tool: body.tool },
@@ -753,23 +785,25 @@ export async function callConnector(
         return { refused: "no_trigger" };
       }
       const found = await connectorTool(tx, body.connector, logical);
-      // 07.26 D-31: the turn's own bot's fixed account for this server, read once here and chosen explicitly; the key
-      // used outside the transaction is this one.
+      // 07.26 D-31: the turn's own bot's fixed account for this server (who set it up names the refusal sentence).
       const inventory = !!found && isInventoryMode(found.server.authMode);
       const bot = found && !inventory ? await botConnectionFor(tx, turn.agentId, found.server.id) : null;
-      let key =
-        found && !inventory
-          ? credentialKeyOf(
-              found.server,
-              { organizationId: cell.organizationId, userId: turn.userId },
-              { botAccount: bot ? { agentId: turn.agentId } : null },
-            )
-          : null;
       const activity = {
         toolCallId: body.toolCallId,
         tool: httpUrl ? ("ocw_http_request" as const) : ("ocw_connector_call" as const),
       };
-      let callMeta: Record<string, unknown> = key ? { ...meta, credential: credentialOf(key) } : meta;
+      // Before an account is chosen, the custody the server's mode implies (as audited before 07.40).
+      let callMeta: Record<string, unknown> =
+        found && !inventory
+          ? {
+              ...meta,
+              credential: isOrgCredentialMode(found.server.authMode)
+                ? "organization"
+                : bot
+                  ? "bot"
+                  : "member",
+            }
+          : meta;
       const refuse = async (
         reason: Refusal,
         flags: TurnToolFlags = UNKNOWN_FLAGS,
@@ -800,10 +834,9 @@ export async function callConnector(
         });
         return { refused: reason };
       };
-      if (!found?.tool || (!key && !inventory)) return refuse("not_in_turn");
+      if (!found?.tool) return refuse("not_in_turn");
       const { server, tool } = found;
       if (!(await mcpServerUsable(tx, server.id, turn.userId))) return refuse("connector_unavailable");
-      const fixed = bot ? { setBy: await botConfigurerName(tx, bot) } : null;
 
       if (
         httpUrl &&
@@ -890,57 +923,56 @@ export async function callConnector(
           inventory: { turn, callId: claim.callId, server, args: args.data, approval: manual?.id ?? null },
         };
       }
-      if (!key) return refuse("not_in_turn", flags);
-      // No connection (or a dead one): refused before the claim, so the turn is neither counted nor tainted. The
-      // credential is the one the server's mode names: the asker's own, the organization's (07.14), or the bot's
-      // fixed account (07.26), never another one as a fallback.
-      let selected: { id: string; isDefault: boolean } | undefined;
-      let shared: AccountCandidate | null = null;
-      if (isOrgKey(key)) {
-        if (body.account !== undefined) return refuse("account_not_applicable", flags);
-        // 07.40 (D-03): the most specific shared account the asker may use here; a tie is the person's to choose.
-        const pick = await sharedAccountFor(tx, turn, server);
-        if ("refused" in pick) {
-          await refuse(pick.refused, flags);
-          return { refused: pick.refused, details: { accounts: pick.accounts } };
-        }
-        if ("account" in pick) {
-          shared = pick.account;
-          key = {
-            principal: "account",
-            accountId: pick.account.accountId,
-            custody: "org",
-            organizationId: cell.organizationId,
-            serverId: server.id,
-            actingUserId: turn.userId,
-          };
-        }
-      } else if (keyCustody(key) === "bot") {
-        if (body.account !== undefined) return refuse("account_not_applicable", flags);
-      } else if (!("principal" in key)) {
-        const choice = await accountForCall(tx, turn, server, logical, body.account);
-        if ("refused" in choice && choice.refused) {
-          await refuse(choice.refused, flags);
-          return { refused: choice.refused, details: { accounts: choice.accounts } };
-        }
-        selected = choice.row;
-        if (selected) key = { ...key, connectionId: selected.id };
+      // 07.40 (D-03, D-04): one resolver for every custody. The candidates the turn's human may use on this server, kept
+      // by the same conversation filter turn policy offered the tool with; then the account an approved card is bound
+      // to, the label the request names, the server's ask rule, the person's own default and the most specific shared
+      // account (`pickAccount`). Refused before the claim, so the turn is neither counted nor tainted.
+      const here = await hereOf(tx, perms, turn);
+      const { all, kept } = await usableAccounts(tx, turn, server, here, logical);
+      const pick = pickAccount({
+        candidates: kept,
+        requestedLabel: body.account,
+        boundAccountId: await boundAccountOf(tx, turn, server, logical),
+        accountChoice: server.accountChoice,
+      });
+      if ("refused" in pick) {
+        await refuse(pick.refused, flags);
+        return { refused: pick.refused, details: { accounts: pick.accounts } };
       }
+      if ("none" in pick) {
+        // Accounts exist but none may answer here: never another one instead.
+        if (all.length > 0) {
+          await refuse("account_not_found", flags);
+          return { refused: "account_not_found", details: { accounts: [] } };
+        }
+        // Nothing connected: the member's connect card, or the sentence naming an admin (07.14 PD-10).
+        callMeta = { ...callMeta, ...noAccountAudit(server) };
+        await recordCredentialRefusal(tx, core, turn, null);
+        await refuse("not_connected", flags);
+        if (isOrgCredentialMode(server.authMode))
+          return { refused: "not_connected", message: credentialMessage("not_connected", server, "org") };
+        return { refused: "not_connected", card: { turn, server, reason: "not_connected" } };
+      }
+      const chosen = pick.account;
+      const key = keyOf(chosen, server, turn, cell.organizationId);
+      const fixed =
+        chosen.custody === "bot" ? { setBy: bot ? await botConfigurerName(tx, bot) : null } : null;
       const account = await credentialReference(tx, key);
-      const audit = accountAudit(key, account, shared);
-      callMeta = { ...callMeta, ...audit };
+      const audit = accountAudit(chosen);
+      callMeta = { ...callMeta, credential: credentialOf(key), ...audit };
+      // The chosen account that is not connected refuses: no fallback to another account (a credential checked for
+      // another account is never sent).
       const status = account?.status ?? "not_connected";
       if (status !== "connected") {
         const reason = status === "needs_reconnect" ? "needs_reconnect" : "not_connected";
         await recordCredentialRefusal(tx, core, turn, account);
         await refuse(reason, flags);
-        // 07.14 PD-10: no member can fix the organization's credential, so no connect card asks one to.
-        if (isOrgCredentialMode(server.authMode)) {
-          return { refused: reason, message: credentialMessage(reason, server) };
-        }
-        // 07.26 Pitfall 16: nor the bot's fixed account; the sentence names who set it up.
+        // 07.26 Pitfall 16: no asker can fix the bot's fixed account; the sentence names who set it up.
         if (fixed)
           return { refused: reason, message: botReconnectSentence(sentenceName(server), fixed.setBy) };
+        // 07.14 PD-10: no member can fix a shared (organization-custody) account, so no connect card asks one to.
+        if (chosen.custody === "org")
+          return { refused: reason, message: credentialMessage(reason, server, "org") };
         return { refused: reason, card: { turn, server, reason } };
       }
 
@@ -956,7 +988,10 @@ export async function callConnector(
         turn: { eventId: turn.eventId, agentId: turn.agentId },
         tool: logical,
         args: body.arguments,
-        ...(selected ? { connectionId: selected.id, defaultAccount: selected.isDefault } : {}),
+        // 07.40-14 (T-07.40-14-03): bound to the chosen account for every custody. Only the person's own default, or the
+        // company account sealed before 07.40, may spend a grant signed before the account atom existed.
+        connectionId: chosen.accountId,
+        defaultAccount: chosen.custody === "org" ? chosen.legacyOrg : chosen.isDefault,
         toolCallId: body.toolCallId ?? null,
         source: { kind: "mcp", id: server.id, target: body.connector },
       });
@@ -1069,7 +1104,7 @@ export async function callConnector(
   } catch (err) {
     // Codes only: an upstream error (which may carry response text) is never logged or returned.
     if (err instanceof McpUpstreamError && err.code === "insufficient_scope") {
-      answer = insufficientScopeAnswer(err, server, fixed);
+      answer = insufficientScopeAnswer(err, key.custody, fixed);
       scopeRefused = true;
     } else {
       failure = failureOf(err);
@@ -1122,8 +1157,8 @@ export async function callConnector(
   if (refusal) {
     // 07.26 Pitfall 16: the bot's fixed account is its configurer's to reconnect: no card, their name instead.
     if (fixed) throw new HttpError(409, refusal, botReconnectSentence(sentenceName(server), fixed.setBy));
-    // A member reconnects their own account from the card; the organization's is an admin's to fix (07.14 PD-10).
-    if (!turn.privateKind && !isOrgCredentialMode(server.authMode)) {
+    // A member reconnects their own account from the card; a shared one is an admin's to fix (07.14 PD-10).
+    if (!turn.privateKind && key.custody !== "org") {
       await postConnectCard(core, {
         organizationId: cell.organizationId,
         turn,
@@ -1131,7 +1166,7 @@ export async function callConnector(
         reason: refusal,
       });
     }
-    throw new HttpError(409, refusal, credentialMessage(refusal, server));
+    throw new HttpError(409, refusal, credentialMessage(refusal, server, key.custody));
   }
   if (failure || !answer) {
     const code = failure?.code ?? "upstream_error";

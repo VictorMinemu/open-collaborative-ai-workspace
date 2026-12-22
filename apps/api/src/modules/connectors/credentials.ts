@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
+  accountMethodForMode,
+  CONNECTOR_ACCOUNT_AAD_FORMS,
   CONNECTOR_ACCOUNTS_MAX,
   type ConnectionStatus,
   type ConnectorAccountCustody,
@@ -626,6 +628,37 @@ interface CredentialStore {
 
 const MEMBER_KINDS: ReadonlySet<StoredBundle["kind"]> = new Set(["oauth", "secret"]);
 const ORG_KINDS: ReadonlySet<StoredBundle["kind"]> = new Set(["oauth", "client_credentials"]);
+/** 07.40-14: a shared organization-custody account by id may hold any method; its stored `method` narrows it to one. */
+const SHARED_KINDS: ReadonlySet<StoredBundle["kind"]> = new Set(["oauth", "secret", "client_credentials"]);
+
+/**
+ * The server a key's credential may be used on, read in its custody's modes (tenant RLS). 07.40-14 (plans 13 and 15):
+ * an organization-custody account sealed since 07.40 (AAD form 4), named by id, may also sit on a per-member server, and
+ * is used there only while the server's mode still takes that account's method. Every other organization credential is
+ * used only on an organization-credential server; member and bot credentials only on a per-member server.
+ */
+async function custodyServer(tx: Tx, key: CredentialKey): Promise<ServerRow | null> {
+  if (keyCustody(key) !== "org") return perMemberServer(tx, key.serverId);
+  const org = await orgAccountServer(tx, key.serverId);
+  if (org || !isAccountKey(key)) return org;
+  const server = await perMemberServer(tx, key.serverId);
+  if (!server) return null;
+  const [row] = await tx
+    .select({ method: connectorAccounts.method, aadForm: connectorAccounts.aadForm })
+    .from(connectorAccounts)
+    .where(
+      and(
+        eq(connectorAccounts.id, key.accountId),
+        eq(connectorAccounts.serverId, key.serverId),
+        eq(connectorAccounts.custody, "org"),
+      ),
+    )
+    .limit(1);
+  return row?.aadForm === CONNECTOR_ACCOUNT_AAD_FORMS.org &&
+    accountMethodForMode(server.authMode) === row.method
+    ? server
+    : null;
+}
 /** 07.40: the one bundle kind an account's stored method may hold. */
 const METHOD_KINDS: Readonly<Record<ConnectorAccountMethod, StoredBundle["kind"]>> = {
   oauth: "oauth",
@@ -717,9 +750,9 @@ function storeOf(key: CredentialKey): CredentialStore {
     tenant: { organizationId, userId },
     serverId,
     aad: (row) => aadOf(organizationId, row),
-    kinds: custody === "org" ? ORG_KINDS : MEMBER_KINDS,
+    kinds: custody === "org" ? (isAccountKey(key) ? SHARED_KINDS : ORG_KINDS) : MEMBER_KINDS,
     lockKey: (row) => accountLockKey(row),
-    server: (tx) => (custody === "org" ? orgAccountServer(tx, serverId) : perMemberServer(tx, serverId)),
+    server: (tx) => custodyServer(tx, key),
     row: (tx, lock) => credentialAccount(tx, key, lock),
     update: (tx, row, set) => writeAccount(tx, row, set),
     audit: (row) =>
@@ -1659,9 +1692,7 @@ export async function credentialReference(tx: Tx, key: CredentialKey) {
     const row = await credentialAccount(tx, key);
     return row ? { id: row.id, status: row.status, serverId, kind: "member" as const } : null;
   }
-  const server =
-    custody === "org" ? await orgAccountServer(tx, serverId) : await perMemberServer(tx, serverId);
-  if (!server) return null;
+  if (!(await custodyServer(tx, key))) return null;
   const row = await credentialAccount(tx, key);
   if (!row) return null;
   const kind = custody === "org" ? ("organization" as const) : custody;
