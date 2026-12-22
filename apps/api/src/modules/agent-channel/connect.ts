@@ -48,6 +48,7 @@ import {
   liveTurn,
 } from "./claim";
 import {
+  allowedAfterOutsideContent,
   CONNECT_STATION,
   type ConnectInstallPlan,
   type ConnectStation,
@@ -156,6 +157,16 @@ interface ConnectDraft {
    */
   pick?: FindPick;
 }
+
+/**
+ * R-05 (07.41-15 review): after outside content only the catalog and the reviewed directory connect. A public-list row
+ * answers `outside_content` before anything is filled, fetched or installed, and no card is posted.
+ */
+const outsideContent = (station: ConnectStation): ConnectStep => ({
+  kind: "refused",
+  code: "outside_content",
+  station,
+});
 
 const outcome = (
   draft: ConnectDraft,
@@ -283,6 +294,9 @@ async function registryStation(
   name: string,
   chosen: Readonly<Record<string, string>> = {},
 ): Promise<Located> {
+  // Never a template filled from the model's workspace, nor a preview or install, after outside content.
+  if (draft.tainted && !allowedAfterOutsideContent("registry"))
+    return { step: outsideContent(CONNECT_STATION.find) };
   const entry = await registryMirrorEntry(core, name);
   if (!entry) return { step: outcome(draft, "not_found", CONNECT_STATION.find) };
   let url = entry.template;
@@ -370,6 +384,9 @@ async function locate(core: Core, perms: PermissionService, draft: ConnectDraft)
 
   if ("stop" in found) return { step: outcome(draft, found.stop, CONNECT_STATION.find) };
   if ("choose" in found) {
+    // Public-list candidates only: after outside content, none is offered (no card).
+    if (draft.tainted && !allowedAfterOutsideContent("registry"))
+      return { step: outsideContent(CONNECT_STATION.find) };
     const [only] = found.choose;
     if (found.choose.length === 1 && only && only.pick.source === "registry") {
       const checked = await registryStation(core, draft, only.pick.name);
@@ -410,6 +427,8 @@ function serviceChoice(draft: ConnectDraft, candidates: readonly FindCandidate[]
 /** Station 3 for one pick: the catalog checks, the reviewed directory's install plan, or the public-list row's. */
 async function locatePick(core: Core, draft: ConnectDraft, pick: FindPick): Promise<Located> {
   const ctx = { organizationId: draft.organizationId, userId: draft.turn.userId };
+  if (draft.tainted && !allowedAfterOutsideContent(pick.source))
+    return { step: outsideContent(CONNECT_STATION.find) };
   if (pick.source === "catalog") {
     return core.db.withTenant(ctx, async (tx) => {
       const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, pick.serverId));
@@ -527,6 +546,9 @@ async function installStations(
   const ctx = { organizationId: draft.organizationId, userId: draft.turn.userId };
   const asker = draft.turn.userId;
   const { plan } = install;
+  // Defense in depth: no preview (`previewWayInAt`) and no install of a public-list address after outside content.
+  if (draft.tainted && !allowedAfterOutsideContent(install.source))
+    return { step: outsideContent(CONNECT_STATION.wayIn) };
   const gate = await installGate(core, perms, draft, install);
   if ("step" in gate || "choice" in gate) return gate;
   // The asker's own server at this address: the catalog's way in (station 4) follows.

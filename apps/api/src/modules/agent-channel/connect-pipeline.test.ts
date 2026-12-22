@@ -1,6 +1,7 @@
 import { CONNECTOR_DIRECTORY, normalizeConnectorUrl } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import {
+  allowedAfterOutsideContent,
   CONNECT_CHOICES_MAX,
   type FindCatalogServer,
   type FindMirrorHit,
@@ -384,6 +385,14 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
       expect(text).not.toMatch(/https?:|:\/\//u);
       expect(text).not.toContain(HOSTILE);
     }
+  });
+});
+
+describe("allowedAfterOutsideContent: what a tainted turn may still connect (R-05)", () => {
+  it("the catalog and the reviewed directory only; never a public-list row", () => {
+    expect(allowedAfterOutsideContent("catalog")).toBe(true);
+    expect(allowedAfterOutsideContent("directory")).toBe(true);
+    expect(allowedAfterOutsideContent("registry")).toBe(false);
   });
 });
 

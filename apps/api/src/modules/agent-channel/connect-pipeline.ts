@@ -354,6 +354,15 @@ export function findStation(p: {
   return { stop: restOnly ? "has_api_not_yet" : "not_found" };
 }
 
+/**
+ * 07.41-15 review (R-05): after outside content a connect may only use what someone already vetted: a server already in
+ * the catalog, or a reviewed directory entry at its fixed address. A public-list row (its address, its template and
+ * any workspace the model named) is never filled, previewed or installed then; the call answers `outside_content`.
+ */
+export function allowedAfterOutsideContent(source: FindPick["source"]): boolean {
+  return source === "catalog" || source === "directory";
+}
+
 /** The member URL rules' options (`isMemberProposableUrl`): production, and the declared test hosts. */
 export type TemplateUrlOptions = Parameters<typeof substituteTemplate>[2];
 

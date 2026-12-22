@@ -1,12 +1,13 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { connectText } from "@ocw/contracts";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { connectModelSentence, connectText } from "@ocw/contracts";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   createFakeMcpRegistry,
   type FakeMcpRegistryHandler,
   HOSTILE_DESCRIPTION,
 } from "../../../../../infra/fake-model/fake-mcp-registry.mjs";
+import { egressFor } from "../../lib/egress";
 import { type ConnectFixture, startConnectFixture } from "../../testing-connect";
 import { assertNoGlobalFetch, auditRows, type Json, ok, type Res } from "../../testing-connectors";
 import { installForAsker, syncRegistryMirror } from "../connectors";
@@ -32,6 +33,8 @@ import { CONNECT_STATION } from "./connect-pipeline";
 let f: ConnectFixture;
 let registry: FakeMcpRegistryHandler | null = null;
 let registryServer: Server;
+/** Requests the in-process public registry answered (the sync, and anything the API asks it later). */
+let registryHits = 0;
 
 /** Every answer the model read in this file: scanned once at the end for addresses and registry text. */
 const answers: Json[] = [];
@@ -134,6 +137,7 @@ function extraRows(): RegistryApplyRow[] {
 
 beforeAll(async () => {
   registryServer = createServer((req, res) => {
+    registryHits += 1;
     const url = new URL(req.url ?? "/", "http://fake-mcp");
     if (!registry?.(req, res, url)) {
       res.writeHead(404);
@@ -579,6 +583,97 @@ describe("the reviewed directory and the company's own catalog keep their one ta
       widget: "sign_in",
       state: "idle",
       server_id: company.id,
+    });
+  });
+});
+
+describe("after outside content: only the catalog and the reviewed directory (07.41-15 review)", () => {
+  /** Every address the API's egress guard is asked to reach while `fn` runs. */
+  async function outbound<T>(fn: () => Promise<T>): Promise<{ value: T; hosts: string[] }> {
+    const egress = egressFor(f.s.stack.built.core.env);
+    const hosts: string[] = [];
+    const hostOf = (input: unknown) => {
+      try {
+        return new URL(input instanceof Request ? input.url : String(input)).host;
+      } catch {
+        return String(input);
+      }
+    };
+    const realFetch = egress.fetch.bind(egress);
+    const fetchSpy = vi.spyOn(egress, "fetch").mockImplementation((input, init, policy) => {
+      hosts.push(hostOf(input));
+      return realFetch(input, init, policy);
+    });
+    const realBound = egress.bound.bind(egress);
+    const boundSpy = vi.spyOn(egress, "bound").mockImplementation((policy) => {
+      const inner = realBound(policy);
+      return ((input: string | URL | Request, init?: RequestInit) => {
+        hosts.push(hostOf(input));
+        return inner(input, init);
+      }) as typeof fetch;
+    });
+    try {
+      return { value: await fn(), hosts };
+    } finally {
+      fetchSpy.mockRestore();
+      boundSpy.mockRestore();
+    }
+  }
+
+  const taint = (ev: Json) =>
+    f.s.su.query("update app.agent_turns set tainted = true where event_id = $1", [ev.eventId]);
+  const refusal = (service: string) => ({
+    ok: false,
+    code: "outside_content",
+    sentence: connectModelSentence("en", "outside_content", { service }),
+  });
+
+  it("a public-list service answers outside_content: no card, no install, no outbound call", async () => {
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Planner" });
+    await taint(ev);
+    const before = await world();
+    const registryBefore = registryHits;
+    const { value, hosts } = await outbound(() => connect(ev, { service: "Planner" }));
+    expect(value.body).toEqual(refusal("Planner"));
+    expect(await world()).toEqual(before);
+    expect(hosts).toEqual([]);
+    expect(registryHits).toBe(registryBefore);
+  });
+
+  it("a templated service never takes the model's workspace: outside_content, nothing filled or fetched", async () => {
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Deskly de umbrella" });
+    await taint(ev);
+    const before = await world();
+    const registryBefore = registryHits;
+    const { value, hosts } = await outbound(() => connect(ev, { service: "Deskly", workspace: "umbrella" }));
+    expect(value.body).toEqual(refusal("Deskly"));
+    expect(await world()).toEqual(before);
+    expect(hosts.filter((h) => h.includes("desk.test") || h.includes("fake-mcp"))).toEqual([]);
+    expect(hosts).toEqual([]);
+    expect(registryHits).toBe(registryBefore);
+    expect(await serversAt("https://umbrella.desk.test/mcp")).toHaveLength(0);
+  });
+
+  it("a choice posted before the turn read outside content installs nothing from a tainted request", async () => {
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Deskly de wayne" });
+    expect((await connect(ev, { service: "Deskly", workspace: "wayne" })).body).toMatchObject({
+      card: "choice",
+    });
+    const asked = await lastRequest();
+    await f.s.su.query("update app.connect_requests set tainted = true where id = $1", [asked.id]);
+    const before = await world();
+    const { value, hosts } = await outbound(() => choose(f.anaId, asked));
+    expect(value).toMatchObject({ kind: "refused", code: "outside_content" });
+    expect(hosts).toEqual([]);
+    expect(await world()).toEqual(before);
+  });
+
+  it("the asker's own catalog still connects after outside content", async () => {
+    const own = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Keyed" });
+    await taint(own);
+    expect((await connect(own, { service: "Keyed" })).body).toMatchObject({
+      outcome: "card_posted",
+      card: "secret",
     });
   });
 });
