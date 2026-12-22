@@ -946,6 +946,11 @@ export const WORKSPACE_GENERIC_DENYLIST: readonly {
   { match: "prefix", path: "devices/challenge", reason: "Public device proof challenge." },
   { match: "prefix", path: "devices/rotate", reason: "Device-token key rotation." },
   { match: "prefix", path: "devices/token", reason: "Device-token issuance." },
+  {
+    match: "prefix",
+    path: "devices/legacy-upgrade",
+    reason: "A v0.6.8 device binds its own key with its token (ADR-0110).",
+  },
   { match: "exact", path: "connectors/oauth/callback", reason: "Provider redirect, answered in a browser." },
   {
     match: "prefix",
