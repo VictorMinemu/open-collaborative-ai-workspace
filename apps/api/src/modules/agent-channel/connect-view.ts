@@ -162,14 +162,30 @@ function statusLabelOf(row: ConnectRequestRow): string | null {
   return key ? connectText(row.language, key).slice(0, STATUS_LABEL_MAX) : null;
 }
 
+type CardDraft = Pick<ConnectRequestRow, "intent" | "widget" | "service" | "label" | "language" | "change">;
+
+/** 07.41-22: an account choice's question ("Which mailbox?" or "Which account?"), or null for any other card. */
+function accountQuestionOf(row: CardDraft): "which_mailbox" | "which_account" | null {
+  if (row.intent !== "account_choice" || row.widget !== "choice") return null;
+  const detail = ConnectStoredChoice.safeParse(row.change);
+  if (!detail.success) return null;
+  const { question } = detail.data;
+  return question === "which_mailbox" || question === "which_account" ? question : null;
+}
+
 /** The stored summary per widget (the message body: search, notices and screen readers). */
-function summaryOf(row: Pick<ConnectRequestRow, "widget" | "service" | "label" | "language">): string {
+function summaryOf(row: CardDraft): string {
   const vars = { service: row.service, label: row.label ?? row.service };
-  return connectText(row.language, `summary_${row.widget}`, vars);
+  const question = accountQuestionOf(row);
+  return question
+    ? connectText(row.language, `summary_${question}`, vars)
+    : connectText(row.language, `summary_${row.widget}`, vars);
 }
 
 /** The card's title: what the widget asks of the asker, in the request's language. */
-function titleOf(row: Pick<ConnectRequestRow, "widget" | "service" | "language">): string {
+function titleOf(row: CardDraft): string {
+  const question = accountQuestionOf(row);
+  if (question) return connectText(row.language, question);
   return row.widget === "sign_in"
     ? connectText(row.language, "sign_in_cta", { service: row.service })
     : row.service;
@@ -192,12 +208,14 @@ export async function postConnectCard(
 ): Promise<{ posted: boolean; messageId: string | null; requestId: string | null }> {
   const { turn, request } = p;
   if (turn.privateKind) return { posted: false, messageId: null, requestId: null };
-  const draft = {
+  const draft: CardDraft = {
+    intent: request.intent,
     widget: request.widget,
     service: request.service,
     label: request.label ?? null,
     language: request.language ?? "en",
-  } as const;
+    change: request.change ?? null,
+  };
   let inserted: ConnectRequestRow | null = null;
   try {
     const posted = await postConnectorTurnCard(core, p.organizationId, turn, {

@@ -78,8 +78,8 @@ import { type CellPrincipal, cellOf } from "./auth";
 import { noTrigger } from "./cards";
 import { type AgentTurnRow, auditUnknownTurn, claimToolCall, finishToolCall, liveTurn } from "./claim";
 import {
-  ACCOUNT_CHOICE_ASKED,
   type AccountChoicePlan,
+  accountChoiceAsked,
   accountChoiceTurn,
   latestAccountChoice,
   planAccountChoice,
@@ -1098,19 +1098,19 @@ export async function callConnector(
     }
     // 07.41-22 (R-06): the person is asked on a card (already waiting, or posted now); a card that cannot be posted
     // leaves 07.40's sentence.
-    let asked = false;
+    let asked: string | null = null;
     if ("accountChoice" in decided && decided.accountChoice) {
       const { turn, server, tie, plan } = decided.accountChoice;
-      asked = plan.post
+      const posted = plan.post
         ? await postAccountChoice(core, { organizationId: cell.organizationId, turn, server, tie, plan })
         : tie.length > 1;
+      // The model's sentence, in the language of the card the person was asked on.
+      if (posted) asked = accountChoiceAsked(plan.language);
     }
     throw new HttpError(
       409,
       decided.refused,
-      asked
-        ? ACCOUNT_CHOICE_ASKED
-        : (("message" in decided ? decided.message : undefined) ?? MESSAGES[decided.refused]),
+      asked ?? ("message" in decided ? decided.message : undefined) ?? MESSAGES[decided.refused],
       "details" in decided ? decided.details : undefined,
     );
   }

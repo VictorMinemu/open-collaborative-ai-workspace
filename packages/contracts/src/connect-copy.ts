@@ -142,6 +142,9 @@ const EN = {
   summary_secret: "Paste your {service} key to connect it.",
   summary_confirm: "Confirm the change to {label}.",
   summary_receipt: "{service} connection updated.",
+  // 07.41-22: an account choice's summary, per question (its title is the question itself).
+  summary_which_mailbox: "Pick the {service} mailbox to use.",
+  summary_which_account: "Pick the {service} account to use.",
   // The model's sentence for every outcome and refusal (`connectModelSentence`).
   model_card_posted: "A card to connect {service} is now in the chat. Ask the person to use it.",
   model_already_connected: "{service} is already connected for this person.",
@@ -169,6 +172,9 @@ const EN = {
   model_audience_empty:
     "{label} needs at least one team or person. If no one should use it, disconnect it instead.",
   model_audience_mixed: "{label} can be shared with teams or with named people, not both at once.",
+  // 07.41-22: a bot's connector call met two or more fitting accounts and the person was asked on a card.
+  model_account_choice_asked:
+    "I asked the person to choose the account on a card in this chat. Wait for their answer: you will hear back when they choose.",
 } as const;
 
 /** A key of the copy table. */
@@ -297,6 +303,8 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   summary_secret: "Pega tu clave de {service} para conectarlo.",
   summary_confirm: "Confirma el cambio en {label}.",
   summary_receipt: "Conexión de {service} actualizada.",
+  summary_which_mailbox: "Elige el buzón de {service} que quieres usar.",
+  summary_which_account: "Elige la cuenta de {service} que quieres usar.",
   model_card_posted: "Hay una tarjeta en el chat para conectar {service}. Pide a la persona que la use.",
   model_already_connected: "{service} ya está conectado para esta persona.",
   model_not_found: "No encontré ningún servicio llamado {service}.",
@@ -323,6 +331,8 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
     "{label} necesita al menos un equipo o una persona. Si nadie debe usarla, desconéctala.",
   model_audience_mixed:
     "{label} se puede compartir con equipos o con personas concretas, pero no con ambos a la vez.",
+  model_account_choice_asked:
+    "Le pedí a la persona que elija la cuenta en una tarjeta de este chat. Espera su respuesta: te avisaremos cuando elija.",
 };
 
 /** The connect path's copy, per language. Both languages hold the same keys and the same placeholders. */

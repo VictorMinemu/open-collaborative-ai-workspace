@@ -32,7 +32,7 @@ import { postConnectCard, updateConnectCard } from "./connect-view";
  *   turn's thread. The options are exactly the tie `pickAccount` refused with (`accountChoiceTie`: the accounts the
  *   asker may use here, after the per-tool conversation filter), each an opaque option id whose account id stays on the
  *   server; the hash binds the request, the server, the shown account ids and the option ids (one use). The model gets
- *   the refusal code, `ACCOUNT_CHOICE_ASKED` and the card's labels only (T-07.41-22-03).
+ *   the refusal code, `accountChoiceAsked` and the card's labels only (T-07.41-22-03).
  * - `resumeAccountChoice` (the account_choice branch of `choose`): the tapped account must still be one of the asker's
  *   candidates on the server (`app.connector_account_candidates`), else the card fails `not_allowed` (never a widening,
  *   T-07.41-22-01). The card stays the choice widget, done, with the option checked; the bot gets one card action
@@ -50,9 +50,12 @@ import { postConnectCard, updateConnectCard } from "./connect-view";
  * wake-up or a private helper keeps 07.40's refusal unchanged. Ids and codes only in audits.
  */
 
-/** The model's sentence when the person was asked on a card (the 409 keeps 07.40's `account_choice_required` code). */
-export const ACCOUNT_CHOICE_ASKED =
-  "I asked the person to choose the account on a card in this chat. Wait for their answer: you will hear back when they choose.";
+/**
+ * The model's sentence when the person was asked on a card (the 409 keeps 07.40's `account_choice_required` code), in
+ * the card's language (`model_account_choice_asked` in `CONNECT_COPY`).
+ */
+export const accountChoiceAsked = (language: ConnectLanguage): string =>
+  connectText(language, "model_account_choice_asked");
 
 /** The turns a person is waiting on, in a conversation they read: only these post a card. */
 const CARD_ORIGINS: ReadonlySet<string> = new Set(["mention", "reply_mode", "question_answer", "task"]);
@@ -172,10 +175,13 @@ export async function latestAccountChoice(tx: Tx, p: ChoiceKey): Promise<string 
   return row?.accountId ?? null;
 }
 
-/** What `planAccountChoice` decided: post a card (replacing a waiting one), or nothing (the person is already asked). */
+/**
+ * What `planAccountChoice` decided: post a card (replacing a waiting one), or nothing (the person is already asked).
+ * `language` is the card's: the new one's, or the waiting one's the model is told about.
+ */
 export type AccountChoicePlan =
   | { post: true; replaces: string | null; language: ConnectLanguage; marks: TurnMarks }
-  | { post: false };
+  | { post: false; language: ConnectLanguage };
 
 /**
  * In the call's transaction, as the asker: whether the tie `tie` needs a new card. A waiting (idle or pending, not
@@ -186,7 +192,7 @@ export async function planAccountChoice(
   tx: Tx,
   p: ChoiceKey & { tie: readonly AccountCandidate[]; turnEventId: string },
 ): Promise<AccountChoicePlan> {
-  if (tenantOf(tx).userId !== p.askerId || p.tie.length < 2) return { post: false };
+  if (tenantOf(tx).userId !== p.askerId || p.tie.length < 2) return { post: false, language: "en" };
   const mine = await tx
     .select()
     .from(connectRequests)
@@ -231,7 +237,7 @@ export async function planAccountChoice(
           .returning({ id: connectRequests.id });
         if (raised.length !== 1) throw new Error("account choice marks not raised");
       }
-      return { post: false };
+      return { post: false, language: waiting.language as ConnectLanguage };
     }
   }
   // The card speaks the language of the asker's newest connect card (English when there is none).
