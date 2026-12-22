@@ -949,3 +949,30 @@ describe("07.41 review HI-02: Undo of a shared connect is the shared disconnect,
     expect((await viewOf(f.s.alex, row.card_message_id)).undo).toBeNull();
   });
 });
+
+describe("07.41 review LO-07: a name the asker may not see answers like a name that names nobody", () => {
+  it("Ana, who may not see the teams, names Soporte: the same answer as a team that does not exist, no candidates", async () => {
+    await withDenies([{ userId: f.anaId, permission: "unit.read" }], async () => {
+      const before = await world();
+      const hidden = await f.connect(await anaTurn(), {
+        service: "Notion",
+        for: { kind: "teams", names: ["Soporte"] },
+      });
+      expect(hidden.body).toEqual({
+        ok: false,
+        code: "not_allowed",
+        sentence: connectText("en", "model_name_not_found", { name: "Soporte" }),
+      });
+      const missing = await f.connect(await anaTurn(), {
+        service: "Notion",
+        for: { kind: "teams", names: ["Nadie"] },
+      });
+      expect(missing.body).toEqual({
+        ok: false,
+        code: "not_allowed",
+        sentence: connectText("en", "model_name_not_found", { name: "Nadie" }),
+      });
+      expect(await world()).toEqual(before);
+    });
+  });
+});
