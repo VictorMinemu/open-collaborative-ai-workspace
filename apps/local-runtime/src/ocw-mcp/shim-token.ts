@@ -318,7 +318,8 @@ export class WorkspaceShimRegistry extends ShimRegistry<
  * The connector bridge (07.42-09, ADR-0117 §1). A capability belongs to one author's tool set (the grant's digest), so
  * the same process serves that author's next prompts. It gives no right of its own: each list and call needs the live
  * grant, with that digest, and runs under that grant's generation. It is withdrawn at once when a grant with another
- * digest arrives, and when a running prompt loses its grant: what that prompt left running never meets the next one.
+ * digest arrives, when a running prompt loses its grant, and when a prompt comes without one: what such a prompt left
+ * running never meets the next grant.
  */
 export class ConnectorShimRegistry extends ShimRegistry<
   ConnectorBridgeSnapshot,
@@ -338,7 +339,12 @@ export class ConnectorShimRegistry extends ShimRegistry<
   }
   protected standing(handle: ConnectorBridgeHandle, { digest }: ConnectorBridgeSnapshot) {
     const cuts = handle.cuts();
-    return () => handle.cuts() === cuts && (handle.snapshot()?.digest ?? digest) === digest;
+    return () => {
+      // No grant is only the pause between two prompts of the same author: anything else in between is a cut. It keeps
+      // the process, it allows nothing: `control` needs the live grant for a list as for a call.
+      const now = handle.snapshot();
+      return handle.cuts() === cuts && (now === null || now.digest === digest);
+    };
   }
   async control(req: ControlRequest, signal?: AbortSignal) {
     if (req.cmd !== "connectorToolList" && req.cmd !== "connectorToolCall") return null;

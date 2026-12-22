@@ -101,8 +101,9 @@ export interface ConnectorShim {
 export interface ConnectorBridgeHandle {
   snapshot(): ConnectorBridgeSnapshot | null;
   /**
-   * How many prompts lost their grant before they ended (another author's steer, a revoke, an interrupt, a lost link).
-   * What such a prompt left running may belong to someone else, so nothing issued before the last one works again.
+   * How often the line of one author's prompts was broken: a prompt lost its grant before it ended (another author's
+   * steer, a revoke, an interrupt, a lost link), or a prompt came without a grant. What runs since then may belong to
+   * someone else, so nothing issued before the last cut works again.
    */
   cuts(): number;
   /** A capability for a separate process (Codex); absent for a runtime that calls in process. */

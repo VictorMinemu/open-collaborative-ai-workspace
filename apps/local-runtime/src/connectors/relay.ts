@@ -86,6 +86,9 @@ export class ConnectorBridgeRelay {
    * joins the running turn and never brings a grant of its own. The device does not know who wrote it, so it keeps the
    * turn's grant only when the steer names that very generation (ADR-0117 §1: the same author's steer); any other steer
    * retires it. Call this before the runtime can read the steer.
+   *
+   * A prompt or a steer that comes without the grant it needs is also a cut, even when nothing is bound: its author may
+   * be another one, so a capability of the author before it must not outlive it.
    */
   onPrompt(
     id: string,
@@ -94,13 +97,13 @@ export class ConnectorBridgeRelay {
     { steer = false }: { steer?: boolean } = {},
   ): void {
     if (steer) {
-      const current = this.sessions.get(id)?.binding?.grant.generation;
-      if (value?.generation !== current) this.retire(id);
+      const live = this.sessions.get(id)?.binding;
+      if (!live || value?.generation !== live.grant.generation) this.bind(this.state(id), null, "cut");
       return;
     }
     const parsed = ConnectorBridgeGrant.safeParse(value);
     if (!parsed.success) {
-      this.retire(id);
+      this.bind(this.state(id), null, "cut");
       return;
     }
     const s = this.state(id);
@@ -128,15 +131,17 @@ export class ConnectorBridgeRelay {
 
   onTurnEnded(id: string, promptId: string): void {
     const s = this.sessions.get(id);
-    if (s?.binding?.promptId === promptId) this.bind(s, null, { ended: true });
+    if (s?.binding?.promptId === promptId) this.bind(s, null, "ended");
   }
 
-  private bind(s: Session, next: Binding | null, { ended = false }: { ended?: boolean } = {}): void {
+  private bind(s: Session, next: Binding | null, why?: "ended" | "cut"): void {
     const old = s.binding;
-    if (old === next) return;
-    if (old?.promptId && !ended && old.grant.digest !== next?.grant.digest) s.cuts++;
+    if (old === next && why !== "cut") return;
+    if (why === "cut" || (old?.promptId && why !== "ended" && old.grant.digest !== next?.grant.digest))
+      s.cuts++;
     s.binding = next;
-    if (old) for (const call of [...this.pending.values()]) if (call.binding === old) call.finish();
+    if (old && old !== next)
+      for (const call of [...this.pending.values()]) if (call.binding === old) call.finish();
     for (const listener of s.listeners) {
       try {
         listener();
