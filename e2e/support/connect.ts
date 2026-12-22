@@ -1,8 +1,11 @@
+import { request as httpRequest } from "node:http";
 import { type APIRequestContext, expect, type Locator, type Page } from "@playwright/test";
 import type { ConnectLanguage } from "../../packages/contracts/src/connect";
-import { connectText } from "../../packages/contracts/src/connect-copy";
+import { connectText, hasForbiddenConnectWord } from "../../packages/contracts/src/connect-copy";
+import type { ConnectorWhoCanUse } from "../../packages/contracts/src/connector-accounts";
+import { API_URL } from "../tests/env";
 import type { Actor } from "./actors";
-import { FAKE_MCP_HOST, freshPersonalBot } from "./bot-tools";
+import { FAKE_MCP_HOST, FAKE_URL, freshPersonalBot } from "./bot-tools";
 import type { FakeCellPlugin, TurnToolRequest } from "./fake-cell-plugin";
 
 /**
@@ -189,4 +192,203 @@ export async function connectionStatus(api: APIRequestContext, name: string): Pr
   expect(res.ok(), `my connections: ${res.status()}`).toBe(true);
   const { connectors } = (await res.json()) as { connectors: Array<{ name: string; status: string }> };
   return connectors.find((c) => c.name === name)?.status ?? null;
+}
+
+// ---------------------------------------------------------------- managing access by talking (07.41-19)
+
+/** Lucía (role Lead) leads Soporte and Ventas: she may share a Soporte mailbox with Ventas and take it back (07.40's lead rule). */
+export const LUCIA: Actor = {
+  name: "Lucía Prieto",
+  email: "lucia-0741@ocw.test",
+  password: "lucia-e2e-password-123",
+};
+/** A Soporte member (the mailbox's people besides Lucía). */
+export const SERGIO: Actor = {
+  name: "Sergio Mena",
+  email: "sergio-0741@ocw.test",
+  password: "sergio-e2e-password-123",
+};
+/** A Ventas member. */
+export const VERA: Actor = {
+  name: "Vera Solís",
+  email: "vera-0741@ocw.test",
+  password: "vera-e2e-password-123",
+};
+
+/**
+ * A per-member sign-in service named `name` on the fake OAuth MCP, recreated like `seedNotionCatalog` (every server of
+ * that name removed with its accounts first), with no company client: sign-ins use the fake's dynamic registration.
+ */
+export async function seedSignInService(admin: APIRequestContext, name: string): Promise<NotionServer> {
+  const listed = await admin.get("/api/v1/mcp-servers");
+  expect(listed.ok(), `list MCP servers: ${listed.status()}`).toBe(true);
+  const { servers } = (await listed.json()) as { servers: NotionServer[] };
+  for (const s of servers.filter((x) => x.name === name)) {
+    const res = await admin.delete(`/api/v1/mcp-servers/${s.id}?clearConnections=true`);
+    expect(res.ok(), `remove ${name} ${s.id}: ${res.status()}`).toBe(true);
+  }
+  const res = await admin.post("/api/v1/mcp-servers", {
+    data: { name, transport: "streamable-http", url: NOTION_MCP_URL, authMode: "per_member_oauth" },
+  });
+  expect(res.ok(), `register ${name}: ${res.status()} ${await res.text()}`).toBe(true);
+  const { id, safeName } = (await res.json()) as NotionServer;
+  return { id, name, safeName };
+}
+
+/**
+ * The fake's authorize step, played without a browser: the runner reaches the fake on loopback but sends the Host the
+ * API registered (`fake-mcp:<port>`), so the issuer it answers with is the one the API expects. Answers the redirect.
+ */
+async function fakeAuthorize(authorizeUrl: string): Promise<string> {
+  const url = new URL(authorizeUrl);
+  expect(url.host, "the authorize URL is the fake's").toBe(FAKE_MCP_HOST);
+  const fake = new URL(FAKE_URL);
+  return new Promise<string>((resolve, reject) => {
+    const req = httpRequest(
+      {
+        host: fake.hostname,
+        port: fake.port,
+        path: `${url.pathname}${url.search}`,
+        method: "GET",
+        headers: { host: url.host },
+      },
+      (res) => {
+        res.resume();
+        const location = res.headers.location;
+        if (res.statusCode === 302 && location) resolve(location);
+        else reject(new Error(`fake authorize answered ${res.statusCode}`));
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+/**
+ * A shared mailbox seeded the way an admin does it in Settings (07.40's `POST /connectors/:id/accounts` with an
+ * audience): the organization sign-in starts, the fake approves, and the API's callback (with the admin's session)
+ * seals the account `label` for the unit `unit`. Answers the account as the admin's "who can use" lists it.
+ */
+export async function seedSharedMailbox(
+  admin: APIRequestContext,
+  { service, label, unit }: { service: NotionServer; label: string; unit: string },
+): Promise<ConnectorWhoCanUse["accounts"][number]> {
+  const started = await admin.post(`/api/v1/connectors/${service.id}/accounts`, {
+    data: { label, audience: { kind: "units", unitIds: [unit] } },
+  });
+  expect(started.ok(), `start ${label}: ${started.status()} ${await started.text()}`).toBe(true);
+  const { authorizeUrl } = (await started.json()) as { authorizeUrl?: string };
+  expect(authorizeUrl, "a sign-in service answers an authorize URL").toBeTruthy();
+  const back = new URL(await fakeAuthorize(String(authorizeUrl)));
+  expect(back.pathname).toBe("/api/v1/connectors/oauth/callback");
+  // The callback is the API's own route; the runner's context holds the admin's session on API_URL.
+  const done = await admin.get(`${API_URL}${back.pathname}${back.search}`, { maxRedirects: 0 });
+  expect(done.status(), `callback: ${done.status()}`).toBe(302);
+  expect(done.headers().location ?? "").toContain(`connected=${service.id}`);
+  const account = (await whoCanUse(admin, service.id)).accounts.find((a) => a.label === label);
+  expect(account, `${label} is saved`).toBeTruthy();
+  return account as ConnectorWhoCanUse["accounts"][number];
+}
+
+/** 07.40's "who can use" for `serverId`, as the caller may see it. */
+export async function whoCanUse(api: APIRequestContext, serverId: string): Promise<ConnectorWhoCanUse> {
+  const res = await api.get(`/api/v1/connectors/${serverId}/who`);
+  expect(res.ok(), `who can use: ${res.status()}`).toBe(true);
+  return (await res.json()) as ConnectorWhoCanUse;
+}
+
+/** The team names `label`'s audience holds in `who` (sorted), or null when no account has that label. */
+export function teamsOf(who: ConnectorWhoCanUse, label: string): string[] | null {
+  const account = who.accounts.find((a) => a.label === label);
+  if (!account) return null;
+  const audience = account.audience;
+  if (audience.kind !== "units") return [audience.kind];
+  return (audience.units ?? []).map((u) => u.name).sort();
+}
+
+/** The last connect card, once it shows the confirmation (W4), idle, with both buttons. */
+export async function confirmCard(page: Page): Promise<Locator> {
+  const card = await connectCard(page);
+  const root = card.getByTestId("connect-card");
+  await expect(root).toHaveAttribute("data-widget", "confirm", { timeout: 30_000 });
+  await expect(root).toHaveAttribute("data-state", "idle");
+  await expect(card.getByTestId("connect-cancel")).toBeEnabled();
+  await expect(card.getByTestId("connect-confirm-commit")).toBeEnabled();
+  return card;
+}
+
+/** The last connect card, once it shows the receipt (W5), settled. */
+export async function receipt(page: Page): Promise<Locator> {
+  const card = await connectCard(page);
+  const root = card.getByTestId("connect-card");
+  await expect(root).toHaveAttribute("data-widget", "receipt", { timeout: 30_000 });
+  await expect(root).toHaveAttribute("data-state", "done");
+  await expect(root).not.toHaveAttribute("aria-busy", "true");
+  return card;
+}
+
+/**
+ * Taps the control `testId` of the last connect card once and counts it with `tapSignIn`'s counter (`tapsOn`): every
+ * tap a flow needs goes through here or `tapSignIn`.
+ */
+export async function tapCard(page: Page, testId: string): Promise<number> {
+  const card = await connectCard(page);
+  const control = card.getByTestId(testId);
+  await expect(control).toBeEnabled();
+  const count = tapsOn(page) + 1;
+  taps.set(page, count);
+  await control.click();
+  return count;
+}
+
+/** No word the person reads on `card` (its text and every control's accessible name) is a technical one (D-05). */
+export async function expectPlainWords(card: Locator): Promise<void> {
+  const text = await card.innerText();
+  expect(hasForbiddenConnectWord(text), `a technical word in: ${text}`).toBe(false);
+  for (const name of await card
+    .locator("button, a, [aria-label]")
+    .evaluateAll((els) => els.map((e) => e.getAttribute("aria-label") ?? e.textContent ?? ""))) {
+    expect(hasForbiddenConnectWord(name), `a technical word in: ${name}`).toBe(false);
+  }
+}
+
+/** The asker's own view of the connect card in message `messageId` (`GET /api/v1/cards/:id`). */
+export async function askerView(api: APIRequestContext, messageId: string): Promise<Record<string, unknown>> {
+  const res = await api.get(`/api/v1/cards/${messageId}`);
+  expect(res.ok(), `read card: ${res.status()}`).toBe(true);
+  const { connect } = (await res.json()) as { connect?: Record<string, unknown> };
+  expect(connect?.viewerIsAsker, "the asker's view").toBe(true);
+  return connect as Record<string, unknown>;
+}
+
+/** The first `/connections` the cell made for `agentId` after index `from` (polled, like `nextConnect`). */
+export async function nextConnections(
+  cell: FakeCellPlugin,
+  from: number,
+  agentId: string,
+): Promise<TurnToolRequest> {
+  let found: TurnToolRequest | undefined;
+  await expect
+    .poll(
+      () => {
+        found = cell.connectionsRequests.slice(from).find((r) => r.sent.agentId === agentId);
+        return found !== undefined;
+      },
+      { timeout: 30_000, message: `the fake cell's ocw_connections for ${agentId}` },
+    )
+    .toBe(true);
+  return found as TurnToolRequest;
+}
+
+/**
+ * The account name the fake provider reports at the next sign-ins (its id_token email); null restores its default
+ * (`<subject>@fake-mcp.test`). A shared mailbox signs in as the mailbox it names, so the receipt shows no mismatch.
+ */
+export async function fakeSignsInAs(email: string | null): Promise<void> {
+  const res = await fetch(`${FAKE_URL}/mcp-oauth/__scenario`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(email === null ? {} : { id_token_email: email }),
+  });
+  expect(res.ok, `fake scenario: ${res.status}`).toBe(true);
 }
