@@ -85,6 +85,7 @@ import {
   findStation,
   installPlan,
   isSecretShaped,
+  keyInChat,
   type RegistryBinding,
   registryBindingMatches,
   registryCandidate,
@@ -1254,25 +1255,6 @@ function workspaceOf(candidate: unknown): string | null {
   const parsed = ConnectWorkspace.safeParse((candidate as { workspace?: unknown } | null)?.workspace);
   // 07.41-21 review: a stored workspace that looks like a key is never resumed with (station 1 refuses it anyway).
   return parsed.success && !isSecretShaped(parsed.data) ? parsed.data : null;
-}
-
-/**
- * 07.41-21 (Pitfall 5): whether any name of an `ocw_connect` call looks like a key, as sent and as stored (`understood`
- * is NFKC-folded): the service, the account, the workspace and every team or person name in `for`.
- */
-function keyInChat(
-  body: Pick<AgentChannelConnect, "service" | "account" | "workspace" | "for">,
-  understood: Pick<ConnectUnderstood, "service" | "label">,
-): boolean {
-  const names = [
-    body.service,
-    understood.service,
-    body.account,
-    understood.label,
-    body.workspace,
-    ...(body.for && (body.for.kind === "teams" || body.for.kind === "people") ? body.for.names : []),
-  ];
-  return names.some((name) => typeof name === "string" && isSecretShaped(name));
 }
 
 // ---------------------------------------------------------------- 07.41-18: station 2 (who it is for)

@@ -51,7 +51,13 @@ import {
   lineOfAccountView,
   resolveAudienceWords,
 } from "./connect-audience";
-import { CONNECT_STATION, type ConnectStation, serviceKeyOf, understand } from "./connect-pipeline";
+import {
+  CONNECT_STATION,
+  type ConnectStation,
+  keyInChat,
+  serviceKeyOf,
+  understand,
+} from "./connect-pipeline";
 import {
   actionHashOf,
   type ConnectStoredChange,
@@ -787,6 +793,10 @@ export function registerConnectionsRoutes(scope: App, core: Core, deps: { perms:
           if (!turn || turn.privateKind) return unknownTurn(tx, "not_in_turn");
           const base = { cell, turn };
           if (!turn.tools.includes(TOOL)) return refuse(tx, { ...base, code: "tool_not_offered" });
+          // 07.41-21 follow-up (Pitfall 5): a key typed in chat as any name (the service, the account, a team or a
+          // person) is refused before the caps, the taint and the claim: never looked up, stored, audited or echoed (the
+          // denied row and its audit carry the event id, the action and the code only).
+          if (keyInChat(body, understood)) return refuse(tx, { ...base, code: "key_in_chat" });
 
           // T-07.41-13-05: one bot's calls, then one asker's, serialise here (always in this order), so the counts are
           // read under them and two concurrent calls never both pass a cap. Only allowed claims count.

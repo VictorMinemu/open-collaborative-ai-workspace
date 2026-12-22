@@ -794,6 +794,32 @@ function keyWord(word: string): boolean {
 const ADDRESS = /^[^@\s]+@(?:[^@\s]+\.[\p{L}]{2,})?$/u;
 
 /**
+ * 07.41-21 (Pitfall 5): whether any name of an `ocw_connect` or `ocw_connections` call looks like a key, as sent and as
+ * stored (`understood` is NFKC-folded): the service, the account, the workspace (`ocw_connect` only) and every team or
+ * person name in `for`. Such a call is refused `key_in_chat` before the claim; the name is never looked up, stored,
+ * audited or echoed.
+ */
+export function keyInChat(
+  body: {
+    service: string;
+    account?: string | undefined;
+    workspace?: string | undefined;
+    for?: ConnectAudienceWords | undefined;
+  },
+  understood: Pick<ConnectUnderstood, "service" | "label">,
+): boolean {
+  const names = [
+    body.service,
+    understood.service,
+    body.account,
+    understood.label,
+    body.workspace,
+    ...(body.for && (body.for.kind === "teams" || body.for.kind === "people") ? body.for.names : []),
+  ];
+  return names.some((name) => typeof name === "string" && isSecretShaped(name));
+}
+
+/**
  * True when `text` (a name the model sent: the service, the account, the workspace or a team or person) looks like a
  * key (Pitfall 5, T-07.41-21-02). The text is read as it is stored: NFKC, so a fullwidth or other compatibility form
  * of a key is the key. It is one when the chat boundary's secret detector (`hasChatSecret`) finds one, or one of its
