@@ -13,6 +13,7 @@ export const ISOLATION_PATTERN = new RegExp(
     String.raw`\b(?:globalThis(?:\.[A-Za-z0-9_]+|\[[^\]]+\])\s*=|delete\s+globalThis\b)`,
     String.raw`\bprocess\.chdir\s*\(`,
     String.raw`\bvi\.spyOn\s*\(\s*(?:process|globalThis|global|Date|console)\b`,
+    String.raw`\b(?:registerAccountFileCustody|registerPairingAuthority|registerServiceControlProvider|testControlHost|setDefaultCACertificates|setGlobalDispatcher)\s*\(`,
   ].join("|"),
 );
 

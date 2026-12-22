@@ -106,7 +106,7 @@ export async function runCachedTestStep(step, { root = process.cwd(), live = tru
   const argBytes = plan.toRun.reduce((sum, p) => sum + p.length + 1, 0);
   const narrow = reusedCount > 0 && argBytes <= MAX_TEST_ARG_BYTES;
   const projectArgs = [];
-  const childEnv = { ...process.env };
+  const childEnv = { ...process.env, OCW_VITEST_SPLIT: "1" };
   if (narrow) {
     const projects = [...new Set(plan.toRun.map((f) => plan.entries.get(f)?.project).filter(Boolean))];
     for (const p of projects) projectArgs.push("--project", p);

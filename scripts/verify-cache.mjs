@@ -245,7 +245,7 @@ function resolveFileCandidate(root, absBase) {
 function resolveExportTarget(target) {
   if (typeof target === "string") return target;
   if (target && typeof target === "object") {
-    return target.import ?? target.default ?? target.types ?? null;
+    return target.import ?? target.node ?? target.default ?? target.types ?? null;
   }
   return null;
 }

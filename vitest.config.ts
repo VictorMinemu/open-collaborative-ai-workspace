@@ -3,9 +3,11 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 import { integrationWorkers } from "./scripts/vitest/integration-workers.ts";
 import { findIsolatedTestFiles } from "./scripts/vitest/isolated-files.mjs";
+import { resolveProjectSplitMode } from "./scripts/vitest/project-split.mjs";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const isolated = findIsolatedTestFiles(ROOT);
+const split = resolveProjectSplitMode();
 const intWorkers = integrationWorkers();
 const intIsoWorkers = Math.min(4, intWorkers);
 
@@ -27,14 +29,14 @@ export default defineConfig({
         test: {
           name: "unit",
           include: ["packages/*/src/**/*.test.ts", "apps/*/src/**/*.test.ts", "e2e/support/**/*.test.ts"],
-          exclude: ["**/*.int.test.ts", "**/node_modules/**", ...isolated.unit],
+          exclude: ["**/*.int.test.ts", "**/node_modules/**", ...(split.unit ? isolated.unit : [])],
           environment: "node",
-          isolate: false,
+          isolate: !split.unit,
           // Shared CI runners can take seconds for a file's first local HTTP/WebSocket round trip.
           testTimeout: 15_000,
         },
       },
-      ...(isolated.unit.length > 0
+      ...(split.unit && isolated.unit.length > 0
         ? [
             {
               test: {
@@ -51,9 +53,9 @@ export default defineConfig({
         test: {
           name: "integration",
           include: ["packages/*/src/**/*.int.test.ts", "apps/*/src/**/*.int.test.ts"],
-          exclude: ["**/node_modules/**", ...isolated.integration],
+          exclude: ["**/node_modules/**", ...(split.integration ? isolated.integration : [])],
           environment: "node",
-          isolate: false,
+          isolate: !split.integration,
           testTimeout: 60_000,
           hookTimeout: 180_000,
           // Each worker slot gets one migrated PostgreSQL server and one Redis for the whole run: every file clones the
@@ -67,7 +69,7 @@ export default defineConfig({
           sequence: { groupOrder: 1 },
         },
       },
-      ...(isolated.integration.length > 0
+      ...(split.integration && isolated.integration.length > 0
         ? [
             {
               test: {
@@ -89,12 +91,12 @@ export default defineConfig({
         test: {
           name: "web",
           include: ["apps/web/**/*.test.{ts,tsx}"],
-          exclude: ["**/node_modules/**", "apps/web/.next*/**", ...isolated.web],
+          exclude: ["**/node_modules/**", "apps/web/.next*/**", ...(split.web ? isolated.web : [])],
           environment: "node",
-          isolate: false,
+          isolate: !split.web,
         },
       },
-      ...(isolated.web.length > 0
+      ...(split.web && isolated.web.length > 0
         ? [
             {
               ...webCommon,

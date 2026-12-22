@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { stages, verify } from "./verify.mjs";
 import { planCachedTests, recordPassedFromVitestReport } from "./verify-cache.mjs";
+import { parseRequestedProjects, resolveProjectSplitMode } from "./vitest/project-split.mjs";
 
 const names = (plan) => plan.map((steps) => steps.map((s) => s.name));
 
@@ -79,8 +80,26 @@ test("fail-closed test cache invalidates on transitive imports, migrations, fixt
     put("vitest.config.ts", "export default {};\n");
     put("package.json", '{"name":"test"}\n');
     put("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    put(
+      "packages/contracts/package.json",
+      JSON.stringify({
+        name: "@ocw/contracts",
+        exports: {
+          ".": "./src/index.ts",
+          "./local-control-proof": {
+            node: "./src/local-control-proof.ts",
+            types: "./src/local-control-proof.ts",
+          },
+        },
+      }),
+    );
+    put("packages/contracts/src/index.ts", "export const contractV = 1;\n");
+    put("packages/contracts/src/local-control-proof.ts", "export const proofV = 1;\n");
     put("packages/db/package.json", '{"name":"@ocw/db","exports":{".":"./src/index.ts"}}\n');
-    put("packages/db/src/index.ts", "export const db = 1;\n");
+    put(
+      "packages/db/src/index.ts",
+      'export { proofV } from "@ocw/contracts/local-control-proof";\nexport const db = 1;\n',
+    );
     put("packages/db/drizzle/0001_init/migration.sql", "create table t(id int);\n");
     put("apps/api/package.json", '{"name":"@ocw/api"}\n');
     put("apps/api/src/leaf.ts", "export const leaf = 1;\n");
@@ -171,6 +190,14 @@ test("fail-closed test cache invalidates on transitive imports, migrations, fixt
     assert.ok(afterMigration.reused.includes("apps/api/src/unit.test.ts"));
     assert.ok(afterMigration.reused.includes("apps/web/components/a.test.tsx"));
 
+    // Restore migration, then edit a cross-package transitive dependency (`packages/contracts` -> `packages/db` -> `apps/api/src/db.int.test.ts`).
+    put("packages/db/drizzle/0001_init/migration.sql", "create table t(id int);\n");
+    put("packages/contracts/src/local-control-proof.ts", "export const proofV = 2;\n");
+    const afterCrossPkg = planCachedTests(root);
+    assert.ok(afterCrossPkg.toRun.includes("apps/api/src/db.int.test.ts"));
+    assert.ok(afterCrossPkg.reused.includes("apps/api/src/unit.test.ts"));
+    assert.ok(afterCrossPkg.reused.includes("apps/web/components/a.test.tsx"));
+
     // --no-cache forces every file to run regardless of cache hits.
     const noCache = planCachedTests(root, { noCache: true });
     assert.equal(noCache.reused.length, 0);
@@ -178,4 +205,37 @@ test("fail-closed test cache invalidates on transitive imports, migrations, fixt
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("resolveProjectSplitMode keeps isolated files in the base project on focused --project runs", () => {
+  assert.deepEqual(parseRequestedProjects(["run", "--project", "unit", "foo.test.ts"]), ["unit"]);
+  assert.deepEqual(parseRequestedProjects(["run", "-p=web", "--project=integration"]), [
+    "web",
+    "integration",
+  ]);
+
+  // Default (no --project) and paired --project flags keep the fast isolate:false split.
+  assert.deepEqual(resolveProjectSplitMode(["run"], {}), { unit: true, integration: true, web: true });
+  assert.deepEqual(resolveProjectSplitMode(["run", "--project", "unit", "--project", "unit-isolated"], {}), {
+    unit: true,
+    integration: true,
+    web: true,
+  });
+  assert.deepEqual(resolveProjectSplitMode(["run", "--project", "unit"], { OCW_VITEST_SPLIT: "1" }), {
+    unit: true,
+    integration: true,
+    web: true,
+  });
+
+  // Focused `--project unit <file>` merges unit-isolated into unit (with isolate: true) so nothing is silently skipped.
+  assert.deepEqual(resolveProjectSplitMode(["run", "--project", "unit", "a.test.ts"], {}), {
+    unit: false,
+    integration: true,
+    web: true,
+  });
+  assert.deepEqual(resolveProjectSplitMode(["run", "--project=integration", "b.int.test.ts"], {}), {
+    unit: true,
+    integration: false,
+    web: true,
+  });
 });
