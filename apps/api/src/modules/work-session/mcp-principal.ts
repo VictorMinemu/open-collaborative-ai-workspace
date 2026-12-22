@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { WorkSession, WorkspaceMcpStatus } from "@ocw/contracts";
 import {
+  BUILTIN_TOOLS,
   Id,
   OCW_MCP_TOOLS,
   OcwMcpName,
@@ -10,6 +11,7 @@ import {
   type WorkspaceMcpLease,
 } from "@ocw/contracts";
 import {
+  agentToolCalls,
   agentTurns,
   botTasks,
   botWorkSessions,
@@ -51,6 +53,35 @@ export async function mcpReaders(tx: Tx, perms: PermissionService, session: Sess
     admins.map((a) => a.id),
   );
   return [...new Set([...visible.map((x) => x.userId), ...extra])].sort();
+}
+
+/**
+ * The person whose request made the bot write `p`. `botWorkSessions.requesterUserId` is only who asked for the session,
+ * and anybody the bot answers can have it prompt that session again. The prompt's operation is the bot's own tool call,
+ * recorded by the API, and that call's turn has the person. Null without such a call, or once that turn was stopped.
+ */
+async function askerOf(tx: Tx, p: Prompt): Promise<{ userId: string; tainted: boolean } | null> {
+  if (!p.operationId || !p.authorAgentId) return null;
+  const [turn] = await tx
+    .select({ userId: agentTurns.userId, tainted: agentTurns.tainted, stopped: agentTurns.stoppedAt })
+    .from(agentToolCalls)
+    .innerJoin(
+      agentTurns,
+      and(
+        eq(agentTurns.eventId, agentToolCalls.eventId),
+        eq(agentTurns.agentId, agentToolCalls.agentId),
+        eq(agentTurns.userId, agentToolCalls.userId),
+      ),
+    )
+    .where(
+      and(
+        eq(agentToolCalls.id, p.operationId),
+        eq(agentToolCalls.agentId, p.authorAgentId),
+        eq(agentToolCalls.decision, "allowed"),
+        inArray(agentToolCalls.tool, [BUILTIN_TOOLS.workSessionStart, BUILTIN_TOOLS.workSessionPrompt]),
+      ),
+    );
+  return turn && !turn.stopped ? turn : null;
 }
 
 async function sponsor(tx: Tx, perms: PermissionService, s: SessionRow, p: Prompt) {
@@ -98,10 +129,12 @@ async function sponsor(tx: Tx, perms: PermissionService, s: SessionRow, p: Promp
   if (!profile || bot.profileId !== profile.id || profile.sponsorUserId !== p.authorUserId) return null;
   const layer = await botLayerForSession(tx, perms, s);
   if (!layer || layer.agentId !== bot.agentId) return null;
+  const asker = await askerOf(tx, p);
+  if (!asker) return null;
   return {
     layer,
-    tainted: row.tainted,
-    requesterId: bot.requesterUserId,
+    tainted: row.tainted || asker.tainted,
+    requesterId: asker.userId,
     agentId: bot.agentId,
     sponsorId: bot.sponsorUserId,
   };

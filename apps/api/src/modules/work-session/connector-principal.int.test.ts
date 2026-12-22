@@ -51,21 +51,7 @@ function here() {
     if (!granted) throw Error("No connector generation");
     return { workspace, lease: { ...workspace, generation: granted.generation }, granted };
   };
-  /** `mcpFixture` writes the bot's prompt itself. The tool call every real one comes from is added here. */
-  const sponsored = async () => {
-    const lease = await w.sponsored();
-    const { rowCount } = await f.su.query(
-      `insert into app.agent_tool_calls (id, organization_id, event_id, agent_id, user_id, tool, source_kind, decision)
-       select p.operation_id, b.organization_id, b.origin_event_id, b.agent_id, b.requester_user_id,
-              'ocw_work_session_start', 'builtin', 'allowed'
-         from app.bot_work_sessions b join app.work_prompts p on p.work_session_id = b.work_session_id
-        where p.id = $1`,
-      [lease.promptId],
-    );
-    if (rowCount !== 1) throw Error("No tool call for the bot's prompt");
-    return lease;
-  };
-  return { ...w, sponsored, inTenant, resolve, command, grant, generations, bound, workSession };
+  return { ...w, inTenant, resolve, command, grant, generations, bound, workSession };
 }
 
 describe("the connector principal of a Work Zone prompt", () => {

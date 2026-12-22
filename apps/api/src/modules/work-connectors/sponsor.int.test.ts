@@ -3,6 +3,7 @@ import {
   AgentChannelWorkSessionPromptResponse,
   AgentChannelWorkSessionStartResponse,
   WORK_SESSION_GRAINS as G,
+  WorkspaceMcpGrant,
 } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
@@ -32,6 +33,7 @@ import {
   grantOf,
 } from "../../testing-work-connectors";
 import { grantSessionActions } from "../../testing-work-session-core";
+import { fixtureMcp } from "../../testing-workspace-mcp";
 import {
   createBotProfile,
   createTeamProject,
@@ -58,7 +60,9 @@ let host: BridgeHost;
 let victor: TestClient;
 let dana: TestClient;
 let danaId: string;
+let carlaId: string;
 let eli: TestClient;
+let eliId: string;
 let atlasId: string;
 let channelId: string;
 let supportId: string;
@@ -99,9 +103,9 @@ beforeAll(async () => {
   s = await startConnectorsStack({ env: { OCW_CELL_TOKEN: CELL_TOKEN } });
   victor = s.victor;
   [dana, danaId] = await join(s, "dana@example.test", "Dana Soler");
-  let eliId: string;
   [eli, eliId] = await join(s, "eli@example.test", "Eli Mora");
   const carla = await invite(s.stack, victor, "carla@example.test", "Carla Vidal", "developer");
+  carlaId = carla.userId;
   ({ unitId: supportId } = await createTeamProject(s.stack, victor, {
     name: "Support",
     members: [{ userId: s.victorId, role: "lead" }, { userId: danaId }],
@@ -166,7 +170,7 @@ beforeAll(async () => {
   ])
     await ok(victor.request("POST", `/api/v1/channels/${channelId}/members`, member));
 
-  host = await bridgeHost(s, carla.client, [s.victorId, danaId, eliId]);
+  host = await bridgeHost(s, carla.client, [s.victorId, danaId, eliId], { workspaceMcp: fixtureMcp });
   await s.su.query(
     `update app.devices set runtime_info = (select jsonb_agg(r || '{"steer":1}') from jsonb_array_elements(runtime_info) r)
       where id = $1`,
@@ -258,6 +262,18 @@ async function continued(who: TestClient, workSessionId: string) {
   );
   expect(answer.kind, JSON.stringify(answer)).toBe("queued");
   return { eventId, prompt: await running(workSessionId) };
+}
+
+/** Whom the workspace's own `ocw` tools act for in this prompt. */
+async function workspaceUser(prompt: BridgePrompt): Promise<string | null> {
+  const { core, workSession } = s.stack.built;
+  const grant = WorkspaceMcpGrant.parse(prompt.payload.workspaceMcp);
+  const ref = { deviceId: host.deviceId, organizationId: s.orgA, ownerUserId: carlaId };
+  const lease = { sessionId: prompt.sessionId, promptId: prompt.promptId, generation: grant.generation };
+  const principal = await core.db.withTenant({ organizationId: s.orgA, userId: null }, (tx) =>
+    workSession.resolveMcpPrincipal(tx, ref, lease),
+  );
+  return principal?.userId ?? null;
 }
 
 /** Who the service says is calling. */
@@ -362,6 +378,18 @@ describe("a prompt the bot writes for somebody else", () => {
     // The sponsor asks in Dana's session: his own accounts are his again.
     const his = (await continued(victor, first.sessionId)).prompt;
     expect(namesOf(his)).toContain(bridgeToolName(vault));
+  });
+});
+
+describe("the workspace's own tools in a prompt the bot writes", () => {
+  it("act for the person who asked for that prompt, not the one the session was started for", async () => {
+    const first = (await started(dana)).prompt;
+    expect(await workspaceUser(first)).toBe(danaId);
+    await complete(first);
+    const { eventId, prompt } = await continued(eli, first.sessionId);
+    expect(await workspaceUser(prompt)).toBe(eliId);
+    await stop(eli, eventId);
+    expect(await workspaceUser(prompt)).toBeNull();
   });
 });
 

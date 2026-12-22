@@ -135,6 +135,14 @@ export function mcpFixture(shared?: () => Fixture) {
           turn.eventId,
         ],
       );
+      // The bot's own call that every real prompt of a bot comes from.
+      const { rowCount } = await f.su.query(
+        `insert into app.agent_tool_calls (id, organization_id, event_id, agent_id, user_id, tool, source_kind, decision)
+         select operation_id, organization_id, $2, $3, $4, 'ocw_work_session_start', 'builtin', 'allowed'
+           from app.work_prompts where id = $1`,
+        [promptId, turn.eventId, f.keeperId, f.samId],
+      );
+      if (rowCount !== 1) throw Error("No tool call for the bot's prompt");
       return lease;
     }
     return { f, device, ref, owner, open, sponsored, projectId, token };
