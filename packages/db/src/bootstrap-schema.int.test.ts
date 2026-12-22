@@ -632,7 +632,8 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
           status: "info",
         });
       };
-      for (const kind of ["profile", "connector_offer", "connector_setup"]) {
+      // 07.41 (D-03): the connect card too.
+      for (const kind of ["profile", "connector_offer", "connector_setup", "connect"]) {
         expect(await failure(q, () => card(kind)), kind).toBeNull();
       }
       expect(await failure(q, () => card("onboarding"))).toMatch(/message_cards_kind_check/);
@@ -679,6 +680,8 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
         "work_project_update",
         "mini_app_draft",
         "mini_app",
+        // Phase 07.41 (D-03): the connect card, one kind for its five widgets.
+        "connect",
       ].sort(),
     );
     /** Phase 07.27 (D-46): the four skill kinds, all mutable, appended after 07.26's. */

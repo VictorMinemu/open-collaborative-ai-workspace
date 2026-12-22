@@ -12028,3 +12028,22 @@ BEGIN
   GRANT EXECUTE ON FUNCTION app.mcp_audience_impact(uuid, text, jsonb) TO ocw_app;
 END
 $accounts$;
+
+-- ---------------------------------------------------------------- connect by talking (Phase 07.41, ADR-0115 §2)
+--
+-- D-02, D-03. `connect_requests` carries organization_id, so the loop at the top gives it ENABLE + FORCE RLS and
+-- tenant_isolation. A request is its asker's alone, the strict owner-only shape on the row's own `asker_user_id`: an
+-- admin of the same organization, another member and a session without a user read 0 rows and cannot insert, update or
+-- delete one (the OAuth callback reads it as the asker). FK cascades are not subject to it.
+-- Upgrade rehearsals replay this file on schemas from before 07.41: the section applies only once the table exists.
+DO $connect$
+BEGIN
+  IF to_regclass('app.connect_requests') IS NULL THEN RETURN; END IF;
+
+  DROP POLICY IF EXISTS personal_owner_only ON app.connect_requests;
+  CREATE POLICY personal_owner_only ON app.connect_requests AS RESTRICTIVE FOR ALL
+    USING (asker_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (asker_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+  REVOKE TRUNCATE ON app.connect_requests FROM ocw_app;
+END
+$connect$;

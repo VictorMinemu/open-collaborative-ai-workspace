@@ -1450,6 +1450,12 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.connector_account_audiences (organization_id, account_id, kind, target_id, created_by) values ($1, $2, 'unit', $3, $4)",
     [org, teamAccount, unit, user],
   );
+  // Phase 07.41 (D-02, D-03): the member's open connect request for the CRM server from their DM turn, waiting at the
+  // sign-in widget (owner audience). Owner-only: only the asker's own session reads it.
+  await q(
+    `insert into app.connect_requests (organization_id, asker_user_id, agent_id, turn_event_id, conversation_id, intent, station, widget, state, service, server_id, label, audience, way_in, action_hash, language, expires_at) values ($1, $2, $3, $4, $5, 'connect', 6, 'sign_in', 'idle', 'CRM', $6, 'Account 1', '{"kind":"owner"}', 'direct', $7, 'es', now() + interval '24 hours')`,
+    [org, user, personal, eventId, dm, crm, "c".repeat(64)],
+  );
 
   // Phase 07.27 (D-04, D-15, D-17, D-26, D-38, D-46, D-58, D-59): the member's personal skill with its one version and
   // `SKILL.md`, a use share to Engineering, the member's own offer and install, a pending publish review to Engineering,
@@ -1795,6 +1801,9 @@ const CONNECTOR_TABLES = [
   "app.connector_accounts",
   "app.connector_account_audiences",
 ] as const;
+
+/** Phase 07.41 (D-02, D-03): a connect request is its asker's alone (tenant policy + restrictive owner policy). */
+const CONNECT_TABLES = ["app.connect_requests"] as const;
 
 const WORK_ZONE_VISIBILITY_TABLES = [
   "app.work_project_settings",
@@ -2216,6 +2225,7 @@ describe("tenant isolation (RLS)", () => {
                   tbl === "app.assistant_imports" ||
                   tbl === "app.assistant_import_files" ||
                   tbl === "app.connector_proposals" ||
+                  CONNECT_TABLES.includes(tbl as (typeof CONNECT_TABLES)[number]) ||
                   [
                     "app.key_use_requests",
                     "app.key_use_grants",
@@ -3246,6 +3256,8 @@ describe("tenant isolation (RLS)", () => {
         "approval_subagent_turns",
         "automation_tool_consents",
         "browser_sessions",
+        // 07.41 (D-02): a connect request, on its own `asker_user_id`.
+        "connect_requests",
         "connector_accounts",
         "connector_approval_preferences",
         "dictation_user_preferences",
@@ -4976,6 +4988,219 @@ describe("tenant isolation (RLS)", () => {
         randomUUID(),
       ),
     ).rejects.toThrow(/row-level security/);
+  });
+
+  it("Phase 07.41: a connect request is its asker's alone: another member, an admin, a user-less session and another organization read and change nothing (D-02, D-03)", async () => {
+    const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
+    for (const tbl of CONNECT_TABLES) {
+      const name = tbl.slice("app.".length);
+      expect(scoped.get(tbl), tbl).toMatchObject({ rls: true, force: true, policies: 2 });
+      const policies = await migrator.query(
+        "select policyname, permissive, cmd from pg_policies where schemaname = 'app' and tablename = $1 order by policyname",
+        [name],
+      );
+      expect(policies.rows, `${tbl} policies`).toEqual([
+        { policyname: "personal_owner_only", permissive: "RESTRICTIVE", cmd: "ALL" },
+        { policyname: "tenant_isolation", permissive: "PERMISSIVE", cmd: "ALL" },
+      ]);
+    }
+    // The seeded request gives the agent, turn and conversation Ana's own request reuses (FKs ignore RLS).
+    const seeded = (
+      await migrator.query(
+        "select asker_user_id, agent_id, turn_event_id, conversation_id, server_id from app.connect_requests where organization_id = $1",
+        [A],
+      )
+    ).rows[0];
+    const [ana, ben, admin] = [randomUUID(), randomUUID(), randomUUID()];
+    for (const [id, role] of [
+      [ana, "standard"],
+      [ben, "standard"],
+      [admin, "admin"],
+    ] as const) {
+      await migrator.query("insert into auth.user (id, name, email) values ($1, 'P', $2)", [
+        id,
+        `${id}@example.test`,
+      ]);
+      await migrator.query(
+        "insert into app.org_members (organization_id, user_id, display_name, role) values ($1, $2, 'P', $3)",
+        [A, id, role],
+      );
+    }
+    const insertAs = (as: string | null, asker: string, org = A) =>
+      inTenant(
+        org,
+        () =>
+          app.query(
+            `insert into app.connect_requests (organization_id, asker_user_id, agent_id, turn_event_id, conversation_id, intent, station, widget, state, service, language, expires_at) values ($1, $2, $3, $4, $5, 'connect', 6, 'sign_in', 'idle', 'Notion', 'en', now() + interval '1 day') returning id`,
+            [org, asker, seeded.agent_id, seeded.turn_event_id, seeded.conversation_id],
+          ),
+        as,
+      );
+    const count = (as: string | null, org = A, where = "true", values: unknown[] = []) =>
+      inTenant(
+        org,
+        async () =>
+          (await app.query(`select count(*)::int as n from app.connect_requests where ${where}`, values))
+            .rows[0].n as number,
+        as,
+      );
+    // Ana writes her own request and reads it back in one transaction (inTenant rolls back, so write and read together).
+    const ownRead = await inTenant(
+      A,
+      async () => {
+        const id = (
+          await app.query(
+            `insert into app.connect_requests (organization_id, asker_user_id, agent_id, turn_event_id, conversation_id, intent, station, widget, state, service, language, expires_at) values ($1, $2, $3, $4, $5, 'connect', 6, 'sign_in', 'idle', 'Notion', 'en', now() + interval '1 day') returning id`,
+            [A, ana, seeded.agent_id, seeded.turn_event_id, seeded.conversation_id],
+          )
+        ).rows[0].id as string;
+        return { id, seen: (await app.query("select id from app.connect_requests")).rows.map((r) => r.id) };
+      },
+      ana,
+    );
+    expect(ownRead.seen).toEqual([ownRead.id]);
+    // Persist one Ana row (as the migrator) so the other readers have something to miss.
+    const anaRow = (
+      await migrator.query(
+        `insert into app.connect_requests (organization_id, asker_user_id, agent_id, turn_event_id, conversation_id, intent, station, widget, state, service, language, expires_at) values ($1, $2, $3, $4, $5, 'connect', 6, 'sign_in', 'idle', 'Notion', 'en', now() + interval '1 day') returning id`,
+        [A, ana, seeded.agent_id, seeded.turn_event_id, seeded.conversation_id],
+      )
+    ).rows[0].id as string;
+    try {
+      expect(await count(ana, A, "id = $1", [anaRow]), "Ana reads her own").toBe(1);
+      for (const [who, as] of [
+        ["another member", ben],
+        ["an admin", admin],
+        ["a user-less session", null],
+      ] as const) {
+        expect(await count(as, A, "id = $1", [anaRow]), who).toBe(0);
+        const changed = await inTenant(
+          A,
+          () =>
+            app
+              .query("update app.connect_requests set state = 'cancelled' where id = $1", [anaRow])
+              .then((r) => r.rowCount),
+          as,
+        );
+        expect(changed, `${who} update`).toBe(0);
+        const removed = await inTenant(
+          A,
+          () => app.query("delete from app.connect_requests where id = $1", [anaRow]).then((r) => r.rowCount),
+          as,
+        );
+        expect(removed, `${who} delete`).toBe(0);
+      }
+      // Nobody writes a request in Ana's name, and Ana cannot hand hers to Ben.
+      for (const as of [ben, admin, null]) {
+        await expect(insertAs(as, ana), `insert as ${as ?? "user-less"}`).rejects.toThrow(
+          /row-level security/,
+        );
+      }
+      await expect(
+        inTenant(
+          A,
+          () => app.query("update app.connect_requests set asker_user_id = $1 where id = $2", [ben, anaRow]),
+          ana,
+        ),
+      ).rejects.toThrow(/row-level security/);
+      // Another organization reads and changes none of A's rows, with or without Ana's own user id, and cannot write
+      // a request into A.
+      for (const as of [null, ana]) {
+        expect(await count(as, B, "organization_id = $1", [A]), `cross-tenant as ${as ?? "user-less"}`).toBe(
+          0,
+        );
+        const changed = await inTenant(
+          B,
+          () =>
+            app
+              .query("delete from app.connect_requests where organization_id = $1", [A])
+              .then((r) => r.rowCount),
+          as,
+        );
+        expect(changed, `cross-tenant delete as ${as ?? "user-less"}`).toBe(0);
+      }
+      await expect(
+        inTenant(
+          B,
+          () =>
+            app.query(
+              `insert into app.connect_requests (organization_id, asker_user_id, agent_id, turn_event_id, conversation_id, intent, station, widget, state, service, language, expires_at) values ($1, $2, $3, $4, $5, 'connect', 6, 'sign_in', 'idle', 'Notion', 'en', now() + interval '1 day')`,
+              [A, ana, seeded.agent_id, seeded.turn_event_id, seeded.conversation_id],
+            ),
+          ana,
+        ),
+      ).rejects.toThrow(/row-level security/);
+      await expect(
+        inTenant(A, () => app.query("truncate app.connect_requests"), ana),
+        "truncate",
+      ).rejects.toThrow(/permission denied/);
+    } finally {
+      await migrator.query("delete from app.connect_requests where id = $1", [anaRow]);
+      for (const id of [ana, ben, admin]) {
+        await migrator.query("delete from app.org_members where organization_id = $1 and user_id = $2", [
+          A,
+          id,
+        ]);
+        await migrator.query("delete from auth.user where id = $1", [id]);
+      }
+    }
+  });
+
+  it("Phase 07.41: connect_requests checks refuse an unknown widget, state, intent, way in, station or hash", async () => {
+    const seeded = (
+      await migrator.query(
+        "select organization_id, asker_user_id, agent_id, turn_event_id, conversation_id from app.connect_requests where organization_id = $1",
+        [A],
+      )
+    ).rows[0];
+    const insert = (over: Record<string, unknown>) => {
+      const row: Record<string, unknown> = {
+        ...seeded,
+        intent: "connect",
+        station: 6,
+        widget: "sign_in",
+        state: "idle",
+        service: "Notion",
+        language: "en",
+        ...over,
+      };
+      const cols = Object.keys(row);
+      return migrator.query(
+        `insert into app.connect_requests (${cols.join(", ")}) values (${cols.map((_, i) => `$${i + 1}`).join(", ")})`,
+        cols.map((c) => row[c]),
+      );
+    };
+    await migrator.query("begin");
+    try {
+      for (const [over, check] of [
+        [{ widget: "waiting" }, "connect_requests_widget_ck"],
+        [{ state: "open" }, "connect_requests_state_ck"],
+        [{ intent: "install" }, "connect_requests_intent_ck"],
+        [{ way_in: "composio" }, "connect_requests_way_in_ck"],
+        [{ station: 9 }, "connect_requests_station_ck"],
+        [{ station: 0 }, "connect_requests_station_ck"],
+        [{ action_hash: "XYZ" }, "connect_requests_hashes_ck"],
+        [{ undo_hash: "d".repeat(64) }, "connect_requests_undo_ck"],
+        [{ language: "fr" }, "connect_requests_language_ck"],
+        [{ service: "N" }, "connect_requests_lengths_ck"],
+        [{ label: "x".repeat(61) }, "connect_requests_lengths_ck"],
+        [{ options: JSON.stringify({ a: 1 }) }, "connect_requests_json_ck"],
+        [{ audience: JSON.stringify([1]) }, "connect_requests_json_ck"],
+      ] as const) {
+        await migrator.query("savepoint s");
+        await expect(insert(over), check).rejects.toThrow(new RegExp(check));
+        await migrator.query("rollback to savepoint s");
+      }
+      await migrator.query("savepoint s");
+      await expect(
+        insert({
+          options: JSON.stringify(Array.from({ length: 51 }, (_, i) => ({ id: `o${i}`, label: "x" }))),
+        }),
+      ).rejects.toThrow(/connect_requests_json_ck/);
+      await migrator.query("rollback to savepoint s");
+    } finally {
+      await migrator.query("rollback");
+    }
   });
 
   it("Phase 07.26: onboarding, imports and proposals are org-scoped, forced and seeded; owner tables strict; proposals the proposer's; never truncated (D-02, D-20, D-38, D-39, D-58; bot accounts: the 07.40 check)", async () => {

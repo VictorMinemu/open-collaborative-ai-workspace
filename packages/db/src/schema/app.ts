@@ -5197,6 +5197,9 @@ export const messageCards = appSchema.table(
         "work_project_update",
         "mini_app_draft",
         "mini_app",
+        // Phase 07.41 (D-03): the platform-owned connect card (`ocw_connect` / `ocw_connections`), one kind for its
+        // five widgets; its state lives in `connect_requests`.
+        "connect",
       ],
     }).notNull(),
     title: text("title").notNull(),
@@ -5244,7 +5247,7 @@ export const messageCards = appSchema.table(
     ),
     check(
       "message_cards_kind_check",
-      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app')`,
+      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect')`,
     ),
     check(
       "message_cards_status_check",
@@ -9764,6 +9767,148 @@ export const connectorAccountAudiences = appSchema.table(
     }).onDelete("cascade"),
     index("connector_account_audiences_target_idx").on(t.organizationId, t.kind, t.targetId),
     check("connector_account_audiences_kind_ck", sql`${t.kind} in ('unit','user')`),
+  ],
+);
+
+// ---------------------------------------------------------------- connect by talking (Phase 07.41)
+
+const CONNECT_HASH_CHECK = (column: AnyPgColumn) => sql`(${column} is null or ${column} ~ '^[0-9a-f]{64}$')`;
+
+/**
+ * Phase 07.41 (ADR-0115 §2; D-01, D-02, D-03): one `ocw_connect` / `ocw_connections` request, the persisted state of the
+ * fixed pipeline (`station` 1–8: understand, rights, find, way in, install, sign-in, save, continue) and of the one
+ * `connect` card it posts (`widget`, `state`). Owner-only on `asker_user_id` (`personal_owner_only` in post-migrate, on
+ * top of the tenant policy): another member, an admin and a user-less session read 0 rows and write none. Server-held
+ * only: `candidate` (the chosen catalog entry, directory id or mirror name and the non-secret template values), the
+ * stored `options` with their `value`s, the `audience` (07.40 `ConnectorAccountAudience`, stable ids) and the pending
+ * `change` never reach a browser or the model; views are composed from them. `action_hash` binds the next decision
+ * (service, label, audience, way in), `undo_hash` the one-use Undo until `undo_until`. `account_id` has no foreign key:
+ * an Undo removes the account and the receipt keeps the id. No secret is ever stored here.
+ */
+export const connectRequests = appSchema.table(
+  "connect_requests",
+  {
+    id: id(),
+    organizationId: orgId(),
+    askerUserId: uuid("asker_user_id").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    turnEventId: uuid("turn_event_id").notNull(),
+    conversationId: uuid("conversation_id").notNull(),
+    /** The thread the card was posted in (channels); null in a DM or an agent chat. */
+    threadRootId: uuid("thread_root_id"),
+    /** The card's message, once posted. */
+    cardMessageId: uuid("card_message_id"),
+    intent: text("intent", { enum: ["connect", "connections", "account_choice"] }).notNull(),
+    station: smallint("station").notNull(),
+    widget: text("widget", { enum: ["choice", "sign_in", "secret", "confirm", "receipt"] }).notNull(),
+    state: text("state", {
+      enum: ["idle", "pending", "done", "failed", "expired", "superseded", "cancelled"],
+    }).notNull(),
+    /** The service as the person said it (display only). */
+    service: text("service").notNull(),
+    serverId: uuid("server_id"),
+    candidate: jsonb("candidate").$type<Record<string, unknown>>(),
+    label: text("label"),
+    audience: jsonb("audience").$type<Record<string, unknown>>(),
+    wayIn: text("way_in", { enum: ["direct", "company_app", "key"] }),
+    options: jsonb("options")
+      .$type<Array<{ id: string; label: string; detail: string | null; value: unknown }>>()
+      .notNull()
+      .default([]),
+    change: jsonb("change").$type<Record<string, unknown>>(),
+    outcome: text("outcome", {
+      enum: ["connected", "granted", "revoked", "disconnected", "undone", "asked_admin"],
+    }),
+    actionHash: text("action_hash"),
+    undoHash: text("undo_hash"),
+    undoUntil: ts("undo_until"),
+    accountId: uuid("account_id"),
+    /** The provider's account name after sign-in (display only). */
+    providerLabel: text("provider_label"),
+    /** The originating turn read outside content (R-05: only narrowing or the asker's own account). */
+    tainted: boolean("tainted").notNull().default(false),
+    language: text("language", { enum: ["es", "en"] })
+      .notNull()
+      .default("en"),
+    /** The last refusal or error code (closed codes only, never free text). */
+    resultCode: text("result_code"),
+    supersededBy: uuid("superseded_by"),
+    /** Null for a card that does not expire (a receipt). */
+    expiresAt: ts("expires_at"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "connect_requests_asker_fk",
+      columns: [t.organizationId, t.askerUserId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "connect_requests_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "connect_requests_turn_fk",
+      columns: [t.organizationId, t.turnEventId],
+      foreignColumns: [agentTurns.organizationId, agentTurns.eventId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "connect_requests_conversation_fk",
+      columns: [t.organizationId, t.conversationId],
+      foreignColumns: [conversations.organizationId, conversations.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "connect_requests_card_message_fk",
+      columns: [t.organizationId, t.cardMessageId],
+      foreignColumns: [messages.organizationId, messages.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "connect_requests_server_fk",
+      columns: [t.organizationId, t.serverId],
+      foreignColumns: [mcpServers.organizationId, mcpServers.id],
+    }).onDelete("cascade"),
+    unique("connect_requests_card_message_uq").on(t.organizationId, t.cardMessageId),
+    index("connect_requests_asker_state_idx").on(t.organizationId, t.askerUserId, t.state),
+    check("connect_requests_intent_ck", sql`${t.intent} in ('connect','connections','account_choice')`),
+    check("connect_requests_station_ck", sql`${t.station} between 1 and 8`),
+    check(
+      "connect_requests_widget_ck",
+      sql`${t.widget} in ('choice','sign_in','secret','confirm','receipt')`,
+    ),
+    check(
+      "connect_requests_state_ck",
+      sql`${t.state} in ('idle','pending','done','failed','expired','superseded','cancelled')`,
+    ),
+    check(
+      "connect_requests_way_in_ck",
+      sql`${t.wayIn} is null or ${t.wayIn} in ('direct','company_app','key')`,
+    ),
+    check(
+      "connect_requests_outcome_ck",
+      sql`${t.outcome} is null or ${t.outcome} in ('connected','granted','revoked','disconnected','undone','asked_admin')`,
+    ),
+    check("connect_requests_language_ck", sql`${t.language} in ('es','en')`),
+    check(
+      "connect_requests_hashes_ck",
+      sql`${CONNECT_HASH_CHECK(t.actionHash)} and ${CONNECT_HASH_CHECK(t.undoHash)}`,
+    ),
+    check("connect_requests_undo_ck", sql`${t.undoHash} is null or ${t.undoUntil} is not null`),
+    check(
+      "connect_requests_lengths_ck",
+      sql`char_length(${t.service}) between 2 and 80
+        and (${t.label} is null or char_length(${t.label}) between 1 and 60)
+        and (${t.providerLabel} is null or char_length(${t.providerLabel}) between 1 and 200)
+        and (${t.resultCode} is null or ${t.resultCode} ~ '^[a-z][a-z0-9_]{0,63}$')`,
+    ),
+    check(
+      "connect_requests_json_ck",
+      sql`jsonb_typeof(${t.options}) = 'array' and jsonb_array_length(${t.options}) <= 50
+        and (${t.candidate} is null or jsonb_typeof(${t.candidate}) = 'object')
+        and (${t.audience} is null or jsonb_typeof(${t.audience}) = 'object')
+        and (${t.change} is null or jsonb_typeof(${t.change}) = 'object')`,
+    ),
   ],
 );
 
