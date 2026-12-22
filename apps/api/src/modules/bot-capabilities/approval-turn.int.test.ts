@@ -176,6 +176,7 @@ describe("turn flags for tools with an approval rule (07.5-11, D-01)", () => {
       BUILTIN_TOOLS.fileSend,
       BUILTIN_TOOLS.skillRead,
       BUILTIN_TOOLS.connectorFind,
+      BUILTIN_TOOLS.connect,
       BUILTIN_TOOLS.skillDraft,
     ]);
     expect(now).toEqual({

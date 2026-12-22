@@ -14,6 +14,7 @@ import {
   BUILTIN_TOOLS,
   CHAT_OPEN_FLAGS,
   CONFINED_TOOL_FLAGS,
+  CONNECT_FLAGS,
   CONNECTOR_FIND_FLAGS,
   CONTEXT_READ_FLAGS,
   CONTEXT_READ_TOOL_NAME,
@@ -1794,6 +1795,9 @@ export async function turnPolicy(
         : []),
       [BUILTIN_TOOLS.skillRead, SKILL_READ_FLAGS] as const,
       [BUILTIN_TOOLS.connectorFind, CONNECTOR_FIND_FLAGS] as const,
+      // Phase 07.41 (D-01, D-05): `ocw_connect` beside the find (which stays offered), on every bot's turn; the route
+      // decides the rest (rights, caps, R-05 after outside content).
+      [BUILTIN_TOOLS.connect, CONNECT_FLAGS] as const,
       [BUILTIN_TOOLS.skillDraft, SKILL_DRAFT_FLAGS] as const,
     ];
     for (const [name, flags] of bootstrap) {

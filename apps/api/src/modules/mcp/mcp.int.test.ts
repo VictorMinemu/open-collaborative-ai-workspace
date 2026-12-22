@@ -711,6 +711,8 @@ describe("probe results become policy-capped bot capabilities (BOT-10, SC6)", ()
       // 07.26-10 (D-22, D-25): then the system-skill reader and the connector finder, on every bot.
       "ocw_skill_read",
       "ocw_connector_find",
+      // 07.41-02 (D-01): then the connect tool, on every bot.
+      "ocw_connect",
       // 07.27-10 (D-11): then the skill drafter, on every bot.
       "ocw_skill_draft",
       "ocw_search",

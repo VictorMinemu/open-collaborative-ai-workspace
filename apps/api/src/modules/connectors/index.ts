@@ -145,9 +145,17 @@ export {
   type ResolvedAccount,
   resolveAccount,
 } from "./account-resolve";
+// Phase 07.41 (D-02): what the connect pipeline needs from this module (agent-channel never imports OAuth internals).
+export { decideAccountAudience } from "./account-rights";
+export {
+  changeAccountAudience,
+  createSharedAccount,
+  disconnectSharedAccount,
+  revokeAccountTarget,
+} from "./account-store";
+export * from "./connect-api";
 export { memberAccounts } from "./credentials";
 export { connectorFiles } from "./files";
 export { refuseMeeting } from "./meeting-protocol";
-
 export { meetingSource } from "./meeting-source";
 export { connectorNotesFor } from "./sheet";

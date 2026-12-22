@@ -382,6 +382,8 @@ export const CARD_VIEW_FIELDS = {
   work_project: "workProject",
   work_project_update: "workProjectUpdate",
   automation: "automationReview",
+  // Phase 07.41 (D-03): the connect card, its widget viewed in full only by the person who asked.
+  connect: "connect",
 } as const;
 export type CardViewKind = keyof typeof CARD_VIEW_FIELDS;
 export type CardViewField = (typeof CARD_VIEW_FIELDS)[CardViewKind];
