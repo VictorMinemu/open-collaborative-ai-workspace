@@ -24,6 +24,7 @@ function policy(over: Partial<BotPolicyView> = {}): BotPolicyView {
     ...structuredClone(DEFAULT_BOT_POLICY),
     updatedAt: null,
     availableSearchProviders: ["duckduckgo"],
+    registryList: { state: "never", lastOkAt: null },
     ...over,
   };
 }
@@ -288,4 +289,67 @@ it("describes mini app limits and live approval checks without granting a capabi
   expect(text(render(policy({ miniAppsAvailable: false })))).toContain(
     "Separate viewer and object storage required",
   );
+});
+
+describe("the public list switch (07.41-12, R-02, D-04, D-05)", () => {
+  const ID = "policy-member-registry-installs";
+  const rowOf = (html: string) => {
+    const at = html.indexOf('data-testid="policy-public-list"');
+    return html.slice(at, html.indexOf("</li>", at));
+  };
+
+  it("sits in its own Connections section after Web search and before the personal bot limits", () => {
+    const html = render(policy());
+    const section = html.indexOf(">Connections</h2>");
+    expect(section).toBeGreaterThan(html.indexOf(">Web search</h2>"));
+    expect(section).toBeLessThan(html.indexOf(">Personal bot limits</h2>"));
+    expect(html.indexOf('data-testid="policy-public-list"')).toBeGreaterThan(section);
+  });
+
+  it("reads plainly, with its helper, and is on by default", () => {
+    const html = render(policy());
+    const row = text(rowOf(html));
+    expect(row).toContain("Members can add services from the public list");
+    expect(row).toContain("When off, members ask an admin instead.");
+    expect(row).not.toMatch(/\b(registry|MCP|OAuth|server|scope|tool|test)\b/i);
+    const tag = tagsOf(html, ID)[0] ?? "";
+    expect(tag).toContain('aria-label="Members can add services from the public list"');
+    expect(tag).toContain('aria-checked="true"');
+    expect(tag).not.toContain('aria-disabled="true"');
+  });
+
+  it("an admin's saved choice shows off", () => {
+    const html = render(policy({ memberRegistryInstalls: false }));
+    expect(tagsOf(html, ID)[0]).toContain('aria-checked="false"');
+  });
+
+  it.each([
+    ["ok", new Date(Date.now() - 2 * 3_600_000).toISOString(), "Updated 2 hours ago"],
+    ["never", null, "Not updated yet"],
+    ["error", null, "Couldn't update: we'll try again within the hour"],
+  ] as const)("the list line when it is %s", (state, lastOkAt, line) => {
+    const html = render(policy({ registryList: { state, lastOkAt } }));
+    expect(text(rowOf(html))).toContain(line);
+    expect(tagsOf(html, ID)[0]).not.toContain('aria-disabled="true"');
+  });
+
+  it("off for this installation: the line says so, explains why, and the switch cannot be changed", () => {
+    const html = render(policy({ registryList: { state: "off", lastOkAt: null } }));
+    const row = text(rowOf(html));
+    expect(row).toContain("Off for this installation");
+    expect(row).toContain("The public list isn't available here.");
+    const tag = tagsOf(html, ID)[0] ?? "";
+    expect(tag).toContain('aria-disabled="true"');
+    expect(tag).toMatch(/aria-describedby="[^"]+"/);
+  });
+
+  it("Save sends only the switch, and the list's state never enters the draft", () => {
+    const saved = toDraft(policy({ registryList: { state: "ok", lastOkAt: "2026-12-22T10:00:00.000Z" } }));
+    expect(saved).not.toHaveProperty("registryList");
+    expect(saved.memberRegistryInstalls).toBe(true);
+    expect(toPolicyBody({ ...saved, memberRegistryInstalls: false }, saved, false)).toEqual({
+      memberRegistryInstalls: false,
+    });
+    expect(toPolicyBody(saved, saved, false)).toEqual({});
+  });
 });
