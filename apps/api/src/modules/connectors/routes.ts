@@ -5,7 +5,6 @@ import {
   CreateMemberAccountShareRequest,
   connectorOAuthUrls,
   IdParams,
-  isAgentCardRoute,
   isOrgCredentialMode,
   McpServer,
   MemberAccountShare,
@@ -32,7 +31,7 @@ import { orgResource } from "../organization";
 import { registerAccountRoutes } from "./accounts";
 import { botSignInFailed, completeBotSignIn } from "./bot-accounts";
 import { clientMetadataDocument } from "./client-metadata";
-import { connectFailureOf } from "./connect-api";
+import { answerConnectCard as answerCard, connectFailureOf } from "./connect-api";
 import {
   accessTokenFor,
   ConnectorTokenUnavailableError,
@@ -266,29 +265,11 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
        * 07.41-05 (D-02 station 8): a member sign-in started from a `connect` card answers that card and lands in its chat
        * (`f.connect` only; every other flow keeps the redirects above and below). Run as the flow's own user, whose
        * session the callback has checked first: a session mismatch never touches the card. The route comes back
-       * validated as an internal app route; anything else falls back to the flow's usual redirect.
+       * validated as an internal app route; anything else falls back to the flow's usual redirect. The one
+       * implementation the organization callbacks use too (`connect-api.ts`, 07.41 review IN-06).
        */
-      const answerConnectCard = async (
-        act: (cards: ConnectCards, tx: Tx) => Promise<{ route: string | null }>,
-      ): Promise<string | null> => {
-        const cards = f.connect ? core.chatAgent.connectCards() : null;
-        if (!cards) return null;
-        try {
-          const { route } = await core.db.withTenant(
-            { organizationId: f.organizationId, userId: f.userId },
-            (tx) => act(cards, tx),
-          );
-          return route && isAgentCardRoute(route)
-            ? `${core.env.OCW_PUBLIC_WEB_URL.replace(/\/+$/u, "")}${route}`
-            : null;
-        } catch (err) {
-          req.log.warn(
-            { serverId: f.serverId, code: (err as { code?: string })?.code ?? "error" },
-            "connect card not answered",
-          );
-          return null;
-        }
-      };
+      const answerConnectCard = (act: (cards: ConnectCards, tx: Tx) => Promise<{ route: string | null }>) =>
+        answerCard(core, req, f, act);
       /** `failed`, then the card fails too (vendor cancel, service down, or no longer allowed) and the chat opens. */
       const connectFailed = async (code: ConnectorErrorCode) => {
         const connect = f.connect;
