@@ -699,6 +699,15 @@ For an air-gapped install, or to keep search inside your network, set `OCW_MCP_R
 only the organization's catalog and OCW's reviewed directory. To use a mirror of the registry instead, point
 `OCW_MCP_REGISTRY_URL` at it (an `https://` URL; the API reads `<url>/v0.1/servers`).
 
+The install also keeps its own copy of that public list, so people can connect a service by asking their agent. The
+job workers refresh it every hour, through the same egress guard, fetching only what changed. The first copy starts as
+soon as a worker replica is up (see [Automations and job workers](#automations-and-job-workers)). The full list takes a
+few hourly runs, and search answers from what has arrived so far. `OCW_MCP_REGISTRY_URL` decides this copy too: unset
+means the public list above, `off` or empty turns off both the search and the copy, and a mirror URL is copied
+instead. There is nothing else to set. Members can add services from this list for themselves only, without an
+admin's approval. An admin can turn this off in Settings › Bot policy with "Members can add services from the public
+list" (on by default). Members then ask an admin instead. Admin deny rules and module access still apply either way.
+
 People can import what another assistant knows about them (an export file or pasted text). `OCW_IMPORT_MAX_BYTES`
 limits the upload size in bytes. When it is not set, the limit is the smallest of 64 MiB, four times
 `OCW_ATTACHMENT_MAX_BYTES` and 256 MiB, so it is 64 MiB with the default 25 MiB attachment limit. An explicit value
