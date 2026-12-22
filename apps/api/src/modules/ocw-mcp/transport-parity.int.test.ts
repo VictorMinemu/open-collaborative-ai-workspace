@@ -26,9 +26,9 @@ it("runs the same member through a live Device Link and an explicitly linked cli
     return frame.response;
   };
   const same = async (name: OcwMcpName, args: Record<string, unknown>) => {
-    const reply = await local(name, args);
+    const [reply, externalReply] = await Promise.all([local(name, args), call(name, args)]);
     expect(reply.status).toBe("ok");
-    expect(await call(name, args)).toEqual(reply);
+    expect(externalReply).toEqual(reply);
     return reply;
   };
   const compare = async (name: OcwMcpName, base: Record<string, unknown>, key: string, expected: string) => {
@@ -66,6 +66,7 @@ it("runs the same member through a live Device Link and an explicitly linked cli
         await again.close();
       }
     } finally {
+      worker.app.server.closeAllConnections();
       await worker.close();
     }
     const saved = await f.su.query("select id from app.messages where client_message_id=$1", [
