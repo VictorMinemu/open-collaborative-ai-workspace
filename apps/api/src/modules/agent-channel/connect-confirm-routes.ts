@@ -8,8 +8,9 @@ import {
   ConnectUndoBody,
   type ConnectWidget,
   Id,
+  usesOAuthSignIn,
 } from "@ocw/contracts";
-import { connectorAccountAudiences, connectorAccounts, type Tx, tenantOf } from "@ocw/db";
+import { connectorAccountAudiences, connectorAccounts, mcpServers, type Tx, tenantOf } from "@ocw/db";
 import { and, asc, eq } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -42,6 +43,7 @@ import { newUndoHash } from "./connect-complete";
 import { continuationMarks } from "./connect-marks";
 import { CONNECT_STATION } from "./connect-pipeline";
 import {
+  actionHashOf,
   type ConnectRequestChange,
   type ConnectRequestRow,
   ConnectStoredChange,
@@ -54,6 +56,7 @@ import {
 } from "./connect-requests";
 import { updateConnectCard } from "./connect-view";
 import { connectionsHashOf } from "./connections";
+import { publicListGate } from "./public-list";
 
 /**
  * Phase 07.41-16 (D-03, R-03, R-04; CC-12): the person's decisions on a confirmation card and on a receipt, under
@@ -80,7 +83,9 @@ import { connectionsHashOf } from "./connections";
  *   receipt and nothing else changes), and 07.40's code when the right is gone (nothing changes; the next tap decides
  *   again).
  * - `connect-again {actionHash}`: a disconnect receipt (or an undone connect) becomes the sign-in widget again with the
- *   old label and audience and a fresh hash, after station 2 (`decideAccountAudience`) is decided again.
+ *   old label and audience and a fresh hash, after station 2 (`decideAccountAudience`) is decided again. 07.41 review
+ *   ME-01: a key server becomes the key field instead (hash from `actionHashOf`, as the key route recomputes it), after
+ *   the first pass's gates again: the public list's (`publicListGate`) and, after outside content, the asker alone.
  */
 
 /** Decisions per member and minute (07.40's manage writes allow 30). */
@@ -854,32 +859,87 @@ export function registerConnectConfirmRoutes(
           throw notDecidable();
         const audience = oldAudienceOf(row);
         if (!audience) throw notDecidable();
+        // 07.41 review ME-01: what the first pass decided before its card is decided again. After outside content only
+        // the asker's own account (R-05).
+        if (row.tainted && audience.kind !== "owner") {
+          await auditDecision(tx, core, row, "receipt", "refused", "outside_content");
+          return forbidden(NOT_ALLOWED, "outside_content");
+        }
         // Station 2 again: the old audience is decided now, as the asker.
         const rights = await decideAccountAudience(tx, perms, { kind: "user", userId }, audience);
         if (!rights.allowed) {
           await auditDecision(tx, core, row, "receipt", "refused", rights.refusal.code);
           return refusalError(rights.refusal);
         }
+        // The server as it is now: the public list's gate (its host shown again, never after outside content until
+        // connected), and the way in it takes (a key server asks for the key, never a sign-in that cannot start).
+        const [server] = await tx
+          .select({
+            id: mcpServers.id,
+            registryName: mcpServers.registryName,
+            url: mcpServers.url,
+            authMode: mcpServers.authMode,
+          })
+          .from(mcpServers)
+          .where(eq(mcpServers.id, row.serverId))
+          .limit(1);
+        const gate = server ? await publicListGate(tx, server, userId, row.tainted) : null;
+        if (!server || !gate?.ok) {
+          await auditDecision(
+            tx,
+            core,
+            row,
+            "receipt",
+            "refused",
+            gate?.ok === false ? gate.reason : "not_allowed",
+          );
+          return forbidden(NOT_ALLOWED, "not_allowed");
+        }
+        const keyed = row.wayIn === "key" || !usesOAuthSignIn(server.authMode);
+        const widget = keyed ? ("secret" as const) : ("sign_in" as const);
+        const wayIn = keyed ? ("key" as const) : row.wayIn;
+        const candidate = {
+          ...Object.fromEntries(
+            Object.entries((row.candidate ?? {}) as Record<string, unknown>).filter(
+              ([k]) => k !== "unreviewed",
+            ),
+          ),
+          ...(gate.unreviewed ? { unreviewed: gate.unreviewed } : {}),
+        };
         const pending = await transition(tx, row, { widget: "receipt", state: "pending" });
         const signIn = pending
           ? await transition(
               tx,
               pending,
-              { widget: "sign_in", state: "idle" },
+              { widget, state: "idle" },
               {
                 station: CONNECT_STATION.signIn,
                 audience: rights.audience as Record<string, unknown>,
-                // A fresh hash: a flow record or a tap of the earlier sign-in never completes this one.
-                actionHash: canonicalHash({
-                  v: 1,
-                  requestId: row.id,
-                  serverId: row.serverId,
-                  label: row.label,
-                  audience: sortedAudience(rights.audience),
-                  wayIn: row.wayIn,
-                  again: randomToken(16),
-                }),
-                expiresAt: expiresAtFor("sign_in"),
+                wayIn,
+                candidate,
+                actionHash: keyed
+                  ? // The key route recomputes the hash of what the card states (`statedHashOf`): no server widening
+                    // (a widening the first card stated is not this card's), the public-list host shown now.
+                    actionHashOf({
+                      requestId: row.id,
+                      serverId: row.serverId,
+                      label: row.label,
+                      audience: rights.audience,
+                      wayIn: "key",
+                      unreviewed: gate.unreviewed,
+                    })
+                  : // A fresh hash: a flow record or a tap of the earlier sign-in never completes this one.
+                    canonicalHash({
+                      v: 1,
+                      requestId: row.id,
+                      serverId: row.serverId,
+                      label: row.label,
+                      audience: sortedAudience(rights.audience),
+                      wayIn,
+                      ...(gate.unreviewed ? { unreviewed: gate.unreviewed } : {}),
+                      again: randomToken(16),
+                    }),
+                expiresAt: expiresAtFor(widget),
                 outcome: null,
                 // 07.41-18 review: a server widening the first card stated is not this card's (its hash binds none).
                 ...(serverWideningOf(row.change) ? { change: null } : {}),
