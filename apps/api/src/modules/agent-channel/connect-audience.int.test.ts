@@ -334,6 +334,17 @@ const sharedAccounts = async (serverId: string) =>
 const flowOf = async (requestId: string) =>
   (await f.flowRecords()).find((r) => (r.connect as Json | undefined)?.requestId === requestId);
 
+/**
+ * Makes `serverId` `userId`'s own personal install (07.41-15: origin `member`, created by them, enabled, the audience
+ * exactly them): the one server a lead may open to the teams they lead without an admin (security review, 07.41-18).
+ */
+async function personalInstallOf(serverId: string, userId: string) {
+  await f.s.su.query(
+    "update app.mcp_servers set install_origin = 'member', created_by = $2, org_enabled = true where id = $1",
+    [serverId, userId],
+  );
+}
+
 /** Inserts deny rules for `fn`'s duration (the resolver reads rules on every decision). */
 async function withDenies(rows: Array<{ userId: string; permission: string }>, fn: () => Promise<void>) {
   const ids: string[] = [];
@@ -357,14 +368,16 @@ describe("a shared sign-in saves exactly the audience the card stated", () => {
   let linear: Json;
 
   beforeAll(async () => {
-    // Alex's own service: nobody else may use it yet.
-    linear = await f.registerService("Linear", { audience: { kind: "user", userId: f.s.alexId } });
+    // Alex's own install (a name no directory entry claims, so his install is found by it): nobody else may use it
+    // yet, and only because it is his may he open it to his team.
+    linear = await f.registerService("Tablero", { audience: { kind: "user", userId: f.s.alexId } });
+    await personalInstallOf(linear.id, f.s.alexId);
   });
 
   it("Alex taps the Soporte card: the shared sign-in, the server opened to Soporte, one account for Soporte, the chat", async () => {
     const row = await cardOf(
       await alexTurn(),
-      { service: "Linear", account: "soporte@", for: { kind: "teams", names: ["Soporte"] } },
+      { service: "Tablero", account: "soporte@", for: { kind: "teams", names: ["Soporte"] } },
       "sign_in",
     );
     expect(await serverAudience(linear.id)).toEqual([`user:${f.s.alexId}`]);
@@ -420,7 +433,7 @@ describe("a shared sign-in saves exactly the audience the card stated", () => {
     expect(actions[0]?.cardAction).toMatchObject({
       kind: "connect",
       outcome: "approved",
-      connected: { service: "Linear", label: "soporte@" },
+      connected: { service: "Tablero", label: "soporte@" },
     });
     expect(JSON.stringify(actions[0])).not.toMatch(/https?:|fake-mcp|access_token|refresh/iu);
   });
@@ -467,10 +480,11 @@ describe("a shared sign-in saves exactly the audience the card stated", () => {
   });
 
   it("the tap decides again: without the right to share with Soporte, 403, no flow, the server untouched", async () => {
-    const asana = await f.registerService("Asana", { audience: { kind: "user", userId: f.s.alexId } });
+    const asana = await f.registerService("Bitacora", { audience: { kind: "user", userId: f.s.alexId } });
+    await personalInstallOf(asana.id, f.s.alexId);
     const row = await cardOf(
       await alexTurn(),
-      { service: "Asana", account: "soporte@", for: { kind: "teams", names: ["Soporte"] } },
+      { service: "Bitacora", account: "soporte@", for: { kind: "teams", names: ["Soporte"] } },
       "sign_in",
     );
     const flows = (await f.flowRecords()).length;
@@ -487,7 +501,7 @@ describe("a shared sign-in saves exactly the audience the card stated", () => {
   it("a lead who loses the team before the callback gets nothing saved; the card says so, in the chat", async () => {
     const row = await cardOf(
       await alexTurn(),
-      { service: "Linear", account: "otro@", for: { kind: "teams", names: ["Soporte"] } },
+      { service: "Tablero", account: "otro@", for: { kind: "teams", names: ["Soporte"] } },
       "sign_in",
     );
     const authorizeUrl = await f.signInViaCard(f.s.alex, row.card_message_id);
@@ -511,7 +525,7 @@ describe("a shared sign-in saves exactly the audience the card stated", () => {
   it("the person cancels at the vendor: the card offers Try again, nothing is saved", async () => {
     const row = await cardOf(
       await alexTurn(),
-      { service: "Linear", account: "cancel@", for: { kind: "teams", names: ["Soporte"] } },
+      { service: "Tablero", account: "cancel@", for: { kind: "teams", names: ["Soporte"] } },
       "sign_in",
     );
     const authorizeUrl = await f.signInViaCard(f.s.alex, row.card_message_id);
@@ -524,7 +538,7 @@ describe("a shared sign-in saves exactly the audience the card stated", () => {
 
   it("Connect again after disconnecting a team account signs in for that team again, never a personal account", async () => {
     const ev = await alexTurn();
-    const res = await f.connections(ev, { action: "disconnect", service: "Linear", account: "soporte@" });
+    const res = await f.connections(ev, { action: "disconnect", service: "Tablero", account: "soporte@" });
     expect(res.body, JSON.stringify(res.body)).toMatchObject({ ok: true, card: "confirm" });
     const row = (await requestOf(ev)) as Json;
     const confirmed = await f.s.alex.request("POST", `/api/v1/connect/${row.id}/confirm`, {
@@ -564,5 +578,46 @@ describe("a shared sign-in saves exactly the audience the card stated", () => {
     );
     const done = await f.finishSignIn(f.s.victor, started.authorizeUrl as string);
     expect(done).toEqual({ status: 302, location: `${WEB()}/settings/connections?connected=${notion.id}` });
+  });
+});
+
+// ---------------------------------------------------------------- security review: who may open a server's audience
+
+describe("only an admin opens a server an admin set (security review, 07.41-18)", () => {
+  let jira: Json;
+  let atencion = "";
+
+  beforeAll(async () => {
+    // An admin's server for Soporte only; Alex (lead of Soporte) may use it. Alex also leads a new team, Atención.
+    jira = await f.registerService("Jira", { audience: { kind: "units", unitIds: [unit.soporte] } });
+    atencion = (
+      await ok(
+        f.s.victor.request("POST", "/api/v1/units", { kind: "team", name: "Atención", parentId: unit.ops }),
+      )
+    ).id as string;
+    await ok(
+      f.s.victor.request("POST", `/api/v1/units/${atencion}/members`, { userId: f.s.alexId, role: "lead" }),
+    );
+  });
+
+  it("Alex for Ventas on the admin's Soporte-only server: Just for me or Ask an admin, the server untouched", async () => {
+    const row = await cardOf(
+      await alexTurn(),
+      { service: "Jira", for: { kind: "teams", names: ["Ventas"] } },
+      "choice",
+    );
+    expect(row.change).toMatchObject({ question: "over_reach" });
+    expect(await serverAudience(jira.id)).toEqual([`unit:${unit.soporte}`]);
+  });
+
+  it("Alex for Atención, a team he leads, on the admin's server: still Ask an admin, never a widening", async () => {
+    const row = await cardOf(
+      await alexTurn(),
+      { service: "Jira", for: { kind: "teams", names: ["Atención"] } },
+      "choice",
+    );
+    expect(row.change).toMatchObject({ question: "over_reach" });
+    expect(await serverAudience(jira.id)).toEqual([`unit:${unit.soporte}`]);
+    expect((await f.flowRecords()).filter((r) => r.serverId === jira.id)).toEqual([]);
   });
 });

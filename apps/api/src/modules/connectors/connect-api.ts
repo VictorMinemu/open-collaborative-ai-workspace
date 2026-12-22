@@ -15,15 +15,7 @@ import {
   UpdateMcpServerRequest,
   usesOAuthSignIn,
 } from "@ocw/contracts";
-import {
-  connectorAccounts,
-  mcpServerAudiences,
-  mcpServers,
-  orgUnits,
-  type Tx,
-  tenantOf,
-  unitMemberships,
-} from "@ocw/db";
+import { connectorAccounts, mcpServerAudiences, mcpServers, orgUnits, type Tx, tenantOf } from "@ocw/db";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type Core, tenant } from "../../core";
@@ -290,11 +282,13 @@ export async function sharedLabelFor(
  * audience, and if not, the audience it would be widened to by this asker:
  * - `covered`: everyone may use it, or every unit of the account audience sits under one of its units, or every named
  *   person may use it already; the owner audience is the asker's own (they found it in their catalog).
- * - `widen`: an admin (`mcp.manage`) widens to everyone for the company or named people, and adds the units for teams;
- *   a lead (no `mcp.manage`) only adds units 07.40 lets them give (`decideAccountAudience`), plus, when the server was
- *   theirs alone, the units they lead above those, so they keep using it. Never more than 50 units.
- * - `refused`: anything else (a lead asking for the company or people, a server another person holds alone).
- * Read only: `widenServerAudience` writes it.
+ * - `widen`: only an admin (`mcp.manage`) widens a server: to everyone for the company, by adding the units for teams.
+ *   The one exception (security review, 07.41-18): the asker's own personal install (`ownPersonalInstall`: origin
+ *   `member`, created by them, its audience exactly them), which they may open to teams 07.40 lets them give
+ *   (`decideAccountAudience`), exactly those teams. Never more than 50 units.
+ * - `refused`: anything else, so the card offers "Just for me" / "Ask an admin": a non-admin on a server an admin set,
+ *   any company or people audience from a non-admin, a team they could not have given in full.
+ * Read only: `widenServerAudience` writes it, deciding it again under the server row's lock.
  */
 export type ServerAudienceFit =
   | { kind: "covered" }
@@ -311,40 +305,54 @@ export async function serverAudienceFit(
   if (audience.kind === "bot") return { kind: "refused" };
   const current = await serverAudience(tx, p.serverId);
   if (current.kind === "everyone") return { kind: "covered" };
-  const user = { kind: "user" as const, userId: askerId };
-  const admin = (await perms.decide(tx, user, "mcp.manage", orgResource())).allowed;
-  if (current.kind === "user" && current.userId !== askerId && !admin) return { kind: "refused" };
-  if (audience.kind === "company")
-    return admin ? { kind: "widen", to: { kind: "everyone" } } : { kind: "refused" };
+  const have = current.kind === "units" ? current.units.map((u) => u.id) : [];
+  let paths = new Map<string, string[]>();
   if (audience.kind === "people") {
     let all = true;
     for (const id of audience.userIds) if (!(await mcpServerUsable(tx, p.serverId, id))) all = false;
     if (all) return { kind: "covered" };
-    return admin ? { kind: "widen", to: { kind: "everyone" } } : { kind: "refused" };
+  } else if (audience.kind === "units") {
+    paths = await unitPaths(tx, audience.unitIds);
+    if (audience.unitIds.some((id) => !paths.has(id))) return { kind: "refused" };
+    const under = (id: string) => (paths.get(id) ?? []).some((ancestor) => have.includes(ancestor));
+    if (audience.unitIds.every(under)) return { kind: "covered" };
   }
-  const have = current.kind === "units" ? current.units.map((u) => u.id) : [];
-  const paths = await unitPaths(tx, audience.unitIds);
-  if (audience.unitIds.some((id) => !paths.has(id))) return { kind: "refused" };
-  const under = (id: string) => (paths.get(id) ?? []).some((ancestor) => have.includes(ancestor));
-  if (audience.unitIds.every(under)) return { kind: "covered" };
-  let add = [...audience.unitIds];
-  if (!admin) {
+  const user = { kind: "user" as const, userId: askerId };
+  if (!(await perms.decide(tx, user, "mcp.manage", orgResource())).allowed) {
+    // Not an admin: only their own personal install, only to teams they may give, exactly those.
+    if (audience.kind !== "units" || !(await ownPersonalInstall(tx, p.serverId, askerId)))
+      return { kind: "refused" };
     const decided = await decideAccountAudience(tx, perms, user, audience);
-    if (!decided.allowed) return { kind: "refused" };
-    if (current.kind === "user") {
-      // The server was the lead's alone: the units they lead above (or at) the ones added keep it theirs.
-      const led = await tx
-        .select({ unitId: unitMemberships.unitId })
-        .from(unitMemberships)
-        .where(and(eq(unitMemberships.userId, askerId), eq(unitMemberships.role, "lead")));
-      const ledIds = new Set(led.map((r) => r.unitId));
-      const anchors = audience.unitIds.flatMap((id) => (paths.get(id) ?? []).filter((a) => ledIds.has(a)));
-      add = [...add, ...anchors];
-    }
+    if (!decided.allowed || decided.audience.kind !== "units") return { kind: "refused" };
+    return { kind: "widen", to: { kind: "units", unitIds: [...new Set(decided.audience.unitIds)].sort() } };
   }
-  const unitIds = [...new Set([...have, ...add])].sort();
+  if (audience.kind === "company" || audience.kind === "people")
+    return { kind: "widen", to: { kind: "everyone" } };
+  const unitIds = [...new Set([...have, ...audience.unitIds])].sort();
   if (unitIds.length > 50) return { kind: "refused" };
   return { kind: "widen", to: { kind: "units", unitIds } };
+}
+
+/**
+ * Whether `serverId` is `askerId`'s own personal install (`isMemberPersonalInstall`, created by them): the one server
+ * a non-admin may open to others.
+ */
+async function ownPersonalInstall(tx: Tx, serverId: string, askerId: string): Promise<boolean> {
+  const [server] = await tx
+    .select({
+      installOrigin: mcpServers.installOrigin,
+      createdBy: mcpServers.createdBy,
+      orgEnabled: mcpServers.orgEnabled,
+    })
+    .from(mcpServers)
+    .where(eq(mcpServers.id, serverId))
+    .limit(1);
+  if (!server || server.createdBy !== askerId) return false;
+  const audience = await tx
+    .select({ kind: mcpServerAudiences.kind, targetId: mcpServerAudiences.targetId })
+    .from(mcpServerAudiences)
+    .where(eq(mcpServerAudiences.serverId, serverId));
+  return isMemberPersonalInstall(server, audience);
 }
 
 /** The paths (ancestors first, the unit last) of `ids` in the caller's organization. */
@@ -370,8 +378,13 @@ export async function widenServerAudience(
 ): Promise<boolean> {
   const fit = await serverAudienceFit(tx, perms, p);
   if (fit.kind === "refused") return false;
-  if (fit.kind === "widen")
-    await updateMcpServer(core, tx, p.serverId, UpdateMcpServerRequest.parse({ audience: fit.to }));
+  if (fit.kind === "covered") return true;
+  // The rule once more, right before the write: an admin, or the asker's own personal install opened to teams.
+  const admin = (await perms.decide(tx, { kind: "user", userId: p.askerId }, "mcp.manage", orgResource()))
+    .allowed;
+  if (!admin && (fit.to.kind !== "units" || !(await ownPersonalInstall(tx, p.serverId, p.askerId))))
+    return false;
+  await updateMcpServer(core, tx, p.serverId, UpdateMcpServerRequest.parse({ audience: fit.to }));
   return true;
 }
 
