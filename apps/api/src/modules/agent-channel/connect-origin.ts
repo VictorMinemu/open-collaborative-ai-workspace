@@ -1,12 +1,29 @@
 import {
+  type AgentChannelConnect,
   BUILTIN_TOOLS,
   CONNECT_LIMITS,
   type ConnectLanguage,
   type ConnectorCallSurface,
+  type ConnectRefusal,
 } from "@ocw/contracts";
-import { agentToolCalls, agentTurns, connectRequests, connectWorkCalls, type Tx, tenantOf } from "@ocw/db";
-import { and, count, desc, eq, sql } from "drizzle-orm";
+import {
+  agentToolCalls,
+  agentTurns,
+  connectRequests,
+  connectWorkCalls,
+  devices,
+  projects,
+  type Tx,
+  tenantOf,
+  workPrompts,
+  workSessions,
+} from "@ocw/db";
+import { and, count, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import type { Core } from "../../core";
+import type { PermissionService } from "../organization";
+import { sessionFacts } from "../work-session";
 import type { AgentTurnRow } from "./claim";
+import { type ConnectUnderstood, keyInChat, understand } from "./connect-pipeline";
 import { type AnyConnectRequestRow, isSessionRequest } from "./connect-requests";
 
 /**
@@ -107,4 +124,161 @@ export async function overConnectLimit(tx: Tx, origin: ConnectOrigin, tool: Conn
       and(eq(agentToolCalls.userId, asker), sql`${agentToolCalls.createdAt} > now() - interval '24 hours'`),
     )) + (await work(sql`${connectWorkCalls.createdAt} > now() - interval '24 hours'`));
   return today >= limit.today;
+}
+
+/** Counts one allowed call of a Work Zone prompt (a bot's is its claimed `agent_tool_calls` row). */
+export async function countWorkCall(tx: Tx, origin: WorkPromptOrigin, tool: ConnectTool): Promise<void> {
+  const { organizationId, authorUserId: userId, workSessionId, promptId } = origin;
+  await tx.insert(connectWorkCalls).values({ organizationId, userId, workSessionId, promptId, tool });
+}
+
+// ---------------------------------------------------------------- the live prompt
+
+export interface LiveWorkPrompt {
+  deviceId: string;
+  /** The session read outside content, by any connector, by the workspace bridge or in this turn's own text (R-05). */
+  tainted: boolean;
+}
+
+/**
+ * The prompt while it may start a request, or null: it is its session's one running turn, `authorUserId` wrote every
+ * word of it, no bot wrote or proposed it nor started the session, and the author may still prompt there. Decided again
+ * on every use, as `resolveConnectorPrincipal` does for a tool call. `lock` takes the session's row, which is what makes
+ * the taint and the running turn hold until the caller's transaction ends.
+ */
+export async function liveWorkPrompt(
+  tx: Tx,
+  perms: PermissionService,
+  origin: WorkPromptOrigin,
+  opts: { lock?: boolean } = {},
+): Promise<LiveWorkPrompt | null> {
+  const { organizationId, userId } = tenantOf(tx);
+  if (organizationId !== origin.organizationId || userId !== origin.authorUserId) return null;
+  const s = await sessionOf(tx, origin.workSessionId, opts.lock);
+  if (s?.status !== "running" || s.startedByAgentId || s.folderPreparationId) return null;
+  const [host] = await tx
+    .select({ id: devices.id })
+    .from(devices)
+    .innerJoin(projects, eq(projects.deviceId, devices.id))
+    .where(
+      and(
+        eq(devices.id, s.deviceId),
+        isNull(devices.revokedAt),
+        eq(projects.id, s.projectId),
+        isNull(projects.removedAt),
+      ),
+    );
+  if (!host) return null;
+  const inTurn = await tx
+    .select()
+    .from(workPrompts)
+    .where(
+      and(
+        eq(workPrompts.workSessionId, s.id),
+        or(
+          inArray(workPrompts.status, ["running", "dispatched"]),
+          eq(workPrompts.steeredInto, origin.promptId),
+        ),
+      ),
+    );
+  const prompt = inTurn.find((p) => p.id === origin.promptId);
+  if (prompt?.status !== "running" || prompt.steeredInto || prompt.completedAt) return null;
+  const allTheirs = inTurn.every(
+    (p) =>
+      (p.id === prompt.id || p.steeredInto === prompt.id) &&
+      p.authorUserId === userId &&
+      !p.authorAgentId &&
+      !p.proposedByAgentId,
+  );
+  if (!allTheirs) return null;
+  const facts = await sessionFacts(tx, userId, s);
+  for (const grain of ["work_session.read", "work_session.prompt"] as const)
+    if (!(await perms.decide(tx, { kind: "user", userId }, grain, facts)).allowed) return null;
+  return { deviceId: s.deviceId, tainted: taintedSession(s) || inTurn.some((p) => p.tainted) };
+}
+
+/**
+ * Whether the session of `origin` read outside content, under its row's lock: for a card that follows a person's tap,
+ * which may come long after the prompt ended. A session that is gone reads as tainted.
+ */
+export async function lockSessionTaint(tx: Tx, origin: WorkPromptOrigin): Promise<boolean> {
+  const s = await sessionOf(tx, origin.workSessionId, true);
+  if (!s || taintedSession(s)) return true;
+  const [prompt] = await tx
+    .select({ tainted: workPrompts.tainted })
+    .from(workPrompts)
+    .where(and(eq(workPrompts.id, origin.promptId), eq(workPrompts.workSessionId, s.id)));
+  return prompt?.tainted ?? true;
+}
+
+async function sessionOf(tx: Tx, sessionId: string, lock = false) {
+  const query = tx.select().from(workSessions).where(eq(workSessions.id, sessionId));
+  const [s] = lock ? await query.for("update") : await query;
+  return s;
+}
+
+const taintedSession = (s: Pick<typeof workSessions.$inferSelect, "mcpTainted" | "taintedAt">) =>
+  s.mcpTainted || s.taintedAt !== null;
+
+// ---------------------------------------------------------------- one call of a Work Zone prompt
+
+/**
+ * What both pipelines check before their own rights, in the chat's order, in the author's transaction: the live prompt,
+ * a key typed as a name, the limits under the person's lock, then the prompt again and the session's taint under the
+ * session's row lock. A prompt that may not act leaves no trace; any other refusal is audited. The caller counts the
+ * call (`countWorkCall`) once it allows it.
+ */
+export async function enterWorkCall(
+  tx: Tx,
+  core: Pick<Core, "audit">,
+  perms: PermissionService,
+  p: {
+    origin: WorkPromptOrigin;
+    tool: ConnectTool;
+    input: Pick<AgentChannelConnect, "service" | "account" | "for" | "workspace">;
+    /** Whether the call asks for more than the author's own use, which outside content never does (R-05). */
+    widens: (understood: ConnectUnderstood) => boolean;
+    metadata?: Record<string, unknown>;
+  },
+): Promise<{ understood: ConnectUnderstood } & ({ refuse: ConnectRefusal } | { live: LiveWorkPrompt })> {
+  const { origin, tool, input } = p;
+  const language = await askerLanguage(tx, origin.authorUserId);
+  const understood = understand({ ...input, language });
+  const seen = await liveWorkPrompt(tx, perms, origin);
+  if (!seen) return { understood, refuse: "not_in_turn" };
+  const refuse = async (code: ConnectRefusal) => {
+    const metadata = { ...p.metadata, outcome: code };
+    await auditWorkCall(tx, core, origin, seen, { tool, requestId: null, denied: true, metadata });
+    return { understood, refuse: code };
+  };
+  if (keyInChat(input, understood)) return refuse("key_in_chat");
+  await lockAskerCalls(tx, tool, origin.authorUserId);
+  if (await overConnectLimit(tx, origin, tool)) return refuse("limit_reached");
+  const live = await liveWorkPrompt(tx, perms, origin, { lock: true });
+  if (!live) return { understood, refuse: "not_in_turn" };
+  if (live.tainted && p.widens(understood)) return refuse("outside_content");
+  return { understood, live };
+}
+
+/** The audit of one call: the author as a person, the session and its device. Ids and codes only, never a word said. */
+export async function auditWorkCall(
+  tx: Tx,
+  core: Pick<Core, "audit">,
+  origin: WorkPromptOrigin,
+  live: Pick<LiveWorkPrompt, "deviceId">,
+  p: { tool: ConnectTool; requestId: string | null; denied: boolean; metadata: Record<string, unknown> },
+): Promise<void> {
+  const { authorUserId, promptId } = origin;
+  await core.audit.record(tx, {
+    action: p.tool === "connect" ? "connector.connect_requested" : "connector.connections_requested",
+    actorKind: "user",
+    actorId: authorUserId,
+    userId: authorUserId,
+    sessionId: origin.workSessionId,
+    deviceId: live.deviceId,
+    resourceType: "connect_request",
+    resourceId: p.requestId ?? promptId,
+    result: p.denied ? "denied" : "success",
+    metadata: { ...p.metadata, promptId, requestId: p.requestId },
+  });
 }

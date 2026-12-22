@@ -62,7 +62,10 @@ import {
 import { audienceKeyOf, resolveAudienceWords } from "./connect-audience";
 import {
   askerOf,
+  auditWorkCall,
   type ConnectOrigin,
+  countWorkCall,
+  enterWorkCall,
   lockAskerCalls,
   originKeyOf,
   originOfRequest,
@@ -153,6 +156,10 @@ import { publicListGate } from "./public-list";
  * be one the asker may widen (`serverAudienceFit`: an admin, or a lead on their own install), else the over-reach
  * choice. The widening is stored on the request, stated on the card when it opens the service to the whole company,
  * bound into the hash, checked again at the tap and written only where the shared account is sealed.
+ *
+ * 07.42-14 (ADR-0117 §6): `startConnect` also answers a Work Zone prompt, as its author. The turn's checks above become
+ * the prompt's (`enterWorkCall`: the live prompt, the same limits and the session's taint) and the allowed call is a
+ * `connect_work_calls` row; the rights, the stations and the card are the same, and the card lives in the session.
  */
 
 const tags = ["agent-channel"];
@@ -1824,9 +1831,55 @@ const endedWith = (step: ConnectStep, code: string) => ({
   station: step.station,
 });
 
-/** 07.42-14 task 3 starts a request from a Work Zone prompt. */
-const beginForPrompt = async (_origin: WorkPromptOrigin, input: ConnectInput): Promise<Begin> =>
-  refusedAnswer(understand(input), "not_in_turn");
+/** The same for a Work Zone prompt, as its author: no turn, no tool row, one `connect_work_calls` row. */
+async function beginForPrompt(
+  core: Core,
+  perms: PermissionService,
+  origin: WorkPromptOrigin,
+  input: ConnectInput,
+): Promise<Begin> {
+  const { organizationId, authorUserId: userId } = origin;
+  return core.db.withTenant({ organizationId, userId }, async (tx): Promise<Begin> => {
+    const entered = await enterWorkCall(tx, core, perms, {
+      origin,
+      tool: "connect",
+      input,
+      widens: (understood) => widensAccess(understood.audience),
+    });
+    const { understood } = entered;
+    if ("refuse" in entered) return refusedAnswer(understood, entered.refuse);
+    const { live } = entered;
+    const rights = await rightsStation(tx, perms, {
+      asker: userId,
+      words: input.for,
+      understood,
+      tainted: live.tainted,
+    });
+    if ("refuse" in rights) {
+      await auditWorkCall(tx, core, origin, live, {
+        tool: "connect",
+        requestId: null,
+        denied: true,
+        metadata: { outcome: rights.refuse },
+      });
+      return refusedAnswer(understood, rights.refuse, rights.sentence);
+    }
+    await countWorkCall(tx, origin, "connect");
+    return {
+      draft: draftOf(origin, organizationId, { understood, ...live, station2: rights.station2 }),
+      station2: rights.station2,
+      finish: (step, code) =>
+        core.db.withTenant({ organizationId, userId }, (tx) =>
+          auditWorkCall(tx, core, origin, live, {
+            tool: "connect",
+            requestId: step.kind === "card" ? step.requestId : null,
+            denied: step.kind === "refused",
+            metadata: endedWith(step, code),
+          }),
+        ),
+    };
+  });
+}
 
 /**
  * One `ocw_connect` call, from a bot's turn or a Work Zone prompt (07.42-14, ADR-0117 §6): the caller's own checks, then
@@ -1841,7 +1894,7 @@ export async function startConnect(
   const begun =
     caller.kind === "bot_turn"
       ? await beginForBot(core, perms, caller, input)
-      : await beginForPrompt(caller, input);
+      : await beginForPrompt(core, perms, caller, input);
   if (!("draft" in begun)) return begun;
   const { draft, station2 } = begun;
   const { understood } = draft;

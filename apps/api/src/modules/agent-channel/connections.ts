@@ -54,7 +54,10 @@ import {
 } from "./connect-audience";
 import {
   askerOf,
+  auditWorkCall,
   type ConnectOrigin,
+  countWorkCall,
+  enterWorkCall,
   lockAskerCalls,
   originKeyOf,
   overConnectLimit,
@@ -105,6 +108,9 @@ import { postRequestCard, updateConnectCard } from "./connect-view";
  *
  * `list` answers inline: up to 20 accounts as `{label, audience: {kind, names ≤ 3, more}}`, never an id, a URL or an
  * email beyond the account's own label. A viewer who may not manage an account reads its audience's kind alone.
+ *
+ * 07.42-14 (ADR-0117 §6): `startConnections` answers a Work Zone prompt the same way, as its author, after the checks of
+ * `enterWorkCall`.
  */
 
 const tags = ["agent-channel"];
@@ -1001,9 +1007,43 @@ async function beginForBot(core: Core, call: BotTurnCall, input: ConnectionsInpu
   });
 }
 
-/** 07.42-14 task 3 starts a request from a Work Zone prompt. */
-const beginForPrompt = async (_origin: WorkPromptOrigin, input: ConnectionsInput): Promise<Begin> =>
-  refusedAnswer(understand(input), "not_in_turn");
+/** The same for a Work Zone prompt, as its author: no turn, no tool row, one `connect_work_calls` row. */
+async function beginForPrompt(
+  core: Core,
+  perms: PermissionService,
+  origin: WorkPromptOrigin,
+  input: ConnectionsInput,
+): Promise<Begin> {
+  const ctx = { organizationId: origin.organizationId, userId: origin.authorUserId };
+  const { action } = input;
+  return core.db.withTenant(ctx, async (tx): Promise<Begin> => {
+    const entered = await enterWorkCall(tx, core, perms, {
+      origin,
+      tool: "connections",
+      input,
+      widens: () => action === "grant",
+      metadata: { action },
+    });
+    const { understood } = entered;
+    if ("refuse" in entered) return refusedAnswer(understood, entered.refuse);
+    const { live } = entered;
+    await countWorkCall(tx, origin, "connections");
+    return {
+      origin,
+      understood,
+      tainted: live.tainted,
+      finish: (step, code) =>
+        core.db.withTenant(ctx, (tx) =>
+          auditWorkCall(tx, core, origin, live, {
+            tool: "connections",
+            requestId: step.kind === "card" ? step.requestId : null,
+            denied: step.kind === "refused",
+            metadata: { action, serverId: step.serverId, outcome: code },
+          }),
+        ),
+    };
+  });
+}
 
 /** Decides the call and posts its card, if it needs one. */
 async function runCall(
@@ -1069,7 +1109,9 @@ export async function startConnections(
   input: ConnectionsInput,
 ): Promise<ConnectionsAnswer> {
   const begun =
-    caller.kind === "bot_turn" ? await beginForBot(core, caller, input) : await beginForPrompt(caller, input);
+    caller.kind === "bot_turn"
+      ? await beginForBot(core, caller, input)
+      : await beginForPrompt(core, perms, caller, input);
   if (!("origin" in begun)) return begun;
   const { understood } = begun;
   const { language } = understood;

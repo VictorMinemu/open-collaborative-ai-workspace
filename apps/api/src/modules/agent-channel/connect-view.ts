@@ -18,16 +18,19 @@ import {
   ConnectWidget,
   connectText,
   directoryByAlias,
+  EventTypes,
   FORMER_MEMBER_NAME,
   hasForbiddenConnectWord,
   Id,
   normalizeConnectorUrl,
+  type SessionEvent,
 } from "@ocw/contracts";
 import {
   agents,
   agentTurns,
   connectorAccounts,
   connectRequests,
+  connectSessionCards,
   mcpServers,
   messageCards,
   orgMembers,
@@ -40,15 +43,22 @@ import { z } from "zod";
 import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
 import type { PermissionService } from "../organization";
+import { wsTopic } from "../work-session";
 import { updatePlatformCardNotified } from "./card-followers";
 import type { AgentTurnRow } from "./claim";
 import { postConnectorTurnCard } from "./connect-card";
-import type { ConnectOrigin } from "./connect-origin";
+import {
+  type ConnectOrigin,
+  liveWorkPrompt,
+  lockSessionTaint,
+  type WorkPromptOrigin,
+} from "./connect-origin";
 import { labelKindOf, serviceKeyOf } from "./connect-pipeline";
 import {
   type AnyConnectRequestRow,
   type ConnectRequestInsert,
   type ConnectRequestRow,
+  type ConnectSessionRequestRow,
   ConnectStoredCandidate,
   ConnectStoredChange,
   ConnectStoredChoice,
@@ -56,10 +66,12 @@ import {
   chatRequests,
   connectKeyOf,
   createConnectRequest,
+  createSessionConnectRequest,
   isSessionRequest,
   optionView,
   serverWideningOf,
   signInAbandoned,
+  supersede,
 } from "./connect-requests";
 
 /**
@@ -397,6 +409,39 @@ export async function postConnectCard(
   }
 }
 
+type Announcer = Pick<Core, "realtime">;
+
+/** The session's card as its row keeps it. */
+const sessionCardOf = (row: ConnectSessionRequestRow) => ({
+  outcome: null,
+  change: null,
+  ...coarseFieldsOf(row),
+  updatedAt: row.updatedAt,
+});
+
+async function moveSessionCard(tx: Tx, row: ConnectSessionRequestRow): Promise<void> {
+  const moved = await tx
+    .update(connectSessionCards)
+    .set(sessionCardOf(row))
+    .where(eq(connectSessionCards.requestId, row.id))
+    .returning({ id: connectSessionCards.requestId });
+  // A reader would keep reading the old state, so the request does not move either.
+  if (moved.length !== 1) throw new Error("connect session card not updated");
+}
+
+/** Takes the stream's lock, so it comes after every row the transaction changes. */
+async function announceSessionCard(
+  tx: Tx,
+  core: Announcer,
+  row: Pick<ConnectSessionRequestRow, "id" | "workSessionId">,
+): Promise<void> {
+  const event: SessionEvent = { type: "connector.card", cardId: row.id };
+  await core.realtime.appendEvent(tx, wsTopic(row.workSessionId), EventTypes.workSessionEvent, {
+    at: new Date().toISOString(),
+    event,
+  });
+}
+
 /** A request's row without its target, which its origin says. */
 export type OriginRequest = Omit<
   ConnectRequestInsert,
@@ -416,15 +461,86 @@ interface OriginCard<O extends ConnectOrigin> {
 /** The request the card belongs to (null: a retry in chat, whose card is there already), or why there is no card. */
 export type PostedCard = { requestId: string | null } | { refused: "turn_stopped" | "outside_content" };
 
+/**
+ * Posts the card and inserts its request, in one transaction under the session's row lock, as the author. The prompt
+ * must still be running and the taint is read again. Asking the same thing again from the same prompt answers the
+ * request already there; a new `connect` request replaces the author's open card for the same service and label in this
+ * session. The events go last. Never throws: a refusal leaves nothing behind.
+ */
+async function postSessionCard(
+  core: Core,
+  perms: PermissionService,
+  p: OriginCard<WorkPromptOrigin>,
+): Promise<PostedCard> {
+  const { origin, request } = p;
+  const { organizationId, authorUserId: userId, workSessionId, promptId } = origin;
+  const idempotencyKey = sha256Hex(p.idempotencyKey);
+  try {
+    return await core.db.withTenant({ organizationId, userId }, async (tx): Promise<PostedCard> => {
+      const live = p.resumed
+        ? { tainted: await lockSessionTaint(tx, origin) }
+        : await liveWorkPrompt(tx, perms, origin, { lock: true });
+      if (!live) return { refused: "turn_stopped" };
+      const [asked] = await tx
+        .select({ id: connectRequests.id })
+        .from(connectRequests)
+        .where(
+          and(
+            eq(connectRequests.askerUserId, userId),
+            eq(connectRequests.workSessionId, workSessionId),
+            eq(connectRequests.idempotencyKey, idempotencyKey),
+          ),
+        );
+      if (asked) return { requestId: asked.id };
+      if (live.tainted && p.widens) return { refused: "outside_content" };
+      const row = await createSessionConnectRequest(tx, {
+        ...request,
+        workSessionId,
+        promptId,
+        idempotencyKey,
+        tainted: request.tainted === true || live.tainted,
+      });
+      await tx.insert(connectSessionCards).values({
+        requestId: row.id,
+        organizationId,
+        workSessionId,
+        askerUserId: userId,
+        ...sessionCardOf(row),
+      });
+      const replaced =
+        row.intent === "connect"
+          ? (
+              await supersede(tx, {
+                askerId: userId,
+                service: row.service,
+                label: row.label,
+                newRequestId: row.id,
+                workSessionId,
+              })
+            ).filter(isSessionRequest)
+          : [];
+      for (const old of replaced) await moveSessionCard(tx, old);
+      for (const card of [row, ...replaced]) await announceSessionCard(tx, core, card);
+      return { requestId: row.id };
+    });
+  } catch (err) {
+    // A code only: the answer says the card was not posted.
+    core.log.warn(
+      { sessionId: workSessionId, code: (err as { code?: string })?.code ?? "error" },
+      "session connect card not posted",
+    );
+    return { refused: "turn_stopped" };
+  }
+}
+
 /** Posts a new request's card where its origin is: the turn's conversation, or the prompt's session. */
 export async function postRequestCard(
   core: Core,
-  _perms: PermissionService,
+  perms: PermissionService,
   p: OriginCard<ConnectOrigin>,
 ): Promise<PostedCard> {
   const { origin, ...card } = p;
-  // 07.42-14 task 3 posts the card of a Work Zone prompt.
-  if (origin.kind === "work_prompt") return { refused: "turn_stopped" };
+  if (origin.kind === "work_prompt") return postSessionCard(core, perms, { ...card, origin });
   const { turn } = origin;
   const posted = await postConnectCard(core, {
     organizationId: turn.organizationId,
@@ -443,7 +559,12 @@ export async function postRequestCard(
 
 /** Brings the request's card in line with the row (fields, status, pill), in the caller's transaction. */
 export async function updateConnectCard(tx: Tx, core: Core, row: AnyConnectRequestRow): Promise<void> {
-  if (isSessionRequest(row) || !row.cardMessageId) return;
+  if (isSessionRequest(row)) {
+    await moveSessionCard(tx, row);
+    await announceSessionCard(tx, core, row);
+    return;
+  }
+  if (!row.cardMessageId) return;
   await updatePlatformCardNotified(tx, core, {
     messageId: row.cardMessageId,
     status: connectCardStatus(row.state),
