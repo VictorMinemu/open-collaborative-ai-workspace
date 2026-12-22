@@ -1,0 +1,156 @@
+"use client";
+
+import { type ConnectAskerView, type ConnectState, connectText } from "@ocw/contracts";
+import { Eye, EyeOff } from "lucide-react";
+import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
+import { untrustedNodes } from "@/components/approvals/untrusted-text";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Spinner } from "@/components/ui/spinner";
+import { Tooltip } from "@/components/ui/tooltip";
+import { useConnectSecretSubmit } from "@/lib/connect-queries";
+import { cn } from "@/lib/utils";
+import { ACTION, BODY, copyNodes, errorKey, FOOTER, FOOTER_ROW, HINT, localErrorOf } from "./connect-parts";
+
+/**
+ * W3, the sealed secret field (07.41 D-03, Pitfall 5; UI-SPEC W3): a service key pasted in the chat card goes straight
+ * to the secret store. The field is uncontrolled: the key lives only in the DOM until submit, which reads it from the
+ * ref, clears the field at once (before the answer, success or failure) and hands it to `useConnectSecretSubmit`, whose
+ * mutation never keeps it. No React state holds the key (only whether the field is empty and whether it is shown), and
+ * it never reaches the card, a toast, a log, the live region or an error line. No paste preview, no character count.
+ * Outside a Base UI `Field.Root` (never one around a chat card) the vendored `Input` keeps no value state of its own.
+ */
+
+type SecretView = Extract<ConnectAskerView, { widget: "secret" }>;
+
+export function ConnectSecret({
+  messageId,
+  view,
+  shown,
+}: {
+  messageId: string;
+  view: SecretView;
+  shown: ConnectState;
+}) {
+  const language = view.language;
+  const id = useId();
+  const fieldId = `${id}-field`;
+  const storeId = `${id}-store`;
+  const errorId = `${id}-error`;
+  const field = useRef<HTMLInputElement>(null);
+  // Booleans only: whether the field holds anything, and whether the key is shown on this screen.
+  const [filled, setFilled] = useState(false);
+  const [revealed, setRevealed] = useState(false);
+  const secret = useConnectSecretSubmit(messageId);
+  const busy = shown === "pending" || secret.isPending || secret.isSuccess;
+  const serverError = shown === "failed" && !busy ? (view.error ?? null) : null;
+  const local = busy ? null : localErrorOf(secret.error);
+  const code = local ?? serverError?.code ?? null;
+  const canRetry = serverError === null || serverError.retryable || local !== null;
+  const invalid = code !== null;
+
+  // A rejected key: the empty field takes focus so the person can paste again.
+  useEffect(() => {
+    if (invalid && canRetry) field.current?.focus();
+  }, [invalid, canRetry]);
+
+  const submit = () => {
+    const input = field.current;
+    if (!input || busy) return;
+    const value = input.value.trim();
+    input.value = "";
+    setFilled(false);
+    setRevealed(false);
+    if (value) secret.submit(value, { requestId: view.requestId, actionHash: view.actionHash });
+  };
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    submit();
+  };
+
+  const showLabel = connectText(language, revealed ? "secret_hide" : "secret_show");
+  const checking = connectText(language, "secret_checking");
+
+  return (
+    <div className="min-w-0" aria-busy={busy || undefined}>
+      <div className="grid min-w-0 gap-2 px-3.5 pb-3.5">
+        <p tabIndex={-1} className={cn(BODY, "outline-none")}>
+          {copyNodes(language, "summary_secret", { service: view.service })}
+        </p>
+        {view.hint ? <p className={HINT}>{untrustedNodes(view.hint)}</p> : null}
+        {canRetry ? (
+          <div className="grid min-w-0 gap-1.5">
+            <Label htmlFor={fieldId}>
+              {connectText(language, "secret_field", { service: view.service })}
+            </Label>
+            <div className="flex min-w-0 items-center gap-2">
+              <Input
+                ref={field}
+                id={fieldId}
+                data-testid="connect-secret-field"
+                type={revealed ? "text" : "password"}
+                autoComplete="off"
+                spellCheck={false}
+                autoCapitalize="off"
+                autoCorrect="off"
+                inputMode="text"
+                readOnly={busy}
+                aria-invalid={invalid || undefined}
+                aria-describedby={invalid ? `${storeId} ${errorId}` : storeId}
+                onInput={(e) => setFilled(e.currentTarget.value.trim() !== "")}
+                onKeyDown={onKeyDown}
+                onFocus={(e) => e.currentTarget.scrollIntoView?.({ block: "nearest" })}
+                className="min-w-0 flex-1 max-lg:h-11"
+              />
+              <Tooltip content={showLabel}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  data-testid="connect-secret-toggle"
+                  aria-label={connectText(language, "secret_show")}
+                  aria-pressed={revealed}
+                  disabled={busy}
+                  onClick={() => setRevealed(!revealed)}
+                  className="max-lg:size-11"
+                >
+                  {revealed ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
+                </Button>
+              </Tooltip>
+            </div>
+            <p id={storeId} data-testid="connect-secure-store" className={HINT}>
+              {connectText(language, "secure_store")}
+            </p>
+          </div>
+        ) : null}
+        {code !== null ? (
+          <p id={errorId} data-testid="connect-error" className={BODY}>
+            {copyNodes(language, errorKey(code), { service: view.service })}
+          </p>
+        ) : null}
+        <p className="sr-only" aria-live="polite">
+          {busy ? checking : ""}
+        </p>
+      </div>
+      {canRetry ? (
+        <div className={FOOTER}>
+          <div className={FOOTER_ROW}>
+            <Button
+              type="button"
+              variant="default"
+              data-testid="connect-secret-submit"
+              disabled={busy || !filled}
+              onClick={submit}
+              className={ACTION}
+            >
+              {busy ? <Spinner className="motion-reduce:animate-none" /> : null}
+              {busy ? checking : connectText(language, "secret_cta")}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

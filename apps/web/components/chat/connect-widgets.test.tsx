@@ -83,7 +83,12 @@ vi.mock("@/components/ui/input", async (importOriginal) => {
     Input: (props: Parameters<typeof actual.Input>[0]) => {
       record(props as Recorded);
       const ref = (props as { ref?: unknown }).ref;
-      if (props["data-testid"] === "connect-secret-field" && h.field && ref && typeof ref === "object")
+      if (
+        (props as Recorded)["data-testid"] === "connect-secret-field" &&
+        h.field &&
+        ref &&
+        typeof ref === "object"
+      )
         (ref as { current: unknown }).current = h.field;
       return createElement(actual.Input, props);
     },
@@ -595,7 +600,9 @@ describe("connect secret: the sealed field (W3)", () => {
     const options = trace.seen.join("\n");
     expect(options).toContain('"gcTime":0');
     expect(options).not.toContain('"mutationKey"');
-    expect(qc.getMutationCache().getAll()).toHaveLength(0);
+    // While the card is mounted its observer keeps the mutation: the variables are the request id and hash only.
+    for (const m of qc.getMutationCache().getAll())
+      expect(Object.keys(m.state.variables as object).sort()).toEqual(["actionHash", "requestId"]);
     // A second press with an empty field sends nothing.
     (control("connect-secret-submit").onClick as () => void)();
     await new Promise((r) => setTimeout(r, 0));

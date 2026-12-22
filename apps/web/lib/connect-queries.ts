@@ -2,6 +2,7 @@
 
 import {
   ConnectChooseAnswer,
+  ConnectDecisionAnswer,
   ConnectOptionsAnswer,
   ConnectSignInAnswer,
   isAgentCardRoute,
@@ -14,6 +15,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useCallback, useRef } from "react";
 import { api } from "./api";
 import { refreshCard } from "./card-queries";
 
@@ -199,4 +201,46 @@ export function useConnectOptions(requestId: string, q: string, { enabled }: { e
     enabled: enabled && q.trim() !== "",
     placeholderData: keepPreviousData,
   });
+}
+
+// ---------------------------------------------------------------- W3: the sealed secret (07.41-14, Pitfall 5)
+
+/**
+ * The sealed field's submit: `POST …/secret {actionHash, value}`, once. The key never becomes a mutation variable: the
+ * caller hands it to `submit`, a one-shot slot holds it for the few microtasks until `mutationFn` takes it, and only the
+ * request body carries it. No `mutationKey`, `gcTime: 0`, so a settled mutation is dropped at once; the variables are
+ * the request id and hash only. Success or refusal, the card is read again (the server's view says checking, failed or
+ * the receipt). The key is never in a toast, a log or an error the card shows.
+ */
+export function useConnectSecretSubmit(messageId: string) {
+  const qc = useQueryClient();
+  const slot = useRef<string | null>(null);
+  const mutation = useMutation({
+    gcTime: 0,
+    mutationFn: async ({ requestId, actionHash }: { requestId: string; actionHash: string }) => {
+      const value = slot.current;
+      slot.current = null;
+      if (!value) throw new Error("empty_secret");
+      return api.post(connectRoute(requestId, "secret"), {
+        body: { actionHash, value },
+        schema: ConnectDecisionAnswer,
+      });
+    },
+    onSettled: () => void refreshConnectCard(qc, messageId),
+  });
+  const { mutate } = mutation;
+  const submit = useCallback(
+    (value: string, target: { requestId: string; actionHash: string }) => {
+      if (!value) return;
+      slot.current = value;
+      mutate(target);
+    },
+    [mutate],
+  );
+  return {
+    submit,
+    isPending: mutation.isPending,
+    isSuccess: mutation.isSuccess,
+    error: mutation.error,
+  };
 }

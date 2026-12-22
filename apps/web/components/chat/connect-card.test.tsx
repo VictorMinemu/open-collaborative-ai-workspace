@@ -429,11 +429,19 @@ describe("connect card: widgets of later plans", () => {
     });
   });
 
-  it("secret and confirm show the stored summary and the pill, never a button", () => {
-    const summaries: Array<[ConnectWidget, string]> = [
-      ["secret", "Paste your Notion key to connect it."],
-      ["confirm", "Confirm the change to soporte@."],
-    ];
+  it("the secret widget renders its sealed field (07.41-14, connect-widgets.test.tsx), with the waiting pill", () => {
+    const out = render(anyWidget("secret", "idle", "en"));
+    expect(tagsOf(out, "connect-card")[0]).toContain('data-widget="secret"');
+    expect(text(out)).toContain("Paste your Notion key to connect it.");
+    expect(out).toMatch(/<input[^>]*type="password"/);
+    expect(connectPillOf(anyWidget("secret", "idle", "en"))).toEqual({
+      status: "pending",
+      label: "Waiting for you",
+    });
+  });
+
+  it("confirm shows the stored summary and the pill, never a button", () => {
+    const summaries: Array<[ConnectWidget, string]> = [["confirm", "Confirm the change to soporte@."]];
     for (const [widget, summary] of summaries) {
       h.controls.clear();
       const out = render(anyWidget(widget, "idle", "en"));

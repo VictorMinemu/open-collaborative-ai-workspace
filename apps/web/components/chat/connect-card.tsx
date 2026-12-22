@@ -29,6 +29,7 @@ import {
   Monogram,
   type Vars,
 } from "./connect-parts";
+import { ConnectSecret } from "./connect-secret";
 
 /**
  * The `connect` card (07.41 D-03, D-05, R-03; UI-SPEC "Shared card anatomy", W2, W5, state vocabulary): one platform
@@ -352,6 +353,7 @@ function ownFrameBody({
 }): ReactNode {
   if (CLOSED.includes(shown) || shown === "done") return null;
   if (view.widget === "choice") return <ConnectChoice messageId={messageId} view={view} shown={shown} />;
+  if (view.widget === "secret") return <ConnectSecret messageId={messageId} view={view} shown={shown} />;
   return null;
 }
 
