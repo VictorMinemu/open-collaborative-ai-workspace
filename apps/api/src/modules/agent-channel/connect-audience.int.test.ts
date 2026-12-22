@@ -877,7 +877,7 @@ describe("the server opens only where the account is sealed, under its row lock 
 });
 
 describe("07.41 review HI-02: Undo of a shared connect is the shared disconnect, decided again", () => {
-  const undo = (who: TestClient, requestId: string, undoHash: string) =>
+  const undo = (who: TestClient, requestId: string, undoHash: string): Promise<Res> =>
     who.request("POST", `/api/v1/connect/${requestId}/undo`, { undoHash });
 
   it("Víctor's company account: Undo removes it through 07.40's shared disconnect, once", async () => {
