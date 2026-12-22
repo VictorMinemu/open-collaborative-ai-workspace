@@ -12052,9 +12052,11 @@ $connect$;
 --
 -- One copy of the public MCP registry per install. Both tables are global (no organization_id, so the tenant loop
 -- above leaves them alone) and hold public data only: registry rows with header names, never values, and the sync
--- cursor. Every request reads them (`registry_read`, no tenant needed). Nobody writes them directly: the generic grant
--- at the top of this file is taken back, and only the two SECURITY DEFINER writers below change them. Both refuse a
--- tenant or a user context, the same guard as app.purge_web_cache: only the hourly global tick may call them.
+-- cursor. Every request reads them (`registry_read`, no tenant needed). A server the registry removed stays as an
+-- inert tombstone (status `deleted`, name and registry time only) that every read path filters out. Nobody writes
+-- the tables directly: the generic grant at the top of this file is taken back, and only the three SECURITY DEFINER
+-- writers below change them. All three refuse a tenant or a user context, the same guard as app.purge_web_cache: only
+-- the global tick (and the sync worker's sign-in check, which runs without a tenant) may call them.
 -- Upgrade rehearsals replay this file on schemas from before 07.41: the section applies only once the tables exist.
 DO $registry$
 BEGIN
@@ -12065,6 +12067,11 @@ BEGIN
   ALTER TABLE app.mcp_registry_sync ENABLE ROW LEVEL SECURITY;
   ALTER TABLE app.mcp_registry_sync FORCE ROW LEVEL SECURITY;
   DROP POLICY IF EXISTS registry_read ON app.mcp_registry_servers;
+  -- The policy stays USING (true) on purpose. A real qual here (e.g. `status <> 'deleted'`) becomes a security
+  -- barrier, and the planner may then no longer push the non-leakproof pg_trgm operators (`%`, ILIKE) into the GIN
+  -- index, so every search would read the whole table. Tombstones are kept out of reads instead by what they hold:
+  -- `mcp_registry_servers_tombstone_ck` leaves them no version, remote, URL or search text (so no search matches one
+  -- and no connect can use one), and every read path filters `status = 'active'` (search) or `status <> 'deleted'`.
   CREATE POLICY registry_read ON app.mcp_registry_servers AS PERMISSIVE FOR SELECT TO ocw_app USING (true);
   DROP POLICY IF EXISTS registry_read ON app.mcp_registry_sync;
   CREATE POLICY registry_read ON app.mcp_registry_sync AS PERMISSIVE FOR SELECT TO ocw_app USING (true);
@@ -12072,17 +12079,23 @@ BEGIN
   GRANT SELECT ON app.mcp_registry_servers, app.mcp_registry_sync TO ocw_app;
 
   -- Fuzzy search over the server's short name and title (pg_trgm lives in schema app). Serves `search_text
-  -- OPERATOR(app.%) $q` and `OPERATOR(app.<%)`; search excludes `deprecated` rows in the query.
+  -- OPERATOR(app.%) $q` and `OPERATOR(app.<%)`; search keeps `status = 'active'` in the query, which excludes
+  -- `deprecated` rows and tombstones (whose search_text is NULL, so they can never match a search anyway).
   CREATE INDEX IF NOT EXISTS mcp_registry_servers_search_trgm
     ON app.mcp_registry_servers USING gin (search_text app.gin_trgm_ops);
 
   INSERT INTO app.mcp_registry_sync (id) VALUES (1) ON CONFLICT DO NOTHING;
 
   -- Applies one page of registry rows (at most 500), upserting by name. Monotonic: a row older than the stored
-  -- `updated_at_registry` changes nothing, so an old page never rolls a newer row back. `status: deleted` removes the
-  -- row (moderation removals); `deprecated` is kept and hidden from search. A row that breaks a CHECK, a closed value
-  -- or a type is skipped and counted, never stored. `signin_kind`, when given, caches the way in; when omitted, a
-  -- refresh of the same version and address keeps it, and any change of either resets it to unknown.
+  -- `updated_at_registry` changes nothing, so an old page never rolls a newer row back. `status: deleted` (moderation
+  -- removals) never DELETEs: it turns the row into a tombstone that keeps the name and the registry time and clears
+  -- everything else, and it is stored even for a name never seen, so a stale or retried page carrying an older active
+  -- or deprecated version can never bring the server back. A tombstone yields only to a strictly newer row (a tie goes
+  -- to the removal). `deprecated` is kept and hidden from search. A row that breaks a CHECK, a closed value or a type
+  -- is skipped and counted, never stored. `signin_kind`, when given, caches the way in; when omitted, a refresh of the
+  -- same version and address keeps it, and any change of either (a restore included) resets it to unknown.
+  -- Counts: `upserted` active rows written, `hidden` deprecated rows written, `removed` live rows turned into
+  -- tombstones (a new or refreshed tombstone is not counted), `skipped` refused rows; a stale row is counted nowhere.
   CREATE OR REPLACE FUNCTION app.mcp_registry_apply(p_rows jsonb) RETURNS jsonb
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = app, pg_temp AS $fn$
   DECLARE
@@ -12091,6 +12104,7 @@ BEGIN
     v_at timestamptz;
     v_status text;
     v_kind text;
+    v_prev text;
     v_upserted int := 0;
     v_removed int := 0;
     v_hidden int := 0;
@@ -12117,10 +12131,29 @@ BEGIN
         END IF;
         v_status := r ->> 'status';
         v_at := (r ->> 'updated_at_registry')::timestamptz;
+        v_prev := NULL;
+        SELECT s.status INTO v_prev FROM app.mcp_registry_servers s WHERE s.name = r ->> 'name' FOR UPDATE;
         IF v_status = 'deleted' THEN
-          DELETE FROM app.mcp_registry_servers s WHERE s.name = r ->> 'name' AND s.updated_at_registry <= v_at;
+          INSERT INTO app.mcp_registry_servers AS s (name, status, updated_at_registry, synced_at)
+          VALUES (r ->> 'name', 'deleted', v_at, now())
+          ON CONFLICT (name) DO UPDATE SET
+            version = NULL,
+            title = NULL,
+            description = NULL,
+            website_url = NULL,
+            remote_type = NULL,
+            remote_url_template = NULL,
+            url_variables = '{}'::jsonb,
+            header_inputs = '[]'::jsonb,
+            status = 'deleted',
+            updated_at_registry = excluded.updated_at_registry,
+            search_text = NULL,
+            signin_kind = 'unknown',
+            signin_checked_at = NULL,
+            synced_at = now()
+          WHERE s.updated_at_registry <= excluded.updated_at_registry;
           GET DIAGNOSTICS n = ROW_COUNT;
-          v_removed := v_removed + n;
+          IF n > 0 AND v_prev IS NOT NULL AND v_prev <> 'deleted' THEN v_removed := v_removed + 1; END IF;
           CONTINUE;
         END IF;
         v_kind := r ->> 'signin_kind';
@@ -12156,7 +12189,8 @@ BEGIN
                                    excluded.url_variables, excluded.header_inputs) THEN NULL
             ELSE s.signin_checked_at END,
           synced_at = now()
-        WHERE s.updated_at_registry <= excluded.updated_at_registry;
+        WHERE s.updated_at_registry < excluded.updated_at_registry
+           OR (s.status <> 'deleted' AND s.updated_at_registry = excluded.updated_at_registry);
         GET DIAGNOSTICS n = ROW_COUNT;
         IF v_status = 'deprecated' THEN v_hidden := v_hidden + n; ELSE v_upserted := v_upserted + n; END IF;
       EXCEPTION WHEN integrity_constraint_violation OR data_exception THEN
@@ -12168,6 +12202,36 @@ BEGIN
   $fn$;
   REVOKE ALL ON FUNCTION app.mcp_registry_apply(jsonb) FROM PUBLIC;
   GRANT EXECUTE ON FUNCTION app.mcp_registry_apply(jsonb) TO ocw_app;
+
+  -- Caches the way in found by a sign-in check for exactly the row that was checked: same name, version and
+  -- `updated_at_registry`, not a tombstone. UPDATE only: it never inserts, so a check that finishes after the server
+  -- was removed, replaced or never stored changes nothing (returns false). `unknown` clears the checked time.
+  CREATE OR REPLACE FUNCTION app.mcp_registry_set_signin_kind(p_name text, p_version text,
+    p_updated_at_registry timestamptz, p_kind text) RETURNS boolean
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = app, pg_temp AS $fn$
+  DECLARE
+    n int;
+  BEGIN
+    IF nullif(current_setting('app.organization_id', true), '') IS NOT NULL
+       OR nullif(current_setting('app.user_id', true), '') IS NOT NULL THEN
+      RAISE EXCEPTION 'the registry mirror is written only without a tenant or a user' USING ERRCODE = '42501';
+    END IF;
+    IF p_kind IS NULL OR p_kind NOT IN ('direct', 'company_app', 'key', 'unknown') THEN
+      RAISE EXCEPTION 'unknown sign-in kind' USING ERRCODE = '23514', CONSTRAINT = 'mcp_registry_servers_signin_kind_ck';
+    END IF;
+    UPDATE app.mcp_registry_servers s
+       SET signin_kind = p_kind,
+           signin_checked_at = CASE WHEN p_kind <> 'unknown' THEN now() END
+     WHERE s.name = p_name
+       AND s.version = p_version
+       AND s.updated_at_registry = p_updated_at_registry
+       AND s.status <> 'deleted';
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n > 0;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.mcp_registry_set_signin_kind(text, text, timestamptz, text) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.mcp_registry_set_signin_kind(text, text, timestamptz, text) TO ocw_app;
 
   -- Sets the singleton's cursor state as given (the tick reads it first and passes what it keeps). The CHECKs bound
   -- the cursor (512) and close the error code to `^[a-z_]{1,40}$`.

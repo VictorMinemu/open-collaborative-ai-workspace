@@ -1,7 +1,7 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "8cdabeda-e950-4bd4-a1cd-475ad0c15422",
+  "id": "be851b48-0e4f-45c7-b5fb-d77429715cd6",
   "prevIds": [
     "e15d8221-57ab-4696-bb1a-00fd1df286c4"
   ],
@@ -30345,7 +30345,7 @@
     {
       "type": "text",
       "typeSchema": null,
-      "notNull": true,
+      "notNull": false,
       "dimensions": 0,
       "default": null,
       "generated": null,
@@ -30397,7 +30397,7 @@
     {
       "type": "text",
       "typeSchema": null,
-      "notNull": true,
+      "notNull": false,
       "dimensions": 0,
       "default": null,
       "generated": null,
@@ -30410,7 +30410,7 @@
     {
       "type": "text",
       "typeSchema": null,
-      "notNull": true,
+      "notNull": false,
       "dimensions": 0,
       "default": null,
       "generated": null,
@@ -30475,7 +30475,7 @@
     {
       "type": "text",
       "typeSchema": null,
-      "notNull": true,
+      "notNull": false,
       "dimensions": 0,
       "default": null,
       "generated": null,
@@ -114147,8 +114147,15 @@
       "table": "mcp_registry_servers"
     },
     {
-      "value": "\"status\" in ('active', 'deprecated')",
+      "value": "\"status\" in ('active', 'deprecated', 'deleted')",
       "name": "mcp_registry_servers_status_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "mcp_registry_servers"
+    },
+    {
+      "value": "case when \"status\" = 'deleted'\n        then num_nonnulls(\"version\", \"title\", \"description\", \"website_url\", \"remote_type\",\n               \"remote_url_template\", \"search_text\", \"signin_checked_at\") = 0\n             and \"url_variables\" = '{}'::jsonb and \"header_inputs\" = '[]'::jsonb and \"signin_kind\" = 'unknown'\n        else num_nulls(\"version\", \"remote_type\", \"remote_url_template\", \"search_text\") = 0 end",
+      "name": "mcp_registry_servers_tombstone_ck",
       "entityType": "checks",
       "schema": "app",
       "table": "mcp_registry_servers"

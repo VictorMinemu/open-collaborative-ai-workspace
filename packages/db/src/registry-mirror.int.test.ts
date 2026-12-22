@@ -5,8 +5,9 @@ import { startTestDatabase, type TestDatabase } from "./testing";
 
 /**
  * Phase 07.41 (D-04, R-02, R-07; ADR-0115): one copy of the public MCP registry per install. The two global tables
- * carry no organization data, every request may read them, and only the two guarded SECURITY DEFINER writers, which
- * refuse a tenant or user context, may change them (the hourly tick runs with neither).
+ * carry no organization data, every request may read them, and only the three guarded SECURITY DEFINER writers, which
+ * refuse a tenant or user context, may change them (the hourly tick runs with neither). A registry removal is an inert
+ * tombstone that keeps the name and registry time, so an older page can never bring the server back.
  */
 
 let tdb: TestDatabase;
@@ -188,10 +189,12 @@ describe("Phase 07.41 registry mirror storage", () => {
               exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
                        where a.grantee = 0 and a.privilege_type = 'EXECUTE') as public
          from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_roles r on r.oid = p.proowner
-        where n.nspname = 'app' and p.proname in ('mcp_registry_apply', 'mcp_registry_checkpoint') order by 1`,
+        where n.nspname = 'app'
+          and p.proname in ('mcp_registry_apply', 'mcp_registry_checkpoint', 'mcp_registry_set_signin_kind')
+        order by 1`,
     );
     expect(f.rows).toEqual(
-      ["mcp_registry_apply", "mcp_registry_checkpoint"].map((proname) => ({
+      ["mcp_registry_apply", "mcp_registry_checkpoint", "mcp_registry_set_signin_kind"].map((proname) => ({
         proname,
         prosecdef: true,
         proconfig: ["search_path=app, pg_temp"],
@@ -261,7 +264,7 @@ describe("Phase 07.41 registry mirror storage", () => {
     expect((await stored("io.example/mono")).version).toBe("3.0.0");
   });
 
-  it("deleted removes the row; deprecated is kept as deprecated and counted as hidden", async () => {
+  it("deleted hides the row behind a tombstone; deprecated is kept as deprecated and counted as hidden", async () => {
     await apply([row("io.example/gone"), row("io.example/old")]);
     expect(
       await apply([
@@ -270,7 +273,36 @@ describe("Phase 07.41 registry mirror storage", () => {
         { name: "io.example/never-seen", status: "deleted", updated_at_registry: "2026-12-02T00:00:00Z" },
       ]),
     ).toEqual({ upserted: 0, removed: 1, hidden: 1, skipped: 0 });
-    expect(await stored("io.example/gone")).toBeUndefined();
+    // The removal keeps only the name and the registry's time; the remote and its text are gone.
+    for (const name of ["io.example/gone", "io.example/never-seen"]) {
+      expect(await stored(name), name).toMatchObject({
+        status: "deleted",
+        updated_at_registry: new Date("2026-12-02T00:00:00Z"),
+        version: null,
+        title: null,
+        description: null,
+        website_url: null,
+        remote_type: null,
+        remote_url_template: null,
+        url_variables: {},
+        header_inputs: [],
+        search_text: null,
+        signin_kind: "unknown",
+        signin_checked_at: null,
+      });
+    }
+    // A tombstone is inert for the API's role: no remote to connect to, nothing a search can match, and the live
+    // read (`status <> 'deleted'`) leaves only the deprecated row.
+    expect(
+      (await app.query("select name, status from app.mcp_registry_servers where status <> 'deleted'")).rows,
+    ).toEqual([{ name: "io.example/old", status: "deprecated" }]);
+    expect(
+      (
+        await app.query(
+          "select name from app.mcp_registry_servers where search_text ilike '%gone%' or search_text operator(app.%) 'gone' or remote_url_template is not null and name = 'io.example/gone'",
+        )
+      ).rows,
+    ).toEqual([]);
     expect((await stored("io.example/old")).status).toBe("deprecated");
     // A deprecated server first seen as deprecated is stored hidden as well.
     expect(await apply([row("io.example/born-old", { status: "deprecated" })])).toEqual({
@@ -279,6 +311,175 @@ describe("Phase 07.41 registry mirror storage", () => {
       hidden: 1,
       skipped: 0,
     });
+  });
+
+  it("a deleted server stays deleted and unread when an older or equally old active row arrives", async () => {
+    // Seen, then removed at t2; and removed at t2 without ever being seen.
+    await apply([row("io.example/moderated", { updated_at_registry: "2026-12-01T00:00:00Z" })]);
+    expect(
+      await apply([
+        { name: "io.example/moderated", status: "deleted", updated_at_registry: "2026-12-02T00:00:00Z" },
+        { name: "io.example/unseen", status: "deleted", updated_at_registry: "2026-12-02T00:00:00Z" },
+      ]),
+    ).toEqual({ upserted: 0, removed: 1, hidden: 0, skipped: 0 });
+    // A stale or retried page carries the t1 versions (and a deprecated one): nothing changes, nothing is counted.
+    const stale = [
+      row("io.example/moderated", { updated_at_registry: "2026-12-01T00:00:00Z" }),
+      row("io.example/unseen", { updated_at_registry: "2026-12-01T00:00:00Z", status: "deprecated" }),
+    ];
+    expect(await apply(stale)).toEqual({ upserted: 0, removed: 0, hidden: 0, skipped: 0 });
+    // A tie goes to the removal: the same instant never brings a server back.
+    const tie = [
+      row("io.example/moderated", { updated_at_registry: "2026-12-02T00:00:00Z" }),
+      row("io.example/unseen", { updated_at_registry: "2026-12-02T00:00:00Z" }),
+    ];
+    expect(await apply(tie)).toEqual({ upserted: 0, removed: 0, hidden: 0, skipped: 0 });
+    for (const name of ["io.example/moderated", "io.example/unseen"]) {
+      expect(await stored(name), name).toMatchObject({
+        status: "deleted",
+        updated_at_registry: new Date("2026-12-02T00:00:00Z"),
+        remote_url_template: null,
+        search_text: null,
+      });
+    }
+    // Out of every read, inside a tenant or not: search (`status = 'active'`, and the text alone), the live read by
+    // name, and a raw read by name finds only the inert tombstone with no remote.
+    const names = ["io.example/moderated", "io.example/unseen"];
+    await withSettings({ "app.organization_id": randomUUID(), "app.user_id": randomUUID() }, async () => {
+      for (const q of [
+        "select name from app.mcp_registry_servers where status = 'active' and search_text ilike '%example%'",
+        "select name from app.mcp_registry_servers where search_text ilike '%moderated%' or search_text ilike '%unseen%'",
+        "select name from app.mcp_registry_servers where search_text operator(app.%) 'moderated'",
+      ]) {
+        expect((await app.query(q)).rows, q).toEqual([]);
+      }
+      expect(
+        (
+          await app.query(
+            "select name from app.mcp_registry_servers where name = any($1) and status <> 'deleted'",
+            [names],
+          )
+        ).rows,
+      ).toEqual([]);
+      expect(
+        (
+          await app.query(
+            "select name, status, remote_url_template, version from app.mcp_registry_servers where name = any($1) order by 1",
+            [names],
+          )
+        ).rows,
+      ).toEqual(names.map((name) => ({ name, status: "deleted", remote_url_template: null, version: null })));
+    });
+    // A repeated removal is not counted twice, and an older removal does not move the tombstone back.
+    expect(
+      await apply([
+        { name: "io.example/moderated", status: "deleted", updated_at_registry: "2026-12-02T00:00:00Z" },
+        { name: "io.example/unseen", status: "deleted", updated_at_registry: "2026-12-01T00:00:00Z" },
+      ]),
+    ).toEqual({ upserted: 0, removed: 0, hidden: 0, skipped: 0 });
+    expect((await stored("io.example/unseen")).updated_at_registry).toEqual(new Date("2026-12-02T00:00:00Z"));
+  });
+
+  it("a newer active row restores a deleted server, with its way in unknown again", async () => {
+    await apply([row("io.example/back", { signin_kind: "direct" })]);
+    await apply([
+      { name: "io.example/back", status: "deleted", updated_at_registry: "2026-12-02T00:00:00Z" },
+    ]);
+    expect(
+      await apply([
+        row("io.example/back", { updated_at_registry: "2026-12-03T00:00:00Z", version: "2.0.0" }),
+      ]),
+    ).toEqual({ upserted: 1, removed: 0, hidden: 0, skipped: 0 });
+    expect(await stored("io.example/back")).toMatchObject({
+      status: "active",
+      version: "2.0.0",
+      remote_url_template: "https://back.example.test/mcp",
+      search_text: "back title io.example/back",
+      updated_at_registry: new Date("2026-12-03T00:00:00Z"),
+      signin_kind: "unknown",
+      signin_checked_at: null,
+    });
+    expect((await app.query("select name from app.mcp_registry_servers")).rows).toEqual([
+      { name: "io.example/back" },
+    ]);
+    // A newer deprecated row restores it hidden.
+    await apply([
+      { name: "io.example/back", status: "deleted", updated_at_registry: "2026-12-04T00:00:00Z" },
+    ]);
+    expect(
+      await apply([
+        row("io.example/back", { updated_at_registry: "2026-12-05T00:00:00Z", status: "deprecated" }),
+      ]),
+    ).toEqual({ upserted: 0, removed: 0, hidden: 1, skipped: 0 });
+    expect((await stored("io.example/back")).status).toBe("deprecated");
+  });
+
+  it("set_signin_kind only updates the exact stored version and never creates a row", async () => {
+    const mark = (args: unknown[], client: pg.Client = app) =>
+      client
+        .query("select app.mcp_registry_set_signin_kind($1, $2, $3, $4) as updated", args)
+        .then((r) => r.rows[0].updated as boolean);
+    const at = "2026-12-01T00:00:00Z";
+
+    // Absent: nothing is created.
+    expect(await mark(["io.example/absent", "1.0.0", at, "direct"])).toBe(false);
+    expect(await stored("io.example/absent")).toBeUndefined();
+
+    await apply([row("io.example/kind")]);
+    // A different version, an older or newer registry time, or another name: no change.
+    for (const args of [
+      ["io.example/kind", "0.9.0", at, "direct"],
+      ["io.example/kind", "1.0.0", "2026-11-30T00:00:00Z", "direct"],
+      ["io.example/kind", "1.0.0", "2026-12-02T00:00:00Z", "direct"],
+      ["io.example/kind2", "1.0.0", at, "direct"],
+    ]) {
+      expect(await mark(args), JSON.stringify(args)).toBe(false);
+    }
+    expect(await stored("io.example/kind")).toMatchObject({
+      signin_kind: "unknown",
+      signin_checked_at: null,
+    });
+    expect(await stored("io.example/kind2")).toBeUndefined();
+
+    // A deleted server: the tombstone stays a tombstone.
+    await apply([{ name: "io.example/kind-gone", status: "deleted", updated_at_registry: at }]);
+    expect(await mark(["io.example/kind-gone", null, at, "direct"])).toBe(false);
+    expect(await mark(["io.example/kind-gone", "1.0.0", at, "direct"])).toBe(false);
+    expect(await stored("io.example/kind-gone")).toMatchObject({ status: "deleted", signin_kind: "unknown" });
+
+    // The exact row: set, with the time it was checked; everything else unchanged.
+    const before = await stored("io.example/kind");
+    expect(await mark(["io.example/kind", "1.0.0", at, "company_app"])).toBe(true);
+    const after = await stored("io.example/kind");
+    expect(after.signin_kind).toBe("company_app");
+    expect(after.signin_checked_at).toBeInstanceOf(Date);
+    expect({ ...after, signin_kind: before.signin_kind, signin_checked_at: null, synced_at: null }).toEqual({
+      ...before,
+      synced_at: null,
+    });
+    // Unknown clears the checked time; a closed value is enforced.
+    expect(await mark(["io.example/kind", "1.0.0", at, "unknown"])).toBe(true);
+    expect(await stored("io.example/kind")).toMatchObject({
+      signin_kind: "unknown",
+      signin_checked_at: null,
+    });
+    expect(await code(mark(["io.example/kind", "1.0.0", at, "magic"]))).toBe(CHECK);
+
+    // The same guard as the other writers.
+    for (const settings of [
+      { "app.organization_id": randomUUID() } as Record<string, string>,
+      { "app.user_id": randomUUID() },
+    ]) {
+      expect(
+        await withSettings(settings, () => code(mark(["io.example/kind", "1.0.0", at, "direct"]))),
+        JSON.stringify(Object.keys(settings)),
+      ).toBe(PRIVILEGE);
+    }
+    expect(await code(mark(["io.example/kind", "1.0.0", at, "direct"], auth))).toBe(PRIVILEGE);
+    expect((await stored("io.example/kind")).signin_kind).toBe("unknown");
+    expect((await db.query("select count(*)::int as n from app.mcp_registry_servers")).rows).toEqual([
+      { n: 2 },
+    ]);
   });
 
   it("the way in is kept across a same-version refresh, reset by a new version, and set through apply", async () => {

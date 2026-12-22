@@ -13450,24 +13450,30 @@ export const mcpInstallationState = appSchema.table(
  * post-migrate); only the hourly tick writes it, through the SECURITY DEFINER `app.mcp_registry_apply`, which refuses
  * a tenant or user context. `url_variables` keeps the non-secret template inputs (`{name: {choices?, isRequired,
  * default?}}`; secret and file-path variables are dropped before apply) and `header_inputs` the header names only,
- * never a value. `signin_kind` caches the way in, checked lazily at connect time. Search reads `search_text` through
- * the pg_trgm GIN index created in post-migrate and skips `deprecated` rows.
+ * never a value. `signin_kind` caches the way in, checked lazily at connect time and stored afterwards through
+ * `app.mcp_registry_set_signin_kind`, which updates the exact stored version and never inserts. Search reads
+ * `search_text` through the pg_trgm GIN index created in post-migrate and skips `deprecated` rows.
+ *
+ * A registry removal is a tombstone, not a DELETE: `status = 'deleted'` keeps the name and `updated_at_registry` so an
+ * older page can never bring the server back (only a strictly newer row restores it), and clears every other field
+ * (`mcp_registry_servers_tombstone_ck`), so the remote columns are nullable for tombstones only. Every read filters
+ * `status = 'active'` (search) or `status <> 'deleted'`; every live row has its version, type, URL and search text.
  */
 export const mcpRegistryServers = appSchema.table(
   "mcp_registry_servers",
   {
     name: text("name").primaryKey(),
-    version: text("version").notNull(),
+    version: text("version"),
     title: text("title"),
     description: text("description"),
     websiteUrl: text("website_url"),
-    remoteType: text("remote_type").notNull(),
-    remoteUrlTemplate: text("remote_url_template").notNull(),
+    remoteType: text("remote_type"),
+    remoteUrlTemplate: text("remote_url_template"),
     urlVariables: jsonb("url_variables").$type<Record<string, unknown>>().notNull().default({}),
     headerInputs: jsonb("header_inputs").$type<unknown[]>().notNull().default([]),
     status: text("status").notNull().default("active"),
     updatedAtRegistry: ts("updated_at_registry").notNull(),
-    searchText: text("search_text").notNull(),
+    searchText: text("search_text"),
     signinKind: text("signin_kind").notNull().default("unknown"),
     signinCheckedAt: ts("signin_checked_at"),
     syncedAt: ts("synced_at").notNull().defaultNow(),
@@ -13500,7 +13506,15 @@ export const mcpRegistryServers = appSchema.table(
         and not jsonb_path_exists(${t.headerInputs}, 'strict $[*] ? (@.type() != "object")')
         and not jsonb_path_exists(${t.headerInputs}, 'lax $[*] ? (!exists(@.name) || !exists(@.isSecret) || @.name.type() != "string" || @.isSecret.type() != "boolean" || !(@.name like_regex "^[A-Za-z0-9-]{1,100}$") || exists(@.keyvalue() ? (@.key != "name" && @.key != "isSecret")))')`,
     ),
-    check("mcp_registry_servers_status_ck", sql`${t.status} in ('active', 'deprecated')`),
+    check("mcp_registry_servers_status_ck", sql`${t.status} in ('active', 'deprecated', 'deleted')`),
+    check(
+      "mcp_registry_servers_tombstone_ck",
+      sql`case when ${t.status} = 'deleted'
+        then num_nonnulls(${t.version}, ${t.title}, ${t.description}, ${t.websiteUrl}, ${t.remoteType},
+               ${t.remoteUrlTemplate}, ${t.searchText}, ${t.signinCheckedAt}) = 0
+             and ${t.urlVariables} = '{}'::jsonb and ${t.headerInputs} = '[]'::jsonb and ${t.signinKind} = 'unknown'
+        else num_nulls(${t.version}, ${t.remoteType}, ${t.remoteUrlTemplate}, ${t.searchText}) = 0 end`,
+    ),
     check("mcp_registry_servers_search_text_ck", sql`char_length(${t.searchText}) between 1 and 600`),
     check(
       "mcp_registry_servers_signin_kind_ck",
