@@ -1,4 +1,6 @@
 import {
+  accountMethodForMode,
+  CONNECTOR_ACCOUNT_AAD_FORMS,
   type ConnectorAccountCustody,
   canonicalJson,
   isInventoryMode,
@@ -29,15 +31,33 @@ import { eligibleToolName, preapprovalBlock } from "./risk";
 type Turn = typeof agentTurns.$inferSelect;
 type Actor = ApprovalSubject & { serverId: string; connectionId: string | null };
 
-function credential(
-  row: { id: string; secretId: string | null; connectedAt: string; status: string } | undefined,
-) {
+type ConsentRow = {
+  id: string;
+  secretId: string | null;
+  connectedAt: string;
+  status: string;
+  custody: ConnectorAccountCustody;
+  aadForm: number;
+  method: string;
+};
+
+function credential(row: ConsentRow | undefined, mode: typeof mcpServers.$inferSelect.authMode) {
   if (!row?.secretId || row.status !== "connected") return null;
+  // 07.40-17: on a per-member server an organization-held account counts only when it is a shared one (AAD form 4)
+  // whose method the server's mode still takes, exactly when the credential module would open it there.
+  if (
+    row.custody === "org" &&
+    isPerMemberMode(mode) &&
+    (row.aadForm !== CONNECTOR_ACCOUNT_AAD_FORMS.org || row.method !== accountMethodForMode(mode))
+  ) {
+    return null;
+  }
   return [row.id, row.secretId, new Date(row.connectedAt).toISOString()];
 }
 
-/** The custodies a server's mode runs a call with (07.40 D-04): the person's own accounts or the turn's bot's fixed
- * account on a member mode, a shared account on an organization-credential mode, none (header or inventory) else. */
+/** The custodies a server's mode runs a call with (07.40 D-04), the same sets the call path uses: the person's own
+ * accounts, the turn's bot's fixed account and the shared organization-held accounts in their audience on a member mode
+ * (07.40-17), a shared account on an organization-credential mode, none (header or inventory) else. */
 function custodiesOf(
   mode: typeof mcpServers.$inferSelect.authMode,
 ): ReadonlySet<ConnectorAccountCustody> | null {
@@ -45,12 +65,13 @@ function custodiesOf(
   if (isOrgCredentialMode(mode)) return ORG_CUSTODIES;
   return null;
 }
-const MEMBER_CUSTODIES: ReadonlySet<ConnectorAccountCustody> = new Set(["member", "bot"]);
+const MEMBER_CUSTODIES: ReadonlySet<ConnectorAccountCustody> = new Set(["member", "bot", "org"]);
 const ORG_CUSTODIES: ReadonlySet<ConnectorAccountCustody> = new Set(["org"]);
 
 /**
  * Never copy a credential. Include the account and connection epoch so a reconnect cannot inherit consent (07.40-12,
- * D-04, D-05): the identity is `[id, secretId, connectedAt]` of one `connector_accounts` row, whatever its custody, so an
+ * D-04, D-05): the identity is `[id, secretId, connectedAt]` of one `connector_accounts` row, whatever its custody (a
+ * shared organization-held account on a per-member server included, 07.40-17: never another account's), so an
  * account connected before 07.40 (same id, secret id and connected_at) keeps its consents. A bound account must be one
  * the asker may use on this server now (`accountCandidates`: own accounts only the asker's, shared ones only in their
  * audience); with a bot's fixed account in use only that account binds. Unbound, the identity is the account
@@ -83,11 +104,14 @@ export async function consentAccount(
       secretId: connectorAccounts.secretId,
       connectedAt: connectorAccounts.connectedAt,
       status: connectorAccounts.status,
+      custody: connectorAccounts.custody,
+      aadForm: connectorAccounts.aadForm,
+      method: connectorAccounts.method,
     })
     .from(connectorAccounts)
     .where(and(eq(connectorAccounts.id, chosen), eq(connectorAccounts.serverId, p.serverId)))
     .limit(1);
-  return credential(row);
+  return credential(row, mode);
 }
 
 export interface ToolAuthority {

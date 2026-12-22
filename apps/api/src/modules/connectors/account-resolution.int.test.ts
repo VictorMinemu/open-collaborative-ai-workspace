@@ -665,6 +665,25 @@ describe("every account kind answers through one resolver (07.40-14, D-03, D-04)
     expect(await identity(s.samId, null)).toEqual(await epoch(helpId));
     // An account outside the asker's audience never binds.
     expect(await identity(s.alexId, helpId)).toBeNull();
+    // Only a shared account (form 4) the server's mode can still use counts, as the credential module opens it.
+    const help = (
+      await s.su.query("select method, aad_form from app.connector_accounts where id = $1", [helpId])
+    ).rows[0] as Json;
+    try {
+      await s.su.query("update app.connector_accounts set method = 'secret' where id = $1", [helpId]);
+      expect(await identity(s.samId, helpId)).toBeNull();
+      await s.su.query("update app.connector_accounts set method = $2, aad_form = 3 where id = $1", [
+        helpId,
+        help.method,
+      ]);
+      expect(await identity(s.samId, helpId)).toBeNull();
+    } finally {
+      await s.su.query("update app.connector_accounts set method = $2, aad_form = $3 where id = $1", [
+        helpId,
+        help.method,
+        help.aad_form,
+      ]);
+    }
     // The offer's binding differs per account, so a reusable consent on one never covers the other.
     const binding = (connectionId: string) =>
       asUser(s.samId, (tx) =>
@@ -677,11 +696,11 @@ describe("every account kind answers through one resolver (07.40-14, D-03, D-04)
           connectionId,
         ),
       );
-    const [help] = await binding(helpId);
-    const [info] = await binding(infoId);
-    expect(help?.authority.binding).toMatch(/^[0-9a-f]{64}$/u);
-    expect(info?.authority.binding).toMatch(/^[0-9a-f]{64}$/u);
-    expect(help?.authority.binding).not.toBe(info?.authority.binding);
+    const [helpOffer] = await binding(helpId);
+    const [infoOffer] = await binding(infoId);
+    expect(helpOffer?.authority.binding).toMatch(/^[0-9a-f]{64}$/u);
+    expect(infoOffer?.authority.binding).toMatch(/^[0-9a-f]{64}$/u);
+    expect(helpOffer?.authority.binding).not.toBe(infoOffer?.authority.binding);
   });
 
   it("two equally specific team accounts: account_choice_required with both labels", async () => {
