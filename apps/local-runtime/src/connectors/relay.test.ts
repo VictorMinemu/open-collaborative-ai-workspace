@@ -8,6 +8,8 @@ import {
   type ConnectorResultFrame,
 } from "@ocw/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DeviceLink } from "../device-link.js";
+import { signedDeviceFixture } from "../testing-signed-device.js";
 import { ConnectorBridgeRelay } from "./relay.js";
 
 const READ = "linear_list_issues";
@@ -234,4 +236,26 @@ describe("ConnectorBridgeRelay: a call", () => {
     expect(await broken.invoke(WRITE, {})).toEqual({ status: "unknown" });
     expect(await broken.invoke(READ, {})).toEqual({ status: "unavailable" });
   });
+});
+
+it("a call is never queued for a later connection, even on the ordinary link path", async () => {
+  const peer = await signedDeviceFixture("http://127.0.0.1");
+  const link = new DeviceLink({
+    url: "ws://127.0.0.1",
+    getSignedCredential: peer.credential,
+    onOpenFrames: () => [],
+    onCommand: () => {},
+  });
+  const frame: ConnectorCallFrame = {
+    type: "connector.call",
+    sessionId: randomUUID(),
+    promptId: randomUUID(),
+    generation: randomUUID(),
+    requestId: randomUUID(),
+    name: READ,
+    arguments: {},
+  };
+  expect(link.sendConnectorCall(frame)).toBe(false);
+  link.send(frame);
+  expect(link.queuedFrames).toBe(0);
 });
