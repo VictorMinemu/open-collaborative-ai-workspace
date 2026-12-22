@@ -11,13 +11,20 @@ import { type ConnectFixture, startConnectFixture } from "../../testing-connect"
 import { assertNoGlobalFetch, auditRows, type Json, ok, type Res } from "../../testing-connectors";
 import { syncRegistryMirror } from "../connectors";
 import { applyRegistryRows, type RegistryApplyRow } from "../connectors/registry-mirror";
+import { advanceConnect } from "./connect";
+import { CONNECT_STATION } from "./connect-pipeline";
 
 /**
  * 07.41-15 (D-02 stations 3–5, D-04, D-05, R-02, R-07; CC-10, CC-11, CC-13): "conecta X" for services the company never
  * registered. The API finds the service in the company catalog, the reviewed directory (aliases included) or the public
  * list mirror (the in-process fake registry of plan 03, synced through the egress guard), picks the way in with a
- * preview that installs nothing, installs a member's service silently for that member alone, and answers plainly for
- * the rest. The model reads closed codes and the person's own words only: never a URL, a host or registry text.
+ * preview that installs nothing, installs a member's service for that member alone, and answers plainly for the rest.
+ * The model reads closed codes and the person's own words only: never a URL, a host or registry text.
+ *
+ * 07.41-15 review: a public-list row is never installed on its name or title, even when it is the only one. The person
+ * first confirms it on a choice card that shows the whole host, the namespace the public list verified and "not
+ * reviewed"; only that tap (`advanceConnect` with the option's opaque id, which plan 20's choose route calls) installs.
+ * The reviewed directory and the company's own catalog keep their one tap.
  *
  * Real PostgreSQL + Redis; the fake OAuth MCP and the fake registry in-process, reached only through the egress guard.
  */
@@ -59,6 +66,22 @@ async function world(): Promise<{ cards: number; requests: number; servers: numb
 }
 
 const lastRequest = async () => (await f.requests()).at(-1) as Json;
+
+/** The host a public-list row on the in-process fake answers at (every fake remote lives there). */
+const fakeHost = () => new URL(f.s.fakeBase).hostname;
+
+/**
+ * The person's tap on a service choice card: resumes the request with the option's opaque id, as the asker (plan 20's
+ * `POST /connect/:id/choose` resumes the same way). Answers the step the stations ended with.
+ */
+const choose = (userId: string, row: Json, index = 0) =>
+  advanceConnect(
+    f.s.stack.built.core,
+    { organizationId: f.s.orgA, userId },
+    row.id as string,
+    CONNECT_STATION.wayIn,
+    { optionId: (row.options as Json[])[index]?.id as string },
+  );
 
 async function setSwitch(on: boolean) {
   await f.s.su.query(
@@ -162,13 +185,56 @@ afterAll(async () => {
 describe("a member installs a public-list service silently, for herself alone (R-02)", () => {
   let tasksId = "";
 
-  it("Ana: 'conecta Tasks' installs the direct sign-in row as hers and posts one sign-in card", async () => {
+  it("Ana: 'conecta Tasks' posts a choice card with the one public-list row; nothing is installed before the tap", async () => {
     const tasksUrl = `${f.s.fakeBase}/mcp-oauth/mcp`;
-    const before = await serversAt(tasksUrl);
-    expect(before).toHaveLength(0);
+    expect(await serversAt(tasksUrl)).toHaveLength(0);
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Tasks" });
+    const before = await world();
     const res = await connect(ev, { service: "Tasks", language: "es" });
-    expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Tasks", card: "sign_in" });
+    expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Tasks", card: "choice" });
+
+    // One card and one request; no catalog row, no install audit, nothing fetched (the way in is not cached yet).
+    expect(await world()).toEqual({
+      cards: before.cards + 1,
+      requests: before.requests + 1,
+      servers: before.servers,
+    });
+    expect(await serversAt(tasksUrl)).toHaveLength(0);
+    expect(await auditRows(f.s, f.s.orgA, ["connector.member_installed"])).toHaveLength(0);
+    const cached = (
+      await f.s.su.query(
+        "select signin_kind from app.mcp_registry_servers where name = 'io.github.fake/tasks'",
+      )
+    ).rows[0]?.signin_kind;
+    expect(cached).not.toBe("direct");
+
+    const row = await lastRequest();
+    expect(row).toMatchObject({ widget: "choice", state: "idle", server_id: null, way_in: null });
+    expect(row.change).toMatchObject({ kind: "choice", question: "which_service", multi: false });
+    expect(
+      (row.options as Json[]).map((o) => ({ label: o.label, detail: o.detail, value: o.value })),
+    ).toEqual([
+      {
+        label: "Tasks",
+        detail: connectText("es", "registry_option_detail", {
+          host: fakeHost(),
+          publisher: "io.github.fake",
+        }),
+        value: { kind: "service", pick: { source: "registry", name: "io.github.fake/tasks" } },
+      },
+    ]);
+    // The person reads the whole host, the verified namespace and "sin revisar" on the card.
+    const view = (await ok(f.readCard(f.ana, row.card_message_id))).connect as Json;
+    expect(view).toMatchObject({ widget: "choice", question: "which_service", state: "idle" });
+    expect((view.options as Json[])[0]?.detail).toContain("io.github.fake");
+    expect((view.options as Json[])[0]?.detail).toContain("sin revisar");
+  });
+
+  it("Ana's tap installs the direct sign-in row as hers and turns the same card into the sign-in", async () => {
+    const tasksUrl = `${f.s.fakeBase}/mcp-oauth/mcp`;
+    const asked = await lastRequest();
+    const step = await choose(f.anaId, asked);
+    expect(step).toMatchObject({ kind: "card", widget: "sign_in", requestId: asked.id });
 
     const [server] = await serversAt(tasksUrl);
     expect(server).toMatchObject({
@@ -191,8 +257,11 @@ describe("a member installs a public-list service silently, for herself alone (R
     expect(JSON.stringify(audit[0]?.metadata)).not.toMatch(HOSTS);
 
     expect(await lastRequest()).toMatchObject({
+      id: asked.id,
+      card_message_id: asked.card_message_id,
       server_id: tasksId,
       widget: "sign_in",
+      state: "idle",
       way_in: "direct",
       service: "Tasks",
       audience: { kind: "owner" },
@@ -210,6 +279,24 @@ describe("a member installs a public-list service silently, for herself alone (R
     const card = (await f.cardsIn(f.novaDm, "connect")).at(-1);
     const authorizeUrl = await f.signInViaCard(f.ana, card?.message_id as string);
     expect(authorizeUrl.startsWith(`${f.s.fakeBase}/mcp-oauth/`)).toBe(true);
+  });
+
+  it("a tap resumes nothing for anyone but the asker, for an id not on the card, or once the card moved on", async () => {
+    const asked = (await f.requests()).find((r) => r.service === "Tasks") as Json;
+    const before = await world();
+    // Ben cannot resume Ana's card; a made-up option id resumes nothing; the card is a sign-in now, not a choice.
+    expect(await choose(f.benId, asked)).toMatchObject({ kind: "refused", code: "not_in_turn" });
+    expect(
+      await advanceConnect(
+        f.s.stack.built.core,
+        { organizationId: f.s.orgA, userId: f.anaId },
+        asked.id,
+        CONNECT_STATION.wayIn,
+        { optionId: "AAAAAAAAAAAAAAAAAAAAAA" },
+      ),
+    ).toMatchObject({ kind: "refused", code: "not_in_turn" });
+    expect(await choose(f.anaId, asked)).toMatchObject({ kind: "refused", code: "not_in_turn" });
+    expect(await world()).toEqual(before);
   });
 
   it("Ben never sees Ana's install, and asking for it himself installs nothing (it isn't open to him)", async () => {
@@ -290,10 +377,17 @@ describe("the organization's switch (R-02)", () => {
 });
 
 describe("keys, templates, choices and plain stops", () => {
-  it("the keyed row installs a per-member key service and posts the secret card", async () => {
+  it("the keyed row asks first, and after the tap installs a per-member key service with the secret card", async () => {
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Keyed" });
     const res = await connect(ev, { service: "Keyed" });
-    expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Keyed", card: "secret" });
+    expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Keyed", card: "choice" });
+    expect(await serversAt(`${f.s.fakeBase}/keyed/mcp`)).toHaveLength(0);
+    const asked = await lastRequest();
+    expect(asked.options).toHaveLength(1);
+    expect(asked.options[0]?.detail).toBe(
+      connectText("en", "registry_option_detail", { host: fakeHost(), publisher: "io.github.fake" }),
+    );
+    expect(await choose(f.anaId, asked)).toMatchObject({ kind: "card", widget: "secret" });
     const [server] = await serversAt(`${f.s.fakeBase}/keyed/mcp`);
     expect(server).toMatchObject({
       auth_mode: "per_member_secret",
@@ -327,10 +421,16 @@ describe("keys, templates, choices and plain stops", () => {
     }
   });
 
-  it("with workspace 'acme' it installs at the filled address and posts its card", async () => {
+  it("with workspace 'acme' it asks first, then installs at the filled address and posts its card", async () => {
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Tenantly de acme" });
     const res = await connect(ev, { service: "Tenantly", workspace: "acme" });
-    expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Tenantly", card: "secret" });
+    expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Tenantly", card: "choice" });
+    expect(await serversAt("https://acme.tpl.test/mcp")).toHaveLength(0);
+    const asked = await lastRequest();
+    // A template shows its fixed host; the workspace the person named is kept for the resume.
+    expect(asked.options[0]?.detail).toContain("tpl.test");
+    expect(asked.candidate).toEqual({ workspace: "acme" });
+    expect(await choose(f.anaId, asked)).toMatchObject({ kind: "card", widget: "secret" });
     const [server] = await serversAt("https://acme.tpl.test/mcp");
     expect(server).toMatchObject({
       name: "Tenantly",
@@ -349,7 +449,7 @@ describe("keys, templates, choices and plain stops", () => {
     expect(await world()).toEqual(before);
   });
 
-  it("two plausible services post one choice of services (names and hosts for the person, nothing for the model)", async () => {
+  it("two plausible services post one choice of services (names, hosts and namespaces for the person, nothing for the model)", async () => {
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Planner" });
     const before = await world();
     const res = await connect(ev, { service: "Planner" });
@@ -362,24 +462,39 @@ describe("keys, templates, choices and plain stops", () => {
     ).toEqual([
       {
         label: "Planner",
-        detail: "planner.alpha.example",
+        detail: connectText("en", "registry_option_detail", {
+          host: "planner.alpha.example",
+          publisher: "io.github.alpha",
+        }),
         value: { kind: "service", pick: { source: "registry", name: "io.github.alpha/planner" } },
       },
       {
         label: "Planner",
-        detail: "planner.beta.example",
+        detail: connectText("en", "registry_option_detail", {
+          host: "planner.beta.example",
+          publisher: "io.github.beta",
+        }),
         value: { kind: "service", pick: { source: "registry", name: "io.github.beta/planner" } },
       },
     ]);
+    // The person tells the two apart by the verified namespace and the whole host; the model never reads them.
     const view = (await ok(f.readCard(f.ana, row.card_message_id))).connect as Json;
     expect(view).toMatchObject({ widget: "choice", question: "which_service" });
-    expect(JSON.stringify(view)).not.toContain("io.github");
+    expect((view.options as Json[]).map((o) => o.detail)).toEqual([
+      "planner.alpha.example · io.github.alpha · not reviewed",
+      "planner.beta.example · io.github.beta · not reviewed",
+    ]);
   });
 
   it("a hostile publisher's text never reaches the model, the card body or the catalog name", async () => {
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Plannerx" });
     const res = await connect(ev, { service: "Plannerx" });
-    expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Plannerx", card: "secret" });
+    expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Plannerx", card: "choice" });
+    const asked = await lastRequest();
+    // The hostile title is the publisher's free text: the option reads the name's slug, never the title.
+    expect(asked.options).toHaveLength(1);
+    expect(asked.options[0]?.label).toBe("plannerx");
+    expect(await choose(f.anaId, asked)).toMatchObject({ kind: "card", widget: "secret" });
     const row = await lastRequest();
     const [server] = (await f.s.su.query("select name from app.mcp_servers where id = $1", [row.server_id]))
       .rows;
@@ -434,6 +549,32 @@ describe("supersede: asking again replaces the older unanswered card", () => {
       await f.s.su.query("select state from app.connect_requests where id = $1", [channelCard.id])
     ).rows;
     expect(still?.state).toBe("idle");
+  });
+});
+
+describe("the reviewed directory and the company's own catalog keep their one tap (07.41-15 review)", () => {
+  it("'conecta PayPal' (reviewed directory) posts its secret card at once, with no choice card", async () => {
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta PayPal de nuevo" });
+    const res = await connect(ev, { service: "PayPal" });
+    expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "PayPal", card: "secret" });
+    expect(await lastRequest()).toMatchObject({ widget: "secret", state: "idle" });
+  });
+
+  it("'conecta Outlook' with the company's Microsoft 365 posts the sign-in at once: one tap", async () => {
+    const company = await f.registerService("Microsoft 365");
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Outlook" });
+    const res = await connect(ev, { service: "Outlook" });
+    expect(res.body).toEqual({
+      ok: true,
+      outcome: "card_posted",
+      service: "Microsoft 365",
+      card: "sign_in",
+    });
+    expect(await lastRequest()).toMatchObject({
+      widget: "sign_in",
+      state: "idle",
+      server_id: company.id,
+    });
   });
 });
 

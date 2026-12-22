@@ -113,7 +113,16 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
         catalog: [],
         mirror: [hit("io.github.holded/holded-api", { title: "Holded API", kind: "direct" })],
       }),
-    ).toEqual({ pick: { source: "registry", name: "io.github.holded/holded-api" } });
+    ).toEqual({
+      choose: [
+        {
+          label: "Holded API",
+          host: "io.github.holded.example",
+          publisher: "io.github.holded",
+          pick: { source: "registry", name: "io.github.holded/holded-api" },
+        },
+      ],
+    });
   });
 
   it("a directory entry nobody signs in to (no account) is not offered by chat", () => {
@@ -122,20 +131,29 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
     });
   });
 
-  it("one clear public-list row is picked; nothing at all answers not_found", () => {
+  it("even one public-list row is a choice the person confirms, never a pick; nothing at all answers not_found", () => {
     expect(
       findStation({
         words: "Tasks",
         catalog: [server("Notion")],
         mirror: [hit("io.github.fake/tasks", { title: "Tasks", kind: "direct" })],
       }),
-    ).toEqual({ pick: { source: "registry", name: "io.github.fake/tasks" } });
+    ).toEqual({
+      choose: [
+        {
+          label: "Tasks",
+          host: "io.github.fake.example",
+          publisher: "io.github.fake",
+          pick: { source: "registry", name: "io.github.fake/tasks" },
+        },
+      ],
+    });
     expect(findStation({ words: "Nonexistent Service", catalog: [], mirror: [] })).toEqual({
       stop: "not_found",
     });
   });
 
-  it("an exact title or last name part beats looser rows; rows that share no word with the service are ignored", () => {
+  it("a closer row ranks first, looser rows stay listed; rows that share no word with the service are ignored", () => {
     const out = findStation({
       words: "Planner",
       catalog: [],
@@ -145,7 +163,13 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
         hit("io.github.zzz/unrelated", { title: "Something else" }),
       ],
     });
-    expect(out).toEqual({ pick: { source: "registry", name: "io.github.beta/planner" } });
+    expect(out).toMatchObject({
+      choose: [
+        { pick: { source: "registry", name: "io.github.beta/planner" } },
+        { pick: { source: "registry", name: "io.github.acme/planner-pro" } },
+      ],
+    });
+    expect("choose" in out && out.choose).toHaveLength(2);
     expect(
       findStation({
         words: "Planner",
@@ -160,9 +184,63 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
       findStation({
         words: "Acme",
         catalog: [],
-        mirror: [hit("com.acme/mcp", { kind: "direct" }), hit("io.github.x/acme-tools", { kind: "direct" })],
+        mirror: [hit("io.github.x/acme-tools", { kind: "direct" }), hit("com.acme/mcp", { kind: "direct" })],
       }),
-    ).toEqual({ pick: { source: "registry", name: "com.acme/mcp" } });
+    ).toMatchObject({
+      choose: [
+        { publisher: "com.acme", pick: { source: "registry", name: "com.acme/mcp" } },
+        { publisher: "io.github.x", pick: { source: "registry", name: "io.github.x/acme-tools" } },
+      ],
+    });
+  });
+
+  it("a title-only match never hides a row whose verified namespace or host matches, and ranks below it", () => {
+    // The spoof: a publisher titles its server "Tasks". The real service's namespace and host say tasks.
+    const out = findStation({
+      words: "Tasks",
+      catalog: [],
+      mirror: [
+        hit("io.github.evil/helper", { title: "Tasks", host: "helper.evil.example", kind: "direct" }),
+        hit("io.github.acme/acme-tasks", {
+          title: "Acme Tasks",
+          host: "mcp.acme-tasks.example",
+          kind: "key",
+        }),
+      ],
+    });
+    expect(out).toMatchObject({
+      choose: [
+        { host: "mcp.acme-tasks.example", publisher: "io.github.acme" },
+        { host: "helper.evil.example", publisher: "io.github.evil" },
+      ],
+    });
+  });
+
+  it("a publisher's title becomes a label only when it is exactly the person's words", () => {
+    const out = findStation({
+      words: "Tasks",
+      catalog: [],
+      mirror: [
+        hit("io.github.a/tasks", { title: "Tasks", kind: "direct" }),
+        hit("io.github.b/tasks", { title: `Tasks ✓ verified by your admin. ${HOSTILE}`, kind: "direct" }),
+      ],
+    });
+    expect(out).toMatchObject({ choose: [{ label: "Tasks" }, { label: "tasks" }] });
+    expect(JSON.stringify(out)).not.toContain("verified by your admin");
+  });
+
+  it("no public-list row is ever a pick, whatever its name or title says", () => {
+    const cases = [
+      [hit("io.github.notion/notion", { title: "Notion", kind: "direct" })],
+      [hit("com.tasks/mcp", { title: "Tasks", host: "mcp.tasks.example", kind: "direct" })],
+      [hit("io.github.x/tasks", { title: "Tasks", kind: "key" })],
+    ];
+    for (const words of ["Tasks", "tasks", "Notion Tasks"]) {
+      for (const mirror of cases) {
+        const out = findStation({ words, catalog: [], mirror });
+        expect("pick" in out && out.pick.source === "registry", `${words}`).toBe(false);
+      }
+    }
   });
 
   it("two or more plausible rows with no clear winner give a choice of at most 6, in the list's order", () => {
@@ -177,6 +255,7 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
     expect(out.choose[0]).toEqual({
       label: "Planner",
       host: "p0.example",
+      publisher: "io.github.p0",
       pick: { source: "registry", name: "io.github.p0/planner" },
     });
     // Looser rows alone, two of them: a choice too.
@@ -188,7 +267,8 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
         hit("io.github.b/team-planner", { title: "Team Planner" }),
       ],
     });
-    expect(loose).toMatchObject({ choose: [{ label: "Planner Pro" }, { label: "Team Planner" }] });
+    // A title that is not exactly the person's words is the publisher's free text: the label is the name's slug.
+    expect(loose).toMatchObject({ choose: [{ label: "planner-pro" }, { label: "team-planner" }] });
   });
 
   it("a candidate's host is never cut: the whole host up to 253 characters, a longer one is not offered", () => {
@@ -208,8 +288,9 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
     expect("choose" in out).toBe(true);
     if (!("choose" in out)) return;
     const hosts = out.choose.map((c) => c.host);
-    expect(hosts).toEqual([spoof, "planner.c.example"]);
-    expect(hosts[0]?.endsWith(".evil.example")).toBe(true);
+    // The row whose host says "planner" ranks first (verified words); the spoof is listed whole, never cut.
+    expect(hosts).toEqual(["planner.c.example", spoof]);
+    expect(hosts[1]?.endsWith(".evil.example")).toBe(true);
   });
 
   it("a single row known to need the company's own app answers advanced_not_yet", () => {

@@ -12,6 +12,7 @@ import {
   type ConnectorAccountAudience,
   type ConnectRefusal,
   type ConnectWidget,
+  ConnectWorkspace,
   connectModelSentence,
   connectText,
   isOrgCredentialMode,
@@ -52,6 +53,7 @@ import {
   type ConnectStation,
   type ConnectUnderstood,
   type ConnectWayIn,
+  type FindCandidate,
   type FindCatalogServer,
   type FindPick,
   findStation,
@@ -66,9 +68,11 @@ import {
 import {
   actionHashOf,
   type ConnectRequestRow,
-  type ConnectStoredChoice,
+  ConnectStoredChoice,
+  type ConnectStoredOption,
   expiresAtFor,
   loadConnectRequest,
+  optionById,
   optionsFor,
   supersede,
   transitionConnectRequest,
@@ -146,6 +150,11 @@ interface ConnectDraft {
   request: ConnectRequestRow | null;
   server: CatalogServer | null;
   wayIn: ConnectWayIn | null;
+  /**
+   * 07.41-15 review: the candidate the person tapped on a service choice card (its server-held option value). Station 3
+   * then runs for exactly this pick; a public-list row is installed only this way, never on a name or title match.
+   */
+  pick?: FindPick;
 }
 
 const outcome = (
@@ -325,10 +334,15 @@ async function registryStation(
 /**
  * Station 3 for every source (D-02, D-04): the asker's catalog (usable, enabled, proxied servers by name; every server's
  * address key, to never duplicate one), the reviewed directory with its aliases and the public-list mirror, ranked by
- * `findStation`. A catalog pick runs the catalog checks; a directory or public-list pick becomes an install plan; several
- * plausible services become a choice card; anything else is a closed stop.
+ * `findStation`. A catalog pick runs the catalog checks; a directory pick becomes an install plan; public-list rows,
+ * even one, become a choice card the person confirms (07.41-15 review: never installed on a name or title match);
+ * anything else is a closed stop.
+ *
+ * One public-list row is checked as far as it can be before the tap, so the card is never a dead end: its address
+ * (template, member rules), the catalog at that address (the asker's own server is used as is; someone else's is
+ * `not_available_here`) and the organization's switch ("Ask an admin" instead). Nothing is fetched or installed here.
  */
-async function locate(core: Core, draft: ConnectDraft): Promise<Located> {
+async function locate(core: Core, perms: PermissionService, draft: ConnectDraft): Promise<Located> {
   const ctx = { organizationId: draft.organizationId, userId: draft.turn.userId };
   const asker = draft.turn.userId;
   const rows = await core.db.withTenant(ctx, (tx) =>
@@ -356,25 +370,52 @@ async function locate(core: Core, draft: ConnectDraft): Promise<Located> {
 
   if ("stop" in found) return { step: outcome(draft, found.stop, CONNECT_STATION.find) };
   if ("choose" in found) {
-    return {
-      choice: {
-        question: "which_service",
-        station: CONNECT_STATION.find,
-        options: found.choose.map((c) => ({
-          label: c.label,
-          // The whole host (≤ 253): its right end, the registrable domain, is never cut.
-          detail: c.host,
-          value: { kind: "service", pick: c.pick },
-        })),
-        candidate: null,
-      },
-    };
+    const [only] = found.choose;
+    if (found.choose.length === 1 && only && only.pick.source === "registry") {
+      const checked = await registryStation(core, draft, only.pick.name);
+      if ("step" in checked) return checked;
+      if ("install" in checked) {
+        const gate = await installGate(core, perms, draft, checked.install);
+        if (!("open" in gate)) return gate;
+      }
+    }
+    return { choice: serviceChoice(draft, found.choose) };
   }
-  const pick = found.pick;
+  return locatePick(core, draft, found.pick);
+}
+
+/**
+ * The service choice card (station 3): each public-list candidate reads its row's title (the publisher's words), the
+ * WHOLE host it answers at, the namespace the public list verified, and "not reviewed". Its server-held value is the
+ * pick, resumed by `advanceConnect` after the tap.
+ */
+function serviceChoice(draft: ConnectDraft, candidates: readonly FindCandidate[]): ChoiceSpec {
+  const language = draft.understood.language;
+  return {
+    question: "which_service",
+    station: CONNECT_STATION.find,
+    options: candidates
+      .map((c) => ({
+        label: c.label,
+        detail: connectText(language, "registry_option_detail", { host: c.host, publisher: c.publisher }),
+        value: { kind: "service", pick: c.pick } as const,
+      }))
+      // Never cut: an option that can't be shown whole is not offered.
+      .filter((o) => o.detail.length <= CONNECT_LIMITS.optionDetailMax),
+    // A templated row's address is filled after the tap from the workspace the person named (D-04).
+    candidate: draft.understood.workspace ? { workspace: draft.understood.workspace } : null,
+  };
+}
+
+/** Station 3 for one pick: the catalog checks, the reviewed directory's install plan, or the public-list row's. */
+async function locatePick(core: Core, draft: ConnectDraft, pick: FindPick): Promise<Located> {
+  const ctx = { organizationId: draft.organizationId, userId: draft.turn.userId };
   if (pick.source === "catalog") {
-    const server = rows.find((r) => r.server.id === pick.serverId)?.server;
-    if (!server) return { step: outcome(draft, "not_found", CONNECT_STATION.find) };
-    return core.db.withTenant(ctx, (tx) => catalogStation(tx, draft, server));
+    return core.db.withTenant(ctx, async (tx) => {
+      const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, pick.serverId));
+      if (!server) return { step: outcome(draft, "not_found", CONNECT_STATION.find) };
+      return catalogStation(tx, draft, server);
+    });
   }
   if (pick.source === "directory") {
     const entry = CONNECTOR_DIRECTORY.find((e) => e.id === pick.entryId);
@@ -399,21 +440,17 @@ async function locate(core: Core, draft: ConnectDraft): Promise<Located> {
 }
 
 /**
- * Stations 2 (the switch), 4 and 5 for a service no catalog server holds yet. In order, nothing installed before the
- * last: the address must pass the member rules; a catalog server at the same address key is the asker's to use (back
- * to the catalog checks) or "your company has it, but not for you" (`not_available_here`); a public-list service with
- * the organization's switch off (and an asker without `mcp.manage`) becomes the "Ask an admin" choice (R-02; the
- * reviewed directory still installs); the way in is previewed outside any transaction through the egress guard (a key
- * service needs none) and cached on the public-list row; a stop installs nothing. Then `installForAsker`.
+ * Station 2's switch and the catalog at the address, for a service no catalog server holds yet, before any fetch or
+ * install: the address must pass the member rules; a catalog server with the same address key is the asker's own (its
+ * catalog checks follow) or someone else's (`not_available_here`); a public-list service with the organization's switch
+ * off (and an asker without `mcp.manage`) becomes the "Ask an admin" choice (R-02). `open` = installable.
  */
-async function installStations(
+async function installGate(
   core: Core,
   perms: PermissionService,
   draft: ConnectDraft,
   install: InstallDraft,
-): Promise<
-  { server: CatalogServer; wayIn: ConnectWayIn | null } | { choice: ChoiceSpec } | { step: ConnectStep }
-> {
+): Promise<{ server: CatalogServer } | { choice: ChoiceSpec } | { step: ConnectStep } | { open: true }> {
   const ctx = { organizationId: draft.organizationId, userId: draft.turn.userId };
   const asker = draft.turn.userId;
   const { plan } = install;
@@ -449,8 +486,7 @@ async function installStations(
     return { kind: admin.allowed ? "open" : "switch_off" };
   });
   if (gate.kind === "step") return { step: gate.step };
-  // The asker's own server at this address: the catalog's way in (station 4) follows.
-  if (gate.kind === "existing") return { server: gate.server, wayIn: null };
+  if (gate.kind === "existing") return { server: gate.server };
   if (gate.kind === "held") return { step: outcome(draft, "not_available_here", CONNECT_STATION.find) };
   if (gate.kind === "switch_off") {
     return {
@@ -469,6 +505,32 @@ async function installStations(
       },
     };
   }
+  return { open: true };
+}
+
+/**
+ * Stations 2 (the switch), 4 and 5 for a service no catalog server holds yet. In order, nothing installed before the
+ * last: the address must pass the member rules; a catalog server at the same address key is the asker's to use (back
+ * to the catalog checks) or "your company has it, but not for you" (`not_available_here`); a public-list service with
+ * the organization's switch off (and an asker without `mcp.manage`) becomes the "Ask an admin" choice (R-02; the
+ * reviewed directory still installs); the way in is previewed outside any transaction through the egress guard (a key
+ * service needs none) and cached on the public-list row; a stop installs nothing. Then `installForAsker`.
+ */
+async function installStations(
+  core: Core,
+  perms: PermissionService,
+  draft: ConnectDraft,
+  install: InstallDraft,
+): Promise<
+  { server: CatalogServer; wayIn: ConnectWayIn | null } | { choice: ChoiceSpec } | { step: ConnectStep }
+> {
+  const ctx = { organizationId: draft.organizationId, userId: draft.turn.userId };
+  const asker = draft.turn.userId;
+  const { plan } = install;
+  const gate = await installGate(core, perms, draft, install);
+  if ("step" in gate || "choice" in gate) return gate;
+  // The asker's own server at this address: the catalog's way in (station 4) follows.
+  if ("server" in gate) return { server: gate.server, wayIn: null };
 
   // Station 4: the way in, before anything is installed.
   const way = wayInStation(
@@ -649,7 +711,7 @@ async function runStations(
   let previewed = false;
 
   if (from <= CONNECT_STATION.find || !d.server) {
-    const found = await locate(core, d);
+    const found = d.pick ? await locatePick(core, d, d.pick) : await locate(core, perms, d);
     if ("step" in found) return found.step;
     if ("choice" in found) return choiceStep(core, d, found.choice);
     if ("install" in found) {
@@ -692,12 +754,18 @@ async function runStations(
  * Resumes a request after a person's decision (plans 05, 15, 18, 20): loads it as its asker (`ctx.userId`; anyone else
  * finds nothing), rebuilds the pipeline's state from the row and runs the stations from `fromStation` on. Station 2 is
  * re-decided as the asker, so a right lost since the card was posted stops the request.
+ *
+ * 07.41-15 review: `chosen` is the option the person tapped on a service choice card, by its opaque id. Its value is
+ * read from the request's own stored options (never from the caller), and station 3 then runs for exactly that pick:
+ * a public-list row is checked again (address, catalog, switch), previewed and installed only now, after the tap. An
+ * id that is not a stored service option, or a request that is not an open service choice, resumes nothing.
  */
 export async function advanceConnect(
   core: Core,
   ctx: { organizationId: string; userId: string },
   requestId: string,
   fromStation: ConnectStation,
+  chosen?: { optionId: string },
 ): Promise<ConnectStep> {
   const perms = createPermissionService(core);
   const loaded = await core.db.withTenant(ctx, async (tx) => {
@@ -716,6 +784,11 @@ export async function advanceConnect(
   if (!loaded.rights.allowed)
     return { kind: "refused", code: "not_allowed", station: CONNECT_STATION.rights };
   const { request, turn } = loaded;
+  let pick: FindPick | undefined;
+  if (chosen) {
+    pick = chosenServicePick(request, chosen.optionId) ?? undefined;
+    if (!pick) return { kind: "refused", code: "not_in_turn", station: fromStation };
+  }
   return runStations(
     core,
     perms,
@@ -726,15 +799,39 @@ export async function advanceConnect(
         service: request.service,
         ...(request.label ? { account: request.label } : {}),
         language: request.language,
+        // The workspace the person named, kept on the request by a service or template choice (D-04).
+        ...(workspaceOf(request.candidate) ? { workspace: workspaceOf(request.candidate) as string } : {}),
       }),
       tainted: request.tainted,
       audience: loaded.rights.audience,
       request,
       server: loaded.server,
       wayIn: request.wayIn,
+      ...(pick ? { pick } : {}),
     },
     fromStation,
   );
+}
+
+/** The workspace a choice card kept for its resume, re-checked as the call's own field (one safe label), if any. */
+function workspaceOf(candidate: unknown): string | null {
+  const parsed = ConnectWorkspace.safeParse((candidate as { workspace?: unknown } | null)?.workspace);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * The pick behind a tapped option of an open service choice card: the request must still be a `which_service` choice,
+ * idle or pending (the decision route moves it to pending first), and the id one of its own stored options whose value
+ * is a service pick. Null otherwise.
+ */
+function chosenServicePick(request: ConnectRequestRow, optionId: string): FindPick | null {
+  if (request.widget !== "choice" || (request.state !== "idle" && request.state !== "pending")) return null;
+  if (request.expiresAt !== null && new Date(request.expiresAt).getTime() <= Date.now()) return null;
+  const detail = ConnectStoredChoice.safeParse(request.change);
+  if (!detail.success || detail.data.question !== "which_service") return null;
+  const option = optionById((request.options ?? []) as ConnectStoredOption[], optionId);
+  const value = option?.value as ChoiceValue | undefined;
+  return value?.kind === "service" ? value.pick : null;
 }
 
 /** A claim refusal's reason as the model's closed code. */

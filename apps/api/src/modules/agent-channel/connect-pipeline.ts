@@ -176,8 +176,11 @@ export type FindPick =
  * its registrable domain always shows) and the pick it stands for.
  */
 export interface FindCandidate {
+  /** The row's title or name: the PUBLISHER's words, shown as such and never trusted (the host and namespace are). */
   label: string;
   host: string;
+  /** The registry namespace the public list verified for this publisher ("io.github.acme"), shown whole. */
+  publisher: string;
   pick: FindPick;
 }
 
@@ -218,32 +221,48 @@ const GENERIC_WORDS: ReadonlySet<string> = new Set([
   "ai",
 ]);
 
-/**
- * How well a public-list row matches the service: 2 = exactly (its title, its name's last part without generic
- * words, or, when that part is generic, its publisher's name), 1 = every word of the service is in its title or name,
- * 0 = not plausible.
- */
-function matchOf(hit: FindMirrorHit, key: string): 0 | 1 | 2 {
-  if (key.length === 0) return 0;
-  if (hit.title && keyOfWords(hit.title) === key) return 2;
-  const slash = hit.name.lastIndexOf("/");
-  const last = slash >= 0 ? hit.name.slice(slash + 1) : hit.name;
-  const publisher = slash >= 0 ? hit.name.slice(0, slash) : "";
-  if (keyOfWords(last) === key) return 2;
-  const meaningful = wordsOf(last).filter((w) => !GENERIC_WORDS.has(w));
-  if (meaningful.length > 0 && meaningful.join(" ") === key) return 2;
-  if (meaningful.length === 0) {
-    const owner = wordsOf(publisher).filter((w) => !GENERIC_WORDS.has(w));
-    if (owner.includes(key) || owner.join(" ") === key) return 2;
-  }
-  const all = new Set([...wordsOf(hit.title ?? ""), ...wordsOf(hit.name)]);
-  return key.split(" ").every((w) => all.has(w)) ? 1 : 0;
+/** A row's verified namespace (the part of its name before "/", which the public list checked) and its last part. */
+function partsOf(name: string): { publisher: string; last: string } {
+  const slash = name.lastIndexOf("/");
+  return slash >= 0
+    ? { publisher: name.slice(0, slash), last: name.slice(slash + 1) }
+    : { publisher: "", last: name };
 }
 
-/** The label a person reads for a row: its title, else its name's last part. Never its description. */
-function labelOfHit(hit: FindMirrorHit): string {
-  const slash = hit.name.lastIndexOf("/");
-  const raw = hit.title?.trim() || (slash >= 0 ? hit.name.slice(slash + 1) : hit.name);
+/**
+ * How well a public-list row matches the service (07.41-15 review: the verified namespace and host weigh more than
+ * anything the publisher wrote). Null = not plausible; otherwise a score where higher ranks first:
+ * - 4: every word of the service is in the row's verified namespace or its host (minus generic words);
+ * - 2: the name's last part (under that namespace) is the service, or, without generic words, says exactly it;
+ * - 1: the title (free text the publisher wrote) is exactly the service;
+ * - 0: every word of the service appears somewhere in the title, name or host (a looser row, still listed).
+ * A title match never hides another plausible row: every plausible row is offered, best first.
+ */
+function scoreOf(hit: FindMirrorHit, key: string): number | null {
+  if (key.length === 0) return null;
+  const keyWords = key.split(" ");
+  const { publisher, last } = partsOf(hit.name);
+  const verified = new Set(
+    [...wordsOf(publisher), ...wordsOf(hit.host)].filter((w) => !GENERIC_WORDS.has(w)),
+  );
+  let score = 0;
+  if (keyWords.every((w) => verified.has(w))) score += 4;
+  const meaningful = wordsOf(last).filter((w) => !GENERIC_WORDS.has(w));
+  if (keyOfWords(last) === key || (meaningful.length > 0 && meaningful.join(" ") === key)) score += 2;
+  if (hit.title && keyOfWords(hit.title) === key) score += 1;
+  if (score > 0) return score;
+  const all = new Set([...wordsOf(hit.title ?? ""), ...wordsOf(hit.name), ...wordsOf(hit.host)]);
+  return keyWords.every((w) => all.has(w)) ? 0 : null;
+}
+
+/**
+ * The label a person reads for a row (07.41-15 review: a publisher's free text is never trusted): its title only when
+ * the title's words are exactly the person's (it then says nothing the person did not), else its name's last part, a
+ * short slug the public list restricts to letters, digits, dots, dashes and underscores. Never its description.
+ */
+function labelOfHit(hit: FindMirrorHit, key: string): string {
+  const title = hit.title?.trim() ?? "";
+  const raw = title && keyOfWords(title) === key ? title : partsOf(hit.name).last;
   return raw.slice(0, 120) || hit.name.slice(0, 120);
 }
 
@@ -252,7 +271,8 @@ function labelOfHit(hit: FindMirrorHit): string {
  * alias (`directoryByAlias`), whose own server in the catalog (same name or same address) is the company's; then the
  * public list (the mirror search, already ordered direct, unknown, key, company app).
  *
- * - One clear winner = `{pick}`; two or more plausible rows with no clear winner = `{choose}` (≤ 6, list order).
+ * - The catalog or the reviewed directory = `{pick}`; public-list rows are only ever `{choose}` (≤ 6, best first by
+ *   verified namespace and host, then name, then title), even one of them (07.41-15 review).
  * - A reviewed entry the company holds but not for this person = `not_available_here`; one that needs the company's
  *   own app it does not have = `advanced_not_yet`; one nobody signs in to = `not_available_here`.
  * - A REST-only entry with nothing on the public list = `has_api_not_yet` (07.44); nothing at all = `not_found`.
@@ -290,17 +310,23 @@ export function findStation(p: {
   const wordKey = keyOfWords(p.words);
   // A host longer than DNS allows can't be shown whole: it is never offered (cutting it could hide its real domain).
   const shown = p.mirror.filter((hit) => hit.host.length > 0 && hit.host.length <= CANDIDATE_HOST_MAX);
-  const scored = shown.map((hit) => ({ hit, match: matchOf(hit, wordKey) }));
-  const exact = scored.filter((s) => s.match === 2).map((s) => s.hit);
-  const plausible = exact.length > 0 ? exact : scored.filter((s) => s.match === 1).map((s) => s.hit);
+  const plausible = shown
+    .map((hit, at) => ({ hit, at, score: scoreOf(hit, wordKey) }))
+    .filter((s): s is { hit: FindMirrorHit; at: number; score: number } => s.score !== null)
+    // Best first; equal scores keep the mirror's order (direct, unknown, key).
+    .sort((a, b) => b.score - a.score || a.at - b.at)
+    .map((s) => s.hit);
   // A row known to need the company's own app is never offered; alone, it is the advanced connections stop.
   const offered = plausible.filter((h) => h.kind !== "company_app");
-  if (offered.length === 1 && offered[0]) return { pick: { source: "registry", name: offered[0].name } };
-  if (offered.length > 1) {
+  // 07.41-15 review: a public-list row is never picked on its name or title, even alone. The person confirms it on a
+  // choice card that shows the whole host, the verified namespace and that it was not reviewed; nothing is installed
+  // before that tap.
+  if (offered.length > 0) {
     return {
       choose: offered.slice(0, CONNECT_CHOICES_MAX).map((hit) => ({
-        label: labelOfHit(hit),
+        label: labelOfHit(hit, wordKey),
         host: hit.host,
+        publisher: partsOf(hit.name).publisher,
         pick: { source: "registry", name: hit.name },
       })),
     };

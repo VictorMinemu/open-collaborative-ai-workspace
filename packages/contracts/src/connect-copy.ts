@@ -51,6 +51,8 @@ const EN = {
   which_account: "Which account?",
   which_people: "Which people?",
   which_service: "Which one do you mean?",
+  // A public-list option: the whole host, the publisher's verified namespace, and that nobody reviewed it (07.41-15).
+  registry_option_detail: "{host} · {publisher} · not reviewed",
   which_workspace: "Which {service} workspace?",
   which_named: "Which {name}?",
   account_yours: "Yours",
@@ -207,6 +209,7 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   which_account: "¿Qué cuenta?",
   which_people: "¿Qué personas?",
   which_service: "¿Cuál de ellos quieres decir?",
+  registry_option_detail: "{host} · {publisher} · sin revisar",
   which_workspace: "¿Qué espacio de {service}?",
   which_named: "¿Qué {name}?",
   account_yours: "La tuya",
