@@ -19,7 +19,12 @@ import { type App, authOf, type Core, tenant } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
 import { randomToken } from "../../lib/crypto";
 import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
-import { decideAccountAudience, disconnectBotAccount, mayConfigureBotAccount } from "../connectors";
+import {
+  botAccountVersionOf,
+  decideAccountAudience,
+  disconnectBotAccount,
+  mayConfigureBotAccount,
+} from "../connectors";
 // 07.40's manage decisions and writers are not on the connectors module's public index (plan 13's note): they are the
 // very functions its manage routes (`account-routes.ts`) call, imported from their own files.
 import {
@@ -737,7 +742,15 @@ export function registerConnectConfirmRoutes(
           // it is still the bot's account the card connected (else `changed_since`).
           if (account?.custody === "bot") {
             const connectedFor = oldAudienceOf(row);
-            if (connectedFor?.kind !== "bot" || connectedFor.agentId !== account.agentId) {
+            // 07.41-25 security review: only the very account this card connected, at the version it saved (held
+            // `for update` here; a replacement since is someone else's to keep).
+            const version = (row.candidate as { botAccountVersion?: unknown } | null)?.botAccountVersion;
+            if (
+              connectedFor?.kind !== "bot" ||
+              connectedFor.agentId !== account.agentId ||
+              typeof version !== "string" ||
+              botAccountVersionOf(account) !== version
+            ) {
               await dropUndo(tx, core, row);
               return { kind: "error" as const, error: changedSince() };
             }
@@ -753,7 +766,7 @@ export function registerConnectConfirmRoutes(
               kind: "later" as const,
               pending,
               account,
-              bot: connectedFor.agentId,
+              bot: { agentId: connectedFor.agentId, version },
               undoHash: row.undoHash,
             };
           }
@@ -847,11 +860,13 @@ export function registerConnectConfirmRoutes(
       let failure: "gone" | "refused" | "error" | null = null;
       try {
         if (bot !== null) {
+          // The same version again, checked before the grant is revoked and under the row lock before the delete.
           await disconnectBotAccount(core, perms, {
             organizationId,
             userId,
-            agentId: bot,
+            agentId: bot.agentId,
             serverId: account.serverId,
+            expectedVersion: bot.version,
           });
         } else {
           const removed = await disconnect(core, {

@@ -25,6 +25,7 @@ import {
 import { and, asc, desc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
+import { canonicalHash } from "../../lib/canonical-json";
 import { egressFor, hostPortOf } from "../../lib/egress";
 import { conflict, HttpError, notFound } from "../../lib/errors";
 import { reconnectReasonOfCode } from "../mcp";
@@ -630,6 +631,15 @@ export async function primaryOrgAccountKey(
 }
 
 /** A bot's fixed account of a server in any status (a `pending` choice included; tenant RLS), optionally locked. */
+/**
+ * 07.41-25 security review: one bot credential's version, its row and its connection time (a new sign-in or key on the
+ * same row moves it; a token refresh does not). A hash of ids and a time only, never a secret.
+ */
+export function botAccountVersionOf(row: { id: string; connectedAt: string | Date | null }): string {
+  const at = row.connectedAt === null ? null : new Date(row.connectedAt).toISOString();
+  return canonicalHash({ v: 1, id: row.id, connectedAt: at });
+}
+
 /** 07.41-25 security review: the bot's account changed since a connect card was posted or tapped; nothing was written. */
 export class BotAccountChangedError extends Error {
   constructor() {
@@ -1969,7 +1979,14 @@ export async function disconnectOrg(
 export async function disconnectBotConnection(
   core: Core,
   key: BotConnectionKey,
+  /**
+   * 07.41-25 security review: only this version of the account (`botAccountVersionOf`), checked before the grant is
+   * revoked and again under the row lock before the delete; another version (replaced since) answers null, untouched.
+   */
+  opts: { expectedVersion?: string } = {},
 ): Promise<{ revoked: boolean } | null> {
+  const other = (row: { id: string; connectedAt: string | Date | null }) =>
+    opts.expectedVersion !== undefined && botAccountVersionOf(row) !== opts.expectedVersion;
   const store = storeOf(key);
   const sameVersion = (
     a: Pick<AccountRow, "id" | "secretId" | "updatedAt">,
@@ -1978,7 +1995,7 @@ export async function disconnectBotConnection(
   for (let attempt = 0; attempt < DISCONNECT_ATTEMPTS; attempt++) {
     const found = await core.db.withTenant(store.tenant, async (tx) => {
       const row = await anyBotAccount(tx, key.agentId, key.serverId);
-      if (!row) return null;
+      if (!row || other(row)) return null;
       const version = { id: row.id, secretId: row.secretId, updatedAt: row.updatedAt };
       const bundle =
         row.status === "pending" ? null : await openBundle(tx, core, store, { ...row, status: row.status });
@@ -1995,7 +2012,7 @@ export async function disconnectBotConnection(
       : false;
     const done = await core.db.withTenant(store.tenant, async (tx) => {
       const row = await anyBotAccount(tx, key.agentId, key.serverId, true);
-      if (!row) return null;
+      if (!row || other(row)) return null;
       if (!sameVersion(row, found.version)) return "changed" as const;
       await deleteAccount(tx, row);
       if (row.secretId) await core.secrets.remove(tx, row.secretId);

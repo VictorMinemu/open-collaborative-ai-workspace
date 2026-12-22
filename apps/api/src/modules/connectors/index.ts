@@ -58,6 +58,7 @@ export {
   accountLockKey,
   BotAccountChangedError,
   type BotConnectionKey,
+  botAccountVersionOf,
   botConnectionAad,
   botCredentialHeld,
   type ConnectionKey,

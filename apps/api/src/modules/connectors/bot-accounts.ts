@@ -681,19 +681,30 @@ export async function setBotAccountMode(
 export async function disconnectBotAccount(
   core: Core,
   perms: PermissionService,
-  p: { organizationId: string; userId: string; agentId: string; serverId: string },
+  p: {
+    organizationId: string;
+    userId: string;
+    agentId: string;
+    serverId: string;
+    /** 07.41-25 security review: only this version of the account (a chat card's Undo); another answers 404. */
+    expectedVersion?: string;
+  },
 ): Promise<{ revoked: boolean }> {
   await core.db.withTenant({ organizationId: p.organizationId, userId: p.userId }, async (tx) => {
     assertMayConfigure(await mayConfigureBotAccount(tx, perms, { userId: p.userId, agentId: p.agentId }));
     await botAccountServer(tx, p.serverId);
   });
-  const done = await disconnectBotConnection(core, {
-    organizationId: p.organizationId,
-    agentId: p.agentId,
-    serverId: p.serverId,
-    principal: "bot",
-    actingUserId: p.userId,
-  });
+  const done = await disconnectBotConnection(
+    core,
+    {
+      organizationId: p.organizationId,
+      agentId: p.agentId,
+      serverId: p.serverId,
+      principal: "bot",
+      actingUserId: p.userId,
+    },
+    p.expectedVersion !== undefined ? { expectedVersion: p.expectedVersion } : {},
+  );
   if (!done) throw notFound(BOT_ACCOUNT_SENTENCES.connection_not_found, "connection_not_found");
   return done;
 }
