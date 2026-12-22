@@ -489,7 +489,10 @@ async function decideOn(
 
   let target: ConnectorAccountAudience | null = null;
   if (action !== "disconnect") {
-    const resolved = await resolveAudienceWords(tx, p.asker, p.words, p.picked ? { picked: p.picked } : {});
+    const resolved = await resolveAudienceWords(tx, p.asker, p.words, {
+      perms,
+      ...(p.picked ? { picked: p.picked } : {}),
+    });
     if ("unknown" in resolved)
       return {
         step: {
@@ -652,7 +655,10 @@ export async function resumeConnectionsChoice(
       if (!request.accountId) return null;
       accountId = request.accountId;
       // The word this card asked about is the first one still ambiguous; the tapped id must be one of its matches.
-      const open = await resolveAudienceWords(tx, ctx.userId, connections.for ?? undefined, { picked });
+      const open = await resolveAudienceWords(tx, ctx.userId, connections.for ?? undefined, {
+        picked,
+        perms,
+      });
       if (!("ambiguous" in open) || !open.ambiguous.candidates.some((c) => c.id === value.id)) return null;
       picked = { ...picked, [audienceKeyOf(open.ambiguous.word)]: value.id };
     }
