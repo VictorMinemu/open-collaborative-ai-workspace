@@ -24,7 +24,13 @@ import type { PermissionService } from "../organization";
 import { registerConnectChoiceRoutes } from "./connect-choice-routes";
 import { failConnectRequest } from "./connect-complete";
 import { registerConnectConfirmRoutes } from "./connect-confirm-routes";
-import { type ConnectRequestRow, loadConnectRequest, serverWideningOf, transition } from "./connect-requests";
+import {
+  type ConnectRequestRow,
+  loadConnectRequest,
+  serverWideningOf,
+  signInAbandoned,
+  transition,
+} from "./connect-requests";
 import { registerConnectSecretRoute } from "./connect-secret-route";
 import { updateConnectCard } from "./connect-view";
 
@@ -38,7 +44,8 @@ import { updateConnectCard } from "./connect-view";
  *
  * `POST …/sign-in {actionHash}`: the tap is the one audited, hash-bound consent to exactly what the card showed.
  * 1. One tenant transaction as the caller: the request (404 when not theirs), the sign-in widget in state idle or
- *    failed and the same hash (else 409 `card_not_decidable`, the 07.26 card routes' code), not expired (else the
+ *    failed (or, 07.41 review ME-02, pending past its flow's life: abandoned at the vendor, failed `vendor_cancel`
+ *    first) and the same hash (else 409 `card_not_decidable`, the 07.26 card routes' code), not expired (else the
  *    request is marked expired and 409 `card_expired`), and `connector.connect` decided again now (else the request
  *    fails with `not_allowed` and 403 `not_allowed`). Refusals write no flow record.
  * 2. Outside any transaction: `startConnectSignIn` (the Settings button's `startOAuthFlow`, with the request carried
@@ -126,9 +133,16 @@ export async function signInFromCard(
 ): Promise<ConnectSignInAnswer> {
   // 1. The decision, as the caller.
   const decided = await core.db.withTenant(tenant(req), async (tx) => {
-    const row = await loadConnectRequest(tx, requestId, { lock: true });
-    if (!row) throw cardNotFound();
+    const loaded = await loadConnectRequest(tx, requestId, { lock: true });
+    if (!loaded) throw cardNotFound();
     markDecided(req);
+    // 07.41 review ME-02: a sign-in abandoned at the vendor (its flow record lapsed, so no callback can complete it)
+    // fails as `vendor_cancel`, and this tap starts it afresh from there, exactly as Try again on a failed card.
+    const row =
+      loaded.actionHash === actionHash && signInAbandoned(loaded, loaded.updatedAt)
+        ? await failConnectRequest(tx, core, loaded, "vendor_cancel")
+        : loaded;
+    if (!row) throw notDecidable();
     if (row.widget !== "sign_in" || (row.state !== "idle" && row.state !== "failed")) throw notDecidable();
     if (row.expiresAt && Date.parse(row.expiresAt) <= Date.now()) {
       const expired = await transition(tx, row, { widget: "sign_in", state: "expired" });

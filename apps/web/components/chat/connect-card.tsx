@@ -14,7 +14,7 @@ import {
 import { type ReactNode, useId } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { useConnectSignIn } from "@/lib/connect-queries";
+import { useConnectPendingRefresh, useConnectSignIn } from "@/lib/connect-queries";
 import { cn } from "@/lib/utils";
 import { ConnectChoice } from "./connect-choice";
 import { ConnectConfirm } from "./connect-confirm";
@@ -163,6 +163,8 @@ function SignInBody({
   const unreviewedId = `${id}-unreviewed`;
   const opensId = `${id}-opens`;
   const busy = shown === "pending" || signIn.isPending || signIn.isSuccess;
+  // 07.41 review ME-02: an abandoned sign-in turns into Try again once the server says so.
+  useConnectPendingRefresh(messageId, shown === "pending", signIn.reset);
   const local = localErrorOf(signIn.error);
   const serverError = shown === "failed" ? (view.error ?? null) : null;
   const failed = shown === "failed" && !busy;

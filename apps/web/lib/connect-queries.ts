@@ -15,7 +15,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { api } from "./api";
 import { refreshCard } from "./card-queries";
 
@@ -134,6 +134,38 @@ export function useConnectSignIn(messageId: string) {
       if (!(err instanceof UnsafeAuthorizeUrlError)) void refreshConnectCard(qc, messageId);
     },
   });
+}
+
+/** 07.41 review ME-02: while a sign-in waits on the vendor, the card is read again this often. */
+export const CONNECT_PENDING_REFRESH_MS = 60_000;
+
+/**
+ * 07.41 review ME-02: a sign-in abandoned at the vendor (the person closed its page, or came back with the browser's Back)
+ * never gets a callback. While the card shows the sign-in pending it is read again every minute, so the server's view
+ * turns it into "You didn't finish signing in" with Try again once the sign-in's wait lapsed; a page restored from the
+ * browser's back-forward cache forgets the tap it made (`onRestore`) and reads the card again at once.
+ */
+export function useConnectPendingRefresh(messageId: string, pending: boolean, onRestore: () => void): void {
+  const qc = useQueryClient();
+  const restore = useRef(onRestore);
+  restore.current = onRestore;
+  useEffect(() => {
+    if (!pending) return;
+    const timer = window.setInterval(
+      () => void refreshConnectCard(qc, messageId),
+      CONNECT_PENDING_REFRESH_MS,
+    );
+    return () => window.clearInterval(timer);
+  }, [qc, messageId, pending]);
+  useEffect(() => {
+    const onShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      restore.current();
+      void refreshConnectCard(qc, messageId);
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, [qc, messageId]);
 }
 
 // ---------------------------------------------------------------- W1: choice (07.41-14)

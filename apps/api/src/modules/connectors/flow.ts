@@ -1,4 +1,5 @@
 import {
+  CONNECT_SIGN_IN_WAIT_MS,
   ConnectorAccountAudienceChange,
   ConnectorAccountLabel,
   type ConnectorErrorCode,
@@ -30,8 +31,11 @@ import {
 /** The client name the instance presents to authorization servers (CIMD and dynamic registration). */
 export const CONNECTOR_CLIENT_NAME = "Open Collaborative AI Workspace";
 
-/** A started sign-in lives this long, single use (GETDEL), bound to the user, organization and connector. */
-export const CONNECT_FLOW_TTL_S = 600;
+/**
+ * A started sign-in lives this long, single use (GETDEL), bound to the user, organization and connector. 07.41 review
+ * ME-02: the same wait after which a connect card's pending sign-in reads abandoned (`CONNECT_SIGN_IN_WAIT_MS`).
+ */
+export const CONNECT_FLOW_TTL_S = CONNECT_SIGN_IN_WAIT_MS / 1000;
 export const connectFlowKey = (state: string) => `ocw:conn:oauth:${state}`;
 /** `buildAuthorization` states are 32 random bytes, base64url: anything else is never looked up. */
 export const STATE_RE = /^[A-Za-z0-9_-]{43}$/u;

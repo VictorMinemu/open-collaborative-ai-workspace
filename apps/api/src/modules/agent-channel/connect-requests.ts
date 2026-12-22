@@ -1,5 +1,6 @@
 import {
   CONNECT_LIMITS,
+  CONNECT_SIGN_IN_WAIT_MS,
   ConnectChange,
   ConnectChoiceQuestion,
   type ConnectOption,
@@ -330,6 +331,22 @@ export const CONNECT_EXPIRY_MS: Readonly<Record<ConnectWidget, number | null>> =
   confirm: 30 * MINUTE,
   receipt: null,
 });
+
+/**
+ * 07.41 review ME-02: a sign-in still pending once its flow record lapsed (`CONNECT_SIGN_IN_WAIT_MS` after the tap moved
+ * it to pending, `since`) was abandoned at the vendor: no callback can complete it any more. Its card reads "You didn't
+ * finish signing in" with Try again (`connect-view.ts`), and the next tap fails it as `vendor_cancel` and starts afresh
+ * (`signInFromCard`). A card past its own expiry is expired instead.
+ */
+export function signInAbandoned(
+  p: { widget: ConnectWidget; state: ConnectState; expiresAt: string | null },
+  since: string | Date | null,
+  now = Date.now(),
+): boolean {
+  if (p.widget !== "sign_in" || p.state !== "pending" || since === null) return false;
+  if (p.expiresAt !== null && new Date(p.expiresAt).getTime() <= now) return false;
+  return new Date(since).getTime() + CONNECT_SIGN_IN_WAIT_MS <= now;
+}
 
 /** The Undo window after a change is done. */
 export const CONNECT_UNDO_MS = 24 * HOUR;

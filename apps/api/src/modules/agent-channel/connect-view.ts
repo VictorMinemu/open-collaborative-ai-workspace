@@ -53,6 +53,7 @@ import {
   expiryFor,
   optionView,
   serverWideningOf,
+  signInAbandoned,
 } from "./connect-requests";
 
 /**
@@ -520,16 +521,24 @@ function errorOf(row: ConnectRequestRow): ConnectAskerView["error"] {
 
 const isoOf = (value: string | null): string | null => (value ? new Date(value).toISOString() : null);
 
-/** The reader view: who is connecting what and where it stands; never a request id, a hash, an audience or a label. */
+/**
+ * The reader view: who is connecting what and where it stands; never a request id, a hash, an audience or a label. A
+ * sign-in abandoned at the vendor (`signInAbandoned`, from when the card last moved: `since`) reads failed.
+ */
 function readerViewOf(
   p: { widget: ConnectWidget; state: ConnectState; service: string; expiresAt: string | null },
   askerName: string,
   now: number,
+  since: string | Date | null = null,
 ): ConnectReaderView {
   return {
     viewerIsAsker: false,
     widget: p.widget,
-    state: isExpired(p.state, p.expiresAt, now) ? "expired" : p.state,
+    state: isExpired(p.state, p.expiresAt, now)
+      ? "expired"
+      : signInAbandoned(p, since, now)
+        ? "failed"
+        : p.state,
     askerName: askerName.slice(0, NAME_MAX),
     service: p.service,
   };
@@ -541,7 +550,13 @@ function askerViewOfRow(row: ConnectRequestRow, names: ConnectNames, now: number
   const language = row.language as ConnectLanguage;
   // A receipt does not expire (UI-SPEC); every other widget expires at its stored time.
   const expiresAt = row.widget === "receipt" ? null : isoOf(row.expiresAt);
-  const state: ConnectState = isExpired(row.state, expiresAt, now) ? "expired" : row.state;
+  // 07.41 review ME-02: a sign-in abandoned at the vendor reads "You didn't finish signing in" with Try again.
+  const abandoned = signInAbandoned({ ...row, expiresAt }, row.updatedAt, now);
+  const state: ConnectState = isExpired(row.state, expiresAt, now)
+    ? "expired"
+    : abandoned
+      ? "failed"
+      : row.state;
   const base = {
     viewerIsAsker: true as const,
     requestId: row.id,
@@ -550,7 +565,7 @@ function askerViewOfRow(row: ConnectRequestRow, names: ConnectNames, now: number
     language,
     expiresAt,
     actionHash: row.actionHash,
-    error: errorOf(row),
+    error: abandoned ? { code: "vendor_cancel" as const, retryable: true } : errorOf(row),
     supersededBy:
       row.state === "superseded" && row.supersededBy ? (names.cards.get(row.supersededBy) ?? null) : null,
   };
@@ -685,6 +700,7 @@ export function viewOf(
           { ...row, expiresAt: row.widget === "receipt" ? null : isoOf(row.expiresAt) },
           names.people.get(row.askerUserId) ?? FORMER_MEMBER_NAME,
           now,
+          row.updatedAt,
         );
   if (view === null) return null;
   const checked = ConnectCardView.safeParse(view);
@@ -871,7 +887,11 @@ async function connectViewsOf(
   const out = new Map<string, ConnectCardView>();
   if (messageIds.length === 0) return out;
   const cards = await tx
-    .select({ messageId: messageCards.messageId, fields: messageCards.fields })
+    .select({
+      messageId: messageCards.messageId,
+      fields: messageCards.fields,
+      updatedAt: messageCards.updatedAt,
+    })
     .from(messageCards)
     .where(
       and(
@@ -882,7 +902,7 @@ async function connectViewsOf(
     );
   const parsed = cards.flatMap((c) => {
     const header = connectCardHeaderOf(c.fields);
-    return header ? [{ messageId: c.messageId, header }] : [];
+    return header ? [{ messageId: c.messageId, header, updatedAt: c.updatedAt }] : [];
   });
   if (parsed.length === 0) return out;
   const now = Date.now();
@@ -920,7 +940,7 @@ async function connectViewsOf(
         ).map((m) => [m.userId, m.displayName]),
   );
 
-  for (const { messageId, header } of parsed) {
+  for (const { messageId, header, updatedAt } of parsed) {
     let view: ConnectCardView | null = null;
     if (header.askerId === viewerId) {
       const row = byId.get(header.requestId);
@@ -928,7 +948,8 @@ async function connectViewsOf(
     } else {
       // The reader cannot read the owner-only row: the view comes from the card's own field.
       const checked = ConnectCardView.safeParse(
-        readerViewOf(header, names.get(header.askerId) ?? FORMER_MEMBER_NAME, now),
+        // The card moved to pending when the sign-in started: its own update time dates an abandoned sign-in.
+        readerViewOf(header, names.get(header.askerId) ?? FORMER_MEMBER_NAME, now, updatedAt),
       );
       view = checked.success ? checked.data : null;
     }

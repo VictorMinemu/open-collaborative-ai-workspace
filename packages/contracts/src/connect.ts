@@ -45,6 +45,13 @@ export const CONNECT_LIMITS = Object.freeze({
   optionDetailMax: 480,
 } as const);
 
+/**
+ * 07.41 review ME-02: how long a started sign-in waits for the vendor (the life of its flow record, 10 minutes). A
+ * sign-in still pending after that was abandoned at the vendor: its card reads "You didn't finish signing in" with Try
+ * again, and a tap starts it afresh.
+ */
+export const CONNECT_SIGN_IN_WAIT_MS = 10 * 60 * 1000;
+
 /** The language of the stored card summary and the model's sentence; the web picks its own from the browser. */
 export const ConnectLanguage = z.enum(["es", "en"]);
 export type ConnectLanguage = z.infer<typeof ConnectLanguage>;
