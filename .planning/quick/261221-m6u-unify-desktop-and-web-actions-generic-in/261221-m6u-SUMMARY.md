@@ -237,3 +237,7 @@ None.
 - Files: the ADR, the coverage guard, the installed sign-in hook and its test, the installed-signin integration test and the accounts-section test all exist.
 - Commits: all 26 hashes listed above were created in this worktree (`git log 547e82cfd..HEAD` showed 26 before the disk filled).
 - Open: the full `pnpm verify` test phase must be rerun once disk space is freed.
+
+## Final verification (orchestrator, 2026-12-21, HEAD aff307edc)
+
+`pnpm verify` after freeing disk space: lint, guard and typecheck pass; tests 27,271 passed, 2 failed, 39 skipped (3 failed files of 2,462). `mac-release.test.ts` is the pre-existing missing-entitlements failure. `artifact-recovery.int.test.ts` (fake-device frame timeout) and `account-pool/load-order.test.ts` (15 s import timeout) failed under load from a concurrent session's tests on the same Docker host and both pass when rerun alone (14/14 and 1/1).
