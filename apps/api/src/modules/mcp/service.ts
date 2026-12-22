@@ -629,21 +629,71 @@ async function clearConnections(core: Core, tx: Tx, serverId: string, reason: Cl
 }
 
 /**
- * The method of a server's organization connection, if one is stored (07.14 PD-05; tenant RLS): the primary company
- * account the settings show (07.40 D-06), so the confirmation asks exactly when the admin sees a connection.
+ * 409 `org_connection_exists` with the method, so the admin confirms before the organization's account goes (D-08);
+ * with `shared`, how many organization-held shared accounts (team, named people or company) go too (07.40 review MD-04).
+ * Without an organization connection shown, the same confirmation names the shared accounts alone.
  */
-async function orgConnectionMethodOf(tx: Tx, serverId: string): Promise<OrgConnectionMethod | null> {
-  return (await primaryOrgAccounts(tx, serverId)).get(serverId)?.method ?? null;
+function orgConnectionExists(method: OrgConnectionMethod | null, what: string, shared = 0): HttpError {
+  const message =
+    method !== null
+      ? `The organization's account is connected. Confirm to ${what} and disconnect it.`
+      : `${shared === 1 ? "A shared account is" : `${shared} shared accounts are`} connected. Confirm to ${what} and disconnect ${shared === 1 ? "it" : "them"}.`;
+  return new HttpError(409, "org_connection_exists", message, {
+    ...(method !== null ? { method } : {}),
+    ...(shared > 0 ? { shared } : {}),
+  });
 }
 
-/** 409 `org_connection_exists` with the method, so the admin confirms before the organization's account goes (D-08). */
-function orgConnectionExists(method: OrgConnectionMethod, what: string): HttpError {
-  return new HttpError(
-    409,
-    "org_connection_exists",
-    `The organization's account is connected. Confirm to ${what} and disconnect it.`,
-    { method },
+/**
+ * The organization-custody accounts of a server a credential change would remove (07.40-17): every one on a URL change
+ * or a delete; on a mode switch the organization's own (AAD form 3) and each shared one whose method the new mode no
+ * longer takes (`keep`). Oldest first; locked when asked (the caller holds the server row).
+ */
+async function orgAccountsGone(
+  tx: Tx,
+  serverId: string,
+  reason: ClearReason,
+  keep: ConnectorAccountMethod | null,
+  lock = false,
+) {
+  const q = tx
+    .select({
+      id: connectorAccounts.id,
+      aadForm: connectorAccounts.aadForm,
+      method: connectorAccounts.method,
+      audienceKind: connectorAccounts.audienceKind,
+      secretId: connectorAccounts.secretId,
+    })
+    .from(connectorAccounts)
+    .where(and(eq(connectorAccounts.serverId, serverId), eq(connectorAccounts.custody, "org")))
+    .orderBy(asc(connectorAccounts.createdAt), asc(connectorAccounts.id));
+  const rows = lock ? await q.for("update") : await q;
+  const gone = rows.filter(
+    (r) =>
+      reason !== "mode_changed" ||
+      r.aadForm === CONNECTOR_ACCOUNT_AAD_FORMS.orgLegacy ||
+      keep === null ||
+      r.method !== keep,
   );
+  return { rows, gone };
+}
+
+/**
+ * 07.40 review MD-04 (W-1): the confirmation a credential change or a delete asks before it clears organization-held
+ * accounts. The organization connection Settings shows (07.14 PD-05: the primary company account, 07.40 D-06) answers
+ * with its method as before; shared accounts (any other
+ * organization-custody account the change removes) are counted in `shared`, and alone they ask the same 409.
+ */
+async function confirmOrgAccountsGone(
+  tx: Tx,
+  serverId: string,
+  p: { reason: ClearReason; keep: ConnectorAccountMethod | null; shownMethod: boolean; what: string },
+): Promise<void> {
+  const primary = (await primaryOrgAccounts(tx, serverId)).get(serverId) ?? null;
+  const { gone } = await orgAccountsGone(tx, serverId, p.reason, p.keep);
+  const method = p.shownMethod && primary ? primary.method : null;
+  const shared = gone.filter((r) => r.id !== primary?.id || method === null).length;
+  if (method !== null || shared > 0) throw orgConnectionExists(method, p.what, shared);
 }
 
 /**
@@ -686,25 +736,7 @@ async function clearOrgAccounts(
   keep: ConnectorAccountMethod | null,
 ): Promise<void> {
   // The server row is already held (`findServer(tx, id, true)`); the accounts next, as every store and refresh takes them.
-  const rows = await tx
-    .select({
-      id: connectorAccounts.id,
-      aadForm: connectorAccounts.aadForm,
-      method: connectorAccounts.method,
-      audienceKind: connectorAccounts.audienceKind,
-      secretId: connectorAccounts.secretId,
-    })
-    .from(connectorAccounts)
-    .where(and(eq(connectorAccounts.serverId, serverId), eq(connectorAccounts.custody, "org")))
-    .orderBy(asc(connectorAccounts.createdAt), asc(connectorAccounts.id))
-    .for("update");
-  const gone = rows.filter(
-    (r) =>
-      reason !== "mode_changed" ||
-      r.aadForm === CONNECTOR_ACCOUNT_AAD_FORMS.orgLegacy ||
-      keep === null ||
-      r.method !== keep,
-  );
+  const { rows, gone } = await orgAccountsGone(tx, serverId, reason, keep, true);
   if (gone.length === 0) return;
   const secretIds =
     gone.length === rows.length
@@ -1106,10 +1138,14 @@ export async function updateMcpServer(
   }
   // Leaving an organization mode (to any other mode, the other organization mode included), or moving its URL,
   // destroys the organization's account: the same confirmation (07.14 D-08, PD-11, CR-01).
-  const orgMethod =
-    isOrgCredentialMode(from) && credentialChange ? await orgConnectionMethodOf(tx, id) : null;
-  if (orgMethod !== null && input.clearConnections !== true) {
-    throw orgConnectionExists(orgMethod, what);
+  // 07.40 review MD-04 (W-1): the shared organization-held accounts the change clears ask the same confirmation.
+  if (credentialChange && input.clearConnections !== true) {
+    await confirmOrgAccountsGone(tx, id, {
+      reason,
+      keep: accountMethodForMode(to),
+      shownMethod: isOrgCredentialMode(from),
+      what,
+    });
   }
 
   const patch: Partial<typeof mcpServers.$inferInsert> = {};
@@ -1299,8 +1335,13 @@ export async function deleteMcpServer(
   const row = await findServer(tx, id, true);
   const connections = (await connectionCounts(tx, id)).get(id) ?? 0;
   if (connections > 0 && opts.clearConnections !== true) throw connectionsExist(connections, "delete it");
-  const orgMethod = await orgConnectionMethodOf(tx, id);
-  if (orgMethod !== null && opts.clearConnections !== true) throw orgConnectionExists(orgMethod, "delete it");
+  if (opts.clearConnections !== true)
+    await confirmOrgAccountsGone(tx, id, {
+      reason: "server_deleted",
+      keep: null,
+      shownMethod: true,
+      what: "delete it",
+    });
   // Before the server row: its cascade would drop the connection row but leave the sealed bundle behind.
   await clearOrgAccounts(core, tx, id, "server_deleted", null);
   await clearConnections(core, tx, id, "server_deleted");

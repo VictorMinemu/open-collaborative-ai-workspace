@@ -435,6 +435,49 @@ describe("shared organization accounts follow the server's URL and mode (07.40-1
     expectCanaryUntouched([CC_SECRET]);
   });
 
+  // 07.40 review MD-04 / W-1: shared team accounts are confirmed like the organization's own account before they go.
+  it("a URL or mode change that would clear only shared accounts asks the same 409 confirmation first", async () => {
+    const keyed = await registerConnector(s, {
+      authMode: "per_member_secret",
+      memberHeaderName: "X-Api-Key",
+      oauthClient: undefined,
+    });
+    const keyId = await shared(keyed.id, "soporte@", "secret", {
+      kind: "secret",
+      value: SHARED_KEY,
+      serverUrl: keyed.url,
+    });
+    const refusedKey = await fails(
+      s.victor.request("PATCH", `/api/v1/mcp-servers/${keyed.id}`, { url: canaryUrl }),
+      409,
+      "org_connection_exists",
+    );
+    expect(refusedKey.error.details).toMatchObject({ shared: 1 });
+    expect(await accountRow(keyId)).toBeDefined();
+    await ok(
+      s.victor.request("PATCH", `/api/v1/mcp-servers/${keyed.id}`, {
+        url: canaryUrl,
+        clearConnections: true,
+      }),
+    );
+    expect(await accountRow(keyId)).toBeUndefined();
+
+    // An organization server holding only a team account (no organization connection shown): the same.
+    const team = await registerCcConnector(s);
+    const ccId = await shared(team.id, "soporte@", "client_credentials", ccBundle(team));
+    await fails(
+      s.victor.request("PATCH", `/api/v1/mcp-servers/${team.id}`, { authMode: "org_oauth" }),
+      409,
+      "org_connection_exists",
+    );
+    expect(await accountRow(ccId)).toBeDefined();
+    // A switch that keeps every shared account asks nothing.
+    const kept = await registerCcConnector(s);
+    const oauthId = await shared(kept.id, "ventas@", "oauth", oauthBundle(kept));
+    await ok(s.victor.request("PATCH", `/api/v1/mcp-servers/${kept.id}`, { authMode: "org_oauth" }));
+    expect(await accountRow(oauthId)).toMatchObject({ status: "connected" });
+  });
+
   it("a mode switch removes the shared accounts the new mode cannot use and keeps the ones it can", async () => {
     const server = await registerCcConnector(s);
     await ok(saveCc(s, s.victor, server.id));
