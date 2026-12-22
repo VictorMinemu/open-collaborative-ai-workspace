@@ -110,12 +110,10 @@ const proposalsOf = async (userId: string) =>
     )
   ).rows as Json[];
 
+/** The organization's switch (R-02), set as an admin does it: `PUT /api/v1/bot-policy` (07.41-12, `bot.manage`). */
 async function setSwitch(on: boolean) {
-  await f.s.su.query(
-    `insert into app.bot_policies (organization_id, member_registry_installs) values ($1, $2)
-     on conflict (organization_id) do update set member_registry_installs = excluded.member_registry_installs`,
-    [f.s.orgA, on],
-  );
+  const saved = await ok(f.s.victor.request("PUT", "/api/v1/bot-policy", { memberRegistryInstalls: on }));
+  expect(saved.memberRegistryInstalls).toBe(on);
 }
 
 /** Public-list rows this suite adds next to the fake registry's own (key services: nothing is fetched). */

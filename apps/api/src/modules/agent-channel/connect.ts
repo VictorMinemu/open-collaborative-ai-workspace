@@ -25,7 +25,6 @@ import {
 import {
   agentToolCalls,
   agentTurns,
-  botPolicies,
   connectorAccounts,
   mcpServers,
   type Tx,
@@ -43,6 +42,7 @@ import {
   installForAsker,
   isInstallableUrl,
   markSigninKind,
+  memberRegistryInstallsOn,
   nameRestricted,
   previewWayIn,
   previewWayInAt,
@@ -587,9 +587,8 @@ async function installGate(
     if (at.kind === "held") return { kind: "held" };
     if (nameRestricted(ruleRowsOf(catalog), [draft.understood.service, plan.name])) return { kind: "held" };
     if (install.source !== "registry") return { kind: "open" };
-    // Station 2's switch (R-02): read directly, like the other policy reads; no row = the default, on.
-    const [policy] = await tx.select({ on: botPolicies.memberRegistryInstalls }).from(botPolicies).limit(1);
-    if (policy?.on !== false) return { kind: "open" };
+    // Station 2's switch (R-02, set through `PUT /api/v1/bot-policy`); `installForAsker` reads it again when it installs.
+    if (await memberRegistryInstallsOn(tx)) return { kind: "open" };
     const admin = await perms.decide(tx, { kind: "user", userId: asker }, "mcp.manage", orgResource());
     return { kind: admin.allowed ? "open" : "switch_off" };
   });
@@ -669,6 +668,7 @@ async function installStations(
     const done = await installForAsker(core, tx, {
       source: install.source,
       askerId: asker,
+      perms,
       words: [draft.understood.service],
       // 07.41-15 review (G): never a bare publisher slug, nor a reviewed or existing name, as the catalog name.
       ...(registry
@@ -680,7 +680,7 @@ async function installStations(
         : {}),
       plan,
     });
-    if (done.kind === "held" || done.kind === "refused") return null;
+    if (done.kind === "held" || done.kind === "refused" || done.kind === "switch_off") return null;
     const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, done.serverId));
     return server ?? null;
   });

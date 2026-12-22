@@ -167,6 +167,11 @@ export const BotPolicy = z.object({
   tasks: BotTaskPolicyLimits,
   /** Quick 261113-id6: how long bot conversations are summarized. */
   conversations: BotConversationPolicy,
+  /**
+   * 07.41-12 (R-02): members may add services from the public list for themselves (default on). Off = a member asks
+   * an admin instead (the proposal route); the reviewed directory and the company's catalog are unaffected.
+   */
+  memberRegistryInstalls: z.boolean(),
   /** null = no policy saved yet (the defaults apply). */
   updatedAt: IsoDateTime.nullable(),
 });
@@ -179,6 +184,14 @@ export type BotPolicy = z.infer<typeof BotPolicy>;
 export const BotPolicyView = BotPolicy.extend({
   availableSearchProviders: z.array(SearchProvider),
   miniAppsAvailable: z.boolean().optional(),
+  /**
+   * 07.41-12 (D-04): the public list's copy on this installation, for the line next to the switch: `off` (air-gapped
+   * or not configured), `never` synced, `ok`, or the last sync failed (`error`). Never an address, error code or count.
+   */
+  registryList: z.strictObject({
+    state: z.enum(["off", "never", "ok", "error"]),
+    lastOkAt: IsoDateTime.nullable(),
+  }),
 });
 export type BotPolicyView = z.infer<typeof BotPolicyView>;
 
@@ -197,6 +210,7 @@ export const DEFAULT_BOT_POLICY: Omit<BotPolicy, "updatedAt"> = {
     maxRunning: BOT_TASK_LIMITS.maxRunningDefault,
   },
   conversations: { ...DEFAULT_BOT_CONVERSATIONS },
+  memberRegistryInstalls: true,
 };
 
 /**

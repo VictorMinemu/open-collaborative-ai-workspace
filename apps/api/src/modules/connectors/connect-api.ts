@@ -17,6 +17,7 @@ import {
   usesOAuthSignIn,
 } from "@ocw/contracts";
 import {
+  botPolicies,
   connectorAccounts,
   mcpServerAudiences,
   mcpServers,
@@ -591,6 +592,16 @@ export async function askerCatalog(tx: Tx, askerId: string): Promise<AskerCatalo
   }));
 }
 
+/**
+ * R-02 (07.41-12): the organization's switch "members can add services from the public list", read in the caller's
+ * tenant transaction (`bot_policies.member_registry_installs`, set only through `PUT /api/v1/bot-policy`). No row = the
+ * default, on.
+ */
+export async function memberRegistryInstallsOn(tx: Tx): Promise<boolean> {
+  const [policy] = await tx.select({ on: botPolicies.memberRegistryInstalls }).from(botPolicies).limit(1);
+  return policy?.on !== false;
+}
+
 /** What `installForAsker` did: a new server, the asker's own existing one, or why it installed nothing. */
 export type InstallForAsker =
   | { kind: "installed"; serverId: string }
@@ -598,7 +609,9 @@ export type InstallForAsker =
   /** The organization already has a server at this address, but not for this person. */
   | { kind: "held" }
   /** The address or the settings break the member rules: nothing installed. */
-  | { kind: "refused" };
+  | { kind: "refused" }
+  /** A public-list install while the organization's switch is off and the asker may not manage connectors (R-02). */
+  | { kind: "switch_off" };
 
 /**
  * R-02: a member's silent install, in the asker's tenant transaction. The address must pass the member URL rules
@@ -608,7 +621,8 @@ export type InstallForAsker =
  * and is ignored when it is another member's personal install (`addressFor`: the asker gets their own server). Else `createMcpServer` creates a per-member sign-in or key server whose
  * audience is the asker alone (`user{askerId}`, `created_by` the asker), never with headers, scopes or a client: the
  * member's own account, written later by 07.40's writers, is the only credential. Audited
- * `connector.member_installed {serverId, source}` (ids and the source only).
+ * `connector.member_installed {serverId, source}` (ids and the source only). A public-list install first reads the
+ * organization's switch (07.41-12): off, it answers `switch_off` unless `perms` decides `mcp.manage` for the asker.
  */
 export async function installForAsker(
   core: Core,
@@ -629,6 +643,11 @@ export async function installForAsker(
      * (`registry_name`) so every card of it shows the host and "not reviewed", whichever path reaches it.
      */
     registryName?: string;
+    /**
+     * 07.41-12 (R-02): decides `mcp.manage` for the asker in this transaction when the organization's switch is off for
+     * a public-list install (an admin still adds one for herself). Absent = nobody bypasses the switch.
+     */
+    perms?: PermissionService;
     plan: {
       name: string;
       url: string;
@@ -643,6 +662,15 @@ export async function installForAsker(
   if (!userId || userId !== p.askerId) return { kind: "refused" };
   const urlKey = normalizeConnectorUrl(p.plan.url);
   if (!urlKey || !isInstallableUrl(core, p.plan.url)) return { kind: "refused" };
+
+  // 07.41-12 (R-02): the organization's switch, read again in the install transaction whoever calls this. Off, a
+  // public-list service installs only for an asker who manages connectors; the reviewed directory is not gated.
+  if (p.source === "registry" && !(await memberRegistryInstallsOn(tx))) {
+    const manages = p.perms
+      ? (await p.perms.decide(tx, { kind: "user", userId: p.askerId }, "mcp.manage", orgResource())).allowed
+      : false;
+    if (!manages) return { kind: "switch_off" };
+  }
 
   // Two installs of one address in one organization serialise here, so the duplicate check below holds.
   await tx.execute(

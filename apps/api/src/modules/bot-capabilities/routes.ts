@@ -25,6 +25,7 @@ import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { badRequest, notFound } from "../../lib/errors";
+import { registryMirrorStatus } from "../connectors";
 // Types only: the memory service is injected (a value import would be a module cycle).
 import type { MemoryService } from "../memory";
 import {
@@ -469,12 +470,19 @@ export function registerBotCapabilityRoutes(
       }),
   );
 
-  /** The policy and which search providers the cell can run (the admin page explains the others). */
-  const policyView = async (tx: Tx, policy: BotPolicy): Promise<BotPolicyView> => ({
-    ...policy,
-    availableSearchProviders: [...(await availableSearchProviders(tx, core.env))].sort(),
-    miniAppsAvailable: miniAppsAvailable(core),
-  });
+  /**
+   * The policy, which search providers the cell can run (the admin page explains the others) and the public list's
+   * state next to its switch (07.41-12, D-04): the state and the last success only, never its error code or size.
+   */
+  const policyView = async (tx: Tx, policy: BotPolicy): Promise<BotPolicyView> => {
+    const list = await registryMirrorStatus(core);
+    return {
+      ...policy,
+      availableSearchProviders: [...(await availableSearchProviders(tx, core.env))].sort(),
+      miniAppsAvailable: miniAppsAvailable(core),
+      registryList: { state: list.state, lastOkAt: list.lastOkAt },
+    };
+  };
 
   app.get("/bot-policy", { ...manage, schema: { tags, response: { 200: BotPolicyView } } }, async (req) =>
     core.db.withTenant(tenant(req), async (tx) => policyView(tx, await loadPolicy(tx))),

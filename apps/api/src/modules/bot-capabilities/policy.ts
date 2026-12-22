@@ -55,6 +55,7 @@ function fromRow(row: PolicyRow | undefined): BotPolicy {
     personalAllowedModels: row.personalAllowedModels,
     tasks: tasks.success ? tasks.data : { ...DEFAULT_BOT_POLICY.tasks },
     conversations: conversations.success ? conversations.data : { ...DEFAULT_BOT_POLICY.conversations },
+    memberRegistryInstalls: row.memberRegistryInstalls,
     updatedAt: new Date(row.updatedAt).toISOString(),
   };
 }
@@ -134,6 +135,7 @@ function changedKeys(before: BotPolicy, after: BotPolicy): string[] {
   ] as const) {
     if (before.conversations[key] !== after.conversations[key]) out.push(`conversations.${key}`);
   }
+  if (before.memberRegistryInstalls !== after.memberRegistryInstalls) out.push("memberRegistryInstalls");
   return out;
 }
 
@@ -160,6 +162,7 @@ export async function savePolicy(
     tasks: { ...before.tasks, ...patch.tasks },
     // Quick 261113-id6: merged per field, like the task limits.
     conversations: { ...before.conversations, ...patch.conversations },
+    memberRegistryInstalls: patch.memberRegistryInstalls ?? before.memberRegistryInstalls,
     updatedAt: before.updatedAt,
   };
   if (patch.searchProvider && patch.searchProvider !== before.searchProvider) {
@@ -184,6 +187,7 @@ export async function savePolicy(
     conversationKeepIdentifiers: next.conversations.keepIdentifiers,
     conversationKeepRecentTokens: next.conversations.keepRecentTokens,
     conversationFreshSessionOnFailure: next.conversations.freshSessionOnFailure,
+    memberRegistryInstalls: next.memberRegistryInstalls,
     updatedBy: actorUserId,
     updatedAt: now,
   };
