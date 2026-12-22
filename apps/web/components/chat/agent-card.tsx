@@ -1036,7 +1036,7 @@ const HIDDEN_MARKER = /⟨U\+[0-9A-F]{4,6}⟩/;
  * A field list of an action card: label-left from 26rem, label over value below; values 14/400 through
  * `UntrustedText`, block values clamped to 6 lines with Show more (display only: the full value is in the card).
  */
-function ToolFieldList({
+export function ToolFieldList({
   fields,
   section,
   inline = false,
@@ -1383,7 +1383,7 @@ function DecidedBlock({
 const FOOTER = "flex flex-wrap items-center gap-2 border-t bg-muted/35 px-3.5 py-2.5 dark:bg-white/[0.02]";
 
 /** Focus moves to the decided block once the server took a decision made in this card (UI-SPEC Focus management). */
-function useFocusAfterDecision(decided: boolean) {
+export function useFocusAfterDecision(decided: boolean) {
   const ref = useRef<HTMLDivElement>(null);
   const [pending, setPending] = useState(false);
   useEffect(() => {

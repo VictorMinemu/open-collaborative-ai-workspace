@@ -1,6 +1,8 @@
 "use client";
 
 import {
+  type ApprovalDetail,
+  type ApprovalField,
   type ConnectLanguage,
   connectText,
   type RuntimeId,
@@ -8,10 +10,16 @@ import {
   type WorkConnectorCallState,
   type WorkConnectorCallView,
 } from "@ocw/contracts";
-import { Ban, Check, CircleHelp, Clock, Plug, X } from "lucide-react";
-import { type ReactNode, useId } from "react";
+import { Ban, Check, ChevronDown, CircleHelp, Clock, Plug, ShieldAlert, X } from "lucide-react";
+import { type ReactNode, useId, useRef, useState } from "react";
 import { untrustedNodes } from "@/components/approvals/untrusted-text";
-import { StatusPill, useNow, WorkspaceBadge } from "@/components/chat/agent-card";
+import {
+  StatusPill,
+  ToolFieldList,
+  useFocusAfterDecision,
+  useNow,
+  WorkspaceBadge,
+} from "@/components/chat/agent-card";
 import {
   browserLanguage,
   ConnectCard,
@@ -20,15 +28,19 @@ import {
   connectLeadOf,
   connectPillOf,
 } from "@/components/chat/connect-card";
-import { copyNodes, HINT } from "@/components/chat/connect-parts";
+import { ACTION, BODY, copyNodes, FOOTER, FOOTER_ROW, HINT } from "@/components/chat/connect-parts";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { isApiError } from "@/lib/api";
+import { useApproval, useDecideApproval } from "@/lib/approval-queries";
 import { cn } from "@/lib/utils";
 import { useConnectorCalls, useWorkConnectCard } from "@/lib/work-connector-queries";
 import { RUNTIMES, RuntimeLogo } from "./meta";
 
 /**
  * Phase 07.42-16 (ADR-0117 §2, §3, §6; 07.41-UI-SPEC "Work Zone rendering"): how a session shows that its runtime used a
- * connected service, and the connect card it asked for. Every word comes from `CONNECT_COPY` in the reader's language.
+ * connected service, asks a person before it does, and shows the connect card it asked for. Every word comes from `CONNECT_COPY` in the reader's language.
  * Names of services, actions and accounts come from outside, so they are text only (`untrustedNodes`): never Markdown,
  * HTML or a link. What a call sent or got back never appears in a row.
  */
@@ -121,7 +133,12 @@ export function ConnectorCallRow({
   call,
   author,
   viewerId,
-}: Omit<CallProps, "runtime"> & { call: WorkConnectorCallView }) {
+  children,
+}: Omit<CallProps, "runtime"> & {
+  call: WorkConnectorCallView;
+  /** A line of its own under the call. */
+  children?: ReactNode;
+}) {
   const language = browserLanguage();
   const account = accountOf(call, viewerId === author.id);
   const ending = endingNodes(language, call);
@@ -147,6 +164,7 @@ export function ConnectorCallRow({
         </p>
         <StateIcon state={call.state} />
       </div>
+      {children ? <p className={cn(HINT, "ml-5.5 [overflow-wrap:anywhere]")}>{children}</p> : null}
       {ending ? (
         <p data-testid="connector-ending" className={cn(HINT, "ml-5.5 [overflow-wrap:anywhere]")}>
           {ending}
@@ -156,15 +174,388 @@ export function ConnectorCallRow({
   );
 }
 
+/** The call as it stands with an answer that is already known, before the call itself moved on. */
+function answered(
+  call: WorkConnectorCallView,
+  approval: ApprovalDetail | undefined,
+  now: number,
+): WorkConnectorCallView {
+  if (call.state !== "awaiting_approval" || !approval) return call;
+  const ended = (refusalCode: WorkConnectorCallCode) => ({ ...call, state: "refused" as const, refusalCode });
+  switch (approval.status) {
+    case "pending":
+      return Date.parse(approval.expiresAt) <= now ? ended("approval_expired") : call;
+    case "approved":
+    case "applied":
+      return { ...call, state: "running" };
+    case "denied":
+      return ended("approval_denied");
+    case "expired":
+      return ended("approval_expired");
+    // Its turn ended while it waited.
+    case "failed":
+      return ended("unavailable");
+  }
+}
+
+/** A call's approval as this viewer may see it. The server alone says who may answer (`viewerCan`). */
+function useCallApproval(call: WorkConnectorCallView) {
+  const query = useApproval(call.approvalId);
+  const { data } = query;
+  const now = useNow(data?.status === "pending" ? data.expiresAt : null);
+  const shown = answered(call, data, now);
+  const waits = shown.state === "awaiting_approval";
+  const allowed = data?.status === "approved" || data?.status === "applied";
+  return {
+    query,
+    shown,
+    waits,
+    decidable: waits && data?.viewerCan.includes("decide") === true,
+    allowedBy: allowed ? (data.decidedBy?.displayName ?? null) : null,
+  };
+}
+type CallApproval = ReturnType<typeof useCallApproval>;
+
+/** Who a call waits for, for everybody who cannot answer it. */
+function WaitingFor({ author, viewerId }: Omit<CallProps, "runtime">) {
+  const language = browserLanguage();
+  return viewerId === author.id
+    ? copyNodes(language, "work_waiting_someone")
+    : copyNodes(language, "pill_idle_reader", { name: author.name });
+}
+
+/** What the server puts first in an approval's fields, which the question already says. */
+const SAID = ["Service", "Action", "Account", "Effect"];
+const PEOPLE = { "Prompt by": "work_written_by", "Asked by": "work_asked_by" } as const;
+const MAX_FIELDS = 12;
+
+/** What would be sent, masked by the server; null when the question already says everything. */
+function detailsOf(language: ConnectLanguage, view: ApprovalDetail["view"]) {
+  if (view.type !== "fields") return null;
+  const said = SAID.every((label, i) => view.fields[i]?.label === label) ? SAID.length : 0;
+  const people: ApprovalField[] = [];
+  const fields: ApprovalField[] = [];
+  for (const [i, field] of view.fields.slice(said).entries()) {
+    // Who wrote and who asked come right after, and are not sent to the service.
+    const person = i < 2 && Object.hasOwn(PEOPLE, field.label) && PEOPLE[field.label as keyof typeof PEOPLE];
+    if (person) people.push({ ...field, label: connectText(language, person) });
+    else fields.push(field);
+  }
+  // The fields shorten long values and hold twelve at most: then the whole request is shown too.
+  const cut = view.fields.length >= MAX_FIELDS || view.fields.some((field) => field.value.endsWith("…"));
+  const full = cut ? (view.argumentsJson ?? null) : null;
+  return people.length > 0 || fields.length > 0 || full ? { people, fields, full } : null;
+}
+
+function Details({
+  language,
+  service,
+  view,
+  defaultOpen,
+}: {
+  language: ConnectLanguage;
+  service: string;
+  view: ApprovalDetail["view"];
+  defaultOpen: boolean;
+}) {
+  const id = useId();
+  const [open, setOpen] = useState(defaultOpen);
+  const details = detailsOf(language, view);
+  if (!details) return null;
+  return (
+    <div className="grid min-w-0 gap-1.5">
+      <Button
+        type="button"
+        variant="link"
+        size="sm"
+        data-testid="connector-details-toggle"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={() => setOpen(!open)}
+        className="h-auto w-fit px-0 has-[>svg]:px-0 max-lg:min-h-11"
+      >
+        {connectText(language, "work_see_details")}
+        <ChevronDown
+          aria-hidden
+          className={cn("transition-transform motion-reduce:transition-none", open && "rotate-180")}
+        />
+      </Button>
+      {open ? (
+        // Long requests scroll here, so the answers stay on screen.
+        <div
+          id={id}
+          data-testid="connector-details"
+          role="region"
+          aria-label={connectText(language, "work_will_receive", { service })}
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: a region that scrolls must be reachable by keyboard
+          tabIndex={0}
+          className="scrollbar-thin @container grid max-h-[45dvh] min-w-0 gap-2.5 overflow-y-auto rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+        >
+          {details.people.length > 0 ? <ToolFieldList fields={details.people} section="value" /> : null}
+          {details.fields.length > 0 || details.full ? (
+            <p className="font-medium text-[13px] leading-5 [overflow-wrap:anywhere]">
+              {copyNodes(language, "work_will_receive", { service })}
+            </p>
+          ) : null}
+          {details.fields.length > 0 ? <ToolFieldList fields={details.fields} section="value" /> : null}
+          {details.full ? (
+            <div data-testid="connector-full" className="grid min-w-0 gap-1">
+              <p className={HINT}>{connectText(language, "work_in_full")}</p>
+              <pre className="min-w-0 whitespace-pre-wrap rounded-lg bg-muted/50 px-3 py-2 font-mono text-xs leading-5 [overflow-wrap:anywhere]">
+                {untrustedNodes(details.full)}
+              </pre>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+interface QuestionProps extends CallProps {
+  call: WorkConnectorCallView;
+  /** Starts with the details open (tests). */
+  defaultDetailsOpen?: boolean;
+}
+
+/**
+ * "Claude Code wants to use Zendesk": what it would do, whether that changes something, with whose account, and Allow or
+ * Don't allow for whoever may answer. One tap is one decision, bound to the action on screen by its hash.
+ */
+function Question({
+  call,
+  runtime,
+  author,
+  viewerId,
+  defaultDetailsOpen = false,
+  approval: { query, decidable },
+  titleId,
+  more = 0,
+  onAnswer,
+  onAnswered,
+}: QuestionProps & {
+  approval: CallApproval;
+  titleId: string;
+  /** Calls that wait behind this one. */
+  more?: number;
+  onAnswer?: () => void;
+  onAnswered?: (() => void) | undefined;
+}) {
+  const language = browserLanguage();
+  const decide = useDecideApproval();
+  const sending = useRef(false);
+  const isAuthor = viewerId === author.id;
+  const service = serviceOf(language, call);
+  const account = accountOf(call, isAuthor);
+  const accountId = `${titleId}-account`;
+  const lost = isAuthor && query.isError && !query.data && !isApiError(query.error, 404);
+  const loading = isAuthor && query.isPending;
+  const busy = decide.isPending || decide.isSuccess;
+  const outcome = decide.variables?.outcome;
+
+  function answer(next: "approved" | "denied") {
+    if (sending.current || !decidable || !query.data) return;
+    sending.current = true;
+    onAnswer?.();
+    decide.mutate(
+      { id: query.data.id, outcome: next, actionHash: query.data.actionHash },
+      {
+        onSuccess: () => onAnswered?.(),
+        onError: () => {
+          sending.current = false;
+        },
+      },
+    );
+  }
+
+  return (
+    <>
+      <div className="flex items-start gap-3 bg-warning/10 px-3.5 py-3">
+        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-warning/20 text-warning">
+          <ShieldAlert aria-hidden className="size-4.5" />
+        </span>
+        <div className="grid min-w-0 flex-1 gap-0.5 [overflow-wrap:anywhere]">
+          <p id={titleId} className="font-medium text-sm">
+            {copyNodes(language, "work_wants_to_use", { runtime: RUNTIMES[runtime].label, service })}
+          </p>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            {call.action !== null ? (
+              <p className={cn(BODY, "min-w-0")}>{untrustedNodes(call.action)}</p>
+            ) : null}
+            {call.readOnly === false ? (
+              <Badge variant="warning">{connectText(language, "work_changes_data")}</Badge>
+            ) : null}
+          </div>
+          {account ? (
+            <p id={accountId} className={HINT}>
+              {accountNodes(language, account, author, "work_account")}
+            </p>
+          ) : null}
+          {more > 0 ? <p className={HINT}>{copyNodes(language, "work_more_waiting", { n: more })}</p> : null}
+        </div>
+      </div>
+      {decidable && query.data ? (
+        <div className="grid min-w-0 gap-1.5 px-3.5 py-2.5">
+          <Details
+            language={language}
+            service={service}
+            view={query.data.view}
+            defaultOpen={defaultDetailsOpen}
+          />
+          <p className={HINT}>{connectText(language, "work_ten_minutes")}</p>
+          {decide.isError ? (
+            <p role="alert" data-testid="connector-answer-failed" className={BODY}>
+              {connectText(language, "work_answer_failed")}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      {decidable || loading ? (
+        <div className={FOOTER} aria-busy={busy || loading || undefined}>
+          <div className={FOOTER_ROW}>
+            {(
+              [
+                ["denied", "outline", "connector-deny", "work_dont_allow"],
+                ["approved", "default", "connector-allow", "work_allow"],
+              ] as const
+            ).map(([next, variant, testId, label]) => (
+              <Button
+                key={next}
+                type="button"
+                variant={variant}
+                data-testid={testId}
+                disabled={!decidable || busy}
+                aria-describedby={account ? `${titleId} ${accountId}` : titleId}
+                onClick={() => answer(next)}
+                className={ACTION}
+              >
+                {busy && outcome === next ? <Spinner className="motion-reduce:animate-none" /> : null}
+                {connectText(language, label)}
+              </Button>
+            ))}
+          </div>
+        </div>
+      ) : lost ? (
+        <div className={FOOTER}>
+          <p className={cn(BODY, "min-w-0 flex-1")}>{connectText(language, "work_load_failed")}</p>
+          <Button
+            type="button"
+            variant="outline"
+            data-testid="connector-reload"
+            disabled={query.isFetching}
+            onClick={() => void query.refetch()}
+            className={ACTION}
+          >
+            {connectText(language, "try_again")}
+          </Button>
+        </div>
+      ) : (
+        <p data-testid="connector-waiting" className={cn(BODY, "border-t px-3.5 py-3 text-muted-foreground")}>
+          <WaitingFor author={author} viewerId={viewerId} />
+        </p>
+      )}
+    </>
+  );
+}
+
+const FRAME = "overflow-hidden rounded-xl border border-warning/50 bg-card";
+
+/**
+ * A call that asked a person, at its place in the timeline: the question while it waits, then the call with who allowed
+ * it or why nothing was sent. `inBanner`: the banner asks about this very call, so the row only says whose turn it is.
+ */
+export function ConnectorApprovalRow({
+  inBanner = false,
+  ...props
+}: QuestionProps & {
+  inBanner?: boolean;
+}) {
+  const { call, author, viewerId } = props;
+  const language = browserLanguage();
+  const titleId = useId();
+  const approval = useCallApproval(call);
+  const { shown, waits, decidable, allowedBy } = approval;
+  const { ref, arm } = useFocusAfterDecision(!waits);
+  return (
+    <div
+      ref={ref}
+      tabIndex={-1}
+      data-testid="connector-approval"
+      data-call-id={call.callId}
+      className="min-w-0 rounded-xl outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+    >
+      {waits && !inBanner ? (
+        <section aria-labelledby={titleId} className={FRAME}>
+          <Question {...props} approval={approval} titleId={titleId} onAnswer={arm} />
+        </section>
+      ) : (
+        <ConnectorCallRow call={shown} author={author} viewerId={viewerId}>
+          {waits ? (
+            decidable ? (
+              connectText(language, "pill_idle")
+            ) : (
+              <WaitingFor author={author} viewerId={viewerId} />
+            )
+          ) : allowedBy !== null ? (
+            copyNodes(language, "work_allowed_by", { name: allowedBy })
+          ) : null}
+        </ConnectorCallRow>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The oldest call that waits, above the composer. Nothing once it was answered. `onAnswered`: this viewer answered, so
+ * the button that had the focus is about to go.
+ */
+export function ConnectorApprovalBanner({
+  pendingCount = 1,
+  onAnswered,
+  ...props
+}: QuestionProps & { pendingCount?: number; onAnswered?: () => void }) {
+  const titleId = useId();
+  const approval = useCallApproval(props.call);
+  if (!approval.waits) return null;
+  const language = browserLanguage();
+  return (
+    <div data-testid="connector-approval-banner" className="mx-auto w-full max-w-3xl px-4 sm:px-6">
+      <section aria-labelledby={titleId} className={cn(FRAME, "shadow-lg shadow-warning/5")}>
+        {approval.decidable ? (
+          <p role="alert" className="sr-only">
+            {connectText(language, "work_wants_to_use", {
+              runtime: RUNTIMES[props.runtime].label,
+              service: serviceOf(language, props.call),
+            })}
+          </p>
+        ) : null}
+        <Question
+          {...props}
+          approval={approval}
+          titleId={titleId}
+          more={pendingCount - 1}
+          onAnswered={onAnswered}
+        />
+      </section>
+    </div>
+  );
+}
+
 /** One call of the timeline by its id: the viewer's own reading of it, and nothing before that is there. */
 export function ConnectorCallItem({
   sessionId,
   promptId,
   callId,
+  inBanner = false,
   ...who
-}: CallProps & { sessionId: string; promptId: string; callId: string }) {
+}: CallProps & { sessionId: string; promptId: string; callId: string; inBanner?: boolean }) {
   const call = useConnectorCalls(sessionId, promptId).data?.find((c) => c.callId === callId);
-  return call ? <ConnectorCallRow call={call} {...who} /> : null;
+  if (!call) return null;
+  return call.approvalId ? (
+    <ConnectorApprovalRow call={call} inBanner={inBanner} {...who} />
+  ) : (
+    <ConnectorCallRow call={call} {...who} />
+  );
 }
 
 /**
