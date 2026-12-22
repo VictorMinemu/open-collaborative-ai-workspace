@@ -294,6 +294,8 @@ export const JOB_QUEUES = {
   "work_session.approval_scan": Empty,
   "work_session.archive_scan": Empty,
   "device.reconcile_sessions": z.strictObject({ organizationId: Id, deviceId: Id, ownerUserId: Id }),
+  // Phase 07.41 (D-04, ADR-0115): the hourly registry mirror sync. Public data, no tenant: the payload is empty.
+  "connector_registry.sync": Empty,
 } as const satisfies Record<JobQueueName, z.ZodType>;
 
 export type QueueName = keyof typeof JOB_QUEUES;
@@ -358,7 +360,8 @@ export type TickQueue =
   | "personal_export.sweep"
   | "adaptive_review.sweep"
   | "connector_proposal.expire"
-  | "messaging.tick";
+  | "messaging.tick"
+  | "connector_registry.sync";
 
 export interface JobContext {
   /** Aborted when pg-boss gives up on the job (expiry or shutdown past the grace period). */
