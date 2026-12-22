@@ -20,7 +20,7 @@ function here() {
     core.db.withTenant({ organizationId, userId }, run);
   const resolve = (lease: Lease, device = ref, userId: string | null = null) =>
     inTenant((tx) => workSession.resolveConnectorPrincipal(tx, device, lease), device.organizationId, userId);
-  const command = (sessionId: string, kind: string) =>
+  const command = (sessionId: string, kind: "prompt" | "session.start") =>
     inTenant(async (tx) => {
       const [row] = await tx
         .select()

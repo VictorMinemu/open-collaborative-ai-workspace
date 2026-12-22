@@ -2331,6 +2331,8 @@ export const workSessions = appSchema.table(
     mcpTainted: boolean("mcp_tainted").notNull().default(false),
     mcpBound: boolean("mcp_bound").notNull().default(false),
     mcpGeneration: uuid("mcp_generation"),
+    /** 07.42 (ADR-0117 §1): the lease of the `ocw_connectors` bridge, new per prompt; never shared with `mcpGeneration`. */
+    connectorGeneration: uuid("connector_generation"),
     id: id(),
     /** Reassignment invalidates previously minted proxy credentials, even if assigned back. */
     proxyEpoch: uuid("proxy_epoch"),

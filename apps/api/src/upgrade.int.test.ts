@@ -187,6 +187,8 @@ const REGISTRY_MIRROR = "20261223100000_registry_mirror";
 /** 07.41-15 review: `mcp_servers.install_origin` (admin or a member's own install through ocw_connect). */
 const MCP_SERVER_INSTALL_ORIGIN = "20261223110000_mcp_server_install_origin";
 const MCP_SERVER_REGISTRY_NAME = "20261223120000_mcp_server_registry_name";
+/** 07.42 (ADR-0117 §1): `work_sessions.connector_generation`, the lease of the Work Zone connector bridge. */
+const WORK_CONNECTOR_GENERATION = "20261227090000_work_connector_generation";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -303,6 +305,7 @@ const HEAD_ONLY = [
   REGISTRY_MIRROR,
   MCP_SERVER_INSTALL_ORIGIN,
   MCP_SERVER_REGISTRY_NAME,
+  WORK_CONNECTOR_GENERATION,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -586,7 +589,7 @@ type CheckoutTenant = Awaited<ReturnType<typeof checkoutTenant>>;
 // Hash on the server so a failed comparison never prints participant content.
 async function checkoutFacts(prior: pg.Pool, org: string) {
   const existing = {
-    work_sessions: ["offline_since", "completed_at", "queue_revision"],
+    work_sessions: ["offline_since", "completed_at", "queue_revision", "connector_generation"],
     work_zone_policies: [
       "completed_archive_days",
       "artifact_storage_mode",
@@ -1115,7 +1118,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
           }
           const missing = await prior.query(
             `select (select count(*)::int from app.work_sessions where organization_id=$1 and
-                (queue_revision<>1 or offline_since is not null or completed_at is not null)) as clocks,
+                (queue_revision<>1 or num_nonnulls(offline_since,completed_at,connector_generation)>0)) as clocks,
              (select count(*)::int from app.work_zone_policies where organization_id=$1 and completed_archive_days is not null) as policy,
              (select count(*)::int from app.work_prompts where organization_id=$1 and
                 (origin_source<>'unknown' or num_nonnulls(operation_id,client_kind,execution_device_id,requested_mode,execution_mode)>0
@@ -2528,6 +2531,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         REGISTRY_MIRROR,
         MCP_SERVER_INSTALL_ORIGIN,
         MCP_SERVER_REGISTRY_NAME,
+        WORK_CONNECTOR_GENERATION,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

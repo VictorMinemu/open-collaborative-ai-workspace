@@ -107,6 +107,9 @@ async function sponsor(tx: Tx, perms: PermissionService, s: SessionRow, p: Promp
   };
 }
 
+/** 07.42: the connector bridge (`connector-principal.ts`) applies the same sponsor rule. */
+export { sponsor as promptSponsor };
+
 /** Neither the device owner nor the creator is assumed to be the person
  * executing the current prompt. Every use resolves under the same session lock. */
 export async function resolveMcpPrincipal(
