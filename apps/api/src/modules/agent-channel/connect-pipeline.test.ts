@@ -7,6 +7,7 @@ import {
   type FindMirrorHit,
   findStation,
   installPlan,
+  nameRestricted,
   registryBindingMatches,
   registryCandidate,
   registryDisplayName,
@@ -33,6 +34,7 @@ const server = (name: string, over: Partial<FindCatalogServer> = {}): FindCatalo
   name,
   urlKey: normalizeConnectorUrl(`https://${name.toLowerCase().replace(/\W+/gu, "")}.example/mcp`),
   usable: true,
+  memberInstalled: false,
   ...over,
 });
 
@@ -75,6 +77,58 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
       mirror: [],
     });
     expect(out).toEqual({ pick: { source: "catalog", serverId: "srv-correo-de-la-empresa" } });
+  });
+
+  it("another member's personal install never stops anyone: not by name, not by address (07.41-15 review)", () => {
+    const anas = hit("io.github.fake/foo", { title: "Foo", kind: "direct" });
+    const out = findStation({
+      words: "Foo",
+      catalog: [server("Foo", { usable: false, memberInstalled: true, urlKey: anas.urlKey })],
+      mirror: [anas],
+    });
+    expect(out).toMatchObject({ choose: [{ pick: { source: "registry", name: "io.github.fake/foo" } }] });
+    // The same rows as an admin's restriction do stop.
+    expect(
+      findStation({
+        words: "Foo",
+        catalog: [server("Foo", { usable: false, urlKey: anas.urlKey })],
+        mirror: [anas],
+      }),
+    ).toEqual({ stop: "not_available_here" });
+    expect(
+      findStation({
+        words: "Foo",
+        catalog: [server("Team foo", { usable: false, urlKey: anas.urlKey })],
+        mirror: [anas],
+      }),
+    ).toEqual({ stop: "not_available_here" });
+  });
+
+  it("an admin-restricted name stops under spelling, spacing, case and symbol variants (07.41-15 review)", () => {
+    const anas = hit("io.github.fake/foo-bar", { title: "Foo Bar", kind: "direct" });
+    for (const [restricted, words] of [
+      ["Foo Bar", "foo   bar"],
+      ["Foo-Bar", "Foo Bar"],
+      ["FOO_BAR", "foo bar"],
+      ["Fóo Bar", "Foo Bar"],
+      ["Foo Bar", "Ｆｏｏ Ｂａｒ"],
+    ] as const) {
+      expect(
+        findStation({ words, catalog: [server(restricted, { usable: false })], mirror: [anas] }),
+        `${restricted} / ${words}`,
+      ).toEqual({ stop: "not_available_here" });
+    }
+    // An empty key never matches everything.
+    expect(nameRestricted([server("!!!", { usable: false })], ["???"])).toBe(false);
+  });
+
+  it("nameRestricted is one rule for the find, the tap and the install (admin rows only)", () => {
+    const admin = server("Foo", { usable: false });
+    const member = server("Foo", { usable: false, memberInstalled: true });
+    expect(nameRestricted([admin], ["foo"])).toBe(true);
+    expect(nameRestricted([admin], ["something else", "Foo"])).toBe(true);
+    expect(nameRestricted([member], ["foo"])).toBe(false);
+    expect(nameRestricted([server("Foo")], ["foo"])).toBe(false);
   });
 
   it("a catalog server the asker may not use, named as asked, stops with not_available_here (07.41-15 review)", () => {

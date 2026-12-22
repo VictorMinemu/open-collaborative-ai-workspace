@@ -1436,9 +1436,18 @@ export const mcpServers = appSchema.table(
      * Null = no failure recorded (every server before 07.14).
      */
     authFailure: text("auth_failure", { enum: MCP_AUTH_FAILURES }),
+    /**
+     * 07.41-15 review: who decided this server exists. `admin` = every server an admin added (and every server before
+     * 07.41-15); `member` = a member's own install through `ocw_connect` (`installForAsker`). A member's personal install
+     * (still `member` and still audience user{created_by}) never restricts anyone else; an admin's server does.
+     */
+    installOrigin: text("install_origin", { enum: ["admin", "member"] })
+      .notNull()
+      .default("admin"),
   },
   (t) => [
     check("mcp_servers_account_choice_ck", sql`${t.accountChoice} in ('default','ask')`),
+    check("mcp_servers_install_origin_ck", sql`${t.installOrigin} in ('admin','member')`),
     uniqueIndex("mcp_servers_org_safe_name_uq").on(t.organizationId, t.safeName),
     /** Phase 07.6: target of composite foreign keys that carry the organization (FKs bypass RLS). */
     unique("mcp_servers_org_id_uq").on(t.organizationId, t.id),

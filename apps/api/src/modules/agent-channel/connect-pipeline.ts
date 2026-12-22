@@ -8,11 +8,14 @@ import {
   normalizeConnectorUrl,
 } from "@ocw/contracts";
 import {
+  nameRestricted,
   type RegistrySigninKind,
   substituteTemplate,
   type TemplateRow,
   templateVariablesView,
 } from "../connectors";
+
+export { nameRestricted };
 
 /**
  * Phase 07.41 (D-02; CC-11): the pure stations of the connect pipeline. No I/O here: `connect.ts`' driver runs them
@@ -154,6 +157,11 @@ export interface FindCatalogServer {
   name: string;
   urlKey: string | null;
   usable: boolean;
+  /**
+   * 07.41-15 review (D): a member's personal install (`isMemberPersonalInstall`). It is never an admin's decision, so
+   * it holds neither its name nor its address for anyone else: they get their own server.
+   */
+  memberInstalled: boolean;
 }
 
 /** One public-list row as the mirror search answers it: a name, a title, a host and the way in cached so far. */
@@ -351,10 +359,14 @@ export function findStation(p: {
   if (byName) return { pick: { source: "catalog", serverId: byName.serverId } };
   // 07.41-15 review: the company holds a server with this very name, but not for this person (its audience, or it is
   // off). That restriction is the admin's answer: nothing else with the name is found or installed around it.
-  if (p.catalog.some((s) => !s.usable && serviceKeyOf(s.name) === key)) return { stop: "not_available_here" };
-  // Addresses the company holds but not for this person: no public-list row there is ever offered.
+  // 07.41-15 review (D, F): the shared rule (`nameRestricted`) compares exactly and word for word, and another member's
+  // personal install is never such a restriction.
+  if (nameRestricted(p.catalog, [p.words])) return { stop: "not_available_here" };
+  // Addresses an admin holds but not for this person: no public-list row there is ever offered.
   const heldKeys: ReadonlySet<string> = new Set(
-    p.catalog.filter((s) => !s.usable && s.urlKey !== null).map((s) => s.urlKey as string),
+    p.catalog
+      .filter((s) => !s.usable && !s.memberInstalled && s.urlKey !== null)
+      .map((s) => s.urlKey as string),
   );
 
   let restOnly = false;
@@ -366,10 +378,7 @@ export function findStation(p: {
       (s) => s.usable && (serviceKeyOf(s.name) === entryKey || (entryUrl !== null && s.urlKey === entryUrl)),
     );
     if (own) return { pick: { source: "catalog", serverId: own.serverId } };
-    if (
-      (entryUrl !== null && heldKeys.has(entryUrl)) ||
-      p.catalog.some((s) => !s.usable && serviceKeyOf(s.name) === entryKey)
-    )
+    if ((entryUrl !== null && heldKeys.has(entryUrl)) || nameRestricted(p.catalog, [entry.name]))
       return { stop: "not_available_here" };
     if (entry.kind === "mcp") {
       if (entry.auth === "none") return { stop: "not_available_here" };

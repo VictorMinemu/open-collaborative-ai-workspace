@@ -7,8 +7,8 @@ import {
   normalizeConnectorUrl,
   usesOAuthSignIn,
 } from "@ocw/contracts";
-import { mcpServers, type Tx, tenantOf } from "@ocw/db";
-import { eq, isNotNull, sql } from "drizzle-orm";
+import { mcpServerAudiences, mcpServers, type Tx, tenantOf } from "@ocw/db";
+import { asc, eq, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type Core, tenant } from "../../core";
 import { egressFor } from "../../lib/egress";
@@ -21,6 +21,7 @@ import {
   setOAuthStatus,
   usableMcpServerSql,
 } from "../mcp";
+import { isMemberPersonalInstall, nameRestricted } from "./catalog-rules";
 import { perMemberServer } from "./credentials";
 import { connectFlowKey, type FlowConnect, STATE_RE, serverClientsOf, startOAuthFlow } from "./flow";
 import { ConnectorOAuthError, discover, previewClient } from "./oauth";
@@ -222,6 +223,67 @@ export function isInstallableUrl(core: Pick<Core, "env">, url: string): boolean 
   );
 }
 
+/** One catalog server as the connect paths read it for one asker (07.41-15 review D). */
+export interface AskerCatalogRow {
+  server: typeof mcpServers.$inferSelect;
+  /** `app.mcp_server_usable` for the asker (the audience); enabled and proxied are the caller's to add. */
+  usable: boolean;
+  /** A member's personal install (`isMemberPersonalInstall`): it restricts nobody else. */
+  memberInstalled: boolean;
+}
+
+/**
+ * Every catalog server of the organization as `askerId` reads it (tenant RLS; members see the rows, not the secrets):
+ * whether the asker may use it and whether it is a member's personal install. Name, then id order.
+ */
+export async function askerCatalog(tx: Tx, askerId: string): Promise<AskerCatalogRow[]> {
+  const rows = await tx
+    .select({ server: mcpServers, usable: usableMcpServerSql(askerId) })
+    .from(mcpServers)
+    .orderBy(asc(mcpServers.name), asc(mcpServers.id));
+  const audiences = await tx
+    .select({
+      serverId: mcpServerAudiences.serverId,
+      kind: mcpServerAudiences.kind,
+      targetId: mcpServerAudiences.targetId,
+    })
+    .from(mcpServerAudiences);
+  const byServer = new Map<string, Array<{ kind: string; targetId: string }>>();
+  for (const a of audiences) {
+    const list = byServer.get(a.serverId) ?? [];
+    list.push({ kind: a.kind, targetId: a.targetId });
+    byServer.set(a.serverId, list);
+  }
+  return rows.map(({ server, usable }) => ({
+    server,
+    usable: usable === true,
+    memberInstalled: isMemberPersonalInstall(server, byServer.get(server.id) ?? []),
+  }));
+}
+
+/**
+ * What a member's install finds at an address key: the asker's own usable server there (`existing`), an admin's
+ * decision there that the asker may not use (`held`), or nothing that stops a new install of their own (`open`).
+ * Another member's personal install at the same address is ignored: 07.40/07.41 model a member install as a server
+ * whose audience is that one member (`McpServerAudience` user{userId}, one user), so the new asker gets a SEPARATE
+ * member-scoped server rather than being added to someone else's personal server (adding them would turn one member's
+ * install into a shared one that member controls, and the audience kind holds one user only).
+ */
+export function addressFor(
+  rows: readonly AskerCatalogRow[],
+  urlKey: string,
+): { kind: "existing"; server: AskerCatalogRow["server"] } | { kind: "held" } | { kind: "open" } {
+  const same = rows.filter((r) => r.server.url !== null && normalizeConnectorUrl(r.server.url) === urlKey);
+  const mine = same.find((r) => r.usable);
+  if (mine) return { kind: "existing", server: mine.server };
+  if (same.some((r) => !r.memberInstalled)) return { kind: "held" };
+  return { kind: "open" };
+}
+
+/** The rule rows of `askerCatalog` (`nameRestricted`). */
+export const ruleRowsOf = (rows: readonly AskerCatalogRow[]) =>
+  rows.map((r) => ({ name: r.server.name, usable: r.usable, memberInstalled: r.memberInstalled }));
+
 /** What `installForAsker` did: a new server, the asker's own existing one, or why it installed nothing. */
 export type InstallForAsker =
   | { kind: "installed"; serverId: string }
@@ -233,9 +295,10 @@ export type InstallForAsker =
 
 /**
  * R-02: a member's silent install, in the asker's tenant transaction. The address must pass the member URL rules
- * (`checkMcpUrl` and `isMemberProposableUrl`); then, under the organization's install lock for that address key, a
- * catalog server with the same normalised address is reused when the asker may use it (`existing`) and answers `held`
- * otherwise, so nothing is ever duplicated. Else `createMcpServer` creates a per-member sign-in or key server whose
+ * (`checkMcpUrl` and `isMemberProposableUrl`); then, under the organization's install lock for that address key, an
+ * admin-restricted name (`nameRestricted`, with the person's words) answers `held`; a catalog server with the same
+ * normalised address is reused when the asker may use it (`existing`), answers `held` when it is an admin's decision,
+ * and is ignored when it is another member's personal install (`addressFor`: the asker gets their own server). Else `createMcpServer` creates a per-member sign-in or key server whose
  * audience is the asker alone (`user{askerId}`, `created_by` the asker), never with headers, scopes or a client: the
  * member's own account, written later by 07.40's writers, is the only credential. Audited
  * `connector.member_installed {serverId, source}` (ids and the source only).
@@ -246,6 +309,8 @@ export async function installForAsker(
   p: {
     source: "directory" | "registry";
     askerId: string;
+    /** The person's words for the service (the request's), checked against admin-restricted names with the plan's. */
+    words?: readonly string[];
     plan: {
       name: string;
       url: string;
@@ -265,14 +330,13 @@ export async function installForAsker(
   await tx.execute(
     sql`select pg_advisory_xact_lock(hashtext(${`ocw:connect:install:${organizationId}:${urlKey}`}))`,
   );
-  const servers = await tx
-    .select({ id: mcpServers.id, url: mcpServers.url, usable: usableMcpServerSql(p.askerId) })
-    .from(mcpServers)
-    .where(isNotNull(mcpServers.url));
-  const same = servers.filter((s) => s.url !== null && normalizeConnectorUrl(s.url) === urlKey);
-  const usable = same.find((s) => s.usable === true);
-  if (usable) return { kind: "existing", serverId: usable.id };
-  if (same.length > 0) return { kind: "held" };
+  // 07.41-15 review (D, F): the same rules as the find station and the tap, read again in this transaction. An admin's
+  // restriction by name or by address holds; another member's personal install at the address does not.
+  const catalog = await askerCatalog(tx, p.askerId);
+  if (nameRestricted(ruleRowsOf(catalog), [...(p.words ?? []), p.plan.name])) return { kind: "held" };
+  const at = addressFor(catalog, urlKey);
+  if (at.kind === "existing") return { kind: "existing", serverId: at.server.id };
+  if (at.kind === "held") return { kind: "held" };
 
   const input = CreateMcpServerRequest.safeParse({
     ...p.plan,
@@ -282,7 +346,11 @@ export async function installForAsker(
   if (!input.success) return { kind: "refused" };
   let serverId: string;
   try {
-    serverId = (await createMcpServer(core, tx, { ...input.data, url: p.plan.url })).id;
+    serverId = (
+      await createMcpServer(core, tx, { ...input.data, url: p.plan.url }, undefined, {
+        installOrigin: "member",
+      })
+    ).id;
   } catch (err) {
     // A setting the service refuses (a header name, an address): nothing was installed.
     if (err instanceof HttpError && err.statusCode < 500) return { kind: "refused" };

@@ -166,6 +166,7 @@ export {
   disconnectSharedAccount,
   revokeAccountTarget,
 } from "./account-store";
+export * from "./catalog-rules";
 export * from "./connect-api";
 export { memberAccounts } from "./credentials";
 export { connectorFiles } from "./files";

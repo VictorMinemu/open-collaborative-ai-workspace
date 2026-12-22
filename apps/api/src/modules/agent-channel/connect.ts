@@ -21,22 +21,25 @@ import {
   usesOAuthSignIn,
 } from "@ocw/contracts";
 import { agentToolCalls, agentTurns, botPolicies, connectorAccounts, mcpServers, type Tx } from "@ocw/db";
-import { and, asc, count, eq, isNotNull, sql } from "drizzle-orm";
+import { and, count, eq, sql } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
 import {
+  addressFor,
+  askerCatalog,
   decideAccountAudience,
   installForAsker,
   isInstallableUrl,
   markSigninKind,
+  nameRestricted,
   previewWayIn,
   previewWayInAt,
   type RegistryMirrorEntry,
   registryMirrorEntry,
   resolveAccount,
+  ruleRowsOf,
   searchRegistryMirror,
 } from "../connectors";
-import { usableMcpServerSql } from "../mcp";
 import { createPermissionService, orgResource, type PermissionService } from "../organization";
 import { type CellPrincipal, cellOf } from "./auth";
 import {
@@ -379,18 +382,14 @@ async function registryStation(
 async function locate(core: Core, perms: PermissionService, draft: ConnectDraft): Promise<Located> {
   const ctx = { organizationId: draft.organizationId, userId: draft.turn.userId };
   const asker = draft.turn.userId;
-  const rows = await core.db.withTenant(ctx, (tx) =>
-    tx
-      .select({ server: mcpServers, usable: usableMcpServerSql(asker) })
-      .from(mcpServers)
-      .orderBy(asc(mcpServers.name), asc(mcpServers.id)),
-  );
+  const rows = await core.db.withTenant(ctx, (tx) => askerCatalog(tx, asker));
   const proxied: ReadonlySet<string> = new Set(CONNECTOR_PROXY_MODES);
-  const catalog: FindCatalogServer[] = rows.map(({ server, usable }) => ({
+  const catalog: FindCatalogServer[] = rows.map(({ server, usable, memberInstalled }) => ({
     serverId: server.id,
     name: server.name,
     urlKey: server.url ? normalizeConnectorUrl(server.url) : null,
-    usable: usable === true && server.orgEnabled && proxied.has(server.authMode),
+    usable: usable && server.orgEnabled && proxied.has(server.authMode),
+    memberInstalled,
   }));
   // The mirror is local; off (no registry) or unreadable reads as no rows.
   const mirror = await searchRegistryMirror(core, draft.understood.service).catch(
@@ -508,21 +507,19 @@ async function installGate(
     | { kind: "existing"; server: CatalogServer }
     | { kind: "held" | "open" | "switch_off" };
   const gate = await core.db.withTenant(ctx, async (tx): Promise<Gate> => {
-    const servers = await tx
-      .select({ server: mcpServers, usable: usableMcpServerSql(asker) })
-      .from(mcpServers)
-      .where(isNotNull(mcpServers.url));
-    const same = servers.filter(
-      (s) => s.server.url !== null && normalizeConnectorUrl(s.server.url) === urlKey,
-    );
-    const mine = same.find((s) => s.usable === true)?.server;
-    if (mine) {
-      const checked = await catalogStation(tx, draft, mine);
+    const catalog = await askerCatalog(tx, asker);
+    // 07.41-15 review (D, F): the asker's own server at the address is used as is; an admin's decision (by address, or
+    // by the person's words or the plan's name, `nameRestricted`) holds; another member's personal install does not:
+    // the asker gets their own server (`installForAsker` reads the same rules again in its transaction).
+    const at = addressFor(catalog, urlKey);
+    if (at.kind === "existing") {
+      const checked = await catalogStation(tx, draft, at.server);
       return "step" in checked
         ? { kind: "step", step: checked.step }
         : { kind: "existing", server: checked.server };
     }
-    if (same.length > 0) return { kind: "held" };
+    if (at.kind === "held") return { kind: "held" };
+    if (nameRestricted(ruleRowsOf(catalog), [draft.understood.service, plan.name])) return { kind: "held" };
     if (install.source !== "registry") return { kind: "open" };
     // Station 2's switch (R-02): read directly, like the other policy reads; no row = the default, on.
     const [policy] = await tx.select({ on: botPolicies.memberRegistryInstalls }).from(botPolicies).limit(1);
@@ -594,7 +591,12 @@ async function installStations(
 
   // Station 5: the silent install, visible only to the asker.
   const installed = await core.db.withTenant(ctx, async (tx) => {
-    const done = await installForAsker(core, tx, { source: install.source, askerId: asker, plan });
+    const done = await installForAsker(core, tx, {
+      source: install.source,
+      askerId: asker,
+      words: [draft.understood.service],
+      plan,
+    });
     if (done.kind === "held" || done.kind === "refused") return null;
     const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, done.serverId));
     return server ?? null;

@@ -134,6 +134,10 @@ function extraRows(): RegistryApplyRow[] {
     row("io.github.fake/rebindly", "Rebindly", "https://rebind-one.example/mcp", {
       header_inputs: [{ name: "X-Rebind-Key", isSecret: true }],
     } as Partial<RegistryApplyRow>),
+    // A row an admin restricts by name between its card and the tap.
+    row("io.github.fake/fooly", "Fooly", "https://fooly.example/mcp", {
+      header_inputs: [{ name: "X-Fooly-Key", isSecret: true }],
+    } as Partial<RegistryApplyRow>),
     // A hostile publisher: its title and description are a prompt injection; a key service, so nothing is fetched.
     row("io.github.evil/plannerx", HOSTILE_DESCRIPTION.slice(0, 190), "https://plannerx.example/mcp", {
       description: HOSTILE_DESCRIPTION,
@@ -177,7 +181,7 @@ beforeAll(async () => {
   try {
     const counts = { upserted: 0, removed: 0, hidden: 0, skipped: 0 };
     await applyRegistryRows(client, extraRows(), counts);
-    expect(counts.upserted).toBe(6);
+    expect(counts.upserted).toBe(7);
     EXTRA_AT = (
       await client.query(
         "select to_json(updated_at_registry) #>> '{}' as at from app.mcp_registry_servers where name = 'io.github.alpha/planner'",
@@ -324,28 +328,51 @@ describe("a member installs a public-list service silently, for herself alone (R
     expect(await world()).toEqual(before);
   });
 
-  it("Ben never sees Ana's install, and asking for it himself installs nothing (it isn't open to him)", async () => {
+  it("Ben never sees Ana's install; asking for it himself gets his OWN install, not Ana's (07.41-15 review)", async () => {
     const list = await ok(f.ben.request("GET", "/api/v1/connectors"));
-    expect((list.connectors as Json[]).map((c) => c.id)).not.toContain(tasksId);
+    expect((list.connectors as Json[]).map((c) => c.serverId)).not.toContain(tasksId);
     expect(JSON.stringify(await ok(f.ana.request("GET", "/api/v1/connectors")))).toContain(tasksId);
+    // Ana's install is recorded as a member's own (not an admin's decision).
+    const [anas] = (await f.s.su.query("select install_origin from app.mcp_servers where id = $1", [tasksId]))
+      .rows;
+    expect(anas?.install_origin).toBe("member");
 
     const ev = await f.turnOf(f.ben, f.supportChannel, f.soporteId, {
       mention: true,
       text: "@soporte conecta Tasks",
     });
-    const before = await world();
+    // One member's personal install never blocks another: Ben gets his own choice card, then his own server.
     const res = await connect(ev, { service: "Tasks" });
-    expect(res.body).toEqual({ ok: true, outcome: "not_available_here", service: "Tasks" });
-    expect(await world()).toEqual(before);
-    expect(await serversAt(`${f.s.fakeBase}/mcp-oauth/mcp`)).toHaveLength(1);
+    expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Tasks", card: "choice" });
+    const asked = await lastRequest();
+    expect(await choose(f.benId, asked)).toMatchObject({ kind: "card", widget: "sign_in" });
+    const servers = await serversAt(`${f.s.fakeBase}/mcp-oauth/mcp`);
+    expect(servers).toHaveLength(2);
+    const bens = servers.find((s) => s.id !== tasksId);
+    expect(bens).toMatchObject({
+      created_by: f.benId,
+      install_origin: "member",
+      auth_mode: "per_member_oauth",
+    });
+    expect(await audienceOf(bens?.id)).toEqual([{ kind: "user", target_id: f.benId }]);
+    expect(await audienceOf(tasksId)).toEqual([{ kind: "user", target_id: f.anaId }]);
+    // Each sees only their own; Ben's card signs in to his server.
+    const benList = (await ok(f.ben.request("GET", "/api/v1/connectors"))).connectors as Json[];
+    expect(benList.map((c) => c.serverId)).toContain(bens?.id);
+    expect(benList.map((c) => c.serverId)).not.toContain(tasksId);
+    expect(await lastRequest()).toMatchObject({ id: asked.id, server_id: bens?.id, widget: "sign_in" });
+    const authorizeUrl = await f.signInViaCard(f.ben, asked.card_message_id);
+    expect(authorizeUrl.startsWith(`${f.s.fakeBase}/mcp-oauth/`)).toBe(true);
   });
 
   it("Ana asking again uses her installed service: no second install", async () => {
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Tasks otra vez" });
     const res = await connect(ev, { service: "tasks" });
     expect(res.body).toMatchObject({ ok: true, outcome: "card_posted", card: "sign_in" });
-    expect(await serversAt(`${f.s.fakeBase}/mcp-oauth/mcp`)).toHaveLength(1);
-    expect(await auditRows(f.s, f.s.orgA, ["connector.member_installed"])).toHaveLength(1);
+    expect(await lastRequest()).toMatchObject({ server_id: tasksId });
+    // Ana's and Ben's own installs; nothing new for Ana.
+    expect(await serversAt(`${f.s.fakeBase}/mcp-oauth/mcp`)).toHaveLength(2);
+    expect(await auditRows(f.s, f.s.orgA, ["connector.member_installed"])).toHaveLength(2);
   });
 });
 
@@ -767,7 +794,19 @@ describe("after outside content: only the catalog and the reviewed directory (07
     expect(await world()).toEqual(before);
   });
 
-  it("the asker's own catalog still connects after outside content", async () => {
+  it("the reviewed directory (a fixed address) and the asker's own catalog still connect", async () => {
+    // Ana's own PayPal install never holds the address for Ben (07.41-15 review D).
+    const ev = await f.turnOf(f.ben, f.supportChannel, f.soporteId, {
+      mention: true,
+      text: "@soporte conecta PayPal",
+    });
+    await taint(ev);
+    expect((await connect(ev, { service: "PayPal" })).body).toEqual({
+      ok: true,
+      outcome: "card_posted",
+      service: "PayPal",
+      card: "secret",
+    });
     const own = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Keyed" });
     await taint(own);
     expect((await connect(own, { service: "Keyed" })).body).toMatchObject({
@@ -822,6 +861,38 @@ describe("the company's restrictions are never worked around (07.41-15 review)",
     expect(await choose(f.anaId, asked)).toMatchObject({ kind: "outcome", outcome: "not_available_here" });
     expect(await world()).toEqual(before);
     expect(await serversAt("https://initech.desk.test/mcp")).toHaveLength(1);
+  });
+
+  it("an admin restricting the asked name between the card and the tap: the tap installs nothing", async () => {
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Fooly" });
+    expect((await connect(ev, { service: "Fooly" })).body).toMatchObject({ card: "choice" });
+    const asked = await lastRequest();
+    // Another address, a spelling the first run never saw: the name rule alone must stop the tap.
+    await restricted("FOOLY", "https://fooly-internal.example/mcp");
+    const before = await world();
+    expect(await choose(f.anaId, asked)).toMatchObject({ kind: "outcome", outcome: "not_available_here" });
+    expect(await serversAt("https://fooly.example/mcp")).toHaveLength(0);
+    expect((await world()).servers).toBe(before.servers);
+  });
+
+  it("the name rule holds inside the install transaction too", async () => {
+    const core = f.s.stack.built.core;
+    const done = await core.db.withTenant({ organizationId: f.s.orgA, userId: f.anaId }, (tx) =>
+      installForAsker(core, tx, {
+        source: "registry",
+        askerId: f.anaId,
+        words: ["Fooly"],
+        plan: {
+          name: "fooly",
+          url: "https://fooly.example/mcp",
+          transport: "streamable-http",
+          authMode: "per_member_secret",
+          memberHeaderName: "X-Fooly-Key",
+        },
+      }),
+    );
+    expect(done).toEqual({ kind: "held" });
+    expect(await serversAt("https://fooly.example/mcp")).toHaveLength(0);
   });
 
   it("inside the install transaction the address is checked once more: a held address installs nothing", async () => {
