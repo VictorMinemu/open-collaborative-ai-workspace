@@ -26,8 +26,8 @@ for a connector, how third-party tools are named and bounded, or how a connect c
   catalog, because its tools are open-ended.
 - The daemon announces it in `hello` and in capabilities with a new optional field, `connectorBridge` (version 1, with
   the runtimes it supports). An unknown value reads as absent. The existing workspace capability does not change.
-- The lease is a new `connector_generation` on the work session. It never shares the `ocw` generation, so retiring one bridge does
-  not touch the other.
+- The lease is a new `connector_generation` on the work session. It never shares the `ocw`
+  generation, so retiring one bridge does not touch the other.
 - Every prompt command carries a fresh grant: a generation, a digest and the tool list. A session start carries the
   tools only, and no call is accepted until a prompt binds. A steer by the same author keeps the grant. The end of the
   prompt, a disconnect or a newer generation retires it. The tool list changes only between turns.
@@ -42,8 +42,8 @@ for a connector, how third-party tools are named and bounded, or how a connect c
 - A prompt gets the accounts its author may use, by ADR-0115 §1. A bot's accounts are never candidates.
 - In a shared session each prompt uses its own author's accounts, and the timeline names the account that answered.
   This is ADR-0115's stated exception to the chat rule on readers.
-- A bot-sponsored prompt uses the sponsor's accounts, but only those that `accountCovers` the person who asked the bot.
-  The sponsor's private accounts are therefore out unless the sponsor asked.
+- A bot-sponsored prompt uses the sponsor's accounts, but only those whose audience also covers the person who
+  asked the bot (`accountCovers`). The sponsor's private accounts are therefore out unless the sponsor asked.
 - When the author has several accounts on a server, its tools gain an optional `ocw_account` field that lists at most
   5 labels. Those are the only account labels in a grant. The API removes the field before the call. Without it,
   ADR-0115's order decides, and a real tie answers `account_choice_required` with the labels.
