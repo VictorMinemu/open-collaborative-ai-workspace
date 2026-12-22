@@ -590,6 +590,12 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
     body: (t) => ({ ...turn(t), query: "holded" }),
     expected: { status: 200, code: "not_in_turn" },
   },
+  // 07.41-02: a stopped turn connects nothing (no catalog read, no way-in preview, no request row, no card); its own
+  // closed code says why.
+  "POST /connect": {
+    body: (t) => ({ ...turn(t), service: "Notion" }),
+    expected: { status: 200, code: "turn_stopped" },
+  },
 
   // ---------------------------------------------------------------- the sandbox
   "POST /sandbox/exec": { body: (t) => ({ ...turn(t), argv: ["echo", "hi"] }), expected: NO_TRIGGER },

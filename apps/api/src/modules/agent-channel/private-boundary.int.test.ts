@@ -69,6 +69,7 @@ it.each(["helper", "review"])(
           "/typing": { conversationId, typing: true },
           "/cards": { conversationId, threadRootId: null, card, idempotencyKey: randomUUID() },
           "/connectors/find": { query: "tracker" },
+          "/connect": { service: "Tracker" },
           "/tasks/start": { goal: "Start work" },
           "/subagents/launch": { name: "Nested", assignment: "Check again", requestId: randomUUID() },
           "/sandbox/exec": { argv: ["echo", "input"] },
