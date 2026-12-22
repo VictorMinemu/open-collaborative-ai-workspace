@@ -929,6 +929,7 @@ export async function buildApp(
     // session's pool account; the work-session module answers whether a proxied session is live and on which account.
     createModelProxyModule(core, { sessions: workSession.proxyPort }),
     workBrowser.module, // Phase 07.13: the Work Zone browser (built above)
+    workConnectors, // Phase 07.42: a prompt's connector calls, per viewer (built above)
     approvals.module, // Phase 07.2: approvals inbox and decisions (MEM-06)
     approvalsInbox, // Phase 07.24: every pending decision of the viewer, in one list (AGS2-01)
     growth.module,

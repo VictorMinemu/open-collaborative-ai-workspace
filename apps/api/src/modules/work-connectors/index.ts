@@ -1,4 +1,4 @@
-import type { Core } from "../../core";
+import type { ApiModule, Core } from "../../core";
 import type { ApprovalService } from "../approval";
 import type { ConnectorCallService } from "../connectors";
 import type { PermissionService } from "../organization";
@@ -7,10 +7,11 @@ import { requesterRules } from "./approval-hold";
 import { runWorkConnectorCall } from "./call";
 import { createDeviceConnectors, type DeviceConnectorsFactory } from "./device-calls";
 import { mintConnectorGrant } from "./grant";
+import { registerWorkConnectorRoutes } from "./routes";
 
 export type { DeviceConnectorsFactory, DeviceConnectorsRelay } from "./device-calls";
 
-export interface WorkConnectorsModule {
+export interface WorkConnectorsModule extends ApiModule {
   name: "work-connectors";
   /** One relay per Device Link, for the device hub (plan 06). */
   bridge: DeviceConnectorsFactory;
@@ -33,6 +34,7 @@ export function createWorkConnectorsModule(
   const { sessions, connectorCalls: calls, perms } = deps;
   return {
     name: "work-connectors",
+    register: (app) => registerWorkConnectorRoutes(app, core, { perms }),
     bridge: createDeviceConnectors(core, sessions, {
       mint: async (principal) => {
         const requester = await requesterRules(core, principal);

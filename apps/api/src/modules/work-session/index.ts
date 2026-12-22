@@ -157,6 +157,7 @@ export type { CloneLookup } from "./clone-url";
 export { activeSessionsByDevice } from "./device-sessions";
 export { sessionFacts, sessionFactsForUsers } from "./facts";
 export { loadWorkGrowthFeedback, type WorkGrowthFeedback } from "./growth-feedback";
+export { sessionNotFound } from "./hidden";
 export { createWorkSessionAttachmentScope } from "./images";
 export type { OrgQueueOptions, OrgTask } from "./org-queue";
 export { decideArtifactStorage, loadWorkZonePolicy } from "./policy";
