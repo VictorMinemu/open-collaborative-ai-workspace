@@ -3204,7 +3204,7 @@ Plans:
 - [ ] 07.42-13-PLAN.md — W6 · Approval kind work_connector.call and the plan/default permission-mode floor
 - [x] 07.42-14-PLAN.md — W6 · startConnect/startConnections extracted from 07.41's cell routes with a Work Zone origin: session target, session-readable card record, one daily limit over chat and Work Zone, posting in the session
 - [x] 07.42-15-PLAN.md — W8 · ocw connect and connections handlers, gated on hello.connectorBridge, never for sponsored or plan-mode prompts
-- [ ] 07.42-16-PLAN.md — W8 · Web pieces: copy, query hooks, call row, approval row and banner, connect card row with a chat or session host
+- [x] 07.42-16-PLAN.md — W8 · Web pieces: copy, query hooks, call row, approval row and banner, connect card row with a chat or session host
 - [ ] 07.42-17-PLAN.md — W9 · Web wiring: stream and session view, sign-in scroll, Playwright proof at 375 and 1280 px
 - [ ] 07.42-18-PLAN.md — W10 · AGENTS.md connectors row rewritten in place, STATUS entry, full pnpm verify
 - [x] 07.42-19-PLAN.md — W7 · Session cards: per-viewer view route, 07.41's decision routes for session requests, sign-in return to the session
