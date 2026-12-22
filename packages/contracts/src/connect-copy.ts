@@ -11,6 +11,8 @@ import type { ConnectLanguage, ConnectOutcome, ConnectRefusal } from "./connect"
 const EN = {
   // Kind row and pill words (UI-SPEC "State vocabulary").
   kind_label: "Connection",
+  workspace_badge: "Created by the workspace",
+  workspace_badge_note: "This card was made by the workspace, not by the bot.",
   pill_idle: "Waiting for you",
   pill_idle_reader: "Waiting for {name}",
   pill_signing_in: "Signing in",
@@ -198,6 +200,8 @@ export type ConnectCopyKey = keyof typeof EN;
 
 const ES: Readonly<Record<ConnectCopyKey, string>> = {
   kind_label: "Conexión",
+  workspace_badge: "Creada por el espacio de trabajo",
+  workspace_badge_note: "Esta tarjeta la creó el espacio de trabajo, no el bot.",
   pill_idle: "Te toca a ti",
   pill_idle_reader: "Esperando a {name}",
   pill_signing_in: "Iniciando sesión",

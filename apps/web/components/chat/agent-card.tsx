@@ -9,6 +9,8 @@ import {
   type AgentCardStatus,
   APPROVAL_NOTE_MAX,
   type ApprovalRequestStatus,
+  type ConnectLanguage,
+  connectText,
   Id,
   type Message,
   researchPill,
@@ -122,7 +124,13 @@ import { useMe, useMembers } from "@/lib/queries";
 import { useSkillDraftDiff } from "@/lib/skill-chat-queries";
 import { cn } from "@/lib/utils";
 import { useDevices, useWorkZoneOrgSync } from "@/lib/workzone-queries";
-import { ConnectCard, connectKindLabelOf, connectLeadOf, connectPillOf } from "./connect-card";
+import {
+  ConnectCard,
+  connectKindLabelOf,
+  connectLanguageOf,
+  connectLeadOf,
+  connectPillOf,
+} from "./connect-card";
 import { connectorOfferPillOf } from "./connector-offer-body";
 import { ConnectorOfferCard } from "./connector-offer-card";
 import { ConnectorSetupCard, connectorSetupPillOf } from "./connector-setup-card";
@@ -428,8 +436,11 @@ function ApprovalStatusPill({ status }: { status: ApprovalRequestStatus }) {
   );
 }
 
-/** "Created by the workspace" (UI-SPEC Card mirror), described for screen readers. */
-function WorkspaceBadge({ id }: { id: string }) {
+/**
+ * "Created by the workspace" (UI-SPEC Card mirror), described for screen readers. A connect card passes its language
+ * (07.41 gap 2), so a Spanish card reads Spanish; every other card is English, like the app.
+ */
+function WorkspaceBadge({ id, language = "en" }: { id: string; language?: ConnectLanguage }) {
   return (
     <>
       <Badge
@@ -439,10 +450,10 @@ function WorkspaceBadge({ id }: { id: string }) {
         className="normal-case tracking-normal"
       >
         <ShieldCheck aria-hidden />
-        Created by the workspace
+        {connectText(language, "workspace_badge")}
       </Badge>
       <span id={id} className="sr-only">
-        This card was made by the workspace, not by the bot.
+        {connectText(language, "workspace_badge_note")}
       </span>
     </>
   );
@@ -2407,7 +2418,12 @@ function OrdinaryAgentCard({
             <span className={cn("truncate", badge && "shrink-0")} data-testid="agent-card-kind">
               {connect ? connectKindLabelOf(connect) : kind.label}
             </span>
-            {badge ? <WorkspaceBadge id={`${summaryId}-workspace`} /> : null}
+            {badge ? (
+              <WorkspaceBadge
+                id={`${summaryId}-workspace`}
+                {...(connect ? { language: connectLanguageOf(connect) } : {})}
+              />
+            ) : null}
           </span>
           {/* Keyed by status: a change re-mounts the pill only, which fades it in (nothing else moves). */}
           {signIn ? (
