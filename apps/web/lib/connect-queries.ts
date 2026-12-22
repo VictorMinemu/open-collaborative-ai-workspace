@@ -21,7 +21,7 @@ import { refreshCard } from "./card-queries";
 /**
  * Phase 07.41 (D-03, D-05, R-03; UI-SPEC W2): the `connect` card's decision routes. Every route acts on one request by
  * its server-minted id and carries the hash the card's view gave its asker; the card itself carries the next state, read
- * again per viewer through `GET /cards/:id` (`refreshConnectCard`). The browser never sees a token or a key: a sign-in
+ * again per viewer (`refreshConnectCard`). The browser never sees a token or a key: a sign-in
  * answers the vendor's authorize address only, and the whole page goes there (no popup, Pitfall 3).
  */
 
@@ -29,6 +29,8 @@ export const connectRequestKeys = {
   all: ["connect"] as const,
   /** A multi-select's option search (plans 14 and 17). */
   options: (requestId: string, q: string) => ["connect", requestId, "options", q] as const,
+  /** 07.42-16: a Work Zone session's card as this viewer sees it (`GET /connect/:requestId`). Every viewer's copy. */
+  view: (requestId: string) => ["connect", requestId, "view"] as const,
 };
 
 /** The route of one decision on a request: `/api/v1/connect/:requestId/<action>`. */
@@ -39,9 +41,28 @@ export function connectRoute(
   return `/api/v1/connect/${encodeURIComponent(requestId)}/${action}`;
 }
 
+/**
+ * Where a connect card lives, which is what a decision on it reads again: a chat's card with its message
+ * (`GET /cards/:id`), a Work Zone session's by its request (`GET /connect/:requestId`, 07.42-16).
+ */
+export type ConnectHost = { messageId: string } | { requestId: string };
+
 /** Reads the card again for this viewer after a decision, a refusal or a return from the vendor. */
-export function refreshConnectCard(qc: QueryClient, messageId: string): Promise<void> {
-  return refreshCard(qc, messageId);
+export function refreshConnectCard(qc: QueryClient, host: ConnectHost): Promise<void> {
+  return "messageId" in host
+    ? refreshCard(qc, host.messageId)
+    : qc.invalidateQueries({ queryKey: connectRequestKeys.view(host.requestId) });
+}
+
+/** The same, unchanged between renders for the same card: a caller may build its `host` anew each time. */
+function useRefreshConnectCard(host: ConnectHost): () => void {
+  const qc = useQueryClient();
+  const messageId = "messageId" in host ? host.messageId : null;
+  const requestId = "requestId" in host ? host.requestId : "";
+  return useCallback(
+    () => void refreshConnectCard(qc, messageId === null ? { requestId } : { messageId }),
+    [qc, messageId, requestId],
+  );
 }
 
 /**
@@ -88,8 +109,8 @@ function followAuthorizeUrl(raw: string): string {
  * then the whole page goes to the vendor. A refused tap (expired, replaced, no longer allowed) reads the card again so
  * it shows the server's state.
  */
-export function useConnectSignIn(messageId: string) {
-  const qc = useQueryClient();
+export function useConnectSignIn(host: ConnectHost) {
+  const refresh = useRefreshConnectCard(host);
   return useMutation({
     mutationFn: async ({ requestId, actionHash }: { requestId: string; actionHash: string }) => {
       const answer = await api.post(connectRoute(requestId, "sign-in"), {
@@ -99,7 +120,7 @@ export function useConnectSignIn(messageId: string) {
       return followAuthorizeUrl(answer.authorizeUrl);
     },
     onError: (err) => {
-      if (!(err instanceof UnsafeAuthorizeUrlError)) void refreshConnectCard(qc, messageId);
+      if (!(err instanceof UnsafeAuthorizeUrlError)) refresh();
     },
   });
 }
@@ -113,27 +134,24 @@ export const CONNECT_PENDING_REFRESH_MS = 60_000;
  * turns it into "You didn't finish signing in" with Try again once the sign-in's wait lapsed; a page restored from the
  * browser's back-forward cache forgets the tap it made (`onRestore`) and reads the card again at once.
  */
-export function useConnectPendingRefresh(messageId: string, pending: boolean, onRestore: () => void): void {
-  const qc = useQueryClient();
+export function useConnectPendingRefresh(host: ConnectHost, pending: boolean, onRestore: () => void): void {
+  const refresh = useRefreshConnectCard(host);
   const restore = useRef(onRestore);
   restore.current = onRestore;
   useEffect(() => {
     if (!pending) return;
-    const timer = window.setInterval(
-      () => void refreshConnectCard(qc, messageId),
-      CONNECT_PENDING_REFRESH_MS,
-    );
+    const timer = window.setInterval(refresh, CONNECT_PENDING_REFRESH_MS);
     return () => window.clearInterval(timer);
-  }, [qc, messageId, pending]);
+  }, [refresh, pending]);
   useEffect(() => {
     const onShow = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
       restore.current();
-      void refreshConnectCard(qc, messageId);
+      refresh();
     };
     window.addEventListener("pageshow", onShow);
     return () => window.removeEventListener("pageshow", onShow);
-  }, [qc, messageId]);
+  }, [refresh]);
 }
 
 // ---------------------------------------------------------------- W1: choice (07.41-14)
@@ -143,8 +161,8 @@ export function useConnectPendingRefresh(messageId: string, pending: boolean, on
  * tap). `POST …/choose {actionHash, optionIds}` sends the card's own opaque ids only, never a label; the answer moves the
  * card on (`{next: "card"}`, read again) or is the vendor's authorize address (followed like the sign-in tap).
  */
-export function useConnectChoose(messageId: string) {
-  const qc = useQueryClient();
+export function useConnectChoose(host: ConnectHost) {
+  const refresh = useRefreshConnectCard(host);
   return useMutation({
     mutationFn: async ({
       requestId,
@@ -166,10 +184,10 @@ export function useConnectChoose(messageId: string) {
       return "card";
     },
     onSuccess: (next) => {
-      if (next === "card") void refreshConnectCard(qc, messageId);
+      if (next === "card") refresh();
     },
     onError: (err) => {
-      if (!(err instanceof UnsafeAuthorizeUrlError)) void refreshConnectCard(qc, messageId);
+      if (!(err instanceof UnsafeAuthorizeUrlError)) refresh();
     },
   });
 }
@@ -212,8 +230,8 @@ export function useConnectOptions(requestId: string, q: string, { enabled }: { e
  * the request id and hash only. Success or refusal, the card is read again (the server's view says checking, failed or
  * the receipt). The key is never in a toast, a log or an error the card shows.
  */
-export function useConnectSecretSubmit(messageId: string) {
-  const qc = useQueryClient();
+export function useConnectSecretSubmit(host: ConnectHost) {
+  const refresh = useRefreshConnectCard(host);
   const slot = useRef<string | null>(null);
   const mutation = useMutation({
     gcTime: 0,
@@ -226,7 +244,7 @@ export function useConnectSecretSubmit(messageId: string) {
         schema: ConnectDecisionAnswer,
       });
     },
-    onSettled: () => void refreshConnectCard(qc, messageId),
+    onSettled: refresh,
   });
   const { mutate } = mutation;
   const submit = useCallback(
@@ -253,9 +271,8 @@ export function useConnectSecretSubmit(messageId: string) {
  * the answer is only `{ok: true}`, so the card is read again once it settles (success or refusal) and the server's view
  * says what happened. Nothing is optimistic and nothing navigates: Connect again turns the same card into the sign-in.
  */
-export function useConnectDecision(messageId: string, requestId: string) {
-  const qc = useQueryClient();
-  const settled = () => void refreshConnectCard(qc, messageId);
+export function useConnectDecision(host: ConnectHost, requestId: string) {
+  const settled = useRefreshConnectCard(host);
   const post = (action: "confirm" | "cancel" | "undo" | "connect-again", body: Record<string, string>) =>
     api.post(connectRoute(requestId, action), { body, schema: ConnectDecisionAnswer });
   const confirm = useMutation({

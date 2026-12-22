@@ -39,6 +39,7 @@ import {
 } from "./live-answers";
 import { useRealtimeStatus, useTopic } from "./realtime";
 import { refreshAfterReplay } from "./replay-refresh";
+import { onWorkConnectorFrame } from "./work-connector-queries";
 import {
   mergeSessionSnapshot,
   resetDiffViews,
@@ -659,6 +660,7 @@ export function useLiveSession(id: string) {
       }
       dispatch({ kind: "frame", frame });
       if (frame.type === EventTypes.workSessionUsageChanged) refreshSessionUsage(qc, scope, frame);
+      onWorkConnectorFrame(qc, id, frame);
       // A turn ended while the view is open: the viewer saw it (local only, never sent; 07.10-04, R10).
       const ended = turnEndedAt(frame);
       if (ended !== null) markSeen(id, Math.max(Date.now(), ended));

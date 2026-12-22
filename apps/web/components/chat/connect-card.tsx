@@ -15,7 +15,7 @@ import {
 import { type ReactNode, useId } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { useConnectPendingRefresh, useConnectSignIn } from "@/lib/connect-queries";
+import { type ConnectHost, useConnectPendingRefresh, useConnectSignIn } from "@/lib/connect-queries";
 import { cn } from "@/lib/utils";
 import { ConnectChoice } from "./connect-choice";
 import { ConnectConfirm } from "./connect-confirm";
@@ -40,14 +40,15 @@ import { ConnectSecret } from "./connect-secret";
  * `connect-choice.tsx`), the sealed secret (plan 14, `connect-secret.tsx`) and the confirmation (plan 17,
  * `connect-confirm.tsx`) own their padding and footer. Every word comes from `CONNECT_COPY` in the view's language;
  * service names, labels and audience names go through `untrustedNodes` (text only, never a link). Nothing is
- * optimistic: a new state shows only once `GET /cards/:id` returns it.
+ * optimistic: a new state shows only once the server's view returns it. The same body draws a chat's card and a Work
+ * Zone session's (07.42-16): only what a decision reads again differs (`ConnectHost`).
  */
 
 type View = ConnectCardView;
 type Asker = ConnectAskerView;
 
 /** The browser's language for a viewer whose view names none (a reader), guarded for the server render. */
-function browserLanguage(): ConnectLanguage {
+export function browserLanguage(): ConnectLanguage {
   return connectLanguage(typeof navigator === "undefined" ? null : navigator.language);
 }
 
@@ -161,17 +162,17 @@ export function connectLeadOf(view: View): string {
 
 /** W2: one full-width outline button, the account hint, the same-service hint and the audience it consents to. */
 function SignInBody({
-  messageId,
+  host,
   view,
   shown,
 }: {
-  messageId: string;
+  host: ConnectHost;
   view: Extract<Asker, { widget: "sign_in" }>;
   shown: ConnectState;
 }) {
   const language = view.language;
   const id = useId();
-  const signIn = useConnectSignIn(messageId);
+  const signIn = useConnectSignIn(host);
   const accountId = `${id}-account`;
   const sameId = `${id}-same`;
   const audienceId = `${id}-audience`;
@@ -179,7 +180,7 @@ function SignInBody({
   const opensId = `${id}-opens`;
   const busy = shown === "pending" || signIn.isPending || signIn.isSuccess;
   // 07.41 review ME-02: an abandoned sign-in turns into Try again once the server says so.
-  useConnectPendingRefresh(messageId, shown === "pending", signIn.reset);
+  useConnectPendingRefresh(host, shown === "pending", signIn.reset);
   const local = localErrorOf(signIn.error);
   const serverError = shown === "failed" ? (view.error ?? null) : null;
   const failed = shown === "failed" && !busy;
@@ -289,29 +290,29 @@ function StateLine({ view, shown }: { view: Asker; shown: ConnectState }) {
 
 const CLOSED: readonly ConnectState[] = ["expired", "superseded", "cancelled"];
 
-function AskerBody({ messageId, view, shown }: { messageId: string; view: Asker; shown: ConnectState }) {
+function AskerBody({ host, view, shown }: { host: ConnectHost; view: Asker; shown: ConnectState }) {
   if (CLOSED.includes(shown)) return <StateLine view={view} shown={shown} />;
-  if (view.widget === "receipt") return <ConnectReceipt messageId={messageId} view={view} shown={shown} />;
+  if (view.widget === "receipt") return <ConnectReceipt host={host} view={view} shown={shown} />;
   if (shown === "done") return <StateLine view={view} shown={shown} />;
-  if (view.widget === "sign_in") return <SignInBody messageId={messageId} view={view} shown={shown} />;
+  if (view.widget === "sign_in") return <SignInBody host={host} view={view} shown={shown} />;
   // Choice, secret and confirm own their frame (`ownFrameBody`); nothing else reaches here.
   return null;
 }
 
 /** A widget that owns its padding and its footer band (choice, secret, confirm), or null for the padded bodies. */
 function ownFrameBody({
-  messageId,
+  host,
   view,
   shown,
 }: {
-  messageId: string;
+  host: ConnectHost;
   view: Asker;
   shown: ConnectState;
 }): ReactNode {
   if (CLOSED.includes(shown) || shown === "done") return null;
-  if (view.widget === "choice") return <ConnectChoice messageId={messageId} view={view} shown={shown} />;
-  if (view.widget === "secret") return <ConnectSecret messageId={messageId} view={view} shown={shown} />;
-  if (view.widget === "confirm") return <ConnectConfirm messageId={messageId} view={view} shown={shown} />;
+  if (view.widget === "choice") return <ConnectChoice host={host} view={view} shown={shown} />;
+  if (view.widget === "secret") return <ConnectSecret host={host} view={view} shown={shown} />;
+  if (view.widget === "confirm") return <ConnectConfirm host={host} view={view} shown={shown} />;
   return null;
 }
 
@@ -320,16 +321,15 @@ function ownFrameBody({
  * connecting what) and never a button, an option, an audience or a hash.
  */
 export function ConnectCard({
-  messageId,
   view,
   now,
+  ...where
 }: {
-  messageId: string;
-  card: AgentCard;
   view: ConnectCardView;
   /** The frame's clock (`useNow`), so the pill and the body flip to Expired together. */
   now?: number;
-}) {
+} & ({ messageId: string; card: AgentCard } | { host: ConnectHost })) {
+  const host: ConnectHost = "host" in where ? where.host : { messageId: where.messageId };
   const shown = connectShownState(view, now ?? Date.now());
   const frame = "min-w-0 fade-in-0 animate-in duration-150 motion-reduce:animate-none";
   if (!view.viewerIsAsker) {
@@ -352,7 +352,7 @@ export function ConnectCard({
       </div>
     );
   }
-  const own = ownFrameBody({ messageId, view, shown });
+  const own = ownFrameBody({ host, view, shown });
   return (
     <div
       data-testid="connect-card"
@@ -367,7 +367,7 @@ export function ConnectCard({
         </div>
       ) : (
         <div key={`${view.widget}:${shown}`} className="grid min-w-0 gap-2 px-3.5 pb-3.5">
-          <AskerBody messageId={messageId} view={view} shown={shown} />
+          <AskerBody host={host} view={view} shown={shown} />
         </div>
       )}
     </div>

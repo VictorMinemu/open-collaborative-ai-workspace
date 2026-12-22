@@ -11,7 +11,7 @@ import { type ReactNode, useId } from "react";
 import { zoneCity } from "@/components/agent/time";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { useConnectDecision } from "@/lib/connect-queries";
+import { type ConnectHost, useConnectDecision } from "@/lib/connect-queries";
 import { useMe } from "@/lib/queries";
 import { deviceTimeZone } from "@/lib/time-zone";
 import { audienceLine, audienceNames, BODY, copyNodes, errorKey, HINT, localErrorOf } from "./connect-parts";
@@ -56,18 +56,18 @@ const UNDOABLE: ReadonlySet<ReceiptView["outcome"]> = new Set(["connected", "gra
 const CONNECTS_AGAIN: ReadonlySet<ReceiptView["outcome"]> = new Set(["disconnected", "undone"]);
 
 export function ConnectReceipt({
-  messageId,
+  host,
   view,
   shown,
 }: {
-  messageId: string;
+  host: ConnectHost;
   view: ReceiptView;
   shown: ConnectState;
 }) {
   const language = view.language;
   const windowId = useId();
   const zone = useUndoZone();
-  const { undo, connectAgain } = useConnectDecision(messageId, view.requestId);
+  const { undo, connectAgain } = useConnectDecision(host, view.requestId);
   const undoing = undo.isPending || undo.isSuccess;
   const reconnecting = connectAgain.isPending || connectAgain.isSuccess;
   const busy = shown === "pending" || undoing || reconnecting;

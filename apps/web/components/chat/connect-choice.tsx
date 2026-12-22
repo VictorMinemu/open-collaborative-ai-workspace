@@ -16,7 +16,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
-import { CONNECT_OPTIONS_DEBOUNCE_MS, useConnectChoose, useConnectOptions } from "@/lib/connect-queries";
+import {
+  CONNECT_OPTIONS_DEBOUNCE_MS,
+  type ConnectHost,
+  useConnectChoose,
+  useConnectOptions,
+} from "@/lib/connect-queries";
 import { useDebounced } from "@/lib/search-queries";
 import { cn } from "@/lib/utils";
 import {
@@ -94,18 +99,10 @@ const SELECTED =
   "border-primary bg-primary/5 text-primary-text disabled:opacity-100 data-disabled:opacity-100";
 
 /** Single choice: one chip tap is one audited call. */
-function SingleChoice({
-  messageId,
-  view,
-  shown,
-}: {
-  messageId: string;
-  view: ChoiceView;
-  shown: ConnectState;
-}) {
+function SingleChoice({ host, view, shown }: { host: ConnectHost; view: ChoiceView; shown: ConnectState }) {
   const language = view.language;
   const questionId = useId();
-  const choose = useConnectChoose(messageId);
+  const choose = useConnectChoose(host);
   const busy = shown === "pending" || choose.isPending || choose.isSuccess;
   const { line, canRetry } = errorLineOf(view, shown, choose.error, busy);
   const pressedId =
@@ -170,15 +167,7 @@ function SingleChoice({
 }
 
 /** Multi-select: search, a checklist with the selection pinned, and the commit in the footer. */
-function MultiChoice({
-  messageId,
-  view,
-  shown,
-}: {
-  messageId: string;
-  view: ChoiceView;
-  shown: ConnectState;
-}) {
+function MultiChoice({ host, view, shown }: { host: ConnectHost; view: ChoiceView; shown: ConnectState }) {
   const language = view.language;
   const id = useId();
   const questionId = `${id}-question`;
@@ -191,7 +180,7 @@ function MultiChoice({
   );
   const q = useDebounced(query.trim(), CONNECT_OPTIONS_DEBOUNCE_MS);
   const found = useConnectOptions(view.requestId, q, { enabled: view.searchable !== null });
-  const choose = useConnectChoose(messageId);
+  const choose = useConnectChoose(host);
   const busy = shown === "pending" || choose.isPending || choose.isSuccess;
   const { line, canRetry } = errorLineOf(view, shown, choose.error, busy);
 
@@ -373,17 +362,17 @@ function MultiChoice({
 
 /** The choice widget: chips for a single choice, the searchable checklist for a multi-select. */
 export function ConnectChoice({
-  messageId,
+  host,
   view,
   shown,
 }: {
-  messageId: string;
+  host: ConnectHost;
   view: ChoiceView;
   shown: ConnectState;
 }) {
   return view.multi ? (
-    <MultiChoice messageId={messageId} view={view} shown={shown} />
+    <MultiChoice host={host} view={view} shown={shown} />
   ) : (
-    <SingleChoice messageId={messageId} view={view} shown={shown} />
+    <SingleChoice host={host} view={view} shown={shown} />
   );
 }

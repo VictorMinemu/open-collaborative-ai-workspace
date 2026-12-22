@@ -234,7 +234,7 @@ const decidedFmt = new Intl.DateTimeFormat("en", {
   minute: "2-digit",
 });
 
-function StatusPill({ status, label }: { status: AgentCardStatus; label?: string | undefined }) {
+export function StatusPill({ status, label }: { status: AgentCardStatus; label?: string | undefined }) {
   const s = STATUS[status] ?? STATUS.info;
   // 07.6 (R1): a platform-owned card's own word ("No reply", "Received"); the tone stays the status's.
   const word = label ?? s.label;
@@ -438,9 +438,18 @@ function ApprovalStatusPill({ status }: { status: ApprovalRequestStatus }) {
 
 /**
  * "Created by the workspace" (UI-SPEC Card mirror), described for screen readers. A connect card passes its language
- * (07.41 gap 2), so a Spanish card reads Spanish; every other card is English, like the app.
+ * (07.41 gap 2), so a Spanish card reads Spanish; every other card is English, like the app. `note` replaces the
+ * description where no bot is around: a Work Zone session's card (07.42-16).
  */
-function WorkspaceBadge({ id, language = "en" }: { id: string; language?: ConnectLanguage }) {
+export function WorkspaceBadge({
+  id,
+  language = "en",
+  note = connectText(language, "workspace_badge_note"),
+}: {
+  id: string;
+  language?: ConnectLanguage;
+  note?: string;
+}) {
   return (
     <>
       <Badge
@@ -453,7 +462,7 @@ function WorkspaceBadge({ id, language = "en" }: { id: string; language?: Connec
         {connectText(language, "workspace_badge")}
       </Badge>
       <span id={id} className="sr-only">
-        {connectText(language, "workspace_badge_note")}
+        {note}
       </span>
     </>
   );
@@ -881,7 +890,7 @@ export function cardExpiresIn(iso: string, now: number = Date.now()): string {
 }
 
 /** Re-renders once `deadline` passes, so "Approved" turns "Not used" and a timer moves on without a reload. */
-function useNow(deadline: string | null | undefined): number {
+export function useNow(deadline: string | null | undefined): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!deadline) return;

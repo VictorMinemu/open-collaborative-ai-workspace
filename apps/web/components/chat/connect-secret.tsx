@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
-import { useConnectSecretSubmit } from "@/lib/connect-queries";
+import { type ConnectHost, useConnectSecretSubmit } from "@/lib/connect-queries";
 import { cn } from "@/lib/utils";
 import {
   ACTION,
@@ -35,11 +35,11 @@ import {
 type SecretView = Extract<ConnectAskerView, { widget: "secret" }>;
 
 export function ConnectSecret({
-  messageId,
+  host,
   view,
   shown,
 }: {
-  messageId: string;
+  host: ConnectHost;
   view: SecretView;
   shown: ConnectState;
 }) {
@@ -55,7 +55,7 @@ export function ConnectSecret({
   // Booleans only: whether the field holds anything, and whether the key is shown on this screen.
   const [filled, setFilled] = useState(false);
   const [revealed, setRevealed] = useState(false);
-  const secret = useConnectSecretSubmit(messageId);
+  const secret = useConnectSecretSubmit(host);
   const busy = shown === "pending" || secret.isPending || secret.isSuccess;
   const serverError = shown === "failed" && !busy ? (view.error ?? null) : null;
   const local = busy ? null : localErrorOf(secret.error);

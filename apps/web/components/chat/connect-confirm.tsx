@@ -11,7 +11,7 @@ import {
 import { type ReactNode, useId } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { useConnectDecision } from "@/lib/connect-queries";
+import { type ConnectHost, useConnectDecision } from "@/lib/connect-queries";
 import { cn } from "@/lib/utils";
 import {
   ACTION,
@@ -138,17 +138,17 @@ const COMMIT: Record<ConfirmView["change"], { key: ConnectCopyKey; variant: "def
 };
 
 export function ConnectConfirm({
-  messageId,
+  host,
   view,
   shown,
 }: {
-  messageId: string;
+  host: ConnectHost;
   view: ConfirmView;
   shown: ConnectState;
 }) {
   const language = view.language;
   const leadId = useId();
-  const { confirm, cancel } = useConnectDecision(messageId, view.requestId);
+  const { confirm, cancel } = useConnectDecision(host, view.requestId);
   const committing = shown === "pending" || confirm.isPending || confirm.isSuccess;
   const cancelling = cancel.isPending || cancel.isSuccess;
   const busy = committing || cancelling;
