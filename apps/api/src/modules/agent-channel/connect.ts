@@ -138,7 +138,9 @@ import { publicListGate } from "./public-list";
  * is the "Just for me" / "Ask an admin" choice; an ambiguous name asks which; an unknown one is refused with its
  * sentence. These station 2 cards are posted before any find, with no audience on the request (plan 20 decides it).
  * A decided shared audience runs the stations like the asker's own, then the server's own audience must cover it, or
- * be one the asker may widen (`serverAudienceFit`; widened only at the tap, the consent), else the over-reach choice.
+ * be one the asker may widen (`serverAudienceFit`: an admin, or a lead on their own install), else the over-reach
+ * choice. The widening is stored on the request, stated on the card when it opens the service to the whole company,
+ * bound into the hash, checked again at the tap and written only where the shared account is sealed.
  */
 
 const tags = ["agent-channel"];

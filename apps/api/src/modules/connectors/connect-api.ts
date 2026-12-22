@@ -392,10 +392,30 @@ async function unitPaths(tx: Tx, ids: readonly string[]): Promise<Map<string, st
 }
 
 /**
- * Writes the widening a card consented to (`consented`, the server audience it stated and its hash bound), decided
- * again in this transaction as the asker through `serverAudienceFit`, through `updateMcpServer` (which audits
+ * Holds the server row for update in the caller's transaction (security review, 07.41-18): the read, the decision and
+ * the write of its audience happen under this one lock, so an admin's concurrent change is either seen or waited for,
+ * never overwritten. False when the row is gone (or not visible to the transaction's user).
+ */
+export async function lockMcpServer(tx: Tx, serverId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: mcpServers.id })
+    .from(mcpServers)
+    .where(eq(mcpServers.id, serverId))
+    .for("update");
+  return row !== undefined;
+}
+
+/**
+ * Writes the widening a card consented to (`consented`, the server audience it stated and its hash bound), in the
+ * transaction that seals the shared account, so the server opens only if the account is actually stored (the sign-in
+ * cancelled or failed leaves it as it was). The one call every shared-account sealing step makes before it stores the
+ * account: the organization OAuth callback (`completeSharedSignIn`) today, a key-based shared account (plan 21) next.
+ *
+ * Under the server row's lock (`lockMcpServer`, the first statement), the widening is decided again as the asker
+ * (`serverAudienceFit`, `ownPersonalInstall`) and written through `updateMcpServer` (which audits
  * `connector.audience_changed` and `mcp.server.updated` as for any audience change). True when the server now covers
- * the audience; false when it no longer may be widened, or the widening decided now is not exactly the consented one.
+ * the audience; false when the row is gone, it may no longer be widened, or the widening decided now is not exactly
+ * the consented one (an admin narrowed or widened it meanwhile: their change stands).
  */
 export async function widenServerAudience(
   core: Core,
@@ -408,6 +428,7 @@ export async function widenServerAudience(
     consented: McpServerAudience | null;
   },
 ): Promise<boolean> {
+  if (!(await lockMcpServer(tx, p.serverId))) return false;
   const fit = await serverAudienceFit(tx, perms, p);
   if (fit.kind === "refused") return false;
   const to = wideningOf(fit);

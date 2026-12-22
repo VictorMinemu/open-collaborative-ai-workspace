@@ -394,13 +394,14 @@ describe("a shared sign-in saves exactly the audience the card stated", () => {
       },
       connect: { requestId: row.id, actionHash: row.action_hash },
     });
-    // The tap is the consent (R-03): only now is the server opened to the team, with the unit Alex leads.
-    expect(await serverAudience(linear.id)).toEqual([`unit:${unit.soporte}`]);
+    // The tap is the consent (R-03), but the server opens only where the account is sealed (security review).
+    expect(await serverAudience(linear.id)).toEqual([`user:${f.s.alexId}`]);
 
     f.s.fake.setScenario({ id_token_email: "soporte@fake-mcp.test" });
     const done = await f.finishSignIn(f.s.alex, authorizeUrl);
     expect(done.status).toBe(302);
     expect(done.location).toBe(`${WEB()}/chat/dm/${agent.orionDm}?m=${row.card_message_id}`);
+    expect(await serverAudience(linear.id)).toEqual([`unit:${unit.soporte}`]);
 
     const accounts = await sharedAccounts(linear.id);
     expect(accounts).toHaveLength(1);
@@ -678,6 +679,7 @@ describe("named people never silently open a server to everyone (security review
 
     const authorizeUrl = await f.signInViaCard(f.s.victor, row.card_message_id);
     expect(await flowOf(row.id)).toMatchObject({ shared: { serverAudience: { kind: "everyone" } } });
+    expect((await serverAudience(pizarra.id)).length).toBe(2);
     expect((await f.finishSignIn(f.s.victor, authorizeUrl)).status).toBe(302);
     expect(await serverAudience(pizarra.id)).toEqual([]);
     expect(await sharedAccounts(pizarra.id)).toMatchObject([
@@ -693,5 +695,104 @@ describe("named people never silently open a server to everyone (security review
     );
     expect(row.change).toBeNull();
     expect(await viewOf(f.s.victor, row.card_message_id)).toMatchObject({ opensServer: null });
+  });
+});
+
+describe("the server opens only where the account is sealed, under its row lock (security review, 07.41-18)", () => {
+  /** An admin's server for Comercial and Ops' Calidad (Víctor is in Comercial). */
+  const adminServer = (name: string) =>
+    f.registerService(name, { audience: { kind: "units", unitIds: [unit.comercial, unit.calidadOps] } });
+  const sorted = async (serverId: string) => (await serverAudience(serverId)).sort();
+  const both = () => [`unit:${unit.calidadOps}`, `unit:${unit.comercial}`].sort();
+
+  /** Runs `fn` while a superuser transaction holds the server row and changes it; commits after `fn` started. */
+  async function adminChangesWhile<T>(serverId: string, change: string, fn: () => Promise<T>): Promise<T> {
+    await f.s.su.query("begin");
+    await f.s.su.query("select id from app.mcp_servers where id = $1 for update", [serverId]);
+    await f.s.su.query(change, [serverId]);
+    const running = fn();
+    await new Promise((r) => setTimeout(r, 400));
+    await f.s.su.query("commit");
+    return running;
+  }
+
+  it("Víctor taps Sign in for Ventas, then cancels at the vendor: the server audience is unchanged", async () => {
+    const mural = await adminServer("Mural");
+    const row = await cardOf(
+      await victorTurn(),
+      { service: "Mural", account: "ventas@", for: { kind: "teams", names: ["Ventas"] } },
+      "sign_in",
+    );
+    expect(row.change).toEqual({
+      kind: "server_audience",
+      to: { kind: "units", unitIds: [unit.calidadOps, unit.comercial, unit.ventas].sort() },
+    });
+    const authorizeUrl = await f.signInViaCard(f.s.victor, row.card_message_id);
+    expect(await sorted(mural.id)).toEqual(both());
+    f.s.fake.setScenario({ deny: true });
+    const done = await f.finishSignIn(f.s.victor, authorizeUrl);
+    expect(done.location).toBe(`${WEB()}/chat/dm/${agent.atlasDm}?m=${row.card_message_id}`);
+    expect(await requestRow(row.id)).toMatchObject({ state: "failed", result_code: "vendor_cancel" });
+    expect(await sorted(mural.id)).toEqual(both());
+    expect(await sharedAccounts(mural.id)).toEqual([]);
+  });
+
+  it("an admin narrows the server between the card and the tap: the tap refuses, nothing re-added", async () => {
+    const tapiz = await adminServer("Tapiz");
+    const row = await cardOf(
+      await victorTurn(),
+      { service: "Tapiz", account: "ventas@", for: { kind: "teams", names: ["Ventas"] } },
+      "sign_in",
+    );
+    await f.s.su.query("delete from app.mcp_server_audiences where server_id = $1 and target_id = $2", [
+      tapiz.id,
+      unit.calidadOps,
+    ]);
+    const flows = (await f.flowRecords()).length;
+    const res = await f.tap(f.s.victor, row.id, row.action_hash);
+    expect(res.status, JSON.stringify(res.body)).toBe(403);
+    expect(res.body?.error?.code).toBe("not_allowed");
+    expect((await f.flowRecords()).length).toBe(flows);
+    expect(await requestRow(row.id)).toMatchObject({ state: "failed", result_code: "not_allowed" });
+    expect(await serverAudience(tapiz.id)).toEqual([`unit:${unit.comercial}`]);
+  });
+
+  it("an admin re-scopes the server while the callback is in flight: it waits on the row and keeps the admin's change", async () => {
+    const lienzo = await adminServer("Lienzo");
+    const row = await cardOf(
+      await victorTurn(),
+      { service: "Lienzo", account: "ventas@", for: { kind: "teams", names: ["Ventas"] } },
+      "sign_in",
+    );
+    const authorizeUrl = await f.signInViaCard(f.s.victor, row.card_message_id);
+    const done = await adminChangesWhile(
+      lienzo.id,
+      `delete from app.mcp_server_audiences where server_id = $1 and target_id = '${unit.calidadOps}'`,
+      () => f.finishSignIn(f.s.victor, authorizeUrl),
+    );
+    expect(done.location).toBe(`${WEB()}/chat/dm/${agent.atlasDm}?m=${row.card_message_id}`);
+    expect(await serverAudience(lienzo.id)).toEqual([`unit:${unit.comercial}`]);
+    expect(await sharedAccounts(lienzo.id)).toEqual([]);
+    expect(await requestRow(row.id)).toMatchObject({ state: "failed", result_code: "not_allowed" });
+  });
+
+  it("an admin turns the lead's own install off while his callback is in flight: nothing saved, nothing opened", async () => {
+    const cuaderno = await f.registerService("Cuaderno", { audience: { kind: "user", userId: f.s.alexId } });
+    await personalInstallOf(cuaderno.id, f.s.alexId);
+    const row = await cardOf(
+      await alexTurn(),
+      { service: "Cuaderno", account: "soporte@", for: { kind: "teams", names: ["Soporte"] } },
+      "sign_in",
+    );
+    const authorizeUrl = await f.signInViaCard(f.s.alex, row.card_message_id);
+    const done = await adminChangesWhile(
+      cuaderno.id,
+      "update app.mcp_servers set org_enabled = false where id = $1",
+      () => f.finishSignIn(f.s.alex, authorizeUrl),
+    );
+    expect(done.location).toBe(`${WEB()}/chat/dm/${agent.orionDm}?m=${row.card_message_id}`);
+    expect(await serverAudience(cuaderno.id)).toEqual([`user:${f.s.alexId}`]);
+    expect(await sharedAccounts(cuaderno.id)).toEqual([]);
+    expect(await requestRow(row.id)).toMatchObject({ state: "failed", result_code: "not_allowed" });
   });
 });

@@ -17,7 +17,6 @@ import {
   serverAudienceFit,
   startConnectSignIn,
   wideningOf,
-  widenServerAudience,
 } from "../connectors";
 import type { PermissionService } from "../organization";
 import { failConnectRequest } from "./connect-complete";
@@ -45,11 +44,12 @@ import { updateConnectCard } from "./connect-view";
  *    and codes only).
  *
  * 07.41-18 (D-02, R-03, R-05): a card for a team, people or the whole company. The tap is the consent to exactly that
- * audience: step 1 decides it again (`decideAccountAudience` as the caller, and the server's own audience must cover it
- * or be one they may widen, `serverAudienceFit`; a request from a tainted turn never shares), step 2 starts the shared
- * account sign-in (`startConnectSignIn` with the audience: principal `organization`, `shared`), and step 3 widens the
- * server's audience if needed (`widenServerAudience`, decided once more, audited by the mcp module) in the same
- * transaction as the pending move. Any refusal fails the request `not_allowed` and answers 403 `not_allowed`.
+ * audience: step 1 decides it again (`decideAccountAudience` as the caller; a request from a tainted turn never
+ * shares), and the server's own audience must cover it, or the widening decided now (`serverAudienceFit`, read only)
+ * must be exactly the one the card stated and its hash bound (`serverWideningOf`). Step 2 starts the shared account
+ * sign-in (`startConnectSignIn` with the audience and that widening: principal `organization`, `shared`). Nothing is
+ * widened at the tap: the server opens only where the account is sealed (`completeSharedSignIn` →
+ * `widenServerAudience`, under the server row's lock). Any refusal fails the request `not_allowed` and answers 403.
  */
 
 /** Taps per member and minute (each one may reach the provider's discovery once). */
@@ -182,7 +182,6 @@ export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: P
           }
 
           // 3. Pending, the card's "Opening…" view and the one audit row.
-          let widenRefused = false;
           const pending = await core.db
             .withTenant(tenant(req), async (tx) => {
               const moved = await transition(
@@ -192,19 +191,6 @@ export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: P
                 { station: 7, resultCode: null },
               );
               if (!moved) return false;
-              // 07.41-18: the server is opened to the audience only now, with the tap's consent (decided again here).
-              if (
-                audience.kind !== "owner" &&
-                !(await widenServerAudience(core, tx, perms, {
-                  serverId: row.serverId ?? "",
-                  askerId: row.askerUserId,
-                  audience,
-                  consented,
-                }))
-              ) {
-                widenRefused = true;
-                throw forbidden(NOT_ALLOWED, "not_allowed");
-              }
               await updateConnectCard(tx, core, moved);
               await core.audit.record(tx, {
                 action: "connector.connect_decided",
@@ -219,7 +205,6 @@ export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: P
             .catch(async (err: unknown) => {
               // The flow record must never outlive a tap that did not stand.
               await discardConnectSignIn(core, started.authorizeUrl);
-              if (widenRefused) await failRequest(core, req, row.id, "not_allowed").catch(() => {});
               throw err;
             });
           if (!pending) {

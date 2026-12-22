@@ -27,7 +27,7 @@ import {
 import { orgResource, type PermissionService } from "../organization";
 import { decideAccountAudience } from "./account-rights";
 import { assertSharedLabelFree, createSharedAccount } from "./account-store";
-import { answerConnectCard, connectOrgFailureOf } from "./connect-api";
+import { answerConnectCard, connectOrgFailureOf, lockMcpServer, widenServerAudience } from "./connect-api";
 import {
   ccBundleFrom,
   clientSecretFor,
@@ -726,9 +726,24 @@ async function completeSharedSignIn(
     | "failed";
   try {
     stored = await core.db.withTenant(ctx, async (tx) => {
+      // 07.41-18 review: a sign-in from a connect card holds the server row first, so the rights, the server's own
+      // audience and its widening are read and written under one lock (an admin's concurrent change is waited for).
+      if (flow.connect && !(await lockMcpServer(tx, flow.serverId))) return "gone";
       // Decided again where it is sealed: a rule or membership that changed during the code exchange wins.
       const holds = await sharedSignInHolds(tx, perms, flow, shared);
       if (holds !== "ok") return holds;
+      // 07.41-18 review: the server opens (exactly as the card stated) only here, with the account in the same
+      // transaction, so a cancelled or failed sign-in never leaves it widened. A Settings sign-in never widens it.
+      if (
+        flow.connect &&
+        !(await widenServerAudience(core, tx, perms, {
+          serverId: flow.serverId,
+          askerId: shared.createdBy,
+          audience: shared.audience,
+          consented: shared.serverAudience ?? null,
+        }))
+      )
+        return "denied";
       const account = await createSharedAccount(tx, core, {
         serverId: flow.serverId,
         label: shared.label,
