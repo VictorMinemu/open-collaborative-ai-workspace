@@ -1217,6 +1217,10 @@ export async function advanceConnect(
   });
   if (!loaded) return { kind: "refused", code: "not_in_turn", station: CONNECT_STATION.rights };
   const { request, turn, resumed } = loaded;
+  // 07.41 gap 2: a workspace kept before station 1 refused key-shaped names (07.41-21) is refused here the same way,
+  // never filled, stored or echoed (dropping it would ask the person for the workspace again).
+  if (keptKeyShapedWorkspace(request.candidate))
+    return { kind: "refused", code: "key_in_chat", station: CONNECT_STATION.understand };
   const understood = understand({
     service: request.service,
     ...(request.label ? { account: request.label } : {}),
@@ -1261,6 +1265,12 @@ export async function advanceConnect(
     },
     CONNECT_STATION.find,
   );
+}
+
+/** True when the workspace a choice card kept looks like a key, whatever its shape (a row from before 07.41-21). */
+function keptKeyShapedWorkspace(candidate: unknown): boolean {
+  const kept = (candidate as { workspace?: unknown } | null)?.workspace;
+  return typeof kept === "string" && isSecretShaped(kept);
 }
 
 /** The workspace a choice card kept for its resume, re-checked as the call's own field (one safe label), if any. */
