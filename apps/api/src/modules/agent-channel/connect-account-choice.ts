@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { CONNECT_LIMITS, type ConnectLanguage, connectText, Id } from "@ocw/contracts";
-import { agentTurns, connectRequests, type Tx, tenantOf } from "@ocw/db";
+import { connectRequests, type Tx, tenantOf } from "@ocw/db";
 import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
@@ -8,6 +8,7 @@ import { canonicalHash } from "../../lib/canonical-json";
 import { type AccountCandidate, accountCandidates } from "../connectors";
 import type { AgentTurnRow } from "./claim";
 import { failConnectRequest } from "./connect-complete";
+import { liveMarks, NO_MARKS, type TurnMarks, unionMarks } from "./connect-marks";
 import { CONNECT_STATION, labelKindOf } from "./connect-pipeline";
 import {
   type ConnectRequestRow,
@@ -64,24 +65,9 @@ const CARD_ORIGINS: ReadonlySet<string> = new Set(["mention", "reply_mode", "que
 export const accountChoiceTurn = (turn: Pick<AgentTurnRow, "privateKind" | "originKind">): boolean =>
   !turn.privateKind && CARD_ORIGINS.has(turn.originKind);
 
-/** The marks a turn's continuation carries: its taint, a member's sign-in data and a Work Zone session's output. */
-export interface TurnMarks {
-  tainted: boolean;
-  memberData: boolean;
-  sessionOutputRead: boolean;
-}
-
-const NO_MARKS: TurnMarks = { tainted: false, memberData: false, sessionOutputRead: false };
-
 /** What a request keeps in `candidate` (unused otherwise by an account choice): the marks besides `tainted`. */
 const StoredMarks = z.object({
   marks: z.object({ memberData: z.boolean(), sessionOutputRead: z.boolean() }),
-});
-
-const unionMarks = (a: TurnMarks, b: TurnMarks): TurnMarks => ({
-  tainted: a.tainted || b.tainted,
-  memberData: a.memberData || b.memberData,
-  sessionOutputRead: a.sessionOutputRead || b.sessionOutputRead,
 });
 
 const sameMarks = (a: TurnMarks, b: TurnMarks): boolean =>
@@ -100,20 +86,6 @@ function marksOf(row: Pick<ConnectRequestRow, "tainted" | "candidate">): TurnMar
 const storedMarks = (m: TurnMarks) => ({
   marks: { memberData: m.memberData, sessionOutputRead: m.sessionOutputRead },
 });
-
-/** A turn's marks as they stand now (none when the turn is gone). */
-async function liveMarks(tx: Tx, eventId: string): Promise<TurnMarks> {
-  const [row] = await tx
-    .select({
-      tainted: agentTurns.tainted,
-      memberData: agentTurns.memberData,
-      sessionOutputRead: agentTurns.sessionOutputRead,
-    })
-    .from(agentTurns)
-    .where(eq(agentTurns.eventId, eventId))
-    .limit(1);
-  return row ?? NO_MARKS;
-}
 
 /** An option's server-held value: the account it stands for. */
 const AccountOptionValue = z.strictObject({ kind: z.literal("account"), accountId: Id });

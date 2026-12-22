@@ -6,6 +6,7 @@ import { canonicalHash } from "../../lib/canonical-json";
 import type { ConnectCards } from "../../lib/chat-agent-bridge";
 import { randomToken } from "../../lib/crypto";
 import { chatRouteOf } from "./connect-card";
+import { continuationMarks } from "./connect-marks";
 import { providerLabelMismatch } from "./connect-pipeline";
 import { type ConnectRequestRow, loadConnectRequest, transition, undoUntil } from "./connect-requests";
 import { updateConnectCard } from "./connect-view";
@@ -21,8 +22,8 @@ import { updateConnectCard } from "./connect-view";
  *   request becomes the receipt (done, `connected`, the account id, the provider's account name when it is not the
  *   one asked for, 07.41-18, and a one-use Undo
  *   for 24 hours, 07.41-16: `undo_hash`, `undo_until`) and the bot gets one
- *   `agent.card_action.v1` with `connected`, for the asker, carrying the request's taint into the new turn, so it
- *   continues the original request.
+ *   `agent.card_action.v1` with `connected`, for the asker, carrying the request's taint and the originating turn's
+ *   live marks into the new turn (`continuationMarks`), so it continues the original request.
  * - `registerConnectCards`: the `ConnectCards` provider the connectors module's OAuth callback calls through the bridge
  *   (it never imports this module). Both act only on the transaction user's own request (owner RLS), only while it is
  *   pending under the flow record's hash and server, and answer the card's chat route (validated as an internal app
@@ -141,6 +142,9 @@ export async function completeConnectRequest(
   if (!done) return { route };
   await updateConnectCard(tx, core, done);
   if (done.cardMessageId) {
+    // R-05 (07.41 review HI-01): the request's taint and the originating turn's marks as they stand now, so a turn that
+    // read outside content, a member's data or a session's output after posting the card never continues clean.
+    const marks = await continuationMarks(tx, done);
     await core.chatAgent.emitCardAction(
       tx,
       {
@@ -149,8 +153,10 @@ export async function completeConnectRequest(
         actorUserId: p.userId,
         turnUserId: p.userId,
         connected: { service: done.service, label: done.label },
-        // R-05: a request from a tainted turn continues in a tainted turn (set before the event is appended).
-        tainted: done.tainted,
+        // Set on the re-run turn rows before the event is appended.
+        tainted: marks.tainted,
+        memberData: marks.memberData,
+        sessionOutputRead: marks.sessionOutputRead,
       },
       tenantOf(tx).afterCommit,
     );

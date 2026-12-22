@@ -39,6 +39,7 @@ import {
 import { disconnect, disconnectOrg } from "../connectors/credentials";
 import type { PermissionService } from "../organization";
 import { newUndoHash } from "./connect-complete";
+import { continuationMarks } from "./connect-marks";
 import { CONNECT_STATION } from "./connect-pipeline";
 import {
   type ConnectRequestChange,
@@ -198,12 +199,23 @@ async function auditDecision(
   });
 }
 
-/** The bot hears one approved card action for the asker's confirm (R-05: the request's taint is carried). */
+/**
+ * The bot hears one approved card action for the asker's confirm (R-05: the request's taint and, 07.41 review HI-01,
+ * the originating turn's live marks are carried, `continuationMarks`).
+ */
 async function emitConfirmed(tx: Tx, core: Core, row: ConnectRequestRow, userId: string): Promise<void> {
   if (!row.cardMessageId) return;
+  const marks = await continuationMarks(tx, row);
   await core.chatAgent.emitCardAction(
     tx,
-    { messageId: row.cardMessageId, outcome: "approved", actorUserId: userId, tainted: row.tainted },
+    {
+      messageId: row.cardMessageId,
+      outcome: "approved",
+      actorUserId: userId,
+      tainted: marks.tainted,
+      memberData: marks.memberData,
+      sessionOutputRead: marks.sessionOutputRead,
+    },
     tenantOf(tx).afterCommit,
   );
 }
