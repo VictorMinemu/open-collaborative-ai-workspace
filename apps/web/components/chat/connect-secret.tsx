@@ -12,6 +12,7 @@ import { useConnectSecretSubmit } from "@/lib/connect-queries";
 import { cn } from "@/lib/utils";
 import {
   ACTION,
+  audienceLine,
   BODY,
   copyNodes,
   errorKey,
@@ -48,6 +49,7 @@ export function ConnectSecret({
   const storeId = `${id}-store`;
   const errorId = `${id}-error`;
   const opensId = `${id}-opens`;
+  const audienceId = `${id}-audience`;
   const opens = view.opensServer === "company";
   const field = useRef<HTMLInputElement>(null);
   // Booleans only: whether the field holds anything, and whether the key is shown on this screen.
@@ -93,6 +95,9 @@ export function ConnectSecret({
             : copyNodes(language, "secret_lead", { service: view.service })}
         </p>
         {view.unreviewed ? <UnreviewedLine language={language} unreviewed={view.unreviewed} /> : null}
+        <p id={audienceId} data-testid="connect-audience" className={HINT}>
+          {audienceLine(language, view.audience)}
+        </p>
         {opens ? (
           <p id={opensId} data-testid="connect-opens-server" className={HINT}>
             {copyNodes(language, "opens_to_company", { service: view.service })}
@@ -116,7 +121,7 @@ export function ConnectSecret({
                 inputMode="text"
                 readOnly={busy}
                 aria-invalid={invalid || undefined}
-                aria-describedby={[storeId, opens ? opensId : null, invalid ? errorId : null]
+                aria-describedby={[storeId, audienceId, opens ? opensId : null, invalid ? errorId : null]
                   .filter(Boolean)
                   .join(" ")}
                 onInput={(e) => setFilled(e.currentTarget.value.trim() !== "")}
@@ -161,6 +166,7 @@ export function ConnectSecret({
               type="button"
               variant="default"
               data-testid="connect-secret-submit"
+              aria-describedby={[audienceId, opens ? opensId : null].filter(Boolean).join(" ")}
               disabled={busy || !filled}
               onClick={submit}
               className={ACTION}
