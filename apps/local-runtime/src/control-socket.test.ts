@@ -766,9 +766,11 @@ describe("guarded control clients", () => {
     await server.close();
     expect(observed.map((signal) => signal.aborted)).toEqual([false, false]);
   });
-  it("defines only the five scoped MCP requests independently of management", () => {
+  it("defines only the seven scoped MCP requests independently of management", () => {
     expect(ToolRequestSchema.options.map((option) => option.shape.cmd.value).sort()).toEqual([
       "browserCall",
+      "connectorToolCall",
+      "connectorToolList",
       "sessionToolCall",
       "sessionToolList",
       "workspaceToolCall",

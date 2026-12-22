@@ -147,6 +147,28 @@ describe("ConnectorBridgeRelay: the grant", () => {
   });
 });
 
+describe("ConnectorBridgeRelay: a grant cut short", () => {
+  it("counts a prompt that loses its grant before it ends, and nothing that ends as it should", () => {
+    const { relay, id, handle, live } = fixture();
+    relay.onPrompt(id, null, grant());
+    // The daemon retires what is there before each prompt: a start grant ran nothing.
+    relay.retire(id);
+    const first = live();
+    expect(first.snapshot.promptId).toBe(first.promptId);
+    relay.onTurnEnded(id, first.promptId);
+    const same = live();
+    // The same author's next prompt, already bound while this one still runs.
+    live(grant(undefined, same.grant.digest));
+    expect(handle.cuts()).toBe(0);
+    live(grant(undefined, "b".repeat(64)));
+    expect(handle.cuts()).toBe(1);
+    relay.onPrompt(id, randomUUID(), undefined, { steer: true });
+    expect(handle.cuts()).toBe(2);
+    relay.disconnect();
+    expect(handle.cuts()).toBe(2);
+  });
+});
+
 describe("ConnectorBridgeRelay: a call", () => {
   it("sends one strict frame and resolves only with the answer to that request of that lease", async () => {
     const { relay, id, frames, live } = fixture();
