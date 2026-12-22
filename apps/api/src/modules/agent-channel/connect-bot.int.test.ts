@@ -1,0 +1,425 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { CONNECTOR_ACCOUNT_AAD_FORMS, connectText } from "@ocw/contracts";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createFakeMcp } from "../../../../../infra/fake-model/fake-mcp.mjs";
+import type { TestClient } from "../../testing";
+import { type ConnectFixture, startConnectFixture } from "../../testing-connect";
+import { assertNoGlobalFetch, type Json, ok, type Res, registerConnector } from "../../testing-connectors";
+import { actionHashOf } from "./connect-requests";
+
+/**
+ * 07.41-25 (gap A; ADR-0115 §1 "one bot", ADR-0062's stated exception): a bot as an audience, by talking. "Connect
+ * Correo info@ for the Soporte bot" posts the same sign-in (or key) card; the account it saves is the bot's fixed account
+ * (custody `bot`, sealed with the bot form), used by the bot whoever asks it. The card says so, and the audience is bound
+ * into the action hash.
+ * - Who may do it is exactly who may set that bot's fixed account today (07.26 D-30, `mayConfigureBotAccount`): a
+ *   personal agent's owner; for a team bot, someone with `bot.configure` on it and `mcp.manage`.
+ * - The bot is resolved by stable id among the bots the asker may read: an unseen bot (someone else's personal agent),
+ *   another organization's bot or an unknown name all answer the same "not found" sentence (LO-07).
+ * - After outside content a bot audience is a widening: `outside_content`.
+ * - `ocw_connections`: "who can use" lists the bot's account to those D-30 allows; "give Atlas access to soporte@" posts
+ *   the bot's sign-in card; "remove the Soporte bot" posts a confirm card that removes the bot's account; Undo of a bot
+ *   connect removes it again, decided by D-30 at the tap.
+ *
+ * Cast (organization A): Víctor (admin; his personal agent Atlas), Ana (standard member; her personal agent Nova), the
+ * team bot Soporte. Organization B: Eve (admin) with her team bot Helios. Real PostgreSQL + Redis; the fake OAuth MCP
+ * server and a keyed fake MCP server in-process, reached only through egress.
+ */
+
+let f: ConnectFixture;
+let correo: Json;
+let clave: Json;
+let keyed: Server;
+let keyedUrl = "";
+/** Built at runtime: never a key-shaped literal in the source. */
+const KEY = `bot-${randomBytes(20).toString("hex")}`;
+const agent = { atlas: "", atlasDm: "", helios: "" };
+
+const victorTurn = () =>
+  f.turnOf(f.s.victor, agent.atlasDm, agent.atlas, { text: `conecta ${randomUUID().slice(0, 6)}` });
+const anaTurn = () => f.turnOf(f.ana, f.novaDm, f.novaId, { text: `conecta ${randomUUID().slice(0, 6)}` });
+const requestOf = async (ev: Json) => (await f.requests()).find((r) => r.turn_event_id === ev.eventId);
+const requestRow = async (id: string) => (await f.requests()).find((r) => r.id === id) as Json;
+const viewOf = async (who: TestClient, messageId: string) =>
+  (await ok(f.readCard(who, messageId))).connect as Json;
+const botAccounts = async (serverId: string) =>
+  (
+    await f.s.su.query(
+      "select * from app.connector_accounts where server_id = $1 and custody = 'bot' order by created_at",
+      [serverId],
+    )
+  ).rows as Json[];
+const flowOf = async (requestId: string) =>
+  (await f.flowRecords()).find((r) => (r.connect as Json | undefined)?.requestId === requestId);
+const cardActionsOf = async (messageId: string) =>
+  (
+    await f.s.su.query(
+      "select payload from app.stream_events where stream_id = $1 and type = 'agent.card_action.v1' and payload->'cardAction'->>'messageId' = $2 order by seq",
+      [`cell:${f.s.orgA}`, messageId],
+    )
+  ).rows.map((r) => r.payload as Json);
+const world = async () => ({
+  cards: Number(
+    (await f.s.su.query("select count(*)::int as n from app.message_cards where kind = 'connect'")).rows[0]
+      ?.n,
+  ),
+  requests: (await f.requests()).length,
+  flows: (await f.flowRecords()).length,
+  accounts: Number((await f.s.su.query("select count(*)::int as n from app.connector_accounts")).rows[0]?.n),
+});
+const WEB = () => (f.s.stack.built.core.env.OCW_PUBLIC_WEB_URL as string).replace(/\/+$/u, "");
+
+/** Calls `ocw_connect` and expects a posted card of `widget`; answers the request row. */
+async function cardOf(ev: Json, body: Json, widget: string): Promise<Json> {
+  const res: Res = await f.connect(ev, body);
+  expect(res.body, JSON.stringify(res.body)).toMatchObject({
+    ok: true,
+    outcome: "card_posted",
+    card: widget,
+  });
+  const row = await requestOf(ev);
+  expect(row, "the new request").toBeTruthy();
+  return row as Json;
+}
+
+/** The name-not-found refusal, the same for an unknown, an unseen and another organization's bot (LO-07). */
+const notFoundAnswer = (name: string) => ({
+  ok: false,
+  code: "not_allowed",
+  sentence: connectText("en", "model_bot_not_found", { name }),
+});
+
+beforeAll(async () => {
+  f = await startConnectFixture();
+  correo = await f.registerService("Correo");
+  const handle = createFakeMcp({ token: KEY });
+  keyed = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://fake-mcp");
+    if (!handle(req, res, url)) {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  await new Promise<void>((resolve) => keyed.listen(0, "127.0.0.1", resolve));
+  keyedUrl = `http://fake-mcp:${(keyed.address() as AddressInfo).port}/mcp`;
+  clave = await registerConnector(f.s, {
+    name: "Clave",
+    url: keyedUrl,
+    authMode: "per_member_secret",
+    memberHeaderName: "Authorization",
+    memberHeaderPrefix: "Bearer ",
+    oauthClient: undefined,
+  });
+  const atlas = await ok(f.s.victor.request("POST", "/api/v1/agents/personal", { name: "Atlas" }));
+  agent.atlas = atlas.agent.id as string;
+  agent.atlasDm = atlas.dmId as string;
+  agent.helios = (
+    await ok(
+      f.s.eve.request("POST", "/api/v1/agents", {
+        name: "Helios",
+        username: "helios",
+        instructions: "You are Helios.",
+        modelProvider: "mock",
+        modelId: "mock-1",
+      }),
+    )
+  ).id as string;
+  await f.s.su.query("update app.agents set status = 'ready' where id = any($1)", [[agent.atlas]]);
+}, 240_000);
+
+beforeEach(async () => {
+  await f.s.su.query("delete from app.agent_tool_calls where tool in ('ocw_connect', 'ocw_connections')");
+  const redis = f.s.stack.built.core.bus.pub;
+  for (const key of await redis.keys("ocw:rl:*connect-*")) await redis.del(key);
+});
+
+afterEach(() => {
+  assertNoGlobalFetch(f.s);
+  f.s.fake.setScenario({});
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve) => (keyed ? keyed.close(() => resolve()) : resolve()));
+  await f?.stop();
+});
+
+describe("an admin connects an account for a team bot, by talking", () => {
+  it("the sign-in card states the bot and ADR-0062's exception, and the hash binds the bot", async () => {
+    const before = await world();
+    const row = await cardOf(
+      await victorTurn(),
+      { service: "Correo", account: "info@", for: { kind: "bot", name: "soporte" } },
+      "sign_in",
+    );
+    expect(row).toMatchObject({
+      station: 6,
+      label: "info@",
+      server_id: correo.id,
+      audience: { kind: "bot", agentId: f.soporteId },
+      change: null,
+    });
+    const audience = { kind: "bot" as const, agentId: f.soporteId };
+    const bound = { requestId: row.id, serverId: correo.id, label: "info@", wayIn: row.way_in };
+    expect(row.action_hash).toBe(actionHashOf({ ...bound, audience }));
+    expect(row.action_hash).not.toBe(actionHashOf({ ...bound, audience: { kind: "owner" } }));
+    const view = await viewOf(f.s.victor, row.card_message_id);
+    expect(view).toMatchObject({
+      widget: "sign_in",
+      label: "info@",
+      audience: { kind: "bot", names: ["Soporte"], more: 0, people: null },
+    });
+    expect(connectText("en", "audience_bot", { name: "Soporte" })).toBe(
+      "Only the Soporte bot will use this account, whoever asks it.",
+    );
+    // Nothing is stored before the tap.
+    expect(await world()).toMatchObject({ accounts: before.accounts, flows: before.flows });
+  });
+
+  it("the tap starts the bot's sign-in; the callback seals the bot's account, answers the card and continues; Undo removes it", async () => {
+    const row = await cardOf(
+      await victorTurn(),
+      { service: "Correo", account: "info@", for: { kind: "bot", name: "Soporte" } },
+      "sign_in",
+    );
+    const authorizeUrl = await f.signInViaCard(f.s.victor, row.card_message_id);
+    expect(await flowOf(row.id)).toMatchObject({
+      principal: "bot",
+      agentId: f.soporteId,
+      userId: f.s.victorId,
+      serverId: correo.id,
+      connect: { requestId: row.id, actionHash: row.action_hash },
+    });
+    f.s.fake.setScenario({ id_token_email: "info@fake-mcp.test" });
+    const done = await f.finishSignIn(f.s.victor, authorizeUrl);
+    expect(done.status).toBe(302);
+    expect(done.location).toBe(`${WEB()}/chat/dm/${agent.atlasDm}?m=${row.card_message_id}`);
+
+    const accounts = await botAccounts(correo.id);
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]).toMatchObject({
+      custody: "bot",
+      audience_kind: "bot",
+      agent_id: f.soporteId,
+      aad_form: CONNECTOR_ACCOUNT_AAD_FORMS.bot,
+      status: "connected",
+      created_by: f.s.victorId,
+      owner_user_id: null,
+    });
+    const receiptRow = await requestRow(row.id);
+    expect(receiptRow).toMatchObject({
+      widget: "receipt",
+      state: "done",
+      outcome: "connected",
+      account_id: accounts[0]?.id,
+    });
+    const receipt = await viewOf(f.s.victor, row.card_message_id);
+    expect(receipt).toMatchObject({
+      widget: "receipt",
+      outcome: "connected",
+      audience: { kind: "bot", names: ["Soporte"] },
+    });
+    expect(receipt.undo).not.toBeNull();
+    const actions = await cardActionsOf(row.card_message_id);
+    expect(actions).toHaveLength(1);
+    expect(actions[0]?.cardAction).toMatchObject({ kind: "connect", outcome: "approved" });
+
+    // The same bot and service again: one fixed account per bot and service, already there.
+    const again: Res = await f.connect(await victorTurn(), {
+      service: "Correo",
+      for: { kind: "bot", name: "Soporte" },
+    });
+    expect(again.body).toMatchObject({ ok: true, outcome: "already_connected" });
+
+    // Undo, decided again by D-30 at the tap: the bot's account is gone.
+    const undone = await f.s.victor.request("POST", `/api/v1/connect/${row.id}/undo`, {
+      undoHash: receipt.undo.undoHash,
+    });
+    expect(undone.status, JSON.stringify(undone.body)).toBe(200);
+    expect(await botAccounts(correo.id)).toHaveLength(0);
+    expect(await requestRow(row.id)).toMatchObject({ outcome: "undone", undo_hash: null });
+  });
+
+  it("a key service: the key card for the bot seals the bot's account with the bot form", async () => {
+    const row = await cardOf(
+      await victorTurn(),
+      { service: "Clave", for: { kind: "bot", name: "Soporte" } },
+      "secret",
+    );
+    expect(row.audience).toEqual({ kind: "bot", agentId: f.soporteId });
+    const view = await viewOf(f.s.victor, row.card_message_id);
+    expect(view).toMatchObject({ widget: "secret", audience: { kind: "bot", names: ["Soporte"] } });
+    const saved = await f.s.victor.request("POST", `/api/v1/connect/${row.id}/secret`, {
+      actionHash: view.actionHash,
+      value: KEY,
+    });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    const accounts = await botAccounts(clave.id);
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]).toMatchObject({
+      agent_id: f.soporteId,
+      method: "secret",
+      aad_form: CONNECTOR_ACCOUNT_AAD_FORMS.bot,
+      status: "connected",
+    });
+    expect(JSON.stringify(await requestRow(row.id))).not.toContain(KEY);
+  });
+
+  it("Ana's own personal agent: she may set its account (its owner), and the card is for Nova", async () => {
+    const row = await cardOf(
+      await anaTurn(),
+      { service: "Correo", for: { kind: "bot", name: "Nova" } },
+      "sign_in",
+    );
+    expect(row.audience).toEqual({ kind: "bot", agentId: f.novaId });
+  });
+});
+
+describe("refusals leave nothing behind", () => {
+  it("Ana may read the team bot but not set its account: not allowed, no card", async () => {
+    const before = await world();
+    const res: Res = await f.connect(await anaTurn(), {
+      service: "Correo",
+      for: { kind: "bot", name: "Soporte" },
+    });
+    expect(res.body).toEqual({
+      ok: false,
+      code: "not_allowed",
+      sentence: connectText("en", "model_not_allowed"),
+    });
+    expect(await world()).toEqual(before);
+  });
+
+  it("an unseen bot, another organization's bot and an unknown name all answer the same not found", async () => {
+    const before = await world();
+    // Víctor's personal agent is not Ana's to see.
+    expect(
+      (await f.connect(await anaTurn(), { service: "Correo", for: { kind: "bot", name: "Atlas" } })).body,
+    ).toEqual(notFoundAnswer("Atlas"));
+    // Helios lives in organization B.
+    expect(
+      (await f.connect(await victorTurn(), { service: "Correo", for: { kind: "bot", name: "Helios" } })).body,
+    ).toEqual(notFoundAnswer("Helios"));
+    expect(
+      (await f.connect(await victorTurn(), { service: "Correo", for: { kind: "bot", name: "Nadie" } })).body,
+    ).toEqual(notFoundAnswer("Nadie"));
+    expect(await world()).toEqual(before);
+  });
+
+  it("after outside content a bot audience is refused outside_content", async () => {
+    const ev = await victorTurn();
+    await f.s.su.query("update app.agent_turns set tainted = true where event_id = $1", [ev.eventId]);
+    const before = await world();
+    const res: Res = await f.connect(ev, { service: "Correo", for: { kind: "bot", name: "Soporte" } });
+    expect(res.body).toMatchObject({ ok: false, code: "outside_content" });
+    expect(await world()).toEqual(before);
+  });
+});
+
+describe("ocw_connections for a bot", () => {
+  it("who can use it lists the bot's account to Víctor and not to Ana; revoke removes it after a confirm", async () => {
+    // A bot account to manage: Víctor connects Correo for Soporte.
+    const row = await cardOf(
+      await victorTurn(),
+      { service: "Correo", for: { kind: "bot", name: "Soporte" } },
+      "sign_in",
+    );
+    f.s.fake.setScenario({ id_token_email: "soporte@fake-mcp.test" });
+    await f.finishSignIn(f.s.victor, await f.signInViaCard(f.s.victor, row.card_message_id));
+    const [account] = await botAccounts(correo.id);
+    expect(account).toBeTruthy();
+
+    const listed: Res = await f.connections(await victorTurn(), { action: "list", service: "Correo" });
+    expect(listed.body).toMatchObject({ ok: true, outcome: "listed" });
+    expect(listed.body?.accounts).toEqual(
+      expect.arrayContaining([
+        { label: account?.label, audience: { kind: "bot", names: ["Soporte"], more: 0 } },
+      ]),
+    );
+    const anaList: Res = await f.connections(await anaTurn(), { action: "list", service: "Correo" });
+    expect(JSON.stringify(anaList.body)).not.toContain("Soporte");
+
+    // Ana may not remove it: she does not even see it.
+    const anaRevoke: Res = await f.connections(await anaTurn(), {
+      action: "revoke",
+      service: "Correo",
+      for: { kind: "bot", name: "Soporte" },
+    });
+    expect(anaRevoke.body).toMatchObject({ ok: true, outcome: "nothing_to_change" });
+
+    const ev = await victorTurn();
+    const revoke: Res = await f.connections(ev, {
+      action: "revoke",
+      service: "Correo",
+      for: { kind: "bot", name: "Soporte" },
+    });
+    expect(revoke.body, JSON.stringify(revoke.body)).toMatchObject({
+      ok: true,
+      outcome: "card_posted",
+      card: "confirm",
+    });
+    const confirmRow = (await requestOf(ev)) as Json;
+    expect(confirmRow).toMatchObject({ intent: "connections", account_id: account?.id });
+    expect(confirmRow.change).toMatchObject({
+      kind: "disconnect",
+      target: { kind: "bot", agentId: f.soporteId },
+      before: { kind: "bot", agentId: f.soporteId },
+      after: null,
+    });
+    const confirmView = await viewOf(f.s.victor, confirmRow.card_message_id);
+    expect(confirmView).toMatchObject({
+      widget: "confirm",
+      change: "disconnect",
+      target: { kind: "bot", names: ["Soporte"] },
+    });
+    const confirmed = await f.s.victor.request("POST", `/api/v1/connect/${confirmRow.id}/confirm`, {
+      actionHash: confirmView.actionHash,
+    });
+    expect(confirmed.status, JSON.stringify(confirmed.body)).toBe(200);
+    expect(await botAccounts(correo.id)).toHaveLength(0);
+    expect(await requestRow(confirmRow.id)).toMatchObject({
+      widget: "receipt",
+      state: "done",
+      outcome: "disconnected",
+      undo_hash: null,
+    });
+  });
+
+  it("'give Atlas access to soporte@' posts Atlas's sign-in card, for Atlas alone", async () => {
+    const ev = await victorTurn();
+    const res: Res = await f.connections(ev, {
+      action: "grant",
+      service: "Correo",
+      account: "soporte@",
+      for: { kind: "bot", name: "Atlas" },
+    });
+    expect(res.body, JSON.stringify(res.body)).toMatchObject({
+      ok: true,
+      outcome: "card_posted",
+      card: "sign_in",
+    });
+    const row = (await requestOf(ev)) as Json;
+    expect(row).toMatchObject({
+      intent: "connect",
+      label: "soporte@",
+      server_id: correo.id,
+      audience: { kind: "bot", agentId: agent.atlas },
+    });
+    expect(await viewOf(f.s.victor, row.card_message_id)).toMatchObject({
+      widget: "sign_in",
+      audience: { kind: "bot", names: ["Atlas"] },
+    });
+  });
+
+  it("a grant for a bot after outside content is refused outside_content", async () => {
+    const ev = await victorTurn();
+    await f.s.su.query("update app.agent_turns set tainted = true where event_id = $1", [ev.eventId]);
+    const res: Res = await f.connections(ev, {
+      action: "grant",
+      service: "Correo",
+      for: { kind: "bot", name: "Atlas" },
+    });
+    expect(res.body).toMatchObject({ ok: false, code: "outside_content" });
+  });
+});
