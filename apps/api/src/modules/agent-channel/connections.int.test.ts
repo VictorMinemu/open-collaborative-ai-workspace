@@ -1016,3 +1016,79 @@ describe("a key typed in chat as any name is refused key_in_chat before the clai
     expect(await rowsHolding(k)).toBe(0);
   });
 });
+
+describe("the service a name means: one the asker may use, the company's first (07.41 review MD-07)", () => {
+  /** Three more "Zendesk" servers whose ids sort before the company's, so a first-by-id pick would take them. */
+  const decoy = {
+    bens: "00000000-0000-4000-8000-0000000000d1",
+    disabled: "00000000-0000-4000-8000-0000000000d2",
+    anas: "00000000-0000-4000-8000-0000000000d3",
+  };
+  let atlas = "";
+  let atlasDm = "";
+
+  async function decoyServer(id: string, p: { createdBy: string | null; origin: string; enabled: boolean }) {
+    await f.s.su.query(
+      `insert into app.mcp_servers (id, organization_id, name, safe_name, transport, url, auth_mode, member_header_name,
+                                    created_by, install_origin, org_enabled, status)
+       values ($1, $2, 'Zendesk', $3, 'streamable-http', $4, 'per_member_secret', 'Authorization', $5, $6, $7, 'ready')`,
+      [id, f.s.orgA, `m${id.slice(-8)}`, `${f.s.fakeBase}/zendesk/mcp`, p.createdBy, p.origin, p.enabled],
+    );
+    if (p.createdBy)
+      await f.s.su.query(
+        `insert into app.mcp_server_audiences (organization_id, server_id, kind, target_id, created_by)
+         values ($1, $2, 'user', $3, $3)`,
+        [f.s.orgA, id, p.createdBy],
+      );
+  }
+
+  beforeAll(async () => {
+    await decoyServer(decoy.bens, { createdBy: f.benId, origin: "member", enabled: true });
+    await decoyServer(decoy.disabled, { createdBy: null, origin: "admin", enabled: false });
+    await decoyServer(decoy.anas, { createdBy: f.anaId, origin: "member", enabled: true });
+    const made = await ok(f.s.victor.request("POST", "/api/v1/agents/personal", { name: "Atlas" }));
+    atlas = made.agent.id as string;
+    atlasDm = made.dmId as string;
+    await f.s.su.query("update app.agents set status = 'ready' where id = $1", [atlas]);
+  });
+
+  afterAll(async () => {
+    await f.s.su.query("delete from app.mcp_servers where id = any($1::uuid[])", [Object.values(decoy)]);
+  });
+
+  const listed = {
+    ok: true,
+    outcome: "listed",
+    service: "Zendesk",
+    accounts: [{ label: "soporte@", audience: { kind: "teams", names: ["Soporte"], more: 0 } }],
+  };
+  const lastAuditServer = async () =>
+    (await auditRows(f.s, f.s.orgA, ["connector.connections_requested"])).at(-1)?.metadata?.serverId;
+
+  it("an admin never lands on another member's personal install of the same name", async () => {
+    const ev = await f.turnOf(f.s.victor, atlasDm, atlas, { text: "quién usa Zendesk" });
+    const res = await f.connections(ev, { action: "list", service: "Zendesk" });
+    expect(res.body).toMatchObject({ ok: true, outcome: "listed", service: "Zendesk" });
+    expect(await lastAuditServer()).toBe(zendesk.id);
+  });
+
+  it("a member never lands on a disabled server, and the company's server comes before her own install", async () => {
+    const ev = await anaTurn();
+    expect((await f.connections(ev, { action: "list", service: "Zendesk" })).body).toEqual(listed);
+    expect(await lastAuditServer()).toBe(zendesk.id);
+  });
+
+  it("with the company's server off, her own install is the one: never Ben's, never the disabled one", async () => {
+    await f.s.su.query("update app.mcp_servers set org_enabled = false where id = $1", [zendesk.id]);
+    try {
+      const ev = await anaTurn();
+      expect((await f.connections(ev, { action: "list", service: "Zendesk" })).body).toMatchObject({
+        ok: true,
+        outcome: "nothing_to_change",
+      });
+      expect(await lastAuditServer()).toBe(decoy.anas);
+    } finally {
+      await f.s.su.query("update app.mcp_servers set org_enabled = true where id = $1", [zendesk.id]);
+    }
+  });
+});
