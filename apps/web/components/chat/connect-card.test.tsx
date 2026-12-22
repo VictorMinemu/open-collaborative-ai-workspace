@@ -474,6 +474,17 @@ describe("connect card: pill words", () => {
     for (const [view, pill] of cases) expect(connectPillOf(view)).toEqual(pill);
   });
 
+  it("the asked-admin receipt waits for an admin in the amber (pending) tone, in both languages", () => {
+    expect(connectPillOf(receipt({ outcome: "asked_admin", audience: null }))).toEqual({
+      status: "pending",
+      label: "Waiting for an admin",
+    });
+    expect(connectPillOf(receipt({ outcome: "asked_admin", audience: null }, "es"))).toEqual({
+      status: "pending",
+      label: "Esperando a un administrador",
+    });
+  });
+
   it("connectRequestKeys scope the card's request queries for the later widgets", () => {
     expect(connectRequestKeys.all).toEqual(["connect"]);
     expect(connectRequestKeys.options(REQUEST, "sop")).toEqual(["connect", REQUEST, "options", "sop"]);

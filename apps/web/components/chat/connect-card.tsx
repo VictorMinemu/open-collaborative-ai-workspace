@@ -62,7 +62,7 @@ export function connectShownState(view: View, now: number = Date.now()): Connect
 }
 
 /** The word a finished card's pill reads. */
-function doneKey(view: View): ConnectCopyKey | null {
+function doneKey(view: View): ConnectCopyKey {
   if (!view.viewerIsAsker) return "pill_connected";
   if (view.widget === "receipt") {
     switch (view.outcome) {
@@ -75,7 +75,7 @@ function doneKey(view: View): ConnectCopyKey | null {
       case "undone":
         return "pill_undone";
       case "asked_admin":
-        return null;
+        return "pill_asked_admin";
       default:
         return "pill_connected";
     }
@@ -115,9 +115,8 @@ export function connectPillOf(
       };
     case "done": {
       const key = doneKey(view);
-      // "I asked your admins" has no state word in CONNECT_COPY yet (gap: a `pill_asked_admin` row, "Waiting for an
-      // admin" / "Esperando a un administrador" in the pending tone); until then it reads the kind word, info tone.
-      return key ? { status: "succeeded", label: t(key) } : { status: "info", label: t("kind_label") };
+      // "I asked your admins" is done for the asker but still waits on an admin: the amber waiting tone, no ping.
+      return { status: key === "pill_asked_admin" ? "pending" : "succeeded", label: t(key) };
     }
     case "failed":
       return { status: "failed", label: t("pill_failed") };

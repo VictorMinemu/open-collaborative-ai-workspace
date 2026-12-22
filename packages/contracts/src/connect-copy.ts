@@ -25,6 +25,7 @@ const EN = {
   pill_expired: "Expired",
   pill_superseded: "Replaced",
   pill_cancelled: "Cancelled",
+  pill_asked_admin: "Waiting for an admin",
   // Buttons.
   sign_in_cta: "Sign in with {service}",
   sign_in_cta_for: "Sign in with {service} for {audience}",
@@ -99,6 +100,13 @@ const EN = {
   confirm_grant_me: "You will be able to use {label}.",
   confirm_revoke_me: "You will no longer use {label}.",
   confirm_unnamed: "This change can't be shown in full here, so it can't be confirmed. Ask me again.",
+  // The commit's accessible name: it repeats the effect (UI-SPEC accessibility) and starts with the visible label, so
+  // a voice command that says the label still finds the button (WCAG 2.5.3).
+  commit_name_grant: "Give access to {label} for {names}",
+  commit_name_revoke: "Remove access to {label} for {names}",
+  commit_name_grant_me: "Give access to {label} for yourself",
+  commit_name_revoke_me: "Remove access to {label} for yourself",
+  commit_name_disconnect: "Disconnect {label} for everyone who uses it",
   cancelled: "Cancelled. Nothing changed.",
   // W5: receipt.
   receipt_me: "Your {service} is connected",
@@ -175,6 +183,7 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   pill_expired: "Caducado",
   pill_superseded: "Sustituido",
   pill_cancelled: "Cancelado",
+  pill_asked_admin: "Esperando a un administrador",
   sign_in_cta: "Inicia sesión con {service}",
   sign_in_cta_for: "Inicia sesión con {service} para {audience}",
   continue_with: "Continuar con {n}",
@@ -245,6 +254,11 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   confirm_revoke_me: "Dejarás de usar {label}.",
   confirm_unnamed:
     "Este cambio no se puede mostrar completo aquí, así que no se puede confirmar. Pídemelo de nuevo.",
+  commit_name_grant: "Dar acceso a {label} a {names}",
+  commit_name_revoke: "Quitar acceso a {label} a {names}",
+  commit_name_grant_me: "Dar acceso a {label} para ti",
+  commit_name_revoke_me: "Quitar acceso a {label} para ti",
+  commit_name_disconnect: "Desconectar {label} para todos los que la usan",
   cancelled: "Cancelado. No cambió nada.",
   receipt_me: "Tu {service} está conectado",
   receipt_me_sub: "Solo tú puedes usarlo",

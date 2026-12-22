@@ -1,5 +1,6 @@
 import {
   type AgentCard,
+  CONNECT_COPY,
   type ConnectAskerView,
   type ConnectAudienceLine,
   ConnectDecisionAnswer,
@@ -317,6 +318,64 @@ describe("connect confirm (W4)", () => {
         }
       }
     }
+  });
+});
+
+describe("connect confirm (W4): the commit's accessible name repeats the effect", () => {
+  const nameOf = (view: Confirm) => {
+    h.controls.clear();
+    render(view);
+    return control("connect-confirm-commit")["aria-label"];
+  };
+
+  it("grant, revoke and disconnect, in both languages; the visible label stays short", () => {
+    const out = render(confirm());
+    expect(control("connect-confirm-commit")["aria-label"]).toBe("Give access to soporte@ for Ventas");
+    expect(text(out)).toContain("Give access");
+    expect(text(out)).not.toContain("for Ventas");
+    expect(nameOf(confirm({}, "es"))).toBe("Dar acceso a soporte@ a Ventas");
+    expect(nameOf(revoke())).toBe("Remove access to soporte@ for Ventas");
+    expect(nameOf(revoke({}, "es"))).toBe("Quitar acceso a soporte@ a Ventas");
+    expect(nameOf(disconnect())).toBe("Disconnect soporte@ for everyone who uses it");
+    expect(nameOf(disconnect({}, "es"))).toBe("Desconectar soporte@ para todos los que la usan");
+  });
+
+  it("names a company, me or bot target by its kind", () => {
+    const company: ConnectAudienceLine = { kind: "company", names: [], more: 0, people: 23 };
+    const me: ConnectAudienceLine = { kind: "me", names: [], more: 0, people: null };
+    const bot: ConnectAudienceLine = { kind: "bot", names: ["Finanzas"], more: 0, people: null };
+    expect(nameOf(confirm({ target: company }))).toBe("Give access to soporte@ for whole company");
+    expect(nameOf(confirm({ target: company }, "es"))).toBe("Dar acceso a soporte@ a toda la empresa");
+    expect(nameOf(confirm({ target: me }))).toBe("Give access to soporte@ for yourself");
+    expect(nameOf(revoke({ target: me }))).toBe("Remove access to soporte@ for yourself");
+    expect(nameOf(confirm({ target: me }, "es"))).toBe("Dar acceso a soporte@ para ti");
+    expect(nameOf(revoke({ target: me }, "es"))).toBe("Quitar acceso a soporte@ para ti");
+    expect(nameOf(confirm({ target: bot }))).toBe("Give access to soporte@ for Finanzas");
+  });
+
+  it("a target that names nobody keeps the short label and no effect name", () => {
+    expect(nameOf(confirm({ target: { kind: "teams", names: [], more: 3, people: 9 } }))).toBeUndefined();
+  });
+
+  it("every accessible name starts with the visible label (WCAG 2.5.3, label in name)", () => {
+    for (const language of ["en", "es"] as const)
+      for (const view of [confirm({}, language), revoke({}, language), disconnect({}, language)]) {
+        const visible =
+          CONNECT_COPY[language][
+            view.change === "grant"
+              ? "give_access"
+              : view.change === "revoke"
+                ? "remove_access"
+                : "disconnect"
+          ];
+        expect(String(nameOf(view)).startsWith(visible), `${language} ${view.change}`).toBe(true);
+      }
+  });
+
+  it("no forbidden word in any accessible name", () => {
+    for (const language of ["en", "es"] as const)
+      for (const view of [confirm({}, language), revoke({}, language), disconnect({}, language)])
+        expect(hasForbiddenConnectWord(String(nameOf(view)))).toBe(false);
   });
 });
 

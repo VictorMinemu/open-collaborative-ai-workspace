@@ -107,6 +107,30 @@ function effectNodes(view: ConfirmView): ReactNode | null {
   });
 }
 
+/** The commit's accessible name: the label, then the effect ("Give access to soporte@ for Ventas"); null when unnamed. */
+function commitName(view: ConfirmView): string | null {
+  const language = view.language;
+  if (!nameable(view.target)) return null;
+  if (view.change === "disconnect")
+    return connectText(language, "commit_name_disconnect", { label: view.label });
+  const grant = view.change === "grant";
+  const line = view.target;
+  if (line.kind === "me")
+    return connectText(language, grant ? "commit_name_grant_me" : "commit_name_revoke_me", {
+      label: view.label,
+    });
+  const names =
+    line.kind === "company"
+      ? audienceNames(language, line)
+      : line.kind === "bot"
+        ? (line.names[0] ?? "")
+        : joinNames(language, line.names, line.more);
+  return connectText(language, grant ? "commit_name_grant" : "commit_name_revoke", {
+    names,
+    label: view.label,
+  });
+}
+
 const COMMIT: Record<ConfirmView["change"], { key: ConnectCopyKey; variant: "default" | "destructive" }> = {
   grant: { key: "give_access", variant: "default" },
   revoke: { key: "remove_access", variant: "destructive" },
@@ -166,6 +190,7 @@ export function ConnectConfirm({
               variant={commit.variant}
               data-testid="connect-confirm-commit"
               disabled={busy || effect === null}
+              aria-label={commitName(view) ?? undefined}
               aria-describedby={leadId}
               onClick={() => {
                 if (effect !== null) confirm.mutate({ actionHash: view.actionHash });
