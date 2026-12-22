@@ -9,7 +9,18 @@ import { CONNECTOR_FIND_LIMITS, ConnectorDirectoryId, normalizeConnectorUrl } fr
  * Reviewed by OCW. Every URL was checked against the vendor's own documentation on 2026-12-11 (07.26 RESEARCH Q8); a
  * change needs the same check and a new checkedOn. Vendors not verified stay out (D-59); they still appear through
  * the registry as "Not reviewed".
+ *
+ * 07.41 (D-04) adds Google, Microsoft 365 and Slack, checked on 2026-12-22. They accept only a registered OAuth client
+ * (no CIMD or DCR), so they carry `route: "company_app_or_advanced"`: the connect pipeline uses the company's own app,
+ * else advanced connections (07.43). Google runs one MCP server per product, so each product is its own entry.
  */
+
+/**
+ * How a reviewed service is signed in to: `direct` (any client, CIMD or DCR; the default when omitted) or
+ * `company_app_or_advanced` (only a registered app: the company's own, else advanced connections).
+ */
+export const ConnectorDirectoryRoute = z.enum(["direct", "company_app_or_advanced"]);
+export type ConnectorDirectoryRoute = z.infer<typeof ConnectorDirectoryRoute>;
 
 const HttpsUrl = z
   .string()
@@ -46,6 +57,8 @@ export const ConnectorDirectoryEntry = z
     checkedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "YYYY-MM-DD"),
     /** Shown on the admin's sheet: a vendor that needs a pre-registered or reviewed OAuth client. */
     authNote: z.string().min(1).max(200).optional(),
+    /** MCP only (07.41 D-04): omitted means `direct`. */
+    route: ConnectorDirectoryRoute.optional(),
   })
   .superRefine((v, ctx) => {
     if (v.kind === "mcp") {
@@ -68,6 +81,9 @@ export const ConnectorDirectoryEntry = z
       }
       if (v.transport !== undefined) {
         ctx.addIssue({ code: "custom", path: ["transport"], message: "a REST entry has no MCP transport" });
+      }
+      if (v.route !== undefined) {
+        ctx.addIssue({ code: "custom", path: ["route"], message: "a REST entry has no sign-in route" });
       }
     }
   });
@@ -292,6 +308,108 @@ const ENTRIES: ConnectorDirectoryEntry[] = [
     checkedOn: "2026-12-11",
     authNote: "Needs an OAuth app created in the Box admin console.",
   },
+  // ---------------------------------------------------------------- 07.41: registered apps only (D-04)
+  // Google: one Streamable HTTP server per product; OAuth only through a client the company creates in its Google
+  // Cloud project ("Use this client for an AI-powered agent"); accounts.google.com offers no DCR.
+  {
+    id: "gmail-mcp",
+    name: "Gmail",
+    aliases: ["gmail", "google mail"],
+    kind: "mcp",
+    url: "https://gmailmcp.googleapis.com/mcp/v1",
+    transport: "streamable-http",
+    auth: "oauth",
+    docsUrl: "https://developers.google.com/workspace/guides/configure-mcp-servers",
+    checkedOn: "2026-12-22",
+    authNote:
+      "Needs the company's own Google OAuth client and the Gmail MCP service enabled in its Google Cloud project.",
+    route: "company_app_or_advanced",
+  },
+  {
+    id: "google-drive-mcp",
+    name: "Google Drive",
+    aliases: ["google drive", "drive"],
+    kind: "mcp",
+    url: "https://drivemcp.googleapis.com/mcp/v1",
+    transport: "streamable-http",
+    auth: "oauth",
+    docsUrl: "https://developers.google.com/workspace/guides/configure-mcp-servers",
+    checkedOn: "2026-12-22",
+    authNote:
+      "Needs the company's own Google OAuth client and the Drive MCP service enabled in its Google Cloud project.",
+    route: "company_app_or_advanced",
+  },
+  {
+    id: "google-calendar-mcp",
+    name: "Google Calendar",
+    aliases: ["google calendar", "calendar"],
+    kind: "mcp",
+    url: "https://calendarmcp.googleapis.com/mcp/v1",
+    transport: "streamable-http",
+    auth: "oauth",
+    docsUrl: "https://developers.google.com/workspace/guides/configure-mcp-servers",
+    checkedOn: "2026-12-22",
+    authNote:
+      "Needs the company's own Google OAuth client and the Calendar MCP service enabled in its Google Cloud project.",
+    route: "company_app_or_advanced",
+  },
+  {
+    id: "google-docs-mcp",
+    name: "Google Docs",
+    aliases: ["google docs"],
+    kind: "mcp",
+    url: "https://docsmcp.googleapis.com/mcp/v1",
+    transport: "streamable-http",
+    auth: "oauth",
+    docsUrl: "https://developers.google.com/workspace/guides/configure-mcp-servers",
+    checkedOn: "2026-12-22",
+    authNote:
+      "Needs the company's own Google OAuth client and the Docs MCP service enabled in its Google Cloud project.",
+    route: "company_app_or_advanced",
+  },
+  {
+    id: "google-sheets-mcp",
+    name: "Google Sheets",
+    aliases: ["google sheets", "sheets"],
+    kind: "mcp",
+    url: "https://sheetsmcp.googleapis.com/mcp/v1",
+    transport: "streamable-http",
+    auth: "oauth",
+    docsUrl: "https://developers.google.com/workspace/guides/configure-mcp-servers",
+    checkedOn: "2026-12-22",
+    authNote:
+      "Needs the company's own Google OAuth client and the Sheets MCP service enabled in its Google Cloud project.",
+    route: "company_app_or_advanced",
+  },
+  {
+    // Work IQ MCP: one endpoint for mail, calendar, Teams, OneDrive and SharePoint; Entra delegated sign-in.
+    id: "microsoft-365-mcp",
+    name: "Microsoft 365",
+    aliases: ["outlook", "teams", "onedrive", "sharepoint", "exchange", "office", "microsoft", "work iq"],
+    kind: "mcp",
+    url: "https://workiq.svc.cloud.microsoft/mcp",
+    transport: "streamable-http",
+    auth: "oauth",
+    docsUrl: "https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/mcp/overview",
+    checkedOn: "2026-12-22",
+    authNote:
+      "Needs the company's own Microsoft Entra app registration (delegated sign-in) and Work IQ enabled.",
+    route: "company_app_or_advanced",
+  },
+  {
+    id: "slack-mcp",
+    name: "Slack",
+    aliases: ["slack"],
+    kind: "mcp",
+    url: "https://mcp.slack.com/mcp",
+    transport: "streamable-http",
+    auth: "oauth",
+    docsUrl: "https://docs.slack.dev/ai/slack-mcp-server/",
+    checkedOn: "2026-12-22",
+    authNote:
+      "Needs the company's own Slack app (internal or Marketplace); Slack offers no dynamic registration.",
+    route: "company_app_or_advanced",
+  },
   // ---------------------------------------------------------------- REST APIs with a key
   // No Stripe REST (marked assumed in research) and no Notion REST (it needs a second `Notion-Version` header the
   // keychain cannot add).
@@ -345,4 +463,44 @@ export function findDirectoryEntries(query: string): ConnectorDirectoryEntry[] {
   const pick = (kind: ConnectorDirectoryEntry["kind"]) =>
     CONNECTOR_DIRECTORY.filter((e) => e.kind === kind && matches(e)).slice(0, CONNECTOR_FIND_LIMITS.perGroup);
   return [...pick("mcp"), ...pick("rest")];
+}
+
+/** Whether `term` occurs in the normalised `q` as whole words (bounded by the start, the end or a non-letter). */
+function hasWholeTerm(q: string, term: string): boolean {
+  let from = 0;
+  for (;;) {
+    const at = q.indexOf(term, from);
+    if (at < 0) return false;
+    const before = at === 0 ? "" : q.charAt(at - 1);
+    const after = q.charAt(at + term.length);
+    if (!/[\p{L}\p{N}]/u.test(before) && !/[\p{L}\p{N}]/u.test(after)) return true;
+    from = at + 1;
+  }
+}
+
+/**
+ * The one reviewed entry a person's or a bot's words name (07.41 D-02 station 3: "Outlook" → Microsoft 365), or null.
+ * Words are normalised like a find query (NFKD, lowercase) and matched by whole alias or whole name, never part of a
+ * word. A name beats an alias and the longest matched name wins ("Holded API" over "Holded"). Without a name, the
+ * aliases must all point at one entry; two entries by alias alone ("outlook calendar") is ambiguous and gives null, so
+ * the find station asks instead of guessing. Returns the frozen directory entry itself.
+ */
+export function directoryByAlias(words: string): ConnectorDirectoryEntry | null {
+  const q = normalizeQuery(words);
+  if (q.length < 2) return null;
+  let byName: { entry: ConnectorDirectoryEntry; length: number; tied: boolean } | null = null;
+  const byAlias = new Set<ConnectorDirectoryEntry>();
+  for (const entry of CONNECTOR_DIRECTORY) {
+    const name = normalizeQuery(entry.name);
+    if (hasWholeTerm(q, name)) {
+      if (byName === null || name.length > byName.length)
+        byName = { entry, length: name.length, tied: false };
+      else if (name.length === byName.length) byName.tied = true;
+    } else if (entry.aliases.some((alias) => hasWholeTerm(q, alias))) {
+      byAlias.add(entry);
+    }
+  }
+  if (byName !== null) return byName.tied ? null : byName.entry;
+  if (byAlias.size !== 1) return null;
+  return [...byAlias][0] ?? null;
 }
