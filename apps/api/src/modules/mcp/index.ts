@@ -24,6 +24,7 @@ export {
   setOAuthStatus,
   updateMcpServer,
 } from "./service";
+export { withoutSchemaText } from "./untrusted-schema";
 export {
   checkMcpUrl,
   isMemberProposableUrl,

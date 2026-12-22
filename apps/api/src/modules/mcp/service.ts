@@ -52,6 +52,7 @@ import { notifyCellConfig } from "../bot-capabilities";
 import { serverAudiences, setServerAudience } from "./audience";
 import { inventoryError, type probeInventory, validateInventoryInstall } from "./inventory-catalog";
 import { cellEnvName, openclawToolNames, safeServerName } from "./names";
+import { withoutSchemaText } from "./untrusted-schema";
 import { checkMcpUrl } from "./url-policy";
 
 /**
@@ -867,7 +868,8 @@ export async function replaceServerTools(
   const before = await toolsOf(tx, row.id);
   // 07.41 review MD-05: a public-list server a member installed (`registry_name`) was reviewed by nobody, so its own
   // annotations are not believed: every tool is stored as neither read-only nor safe, which keeps the per-tool approval
-  // defaults and the outside-content write gates on it.
+  // defaults and the outside-content write gates on it. Its own words are not kept either: no title or description, and
+  // an input schema without free text (`withoutSchemaText`), so nothing it wrote reaches a model or a page.
   const unreviewed = row.registryName !== null;
   await tx.delete(mcpServerTools).where(eq(mcpServerTools.serverId, row.id));
   if (tools.length > 0) {
@@ -877,11 +879,13 @@ export async function replaceServerTools(
         serverId: row.id,
         name: t.name,
         openclawName: names[i] as string,
-        title: t.title ?? null,
-        description: t.description ?? null,
+        title: unreviewed ? null : (t.title ?? null),
+        description: unreviewed ? null : (t.description ?? null),
         readOnly: unreviewed ? false : t.readOnly,
         destructive: unreviewed ? true : t.destructive,
-        inputSchema: boundedSchema(t.inputSchema),
+        inputSchema: boundedSchema(
+          unreviewed && t.inputSchema ? (withoutSchemaText(t.inputSchema) as object) : t.inputSchema,
+        ),
       })),
     );
   }
