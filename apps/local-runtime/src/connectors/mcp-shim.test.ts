@@ -143,6 +143,35 @@ describe("the capability", () => {
     },
   );
 
+  it.each(["a prompt without a grant", "a prompt with an unreadable grant", "a steer that finds no turn"])(
+    "does not survive %s between two prompts of its author",
+    async (between) => {
+      const f = await connectorShimFixture(clean);
+      const first = f.prompt();
+      const { shim, env } = await f.issue();
+      const { list, call } = await requests(env);
+      first.end();
+      const other = randomUUID();
+      if (between === "a prompt with an unreadable grant")
+        f.relay.onPrompt(f.session, other, { ...bridgeGrant(BEN), url: "https://x.test" } as never);
+      else f.relay.onPrompt(f.session, other, undefined, { steer: between.startsWith("a steer") });
+      f.relay.onTurnStarted(f.session, other);
+      const refused = async () => {
+        expect(await f.registry.control(list)).toEqual([]);
+        expect(await f.registry.control(call)).toEqual({ status: "unavailable" });
+      };
+      expect(shim.usable()).toBe(false);
+      await refused();
+      f.relay.onTurnEnded(f.session, other);
+      f.prompt(bridgeGrant(ANA));
+      expect(shim.usable()).toBe(false);
+      await refused();
+      expect(f.frames).toHaveLength(0);
+      await shim.close();
+      expect(await lstat(shim.tokenFile).catch(() => null)).toBeNull();
+    },
+  );
+
   it("keeps serving the turn that the author's own steer joins", async () => {
     const f = await connectorShimFixture(clean);
     const turn = f.prompt();

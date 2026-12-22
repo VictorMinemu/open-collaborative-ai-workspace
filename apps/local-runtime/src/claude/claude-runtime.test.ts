@@ -3060,6 +3060,39 @@ describe("ClaudeCodeRuntime — the connector bridge (07.42-07, D-01, D-02, R-05
     await h.runtime.stopAll();
   });
 
+  it("a prompt without a grant breaks the line between two prompts of the same author", async () => {
+    const h = connectorSetup();
+    h.grant(null, LINEAR);
+    const q = await h.start();
+    await h.turn("ana-1", LINEAR);
+    const first = q.connected.get("ocw_connectors") as McpSdkServerConfigWithInstance;
+    const old = await mcpClient(first);
+    const run = async () => {
+      const { content } = await old.callTool({ name: "linear_create_issue", arguments: {} });
+      return (content as Array<{ text: string }>)[0]?.text;
+    };
+    expect(await run()).toBe("answer to linear_create_issue");
+    await h.endTurn(q, "ana-1");
+
+    await h.turn("ben", null);
+    expect(q.connected.has("ocw_connectors")).toBe(false);
+    expect((await old.listTools()).tools).toEqual([]);
+    expect(await run()).toBe(UNAVAILABLE);
+    await subagent(q, "SubagentStart", "of-ben");
+    await h.endTurn(q, "ben");
+
+    await h.turn("ana-2", LINEAR);
+    // Neither the server of the first prompt nor what Ben's prompt left running meets Ana's next grant.
+    expect(await run()).toBe(UNAVAILABLE);
+    await expect(preToolUse(q, "sdk", "of-ben")).resolves.toMatchObject({
+      hookSpecificOutput: { permissionDecision: "deny" },
+    });
+    expect(await h.call(q, "linear_create_issue")).toBe("answer to linear_create_issue");
+    expect(h.calls.map((c) => c.promptId)).toEqual(["ana-1", "ana-2"]);
+    await old.close();
+    await h.runtime.stopAll();
+  });
+
   it("a sub-agent uses connector tools only for the author whose prompt started it", async () => {
     const h = connectorSetup();
     h.grant(null, LINEAR);
