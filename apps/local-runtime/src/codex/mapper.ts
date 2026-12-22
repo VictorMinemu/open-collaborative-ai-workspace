@@ -1,4 +1,5 @@
-import { OCW_MCP_SERVER } from "@ocw/contracts";
+import { CONNECTOR_BRIDGE_SERVER, OCW_MCP_SERVER } from "@ocw/contracts";
+import { CONNECTOR_ROW_SUMMARY, connectorToolLabel } from "../connectors/tools.js";
 import { workspaceToolLabel, workspaceToolState } from "../ocw-mcp/tools.js";
 // Maps `codex app-server` notifications to the Unified Session Event Protocol. Pure and stateful
 // per session; tested against recorded fixtures. Output is NOT sanitised yet (the daemon does it).
@@ -209,6 +210,9 @@ export function toolNameForItem(item: ThreadItem): string | null {
       return "Edit";
     case "mcpToolCall":
       if (item.server === OCW_MCP_SERVER) return workspaceToolLabel(`mcp__ocw__${item.tool}`);
+      // 07.42 (D-01): the name the API minted, or a fixed one; the arguments and the answer never leave this file.
+      if (item.server === CONNECTOR_BRIDGE_SERVER)
+        return connectorToolLabel(`mcp__${CONNECTOR_BRIDGE_SERVER}__${item.tool}`);
       return `mcp__${item.server}__${item.tool}`;
     case "dynamicToolCall":
       return item.tool;
@@ -242,6 +246,7 @@ export function summarizeItem(item: ThreadItem): string {
     }
     case "mcpToolCall":
       if (item.server === OCW_MCP_SERVER) return "Workspace";
+      if (item.server === CONNECTOR_BRIDGE_SERVER) return CONNECTOR_ROW_SUMMARY;
       return `${item.server}.${item.tool} ${clip(JSON.stringify(item.arguments ?? {}), 200)}`;
     case "dynamicToolCall":
       return `${item.tool} ${clip(JSON.stringify(item.arguments ?? {}), 200)}`;
@@ -283,6 +288,7 @@ function completion(item: ThreadItem): { ok: boolean; summary: string; output?: 
           (!payload || typeof payload !== "object" || !("status" in payload) || payload.status === "ok");
         return { ok: completed, summary: workspaceToolState(completed, payload) };
       }
+      if (item.server === CONNECTOR_BRIDGE_SERVER) return { ok, summary: CONNECTOR_ROW_SUMMARY };
       const body = item.error ? JSON.stringify(item.error) : JSON.stringify(item.result ?? null);
       return {
         ok,

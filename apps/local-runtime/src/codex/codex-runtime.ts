@@ -1,6 +1,9 @@
-import { lstatSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { compareRuntimeVersions, OCW_MCP_SERVER } from "@ocw/contracts";
+import {
+  CONNECTOR_BRIDGE_LIMITS,
+  CONNECTOR_BRIDGE_SERVER,
+  compareRuntimeVersions,
+  OCW_MCP_SERVER,
+} from "@ocw/contracts";
 import {
   assertWorkerLaunch,
   assertWorkerMode,
@@ -10,8 +13,8 @@ import {
   workerEnv,
   workerFileAllowed,
 } from "../local-folders/adapter-guard.js";
-import { workspaceShimEnv } from "../ocw-mcp/shim-token.js";
-import type { WorkspaceMcpHandle, WorkspaceShim } from "../runtime.js";
+import { connectorShimEnv, workspaceShimEnv } from "../ocw-mcp/shim-token.js";
+import type { ConnectorBridgeHandle, ConnectorShim, WorkspaceMcpHandle, WorkspaceShim } from "../runtime.js";
 // Codex runtime adapter over `codex app-server` (JSON-RPC on stdio, one process per session).
 //
 // Security / billing invariants:
@@ -141,6 +144,7 @@ import {
 } from "./mapper.js";
 import { type CodexPolicyMode, codexModePolicy, matchesCodexPolicy } from "./mode-policy.js";
 import { CODEX_PROXY_PROVIDER_ID, codexProxyArgs, codexProxyEnv } from "./proxy-args.js";
+import { projectNames, reserveServerArgs } from "./reserved-servers.js";
 import { CodexSandboxProbe } from "./sandbox-probe.js";
 import { generateCodexTitle } from "./title.js";
 
@@ -486,6 +490,12 @@ interface Session {
   /** 07.13.1.1 (D-07): the session's own tools (null = none). */
   workspace: WorkspaceMcpHandle | null;
   workspaceShim: WorkspaceShim | null;
+  /** 07.42 (D-01): the session's connector tools (`ocw_connectors`); null = none. */
+  connectors: ConnectorBridgeHandle | null;
+  /** The capability of the running app-server's shim; null = the name is reserved off there. */
+  connectorShim: ConnectorShim | null;
+  /** The tool set (grant digest) the running app-server was started for, whether or not it got a capability. */
+  connectorsLaunched: string | null;
   sessionTools: SessionToolsHandle | null;
   /** 07.13.1.1 (PD-08): the running app-server was started with the `ocw_session` overrides. */
   sessionToolsOn: boolean;
@@ -501,7 +511,8 @@ interface Session {
 function ourShimServer(s: Session, server: unknown): boolean {
   return (
     (s.browserOn && server === WORK_BROWSER_MCP_SERVER) ||
-    (s.sessionToolsOn && server === WORK_SESSION_MCP_SERVER)
+    (s.sessionToolsOn && server === WORK_SESSION_MCP_SERVER) ||
+    (s.connectorShim !== null && server === CONNECTOR_BRIDGE_SERVER)
   );
 }
 
@@ -585,12 +596,32 @@ function toInput(p: PromptPayload): UserInput[] {
   return input;
 }
 
+/** The oldest Codex whose app-server is known to start our stdio shims from `-c` overrides. */
+const servesOurShims = (version: string | null) =>
+  version !== null && compareRuntimeVersions(version, "0.172.0") >= 0;
+
+/**
+ * 07.42 (D-02): the tool set the app-server of this prompt should offer, or null for none. The grant must be the one of
+ * that very prompt: a turn that waited in the queue while the next author's grant was bound gets no connector tools.
+ */
+function wantedConnectors(
+  handle: ConnectorBridgeHandle | null,
+  promptId: string | null,
+  cwd: string,
+): string | null {
+  const snapshot = handle?.snapshot();
+  if (!handle?.shim || !snapshot || snapshot.promptId !== promptId || snapshot.tools.length === 0)
+    return null;
+  return projectNames(cwd, CONNECTOR_BRIDGE_SERVER) ? null : snapshot.digest;
+}
+
 export class CodexRuntime implements AgentRuntime {
   readonly id = "codex" as const;
 
   get capabilities(): RuntimeCapabilities {
     return {
-      workspaceMcp: (version) => version !== null && compareRuntimeVersions(version, "0.172.0") >= 0,
+      workspaceMcp: servesOurShims,
+      connectorBridge: servesOurShims,
       supportsSteer: true,
       supportsResume: true,
       // fullAccess only while this device's opt-in is on (ADR-0012).
@@ -831,6 +862,8 @@ export class CodexRuntime implements AgentRuntime {
     const sessionArgs = await this.sessionToolSpawnArgs(options.sessionId, sessionTools, skills);
     const workspace = options.folderIsolation ? null : (options.workspaceMcp ?? null);
     const workspaceShim = await this.issueWorkspace(workspace, options.cwd);
+    const connectors = options.folderIsolation ? null : (options.connectors ?? null);
+    const connector = await this.issueConnectors(connectors, null, options.cwd);
     // R1.7: one app-server of a slot starts at a time; held until its first authenticated read settles.
     const slot = slotOf(account);
     const releaseSlot = slot ? await this.slotLocks.acquire(slot.codexHome) : () => undefined;
@@ -842,12 +875,17 @@ export class CodexRuntime implements AgentRuntime {
         options.sessionId,
         options.cwd,
         account,
-        [...browserArgs, ...sessionArgs, ...this.workspaceArgs(workspaceShim, workspace !== null)],
+        [
+          ...browserArgs,
+          ...sessionArgs,
+          ...this.workspaceArgs(workspaceShim, workspace !== null, options.cwd),
+          ...this.connectorArgs(connector.shim, connectors !== null, options.cwd),
+        ],
         options.folderIsolation,
         checkout,
       );
     } catch (err) {
-      await workspaceShim?.close();
+      await Promise.all([workspaceShim?.close(), connector.shim?.close()]);
       releaseSlot();
       throw err;
     }
@@ -908,6 +946,9 @@ export class CodexRuntime implements AgentRuntime {
       browserOn: browserArgs.length > 0,
       workspace,
       workspaceShim,
+      connectors,
+      connectorShim: connector.shim,
+      connectorsLaunched: connector.wanted,
       sessionTools,
       sessionToolsOn: sessionArgs.length > 0,
       skills,
@@ -976,7 +1017,7 @@ export class CodexRuntime implements AgentRuntime {
     } catch (err) {
       releaseSlot();
       session.stopping = true;
-      await workspaceShim?.close();
+      await Promise.all([workspaceShim?.close(), connector.shim?.close()]);
       session.peer.close();
       proc.kill("SIGTERM");
       throw err instanceof RuntimeError
@@ -1353,7 +1394,7 @@ export class CodexRuntime implements AgentRuntime {
     const s = this.sessions.get(sessionId);
     if (!s) return;
     s.stopping = true;
-    await s.workspaceShim?.close();
+    await Promise.all([s.workspaceShim?.close(), s.connectorShim?.close()]);
     s.queue.length = 0;
     this.settleSkills(s);
     if (s.running) await this.interrupt(sessionId);
@@ -1453,7 +1494,9 @@ export class CodexRuntime implements AgentRuntime {
       ? this.opts.spawnAppServer({ cwd, env, ...(args ? { args } : {}) })
       : this.spawnReal(cwd, env, args, checkout);
     proc.stderr?.setEncoding("utf8");
-    if (!mcpArgs.some((a) => a.startsWith("mcp_servers.ocw.")))
+    // Codex may write a bridge's tools, arguments or answers there.
+    const bridged = (a: string) => /^mcp_servers\.(?:ocw|ocw_connectors)[.=]/.test(a);
+    if (!mcpArgs.some(bridged))
       proc.stderr?.on("data", (d: string) => this.log.debug(`[codex ${sessionId}] ${redact(d.trimEnd())}`));
     return proc;
   }
@@ -1474,7 +1517,7 @@ export class CodexRuntime implements AgentRuntime {
         if (s.retired.has(peer)) return;
         this.finish(s, s.stopping ? null : err ? errorMessage(err) : "Codex app-server exited unexpectedly");
       },
-      ...(this.opts.onRpcMessage && !s.workspace ? { onLine: this.opts.onRpcMessage } : {}),
+      ...(this.opts.onRpcMessage && !s.workspace && !s.connectors ? { onLine: this.opts.onRpcMessage } : {}),
     });
     s.peer = peer;
   }
@@ -1496,7 +1539,7 @@ export class CodexRuntime implements AgentRuntime {
     exited: Promise<void>,
   ): Promise<void> {
     s.retired.add(peer);
-    if (s.peer === peer) await s.workspaceShim?.close();
+    if (s.peer === peer) await Promise.all([s.workspaceShim?.close(), s.connectorShim?.close()]);
     proc.stdin.end();
     proc.kill("SIGTERM");
     const gone = await Promise.race([
@@ -1525,6 +1568,7 @@ export class CodexRuntime implements AgentRuntime {
     const browserArgs = await this.browserSpawnArgs(s.id, s.browser);
     const sessionArgs = await this.sessionToolSpawnArgs(s.id, s.sessionTools, skills);
     const workspaceShim = await this.issueWorkspace(s.workspace, s.cwd);
+    const connector = await this.issueConnectors(s.connectors, s.running?.promptId ?? null, s.cwd);
     const slot = slotOf(s.account);
     const releaseSlot = slot ? await this.slotLocks.acquire(slot.codexHome) : () => undefined;
     let proc: AppServerProcess;
@@ -1535,13 +1579,20 @@ export class CodexRuntime implements AgentRuntime {
         s.id,
         s.cwd,
         s.account,
-        [...browserArgs, ...sessionArgs, ...this.workspaceArgs(workspaceShim, s.workspace !== null)],
+        [
+          ...browserArgs,
+          ...sessionArgs,
+          ...this.workspaceArgs(workspaceShim, s.workspace !== null, s.cwd),
+          ...this.connectorArgs(connector.shim, s.connectors !== null, s.cwd),
+        ],
         s.folder,
         s.checkout,
       );
       s.workspaceShim = workspaceShim;
+      s.connectorShim = connector.shim;
+      s.connectorsLaunched = connector.wanted;
     } catch (err) {
-      await workspaceShim?.close();
+      await Promise.all([workspaceShim?.close(), connector.shim?.close()]);
       releaseSlot();
       throw err;
     }
@@ -1638,7 +1689,8 @@ export class CodexRuntime implements AgentRuntime {
    * (07.18 D-08), the browser tools when their availability changed since the app-server started (07.13 PD-08: the
    * app-server is stopped as an account switch stops it, and the wake-up resumes the same thread with or without the
    * overrides), the same for the session's own tools when their offered state changed (07.13.1.1 PD-08; a change of
-   * the description alone waits for the next start), the wake-up of a dormant session (07.11 D-03a), and the model's
+   * the description alone waits for the next start), the same for another author's connector tools (07.42 D-02; the
+   * same tool set under a new grant changes nothing), the wake-up of a dormant session (07.11 D-03a), and the model's
    * image input (PD-23).
    */
   private async prepareTurn(s: Session, mode: CodexPolicyMode): Promise<void> {
@@ -1657,12 +1709,23 @@ export class CodexRuntime implements AgentRuntime {
     const skillsChanged = !sameSkills(s.skills, s.skillsLaunched);
     const wanted = s.workspace?.snapshot()?.generation ?? null;
     const workspaceChanged =
-      (s.workspaceShim?.generation ?? null) !== wanted || (!!s.workspaceShim && projectOwnsAlias(s.cwd));
+      (s.workspaceShim?.generation ?? null) !== wanted ||
+      (!!s.workspaceShim && !!projectNames(s.cwd, OCW_MCP_SERVER));
+    // 07.42: also when its capability was withdrawn. What an earlier prompt left running ends with that process, so it
+    // never meets this prompt's grant.
+    const connectorsChanged =
+      wantedConnectors(s.connectors, s.running?.promptId ?? null, s.cwd) !== s.connectorsLaunched ||
+      s.connectorShim?.usable() === false;
     // Native compaction has no policy fields. Reopen it at the cap before sending the request.
     const restorePolicy = s.policyRejected || (s.compacting && s.policyMode !== mode);
     if (
       !s.dormant &&
-      (restorePolicy || browserChanged || sessionToolsChanged || skillsChanged || workspaceChanged)
+      (restorePolicy ||
+        browserChanged ||
+        sessionToolsChanged ||
+        skillsChanged ||
+        workspaceChanged ||
+        connectorsChanged)
     ) {
       s.dormant = true; // first, as in retireIdle(): a prompt arriving meanwhile wakes a new process
       await this.closeProcess(s, s.proc, s.peer, s.exited);
@@ -1675,7 +1738,9 @@ export class CodexRuntime implements AgentRuntime {
               ? "codex app-server restarted for the browser tools"
               : sessionToolsChanged
                 ? "codex app-server restarted for the session tools"
-                : "codex app-server restarted for a skills change",
+                : connectorsChanged
+                  ? "codex app-server restarted for connector tools"
+                  : "codex app-server restarted for a skills change",
         { sessionId: s.id },
       );
     }
@@ -1712,13 +1777,13 @@ export class CodexRuntime implements AgentRuntime {
    * file that cannot be created marks the tools unavailable for the session (`runtime`), which starts without them.
    */
   private async issueWorkspace(handle: WorkspaceMcpHandle | null, cwd: string) {
-    if (!handle?.shim || !handle.snapshot() || projectOwnsAlias(cwd)) return null;
+    if (!handle?.shim || !handle.snapshot() || projectNames(cwd, OCW_MCP_SERVER)) return null;
     const info = await this.detect().catch(() => null);
     if (!info?.installed || !this.capabilities.workspaceMcp?.(info.version)) return null;
     return handle.shim().catch(() => null);
   }
-  private workspaceArgs(lease: WorkspaceShim | null, reserve: boolean) {
-    if (!lease) return reserve ? ["-c", "mcp_servers.ocw.enabled=false"] : [];
+  private workspaceArgs(lease: WorkspaceShim | null, reserve: boolean, cwd: string) {
+    if (!lease) return reserve ? reserveServerArgs(cwd, OCW_MCP_SERVER) : [];
     const shim = this.opts.browserShim ?? defaultBrowserShim();
     const key = `mcp_servers.${OCW_MCP_SERVER}`;
     const env = Object.entries(workspaceShimEnv(shim.home, lease));
@@ -1729,6 +1794,36 @@ export class CodexRuntime implements AgentRuntime {
       `${key}.args=[${[...shim.entry, "workspace-mcp"].map(tomlString).join(",")}]`,
       `${key}.env={${env.map(([k, v]) => `${k}=${tomlString(v)}`).join(",")}}`,
       `${key}.tool_timeout_sec=30`,
+    ].flatMap((value) => ["-c", value]);
+  }
+  /** 07.42 (D-01): the capability for the app-server about to start, for the grant of that prompt (null = the start). */
+  private async issueConnectors(
+    handle: ConnectorBridgeHandle | null,
+    promptId: string | null,
+    cwd: string,
+  ): Promise<{ shim: ConnectorShim | null; wanted: string | null }> {
+    const info = handle ? await this.detect().catch(() => null) : null;
+    // Nothing between the choice of the grant and `shim()`, which reads the same one.
+    const wanted = wantedConnectors(handle, promptId, cwd);
+    if (!wanted || !info?.installed || !servesOurShims(info.version)) return { shim: null, wanted };
+    return { shim: (await handle?.shim?.().catch(() => null)) ?? null, wanted };
+  }
+  /**
+   * 07.42 (ADR-0117 §1, §4): the `ocw_connectors` shim's overrides, or the name reserved off. `approve`: Codex does not
+   * ask about these tools, because the API decides each call and asks for its approvals itself.
+   */
+  private connectorArgs(shim: ConnectorShim | null, reserve: boolean, cwd: string): string[] {
+    if (!shim) return reserve ? reserveServerArgs(cwd, CONNECTOR_BRIDGE_SERVER) : [];
+    const { command, entry, home } = this.opts.browserShim ?? defaultBrowserShim();
+    const key = `mcp_servers.${CONNECTOR_BRIDGE_SERVER}`;
+    const env = Object.entries(connectorShimEnv(home, shim));
+    return [
+      `${key}.enabled=true`,
+      `${key}.command=${tomlString(command)}`,
+      `${key}.args=[${[...entry, "connectors-mcp"].map(tomlString).join(",")}]`,
+      `${key}.env={${env.map(([k, v]) => `${k}=${tomlString(v)}`).join(",")}}`,
+      `${key}.default_tools_approval_mode="approve"`,
+      `${key}.tool_timeout_sec=${CONNECTOR_BRIDGE_LIMITS.deviceTimeoutMs / 1000}`,
     ].flatMap((value) => ["-c", value]);
   }
   private async sessionToolSpawnArgs(
@@ -2128,6 +2223,7 @@ export class CodexRuntime implements AgentRuntime {
     if (s.finished) return;
     s.finished = true;
     void s.workspaceShim?.close();
+    void s.connectorShim?.close();
     this.settleSkills(s);
     this.settleAll(s, "deny", "Session ended");
     if (!this.sessions.has(s.id)) return; // never got past start(); start() reports the error
@@ -2279,8 +2375,9 @@ export class CodexRuntime implements AgentRuntime {
        * user's config.toml or a later Codex may change it). For `ocw_browser`, and only while this app-server runs our
        * overrides (so the server is our shim, not a configured one of the same name), the answer is yes: the daemon's
        * manager decides that very call itself (opt-in, grant, lease, admin rules, host approvals). The same for
-       * `ocw_session` while its overrides run (07.13.1.1: the session's relay decides the rename). Every other server's
-       * elicitation is declined. The request's `_meta.tool_params` carries the call's arguments: never logged.
+       * `ocw_session` while its overrides run (07.13.1.1: the session's relay decides the rename) and for
+       * `ocw_connectors` while its shim runs (07.42: the API decides the call). Every other server's elicitation is
+       * declined. The request's `_meta.tool_params` carries the call's arguments: never logged.
        */
       case "mcpServer/elicitation/request": {
         const p = (r.params ?? {}) as { serverName?: unknown; mode?: unknown };
@@ -2306,21 +2403,5 @@ export class CodexRuntime implements AgentRuntime {
     return {
       denied: { rejection: outcome === "expired" ? "approval expired" : "denied by the workspace user" },
     };
-  }
-}
-
-/** Never merge project-supplied arguments or environment into the reserved server.
- * Leave unrelated servers and the other two local shims intact. */
-function projectOwnsAlias(cwd: string) {
-  try {
-    const config = join(cwd, ".codex", "config.toml");
-    const stat = lstatSync(config, { throwIfNoEntry: false });
-    if (!stat) return false;
-    if (!stat.isFile() || stat.size > 256 * 1024) return true;
-    const text = readFileSync(config, "utf8").normalize("NFKC");
-    if (!/mcp_servers/i.test(text)) return false;
-    return /(?:^|[^\w-])ocw(?:$|[^\w-])|\\[uU]/i.test(text);
-  } catch {
-    return true;
   }
 }
