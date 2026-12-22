@@ -945,7 +945,7 @@ it("picks an explicitly named OAuth account through the proxy, refuses ambiguous
   expect(response.status).toBe(302);
   const [extra] = (
     await s.su.query(
-      "select id,account_label from app.connector_connections where user_id=$1 and server_id=$2 and not is_default",
+      "select id,account_label from app.connector_accounts where custody='member' and owner_user_id=$1 and server_id=$2 and not is_default",
       [s.samId, server.id],
     )
   ).rows;

@@ -2,19 +2,27 @@ import type { Tx } from "@ocw/db";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { finishFixtureTurns } from "../../testing";
 import {
+  accountBundleOf,
   assertNoGlobalFetch,
   auditRows,
+  authorize,
   CC_SECRET,
   type ConnectorsStack,
+  callback,
+  connectOAuth,
   connectOrgOAuth,
+  fakeStats,
   type Json,
   ok,
   orgConnectionRow,
   PRE_REGISTERED_CC,
   type Res,
+  registerConnector,
   registerOrgConnector,
   startConnectorsStack,
 } from "../../testing-connectors";
+import { actionHash } from "../approval/hash";
+import { toolCallHashTuple } from "../tool-approval/kind";
 import {
   type AccountOffer,
   accountCandidates,
@@ -25,6 +33,7 @@ import {
   clearAccounts,
   storeSharedAccount,
 } from "../connectors";
+import { storeBotConnection } from "./credentials";
 
 /**
  * 07.40-01 (D-01, D-03, D-04, D-05; CC-01, CC-03, CC-04, CC-05), the tracer: one `org_oauth` server holds the company
@@ -95,10 +104,10 @@ const call = (ev: Json) =>
 
 const subjectOf = (r: Res) => JSON.parse(String(r.body?.content)).subject as string;
 
-/** The last `bot.tool_call.completed` (and its claim) of `userId`'s whoami calls. */
-async function lastAudit(userId: string): Promise<{ claim: Json; done: Json }> {
+/** The last `bot.tool_call.completed` (and its claim) of `userId`'s whoami calls on `connector` (the first server by default). */
+async function lastAudit(userId: string, connector = safe): Promise<{ claim: Json; done: Json }> {
   const mine = (rows: Json[]) =>
-    rows.filter((r) => r.user_id === userId && r.metadata.tool === `${safe}__whoami`);
+    rows.filter((r) => r.user_id === userId && r.metadata.tool === `${connector}__whoami`);
   const claims = mine(await auditRows(s, s.orgA, ["bot.tool_call"]));
   const done = mine(await auditRows(s, s.orgA, ["bot.tool_call.completed"]));
   return { claim: claims.at(-1) as Json, done: done.at(-1) as Json };
@@ -322,6 +331,485 @@ describe("the most specific shared account answers (success criterion 1, organiz
     const alex = await call(await turnOf(s.alex, alexDm));
     expect(alex.status, JSON.stringify(alex.body)).toBe(200);
     expect((await lastAudit(s.alexId)).done.metadata.accountId).toBe(companyAccountId);
+  });
+});
+
+describe("approvals and consents bind the exact organization account (07.40-14, D-04, T-07.40-14-03)", () => {
+  const TOOL = () => `${safe}__whoami`;
+  let policyId = "";
+  let companyLabel = "";
+
+  /** Sam asks in his DM, naming `account` (or none), with `detail` as the arguments; the raw answer. */
+  async function ask(detail: string, account?: string, eventId?: string) {
+    const ev = eventId ? { eventId } : await turnOf(s.sam, samDm);
+    return cell("/connectors/call", {
+      eventId: ev.eventId,
+      agentId: scoutId,
+      connector: safe,
+      tool: "whoami",
+      arguments: { detail },
+      ...(account === undefined ? {} : { account }),
+      toolCallId: `client-${detail}`,
+    });
+  }
+
+  /** The waiting request of a 409 `approval_required` and its stored call row. */
+  async function pending(r: Res): Promise<Json> {
+    expect(r.status, JSON.stringify(r.body)).toBe(409);
+    expect(r.body?.error.code).toBe("approval_required");
+    const id = r.body?.error.details.approval.id as string;
+    const [row] = (
+      await s.su.query(
+        `select a.id, a.action_hash, a.card_message_id, t.id as call_id, t.connection_id, t.consent_binding,
+                t.agent_id, t.requested_for_user_id, t.conversation_id, t.tool, t.arguments_sha256, t.requester_decides
+           from app.approval_requests a join app.tool_call_approvals t on t.id = a.resource_id where a.id = $1`,
+        [id],
+      )
+    ).rows;
+    return row as Json;
+  }
+
+  /** Sam approves (optionally for a reusable scope); the event id of the re-entered turn. */
+  async function approve(row: Json, scope?: string): Promise<string> {
+    await ok(
+      s.sam.request("POST", `/api/v1/approvals/${row.id}/decision`, {
+        outcome: "approved",
+        actionHash: row.action_hash,
+        ...(scope ? { scope } : {}),
+      }),
+    );
+    const [delivery] = (
+      await s.su.query(
+        "select payload from app.stream_events where stream_id=$1 and type='agent.card_action.v1' and payload->'cardAction'->>'messageId'=$2",
+        [`cell:${s.orgA}`, row.card_message_id],
+      )
+    ).rows;
+    return String(delivery.payload.eventId);
+  }
+
+  beforeAll(async () => {
+    const saved = await ok(
+      s.sam.request("POST", "/api/v1/tool-approval-policies", {
+        scope: "me",
+        mode: "always",
+        toolPattern: TOOL(),
+      }),
+      201,
+    );
+    policyId = saved.id;
+    await s.su.query(
+      "update app.tool_approval_policies set reusable_scopes=ARRAY['task','hour','always'] where id=$1",
+      [policyId],
+    );
+    companyLabel = String(
+      (await s.su.query("select label from app.connector_accounts where id=$1", [companyAccountId])).rows[0]
+        .label,
+    );
+  });
+
+  afterAll(async () => {
+    await s.su.query("delete from app.tool_approval_policies where id=$1", [policyId]);
+  });
+
+  it("a consent given on soporte@ never applies to a call that runs on the company account", async () => {
+    const first = await pending(await ask("consent", "soporte@"));
+    expect(first.connection_id).toBe(soporteAccountId);
+    expect((await ok(s.sam.request("GET", `/api/v1/approvals/${first.id}`))).reusableScopes).toEqual(
+      expect.arrayContaining(["hour"]),
+    );
+    const rerun = await approve(first, "hour");
+    const ran = await ask("consent", undefined, rerun);
+    expect(ran.status, JSON.stringify(ran.body)).toBe(200);
+    expect(subjectOf(ran)).toBe(SOPORTE_SUBJECT);
+    expect((await lastAudit(s.samId)).done.metadata.accountId).toBe(soporteAccountId);
+
+    // The same call on soporte@ again: the consent answers.
+    const again = await ask("consent", "soporte@");
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    expect((await lastAudit(s.samId)).done.metadata.accountId).toBe(soporteAccountId);
+
+    // The same arguments on the company account: a new request bound to that account, never the consent.
+    const other = await pending(await ask("consent", companyLabel));
+    expect(other.connection_id).toBe(companyAccountId);
+    expect(other.id).not.toBe(first.id);
+  });
+
+  it("a legacy grant bound to no account runs only with the company account sealed before 07.40", async () => {
+    const row = await pending(await ask("legacy", "soporte@"));
+    const rerun = await approve(row);
+    // Rewrite the grant as one signed before the account atom existed (no account, no consent binding).
+    const legacy = actionHash(
+      "tool.call",
+      toolCallHashTuple({
+        agentId: row.agent_id,
+        requestedForUserId: row.requested_for_user_id,
+        conversationId: row.conversation_id,
+        tool: row.tool,
+        argumentsSha256: row.arguments_sha256,
+        requesterDecides: row.requester_decides,
+        botAccount: false,
+      }),
+    );
+    await s.su.query(
+      "update app.tool_call_approvals set connection_id=null, consent_binding=null, action_hash=$2 where id=$1",
+      [row.call_id, legacy],
+    );
+    await s.su.query("update app.approval_requests set action_hash=$2 where id=$1", [row.id, legacy]);
+    // Sam's own default pick is a tie (soporte@ / ventas@): the legacy grant still runs, on the company account.
+    const ran = await ask("legacy", undefined, rerun);
+    expect(ran.status, JSON.stringify(ran.body)).toBe(200);
+    expect(subjectOf(ran)).not.toBe(SOPORTE_SUBJECT);
+    expect((await lastAudit(s.samId)).done.metadata).toMatchObject({
+      accountId: companyAccountId,
+      audience: "company",
+      credential: "organization",
+    });
+  });
+});
+
+describe("every account kind answers through one resolver (07.40-14, D-03, D-04)", () => {
+  let tickets: Json;
+  let tsafe = "";
+  let desk = "";
+  let infoId = "";
+  let helpId = "";
+  let samOwn: Json;
+  const subject: Record<string, string> = {};
+  const bundles: Record<string, Json> = {};
+
+  const subjectOfLabel = (label: unknown) => String(label ?? "").replace(/@fake-mcp\.test$/u, "");
+  const callT = (ev: Json, extra: Json = {}) =>
+    cell("/connectors/call", {
+      eventId: ev.eventId,
+      agentId: scoutId,
+      connector: tsafe,
+      tool: "whoami",
+      arguments: {},
+      ...extra,
+    });
+  const httpT = (ev: Json, account?: string) =>
+    cell("/http-requests", {
+      eventId: ev.eventId,
+      agentId: scoutId,
+      handle: tsafe,
+      method: "POST",
+      url: `${s.fakeBase}/mcp-oauth/mcp`,
+      ...(account ? { account } : {}),
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "whoami", arguments: {} },
+      }),
+    });
+  const listT = async (ev: Json): Promise<Json> => {
+    const { connectors } = await ok(cell("/connectors/list", { eventId: ev.eventId, agentId: scoutId }));
+    return (connectors as Json[]).find((c) => c.connector === tsafe) as Json;
+  };
+  const cardsIn = async (conversationId: string) =>
+    (
+      await s.su.query(
+        `select c.message_id from app.message_cards c join app.messages m on m.id = c.message_id
+          where m.conversation_id = $1 and c.agent_id = $2`,
+        [conversationId, scoutId],
+      )
+    ).rows.length;
+  /** Every claim and completion of the last whoami call carries the account, its audience, the surface and the custody. */
+  async function audited(userId: string, expected: Json): Promise<void> {
+    const { claim, done } = await lastAudit(userId, tsafe);
+    for (const row of [claim, done]) expect(row.metadata).toMatchObject({ ...expected, surface: "bot_turn" });
+    expect(JSON.stringify([claim, done])).not.toMatch(/fakeat_|Bearer/u);
+  }
+  async function shared(label: string, audience: Json, bundle: Json): Promise<string> {
+    const { core } = s.stack.built;
+    const row = await core.db.withTenant({ organizationId: s.orgA, userId: s.victorId }, (tx) =>
+      storeSharedAccount(tx, core, {
+        serverId: tickets.id,
+        label,
+        // biome-ignore lint/suspicious/noExplicitAny: the audience literal is one of SharedAccountAudience's
+        audience: audience as any,
+        method: "oauth",
+        // biome-ignore lint/suspicious/noExplicitAny: the test reuses a sealed bundle the fake issued
+        bundle: bundle as any,
+        createdBy: s.victorId,
+      }),
+    );
+    return row.id;
+  }
+  const drop = (ids: string[]) => s.su.query("delete from app.connector_accounts where id = any($1)", [ids]);
+
+  beforeAll(async () => {
+    // A per-member sign-in server (D-01: only a catalog entry) holding a company account (info@) and a Soporte account
+    // (soporte@), each a grant of its own at the fake (distinct subjects), sealed with AAD form 4.
+    tickets = await registerConnector(s, { name: "Tickets" });
+    tsafe = tickets.safeName;
+    expect((await connectOAuth(s, s.victor, tickets.id)).status).toBe(302);
+    for (const label of ["Info", "Help"]) {
+      const add = await ok(s.victor.request("POST", `/api/v1/connectors/${tickets.id}/accounts`, { label }));
+      expect((await callback(s, await authorize(s, add.authorizeUrl), s.victor)).status).toBe(302);
+    }
+    const own = (
+      await s.su.query(
+        "select * from app.connector_accounts where server_id=$1 and custody='member' and owner_user_id=$2",
+        [tickets.id, s.victorId],
+      )
+    ).rows as Json[];
+    for (const [key, row] of [
+      ["victor", own.find((r) => r.is_default)],
+      ["info", own.find((r) => r.label === "Info")],
+      ["soporte", own.find((r) => r.label === "Help")],
+    ] as const) {
+      subject[key] = subjectOfLabel(row?.account_label);
+      bundles[key] = (await accountBundleOf(s, row)) as Json;
+    }
+    expect(new Set(Object.values(subject)).size).toBe(3);
+    infoId = await shared("info@", { kind: "company" }, bundles.info as Json);
+    helpId = await shared("soporte@", { kind: "units", unitIds: [soporte] }, bundles.soporte as Json);
+
+    const caps = await ok(s.victor.request("GET", `/api/v1/agents/${scoutId}/capabilities`));
+    await ok(
+      s.victor.request("PATCH", `/api/v1/agents/${scoutId}/capabilities`, {
+        tools: [
+          ...caps.tools
+            .filter((t: Json) => t.granted)
+            .map((t: Json) => ({ sourceKind: t.sourceKind, sourceId: t.sourceId, tool: t.tool })),
+          { sourceKind: "mcp", sourceId: tickets.id, tool: `${tsafe}__whoami` },
+        ],
+      }),
+    );
+    // `desk`: a private channel every reader of which (Víctor and Sam) is in Soporte.
+    await ok(s.victor.request("POST", `/api/v1/units/${soporte}/members`, { userId: s.victorId }));
+    desk = (await ok(s.victor.request("POST", "/api/v1/channels", { name: "desk", visibility: "private" })))
+      .id;
+    await ok(s.victor.request("POST", `/api/v1/channels/${desk}/members`, { kind: "user", id: s.samId }));
+    await ok(s.victor.request("POST", `/api/v1/channels/${desk}/members`, { kind: "agent", id: scoutId }));
+  }, 120_000);
+
+  it("Sam (Soporte) gets soporte@, Alex info@, a named account wins; each call audited with account and audience", async () => {
+    const sam = await callT(await turnOf(s.sam, samDm));
+    expect(sam.status, JSON.stringify(sam.body)).toBe(200);
+    expect(subjectOf(sam)).toBe(subject.soporte);
+    await audited(s.samId, { accountId: helpId, audience: "units", credential: "organization" });
+
+    const alex = await callT(await turnOf(s.alex, alexDm));
+    expect(alex.status, JSON.stringify(alex.body)).toBe(200);
+    expect(subjectOf(alex)).toBe(subject.info);
+    await audited(s.alexId, { accountId: infoId, audience: "company", credential: "organization" });
+
+    const named = await callT(await turnOf(s.sam, samDm), { account: "INFO@" });
+    expect(named.status, JSON.stringify(named.body)).toBe(200);
+    expect(subjectOf(named)).toBe(subject.info);
+    await audited(s.samId, { accountId: infoId, audience: "company" });
+
+    // A label nobody may use here, or another person's own account: not found, with the usable labels only.
+    for (const label of ["nobody@", "Info"]) {
+      const missing = await callT(await turnOf(s.sam, samDm), { account: label });
+      expect(missing.body?.error).toMatchObject({ code: "account_not_found" });
+      expect(missing.body?.error.details.accounts).toEqual(["soporte@", "info@"]);
+    }
+  });
+
+  it("two equally specific team accounts: account_choice_required with both labels", async () => {
+    const ventasId = await shared("ventas@", { kind: "units", unitIds: [ventas] }, bundles.soporte as Json);
+    try {
+      const before = await fakeStats(s);
+      const tie = await callT(await turnOf(s.sam, samDm));
+      expect(tie.status, JSON.stringify(tie.body)).toBe(409);
+      expect(tie.body?.error).toMatchObject({ code: "account_choice_required" });
+      expect([...tie.body?.error.details.accounts].sort()).toEqual(["soporte@", "ventas@"]);
+      expect((await fakeStats(s)).mcpRequests).toBe(before.mcpRequests);
+    } finally {
+      await drop([ventasId]);
+    }
+  });
+
+  it("Sam's own default answers in his DM; in a channel only Soporte reads, soporte@", async () => {
+    expect((await connectOAuth(s, s.sam, tickets.id)).status).toBe(302);
+    samOwn = (
+      await s.su.query(
+        "select * from app.connector_accounts where server_id=$1 and owner_user_id=$2 and is_default",
+        [tickets.id, s.samId],
+      )
+    ).rows[0] as Json;
+    const dm = await callT(await turnOf(s.sam, samDm));
+    expect(dm.status, JSON.stringify(dm.body)).toBe(200);
+    expect(subjectOf(dm)).toBe(subjectOfLabel(samOwn.account_label));
+    await audited(s.samId, { accountId: samOwn.id, audience: "owner", credential: "member" });
+
+    const channel = await callT(await turnOf(s.sam, desk, true));
+    expect(channel.status, JSON.stringify(channel.body)).toBe(200);
+    expect(subjectOf(channel)).toBe(subject.soporte);
+    await audited(s.samId, { accountId: helpId, audience: "units", credential: "organization" });
+  });
+
+  it("ocw_connector_list names the usable accounts (own first, then shared by rank, at most 5), never another person's", async () => {
+    const dm = await listT(await turnOf(s.sam, samDm));
+    expect(dm.status).toBe("connected");
+    expect(dm.accounts).toEqual([
+      { name: samOwn.label, default: true },
+      { name: "soporte@", default: false },
+      { name: "info@", default: false },
+    ]);
+    const channel = await listT(await turnOf(s.sam, desk, true));
+    expect(channel.accounts).toEqual([
+      { name: "soporte@", default: false },
+      { name: "info@", default: false },
+    ]);
+    const extra: string[] = [];
+    for (const label of ["x1@", "x2@", "x3@", "x4@"])
+      extra.push(await shared(label, { kind: "company" }, bundles.info as Json));
+    try {
+      const capped = await listT(await turnOf(s.sam, samDm));
+      expect(capped.accounts.map((a: Json) => a.name)).toEqual([
+        samOwn.label,
+        "soporte@",
+        "info@",
+        "x1@",
+        "x2@",
+      ]);
+      expect(JSON.stringify(capped)).not.toMatch(/"(Info|Help)"/u);
+    } finally {
+      await drop(extra);
+    }
+  });
+
+  it("ocw_http_request to the connector's URL resolves and audits exactly like ocw_connector_call", async () => {
+    const ev = await turnOf(s.sam, desk, true);
+    const plain = await httpT(ev);
+    expect(plain.status, JSON.stringify(plain.body)).toBe(200);
+    expect(JSON.parse(String(plain.body?.body)).subject).toBe(subject.soporte);
+    await audited(s.samId, { accountId: helpId, audience: "units", credential: "organization" });
+    const named = await httpT(await turnOf(s.sam, desk, true), "info@");
+    expect(named.status, JSON.stringify(named.body)).toBe(200);
+    expect(JSON.parse(String(named.body?.body)).subject).toBe(subject.info);
+    await audited(s.samId, { accountId: infoId, audience: "company" });
+  });
+
+  it("an approval bound to info@ re-enters and runs with info@ although Sam's own default would win", async () => {
+    const saved = await ok(
+      s.sam.request("POST", "/api/v1/tool-approval-policies", {
+        scope: "me",
+        mode: "always",
+        toolPattern: `${tsafe}__whoami`,
+      }),
+      201,
+    );
+    try {
+      const exec = (eventId: string, account?: string) =>
+        cell("/connectors/call", {
+          eventId,
+          agentId: scoutId,
+          connector: tsafe,
+          tool: "whoami",
+          arguments: { detail: "bound" },
+          ...(account ? { account } : {}),
+          toolCallId: "client-bound",
+        });
+      const r = await exec((await turnOf(s.sam, samDm)).eventId, "info@");
+      expect(r.body?.error?.code, JSON.stringify(r.body)).toBe("approval_required");
+      const id = r.body?.error.details.approval.id as string;
+      const [row] = (
+        await s.su.query(
+          "select a.action_hash, a.card_message_id, t.connection_id from app.approval_requests a join app.tool_call_approvals t on t.id=a.resource_id where a.id=$1",
+          [id],
+        )
+      ).rows;
+      expect(row.connection_id).toBe(infoId);
+      await ok(
+        s.sam.request("POST", `/api/v1/approvals/${id}/decision`, {
+          outcome: "approved",
+          actionHash: row.action_hash,
+        }),
+      );
+      const [delivery] = (
+        await s.su.query(
+          "select payload from app.stream_events where stream_id=$1 and type='agent.card_action.v1' and payload->'cardAction'->>'messageId'=$2",
+          [`cell:${s.orgA}`, row.card_message_id],
+        )
+      ).rows;
+      const ran = await exec(delivery.payload.eventId);
+      expect(ran.status, JSON.stringify(ran.body)).toBe(200);
+      expect(subjectOf(ran)).toBe(subject.info);
+      await audited(s.samId, { accountId: infoId, audience: "company" });
+    } finally {
+      await ok(s.sam.request("DELETE", `/api/v1/tool-approval-policies/${saved.id}?expectedVersion=1`), 204);
+    }
+  });
+
+  it("an account that needs reconnecting refuses and never falls back: shared → the organization's sentence, own → the card", async () => {
+    await s.su.query("update app.connector_accounts set status='needs_reconnect' where id=$1", [helpId]);
+    try {
+      const ev = await turnOf(s.sam, desk, true);
+      const cards = await cardsIn(desk);
+      const before = await fakeStats(s);
+      const r = await callT(ev);
+      expect(r.status, JSON.stringify(r.body)).toBe(409);
+      expect(r.body?.error).toMatchObject({
+        code: "needs_reconnect",
+        message: "The organization's connection to Tickets needs to be reconnected by an admin.",
+      });
+      expect((await fakeStats(s)).mcpRequests).toBe(before.mcpRequests);
+      expect(await cardsIn(desk)).toBe(cards);
+      const refused = (await auditRows(s, s.orgA, ["bot.tool_call"])).at(-1);
+      expect(refused?.metadata).toMatchObject({ accountId: helpId, reason: "needs_reconnect" });
+    } finally {
+      await s.su.query("update app.connector_accounts set status='connected' where id=$1", [helpId]);
+    }
+
+    await s.su.query("update app.connector_connections set status='needs_reconnect' where id=$1", [
+      samOwn.id,
+    ]);
+    try {
+      const ev = await turnOf(s.sam, samDm);
+      const cards = await cardsIn(samDm);
+      const r = await callT(ev);
+      expect(r.status, JSON.stringify(r.body)).toBe(409);
+      expect(r.body?.error.code).toBe("needs_reconnect");
+      expect(await cardsIn(samDm)).toBe(cards + 1);
+    } finally {
+      await s.su.query("update app.connector_connections set status='connected' where id=$1", [samOwn.id]);
+    }
+  });
+
+  it("the bot's fixed account answers whoever asks, a label on it is not applicable, and it never falls back", async () => {
+    const { core } = s.stack.built;
+    const bot = await core.db.withTenant({ organizationId: s.orgA, userId: s.victorId }, (tx) =>
+      storeBotConnection(tx, core, {
+        agentId: scoutId,
+        serverId: tickets.id,
+        // biome-ignore lint/suspicious/noExplicitAny: the test reuses a sealed bundle the fake issued
+        bundle: bundles.victor as any,
+        connectedBy: s.victorId,
+        connectedAs: null,
+      }),
+    );
+    try {
+      for (const [who, dm, userId] of [
+        [s.alex, alexDm, s.alexId],
+        [s.sam, samDm, s.samId],
+      ] as const) {
+        const r = await callT(await turnOf(who, dm));
+        expect(r.status, JSON.stringify(r.body)).toBe(200);
+        expect(subjectOf(r)).toBe(subject.victor);
+        await audited(userId, { accountId: bot.id, audience: "bot", credential: "bot" });
+      }
+      const named = await callT(await turnOf(s.alex, alexDm), { account: "info@" });
+      expect(named.body?.error).toMatchObject({ code: "account_not_applicable" });
+
+      await s.su.query("update app.connector_bot_connections set status='needs_reconnect' where id=$1", [
+        bot.id,
+      ]);
+      const before = await fakeStats(s);
+      const dead = await callT(await turnOf(s.alex, alexDm));
+      expect(dead.status, JSON.stringify(dead.body)).toBe(409);
+      expect(dead.body?.error.code).toBe("needs_reconnect");
+      expect(dead.body?.error.message).toMatch(
+        /^The fixed Tickets account this bot uses needs to be reconnected\./u,
+      );
+      expect((await fakeStats(s)).mcpRequests).toBe(before.mcpRequests);
+    } finally {
+      await s.su.query("delete from app.connector_bot_connections where id=$1", [bot.id]);
+    }
   });
 });
 

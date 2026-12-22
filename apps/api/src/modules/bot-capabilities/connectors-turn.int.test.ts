@@ -1139,6 +1139,83 @@ describe("connector offers are decided per account: a team account only where ev
     }
   });
 
+  it("gate parity (07.40-14): a kept personal account never lets a company account answer where the organization's checks withhold it", async () => {
+    // LEDGER: Víctor's own (default) account and a company account on one per-member server.
+    const LEDGER = "m9a8b7c6d";
+    ids[LEDGER] = await server("Ledger", LEDGER, "per_member_oauth");
+    const own = await ownAccount(victorId, ids[LEDGER]);
+    const company = await sharedAccount(ids[LEDGER], "info@", { kind: "company" });
+    await ok(
+      victor.request("PATCH", `/api/v1/agents/${scoutId}/capabilities`, {
+        tools: [
+          ...(await grantsOf(scoutId)),
+          { sourceKind: "mcp", sourceId: ids[LEDGER], tool: whoami(LEDGER) },
+        ],
+      }),
+    );
+    const callIn = (ev: Json, account?: string) =>
+      cellCall("POST", "/connectors/call", {
+        eventId: ev.eventId,
+        agentId: scoutId,
+        connector: LEDGER,
+        tool: "whoami",
+        arguments: {},
+        ...(account ? { account } : {}),
+      });
+    const lastClaim = async () =>
+      (
+        await su.query(
+          "select metadata from app.audit_events where organization_id=$1 and action='bot.tool_call' and metadata->>'tool'=$2 order by occurred_at desc limit 1",
+          [orgId, whoami(LEDGER)],
+        )
+      ).rows[0]?.metadata as Json;
+
+    // An AI chat anyone in the organization may read, where Víctor shared his own Ledger account.
+    const created = await ok(
+      victor.request("POST", "/api/v1/ai-chats", {
+        clientMessageId: cid(),
+        body: "Ledger?",
+        model: PLAN_MODEL,
+      }),
+      201,
+    );
+    const chatId = (created.chat as Json).id as string;
+    await settled((created.generation as Json).id as string);
+    await ok(victor.request("POST", `/api/v1/ai-chats/${chatId}/agents`, { agentId: scoutId }), 201);
+    await ok(
+      victor.request("POST", `/api/v1/ai-chats/${chatId}/grants`, {
+        subject: { kind: "org" },
+        level: "chat",
+      }),
+      201,
+    );
+    await su.query(
+      `insert into app.member_account_shares (id, organization_id, user_id, conversation_id, resource_kind, resource_id, readers_at_grant)
+       values ($1, $2, $3, $4, 'connector', $5, 2)`,
+      [randomUUID(), orgId, victorId, chatId, own],
+    );
+    await su.query("delete from app.agent_usage_daily");
+    const group = await turnInAiChat(victor, chatId);
+    // Offered: the shared personal account may answer there.
+    expect(group.turn.tools).toContain(whoami(LEDGER));
+    // The default pick is the personal account (it needs reconnecting here: refused, never the company account).
+    const plain = await callIn(group);
+    expect(plain.body?.error?.code, JSON.stringify(plain.body)).toBe("needs_reconnect");
+    expect(await lastClaim()).toMatchObject({ accountId: own, audience: "owner" });
+    // Naming the company account: refused with today's code, it is not usable where anyone may read.
+    const named = await callIn(group, "info@");
+    expect(named.status).toBe(409);
+    expect(named.body?.error).toMatchObject({ code: "account_not_found" });
+    expect(named.body?.error.details.accounts).not.toContain("info@");
+
+    // In Víctor's DM the company account may answer: naming it reaches the call (the fake host is unreachable).
+    const dm = await ask(victor, dmId);
+    expect(dm.turn.tools).toContain(whoami(LEDGER));
+    const inDm = await callIn(dm, "info@");
+    expect(inDm.body?.error?.code).not.toBe("account_not_found");
+    expect(await lastClaim()).toMatchObject({ accountId: company, audience: "company" });
+  });
+
   it("no account at all on a per-member server: offered in the DM as today (the call answers with a connect card)", async () => {
     const dm = await ask(victor, dmId);
     expect(dm.turn.tools).toEqual(expect.arrayContaining([whoami(WIKI), "ocw_connector_call"]));
