@@ -7,9 +7,12 @@ import {
   type WorkspaceMcpCapability,
 } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, expect } from "vitest";
+import { mintBridgeNames } from "./modules/work-connectors/names";
 import type { TestClient } from "./testing";
 import {
+  authorize,
   type ConnectorsStack,
+  callback,
   connectOAuth,
   type Json,
   join,
@@ -169,6 +172,13 @@ export async function callBridgeTool(
   return response;
 }
 
+/** The name a grant gives a tool of `server`, unless another tool of the grant wants the same one. */
+export const bridgeToolName = (server: Json, tool = "whoami"): string =>
+  mintBridgeNames([{ serverId: server.id, serverName: server.name, toolName: tool, toolTitle: null }])[0]
+    ?.name ?? "";
+/** How rules, approvals and the audit name the same tool. */
+export const catalogToolName = (server: Json, tool = "whoami"): string => `${server.safeName}__${tool}`;
+
 /** Connects `client` to a server of the fake and waits until the API discovered its tools. */
 export async function connectBridgeAccount(s: ConnectorsStack, client: TestClient, serverId: string) {
   expect((await connectOAuth(s, client, serverId)).status).toBe(302);
@@ -177,6 +187,43 @@ export async function connectBridgeAccount(s: ConnectorsStack, client: TestClien
       (await s.su.query("select status from app.mcp_servers where id = $1", [serverId])).rows[0]?.status ===
       "ready",
   );
+}
+
+/** One more account of `client` on a server where they have one. Returns its row; it is not the default. */
+export async function connectSecondAccount(
+  s: ConnectorsStack,
+  client: TestClient,
+  serverId: string,
+  label: string,
+): Promise<Json> {
+  const start = await ok(client.request("POST", `/api/v1/connectors/${serverId}/accounts`, { label }));
+  expect((await callback(s, await authorize(s, start.authorizeUrl), client)).status).toBe(302);
+  const { rows } = await s.su.query(
+    "select * from app.connector_accounts where server_id = $1 and label = $2",
+    [serverId, label],
+  );
+  expect(rows).toHaveLength(1);
+  return rows[0] as Json;
+}
+
+/** Replaces the catalog of a server with `count` read-only tools, `tool_000` and on, each with `inputSchema`. */
+export async function seedTools(
+  s: ConnectorsStack,
+  server: Json,
+  count: number,
+  inputSchema: Json = { type: "object" },
+) {
+  await s.su.query("delete from app.mcp_server_tools where server_id = $1", [server.id]);
+  await s.su.query(
+    `insert into app.mcp_server_tools
+       (organization_id, server_id, name, openclaw_name, description, read_only, input_schema)
+     select organization_id, id, t, safe_name || '__' || t, 'Synthetic', true, $3::jsonb
+       from app.mcp_servers, lateral (
+         select 'tool_' || lpad(i::text, 3, '0') as t from generate_series(0, $2::int - 1) i) names
+      where id = $1`,
+    [server.id, count, JSON.stringify(inputSchema)],
+  );
+  await s.su.query("update app.mcp_servers set status = 'ready' where id = $1", [server.id]);
 }
 
 /** Registers the file's stack: Ana, a standard member with her own account of the service `CRM`. */
@@ -203,7 +250,9 @@ export function connectorBridgeFixture() {
     anaId,
     server,
     /** The name of one of the service's tools in a grant. */
-    tool: (name = "whoami") => `${server.safeName}__${name}`,
+    tool: (name = "whoami") => bridgeToolName(server, name),
+    /** How rules, approvals and the audit name it. */
+    logicalTool: (name = "whoami") => catalogToolName(server, name),
     /** A device of `owner` (default Víctor) where Ana may work, closed with the file. */
     async host(options: HostOptions = {}, owner = s.victor, users = [anaId]) {
       const host = await bridgeHost(s, owner, users, options);

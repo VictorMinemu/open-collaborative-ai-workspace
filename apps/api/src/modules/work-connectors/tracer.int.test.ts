@@ -14,6 +14,7 @@ import { eventually, type FakeDevice } from "../../testing-device";
 import {
   type BridgeHost,
   type BridgeLease,
+  bridgeToolName,
   CLAUDE_BRIDGE,
   callBridgeTool,
   completeBridgePrompt,
@@ -62,7 +63,7 @@ const generationOf = async (sessionId: string): Promise<string | null> =>
 
 describe("a prompt on a device that announced the bridge", () => {
   it("calls a read-only tool with its author's account, audited, with nothing private on the wire", async () => {
-    const { s, ana, anaId, server, tool } = fixture();
+    const { s, ana, anaId, server, tool, logicalTool } = fixture();
     const prompt = await startBridgePrompt(s, host, ana);
     // The field itself first: without the hub's wiring this is what is missing.
     expect(prompt.payload).toHaveProperty("connectors");
@@ -89,7 +90,7 @@ describe("a prompt on a device that announced the bridge", () => {
     expect(rows[0]).toMatchObject({
       user_id: anaId,
       resource_id: lease.sessionId,
-      metadata: { surface: "work_zone", accountId: account.id, tool: tool(), outcome: "ok" },
+      metadata: { surface: "work_zone", accountId: account.id, tool: logicalTool(), outcome: "ok" },
     });
 
     const mine = await bundleOf(s, s.orgA, anaId, server.id);
@@ -191,7 +192,7 @@ describe("a call that gets nothing", () => {
     for (const lease of [theirs, { ...mine, sessionId: theirs.sessionId }])
       await unavailable(host.device, lease);
     // It was live all along, on its own device.
-    expect(await callBridgeTool(theirHost.device, theirs, `${server.safeName}__whoami`)).toMatchObject({
+    expect(await callBridgeTool(theirHost.device, theirs, bridgeToolName(server))).toMatchObject({
       status: "ok",
     });
   });

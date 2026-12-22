@@ -22,6 +22,7 @@ import {
   startConnectorsStack,
 } from "../../testing-connectors";
 import { eventually, type FakeDevice } from "../../testing-device";
+import { bridgeToolName, catalogToolName } from "../../testing-work-connectors";
 import { CLAUDE_CATALOG, connectWithProject, pairDevice, startSession } from "../../testing-workzone";
 import {
   type ConnectorCallOutcome,
@@ -123,7 +124,9 @@ afterAll(async () => {
   await s?.stop();
 });
 
-const tool = (name = "whoami") => `${server.safeName}__${name}`;
+/** A tool's name in a grant, and the one rules, approvals and the audit use. */
+const tool = (name = "whoami") => bridgeToolName(server, name);
+const logicalTool = (name = "whoami") => catalogToolName(server, name);
 const until = (hold: () => boolean) => eventually(async () => hold());
 
 async function commandOf(sessionId: string, kind: "prompt" | "session.start"): Promise<DeviceCommandRow> {
@@ -204,7 +207,7 @@ describe("a granted call", () => {
       audience: "owner",
       surface: "work_zone",
       credential: "member",
-      tool: tool(),
+      tool: logicalTool(),
       promptId,
       generation: lease.generation,
       outcome: "ok",
@@ -314,9 +317,9 @@ describe("a call that does not run", () => {
       (await audits(promptId)).map((r) => [r.metadata.outcome, r.metadata.code, r.metadata.tool]),
     ).toEqual([
       ["refused", "invalid", null],
-      ["refused", "denied", tool()],
-      ["refused", "needs_reconnect", tool()],
-      ["refused", "not_connected", tool()],
+      ["refused", "denied", logicalTool()],
+      ["refused", "needs_reconnect", logicalTool()],
+      ["refused", "not_connected", logicalTool()],
     ]);
   });
 
@@ -348,7 +351,7 @@ describe("a call that does not run", () => {
     const response = await call(lease);
     expect(response).toMatchObject({ status: "refused", code: "insufficient_scope" });
     expect((await audits(promptId))[0]?.metadata).toMatchObject({
-      tool: tool(),
+      tool: logicalTool(),
       outcome: "refused",
       code: "insufficient_scope",
     });
@@ -392,7 +395,7 @@ describe("a call that does not run", () => {
 async function withRule<T>(rule: Json, run: () => Promise<T>): Promise<T> {
   const row: Json = {
     organization_id: s.orgA,
-    tool_pattern: tool(),
+    tool_pattern: logicalTool(),
     mode: "always",
     approver_kind: "requester",
     ...rule,
@@ -478,7 +481,7 @@ async function actingAs(over: Partial<WorkPromptPrincipal>) {
               {
                 serverId: server.id as string,
                 toolName: "whoami",
-                logicalTool: tool(),
+                logicalTool: logicalTool(),
                 readOnly: true,
                 title: "whoami",
                 prepare: (args: Json) => ({ arguments: args }),
@@ -565,7 +568,7 @@ describe("a call that would need a person's approval", () => {
   });
 
   it("follows the own rule of the person who asked a bot, which the sponsor cannot read", async () => {
-    const agent = await bot([tool()]);
+    const agent = await bot([logicalTool()]);
     const p = await actingAs({ sponsorAgentId: agent, requesterUserId: s.samId });
     // Without the rule, the sponsor's own account does not cover the person who asked.
     expect(await p.call()).toMatchObject({ status: "refused", code: "account_not_found" });
@@ -602,13 +605,13 @@ describe("a bot's prompt", () => {
     expect(await without.offered()).toEqual([]);
     expect(await without.call()).toEqual({ status: "denied" });
     expect(await calls()).toBe(before);
-    const having = await actingAs({ sponsorAgentId: await bot([tool()]) });
+    const having = await actingAs({ sponsorAgentId: await bot([logicalTool()]) });
     expect(await having.offered()).toEqual([tool()]);
     expect(await having.call()).toMatchObject({ status: "ok" });
   });
 
   it("keeps a denial that names the bot and none of its people", async () => {
-    const agent = await bot([tool()]);
+    const agent = await bot([logicalTool()]);
     const p = await actingAs({ sponsorAgentId: agent });
     const own = await actingAs({});
     expect(await p.offered()).toEqual([tool()]);
@@ -618,7 +621,7 @@ describe("a bot's prompt", () => {
         subjectKind: "agent",
         subjectId: agent,
         permission: "bot.tool.use",
-        tool: tool(),
+        tool: logicalTool(),
         effect: "deny",
       }),
     );
@@ -631,7 +634,7 @@ describe("a bot's prompt", () => {
   });
 
   it("is refused once the bot is switched off", async () => {
-    const agent = await bot([tool()]);
+    const agent = await bot([logicalTool()]);
     const p = await actingAs({ sponsorAgentId: agent });
     await s.su.query("update app.agents set status = 'disabled' where id = $1", [agent]);
     expect(await p.offered()).toEqual([]);
@@ -663,7 +666,7 @@ describe("outside content", () => {
   });
 
   it("marks a session a bot started as one that read outside content", async () => {
-    const agent = await bot([tool()]);
+    const agent = await bot([logicalTool()]);
     const p = await actingAs({ sponsorAgentId: agent });
     await s.su.query("update app.work_sessions set started_by_agent_id = $2 where id = $1", [
       p.lease.sessionId,
