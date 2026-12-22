@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ConnectorBridgeCapability } from "@ocw/contracts";
+import { type ConnectorBridgeCapability, WorkSessionStatus } from "@ocw/contracts";
 import { deviceCommands, type Tx } from "@ocw/db";
 import { and, eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
@@ -106,6 +106,34 @@ describe("the connector principal of a Work Zone prompt", () => {
     expect(
       await h.inTenant((tx) => h.workSession.resolveConnectorPrincipal(tx, h.ref, lease), h.f.orgB),
     ).toBeNull();
+  });
+
+  it("keeps a turn that waits for a native approval, and only that turn", async () => {
+    const h = here();
+    const { su } = h.f;
+    const { lease, granted } = await h.bound(h.open());
+    const view = (l = lease, userId: string | null = null) =>
+      h.inTenant((tx) => h.workSession.connectorTurnView(tx, l), h.f.orgA, userId);
+    const set = (status: string) =>
+      su.query("update app.work_sessions set status=$2 where id=$1", [lease.sessionId, status]);
+    for (const status of WorkSessionStatus.options) {
+      await set(status);
+      const alive = status === "running" || status === "waiting_approval";
+      expect(await h.resolve(lease), status).toEqual(alive ? granted : null);
+      expect((await view()) !== null, status).toBe(alive);
+      // The state never makes an old lease good.
+      expect(await h.resolve({ ...lease, generation: randomUUID() }), status).toBeNull();
+      expect(await view({ ...lease, generation: randomUUID() }), status).toBeNull();
+    }
+    await set("waiting_approval");
+    expect(await view(lease, h.f.samId)).toMatchObject({ runtime: "claude-code", tainted: false });
+    // Text of somebody else ends it for the call and for whoever would decide it.
+    await su.query(
+      "insert into app.work_prompts(organization_id,work_session_id,author_user_id,body,status,position,steered_into) values($1,$2,$3,'Test direction','completed',3,$4)",
+      [h.f.orgA, lease.sessionId, h.f.victorId, lease.promptId],
+    );
+    expect(await h.resolve(lease)).toBeNull();
+    expect(await view()).toBeNull();
   });
 
   it("ends with the turn, the session, the author's right to prompt and the project", async () => {

@@ -117,20 +117,20 @@ async function principalOf(
   };
 }
 
+/** With a native approval open the session waits, and its turn is as alive as before. No other state has a turn. */
+const HAS_TURN: readonly SessionRow["status"][] = ["running", "waiting_approval"];
+
 /**
- * The principal of one lease, or null: the session runs on this device under exactly this generation, and the prompt is
- * its one running turn, with no other person's text in it. `beforeSend` also accepts the prompt about to be sent.
+ * The one running turn of a session under exactly this lease, or null: the prompt runs and nobody else's text is in it.
+ * `beforeSend` also accepts the prompt about to be sent. It says nothing of the device or of the people.
  */
-export async function resolveConnectorPrincipal(
+async function runningTurn(
   tx: Tx,
-  deps: Deps,
-  device: DeviceRef,
-  lease: ConnectorLease,
+  s: SessionRow,
+  lease: Omit<ConnectorLease, "sessionId">,
   beforeSend = false,
-): Promise<WorkPromptPrincipal | null> {
-  const s = await lockedSession(tx, deps, device, lease.sessionId);
-  if (!s || s.connectorGeneration !== lease.generation || s.status !== "running") return null;
-  if (!(await deviceAndProjectLive(tx, device, s))) return null;
+): Promise<{ prompt: Prompt; permissionMode: PermissionMode; tainted: boolean } | null> {
+  if (s.connectorGeneration !== lease.generation || !HAS_TURN.includes(s.status)) return null;
   const participating = await tx
     .select()
     .from(workPrompts)
@@ -143,27 +143,74 @@ export async function resolveConnectorPrincipal(
         ),
       ),
     );
-  const p = participating.find(
+  const prompt = participating.find(
     (x) =>
       x.id === lease.promptId &&
       (x.status === "running" || (beforeSend && x.status === "dispatched")) &&
       !x.steeredInto,
   );
   if (
-    !p?.permissionMode ||
-    p.completedAt ||
+    !prompt?.permissionMode ||
+    prompt.completedAt ||
     participating.some(
       (x) =>
-        x.id !== p.id &&
-        (x.steeredInto !== p.id || x.authorUserId !== p.authorUserId || x.authorAgentId !== p.authorAgentId),
+        x.id !== prompt.id &&
+        (x.steeredInto !== prompt.id ||
+          x.authorUserId !== prompt.authorUserId ||
+          x.authorAgentId !== prompt.authorAgentId),
     )
   )
     return null;
-  return principalOf(tx, deps, device, s, p, {
-    generation: lease.generation,
-    permissionMode: p.permissionMode,
+  return {
+    prompt,
+    permissionMode: prompt.permissionMode,
     tainted: s.mcpTainted || !!s.taintedAt || participating.some((x) => x.tainted),
+  };
+}
+
+/**
+ * The principal of one lease, or null: the session runs on this device under exactly this generation, and the prompt is
+ * its one running turn, with no other person's text in it. `beforeSend` also accepts the prompt about to be sent.
+ */
+export async function resolveConnectorPrincipal(
+  tx: Tx,
+  deps: Deps,
+  device: DeviceRef,
+  lease: ConnectorLease,
+  beforeSend = false,
+): Promise<WorkPromptPrincipal | null> {
+  const s = await lockedSession(tx, deps, device, lease.sessionId);
+  if (!s) return null;
+  const turn = await runningTurn(tx, s, lease, beforeSend);
+  if (!turn || !(await deviceAndProjectLive(tx, device, s))) return null;
+  return principalOf(tx, deps, device, s, turn.prompt, {
+    generation: lease.generation,
+    permissionMode: turn.permissionMode,
+    tainted: turn.tainted,
   });
+}
+
+/**
+ * What an approval of a waiting call needs of its turn (ADR-0117 §4), in the transaction of anyone who reads the
+ * session: who reads it now, and whether it read outside content. Null once the lease is over. It takes no lock and is
+ * no right to act: the call itself still resolves its principal under the session's lock before it leaves.
+ */
+export async function connectorTurnView(
+  tx: Tx,
+  { perms }: Pick<Deps, "perms">,
+  lease: ConnectorLease,
+): Promise<{ runtime: SessionRow["runtime"]; tainted: boolean; readers: readonly string[] } | null> {
+  const [s] = await tx.select().from(workSessions).where(eq(workSessions.id, lease.sessionId));
+  const turn = s && !s.folderPreparationId ? await runningTurn(tx, s, lease) : null;
+  if (!s || !turn) return null;
+  const byAgent = s.startedByAgentId !== null || turn.prompt.authorAgentId !== null;
+  const sponsored = byAgent ? await promptSponsor(tx, perms, s, turn.prompt) : null;
+  if (byAgent && !sponsored) return null;
+  return {
+    runtime: s.runtime,
+    tainted: turn.tainted || !!sponsored?.tainted,
+    readers: await mcpReaders(tx, perms, s),
+  };
 }
 
 const serves = (capability: ConnectorBridgeCapability | undefined, s: SessionRow) =>

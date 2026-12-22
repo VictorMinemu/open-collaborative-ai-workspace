@@ -29,6 +29,7 @@ import {
   EventTypes,
   WORK_SESSION_GRAINS as G,
   Id,
+  type RuntimeId,
   WorkPermissionDenied,
   WorkProjectUpdatedEvent,
   WorkSessionAccessChanged,
@@ -42,6 +43,7 @@ import type { McpPrincipal, McpSource } from "../ocw-mcp";
 import {
   type ConnectorLease,
   connectorStartPrincipal,
+  connectorTurnView,
   grantConnectorGeneration,
   resolveConnectorPrincipal,
   retireConnectorGeneration,
@@ -237,6 +239,11 @@ export interface WorkSessionModule extends ApiModule {
     cmd: DeviceCommandRow,
     capability: ConnectorBridgeCapability | undefined,
   ): Promise<WorkPromptPrincipal | null>;
+  /** Of a turn whose call waits for an approval: who reads it and whether it is tainted; null once it is over. */
+  connectorTurnView(
+    tx: Tx,
+    lease: ConnectorLease,
+  ): Promise<{ runtime: RuntimeId; tainted: boolean; readers: readonly string[] } | null>;
   retireConnectorGeneration: typeof retireConnectorGeneration;
   /** 07.42 (ADR-0117 §3): a connected service answered in this prompt; the session now holds outside content. */
   taintConnectorSession(tx: Tx, principal: WorkPromptPrincipal): Promise<void>;
@@ -579,6 +586,7 @@ export function createWorkSessionModule(
       grantConnectorGeneration(tx, { perms, service }, device, cmd, capability),
     connectorStartPrincipal: (tx, device, cmd, capability) =>
       connectorStartPrincipal(tx, { perms, service }, device, cmd, capability),
+    connectorTurnView: (tx, lease) => connectorTurnView(tx, { perms }, lease),
     retireConnectorGeneration,
     taintConnectorSession: (tx, principal) => taintConnectorSession(tx, { service }, principal),
     register(app) {
