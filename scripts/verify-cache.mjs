@@ -1,18 +1,20 @@
 // Fail-closed per-test-file result cache for `scripts/verify.mjs`.
 //
 // Each test file's key covers:
-//   1. Global toolchain, Vitest config, lockfile, root configs and test-affecting env vars.
-//   2. Every file in the test's transitive static import/export/mock/URL-ref graph.
-//   3. Workspace configs (`package.json`, `tsconfig.json`) and runtime assets (fixtures, JSON, SQL,
-//      scripts, `apps/local-runtime/{bin,scripts,native}`, etc.) for every touched workspace.
+//   1. Global toolchain, Vitest config, lockfile, root TS/workspace/package dependency fields,
+//      isolation/project-split scripts, and keyed HMACs of test-affecting env vars (never raw values).
+//   2. Every file in the test's transitive static import/export/mock/TS-URL-ref graph.
+//   3. Workspace dependency/export config (`package.json` relevant fields, `tsconfig.json`) and
+//      runtime assets (fixtures, JSON, SQL, `apps/local-runtime/{bin,scripts,native}`, etc.).
 //   4. All DB migrations/SQL/scripts/upgrade dumps (`packages/db/{drizzle,sql,scripts,test/upgrade}`),
-//      `infra/`, and shared integration helpers for integration/DB tests.
+//      `infra/`, and shared integration setup/helpers for integration/DB tests.
 //
 // Fail-closed rule: any dynamic `import(expr)`, unresolved relative/workspace import, symlink, repo
 // directory walk or cross-workspace/source filesystem read outside hashed assets marks that test
 // uncacheable so it always runs. Only a clean pass with >= 1 assertion and 0 failures is ever stored.
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -25,7 +27,7 @@ import {
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileNeedsIsolation } from "./vitest/isolated-files.mjs";
 
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const SKIP_DIRS = new Set(["node_modules", "dist", "build", "out", ".turbo", ".cache", "coverage", ".git"]);
 const ASSET_EXTS = new Set([
   ".sql",
@@ -55,11 +57,46 @@ const ASSET_EXTS = new Set([
 ]);
 const RESOLVE_EXTS = ["", ".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".json"];
 const INDEX_FILES = ["index.ts", "index.tsx", "index.mts", "index.js", "index.mjs"];
+const PKG_TEST_FIELDS = [
+  "name",
+  "type",
+  "engines",
+  "main",
+  "exports",
+  "imports",
+  "dependencies",
+  "devDependencies",
+  "peerDependencies",
+  "optionalDependencies",
+  "overrides",
+  "pnpm",
+];
 
-export const verifyCachePath = (root) => join(root, ".cache", "ocw-verify", `results-v${CACHE_VERSION}.json`);
+export const verifyCacheDir = (root) => join(root, ".cache", "ocw-verify");
+export const verifyCachePath = (root) => join(verifyCacheDir(root), `results-v${CACHE_VERSION}.json`);
 
 const toPosix = (p) => p.replaceAll("\\", "/");
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
+const hmacSha256 = (key, data) => createHmac("sha256", key).update(data).digest("hex");
+
+function removeLegacyCacheFiles(root) {
+  const dir = verifyCacheDir(root);
+  if (!existsSync(dir)) return;
+  const current = `results-v${CACHE_VERSION}.json`;
+  let entries;
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    if (name !== current && /^results-v\d+\.json$/.test(name)) {
+      try {
+        unlinkSync(join(dir, name));
+      } catch {}
+    }
+  }
+}
 
 function walkFiles(root, relDir, filterFn, out = []) {
   const absDir = join(root, relDir);
@@ -135,16 +172,20 @@ const CALL_IMPORT_RE =
   /\b(?:import|require|vi\.(?:mock|doMock|importActual|importMock))\s*\(\s*["']([^"'\n]+)["']/g;
 const NEW_URL_IMPORT_RE =
   /(?<![.$\w])import\s*\(\s*new\s+URL\(\s*["']([^"'\n]+)["']\s*,\s*import\.meta\.url\s*\)(?:\.href)?\s*\)/g;
-const NEW_URL_FILE_RE =
-  /\bnew\s+URL\(\s*["'](\.\.?\/[^"'\n]+\.(?:ts|tsx|mts|cts|js|mjs|cjs|json|sql|sh))["']\s*,\s*import\.meta\.url\s*\)/g;
-const DIRNAME_SAME_DIR_FILE_RE =
-  /\bjoin\(\s*import\.meta\.dirname\s*,\s*["']([^"'/\n]+\.(?:ts|tsx|mts|cts|js|mjs|cjs|json|sql|sh))["']\s*\)/g;
+const NEW_URL_TS_FILE_RE =
+  /\bnew\s+URL\(\s*["'](\.\.?\/[^"'\n]+\.(?:ts|tsx|mts|cts))["']\s*,\s*import\.meta\.url\s*\)/g;
+const NEW_URL_SAFE_ASSET_RE =
+  /\bnew\s+URL\(\s*["'](\.\.?\/(?:sql|drizzle|maintenance\/fake-cli|accounts\/fake-codex|scripts\/upgrade-baseline)[^"'\n]*\.(?:sql|json|mjs))["']\s*,\s*import\.meta\.url\s*\)/g;
+const DIRNAME_SAME_DIR_TS_RE =
+  /\bjoin\(\s*import\.meta\.dirname\s*,\s*["']([^"'/\n]+\.(?:ts|tsx|mts|cts))["']\s*\)/g;
 
 // Concrete repo-anchored expressions whose targets are already tracked by the static graph,
 // workspace assets (`__fixtures__`, `apps/local-runtime/bin`), or `dbAssetsHash`.
+// Never strip `scripts/build-bundle.mjs` or arbitrary script invocations (fail closed).
 const SAFE_ANCHOR_PATTERNS = [
-  NEW_URL_FILE_RE,
-  DIRNAME_SAME_DIR_FILE_RE,
+  NEW_URL_TS_FILE_RE,
+  NEW_URL_SAFE_ASSET_RE,
+  DIRNAME_SAME_DIR_TS_RE,
   /\bimport\.meta\.resolve\(\s*["'][^"'\n./][^"'\n]*["']\s*\)/g,
   /\bjoin\(\s*dirname\(\s*fileURLToPath\(\s*import\.meta\.url\s*\)\s*\)\s*,\s*["'`][^"'`\n]*packages\/db\/(?:drizzle|sql|test\/upgrade|scripts)[^"'`\n]*["'`]\s*,?\s*\)/g,
   /\bjoin\(\s*import\.meta\.dirname\s*,\s*["'`][^"'`\n]*packages\/db\/(?:drizzle|sql|test\/upgrade|scripts)[^"'`\n]*["'`]\s*,?\s*\)/g,
@@ -176,13 +217,8 @@ export function analyzeSource(source, { checkFsReads = true } = {}) {
   for (const m of clean.matchAll(CALL_IMPORT_RE)) specifiers.add(m[1]);
   for (const m of clean.matchAll(NEW_URL_IMPORT_RE)) specifiers.add(m[1]);
   if (checkFsReads) {
-    for (const m of clean.matchAll(NEW_URL_FILE_RE)) {
-      // Only follow TS source files into the import graph; `.mjs`/`.json`/`.sql`/`.sh` assets are hashed per workspace.
-      if (/\.(?:ts|tsx|mts|cts)$/.test(m[1])) optionalFileRefs.add(m[1]);
-    }
-    for (const m of clean.matchAll(DIRNAME_SAME_DIR_FILE_RE)) {
-      if (/\.(?:ts|tsx|mts|cts)$/.test(m[1])) optionalFileRefs.add(`./${m[1]}`);
-    }
+    for (const m of clean.matchAll(NEW_URL_TS_FILE_RE)) optionalFileRefs.add(m[1]);
+    for (const m of clean.matchAll(DIRNAME_SAME_DIR_TS_RE)) optionalFileRefs.add(`./${m[1]}`);
   }
 
   const noStaticNewUrl = clean.replace(NEW_URL_IMPORT_RE, 'import("")');
@@ -330,6 +366,25 @@ function hashFile(root, rel, fileHashes) {
   return fh;
 }
 
+/** Hashes only test-affecting fields of a `package.json` (fails closed to raw bytes on parse error). */
+function hashPackageJson(root, rel, fileHashes) {
+  const abs = join(root, rel);
+  if (!existsSync(abs)) return "<absent>";
+  const raw = readFileSync(abs, "utf8");
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return hashFile(root, rel, fileHashes);
+    const picked = {};
+    for (const field of PKG_TEST_FIELDS) {
+      if (Object.hasOwn(parsed, field)) picked[field] = parsed[field];
+    }
+    return sha256(JSON.stringify(picked));
+  } catch {
+    return hashFile(root, rel, fileHashes);
+  }
+}
+
 function hashDirectoryTree(root, relDir, fileHashes, filterFn = null) {
   const files = walkFiles(root, relDir, filterFn);
   const h = createHash("sha256");
@@ -340,23 +395,27 @@ function hashDirectoryTree(root, relDir, fileHashes, filterFn = null) {
   return h.digest("hex");
 }
 
-function computeGlobalState(root, fileHashes) {
+function computeGlobalState(root, fileHashes, envSalt) {
   const parts = {};
   parts.runtime = `${CACHE_VERSION}:${process.version}:${process.platform}:${process.arch}`;
+  parts["package.json"] = hashPackageJson(root, "package.json", fileHashes);
 
+  // Only files that can affect how Vitest discovers, transforms or isolates every project.
+  // Integration-only helpers live in `integrationRuntimeHash`; `verify.mjs` reporting does not invalidate passes.
   const globalFiles = [
     "vitest.config.ts",
-    "package.json",
     "pnpm-lock.yaml",
     "tsconfig.json",
     "pnpm-workspace.yaml",
-    ...walkFiles(root, "scripts/vitest"),
-    ...walkFiles(root, "scripts", (r) => /^scripts\/verify[^/]*\.mjs$/.test(r)),
+    "scripts/vitest/isolated-files.mjs",
+    "scripts/vitest/project-split.mjs",
   ];
-  for (const rel of [...new Set(globalFiles)].sort()) {
+  for (const rel of globalFiles) {
     parts[rel] = hashFile(root, rel, fileHashes);
   }
 
+  // Never persist raw environment values (they may include secrets like OCW_ENCRYPTION_KEY).
+  // Keyed HMAC with the per-cache random salt detects any change without exposing plaintext or guessable digests.
   const envKeys = Object.keys(process.env)
     .filter(
       (k) =>
@@ -366,7 +425,9 @@ function computeGlobalState(root, fileHashes) {
         k !== "OCW_INTEGRATION_WORKERS",
     )
     .sort();
-  for (const k of envKeys) parts[`env:${k}`] = process.env[k] ?? "";
+  for (const k of envKeys) {
+    parts[`env:${k}`] = hmacSha256(envSalt, `${k}\0${process.env[k] ?? ""}`);
+  }
 
   const h = createHash("sha256");
   for (const k of Object.keys(parts).sort()) {
@@ -380,11 +441,15 @@ function computeGlobalState(root, fileHashes) {
  * Uses Tarjan SCC condensation so shared subgraphs (e.g. `apps/api/src/app.ts`) are hashed once.
  * Returns `{ globalHash, meta, entries: Map<relPath, { project, key, uncacheableReason }> }`.
  */
-export function computeTestFingerprints(root, testFiles = discoverTestFiles(root)) {
+export function computeTestFingerprints(
+  root,
+  testFiles = discoverTestFiles(root),
+  envSalt = randomBytes(32).toString("base64url"),
+) {
   const fileHashes = new Map();
   const parsedCache = new Map();
   const workspacePackages = loadWorkspacePackages(root);
-  const globalState = computeGlobalState(root, fileHashes);
+  const globalState = computeGlobalState(root, fileHashes, envSalt);
   const globalHash = globalState.hash;
 
   const dbAssetsHash = createHash("sha256")
@@ -397,6 +462,12 @@ export function computeTestFingerprints(root, testFiles = discoverTestFiles(root
   const integrationRuntimeHash = createHash("sha256")
     .update(`packages/db/src/testing.ts\0${hashFile(root, "packages/db/src/testing.ts", fileHashes)}\n`)
     .update(`apps/api/src/testing-redis.ts\0${hashFile(root, "apps/api/src/testing-redis.ts", fileHashes)}\n`)
+    .update(
+      `scripts/vitest/integration-setup.ts\0${hashFile(root, "scripts/vitest/integration-setup.ts", fileHashes)}\n`,
+    )
+    .update(
+      `scripts/vitest/integration-workers.ts\0${hashFile(root, "scripts/vitest/integration-workers.ts", fileHashes)}\n`,
+    )
     .digest("hex");
   const installScriptHash = hashFile(root, "scripts/install.sh", fileHashes);
 
@@ -404,11 +475,12 @@ export function computeTestFingerprints(root, testFiles = discoverTestFiles(root
   const getWorkspaceAssetsHash = (ws) => {
     if (workspaceAssetsCache.has(ws)) return workspaceAssetsCache.get(ws);
     const h = createHash("sha256");
-    h.update(`pkg:${hashFile(root, `${ws}/package.json`, fileHashes)}\n`);
+    h.update(`pkg:${hashPackageJson(root, `${ws}/package.json`, fileHashes)}\n`);
     h.update(`tsc:${hashFile(root, `${ws}/tsconfig.json`, fileHashes)}\n`);
     h.update(
       hashDirectoryTree(root, ws, fileHashes, (r) => {
         if (r.includes(".test.")) return false;
+        if (r === `${ws}/package.json` || r === `${ws}/tsconfig.json`) return false;
         if (
           ws === "apps/local-runtime" &&
           (r.startsWith("apps/local-runtime/bin/") ||
@@ -647,6 +719,7 @@ export function computeTestFingerprints(root, testFiles = discoverTestFiles(root
   }
 
   const meta = {
+    envSalt,
     globalHash,
     globalParts: globalState.parts,
     dbAssetsHash,
@@ -659,16 +732,23 @@ export function computeTestFingerprints(root, testFiles = discoverTestFiles(root
 }
 
 export function loadVerifyCacheState(root) {
+  removeLegacyCacheFiles(root);
   const file = verifyCachePath(root);
   if (!existsSync(file)) return { status: "missing", meta: null, passed: new Map() };
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8"));
-    if (parsed?.version !== CACHE_VERSION || !parsed.passed || typeof parsed.passed !== "object") {
+    if (
+      parsed?.version !== CACHE_VERSION ||
+      !parsed.passed ||
+      typeof parsed.passed !== "object" ||
+      typeof parsed?.meta?.envSalt !== "string" ||
+      parsed.meta.envSalt.length < 16
+    ) {
       return { status: "version_mismatch", meta: null, passed: new Map() };
     }
     return {
       status: "ok",
-      meta: parsed.meta && typeof parsed.meta === "object" ? parsed.meta : null,
+      meta: parsed.meta,
       passed: new Map(Object.entries(parsed.passed)),
     };
   } catch {
@@ -681,8 +761,9 @@ export function loadVerifyCache(root) {
 }
 
 export function saveVerifyCache(root, passedMap, meta = null) {
+  removeLegacyCacheFiles(root);
   const file = verifyCachePath(root);
-  mkdirSync(dirname(file), { recursive: true });
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   const payload = JSON.stringify({
     version: CACHE_VERSION,
@@ -690,7 +771,8 @@ export function saveVerifyCache(root, passedMap, meta = null) {
     passed: Object.fromEntries(passedMap),
   });
   try {
-    writeFileSync(tmp, payload);
+    writeFileSync(tmp, payload, { mode: 0o600 });
+    chmodSync(tmp, 0o600);
     renameSync(tmp, file);
   } catch {
     try {
@@ -719,6 +801,7 @@ function summarizeInvalidationReasons(state, meta) {
       if (prevParts[k] !== meta.globalParts[k]) changed.push(k);
     }
     changed.sort();
+    // Only key names (e.g. `env:OCW_FOO`, `vitest.config.ts`) are ever printed, never values.
     const preview = changed.slice(0, 4).join(", ") + (changed.length > 4 ? ` (+${changed.length - 4})` : "");
     reasons.push(`global config changed: ${preview || "unknown"}`);
   }
@@ -747,8 +830,10 @@ function summarizeInvalidationReasons(state, meta) {
  * Anything missing, mismatched, or uncacheable is placed in `toRun`.
  */
 export function planCachedTests(root, { noCache = false } = {}) {
+  const state = loadVerifyCacheState(root);
+  const envSalt = state.meta?.envSalt ?? randomBytes(32).toString("base64url");
   const testFiles = discoverTestFiles(root);
-  const { entries, meta } = computeTestFingerprints(root, testFiles);
+  const { entries, meta } = computeTestFingerprints(root, testFiles, envSalt);
   if (noCache) {
     return {
       toRun: testFiles.map((t) => t.file),
@@ -760,7 +845,6 @@ export function planCachedTests(root, { noCache = false } = {}) {
       reasons: ["--no-cache requested"],
     };
   }
-  const state = loadVerifyCacheState(root);
   const cached = state.passed;
   const toRun = [];
   const reused = [];

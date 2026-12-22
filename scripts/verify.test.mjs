@@ -1,11 +1,11 @@
 // node --test scripts/verify.test.mjs
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { stages, verify } from "./verify.mjs";
-import { planCachedTests, recordPassedFromVitestReport } from "./verify-cache.mjs";
+import { planCachedTests, recordPassedFromVitestReport, verifyCachePath } from "./verify-cache.mjs";
 import { parseRequestedProjects, resolveProjectSplitMode } from "./vitest/project-split.mjs";
 
 const names = (plan) => plan.map((steps) => steps.map((s) => s.name));
@@ -206,8 +206,18 @@ test("fail-closed test cache invalidates on transitive imports, migrations, fixt
     assert.ok(afterCrossPkg.reused.includes("apps/api/src/unit.test.ts"));
     assert.ok(afterCrossPkg.reused.includes("apps/web/components/a.test.tsx"));
 
-    // Global config change reports the exact changed file in `reasons`.
+    // Unrelated root package.json scripts change does NOT invalidate cached passes; devDependencies change DOES.
     put("packages/contracts/src/local-control-proof.ts", "export const proofV = 1;\n");
+    put("package.json", '{"name":"test","scripts":{"demo":"echo hi"}}\n');
+    const afterScriptEdit = planCachedTests(root);
+    assert.equal(afterScriptEdit.reused.length, 3);
+    put("package.json", '{"name":"test","devDependencies":{"vitest":"5.0.3"}}\n');
+    const afterDepEdit = planCachedTests(root);
+    assert.equal(afterDepEdit.reused.length, 0);
+    assert.ok(afterDepEdit.reasons.some((r) => r.includes("package.json")));
+
+    // Global config change reports the exact changed file in `reasons`.
+    put("package.json", '{"name":"test"}\n');
     put("vitest.config.ts", "export default { changed: true };\n");
     const afterGlobal = planCachedTests(root);
     assert.equal(afterGlobal.reused.length, 0);
@@ -218,6 +228,74 @@ test("fail-closed test cache invalidates on transitive imports, migrations, fixt
     assert.equal(noCache.reused.length, 0);
     assert.equal(noCache.toRun.length, 4);
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("verify cache never persists or prints OCW_ env values, writes mode 0600, and removes legacy cache files", () => {
+  const root = mkdtempSync(join(tmpdir(), "ocw-vcache-sec-"));
+  const prev = process.env.OCW_CANARY_SECRET;
+  const canary1 = "canary-secret-never-on-disk-998877";
+  const canary2 = "canary-secret-rotated-value-112233";
+  const put = (rel, content) => {
+    const abs = join(root, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, content);
+  };
+  try {
+    put("vitest.config.ts", "export default {};\n");
+    put("package.json", '{"name":"test"}\n');
+    put("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    put("apps/api/package.json", '{"name":"@ocw/api"}\n');
+    put("apps/api/src/a.test.ts", "export const a = 1;\n");
+    put(".cache/ocw-verify/results-v1.json", '{"version":1,"passed":{}}\n');
+    put(".cache/ocw-verify/results-v2.json", '{"version":2,"passed":{}}\n');
+
+    process.env.OCW_CANARY_SECRET = canary1;
+    const cold = planCachedTests(root);
+    const reportPath = join(root, "report.json");
+    writeFileSync(
+      reportPath,
+      JSON.stringify({
+        testResults: [
+          {
+            name: join(root, "apps/api/src/a.test.ts"),
+            status: "passed",
+            assertionResults: [{ status: "passed" }],
+          },
+        ],
+      }),
+    );
+    recordPassedFromVitestReport(root, reportPath, cold.entries, cold.cached, cold.meta);
+
+    // Legacy v1/v2 cache files were cleaned up.
+    assert.equal(existsSync(join(root, ".cache/ocw-verify/results-v1.json")), false);
+    assert.equal(existsSync(join(root, ".cache/ocw-verify/results-v2.json")), false);
+
+    // Cache file exists with mode 0600 and never contains the secret value.
+    const cacheFile = verifyCachePath(root);
+    const raw = readFileSync(cacheFile, "utf8");
+    assert.equal(raw.includes(canary1), false);
+    if (process.platform !== "win32") {
+      assert.equal(statSync(cacheFile).mode & 0o777, 0o600);
+    }
+
+    // Same env value reuses the pass.
+    const warm = planCachedTests(root);
+    assert.deepEqual(warm.reused, ["apps/api/src/a.test.ts"]);
+
+    // Rotating the secret invalidates the cache and prints only the env var name, never its value.
+    process.env.OCW_CANARY_SECRET = canary2;
+    const rotated = planCachedTests(root);
+    assert.deepEqual(rotated.reused, []);
+    assert.deepEqual(rotated.toRun, ["apps/api/src/a.test.ts"]);
+    const joinedReasons = rotated.reasons.join(" ");
+    assert.match(joinedReasons, /env:OCW_CANARY_SECRET/);
+    assert.equal(joinedReasons.includes(canary1), false);
+    assert.equal(joinedReasons.includes(canary2), false);
+  } finally {
+    if (prev === undefined) delete process.env.OCW_CANARY_SECRET;
+    else process.env.OCW_CANARY_SECRET = prev;
     rmSync(root, { recursive: true, force: true });
   }
 });
