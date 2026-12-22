@@ -503,7 +503,7 @@ describe("07.13.1.1.2 settle: Claude Code's in-process ocw_session (D-06, D-07, 
     // And back: a grant with settle again re-registers both tools before the next turn's message (p2 is running).
     h.relay.onPrompt(sid, "p3", SETTLE);
     await settle();
-    expect(q.methodCalls("setMcpServers")).toHaveLength(before + 1);
+    expect(q.methodCalls("setMcpServers")).toHaveLength(before + 2);
     q.emit({
       type: "result",
       subtype: "success",
@@ -517,7 +517,7 @@ describe("07.13.1.1.2 settle: Claude Code's in-process ocw_session (D-06, D-07, 
       q.log.indexOf("prompt:three"),
     );
     const again = q.methodCalls("setMcpServers") as Array<Record<string, unknown>>;
-    expect(again).toHaveLength(before + 2);
+    expect(again).toHaveLength(before + 4);
     expect((await listedOf(sdkServer(again.at(-1), "ocw_session"))).map((t) => t.name)).toEqual([
       "rename",
       "settle",
