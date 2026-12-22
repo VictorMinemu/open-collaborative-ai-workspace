@@ -2,6 +2,7 @@ import {
   type AgentCard,
   type ConnectAskerView,
   ConnectChooseAnswer,
+  ConnectDecisionAnswer,
   type ConnectLanguage,
   type ConnectOption,
   ConnectOptionsAnswer,
@@ -11,8 +12,9 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "@/lib/api";
+import { ApiRequestError, api } from "@/lib/api";
 import { CONNECT_OPTIONS_DEBOUNCE_MS, connectOptionsQuery, connectRequestKeys } from "@/lib/connect-queries";
 import { ConnectCard } from "./connect-card";
 import { checklistRows } from "./connect-choice";
@@ -31,6 +33,8 @@ const h = vi.hoisted(() => ({
   controls: new Map<string, Record<string, unknown>>(),
   sets: [] as unknown[],
   seeds: new Map<unknown, unknown>(),
+  /** The secret field's DOM element as the component's ref sees it (a static render attaches no ref). */
+  field: null as null | { value: string; focus: () => void },
 }));
 
 const record = (props: Recorded) => {
@@ -78,6 +82,9 @@ vi.mock("@/components/ui/input", async (importOriginal) => {
     ...actual,
     Input: (props: Parameters<typeof actual.Input>[0]) => {
       record(props as Recorded);
+      const ref = (props as { ref?: unknown }).ref;
+      if (props["data-testid"] === "connect-secret-field" && h.field && ref && typeof ref === "object")
+        (ref as { current: unknown }).current = h.field;
       return createElement(actual.Input, props);
     },
   };
@@ -221,6 +228,7 @@ beforeEach(() => {
   h.controls.clear();
   h.sets.length = 0;
   h.seeds.clear();
+  h.field = null;
   storage.clear();
   vi.stubGlobal("window", {
     location: { protocol: "https:", pathname: "/agent/chats/7a1e2b3c", search: "", hash: "", assign },
@@ -468,6 +476,231 @@ describe("connect choice: multi-select (W1)", () => {
           const words = text(render(view));
           expect(hasForbiddenConnectWord(words), `${language} ${state}: ${words}`).toBe(false);
         }
+      }
+    }
+  });
+});
+
+// ---------------------------------------------------------------- W3: the sealed secret field
+
+type Secret = Extract<ConnectAskerView, { widget: "secret" }>;
+
+function secret(over: Partial<Secret> = {}, language: ConnectLanguage = "en"): Secret {
+  return {
+    ...base(language, "idle"),
+    service: "Holded",
+    widget: "secret",
+    label: null,
+    fieldLabel: "service_key",
+    hint: "Holded → Settings → Developers",
+    audience: { kind: "me", names: [], more: 0, people: 1 },
+    ...over,
+  };
+}
+
+/** A key nobody would type by accident: found anywhere means it leaked. */
+const CANARY = "hk_live_CANARY_7f3e9a1c55d04b2e";
+
+/** Everything the mutation and query caches hold, as text, at every cache event from now on. */
+function cacheTrace(qc: QueryClient) {
+  const seen: string[] = [];
+  const snap = (m: unknown) => {
+    try {
+      seen.push(JSON.stringify(m));
+    } catch {
+      seen.push(String(m));
+    }
+  };
+  qc.getMutationCache().subscribe((e) => {
+    const m = e.mutation;
+    if (m) snap({ state: m.state, options: m.options, key: m.options.mutationKey });
+  });
+  qc.getQueryCache().subscribe((e) => snap({ key: e.query.queryKey, state: e.query.state }));
+  return {
+    seen,
+    now: () =>
+      JSON.stringify([
+        qc
+          .getMutationCache()
+          .getAll()
+          .map((m) => ({ state: m.state, options: m.options })),
+        qc
+          .getQueryCache()
+          .getAll()
+          .map((q) => ({ key: q.queryKey, state: q.state })),
+      ]),
+  };
+}
+
+const CONSOLE = ["log", "info", "warn", "error", "debug"] as const;
+
+describe("connect secret: the sealed field (W3)", () => {
+  it("an uncontrolled password field with its label, the secure-store line, Show key, and Connect disabled while empty", () => {
+    const out = render(secret());
+    expect(tagsOf(out, "connect-card")[0]).toContain('data-widget="secret"');
+    expect(text(out)).toContain("Paste your Holded key to connect it.");
+    expect(text(out)).toContain("Holded → Settings → Developers");
+    const field = control("connect-secret-field");
+    expect(field.type).toBe("password");
+    expect(field.autoComplete).toBe("off");
+    expect(field.spellCheck).toBe(false);
+    expect(field.autoCapitalize).toBe("off");
+    expect(field.inputMode).toBe("text");
+    expect("value" in field).toBe(false);
+    expect("defaultValue" in field).toBe(false);
+    expect(String(field.className)).toContain("max-lg:h-11");
+    const label = new RegExp(`<label[^>]*for="${String(field.id)}"[^>]*>([^<]*)<`).exec(out)?.[1];
+    expect(label).toBe("Holded key");
+    const described = String(field["aria-describedby"]).split(" ");
+    expect(described.map((id) => textById(out, id))).toContain(
+      "Goes straight to the secure store, never into the chat.",
+    );
+    expect(field["aria-invalid"]).toBeFalsy();
+    const toggle = control("connect-secret-toggle");
+    expect(toggle.variant).toBe("ghost");
+    expect(toggle["aria-pressed"]).toBe(false);
+    expect(toggle["aria-label"]).toBe("Show key");
+    expect(String(toggle.className)).toContain("max-lg:size-11");
+    const submit = control("connect-secret-submit");
+    expect(submit.variant).toBe("default");
+    expect(submit.disabled).toBe(true);
+    expect(text(out)).toContain("Connect");
+  });
+
+  it("submit reads the field once, clears it before the answer, posts the key once, and keeps it out of every cache", async () => {
+    let answer: (v: unknown) => void = () => {};
+    vi.mocked(api.post).mockReturnValue(new Promise((r) => (answer = r)));
+    vi.mocked(api.get).mockResolvedValue({});
+    h.field = { value: CANARY, focus: vi.fn() };
+    const qc = client();
+    const trace = cacheTrace(qc);
+    render(secret(), qc);
+    (control("connect-secret-submit").onClick as () => void)();
+    // Cleared at once, before the server answers.
+    expect(h.field.value).toBe("");
+    await vi.waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    expect(api.post).toHaveBeenCalledWith(`/api/v1/connect/${REQUEST}/secret`, {
+      body: { actionHash: HASH, value: CANARY },
+      schema: ConnectDecisionAnswer,
+    });
+    answer({ ok: true });
+    await vi.waitFor(() =>
+      expect(api.get).toHaveBeenCalledWith(`/api/v1/cards/${MESSAGE}`, expect.anything()),
+    );
+    await new Promise((r) => setTimeout(r, 5));
+    expect(trace.seen.length).toBeGreaterThan(0);
+    for (const entry of trace.seen) expect(entry).not.toContain(CANARY);
+    expect(trace.now()).not.toContain(CANARY);
+    // The mutation is not kept: no key, no retention.
+    const options = trace.seen.join("\n");
+    expect(options).toContain('"gcTime":0');
+    expect(options).not.toContain('"mutationKey"');
+    expect(qc.getMutationCache().getAll()).toHaveLength(0);
+    // A second press with an empty field sends nothing.
+    (control("connect-secret-submit").onClick as () => void)();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  it("a rejected key leaves no trace in a cache, a toast, the console, the live region or the error text", async () => {
+    vi.mocked(api.post).mockRejectedValue(new ApiRequestError(422, "key_rejected", "That key didn't work."));
+    vi.mocked(api.get).mockResolvedValue({});
+    const spies = CONSOLE.map((name) => vi.spyOn(console, name).mockImplementation(() => {}));
+    h.field = { value: CANARY, focus: vi.fn() };
+    const qc = client();
+    const trace = cacheTrace(qc);
+    render(secret(), qc);
+    (control("connect-secret-submit").onClick as () => void)();
+    expect(h.field.value).toBe("");
+    await vi.waitFor(() => expect(api.get).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 5));
+    for (const entry of trace.seen) expect(entry).not.toContain(CANARY);
+    expect(trace.now()).not.toContain(CANARY);
+    expect(vi.mocked(toast)).not.toHaveBeenCalled();
+    expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
+    expect(vi.mocked(toast.success)).not.toHaveBeenCalled();
+    for (const spy of spies) expect(JSON.stringify(spy.mock.calls)).not.toContain(CANARY);
+    // The failed card the server answers: the rejection line, an empty invalid field, nothing of the key.
+    h.controls.clear();
+    const failed = render(secret({ state: "failed", error: { code: "key_rejected", retryable: true } }), qc);
+    expect(failed).not.toContain(CANARY);
+    expect(text(failed)).toContain("That key didn't work. Copy it again from Holded and paste it here.");
+    const field = control("connect-secret-field");
+    expect(field["aria-invalid"]).toBe(true);
+    expect("value" in field).toBe(false);
+    const described = String(field["aria-describedby"]).split(" ");
+    expect(described.map((id) => textById(failed, id))).toContain(
+      "That key didn't work. Copy it again from Holded and paste it here.",
+    );
+    for (const spy of spies) spy.mockRestore();
+  });
+
+  it("Enter in the field submits; Enter on an empty field or while composing does not", async () => {
+    vi.mocked(api.post).mockResolvedValue({ ok: true });
+    vi.mocked(api.get).mockResolvedValue({});
+    h.field = { value: "", focus: vi.fn() };
+    render(secret());
+    const keyDown = control("connect-secret-field").onKeyDown as (e: unknown) => void;
+    const press = (isComposing = false) =>
+      keyDown({ key: "Enter", preventDefault: vi.fn(), nativeEvent: { isComposing } });
+    press();
+    h.field.value = CANARY;
+    press(true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(api.post).not.toHaveBeenCalled();
+    expect(h.field.value).toBe(CANARY);
+    press();
+    expect(h.field.value).toBe("");
+    await vi.waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  });
+
+  it("pending reads Checking the key… with a read-only field and the spinner in the disabled button", () => {
+    const out = render(secret({ state: "pending" }));
+    expect(control("connect-secret-field").readOnly).toBe(true);
+    const submit = control("connect-secret-submit");
+    expect(submit.disabled).toBe(true);
+    expect(text(out)).toContain("Checking the key…");
+    expect(out).toMatch(/aria-live="polite"[^>]*>Checking the key…</);
+    expect(out).toContain("motion-reduce:animate-none");
+  });
+
+  it("done unmounts the field; a final failure offers no field; Spanish reads the Spanish rows", () => {
+    expect(render(secret({ state: "done" }))).not.toContain("<input");
+    expect(h.controls.has("connect-secret-field")).toBe(false);
+    h.controls.clear();
+    const final = render(secret({ state: "failed", error: { code: "not_allowed", retryable: false } }));
+    expect(text(final)).toContain("You can't do this anymore. Ask an admin if you need it.");
+    expect(final).not.toContain("<input");
+    h.controls.clear();
+    const es = text(render(secret({}, "es")));
+    expect(es).toContain("Clave de Holded");
+    expect(es).toContain("Va directa al almacén seguro, nunca al chat.");
+    expect(es).toContain("Conectar");
+    expect(control("connect-secret-toggle")["aria-label"]).toBe("Mostrar clave");
+  });
+
+  it("no forbidden word in any secret state or language", () => {
+    const states: ConnectState[] = [
+      "idle",
+      "pending",
+      "failed",
+      "done",
+      "expired",
+      "superseded",
+      "cancelled",
+    ];
+    for (const language of ["en", "es"] as const) {
+      for (const state of states) {
+        h.controls.clear();
+        const words = text(
+          render(
+            secret(
+              { state, error: state === "failed" ? { code: "key_rejected", retryable: true } : null },
+              language,
+            ),
+          ),
+        );
+        expect(hasForbiddenConnectWord(words), `${language} ${state}: ${words}`).toBe(false);
       }
     }
   });
