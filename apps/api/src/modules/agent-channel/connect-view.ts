@@ -39,18 +39,24 @@ import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
+import type { PermissionService } from "../organization";
 import { updatePlatformCardNotified } from "./card-followers";
 import type { AgentTurnRow } from "./claim";
 import { postConnectorTurnCard } from "./connect-card";
+import type { ConnectOrigin } from "./connect-origin";
 import { labelKindOf, serviceKeyOf } from "./connect-pipeline";
 import {
+  type AnyConnectRequestRow,
+  type ConnectRequestInsert,
   type ConnectRequestRow,
   ConnectStoredCandidate,
   ConnectStoredChange,
   ConnectStoredChoice,
   type ConnectStoredOption,
+  chatRequests,
   connectKeyOf,
   createConnectRequest,
+  isSessionRequest,
   optionView,
   serverWideningOf,
   signInAbandoned,
@@ -69,6 +75,10 @@ import {
  * - `registerConnectCardView`: the per-viewer view (`AgentCard.connect`, REST snapshots only, never realtime). The asker
  *   gets the widget's full state, read from the request row; every other reader gets the reader view built from the
  *   card's own field (who is connecting what and where it stands), never a request id, a hash, an audience or a label.
+ *
+ * 07.42-14 (ADR-0117 §6): a request that answers a Work Zone prompt has no message. Its card is a `connect_session_cards`
+ * row with the same coarse fields (`coarseFieldsOf` fills both) and one `connector.card` event on the session's stream,
+ * which says the card's id only. `postRequestCard` picks the surface from the request's origin.
  */
 
 export const CONNECT_FIELD_LABEL = "connect";
@@ -96,24 +106,36 @@ function changeKindOf(change: unknown): ConnectChange | undefined {
   return parsed.success ? parsed.data.kind : undefined;
 }
 
-/** The card's one field for a request (no URL, server id, audience, label or hash). */
-export function connectCardFields(
-  row: Pick<
-    ConnectRequestRow,
-    "id" | "askerUserId" | "widget" | "state" | "service" | "expiresAt" | "outcome" | "change"
-  >,
-): AgentCardField[] {
+/**
+ * What every reader of a card may know of its request, in a chat and in a session alike: no URL, server id, audience,
+ * label or hash.
+ */
+function coarseFieldsOf(
+  row: Pick<ConnectRequestRow, "widget" | "state" | "service" | "expiresAt" | "outcome" | "change">,
+) {
   const change = changeKindOf(row.change);
-  const header: CardHeader = {
-    v: 1,
-    requestId: row.id,
-    askerId: row.askerUserId,
+  return {
     widget: row.widget,
     state: row.state,
     service: row.service,
     expiresAt: row.expiresAt ? new Date(row.expiresAt).toISOString() : null,
     ...(row.state === "done" && row.outcome ? { outcome: row.outcome } : {}),
     ...(change ? { change } : {}),
+  };
+}
+
+/** The card's one field for a request (`coarseFieldsOf`). */
+export function connectCardFields(
+  row: Pick<
+    ConnectRequestRow,
+    "id" | "askerUserId" | "widget" | "state" | "service" | "expiresAt" | "outcome" | "change"
+  >,
+): AgentCardField[] {
+  const header: CardHeader = {
+    v: 1,
+    requestId: row.id,
+    askerId: row.askerUserId,
+    ...coarseFieldsOf(row),
   };
   return [{ label: CONNECT_FIELD_LABEL, value: JSON.stringify(header) }];
 }
@@ -375,9 +397,53 @@ export async function postConnectCard(
   }
 }
 
+/** A request's row without its target, which its origin says. */
+export type OriginRequest = Omit<
+  ConnectRequestInsert,
+  "organizationId" | "askerUserId" | "agentId" | "turnEventId" | "conversationId" | "threadRootId"
+> & { id: string; intent: "connect" | "connections" };
+
+interface OriginCard<O extends ConnectOrigin> {
+  origin: O;
+  request: OriginRequest;
+  idempotencyKey: string;
+  /** The request asks for more than the asker's own use: never after outside content (R-05). */
+  widens: boolean;
+  /** The card follows a person's tap on an earlier card, so the prompt may have ended since. */
+  resumed?: boolean;
+}
+
+/** The request the card belongs to (null: a retry in chat, whose card is there already), or why there is no card. */
+export type PostedCard = { requestId: string | null } | { refused: "turn_stopped" | "outside_content" };
+
+/** Posts a new request's card where its origin is: the turn's conversation, or the prompt's session. */
+export async function postRequestCard(
+  core: Core,
+  _perms: PermissionService,
+  p: OriginCard<ConnectOrigin>,
+): Promise<PostedCard> {
+  const { origin, ...card } = p;
+  // 07.42-14 task 3 posts the card of a Work Zone prompt.
+  if (origin.kind === "work_prompt") return { refused: "turn_stopped" };
+  const { turn } = origin;
+  const posted = await postConnectCard(core, {
+    organizationId: turn.organizationId,
+    turn,
+    idempotencyKey: card.idempotencyKey,
+    request: {
+      ...card.request,
+      agentId: turn.agentId,
+      turnEventId: turn.eventId,
+      conversationId: turn.conversationId,
+      threadRootId: turn.messageId,
+    },
+  });
+  return posted.posted ? { requestId: posted.requestId } : { refused: "turn_stopped" };
+}
+
 /** Brings the request's card in line with the row (fields, status, pill), in the caller's transaction. */
-export async function updateConnectCard(tx: Tx, core: Core, row: ConnectRequestRow): Promise<void> {
-  if (!row.cardMessageId) return;
+export async function updateConnectCard(tx: Tx, core: Core, row: AnyConnectRequestRow): Promise<void> {
+  if (isSessionRequest(row) || !row.cardMessageId) return;
   await updatePlatformCardNotified(tx, core, {
     messageId: row.cardMessageId,
     status: connectCardStatus(row.state),
@@ -942,18 +1008,20 @@ async function connectViewsOf(
   const rows =
     own.length === 0
       ? []
-      : await tx
-          .select()
-          .from(connectRequests)
-          .where(
-            and(
-              inArray(
-                connectRequests.id,
-                own.map((c) => c.header.requestId),
+      : chatRequests(
+          await tx
+            .select()
+            .from(connectRequests)
+            .where(
+              and(
+                inArray(
+                  connectRequests.id,
+                  own.map((c) => c.header.requestId),
+                ),
+                eq(connectRequests.askerUserId, viewerId),
               ),
-              eq(connectRequests.askerUserId, viewerId),
             ),
-          );
+        );
   const byId = new Map(rows.map((r) => [r.id, r]));
   const ownNames = rows.length === 0 ? emptyConnectNames() : await connectNamesOf(tx, rows);
 

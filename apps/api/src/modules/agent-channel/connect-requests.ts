@@ -12,7 +12,7 @@ import {
   McpServerAudience,
 } from "@ocw/contracts";
 import { connectRequests, type Tx, tenantOf } from "@ocw/db";
-import { and, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { canonicalHash } from "../../lib/canonical-json";
 import { randomToken } from "../../lib/crypto";
@@ -27,10 +27,45 @@ import type { ConnectWayIn } from "./connect-pipeline";
  *
  * Every function runs in the caller's tenant transaction as the asker; a load or a transition for anyone else finds
  * no row (RLS) and answers null.
+ *
+ * 07.42-14 (ADR-0117 §6): a request answers one target, a bot's turn or the prompt of a Work Zone session
+ * (`connect_requests_target_ck`). `loadConnectRequest` reads chat requests only, so nothing that decides on a chat card
+ * serves a session's; `loadAnyConnectRequest` reads either.
  */
 
-export type ConnectRequestRow = typeof connectRequests.$inferSelect;
-export type ConnectRequestInsert = typeof connectRequests.$inferInsert;
+type StoredRequest = typeof connectRequests.$inferSelect;
+type StoredInsert = typeof connectRequests.$inferInsert;
+type ChatTarget = "agentId" | "turnEventId" | "conversationId";
+type SessionTarget = "workSessionId" | "promptId" | "idempotencyKey";
+
+/** A request that answers a bot's turn. Its card is a message of the turn's conversation. */
+export type ConnectRequestRow = Omit<StoredRequest, ChatTarget | SessionTarget> & Record<ChatTarget, string>;
+/** A request that answers a prompt of a Work Zone session. Its card is its `connect_session_cards` row. */
+export type ConnectSessionRequestRow = Omit<StoredRequest, ChatTarget | SessionTarget | "intent"> &
+  Record<ChatTarget, null> &
+  Record<SessionTarget, string> & { intent: "connect" | "connections" };
+export type AnyConnectRequestRow = ConnectRequestRow | ConnectSessionRequestRow;
+
+export type ConnectRequestInsert = Omit<StoredInsert, ChatTarget | SessionTarget> &
+  Record<ChatTarget, string>;
+export type ConnectSessionRequestInsert = Omit<
+  StoredInsert,
+  ChatTarget | SessionTarget | "threadRootId" | "cardMessageId" | "intent"
+> &
+  Record<SessionTarget, string> & { intent: "connect" | "connections" };
+
+export const isSessionRequest = (row: AnyConnectRequestRow): row is ConnectSessionRequestRow =>
+  "workSessionId" in row && row.workSessionId !== null;
+
+/** `connect_requests_target_ck` makes every stored row one of the two. */
+const typed = (row: StoredRequest) => row as AnyConnectRequestRow;
+
+/** Of rows a query read itself, the ones that answer a bot's turn. */
+export const chatRequests = (rows: readonly StoredRequest[]): ConnectRequestRow[] =>
+  rows.flatMap((stored) => {
+    const row = typed(stored);
+    return isSessionRequest(row) ? [] : [row];
+  });
 
 /** An audience with its ids sorted, so equal audiences hash the same whatever order they were chosen in. */
 export function sortedAudience(audience: ConnectorAccountAudience): ConnectorAccountAudience {
@@ -94,27 +129,36 @@ export function serverWideningOf(change: unknown): McpServerAudience | null {
   return parsed.success ? sortedServerAudience(parsed.data.to) : null;
 }
 
-/** Inserts one request for the transaction's user (the asker); the caller mints the id. */
-export async function createConnectRequest(
-  tx: Tx,
-  values: Omit<ConnectRequestInsert, "organizationId" | "askerUserId"> & { id: string },
-): Promise<ConnectRequestRow> {
+type NewRequest<T> = Omit<T, "organizationId" | "askerUserId"> & { id: string };
+
+async function insertRequest(tx: Tx, values: NewRequest<StoredInsert>): Promise<AnyConnectRequestRow> {
   const { organizationId, userId } = tenantOf(tx);
-  if (!userId) throw new Error("createConnectRequest without an asker");
+  if (!userId) throw new Error("connect request without an asker");
   const [row] = await tx
     .insert(connectRequests)
     .values({ ...values, organizationId, askerUserId: userId })
     .returning();
   if (!row) throw new Error("connect request not inserted");
-  return row;
+  return typed(row);
 }
 
-/** The request as its asker reads it (owner-only RLS; another person, an admin or no user reads null). */
-export async function loadConnectRequest(
+/** Inserts one request for the transaction's user (the asker); the caller mints the id. */
+export const createConnectRequest = (tx: Tx, values: NewRequest<ConnectRequestInsert>) =>
+  insertRequest(tx, values) as Promise<ConnectRequestRow>;
+
+/** 07.42-14: the same for a request that answers a prompt of a Work Zone session. */
+export const createSessionConnectRequest = (tx: Tx, values: NewRequest<ConnectSessionRequestInsert>) =>
+  insertRequest(tx, values) as Promise<ConnectSessionRequestRow>;
+
+/**
+ * The asker's request, whether it answers a bot's turn or a Work Zone prompt (owner-only RLS; another person, an admin
+ * or no user reads null).
+ */
+export async function loadAnyConnectRequest(
   tx: Tx,
   requestId: string,
   opts: { lock?: boolean } = {},
-): Promise<ConnectRequestRow | null> {
+): Promise<AnyConnectRequestRow | null> {
   const { userId } = tenantOf(tx);
   if (!userId) return null;
   const query = tx
@@ -122,7 +166,17 @@ export async function loadConnectRequest(
     .from(connectRequests)
     .where(and(eq(connectRequests.id, requestId), eq(connectRequests.askerUserId, userId)));
   const [row] = opts.lock ? await query.for("update") : await query;
-  return row ?? null;
+  return row ? typed(row) : null;
+}
+
+/** The asker's request when it answers a bot's turn; a session's request reads as absent. */
+export async function loadConnectRequest(
+  tx: Tx,
+  requestId: string,
+  opts: { lock?: boolean } = {},
+): Promise<ConnectRequestRow | null> {
+  const row = await loadAnyConnectRequest(tx, requestId, opts);
+  return row && !isSessionRequest(row) ? row : null;
 }
 
 // ---------------------------------------------------------------- the widgets' server-held detail (07.41-06)
@@ -196,12 +250,12 @@ export type ConnectRequestChange = Partial<
 /**
  * Moves a request on, optimistically: only when its `updated_at` is still `expectedUpdatedAt` (the row the caller
  * decided from), so two decisions on the same card never both apply. Null = the row changed meanwhile, or is not the
- * caller's.
+ * caller's. `R` is the kind of row the caller loaded: a request never changes its target.
  */
-export async function transitionConnectRequest(
+export async function transitionConnectRequest<R extends AnyConnectRequestRow = ConnectRequestRow>(
   tx: Tx,
   p: { requestId: string; expectedUpdatedAt: string; set: ConnectRequestChange },
-): Promise<ConnectRequestRow | null> {
+): Promise<R | null> {
   const { userId } = tenantOf(tx);
   if (!userId) return null;
   const [row] = await tx
@@ -216,7 +270,7 @@ export async function transitionConnectRequest(
       ),
     )
     .returning();
-  return row ?? null;
+  return row ? (typed(row) as R) : null;
 }
 
 // ---------------------------------------------------------------- transitions (07.41-06; D-03, UI-SPEC state vocabulary)
@@ -300,18 +354,18 @@ export function assertConnectTransition(from: ConnectPosition, to: ConnectPositi
  * card already expired (`expires_at` passed) may only become expired or superseded (`card_expired`, 409). Null = the
  * row changed meanwhile, or is not the caller's.
  */
-export async function transition(
+export async function transition<R extends AnyConnectRequestRow>(
   tx: Tx,
-  row: ConnectRequestRow,
+  row: R,
   to: ConnectPosition,
   set: Omit<ConnectRequestChange, "widget" | "state"> = {},
   now = Date.now(),
-): Promise<ConnectRequestRow | null> {
+): Promise<R | null> {
   assertConnectTransition({ widget: row.widget, state: row.state }, to);
   const lapsed = row.expiresAt !== null && new Date(row.expiresAt).getTime() <= now;
   if (lapsed && to.state !== "expired" && to.state !== "superseded")
     throw conflict("This card expired", "card_expired");
-  return transitionConnectRequest(tx, {
+  return transitionConnectRequest<R>(tx, {
     requestId: row.id,
     expectedUpdatedAt: row.updatedAt,
     set: { ...set, widget: to.widget, state: to.state },
@@ -429,6 +483,9 @@ export function connectKeyOf(text: string | null | undefined): string {
  * becomes `superseded` with `superseded_by = newRequestId`. Another person's rows are never touched (owner RLS and the
  * asker filter), nor a pending, done or closed one. Answers the rows it moved; the caller updates their cards
  * (`updateConnectCard`).
+ *
+ * 07.42-14 (ADR-0117 §6): a chat card never replaces a session's card nor the other way round. With `workSessionId`
+ * only that session's requests match, without it only chat requests.
  */
 export async function supersede(
   tx: Tx,
@@ -439,8 +496,9 @@ export async function supersede(
     newRequestId: string;
     /** 07.41-15: only the asker's cards in this conversation (asking again here replaces the card here). */
     conversationId?: string;
+    workSessionId?: string;
   },
-): Promise<ConnectRequestRow[]> {
+): Promise<AnyConnectRequestRow[]> {
   const { userId } = tenantOf(tx);
   if (!userId || userId !== p.askerId) return [];
   const service = connectKeyOf(p.service);
@@ -453,6 +511,9 @@ export async function supersede(
         eq(connectRequests.askerUserId, userId),
         ne(connectRequests.id, p.newRequestId),
         ...(p.conversationId ? [eq(connectRequests.conversationId, p.conversationId)] : []),
+        p.workSessionId
+          ? eq(connectRequests.workSessionId, p.workSessionId)
+          : isNull(connectRequests.workSessionId),
         inArray(connectRequests.state, ["idle", "failed"]),
         inArray(connectRequests.widget, [...ASKING_WIDGETS]),
         sql`lower(btrim(normalize(${connectRequests.service}, NFKC))) = ${service}`,
@@ -461,7 +522,7 @@ export async function supersede(
     )
     .for("update");
   if (open.length === 0) return [];
-  return tx
+  const moved = await tx
     .update(connectRequests)
     .set({ state: "superseded", supersededBy: p.newRequestId, updatedAt: sql`clock_timestamp()` })
     .where(
@@ -475,4 +536,5 @@ export async function supersede(
       ),
     )
     .returning();
+  return moved.map(typed);
 }

@@ -2,6 +2,10 @@ export { retainsTask, taskForMember, taskSource } from "./task-routes";
 
 import { handleKeyDecision } from "./key-use-return";
 
+// 07.42-14 (ADR-0117 §6): `ocw_connect` and `ocw_connections` for a Work Zone prompt, as its author.
+export { type ConnectAnswer, type ConnectInput, startConnect } from "./connect";
+export type { ConnectOrigin, WorkPromptOrigin } from "./connect-origin";
+export { type ConnectionsAnswer, type ConnectionsInput, startConnections } from "./connections";
 export { resumeKeyUse } from "./key-use-return";
 
 export type { PrivateTurnGuard } from "./private-guard";

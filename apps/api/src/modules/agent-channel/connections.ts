@@ -19,8 +19,8 @@ import {
   connectModelSentence,
   connectText,
 } from "@ocw/contracts";
-import { agentToolCalls, agentTurns, connectorAccounts, mcpServers, type Tx } from "@ocw/db";
-import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
+import { agentTurns, connectorAccounts, mcpServers, type Tx } from "@ocw/db";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { App, Core } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
@@ -36,7 +36,7 @@ import {
 import { accountAudienceOf, isSharedAccount } from "../connectors/account-store";
 import { usableMcpServerSql } from "../mcp";
 import { orgResource, type PermissionService } from "../organization";
-import { type CellPrincipal, cellOf } from "./auth";
+import { cellOf } from "./auth";
 import {
   type AgentTurnRow,
   auditUnknownTurn,
@@ -45,7 +45,7 @@ import {
   finishToolCall,
   liveTurn,
 } from "./claim";
-import { connectForBot } from "./connect";
+import { type BotTurnCall, type ConnectRefused, connectForBot } from "./connect";
 import {
   type AudienceCandidate,
   audienceKeyOf,
@@ -53,25 +53,35 @@ import {
   resolveAudienceWords,
 } from "./connect-audience";
 import {
+  askerOf,
+  type ConnectOrigin,
+  lockAskerCalls,
+  originKeyOf,
+  overConnectLimit,
+  type WorkPromptOrigin,
+} from "./connect-origin";
+import {
   CONNECT_STATION,
   type ConnectStation,
+  type ConnectUnderstood,
   keyInChat,
   serviceKeyOf,
   understand,
 } from "./connect-pipeline";
 import {
+  type AnyConnectRequestRow,
   actionHashOf,
   type ConnectStoredChange,
   type ConnectStoredChoice,
   type ConnectStoredOption,
   expiresAtFor,
-  loadConnectRequest,
+  loadAnyConnectRequest,
   optionById,
   optionsFor,
   sortedAudience,
   transitionConnectRequest,
 } from "./connect-requests";
-import { postConnectCard, updateConnectCard } from "./connect-view";
+import { postRequestCard, updateConnectCard } from "./connect-view";
 
 /**
  * Phase 07.41 (D-01, D-03; CC-10, CC-12; R-03, R-05, R-06): `ocw_connections`, the cell route `POST
@@ -385,7 +395,7 @@ async function decide(
   perms: PermissionService,
   p: {
     asker: string;
-    body: AgentChannelConnections;
+    input: ConnectionsInput;
     serviceKey: string;
     service: string;
     labelKey: string | null;
@@ -401,8 +411,8 @@ async function decide(
     asker: p.asker,
     server,
     service: p.service,
-    action: p.body.action,
-    words: p.body.for,
+    action: p.input.action,
+    words: p.input.for,
     labelKey: p.labelKey,
     language: p.language,
   });
@@ -641,15 +651,15 @@ async function decideOn(
 /** Posts the decided card with its request row (one transaction); never applies anything. */
 async function postCard(
   core: Core,
+  perms: PermissionService,
   p: {
-    organizationId: string;
-    turn: AgentTurnRow;
+    origin: ConnectOrigin;
     tainted: boolean;
     language: ConnectLanguage;
     card: Extract<Decided, { card: unknown }>["card"];
   },
 ): Promise<ConnectionsStep> {
-  const { card, turn } = p;
+  const { card, origin } = p;
   const service = card.server.name.slice(0, CONNECT_LIMITS.serviceMax);
   const label = card.account ? card.account.label.slice(0, CONNECT_LIMITS.labelMax) : null;
   const requestId = randomUUID();
@@ -665,17 +675,13 @@ async function postCard(
     0,
     24,
   );
-  const posted = await postConnectCard(core, {
-    organizationId: p.organizationId,
-    turn,
+  const posted = await postRequestCard(core, perms, {
+    origin,
     // One card per (turn, account, change): a retry of the same call answers the card already posted.
-    idempotencyKey: `${turn.eventId}:connections:${card.account?.id ?? card.server.id}:${changeKey}`,
+    idempotencyKey: `${originKeyOf(origin)}:connections:${card.account?.id ?? card.server.id}:${changeKey}`,
+    widens: ("connections" in card.change ? card.change.connections.action : card.change.kind) === "grant",
     request: {
       id: requestId,
-      agentId: turn.agentId,
-      turnEventId: turn.eventId,
-      conversationId: turn.conversationId,
-      threadRootId: turn.messageId,
       intent: "connections",
       station: card.station,
       widget: card.widget,
@@ -693,7 +699,7 @@ async function postCard(
       expiresAt: expiresAtFor(card.widget),
     },
   });
-  if (!posted.posted) return { kind: "refused", code: "turn_stopped", serverId: card.server.id };
+  if ("refused" in posted) return { kind: "refused", code: posted.refused, serverId: card.server.id };
   return {
     kind: "card",
     widget: card.widget,
@@ -721,7 +727,7 @@ export async function resumeConnectionsChoice(
   optionId: string,
 ): Promise<ConnectionsStep | null> {
   return core.db.withTenant(ctx, async (tx) => {
-    const request = await loadConnectRequest(tx, requestId, { lock: true });
+    const request = await loadAnyConnectRequest(tx, requestId, { lock: true });
     if (request?.intent !== "connections" || request.widget !== "choice") return null;
     if (request.state !== "idle" && request.state !== "pending") return null;
     if (request.expiresAt !== null && new Date(request.expiresAt).getTime() <= Date.now()) return null;
@@ -778,7 +784,7 @@ export async function resumeConnectionsChoice(
             change: card.change as ConnectStoredChange,
           })
         : actionHashOf({ requestId: request.id, serverId: server.id, label, audience: null, wayIn: null });
-    const moved = await transitionConnectRequest(tx, {
+    const moved = await transitionConnectRequest<AnyConnectRequestRow>(tx, {
       requestId: request.id,
       expectedUpdatedAt: request.updatedAt,
       set: {
@@ -809,6 +815,50 @@ export async function resumeConnectionsChoice(
   });
 }
 
+// ---------------------------------------------------------------- the entry point
+
+/** One call of `ocw_connections`, whoever makes it. */
+export type ConnectionsInput = Pick<AgentChannelConnections, "action" | "service" | "account" | "for">;
+
+/** What a call ended with. `language` is the one its card and its sentences are in. */
+export type ConnectionsAnswer = { language: ConnectLanguage } & (
+  | ConnectRefused
+  | { kind: "listed"; service: string; accounts: ConnectListedAccount[] }
+  | {
+      kind: "card";
+      /** Null only when a bot's retry met the card its first call posted. */
+      requestId: string | null;
+      service: string;
+      label: string | null;
+      widget: ConnectWidget;
+    }
+  | { kind: "outcome"; outcome: ConnectOutcome; service: string; label: string | null }
+);
+
+/** A call its caller may make, before the service is looked up. `finish` records how it ended. */
+interface Begun {
+  origin: ConnectOrigin;
+  understood: ConnectUnderstood;
+  tainted: boolean;
+  finish(step: ConnectionsStep, code: string): Promise<void>;
+}
+type Begin = Begun | (ConnectRefused & { language: ConnectLanguage });
+
+const refusedAnswer = (
+  understood: ConnectUnderstood,
+  code: ConnectRefusal,
+  sentence?: string,
+): ConnectRefused & { language: ConnectLanguage } => {
+  const { language } = understood;
+  const service = understood.service.slice(0, CONNECT_LIMITS.serviceMax);
+  return {
+    kind: "refused",
+    code,
+    sentence: (sentence ?? connectModelSentence(language, code, { service })).slice(0, 300),
+    language,
+  };
+};
+
 /** A claim refusal's reason as the model's closed code. */
 function refusalOfClaim(reason: string | null): ConnectRefusal {
   switch (reason) {
@@ -820,6 +870,242 @@ function refusalOfClaim(reason: string | null): ConnectRefusal {
       return "limit_reached";
     default:
       return "not_in_turn";
+  }
+}
+
+async function beginForBot(core: Core, call: BotTurnCall, input: ConnectionsInput): Promise<Begin> {
+  const { cell } = call;
+  const understood = understand({ ...input, language: call.language });
+  // Ids and codes only: never the service, a label or audience words.
+  const metadata: Record<string, unknown> = { eventId: call.eventId, action: input.action };
+  const unknownTurn = async (tx: Tx, code: ConnectRefusal) => {
+    await auditUnknownTurn(tx, core, { cell, tool: TOOL, reason: code, metadata });
+    return refusedAnswer(understood, code);
+  };
+  const refuse = async (tx: Tx, turn: AgentTurnRow, code: ConnectRefusal) => {
+    await claimToolCall(tx, core, {
+      cell,
+      turn,
+      tool: TOOL,
+      flags: CONNECTIONS_FLAGS,
+      web: false,
+      sourceKind: "builtin",
+      sourceId: null,
+      target: null,
+      reason: code,
+      metadata,
+    });
+    return refusedAnswer(understood, code);
+  };
+
+  // tx0 (no user): the turn of this agent and its human.
+  const found = await core.db.withTenant(
+    { organizationId: cell.organizationId, userId: null },
+    async (tx) => {
+      const [turn] = await tx
+        .select({
+          agentId: agentTurns.agentId,
+          userId: agentTurns.userId,
+          stoppedAt: agentTurns.stoppedAt,
+          privateKind: agentTurns.privateKind,
+        })
+        .from(agentTurns)
+        .where(eq(agentTurns.eventId, call.eventId));
+      if (!turn || turn.agentId !== call.agentId) return unknownTurn(tx, "not_in_turn");
+      if (turn.privateKind) return unknownTurn(tx, "private_turn");
+      if (turn.stoppedAt) return unknownTurn(tx, "turn_stopped");
+      return { userId: turn.userId };
+    },
+  );
+  if (!("userId" in found)) return found;
+  const ctx = { organizationId: cell.organizationId, userId: found.userId };
+
+  // tx1, as the turn's human: the live turn, the tool, the caps, the taint and the claim.
+  return core.db.withTenant(ctx, async (tx): Promise<Begin> => {
+    const turn = await liveTurn(tx, core, call);
+    if (!turn || turn.privateKind) return unknownTurn(tx, "not_in_turn");
+    const origin: ConnectOrigin = { kind: "bot_turn", turn };
+    if (!turn.tools.includes(TOOL)) return refuse(tx, turn, "tool_not_offered");
+    // 07.41-21 follow-up (Pitfall 5): a key typed in chat as any name (the service, the account, a team or a
+    // person) is refused before the caps, the taint and the claim: never looked up, stored, audited or echoed (the
+    // denied row and its audit carry the event id, the action and the code only).
+    if (keyInChat(input, understood)) return refuse(tx, turn, "key_in_chat");
+
+    // T-07.41-13-05: one bot's calls, then one asker's, serialise here (always in this order), so the counts are
+    // read under them and two concurrent calls never both pass a cap. Only allowed claims count.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`ocw:connections:${turn.agentId}`}))`);
+    await lockAskerCalls(tx, "connections", turn.userId);
+    if (await overConnectLimit(tx, origin, "connections")) return refuse(tx, turn, "limit_reached");
+
+    // R-05 (T-07.41-13-01): the turn's taint as it stands, under its row lock. After outside content a grant
+    // widens access: refused before anything is read. A list reads; revoke and disconnect narrow.
+    const [fresh] = await tx
+      .select({ tainted: agentTurns.tainted })
+      .from(agentTurns)
+      .where(eq(agentTurns.eventId, turn.eventId))
+      .for("update");
+    const tainted = fresh?.tainted === true;
+    if (tainted && input.action === "grant") return refuse(tx, turn, "outside_content");
+
+    const claim = await claimToolCall(tx, core, {
+      cell,
+      turn,
+      tool: TOOL,
+      flags: CONNECTIONS_FLAGS,
+      web: false,
+      sourceKind: "builtin",
+      sourceId: null,
+      target: null,
+      reason: null,
+      metadata,
+      // R-05: reading or narrowing is allowed after outside content; the audit says so.
+      ...(tainted ? { outsideContent: true } : {}),
+    });
+    if (!claim.allowed) return refusedAnswer(understood, refusalOfClaim(claim.reason));
+    const started = Date.now();
+    return {
+      origin,
+      understood,
+      tainted,
+      finish: (step, code) =>
+        core.db.withTenant(ctx, async (tx) => {
+          await finishToolCall(tx, core, {
+            cell,
+            callId: claim.callId,
+            status: step.kind === "refused" ? "blocked" : "ok",
+            durationMs: Date.now() - started,
+            metadata: { eventId: turn.eventId, action: input.action, outcome: code },
+          });
+          const requestId = step.kind === "card" ? step.requestId : null;
+          await core.audit.record(tx, {
+            ...cellAuditBase(cell),
+            action: "connector.connections_requested",
+            actorKind: "agent",
+            actorId: turn.agentId,
+            agentId: turn.agentId,
+            userId: turn.userId,
+            resourceType: "connect_request",
+            resourceId: requestId ?? turn.eventId,
+            result: step.kind === "refused" ? "denied" : "success",
+            // Ids and codes only: never the service, a label, a name or an audience.
+            metadata: {
+              eventId: turn.eventId,
+              action: input.action,
+              requestId,
+              serverId: step.serverId,
+              outcome: code,
+            },
+          });
+        }),
+    };
+  });
+}
+
+/** 07.42-14 task 3 starts a request from a Work Zone prompt. */
+const beginForPrompt = async (_origin: WorkPromptOrigin, input: ConnectionsInput): Promise<Begin> =>
+  refusedAnswer(understand(input), "not_in_turn");
+
+/** Decides the call and posts its card, if it needs one. */
+async function runCall(
+  core: Core,
+  perms: PermissionService,
+  { origin, understood, tainted }: Begun,
+  input: ConnectionsInput,
+): Promise<ConnectionsStep> {
+  const { language } = understood;
+  const organizationId = origin.kind === "bot_turn" ? origin.turn.organizationId : origin.organizationId;
+  if (input.action === "grant" && input.for?.kind === "bot") {
+    // 07.41-25 (gap A): "give Atlas access to soporte@" connects the bot's fixed account: `ocw_connect`'s own path.
+    const connected = await connectForBot(core, perms, {
+      organizationId,
+      origin,
+      tainted,
+      body: {
+        service: input.service,
+        ...(input.account ? { account: input.account } : {}),
+        language,
+        for: input.for,
+      },
+    });
+    if ("refuse" in connected)
+      return {
+        kind: "refused",
+        code: connected.refuse,
+        ...(connected.unknownName
+          ? { sentence: connectText(language, "model_bot_not_found", { name: connected.unknownName }) }
+          : {}),
+        serverId: null,
+      };
+    const s = connected.step;
+    if (s.kind === "refused") return { kind: "refused", code: s.code, serverId: null };
+    const { serverId, service, label } = s;
+    return s.kind === "outcome"
+      ? { kind: "outcome", outcome: s.outcome, serverId, service, label }
+      : { kind: "card", widget: s.widget, requestId: s.requestId, serverId, service, label };
+  }
+  const asker = askerOf(origin);
+  const decided = await core.db.withTenant({ organizationId, userId: asker }, (tx) =>
+    decide(tx, perms, {
+      asker,
+      input,
+      serviceKey: understood.serviceKey,
+      service: understood.service.slice(0, CONNECT_LIMITS.serviceMax),
+      labelKey: understood.labelKey,
+      language,
+    }),
+  );
+  if ("step" in decided) return decided.step;
+  return postCard(core, perms, { origin, tainted, language, card: decided.card });
+}
+
+/**
+ * One `ocw_connections` call, from a bot's turn or a Work Zone prompt (07.42-14, ADR-0117 §6): the caller's own checks,
+ * then the same decision and the same card.
+ */
+export async function startConnections(
+  core: Core,
+  perms: PermissionService,
+  caller: BotTurnCall | WorkPromptOrigin,
+  input: ConnectionsInput,
+): Promise<ConnectionsAnswer> {
+  const begun =
+    caller.kind === "bot_turn" ? await beginForBot(core, caller, input) : await beginForPrompt(caller, input);
+  if (!("origin" in begun)) return begun;
+  const { understood } = begun;
+  const { language } = understood;
+  const step = await runCall(core, perms, begun, input).catch((err: unknown): ConnectionsStep => {
+    // A code only: the log never carries the service, a label or a name.
+    const where = caller.kind === "bot_turn" ? { eventId: caller.eventId } : { promptId: caller.promptId };
+    (caller.kind === "bot_turn" ? caller.log : core.log).warn(
+      { ...where, code: (err as { code?: string })?.code ?? "error" },
+      "connections failed",
+    );
+    const service = understood.service.slice(0, CONNECT_LIMITS.serviceMax);
+    return { kind: "outcome", outcome: "not_available_here", serverId: null, service, label: null };
+  });
+  await begun.finish(
+    step,
+    step.kind === "card"
+      ? "card_posted"
+      : step.kind === "listed"
+        ? "listed"
+        : step.kind === "outcome"
+          ? step.outcome
+          : step.code,
+  );
+  switch (step.kind) {
+    case "refused":
+      return refusedAnswer(understood, step.code, step.sentence);
+    case "listed":
+      return { kind: "listed", service: step.service, accounts: step.accounts, language };
+    case "card": {
+      const { requestId, service, label, widget } = step;
+      return { kind: "card", requestId, service, label, widget, language };
+    }
+    case "outcome": {
+      const label = step.label?.slice(0, CONNECT_LIMITS.labelMax) ?? null;
+      return { kind: "outcome", outcome: step.outcome, service: step.service, label, language };
+    }
   }
 }
 
@@ -836,266 +1122,28 @@ export function registerConnectionsRoutes(scope: App, core: Core, deps: { perms:
       },
     },
     async (req): Promise<AgentChannelConnectionsResponse> => {
-      const body = req.body;
-      const cell = cellOf(req);
-      const understood = understand(body);
-      const language = understood.language;
-      const service = understood.service.slice(0, CONNECT_LIMITS.serviceMax);
-      const refusal = (code: ConnectRefusal, sentence?: string): AgentChannelConnectionsResponse => ({
-        ok: false,
-        code,
-        sentence: (sentence ?? connectModelSentence(language, code, { service })).slice(0, 300),
-      });
-      // Ids and codes only: never the service, a label or audience words.
-      const metadata: Record<string, unknown> = { eventId: body.eventId, action: body.action };
-      const unknownTurn = async (tx: Tx, code: ConnectRefusal): Promise<AgentChannelConnectionsResponse> => {
-        await auditUnknownTurn(tx, core, { cell, tool: TOOL, reason: code, metadata });
-        return refusal(code);
-      };
-      const refuse = async (
-        tx: Tx,
-        p: { cell: CellPrincipal; turn: AgentTurnRow; code: ConnectRefusal },
-      ): Promise<AgentChannelConnectionsResponse> => {
-        await claimToolCall(tx, core, {
-          cell: p.cell,
-          turn: p.turn,
-          tool: TOOL,
-          flags: CONNECTIONS_FLAGS,
-          web: false,
-          sourceKind: "builtin",
-          sourceId: null,
-          target: null,
-          reason: p.code,
-          metadata,
-        });
-        return refusal(p.code);
-      };
-
-      // tx0 (no user): the turn of this agent and its human.
-      const found = await core.db.withTenant(
-        { organizationId: cell.organizationId, userId: null },
-        async (tx): Promise<AgentChannelConnectionsResponse | { userId: string }> => {
-          const [turn] = await tx
-            .select({
-              agentId: agentTurns.agentId,
-              userId: agentTurns.userId,
-              stoppedAt: agentTurns.stoppedAt,
-              privateKind: agentTurns.privateKind,
-            })
-            .from(agentTurns)
-            .where(eq(agentTurns.eventId, body.eventId));
-          if (!turn || turn.agentId !== body.agentId) return unknownTurn(tx, "not_in_turn");
-          if (turn.privateKind) return unknownTurn(tx, "private_turn");
-          if (turn.stoppedAt) return unknownTurn(tx, "turn_stopped");
-          return { userId: turn.userId };
+      const { eventId, agentId, language, ...input } = req.body;
+      const answer = await startConnections(
+        core,
+        deps.perms,
+        {
+          kind: "bot_turn",
+          cell: cellOf(req),
+          eventId,
+          agentId,
+          ...(language ? { language } : {}),
+          log: req.log,
         },
+        input,
       );
-      if (!("userId" in found)) return found;
-      const ctx = { organizationId: cell.organizationId, userId: found.userId };
-
-      // tx1, as the turn's human: the live turn, the tool, the caps, the taint and the claim.
-      const claimed = await core.db.withTenant(
-        ctx,
-        async (
-          tx,
-        ): Promise<
-          AgentChannelConnectionsResponse | { turn: AgentTurnRow; callId: string; tainted: boolean }
-        > => {
-          const turn = await liveTurn(tx, core, body);
-          if (!turn || turn.privateKind) return unknownTurn(tx, "not_in_turn");
-          const base = { cell, turn };
-          if (!turn.tools.includes(TOOL)) return refuse(tx, { ...base, code: "tool_not_offered" });
-          // 07.41-21 follow-up (Pitfall 5): a key typed in chat as any name (the service, the account, a team or a
-          // person) is refused before the caps, the taint and the claim: never looked up, stored, audited or echoed (the
-          // denied row and its audit carry the event id, the action and the code only).
-          if (keyInChat(body, understood)) return refuse(tx, { ...base, code: "key_in_chat" });
-
-          // T-07.41-13-05: one bot's calls, then one asker's, serialise here (always in this order), so the counts are
-          // read under them and two concurrent calls never both pass a cap. Only allowed claims count.
-          await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`ocw:connections:${turn.agentId}`}))`);
-          await tx.execute(
-            sql`select pg_advisory_xact_lock(hashtext(${`ocw:connections:user:${turn.userId}`}))`,
-          );
-          const allowed = and(eq(agentToolCalls.tool, TOOL), eq(agentToolCalls.decision, "allowed"));
-          const [inTurn] = await tx
-            .select({ n: count() })
-            .from(agentToolCalls)
-            .where(and(allowed, eq(agentToolCalls.eventId, turn.eventId)));
-          if (Number(inTurn?.n ?? 0) >= CONNECT_LIMITS.connectionsPerTurn)
-            return refuse(tx, { ...base, code: "limit_reached" });
-          const [inDay] = await tx
-            .select({ n: count() })
-            .from(agentToolCalls)
-            .where(
-              and(
-                allowed,
-                eq(agentToolCalls.userId, turn.userId),
-                sql`${agentToolCalls.createdAt} > now() - interval '24 hours'`,
-              ),
-            );
-          if (Number(inDay?.n ?? 0) >= CONNECT_LIMITS.connectionsPerDay)
-            return refuse(tx, { ...base, code: "limit_reached" });
-
-          // R-05 (T-07.41-13-01): the turn's taint as it stands, under its row lock. After outside content a grant
-          // widens access: refused before anything is read. A list reads; revoke and disconnect narrow.
-          const [fresh] = await tx
-            .select({ tainted: agentTurns.tainted })
-            .from(agentTurns)
-            .where(eq(agentTurns.eventId, turn.eventId))
-            .for("update");
-          const tainted = fresh?.tainted === true;
-          if (tainted && body.action === "grant") return refuse(tx, { ...base, code: "outside_content" });
-
-          const claim = await claimToolCall(tx, core, {
-            cell,
-            turn,
-            tool: TOOL,
-            flags: CONNECTIONS_FLAGS,
-            web: false,
-            sourceKind: "builtin",
-            sourceId: null,
-            target: null,
-            reason: null,
-            metadata,
-            // R-05: reading or narrowing is allowed after outside content; the audit says so.
-            ...(tainted ? { outsideContent: true } : {}),
-          });
-          if (!claim.allowed) return refusal(refusalOfClaim(claim.reason));
-          return { turn, callId: claim.callId, tainted };
-        },
-      );
-      if (!("turn" in claimed)) return claimed;
-      const { turn } = claimed;
-
-      const started = Date.now();
-      const step = await (async (): Promise<ConnectionsStep> => {
-        if (body.action === "grant" && body.for?.kind === "bot") {
-          // 07.41-25 (gap A): "give Atlas access to soporte@" connects the bot's fixed account: `ocw_connect`'s own path.
-          const connected = await connectForBot(core, deps.perms, {
-            organizationId: cell.organizationId,
-            turn,
-            tainted: claimed.tainted,
-            body: {
-              service: body.service,
-              ...(body.account ? { account: body.account } : {}),
-              ...(body.language ? { language: body.language } : {}),
-              for: body.for,
-            },
-          });
-          if ("refuse" in connected)
-            return {
-              kind: "refused",
-              code: connected.refuse,
-              ...(connected.unknownName
-                ? { sentence: connectText(language, "model_bot_not_found", { name: connected.unknownName }) }
-                : {}),
-              serverId: null,
-            };
-          const s = connected.step;
-          if (s.kind === "refused") return { kind: "refused", code: s.code, serverId: null };
-          if (s.kind === "outcome")
-            return {
-              kind: "outcome",
-              outcome: s.outcome,
-              serverId: s.serverId,
-              service: s.service,
-              label: s.label,
-            };
-          return {
-            kind: "card",
-            widget: s.widget,
-            requestId: s.requestId,
-            serverId: s.serverId,
-            service: s.service,
-            label: s.label,
-          };
-        }
-        const decided = await core.db.withTenant(ctx, (tx) =>
-          decide(tx, deps.perms, {
-            asker: turn.userId,
-            body,
-            serviceKey: understood.serviceKey,
-            service,
-            labelKey: understood.labelKey,
-            language,
-          }),
-        );
-        if ("step" in decided) return decided.step;
-        return postCard(core, {
-          organizationId: cell.organizationId,
-          turn,
-          tainted: claimed.tainted,
-          language,
-          card: decided.card,
-        });
-      })().catch((err: unknown): ConnectionsStep => {
-        // A code only: the log never carries the service, a label or a name.
-        req.log.warn(
-          { eventId: turn.eventId, code: (err as { code?: string })?.code ?? "error" },
-          "connections failed",
-        );
-        return { kind: "outcome", outcome: "not_available_here", serverId: null, service, label: null };
-      });
-
-      const code =
-        step.kind === "card"
-          ? "card_posted"
-          : step.kind === "listed"
-            ? "listed"
-            : step.kind === "outcome"
-              ? step.outcome
-              : step.code;
-      const requestId = step.kind === "card" ? step.requestId : null;
-      await core.db.withTenant(ctx, async (tx) => {
-        await finishToolCall(tx, core, {
-          cell,
-          callId: claimed.callId,
-          status: step.kind === "refused" ? "blocked" : "ok",
-          durationMs: Date.now() - started,
-          metadata: { eventId: turn.eventId, action: body.action, outcome: code },
-        });
-        await core.audit.record(tx, {
-          ...cellAuditBase(cell),
-          action: "connector.connections_requested",
-          actorKind: "agent",
-          actorId: turn.agentId,
-          agentId: turn.agentId,
-          userId: turn.userId,
-          resourceType: "connect_request",
-          resourceId: requestId ?? turn.eventId,
-          result: step.kind === "refused" ? "denied" : "success",
-          // Ids and codes only: never the service, a label, a name or an audience.
-          metadata: {
-            eventId: turn.eventId,
-            action: body.action,
-            requestId,
-            serverId: step.serverId,
-            outcome: code,
-          },
-        });
-      });
-
-      switch (step.kind) {
-        case "refused":
-          return refusal(step.code, step.sentence);
-        case "listed":
-          return { ok: true, outcome: "listed", service: step.service, accounts: step.accounts };
-        case "card":
-          return {
-            ok: true,
-            outcome: "card_posted",
-            service: step.service,
-            ...(step.label ? { label: step.label } : {}),
-            card: step.widget,
-          };
-        case "outcome":
-          return {
-            ok: true,
-            outcome: step.outcome,
-            service: step.service,
-            ...(step.label ? { label: step.label.slice(0, CONNECT_LIMITS.labelMax) } : {}),
-          };
-      }
+      if (answer.kind === "refused") return { ok: false, code: answer.code, sentence: answer.sentence };
+      const { service } = answer;
+      if (answer.kind === "listed")
+        return { ok: true, outcome: "listed", service, accounts: answer.accounts };
+      const label = answer.label ? { label: answer.label } : {};
+      return answer.kind === "card"
+        ? { ok: true, outcome: "card_posted", service, ...label, card: answer.widget }
+        : { ok: true, outcome: answer.outcome, service, ...label };
     },
   );
 }

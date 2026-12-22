@@ -9,6 +9,7 @@ import { type AccountCandidate, accountCandidates } from "../connectors";
 import type { AgentTurnRow } from "./claim";
 import { failConnectRequest } from "./connect-complete";
 import { liveMarks, NO_MARKS, type TurnMarks, unionMarks } from "./connect-marks";
+import { askerLanguage } from "./connect-origin";
 import { CONNECT_STATION, labelKindOf } from "./connect-pipeline";
 import {
   type ConnectRequestRow,
@@ -212,17 +213,10 @@ export async function planAccountChoice(
       return { post: false, language: waiting.language as ConnectLanguage };
     }
   }
-  // The card speaks the language of the asker's newest connect card (English when there is none).
-  const [last] = await tx
-    .select({ language: connectRequests.language })
-    .from(connectRequests)
-    .where(eq(connectRequests.askerUserId, p.askerId))
-    .orderBy(desc(connectRequests.createdAt))
-    .limit(1);
   return {
     post: true,
     replaces: waiting?.id ?? null,
-    language: (last?.language ?? "en") as ConnectLanguage,
+    language: await askerLanguage(tx, p.askerId),
     marks: unionMarks(turn, waiting ? marksOf(waiting) : NO_MARKS),
   };
 }
