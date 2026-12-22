@@ -1182,8 +1182,9 @@ async function resumedOf(
 
 /**
  * Resumes a request after a person's decision (plans 05, 15, 18, 20): loads it as its asker (`ctx.userId`; anyone else
- * finds nothing), rebuilds the pipeline's state from the row and runs the stations from `fromStation` on. Station 2 is
- * re-decided as the asker, so a right lost since the card was posted stops the request.
+ * finds nothing), rebuilds the pipeline's state from the row and runs the stations from station 3 (find) on: every
+ * resume finds the service again for the answer, then previews its way in (07.41 review IN-05: no caller ever skipped
+ * further). Station 2 is re-decided as the asker, so a right lost since the card was posted stops the request.
  *
  * `chosen` (07.41-15 review, 07.41-20) is the person's decision. An option is read from the request's own stored
  * options by its opaque id (never a value from the caller): a service pick runs station 3 for exactly that pick (a
@@ -1196,7 +1197,6 @@ export async function advanceConnect(
   core: Core,
   ctx: { organizationId: string; userId: string },
   requestId: string,
-  fromStation: ConnectStation,
   chosen?: ConnectResume,
 ): Promise<ConnectStep> {
   const perms = createPermissionService(core);
@@ -1215,7 +1215,7 @@ export async function advanceConnect(
     const rights = await decideAccountAudience(tx, perms, { kind: "user", userId: ctx.userId }, audience);
     return { request, turn, server, rights, resumed };
   });
-  if (!loaded) return { kind: "refused", code: "not_in_turn", station: fromStation };
+  if (!loaded) return { kind: "refused", code: "not_in_turn", station: CONNECT_STATION.rights };
   const { request, turn, resumed } = loaded;
   const understood = understand({
     service: request.service,
@@ -1259,7 +1259,7 @@ export async function advanceConnect(
       ...(resumed.shown ? { shown: resumed.shown } : {}),
       ...(resumed.chosen ? { chosen: resumed.chosen } : {}),
     },
-    fromStation,
+    CONNECT_STATION.find,
   );
 }
 

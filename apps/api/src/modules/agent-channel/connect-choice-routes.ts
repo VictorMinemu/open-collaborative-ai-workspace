@@ -29,7 +29,6 @@ import {
   type ConnectChoiceKind,
   type ConnectTargetOptionValue,
   choiceStopOf,
-  resumeStationOf,
 } from "./connect-pipeline";
 import {
   type ConnectRequestRow,
@@ -651,12 +650,12 @@ export function registerConnectChoiceRoutes(
             break;
           }
           case "resume":
-            step = await advanceConnect(core, ctx, requestId, resumeStationOf(classified.choice), {
+            step = await advanceConnect(core, ctx, requestId, {
               optionId: optionIds[0] as string,
             });
             break;
           case "targets":
-            step = await advanceConnect(core, ctx, requestId, resumeStationOf("targets"), {
+            step = await advanceConnect(core, ctx, requestId, {
               audience: classified.audience,
             });
             break;

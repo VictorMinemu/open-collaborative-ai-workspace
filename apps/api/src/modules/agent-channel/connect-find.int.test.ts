@@ -14,7 +14,6 @@ import { installForAsker, syncRegistryMirror } from "../connectors";
 import { applyRegistryRows, type RegistryApplyRow } from "../connectors/registry-mirror";
 import { createPermissionService } from "../organization";
 import { advanceConnect } from "./connect";
-import { CONNECT_STATION } from "./connect-pipeline";
 
 /**
  * 07.41-15 (D-02 stations 3–5, D-04, D-05, R-02, R-07; CC-10, CC-11, CC-13): "conecta X" for services the company never
@@ -82,13 +81,9 @@ const fakeHost = () => new URL(f.s.fakeBase).hostname;
  * `POST /connect/:id/choose` resumes the same way). Answers the step the stations ended with.
  */
 const choose = (userId: string, row: Json, index = 0) =>
-  advanceConnect(
-    f.s.stack.built.core,
-    { organizationId: f.s.orgA, userId },
-    row.id as string,
-    CONNECT_STATION.wayIn,
-    { optionId: (row.options as Json[])[index]?.id as string },
-  );
+  advanceConnect(f.s.stack.built.core, { organizationId: f.s.orgA, userId }, row.id as string, {
+    optionId: (row.options as Json[])[index]?.id as string,
+  });
 
 /**
  * This suite asks more than the daily connect limit allows one person (`CONNECT_LIMITS.connectPerDay`): a later case
@@ -355,13 +350,9 @@ describe("a member installs a public-list service silently, for herself alone (R
     // Ben cannot resume Ana's card; a made-up option id resumes nothing; the card is a sign-in now, not a choice.
     expect(await choose(f.benId, asked)).toMatchObject({ kind: "refused", code: "not_in_turn" });
     expect(
-      await advanceConnect(
-        f.s.stack.built.core,
-        { organizationId: f.s.orgA, userId: f.anaId },
-        asked.id,
-        CONNECT_STATION.wayIn,
-        { optionId: "AAAAAAAAAAAAAAAAAAAAAA" },
-      ),
+      await advanceConnect(f.s.stack.built.core, { organizationId: f.s.orgA, userId: f.anaId }, asked.id, {
+        optionId: "AAAAAAAAAAAAAAAAAAAAAA",
+      }),
     ).toMatchObject({ kind: "refused", code: "not_in_turn" });
     expect(await choose(f.anaId, asked)).toMatchObject({ kind: "refused", code: "not_in_turn" });
     expect(await world()).toEqual(before);

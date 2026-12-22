@@ -12,7 +12,7 @@ import { type ConnectFixture, seedSharedZendesk, startConnectFixture } from "../
 import { assertNoGlobalFetch, auditRows, type Json, join, ok, type Res } from "../../testing-connectors";
 import { syncRegistryMirror } from "../connectors";
 import { applyRegistryRows, type RegistryApplyRow } from "../connectors/registry-mirror";
-import { CONNECT_STATION, resumeStationOf } from "./connect-pipeline";
+import { CONNECT_STATION } from "./connect-pipeline";
 import { actionHashOf } from "./connect-requests";
 
 /**
@@ -236,15 +236,6 @@ afterAll(async () => {
     registryServer?.closeAllConnections();
     await new Promise<void>((resolve) => registryServer?.close(() => resolve()));
   }
-});
-
-describe("resumeStationOf", () => {
-  it("resumes picks and decided audiences at find, names, pickers and Ask an admin at the rights", () => {
-    for (const k of ["service", "template", "audience", "targets", "account"] as const)
-      expect(resumeStationOf(k)).toBe(CONNECT_STATION.find);
-    for (const k of ["name", "pick_audience", "ask_admin", "target"] as const)
-      expect(resumeStationOf(k)).toBe(CONNECT_STATION.rights);
-  });
 });
 
 describe("who it is for: one tap and the same card carries on", () => {

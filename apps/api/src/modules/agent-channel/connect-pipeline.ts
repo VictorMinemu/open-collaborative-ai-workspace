@@ -183,29 +183,6 @@ export type ConnectChoiceKind =
   | "target";
 
 /**
- * 07.41-20 (D-02, D-03): the station a choice resumes the pipeline from. Pure.
- * - A service or template pick, a decided audience, a multi-select's teams or people and a connections account resume
- *   at station 3 (find): the rights were just decided again, the service is found (again) for that answer.
- * - An ambiguous name's candidate, "A team" / "Some people", "Ask an admin" and a connections target stay at station 2
- *   (rights): the answer is decided before anything is found.
- */
-export function resumeStationOf(kind: ConnectChoiceKind): ConnectStation {
-  switch (kind) {
-    case "service":
-    case "template":
-    case "audience":
-    case "targets":
-    case "account":
-      return CONNECT_STATION.find;
-    case "name":
-    case "pick_audience":
-    case "ask_admin":
-    case "target":
-      return CONNECT_STATION.rights;
-  }
-}
-
-/**
  * Station 2 (D-02; R-03, R-05): who the connection is for, from the facts the driver read. Pure.
  * - Nobody connects without 07.40's right to connect for themselves (`not_allowed`).
  * - Not said: a member is never asked (the owner audience). An admin or a lead gets one "Who is it for?" with only the
