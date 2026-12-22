@@ -6,6 +6,7 @@ import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { BashOutput } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
 import {
   browserToolFromName,
+  CONNECTOR_BRIDGE_SERVER,
   canonicalBrowserTool,
   DEVICE_LINK_MAX_DEVICE_FRAME_BYTES,
   FastModeState,
@@ -23,6 +24,7 @@ import {
   WorkSessionTool,
 } from "@ocw/contracts";
 import { INVALID_REQUEST_TEXT } from "../browser/tools.js";
+import { CONNECTOR_ROW_SUMMARY, connectorToolLabel } from "../connectors/tools.js";
 import { TOOL_OUTPUT_READ_MAX_BYTES, truncateBytes } from "../sanitize.js";
 import {
   canonicalSessionTool,
@@ -96,7 +98,13 @@ export function rawEvent(rawType: string, msg: unknown): SessionEvent {
   } catch {
     json = '"[unserialisable]"';
   }
-  if (json.includes("mcp__ocw__") || json.includes('"ocw"') || json.includes('"tool_result"'))
+  // 07.42 (T-07.42-07-03): any mention of the bridge, `mcp__ocw_connectors__…` included, hides the whole payload.
+  if (
+    json.includes("mcp__ocw__") ||
+    json.includes('"ocw"') ||
+    json.includes(CONNECTOR_BRIDGE_SERVER) ||
+    json.includes('"tool_result"')
+  )
     return { type: "runtime.raw", rawType: "workspace", data: { redacted: true } };
   if (Buffer.byteLength(json, "utf8") <= RAW_DATA_MAX_BYTES) {
     return { type: "runtime.raw", rawType, data: JSON.parse(json) as unknown };
@@ -406,6 +414,12 @@ export class ClaudeEventMapper {
           out.push({ type: "tool.started", toolUseId, name: workspace, summary: "Workspace" });
           continue;
         }
+        // 07.42 (D-01): `mcp__ocw_connectors__<name>` and a fixed label, never the arguments.
+        const connector = connectorToolLabel(name);
+        if (connector) {
+          out.push({ type: "tool.started", toolUseId, name: connector, summary: CONNECTOR_ROW_SUMMARY });
+          continue;
+        }
         const browser = browserToolOf(name);
         if (browser) {
           // PD-11: the canonical name and the action (the origin for `open`), never the arguments.
@@ -489,6 +503,12 @@ export class ClaudeEventMapper {
           ok,
           summary: workspaceToolState(ok, toolResultText(block.content)),
         });
+        this.toolNames.delete(toolUseId);
+        continue;
+      }
+      if (connectorToolLabel(name)) {
+        // 07.42: what the service answered goes to the model only, a refusal's words included.
+        out.push({ type: "tool.completed", toolUseId, ok, summary: CONNECTOR_ROW_SUMMARY });
         this.toolNames.delete(toolUseId);
         continue;
       }

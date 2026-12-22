@@ -1,4 +1,6 @@
-import { compareRuntimeVersions, OCW_MCP_SERVER } from "@ocw/contracts";
+import { CONNECTOR_BRIDGE_SERVER, compareRuntimeVersions, OCW_MCP_SERVER } from "@ocw/contracts";
+import { createClaudeConnectorsServer } from "../connectors/claude-server.js";
+import { CONNECTOR_STATUS_TEXT } from "../connectors/tools.js";
 import {
   assertWorkerLaunch,
   assertWorkerMode,
@@ -8,7 +10,7 @@ import {
 } from "../local-folders/adapter-guard.js";
 import { createClaudeOcwServer } from "../ocw-mcp/claude-server.js";
 import { workspaceToolLabel } from "../ocw-mcp/tools.js";
-import type { WorkspaceMcpHandle } from "../runtime.js";
+import type { ConnectorBridgeHandle, ConnectorBridgeSnapshot, WorkspaceMcpHandle } from "../runtime.js";
 import { projectReservesWorkspace } from "./tool-policy.js";
 // Claude Code runtime adapter (Claude Agent SDK, streaming-input mode).
 //
@@ -325,6 +327,14 @@ interface Session {
   workspaceRegistered: string | null;
   workspaceShadowed: boolean;
   workspaceUnsubscribe: () => void;
+  /** 07.42 (D-01): the session's connector tools (`ocw_connectors`); null = none. */
+  connectors: ConnectorBridgeHandle | null;
+  /** The digest of the tool set the current CLI process has (null = the server is not registered). */
+  connectorsRegistered: string | null;
+  /** A configured (non-sdk) server named `ocw_connectors` runs in this session: its tools are always denied. */
+  connectorsShadowed: boolean;
+  /** Stops listening to the bridge relay's `onChange`. */
+  connectorsUnsubscribe: () => void;
   sessionTools: SessionToolsHandle | null;
   /** The description of the `ocw_session` server the current CLI process has (null = not registered). */
   sessionRegistered: string | null;
@@ -414,7 +424,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   get capabilities(): RuntimeCapabilities {
     return {
       // 07.13.1.1.4 (D-05): a steer rides the live streaming input with priority "next".
-      workspaceMcp: (version) => version !== null && compareRuntimeVersions(version, "2.1.332") >= 0,
+      workspaceMcp: servesOurMcp,
+      connectorBridge: servesOurMcp,
       supportsSteer: true,
       supportsResume: true,
       // `auto` confirmed by the 2.1.289 settings fixture (setPermissionMode("auto") → init permissionMode "auto").
@@ -643,17 +654,17 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     if (!existsSync(options.cwd) || !statSync(options.cwd).isDirectory()) {
       throw new RuntimeError("project directory not found on this device", "runtime_unavailable");
     }
-    const workspace =
+    const servesMcp =
       !options.folderIsolation &&
-      options.workspaceMcp &&
-      this.capabilities.workspaceMcp?.(
+      (options.workspaceMcp || options.connectors) &&
+      servesOurMcp(
         await this.detect().then(
           (info) => (info.installed ? info.version : null),
           () => null,
         ),
-      )
-        ? options.workspaceMcp
-        : null;
+      );
+    const workspace = (servesMcp && options.workspaceMcp) || null;
+    const connectors = (servesMcp && options.connectors) || null;
     const account = sessionAccountOf(options.account);
     // 07.18 (E16, A-06): a project apiKeyHelper would win over the token and cannot be pinned: no pool token there.
     // 07.18.1 (A5 not probed): the same rule for a proxy credential.
@@ -721,6 +732,10 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       workspaceRegistered: null,
       workspaceShadowed: false,
       workspaceUnsubscribe: () => undefined,
+      connectors,
+      connectorsRegistered: null,
+      connectorsShadowed: false,
+      connectorsUnsubscribe: () => undefined,
       sessionTools: options.sessionTools ?? null,
       sessionRegistered: null,
       sessionShadowed: false,
@@ -749,6 +764,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     }
     if (session.workspace)
       session.workspaceUnsubscribe = session.workspace.onChange(() => this.onOurServersChange(session));
+    if (session.connectors)
+      session.connectorsUnsubscribe = session.connectors.onChange(() => this.onOurServersChange(session));
     if (session.sessionTools) {
       session.sessionUnsubscribe = session.sessionTools.onChange(() => this.onOurServersChange(session));
     }
@@ -820,13 +837,14 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       env: credential.env,
       abortController: s.abort,
       stderr: (data: string) => {
-        if (!s.workspace) this.log.debug(`[claude-code ${s.id}] ${redact(data.trimEnd())}`);
+        if (!s.workspace && !s.connectors) this.log.debug(`[claude-code ${s.id}] ${redact(data.trimEnd())}`);
       },
     };
     // 07.13 (PD-07), 07.13.1.1 (PD-08): our in-process servers (`ocw_browser` while the manager offers it,
     // `ocw_session` while the relay does), always together; project servers stay as they are.
     const ours = this.ourServers(s, true);
     s.workspaceRegistered = OCW_MCP_SERVER in ours ? (s.workspace?.snapshot()?.generation ?? null) : null;
+    s.connectorsRegistered = this.wantedConnectors(s, true);
     s.browserRegistered = WORK_BROWSER_MCP_SERVER in ours;
     s.sessionRegistered = this.wantedSession(s);
     if (Object.keys(ours).length > 0) o.mcpServers = ours;
@@ -1148,6 +1166,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     s.browserUnsubscribe();
     s.servers = {};
     s.workspaceUnsubscribe();
+    s.connectorsUnsubscribe();
     s.sessionUnsubscribe();
     this.sessions.delete(sessionId);
   }
@@ -1443,7 +1462,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         if (s.ownWait && !replaysOther(message, s.ownWait.item.prompt.promptId)) this.startOwnTurn(s);
         if (isInit(message)) {
           s.accountSwitching = false;
-          if ((s.browser || s.sessionTools || s.workspace) && !s.browserChecked.has(q)) {
+          if (hasOurServers(s) && !s.browserChecked.has(q)) {
             s.browserChecked.add(q);
             void this.checkShadows(s, q);
           }
@@ -1823,6 +1842,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     s.browserUnsubscribe();
     s.servers = {};
     s.workspaceUnsubscribe();
+    s.connectorsUnsubscribe();
     s.sessionUnsubscribe();
     this.settleAllApprovals(s, "deny", "Session ended");
     // Review WR-01: a kept steer whose turn never started was never taken: nothing is reported for it.
@@ -1913,6 +1933,19 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         return server;
       });
     }
+    const wantConnectors = this.wantedConnectors(s, launching);
+    if (wantConnectors !== null) {
+      add(CONNECTOR_BRIDGE_SERVER, wantConnectors === s.connectorsRegistered, () => {
+        const server = createClaudeConnectorsServer({
+          version: RUNTIME_VERSION,
+          current: () =>
+            !s.stopping && !s.dormant && s.servers[CONNECTOR_BRIDGE_SERVER] === server
+              ? this.currentConnectors(s)
+              : null,
+        });
+        return server;
+      });
+    }
     if (browser?.available) {
       add(WORK_BROWSER_MCP_SERVER, s.browserRegistered, () =>
         browserMcpServer(browser, { version: RUNTIME_VERSION }),
@@ -1937,17 +1970,47 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     return snapshot;
   }
 
+  /** Whether `ocw_connectors` may be ours in this session: no configured server, running or declared, has that name. */
+  private bridgesConnectors(s: Session): boolean {
+    return (
+      s.connectors !== null &&
+      !s.connectorsShadowed &&
+      !projectReservesWorkspace(s.cwd, CONNECTOR_BRIDGE_SERVER)
+    );
+  }
+
+  /**
+   * 07.42 (D-02): the digest of the tool set to register now, or null for no server. A grant ends with its turn, so
+   * between turns the registered set stays (every call is refused) and the next turn with the same set registers
+   * nothing again.
+   */
+  private wantedConnectors(s: Session, launching = false): string | null {
+    if (!this.bridgesConnectors(s)) return null;
+    const snapshot = s.connectors?.snapshot();
+    if (snapshot) return snapshot.tools.length > 0 ? snapshot.digest : null;
+    return s.running || launching ? null : s.connectorsRegistered;
+  }
+
+  /** The grant a call may use now: the live one, while its tool set is the one the CLI lists. */
+  private currentConnectors(s: Session): ConnectorBridgeSnapshot | null {
+    const snapshot = s.connectors?.snapshot();
+    return snapshot?.digest === s.connectorsRegistered && this.bridgesConnectors(s)
+      ? (snapshot ?? null)
+      : null;
+  }
+
   private async syncServers(s: Session): Promise<void> {
     const q = s.q;
-    if ((!s.browser && !s.sessionTools && !s.workspace) || !q || s.dormant || s.stopping || !q.setMcpServers)
-      return;
+    if (!hasOurServers(s) || !q || s.dormant || s.stopping || !q.setMcpServers) return;
     const wantBrowser = s.browser?.available === true;
     const wantSession = this.wantedSession(s);
     const wantWorkspace = this.wantedWorkspace(s)?.generation ?? null;
+    const wantConnectors = this.wantedConnectors(s);
     if (
       wantBrowser === s.browserRegistered &&
       wantSession === s.sessionRegistered &&
-      wantWorkspace === s.workspaceRegistered
+      wantWorkspace === s.workspaceRegistered &&
+      wantConnectors === s.connectorsRegistered
     )
       return;
     const newlyRegistered =
@@ -1955,21 +2018,14 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     try {
       const next = this.ourServers(s);
       s.workspaceRegistered = null;
+      s.connectorsRegistered = null;
       // The SDK ignores a new instance under a name it already has: a changed server is taken out first, then put in.
       const kept = Object.entries(next).filter(([name, server]) => (s.servers[name] ?? server) === server);
       if (kept.length < Object.keys(next).length) await q.setMcpServers(Object.fromEntries(kept));
       s.servers = next;
       const change = await q.setMcpServers(next);
-      if (
-        OCW_MCP_SERVER in next &&
-        (!change ||
-          typeof change !== "object" ||
-          !("errors" in change) ||
-          !change.errors ||
-          typeof change.errors !== "object" ||
-          !(OCW_MCP_SERVER in change.errors))
-      )
-        s.workspaceRegistered = wantWorkspace;
+      if (registered(OCW_MCP_SERVER, next, change)) s.workspaceRegistered = wantWorkspace;
+      if (registered(CONNECTOR_BRIDGE_SERVER, next, change)) s.connectorsRegistered = wantConnectors;
       s.browserRegistered = wantBrowser;
       s.sessionRegistered = wantSession;
     } catch (err) {
@@ -1979,7 +2035,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       });
       return;
     }
-    if (newlyRegistered || wantWorkspace) await this.checkShadows(s, q);
+    if (newlyRegistered || wantWorkspace || wantConnectors) await this.checkShadows(s, q);
   }
 
   /**
@@ -1988,7 +2044,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
    * (canUseTool and the hook). The other server of ours is unaffected.
    */
   private async checkShadows(s: Session, q: QueryHandle): Promise<void> {
-    if ((!s.browser && !s.sessionTools && !s.workspace) || !q.mcpServerStatus) return;
+    if (!hasOurServers(s) || !q.mcpServerStatus) return;
     let servers: McpServerStatus[];
     try {
       servers = await q.mcpServerStatus();
@@ -2002,6 +2058,13 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     const shadowed = (name: string) => servers.some((st) => st.name === name && !isSdkServer(st));
     if (s.workspace && shadowed(OCW_MCP_SERVER)) {
       s.workspaceShadowed = true;
+      this.onOurServersChange(s);
+    }
+    if (s.connectors && !s.connectorsShadowed && shadowed(CONNECTOR_BRIDGE_SERVER)) {
+      s.connectorsShadowed = true;
+      this.log.warn("a configured MCP server shadows ocw_connectors; the bridge is off for this session", {
+        sessionId: s.id,
+      });
       this.onOurServersChange(s);
     }
     if (s.browser && !s.browserShadowed && shadowed(WORK_BROWSER_MCP_SERVER)) {
@@ -2041,6 +2104,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         ? null
         : "Workspace tools are unavailable.";
     }
+    if (name === CONNECTOR_BRIDGE_SERVER)
+      return fromUs && this.currentConnectors(s) ? null : CONNECTOR_STATUS_TEXT.unavailable;
     if (name === WORK_BROWSER_MCP_SERVER) {
       const ours = s.browser !== null && s.browserRegistered && !s.browserShadowed && fromUs;
       return ours ? null : WORK_BROWSER_REFUSAL_TEXT.not_allowed;
@@ -2127,6 +2192,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       // 07.13 (PD-07): the browser's own manager decides every call (host approvals, admin rules), because auto and
       // bypass can skip this callback; here the in-process server's tools are only allowed, never asked twice.
       // 07.13.1.1 (Pitfall 7): the same for `ocw_session`, whose relay and the API decide every rename.
+      // 07.42 (ADR-0117 §4): and for `ocw_connectors`: the API decides each call and asks for its approvals itself.
       if (isOurToolName(toolName)) {
         const foreign = this.ourToolDenyReason(s, toolName, mcpServer);
         if (foreign) return { behavior: "deny", message: foreign };
@@ -2360,8 +2426,28 @@ function requirePromptMode(prompt: PromptPayload): void {
   }
 }
 
-/** The names of our in-process servers (07.13 `ocw_browser`, 07.13.1.1 `ocw_session`). */
-const OUR_SERVERS = [WORK_BROWSER_MCP_SERVER, WORK_SESSION_MCP_SERVER, OCW_MCP_SERVER] as const;
+/** The CLI versions that serve our workspace and connector tools in process. */
+function servesOurMcp(version: string | null): boolean {
+  return version !== null && compareRuntimeVersions(version, "2.1.332") >= 0;
+}
+
+function hasOurServers(s: Session): boolean {
+  return Boolean(s.browser || s.sessionTools || s.workspace || s.connectors);
+}
+
+/** Whether the CLI took `name` from `servers`: it answers `setMcpServers` with the ones that failed, by name. */
+function registered(name: string, servers: Record<string, McpServerConfig>, change: unknown): boolean {
+  const errors = (change as { errors?: unknown } | null | undefined)?.errors;
+  return name in servers && !(errors && typeof errors === "object" && name in errors);
+}
+
+/** The names of our in-process servers (07.13 `ocw_browser`, 07.13.1.1 `ocw_session`, 07.42 `ocw_connectors`). */
+const OUR_SERVERS = [
+  WORK_BROWSER_MCP_SERVER,
+  WORK_SESSION_MCP_SERVER,
+  OCW_MCP_SERVER,
+  CONNECTOR_BRIDGE_SERVER,
+] as const;
 
 /** The server of ours a tool name belongs to (`mcp__<server>__<tool>`), or null for any other tool. */
 function ourServerOf(name: string): (typeof OUR_SERVERS)[number] | null {
