@@ -16,6 +16,7 @@ import {
   assertCurrentDeviceAuthority,
   DeviceAuthorityLost,
   type DeviceCommandRow,
+  type DeviceRef,
   type VerifiedDeviceSocket,
 } from "../device";
 import type { WorkSessionModule } from "../work-session";
@@ -75,6 +76,8 @@ export function createDeviceConnectors(
     mint: (principal: WorkPromptPrincipal) => Promise<MintedGrant>;
     /** Throws only when nothing was sent to the service. */
     call: (run: ConnectorCallRun) => Promise<ConnectorCallResponse>;
+    /** Ends what an earlier process left open for this device. */
+    closeLost: (device: DeviceRef) => Promise<void>;
   },
 ): DeviceConnectorsFactory {
   return (device, hello, current, send) => {
@@ -84,6 +87,17 @@ export function createDeviceConnectors(
     let closed = false;
     /** Calls of every session of this link that wait for a person. */
     let waiting = 0;
+
+    // After a restart the device is back in seconds, before its last calls are old enough to be nobody's: look again then.
+    const closeLost = () =>
+      void use
+        .closeLost(device)
+        .catch(() =>
+          core.log.warn({ deviceId: device.deviceId }, "lost connector calls could not be closed"),
+        );
+    closeLost();
+    const again = setTimeout(closeLost, CONNECTOR_BRIDGE_LIMITS.deviceTimeoutMs + 5_000);
+    again.unref();
 
     /**
      * A place among the calls that may wait for a person, or null when they are taken. Counted here, where every call of
@@ -271,6 +285,7 @@ export function createDeviceConnectors(
 
       close() {
         closed = true;
+        clearTimeout(again);
         // Cleanup may follow a lost link: only the exact generation is cleared, and nobody is told.
         for (const id of [...leases.keys()]) {
           const generation = detach(id);

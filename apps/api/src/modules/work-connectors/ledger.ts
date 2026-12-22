@@ -7,9 +7,10 @@ import {
   WorkConnectorCallView,
 } from "@ocw/contracts";
 import { type Tx, workConnectorCalls } from "@ocw/db";
-import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, lt, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { WorkPromptPrincipal } from "../connectors";
+import type { DeviceRef } from "../device";
 import { wsTopic } from "../work-session";
 import type { ConnectorEntry } from "./grant";
 
@@ -284,6 +285,57 @@ export async function closeLate(
 ): Promise<void> {
   const system = { organizationId: principal.organizationId, userId: null };
   await core.db.withTenant(system, (tx) => close(core, tx, principal, callId, outcome, null)).catch(() => {});
+}
+
+/**
+ * Closes the calls of one device that no process can finish any more, as `unknown` and without the arguments a waiting one
+ * kept: the API stopped while they waited or ran. Every process gives up on a call before the device does, so an open row
+ * older than the device's own patience belongs to nobody. Whether a running one reached the service is not known.
+ */
+export async function closeLostCalls(
+  core: Pick<Core, "db" | "realtime" | "audit">,
+  { organizationId, deviceId }: Pick<DeviceRef, "organizationId" | "deviceId">,
+): Promise<void> {
+  const system = { organizationId, userId: null };
+  const lost = and(
+    eq(calls.deviceId, deviceId),
+    inArray(calls.state, [...OPEN]),
+    lt(
+      calls.createdAt,
+      sql`clock_timestamp() - make_interval(secs => ${CONNECTOR_BRIDGE_LIMITS.deviceTimeoutMs / 1000})`,
+    ),
+  );
+  const rows = await core.db.withTenant(system, (tx) =>
+    tx.select().from(calls).where(lost).orderBy(asc(calls.id)),
+  );
+  for (const row of rows)
+    await core.db.withTenant(system, (tx) =>
+      close(core, tx, row, row.id, { state: "unknown", code: null }, null, () =>
+        core.audit.record(tx, {
+          action: "work_session.connector_call",
+          resourceType: "work_session",
+          resourceId: row.workSessionId,
+          userId: row.authorUserId,
+          ...(row.sponsorAgentId
+            ? { actorKind: "agent" as const, actorId: row.sponsorAgentId, agentId: row.sponsorAgentId }
+            : {}),
+          deviceId: row.deviceId,
+          sessionId: row.workSessionId,
+          result: "error",
+          metadata: {
+            accountId: row.accountId,
+            surface: "work_zone",
+            ...(row.sponsorAgentId ? { requesterUserId: row.requesterUserId } : {}),
+            tool: row.logicalTool,
+            promptId: row.promptId,
+            generation: row.generation,
+            ...(row.approvalId ? { approvalId: row.approvalId } : {}),
+            outcome: "unknown",
+            code: "unknown",
+          },
+        }),
+      ),
+    );
 }
 
 const iso = (time: string) => new Date(time).toISOString();

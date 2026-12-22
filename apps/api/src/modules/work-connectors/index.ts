@@ -8,6 +8,7 @@ import { workConnectorCallKind } from "./approval-kind";
 import { runWorkConnectorCall } from "./call";
 import { createDeviceConnectors, type DeviceConnectorsFactory } from "./device-calls";
 import { mintConnectorGrant } from "./grant";
+import { closeLostCalls } from "./ledger";
 import { registerWorkConnectorRoutes } from "./routes";
 
 export type { DeviceConnectorsFactory, DeviceConnectorsRelay } from "./device-calls";
@@ -45,6 +46,7 @@ export function createWorkConnectorsModule(
           (tx) => mintConnectorGrant(tx, principal, { calls, perms, approvals }, requester),
         );
       },
+      closeLost: (device) => closeLostCalls(core, device),
       call: (run) => runWorkConnectorCall(core, { sessions, calls, perms, approvals }, run),
     }),
   };
