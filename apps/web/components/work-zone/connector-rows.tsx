@@ -6,12 +6,14 @@ import {
   type ConnectLanguage,
   connectText,
   type RuntimeId,
+  sentAsShown,
   type WorkConnectorCallCode,
   type WorkConnectorCallState,
   type WorkConnectorCallView,
 } from "@ocw/contracts";
 import { Ban, Check, ChevronDown, CircleHelp, Clock, Plug, ShieldAlert, X } from "lucide-react";
 import { type ReactNode, useId, useRef, useState } from "react";
+import { RequestNotices } from "@/components/approvals/tool-call-view";
 import { untrustedNodes } from "@/components/approvals/untrusted-text";
 import {
   StatusPill,
@@ -224,46 +226,69 @@ function WaitingFor({ author, viewerId }: Omit<CallProps, "runtime">) {
     : copyNodes(language, "pill_idle_reader", { name: author.name });
 }
 
-/** What the server puts first in an approval's fields, which the question already says. */
-const SAID = ["Service", "Action", "Account", "Effect"];
+/** The server's own lines that the question already says, and the two that name a person. */
+const SAID: ReadonlySet<string> = new Set(["Service", "Action", "Account", "Effect"]);
 const PEOPLE = { "Prompt by": "work_written_by", "Asked by": "work_asked_by" } as const;
-const MAX_FIELDS = 12;
 
-/** What would be sent, masked by the server; null when the question already says everything. */
+/**
+ * What there is to read before answering. The server alone says which fields will be sent (`sent.from`): the runtime
+ * chose their names, so one called "Asked by" is still something that goes out. Without that mark every line counts as
+ * sent. Null when the request came without anything to read.
+ */
 function detailsOf(language: ConnectLanguage, view: ApprovalDetail["view"]) {
-  if (view.type !== "fields") return null;
-  const said = SAID.every((label, i) => view.fields[i]?.label === label) ? SAID.length : 0;
-  const people: ApprovalField[] = [];
-  const fields: ApprovalField[] = [];
-  for (const [i, field] of view.fields.slice(said).entries()) {
-    // Who wrote and who asked come right after, and are not sent to the service.
-    const person = i < 2 && Object.hasOwn(PEOPLE, field.label) && PEOPLE[field.label as keyof typeof PEOPLE];
-    if (person) people.push({ ...field, label: connectText(language, person) });
-    else fields.push(field);
-  }
-  // The fields shorten long values and hold twelve at most: then the whole request is shown too.
-  const cut = view.fields.length >= MAX_FIELDS || view.fields.some((field) => field.value.endsWith("…"));
-  const full = cut ? (view.argumentsJson ?? null) : null;
-  return people.length > 0 || fields.length > 0 || full ? { people, fields, full } : null;
+  if (view.type !== "fields" || (!view.sent && view.fields.length === 0)) return null;
+  const { sent } = view;
+  const from = sent?.from ?? 0;
+  const people: ApprovalField[] = view.fields
+    .slice(0, from)
+    .filter((field) => !SAID.has(field.label))
+    .map((field) =>
+      Object.hasOwn(PEOPLE, field.label)
+        ? { ...field, label: connectText(language, PEOPLE[field.label as keyof typeof PEOPLE]) }
+        : field,
+    );
+  return {
+    people,
+    fields: view.fields.slice(from),
+    full: sent?.cut ? sent.json : null,
+    notices: sent?.notices ?? { hiddenCharacters: false, maskedSecret: false },
+    /** The fields show all of it as it is, so the answer does not have to wait until they were opened. */
+    asShown: sentAsShown(sent),
+  };
 }
+type RequestDetails = NonNullable<ReturnType<typeof detailsOf>>;
+const isEmpty = ({ people, fields, full }: RequestDetails) =>
+  people.length === 0 && fields.length === 0 && full === null;
 
 function Details({
   language,
   service,
-  view,
-  defaultOpen,
+  details,
+  open,
+  onOpen,
 }: {
   language: ConnectLanguage;
   service: string;
-  view: ApprovalDetail["view"];
-  defaultOpen: boolean;
+  details: RequestDetails;
+  open: boolean;
+  onOpen: (open: boolean) => void;
 }) {
   const id = useId();
-  const [open, setOpen] = useState(defaultOpen);
-  const details = detailsOf(language, view);
-  if (!details) return null;
+  if (isEmpty(details)) return null;
   return (
     <div className="grid min-w-0 gap-1.5">
+      {details.full === null ? null : (
+        <p data-testid="connector-shortened" className={BODY}>
+          {connectText(language, "work_shortened")}
+        </p>
+      )}
+      <RequestNotices
+        notices={details.notices}
+        words={{
+          hiddenCharacters: connectText(language, "work_hidden_characters"),
+          maskedSecret: connectText(language, "work_masked_secret"),
+        }}
+      />
       <Button
         type="button"
         variant="link"
@@ -271,7 +296,7 @@ function Details({
         data-testid="connector-details-toggle"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
-        onClick={() => setOpen(!open)}
+        onClick={() => onOpen(!open)}
         className="h-auto w-fit px-0 has-[>svg]:px-0 max-lg:min-h-11"
       >
         {connectText(language, "work_see_details")}
@@ -297,7 +322,9 @@ function Details({
               {copyNodes(language, "work_will_receive", { service })}
             </p>
           ) : null}
-          {details.fields.length > 0 ? <ToolFieldList fields={details.fields} section="value" /> : null}
+          {details.fields.length > 0 ? (
+            <ToolFieldList fields={details.fields} section="value" clamp={false} />
+          ) : null}
           {details.full ? (
             <div data-testid="connector-full" className="grid min-w-0 gap-1">
               <p className={HINT}>{connectText(language, "work_in_full")}</p>
@@ -314,7 +341,7 @@ function Details({
 
 interface QuestionProps extends CallProps {
   call: WorkConnectorCallView;
-  /** Starts with the details open (tests). */
+  /** Starts with the details open or closed, whatever the call is (tests). */
   defaultDetailsOpen?: boolean;
 }
 
@@ -327,7 +354,7 @@ function Question({
   runtime,
   author,
   viewerId,
-  defaultDetailsOpen = false,
+  defaultDetailsOpen,
   approval: { query, decidable },
   titleId,
   more = 0,
@@ -352,9 +379,18 @@ function Question({
   const loading = isAuthor && query.isPending;
   const busy = decide.isPending || decide.isSuccess;
   const outcome = decide.variables?.outcome;
+  const details = decidable && query.data ? detailsOf(language, query.data.view) : null;
+  // What a change would send is on screen from the start. Afterwards the person says.
+  const [chosen, setChosen] = useState(defaultDetailsOpen);
+  const open =
+    chosen ?? (call.readOnly !== true && !!details && (details.fields.length > 0 || details.full !== null));
+  // Nobody allows what they could not read: what the fields do not show as it is has to be open first.
+  const readable = details !== null && (details.asShown || open);
+  const firstId = `${titleId}-first`;
 
   function answer(next: "approved" | "denied") {
     if (sending.current || !decidable || !query.data) return;
+    if (next === "approved" && !readable) return;
     sending.current = true;
     onAnswer?.();
     decide.mutate(
@@ -396,12 +432,14 @@ function Question({
       </div>
       {decidable && query.data ? (
         <div className="grid min-w-0 gap-1.5 px-3.5 py-2.5">
-          <Details
-            language={language}
-            service={service}
-            view={query.data.view}
-            defaultOpen={defaultDetailsOpen}
-          />
+          {details ? (
+            <Details language={language} service={service} details={details} open={open} onOpen={setChosen} />
+          ) : null}
+          {readable ? null : (
+            <p id={firstId} data-testid="connector-open-first" className={BODY}>
+              {connectText(language, details ? "work_open_first" : "work_load_failed")}
+            </p>
+          )}
           <p className={HINT}>{connectText(language, "work_ten_minutes")}</p>
           {decide.isError ? (
             <p role="alert" data-testid="connector-answer-failed" className={BODY}>
@@ -424,8 +462,12 @@ function Question({
                 type="button"
                 variant={variant}
                 data-testid={testId}
-                disabled={!decidable || busy}
-                aria-describedby={account ? `${titleId} ${accountId}` : titleId}
+                disabled={!decidable || busy || (next === "approved" && !readable)}
+                aria-describedby={cn(
+                  titleId,
+                  account && accountId,
+                  decidable && next === "approved" && !readable && firstId,
+                )}
                 onClick={() => answer(next)}
                 className={ACTION}
               >

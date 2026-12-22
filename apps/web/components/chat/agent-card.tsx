@@ -1041,6 +1041,7 @@ export function ToolFieldList({
   section,
   inline = false,
   browser = null,
+  clamp = true,
 }: {
   fields: AgentCard["fields"];
   section: "action" | "value";
@@ -1048,6 +1049,8 @@ export function ToolFieldList({
   inline?: boolean;
   /** 07.8 (Surface 6): a browser action's page, so Page reads as the host chip and Session carries the lock. */
   browser?: NonNullable<AgentCardApprovalLink["browser"]> | null;
+  /** False where a person must have the whole value in front of them: no Show more. */
+  clamp?: boolean;
 }) {
   return (
     <dl
@@ -1095,7 +1098,7 @@ export function ToolFieldList({
                   data-testid="agent-card-block-value"
                   className="min-w-0 rounded-lg bg-muted/50 px-3 py-2 dark:bg-white/[0.03]"
                 >
-                  <UntrustedText text={f.value} clampLines={6} />
+                  <UntrustedText text={f.value} {...(clamp ? { clampLines: 6 } : {})} />
                 </div>
               ) : (
                 <UntrustedText text={f.value} mono={mono} />

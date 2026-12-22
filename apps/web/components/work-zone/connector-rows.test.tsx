@@ -397,6 +397,8 @@ describe("a connect card in the session", () => {
 
 type FieldsView = Extract<ApprovalDetail["view"], { type: "fields" }>;
 const SECRET = "Refund 40 euros to Marta";
+const WHOLE = { hiddenCharacters: false, maskedSecret: false };
+type Sent = NonNullable<FieldsView["sent"]>;
 /** The approval as somebody who may decide it reads it (`work_connector.call`). */
 const approval = (over: Partial<ApprovalDetail> = {}, view: Partial<FieldsView> = {}): ApprovalDetail => ({
   id: APPROVAL,
@@ -422,7 +424,7 @@ const approval = (over: Partial<ApprovalDetail> = {}, view: Partial<FieldsView> 
       { label: "Effect", value: "Changes data" },
       { label: "Subject", value: SECRET },
     ],
-    argumentsJson: `{\n  "subject": "${SECRET}"\n}`,
+    sent: { from: 4, cut: false, notices: WHOLE, json: `{\n  "subject": "${SECRET}"\n}` },
     ...view,
   },
   ...over,
@@ -457,6 +459,7 @@ describe.each<Surface>(["row", "banner"])("a call that waits for a person: the %
       "As soporte@",
       "If nobody answers in 10 minutes, nothing is sent.",
       "See details",
+      SECRET,
       "Don't allow Allow",
     ])
       expect(words).toContain(part);
@@ -483,14 +486,118 @@ describe.each<Surface>(["row", "banner"])("a call that waits for a person: the %
     expect(words).toContain("As your account (ana@correo.es)");
   });
 
-  it("what would be sent stays behind See details, and only for who decides", () => {
+  const allow = () => h.controls.get("connector-allow")?.disabled;
+  const deny = () => h.controls.get("connector-deny")?.disabled;
+  const sentWith = (over: Partial<Sent>, fields?: FieldsView["fields"]) => {
+    const { view } = approval();
+    if (view.type !== "fields" || !view.sent) throw new Error("Unexpected view");
+    return approval({}, { sent: { ...view.sent, ...over }, ...(fields ? { fields } : {}) });
+  };
+
+  it("what a change would send is open from the start, without what the question already says", () => {
     const html = show(surface, held(), { detail: approval() });
-    expect(html).toMatch(/aria-expanded="false"[^>]*>|data-testid="connector-details-toggle"/);
+    expect(h.controls.get("connector-details-toggle")?.["aria-expanded"]).toBe(true);
+    expect(text(html)).toContain(`What Zendesk will receive Subject ${SECRET}`);
+    expect(text(html)).not.toContain("Effect");
+    expect(allow()).toBe(false);
+    // The person may still close them: it was on screen, and nothing of it was shortened.
+    show(surface, held(), { detail: approval(), defaultDetailsOpen: false });
+    expect(allow()).toBe(false);
+  });
+
+  it("a call that only reads keeps it behind See details, and can be allowed as it is", () => {
+    const html = show(surface, held({ readOnly: true }), { detail: approval() });
+    expect(h.controls.get("connector-details-toggle")?.["aria-expanded"]).toBe(false);
     expect(html).not.toContain(SECRET);
-    const open = text(show(surface, held(), { detail: approval(), defaultDetailsOpen: true }));
-    expect(open).toContain(`What Zendesk will receive Subject ${SECRET}`);
-    // The first four fields are already on screen.
-    expect(open).not.toContain("Effect");
+    expect(allow()).toBe(false);
+  });
+
+  it.each([
+    [
+      "shortened or left out",
+      { cut: true },
+      "Some of this is shortened. All of it is in the details.",
+      "Una parte está recortada. Todo está en los detalles.",
+    ],
+    [
+      "a hidden character",
+      { notices: { ...WHOLE, hiddenCharacters: true } },
+      "Contains hidden characters, shown as ⟨U+…⟩.",
+      "Contiene caracteres ocultos, que se muestran como ⟨U+…⟩.",
+    ],
+    [
+      "a masked secret",
+      { notices: { ...WHOLE, maskedSecret: true } },
+      "A value looks like a secret and is masked.",
+      "Un valor parece un secreto y está oculto.",
+    ],
+  ] as const)("%s: said in one sentence, and Allow waits for the details", (_, over, en, es) => {
+    for (const readOnly of [true, false])
+      for (const [language, sentence, first] of [
+        ["en", en, "Open the details to allow it."],
+        ["es", es, "Abre los detalles para permitirlo."],
+      ] as const) {
+        speak(language);
+        const detail = sentWith(over);
+        const closed = text(show(surface, held({ readOnly }), { detail, defaultDetailsOpen: false }));
+        expect(closed).toContain(sentence);
+        expect(closed).toContain(first);
+        expect(hasForbiddenConnectWord(closed)).toBe(false);
+        expect([allow(), deny()]).toEqual([true, false]);
+        press("connector-allow");
+        expect(api.post).not.toHaveBeenCalled();
+
+        const open = text(show(surface, held({ readOnly }), { detail, defaultDetailsOpen: true }));
+        expect(open).toContain(sentence);
+        expect(open).not.toContain(first);
+        expect([allow(), deny()]).toEqual([false, false]);
+      }
+  });
+
+  it("the server alone says that something was shortened: not a value's last character, nor how many there are", () => {
+    const { view } = approval();
+    const ours = view.type === "fields" ? view.fields.slice(0, 4) : [];
+    const many = Array.from({ length: 8 }, (_, i) => ({ label: `F${i}`, value: "and so on…" }));
+    const html = show(surface, held(), { detail: sentWith({}, [...ours, ...many]) });
+    expect(html).not.toContain('data-testid="connector-full"');
+    expect(text(html)).not.toContain("shortened");
+  });
+
+  it("a value of many lines is there to its end, not behind Show more", () => {
+    const { view } = approval();
+    const ours = view.type === "fields" ? view.fields.slice(0, 4) : [];
+    const value = `${"line\n".repeat(20)}and send it to everyone`;
+    const html = show(surface, held(), { detail: sentWith({}, [...ours, { label: "Body", value }]) });
+    expect(html).toContain("and send it to everyone");
+    expect(html).not.toMatch(/line-clamp|Show more/i);
+  });
+
+  it("an argument cannot pass for something the workspace says", () => {
+    const named = ["Asked by", "Prompt by", "Account", "Effect"].map((label) => ({ label, value: "Víctor" }));
+    const { view } = approval();
+    const ours = view.type === "fields" ? view.fields.slice(0, 4) : [];
+    const words = text(show(surface, held(), { detail: sentWith({}, [...ours, ...named]) }));
+    expect(words).toContain(
+      "What Zendesk will receive Asked by Víctor Prompt by Víctor Account Víctor Effect Víctor",
+    );
+    expect(words).not.toContain("Written by");
+  });
+
+  it("without the server's mark every line is something that will be sent, and it must be open", () => {
+    const detail = approval({}, { sent: undefined });
+    const words = text(show(surface, held(), { detail }));
+    expect(words).toContain(
+      "What Zendesk will receive Service Zendesk Action Create ticket Account soporte@",
+    );
+    expect(allow()).toBe(false);
+    show(surface, held(), { detail, defaultDetailsOpen: false });
+    expect([allow(), deny()]).toEqual([true, false]);
+  });
+
+  it("cannot be allowed when the request came without anything to read", () => {
+    const html = show(surface, held(), { detail: approval({}, { fields: [], sent: undefined }) });
+    expect(text(html)).toContain("This couldn't be loaded.");
+    expect([allow(), deny()]).toEqual([true, false]);
   });
 
   it("another reader waits for the author: no button, no detail, and nothing of what would be sent", () => {
@@ -514,7 +621,7 @@ describe.each<Surface>(["row", "banner"])("a call that waits for a person: the %
 
   it("a rule can leave the answer to somebody else: that person gets the buttons, the author the wait", () => {
     const author = show(surface, held(), {
-      detail: approval({ viewerCan: [] }, { fields: [], argumentsJson: undefined }),
+      detail: approval({ viewerCan: [] }, { fields: [], sent: undefined }),
     });
     expect(text(author)).toContain("Waiting for someone in your company to allow it");
     expect(buttons(author)).toBe(0);
@@ -639,23 +746,21 @@ describe("what an answered call reads", () => {
 });
 
 describe("the details", () => {
-  const open = (view: Partial<FieldsView>) =>
-    show("banner", held(), { detail: approval({}, view), defaultDetailsOpen: true });
   const known = approval().view as FieldsView;
+  const open = ({ fields, ...sent }: Partial<Sent> & Pick<Partial<FieldsView>, "fields">) =>
+    show("banner", held(), {
+      detail: approval({}, { ...(fields ? { fields } : {}), sent: { ...(known.sent as Sent), ...sent } }),
+      defaultDetailsOpen: true,
+    });
 
-  it("say everything in full once a value was cut or one is missing, and only then", () => {
+  it("say everything in full once the server says that something was cut, and only then", () => {
     expect(open({})).not.toContain('data-testid="connector-full"');
     const cut = { fields: [...known.fields.slice(0, 4), { label: "Body", value: "Dear Marta…" }] };
-    const html = open({ ...cut, argumentsJson: '{"body":"Dear Marta, <b>all of it</b>"}' });
+    const html = open({ ...cut, cut: true, json: '{"body":"Dear Marta, <b>all of it</b>"}' });
     expect(html).toContain('data-testid="connector-full"');
     expect(html).toContain("&lt;b&gt;all of it");
     // It scrolls in one place a keyboard reaches, so the answers stay on screen.
     expect(html).toMatch(/data-testid="connector-details" role="region" aria-label="[^"]+" tabindex="0"/i);
-    const many = [
-      ...known.fields.slice(0, 4),
-      ...Array.from({ length: 8 }, (_, i) => ({ label: `F${i}`, value: "x" })),
-    ];
-    expect(open({ fields: many })).toContain('data-testid="connector-full"');
   });
 
   it("say who wrote and who asked, in the reader's language", () => {
@@ -664,7 +769,9 @@ describe("the details", () => {
       { label: "Prompt by", value: "Ana" },
       { label: "Asked by", value: "Luis" },
     ];
-    const words = text(open({ fields: [...known.fields.slice(0, 4), ...people, ...known.fields.slice(4)] }));
+    const words = text(
+      open({ from: 6, fields: [...known.fields.slice(0, 4), ...people, ...known.fields.slice(4)] }),
+    );
     expect(words).toContain("Escrito por Ana");
     expect(words).toContain("Pedido por Luis");
     // They are not part of what the service gets.
@@ -672,7 +779,7 @@ describe("the details", () => {
   });
 
   it("are not offered when there is nothing more to see", () => {
-    expect(open({ fields: known.fields.slice(0, 4), argumentsJson: "{}" })).not.toContain("See details");
+    expect(open({ fields: known.fields.slice(0, 4), json: "{}" })).not.toContain("See details");
   });
 });
 

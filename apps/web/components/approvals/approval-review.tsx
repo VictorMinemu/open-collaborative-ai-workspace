@@ -37,6 +37,7 @@ import {
   approvalReceipt,
   scopeRequest,
 } from "@/components/approvals/approval-duration";
+import { FieldsView } from "@/components/approvals/fields-view";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { EmptyState } from "@/components/common/empty-state";
 import { useFolderReview } from "@/components/local-folders/folder-write-review";
@@ -479,16 +480,7 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
       meta={<MetaLine detail={detail} origin={detail.headline?.origin ?? null} />}
       footer={null}
     >
-      {detail.view.type === "fields" && detail.view.fields.length > 0 ? (
-        <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-[10rem_minmax(0,1fr)]">
-          {detail.view.fields.map((f) => (
-            <div key={f.label} className="contents">
-              <dt className="text-muted-foreground text-xs">{f.label}</dt>
-              <dd className="break-words text-sm">{f.value}</dd>
-            </div>
-          ))}
-        </dl>
-      ) : null}
+      {detail.view.type === "fields" ? <FieldsView view={detail.view} /> : null}
     </ReviewFrame>
   );
 }
