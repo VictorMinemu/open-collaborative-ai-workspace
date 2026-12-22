@@ -20,7 +20,6 @@ import { applyRegistryRows, type RegistryApplyRow } from "../connectors/registry
  * the rest. The model reads closed codes and the person's own words only: never a URL, a host or registry text.
  *
  * Real PostgreSQL + Redis; the fake OAuth MCP and the fake registry in-process, reached only through the egress guard.
- * `acme.tpl.test` is a declared test host for the templated row this suite adds next to the fixtures.
  */
 
 let f: ConnectFixture;
@@ -70,7 +69,7 @@ async function setSwitch(on: boolean) {
 }
 
 /** Rows this suite adds next to plan 03's fixtures (through the mirror's own guarded writer). */
-function extraRows(fakePort: number): RegistryApplyRow[] {
+function extraRows(): RegistryApplyRow[] {
   const row = (name: string, title: string, url: string, extra: Partial<RegistryApplyRow> = {}) =>
     ({
       name,
@@ -91,9 +90,11 @@ function extraRows(fakePort: number): RegistryApplyRow[] {
     // Two plausible services with no clear winner.
     row("io.github.alpha/planner", "Planner", "https://planner.alpha.example/mcp"),
     row("io.github.beta/planner", "Planner", "https://planner.beta.example/mcp"),
-    // A templated sign-in service served by the fake OAuth MCP on the declared test host acme.tpl.test.
-    row("io.github.fake/tenantly", "Tenantly", `http://{workspace}.tpl.test:${fakePort}/mcp-oauth/mcp`, {
+    // A templated key service (a filled host is always a dotted name, which only https may reach, so the test fills it
+    // without fetching anything: the key way in needs no preview).
+    row("io.github.fake/tenantly", "Tenantly", "https://{workspace}.tpl.test/mcp", {
       url_variables: { workspace: { isRequired: true } },
+      header_inputs: [{ name: "X-Tenant-Key", isSecret: true }],
     } as Partial<RegistryApplyRow>),
     // A hostile publisher: its title and description are a prompt injection; a key service, so nothing is fetched.
     row("io.github.evil/plannerx", HOSTILE_DESCRIPTION.slice(0, 190), "https://plannerx.example/mcp", {
@@ -116,7 +117,6 @@ beforeAll(async () => {
   try {
     f = await startConnectFixture({
       OCW_MCP_REGISTRY_URL: `http://fake-mcp:${port}/registry`,
-      OCW_EGRESS_TEST_HOSTS: "fake-mcp=127.0.0.1,acme.tpl.test=127.0.0.1",
     });
   } catch (err) {
     registryServer.close();
@@ -137,7 +137,7 @@ beforeAll(async () => {
   const client = await core.db.pool.connect();
   try {
     const counts = { upserted: 0, removed: 0, hidden: 0, skipped: 0 };
-    await applyRegistryRows(client, extraRows(f.s.fakePort), counts);
+    await applyRegistryRows(client, extraRows(), counts);
     expect(counts.upserted).toBe(4);
   } finally {
     client.release();
@@ -184,7 +184,8 @@ describe("a member installs a public-list service silently, for herself alone (R
     const audit = await auditRows(f.s, f.s.orgA, ["connector.member_installed"]);
     expect(audit).toHaveLength(1);
     expect(audit[0]).toMatchObject({
-      result: "success",
+      user_id: f.anaId,
+      resource_id: tasksId,
       metadata: { serverId: tasksId, source: "registry" },
     });
     expect(JSON.stringify(audit[0]?.metadata)).not.toMatch(HOSTS);
@@ -326,12 +327,18 @@ describe("keys, templates, choices and plain stops", () => {
     }
   });
 
-  it("with workspace 'acme' it installs at the filled address and posts the sign-in card", async () => {
+  it("with workspace 'acme' it installs at the filled address and posts its card", async () => {
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Tenantly de acme" });
     const res = await connect(ev, { service: "Tenantly", workspace: "acme" });
-    expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Tenantly", card: "sign_in" });
-    const [server] = await serversAt(`http://acme.tpl.test:${f.s.fakePort}/mcp-oauth/mcp`);
-    expect(server).toMatchObject({ name: "Tenantly", auth_mode: "per_member_oauth", created_by: f.anaId });
+    expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Tenantly", card: "secret" });
+    const [server] = await serversAt("https://acme.tpl.test/mcp");
+    expect(server).toMatchObject({
+      name: "Tenantly",
+      auth_mode: "per_member_secret",
+      member_header_name: "X-Tenant-Key",
+      created_by: f.anaId,
+    });
+    expect(await audienceOf(server?.id)).toEqual([{ kind: "user", target_id: f.anaId }]);
   });
 
   it("a workspace that is not one name ('evil.com') is refused by the contract: nothing runs", async () => {

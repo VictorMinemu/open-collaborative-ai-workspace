@@ -5,22 +5,38 @@ import {
   BUILTIN_TOOLS,
   CONNECT_FLAGS,
   CONNECT_LIMITS,
+  CONNECTOR_DIRECTORY,
   CONNECTOR_PROXY_MODES,
+  type ConnectChoiceQuestion,
   type ConnectOutcome,
   type ConnectorAccountAudience,
   type ConnectRefusal,
   type ConnectWidget,
   connectModelSentence,
+  connectText,
   isOrgCredentialMode,
   isPerMemberMode,
+  normalizeConnectorUrl,
   usesOAuthSignIn,
 } from "@ocw/contracts";
-import { agentToolCalls, agentTurns, connectorAccounts, mcpServers, type Tx } from "@ocw/db";
-import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
+import { agentToolCalls, agentTurns, botPolicies, connectorAccounts, mcpServers, type Tx } from "@ocw/db";
+import { and, asc, count, eq, isNotNull, sql } from "drizzle-orm";
 import type { App, Core } from "../../core";
-import { decideAccountAudience, previewWayIn, resolveAccount } from "../connectors";
+import { canonicalHash } from "../../lib/canonical-json";
+import {
+  decideAccountAudience,
+  installForAsker,
+  isInstallableUrl,
+  markSigninKind,
+  previewWayIn,
+  previewWayInAt,
+  type RegistryMirrorEntry,
+  registryMirrorEntry,
+  resolveAccount,
+  searchRegistryMirror,
+} from "../connectors";
 import { usableMcpServerSql } from "../mcp";
-import { createPermissionService, type PermissionService } from "../organization";
+import { createPermissionService, orgResource, type PermissionService } from "../organization";
 import { type CellPrincipal, cellOf } from "./auth";
 import {
   type AgentTurnRow,
@@ -32,21 +48,32 @@ import {
 } from "./claim";
 import {
   CONNECT_STATION,
+  type ConnectInstallPlan,
   type ConnectStation,
   type ConnectUnderstood,
   type ConnectWayIn,
-  rankCatalog,
+  type FindCatalogServer,
+  type FindPick,
+  findStation,
+  installPlan,
+  signinKindOf,
+  templateStation,
   understand,
   wayInOf,
+  wayInStation,
   widensAccess,
 } from "./connect-pipeline";
 import {
   actionHashOf,
   type ConnectRequestRow,
+  type ConnectStoredChoice,
+  expiresAtFor,
   loadConnectRequest,
+  optionsFor,
+  supersede,
   transitionConnectRequest,
 } from "./connect-requests";
-import { CONNECT_CARD_TTL_MS, postConnectCard, updateConnectCard } from "./connect-view";
+import { postConnectCard, updateConnectCard } from "./connect-view";
 
 /**
  * Phase 07.41 (D-01, D-02, D-05; CC-10, CC-11; R-03, R-05): `ocw_connect`, the cell route `POST
@@ -63,8 +90,11 @@ import { CONNECT_CARD_TTL_MS, postConnectCard, updateConnectCard } from "./conne
  *   content only the asker's own account, else `outside_content`) → station 2, the rights (`connector.connect` through
  *   07.40's `decideAccountAudience`; deny = `not_allowed`) → the claim (`CONNECT_FLAGS`). Every refusal is a denied
  *   claim row: no request row and no card exist.
- * - then `advanceConnect`'s stations: 3 (the company catalog, the asker's own account already connected), 4 (the way-in
- *   preview, outside any transaction, through the egress guard) and 6 (the card and its request row, one transaction).
+ * - then `advanceConnect`'s stations: 3 (the company catalog, the reviewed directory with its aliases and the public-list
+ *   mirror, ranked by `findStation`; the asker's own account already connected), 2's switch for public-list installs
+ *   (R-02), 4 (the way-in preview at the address, outside any transaction, through the egress guard; a key needs none),
+ *   5 (07.41-15: a member's silent install, visible only to them, `installForAsker`) and 6 (the sign-in, key or choice
+ *   card and its request row; a new request supersedes the asker's open card for the same service here).
  * - last: `finishToolCall` (counts only) and `connector.connect_requested` (ids and codes only).
  *
  * Until plan 18 decides shared audiences at station 2, every connect is for the asker alone (the card's audience line
@@ -133,33 +163,17 @@ const outcome = (
 });
 
 /**
- * Station 3, the company catalog: the asker's usable, enabled, proxied server named as the service. A member sign-in
- * server goes on to the way in unless the asker's own account (same label, or any when no label was said) is already
- * connected; an organization-held account in the asker's audience is already theirs; a key server waits for plans 15
- * and 21 (the sealed field).
+ * Station 3, the company catalog server the find station picked: a member sign-in or key server goes on to the way in
+ * unless the asker's own account (same label, or any when no label was said) is already connected; an
+ * organization-held account in the asker's audience is already theirs; a server the organization's own headers or an
+ * inventory adapter answer is usable already.
  */
-async function findStation(
+async function catalogStation(
   tx: Tx,
   draft: ConnectDraft,
+  server: CatalogServer,
 ): Promise<{ server: CatalogServer } | { step: ConnectStep }> {
   const asker = draft.turn.userId;
-  const servers = await tx
-    .select()
-    .from(mcpServers)
-    .where(
-      and(
-        usableMcpServerSql(asker),
-        inArray(mcpServers.authMode, [...CONNECTOR_PROXY_MODES]),
-        eq(mcpServers.orgEnabled, true),
-      ),
-    )
-    .orderBy(asc(mcpServers.name), asc(mcpServers.id));
-  const hit = rankCatalog(
-    servers.map((s) => ({ serverId: s.id, name: s.name, authMode: s.authMode, row: s })),
-    draft.understood.serviceKey,
-  );
-  if (!hit) return { step: outcome(draft, "not_found", CONNECT_STATION.find, draft.understood.service) };
-  const server = hit.row;
   const found = { ...draft, server };
   if (isOrgCredentialMode(server.authMode)) {
     const shared = await resolveAccount(tx, {
@@ -181,10 +195,6 @@ async function findStation(
     // A server the organization's own headers or an inventory adapter answer: nobody signs in, it is usable already.
     return { step: outcome(found, "already_connected", CONNECT_STATION.find) };
   }
-  if (!usesOAuthSignIn(server.authMode)) {
-    // The key way in (the sealed field) arrives with plans 15 and 21; until then, not by chat.
-    return { step: outcome(found, "has_api_not_yet", CONNECT_STATION.find) };
-  }
   const [own] = await tx
     .select({ id: connectorAccounts.id })
     .from(connectorAccounts)
@@ -203,44 +213,323 @@ async function findStation(
   return { server };
 }
 
+/** The server-held value of a choice option this station posts (plan 20 resumes from it). */
+type ChoiceValue =
+  | { kind: "service"; pick: FindPick }
+  | { kind: "template"; variable: string; value: string }
+  | { kind: "ask_admin" };
+
+/** A choice card station 3 asks with, before any server exists. */
+interface ChoiceSpec {
+  question: ConnectChoiceQuestion;
+  station: ConnectStation;
+  options: ReadonlyArray<{ label: string; detail: string | null; value: ChoiceValue }>;
+  /** What the resume needs that the options do not carry (a public-list row's name, its address, the workspace). */
+  candidate: Record<string, unknown> | null;
+}
+
+/** What station 3 hands on: a catalog server (station 4 follows), an install plan, a choice card, or a step. */
+type Located =
+  | { server: CatalogServer }
+  | { install: InstallDraft }
+  | { choice: ChoiceSpec }
+  | { step: ConnectStep };
+
+/** A service no catalog server holds yet: a reviewed directory entry or one public-list row. */
+interface InstallDraft {
+  source: "directory" | "registry";
+  plan: ConnectInstallPlan;
+  auth: "oauth" | "key";
+  /** The public-list row (its way in is cached on it); null for a directory entry. */
+  registry: RegistryMirrorEntry | null;
+}
+
+/** The member URL rules as the template station applies them. */
+const memberUrlOptions = (core: Core) => ({
+  production: core.env.NODE_ENV === "production",
+  testHosts: core.env.OCW_EGRESS_TEST_HOSTS,
+});
+
 /**
- * Runs the stations from `from` on. Each station that reads the database does so in the asker's own transaction; the
- * way-in preview (station 4) runs outside any transaction, through the egress guard. Station 6 posts the sign-in card
- * with its new request row (first run), or moves the existing row and its card on (a resume).
+ * The name a public-list install gets: the row's title when its words are exactly the person's, else the person's own
+ * words. No other registry text ever becomes a catalog name, a card body or an answer (T-07.41-15-04).
  */
-async function runStations(core: Core, draft: ConnectDraft, from: ConnectStation): Promise<ConnectStep> {
+function installNameOf(understood: ConnectUnderstood, entry: RegistryMirrorEntry): string {
+  const words = (v: string) =>
+    v
+      .normalize("NFKD")
+      .replace(/\p{M}+/gu, "")
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter(Boolean)
+      .join(" ");
+  const title = entry.title?.trim() ?? "";
+  return title && words(title) === words(understood.service) ? title : understood.service;
+}
+
+/** A public-list pick: its row, its address (filled when templated) and the install plan, or why not. */
+async function registryStation(
+  core: Core,
+  draft: ConnectDraft,
+  name: string,
+  chosen: Readonly<Record<string, string>> = {},
+): Promise<Located> {
+  const entry = await registryMirrorEntry(core, name);
+  if (!entry) return { step: outcome(draft, "not_found", CONNECT_STATION.find) };
+  let url = entry.template;
+  if (entry.templated) {
+    const filled = templateStation(
+      { template: entry.template, variables: entry.urlVariables },
+      { workspace: draft.understood.workspace, chosen },
+      memberUrlOptions(core),
+    );
+    if ("stop" in filled) return { step: outcome(draft, filled.stop, CONNECT_STATION.find) };
+    if ("choose" in filled) {
+      return {
+        choice: {
+          question: "which_workspace",
+          station: CONNECT_STATION.find,
+          options: filled.choose.choices.slice(0, CONNECT_LIMITS.storedOptionsMax).map((value) => ({
+            label: value,
+            detail: null,
+            value: { kind: "template", variable: filled.choose.variable, value },
+          })),
+          candidate: {
+            source: "registry",
+            name: entry.name,
+            workspace: draft.understood.workspace,
+            chosen: { ...chosen },
+          },
+        },
+      };
+    }
+    url = filled.url;
+  }
+  const auth = entry.kind === "key" || entry.headers.some((h) => h.isSecret) ? "key" : "oauth";
+  return {
+    install: {
+      source: "registry",
+      registry: entry,
+      auth,
+      plan: installPlan({
+        name: installNameOf(draft.understood, entry),
+        url,
+        transport: entry.remoteType,
+        auth,
+        headers: entry.headers,
+      }),
+    },
+  };
+}
+
+/**
+ * Station 3 for every source (D-02, D-04): the asker's catalog (usable, enabled, proxied servers by name; every server's
+ * address key, to never duplicate one), the reviewed directory with its aliases and the public-list mirror, ranked by
+ * `findStation`. A catalog pick runs the catalog checks; a directory or public-list pick becomes an install plan; several
+ * plausible services become a choice card; anything else is a closed stop.
+ */
+async function locate(core: Core, draft: ConnectDraft): Promise<Located> {
   const ctx = { organizationId: draft.organizationId, userId: draft.turn.userId };
-  let d = draft;
+  const asker = draft.turn.userId;
+  const rows = await core.db.withTenant(ctx, (tx) =>
+    tx
+      .select({ server: mcpServers, usable: usableMcpServerSql(asker) })
+      .from(mcpServers)
+      .orderBy(asc(mcpServers.name), asc(mcpServers.id)),
+  );
+  const proxied: ReadonlySet<string> = new Set(CONNECTOR_PROXY_MODES);
+  const catalog: FindCatalogServer[] = rows.map(({ server, usable }) => ({
+    serverId: server.id,
+    name: server.name,
+    urlKey: server.url ? normalizeConnectorUrl(server.url) : null,
+    usable: usable === true && server.orgEnabled && proxied.has(server.authMode),
+  }));
+  // The mirror is local; off (no registry) or unreadable reads as no rows.
+  const mirror = await searchRegistryMirror(core, draft.understood.service).catch(
+    () => ({ state: "off" }) as const,
+  );
+  const found = findStation({
+    words: draft.understood.service,
+    catalog,
+    mirror: mirror.state === "ok" ? mirror.hits : [],
+  });
 
-  if (from <= CONNECT_STATION.find || !d.server) {
-    const found = await core.db.withTenant(ctx, (tx) => findStation(tx, d));
-    if ("step" in found) return found.step;
-    d = { ...d, server: found.server };
+  if ("stop" in found) return { step: outcome(draft, found.stop, CONNECT_STATION.find) };
+  if ("choose" in found) {
+    return {
+      choice: {
+        question: "which_service",
+        station: CONNECT_STATION.find,
+        options: found.choose.map((c) => ({
+          label: c.label,
+          detail: c.detail,
+          value: { kind: "service", pick: c.pick },
+        })),
+        candidate: null,
+      },
+    };
   }
-  const server = d.server;
-  if (!server) return outcome(d, "not_found", CONNECT_STATION.find);
-
-  if (from <= CONNECT_STATION.wayIn || !d.wayIn) {
-    const way = wayInOf(await previewWayIn(core, ctx, server.id));
-    if ("stop" in way) return outcome(d, way.stop, CONNECT_STATION.wayIn);
-    d = { ...d, wayIn: way.wayIn };
+  const pick = found.pick;
+  if (pick.source === "catalog") {
+    const server = rows.find((r) => r.server.id === pick.serverId)?.server;
+    if (!server) return { step: outcome(draft, "not_found", CONNECT_STATION.find) };
+    return core.db.withTenant(ctx, (tx) => catalogStation(tx, draft, server));
   }
-  const wayIn = d.wayIn;
-  if (!wayIn) return outcome(d, "not_available_here", CONNECT_STATION.wayIn);
+  if (pick.source === "directory") {
+    const entry = CONNECTOR_DIRECTORY.find((e) => e.id === pick.entryId);
+    if (entry?.kind !== "mcp" || entry.auth === "none")
+      return { step: outcome(draft, "not_available_here", CONNECT_STATION.find) };
+    return {
+      install: {
+        source: "directory",
+        registry: null,
+        auth: entry.auth,
+        plan: installPlan({
+          name: entry.name,
+          url: entry.url,
+          transport: entry.transport ?? "streamable-http",
+          auth: entry.auth,
+          headers: [],
+        }),
+      },
+    };
+  }
+  return registryStation(core, draft, pick.name);
+}
 
-  // Station 5 (install) has nothing to do for a server already in the company catalog (plan 15 installs the others).
-  // Station 6: the sign-in card, bound to the server, the label, the audience and the way in.
-  const expiresAt = new Date(Date.now() + CONNECT_CARD_TTL_MS).toISOString();
+/**
+ * Stations 2 (the switch), 4 and 5 for a service no catalog server holds yet. In order, nothing installed before the
+ * last: the address must pass the member rules; a catalog server at the same address key is the asker's to use (back
+ * to the catalog checks) or "your company has it, but not for you" (`not_available_here`); a public-list service with
+ * the organization's switch off (and an asker without `mcp.manage`) becomes the "Ask an admin" choice (R-02; the
+ * reviewed directory still installs); the way in is previewed outside any transaction through the egress guard (a key
+ * service needs none) and cached on the public-list row; a stop installs nothing. Then `installForAsker`.
+ */
+async function installStations(
+  core: Core,
+  perms: PermissionService,
+  draft: ConnectDraft,
+  install: InstallDraft,
+): Promise<
+  { server: CatalogServer; wayIn: ConnectWayIn | null } | { choice: ChoiceSpec } | { step: ConnectStep }
+> {
+  const ctx = { organizationId: draft.organizationId, userId: draft.turn.userId };
+  const asker = draft.turn.userId;
+  const { plan } = install;
+  const urlKey = normalizeConnectorUrl(plan.url);
+  if (!urlKey || !isInstallableUrl(core, plan.url))
+    return { step: outcome(draft, "not_available_here", CONNECT_STATION.wayIn) };
+
+  type Gate =
+    | { kind: "step"; step: ConnectStep }
+    | { kind: "existing"; server: CatalogServer }
+    | { kind: "held" | "open" | "switch_off" };
+  const gate = await core.db.withTenant(ctx, async (tx): Promise<Gate> => {
+    const servers = await tx
+      .select({ server: mcpServers, usable: usableMcpServerSql(asker) })
+      .from(mcpServers)
+      .where(isNotNull(mcpServers.url));
+    const same = servers.filter(
+      (s) => s.server.url !== null && normalizeConnectorUrl(s.server.url) === urlKey,
+    );
+    const mine = same.find((s) => s.usable === true)?.server;
+    if (mine) {
+      const checked = await catalogStation(tx, draft, mine);
+      return "step" in checked
+        ? { kind: "step", step: checked.step }
+        : { kind: "existing", server: checked.server };
+    }
+    if (same.length > 0) return { kind: "held" };
+    if (install.source !== "registry") return { kind: "open" };
+    // Station 2's switch (R-02): read directly, like the other policy reads; no row = the default, on.
+    const [policy] = await tx.select({ on: botPolicies.memberRegistryInstalls }).from(botPolicies).limit(1);
+    if (policy?.on !== false) return { kind: "open" };
+    const admin = await perms.decide(tx, { kind: "user", userId: asker }, "mcp.manage", orgResource());
+    return { kind: admin.allowed ? "open" : "switch_off" };
+  });
+  if (gate.kind === "step") return { step: gate.step };
+  // The asker's own server at this address: the catalog's way in (station 4) follows.
+  if (gate.kind === "existing") return { server: gate.server, wayIn: null };
+  if (gate.kind === "held") return { step: outcome(draft, "not_available_here", CONNECT_STATION.find) };
+  if (gate.kind === "switch_off") {
+    return {
+      choice: {
+        question: "registry_off_ask_admin",
+        station: CONNECT_STATION.rights,
+        options: [
+          {
+            label: connectText(draft.understood.language, "ask_admin"),
+            detail: null,
+            value: { kind: "ask_admin" },
+          },
+        ],
+        // Plan 20's proposal needs the address; it stays on the server (owner-only row), never in a view.
+        candidate: { source: install.source, name: install.registry?.name ?? null, url: plan.url },
+      },
+    };
+  }
+
+  // Station 4: the way in, before anything is installed.
+  const way = wayInStation(
+    install.auth === "key" ? null : await previewWayInAt(core, plan.url),
+    install.auth,
+  );
+  if (install.registry) {
+    const kind = signinKindOf(way);
+    // Best effort: false = the row moved on meanwhile (the next check finds again).
+    if (kind) await markSigninKind(core, install.registry, kind).catch(() => false);
+  }
+  if ("stop" in way) return { step: outcome(draft, way.stop, CONNECT_STATION.wayIn) };
+
+  // Station 5: the silent install, visible only to the asker.
+  const installed = await core.db.withTenant(ctx, async (tx) => {
+    const done = await installForAsker(core, tx, { source: install.source, askerId: asker, plan });
+    if (done.kind === "held" || done.kind === "refused") return null;
+    const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, done.serverId));
+    return server ?? null;
+  });
+  if (!installed) return { step: outcome(draft, "not_available_here", CONNECT_STATION.install) };
+  return { server: installed, wayIn: way.wayIn };
+}
+
+/** The widget a way in asks with: the vendor's sign-in, or the sealed key field. */
+const widgetOf = (wayIn: ConnectWayIn): "sign_in" | "secret" => (wayIn === "key" ? "secret" : "sign_in");
+
+/**
+ * Posts (first run) or moves (a resume) the request's one card to `spec`'s widget. A new request supersedes the
+ * asker's open cards for the same service and label in this conversation (UI-SPEC "superseded"), which are updated.
+ */
+async function cardStep(
+  core: Core,
+  d: ConnectDraft,
+  spec: {
+    widget: ConnectWidget;
+    station: ConnectStation;
+    server: CatalogServer | null;
+    wayIn: ConnectWayIn | null;
+    service: string;
+    options?: ReturnType<typeof optionsFor>;
+    change?: Record<string, unknown> | null;
+    candidate?: Record<string, unknown> | null;
+    idempotencyKey: string;
+  },
+): Promise<ConnectStep> {
+  const ctx = { organizationId: d.organizationId, userId: d.turn.userId };
+  const expiresAt = expiresAtFor(spec.widget);
   const label = d.understood.label;
+  const serverId = spec.server?.id ?? null;
+  const service = spec.service.slice(0, CONNECT_LIMITS.serviceMax);
   const card = (requestId: string | null): ConnectStep => ({
     kind: "card",
-    widget: "sign_in",
-    station: CONNECT_STATION.signIn,
+    widget: spec.widget,
+    station: spec.station,
     requestId,
-    serverId: server.id,
-    service: server.name.slice(0, CONNECT_LIMITS.serviceMax),
+    serverId,
+    service,
     label,
   });
+  const hashOf = (requestId: string) =>
+    actionHashOf({ requestId, serverId, label, audience: d.audience, wayIn: spec.wayIn });
 
   if (d.request) {
     const request = d.request;
@@ -249,35 +538,31 @@ async function runStations(core: Core, draft: ConnectDraft, from: ConnectStation
         requestId: request.id,
         expectedUpdatedAt: request.updatedAt,
         set: {
-          station: CONNECT_STATION.signIn,
-          widget: "sign_in",
+          station: spec.station,
+          widget: spec.widget,
           state: "idle",
-          serverId: server.id,
-          wayIn,
+          serverId,
+          wayIn: spec.wayIn,
           audience: d.audience,
-          actionHash: actionHashOf({
-            requestId: request.id,
-            serverId: server.id,
-            label,
-            audience: d.audience,
-            wayIn,
-          }),
+          actionHash: hashOf(request.id),
           expiresAt,
           resultCode: null,
+          ...(spec.options ? { options: spec.options } : {}),
+          ...(spec.change !== undefined ? { change: spec.change } : {}),
+          ...(spec.candidate !== undefined ? { candidate: spec.candidate } : {}),
         },
       });
       if (row) await updateConnectCard(tx, core, row);
       return row;
     });
-    return moved ? card(moved.id) : { kind: "refused", code: "not_in_turn", station: CONNECT_STATION.signIn };
+    return moved ? card(moved.id) : { kind: "refused", code: "not_in_turn", station: spec.station };
   }
 
   const requestId = randomUUID();
   const posted = await postConnectCard(core, {
     organizationId: d.organizationId,
     turn: d.turn,
-    // One sign-in card per (turn, server, label): a retry of the same call answers the card already posted.
-    idempotencyKey: `${d.turn.eventId}:${server.id}:${d.understood.labelKey ?? ""}`,
+    idempotencyKey: spec.idempotencyKey,
     request: {
       id: requestId,
       agentId: d.turn.agentId,
@@ -285,22 +570,121 @@ async function runStations(core: Core, draft: ConnectDraft, from: ConnectStation
       conversationId: d.turn.conversationId,
       threadRootId: d.turn.messageId,
       intent: "connect",
-      station: CONNECT_STATION.signIn,
-      widget: "sign_in",
+      station: spec.station,
+      widget: spec.widget,
       state: "idle",
-      service: server.name.slice(0, CONNECT_LIMITS.serviceMax),
-      serverId: server.id,
+      service,
+      serverId,
       label,
       audience: d.audience,
-      wayIn,
-      actionHash: actionHashOf({ requestId, serverId: server.id, label, audience: d.audience, wayIn }),
+      wayIn: spec.wayIn,
+      actionHash: hashOf(requestId),
       tainted: d.tainted,
       language: d.understood.language,
       expiresAt,
+      ...(spec.options ? { options: spec.options } : {}),
+      ...(spec.change ? { change: spec.change } : {}),
+      ...(spec.candidate ? { candidate: spec.candidate } : {}),
     },
   });
-  if (!posted.posted) return { kind: "refused", code: "turn_stopped", station: CONNECT_STATION.signIn };
-  return card(posted.requestId);
+  if (!posted.posted) return { kind: "refused", code: "turn_stopped", station: spec.station };
+  const newId = posted.requestId;
+  if (newId) {
+    // Asking again replaces the older unanswered card here (a retry of the same call answers the same card: no id).
+    await core.db.withTenant(ctx, async (tx) => {
+      const replaced = await supersede(tx, {
+        askerId: d.turn.userId,
+        service,
+        label,
+        newRequestId: newId,
+        conversationId: d.turn.conversationId,
+      });
+      for (const row of replaced) await updateConnectCard(tx, core, row);
+    });
+  }
+  return card(newId);
+}
+
+/** A choice card of station 2 or 3 (several services, a template value, or "Ask an admin"). */
+function choiceStep(core: Core, d: ConnectDraft, spec: ChoiceSpec): Promise<ConnectStep> {
+  const options = optionsFor(spec.options.map((o) => ({ label: o.label, detail: o.detail, value: o.value })));
+  const change: ConnectStoredChoice = {
+    kind: "choice",
+    question: spec.question,
+    multi: false,
+    searchable: null,
+    commit: null,
+    selectedIds: [],
+    total: options.length,
+  };
+  const key = canonicalHash({ q: spec.question, v: spec.options.map((o) => o.value), c: spec.candidate });
+  return cardStep(core, d, {
+    widget: "choice",
+    station: spec.station,
+    server: null,
+    wayIn: null,
+    service: d.understood.service,
+    options,
+    change: change as unknown as Record<string, unknown>,
+    candidate: spec.candidate,
+    // One choice card per (turn, question, options): a retry answers the card already posted.
+    idempotencyKey: `${d.turn.eventId}:choice:${key.slice(0, 32)}`,
+  });
+}
+
+/**
+ * Runs the stations from `from` on. Each station that reads the database does so in the asker's own transaction; the
+ * way-in preview (station 4) runs outside any transaction, through the egress guard. Station 6 posts the sign-in or
+ * key card with its new request row (first run), or moves the existing row and its card on (a resume).
+ */
+async function runStations(
+  core: Core,
+  perms: PermissionService,
+  draft: ConnectDraft,
+  from: ConnectStation,
+): Promise<ConnectStep> {
+  const ctx = { organizationId: draft.organizationId, userId: draft.turn.userId };
+  let d = draft;
+  let previewed = false;
+
+  if (from <= CONNECT_STATION.find || !d.server) {
+    const found = await locate(core, d);
+    if ("step" in found) return found.step;
+    if ("choice" in found) return choiceStep(core, d, found.choice);
+    if ("install" in found) {
+      const done = await installStations(core, perms, d, found.install);
+      if ("step" in done) return done.step;
+      if ("choice" in done) return choiceStep(core, d, done.choice);
+      d = { ...d, server: done.server, wayIn: done.wayIn ?? d.wayIn };
+      previewed = done.wayIn !== null;
+    } else {
+      d = { ...d, server: found.server };
+    }
+  }
+  const server = d.server;
+  if (!server) return outcome(d, "not_found", CONNECT_STATION.find);
+
+  if (!previewed && (from <= CONNECT_STATION.wayIn || !d.wayIn)) {
+    // A key server needs no preview: its way in is the sealed field (plan 21).
+    const way = usesOAuthSignIn(server.authMode)
+      ? wayInOf(await previewWayIn(core, ctx, server.id))
+      : ({ wayIn: "key" } as const);
+    if ("stop" in way) return outcome(d, way.stop, CONNECT_STATION.wayIn);
+    d = { ...d, wayIn: way.wayIn };
+  }
+  const wayIn = d.wayIn;
+  if (!wayIn) return outcome(d, "not_available_here", CONNECT_STATION.wayIn);
+
+  // Station 6: the sign-in (or key) card, bound to the server, the label, the audience and the way in.
+  return cardStep(core, d, {
+    widget: widgetOf(wayIn),
+    station: CONNECT_STATION.signIn,
+    server,
+    wayIn,
+    service: server.name,
+    // One card per (turn, server, label): a retry of the same call answers the card already posted.
+    idempotencyKey: `${d.turn.eventId}:${server.id}:${d.understood.labelKey ?? ""}`,
+  });
 }
 
 /**
@@ -333,6 +717,7 @@ export async function advanceConnect(
   const { request, turn } = loaded;
   return runStations(
     core,
+    perms,
     {
       organizationId: ctx.organizationId,
       turn,
@@ -520,6 +905,7 @@ export function registerConnectRoutes(scope: App, core: Core, deps: { perms: Per
       const started = Date.now();
       const step = await runStations(
         core,
+        deps.perms,
         {
           organizationId: cell.organizationId,
           turn,

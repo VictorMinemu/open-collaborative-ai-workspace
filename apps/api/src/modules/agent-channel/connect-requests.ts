@@ -375,7 +375,14 @@ export function connectKeyOf(text: string | null | undefined): string {
  */
 export async function supersede(
   tx: Tx,
-  p: { askerId: string; service: string; label: string | null; newRequestId: string },
+  p: {
+    askerId: string;
+    service: string;
+    label: string | null;
+    newRequestId: string;
+    /** 07.41-15: only the asker's cards in this conversation (asking again here replaces the card here). */
+    conversationId?: string;
+  },
 ): Promise<ConnectRequestRow[]> {
   const { userId } = tenantOf(tx);
   if (!userId || userId !== p.askerId) return [];
@@ -388,6 +395,7 @@ export async function supersede(
       and(
         eq(connectRequests.askerUserId, userId),
         ne(connectRequests.id, p.newRequestId),
+        ...(p.conversationId ? [eq(connectRequests.conversationId, p.conversationId)] : []),
         inArray(connectRequests.state, ["idle", "failed"]),
         inArray(connectRequests.widget, [...ASKING_WIDGETS]),
         sql`lower(btrim(normalize(${connectRequests.service}, NFKC))) = ${service}`,

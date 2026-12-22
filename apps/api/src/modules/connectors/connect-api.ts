@@ -2,15 +2,25 @@ import {
   type ConnectErrorCode,
   type ConnectorErrorCode,
   type ConnectorOAuthStatus,
+  CreateMcpServerRequest,
   connectorOAuthUrls,
+  normalizeConnectorUrl,
   usesOAuthSignIn,
 } from "@ocw/contracts";
-import { mcpServers } from "@ocw/db";
-import { eq } from "drizzle-orm";
+import { mcpServers, type Tx, tenantOf } from "@ocw/db";
+import { eq, isNotNull, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type Core, tenant } from "../../core";
 import { egressFor } from "../../lib/egress";
-import { mcpServerUsable, setOAuthStatus } from "../mcp";
+import { HttpError } from "../../lib/errors";
+import {
+  checkMcpUrl,
+  createMcpServer,
+  isMemberProposableUrl,
+  mcpServerUsable,
+  setOAuthStatus,
+  usableMcpServerSql,
+} from "../mcp";
 import { perMemberServer } from "./credentials";
 import { connectFlowKey, type FlowConnect, STATE_RE, serverClientsOf, startOAuthFlow } from "./flow";
 import { ConnectorOAuthError, discover, previewClient } from "./oauth";
@@ -42,6 +52,55 @@ function statusOf(result: WayInPreviewResult, terminal: boolean): ConnectorOAuth
 const STOP_STATES: ReadonlySet<string> = new Set(["needs_client", "https_required", "error"]);
 
 /**
+ * The dry run of the way in at `url` (no transaction, nothing registered at the provider): the instance's public URL,
+ * then discovery through the egress guard, then `previewClient`. `terminal` = a refusal the admin should see on a
+ * catalog server (a missing PKCE, a terminal discovery failure).
+ */
+async function previewAt(
+  core: Core,
+  p: {
+    url: string | null;
+    preRegistered: Parameters<typeof previewClient>[1]["preRegistered"];
+    stored: Parameters<typeof previewClient>[1]["stored"];
+    allowCimd: boolean;
+  },
+): Promise<{ result: WayInPreviewResult; terminal: boolean }> {
+  const urls = connectorOAuthUrls(core.env.OCW_PUBLIC_API_URL);
+  if (!urls.oauthAvailable || !urls.redirectUri)
+    return { result: { kind: "stop", code: "https_required" }, terminal: false };
+  if (!p.url) return { result: { kind: "stop", code: "unreachable" }, terminal: false };
+  try {
+    const d = await discover(egressFor(core.env), p.url);
+    const preview = previewClient(d, {
+      preRegistered: p.preRegistered,
+      stored: p.stored,
+      urls,
+      allowCimd: p.allowCimd,
+    });
+    return {
+      result:
+        preview.method === "pre_registered"
+          ? { kind: "company_app" }
+          : { kind: "direct", method: preview.method },
+      terminal: false,
+    };
+  } catch (err) {
+    const code = err instanceof ConnectorOAuthError ? err.code : "discovery_failed";
+    // As `startOAuthFlow`'s refusals: a missing PKCE or a terminal discovery failure is an error the admin sees.
+    const terminal =
+      code === "pkce_unsupported" ||
+      (code === "discovery_failed" && err instanceof ConnectorOAuthError && err.terminal);
+    const result: WayInPreviewResult =
+      code === "needs_client"
+        ? { kind: "stop", code: "needs_client" }
+        : code === "https_required"
+          ? { kind: "stop", code: "https_required" }
+          : { kind: "stop", code: "unreachable" };
+    return { result, terminal };
+  }
+}
+
+/**
  * The way in to `serverId` for the transaction's user (`ctx`): `direct` (a client ID metadata document or dynamic
  * registration), `company_app` (the admin's pre-registered client for this issuer), or a stop: `needs_client` (no
  * client the company could use), `https_required` (this workspace cannot receive a sign-in), `unreachable` (discovery
@@ -61,41 +120,12 @@ export async function previewWayIn(
   });
   if (!loaded) return { kind: "stop", code: "unreachable" };
   const { server, clients } = loaded;
-  const urls = connectorOAuthUrls(core.env.OCW_PUBLIC_API_URL);
-
-  let result: WayInPreviewResult;
-  let terminal = false;
-  if (!urls.oauthAvailable || !urls.redirectUri) {
-    result = { kind: "stop", code: "https_required" };
-  } else if (!server.url) {
-    result = { kind: "stop", code: "unreachable" };
-  } else {
-    try {
-      const d = await discover(egressFor(core.env), server.url);
-      const preview = previewClient(d, {
-        preRegistered: clients.preRegistered,
-        stored: clients.stored,
-        urls,
-        allowCimd: server.oauthUseCimd,
-      });
-      result =
-        preview.method === "pre_registered"
-          ? { kind: "company_app" }
-          : { kind: "direct", method: preview.method };
-    } catch (err) {
-      const code = err instanceof ConnectorOAuthError ? err.code : "discovery_failed";
-      // As `startOAuthFlow`'s refusals: a missing PKCE or a terminal discovery failure is an error the admin sees.
-      terminal =
-        code === "pkce_unsupported" ||
-        (code === "discovery_failed" && err instanceof ConnectorOAuthError && err.terminal);
-      result =
-        code === "needs_client"
-          ? { kind: "stop", code: "needs_client" }
-          : code === "https_required"
-            ? { kind: "stop", code: "https_required" }
-            : { kind: "stop", code: "unreachable" };
-    }
-  }
+  const { result, terminal } = await previewAt(core, {
+    url: server.url,
+    preRegistered: clients.preRegistered,
+    stored: clients.stored,
+    allowCimd: server.oauthUseCimd,
+  });
 
   const status = statusOf(result, terminal);
   const clear = result.kind !== "stop" && server.oauthStatus !== null && STOP_STATES.has(server.oauthStatus);
@@ -164,4 +194,105 @@ export function connectFailureOf(
   if (code === "access_denied") return "vendor_cancel";
   if (code === "flow_expired") return "not_allowed";
   return "service_down";
+}
+
+// ---------------------------------------------------------------- a member's silent install (07.41-15, R-02)
+
+/**
+ * 07.41-15 (D-02 station 4): the way in at an address no catalog server holds yet (a reviewed directory entry or a
+ * public-list row the asker named): the same dry run as `previewWayIn`, with no company client (a new server has
+ * none) and client ID metadata documents allowed. Nothing is cached on a server and nothing is registered at the
+ * provider; the caller installs only on a way in, so a stop leaves no catalog row behind.
+ */
+export async function previewWayInAt(core: Core, url: string): Promise<WayInPreviewResult> {
+  return (await previewAt(core, { url, preRegistered: [], stored: [], allowCimd: true })).result;
+}
+
+/**
+ * True when a member may install `url` (07.26 D-51's member rules: `checkMcpUrl`, then https to a public host, test
+ * hosts only outside production). The station checks it before the preview, so nothing private is ever fetched.
+ */
+export function isInstallableUrl(core: Pick<Core, "env">, url: string): boolean {
+  return (
+    checkMcpUrl(url).ok &&
+    isMemberProposableUrl(url, {
+      production: core.env.NODE_ENV === "production",
+      testHosts: core.env.OCW_EGRESS_TEST_HOSTS,
+    }).ok
+  );
+}
+
+/** What `installForAsker` did: a new server, the asker's own existing one, or why it installed nothing. */
+export type InstallForAsker =
+  | { kind: "installed"; serverId: string }
+  | { kind: "existing"; serverId: string }
+  /** The organization already has a server at this address, but not for this person. */
+  | { kind: "held" }
+  /** The address or the settings break the member rules: nothing installed. */
+  | { kind: "refused" };
+
+/**
+ * R-02: a member's silent install, in the asker's tenant transaction. The address must pass the member URL rules
+ * (`checkMcpUrl` and `isMemberProposableUrl`); then, under the organization's install lock for that address key, a
+ * catalog server with the same normalised address is reused when the asker may use it (`existing`) and answers `held`
+ * otherwise, so nothing is ever duplicated. Else `createMcpServer` creates a per-member sign-in or key server whose
+ * audience is the asker alone (`user{askerId}`, `created_by` the asker), never with headers, scopes or a client: the
+ * member's own account, written later by 07.40's writers, is the only credential. Audited
+ * `connector.member_installed {serverId, source}` (ids and the source only).
+ */
+export async function installForAsker(
+  core: Core,
+  tx: Tx,
+  p: {
+    source: "directory" | "registry";
+    askerId: string;
+    plan: {
+      name: string;
+      url: string;
+      transport: "streamable-http" | "sse";
+      authMode: "per_member_oauth" | "per_member_secret";
+      memberHeaderName?: string;
+      memberHeaderPrefix?: string;
+    };
+  },
+): Promise<InstallForAsker> {
+  const { organizationId, userId } = tenantOf(tx);
+  if (!userId || userId !== p.askerId) return { kind: "refused" };
+  const urlKey = normalizeConnectorUrl(p.plan.url);
+  if (!urlKey || !isInstallableUrl(core, p.plan.url)) return { kind: "refused" };
+
+  // Two installs of one address in one organization serialise here, so the duplicate check below holds.
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtext(${`ocw:connect:install:${organizationId}:${urlKey}`}))`,
+  );
+  const servers = await tx
+    .select({ id: mcpServers.id, url: mcpServers.url, usable: usableMcpServerSql(p.askerId) })
+    .from(mcpServers)
+    .where(isNotNull(mcpServers.url));
+  const same = servers.filter((s) => s.url !== null && normalizeConnectorUrl(s.url) === urlKey);
+  const usable = same.find((s) => s.usable === true);
+  if (usable) return { kind: "existing", serverId: usable.id };
+  if (same.length > 0) return { kind: "held" };
+
+  const input = CreateMcpServerRequest.safeParse({
+    ...p.plan,
+    headers: [],
+    audience: { kind: "user", userId: p.askerId },
+  });
+  if (!input.success) return { kind: "refused" };
+  let serverId: string;
+  try {
+    serverId = (await createMcpServer(core, tx, { ...input.data, url: p.plan.url })).id;
+  } catch (err) {
+    // A setting the service refuses (a header name, an address): nothing was installed.
+    if (err instanceof HttpError && err.statusCode < 500) return { kind: "refused" };
+    throw err;
+  }
+  await core.audit.record(tx, {
+    action: "connector.member_installed",
+    resourceType: "mcp_server",
+    resourceId: serverId,
+    metadata: { serverId, source: p.source },
+  });
+  return { kind: "installed", serverId };
 }
