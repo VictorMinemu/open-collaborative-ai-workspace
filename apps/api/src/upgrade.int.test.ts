@@ -176,6 +176,8 @@ const LEGACY_DEVICE_APPROVALS = "20261220165127_legacy_device_approvals";
 const AGENT_DM_TITLES = "20261221172832_agent_dm_titles";
 const CONNECTOR_ACCOUNTS = "20261222090000_connector_accounts";
 const CONNECTOR_ACCOUNTS_ORG_SECRET = "20261222100000_connector_accounts_org_secret";
+/** 07.40 migration B (D-05): drops the earlier connection tables once the backfill is proven. */
+const CONNECTOR_ACCOUNTS_CONTRACT = "20261222190000_connector_accounts_contract";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -286,6 +288,7 @@ const HEAD_ONLY = [
   AGENT_DM_TITLES,
   CONNECTOR_ACCOUNTS,
   CONNECTOR_ACCOUNTS_ORG_SECRET,
+  CONNECTOR_ACCOUNTS_CONTRACT,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2505,6 +2508,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         AGENT_DM_TITLES,
         CONNECTOR_ACCOUNTS,
         CONNECTOR_ACCOUNTS_ORG_SECRET,
+        CONNECTOR_ACCOUNTS_CONTRACT,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();
@@ -2718,10 +2722,11 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
           },
         ]);
         const empty = await c.query(
-          `select (select count(*)::int from app.connector_connections) + (select count(*)::int from app.vault_items)
+          `select (select count(*)::int from app.connector_accounts where custody = 'member')
+                + (select count(*)::int from app.vault_items)
                 + (select count(*)::int from app.agent_templates) + (select count(*)::int from app.member_account_shares) as n,
                   (select count(*)::int from app.agents where template_id is not null) as linked,
-                  (select count(*)::int from app.connector_org_connections) as org_connections`,
+                  (select count(*)::int from app.connector_accounts where custody = 'org') as org_connections`,
         );
         // 07.14 D-12: the upgrade connects no organization account; every server keeps what it had.
         expect(empty.rows).toEqual([{ n: 0, linked: 0, org_connections: 0 }]);
@@ -4062,7 +4067,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
                       (select count(*)::int from app.assistant_imports) as imports,
                       (select count(*)::int from app.assistant_import_files) as import_files,
                       (select count(*)::int from app.connector_proposals) as proposals,
-                      (select count(*)::int from app.connector_bot_connections) as bot_accounts,
+                      (select count(*)::int from app.connector_accounts where custody = 'bot') as bot_accounts,
                       (select count(*)::int from app.memory_files) as files,
                       (select count(*)::int from app.memory_files where outside_content) as flagged_files,
                       (select count(*)::int from app.memory_file_revisions) as revisions,
@@ -4093,7 +4098,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
                         where p.polrelid = c.oid) as policies
                  from pg_class c join pg_namespace n on n.oid = c.relnamespace
                 where n.nspname = 'app' and c.relname in ('agent_onboarding','assistant_imports',
-                      'assistant_import_files','connector_proposals','connector_bot_connections')
+                      'assistant_import_files','connector_proposals','connector_accounts')
                 order by 1`,
             )
           ).rows;
@@ -4107,7 +4112,13 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
           owner("agent_onboarding"),
           owner("assistant_import_files"),
           owner("assistant_imports"),
-          { tbl: "connector_bot_connections", rls: true, force: true, policies: ["tenant_isolation"] },
+          // The bots' fixed accounts are bot-custody connector_accounts rows since 07.40 (member rows owner-only on top).
+          {
+            tbl: "connector_accounts",
+            rls: true,
+            force: true,
+            policies: ["personal_owner_only", "tenant_isolation"],
+          },
           {
             tbl: "connector_proposals",
             rls: true,
@@ -4169,7 +4180,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         expect(
           (
             await c.query(
-              "select id from app.connector_connections where not is_default or aad_form <> 1 or label_key=''",
+              "select id from app.connector_accounts where custody='member' and (not is_default or aad_form <> 1 or label_key='')",
             )
           ).rowCount,
         ).toBe(0);
@@ -4537,8 +4548,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         expect(rows.map((r) => r.tbl)).toEqual(
           expect.arrayContaining(["app.ai_chat_grants", "app.message_cards"]),
         );
-        // 07.14 D-06: the organization connection table is covered by the same loop, with no code of its own.
-        expect(rows.map((r) => r.tbl)).toContain("app.connector_org_connections");
+        // 07.14 D-06 / 07.40 D-05: the one account table is covered by the same loop, with no code of its own.
+        expect(rows.map((r) => r.tbl)).toContain("app.connector_accounts");
         expect(rows.filter((r) => !(r.rls && r.force && r.policy))).toEqual([]);
       } finally {
         await c.end();

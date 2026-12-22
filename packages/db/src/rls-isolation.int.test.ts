@@ -616,12 +616,6 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.connector_accounts (id, organization_id, server_id, custody, method, audience_kind, owner_user_id, label, label_key, is_default, aad_form, status, secret_id, issuer, client_id, scopes, account_label, access_expires_at, created_by) values ($1, $2, $3, 'member', 'oauth', 'owner', $4, 'Account 1', 'account 1', true, 2, 'connected', $5, 'https://auth.crm.example.test', 'ocw-client', '{crm.read}', 'ada@example.test', now() + interval '1 hour', $4)",
     [memberAccount, org, crm, user, connSecret],
   );
-  // Enumeration-only row of the earlier member table while it still exists (07.40-20 drops the table and this row with
-  // the enumerations that name it). On the organization-secret Docs server, so the mirror makes no account of it.
-  await q(
-    "insert into app.connector_connections (organization_id, user_id, server_id, status) values ($1, $2, $3, 'connected')",
-    [org, user, mcp],
-  );
   await q(
     "insert into app.member_account_shares (organization_id, user_id, conversation_id, resource_kind, resource_id, readers_at_grant) values ($1, $2, $3, 'connector', $4, 1)",
     [org, user, conv, memberAccount],
@@ -641,12 +635,6 @@ async function seedOrg(c: pg.Client, org: string) {
   await q(
     "insert into app.connector_accounts (organization_id, server_id, custody, method, audience_kind, label, label_key, aad_form, status, secret_id, issuer, client_id, scopes, account_label, access_expires_at, created_by) values ($1, $2, 'org', 'oauth', 'company', 'ops@example.test', 'ops@example.test', 3, 'connected', $3, 'https://auth.ops.example.test', 'ocw-client', '{ops.read}', 'ops@example.test', now() + interval '1 hour', $4)",
     [org, ops, orgConnSecret, user],
-  );
-  // Enumeration-only row of the earlier organization table (dropped by 07.40-20); on the organization-secret Docs
-  // server, so the mirror makes no account of it.
-  await q(
-    "insert into app.connector_org_connections (organization_id, server_id, method, status) values ($1, $2, 'oauth', 'connected')",
-    [org, mcp],
   );
   await q(
     `insert into app.vault_items (id, organization_id, scope, owner_user_id, name, handle, kind, injection, allowed_hosts, secret_ref, created_by) values ($1, $2, 'personal', $3, 'ERP key', 'k_abcdefghij', 'api_key', '{"header":"Authorization","scheme":"bearer"}', '{erp.example.test}', $4::jsonb, $3)`,
@@ -1451,12 +1439,6 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.connector_accounts (organization_id, server_id, custody, method, audience_kind, agent_id, label, label_key, aad_form, status, secret_id, created_by) values ($1, $2, 'bot', 'oauth', 'bot', $3, 'Bot account', 'bot account', 5, 'connected', $4, $5)",
     [org, crm, agent, connSecret, user],
   );
-  // Enumeration-only row of the earlier bot table (dropped by 07.40-20); on the organization-secret Docs server, so the
-  // mirror makes no account of it.
-  await q(
-    "insert into app.connector_bot_connections (organization_id, agent_id, server_id, status, connected_by) values ($1, $2, $3, 'connected', $4)",
-    [org, agent, mcp, user],
-  );
   // Phase 07.40 (D-01, D-05): next to the member, organization and bot accounts above, one shared team account (AAD
   // form 4) on the organization server, usable by Engineering, adds the audience table.
   const teamAccount = randomUUID();
@@ -1804,7 +1786,6 @@ const TOOL_APPROVAL_TABLES = [
 
 const CONNECTOR_TABLES = [
   "app.connector_oauth_clients",
-  "app.connector_connections",
   "app.member_account_shares",
   "app.vault_items",
   "app.agent_vault_grants",
@@ -1847,15 +1828,15 @@ const FILES_TABLES = ["app.saved_files", "app.message_file_refs"] as const;
 
 /**
  * Phase 07.26: the onboarding interview, the imports and their file rows (tenant policy + plan 07.26-04's permissive
- * owner policy and RESTRICTIVE owner policy: three policies, strict), the connector proposals (tenant + the RESTRICTIVE
- * proposer policy: two, strict) and the bots' fixed accounts (tenant policy only: every member of the tenant reads them).
+ * owner policy and RESTRICTIVE owner policy: three policies, strict) and the connector proposals (tenant + the RESTRICTIVE
+ * proposer policy: two, strict). The bots' fixed accounts are bot-custody `connector_accounts` rows since 07.40
+ * (CONNECTOR_TABLES and the 07.40 checks: tenant-readable, never truncated).
  */
 const BOOTSTRAP_TABLES = [
   "app.agent_onboarding",
   "app.assistant_imports",
   "app.assistant_import_files",
   "app.connector_proposals",
-  "app.connector_bot_connections",
 ] as const;
 
 /**
@@ -2224,8 +2205,7 @@ describe("tenant isolation (RLS)", () => {
                     [sourceOrg],
                   )
                 ).rows[0].n
-              : tbl === "app.connector_connections" ||
-                  tbl === "app.browser_sessions" ||
+              : tbl === "app.browser_sessions" ||
                   tbl === "app.work_browser_signins" ||
                   tbl === "app.work_session_follows" ||
                   tbl === "app.work_zone_user_preferences" ||
@@ -3252,7 +3232,7 @@ describe("tenant isolation (RLS)", () => {
       ).rejects.toThrow(/row-level security/);
     }
     // The four memory tables (and, since 07.4-07, the keychain's personal keys, their grants since 07.4-14 and member
-    // connections since 07.4-10, sealed browser sessions since 07.8-02, Work Zone sign-ins since 07.13-03, Work Zone start
+    // accounts since 07.4-10, in connector_accounts since 07.40, sealed browser sessions since 07.8-02, Work Zone sign-ins since 07.13-03, Work Zone start
     // preferences since 07.13.1.1.3, dictation languages since 07.13.1.1.5) carry the restrictive owner-only policy on
     // top of the tenant policy.
     const restrictive = await migrator.query(
@@ -3268,7 +3248,6 @@ describe("tenant isolation (RLS)", () => {
         "browser_sessions",
         "connector_accounts",
         "connector_approval_preferences",
-        "connector_connections",
         "dictation_user_preferences",
         "memory_file_revisions",
         "memory_files",
@@ -3486,30 +3465,20 @@ describe("tenant isolation (RLS)", () => {
   it("Phase 07.4: the seven connector, keychain and template tables are org-scoped, forced, seeded, with the tenant policy (+ owner-only on keys)", async () => {
     const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
     for (const tbl of CONNECTOR_TABLES) {
-      // vault_items (personal keys, 07.4-07), their grants (07.4-14) and connector_connections (07.4-10) also carry the restrictive owner-only
-      // policy; a connection is visible to its member's own session only.
+      // vault_items (personal keys, 07.4-07), their grants (07.4-14) and connector_accounts (member custody, 07.4-10 then
+      // 07.40) also carry the restrictive owner-only policy; a member account is visible to its member's own session only.
       const ownerOnly =
-        tbl === "app.vault_items" ||
-        tbl === "app.connector_connections" ||
-        tbl === "app.agent_vault_grants" ||
-        tbl === "app.connector_accounts";
+        tbl === "app.vault_items" || tbl === "app.agent_vault_grants" || tbl === "app.connector_accounts";
       expect(scoped.get(tbl), tbl).toMatchObject({ rls: true, force: true, policies: ownerOnly ? 2 : 1 });
       const owner =
-        tbl === "app.connector_connections"
+        tbl === "app.connector_accounts"
           ? (
               await migrator.query(
-                "select user_id from app.connector_connections where organization_id = $1 limit 1",
+                "select owner_user_id from app.connector_accounts where organization_id = $1 and custody = 'member' limit 1",
                 [A],
               )
-            ).rows[0].user_id
-          : tbl === "app.connector_accounts"
-            ? (
-                await migrator.query(
-                  "select owner_user_id from app.connector_accounts where organization_id = $1 and custody = 'member' limit 1",
-                  [A],
-                )
-              ).rows[0].owner_user_id
-            : null;
+            ).rows[0].owner_user_id
+          : null;
       const own = await inTenant(A, () => app.query(`select count(*)::int as n from ${tbl}`), owner);
       expect(own.rows[0].n, `${tbl} seeded`).toBeGreaterThan(0);
     }
@@ -3767,7 +3736,7 @@ describe("tenant isolation (RLS)", () => {
   });
 
   it("Phase 07.4: OAuth clients, shares, keys, key grants, templates and versions of org B are invisible and unwritable from org A", async () => {
-    for (const tbl of CONNECTOR_TABLES.filter((t) => t !== "app.connector_connections")) {
+    for (const tbl of CONNECTOR_TABLES) {
       const seeded = await migrator.query(
         `select count(*)::int as n from ${tbl} where organization_id = $1`,
         [B],
@@ -5009,7 +4978,7 @@ describe("tenant isolation (RLS)", () => {
     ).rejects.toThrow(/row-level security/);
   });
 
-  it("Phase 07.26: onboarding, imports, proposals and bot accounts are org-scoped, forced and seeded; owner tables strict; proposals the proposer's; bot accounts tenant-wide; never truncated (D-02, D-20, D-29, D-38, D-39, D-58)", async () => {
+  it("Phase 07.26: onboarding, imports and proposals are org-scoped, forced and seeded; owner tables strict; proposals the proposer's; never truncated (D-02, D-20, D-38, D-39, D-58; bot accounts: the 07.40 check)", async () => {
     const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
     const ownerColumn = (tbl: string) =>
       tbl === "app.connector_proposals" ? "proposer_user_id" : "owner_user_id";
@@ -5071,27 +5040,21 @@ describe("tenant isolation (RLS)", () => {
         );
         expect(changed, `${tbl} cross-tenant delete as ${as ?? "user-less"}`).toBe(0);
       }
-      // Inside A: the strict tables are their owner's alone (another member, an admin and a user-less session read 0);
-      // the bot accounts are read by every member of the tenant.
-      const strict = tbl !== "app.connector_bot_connections";
+      // Inside A: every table here is its owner's alone (another member, an admin and a user-less session read 0).
       for (const as of [null, randomUUID()]) {
-        expect(await count(A, tbl, as), `${tbl} in A as ${as ? "another member" : "user-less"}`).toBe(
-          strict ? 0 : 1,
-        );
+        expect(await count(A, tbl, as), `${tbl} in A as ${as ? "another member" : "user-less"}`).toBe(0);
       }
-      if (strict) {
-        // Another member cannot take the row over or write one in the owner's name.
-        const other = randomUUID();
-        const moved = await inTenant(
-          A,
-          () =>
-            app
-              .query(`update ${tbl} set ${ownerColumn(tbl)} = $1 where organization_id = $2`, [other, A])
-              .then((r) => r.rowCount),
-          other,
-        );
-        expect(moved, `${tbl} update as another member`).toBe(0);
-      }
+      // Another member cannot take the row over or write one in the owner's name.
+      const other = randomUUID();
+      const moved = await inTenant(
+        A,
+        () =>
+          app
+            .query(`update ${tbl} set ${ownerColumn(tbl)} = $1 where organization_id = $2`, [other, A])
+            .then((r) => r.rowCount),
+        other,
+      );
+      expect(moved, `${tbl} update as another member`).toBe(0);
       await expect(
         inTenant(A, () => app.query(`truncate ${tbl} cascade`), members[A]),
         `truncate ${tbl}`,

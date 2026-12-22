@@ -141,7 +141,7 @@ type PrimaryOrgAccount = AccountRow & {
 /**
  * The organization connection of each server (all, or one), on the account model (07.40 D-05, D-06): the server's
  * primary company account, which is the organization-custody row with AAD form 3 (the admin's sign-in, migrated from
- * `connector_org_connections` with its id), else the oldest organization-custody account whose audience is the whole
+ * the earlier per-server organization account with its id), else the oldest organization-custody account whose audience is the whole
  * company. A team or named-people account is never the organization connection, so adding one changes nothing here.
  * Tenant RLS scopes it to this organization; a pending row (no credential yet) is never shown.
  */

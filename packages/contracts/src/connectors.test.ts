@@ -538,7 +538,7 @@ describe("member connections (D-01, R1, R2)", () => {
     };
     expect(MemberConnector.parse(key)).toEqual(key);
     expect(MemberConnector.safeParse({ ...memberConnector, authMode: "org_secret" }).success).toBe(false);
-    // IN-02: the same column bound as the organization's (`connector_connections.account_label <= 200`).
+    // IN-02: the same column bound as the organization's (`connector_accounts.account_label <= 200`).
     expect(MemberConnector.safeParse({ ...memberConnector, accountLabel: "x".repeat(201) }).success).toBe(
       false,
     );
