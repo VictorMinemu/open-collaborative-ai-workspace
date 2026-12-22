@@ -22,7 +22,8 @@ import { audienceNames, BODY, copyNodes, errorKey, HINT, localErrorOf } from "./
  * is open, described by "You can undo until {time}." (the time in the person's zone, named when the browser runs in
  * another); one tap, no extra confirmation, hash-bound and one-use. A disconnect never offers Undo (R-04): it offers
  * Connect again, which turns this same card back into the sign-in (no navigation). An undone connect reads "Undone.
- * {Service} is no longer connected." with Connect again. Past the window Undo just disappears.
+ * {Service} is no longer connected." with Connect again. Past the window Undo just disappears. An Undo refused for good
+ * (`changed_since`) keeps the receipt, without Undo, and reads the server's "no longer allowed" line (`view.error`).
  */
 
 type ReceiptView = Extract<ConnectAskerView, { widget: "receipt" }>;
@@ -71,6 +72,9 @@ export function ConnectReceipt({
   const reconnecting = connectAgain.isPending || connectAgain.isSuccess;
   const busy = shown === "pending" || undoing || reconnecting;
   const local = busy ? null : localErrorOf(undo.error ?? connectAgain.error);
+  // The server's reason, on a settled receipt only: an Undo refused for good (changed_since) leaves the receipt done,
+  // without Undo, and says it is no longer allowed (07.41-16). A tap's own reason wins while it is the latest.
+  const code = local ?? (busy ? null : (view.error?.code ?? null));
 
   const label = view.label ?? view.service;
   const audience = view.audience;
@@ -130,9 +134,9 @@ export function ConnectReceipt({
         <span className="min-w-0 break-words">{headline}</span>
       </p>
       {sub ? <p className={HINT}>{sub}</p> : null}
-      {local ? (
+      {code !== null ? (
         <p data-testid="connect-error" className={BODY}>
-          {copyNodes(language, errorKey(local), { service: view.service })}
+          {copyNodes(language, errorKey(code), { service: view.service })}
         </p>
       ) : null}
       {undoWindow ? (

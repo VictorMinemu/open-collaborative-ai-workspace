@@ -659,6 +659,40 @@ describe("connect receipt (W5)", () => {
     expect(text(out)).not.toContain("Undo");
   });
 
+  it("an Undo refused for good (changed_since) keeps the receipt and reads the no-longer-allowed line, without Undo", () => {
+    const VENTAS_LINE: ConnectAudienceLine = { kind: "teams", names: ["Ventas"], more: 0, people: 6 };
+    for (const language of ["en", "es"] as const) {
+      h.controls.clear();
+      const out = render(
+        receipt(
+          {
+            outcome: "granted",
+            label: "soporte@",
+            audience: VENTAS_LINE,
+            undo: null,
+            error: { code: "not_allowed", retryable: false },
+          },
+          language,
+        ),
+      );
+      // The receipt still says what happened, then why Undo is gone.
+      expect(text(out)).toContain(
+        CONNECT_COPY[language].receipt_granted.replace("{names}", "Ventas").replace("{label}", "soporte@"),
+      );
+      expect(tagsOf(out, "connect-error")).toHaveLength(1);
+      expect(text(out)).toContain(CONNECT_COPY[language].error_not_allowed);
+      expect(h.controls.has("connect-undo")).toBe(false);
+      expect(out).not.toContain("<button");
+      expect(hasForbiddenConnectWord(text(out))).toBe(false);
+    }
+  });
+
+  it("a receipt without an error reads no error line", () => {
+    const out = render(receipt({ error: null }));
+    expect(tagsOf(out, "connect-error")).toHaveLength(0);
+    expect(text(out)).not.toContain(CONNECT_COPY.en.error_not_allowed);
+  });
+
   it("the asked-admin receipt is one info line, never an Undo", () => {
     const out = render(receipt({ outcome: "asked_admin", audience: null }));
     expect(text(out)).toContain("I asked your admins. I'll tell you here when it's ready.");
