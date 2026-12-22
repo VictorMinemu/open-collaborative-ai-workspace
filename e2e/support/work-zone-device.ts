@@ -27,9 +27,10 @@ import { enrollFixtureDesktop } from "./work-zone-desktop";
 export { reviewedFixtureRequest } from "./device-review";
 
 import { API_URL } from "../tests/env";
-import { fixtureAuthority, readFixtureCli, spawnFixtureRuntime } from "./headless-server";
+import { checksumOf, fixtureAuthority, readFixtureCli, spawnFixtureRuntime } from "./headless-server";
 import { asSuperuser } from "./superuser";
 import { browserEnv, deviceBrowsersRoot } from "./work-zone-browser";
+import { connectorPeer, type RuntimeControls } from "./work-zone-connectors";
 
 /** Keep the signed host identity for sharing and one-time launch review. */
 export async function startReplayDevice(owner: APIRequestContext, tag: string) {
@@ -113,6 +114,8 @@ export interface FakeDeviceHandle {
   /** Present only on a controlled signed inventory peer. */
   files?: ReturnType<typeof createFileFixture>;
   terminal?: ReturnType<typeof terminalFixture>["controls"];
+  /** 07.42-17: present only on `connectorPeer`: what its Claude Code does next. */
+  runtime?: RuntimeControls;
   deviceId: string;
   projectId: string;
   projectName: string;
@@ -240,7 +243,7 @@ async function signedFixtureEnrollment(
   }
   const out = (line: string) => {
     if (line.startsWith("User code ")) code = line.slice("User code ".length);
-    if (line.startsWith("Key checksum ")) checksum = line.slice("Key checksum ".length);
+    if (line.startsWith("Key checksum ")) checksum = checksumOf(line);
     if (!approval && line.startsWith("Waiting for approval")) {
       approval = approve()
         .catch(() => false)
@@ -807,11 +810,13 @@ export async function startFakeDevice(
     filePeer?: FileFixtureOptions;
     terminalPeer?: true;
     usagePeer?: UsageFixturePeer;
+    /** 07.42-17: a device with the connector bridge, whose runtime does what the spec says. */
+    connectorPeer?: true;
   },
 ): Promise<FakeDeviceHandle> {
   if (
-    (opts.filePeer || opts.terminalPeer || opts.usagePeer) &&
-    ([opts.filePeer, opts.terminalPeer, opts.usagePeer].filter(Boolean).length > 1 ||
+    (opts.filePeer || opts.terminalPeer || opts.usagePeer || opts.connectorPeer) &&
+    ([opts.filePeer, opts.terminalPeer, opts.usagePeer, opts.connectorPeer].filter(Boolean).length > 1 ||
       opts.host === "desktop" ||
       opts.env?.OCW_RUNTIME_HOST === "desktop" ||
       opts.extraProjects?.length)
@@ -830,9 +835,11 @@ export async function startFakeDevice(
   const env = fakeDeviceEnv({ ...process.env, HOME: home, CODEX_HOME: join(home, ".codex") }, home, opts);
   let daemon: ChildProcess | null = null;
   let files: ReturnType<typeof createFileFixture> | undefined;
+  let bridge: ReturnType<typeof connectorPeer> | undefined;
   const found: { deviceId?: string; projectId?: string; extra: Record<string, string> } = { extra: {} };
   const shutdown = async () => {
-    if (files) return files.disconnect();
+    const peer = files ?? bridge;
+    if (peer) return peer.disconnect();
     const proc = daemon;
     daemon = null;
     if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
@@ -892,24 +899,29 @@ export async function startFakeDevice(
     for (const extra of extraRepos) {
       await runtimeCli(["add-project", extra.dir]);
     }
-    if (opts.filePeer || opts.terminalPeer || opts.usagePeer) {
+    if (opts.filePeer || opts.terminalPeer || opts.usagePeer || opts.connectorPeer) {
       if (!localId || desktop) throw Error("Missing signed project registration");
       const keys = serviceDeviceKeys(authority.context, authority.provider);
       const config = { serverUrl: API_URL, deviceId: found.deviceId };
-      files = createFileFixture({
-        ...(opts.filePeer ?? {
-          sessionFiles: false,
-          promptFileRefs: false,
-          paths: [],
-          ...(opts.usagePeer ? { usagePeer: opts.usagePeer } : { terminalPeer: true as const }),
-        }),
+      const host = {
         name: opts.name,
         projectName: opts.projectName,
         localId,
         url: toWebSocketUrl(API_URL),
-        getSignedCredential: (signal) => exchangeDeviceKey(config, keys, signal),
-      });
-      await files.start();
+        getSignedCredential: (signal: AbortSignal) => exchangeDeviceKey(config, keys, signal),
+      };
+      if (opts.connectorPeer) bridge = connectorPeer(host);
+      else
+        files = createFileFixture({
+          ...(opts.filePeer ?? {
+            sessionFiles: false,
+            promptFileRefs: false,
+            paths: [],
+            ...(opts.usagePeer ? { usagePeer: opts.usagePeer } : { terminalPeer: true as const }),
+          }),
+          ...host,
+        });
+      await (files ?? bridge)?.start();
     } else daemon = await start();
 
     await expect
@@ -948,15 +960,16 @@ export async function startFakeDevice(
       return devices.devices.find((d) => d.id === deviceId)?.status ?? "missing";
     };
     const restart = async () => {
-      if ((daemon && daemon.exitCode === null) || files?.connected()) return;
+      if ((daemon && daemon.exitCode === null) || (files ?? bridge)?.connected()) return;
       if (files) await files.reconnect();
+      else if (bridge) await bridge.reconnect();
       else daemon = await start();
       await expect
         .poll(statusOf, { timeout: 30_000, message: `${opts.name} comes back online` })
         .toBe("online");
     };
     const removeProject = async () => {
-      if (files) throw Error("The file fixture has one fixed project");
+      if (files || bridge) throw Error("The signed fixture has one fixed project");
       if (!localId) throw new Error("the scratch project's local id is unknown");
       await runtimeCli(["remove-project", localId]);
       await expect
@@ -979,10 +992,11 @@ export async function startFakeDevice(
       ocwHome: home,
       runtimeCli,
       shutdown,
+      ...(bridge ? { runtime: bridge.controls } : {}),
       ...(files?.terminal ? { terminal: files.terminal } : files && !opts.usagePeer ? { files } : {}),
       exited: () =>
-        files
-          ? !files.connected()
+        (files ?? bridge)
+          ? !(files ?? bridge)?.connected()
           : daemon !== null && (daemon.exitCode !== null || daemon.signalCode !== null),
       restart,
       removeProject,

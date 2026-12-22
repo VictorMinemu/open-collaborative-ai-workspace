@@ -847,7 +847,17 @@ function LoadedSession({
               </ConnectorPlaces>
             </div>
             <SessionMemoryStrip session={session} />
-            <div ref={dock} className="grid grid-cols-[minmax(0,1fr)] gap-3 pt-1">
+            <div
+              ref={dock}
+              className={cn(
+                "gap-3 pt-1",
+                // The question gives way inside itself, so its answers and the composer stay on screen. A window too
+                // low for both scrolls here.
+                askedCall
+                  ? "flex min-h-0 flex-col [@media(max-height:700px)]:overflow-y-auto"
+                  : "grid grid-cols-[minmax(0,1fr)]",
+              )}
+            >
               {showCheckout ? (
                 <div
                   aria-live="polite"

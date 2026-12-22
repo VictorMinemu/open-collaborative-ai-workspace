@@ -12,7 +12,7 @@ import {
   type WorkConnectorCallView,
 } from "@ocw/contracts";
 import { Ban, Check, ChevronDown, CircleHelp, Clock, Plug, ShieldAlert, X } from "lucide-react";
-import { createContext, type ReactNode, useId, useRef, useState } from "react";
+import { createContext, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { RequestNotices } from "@/components/approvals/tool-call-view";
 import { untrustedNodes } from "@/components/approvals/untrusted-text";
 import {
@@ -30,12 +30,13 @@ import {
   connectLeadOf,
   connectPillOf,
 } from "@/components/chat/connect-card";
-import { ACTION, BODY, copyNodes, FOOTER, FOOTER_ROW, HINT } from "@/components/chat/connect-parts";
+import { ACTION, BODY, copyNodes, FOOTER, HINT } from "@/components/chat/connect-parts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { isApiError } from "@/lib/api";
 import { useApproval, useDecideApproval } from "@/lib/approval-queries";
+import { showQuestion } from "@/lib/open-questions";
 import { cn } from "@/lib/utils";
 import { useConnectorCalls, useWorkConnectCard } from "@/lib/work-connector-queries";
 import { RUNTIMES, RuntimeLogo } from "./meta";
@@ -113,6 +114,21 @@ function accountNodes(
 const serviceOf = (language: ConnectLanguage, call: WorkConnectorCallView) =>
   call.service ?? connectText(language, "work_this_service");
 
+/** A program's name for a tool: one word, or several joined the way programs join them. */
+const PROGRAM_NAME = /^[A-Za-z0-9]+(?:[_.-][A-Za-z0-9]+)*$/;
+
+/** What the call does, in words: many services only publish `create_ticket`. Everything else is shown as it came. */
+export function actionWords(action: string): string {
+  if (!PROGRAM_NAME.test(action)) return action;
+  const words = action
+    .replace(/[_.-]/g, " ")
+    .replace(
+      /([a-z0-9])([A-Z])(?=[a-z])/g,
+      (_, end: string, start: string) => `${end} ${start.toLowerCase()}`,
+    );
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 /** Why a call did not do what it was asked, in one sentence; null when there is nothing to say. */
 function endingNodes(language: ConnectLanguage, call: WorkConnectorCallView): ReactNode {
   const service = serviceOf(language, call);
@@ -167,7 +183,7 @@ export function ConnectorCallRow({
               : untrustedNodes(call.service)}
           </span>
           {call.action !== null && call.action !== call.service ? (
-            <> · {untrustedNodes(call.action)}</>
+            <> · {untrustedNodes(actionWords(call.action))}</>
           ) : null}
           {account ? <> · {accountNodes(language, account, author, "work_call_account")}</> : null}
           <span className="sr-only"> {connectText(language, `work_state_${call.state}`)}</span>
@@ -268,23 +284,29 @@ type RequestDetails = NonNullable<ReturnType<typeof detailsOf>>;
 const isEmpty = ({ people, fields, full }: RequestDetails) =>
   people.length === 0 && fields.length === 0 && full === null;
 
+const TenMinutes = ({ language }: { language: ConnectLanguage }) => (
+  <p className={cn(HINT, "min-w-0")}>{connectText(language, "work_ten_minutes")}</p>
+);
+
 function Details({
   language,
   service,
   details,
   open,
   onOpen,
+  fit,
 }: {
   language: ConnectLanguage;
   service: string;
   details: RequestDetails;
   open: boolean;
   onOpen: (open: boolean) => void;
+  fit: boolean;
 }) {
   const id = useId();
-  if (isEmpty(details)) return null;
+  if (isEmpty(details)) return <TenMinutes language={language} />;
   return (
-    <div className="grid min-w-0 gap-1.5">
+    <div className={cn("grid min-w-0 gap-1.5", fit && "flex min-h-0 flex-col")}>
       {details.full === null ? null : (
         <p data-testid="connector-shortened" className={BODY}>
           {connectText(language, "work_shortened")}
@@ -297,22 +319,25 @@ function Details({
           maskedSecret: connectText(language, "work_masked_secret"),
         }}
       />
-      <Button
-        type="button"
-        variant="link"
-        size="sm"
-        data-testid="connector-details-toggle"
-        aria-expanded={open}
-        aria-controls={open ? id : undefined}
-        onClick={() => onOpen(!open)}
-        className="h-auto w-fit px-0 has-[>svg]:px-0 max-lg:min-h-11"
-      >
-        {connectText(language, "work_see_details")}
-        <ChevronDown
-          aria-hidden
-          className={cn("transition-transform motion-reduce:transition-none", open && "rotate-180")}
-        />
-      </Button>
+      <div className="flex min-w-0 shrink-0 items-center justify-between gap-3">
+        <Button
+          type="button"
+          variant="link"
+          size="sm"
+          data-testid="connector-details-toggle"
+          aria-expanded={open}
+          aria-controls={open ? id : undefined}
+          onClick={() => onOpen(!open)}
+          className="h-auto w-fit shrink-0 px-0 has-[>svg]:px-0 max-lg:min-h-11"
+        >
+          {connectText(language, "work_see_details")}
+          <ChevronDown
+            aria-hidden
+            className={cn("transition-transform motion-reduce:transition-none", open && "rotate-180")}
+          />
+        </Button>
+        <TenMinutes language={language} />
+      </div>
       {open ? (
         // Long requests scroll here, so the answers stay on screen.
         <div
@@ -322,7 +347,10 @@ function Details({
           aria-label={connectText(language, "work_will_receive", { service })}
           // biome-ignore lint/a11y/noNoninteractiveTabindex: a region that scrolls must be reachable by keyboard
           tabIndex={0}
-          className="scrollbar-thin @container grid max-h-[45dvh] min-w-0 gap-2.5 overflow-y-auto rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+          className={cn(
+            "scrollbar-thin @container grid min-w-0 gap-2.5 overflow-y-auto rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+            fit ? "min-h-0 content-start" : "max-h-[45dvh]",
+          )}
         >
           {details.people.length > 0 ? <ToolFieldList fields={details.people} section="value" /> : null}
           {details.fields.length > 0 || details.full ? (
@@ -366,11 +394,14 @@ function Question({
   approval: { query, decidable },
   titleId,
   more = 0,
+  fit = false,
   onAnswer,
   onAnswered,
 }: QuestionProps & {
   approval: CallApproval;
   titleId: string;
+  /** The place decides the height, and what will be sent scrolls in what the answers leave. */
+  fit?: boolean;
   /** Calls that wait behind this one. */
   more?: number;
   onAnswer?: () => void;
@@ -396,6 +427,9 @@ function Question({
   const readable = details !== null && (details.asShown || open);
   const firstId = `${titleId}-first`;
 
+  const onPage = decidable ? call.approvalId : null;
+  useEffect(() => (onPage === null ? undefined : showQuestion(onPage)), [onPage]);
+
   function answer(next: "approved" | "denied") {
     if (sending.current || !decidable || !query.data) return;
     if (next === "approved" && !readable) return;
@@ -414,7 +448,7 @@ function Question({
 
   return (
     <>
-      <div className="flex items-start gap-3 bg-warning/10 px-3.5 py-3">
+      <div className="flex shrink-0 items-start gap-3 bg-warning/10 px-3.5 py-3">
         <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-warning/20 text-warning">
           <ShieldAlert aria-hidden className="size-4.5" />
         </span>
@@ -424,7 +458,7 @@ function Question({
           </p>
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             {call.action !== null ? (
-              <p className={cn(BODY, "min-w-0")}>{untrustedNodes(call.action)}</p>
+              <p className={cn(BODY, "min-w-0")}>{untrustedNodes(actionWords(call.action))}</p>
             ) : null}
             {call.readOnly === false ? (
               <Badge variant="warning">{connectText(language, "work_changes_data")}</Badge>
@@ -439,16 +473,24 @@ function Question({
         </div>
       </div>
       {decidable && query.data ? (
-        <div className="grid min-w-0 gap-1.5 px-3.5 py-2.5">
+        <div className={cn("grid min-w-0 gap-1.5 px-3.5 py-2.5", fit && "flex min-h-0 flex-col")}>
           {details ? (
-            <Details language={language} service={service} details={details} open={open} onOpen={setChosen} />
-          ) : null}
+            <Details
+              language={language}
+              service={service}
+              details={details}
+              open={open}
+              onOpen={setChosen}
+              fit={fit}
+            />
+          ) : (
+            <TenMinutes language={language} />
+          )}
           {readable ? null : (
             <p id={firstId} data-testid="connector-open-first" className={BODY}>
               {connectText(language, details ? "work_open_first" : "work_load_failed")}
             </p>
           )}
-          <p className={HINT}>{connectText(language, "work_ten_minutes")}</p>
           {decide.isError ? (
             <p role="alert" data-testid="connector-answer-failed" className={BODY}>
               {connectText(language, "work_answer_failed")}
@@ -457,8 +499,9 @@ function Question({
         </div>
       ) : null}
       {decidable || loading ? (
-        <div className={FOOTER} aria-busy={busy || loading || undefined}>
-          <div className={FOOTER_ROW}>
+        <div className={cn(FOOTER, "shrink-0")} aria-busy={busy || loading || undefined}>
+          {/* Two short answers fit side by side on a phone, and leave the room to what will be sent. */}
+          <div className="grid min-w-0 flex-1 grid-cols-2 gap-2 sm:flex sm:justify-end">
             {(
               [
                 ["denied", "outline", "connector-deny", "work_dont_allow"],
@@ -569,8 +612,18 @@ export function ConnectorApprovalBanner({
   if (!approval.waits) return null;
   const language = browserLanguage();
   return (
-    <div data-testid="connector-approval-banner" className="mx-auto w-full max-w-3xl px-4 sm:px-6">
-      <section aria-labelledby={titleId} className={cn(FRAME, "shadow-lg shadow-warning/5")}>
+    <div
+      data-testid="connector-approval-banner"
+      className={cn(
+        "mx-auto flex max-h-[55dvh] w-full max-w-3xl flex-col px-4 sm:px-6",
+        // Its own height, down to where the answers and one line of the request still show.
+        approval.decidable && "min-h-52",
+      )}
+    >
+      <section
+        aria-labelledby={titleId}
+        className={cn(FRAME, "flex min-h-0 flex-col shadow-lg shadow-warning/5")}
+      >
         {approval.decidable ? (
           <p role="alert" className="sr-only">
             {connectText(language, "work_wants_to_use", {
@@ -583,6 +636,7 @@ export function ConnectorApprovalBanner({
           {...props}
           approval={approval}
           titleId={titleId}
+          fit
           more={pendingCount - 1}
           onAnswered={onAnswered}
         />
@@ -678,9 +732,9 @@ export function ConnectCardRow({
             </span>
             <StatusPill key={`${pill.status}:${pill.label}`} status={pill.status} label={pill.label} />
           </div>
-          <h3 id={`${id}-title`} data-testid="connect-card-title" tabIndex={-1} className="sr-only">
+          <h2 id={`${id}-title`} data-testid="connect-card-title" tabIndex={-1} className="sr-only">
             {connectLeadOf(view)}
-          </h3>
+          </h2>
         </div>
         <ConnectCard host={{ requestId }} view={view} now={now} />
       </article>

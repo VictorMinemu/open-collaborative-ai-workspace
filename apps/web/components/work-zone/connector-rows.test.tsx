@@ -217,6 +217,23 @@ describe("a call row (R-02: it says which account answered)", () => {
     expect(text(row(call({ action: "Zendesk" })))).toBe("Zendesk · as soporte@ Done");
   });
 
+  it("a tool that only has a program's name reads as words, in the row and in the question", () => {
+    for (const [name, words] of [
+      ["create_ticket", "Create ticket"],
+      ["send-message", "Send message"],
+      ["listOpenIssues", "List open issues"],
+      ["API-post-page", "API post page"],
+      ["search", "Search"],
+      ["Create ticket (EU_west)", "Create ticket (EU_west)"],
+      ["eliminar_reseña", "eliminar_reseña"],
+      ["pay_now\u202e", "pay_now"],
+    ] as const)
+      expect(text(row(call({ action: name }))), name).toContain(`Zendesk · ${words}`);
+    const waiting = held({ action: "create_ticket" });
+    for (const surface of ["row", "banner"] as const)
+      expect(text(show(surface, waiting, { detail: approval() })), surface).toContain("Create ticket");
+  });
+
   it("names from outside are text: no markup, no link, and a hidden character shows", () => {
     const html = row(
       call({
@@ -288,6 +305,7 @@ describe("a connect card in the session", () => {
     for (const part of ["Connection", "Waiting for you", "Sign in with Notion", "Only you can use it"])
       expect(words).toContain(part);
     expect(html).toContain('data-testid="connect-card"');
+    expect(html).toMatch(/<h2 [^>]*data-testid="connect-card-title"/);
     expect(html).toContain("max-w-[34rem]");
     expect(html).toContain(`data-request-id="${CARD}"`);
     expect(text(card(signInView({}, "es"), "codex"))).toMatch(/^Codex .*Conexión.*Te toca a ti/);

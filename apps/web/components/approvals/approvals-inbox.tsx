@@ -175,7 +175,11 @@ function RowTitle({ text }: { text: string }) {
   }, []);
   return (
     <Tooltip content={text} disabled={!cut}>
-      <span ref={ref} className="min-w-0 flex-1 truncate font-semibold text-sm">
+      {/* A phone has no tooltip to read the rest in: the title takes a second line there. */}
+      <span
+        ref={ref}
+        className="min-w-0 flex-1 font-semibold text-sm max-lg:line-clamp-2 max-lg:[overflow-wrap:anywhere] lg:truncate"
+      >
         {text}
       </span>
     </Tooltip>
