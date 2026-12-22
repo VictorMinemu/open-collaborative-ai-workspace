@@ -264,6 +264,7 @@ export function registerAccountManageRoutes(app: App, core: Core, perms: Permiss
           organizationId,
           serverId: row.serverId,
           actingUserId: userId,
+          accountId: row.id,
         });
         if (!done) throw missingAccount();
       }

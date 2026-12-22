@@ -574,7 +574,12 @@ export async function ownConnection(
  * so they never add a second company account beside the one shown (which would tie every unlabeled call). Tenant RLS;
  * optionally locked.
  */
-async function primaryOrgAccount(tx: Tx, serverId: string, lock = false): Promise<LiveAccountRow | null> {
+async function primaryOrgAccount(
+  tx: Tx,
+  serverId: string,
+  lock = false,
+  accountId?: string,
+): Promise<LiveAccountRow | null> {
   const q = tx
     .select()
     .from(connectorAccounts)
@@ -582,6 +587,7 @@ async function primaryOrgAccount(tx: Tx, serverId: string, lock = false): Promis
       and(
         eq(connectorAccounts.custody, "org"),
         eq(connectorAccounts.serverId, serverId),
+        accountId ? eq(connectorAccounts.id, accountId) : undefined,
         inArray(connectorAccounts.method, ["oauth", "client_credentials"]),
         holdsCredential(),
         sql`(${connectorAccounts.aadForm} = 3 or ${connectorAccounts.audienceKind} = 'company')`,
@@ -1834,10 +1840,14 @@ const DISCONNECT_ATTEMPTS = 3;
  * turn before anything is deleted, and `revoked` describes the grant that is deleted. After `DISCONNECT_ATTEMPTS`
  * changes in a row it answers 409 `org_connection_changed` and deletes nothing.
  * Null when the server has no organization connection (nothing is sent then).
+ *
+ * The account is pinned (security review, TOCTOU): the one `p.accountId` names, else the one Settings shows when the
+ * first read runs; every later read and the delete lock exactly that id. When it is gone the answer is null, never
+ * another account that has become the one shown meanwhile; `changed` means the same account holds a new credential.
  */
 export async function disconnectOrg(
   core: Core,
-  p: { organizationId: string; serverId: string; actingUserId: string },
+  p: { organizationId: string; serverId: string; actingUserId: string; accountId?: string },
 ): Promise<{ revoked: boolean } | null> {
   const key: OrgConnectionKey = { ...p, principal: "organization" };
   const store = storeOf(key);
@@ -1845,11 +1855,13 @@ export async function disconnectOrg(
     a: Pick<AccountRow, "id" | "secretId" | "updatedAt">,
     b: Pick<AccountRow, "id" | "secretId" | "updatedAt">,
   ) => a.id === b.id && a.secretId === b.secretId && a.updatedAt === b.updatedAt;
+  let target = p.accountId;
   for (let attempt = 0; attempt < DISCONNECT_ATTEMPTS; attempt++) {
     const found = await core.db.withTenant(store.tenant, async (tx) => {
       if (!(await store.server(tx))) return null;
-      const row = await primaryOrgAccount(tx, p.serverId);
+      const row = await primaryOrgAccount(tx, p.serverId, false, target);
       if (!row) return null;
+      target = row.id;
       const version = { id: row.id, secretId: row.secretId, updatedAt: row.updatedAt };
       const bundle = await openBundle(tx, core, store, row);
       if (bundle?.kind === "client_credentials") {
@@ -1870,7 +1882,7 @@ export async function disconnectOrg(
     const done = await core.db.withTenant(store.tenant, async (tx) => {
       // The server row first, as the store paths take it, then the connection row, as refreshes take it.
       if (!(await orgAccountServer(tx, p.serverId, true))) return null;
-      const row = await primaryOrgAccount(tx, p.serverId, true);
+      const row = await primaryOrgAccount(tx, p.serverId, true, found.version.id);
       if (!row) return null;
       if (!sameVersion(row, found.version)) return "changed" as const;
       await deleteAccount(tx, row);

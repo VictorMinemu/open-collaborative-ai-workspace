@@ -705,4 +705,29 @@ describe("the organization connection the page shows is the one its actions chan
     expect(await companyAccounts(server.id)).toEqual([]);
     expect((await dtoOf(server.id)).orgConnection).toBeNull();
   });
+
+  // Security review (TOCTOU): Disconnect pins the account it read. When that account goes while the revocation is in
+  // flight, the next company account (now the one shown) is never deleted in its place.
+  it("a Disconnect whose account went meanwhile answers 404 and never deletes the next company account", async () => {
+    const server = await registerCcConnector(s);
+    const clientCredentials = { clientId: PRE_REGISTERED_CC, clientSecret: CC_SECRET };
+    for (const label of ["Ops", "Ops 2"])
+      await ok(
+        s.victor.request("POST", `/api/v1/connectors/${server.id}/accounts`, {
+          label,
+          audience: { kind: "company" },
+          clientCredentials,
+        }),
+      );
+    const [ops, next] = (await companyAccounts(server.id)) as [Json, Json];
+    expect([ops.label, next.label]).toEqual(["Ops", "Ops 2"]);
+    s.fake.setScenario({ slow_revoke_ms: 1_500 });
+    const disconnecting = s.victor.request("DELETE", `/api/v1/connectors/${server.id}/org-connection`);
+    await new Promise((r) => setTimeout(r, 300));
+    // "Ops" goes while its revocation is in flight; "Ops 2" becomes the account Settings shows.
+    await s.su.query("delete from app.connector_accounts where id = $1", [ops.id]);
+    await fails(disconnecting, 404, "not_connected");
+    s.fake.setScenario({});
+    expect((await companyAccounts(server.id)).map((a) => a.id)).toEqual([next.id]);
+  });
 });
