@@ -605,27 +605,27 @@ async function clearBotConnections(core: Core, tx: Tx, serverId: string): Promis
 }
 
 /**
- * Deletes every member connection of a server and its sealed credential, in the caller's transaction, and audits the
- * count; then every bot's fixed account of the server and its secret (07.26 D-45, `clearBotConnections`). Tokens are
- * destroyed locally; nothing is revoked at the provider (mcp does not depend on the connectors module; a member's own
- * disconnect revokes there).
+ * Deletes every member's own account of a server and its sealed credential (custody `member`, through `clearAccounts`,
+ * past the owner-only policy on this `mcp.manage` path, WINDOWS #186), in the caller's transaction, and audits how many
+ * members were connected (the count the confirmation named); then every bot's fixed account of the server and its secret
+ * (07.26 D-45, `clearBotConnections`). Tokens are destroyed locally; nothing is revoked at the provider (mcp does not
+ * depend on the connectors module; a member's own disconnect revokes there).
  */
 async function clearConnections(core: Core, tx: Tx, serverId: string, reason: ClearReason): Promise<number> {
-  // Every member's row, past the owner-only policy, through the `mcp.manage` path (WINDOWS #186): the function deletes
-  // the tenant's rows of this server and hands back only the ids of their sealed secrets.
-  const res = await tx.execute(sql`select secret_id from app.clear_connector_connections(${serverId}::uuid)`);
-  const removed = (res.rows as Array<{ secret_id: string | null }>).map((r) => ({ secretId: r.secret_id }));
-  for (const r of removed) if (r.secretId) await core.secrets.remove(tx, r.secretId);
-  if (removed.length > 0) {
+  const members = (await connectionCounts(tx, serverId)).get(serverId) ?? 0;
+  for (const secretId of await clearAccounts(tx, { serverId, agentId: null, custodies: ["member"] })) {
+    await core.secrets.remove(tx, secretId);
+  }
+  if (members > 0) {
     await core.audit.record(tx, {
       action: "connector.connections_cleared",
       resourceType: "mcp_server",
       resourceId: serverId,
-      metadata: { serverId, count: removed.length, reason },
+      metadata: { serverId, count: members, reason },
     });
   }
   await clearBotConnections(core, tx, serverId);
-  return removed.length;
+  return members;
 }
 
 /**

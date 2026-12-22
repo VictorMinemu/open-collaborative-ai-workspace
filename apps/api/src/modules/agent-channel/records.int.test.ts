@@ -1020,7 +1020,7 @@ describe("per-member connector: written with the requester's own account, only w
       201,
     );
     await s.su.query(
-      "update app.connector_connections set last_used_at = null where user_id = $1 and server_id = $2",
+      "update app.connector_accounts set last_used_at = null where custody = 'member' and owner_user_id = $1 and server_id = $2",
       [s.samId, personal.id],
     );
     const second = await mention(s.sam, card.messageId);
@@ -1118,9 +1118,10 @@ describe("per-member connector: written with the requester's own account, only w
       mcpServerId: personal.id,
     });
     expect((await row(watched.id)).snapshot).toMatchObject({ "/total": "1250.00" });
-    await s.su.query("update app.connector_connections set last_used_at = null where server_id = $1", [
-      personal.id,
-    ]);
+    await s.su.query(
+      "update app.connector_accounts set last_used_at = null where custody = 'member' and server_id = $1",
+      [personal.id],
+    );
 
     const { eventId } = await mention(s.sam, c.messageId);
     const r = await update(eventId, { "/status": "Shipped" });

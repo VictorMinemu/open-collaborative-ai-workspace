@@ -15,7 +15,6 @@ import {
 } from "@ocw/contracts";
 import {
   connectorAccounts,
-  connectorConnections,
   connectorOAuthClients,
   mcpServers,
   memberAccountShares,
@@ -72,7 +71,6 @@ import {
  *   the caller sends upstream and redacts (`secretParts`).
  */
 
-type ConnectionRow = typeof connectorConnections.$inferSelect;
 type ServerRow = typeof mcpServers.$inferSelect;
 
 export const connectionAad = (
@@ -544,32 +542,13 @@ function accountFilter(key: CredentialKey): SQL | undefined {
 }
 
 /**
- * Reads the account a filter names, optionally locked. Locked, an account still written through an earlier table
- * (forms 1, 2, 3, 5) has that table's row locked first, then its own: the order a legacy write takes them (the legacy
- * row, then the mirror trigger's update of the account), so a refresh, a store and a disconnect never deadlock. A row
- * that moved between the peek and the lock (a new default) is read again.
+ * Reads the account a filter names, optionally locked (`for update`: a row that stops matching while the lock is awaited,
+ * a default that moved, is skipped by PostgreSQL's re-check).
  */
 async function readAccount(tx: Tx, where: SQL | undefined, lock = false): Promise<AccountRow | null> {
-  if (!lock) {
-    const [row] = await tx.select().from(connectorAccounts).where(where).limit(1);
-    return row ?? null;
-  }
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const [peek] = await tx
-      .select({ id: connectorAccounts.id, aadForm: connectorAccounts.aadForm })
-      .from(connectorAccounts)
-      .where(where)
-      .limit(1);
-    if (!peek) return null;
-    await lockLegacyRows(tx, [peek]);
-    const [row] = await tx
-      .select()
-      .from(connectorAccounts)
-      .where(and(where, eq(connectorAccounts.id, peek.id)))
-      .for("update");
-    if (row) return row;
-  }
-  return null;
+  const q = tx.select().from(connectorAccounts).where(where).limit(1);
+  const [row] = lock ? await q.for("update") : await q;
+  return row ?? null;
 }
 
 /** The account a credential key names (`accountFilter`), only while it holds a credential, optionally locked. */
@@ -615,7 +594,7 @@ type CredentialRow = Pick<
 >;
 
 type CredentialUpdate = Partial<
-  Pick<ConnectionRow, "status" | "secretId" | "lastError" | "accessExpiresAt" | "scopes" | "updatedAt">
+  Pick<AccountRow, "status" | "secretId" | "lastError" | "accessExpiresAt" | "scopes" | "updatedAt">
 >;
 
 /**
@@ -687,59 +666,28 @@ const aadOf = (organizationId: string, row: CredentialRow) =>
     agentId: row.agentId,
   });
 
-// ------------------------------------------------- legacy writes (07.40 transition: until plan 17 switches writers)
-// The only place the earlier tables are named besides the store functions' writes: an account mirrored from one of them
-// (forms 1, 2, 3, 5) is locked and written there, and its mirror trigger copies the write to `connector_accounts`, so
-// both stay equal while earlier readers remain. Nothing is read from these tables.
+// ------------------------------------------------------------------- writes (07.40 D-05: `connector_accounts` only)
 
-/** The earlier table an account is still written through (its mirror keeps both equal), or null for a new account. */
-function legacyTableOf(aadForm: number) {
-  if (aadForm === 1 || aadForm === 2) return connectorConnections;
-  return null;
-}
-
-/** Locks the earlier tables' rows of these accounts (`for update`) before the accounts themselves are locked. */
-async function lockLegacyRows(tx: Tx, rows: ReadonlyArray<{ id: string; aadForm: number }>): Promise<void> {
-  for (const row of rows) {
-    const legacy = legacyTableOf(row.aadForm);
-    if (legacy) await tx.select({ id: legacy.id }).from(legacy).where(eq(legacy.id, row.id)).for("update");
-  }
-}
-
-/**
- * Writes an account's state where its credential is kept: an account mirrored from an earlier table is written there
- * (the mirror trigger copies it, so both stay equal while earlier readers remain), a shared account sealed since 07.40
- * (form 4) in `connector_accounts` itself.
- */
+/** Writes an account's state on its `connector_accounts` row (every custody, every AAD form). */
 async function writeAccount(
   tx: Tx,
-  row: { id: string; aadForm: number },
+  row: { id: string },
   set: CredentialUpdate & { lastUsedAt?: string },
 ): Promise<void> {
-  const legacy = legacyTableOf(row.aadForm);
-  if (legacy) {
-    await tx.update(legacy).set(set).where(eq(legacy.id, row.id));
-    return;
-  }
   await tx.update(connectorAccounts).set(set).where(eq(connectorAccounts.id, row.id));
 }
 
-/** Deletes an account where it is kept (an earlier table's mirror deletes the account row with it). */
-async function deleteAccount(tx: Tx, row: { id: string; aadForm: number }): Promise<void> {
-  const legacy = legacyTableOf(row.aadForm);
-  if (legacy) {
-    await tx.delete(legacy).where(eq(legacy.id, row.id));
-    return;
-  }
+/** Deletes an account's `connector_accounts` row (its sealed secret is the caller's to remove). */
+async function deleteAccount(tx: Tx, row: { id: string }): Promise<void> {
   await tx.delete(connectorAccounts).where(eq(connectorAccounts.id, row.id));
 }
 
-/** Makes one of a member's accounts their default, where member accounts are kept. */
+/** Makes one of a member's own accounts their default. */
 async function makeMemberDefault(tx: Tx, accountId: string): Promise<void> {
   await tx
-    .update(connectorConnections)
+    .update(connectorAccounts)
     .set({ isDefault: true })
-    .where(eq(connectorConnections.id, accountId));
+    .where(and(eq(connectorAccounts.id, accountId), eq(connectorAccounts.custody, "member")));
 }
 
 // ---------------------------------------------------------------- custody
@@ -748,7 +696,7 @@ async function makeMemberDefault(tx: Tx, accountId: string): Promise<void> {
  * One custody implementation for every key (07.40 D-05): the key names one `connector_accounts` row (`accountFilter`);
  * the server is looked up in the modes of its custody; the AAD and the refresh lock come from the row's stored form
  * (forms 1, 2, 3 and 5 are the strings and Redis keys used before 07.40, so nothing is re-sealed and a rolling deploy
- * never refreshes a rotating token twice); writes go where the credential is kept (`writeAccount`).
+ * never refreshes a rotating token twice); writes go to that row (`writeAccount`).
  */
 function storeOf(key: CredentialKey): CredentialStore {
   const custody = keyCustody(key);
@@ -927,8 +875,7 @@ export type MemberConnectionTarget =
 
 /**
  * A member's own accounts of a connector, oldest first (07.40 D-05: custody `member` rows of `connector_accounts`; RLS:
- * owner only). Locked, the per (member, server) advisory lock serializes adds, then the accounts are locked in the order
- * a legacy write takes them (`lockLegacyRows`).
+ * owner only). Locked, the per (member, server) advisory lock serializes adds, then the accounts are locked.
  */
 export async function memberAccounts(
   tx: Tx,
@@ -952,7 +899,6 @@ export async function memberAccounts(
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${"connector-accounts:" + userId + ":" + serverId},0))`,
     );
-    await lockLegacyRows(tx, await q());
   }
   const rows = lock ? await q().for("update") : await q();
   return rows.flatMap((row) => asMember(row) ?? []);
@@ -970,12 +916,17 @@ export function checkAccountLabel(
     throw conflict("Remove an account before adding another", "connector_account_cap");
   return key;
 }
-/** Seals the bundle and upserts the member's row (`connected`, `last_error` null), re-sealing in place. */
+/**
+ * Seals the bundle and upserts the member's own account (07.40 D-05: custody `member`, audience `owner`, AAD form 2,
+ * written to `connector_accounts` only): `connected`, `last_error` null, re-sealing in place. A new account takes the
+ * given label (else the provider's, else "Account 1"), is the default when it is the member's first, and counts
+ * against the five-account cap; a reconnect keeps its id, label, default and `connected_at`.
+ */
 export async function storeConnection(
   tx: Tx,
   core: Core,
   p: { userId: string; serverId: string; bundle: StoredBundle; account?: MemberConnectionTarget },
-): Promise<ConnectionRow> {
+): Promise<MemberAccountRow> {
   const { organizationId } = tenantOf(tx);
   if (!MEMBER_KINDS.has(p.bundle.kind)) throw new Error("not a member credential");
   const account = p.account;
@@ -1007,9 +958,10 @@ export async function storeConnection(
   const now = new Date().toISOString();
   const oauth = p.bundle.kind === "oauth" ? p.bundle : null;
   const values = {
+    method: p.bundle.kind === "secret" ? ("secret" as const) : ("oauth" as const),
     // A reconnect can be a different provider account. Renames, default changes and token refresh do not rotate this.
     authorizationId: randomUUID(),
-    aadForm: 2,
+    aadForm: CONNECTOR_ACCOUNT_AAD_FORMS.member,
     status: "connected" as const,
     secretId,
     issuer: oauth?.issuer ?? null,
@@ -1023,25 +975,30 @@ export async function storeConnection(
   };
   const [row] = previous
     ? await tx
-        .update(connectorConnections)
+        .update(connectorAccounts)
         .set({ ...values, connectedAt: previous.connectedAt })
-        .where(eq(connectorConnections.id, id))
+        .where(and(eq(connectorAccounts.id, id), eq(connectorAccounts.custody, "member")))
         .returning()
     : await tx
-        .insert(connectorConnections)
+        .insert(connectorAccounts)
         .values({
           id,
           organizationId,
-          userId: p.userId,
           serverId: p.serverId,
+          custody: "member",
+          audienceKind: "owner",
+          ownerUserId: p.userId,
           label,
           labelKey,
           isDefault: rows.length === 0,
+          createdBy: p.userId,
+          createdAt: now,
           ...values,
         })
         .returning();
-  if (!row) throw new Error("connection upsert returned no row");
-  return row;
+  const member = asMember(row);
+  if (!member) throw new Error("connection upsert returned no row");
+  return member;
 }
 
 /**

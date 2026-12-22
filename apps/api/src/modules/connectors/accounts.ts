@@ -10,8 +10,8 @@ import {
   IdParams,
   rendersInCell,
 } from "@ocw/contracts";
-import { connectorConnections, mcpServers, mcpServerTools, type Tx } from "@ocw/db";
-import { eq } from "drizzle-orm";
+import { connectorAccounts, mcpServers, mcpServerTools, type Tx } from "@ocw/db";
+import { and, eq } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { markDecided } from "../../authz";
@@ -73,7 +73,7 @@ async function connectKey(
     account,
     bundle: { kind: "secret", value, ...(server.url ? { serverUrl: server.url } : {}) },
   });
-  // The account as the account model holds it (the mirror wrote it in this transaction).
+  // The account as the account model holds it.
   const row = await ownConnection(tx, userId, server.id, false, stored.id);
   if (!row) throw missingAccount();
   await core.audit.record(tx, {
@@ -371,16 +371,15 @@ export function registerAccountRoutes(app: App, core: Core, perms: PermissionSer
         if (!current) throw missingAccount();
         const changed = label ? { label, labelKey: checkAccountLabel(rows, label, accountId) } : {};
         const previous = rows.find((r) => r.isDefault);
+        // The member's own accounts (07.40 D-05: custody `member` of `connector_accounts`, owner-only by RLS).
+        const own = (id: string) =>
+          and(eq(connectorAccounts.id, id), eq(connectorAccounts.custody, "member"));
         if (previous && isDefault && !current.isDefault)
-          await tx
-            .update(connectorConnections)
-            .set({ isDefault: false })
-            .where(eq(connectorConnections.id, previous.id));
-        // Member accounts are still written where they are kept (07.40 transition); the answer is the re-read account.
+          await tx.update(connectorAccounts).set({ isDefault: false }).where(own(previous.id));
         await tx
-          .update(connectorConnections)
+          .update(connectorAccounts)
           .set({ ...changed, isDefault: isDefault ?? current.isDefault, updatedAt: new Date().toISOString() })
-          .where(eq(connectorConnections.id, accountId));
+          .where(own(accountId));
         const updated = await ownConnection(tx, userId, id, false, accountId);
         if (!updated) throw missingAccount();
         await core.audit.record(tx, {

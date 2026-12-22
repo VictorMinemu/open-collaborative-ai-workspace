@@ -789,9 +789,7 @@ describe("every account kind answers through one resolver (07.40-14, D-03, D-04)
       await s.su.query("update app.connector_accounts set status='connected' where id=$1", [helpId]);
     }
 
-    await s.su.query("update app.connector_connections set status='needs_reconnect' where id=$1", [
-      samOwn.id,
-    ]);
+    await s.su.query("update app.connector_accounts set status='needs_reconnect' where id=$1", [samOwn.id]);
     try {
       const ev = await turnOf(s.sam, samDm);
       const cards = await cardsIn(samDm);
@@ -800,7 +798,7 @@ describe("every account kind answers through one resolver (07.40-14, D-03, D-04)
       expect(r.body?.error.code).toBe("needs_reconnect");
       expect(await cardsIn(samDm)).toBe(cards + 1);
     } finally {
-      await s.su.query("update app.connector_connections set status='connected' where id=$1", [samOwn.id]);
+      await s.su.query("update app.connector_accounts set status='connected' where id=$1", [samOwn.id]);
     }
   });
 

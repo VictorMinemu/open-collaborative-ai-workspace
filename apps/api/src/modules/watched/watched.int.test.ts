@@ -1165,7 +1165,7 @@ describe("organization-account connectors (07.14)", () => {
   const memberRows = async () =>
     (
       await s.su.query(
-        `select (select count(*)::int from app.connector_connections where server_id = $1) as connections,
+        `select (select count(*)::int from app.connector_accounts where custody = 'member' and server_id = $1) as connections,
                 (select count(*)::int from app.member_account_shares where resource_id = $1) as shares`,
         [drive.id],
       )

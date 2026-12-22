@@ -449,7 +449,7 @@ describe("member and tenant isolation", () => {
     expect(sam.headerValue).not.toBe(v.headerValue);
 
     // AAD: Víctor's secret on Sam's row does not open for Sam.
-    await s.su.query("update app.connector_connections set secret_id = $1 where id = $2", [
+    await s.su.query("update app.connector_accounts set secret_id = $1 where id = $2", [
       victorRow?.secret_id,
       samRow?.id,
     ]);
@@ -461,7 +461,7 @@ describe("member and tenant isolation", () => {
     expect(
       (await s.su.query("select 1 from app.secrets where id = $1", [victorRow?.secret_id])).rowCount,
     ).toBe(1);
-    await s.su.query("update app.connector_connections set secret_id = $1 where id = $2", [
+    await s.su.query("update app.connector_accounts set secret_id = $1 where id = $2", [
       samRow?.secret_id,
       samRow?.id,
     ]);
@@ -501,13 +501,13 @@ describe("member and tenant isolation", () => {
       expect(
         (
           await s.appRole.query(
-            "update app.connector_connections set status = 'needs_reconnect' where id = $1",
+            "update app.connector_accounts set status = 'needs_reconnect' where id = $1",
             [samRow?.id],
           )
         ).rowCount,
       ).toBe(0);
       expect(
-        (await s.appRole.query("delete from app.connector_connections where id = $1", [samRow?.id])).rowCount,
+        (await s.appRole.query("delete from app.connector_accounts where id = $1", [samRow?.id])).rowCount,
       ).toBe(0);
     });
     await asUser(null, async () => {
@@ -1021,7 +1021,7 @@ describe("legacy-sealed credentials open from connector_accounts (07.40 D-05)", 
       );
       await core.secrets.replaceSealed(tx, row.secret_id, value, connectionAad(s.orgA, s.samId, server.id));
     });
-    await s.su.query("update app.connector_connections set aad_form = 1 where id = $1", [row.id]);
+    await s.su.query("update app.connector_accounts set aad_form = 1 where id = $1", [row.id]);
     expect(await connectionRow(s, s.samId, server.id)).toMatchObject({
       aad_form: 1,
       secret_id: row.secret_id,
@@ -1055,10 +1055,10 @@ describe("legacy-sealed credentials open from connector_accounts (07.40 D-05)", 
     expect((await connectOAuth(s, s.alex, server.id)).status).toBe(302);
     // A live grant for the bot: the fake's refresh tokens work for whoever presents them with the client.
     const grant = await bundleOf(s, s.orgA, s.alexId, server.id);
-    await s.su.query("delete from app.connector_connections where user_id = $1 and server_id = $2", [
-      s.alexId,
-      server.id,
-    ]);
+    await s.su.query(
+      "delete from app.connector_accounts where custody = 'member' and owner_user_id = $1 and server_id = $2",
+      [s.alexId, server.id],
+    );
     const agentId = (
       await s.su.query(
         `insert into app.agents (organization_id, name, username, instructions, model_provider, model_id, status, scope)

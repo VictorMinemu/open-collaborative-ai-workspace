@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { connectorLabelKey } from "@ocw/contracts";
 import pg from "pg";
 import { expect, vi } from "vitest";
 import {
@@ -367,6 +368,58 @@ export const orgConnectionRow = async (s: ConnectorsStack, orgId: string, server
       [orgId, serverId],
     )
   ).rows[0] as Json | undefined;
+
+/** Anything that runs a parameterized query (a pg client or pool, usually the stack's superuser `s.su`). */
+export interface Queryable {
+  query(text: string, values?: unknown[]): Promise<{ rows: Json[] }>;
+}
+
+/**
+ * The columns of one `connector_accounts` row a seed names (07.40-17, for plan 18's seeds): the organization, the
+ * server and the custody, plus the owner (member custody) or the bot (bot custody). Everything else defaults per custody.
+ */
+export interface ConnectorAccountSeed {
+  organization_id: string;
+  server_id: string;
+  custody: "member" | "org" | "bot";
+  owner_user_id?: string | null;
+  agent_id?: string | null;
+  [column: string]: unknown;
+}
+
+/**
+ * Inserts one complete `connector_accounts` row below the API (raw, as the superuser: no RLS, no mirror, no secret
+ * sealed) and returns it. Defaults per custody: a member's own account (`owner`, AAD form 2, the default, labelled
+ * "Account 1"), an organization account for the whole company (`company`, form 4, "Company") or a bot's fixed account
+ * (`bot`, form 5, "Bot account"); every one `oauth`, `connected`, created by its owner (else nobody). Any column given
+ * in `row` wins; `label_key` follows `label` unless given.
+ */
+export async function insertConnectorAccount(q: Queryable, row: ConnectorAccountSeed): Promise<Json> {
+  const byCustody = {
+    member: { audience_kind: "owner", aad_form: 2, label: "Account 1", is_default: true },
+    org: { audience_kind: "company", aad_form: 4, label: "Company", is_default: false },
+    bot: { audience_kind: "bot", aad_form: 5, label: "Bot account", is_default: false },
+  }[row.custody];
+  const values: Record<string, unknown> = {
+    id: randomUUID(),
+    method: "oauth",
+    status: "connected",
+    owner_user_id: null,
+    agent_id: null,
+    created_by: row.owner_user_id ?? null,
+    ...byCustody,
+    ...row,
+  };
+  values.label_key ??= connectorLabelKey(String(values.label));
+  const columns = Object.keys(values);
+  for (const c of columns) if (!/^[a-z_]+$/u.test(c)) throw new Error(`not a column name: ${c}`);
+  const res = await q.query(
+    `insert into app.connector_accounts (${columns.join(", ")})
+     values (${columns.map((_, i) => `$${i + 1}`).join(", ")}) returning *`,
+    columns.map((c) => values[c]),
+  );
+  return res.rows[0] as Json;
+}
 
 /**
  * Opens a `connector_accounts` row's sealed bundle with the AAD its stored form names (`accountAad`), the way the API

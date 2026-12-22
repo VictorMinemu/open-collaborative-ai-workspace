@@ -145,7 +145,7 @@ it("opens a migrated credential with the original AAD and binds a replacement to
     if (!bundle) throw new Error("Missing sealed credential");
     await core.secrets.replaceSealed(tx, row.secret_id, bundle, legacy);
   });
-  await s.su.query("update app.connector_connections set aad_form=1 where id=$1", [account.id]);
+  await s.su.query("update app.connector_accounts set aad_form=1 where id=$1", [account.id]);
   const target = { ...tenant, serverId: id, connectionId: account.id };
   expect(await accessTokenFor(core, target)).toMatchObject({ ok: true, headerValue: "fake-key-original" });
   // The account model reads the same form-1 seal by account id: nothing was re-encrypted (07.40 D-05).
