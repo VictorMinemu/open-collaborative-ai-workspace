@@ -941,10 +941,16 @@ async function runStations(
     );
     if (fit.kind === "refused")
       // The service is in the catalog already (the asker's to use): a proposal would be refused, so no Ask an admin.
+      // 07.41-25 (gap B): a lead who would lose their own install hears why, and that an admin can share it.
       return choiceStep(
         core,
         d,
-        overReachChoice(d.understood.language, wordsOf(d.understood.audience), null),
+        overReachChoice(
+          d.understood.language,
+          wordsOf(d.understood.audience),
+          null,
+          fit.reason === "keeps_own_use" ? "keeps_own_use" : "over_reach",
+        ),
       );
     widening = { serverAudience: wideningOf(fit) };
   }
@@ -1148,7 +1154,12 @@ async function resumedOf(
       };
     }
     case "audience":
-      if (choice.question !== "who_for" && choice.question !== "over_reach") return null;
+      if (
+        choice.question !== "who_for" &&
+        choice.question !== "over_reach" &&
+        choice.question !== "keeps_own_use"
+      )
+        return null;
       return { audience: value.audience };
     case "name": {
       if (choice.multi || (choice.question !== "which_team" && choice.question !== "which_people"))
@@ -1360,9 +1371,10 @@ function overReachChoice(
   language: ConnectUnderstood["language"],
   words: Record<string, unknown>,
   ask: ConnectAskAdmin | null,
+  question: "over_reach" | "keeps_own_use" = "over_reach",
 ): ChoiceSpec {
   return {
-    question: "over_reach",
+    question,
     station: CONNECT_STATION.rights,
     options: [
       {

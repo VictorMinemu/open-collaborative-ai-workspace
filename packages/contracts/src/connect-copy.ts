@@ -65,6 +65,9 @@ const EN = {
   ask_admin: "Ask an admin",
   asked_admin: "I asked your admins. I'll tell you here when it's ready.",
   registry_off_ask_admin: "Your company asks an admin to add new services. Shall I ask one?",
+  // 07.41-25 (gap B): a lead opening their own install only to teams they are not in would lose it themselves.
+  keeps_own_use:
+    "If only those teams can use {service}, you'd lose it yourself. An admin can share it with them and keep you in. Keep it just for you?",
   search_teams: "Search teams",
   search_people: "Search people",
   showing_of: "Showing {n} of {total}. Type to narrow.",
@@ -252,6 +255,8 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   ask_admin: "Pedírselo a un administrador",
   asked_admin: "Se lo he pedido a tus administradores. Te aviso aquí cuando esté listo.",
   registry_off_ask_admin: "Tu empresa pide que un administrador añada servicios nuevos. ¿Se lo pido?",
+  keeps_own_use:
+    "Si solo esos equipos pueden usar {service}, tú lo perderías. Un administrador puede compartirlo con ellos sin dejarte fuera. ¿Lo dejo solo para ti?",
   search_teams: "Buscar equipos",
   search_people: "Buscar personas",
   showing_of: "Se ven {n} de {total}. Escribe para acotar.",

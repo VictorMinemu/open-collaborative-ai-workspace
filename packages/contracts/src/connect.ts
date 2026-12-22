@@ -265,6 +265,11 @@ export const ConnectChoiceQuestion = z.enum([
   "nothing_selectable",
   /** 07.41-15 (R-02): the organization turned public-list installs off; the only option is "Ask an admin". */
   "registry_off_ask_admin",
+  /**
+   * 07.41-25 (gap B): a lead would open their own install only to teams they are not in, and so lose it themselves.
+   * The card says so and that an admin can share it; the only option is "Just for me".
+   */
+  "keeps_own_use",
 ]);
 export type ConnectChoiceQuestion = z.infer<typeof ConnectChoiceQuestion>;
 

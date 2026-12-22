@@ -26,6 +26,7 @@ import {
   type TenantCtx,
   type Tx,
   tenantOf,
+  unitMemberships,
 } from "@ocw/db";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
@@ -325,7 +326,12 @@ export type ServerAudienceFit =
   | { kind: "covered" }
   | { kind: "widen"; to: McpServerAudience }
   | { kind: "open_to_company"; to: { kind: "everyone" } }
-  | { kind: "refused" };
+  /**
+   * `keeps_own_use` (07.41-25, gap B): a lead would open their own install only to teams they are in none of, so the
+   * server's audience would leave them out (it holds units or one person, never both). Refused, so the card says so and
+   * that an admin can share it; the server audience model is unchanged.
+   */
+  | { kind: "refused"; reason?: "keeps_own_use" };
 
 /** The audience a fit widens the server to, or null when it widens nothing. */
 export function wideningOf(fit: ServerAudienceFit): McpServerAudience | null {
@@ -370,7 +376,10 @@ export async function serverAudienceFit(
       return { kind: "refused" };
     const decided = await decideAccountAudience(tx, perms, user, audience);
     if (!decided.allowed || decided.audience.kind !== "units") return { kind: "refused" };
-    return { kind: "widen", to: { kind: "units", unitIds: [...new Set(decided.audience.unitIds)].sort() } };
+    const unitIds = [...new Set(decided.audience.unitIds)].sort();
+    // 07.41-25 (gap B): the install would become exactly these teams; a lead in none of them would lose it.
+    if (!(await memberOfAnyUnder(tx, askerId, unitIds))) return { kind: "refused", reason: "keeps_own_use" };
+    return { kind: "widen", to: { kind: "units", unitIds } };
   }
   if (audience.kind === "company") return { kind: "widen", to: { kind: "everyone" } };
   if (audience.kind === "people") return { kind: "open_to_company", to: { kind: "everyone" } };
@@ -399,6 +408,38 @@ async function ownPersonalInstall(tx: Tx, serverId: string, askerId: string): Pr
     .from(mcpServerAudiences)
     .where(eq(mcpServerAudiences.serverId, serverId));
   return isMemberPersonalInstall(server, audience);
+}
+
+/**
+ * Whether `userId` belongs to one of `unitIds` or a unit below one of them, in the caller's organization: the unit
+ * rule of a server audience (`app.mcp_target_matches`), so it says whether a server opened to exactly these units
+ * would still be usable by that person.
+ */
+async function memberOfAnyUnder(tx: Tx, userId: string, unitIds: readonly string[]): Promise<boolean> {
+  if (unitIds.length === 0) return false;
+  const { organizationId } = tenantOf(tx);
+  const [row] = await tx
+    .select({ unitId: unitMemberships.unitId })
+    .from(unitMemberships)
+    .innerJoin(
+      orgUnits,
+      and(
+        eq(orgUnits.organizationId, unitMemberships.organizationId),
+        eq(orgUnits.id, unitMemberships.unitId),
+      ),
+    )
+    .where(
+      and(
+        eq(unitMemberships.organizationId, organizationId),
+        eq(unitMemberships.userId, userId),
+        sql`${orgUnits.path} && array[${sql.join(
+          unitIds.map((id) => sql`${id}`),
+          sql`, `,
+        )}]::uuid[]`,
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
 }
 
 /** The paths (ancestors first, the unit last) of `ids` in the caller's organization. */
