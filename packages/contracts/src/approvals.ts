@@ -45,7 +45,8 @@ export type ApprovalKindId = z.infer<typeof ApprovalKindId>;
  * the agent's owner decides alone; registered by the memory module) and `connector.add` (D-28: a member's connector
  * proposal, approvers hold `mcp.manage`; registered by the connectors module). 07.27 (D-11, D-45): `skill.save` (the
  * asker's Save of a skill an agent drafted; registered by the skills module) and `skill.publish` (a publish or promote
- * review; deciders hold `skill.publish` on the target).
+ * review; deciders hold `skill.publish` on the target). 07.42 (ADR-0117 §4): `work_connector.call` (one connector call of
+ * a Work Zone prompt; the prompt's author or the people a tool rule names decide; registered by work-connectors).
  */
 export const MINI_APP_APPROVAL_KINDS = [
   "mini_app.publish",
@@ -60,6 +61,7 @@ export const ACTION_APPROVAL_KINDS = [
   "work_zone.start",
   DELEGATE_KIND,
   ...MINI_APP_APPROVAL_KINDS,
+  "work_connector.call",
 ] as const;
 export const KNOWN_APPROVAL_KINDS = [
   "memory.write",
@@ -73,6 +75,7 @@ export const KNOWN_APPROVAL_KINDS = [
   "work_project.update",
   ...MINI_APP_APPROVAL_KINDS,
   DELEGATE_KIND,
+  "work_connector.call",
 ] as const;
 export type KnownApprovalKind = (typeof KNOWN_APPROVAL_KINDS)[number];
 
