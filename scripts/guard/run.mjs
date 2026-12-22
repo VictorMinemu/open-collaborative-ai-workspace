@@ -99,7 +99,7 @@ function runSemgrep() {
     const errors = (report.errors ?? []).map((e) => e.message ?? e.type).join("\n");
     failures.push(`semgrep exited ${res.status}${errors ? `:\n${errors}` : ""}`);
   }
-  if (failures.length === 0 && !noCache && plan.files && plan.headerHash) {
+  if (failures.length === 0 && plan.files && plan.headerHash) {
     saveSemgrepCache(root, plan.headerHash, plan.files);
     if (plan.mode === "files") {
       console.log(`semgrep: ${plan.dirty.length} scanned, ${plan.reusedCount} cached`);

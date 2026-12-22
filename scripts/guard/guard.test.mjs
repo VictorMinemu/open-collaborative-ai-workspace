@@ -763,10 +763,25 @@ describe("guard: fail-closed Semgrep cache", () => {
     assert.equal(fixed.status, 0, fixed.out);
     assert.match(fixed.out, /semgrep: 1 scanned, 1 cached/);
 
-    // --no-cache forces a fresh scan without reusing cached entries.
+    // --no-cache forces a fresh scan without reusing cached entries, and refreshes the cache on pass.
     const forced = guard(["--only", "semgrep", "--no-cache", "--root", root]);
     assert.equal(forced.status, 0, forced.out);
     assert.doesNotMatch(forced.out, /cached/);
+
+    const afterForced = semgrep();
+    assert.equal(afterForced.status, 0, afterForced.out);
+    assert.match(afterForced.out, /semgrep: 0 scanned, 2 cached/);
+  });
+
+  it("populates the cache from a cold --no-cache pass", () => {
+    put("apps/api/src/fresh.ts", "export const fresh = 1;\n");
+    const cold = guard(["--only", "semgrep", "--no-cache", "--root", root]);
+    assert.equal(cold.status, 0, cold.out);
+    assert.doesNotMatch(cold.out, /cached/);
+
+    const warm = semgrep();
+    assert.equal(warm.status, 0, warm.out);
+    assert.match(warm.out, /semgrep: 0 scanned, 1 cached/);
   });
 
   it("invalidates the entire cache when .semgrepignore changes", () => {

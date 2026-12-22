@@ -123,7 +123,6 @@ export function saveSemgrepCache(root, headerHash, passedMap) {
  * Returns `{ mode: "skip" | "files" | "full", dirty, reusedCount, files, headerHash }`.
  */
 export function planSemgrepScan({ root, targets, version, rulesPath, noCache }) {
-  if (noCache) return { mode: "full", dirty: [], reusedCount: 0, files: null, headerHash: null };
   let headerHash;
   try {
     headerHash = computeSemgrepHeaderHash({ version, rulesPath, root });
@@ -133,6 +132,8 @@ export function planSemgrepScan({ root, targets, version, rulesPath, noCache }) 
   const ignorePrefixes = parseSimpleIgnorePrefixes(root);
   const files = enumerateCandidateFiles(root, targets, ignorePrefixes);
   if (!files) return { mode: "full", dirty: [], reusedCount: 0, files: null, headerHash };
+  // `--no-cache` never reuses prior passes, while still computing hashes so a clean pass refreshes the cache.
+  if (noCache) return { mode: "full", dirty: [], reusedCount: 0, files, headerHash };
 
   const cached = loadSemgrepCache(root, headerHash);
   const dirty = [];
