@@ -273,9 +273,12 @@ function accountQuestionOf(row: CardDraft): "which_mailbox" | "which_account" | 
   return question === "which_mailbox" || question === "which_account" ? question : null;
 }
 
-/** The stored summary per widget (the message body: search, notices and screen readers). */
+/**
+ * The stored summary per widget (the message body: search, notices and screen readers). Every reader gets it, so it
+ * names the service, never the account (07.41 review LO-02); the label is only in the asker's view.
+ */
 function summaryOf(row: CardDraft): string {
-  const vars = { service: row.service, label: row.label ?? row.service };
+  const vars = { service: row.service };
   const question = accountQuestionOf(row);
   return question
     ? connectText(row.language, `summary_${question}`, vars)

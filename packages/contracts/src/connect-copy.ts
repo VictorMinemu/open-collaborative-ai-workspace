@@ -149,7 +149,7 @@ const EN = {
   summary_choice: "Connecting {service}: pick an option.",
   summary_sign_in: "Sign in with {service} to connect it.",
   summary_secret: "Paste your {service} key to connect it.",
-  summary_confirm: "Confirm the change to {label}.",
+  summary_confirm: "Confirm the change to {service}.",
   summary_receipt: "{service} connection updated.",
   // 07.41-22: an account choice's summary, per question (its title is the question itself).
   summary_which_mailbox: "Pick the {service} mailbox to use.",
@@ -321,7 +321,7 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   summary_choice: "Conectando {service}: elige una opción.",
   summary_sign_in: "Inicia sesión con {service} para conectarlo.",
   summary_secret: "Pega tu clave de {service} para conectarlo.",
-  summary_confirm: "Confirma el cambio en {label}.",
+  summary_confirm: "Confirma el cambio en {service}.",
   summary_receipt: "Conexión de {service} actualizada.",
   summary_which_mailbox: "Elige el buzón de {service} que quieres usar.",
   summary_which_account: "Elige la cuenta de {service} que quieres usar.",
