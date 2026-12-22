@@ -1,15 +1,23 @@
 import { randomUUID } from "node:crypto";
+import type { backgroundFailures } from "@ocw/db";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import {
   type ConnectorsStack,
   connectOAuth,
+  connectOrgOAuth,
   ok,
+  PRE_REGISTERED_CC,
   registerConnector,
+  registerOrgConnector,
   startConnectorsStack,
 } from "../../testing-connectors";
-import { markNeedsReconnect } from "../connectors";
+import { markNeedsReconnect, recoveryConnections, storeSharedAccount } from "../connectors";
+import { createPermissionService } from "../organization";
 
 let s: ConnectorsStack;
+/** The first case's bot and member server, reused by the recovery case. */
+let atlasId = "";
+let crm = { id: "", safeName: "" };
 const token = `test-background-${randomUUID()}`;
 beforeAll(async () => {
   s = await startConnectorsStack({ env: { OCW_CELL_TOKEN: token } });
@@ -31,6 +39,8 @@ it("records the exact failed account before early and late refusals even if the 
   ).id as string;
   const server = await registerConnector(s, { name: "Private CRM" });
   const serverId = server.id as string;
+  atlasId = agentId;
+  crm = { id: serverId, safeName: server.safeName };
   const connect = async () => expect((await connectOAuth(s, s.victor, serverId)).status).toBe(302);
   await connect();
   await ok(
@@ -118,10 +128,118 @@ it("records the exact failed account before early and late refusals even if the 
     });
     const failed = (
       await s.su.query(
-        "select f.user_id,f.server_id from app.background_failures f join app.connector_connections c on c.id=f.connection_id and c.user_id=f.user_id where f.run_id=$1",
+        "select f.user_id,f.server_id from app.background_failures f join app.connector_accounts c on c.id=f.connection_id and c.custody='member' and c.owner_user_id=f.user_id where f.run_id=$1",
         [runId],
       )
     ).rows;
     expect(failed).toEqual([{ user_id: s.victorId, server_id: serverId }]);
+  }
+});
+
+type Failure = typeof backgroundFailures.$inferSelect;
+
+it("recovery repairs a member, organization or bot failure only with that exact account (07.40 D-04, D-05)", async () => {
+  expect(atlasId).not.toBe("");
+  const { core } = s.stack.built;
+  const perms = createPermissionService(core);
+  const accountIds = async (serverId: string, custody: string) =>
+    (
+      await s.su.query(
+        "select id from app.connector_accounts where server_id=$1 and custody=$2 order by connected_at, id",
+        [serverId, custody],
+      )
+    ).rows.map((r) => String(r.id));
+  // An organization server with the company account (the organization's sign-in) and a Soporte-only account.
+  const org = await registerOrgConnector(s, { name: "Shared CRM" });
+  expect((await connectOrgOAuth(s, s.victor, org.id)).status).toBe(302);
+  const [company] = await accountIds(org.id, "org");
+  const soporte = (
+    await ok(
+      s.victor.request("POST", "/api/v1/units", { kind: "department", name: "Soporte", parentId: null }),
+    )
+  ).id;
+  const team = (
+    await core.db.withTenant({ organizationId: s.orgA, userId: s.victorId }, (tx) =>
+      storeSharedAccount(tx, core, {
+        serverId: org.id,
+        label: "soporte@",
+        audience: { kind: "units", unitIds: [soporte] },
+        method: "client_credentials",
+        bundle: {
+          kind: "client_credentials",
+          clientId: PRE_REGISTERED_CC,
+          clientSecret: "FAKE-SHARED-SECRET",
+          tokenEndpoint: `${s.fakeBase}/mcp-oauth/token`,
+          issuer: `${s.fakeBase}/mcp-oauth`,
+          resource: `${s.fakeBase}/mcp-oauth/mcp`,
+          revocationEndpoint: null,
+          authMethod: "client_secret_post",
+          scopes: [],
+        },
+        createdBy: s.victorId,
+      }),
+    )
+  ).id;
+  await ok(
+    s.victor.request("PATCH", `/api/v1/agents/${atlasId}/capabilities`, {
+      tools: [
+        { sourceKind: "mcp", sourceId: crm.id, tool: `${crm.safeName}__whoami` },
+        { sourceKind: "mcp", sourceId: org.id, tool: `${org.safeName}__whoami` },
+      ],
+    }),
+  );
+  const [member] = await accountIds(crm.id, "member");
+  expect(company && member && team).toBeTruthy();
+  const failure = (kind: "member" | "organization" | "bot", serverId: string, connectionId: string) =>
+    ({
+      id: randomUUID(),
+      organizationId: s.orgA,
+      userId: s.victorId,
+      agentId: atlasId,
+      cause: kind === "member" ? "connection_lost" : "managed_connection_lost",
+      connectionKind: kind,
+      serverId,
+      connectionId,
+    }) as unknown as Failure;
+  const repairable = async (fs: Failure[]) => {
+    const found = await core.db.withTenant({ organizationId: s.orgA, userId: s.victorId }, (tx) =>
+      recoveryConnections(tx, perms, fs, true),
+    );
+    return fs.map((f) => found.get(f.id)?.kind ?? null);
+  };
+  expect(
+    await repairable([
+      failure("member", crm.id, String(member)),
+      failure("organization", org.id, String(company)),
+      failure("organization", org.id, team),
+      // Another account than the failed one, or the wrong kind, never repairs it.
+      failure("member", crm.id, randomUUID()),
+      failure("organization", org.id, randomUUID()),
+      failure("member", org.id, team),
+      failure("organization", crm.id, String(member)),
+      failure("bot", crm.id, String(member)),
+      failure("bot", org.id, team),
+    ]),
+  ).toEqual(["member", "manager", "manager", null, null, null, null, null, null]);
+  // The bot's own account on the member server: only it repairs a bot failure, and it supersedes the member link.
+  const {
+    rows: [bot],
+  } = await s.su.query(
+    `insert into app.connector_accounts (organization_id, server_id, custody, method, audience_kind, agent_id, label,
+       label_key, aad_form, status)
+     values ($1, $2, 'bot', 'oauth', 'bot', $3, 'Bot account', 'bot account', 5, 'connected') returning id`,
+    [s.orgA, crm.id, atlasId],
+  );
+  try {
+    expect(
+      await repairable([
+        failure("bot", crm.id, String(bot.id)),
+        failure("bot", crm.id, String(member)),
+        failure("member", crm.id, String(member)),
+        failure("organization", crm.id, String(bot.id)),
+      ]),
+    ).toEqual(["manager", null, null, null]);
+  } finally {
+    await s.su.query("delete from app.connector_accounts where id=$1", [bot.id]);
   }
 });

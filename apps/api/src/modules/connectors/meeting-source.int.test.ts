@@ -86,3 +86,30 @@ it("a changed origin, reconnect and disconnection revoke previous selections eve
   await expect(api.recordings(next.binding)).rejects.toThrow();
   expect(await w.count()).toBe(count);
 });
+it("a shared or bot account on the same server is never a meeting source, whatever id the binding names (07.40 D-04)", async () => {
+  // The earlier case disconnected one account: the person's remaining own account is the source here.
+  const api = meetingSource(w.core, w.viewer);
+  const own = await api.accounts();
+  expect(own.length).toBeGreaterThan(0);
+  const first = own[0]!;
+  const binding = { serverId: w.serverId, account: first.account, version: first.version };
+  const count = await w.count();
+  const {
+    rows: [shared],
+  } = await w.su.query(
+    `insert into app.connector_accounts (organization_id, server_id, custody, method, audience_kind, label, label_key,
+       aad_form, status)
+     values ($1, $2, 'org', 'oauth', 'company', 'info@', 'info@', 4, 'connected') returning id`,
+    [w.orgA, w.serverId],
+  );
+  try {
+    // The listing keeps the person's own two accounts only; a binding naming the company account is refused.
+    expect((await api.accounts()).map((a) => a.account)).toEqual(own.map((a) => a.account));
+    await expect(api.recordings({ ...binding, account: "account:" + shared.id })).rejects.toMatchObject({
+      code: "meeting_not_connected",
+    });
+    expect(await w.count()).toBe(count);
+  } finally {
+    await w.su.query("delete from app.connector_accounts where id=$1", [shared.id]);
+  }
+});
