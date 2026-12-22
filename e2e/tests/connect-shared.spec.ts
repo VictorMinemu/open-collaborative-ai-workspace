@@ -840,7 +840,8 @@ test("the key canary: a pasted key never shows in the page, storage or console, 
     await cardIs(card, "secret");
     const field = card.getByTestId("connect-secret-field");
     await expect(field).toHaveAttribute("type", "password");
-    await expect(field).toHaveAttribute("autocomplete", "off");
+    // 07.41 review IN-08: browsers ignore "off" on password fields; "new-password" keeps saved passwords out.
+    await expect(field).toHaveAttribute("autocomplete", "new-password");
     await expect(card.getByTestId("connect-secure-store")).toHaveText(connectText(ES, "secure_store"));
     await expect(card.getByTestId("connect-audience")).toHaveText(connectText(ES, "audience_me"));
     await expect(card.getByTestId("connect-secret-submit")).toBeDisabled();
