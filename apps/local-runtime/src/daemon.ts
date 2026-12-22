@@ -6,7 +6,7 @@ import {
 import { ConnectorBridgeRelay } from "./connectors/relay.js";
 import { FolderExecutor } from "./local-folders/executor.js";
 import { WorkspaceMcpRelay } from "./ocw-mcp/relay.js";
-import { WorkspaceShimRegistry } from "./ocw-mcp/shim-token.js";
+import { ConnectorShimRegistry, WorkspaceShimRegistry } from "./ocw-mcp/shim-token.js";
 // Local Runtime daemon core: config + project registry, outbound Device Link, command handling
 // with acks, event forwarding through sanitizeEvent(), and the local control socket.
 //
@@ -1139,6 +1139,8 @@ export class Daemon {
   private readonly workspaceShims: WorkspaceShimRegistry;
   /** 07.42 (D-01, ADR-0117): every session's connector tools (one relay per daemon, with its own lease). */
   readonly connectorBridge: ConnectorBridgeRelay;
+  /** 07.42-09: the capabilities of Codex's `connectors-mcp` shims, one per session and tool set. */
+  private readonly connectorShims: ConnectorShimRegistry;
   /** 07.13 (D-18, PD-21): `OCW_APP_VERSION` (the desktop app's version) when it is a semver, read once. */
   private readonly appVersion: string | null;
   /** 07.27 (D-23): where skills bundles are cached (`<OCW home>/skills/<sha12>/`), never a repository or CODEX_HOME. */
@@ -1203,10 +1205,9 @@ export class Daemon {
       ...(opts.browser?.idleMs !== undefined ? { idleMs: opts.browser.idleMs } : {}),
     });
     // 07.13.1.1 (PD-09): `session.rename` goes out only on a live link (an offline rename ends `not_available` now).
-    this.workspaceShims = new WorkspaceShimRegistry(
-      home,
-      (id) => this.sessions.get(id)?.project.localId ?? null,
-    );
+    const projectOf = (id: string) => this.sessions.get(id)?.project.localId ?? null;
+    this.workspaceShims = new WorkspaceShimRegistry(home, projectOf);
+    this.connectorShims = new ConnectorShimRegistry(home, projectOf);
     this.workspaceMcp = new WorkspaceMcpRelay({
       send: (frame) => this.link?.sendWorkspaceCall(frame) ?? false,
       rootsFor: (id) => this.rootsBySession.get(id) ?? [],
@@ -1678,6 +1679,8 @@ export class Daemon {
     this.checkOwner();
     await this.workspaceShims.sweep();
     this.checkOwner();
+    await this.connectorShims.sweep();
+    this.checkOwner();
     await this.sessionTools.sweep(new Set(this.sessions.keys())).catch(() => undefined);
     // 07.27: bundles no live session uses (a crash or a restart leaves them behind).
     this.checkOwner();
@@ -2041,6 +2044,7 @@ export class Daemon {
     await this.workspaceMcp.stop();
     this.connectorBridge.stop();
     await this.workspaceShims.stop();
+    await this.connectorShims.stop();
     this.appHold.stop();
     await this.selfUpdate?.stop();
     if (this.selfUpdate?.holding) await this.snapshotChain;
@@ -4726,7 +4730,14 @@ export class Daemon {
                           this.workspaceMcp.forSession(cmd.sessionId),
                         )
                       : this.workspaceMcp.forSession(cmd.sessionId),
-                  connectors: this.connectorBridge.forSession(cmd.sessionId),
+                  connectors:
+                    runtime.id === "codex"
+                      ? this.connectorShims.handle(
+                          cmd.sessionId,
+                          project.localId,
+                          this.connectorBridge.forSession(cmd.sessionId),
+                        )
+                      : this.connectorBridge.forSession(cmd.sessionId),
                 }),
             ...(payload.model ? { model: payload.model } : {}),
             ...(payload.effort ? { effort: payload.effort } : {}),
@@ -5393,6 +5404,10 @@ export class Daemon {
       case "workspaceToolList":
       case "workspaceToolCall":
         return this.workspaceShims.control(req, signal);
+      // 07.42-09: the Codex `ocw_connectors` shim; the live grant is checked here, the call decided by the API.
+      case "connectorToolList":
+      case "connectorToolCall":
+        return this.connectorShims.control(req, signal);
       case "sessionToolList":
         return this.sessionTools.shimList(req, signal);
       case "sessionToolCall":
