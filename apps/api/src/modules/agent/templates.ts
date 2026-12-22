@@ -26,7 +26,7 @@ import {
   agentTemplates,
   agentTemplateVersions,
   agentVaultGrants,
-  connectorConnections,
+  connectorAccounts,
   mcpServers,
   orgMembers,
   orgUnits,
@@ -721,7 +721,11 @@ export async function instantiateTemplate(
 
 // ---------------------------------------------------------------- an instance's link to its template (owner only)
 
-/** The required connectors with the caller's own connection status (connections are per member, never per bot). */
+/**
+ * The required connectors with the caller's own connection status (connections are per member, never per bot). 07.40
+ * (CC-04): only the caller's own accounts (member custody, owner = the caller), never a pooled company or team account;
+ * with several own accounts on one server, a connected one wins over one that needs reconnecting.
+ */
 async function connectorsWithStatus(
   tx: Tx,
   userId: string,
@@ -730,12 +734,21 @@ async function connectorsWithStatus(
   const names = await connectorNames(tx, ids);
   if (names.size === 0) return [];
   const rows = await tx
-    .select({ serverId: connectorConnections.serverId, status: connectorConnections.status })
-    .from(connectorConnections)
+    .select({ serverId: connectorAccounts.serverId, status: connectorAccounts.status })
+    .from(connectorAccounts)
     .where(
-      and(eq(connectorConnections.userId, userId), inArray(connectorConnections.serverId, [...names.keys()])),
+      and(
+        eq(connectorAccounts.custody, "member"),
+        eq(connectorAccounts.ownerUserId, userId),
+        inArray(connectorAccounts.serverId, [...names.keys()]),
+      ),
     );
-  const status = new Map(rows.map((r) => [r.serverId, r.status]));
+  const status = new Map<string, ConnectionStatus>();
+  for (const r of rows) {
+    // A member account is never pending (a CHECK in the schema); anything but connected reads as needs_reconnect.
+    const own: ConnectionStatus = r.status === "connected" ? "connected" : "needs_reconnect";
+    if (status.get(r.serverId) !== "connected") status.set(r.serverId, own);
+  }
   return ids.flatMap((serverId) => {
     const name = names.get(serverId);
     return name ? [{ serverId, name, status: status.get(serverId) ?? ("not_connected" as const) }] : [];

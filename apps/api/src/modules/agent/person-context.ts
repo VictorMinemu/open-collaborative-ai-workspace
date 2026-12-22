@@ -8,7 +8,7 @@ import {
 } from "@ocw/contracts";
 import {
   agents,
-  connectorConnections,
+  connectorAccounts,
   mcpServers,
   memoryFiles,
   memoryScopes,
@@ -160,11 +160,19 @@ export async function buildPersonContext(
     .orderBy(asc(orgUnits.name))
     .limit(LIST_MAX.projects);
 
+  // 07.40 (CC-04): only the person's own accounts (member custody, owner = the person); a company, team or named-people
+  // account is pooled by the organization, never a service the person connected (RLS keeps member rows owner-only too).
   const connected = await tx
     .selectDistinct({ id: mcpServers.id, name: mcpServers.name })
-    .from(connectorConnections)
-    .innerJoin(mcpServers, eq(mcpServers.id, connectorConnections.serverId))
-    .where(and(eq(connectorConnections.userId, p.userId), eq(connectorConnections.status, "connected")))
+    .from(connectorAccounts)
+    .innerJoin(mcpServers, eq(mcpServers.id, connectorAccounts.serverId))
+    .where(
+      and(
+        eq(connectorAccounts.custody, "member"),
+        eq(connectorAccounts.ownerUserId, p.userId),
+        eq(connectorAccounts.status, "connected"),
+      ),
+    )
     .orderBy(asc(mcpServers.name));
   const connectedIds = new Set(connected.map((c) => c.id));
   const canConnect = (await p.perms.decide(tx, person, "connector.connect")).allowed;
