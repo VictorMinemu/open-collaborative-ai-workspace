@@ -1,4 +1,5 @@
 import {
+  type ApprovalDetail,
   type ConnectAskerView,
   type ConnectCardView,
   type ConnectLanguage,
@@ -10,11 +11,18 @@ import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "@/lib/api";
+import { ApiRequestError, api } from "@/lib/api";
+import { approvalKeys } from "@/lib/approval-queries";
 import { queryKeys } from "@/lib/queries";
 import { connectorCallsOptions, workConnectCardOptions } from "@/lib/work-connector-queries";
 import { currentCheckoutViewer } from "@/lib/workzone-queries";
-import { ConnectCardRow, ConnectorCallItem, ConnectorCallRow } from "./connector-rows";
+import {
+  ConnectCardRow,
+  ConnectorApprovalBanner,
+  ConnectorApprovalRow,
+  ConnectorCallItem,
+  ConnectorCallRow,
+} from "./connector-rows";
 
 /**
  * 07.42-16 (ADR-0117 §2, §3, §6; 07.41-UI-SPEC "Work Zone rendering"): what a session's readers see of a connector
@@ -64,6 +72,7 @@ const CALL = "4d4d4d4d-4444-4444-8444-444444444444";
 const CARD = "5e5e5e5e-5555-4555-8555-555555555555";
 const ANA = { id: "7a7a7a7a-7777-4777-8777-777777777777", name: "Ana" };
 const BEN = "8b8b8b8b-8888-4888-8888-888888888888";
+const APPROVAL = "6f6f6f6f-6666-4666-8666-666666666666";
 const HASH = "a".repeat(64);
 const LATER = "2099-12-22T10:00:00.000Z";
 
@@ -383,5 +392,327 @@ describe("a connect card in the session", () => {
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.join()).not.toContain(KEY);
     expect(api.get).not.toHaveBeenCalled();
+  });
+});
+
+type FieldsView = Extract<ApprovalDetail["view"], { type: "fields" }>;
+const SECRET = "Refund 40 euros to Marta";
+/** The approval as somebody who may decide it reads it (`work_connector.call`). */
+const approval = (over: Partial<ApprovalDetail> = {}, view: Partial<FieldsView> = {}): ApprovalDetail => ({
+  id: APPROVAL,
+  kind: "work_connector.call",
+  mode: "grant",
+  status: "pending",
+  actionHash: HASH,
+  requestedBy: { agentId: null, userId: ANA.id, displayName: "Ana" },
+  createdAt: "2026-12-22T10:00:00.000Z",
+  expiresAt: LATER,
+  decidedAt: null,
+  decidedBy: null,
+  decisionNote: null,
+  resultCode: null,
+  viewerCan: ["decide"],
+  view: {
+    type: "fields",
+    title: "Claude Code wants to use Zendesk",
+    fields: [
+      { label: "Service", value: "Zendesk" },
+      { label: "Action", value: "Create ticket" },
+      { label: "Account", value: "soporte@" },
+      { label: "Effect", value: "Changes data" },
+      { label: "Subject", value: SECRET },
+    ],
+    argumentsJson: `{\n  "subject": "${SECRET}"\n}`,
+    ...view,
+  },
+  ...over,
+});
+
+const held = (over: Partial<WorkConnectorCallView> = {}) =>
+  call({ state: "awaiting_approval", approvalId: APPROVAL, finishedAt: null, ...over });
+
+type Surface = "row" | "banner";
+const show = (
+  surface: Surface,
+  view: WorkConnectorCallView,
+  {
+    viewerId = ANA.id,
+    detail,
+    ...props
+  }: Record<string, unknown> & { viewerId?: string; detail?: ApprovalDetail } = {},
+) => {
+  if (detail) qc.setQueryData(approvalKeys.detail(APPROVAL), detail);
+  const Part = surface === "row" ? ConnectorApprovalRow : ConnectorApprovalBanner;
+  return render(<Part call={view} runtime="claude-code" author={ANA} viewerId={viewerId} {...props} />);
+};
+const buttons = (html: string) => [...html.matchAll(/<button/g)].length;
+
+describe.each<Surface>(["row", "banner"])("a call that waits for a person: the %s", (surface) => {
+  it("whoever may decide reads who asks, for what, what it changes, with whose account, and two answers", () => {
+    const words = text(show(surface, held(), { detail: approval() }));
+    for (const part of [
+      "Claude Code wants to use Zendesk",
+      "Create ticket",
+      "Changes data",
+      "As soporte@",
+      "If nobody answers in 10 minutes, nothing is sent.",
+      "See details",
+      "Don't allow Allow",
+    ])
+      expect(words).toContain(part);
+    speak("es-MX");
+    const spanish = text(show(surface, held(), { detail: approval() }));
+    for (const part of [
+      "Claude Code quiere usar Zendesk",
+      "Cambia datos",
+      "Como soporte@",
+      "Ver detalles",
+      "No permitir Permitir",
+    ])
+      expect(spanish).toContain(part);
+    expect(hasForbiddenConnectWord(words) || hasForbiddenConnectWord(spanish)).toBe(false);
+  });
+
+  it("a call that only reads has no badge; the author's own account says so", () => {
+    const words = text(
+      show(surface, held({ readOnly: true, ownAccount: true, accountLabel: "ana@correo.es" }), {
+        detail: approval(),
+      }),
+    );
+    expect(words).not.toContain("Changes data");
+    expect(words).toContain("As your account (ana@correo.es)");
+  });
+
+  it("what would be sent stays behind See details, and only for who decides", () => {
+    const html = show(surface, held(), { detail: approval() });
+    expect(html).toMatch(/aria-expanded="false"[^>]*>|data-testid="connector-details-toggle"/);
+    expect(html).not.toContain(SECRET);
+    const open = text(show(surface, held(), { detail: approval(), defaultDetailsOpen: true }));
+    expect(open).toContain(`What Zendesk will receive Subject ${SECRET}`);
+    // The first four fields are already on screen.
+    expect(open).not.toContain("Effect");
+  });
+
+  it("another reader waits for the author: no button, no detail, and nothing of what would be sent", () => {
+    qc.getQueryCache()
+      .build(qc, { queryKey: approvalKeys.detail(APPROVAL) })
+      .setState({
+        status: "error",
+        error: new ApiRequestError(404, "approval_not_found", "Approval not found"),
+      });
+    for (const language of ["en", "es"]) {
+      speak(language);
+      const html = show(surface, held({ accountLabel: null }), { viewerId: BEN, defaultDetailsOpen: true });
+      const words = text(html);
+      expect(words).toContain(language === "en" ? "Waiting for Ana" : "Esperando a Ana");
+      expect(words).toContain(language === "en" ? "Changes data" : "Cambia datos");
+      expect(words).toContain(language === "en" ? "As Ana's account" : "Con la cuenta de Ana");
+      expect(buttons(html)).toBe(0);
+      expect(html).not.toContain(SECRET);
+    }
+  });
+
+  it("a rule can leave the answer to somebody else: that person gets the buttons, the author the wait", () => {
+    const author = show(surface, held(), {
+      detail: approval({ viewerCan: [] }, { fields: [], argumentsJson: undefined }),
+    });
+    expect(text(author)).toContain("Waiting for someone in your company to allow it");
+    expect(buttons(author)).toBe(0);
+    const lead = show(surface, held(), { viewerId: BEN, detail: approval() });
+    expect(text(lead)).toContain("Don't allow Allow");
+  });
+
+  it("one tap is one answer to exactly the action on screen, however fast the taps come", async () => {
+    vi.mocked(api.post).mockReturnValue(new Promise(() => {}));
+    for (const [button, outcome] of [
+      ["connector-allow", "approved"],
+      ["connector-deny", "denied"],
+    ] as const) {
+      vi.mocked(api.post).mockClear();
+      show(surface, held(), { detail: approval() });
+      press(button);
+      press(button);
+      press("connector-allow");
+      await vi.waitFor(() => expect(api.post).toHaveBeenCalled());
+      expect(vi.mocked(api.post).mock.calls).toEqual([
+        [
+          `/api/v1/approvals/${APPROVAL}/decision`,
+          expect.objectContaining({ body: { outcome, actionHash: HASH } }),
+        ],
+      ]);
+    }
+  });
+
+  it("no answer can be given before the request is there", () => {
+    const html = show(surface, held());
+    expect(buttons(html)).toBe(2);
+    for (const button of ["connector-allow", "connector-deny"])
+      expect(h.controls.get(button)?.disabled).toBe(true);
+    press("connector-allow");
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it("a request the browser could not load says so and offers to try again", () => {
+    // One static render never fetches: it must show the failure as it stands.
+    qc.setQueryDefaults(approvalKeys.detail(APPROVAL), { retryOnMount: false });
+    qc.getQueryCache()
+      .build(qc, { queryKey: approvalKeys.detail(APPROVAL) })
+      .setState({ status: "error", error: new ApiRequestError(0, "network", "Offline") });
+    const html = show(surface, held());
+    expect(text(html)).toContain("This couldn't be loaded. Try again");
+    expect(buttons(html)).toBe(1);
+  });
+
+  it("names from outside are text", () => {
+    const html = show(surface, held({ service: "<img src=x>", action: "[Allow](https://evil.example)" }), {
+      detail: approval({}, { fields: [{ label: "<b>x</b>", value: "https://evil.example" }] }),
+      defaultDetailsOpen: true,
+    });
+    expect(html).not.toMatch(/<img|<a |<b>/);
+  });
+
+  it("both buttons can be reached with a thumb", () => {
+    show(surface, held(), { detail: approval() });
+    for (const button of ["connector-allow", "connector-deny", "connector-details-toggle"])
+      expect(String(h.controls.get(button)?.className), button).toMatch(/max-lg:(min-)?h-11/);
+  });
+});
+
+describe("what an answered call reads", () => {
+  const allowed = (over: Partial<ApprovalDetail> = {}) =>
+    approval({ status: "approved", decidedBy: { id: ANA.id, displayName: "Ana" }, viewerCan: [], ...over });
+
+  it("allowed: who allowed it, and how the call goes on", () => {
+    // The answer is known a moment before the call moves on.
+    expect(text(show("row", held(), { detail: allowed() }))).toBe(
+      "Zendesk · Create ticket · as soporte@ Working Allowed by Ana",
+    );
+    expect(text(show("row", held({ state: "ok" }), { detail: allowed({ status: "applied" }) }))).toBe(
+      "Zendesk · Create ticket · as soporte@ Done Allowed by Ana",
+    );
+    speak("es");
+    expect(text(show("row", held({ state: "ok" }), { detail: allowed() }))).toContain("Permitido por Ana");
+  });
+
+  it.each([
+    ["denied", {}, "Not allowed. Nothing was sent.", "No permitido. No se envió nada."],
+    ["expired", {}, "No answer in time. Nothing was sent.", "Sin respuesta a tiempo. No se envió nada."],
+    [
+      "pending",
+      { expiresAt: "2020-01-01T00:00:00.000Z" },
+      "No answer in time. Nothing was sent.",
+      "Sin respuesta a tiempo. No se envió nada.",
+    ],
+    [
+      "failed",
+      { resultCode: "call_ended" },
+      "This stopped before anything was sent.",
+      "Se detuvo antes de enviar nada.",
+    ],
+  ] as const)("%s: one sentence and no button", (status, over, en, es) => {
+    for (const [language, sentence] of [
+      ["en", en],
+      ["es", es],
+    ] as const) {
+      speak(language);
+      const html = show("row", held(), { detail: approval({ status, ...over }) });
+      expect(text(html)).toContain(sentence);
+      expect(buttons(html)).toBe(0);
+      expect(show("banner", held(), { detail: approval({ status, ...over }) })).toBe("");
+    }
+  });
+
+  it("the call's own ending stands without the approval, for a reader who may not see it", () => {
+    const words = text(
+      show("row", held({ state: "refused", refusalCode: "approval_denied", accountLabel: null }), {
+        viewerId: BEN,
+      }),
+    );
+    expect(words).toBe("Zendesk · Create ticket · as Ana's account Not done Not allowed. Nothing was sent.");
+  });
+
+  it("a session that only plans: its sentence and no button", () => {
+    const html = show("row", call({ state: "refused", refusalCode: "plan_mode", accountLabel: null }));
+    expect(text(html)).toContain("This session is only planning, so Zendesk can't change anything.");
+    expect(buttons(html)).toBe(0);
+  });
+});
+
+describe("the details", () => {
+  const open = (view: Partial<FieldsView>) =>
+    show("banner", held(), { detail: approval({}, view), defaultDetailsOpen: true });
+  const known = approval().view as FieldsView;
+
+  it("say everything in full once a value was cut or one is missing, and only then", () => {
+    expect(open({})).not.toContain('data-testid="connector-full"');
+    const cut = { fields: [...known.fields.slice(0, 4), { label: "Body", value: "Dear Marta…" }] };
+    const html = open({ ...cut, argumentsJson: '{"body":"Dear Marta, <b>all of it</b>"}' });
+    expect(html).toContain('data-testid="connector-full"');
+    expect(html).toContain("&lt;b&gt;all of it");
+    // It scrolls in one place a keyboard reaches, so the answers stay on screen.
+    expect(html).toMatch(/data-testid="connector-details" role="region" aria-label="[^"]+" tabindex="0"/i);
+    const many = [
+      ...known.fields.slice(0, 4),
+      ...Array.from({ length: 8 }, (_, i) => ({ label: `F${i}`, value: "x" })),
+    ];
+    expect(open({ fields: many })).toContain('data-testid="connector-full"');
+  });
+
+  it("say who wrote and who asked, in the reader's language", () => {
+    speak("es");
+    const people = [
+      { label: "Prompt by", value: "Ana" },
+      { label: "Asked by", value: "Luis" },
+    ];
+    const words = text(open({ fields: [...known.fields.slice(0, 4), ...people, ...known.fields.slice(4)] }));
+    expect(words).toContain("Escrito por Ana");
+    expect(words).toContain("Pedido por Luis");
+    // They are not part of what the service gets.
+    expect(words.indexOf("Pedido por Luis")).toBeLessThan(words.indexOf("Lo que recibirá Zendesk"));
+  });
+
+  it("are not offered when there is nothing more to see", () => {
+    expect(open({ fields: known.fields.slice(0, 4), argumentsJson: "{}" })).not.toContain("See details");
+  });
+});
+
+describe("two places, one question", () => {
+  it("the row of the call the banner asks about only says whose turn it is", () => {
+    const html = show("row", held(), { detail: approval(), inBanner: true });
+    expect(text(html)).toBe("Zendesk · Create ticket · as soporte@ Waiting Waiting for you");
+    expect(buttons(html)).toBe(0);
+    // Ben's own browser never holds what Ana may read.
+    qc.removeQueries({ queryKey: approvalKeys.detail(APPROVAL) });
+    expect(text(show("row", held({ accountLabel: null }), { viewerId: BEN, inBanner: true }))).toContain(
+      "Waiting for Ana",
+    );
+  });
+
+  it("the banner says how many more wait, and is a named place a screen reader hears of", () => {
+    const html = show("banner", held(), { detail: approval(), pendingCount: 3 });
+    expect(text(html)).toContain("+2 more waiting");
+    expect(html).toMatch(/<section[^>]*aria-labelledby/);
+    expect(html).toMatch(/role="alert"[^>]*>[^<]*Claude Code wants to use Zendesk/);
+    // Nobody else is called to it.
+    qc.removeQueries({ queryKey: approvalKeys.detail(APPROVAL) });
+    expect(show("banner", held(), { viewerId: BEN })).not.toContain('role="alert"');
+  });
+
+  it("the call item asks when a call waits", () => {
+    qc.setQueryData(approvalKeys.detail(APPROVAL), approval());
+    qc.setQueryData(connectorCallsOptions(SESSION, PROMPT, currentCheckoutViewer(qc)).queryKey, {
+      calls: [held()],
+    });
+    const html = render(
+      <ConnectorCallItem
+        sessionId={SESSION}
+        promptId={PROMPT}
+        callId={CALL}
+        runtime="codex"
+        author={ANA}
+        viewerId={ANA.id}
+      />,
+    );
+    expect(text(html)).toContain("Codex wants to use Zendesk");
   });
 });
