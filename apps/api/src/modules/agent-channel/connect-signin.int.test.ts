@@ -202,6 +202,22 @@ describe("the sign-in tap is the consent and starts the flow", () => {
     }
   });
 
+  it("07.41 review LO-06: a server the organization turned off after the card was posted starts no sign-in", async () => {
+    const { messageId, row } = await ask();
+    await f.s.su.query("update app.mcp_servers set org_enabled = false where id = $1", [notion.id]);
+    try {
+      const flows = (await f.flowRecords()).length;
+      const res = await f.tap(f.ana, row.id, row.action_hash);
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+      expect((await f.flowRecords()).length).toBe(flows);
+      expect(await requestRow(row.id)).toMatchObject({ state: "failed" });
+      expect((await cardRow(messageId)).status).toBe("failed");
+      expect(await decidedAudits(row.id)).toHaveLength(0);
+    } finally {
+      await f.s.su.query("update app.mcp_servers set org_enabled = true where id = $1", [notion.id]);
+    }
+  });
+
   it("a flow record written by older code (no connect) still parses; a malformed connect does not", () => {
     const base = {
       organizationId: randomUUID(),

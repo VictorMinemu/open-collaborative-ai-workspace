@@ -423,6 +423,21 @@ describe("refusals before any outbound call", () => {
     expect(await stored()).toEqual(before);
   });
 
+  it("07.41 review LO-06: a service the organization turned off after the card: 403, nothing sent, nothing stored", async () => {
+    const hits = keyedHits;
+    const before = await stored();
+    await f.s.su.query("update app.mcp_servers set org_enabled = false where id = $1", [row.server_id]);
+    try {
+      const res = await post(f.ana, view.requestId, { actionHash: view.actionHash, value: KEY });
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+      expect(await requestRow(row.id)).toMatchObject({ state: "failed" });
+    } finally {
+      await f.s.su.query("update app.mcp_servers set org_enabled = true where id = $1", [row.server_id]);
+    }
+    expect(keyedHits).toBe(hits);
+    expect(await stored()).toEqual(before);
+  });
+
   it("rate limited like the other connect routes", async () => {
     const codes: number[] = [];
     for (let i = 0; i < 21; i++) {
