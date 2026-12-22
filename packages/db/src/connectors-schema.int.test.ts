@@ -94,6 +94,31 @@ async function sqlState(text: string, values: unknown[] = []): Promise<string | 
   }
 }
 
+/**
+ * One `connector_accounts` row (07.40: every member, organization and bot account lives there). Defaults per custody: a
+ * member's own account (`owner`, AAD form 2, "Account 1") or the organization's per-server account (`company`, form 3,
+ * "Company"); `oauth`, `connected`. Any column given in `row` wins; `label_key` follows `label` unless given.
+ */
+function accountInsert(row: Record<string, unknown>): { text: string; values: unknown[] } {
+  const byCustody =
+    row.custody === "org"
+      ? { audience_kind: "company", aad_form: 3, label: "Company" }
+      : { audience_kind: "owner", aad_form: 2, label: "Account 1" };
+  const values: Record<string, unknown> = { method: "oauth", status: "connected", ...byCustody, ...row };
+  values.label_key ??= String(values.label).toLowerCase();
+  const columns = Object.keys(values);
+  return {
+    text: `insert into app.connector_accounts (${columns.join(", ")}) values (${columns.map((_, i) => `$${i + 1}`).join(", ")})`,
+    values: columns.map((c) => values[c]),
+  };
+}
+
+/** The SQLSTATE inserting one `connector_accounts` row (as the migrator) fails with, or null. */
+function account(row: Record<string, unknown>): Promise<string | null> {
+  const { text, values } = accountInsert(row);
+  return sqlState(text, values);
+}
+
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 /** A valid, random handle: `k_` + 10 base32 chars. */
 function nextHandle(): string {
@@ -235,26 +260,23 @@ describe("Phase 07.4 schema constraints", () => {
     expect(fresh.rows).toEqual([{ set: true, at_create: true }]);
   });
 
-  it("one connection per (organization, member, connector); label and error are optional and bounded", async () => {
+  it("one member account per (organization, member, connector, label); label and error are optional and bounded", async () => {
     const srv = await server(a.id, "streamable-http", "per_member_oauth");
-    const conn = (org: Org, user: string, extra = "", values: unknown[] = []) =>
-      sqlState(
-        `insert into app.connector_connections (organization_id, user_id, server_id, status${extra ? `, ${extra}` : ""}) values ($1, $2, $3, 'connected'${values.map((_, i) => `, $${i + 4}`).join("")})`,
-        [org.id, user, srv, ...values],
-      );
+    const conn = (org: Org, user: string, extra: Record<string, unknown> = {}) =>
+      account({ organization_id: org.id, owner_user_id: user, server_id: srv, custody: "member", ...extra });
     expect(await conn(a, a.user)).toBe(null);
     expect(await conn(a, a.user)).toBe(UNIQUE);
-    expect(await conn(a, randomUUID(), "account_label, last_error", [null, null])).toBe(null);
-    expect(await conn(a, randomUUID(), "account_label", ["x".repeat(201)])).toBe(CHECK);
-    expect(await conn(a, randomUUID(), "last_error", ["x".repeat(65)])).toBe(CHECK);
+    expect(await conn(a, randomUUID(), { account_label: null, last_error: null })).toBe(null);
+    expect(await conn(a, randomUUID(), { account_label: "x".repeat(201) })).toBe(CHECK);
+    expect(await conn(a, randomUUID(), { last_error: "x".repeat(65) })).toBe(CHECK);
     expect(
       await sqlState(
-        "update app.connector_connections set status = 'revoked' where user_id = $1 and server_id = $2",
+        "update app.connector_accounts set status = 'revoked' where owner_user_id = $1 and server_id = $2",
         [a.user, srv],
       ),
     ).toBe(CHECK);
     const row = await db.query(
-      "select account_label, scopes, connected_at is not null as connected from app.connector_connections where user_id = $1 and server_id = $2",
+      "select account_label, scopes, connected_at is not null as connected from app.connector_accounts where owner_user_id = $1 and server_id = $2",
       [a.user, srv],
     );
     expect(row.rows).toEqual([{ account_label: null, scopes: [], connected: true }]);
@@ -287,10 +309,15 @@ describe("Phase 07.4 schema constraints", () => {
     const srv = await server(a.id, "streamable-http", "per_member_oauth");
     const connSecret = await secret(a.id, "connector_credential");
     const clientSecret = await secret(a.id, "mcp_credential");
-    await db.query(
-      "insert into app.connector_connections (organization_id, user_id, server_id, status, secret_id) values ($1, $2, $3, 'connected', $4)",
-      [a.id, a.user, srv, connSecret],
-    );
+    expect(
+      await account({
+        organization_id: a.id,
+        owner_user_id: a.user,
+        server_id: srv,
+        custody: "member",
+        secret_id: connSecret,
+      }),
+    ).toBe(null);
     await db.query(
       "insert into app.connector_oauth_clients (organization_id, server_id, issuer, client_id, client_secret_id, method) values ($1, $2, 'https://as.example.test', 'ocw', $3, 'pre_registered')",
       [a.id, srv, clientSecret],
@@ -310,7 +337,7 @@ describe("Phase 07.4 schema constraints", () => {
 
     await db.query("delete from app.mcp_servers where id = $1", [srv]);
     const left = await db.query(
-      `select (select count(*)::int from app.connector_connections where server_id = $1) as connections,
+      `select (select count(*)::int from app.connector_accounts where server_id = $1) as connections,
               (select count(*)::int from app.connector_oauth_clients where server_id = $1) as clients,
               (select count(*)::int from app.secrets where id = any($2)) as secrets`,
       [srv, [connSecret, clientSecret]],
@@ -320,12 +347,18 @@ describe("Phase 07.4 schema constraints", () => {
     // The other way round: deleting a secret only unlinks it.
     const srv2 = await server(a.id, "streamable-http", "per_member_secret");
     const s2 = await secret(a.id, "connector_credential");
-    await db.query(
-      "insert into app.connector_connections (organization_id, user_id, server_id, status, secret_id) values ($1, $2, $3, 'connected', $4)",
-      [a.id, a.user, srv2, s2],
-    );
+    expect(
+      await account({
+        organization_id: a.id,
+        owner_user_id: a.user,
+        server_id: srv2,
+        custody: "member",
+        method: "secret",
+        secret_id: s2,
+      }),
+    ).toBe(null);
     await db.query("delete from app.secrets where id = $1", [s2]);
-    const unlinked = await db.query("select secret_id from app.connector_connections where server_id = $1", [
+    const unlinked = await db.query("select secret_id from app.connector_accounts where server_id = $1", [
       srv2,
     ]);
     expect(unlinked.rows).toEqual([{ secret_id: null }]);
@@ -441,12 +474,12 @@ async function inTenant<T>(org: string, fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/** One organization connection row (07.14 D-06); `extra` names more columns, `values` their values. */
-function orgConn(org: string, serverId: string, extra = "", values: unknown[] = []) {
-  return sqlState(
-    `insert into app.connector_org_connections (organization_id, server_id, method, status${extra ? `, ${extra}` : ""}) values ($1, $2, 'oauth', 'connected'${values.map((_, i) => `, $${i + 3}`).join("")})`,
-    [org, serverId, ...values],
-  );
+/**
+ * The organization's own per-server account (07.14 D-06; since 07.40 an organization-custody `connector_accounts` row
+ * with the company audience and AAD form 3); `extra` sets more columns.
+ */
+function orgConn(org: string, serverId: string, extra: Record<string, unknown> = {}) {
+  return account({ organization_id: org, server_id: serverId, custody: "org", ...extra });
 }
 
 describe("Phase 07.14 organization connections", () => {
@@ -481,10 +514,12 @@ describe("Phase 07.14 organization connections", () => {
     expect(await sqlState("update app.mcp_servers set auth_failure = null where id = $1", [srv])).toBe(null);
   });
 
-  it("one organization connection per (organization, server); status, method and the text columns are closed or bounded", async () => {
+  it("one organization account per (organization, server) at the per-server AAD; status, method and the text columns are closed or bounded", async () => {
     const srv = await server(a.id, "streamable-http", "org_oauth");
     expect(await orgConn(a.id, srv)).toBe(null);
     expect(await orgConn(a.id, srv)).toBe(UNIQUE);
+    // Another label does not make room for a second account sealed with the per-server organization AAD.
+    expect(await orgConn(a.id, srv, { label: "Company 2" })).toBe(UNIQUE);
 
     const other = await server(a.id, "streamable-http", "org_client_credentials");
     const bad: Array<[string, unknown]> = [
@@ -493,109 +528,97 @@ describe("Phase 07.14 organization connections", () => {
       ["client_id", "x".repeat(257)],
       ["token_endpoint", `https://as.example.test/${"x".repeat(2000)}`],
     ];
-    for (const [col, value] of bad) expect(await orgConn(a.id, other, col, [value]), col).toBe(CHECK);
+    for (const [col, value] of bad) expect(await orgConn(a.id, other, { [col]: value }), col).toBe(CHECK);
+    expect(await orgConn(a.id, other, { status: "revoked" })).toBe(CHECK);
+    expect(await orgConn(a.id, other, { method: "password" })).toBe(CHECK);
     expect(
-      await sqlState(
-        "insert into app.connector_org_connections (organization_id, server_id, method, status) values ($1, $2, 'oauth', 'revoked')",
-        [a.id, other],
-      ),
-    ).toBe(CHECK);
-    expect(
-      await sqlState(
-        "insert into app.connector_org_connections (organization_id, server_id, method, status) values ($1, $2, 'password', 'connected')",
-        [a.id, other],
-      ),
-    ).toBe(CHECK);
-    expect(
-      await orgConn(a.id, other, "account_label, last_error, client_id, token_endpoint", [
-        "x".repeat(200),
-        "x".repeat(64),
-        "x".repeat(256),
-        "https://as.example.test/token",
-      ]),
+      await orgConn(a.id, other, {
+        account_label: "x".repeat(200),
+        last_error: "x".repeat(64),
+        client_id: "x".repeat(256),
+        token_endpoint: "https://as.example.test/token",
+      }),
     ).toBe(null);
     expect(
       await sqlState(
-        "update app.connector_org_connections set method = 'client_credentials', status = 'needs_reconnect' where server_id = $1",
+        "update app.connector_accounts set method = 'client_credentials', status = 'needs_reconnect' where server_id = $1",
         [other],
       ),
     ).toBe(null);
     const row = await db.query(
-      "select scopes, secret_id, connected_by, connected_at is not null as connected from app.connector_org_connections where server_id = $1",
+      "select scopes, secret_id, created_by, connected_at is not null as connected from app.connector_accounts where server_id = $1",
       [srv],
     );
-    expect(row.rows).toEqual([{ scopes: [], secret_id: null, connected_by: null, connected: true }]);
+    expect(row.rows).toEqual([{ scopes: [], secret_id: null, created_by: null, connected: true }]);
   });
 
   it("deleting the server deletes its organization connection; deleting the sealed secret only unlinks it", async () => {
     const srv = await server(a.id, "streamable-http", "org_oauth");
     const sealed = await secret(a.id, "connector_credential");
-    expect(await orgConn(a.id, srv, "secret_id", [sealed])).toBe(null);
+    expect(await orgConn(a.id, srv, { secret_id: sealed })).toBe(null);
     await db.query("delete from app.secrets where id = $1", [sealed]);
-    const unlinked = await db.query(
-      "select secret_id from app.connector_org_connections where server_id = $1",
-      [srv],
-    );
+    const unlinked = await db.query("select secret_id from app.connector_accounts where server_id = $1", [
+      srv,
+    ]);
     expect(unlinked.rows).toEqual([{ secret_id: null }]);
 
     await db.query("delete from app.mcp_servers where id = $1", [srv]);
     const left = await db.query(
-      "select count(*)::int as n from app.connector_org_connections where server_id = $1",
+      "select count(*)::int as n from app.connector_accounts where server_id = $1",
       [srv],
     );
     expect(left.rows).toEqual([{ n: 0 }]);
   });
 
-  it("as the app role in organization B, organization A's connection is invisible, unchangeable, and B cannot point at A's server", async () => {
-    // The organization's table: RLS forced, the tenant policy alone (no owner-only policy, PD-05).
+  it("as the app role in organization B, organization A's account is invisible, unchangeable, and B cannot point at A's server", async () => {
+    // RLS forced; the tenant policy, and the owner-only restriction that binds member custody alone (an organization
+    // account stays tenant-readable, PD-05).
     const rls = await db.query(
       `select c.relrowsecurity as rls, c.relforcerowsecurity as force,
               array(select polname::text from pg_policy where polrelid = c.oid order by 1) as policies
-         from pg_class c where c.oid = 'app.connector_org_connections'::regclass`,
+         from pg_class c where c.oid = 'app.connector_accounts'::regclass`,
     );
-    expect(rls.rows).toEqual([{ rls: true, force: true, policies: ["tenant_isolation"] }]);
+    expect(rls.rows).toEqual([
+      { rls: true, force: true, policies: ["personal_owner_only", "tenant_isolation"] },
+    ]);
 
     const srv = await server(a.id, "streamable-http", "org_oauth");
-    expect(await orgConn(a.id, srv, "account_label", ["ops@a.example.test"])).toBe(null);
+    expect(await orgConn(a.id, srv, { account_label: "ops@a.example.test" })).toBe(null);
 
     await inTenant(b.id, async () => {
       expect(
-        (await app.query("select * from app.connector_org_connections where server_id = $1", [srv])).rowCount,
+        (await app.query("select * from app.connector_accounts where server_id = $1", [srv])).rowCount,
       ).toBe(0);
       expect(
         (
           await app.query(
-            "update app.connector_org_connections set status = 'needs_reconnect', last_error = 'revoked' where server_id = $1",
+            "update app.connector_accounts set status = 'needs_reconnect', last_error = 'revoked' where server_id = $1",
             [srv],
           )
         ).rowCount,
       ).toBe(0);
       expect(
-        (await app.query("delete from app.connector_org_connections where server_id = $1", [srv])).rowCount,
+        (await app.query("delete from app.connector_accounts where server_id = $1", [srv])).rowCount,
       ).toBe(0);
     });
 
     // A row of organization B naming A's server passes B's tenant policy but fails the composite foreign key.
-    const forged = await inTenant(b.id, () =>
-      app
-        .query(
-          "insert into app.connector_org_connections (organization_id, server_id, method, status) values ($1, $2, 'oauth', 'connected')",
-          [b.id, srv],
-        )
-        .then(
-          () => null,
-          (err: { code?: string }) => err.code ?? "unknown",
-        ),
-    );
+    const forged = await inTenant(b.id, () => {
+      const { text, values } = accountInsert({ organization_id: b.id, server_id: srv, custody: "org" });
+      return app.query(text, values).then(
+        () => null,
+        (err: { code?: string }) => err.code ?? "unknown",
+      );
+    });
     expect(forged).toBe(FOREIGN_KEY);
 
-    // A's own tenant sees its row; the migrator confirms it is unchanged.
+    // A's own tenant (no person set) sees its row; the migrator confirms it is unchanged.
     const own = await inTenant(a.id, () =>
-      app.query("select count(*)::int as n from app.connector_org_connections where server_id = $1", [srv]),
+      app.query("select count(*)::int as n from app.connector_accounts where server_id = $1", [srv]),
     );
     expect(own.rows).toEqual([{ n: 1 }]);
     const after = await db.query(
-      "select status, last_error, account_label from app.connector_org_connections where server_id = $1",
+      "select status, last_error, account_label from app.connector_accounts where server_id = $1",
       [srv],
     );
     expect(after.rows).toEqual([

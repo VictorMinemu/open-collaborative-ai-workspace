@@ -31,8 +31,10 @@ export async function seedChmu(c: pg.Client, org: string, owner: string) {
     "insert into app.mcp_servers(id,organization_id,name,safe_name,transport,url,auth_mode,oauth_status) values ($1,$2,'Calendar','meeting-fixture','streamable-http','https://calendar.example.test','per_member_oauth','ready')",
     [server, org],
   );
+  // 07.40: the meeting selections bind a member's own account (member custody, owner audience) in connector_accounts.
   await c.query(
-    "insert into app.connector_connections(id,organization_id,user_id,server_id,status) values ($1,$2,$3,$4,'connected')",
+    `insert into app.connector_accounts(id,organization_id,server_id,custody,method,audience_kind,owner_user_id,label,label_key,is_default,aad_form,status)
+     values ($1,$2,$4,'member','oauth','owner',$3,'Account 1','account 1',true,2,'connected')`,
     [account, org, owner, server],
   );
   await insert("private_sessions", "login_id,model_ref,review_id", "'session','mock/model','test'");

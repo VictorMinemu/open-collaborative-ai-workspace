@@ -8,8 +8,8 @@ import { startTestDatabase, type TestDatabase } from "./testing";
  * Phase 07.26 (D-02, D-17, D-20, D-27, D-29, D-37, D-38, D-45, D-52, D-55, D-58): the storage of bootstrap and connect.
  * A fresh database with every migration and post-migrate applied: `app.agent_onboarding` (the interview, one row per
  * agent × owner), `app.assistant_imports` and `app.assistant_import_files` (an import from another assistant and the
- * memory files it wrote), `app.connector_proposals` (a member's proposed MCP server), `app.connector_bot_connections`
- * (a bot's fixed account on a per-member server), the `outside_content` flag on memory files and revisions, and the
+ * memory files it wrote), `app.connector_proposals` (a member's proposed MCP server), a bot's fixed account on a
+ * per-member server (since 07.40 a bot-custody row of `app.connector_accounts`), the `outside_content` flag on memory files and revisions, and the
  * widened closed lists. Every rule a bug in the API must never store is refused by a NAMED check or unique index (the
  * name appears in the error), each bad row inserted as the migrator inside a rolled-back transaction; the owner and
  * proposer policies, the grants and the five SECURITY DEFINER functions are probed as the API's role (`ocw_app`).
@@ -133,14 +133,23 @@ const proposal = (q: Q, over: Row = {}) => {
   });
 };
 
-/** Finanzas's account on Holded in Acme (overridable). */
+/**
+ * Finanzas's fixed account on Holded in Acme (overridable): since 07.40 a bot-custody `connector_accounts` row (audience
+ * `bot`, AAD form 5), with its creator in `created_by` and the provider's name in `account_label`.
+ */
 const botConnection = (q: Q, over: Row = {}) =>
-  insert(q, "app.connector_bot_connections", {
+  insert(q, "app.connector_accounts", {
     organization_id: ACME,
     agent_id: FINANZAS,
     server_id: HOLDED,
+    custody: "bot",
+    method: "oauth",
+    audience_kind: "bot",
+    label: "Bot account",
+    label_key: "bot account",
+    aad_form: 5,
     status: "connected",
-    connected_by: SAM,
+    created_by: SAM,
     ...over,
   });
 
@@ -334,8 +343,8 @@ beforeAll(async () => {
     url: HOLDED_URL,
     url_key: HOLDED_URL,
   });
-  await botConnection(q, { id: BC_FIN_HOLDED, secret_id: S_FIN_HOLDED, connected_as: "finanzas@acme.test" });
-  await botConnection(q, { id: BC_NOVA_HOLDED, agent_id: NOVA, secret_id: S_NOVA_HOLDED, connected_by: ANA });
+  await botConnection(q, { id: BC_FIN_HOLDED, secret_id: S_FIN_HOLDED, account_label: "finanzas@acme.test" });
+  await botConnection(q, { id: BC_NOVA_HOLDED, agent_id: NOVA, secret_id: S_NOVA_HOLDED, created_by: ANA });
   await botConnection(q, { id: BC_FIN_FACTORIAL, server_id: FACTORIAL, secret_id: S_FIN_FACTORIAL });
   await botConnection(q, {
     id: BC_CAJA_LEDGER,
@@ -343,7 +352,7 @@ beforeAll(async () => {
     agent_id: CAJA,
     server_id: LEDGER,
     secret_id: S_CAJA_LEDGER,
-    connected_by: LEO,
+    created_by: LEO,
   });
 });
 
@@ -520,19 +529,19 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
     });
   });
 
-  it("a second bot connection for (org, Finanzas, Holded) refused connector_bot_connections_uq", async () => {
+  it("a second bot account for (org, Finanzas, Holded) refused connector_accounts_bot_uq", async () => {
     await inTx(async (q) => {
-      expect(await failure(q, () => botConnection(q))).toMatch(/connector_bot_connections_uq/);
+      expect(await failure(q, () => botConnection(q))).toMatch(/connector_accounts_bot_uq/);
       expect(await failure(q, () => botConnection(q, { server_id: LEDGER }))).toMatch(
-        /connector_bot_connections_mcp_server_fk/,
+        /connector_accounts_mcp_server_fk/,
       );
       expect(await failure(q, () => botConnection(q, { agent_id: CAJA, server_id: FACTORIAL }))).toMatch(
-        /connector_bot_connections_agent_fk/,
+        /connector_accounts_agent_fk/,
       );
       for (const [over, constraint] of [
-        [{ status: "paused" }, "connector_bot_connections_status_check"],
-        [{ connected_as: "x".repeat(201) }, "connector_bot_connections_label_len_check"],
-        [{ last_error: "e".repeat(65) }, "connector_bot_connections_last_error_len_check"],
+        [{ status: "paused" }, "connector_accounts_status_ck"],
+        [{ account_label: "x".repeat(201) }, "connector_accounts_lengths_ck"],
+        [{ last_error: "e".repeat(65) }, "connector_accounts_lengths_ck"],
       ] as const) {
         expect(
           await failure(q, () => botConnection(q, { agent_id: NOVA, server_id: FACTORIAL, ...over })),
@@ -545,16 +554,15 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
     // Deleting the server deletes its bot accounts; deleting a secret leaves the row without one.
     await inTx(async (q) => {
       await q("delete from app.mcp_servers where id = $1", [HOLDED]);
-      expect(await ids(q, "app.connector_bot_connections", "server_id = $1", [HOLDED])).toEqual([]);
-      expect(await ids(q, "app.connector_bot_connections", "organization_id = $1", [ACME])).toEqual([
+      expect(await ids(q, "app.connector_accounts", "server_id = $1", [HOLDED])).toEqual([]);
+      expect(await ids(q, "app.connector_accounts", "organization_id = $1", [ACME])).toEqual([
         BC_FIN_FACTORIAL,
       ]);
     });
     await inTx(async (q) => {
       await q("delete from app.secrets where id = $1", [S_FIN_HOLDED]);
-      const row = (
-        await q("select secret_id from app.connector_bot_connections where id = $1", [BC_FIN_HOLDED])
-      ).rows[0];
+      const row = (await q("select secret_id from app.connector_accounts where id = $1", [BC_FIN_HOLDED]))
+        .rows[0];
       expect(row).toEqual({ secret_id: null });
     });
   });
@@ -905,16 +913,21 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
   });
 
   it("a bot account is readable by every member of its organization and by nobody outside it", async () => {
-    expect(await policies("connector_bot_connections")).toEqual(["tenant_isolation:permissive"]);
+    // The owner-only restriction binds member custody alone: a bot's account stays tenant-readable.
+    expect(await policies("connector_accounts")).toEqual([
+      "personal_owner_only:restrictive",
+      "tenant_isolation:permissive",
+    ]);
     const acme = [BC_FIN_HOLDED, BC_NOVA_HOLDED, BC_FIN_FACTORIAL].sort();
     for (const as of [ANA, MIA, SAM, null]) {
-      expect(await asApp(ACME, as, (q) => ids(q, "app.connector_bot_connections")), String(as)).toEqual(acme);
+      expect(
+        await asApp(ACME, as, (q) => ids(q, "app.connector_accounts", "custody = 'bot'")),
+        String(as),
+      ).toEqual(acme);
     }
     for (const as of [LEO, ANA, null]) {
       expect(
-        await asApp(GLOBEX, as, (q) =>
-          ids(q, "app.connector_bot_connections", "organization_id = $1", [ACME]),
-        ),
+        await asApp(GLOBEX, as, (q) => ids(q, "app.connector_accounts", "organization_id = $1", [ACME])),
         String(as),
       ).toEqual([]);
     }
@@ -931,7 +944,7 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
       "assistant_imports",
       "assistant_import_files",
       "connector_proposals",
-      "connector_bot_connections",
+      "connector_accounts",
     ]) {
       await asApp(ACME, ANA, async (q) => {
         expect(await failure(q, () => q(`truncate app.${table} cascade`)), table).toMatch(
@@ -950,7 +963,7 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
               has_function_privilege('public', p.oid, 'execute') as public
          from pg_proc p join pg_namespace n on n.oid = p.pronamespace
         where n.nspname = 'app'
-          and p.proname in ('connector_proposals_for_admin', 'clear_connector_bot_connections', 'expire_onboarding',
+          and p.proname in ('connector_proposals_for_admin', 'clear_connector_accounts', 'expire_onboarding',
                             'due_assistant_import_sweeps', 'expire_connector_proposals')
         order by 1`,
     );
@@ -970,7 +983,11 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
       public: false,
     });
     expect(res.rows).toEqual([
-      fn("clear_connector_bot_connections", "p_server_id uuid, p_agent_id uuid", "TABLE(secret_id uuid)"),
+      fn(
+        "clear_connector_accounts",
+        "p_server uuid, p_agent uuid, p_custodies text[]",
+        "TABLE(secret_id uuid)",
+      ),
       fn("connector_proposals_for_admin", "p_status text", "SETOF app.connector_proposals"),
       fn(
         "due_assistant_import_sweeps",
@@ -990,40 +1007,40 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
     ]);
   });
 
-  it("clear_connector_bot_connections deletes the caller's organization's rows by server or bot and returns their secrets", async () => {
+  it("clear_connector_accounts (bot custody) deletes the caller's organization's bot accounts by server or bot and returns their secrets", async () => {
     const clear = (q: Q, server: string | null, agent: string | null) =>
-      q("select secret_id from app.clear_connector_bot_connections($1, $2)", [server, agent]).then((r) =>
+      q("select secret_id from app.clear_connector_accounts($1, $2, '{bot}')", [server, agent]).then((r) =>
         r.rows.map((x) => x.secret_id as string).sort(),
       );
+    const bots = (q: Q) => ids(q, "app.connector_accounts", "custody = 'bot'");
     await asApp(ACME, SAM, async (q) => {
       expect(await clear(q, HOLDED, null)).toEqual([S_FIN_HOLDED, S_NOVA_HOLDED].sort());
-      expect(await ids(q, "app.connector_bot_connections")).toEqual([BC_FIN_FACTORIAL]);
+      expect(await bots(q)).toEqual([BC_FIN_FACTORIAL]);
       // Globex's account is untouched.
       await actAs(q, GLOBEX, LEO);
-      expect(await ids(q, "app.connector_bot_connections")).toEqual([BC_CAJA_LEDGER]);
+      expect(await bots(q)).toEqual([BC_CAJA_LEDGER]);
     });
     await asApp(ACME, SAM, async (q) => {
       expect(await clear(q, null, FINANZAS)).toEqual([S_FIN_HOLDED, S_FIN_FACTORIAL].sort());
-      expect(await ids(q, "app.connector_bot_connections")).toEqual([BC_NOVA_HOLDED]);
+      expect(await bots(q)).toEqual([BC_NOVA_HOLDED]);
     });
     await asApp(ACME, SAM, async (q) => {
       // Both keys narrow; a row whose secret is already gone clears without returning a null id.
-      await q("update app.connector_bot_connections set secret_id = null where id = $1", [BC_FIN_FACTORIAL]);
+      await q("update app.connector_accounts set secret_id = null where id = $1", [BC_FIN_FACTORIAL]);
       expect(await clear(q, FACTORIAL, NOVA)).toEqual([]);
       expect(await clear(q, FACTORIAL, FINANZAS)).toEqual([]);
-      expect(await ids(q, "app.connector_bot_connections")).toEqual([BC_FIN_HOLDED, BC_NOVA_HOLDED].sort());
-      expect(await failure(q, () => clear(q, null, null))).toMatch(
-        /clear_connector_bot_connections_needs_a_key/,
-      );
+      expect(await bots(q)).toEqual([BC_FIN_HOLDED, BC_NOVA_HOLDED].sort());
+      expect(await failure(q, () => clear(q, null, null))).toMatch(/clear_connector_accounts_needs_a_key/);
     });
     await asApp(GLOBEX, LEO, async (q) => {
       expect(await clear(q, HOLDED, null)).toEqual([]);
       expect(await clear(q, null, FINANZAS)).toEqual([]);
     });
     // Nothing above committed: every account is still there.
-    expect((await db.query("select count(*)::int as n from app.connector_bot_connections")).rows[0].n).toBe(
-      4,
-    );
+    expect(
+      (await db.query("select count(*)::int as n from app.connector_accounts where custody = 'bot'")).rows[0]
+        .n,
+    ).toBe(4);
   });
 
   it("expire_onboarding skips the idle running interviews across organizations, once, and returns ids only", async () => {
