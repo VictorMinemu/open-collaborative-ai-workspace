@@ -779,23 +779,36 @@ function entropyOf(text: string): number {
   return bits;
 }
 
+/** A word that is a key on its own: a vendor prefix (16+ characters), or a long random token. */
+function keyWord(word: string): boolean {
+  if (word.length < 16) return false;
+  if (KEY_PREFIX.test(word)) return true;
+  const digits = (word.match(/\d/gu) ?? []).length;
+  const letters = (word.match(/\p{L}/gu) ?? []).length;
+  const entropy = entropyOf(word);
+  if (word.length >= 24 && letters > 0 && digits / word.length >= 0.15 && entropy >= 3.5) return true;
+  return word.length >= 32 && entropy >= 4.2;
+}
+
+/** An address (`local@domain.tld`) or an account label (`local@`): judged by its parts, never as one token. */
+const ADDRESS = /^[^@\s]+@(?:[^@\s]+\.[\p{L}]{2,})?$/u;
+
 /**
- * True when `text` (a service or account name the model sent) looks like a key (Pitfall 5, T-07.41-21-02): the chat
- * boundary's secret detector (`hasChatSecret`) finds one, or one of its words is a vendor-prefixed token of at least
- * 16 characters, or a long random token (24+ characters of letters and digits, at least 15 % digits, high entropy;
- * or 32+ characters of very high entropy). An address or label with `@` is a name. Conservative on purpose: such a
- * parameter is answered "paste it in the card" and never stored, so a false positive only asks to rephrase.
+ * True when `text` (a name the model sent: the service, the account, the workspace or a team or person) looks like a
+ * key (Pitfall 5, T-07.41-21-02). The text is read as it is stored: NFKC, so a fullwidth or other compatibility form
+ * of a key is the key. It is one when the chat boundary's secret detector (`hasChatSecret`) finds one, or one of its
+ * words carries a vendor key prefix (checked first, glued address or not), or is a long random token. An address or
+ * a label with `@` is judged by each side of the `@` on its own, so a key never hides behind one. Conservative on
+ * purpose: such a name is answered "paste it in the card" and never stored, so a false positive only asks to rephrase.
  */
 export function isSecretShaped(text: string): boolean {
-  if (hasChatSecret(text)) return true;
-  for (const word of text.split(/[\s,;]+/u)) {
-    if (word.length < 16 || word.includes("@")) continue;
-    if (KEY_PREFIX.test(word)) return true;
-    const digits = (word.match(/\d/gu) ?? []).length;
-    const letters = (word.match(/\p{L}/gu) ?? []).length;
-    const entropy = entropyOf(word);
-    if (word.length >= 24 && letters > 0 && digits / word.length >= 0.15 && entropy >= 3.5) return true;
-    if (word.length >= 32 && entropy >= 4.2) return true;
+  const folded = text.normalize("NFKC");
+  if (hasChatSecret(text) || hasChatSecret(folded)) return true;
+  for (const word of folded.split(/[\s,;]+/u)) {
+    if (word.length >= 16 && KEY_PREFIX.test(word)) return true;
+    const parts = word.split("@");
+    if (parts.some((part) => keyWord(part))) return true;
+    if (!ADDRESS.test(word) && keyWord(word)) return true;
   }
   return false;
 }

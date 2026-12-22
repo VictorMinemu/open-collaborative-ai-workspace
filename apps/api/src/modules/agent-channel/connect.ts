@@ -1252,7 +1252,27 @@ export async function advanceConnect(
 /** The workspace a choice card kept for its resume, re-checked as the call's own field (one safe label), if any. */
 function workspaceOf(candidate: unknown): string | null {
   const parsed = ConnectWorkspace.safeParse((candidate as { workspace?: unknown } | null)?.workspace);
-  return parsed.success ? parsed.data : null;
+  // 07.41-21 review: a stored workspace that looks like a key is never resumed with (station 1 refuses it anyway).
+  return parsed.success && !isSecretShaped(parsed.data) ? parsed.data : null;
+}
+
+/**
+ * 07.41-21 (Pitfall 5): whether any name of an `ocw_connect` call looks like a key, as sent and as stored (`understood`
+ * is NFKC-folded): the service, the account, the workspace and every team or person name in `for`.
+ */
+function keyInChat(
+  body: Pick<AgentChannelConnect, "service" | "account" | "workspace" | "for">,
+  understood: Pick<ConnectUnderstood, "service" | "label">,
+): boolean {
+  const names = [
+    body.service,
+    understood.service,
+    body.account,
+    understood.label,
+    body.workspace,
+    ...(body.for && (body.for.kind === "teams" || body.for.kind === "people") ? body.for.names : []),
+  ];
+  return names.some((name) => typeof name === "string" && isSecretShaped(name));
 }
 
 // ---------------------------------------------------------------- 07.41-18: station 2 (who it is for)
@@ -1504,10 +1524,9 @@ export function registerConnectRoutes(scope: App, core: Core, deps: { perms: Per
           if (!turn || turn.privateKind) return unknownTurn(tx, "not_in_turn");
           const base = { cell, turn };
           if (!turn.tools.includes(TOOL)) return refuse(tx, { ...base, code: "tool_not_offered" });
-          // Station 1 (07.41-21, Pitfall 5): a key typed in chat as the service or the account is never looked up,
-          // stored or echoed; the fixed sentence says to paste it in the card.
-          if (isSecretShaped(body.service) || (body.account !== undefined && isSecretShaped(body.account)))
-            return refuse(tx, { ...base, code: "key_in_chat" });
+          // Station 1 (07.41-21, Pitfall 5): a key typed in chat as any name (the service, the account, the workspace,
+          // a team or a person) is never looked up, stored or echoed; the fixed sentence says to paste it in the card.
+          if (keyInChat(body, understood)) return refuse(tx, { ...base, code: "key_in_chat" });
 
           // T-07.41-02-05: one bot's calls, then one asker's, serialise here (always in this order), so the counts below
           // are read under them and two concurrent calls never both pass a cap. Only allowed claims count.
