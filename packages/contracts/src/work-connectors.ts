@@ -8,8 +8,9 @@ import { fitsMcpBytes } from "./ocw-mcp";
  *
  * No URL, host, token, server id, account id, label or audience ever has a field here. The API mints every tool name,
  * keeps `name → server, tool, account` on its side of the lease and decides each call again. Every object is strict, so
- * a row forwarded whole is refused instead of sent. Descriptions, input schemas, arguments and content are the
- * service's own text: the API cleans them before it mints a grant, a schema cannot.
+ * a row forwarded whole is refused instead of sent. Descriptions, input schemas, arguments and content are free text:
+ * the API cleans them before it sends them, a schema here cannot. Account labels appear only in such text: as the values
+ * of a tool's `ocw_account` argument (ADR-0117 §2) and in a refusal's sentence.
  *
  * The peers may be of different ages: the capability and the grant are read through their tolerant `…Field` schemas,
  * where a version this side does not know counts as absent. Changing a frame, a key or an enum needs a new capability
@@ -40,7 +41,7 @@ export const CONNECTOR_BRIDGE_LIMITS = {
   callsPerPrompt: 100,
   /** Request ids one lease remembers. */
   leaseCalls: 1024,
-  /** Account labels a refusal's sentence may name. */
+  /** Account labels a tool's `ocw_account` argument or a refusal's sentence may list. */
   labels: 5,
   approvalWaitMs: 600_000,
   executeMs: 30_000,
