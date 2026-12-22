@@ -234,8 +234,8 @@ const ASKING_WIDGETS = ["choice", "sign_in", "secret", "confirm"] as const;
 /**
  * Every move a request may make (T-07.41-06-04); `assertConnectTransition` refuses any other pair. Per the UI-SPEC:
  * - choice: idle → pending → the next widget idle (a follow-up choice, the sign-in, the secret or the confirmation),
- *   the sign-in itself when a multi-select's commit is the sign-in (R-03, one tap), the asked-admin receipt, failed or
- *   cancelled; a retryable failed choice → pending (Try again);
+ *   the sign-in itself when a multi-select's commit is the sign-in (R-03, one tap), the asked-admin receipt, the done
+ *   choice itself (07.41-22: an account choice), failed or cancelled; a retryable failed choice → pending (Try again);
  * - sign_in, secret: idle or failed → pending → the receipt (done) or failed;
  * - confirm: idle → pending → the receipt (done), cancelled, or failed (the right was lost meanwhile);
  * - receipt: done → pending (Undo or Connect again) → done (undone, or the undo did not apply), or the sign-in or the
@@ -252,6 +252,8 @@ export const CONNECT_TRANSITIONS: ReadonlyArray<readonly [ConnectPosition, Conne
   [pos("choice", "pending"), pos("receipt", "done")],
   [pos("choice", "pending"), pos("choice", "failed")],
   [pos("choice", "pending"), pos("choice", "cancelled")],
+  // 07.41-22 (R-06, UI-SPEC W1): an account choice is decided on the card itself, which stays the choice, done.
+  [pos("choice", "pending"), pos("choice", "done")],
   [pos("choice", "failed"), pos("choice", "pending")],
   ...(["sign_in", "secret"] as const).flatMap((w) => [
     [pos(w, "idle"), pos(w, "pending")] as const,

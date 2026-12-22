@@ -145,7 +145,10 @@ function statusLabelOf(row: ConnectRequestRow): string | null {
     row.state === "done"
       ? row.outcome
         ? PILL_OF_OUTCOME[row.outcome]
-        : "pill_connected"
+        : // 07.41-22: a done account choice has no pill: its checked option says what was decided.
+          row.widget === "choice"
+          ? null
+          : "pill_connected"
       : row.state === "failed"
         ? "pill_failed"
         : row.state === "expired"

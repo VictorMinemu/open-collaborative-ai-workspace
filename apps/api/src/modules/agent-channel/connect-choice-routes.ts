@@ -22,6 +22,7 @@ import { convTopic } from "../chat";
 import { createConnectorProposal, decideAccountAudience } from "../connectors";
 import { orgResource, type PermissionService, unitResource } from "../organization";
 import { advanceConnect, askAdminOf, type ConnectStep } from "./connect";
+import { accountChoiceAllowed, resumeAccountChoice } from "./connect-account-choice";
 import { failConnectRequest } from "./connect-complete";
 import {
   CONNECT_STATION,
@@ -74,7 +75,10 @@ import { type ConnectionsStep, resumeConnectionsChoice } from "./connections";
  *      publisher · not reviewed") answers `{next: "card"}`, and the asker taps the sign-in card with its own hash;
  *    - "Ask an admin": the kept member proposal (`createConnectorProposal` as the caller, with the request's chat and
  *      agent); the card becomes the "I asked your admins" receipt, or the fixed failed line when it is refused;
- *    - an `ocw_connections` account or name: `resumeConnectionsChoice`, and the same card becomes the confirmation.
+ *    - an `ocw_connections` account or name: `resumeConnectionsChoice`, and the same card becomes the confirmation;
+ *    - 07.41-22 (R-06): a mailbox on an account-choice card (`resumeAccountChoice`): the account must still be one of the
+ *      asker's candidates (else the card fails, 403 `not_allowed`); the card becomes the done choice and the bot's call
+ *      runs again. Its audit says `decision: "account_chosen"`.
  *    A resume that ends without a card closes it: nothing to do = cancelled; refused or not offered = failed
  *    (`not_allowed`, and 403 for a refusal of the rights); an error = failed `service_down` (Try again).
  *
@@ -116,7 +120,8 @@ type Classified =
   | { kind: "pick_audience"; pick: "teams" | "people" }
   | { kind: "ask_admin" }
   | { kind: "targets"; audience: Extract<ConnectorAccountAudience, { kind: "units" | "people" }> }
-  | { kind: "connections" };
+  | { kind: "connections" }
+  | { kind: "account_choice" };
 
 const TargetValue = z.strictObject({ kind: z.enum(["unit", "user"]), id: Id });
 
@@ -126,6 +131,7 @@ function classify(
   picked: readonly ConnectStoredOption[],
 ): Classified | null {
   if (row.intent === "connections") return choice.multi ? null : { kind: "connections" };
+  if (row.intent === "account_choice") return choice.multi ? null : { kind: "account_choice" };
   if (choice.multi) {
     const want = choice.searchable === "teams" ? "unit" : choice.searchable === "people" ? "user" : null;
     const ids: string[] = [];
@@ -574,6 +580,9 @@ export function registerConnectChoiceRoutes(
 
         // The rights at the tap: connecting at all, and a multi-select's teams or people as they stand now.
         let allowed = row.intent !== "connect" || (await perms.can(req, tx, "connector.connect"));
+        // 07.41-22: an account choice never widens access: the account must still be one of the asker's candidates.
+        if (classified.kind === "account_choice")
+          allowed = await accountChoiceAllowed(tx, row, picked[0] as ConnectStoredOption);
         if (allowed && classified.kind === "targets") {
           const rights = await decideAccountAudience(
             tx,
@@ -607,7 +616,11 @@ export function registerConnectChoiceRoutes(
           resourceId: row.id,
           agentId: row.agentId,
           // Ids and codes only: never the option's label, a service, a URL or an audience.
-          metadata: { requestId: row.id, widget: "choice", decision: "chosen" },
+          metadata: {
+            requestId: row.id,
+            widget: "choice",
+            decision: classified.kind === "account_choice" ? "account_chosen" : "chosen",
+          },
         });
         return { kind: "chosen" as const, classified };
       });
@@ -623,6 +636,12 @@ export function registerConnectChoiceRoutes(
             return await toMultiSelect(req, requestId, classified.pick);
           case "ask_admin":
             return await askAdmin(req, requestId);
+          case "account_choice": {
+            const resumed = await resumeAccountChoice(core, ctx, requestId, optionIds[0] as string);
+            if (resumed === "not_allowed") throw forbidden(NOT_ALLOWED, "not_allowed");
+            if (resumed === "moved") throw notDecidable();
+            return { next: "card" };
+          }
           case "connections": {
             const optionId = optionIds[0] as string;
             step = (await resumeConnectionsChoice(core, perms, ctx, requestId, optionId)) ?? {
