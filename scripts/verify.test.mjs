@@ -357,3 +357,31 @@ test("overlapping batches share an empty cache, keep passes and drop a later fai
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("Playwright output does not invalidate E2E helpers but a changed fixture does", () => {
+  const root = mkdtempSync(join(tmpdir(), "ocw-playwright-cache-"));
+  try {
+    const file = "e2e/support/device.test.ts";
+    for (const dir of ["support", "fixtures", "playwright-report/data", "test-results"]) {
+      mkdirSync(join(root, "e2e", dir), { recursive: true });
+    }
+    writeFileSync(join(root, "e2e/device.ts"), "export const x = 1;");
+    writeFileSync(join(root, file), 'import { x } from "../device";');
+    const fixture = join(root, "e2e/fixtures/device.json");
+    writeFileSync(fixture, "{}");
+    const plan = planCachedTests(root);
+    const report = join(root, "report.json");
+    const result = { name: join(root, file), status: "passed", assertionResults: [{ status: "passed" }] };
+    writeFileSync(report, JSON.stringify({ testResults: [result] }));
+    recordPassedFromVitestReport(root, report, plan.entries, plan.cached, plan.meta);
+    assert.deepEqual(planCachedTests(root).reused, [file]);
+    writeFileSync(join(root, "e2e/playwright-report/index.html"), "report");
+    writeFileSync(join(root, "e2e/playwright-report/data/screenshot.png"), "screenshot");
+    writeFileSync(join(root, "e2e/test-results/.last-run.json"), "{}");
+    assert.deepEqual(planCachedTests(root).reused, [file]);
+    writeFileSync(fixture, '{"online":true}');
+    assert.deepEqual(planCachedTests(root).toRun, [file]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

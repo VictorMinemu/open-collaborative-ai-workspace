@@ -112,6 +112,8 @@ function walkFiles(root, relDir, filterFn, out = []) {
     if (SKIP_DIRS.has(entry.name) || entry.name.startsWith(".next")) continue;
     const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
+      // Playwright rewrites these output trees on every run, even when no inputs changed.
+      if (rel === "e2e/playwright-report" || rel === "e2e/test-results") continue;
       walkFiles(root, rel, filterFn, out);
     } else if (entry.isFile() && (!filterFn || filterFn(rel))) {
       out.push(rel);
