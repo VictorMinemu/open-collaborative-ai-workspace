@@ -917,9 +917,9 @@ describe("07.41 review HI-02: Undo of a shared connect is the shared disconnect,
       { service: "Libreta", account: "deshacer@", for: { kind: "teams", names: ["Soporte"] } },
       "sign_in",
     );
-    expect((await f.finishSignIn(f.s.alex, await f.signInViaCard(f.s.alex, row.card_message_id))).status).toBe(
-      302,
-    );
+    expect(
+      (await f.finishSignIn(f.s.alex, await f.signInViaCard(f.s.alex, row.card_message_id))).status,
+    ).toBe(302);
     const [account] = await sharedAccounts(libreta.id);
     expect(account).toMatchObject({ label: "deshacer@", targets: [`unit:${unit.soporte}`] });
     const receipt = await viewOf(f.s.alex, row.card_message_id);
@@ -930,7 +930,10 @@ describe("07.41 review HI-02: Undo of a shared connect is the shared disconnect,
       expect(res.status, JSON.stringify(res.body)).toBe(403);
     });
     expect(await sharedAccounts(libreta.id)).toHaveLength(1);
-    expect(await requestRow(row.id)).toMatchObject({ outcome: "connected", undo_hash: receipt.undo.undoHash });
+    expect(await requestRow(row.id)).toMatchObject({
+      outcome: "connected",
+      undo_hash: receipt.undo.undoHash,
+    });
 
     // Víctor adds Ventas meanwhile: the account is no longer what Alex connected.
     await f.s.su.query(
