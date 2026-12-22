@@ -29,6 +29,8 @@ const EN = {
   // Buttons.
   sign_in_cta: "Sign in with {service}",
   sign_in_cta_for: "Sign in with {service} for {audience}",
+  // 07.41-23 follow-up: the sign-in line's name when the person said a known alias ("Outlook (Microsoft 365)").
+  service_by_provider: "{service} ({provider})",
   continue_with: "Continue with {n}",
   cta_n_teams: "{n} teams",
   cta_n_people: "{n} people",
@@ -199,6 +201,7 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   pill_asked_admin: "Esperando a un administrador",
   sign_in_cta: "Inicia sesión con {service}",
   sign_in_cta_for: "Inicia sesión con {service} para {audience}",
+  service_by_provider: "{service} ({provider})",
   continue_with: "Continuar con {n}",
   cta_n_teams: "{n} equipos",
   cta_n_people: "{n} personas",

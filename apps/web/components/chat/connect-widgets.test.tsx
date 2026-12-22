@@ -857,8 +857,8 @@ describe("choice: the service's name on a sign-in commit, and same-named teams (
     expect(text(out)).not.toContain("Which team?");
     const group = /role="group" aria-labelledby="([^"]+)"/.exec(out)?.[1] ?? "";
     expect(textById(out, group)).toBe("Which Soporte?");
-    expect(text(out)).toContain("Soporte Operaciones");
-    expect(text(out)).toContain("Soporte Ventas");
+    expect(text(out)).toContain("Soporte · Operaciones");
+    expect(text(out)).toContain("Soporte · Ventas");
     h.controls.clear();
     const es = text(render(twoSoporte({ named: "Soporte" }, "es")));
     expect(es).toContain("¿Qué Soporte?");

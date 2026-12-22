@@ -318,6 +318,13 @@ export const ConnectChoiceView = z.strictObject({
   total: z.number().int().nonnegative(),
   /** A multi-select's commit: the sign-in itself (R-03, one tap) or "Continue with n"; null for single choice. */
   commit: z.enum(["sign_in", "continue"]).nullable(),
+  /** The name a sign-in commit says (`ConnectSignInView.signInService`); absent or null = `service`. */
+  signInService: z.string().min(1).max(CONNECT_LIMITS.serviceMax).nullable().optional(),
+  /**
+   * 07.41-23 follow-up (UI-SPEC flow B +1): the one name every option of a single "Which team?" shares ("Soporte" for
+   * Operaciones' and Ventas'), so the card asks "Which Soporte?". Plain text; absent or null otherwise.
+   */
+  named: plainText(1, 120).nullable().optional(),
 });
 
 /**
@@ -341,6 +348,12 @@ export const ConnectSignInView = z.strictObject({
   audience: ConnectAudienceLine,
   /** The label of the asker's other account of this service connected in the last 10 minutes (same-service hint). */
   previousLabel: labelOrNull,
+  /**
+   * 07.41-23 follow-up: what the sign-in button says when the person named the service by a known alias of the reviewed
+   * directory entry it signs in to ("Outlook (Microsoft 365)"); every other line says `service`. Absent or null =
+   * `service`.
+   */
+  signInService: z.string().min(1).max(CONNECT_LIMITS.serviceMax).nullable().optional(),
   /** A public-list install's host and namespace (`ConnectUnreviewed`); absent or null for reviewed and catalog ones. */
   unreviewed: ConnectUnreviewed.nullable().optional(),
   /**

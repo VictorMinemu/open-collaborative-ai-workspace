@@ -176,7 +176,10 @@ function SignInBody({
   ]
     .filter(Boolean)
     .join(" ");
-  const opening = connectText(language, "opening", { service: view.service });
+  // 07.41-23 follow-up: the button (and its busy words) names the provider once ("Outlook (Microsoft 365)") when the
+  // server says so; every other line says the service as the person said it.
+  const buttonService = view.signInService ?? view.service;
+  const opening = connectText(language, "opening", { service: buttonService });
 
   return (
     <div className="grid min-w-0 gap-2" aria-busy={busy || undefined}>
@@ -207,10 +210,10 @@ function SignInBody({
           {busy ? <Spinner className="motion-reduce:animate-none" /> : <Monogram service={view.service} />}
           <span className="min-w-0 truncate">
             {busy
-              ? copyNodes(language, "opening", { service: view.service })
+              ? copyNodes(language, "opening", { service: buttonService })
               : failed
                 ? copyNodes(language, "try_again")
-                : copyNodes(language, "sign_in_cta", { service: view.service })}
+                : copyNodes(language, "sign_in_cta", { service: buttonService })}
           </span>
         </Button>
       ) : null}

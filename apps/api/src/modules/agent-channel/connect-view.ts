@@ -5,16 +5,20 @@ import {
   type ConnectAskerView,
   type ConnectAudienceLine,
   ConnectCardView,
+  ConnectChoiceView,
   type ConnectCopyKey,
   ConnectErrorCode,
   type ConnectLanguage,
   ConnectorAccountAudience,
+  type ConnectorDirectoryEntry,
   type ConnectReaderView,
   type ConnectReceiptOutcome,
   ConnectState,
   ConnectWidget,
   connectText,
+  directoryByAlias,
   FORMER_MEMBER_NAME,
+  hasForbiddenConnectWord,
   Id,
 } from "@ocw/contracts";
 import {
@@ -22,6 +26,7 @@ import {
   agentTurns,
   connectorAccounts,
   connectRequests,
+  mcpServers,
   messageCards,
   orgMembers,
   orgUnits,
@@ -35,7 +40,7 @@ import { sha256Hex } from "../../lib/crypto";
 import { updatePlatformCardNotified } from "./card-followers";
 import type { AgentTurnRow } from "./claim";
 import { postConnectorTurnCard } from "./connect-card";
-import { labelKindOf } from "./connect-pipeline";
+import { labelKindOf, serviceKeyOf } from "./connect-pipeline";
 import {
   type ConnectRequestRow,
   ConnectStoredCandidate,
@@ -162,6 +167,71 @@ function statusLabelOf(row: ConnectRequestRow): string | null {
   return key ? connectText(row.language, key).slice(0, STATUS_LABEL_MAX) : null;
 }
 
+// ---------------------------------------------------------------- the service's name (07.41-23 follow-up)
+
+/**
+ * The reviewed directory entry `service` names by exactly one of its aliases ("Outlook" for Microsoft 365), never by
+ * its own name, nor by an alias inside longer words ("Outlook de soporte"). Null otherwise.
+ */
+function aliasEntryOf(service: string): ConnectorDirectoryEntry | null {
+  const entry = directoryByAlias(service);
+  if (!entry) return null;
+  const key = serviceKeyOf(service);
+  if (key === serviceKeyOf(entry.name) || !entry.aliases.includes(key)) return null;
+  return hasForbiddenConnectWord(service) || hasForbiddenConnectWord(entry.name) ? null : entry;
+}
+
+/**
+ * The name a card stores for its service (07.41-23 follow-up): the person's word when it is a known alias of the
+ * reviewed directory entry the server is ("Outlook" for the company's Microsoft 365), else the server's name. A card
+ * that asks a question first already keeps the person's word, so every card of one request reads the same either way.
+ */
+export function connectServiceName(said: string, serverName: string): string {
+  const entry = aliasEntryOf(said);
+  return entry && serviceKeyOf(serverName) === serviceKeyOf(entry.name)
+    ? said.slice(0, CONNECT_LIMITS.serviceMax)
+    : serverName;
+}
+
+/**
+ * What the sign-in line says (07.41-23 follow-up): the person's word with the provider it signs in to, once
+ * ("Outlook (Microsoft 365)"), when `service` is a known alias of a reviewed directory entry and the bound server is
+ * that entry. `serverName`: the bound server's name, null when the row has a server whose name this viewer cannot read
+ * (no provider then), undefined when no server is bound yet (the alias alone decides). Null = say `service`.
+ */
+function signInServiceOf(
+  service: string,
+  serverName: string | null | undefined,
+  language: ConnectLanguage,
+): string | null {
+  const entry = aliasEntryOf(service);
+  if (!entry || serverName === null) return null;
+  if (serverName !== undefined && serviceKeyOf(serverName) !== serviceKeyOf(entry.name)) return null;
+  const named = connectText(language, "service_by_provider", { service, provider: entry.name });
+  return named.length <= CONNECT_LIMITS.serviceMax ? named : null;
+}
+
+/** The row's bound server name as the view reads it (`signInServiceOf`'s `serverName`). */
+const serverNameOf = (row: Pick<ConnectRequestRow, "serverId">, names: ConnectNames) =>
+  row.serverId === null ? undefined : (names.servers.get(row.serverId) ?? null);
+
+/**
+ * 07.41-23 follow-up (UI-SPEC flow B +1): the one name every option of a single "Which team?" shares ("Soporte" for
+ * Operaciones' and Ventas'), compared like names elsewhere (NFKC, case); the first option's spelling. Null for a
+ * checklist, another question, one option, different names, or a name that is not plain text.
+ */
+function sharedTeamNameOf(
+  question: string,
+  multi: boolean,
+  options: ReadonlyArray<Pick<ConnectStoredOption, "label">>,
+): string | null {
+  if (question !== "which_team" || multi || options.length < 2) return null;
+  const first = options[0]?.label ?? "";
+  const key = serviceKeyOf(first);
+  if (!options.every((o) => serviceKeyOf(o.label) === key)) return null;
+  return ConnectChoiceView.shape.named.safeParse(first).success ? first : null;
+}
+
 type CardDraft = Pick<ConnectRequestRow, "intent" | "widget" | "service" | "label" | "language" | "change">;
 
 /** 07.41-22: an account choice's question ("Which mailbox?" or "Which account?"), or null for any other card. */
@@ -186,8 +256,11 @@ function summaryOf(row: CardDraft): string {
 function titleOf(row: CardDraft): string {
   const question = accountQuestionOf(row);
   if (question) return connectText(row.language, question);
+  // A sign-in card is posted bound to its server, its alias kept only when the server is that entry (`connectServiceName`).
   return row.widget === "sign_in"
-    ? connectText(row.language, "sign_in_cta", { service: row.service })
+    ? connectText(row.language, "sign_in_cta", {
+        service: signInServiceOf(row.service, undefined, row.language) ?? row.service,
+      })
     : row.service;
 }
 
@@ -302,6 +375,8 @@ export interface ConnectNames {
   previousLabels: ReadonlyMap<string, string>;
   /** Request id → its card's message id (the newer card a superseded one points at). */
   cards: ReadonlyMap<string, string>;
+  /** Server id → its name, for the rows' bound servers the viewer can read (the sign-in line's provider). */
+  servers: ReadonlyMap<string, string>;
 }
 
 export const emptyConnectNames = (): ConnectNames => ({
@@ -311,6 +386,7 @@ export const emptyConnectNames = (): ConnectNames => ({
   counts: new Map(),
   previousLabels: new Map(),
   cards: new Map(),
+  servers: new Map(),
 });
 
 /** A stable key of an audience (ids sorted), for its people count. */
@@ -478,6 +554,7 @@ function askerViewOfRow(row: ConnectRequestRow, names: ConnectNames, now: number
       const detail = ConnectStoredChoice.safeParse(row.change);
       if (!detail.success) return null;
       const stored = row.options as ConnectStoredOption[];
+      const commit = detail.data.multi ? (detail.data.commit ?? "continue") : null;
       const byId = new Map(stored.map((o) => [o.id, o]));
       const selectedIds = [...new Set(detail.data.selectedIds)].filter((id) => byId.has(id));
       const picked = new Set(selectedIds);
@@ -498,7 +575,10 @@ function askerViewOfRow(row: ConnectRequestRow, names: ConnectNames, now: number
           detail.data.total ?? stored.length,
           Math.min(stored.length, CONNECT_LIMITS.optionsMax),
         ),
-        commit: detail.data.multi ? (detail.data.commit ?? "continue") : null,
+        commit,
+        signInService:
+          commit === "sign_in" ? signInServiceOf(row.service, serverNameOf(row, names), language) : null,
+        named: sharedTeamNameOf(detail.data.question, detail.data.multi, stored),
       };
     }
     case "sign_in": {
@@ -511,6 +591,7 @@ function askerViewOfRow(row: ConnectRequestRow, names: ConnectNames, now: number
         labelKind: row.label ? labelKindOf(row.label) : "account",
         audience: line(audience),
         previousLabel: names.previousLabels.get(row.id) ?? null,
+        signInService: signInServiceOf(row.service, serverNameOf(row, names), language),
         unreviewed: candidate.success ? (candidate.data.unreviewed ?? null) : null,
         // 07.41-18 review: named people the service was not open to open it to the whole company; the card says so.
         opensServer:
@@ -749,7 +830,18 @@ export async function connectNamesOf(tx: Tx, rows: readonly ConnectRequestRow[])
         .where(inArray(connectRequests.id, newer))) {
     if (r.cardMessageId) cards.set(r.id, r.cardMessageId);
   }
-  return { units, people, bots, counts, previousLabels, cards };
+  const serverIds = [...new Set(rows.flatMap((r) => (r.serverId ? [r.serverId] : [])))];
+  const servers = new Map(
+    serverIds.length === 0
+      ? []
+      : (
+          await tx
+            .select({ id: mcpServers.id, name: mcpServers.name })
+            .from(mcpServers)
+            .where(inArray(mcpServers.id, serverIds))
+        ).map((m) => [m.id, m.name]),
+  );
+  return { units, people, bots, counts, previousLabels, cards, servers };
 }
 
 /** The asker's view of their request, read in the asker's own transaction (null when it has no view). */

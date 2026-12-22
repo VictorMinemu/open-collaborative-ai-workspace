@@ -55,7 +55,10 @@ const QUESTION: Record<ConnectChoiceQuestion, ConnectCopyKey> = {
   registry_off_ask_admin: "registry_off_ask_admin",
 };
 
+/** The question; "Which Soporte?" when every option of a single team choice shares one name (the server's `named`). */
 function questionNodes(language: ConnectLanguage, view: ChoiceView): ReactNode {
+  if (view.question === "which_team" && view.named)
+    return copyNodes(language, "which_named", { name: view.named });
   return copyNodes(language, QUESTION[view.question], { service: view.service });
 }
 
@@ -223,7 +226,8 @@ function MultiChoice({
   // "for Soporte" with one selection, "for 2 teams" / "for 2 people" with several (UI-SPEC copy table).
   const commitLabel = signIn
     ? copyNodes(language, "sign_in_cta_for", {
-        service: view.service,
+        // 07.41-23 follow-up: the sign-in line names the provider once, as the sign-in card does.
+        service: view.signInService ?? view.service,
         audience:
           count === 1
             ? (picked[0]?.label ?? "")
