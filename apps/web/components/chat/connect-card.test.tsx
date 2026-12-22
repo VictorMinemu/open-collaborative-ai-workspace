@@ -440,20 +440,18 @@ describe("connect card: widgets of later plans", () => {
     });
   });
 
-  it("confirm shows the stored summary and the pill, never a button", () => {
-    const summaries: Array<[ConnectWidget, string]> = [["confirm", "Confirm the change to soporte@."]];
-    for (const [widget, summary] of summaries) {
-      h.controls.clear();
-      const out = render(anyWidget(widget, "idle", "en"));
-      expect(tagsOf(out, "connect-card")[0]).toContain(`data-widget="${widget}"`);
-      expect(text(out)).toContain(summary);
-      expect(out).not.toContain("<button");
-      expect(out).not.toContain("<input");
-      expect(connectPillOf(anyWidget(widget, "idle", "en"))).toEqual({
-        status: "pending",
-        label: "Waiting for you",
-      });
-    }
+  it("the confirm widget renders its effect and its two buttons (07.41-17, connect-confirm.test.tsx), with the waiting pill", () => {
+    const out = render(anyWidget("confirm", "idle", "en"));
+    expect(tagsOf(out, "connect-card")[0]).toContain('data-widget="confirm"');
+    // The count is a tabular span, which this file's text() reads as a space.
+    expect(text(out)).toMatch(/Soporte \( ?4 people\) will be able to use soporte@\./);
+    expect(h.controls.has("connect-cancel")).toBe(true);
+    expect(h.controls.has("connect-confirm-commit")).toBe(true);
+    expect(out).not.toContain("<input");
+    expect(connectPillOf(anyWidget("confirm", "idle", "en"))).toEqual({
+      status: "pending",
+      label: "Waiting for you",
+    });
   });
 });
 

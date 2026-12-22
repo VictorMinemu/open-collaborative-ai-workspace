@@ -244,3 +244,35 @@ export function useConnectSecretSubmit(messageId: string) {
     error: mutation.error,
   };
 }
+
+// ---------------------------------------------------------------- W4 and W5: confirm, cancel, undo, connect again (07.41-17)
+
+/**
+ * The confirmation's two buttons and the receipt's two links (R-03, R-04): `POST …/confirm {actionHash}`,
+ * `…/cancel {actionHash}`, `…/undo {undoHash}` and `…/connect-again {actionHash}`. Each is one audited, hash-bound call;
+ * the answer is only `{ok: true}`, so the card is read again once it settles (success or refusal) and the server's view
+ * says what happened. Nothing is optimistic and nothing navigates: Connect again turns the same card into the sign-in.
+ */
+export function useConnectDecision(messageId: string, requestId: string) {
+  const qc = useQueryClient();
+  const settled = () => void refreshConnectCard(qc, messageId);
+  const post = (action: "confirm" | "cancel" | "undo" | "connect-again", body: Record<string, string>) =>
+    api.post(connectRoute(requestId, action), { body, schema: ConnectDecisionAnswer });
+  const confirm = useMutation({
+    mutationFn: ({ actionHash }: { actionHash: string }) => post("confirm", { actionHash }),
+    onSettled: settled,
+  });
+  const cancel = useMutation({
+    mutationFn: ({ actionHash }: { actionHash: string }) => post("cancel", { actionHash }),
+    onSettled: settled,
+  });
+  const undo = useMutation({
+    mutationFn: ({ undoHash }: { undoHash: string }) => post("undo", { undoHash }),
+    onSettled: settled,
+  });
+  const connectAgain = useMutation({
+    mutationFn: ({ actionHash }: { actionHash: string }) => post("connect-again", { actionHash }),
+    onSettled: settled,
+  });
+  return { confirm, cancel, undo, connectAgain };
+}

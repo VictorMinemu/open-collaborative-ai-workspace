@@ -18,6 +18,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { useConnectSignIn } from "@/lib/connect-queries";
 import { cn } from "@/lib/utils";
 import { ConnectChoice } from "./connect-choice";
+import { ConnectConfirm } from "./connect-confirm";
 import {
   audienceLine,
   audienceNames,
@@ -35,8 +36,8 @@ import { ConnectSecret } from "./connect-secret";
  * The `connect` card (07.41 D-03, D-05, R-03; UI-SPEC "Shared card anatomy", W2, W5, state vocabulary): one platform
  * message whose per-viewer view moves through five widgets. This body renders the sign-in widget, the basic receipt,
  * the read-only variant for every other reader and the shared state lines; the choice widget (plan 14,
- * `connect-choice.tsx`) and the sealed secret (plan 14, `connect-secret.tsx`) own their padding and footer; confirm shows
- * the stored summary until plan 17. Every word comes from `CONNECT_COPY` in the view's language;
+ * `connect-choice.tsx`), the sealed secret (plan 14, `connect-secret.tsx`) and the confirmation (plan 17,
+ * `connect-confirm.tsx`) own their padding and footer. Every word comes from `CONNECT_COPY` in the view's language;
  * service names, labels and audience names go through `untrustedNodes` (text only, never a link). Nothing is
  * optimistic: a new state shows only once `GET /cards/:id` returns it.
  */
@@ -341,7 +342,7 @@ function AskerBody({ messageId, view, shown }: { messageId: string; view: Asker;
   return <SummaryBody view={view} shown={shown} />;
 }
 
-/** A widget that owns its padding and its footer band (choice, secret), or null for the padded bodies. */
+/** A widget that owns its padding and its footer band (choice, secret, confirm), or null for the padded bodies. */
 function ownFrameBody({
   messageId,
   view,
@@ -354,6 +355,7 @@ function ownFrameBody({
   if (CLOSED.includes(shown) || shown === "done") return null;
   if (view.widget === "choice") return <ConnectChoice messageId={messageId} view={view} shown={shown} />;
   if (view.widget === "secret") return <ConnectSecret messageId={messageId} view={view} shown={shown} />;
+  if (view.widget === "confirm") return <ConnectConfirm messageId={messageId} view={view} shown={shown} />;
   return null;
 }
 

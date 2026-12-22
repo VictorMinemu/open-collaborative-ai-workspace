@@ -114,9 +114,11 @@ function control(key: string): Recorded {
   return props;
 }
 
+/** The visible text: inline spans (untrusted names, tabular counts) joined in place, other tags as spaces. */
 const text = (html: string) =>
   html
     .replaceAll("<!-- -->", "")
+    .replace(/<\/?span[^>]*>/g, "")
     .replace(/<[^>]+>/g, " ")
     .replace(/&#x27;/g, "'")
     .replace(/&quot;/g, '"')
