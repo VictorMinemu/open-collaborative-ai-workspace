@@ -71,7 +71,9 @@ export type DecideTap = (
   tx: Tx,
   perms: PermissionService,
   row: ConnectRequestRow,
-) => Promise<{ audience: ConnectorAccountAudience; consented: McpServerAudience | null } | null>;
+) => Promise<
+  { audience: ConnectorAccountAudience; consented: McpServerAudience | null } | { changed: true } | null
+>;
 
 /**
  * The route's log serializers: the request as its method and route alone (never a body, a header or a query), the
@@ -223,6 +225,11 @@ export function registerConnectSecretRoute(
           await failConnectRequest(tx, core, row, "not_allowed");
           return { kind: "not_allowed" as const };
         }
+        if ("changed" in tap) {
+          // 07.41-25 security review: the bot got an account since the card was posted; never replaced from here.
+          await failConnectRequest(tx, core, row, "not_allowed");
+          return { kind: "changed" as const };
+        }
         const pending = await transition(
           tx,
           row,
@@ -283,6 +290,10 @@ export function registerConnectSecretRoute(
       if (saved.kind === "unavailable") {
         await failRequest(core, req, row.id, "not_allowed");
         throw forbidden(NOT_ALLOWED, "not_allowed");
+      }
+      if (saved.kind === "changed") {
+        await failRequest(core, req, row.id, "not_allowed");
+        throw conflict(CHANGED_SINCE, "changed_since");
       }
       // Moved meanwhile (the card lapsed or another decision won): nothing was stored; an open card can be tried again.
       await failRequest(core, req, row.id, "service_down").catch(() => {});

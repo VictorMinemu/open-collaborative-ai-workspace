@@ -516,7 +516,7 @@ describe("a card never overwrites a bot's account set since it was posted", () =
     expect(set.status, JSON.stringify(set.body)).toBe(200);
     const before = await accountOf(agent.atlas, clave.id);
     expect(before).toHaveLength(1);
-    const saved = await f.s.victor.request("POST", `/api/v1/connect/${row.id}/secret`, {
+    const saved: Res = await f.s.victor.request("POST", `/api/v1/connect/${row.id}/secret`, {
       actionHash: view.actionHash,
       value: KEY,
     });
@@ -541,7 +541,7 @@ describe("a card never overwrites a bot's account set since it was posted", () =
     const before = await accountOf(agent.atlas, correo.id);
     expect(before).toHaveLength(1);
     const flows = (await f.flowRecords()).length;
-    const tap = await f.s.victor.request("POST", `/api/v1/connect/${row.id}/sign-in`, {
+    const tap: Res = await f.s.victor.request("POST", `/api/v1/connect/${row.id}/sign-in`, {
       actionHash: view.actionHash,
     });
     expect(tap.status, JSON.stringify(tap.body)).toBe(409);

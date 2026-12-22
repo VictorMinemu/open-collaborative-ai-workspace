@@ -13,6 +13,7 @@ import { markDecided } from "../../authz";
 import { type App, type Core, tenant } from "../../core";
 import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import {
+  botCredentialHeld,
   decideAccountAudience,
   discardConnectSignIn,
   sameServerAudience,
@@ -107,7 +108,9 @@ export async function decideTapAudience(
   tx: Tx,
   perms: PermissionService,
   row: ConnectRequestRow,
-): Promise<{ audience: ConnectorAccountAudience; consented: McpServerAudience | null } | null> {
+): Promise<
+  { audience: ConnectorAccountAudience; consented: McpServerAudience | null } | { changed: true } | null
+> {
   const stored = ConnectorAccountAudience.safeParse(row.audience ?? { kind: "owner" });
   const audience: ConnectorAccountAudience = stored.success ? stored.data : { kind: "owner" };
   if (audience.kind === "owner") return { audience, consented: null };
@@ -117,7 +120,12 @@ export async function decideTapAudience(
   if (!decision.allowed) return null;
   // 07.41-25 (gap A): a bot's fixed account is D-30's, decided again just above; it never widens the server (the sign-in
   // and the key path check the server holds a bot account).
-  if (decision.audience.kind === "bot") return { audience: decision.audience, consented: null };
+  if (decision.audience.kind === "bot") {
+    // 07.41-25 security review: the card was posted while the bot held no account here and never says it replaces
+    // one; an account set since (on the bot's page) is never overwritten from the card: `changed_since`.
+    if (await botCredentialHeld(tx, decision.audience.agentId, row.serverId)) return { changed: true };
+    return { audience: decision.audience, consented: null };
+  }
   const fit = await serverAudienceFit(tx, perms, {
     serverId: row.serverId,
     askerId,
@@ -180,6 +188,10 @@ export async function signInFromCard(
     if (!tap) {
       await failConnectRequest(tx, core, row, "not_allowed");
       return { kind: "not_allowed" as const };
+    }
+    if ("changed" in tap) {
+      await failConnectRequest(tx, core, row, "not_allowed");
+      return { kind: "changed" as const };
     }
     return { kind: "allowed" as const, row, audience: tap.audience, consented: tap.consented };
   });

@@ -25,6 +25,7 @@ import { clearAccounts } from "./account-store";
 import {
   accessTokenFor,
   asBotAccount,
+  BotAccountChangedError,
   type BotAccountRow,
   ConnectorTokenUnavailableError,
   clientSecretFor,
@@ -445,7 +446,7 @@ export async function completeBotSignIn(
     return failed(err instanceof ConnectorOAuthError ? err.code : "token_exchange_failed");
   }
 
-  let stored: "forbidden" | "gone" | "failed" | { needsProbe: boolean; accountId: string };
+  let stored: "forbidden" | "gone" | "changed" | "failed" | { needsProbe: boolean; accountId: string };
   try {
     stored = await core.db.withTenant(ctx, async (tx) => {
       if ((await mayNow(tx)) !== "allowed") return "forbidden" as const;
@@ -464,6 +465,8 @@ export async function completeBotSignIn(
         bundle: oauthBundleOf(bundle),
         connectedBy: flow.userId,
         connectedAs: bundle.accountLabel,
+        // 07.41-25 security review: a sign-in started from a chat card never replaces an account set since.
+        ...(card ? { onlyNew: true } : {}),
       });
       if (server.oauthStatus === "needs_client" || server.oauthStatus === "error") {
         await setOAuthStatus(tx, server.id, null);
@@ -471,8 +474,8 @@ export async function completeBotSignIn(
       await auditBotAccountConnected(core, tx, row);
       return { needsProbe: await hasNoTools(tx, flow.serverId), accountId: row.id };
     });
-  } catch {
-    stored = "failed";
+  } catch (err) {
+    stored = err instanceof BotAccountChangedError ? "changed" : "failed";
   }
   if (typeof stored === "string") {
     // Nothing was stored: do not leave a live grant behind at the provider.
@@ -480,7 +483,7 @@ export async function completeBotSignIn(
     return failed(
       stored === "forbidden"
         ? "bot_account_not_allowed"
-        : stored === "gone"
+        : stored === "gone" || stored === "changed"
           ? "flow_expired"
           : "token_exchange_failed",
     );

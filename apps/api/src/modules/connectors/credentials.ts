@@ -630,6 +630,23 @@ export async function primaryOrgAccountKey(
 }
 
 /** A bot's fixed account of a server in any status (a `pending` choice included; tenant RLS), optionally locked. */
+/** 07.41-25 security review: the bot's account changed since a connect card was posted or tapped; nothing was written. */
+export class BotAccountChangedError extends Error {
+  constructor() {
+    super("bot account changed since");
+    this.name = "BotAccountChangedError";
+  }
+}
+
+/**
+ * 07.41-25 security review: whether the bot holds a credential on the server (`connected` or `needs_reconnect`), read in
+ * the caller's transaction (tenant RLS). A connect card is posted, tapped and sealed only while it holds none.
+ */
+export async function botCredentialHeld(tx: Tx, agentId: string, serverId: string): Promise<boolean> {
+  const row = await anyBotAccount(tx, agentId, serverId);
+  return row !== null && row !== undefined && row.status !== "pending";
+}
+
 const anyBotAccount = (tx: Tx, agentId: string, serverId: string, lock = false) =>
   readAccount(
     tx,
@@ -1178,11 +1195,19 @@ export async function storeBotConnection(
     bundle: StoredBundle;
     connectedBy: string;
     connectedAs: string | null;
+    /**
+     * 07.41-25 security review: a chat `connect` card's seal. The card was posted only while the bot held no credential
+     * on the server and never says it replaces one, so a credential found here under the row lock (`connected` or
+     * `needs_reconnect`, set on the bot's page since) is never overwritten: `BotAccountChangedError`. A `pending` choice
+     * holds none and is filled as before.
+     */
+    onlyNew?: boolean;
   },
 ): Promise<BotAccountRow> {
   const { organizationId } = tenantOf(tx);
   if (!MEMBER_KINDS.has(p.bundle.kind)) throw new Error("not a bot credential");
   const previous = await anyBotAccount(tx, p.agentId, p.serverId, true);
+  if (p.onlyNew && previous && previous.status !== "pending") throw new BotAccountChangedError();
   const secretId = await sealInPlace(tx, core, {
     previousSecretId: previous?.secretId ?? null,
     serverId: p.serverId,

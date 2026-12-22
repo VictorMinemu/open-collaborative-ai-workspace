@@ -38,6 +38,7 @@ import { canonicalHash } from "../../lib/canonical-json";
 import {
   addressFor,
   askerCatalog,
+  botCredentialHeld,
   decideAccountAudience,
   installForAsker,
   isInstallableUrl,
@@ -264,20 +265,12 @@ async function catalogStation(
     return { step: outcome(found, "already_connected", CONNECT_STATION.find) };
   }
   if (draft.audience.kind === "bot") {
-    // 07.41-25 (gap A): one fixed account per bot and server (07.26 D-29); a connected one is already there.
-    const [held] = await tx
-      .select({ id: connectorAccounts.id })
-      .from(connectorAccounts)
-      .where(
-        and(
-          eq(connectorAccounts.serverId, server.id),
-          eq(connectorAccounts.custody, "bot"),
-          eq(connectorAccounts.agentId, draft.audience.agentId),
-          eq(connectorAccounts.status, "connected"),
-        ),
-      )
-      .limit(1);
-    return held ? { step: outcome(found, "already_connected", CONNECT_STATION.find) } : { server };
+    // 07.41-25 (gap A): one fixed account per bot and server (07.26 D-29). One already there (connected, or waiting to
+    // be reconnected on the bot's page) answers `already_connected`: a card never replaces it (security review), so
+    // the card's hash binds "no account yet", which the tap and the seal check again.
+    return (await botCredentialHeld(tx, draft.audience.agentId, server.id))
+      ? { step: outcome(found, "already_connected", CONNECT_STATION.find) }
+      : { server };
   }
   if (draft.audience.kind !== "owner") {
     // 07.41-18: a shared account by that name exists already on this server (names are unique among shared accounts);

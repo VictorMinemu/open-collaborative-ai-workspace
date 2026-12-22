@@ -57,7 +57,7 @@ import {
   nameRestricted,
   ruleRowsOf,
 } from "./catalog-rules";
-import { perMemberServer, storeBotConnection, storeConnection } from "./credentials";
+import { BotAccountChangedError, perMemberServer, storeBotConnection, storeConnection } from "./credentials";
 import {
   connectFlowKey,
   type FlowConnect,
@@ -797,10 +797,12 @@ export type ConnectSecretResult =
   /** The server, the right, the audience or the consented widening no longer holds: nothing stored. */
   | { kind: "unavailable" }
   /** The request moved meanwhile (`complete` answered false): everything rolled back. */
-  | { kind: "moved" };
+  | { kind: "moved" }
+  /** 07.41-25 security review: the bot got an account since the card was posted; nothing replaced. */
+  | { kind: "changed" };
 
 class SealAbort extends Error {
-  constructor(readonly kind: "unavailable" | "moved") {
+  constructor(readonly kind: "unavailable" | "moved" | "changed") {
     super(kind);
   }
 }
@@ -922,6 +924,10 @@ export async function saveConnectSecret(
           bundle,
           connectedBy: askerId,
           connectedAs: null,
+          // 07.41-25 security review: the card never replaces an account the bot got since it was posted.
+          onlyNew: true,
+        }).catch((err: unknown) => {
+          throw err instanceof BotAccountChangedError ? new SealAbort("changed") : err;
         });
         await auditBotAccountConnected(core, tx, row);
         id = row.id;
