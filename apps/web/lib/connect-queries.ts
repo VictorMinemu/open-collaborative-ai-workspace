@@ -5,7 +5,6 @@ import {
   ConnectDecisionAnswer,
   ConnectOptionsAnswer,
   ConnectSignInAnswer,
-  isAgentCardRoute,
 } from "@ocw/contracts";
 import {
   keepPreviousData,
@@ -70,47 +69,16 @@ export class UnsafeAuthorizeUrlError extends Error {
   }
 }
 
-// ---------------------------------------------------------------- return route across the vendor round trip
-
-/** sessionStorage key for `{requestId, return}` kept across the vendor round trip. */
-export const CONNECT_CARD_RETURN_KEY = "ocw:connect-card-return";
-
-/** Stores the chat route to come back to; anything that is not an internal app route is never stored. */
-export function rememberConnectCardReturn(requestId: string, route: string | null): void {
-  try {
-    if (route && isAgentCardRoute(route)) {
-      sessionStorage.setItem(CONNECT_CARD_RETURN_KEY, JSON.stringify({ requestId, return: route }));
-    } else {
-      sessionStorage.removeItem(CONNECT_CARD_RETURN_KEY);
-    }
-  } catch {
-    // Storage blocked (private mode): the server's own return route still applies.
-  }
-}
-
-/** Reads and clears the stored return route for `requestId`; re-validated before it is ever used. */
-export function takeConnectCardReturn(requestId: string): string | null {
-  try {
-    const raw = sessionStorage.getItem(CONNECT_CARD_RETURN_KEY);
-    sessionStorage.removeItem(CONNECT_CARD_RETURN_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { requestId?: unknown; return?: unknown };
-    if (parsed.requestId !== requestId || typeof parsed.return !== "string") return null;
-    return isAgentCardRoute(parsed.return) ? parsed.return : null;
-  } catch {
-    return null;
-  }
-}
+// ---------------------------------------------------------------- the vendor round trip
 
 /**
- * Sends the whole page to the vendor's authorize address (no popup, Pitfall 3), after remembering the chat route. An
- * address the page refuses to follow (not absolute https, or http off an http page) throws `UnsafeAuthorizeUrlError`.
+ * Sends the whole page to the vendor's authorize address (no popup, Pitfall 3). The way back is the server's: the
+ * sign-in ends at the card's own chat (07.41 review IN-01). An address the page refuses to follow (not absolute https,
+ * or http off an http page) throws `UnsafeAuthorizeUrlError`.
  */
-function followAuthorizeUrl(requestId: string, raw: string): string {
+function followAuthorizeUrl(raw: string): string {
   const target = safeAuthorizeUrl(raw, window.location.protocol);
   if (!target) throw new UnsafeAuthorizeUrlError();
-  const { pathname, search, hash } = window.location;
-  rememberConnectCardReturn(requestId, `${pathname}${search}${hash}`);
   window.location.assign(target);
   return target;
 }
@@ -128,7 +96,7 @@ export function useConnectSignIn(messageId: string) {
         body: { actionHash },
         schema: ConnectSignInAnswer,
       });
-      return followAuthorizeUrl(requestId, answer.authorizeUrl);
+      return followAuthorizeUrl(answer.authorizeUrl);
     },
     onError: (err) => {
       if (!(err instanceof UnsafeAuthorizeUrlError)) void refreshConnectCard(qc, messageId);
@@ -192,7 +160,7 @@ export function useConnectChoose(messageId: string) {
         schema: ConnectChooseAnswer,
       });
       if ("authorizeUrl" in answer) {
-        followAuthorizeUrl(requestId, answer.authorizeUrl);
+        followAuthorizeUrl(answer.authorizeUrl);
         return "vendor";
       }
       return "card";
