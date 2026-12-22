@@ -21,6 +21,8 @@ async function setup({
   folder = "project",
   files = {} as Record<string, string>,
   handle = (h: ConnectorBridgeHandle) => h,
+  status = "ready" as ScriptedAppServer["connectorStatus"],
+  startMs = 10_000,
 } = {}) {
   const f = await connectorShimFixture(clean);
   const cwd = join(f.home, folder);
@@ -39,9 +41,11 @@ async function setup({
     logger: { info: log, warn: log, error: log, debug: log },
     spawnAppServer: ({ args }) => {
       const server = new ScriptedAppServer(args ?? []);
+      server.connectorStatus = status;
       servers.push(server);
       return server;
     },
+    connectorStartMs: startMs,
   });
   clean.push(() => runtime.stopAll());
   const events: SessionEvent[] = [];
@@ -57,12 +61,18 @@ async function setup({
   );
   const turns = () => servers.flatMap((s) => s.received.filter((m) => m.method === "turn/start"));
   /** A prompt as the daemon hands it over: its grant first, then the text. */
-  const send = async (grant: ConnectorBridgeGrant | null) => {
+  const hand = (grant: ConnectorBridgeGrant | null) => {
     const promptId = randomUUID();
     f.relay.onPrompt(f.session, promptId, grant ?? undefined);
-    await runtime.prompt(f.session, { promptId, text: "synthetic" });
+    return { promptId, taken: runtime.prompt(f.session, { promptId, text: "synthetic" }) };
+  };
+  const send = async (grant: ConnectorBridgeGrant | null) => {
+    const { promptId, taken } = hand(grant);
+    await taken;
     return promptId;
   };
+  /** The same without the wait for its turn to start. */
+  const begin = (grant: ConnectorBridgeGrant | null) => hand(grant).promptId;
   const running = (n: number) => vi.waitFor(() => expect(turns()).toHaveLength(n));
   const done = async (promptId: string) => {
     servers.at(-1)?.completeTurn();
@@ -77,7 +87,7 @@ async function setup({
     await running(n + 1);
     await done(promptId);
   };
-  return { ...f, cwd, servers, runtime, events, logs, send, run, running, done };
+  return { ...f, cwd, servers, runtime, events, logs, turns, send, begin, run, running, done };
 }
 const overrides = (server: ScriptedAppServer | undefined) => server?.args.filter((a) => a.startsWith(KEY));
 /** The capability file an app-server was launched with, or null when the bridge is off there. */
@@ -279,6 +289,87 @@ describe("a change of the grant", () => {
     for (let i = 0; i < 3; i++) await run(bridgeGrant());
     expect(servers).toHaveLength(1);
     expect(overrides(servers[0])).toEqual([RESERVED]);
+  });
+});
+
+// Real Codex (0.172.0 and 0.179.0) waits about a second for a server that starts, then asks the model without its tools.
+describe("the first turn of a process", () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+
+  it.each(["ready", "failed"] as const)("waits until Codex says the shim is %s", async (status) => {
+    const { servers, begin, running, turns, done, run } = await setup({ status: "starting" });
+    const first = begin(bridgeGrant());
+    await settle();
+    servers[0]?.reportServer("docs", "ready");
+    await settle();
+    expect(turns()).toHaveLength(0);
+    servers[0]?.reportServer("ocw_connectors", status);
+    await running(1);
+    await done(first);
+    await run(bridgeGrant());
+    expect(servers).toHaveLength(1);
+  });
+
+  it("waits again after a restart for another tool set", async () => {
+    const { servers, begin, running, turns, run } = await setup({ status: "starting" });
+    const first = run(bridgeGrant());
+    await vi.waitFor(() => expect(servers[0]?.received.some((m) => m.method === "thread/start")).toBe(true));
+    servers[0]?.reportServer("ocw_connectors", "ready");
+    await first;
+    begin(bridgeGrant(BEN));
+    await vi.waitFor(() => expect(servers[1]?.received.some((m) => m.method === "thread/resume")).toBe(true));
+    await settle();
+    expect(turns()).toHaveLength(1);
+    servers[1]?.reportServer("ocw_connectors", "ready");
+    await running(2);
+  });
+
+  it("goes on without the tools when Codex never says, and waits only once", async () => {
+    const { send, running, done, run, logs } = await setup({ status: "starting", startMs: 80 });
+    const first = await send(bridgeGrant());
+    await running(1);
+    await done(first);
+    expect(logs.filter((line) => line.includes("still starting"))).toHaveLength(1);
+    await run(bridgeGrant());
+    expect(logs.filter((line) => line.includes("still starting"))).toHaveLength(1);
+  });
+
+  it("never starts when its author stops it during the wait", async () => {
+    const { servers, begin, turns, events, runtime, session, running } = await setup({ status: "starting" });
+    const promptId = begin(bridgeGrant());
+    await settle();
+    await runtime.interrupt(session);
+    await vi.waitFor(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({ type: "prompt.completed", promptId, interrupted: true }),
+      ),
+    );
+    expect(turns()).toHaveLength(0);
+    // The next one waits like the first.
+    begin(bridgeGrant());
+    await settle();
+    expect(turns()).toHaveLength(0);
+    servers.at(-1)?.reportServer("ocw_connectors", "ready");
+    await running(1);
+  });
+
+  it("ends with a process that ends during the wait", async () => {
+    const { servers, begin, events } = await setup({ status: "starting" });
+    const promptId = begin(bridgeGrant());
+    await settle();
+    servers[0]?.kill();
+    await vi.waitFor(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({ type: "prompt.completed", promptId, isError: true }),
+      ),
+    );
+    expect(events.filter((e) => e.type === "prompt.completed")).toHaveLength(1);
+  });
+
+  it("waits for nothing without the shim", async () => {
+    const { send, running } = await setup({ status: "starting", first: null });
+    await send(null);
+    await running(1);
   });
 });
 
