@@ -59,6 +59,23 @@ describe("CONNECT_COPY (D-05, R-07)", () => {
       "That key didn't work. Copy it again from {service} and paste it here.",
     );
   });
+
+  it("the account choice card (07.41-22) has its own summary per question and its model sentence, in both languages", () => {
+    const copy = CONNECT_COPY as unknown as Record<"en" | "es", Record<string, string | undefined>>;
+    expect(copy.en.summary_which_mailbox).toBe("Pick the {service} mailbox to use.");
+    expect(copy.es.summary_which_mailbox).toBe("Elige el buzón de {service} que quieres usar.");
+    expect(copy.en.summary_which_account).toBe("Pick the {service} account to use.");
+    expect(copy.es.summary_which_account).toBe("Elige la cuenta de {service} que quieres usar.");
+    expect(copy.en.model_account_choice_asked).toBe(
+      "I asked the person to choose the account on a card in this chat. Wait for their answer: you will hear back when they choose.",
+    );
+    expect(copy.es.model_account_choice_asked).toBe(
+      "Le pedí a la persona que elija la cuenta en una tarjeta de este chat. Espera su respuesta: te avisaremos cuando elija.",
+    );
+    // The card's title is the question itself.
+    expect(CONNECT_COPY.en.which_mailbox).toBe("Which mailbox?");
+    expect(CONNECT_COPY.es.which_mailbox).toBe("¿Qué buzón?");
+  });
 });
 
 describe("the forbidden-word rule", () => {

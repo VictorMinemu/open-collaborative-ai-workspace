@@ -1,3 +1,4 @@
+import { connectText } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { canonicalHash } from "../../lib/canonical-json";
 import { finishFixtureTurns } from "../../testing";
@@ -106,6 +107,15 @@ const choicesOf = async (userId: string, conversationId: string) =>
       [userId, conversationId],
     )
   ).rows as Json[];
+
+/** A card's stored title and its message body (the summary: search, notices, screen readers). */
+const cardTextOf = async (messageId: string) =>
+  (
+    await s.su.query(
+      "select c.title, m.body from app.message_cards c join app.messages m on m.id = c.message_id where c.message_id = $1",
+      [messageId],
+    )
+  ).rows[0] as { title: string; body: string } | undefined;
 
 /** The labels a 409 names, sorted. */
 const labelsOf = (r: Res): string[] => [...((r.body?.error?.details?.accounts ?? []) as string[])].sort();
@@ -315,6 +325,12 @@ describe("two fitting accounts become one choice card (Task 1)", () => {
       }),
     );
     samCard = String(request?.card_message_id);
+    // 07.41-22 follow-up: the card asks the question as its title, and its summary is the account choice's own copy.
+    expect(await cardTextOf(samCard)).toEqual({
+      title: "Which mailbox?",
+      body: connectText("en", "summary_which_mailbox", { service: "Gmail" }),
+    });
+    expect(refused.body?.error.message).toBe(connectText("en", "model_account_choice_asked"));
 
     const view = await viewOf(s.sam, samCard);
     expect(view).toMatchObject({
@@ -337,6 +353,23 @@ describe("two fitting accounts become one choice card (Task 1)", () => {
     const later = await call((await turnOf(s.sam, samDm)).eventId);
     expect(later.body?.error.message).toMatch(ASKED);
     expect(await choicesOf(s.samId, samDm)).toHaveLength(1);
+  });
+
+  it("the model's sentence speaks the language of the waiting card (07.41-22 follow-up)", async () => {
+    await s.su.query("update app.connect_requests set language = 'es' where card_message_id = $1", [samCard]);
+    try {
+      const again = await call(samChoiceTurn);
+      expect(again.status).toBe(409);
+      expect(again.body?.error).toMatchObject({
+        code: "account_choice_required",
+        message: connectText("es", "model_account_choice_asked"),
+      });
+      expect(await choicesOf(s.samId, samDm)).toHaveLength(1);
+    } finally {
+      await s.su.query("update app.connect_requests set language = 'en' where card_message_id = $1", [
+        samCard,
+      ]);
+    }
   });
 
   it("in #ops Sam's card offers only the mailboxes usable there; Alex gets his own card and never Sam's", async () => {
