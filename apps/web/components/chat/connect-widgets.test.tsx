@@ -633,7 +633,9 @@ describe("connect secret: the sealed field (W3)", () => {
     expect(text(out)).not.toContain("to connect it");
     const field = control("connect-secret-field");
     expect(field.type).toBe("password");
-    expect(field.autoComplete).toBe("off");
+    // 07.41 review IN-08: password managers ignore "off" on a password field; "new-password" keeps a saved site
+    // password out of the key field.
+    expect(field.autoComplete).toBe("new-password");
     expect(field.spellCheck).toBe(false);
     expect(field.autoCapitalize).toBe("off");
     expect(field.inputMode).toBe("text");
