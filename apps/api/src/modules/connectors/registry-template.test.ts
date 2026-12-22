@@ -312,18 +312,18 @@ describe("templateHost: what a person is shown is the whole host pattern", () =>
 
 describe("one reading of the host: ASCII names only, no whitespace or control characters (07.41-15 review I)", () => {
   it.each([
-    ["a Cyrillic lookalike in the fixed host", "https://{sub}.vеndor.com/mcp"],
-    ["an IDN fixed host", "https://{sub}.bücher.de/mcp"],
-    ["a fullwidth dot", "https://{sub}．vendor.com/mcp"],
-    ["a lookalike next to a variable", "https://{sub}-а.vendor.com/mcp"],
+    ["a Cyrillic lookalike in the fixed host", "https://{sub}.v\u0435ndor.com/mcp"],
+    ["an IDN fixed host", "https://{sub}.b\u00fccher.de/mcp"],
+    ["a fullwidth dot", "https://{sub}\uff0evendor.com/mcp"],
+    ["a lookalike next to a variable", "https://{sub}-\u0430.vendor.com/mcp"],
     ["a space in the host", "https://{sub}.vendor .com/mcp"],
     ["a space in the path", "https://{sub}.vendor.com/m cp"],
     ["a tab", "https://{sub}.vendor.com\t/mcp"],
     ["a newline", "https://{sub}.vendor.com/mcp\n"],
     ["a NUL in the host", "https://{sub}.ven\u0000dor.com/mcp"],
     ["a bell in the host", "https://{sub}.vendor\u0007.com/mcp"],
-    ["a bidi override", "https://{sub}.vendor.com/mcp‮"],
-    ["a zero-width space in the host", "https://{sub}.vendor​.com/mcp"],
+    ["a bidi override", "https://{sub}.vendor.com/mcp\u202e"],
+    ["a zero-width space in the host", "https://{sub}.vendor\u200b.com/mcp"],
     ["an underscore in the host", "https://{sub}.ven_dor.com/mcp"],
   ])("refuses %s, on accept, on fill and on show", (_label, raw) => {
     expect(acceptTemplate(raw, { sub: SUBDOMAIN })).toEqual({ ok: false, code: "template_refused" });

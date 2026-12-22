@@ -300,6 +300,11 @@ export async function installForAsker(
      * plan's name.
      */
     nameFor?: (catalogNames: readonly string[]) => string;
+    /**
+     * 07.41-15 review (J): the public-list row (`namespace/name`) a registry install comes from, recorded on the server
+     * (`registry_name`) so every card of it shows the host and "not reviewed", whichever path reaches it.
+     */
+    registryName?: string;
     plan: {
       name: string;
       url: string;
@@ -327,6 +332,8 @@ export async function installForAsker(
   if (at.kind === "existing") return { kind: "existing", serverId: at.server.id };
   if (at.kind === "held") return { kind: "held" };
 
+  // A public-list install always records where it came from (`registry_name`), or is not made.
+  if (p.source === "registry" && (!p.registryName || p.registryName.length > 200)) return { kind: "refused" };
   const input = CreateMcpServerRequest.safeParse({
     ...p.plan,
     name: p.nameFor ? p.nameFor(catalog.map((r) => r.server.name)) : p.plan.name,
@@ -339,6 +346,7 @@ export async function installForAsker(
     serverId = (
       await createMcpServer(core, tx, { ...input.data, url: p.plan.url }, undefined, {
         installOrigin: "member",
+        registryName: p.source === "registry" ? (p.registryName ?? null) : null,
       })
     ).id;
   } catch (err) {

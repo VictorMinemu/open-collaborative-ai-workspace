@@ -483,6 +483,18 @@ export function allowedAfterOutsideContent(source: FindPick["source"]): boolean 
   return source === "catalog" || source === "directory";
 }
 
+/**
+ * 07.41-15 review (J): what a server counts as after outside content. A server a member installed from the public list
+ * (`mcp_servers.registry_name`) is still the public list until the person has connected it; any other catalog server
+ * is the catalog.
+ */
+export function serverSourceOf(
+  server: { registryName: string | null },
+  connected: boolean,
+): FindPick["source"] {
+  return server.registryName !== null && !connected ? "registry" : "catalog";
+}
+
 /** The member URL rules' options (`isMemberProposableUrl`): production, and the declared test hosts. */
 export type TemplateUrlOptions = Parameters<typeof substituteTemplate>[2];
 

@@ -186,6 +186,7 @@ const CONNECT_REQUESTS = "20261223090000_connect_requests";
 const REGISTRY_MIRROR = "20261223100000_registry_mirror";
 /** 07.41-15 review: `mcp_servers.install_origin` (admin or a member's own install through ocw_connect). */
 const MCP_SERVER_INSTALL_ORIGIN = "20261223110000_mcp_server_install_origin";
+const MCP_SERVER_REGISTRY_NAME = "20261223120000_mcp_server_registry_name";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -301,6 +302,7 @@ const HEAD_ONLY = [
   CONNECT_REQUESTS,
   REGISTRY_MIRROR,
   MCP_SERVER_INSTALL_ORIGIN,
+  MCP_SERVER_REGISTRY_NAME,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2525,6 +2527,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         CONNECT_REQUESTS,
         REGISTRY_MIRROR,
         MCP_SERVER_INSTALL_ORIGIN,
+        MCP_SERVER_REGISTRY_NAME,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

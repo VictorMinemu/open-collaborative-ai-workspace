@@ -977,7 +977,8 @@ export async function createMcpServer(
   input: CreateMcpServerRequest,
   checked?: Awaited<ReturnType<typeof probeInventory>>,
   /** 07.41-15 review: `member` only for a member's own install through `ocw_connect` (`installForAsker`). */
-  origin: { installOrigin: "admin" | "member" } = { installOrigin: "admin" },
+  /** 07.41-15 review (D, J): who decided the server exists, and the public-list row a member installed it from. */
+  origin: { installOrigin: "admin" | "member"; registryName?: string | null } = { installOrigin: "admin" },
 ): Promise<McpServer> {
   const ctx = tenantOf(tx);
   const mode = input.authMode;
@@ -1024,6 +1025,7 @@ export async function createMcpServer(
       name: input.name,
       safeName,
       installOrigin: origin.installOrigin,
+      registryName: origin.registryName ?? null,
       transport: input.transport,
       url,
       sandboxServer,

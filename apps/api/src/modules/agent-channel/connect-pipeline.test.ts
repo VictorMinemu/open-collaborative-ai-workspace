@@ -12,6 +12,7 @@ import {
   registryCandidate,
   registryDisplayName,
   registryInstallName,
+  serverSourceOf,
   signinKindOf,
   templateStation,
   wayInStation,
@@ -519,6 +520,11 @@ describe("allowedAfterOutsideContent: what a tainted turn may still connect (R-0
     expect(allowedAfterOutsideContent("catalog")).toBe(true);
     expect(allowedAfterOutsideContent("directory")).toBe(true);
     expect(allowedAfterOutsideContent("registry")).toBe(false);
+  });
+  it("a server installed from the public list counts as the public list until the person has connected it (J)", () => {
+    expect(allowedAfterOutsideContent(serverSourceOf({ registryName: "io.github.x/y" }, false))).toBe(false);
+    expect(allowedAfterOutsideContent(serverSourceOf({ registryName: "io.github.x/y" }, true))).toBe(true);
+    expect(allowedAfterOutsideContent(serverSourceOf({ registryName: null }, false))).toBe(true);
   });
 });
 

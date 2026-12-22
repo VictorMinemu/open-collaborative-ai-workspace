@@ -1441,6 +1441,12 @@ export const mcpServers = appSchema.table(
      * 07.41-15); `member` = a member's own install through `ocw_connect` (`installForAsker`). A member's personal install
      * (still `member` and still audience user{created_by}) never restricts anyone else; an admin's server does.
      */
+    /**
+     * 07.41-15 review (J): the public-list row a member installed this server from (`namespace/name`), or null for an
+     * admin's server or a reviewed directory install. Its cards always show the host and "not reviewed", and after
+     * outside content it is treated as the public list until the person has connected it.
+     */
+    registryName: text("registry_name"),
     installOrigin: text("install_origin", { enum: ["admin", "member"] })
       .notNull()
       .default("admin"),
@@ -1448,6 +1454,10 @@ export const mcpServers = appSchema.table(
   (t) => [
     check("mcp_servers_account_choice_ck", sql`${t.accountChoice} in ('default','ask')`),
     check("mcp_servers_install_origin_ck", sql`${t.installOrigin} in ('admin','member')`),
+    check(
+      "mcp_servers_registry_name_ck",
+      sql`${t.registryName} is null or char_length(${t.registryName}) between 1 and 200`,
+    ),
     uniqueIndex("mcp_servers_org_safe_name_uq").on(t.organizationId, t.safeName),
     /** Phase 07.6: target of composite foreign keys that carry the organization (FKs bypass RLS). */
     unique("mcp_servers_org_id_uq").on(t.organizationId, t.id),

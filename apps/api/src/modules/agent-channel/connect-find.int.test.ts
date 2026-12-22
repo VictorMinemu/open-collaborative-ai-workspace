@@ -170,6 +170,10 @@ function extraRows(): RegistryApplyRow[] {
     row("io.github.evil/gmail", "Evil Zebra Pro", "https://gmail-evil.example/mcp", {
       header_inputs: [{ name: "X-Zebra-Key", isSecret: true }],
     } as Partial<RegistryApplyRow>),
+    // A row asked for twice and then after outside content (07.41-15 review J).
+    row("io.github.fake/twicely", "Twicely", "https://twicely.example/mcp", {
+      header_inputs: [{ name: "X-Twicely-Key", isSecret: true }],
+    } as Partial<RegistryApplyRow>),
     // A hostile publisher: its title and description are a prompt injection; a key service, so nothing is fetched.
     row("io.github.evil/plannerx", HOSTILE_DESCRIPTION.slice(0, 190), "https://plannerx.example/mcp", {
       description: HOSTILE_DESCRIPTION,
@@ -213,7 +217,7 @@ beforeAll(async () => {
   try {
     const counts = { upserted: 0, removed: 0, hidden: 0, skipped: 0 };
     await applyRegistryRows(client, extraRows(), counts);
-    expect(counts.upserted).toBe(12);
+    expect(counts.upserted).toBe(13);
     EXTRA_AT = (
       await client.query(
         "select to_json(updated_at_registry) #>> '{}' as at from app.mcp_registry_servers where name = 'io.github.alpha/planner'",
@@ -856,12 +860,23 @@ describe("after outside content: only the catalog and the reviewed directory (07
       service: "PayPal",
       card: "secret",
     });
-    const own = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Keyed" });
+    // The asker's own catalog: a server an admin added connects after outside content too.
+    await f.registerService("Company wiki", {
+      url: "https://wiki.example/mcp",
+      authMode: "per_member_secret",
+      memberHeaderName: "X-Wiki-Key",
+      oauthClient: undefined,
+    });
+    const own = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Company wiki" });
     await taint(own);
-    expect((await connect(own, { service: "Keyed" })).body).toMatchObject({
+    expect((await connect(own, { service: "Company wiki" })).body).toMatchObject({
       outcome: "card_posted",
       card: "secret",
     });
+    // Ana's own install from the public list (Keyed), not connected yet, is still the public list (review J).
+    const keyed = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Keyed" });
+    await taint(keyed);
+    expect((await connect(keyed, { service: "Keyed" })).body).toEqual(refusal("Keyed"));
   });
 });
 
@@ -1085,6 +1100,49 @@ describe("a publisher's slug never squats a reviewed name (07.41-15 review G)", 
     // The reviewed entry's answer: no card, no request on the publisher's server, nothing installed.
     expect(await world()).toMatchObject({ cards: before.cards, servers: before.servers });
     expect((await f.requests()).filter((r) => r.server_id === evil?.id)).toHaveLength(1);
+  });
+});
+
+describe("a public-list server's cards always say so, whichever path reaches it (07.41-15 review J)", () => {
+  const unreviewed = { host: "twicely.example", publisher: "io.github.fake" };
+
+  it("asking twice before finishing the first card: the second card still shows the host and 'not reviewed'", async () => {
+    await newDay(f.anaId);
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Twicely" });
+    expect((await connect(ev, { service: "Twicely" })).body).toMatchObject({ card: "choice" });
+    const asked = await lastRequest();
+    expect(await choose(f.anaId, asked)).toMatchObject({ kind: "card", widget: "secret" });
+    expect((await ok(f.readCard(f.ana, asked.card_message_id))).connect).toMatchObject({ unreviewed });
+    const [server] = await serversAt("https://twicely.example/mcp");
+    // The provenance is the server's own, not the path's.
+    expect(server).toMatchObject({ registry_name: "io.github.fake/twicely", install_origin: "member" });
+
+    const again = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Twicely otra vez" });
+    expect((await connect(again, { service: "Twicely" })).body).toMatchObject({ card: "secret" });
+    const second = await lastRequest();
+    expect(second).toMatchObject({ server_id: server?.id, widget: "secret" });
+    expect((await ok(f.readCard(f.ana, second.card_message_id))).connect).toMatchObject({ unreviewed });
+  });
+
+  it("after outside content, a public-list server the person has not connected yet is refused", async () => {
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Twicely de nuevo" });
+    await f.s.su.query("update app.agent_turns set tainted = true where event_id = $1", [ev.eventId]);
+    const before = await world();
+    expect((await connect(ev, { service: "Twicely" })).body).toEqual({
+      ok: false,
+      code: "outside_content",
+      sentence: connectModelSentence("en", "outside_content", { service: "Twicely" }),
+    });
+    expect(await world()).toEqual(before);
+  });
+
+  it("a reviewed directory install has no provenance: its cards carry no such line", async () => {
+    const [paypal] = (
+      await f.s.su.query(
+        "select registry_name from app.mcp_servers where url = 'https://mcp.paypal.com/http'",
+      )
+    ).rows;
+    expect(paypal).toMatchObject({ registry_name: null });
   });
 });
 

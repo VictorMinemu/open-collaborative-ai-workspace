@@ -1,0 +1,2 @@
+ALTER TABLE "app"."mcp_servers" ADD COLUMN "registry_name" text;--> statement-breakpoint
+ALTER TABLE "app"."mcp_servers" ADD CONSTRAINT "mcp_servers_registry_name_ck" CHECK ("registry_name" is null or char_length("registry_name") between 1 and 200);

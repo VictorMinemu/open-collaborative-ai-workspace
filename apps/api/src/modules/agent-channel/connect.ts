@@ -67,6 +67,7 @@ import {
   registryCandidate,
   registryDisplayName,
   registryInstallName,
+  serverSourceOf,
   signinKindOf,
   templateStation,
   understand,
@@ -193,6 +194,23 @@ const outcome = (
   service: service.slice(0, CONNECT_LIMITS.serviceMax),
   label: draft.understood.label,
 });
+
+/** Whether `userId` has their own connected account on the server (any label): 07.41-15 review J's taint rule. */
+async function hasOwnConnection(tx: Tx, serverId: string, userId: string): Promise<boolean> {
+  const [own] = await tx
+    .select({ id: connectorAccounts.id })
+    .from(connectorAccounts)
+    .where(
+      and(
+        eq(connectorAccounts.serverId, serverId),
+        eq(connectorAccounts.custody, MEMBER_CUSTODY),
+        eq(connectorAccounts.ownerUserId, userId),
+        eq(connectorAccounts.status, "connected"),
+      ),
+    )
+    .limit(1);
+  return own !== undefined;
+}
 
 /**
  * Station 3, the company catalog server the find station picked: a member sign-in or key server goes on to the way in
@@ -565,13 +583,7 @@ async function installStations(
   draft: ConnectDraft,
   install: InstallDraft,
 ): Promise<
-  | {
-      server: CatalogServer;
-      wayIn: ConnectWayIn | null;
-      unreviewed?: { host: string; publisher: string } | null;
-    }
-  | { choice: ChoiceSpec }
-  | { step: ConnectStep }
+  { server: CatalogServer; wayIn: ConnectWayIn | null } | { choice: ChoiceSpec } | { step: ConnectStep }
 > {
   const ctx = { organizationId: draft.organizationId, userId: draft.turn.userId };
   const asker = draft.turn.userId;
@@ -608,6 +620,7 @@ async function installStations(
         ? {
             nameFor: (names: readonly string[]) =>
               registryInstallName(registry, draft.understood.service, names),
+            registryName: registry.name,
           }
         : {}),
       plan,
@@ -617,9 +630,7 @@ async function installStations(
     return server ?? null;
   });
   if (!installed) return { step: outcome(draft, "not_available_here", CONNECT_STATION.install) };
-  // A public-list install's card shows the filled host and the verified namespace before the sign-in or the key.
-  const unreviewed = registry && installed.url ? unreviewedOf(registry.name, installed.url) : null;
-  return { server: installed, wayIn: way.wayIn, unreviewed };
+  return { server: installed, wayIn: way.wayIn };
 }
 
 /** The widget a way in asks with: the vendor's sign-in, or the sealed key field. */
@@ -806,13 +817,26 @@ async function runStations(
       if ("choice" in done) return choiceStep(core, d, done.choice);
       d = { ...d, server: done.server, wayIn: done.wayIn ?? d.wayIn };
       previewed = done.wayIn !== null;
-      unreviewed = "unreviewed" in done ? (done.unreviewed ?? null) : null;
     } else {
       d = { ...d, server: found.server };
     }
   }
   const server = d.server;
   if (!server) return outcome(d, "not_found", CONNECT_STATION.find);
+
+  // 07.41-15 review (J): the disclosure comes from the server itself, on every path that reaches it (a fresh install,
+  // the catalog pick, the asker's own server at the address, a resume). A server installed from the public list shows
+  // its host and "not reviewed", or no card at all; after outside content it is the public list until connected, and
+  // nothing (not even the way-in preview) reaches its address.
+  if (server.registryName !== null) {
+    unreviewed = server.url ? unreviewedOf(server.registryName, server.url) : null;
+    if (!unreviewed) return outcome(d, "not_available_here", CONNECT_STATION.signIn);
+    if (d.tainted) {
+      const connected = await core.db.withTenant(ctx, (tx) => hasOwnConnection(tx, server.id, d.turn.userId));
+      if (!allowedAfterOutsideContent(serverSourceOf(server, connected)))
+        return outsideContent(CONNECT_STATION.signIn);
+    }
+  }
 
   if (!previewed && (from <= CONNECT_STATION.wayIn || !d.wayIn)) {
     // A key server needs no preview: its way in is the sealed field (plan 21).
