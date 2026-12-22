@@ -3006,6 +3006,8 @@ export const CONNECT_LIMITS = {
   lineNamesMax: 3,
   listAccountsMax: 20,
   queryMax: 80,
+  /** A choice option's detail (a whole host, a namespace, "not reviewed"): never cut (07.41-15 review). */
+  optionDetailMax: 480,
 } as const;
 
 /** Contracts `ConnectLanguage`: the language of the model's sentence. */

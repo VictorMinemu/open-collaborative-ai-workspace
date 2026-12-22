@@ -330,7 +330,8 @@ export interface ConnectStoredOption {
 
 /**
  * Mints the stored options of a choice: one opaque id per option (16 random bytes, base64url), the value kept on the
- * server only. At most `CONNECT_LIMITS.storedOptionsMax`; a label is 1–120 characters, a detail at most 120.
+ * server only. At most `CONNECT_LIMITS.storedOptionsMax`; a label is 1–120 characters, a detail at most
+ * `CONNECT_LIMITS.optionDetailMax` (a whole host is never cut to fit).
  */
 export function optionsFor(
   values: ReadonlyArray<{ label: string; detail?: string | null; value: unknown }>,
@@ -339,7 +340,7 @@ export function optionsFor(
   return values.map((v) => {
     if (v.label.length < 1 || v.label.length > 120) throw new Error("connect option label length");
     const detail = v.detail ?? null;
-    if (detail !== null && (detail.length < 1 || detail.length > 120))
+    if (detail !== null && (detail.length < 1 || detail.length > CONNECT_LIMITS.optionDetailMax))
       throw new Error("connect option detail length");
     return { id: randomToken(16), label: v.label, detail, value: v.value };
   });

@@ -362,7 +362,8 @@ async function locate(core: Core, draft: ConnectDraft): Promise<Located> {
         station: CONNECT_STATION.find,
         options: found.choose.map((c) => ({
           label: c.label,
-          detail: c.detail,
+          // The whole host (≤ 253): its right end, the registrable domain, is never cut.
+          detail: c.host,
           value: { kind: "service", pick: c.pick },
         })),
         candidate: null,

@@ -171,12 +171,18 @@ export type FindPick =
   | { source: "directory"; entryId: string }
   | { source: "registry"; name: string };
 
-/** A candidate of a service choice card: what the person reads (a name and a host) and the pick it stands for. */
+/**
+ * A candidate of a service choice card: what the person reads (a name and the WHOLE host it answers at, never cut, so
+ * its registrable domain always shows) and the pick it stands for.
+ */
 export interface FindCandidate {
   label: string;
-  detail: string | null;
+  host: string;
   pick: FindPick;
 }
+
+/** The longest host a candidate may have (DNS's limit); a longer one is never offered rather than cut. */
+export const CANDIDATE_HOST_MAX = 253;
 
 export type FindStop = Extract<
   ConnectOutcome,
@@ -282,7 +288,9 @@ export function findStation(p: {
   }
 
   const wordKey = keyOfWords(p.words);
-  const scored = p.mirror.map((hit) => ({ hit, match: matchOf(hit, wordKey) }));
+  // A host longer than DNS allows can't be shown whole: it is never offered (cutting it could hide its real domain).
+  const shown = p.mirror.filter((hit) => hit.host.length > 0 && hit.host.length <= CANDIDATE_HOST_MAX);
+  const scored = shown.map((hit) => ({ hit, match: matchOf(hit, wordKey) }));
   const exact = scored.filter((s) => s.match === 2).map((s) => s.hit);
   const plausible = exact.length > 0 ? exact : scored.filter((s) => s.match === 1).map((s) => s.hit);
   // A row known to need the company's own app is never offered; alone, it is the advanced connections stop.
@@ -292,7 +300,7 @@ export function findStation(p: {
     return {
       choose: offered.slice(0, CONNECT_CHOICES_MAX).map((hit) => ({
         label: labelOfHit(hit),
-        detail: hit.host.slice(0, 120) || null,
+        host: hit.host,
         pick: { source: "registry", name: hit.name },
       })),
     };

@@ -38,6 +38,11 @@ export const CONNECT_LIMITS = Object.freeze({
   listAccountsMax: 20,
   /** The option search query of a multi-select card. */
   queryMax: 80,
+  /**
+   * An option's detail (07.41-15 review): a whole host (DNS allows 253 characters), a publisher's namespace (up to 198)
+   * and the "not reviewed" words fit uncut, so the right end of a host (its registrable domain) always shows.
+   */
+  optionDetailMax: 480,
 } as const);
 
 /** The language of the stored card summary and the model's sentence; the web picks its own from the browser. */
@@ -232,7 +237,7 @@ export type ConnectOptionId = z.infer<typeof ConnectOptionId>;
 export const ConnectOption = z.strictObject({
   id: ConnectOptionId,
   label: z.string().min(1).max(120),
-  detail: z.string().min(1).max(120).nullable(),
+  detail: z.string().min(1).max(CONNECT_LIMITS.optionDetailMax).nullable(),
 });
 export type ConnectOption = z.infer<typeof ConnectOption>;
 

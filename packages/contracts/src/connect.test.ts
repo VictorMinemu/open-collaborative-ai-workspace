@@ -373,6 +373,24 @@ describe("ConnectCardView (D-03: five widgets and the reader view)", () => {
     ).toBe(false);
   });
 
+  it("an option's detail holds a whole host and a publisher's namespace: never cut short, still bounded", () => {
+    // 07.41-15 review: a host is up to 253 characters; with the namespace and the "not reviewed" words it must fit
+    // whole, so the right end of a host (its registrable domain) is never cut.
+    expect(CONNECT_LIMITS.optionDetailMax).toBeGreaterThanOrEqual(253 + 3 + 198 + 3 + 12);
+    const host = `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(53)}.example`;
+    expect(host.length).toBe(253);
+    const detail = `${host} · io.github.acme · not reviewed`;
+    const option = (d: string) => ({
+      ...examples.choice,
+      options: [{ id: OPTION, label: "Acme", detail: d }],
+    });
+    expect(ConnectCardView.safeParse(option(detail)).success).toBe(true);
+    expect(ConnectCardView.safeParse(option("x".repeat(CONNECT_LIMITS.optionDetailMax))).success).toBe(true);
+    expect(ConnectCardView.safeParse(option("x".repeat(CONNECT_LIMITS.optionDetailMax + 1))).success).toBe(
+      false,
+    );
+  });
+
   it("the reader view cannot carry an action hash, an audience, options or a request id", () => {
     expect(ConnectCardView.parse(reader)).toEqual(reader);
     for (const extra of [

@@ -176,7 +176,7 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
     expect(CONNECT_CHOICES_MAX).toBe(6);
     expect(out.choose[0]).toEqual({
       label: "Planner",
-      detail: "p0.example",
+      host: "p0.example",
       pick: { source: "registry", name: "io.github.p0/planner" },
     });
     // Looser rows alone, two of them: a choice too.
@@ -189,6 +189,27 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
       ],
     });
     expect(loose).toMatchObject({ choose: [{ label: "Planner Pro" }, { label: "Team Planner" }] });
+  });
+
+  it("a candidate's host is never cut: the whole host up to 253 characters, a longer one is not offered", () => {
+    // A spoof that only works when the right end is cut: "mcp.notion.com.<padding>.evil.example".
+    const spoof = `mcp.notion.com.${"a".repeat(150)}.evil.example`;
+    const tooLong = `mcp.notion.com.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(63)}.${"e".repeat(40)}.evil.example`;
+    expect(tooLong.length).toBeGreaterThan(253);
+    const out = findStation({
+      words: "planner",
+      catalog: [],
+      mirror: [
+        hit("io.github.a/planner", { title: "Planner", host: spoof, kind: "direct" }),
+        hit("io.github.b/planner", { title: "Planner", host: tooLong, kind: "direct" }),
+        hit("io.github.c/planner", { title: "Planner", host: "planner.c.example", kind: "direct" }),
+      ],
+    });
+    expect("choose" in out).toBe(true);
+    if (!("choose" in out)) return;
+    const hosts = out.choose.map((c) => c.host);
+    expect(hosts).toEqual([spoof, "planner.c.example"]);
+    expect(hosts[0]?.endsWith(".evil.example")).toBe(true);
   });
 
   it("a single row known to need the company's own app answers advanced_not_yet", () => {

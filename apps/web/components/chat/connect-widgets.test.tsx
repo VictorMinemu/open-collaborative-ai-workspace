@@ -272,6 +272,23 @@ describe("connect choice: single (W1)", () => {
     expect(text(out)).not.toContain("Continue");
   });
 
+  it("a long host in a detail shows whole and wraps: nothing cuts its right end (07.41-15 review)", () => {
+    const host = `mcp.notion.com.${"a".repeat(150)}.evil.example`;
+    const detail = `${host} · io.github.evil · not reviewed`;
+    const out = render(single({ question: "which_service", options: [opt(31, "Notion", detail)], total: 1 }));
+    expect(text(out)).toContain(detail);
+    const [chip] = tagsOf(out, `connect-chip-${opt(31, "x").id}`);
+    const [shown] = tagsOf(out, `connect-chip-detail-${opt(31, "x").id}`);
+    expect(shown).toBeDefined();
+    // It wraps anywhere (a host has no spaces) and is never clamped, truncated or clipped.
+    expect(shown).toContain("wrap-anywhere");
+    for (const tag of [chip ?? "", shown ?? ""]) {
+      expect(tag).not.toMatch(
+        /\b(?:truncate|text-ellipsis|line-clamp-\d|overflow-hidden|whitespace-nowrap)\b/u,
+      );
+    }
+  });
+
   it("one tap on a chip posts /choose once with exactly that option id (never its label), then reads the card again", async () => {
     vi.mocked(api.post).mockResolvedValue({ next: "card" });
     vi.mocked(api.get).mockResolvedValue({});

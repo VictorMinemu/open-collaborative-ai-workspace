@@ -145,7 +145,12 @@ function SingleChoice({
                 ) : null}
                 <span className="min-w-0 break-words">{untrustedNodes(option.label)}</span>
                 {option.detail ? (
-                  <span className="min-w-0 break-words font-normal text-muted-foreground text-xs leading-4">
+                  // A detail may be a whole host: it wraps anywhere and is never truncated, so its right end (the
+                  // registrable domain) always shows (07.41-15 review).
+                  <span
+                    data-testid={`connect-chip-detail-${option.id}`}
+                    className="min-w-0 wrap-anywhere font-normal text-muted-foreground text-xs leading-4"
+                  >
                     <span aria-hidden>· </span>
                     {untrustedNodes(option.detail)}
                   </span>
@@ -297,7 +302,7 @@ function MultiChoice({
                     {untrustedNodes(option.label)}
                   </span>
                   {option.detail ? (
-                    <span className="min-w-0 shrink break-words text-muted-foreground text-xs leading-4">
+                    <span className="min-w-0 shrink wrap-anywhere text-muted-foreground text-xs leading-4">
                       {untrustedNodes(option.detail)}
                     </span>
                   ) : null}
