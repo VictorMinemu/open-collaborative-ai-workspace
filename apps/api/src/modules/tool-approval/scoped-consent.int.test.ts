@@ -18,6 +18,7 @@ import {
   TOOL,
 } from "../../testing-tool-approvals";
 import { bindSubagentApprovalTurn } from "../approval";
+import { type MemberConnectionTarget, storeConnection } from "../connectors/credentials";
 import { consentAccount } from "./eligibility";
 
 const SEND = `${SAFE}__send_email`;
@@ -123,6 +124,50 @@ describe("explicit duration", () => {
       await reconnect(secondary);
       expect(await callFor(f, await seedTurn(f), args, selection)).toMatchObject({ kind: "required" });
     } finally {
+      await f.su.query("update app.mcp_servers set auth_mode='org_secret' where id=$1", [f.notesId]);
+    }
+  });
+
+  // 07.40 review HI-01: a member account reconnected through the real sign-in store (same id, same sealed secret id,
+  // possibly another provider identity) is a new connection epoch; adding another account changes nothing.
+  it("a member account reconnected through the sign-in store ends its consent; another account's sign-in does not", async () => {
+    await offer();
+    await f.su.query("update app.mcp_servers set auth_mode='per_member_oauth' where id=$1", [f.notesId]);
+    const { core } = f.stack.built;
+    const store = (account: MemberConnectionTarget, value: string) =>
+      core.db.withTenant({ organizationId: f.orgA, userId: f.samId }, (tx) =>
+        storeConnection(tx, core, {
+          userId: f.samId,
+          serverId: f.notesId,
+          bundle: { kind: "secret", value },
+          account,
+        }),
+      );
+    try {
+      const work = await store({ mode: "new", label: "Work" }, "sam@acme.com");
+      const selection = { connectionId: work.id, defaultAccount: true };
+      const approval = requiredId(await callFor(f, await seedTurn(f), args, selection));
+      expect(await scopes(approval)).toEqual(["hour", "always"]);
+      expect((await decision(approval, "always")).status).toBe(200);
+      expect(await callFor(f, await seedTurn(f), args, selection)).toEqual({
+        kind: "grant",
+        approvalId: approval,
+      });
+      // The unchanged identity keeps its consent, also after Sam signs in a second account.
+      await store({ mode: "new", label: "Home" }, "sam@home.example");
+      expect(await callFor(f, await seedTurn(f), args, selection)).toMatchObject({
+        kind: "consent",
+        approvalId: approval,
+      });
+      // Sam reconnects "Work" as someone else: same row, same secret id, new credential.
+      const again = await store({ mode: "reconnect", connectionId: work.id }, "ceo@acme.com");
+      expect(again.id).toBe(work.id);
+      expect(again.secretId).toBe(work.secretId);
+      expect(await callFor(f, await seedTurn(f), args, selection)).toMatchObject({ kind: "required" });
+    } finally {
+      await f.su.query("delete from app.connector_accounts where custody='member' and owner_user_id=$1", [
+        f.samId,
+      ]);
       await f.su.query("update app.mcp_servers set auth_mode='org_secret' where id=$1", [f.notesId]);
     }
   });

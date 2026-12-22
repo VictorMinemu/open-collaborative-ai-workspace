@@ -72,7 +72,9 @@ const ORG_CUSTODIES: ReadonlySet<ConnectorAccountCustody> = new Set(["org"]);
  * Never copy a credential. Include the account and connection epoch so a reconnect cannot inherit consent (07.40-12,
  * D-04, D-05): the identity is `[id, secretId, connectedAt]` of one `connector_accounts` row, whatever its custody (a
  * shared organization-held account on a per-member server included, 07.40-17: never another account's), so an
- * account connected before 07.40 (same id, secret id and connected_at) keeps its consents. A bound account must be one
+ * account connected before 07.40 (same id, secret id and connected_at) keeps its consents. Every new credential of
+ * every custody (a member reconnect included, 07.40 review HI-01) writes a new `connected_at`; a token refresh does
+ * not. A bound account must be one
  * the asker may use on this server now (`accountCandidates`: own accounts only the asker's, shared ones only in their
  * audience); with a bot's fixed account in use only that account binds. Unbound, the identity is the account
  * `pickAccount` would choose (no label, no binding); a tie or no account binds nothing. Header servers (R-07) keep the

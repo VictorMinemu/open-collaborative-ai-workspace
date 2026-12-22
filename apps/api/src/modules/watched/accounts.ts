@@ -41,7 +41,7 @@ export async function watchAccounts(
       ),
     )
     .where(and(eq(c.custody, "member"), eq(c.ownerUserId, userId), inArray(c.serverId, [...servers])))
-    .orderBy(asc(c.connectedAt), asc(c.id));
+    .orderBy(asc(c.createdAt), asc(c.id));
   for (const { serverId, share, status, ...account } of rows) {
     const list = result.get(serverId) ?? [];
     // A member account is never pending (a CHECK in the schema); anything but connected reads as needs_reconnect.

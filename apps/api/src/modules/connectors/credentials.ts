@@ -894,7 +894,7 @@ export async function memberAccounts(
       .select()
       .from(connectorAccounts)
       .where(where)
-      .orderBy(asc(connectorAccounts.connectedAt), asc(connectorAccounts.id));
+      .orderBy(asc(connectorAccounts.createdAt), asc(connectorAccounts.id));
   if (lock) {
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${"connector-accounts:" + userId + ":" + serverId},0))`,
@@ -920,7 +920,9 @@ export function checkAccountLabel(
  * Seals the bundle and upserts the member's own account (07.40 D-05: custody `member`, audience `owner`, AAD form 2,
  * written to `connector_accounts` only): `connected`, `last_error` null, re-sealing in place. A new account takes the
  * given label (else the provider's, else "Account 1"), is the default when it is the member's first, and counts
- * against the five-account cap; a reconnect keeps its id, label, default and `connected_at`.
+ * against the five-account cap; a reconnect keeps its id, label and default and starts a new connection epoch
+ * (`connected_at`, `authorization_id`): it can be another provider identity, so consents bound to the earlier epoch end
+ * (07.40 review HI-01). The account keeps its place in the list (ordered by `created_at`).
  */
 export async function storeConnection(
   tx: Tx,
@@ -976,7 +978,7 @@ export async function storeConnection(
   const [row] = previous
     ? await tx
         .update(connectorAccounts)
-        .set({ ...values, connectedAt: previous.connectedAt })
+        .set(values)
         .where(and(eq(connectorAccounts.id, id), eq(connectorAccounts.custody, "member")))
         .returning()
     : await tx
