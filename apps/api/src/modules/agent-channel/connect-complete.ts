@@ -1,10 +1,11 @@
 import { ConnectErrorCode, isAgentCardRoute } from "@ocw/contracts";
-import { conversations, messages, type Tx, tenantOf } from "@ocw/db";
+import { connectorAccounts, conversations, messages, type Tx, tenantOf } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { Core } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
 import type { ConnectCards } from "../../lib/chat-agent-bridge";
 import { randomToken } from "../../lib/crypto";
+import { isSharedAccount } from "../connectors/account-store";
 import { chatRouteOf } from "./connect-card";
 import { continuationMarks } from "./connect-marks";
 import { providerLabelMismatch } from "./connect-pipeline";
@@ -103,6 +104,24 @@ async function requestOf(
   return row;
 }
 
+/**
+ * 07.41 review HI-02: whether the Undo route can remove the account a connect just saved (read as the asker): their own
+ * personal account, or a shared one (07.40's shared disconnect, decided again at the tap). Anything else gets no Undo.
+ */
+async function undoable(tx: Tx, accountId: string, userId: string): Promise<boolean> {
+  const [account] = await tx
+    .select({
+      custody: connectorAccounts.custody,
+      ownerUserId: connectorAccounts.ownerUserId,
+      aadForm: connectorAccounts.aadForm,
+    })
+    .from(connectorAccounts)
+    .where(eq(connectorAccounts.id, accountId))
+    .limit(1);
+  if (!account) return false;
+  return (account.custody === "member" && account.ownerUserId === userId) || isSharedAccount(account);
+}
+
 /** See the file's comment: the receipt, then the bot's card action. */
 export async function completeConnectRequest(
   tx: Tx,
@@ -134,9 +153,11 @@ export async function completeConnectRequest(
       providerLabel,
       resultCode: null,
       expiresAt: null,
-      // 07.41-16 (UI-SPEC W5): Undo of a fresh connect removes that account, once, for 24 hours.
-      undoHash: newUndoHash(row.id),
-      undoUntil: undoUntil(Date.now()),
+      // 07.41-16 (UI-SPEC W5): Undo of a fresh connect removes that account, once, for 24 hours; 07.41 review HI-02:
+      // only an account the Undo route can remove (the asker's own, or a shared one), never a receipt that always fails.
+      ...((await undoable(tx, p.accountId, p.userId))
+        ? { undoHash: newUndoHash(row.id), undoUntil: undoUntil(Date.now()) }
+        : { undoHash: null, undoUntil: null }),
     },
   );
   if (!done) return { route };

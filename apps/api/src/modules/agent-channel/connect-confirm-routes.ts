@@ -74,7 +74,8 @@ import { connectionsHashOf } from "./connections";
  * - `cancel {actionHash}`: the confirm card becomes cancelled ("Cancelled. Nothing changed."); no card action.
  * - `undo {undoHash}` (one use: the hash is cleared in the transaction that applies the undo): reverses exactly the
  *   diff the confirm stored (`change.applied`) or, for a connect receipt, removes that account through the member's own
- *   `disconnect`. Refused 409 `undo_expired` after the window, 409 `changed_since` when the account's audience changed
+ *   `disconnect` or, for a shared account (07.41 review HI-02), 07.40's `disconnectSharedAccount` after
+ *   `decideAccountManage` as the tapper, while its audience is still the one connected. Refused 409 `undo_expired` after the window, 409 `changed_since` when the account's audience changed
  *   since (its version: the audience kind and every target row with its creation time; Undo then disappears from the
  *   receipt and nothing else changes), and 07.40's code when the right is gone (nothing changes; the next tap decides
  *   again).
@@ -662,9 +663,44 @@ export function registerConnectConfirmRoutes(
           return { kind: "error" as const, error: conflict(UNDO_EXPIRED, "undo_expired") };
 
         if (row.outcome === "connected") {
-          // Undo of a connect removes that account, the asker's own, through 07.40's member removal (its own
-          // transactions): the hash is spent now, so a second tap finds nothing to undo.
           const account = await heldAccount(tx, row.accountId);
+          if (account && isSharedAccount(account)) {
+            // 07.41 review HI-02: a shared account this card connected is removed through 07.40's shared disconnect,
+            // decided again now as the asker (`decideAccountManage`), and only while its audience is still the one
+            // the card connected it for (any change since is someone else's to keep: `changed_since`).
+            const current = await accountAudienceOf(tx, account);
+            const connectedFor = oldAudienceOf(row);
+            if (!connectedFor || !sameAudience(current, connectedFor)) {
+              await dropUndo(tx, core, row);
+              return { kind: "error" as const, error: changedSince() };
+            }
+            const manage = await decideAccountManage(tx, perms, principal, current);
+            if (!manage.allowed) {
+              await auditDecision(tx, core, row, "receipt", "refused", manage.refusal.code);
+              return { kind: "error" as const, error: refusalError(manage.refusal) };
+            }
+            const grant = await disconnectSharedAccount(tx, core, account);
+            const pending = await transition(
+              tx,
+              row,
+              { widget: "receipt", state: "pending" },
+              { undoHash: null },
+            );
+            const undone = pending
+              ? await transition(
+                  tx,
+                  pending,
+                  { widget: "receipt", state: "done" },
+                  { outcome: "undone", undoHash: null, undoUntil: null, resultCode: null },
+                )
+              : null;
+            if (!undone) throw notDecidable();
+            await updateConnectCard(tx, core, undone);
+            await auditDecision(tx, core, undone, "receipt", "undone");
+            return { kind: "done" as const, grant, serverId: account.serverId };
+          }
+          // Undo of a personal connect removes that account, the asker's own, through 07.40's member removal (its
+          // own transactions): the hash is spent now, so a second tap finds nothing to undo.
           if (account?.custody !== "member" || account.ownerUserId !== userId) {
             await dropUndo(tx, core, row);
             return { kind: "error" as const, error: changedSince() };
@@ -737,11 +773,15 @@ export function registerConnectConfirmRoutes(
         if (!undone) throw notDecidable();
         await updateConnectCard(tx, core, undone);
         await auditDecision(tx, core, undone, "receipt", "undone");
-        return { kind: "done" as const };
+        return { kind: "done" as const, grant: null, serverId: account.serverId };
       });
 
       if (decided.kind === "error") throw decided.error;
-      if (decided.kind === "done") return { ok: true };
+      if (decided.kind === "done") {
+        // After the commit, best effort: a removed shared account's grant is revoked at its issuer.
+        if (decided.grant) await revokeSharedGrant(core, decided.serverId, decided.grant);
+        return { ok: true };
+      }
 
       // Undo of a connect: the member's own Disconnect (`connector.disconnected`), then the receipt.
       const { pending, account } = decided;
