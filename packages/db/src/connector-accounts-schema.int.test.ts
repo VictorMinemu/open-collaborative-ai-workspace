@@ -582,12 +582,13 @@ describe("Phase 07.40 one clearing for every custody (clear_connector_accounts)"
     const sMember = await secret(a.id);
     const sOrg = await secret(a.id);
     const sBot = await secret(a.id);
-    // The member's row is written through the earlier table (the mirror creates the account with the same id).
-    const legacy = await db.query(
-      "insert into app.connector_connections (organization_id, user_id, server_id, status, secret_id) values ($1, $2, $3, 'connected', $4) returning id",
-      [a.id, a.childMember, srv, sMember],
-    );
-    const memberId = legacy.rows[0].id as string;
+    const memberId = await account(a.id, {
+      server: srv,
+      custody: "member",
+      audience: "owner",
+      owner: a.childMember,
+      secretId: sMember,
+    });
     const orgId = await account(a.id, { server: srv, custody: "org", audience: "units", secretId: sOrg });
     await target(a.id, orgId, "unit", a.child);
     const botId = await account(a.id, {
@@ -629,11 +630,6 @@ describe("Phase 07.40 one clearing for every custody (clear_connector_accounts)"
     expect(member.fields.map((f) => f.name)).toEqual(["secret_id"]);
     expect(member.rows).toEqual([{ secret_id: sMember }]);
     expect(new Set(await remaining())).toEqual(new Set([orgId, botId]));
-    // The earlier table loses the same row (a later write there never resurrects the account).
-    expect(
-      (await db.query("select count(*)::int as n from app.connector_connections where id = $1", [memberId]))
-        .rows[0].n,
-    ).toBe(0);
 
     expect((await run(a.id, srv, a.bot, ["bot"])).rows).toEqual([{ secret_id: sBot }]);
     expect(await remaining()).toEqual([orgId]);

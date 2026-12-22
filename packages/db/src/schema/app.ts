@@ -1379,11 +1379,11 @@ const sqlList = (values: readonly string[]) => sql.raw(values.map((v) => `'${v}'
 /**
  * Admin MCP server registry (D-13). Header values live in `secrets` (kind `mcp_credential`).
  * Phase 07.4 (D-01): `auth_mode` says whose credential a call uses. `org_secret` = the admin-registered headers (every
- * server before 07.4); `per_member_oauth` / `per_member_secret` = each member's own connection
- * (`connector_connections`), called only through the API's connector proxy and never rendered into the cell, so the
+ * server before 07.4); `per_member_oauth` / `per_member_secret` = each member's own account (`connector_accounts`,
+ * custody member), called only through the API's connector proxy and never rendered into the cell, so the
  * stdio sandbox (which only gets org headers) can never be per-member.
- * Phase 07.14 (D-01): `org_oauth` / `org_client_credentials` = one account the organization connects
- * (`connector_org_connections`), also called only through the proxy, so the stdio sandbox refuses them too.
+ * Phase 07.14 (D-01): `org_oauth` / `org_client_credentials` = an account the organization connects
+ * (`connector_accounts`, custody org), also called only through the proxy, so the stdio sandbox refuses them too.
  */
 export const mcpServers = appSchema.table(
   "mcp_servers",
@@ -1604,9 +1604,9 @@ export const secrets = appSchema.table(
      * `user_model_credential` (Phase 5): a member's ChatGPT plan token bundle, sealed with AAD
      * `<orgId>:<userId>:chatgpt_plan` and referenced by `user_model_credentials.secret_id` (never pooled, D-01).
      * `connector_credential` (Phase 07.4, D-01): a member's connector token bundle or key, sealed with AAD
-     * `<orgId>:<userId>:connector:<serverId>` and referenced by `connector_connections.secret_id`. Phase 07.14 (D-06):
+     * `<orgId>:<userId>:connector:<serverId>` and referenced by `connector_accounts.secret_id`. Phase 07.14 (D-06):
      * also the organization's own connector account, sealed with AAD `<orgId>:org:connector:<serverId>` and referenced
-     * by `connector_org_connections.secret_id` (a member AAD's second segment is a user UUID, never the literal `org`).
+     * by `connector_accounts.secret_id` (a member AAD's second segment is a user UUID, never the literal `org`).
      * `vault_item` (Phase 07.4, D-04): a keychain item's value, sealed with AAD `<orgId>:vault:<itemId>` and referenced
      * by `vault_items.secret_ref`.
      * `browser_session` (Phase 07.8, D-08, P-09): a member's browser storage state for one site and bot, sealed with AAD
@@ -5761,132 +5761,11 @@ export const connectorOAuthClients = appSchema.table(
 );
 
 /**
- * Each member may have up to five named accounts per connector (ADR-0066). A partial unique index enforces
- * a single default. The label key distinguishes accounts independently of the provider's display name.
- * The token bundle or key is the sealed `secret_id` row (kind `connector_credential`); this row holds only state and
- * display metadata. `account_label` is display only (an ID token's email / preferred_username, UI-SPEC R1);
- * `last_error` is a short error code (never provider text) that drives `reconnectReason` (UI-SPEC R2).
- */
-export const connectorConnections = appSchema.table(
-  "connector_connections",
-  {
-    id: id(),
-    organizationId: orgId(),
-    label: text("label").notNull().default("Account 1"),
-    labelKey: text("label_key").notNull().default("account 1"),
-    isDefault: boolean("is_default").notNull().default(true),
-    aadForm: smallint("aad_form").notNull().default(2),
-    /** A new credential for this same handle supersedes earlier meeting selections. Never a login secret. */
-    authorizationId: uuid("authorization_id").notNull().default(sql`uuidv7()`),
-    userId: uuid("user_id").notNull(),
-    serverId: uuid("server_id")
-      .notNull()
-      .references(() => mcpServers.id, { onDelete: "cascade" }),
-    status: text("status", { enum: ["connected", "needs_reconnect"] }).notNull(),
-    secretId: uuid("secret_id").references(() => secrets.id, { onDelete: "set null" }),
-    issuer: text("issuer"),
-    clientId: text("client_id"),
-    scopes: text("scopes").array().notNull().default(sql`'{}'::text[]`),
-    accountLabel: text("account_label"),
-    accessExpiresAt: ts("access_expires_at"),
-    lastError: text("last_error"),
-    connectedAt: ts("connected_at").notNull().defaultNow(),
-    updatedAt: ts("updated_at").notNull().defaultNow(),
-    lastUsedAt: ts("last_used_at"),
-  },
-  (t) => [
-    unique("connector_connections_meeting_uq").on(t.organizationId, t.userId, t.serverId, t.id),
-    unique("connector_connections_org_user_server_label_uq").on(
-      t.organizationId,
-      t.userId,
-      t.serverId,
-      t.labelKey,
-    ),
-    uniqueIndex("connector_connections_one_default")
-      .on(t.organizationId, t.userId, t.serverId)
-      .where(sql`is_default`),
-    check(
-      "connector_connections_label_ck",
-      sql`char_length(${t.label}) between 1 and 60 and char_length(${t.labelKey}) between 1 and 240`,
-    ),
-    check("connector_connections_aad_form_ck", sql`${t.aadForm} in (1,2)`),
-    index("connector_connections_server_idx").on(t.serverId),
-    check("connector_connections_status_check", sql`${t.status} in ('connected','needs_reconnect')`),
-    check(
-      "connector_connections_account_label_len_check",
-      sql`${t.accountLabel} is null or char_length(${t.accountLabel}) <= 200`,
-    ),
-    check(
-      "connector_connections_last_error_len_check",
-      sql`${t.lastError} is null or char_length(${t.lastError}) <= 64`,
-    ),
-  ],
-);
-
-/**
- * Phase 07.14 (D-06): the one account an organization connects for an `org_oauth` / `org_client_credentials` server, at
- * most one per (organization, server). Unlike `connector_connections` it belongs to the organization, not to a member:
- * it is read inside the tenant (tenant RLS from post-migrate.sql, no owner-only policy, no SECURITY DEFINER function).
- * The token bundle (or the client-credentials secret and token) is the sealed `secret_id` row in `app.secrets` (kind
- * `connector_credential`, AAD `<orgId>:org:connector:<serverId>`); this row holds only state and display metadata.
- * `method` = how it was connected; `token_endpoint` = the client-credentials token URL (discovered or entered);
- * `connected_by` = the admin who connected it (no FK, like `connector_connections.user_id`); `last_error` = a short
- * code, never provider text. The composite FK carries the organization (FKs bypass RLS, the 07.6 precedent).
- */
-export const connectorOrgConnections = appSchema.table(
-  "connector_org_connections",
-  {
-    id: id(),
-    organizationId: orgId(),
-    serverId: uuid("server_id").notNull(),
-    method: text("method", { enum: ["oauth", "client_credentials"] }).notNull(),
-    status: text("status", { enum: ["connected", "needs_reconnect"] }).notNull(),
-    secretId: uuid("secret_id").references(() => secrets.id, { onDelete: "set null" }),
-    issuer: text("issuer"),
-    clientId: text("client_id"),
-    tokenEndpoint: text("token_endpoint"),
-    scopes: text("scopes").array().notNull().default(sql`'{}'::text[]`),
-    accountLabel: text("account_label"),
-    accessExpiresAt: ts("access_expires_at"),
-    lastError: text("last_error"),
-    connectedBy: uuid("connected_by"),
-    connectedAt: ts("connected_at").notNull().defaultNow(),
-    updatedAt: ts("updated_at").notNull().defaultNow(),
-    lastUsedAt: ts("last_used_at"),
-  },
-  (t) => [
-    unique("connector_org_connections_org_server_uq").on(t.organizationId, t.serverId),
-    foreignKey({
-      name: "connector_org_connections_mcp_server_fk",
-      columns: [t.organizationId, t.serverId],
-      foreignColumns: [mcpServers.organizationId, mcpServers.id],
-    }).onDelete("cascade"),
-    check("connector_org_connections_status_check", sql`${t.status} in ('connected','needs_reconnect')`),
-    check("connector_org_connections_method_check", sql`${t.method} in ('oauth','client_credentials')`),
-    check(
-      "connector_org_connections_account_label_len_check",
-      sql`${t.accountLabel} is null or char_length(${t.accountLabel}) <= 200`,
-    ),
-    check(
-      "connector_org_connections_last_error_len_check",
-      sql`${t.lastError} is null or char_length(${t.lastError}) <= 64`,
-    ),
-    check(
-      "connector_org_connections_client_id_len_check",
-      sql`${t.clientId} is null or char_length(${t.clientId}) <= 256`,
-    ),
-    check(
-      "connector_org_connections_token_endpoint_len_check",
-      sql`${t.tokenEndpoint} is null or char_length(${t.tokenEndpoint}) <= 2000`,
-    ),
-  ],
-);
-
-/**
  * A member's explicit, audited choice to let a bot use their account (a connector or a personal key) in one shared
  * conversation (D-03, CONN-03). `readers_at_grant` = how many people could read the results when they chose. One
- * ACTIVE share per (member, conversation, resource); a revoke frees the slot. `resource_id` is an `mcp_servers` or
- * `vault_items` id per `resource_kind` (checked by the API; deleting the resource leaves an inert row).
+ * ACTIVE share per (member, conversation, resource); a revoke frees the slot. `resource_id` is the member's own
+ * `connector_accounts` id (custody member) or a `vault_items` id per `resource_kind` (checked by the API; deleting the
+ * resource leaves an inert row).
  */
 export const memberAccountShares = appSchema.table(
   "member_account_shares",
@@ -9742,73 +9621,12 @@ export const connectorProposals = appSchema.table(
 );
 
 /**
- * Phase 07.26 (D-29, D-30, D-31, D-45): a bot's fixed account on a per-member MCP server (`per_member_oauth`,
- * `per_member_secret`), at most one per (organization, agent, server). The token bundle or key is the sealed
- * `secret_id` row (kind `connector_credential`, AAD `<org>:agent:<agentId>:connector:<serverId>`, a SecretReference
- * only); this row holds state and display metadata, mirroring `connector_connections` (`connected_as` is display only,
- * `last_error` a short code, never provider text). Goes with its bot and its server (composite keys: foreign keys
- * bypass RLS). Tenant-only: any asker's proxy transaction reads the bot's account (D-29, D-31); writes only through
- * routes that check D-30; `app.clear_connector_bot_connections` clears them on a server change or a bot deletion (D-45).
- */
-export const connectorBotConnections = appSchema.table(
-  "connector_bot_connections",
-  {
-    id: id(),
-    organizationId: orgId(),
-    agentId: uuid("agent_id").notNull(),
-    serverId: uuid("server_id").notNull(),
-    status: text("status", { enum: ["pending", "connected", "needs_reconnect"] }).notNull(),
-    secretId: uuid("secret_id").references(() => secrets.id, { onDelete: "set null" }),
-    /** Who connected it (no FK, like `connector_org_connections.connected_by`). */
-    connectedBy: uuid("connected_by"),
-    connectedAs: text("connected_as"),
-    issuer: text("issuer"),
-    clientId: text("client_id"),
-    scopes: text("scopes").array().notNull().default(sql`'{}'::text[]`),
-    accessExpiresAt: ts("access_expires_at"),
-    lastError: text("last_error"),
-    connectedAt: ts("connected_at").notNull().defaultNow(),
-    lastUsedAt: ts("last_used_at"),
-    createdAt: createdAt(),
-    updatedAt: ts("updated_at").notNull().defaultNow(),
-  },
-  (t) => [
-    unique("connector_bot_connections_uq").on(t.organizationId, t.agentId, t.serverId),
-    foreignKey({
-      name: "connector_bot_connections_agent_fk",
-      columns: [t.organizationId, t.agentId],
-      foreignColumns: [agents.organizationId, agents.id],
-    }).onDelete("cascade"),
-    foreignKey({
-      name: "connector_bot_connections_mcp_server_fk",
-      columns: [t.organizationId, t.serverId],
-      foreignColumns: [mcpServers.organizationId, mcpServers.id],
-    }).onDelete("cascade"),
-    /** The clearing by server (D-45). */
-    index("connector_bot_connections_server_idx").on(t.serverId),
-    check(
-      "connector_bot_connections_status_check",
-      sql`${t.status} in ('pending','connected','needs_reconnect')`,
-    ),
-    check(
-      "connector_bot_connections_label_len_check",
-      sql`${t.connectedAs} is null or char_length(${t.connectedAs}) <= 200`,
-    ),
-    check(
-      "connector_bot_connections_last_error_len_check",
-      sql`${t.lastError} is null or char_length(${t.lastError}) <= 64`,
-    ),
-  ],
-);
-
-/**
  * Phase 07.40 (ADR-0115 §1; D-01, D-05; CC-01, CC-05): every connector account in one table, each with its custody
  * (`member`, `org`, `bot`), its sign-in method and its audience (`owner`, `company`, `units`, `people`, `bot`). One
- * server holds any number of accounts. The rows of `connector_connections`, `connector_org_connections` and
- * `connector_bot_connections` were copied here with the SAME ids, secret references and `connected_at`, and one-way
- * mirror triggers (post-migrate.sql) keep them equal while those tables are still written; an account id therefore stays
- * valid for every binding made before (approvals, consents, shares, watched records, meeting selections, background
- * failures).
+ * server holds any number of accounts. The earlier member, organization and bot connection tables were copied here
+ * with the SAME ids, secret references and `connected_at` (migration `_connector_accounts`) and dropped once that
+ * backfill was proven (`_connector_accounts_contract`); an account id therefore stays valid for every binding made
+ * before (approvals, consents, shares, watched records, meeting selections, background failures).
  *
  * `aad_form` names the exact AAD its sealed secret was bound to (1 member without id, 2 member with id, 3 the earlier
  * per-server organization account, 4 a shared organization account with its id, 5 a bot), so nothing is re-encrypted.
@@ -9827,7 +9645,7 @@ export const connectorAccounts = appSchema.table(
     audienceKind: text("audience_kind", {
       enum: ["owner", "company", "units", "people", "bot"],
     }).notNull(),
-    /** The member who owns a member-custody account (no FK, like `connector_connections.user_id`). */
+    /** The member who owns a member-custody account (no FK). */
     ownerUserId: uuid("owner_user_id"),
     /** The bot of a bot-custody account. */
     agentId: uuid("agent_id"),

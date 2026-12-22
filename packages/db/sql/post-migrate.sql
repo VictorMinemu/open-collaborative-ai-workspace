@@ -254,42 +254,6 @@ $fn$;
 REVOKE ALL ON FUNCTION app.vault_grant_agents() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.vault_grant_agents() TO ocw_app;
 
--- Per-member connector connections (Phase 07.4, D-01; WINDOWS #170): a member's connection (the id of its sealed
--- credential, issuer, scopes, account label) is its owner's alone, as a personal key is. Same RESTRICTIVE shape, ANDed
--- with tenant_isolation, on the row's own `user_id`: an admin of the same organization, a session without a user and
--- any other member read 0 rows and cannot write one. FK cascades (a deleted connector) are not subject to it.
-DROP POLICY IF EXISTS personal_owner_only ON app.connector_connections;
-CREATE POLICY personal_owner_only ON app.connector_connections AS RESTRICTIVE FOR ALL
-  USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
-  WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
-
--- The `mcp.manage` path over every member's connection (WINDOWS #186): the admin's member count (UI-SPEC R4) and the
--- clearing on a mode switch or a delete (07.4-06) must still see and remove every member's row. SECURITY DEFINER as
--- ocw_migrator (BYPASSRLS), fixed search_path, scoped to the CALLER's organization (`app.organization_id` of the tenant
--- transaction, never an argument): the count returns numbers only, the clearing deletes and returns only the ids of the
--- sealed secrets the API then removes (they open only with each member's AAD). No function returns a credential, an
--- issuer, a scope or a user id. The API calls them only from the `mcp.manage` routes (`mcp/service.ts`).
-CREATE OR REPLACE FUNCTION app.connector_connection_counts(p_server_id uuid DEFAULT NULL)
-RETURNS TABLE (server_id uuid, connections integer)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
-  SELECT c.server_id, count(DISTINCT c.user_id)::int FROM app.connector_connections c
-  WHERE c.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
-    AND (p_server_id IS NULL OR c.server_id = p_server_id)
-  GROUP BY c.server_id
-$fn$;
-CREATE OR REPLACE FUNCTION app.clear_connector_connections(p_server_id uuid)
-RETURNS TABLE (secret_id uuid)
-LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
-  DELETE FROM app.connector_connections c
-  WHERE c.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
-    AND c.server_id = p_server_id
-  RETURNING c.secret_id
-$fn$;
-REVOKE ALL ON FUNCTION app.connector_connection_counts(uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION app.clear_connector_connections(uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app.connector_connection_counts(uuid) TO ocw_app;
-GRANT EXECUTE ON FUNCTION app.clear_connector_connections(uuid) TO ocw_app;
-
 -- Sealed browser sessions (Phase 07.8, D-08, F-10, P-09): a member's sign-in to a site with a bot (the id of its sealed
 -- `browser_session` secret, the site, the expiry) is its owner's alone, as a member connector connection is. Same
 -- RESTRICTIVE shape, ANDed with tenant_isolation, on the row's own `user_id`: an admin of the same organization, a
@@ -2412,10 +2376,9 @@ GRANT EXECUTE ON FUNCTION app.purge_saved_files_of(uuid) TO ocw_app;
 
 -- ---------------------------------------------------------------------------------------------------------------------
 -- 07.26 Bootstrap and connect (D-02, D-20, D-29, D-45, D-58; T-0726-04-I, -E). `app.agent_onboarding`,
--- `app.assistant_imports`, `app.assistant_import_files`, `app.connector_proposals` and `app.connector_bot_connections`
--- carry `organization_id`, so the loop at the top already gave them ENABLE + FORCE RLS and `tenant_isolation`.
--- `connector_bot_connections` stays tenant-only (D-29, D-31: any asker's proxy transaction reads the bot's account;
--- writes only through routes that check D-30).
+-- `app.assistant_imports`, `app.assistant_import_files` and `app.connector_proposals` carry `organization_id`, so the
+-- loop at the top already gave them ENABLE + FORCE RLS and `tenant_isolation`. Bots' fixed accounts are bot-custody
+-- `connector_accounts` rows (07.40 section below), tenant-readable as before (D-29, D-31).
 
 -- An interview, an import and an import's file rows are their owner's alone (D-02, D-20): another member, an admin of the
 -- same organization and a user-less session read 0 rows and cannot write one. Two policies per table:
@@ -2463,9 +2426,9 @@ DROP POLICY IF EXISTS connector_proposals_proposer_only ON app.connector_proposa
 CREATE POLICY connector_proposals_proposer_only ON app.connector_proposals AS RESTRICTIVE FOR ALL
   USING (proposer_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
   WITH CHECK (proposer_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
--- TRUNCATE ignores RLS: the app role never truncates any of the five tables.
-REVOKE TRUNCATE ON app.agent_onboarding, app.assistant_imports, app.assistant_import_files, app.connector_proposals,
-  app.connector_bot_connections FROM ocw_app;
+-- TRUNCATE ignores RLS: the app role never truncates any of the four tables.
+REVOKE TRUNCATE ON app.agent_onboarding, app.assistant_imports, app.assistant_import_files, app.connector_proposals
+  FROM ocw_app;
 
 -- The admins' lens over proposals (D-58, the HR lens pattern): the CALLER's organization's proposals only
 -- (`app.organization_id` of the tenant transaction, never an argument), filtered by status when one is given, newest
@@ -2482,30 +2445,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
 $fn$;
 REVOKE ALL ON FUNCTION app.connector_proposals_for_admin(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.connector_proposals_for_admin(text) TO ocw_app;
-
--- Clearing bots' fixed accounts (D-45), next to `app.clear_connector_connections`: deletes, in the CALLER's
--- organization only, the bot accounts of one server (a server deleted or its URL or mode changed), of one bot (a bot
--- deleted), or of that pair, and returns the ids of their sealed secrets (non-null ones) so the API removes them. At
--- least one key: both null raises and deletes nothing. Never returns a credential, a label or a user id.
-CREATE OR REPLACE FUNCTION app.clear_connector_bot_connections(p_server_id uuid, p_agent_id uuid)
-RETURNS TABLE (secret_id uuid)
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
-BEGIN
-  IF p_server_id IS NULL AND p_agent_id IS NULL THEN
-    RAISE EXCEPTION 'clear_connector_bot_connections_needs_a_key' USING ERRCODE = 'invalid_parameter_value';
-  END IF;
-  RETURN QUERY
-    WITH gone AS (
-      DELETE FROM app.connector_bot_connections b
-       WHERE b.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
-         AND (p_server_id IS NULL OR b.server_id = p_server_id)
-         AND (p_agent_id IS NULL OR b.agent_id = p_agent_id)
-      RETURNING b.secret_id AS sid)
-    SELECT g.sid FROM gone g WHERE g.sid IS NOT NULL;
-END
-$fn$;
-REVOKE ALL ON FUNCTION app.clear_connector_bot_connections(uuid, uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app.clear_connector_bot_connections(uuid, uuid) TO ocw_app;
 
 -- The hourly `onboarding.sweep` (D-03): an interview idle for 14 days (no interview turn since, or since its start)
 -- becomes `skipped`. Across organizations by design (the tick has no tenant, and the owner-only policy hides every row
@@ -3589,21 +3528,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
      ))
  )
 $fn$;
--- The review counts people, even when they have several accounts. No connection or owner id is returned.
-CREATE OR REPLACE FUNCTION app.mcp_audience_impact(p_server uuid, p_kind text, p_targets jsonb)
-RETURNS integer LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
- SELECT count(DISTINCT c.user_id)::int
- FROM app.connector_connections c
- JOIN app.org_members m ON m.organization_id=c.organization_id AND m.user_id=nullif(current_setting('app.user_id',true),'')::uuid
- WHERE c.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
- AND m.role='admin' AND m.deactivated_at IS NULL AND c.server_id=p_server AND p_kind IN ('user','unit')
- AND app.mcp_server_usable(c.server_id,c.user_id)
- AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(p_targets) AS t(target_id)
-   WHERE app.mcp_target_matches(c.organization_id,c.user_id,p_kind,t.target_id::uuid))
-$fn$;
-REVOKE ALL ON FUNCTION app.mcp_audience_impact(uuid,text,jsonb) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app.mcp_audience_impact(uuid,text,jsonb) TO ocw_app;
-
 -- Personal rules are private under RLS. Only deletion of the corresponding server can clean up every owner's rules.
 CREATE OR REPLACE FUNCTION app.delete_personal_server_rules() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
@@ -3639,19 +3563,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
 $fn$;
 REVOKE ALL ON FUNCTION app.mcp_server_usable(uuid,uuid), app.personal_rule_counts() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.mcp_server_usable(uuid,uuid), app.personal_rule_counts() TO ocw_app;
-
--- An actorless turn delivery may see whether one of the person's accounts has been shared with
--- this conversation. It gets only the server id, never the account, its label, status or credentials.
-CREATE OR REPLACE FUNCTION app.shared_connector_servers(p_user uuid,p_conversation uuid)
-RETURNS TABLE(server_id uuid) LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
- SELECT DISTINCT c.server_id FROM app.member_account_shares s
- JOIN app.connector_connections c ON c.id=s.resource_id AND c.organization_id=s.organization_id AND c.user_id=s.user_id
- WHERE s.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
-   AND s.user_id=p_user AND s.conversation_id=p_conversation AND s.revoked_at IS NULL AND s.resource_kind='connector'
-   AND (nullif(current_setting('app.user_id',true),'') IS NULL OR nullif(current_setting('app.user_id',true),'')::uuid=p_user)
-$fn$;
-REVOKE ALL ON FUNCTION app.shared_connector_servers(uuid,uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app.shared_connector_servers(uuid,uuid) TO ocw_app;
 
 -- ADR-0066. The daily worker discovers tenant ids only. Each eviction still uses withTenant and checks the cutoff.
 CREATE OR REPLACE FUNCTION app.due_file_rendition_orgs(p_after uuid)
@@ -3982,25 +3893,6 @@ CREATE CONSTRAINT TRIGGER follow_up_reviewed_revision AFTER INSERT OR UPDATE OF 
 DROP TRIGGER IF EXISTS mission_reviewed_revision ON app.missions;
 CREATE CONSTRAINT TRIGGER mission_reviewed_revision AFTER INSERT OR UPDATE OF revision,task_id,root_message_id,step,agent_id,user_id ON app.missions
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.check_background_revision();
-
--- Account deletion must not erase an unresolved refusal before a late answer. Verify the
--- exact former account on insertion and make only a verified repair timestamp mutable.
-CREATE OR REPLACE FUNCTION app.check_background_account() RETURNS trigger
-LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
-BEGIN
-  IF NEW.connection_kind IS NULL THEN RETURN NEW; END IF;
-  IF (NEW.connection_kind='member' AND EXISTS (SELECT FROM app.connector_connections c WHERE c.organization_id=NEW.organization_id
-     AND c.server_id=NEW.server_id AND c.id=NEW.connection_id AND c.user_id=NEW.user_id))
-   OR (NEW.connection_kind='organization' AND EXISTS (SELECT FROM app.connector_org_connections c WHERE c.organization_id=NEW.organization_id
-     AND c.server_id=NEW.server_id AND c.id=NEW.connection_id))
-   OR (NEW.connection_kind='bot' AND EXISTS (SELECT FROM app.connector_bot_connections c WHERE c.organization_id=NEW.organization_id
-     AND c.server_id=NEW.server_id AND c.id=NEW.connection_id AND c.agent_id=NEW.agent_id)) THEN RETURN NEW; END IF;
-  RAISE EXCEPTION 'connection not found' USING ERRCODE='foreign_key_violation';
-END
-$fn$;
-REVOKE ALL ON FUNCTION app.check_background_account() FROM PUBLIC;
-DROP TRIGGER IF EXISTS background_account_identity ON app.background_failures;
-CREATE TRIGGER background_account_identity AFTER INSERT ON app.background_failures FOR EACH ROW EXECUTE FUNCTION app.check_background_account();
 
 CREATE OR REPLACE FUNCTION app.check_background_execution() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
@@ -11887,149 +11779,6 @@ BEGIN
   CREATE TRIGGER connector_account_audience_kind AFTER INSERT OR UPDATE ON app.connector_account_audiences
     FOR EACH ROW EXECUTE FUNCTION app.check_connector_account_audience();
 
-  -- One-way mirrors (transition only, removed when the earlier tables are retired): every write to a member, organization
-  -- or bot connection row lands on the connector_accounts row with the same id, so code still writing the earlier tables
-  -- and code reading the new one agree. SECURITY DEFINER as ocw_migrator, fixed search_path; each acts only on the
-  -- organization of the row that fired it. An update copies credential and status columns only (and a member's label and
-  -- default, and an organization row's sign-in method): never custody, audience, owner, bot or creator. Servers whose
-  -- headers are rendered in the cell hold no account (R-07).
-  CREATE OR REPLACE FUNCTION app.mirror_connector_connection() RETURNS trigger
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
-  BEGIN
-    IF TG_OP = 'DELETE' THEN
-      DELETE FROM app.connector_accounts a
-       WHERE a.organization_id = OLD.organization_id AND a.id = OLD.id AND a.custody = 'member';
-      RETURN OLD;
-    END IF;
-    -- 07.40-17: the API writes connector_accounts alone, so an earlier row is stale from then on. Its secret nulled by
-    -- the foreign key (the secret removed with its account) changes nothing here, and an update never re-creates an
-    -- account the API deleted.
-    IF TG_OP = 'UPDATE' AND NEW.secret_id IS NULL AND (to_jsonb(NEW) - 'secret_id') = (to_jsonb(OLD) - 'secret_id') THEN
-      RETURN NEW;
-    END IF;
-    UPDATE app.connector_accounts a SET
-      label = NEW.label, label_key = NEW.label_key, is_default = NEW.is_default, aad_form = NEW.aad_form,
-      authorization_id = NEW.authorization_id, status = NEW.status, secret_id = NEW.secret_id, issuer = NEW.issuer,
-      client_id = NEW.client_id, scopes = NEW.scopes, account_label = NEW.account_label,
-      access_expires_at = NEW.access_expires_at, last_error = NEW.last_error, connected_at = NEW.connected_at,
-      updated_at = NEW.updated_at, last_used_at = NEW.last_used_at
-     WHERE a.organization_id = NEW.organization_id AND a.id = NEW.id AND a.custody = 'member';
-    IF FOUND OR TG_OP = 'UPDATE' THEN RETURN NEW; END IF;
-    INSERT INTO app.connector_accounts (id, organization_id, server_id, custody, method, audience_kind, owner_user_id,
-      label, label_key, is_default, aad_form, authorization_id, status, secret_id, issuer, client_id, scopes,
-      account_label, access_expires_at, last_error, created_by, connected_at, created_at, updated_at, last_used_at)
-    SELECT NEW.id, NEW.organization_id, NEW.server_id, 'member',
-      CASE WHEN s.auth_mode = 'per_member_secret' THEN 'secret' ELSE 'oauth' END, 'owner', NEW.user_id,
-      NEW.label, NEW.label_key, NEW.is_default, NEW.aad_form, NEW.authorization_id, NEW.status, NEW.secret_id,
-      NEW.issuer, NEW.client_id, NEW.scopes, NEW.account_label, NEW.access_expires_at, NEW.last_error, NEW.user_id,
-      NEW.connected_at, NEW.connected_at, NEW.updated_at, NEW.last_used_at
-    FROM app.mcp_servers s
-    WHERE s.organization_id = NEW.organization_id AND s.id = NEW.server_id AND s.auth_mode <> 'org_secret';
-    RETURN NEW;
-  END
-  $fn$;
-  REVOKE ALL ON FUNCTION app.mirror_connector_connection() FROM PUBLIC;
-  DROP TRIGGER IF EXISTS mirror_connector_account ON app.connector_connections;
-  CREATE TRIGGER mirror_connector_account AFTER INSERT OR UPDATE OR DELETE ON app.connector_connections
-    FOR EACH ROW EXECUTE FUNCTION app.mirror_connector_connection();
-
-  -- The organization's account of a server: a company account sealed with the per-server AAD (form 3). A new one takes the
-  -- provider's display name made safe, else the first free "Company", "Company 2", … among the server's shared accounts.
-  CREATE OR REPLACE FUNCTION app.mirror_connector_org_connection() RETURNS trigger
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
-  DECLARE
-    v_label text;
-    v_key text;
-    v_n integer := 1;
-  BEGIN
-    IF TG_OP = 'DELETE' THEN
-      DELETE FROM app.connector_accounts a
-       WHERE a.organization_id = OLD.organization_id AND a.id = OLD.id AND a.custody = 'org';
-      RETURN OLD;
-    END IF;
-    -- 07.40-17: the API writes connector_accounts alone, so an earlier row is stale from then on. Its secret nulled by
-    -- the foreign key (the secret removed with its account) changes nothing here, and an update never re-creates an
-    -- account the API deleted.
-    IF TG_OP = 'UPDATE' AND NEW.secret_id IS NULL AND (to_jsonb(NEW) - 'secret_id') = (to_jsonb(OLD) - 'secret_id') THEN
-      RETURN NEW;
-    END IF;
-    UPDATE app.connector_accounts a SET
-      method = NEW.method, status = NEW.status, secret_id = NEW.secret_id, issuer = NEW.issuer, client_id = NEW.client_id,
-      token_endpoint = NEW.token_endpoint, scopes = NEW.scopes, account_label = NEW.account_label,
-      access_expires_at = NEW.access_expires_at, last_error = NEW.last_error, connected_at = NEW.connected_at,
-      updated_at = NEW.updated_at, last_used_at = NEW.last_used_at
-     WHERE a.organization_id = NEW.organization_id AND a.id = NEW.id AND a.custody = 'org';
-    IF FOUND OR TG_OP = 'UPDATE' THEN RETURN NEW; END IF;
-    IF NOT EXISTS (SELECT 1 FROM app.mcp_servers s
-       WHERE s.organization_id = NEW.organization_id AND s.id = NEW.server_id AND s.auth_mode <> 'org_secret') THEN
-      RETURN NEW;
-    END IF;
-    SELECT l.label, l.label_key INTO v_label, v_key FROM app.connector_account_label(NEW.account_label, 'Company') l;
-    WHILE EXISTS (SELECT 1 FROM app.connector_accounts a
-       WHERE a.organization_id = NEW.organization_id AND a.server_id = NEW.server_id AND a.custody = 'org'
-         AND a.label_key = v_key) LOOP
-      v_label := CASE WHEN v_n = 1 THEN 'Company' ELSE 'Company ' || v_n END;
-      v_key := lower(v_label);
-      v_n := v_n + 1;
-    END LOOP;
-    INSERT INTO app.connector_accounts (id, organization_id, server_id, custody, method, audience_kind, label, label_key,
-      aad_form, status, secret_id, issuer, client_id, token_endpoint, scopes, account_label, access_expires_at,
-      last_error, created_by, connected_at, created_at, updated_at, last_used_at)
-    VALUES (NEW.id, NEW.organization_id, NEW.server_id, 'org', NEW.method, 'company', v_label, v_key, 3, NEW.status,
-      NEW.secret_id, NEW.issuer, NEW.client_id, NEW.token_endpoint, NEW.scopes, NEW.account_label,
-      NEW.access_expires_at, NEW.last_error, NEW.connected_by, NEW.connected_at, NEW.connected_at, NEW.updated_at,
-      NEW.last_used_at);
-    RETURN NEW;
-  END
-  $fn$;
-  REVOKE ALL ON FUNCTION app.mirror_connector_org_connection() FROM PUBLIC;
-  DROP TRIGGER IF EXISTS mirror_connector_account ON app.connector_org_connections;
-  CREATE TRIGGER mirror_connector_account AFTER INSERT OR UPDATE OR DELETE ON app.connector_org_connections
-    FOR EACH ROW EXECUTE FUNCTION app.mirror_connector_org_connection();
-
-  -- A bot's fixed account (AAD form 5); a pending choice stays pending (no credential, never a candidate).
-  CREATE OR REPLACE FUNCTION app.mirror_connector_bot_connection() RETURNS trigger
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
-  DECLARE
-    v_label text;
-    v_key text;
-  BEGIN
-    IF TG_OP = 'DELETE' THEN
-      DELETE FROM app.connector_accounts a
-       WHERE a.organization_id = OLD.organization_id AND a.id = OLD.id AND a.custody = 'bot';
-      RETURN OLD;
-    END IF;
-    -- 07.40-17: the API writes connector_accounts alone, so an earlier row is stale from then on. Its secret nulled by
-    -- the foreign key (the secret removed with its account) changes nothing here, and an update never re-creates an
-    -- account the API deleted.
-    IF TG_OP = 'UPDATE' AND NEW.secret_id IS NULL AND (to_jsonb(NEW) - 'secret_id') = (to_jsonb(OLD) - 'secret_id') THEN
-      RETURN NEW;
-    END IF;
-    UPDATE app.connector_accounts a SET
-      status = NEW.status, secret_id = NEW.secret_id, issuer = NEW.issuer, client_id = NEW.client_id,
-      scopes = NEW.scopes, account_label = NEW.connected_as, access_expires_at = NEW.access_expires_at,
-      last_error = NEW.last_error, connected_at = NEW.connected_at, updated_at = NEW.updated_at,
-      last_used_at = NEW.last_used_at
-     WHERE a.organization_id = NEW.organization_id AND a.id = NEW.id AND a.custody = 'bot';
-    IF FOUND OR TG_OP = 'UPDATE' THEN RETURN NEW; END IF;
-    SELECT l.label, l.label_key INTO v_label, v_key FROM app.connector_account_label(NEW.connected_as, 'Bot account') l;
-    INSERT INTO app.connector_accounts (id, organization_id, server_id, custody, method, audience_kind, agent_id, label,
-      label_key, aad_form, status, secret_id, issuer, client_id, scopes, account_label, access_expires_at, last_error,
-      created_by, connected_at, created_at, updated_at, last_used_at)
-    SELECT NEW.id, NEW.organization_id, NEW.server_id, 'bot',
-      CASE WHEN s.auth_mode = 'per_member_secret' THEN 'secret' ELSE 'oauth' END, 'bot', NEW.agent_id, v_label, v_key, 5,
-      NEW.status, NEW.secret_id, NEW.issuer, NEW.client_id, NEW.scopes, NEW.connected_as, NEW.access_expires_at,
-      NEW.last_error, NEW.connected_by, NEW.connected_at, NEW.created_at, NEW.updated_at, NEW.last_used_at
-    FROM app.mcp_servers s
-    WHERE s.organization_id = NEW.organization_id AND s.id = NEW.server_id AND s.auth_mode <> 'org_secret';
-    RETURN NEW;
-  END
-  $fn$;
-  REVOKE ALL ON FUNCTION app.mirror_connector_bot_connection() FROM PUBLIC;
-  DROP TRIGGER IF EXISTS mirror_connector_account ON app.connector_bot_connections;
-  CREATE TRIGGER mirror_connector_account AFTER INSERT OR UPDATE OR DELETE ON app.connector_bot_connections
-    FOR EACH ROW EXECUTE FUNCTION app.mirror_connector_bot_connection();
-
   -- The accounts one call may use (D-03, D-04): the turn's bot's own account, the caller's own accounts, and every shared
   -- account whose audience holds the caller (a unit target includes its subtree), ranked by specificity: bot 3000 > owner
   -- 2000 > people 1000 > units 100 + the depth of the deepest matched unit > company 0. Only the caller's own lens: the
@@ -12069,9 +11818,9 @@ BEGIN
   REVOKE ALL ON FUNCTION app.connector_account_candidates(uuid, uuid, uuid) FROM PUBLIC;
   GRANT EXECUTE ON FUNCTION app.connector_account_candidates(uuid, uuid, uuid) TO ocw_app;
 
-  -- The background failure identity check reads the one account table (07.40, D-05): every account is there with its
-  -- earlier id, and a shared account sealed since has no earlier row at all. The custody must match the recorded kind and
-  -- its owner or bot.
+  -- Account deletion must not erase an unresolved refusal before a late answer: a background failure names the exact
+  -- account it refused on, checked on insertion against the one account table (07.40, D-05; every account kept its
+  -- earlier id). The custody must match the recorded kind and its owner or bot.
   CREATE OR REPLACE FUNCTION app.check_background_account() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
   BEGIN
@@ -12085,6 +11834,9 @@ BEGIN
   END
   $fn$;
   REVOKE ALL ON FUNCTION app.check_background_account() FROM PUBLIC;
+  DROP TRIGGER IF EXISTS background_account_identity ON app.background_failures;
+  CREATE TRIGGER background_account_identity AFTER INSERT ON app.background_failures
+    FOR EACH ROW EXECUTE FUNCTION app.check_background_account();
 
   -- 07.40-02 (D-01, D-02, D-04; R-02, R-04, R-07): every audience question has one function. Each is SECURITY DEFINER as
   -- ocw_migrator with a fixed search_path, takes the organization from the tenant transaction (`app.organization_id`,
@@ -12186,9 +11938,8 @@ BEGIN
 
   -- One clearing for every custody (Pitfall 10): a server deleted or its URL changed clears every custody, a mode change
   -- the custodies the new mode no longer supports, a deleted bot its own accounts. In the caller's organization only; at
-  -- least one of server and bot, and one or more known custodies, else it raises and deletes nothing. While the earlier
-  -- tables are still written, their row with the same id goes too, so a later write there never brings an account back
-  -- through the mirror. Returns only the ids of the sealed secrets (non-null) the API then removes.
+  -- least one of server and bot, and one or more known custodies, else it raises and deletes nothing. Returns only the ids
+  -- of the sealed secrets (non-null) the API then removes.
   CREATE OR REPLACE FUNCTION app.clear_connector_accounts(p_server uuid, p_agent uuid, p_custodies text[])
   RETURNS TABLE (secret_id uuid)
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
@@ -12209,24 +11960,15 @@ BEGIN
            AND (p_server IS NULL OR a.server_id = p_server)
            AND (p_agent IS NULL OR a.agent_id = p_agent)
            AND a.custody = ANY (p_custodies)
-        RETURNING a.id, a.custody, a.secret_id AS sid),
-      gone_member AS (
-        DELETE FROM app.connector_connections c USING gone g
-         WHERE g.custody = 'member' AND c.organization_id = v_org AND c.id = g.id RETURNING c.id),
-      gone_org AS (
-        DELETE FROM app.connector_org_connections c USING gone g
-         WHERE g.custody = 'org' AND c.organization_id = v_org AND c.id = g.id RETURNING c.id),
-      gone_bot AS (
-        DELETE FROM app.connector_bot_connections c USING gone g
-         WHERE g.custody = 'bot' AND c.organization_id = v_org AND c.id = g.id RETURNING c.id)
+        RETURNING a.secret_id AS sid)
       SELECT g.sid FROM gone g WHERE g.sid IS NOT NULL;
   END
   $fn$;
   REVOKE ALL ON FUNCTION app.clear_connector_accounts(uuid, uuid, text[]) FROM PUBLIC;
   GRANT EXECUTE ON FUNCTION app.clear_connector_accounts(uuid, uuid, text[]) TO ocw_app;
 
-  -- The earlier SQL readers answer from the one account table (CC-04), with the same signatures and result shapes; they
-  -- read member custody only, as they read `connector_connections` before (an account written only here counts too).
+  -- The member readers answer from the one account table (CC-04), with their 07.4 signatures and result shapes; they read
+  -- member custody only. The admin's member count (UI-SPEC R4) is a number per server, never an owner id.
   CREATE OR REPLACE FUNCTION app.connector_connection_counts(p_server_id uuid DEFAULT NULL)
   RETURNS TABLE (server_id uuid, connections integer)
   LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
@@ -12239,6 +11981,8 @@ BEGIN
   REVOKE ALL ON FUNCTION app.connector_connection_counts(uuid) FROM PUBLIC;
   GRANT EXECUTE ON FUNCTION app.connector_connection_counts(uuid) TO ocw_app;
 
+  -- An actorless turn delivery may see whether one of the person's accounts has been shared with this conversation. It
+  -- gets only the server id, never the account, its label, status or credentials.
   CREATE OR REPLACE FUNCTION app.shared_connector_servers(p_user uuid, p_conversation uuid)
   RETURNS TABLE (server_id uuid)
   LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
@@ -12254,6 +11998,7 @@ BEGIN
   REVOKE ALL ON FUNCTION app.shared_connector_servers(uuid, uuid) FROM PUBLIC;
   GRANT EXECUTE ON FUNCTION app.shared_connector_servers(uuid, uuid) TO ocw_app;
 
+  -- The review counts people, even when they have several accounts. No account or owner id is returned.
   CREATE OR REPLACE FUNCTION app.mcp_audience_impact(p_server uuid, p_kind text, p_targets jsonb)
   RETURNS integer
   LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$

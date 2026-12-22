@@ -461,12 +461,98 @@ it("upgrades every legacy member, organization and bot account losslessly and ke
     expect(legacyBefore.bot).toHaveLength(2);
     expect(referencesBefore.failures).toHaveLength(3);
 
+    // Head runs both 07.40 migrations: the backfill (A), then the drop of the earlier tables and their functions (B).
     await runMigrations({ migratorUrl, log: () => {} });
 
-    // The sealed bytes, the legacy rows and every reference are byte-identical.
+    // The sealed bytes and every reference are byte-identical.
     expect(await secretRows()).toEqual(secretsBefore);
-    expect(await legacy()).toEqual(legacyBefore);
     expect(await references()).toEqual(referencesBefore);
+
+    // The earlier tables, their clearing functions and their mirror functions are gone (D-05, migration B).
+    expect(
+      (
+        await q(
+          `select to_regclass('app.connector_connections')::text as member,
+                  to_regclass('app.connector_org_connections')::text as organization,
+                  to_regclass('app.connector_bot_connections')::text as bot,
+                  to_regprocedure('app.clear_connector_connections(uuid)')::text as clear_member,
+                  to_regprocedure('app.clear_connector_bot_connections(uuid,uuid)')::text as clear_bot,
+                  to_regprocedure('app.mirror_connector_connection()')::text as mirror_member,
+                  to_regprocedure('app.mirror_connector_org_connection()')::text as mirror_org,
+                  to_regprocedure('app.mirror_connector_bot_connection()')::text as mirror_bot`,
+        )
+      ).rows,
+    ).toEqual([
+      {
+        member: null,
+        organization: null,
+        bot: null,
+        clear_member: null,
+        clear_bot: null,
+        mirror_member: null,
+        mirror_org: null,
+        mirror_bot: null,
+      },
+    ]);
+
+    // Every column the earlier rows held survives on the account with the same id (org_secret rows never had one).
+    const survivors = (
+      await q("select * from app.connector_accounts where organization_id=$1 order by id", [org])
+    ).rows as Record<string, unknown>[];
+    const kept = (row: Record<string, unknown>) => {
+      const got = survivors.find((account) => account.id === row.id);
+      expect(got, `account ${String(row.id)}`).toBeDefined();
+      return got;
+    };
+    const common = (row: Record<string, unknown>) => ({
+      server_id: row.server_id,
+      secret_id: row.secret_id,
+      status: row.status,
+      issuer: row.issuer,
+      client_id: row.client_id,
+      scopes: row.scopes,
+      access_expires_at: row.access_expires_at,
+      last_error: row.last_error,
+      connected_at: row.connected_at,
+      last_used_at: row.last_used_at,
+    });
+    for (const row of legacyBefore.member) {
+      expect(kept(row)).toMatchObject({
+        ...common(row),
+        custody: "member",
+        owner_user_id: row.user_id,
+        label: row.label,
+        is_default: row.is_default,
+        aad_form: row.aad_form,
+        authorization_id: row.authorization_id,
+        account_label: row.account_label,
+        updated_at: row.updated_at,
+      });
+    }
+    const orgRows = legacyBefore.organization.filter((row) => row.server_id !== servers.orgSecret);
+    expect(orgRows).toHaveLength(2);
+    for (const row of orgRows) {
+      expect(kept(row)).toMatchObject({
+        ...common(row),
+        custody: "org",
+        method: row.method,
+        token_endpoint: row.token_endpoint,
+        account_label: row.account_label,
+        created_by: row.connected_by,
+        updated_at: row.updated_at,
+      });
+    }
+    for (const row of legacyBefore.bot) {
+      expect(kept(row)).toMatchObject({
+        ...common(row),
+        custody: "bot",
+        agent_id: row.agent_id,
+        account_label: row.connected_as,
+        created_by: row.connected_by,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+      });
+    }
 
     // One account per legacy row (org_secret excluded), with the same identity and the mapped custody.
     const accounts = (
