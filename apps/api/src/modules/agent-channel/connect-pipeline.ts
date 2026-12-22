@@ -169,6 +169,9 @@ export interface FindMirrorHit {
   urlKey: string | null;
   kind: RegistrySigninKind;
   templated: boolean;
+  /** The row's registry version and time (as stored): a tap installs only the exact row the card showed. */
+  version: string;
+  updatedAtRegistry: string;
 }
 
 /** What station 3 picked: a catalog server, a reviewed directory entry, or one public-list row (by stable ids). */
@@ -187,7 +190,33 @@ export interface FindCandidate {
   host: string;
   /** The registry namespace the public list verified for this publisher ("io.github.acme"), shown whole. */
   publisher: string;
+  /** The row's version and registry time when it was shown: the tap's binding (`registryBindingMatches`). */
+  version: string;
+  updatedAtRegistry: string;
   pick: FindPick;
+}
+
+/** What a public-list option showed, kept with its server-held value: the tap installs only this exact row. */
+export interface RegistryBinding {
+  host: string;
+  version: string;
+  updatedAtRegistry: string;
+}
+
+/**
+ * 07.41-15 review: true only when the row loaded at the tap is the one the card showed (same displayed host, same
+ * registry version and time). Anything else (a republished row, a moved address, no binding) installs nothing.
+ */
+export function registryBindingMatches(
+  shown: RegistryBinding | null | undefined,
+  current: RegistryBinding,
+): boolean {
+  return (
+    shown != null &&
+    shown.host === current.host &&
+    shown.version === current.version &&
+    shown.updatedAtRegistry === current.updatedAtRegistry
+  );
 }
 
 /** The longest host a candidate may have (DNS's limit); a longer one is never offered rather than cut. */
@@ -272,6 +301,22 @@ function labelOfHit(hit: FindMirrorHit, key: string): string {
   return raw.slice(0, 120) || hit.name.slice(0, 120);
 }
 
+function candidateOf(hit: FindMirrorHit, wordKey: string): FindCandidate {
+  return {
+    label: labelOfHit(hit, wordKey),
+    host: hit.host,
+    publisher: partsOf(hit.name).publisher,
+    version: hit.version,
+    updatedAtRegistry: hit.updatedAtRegistry,
+    pick: { source: "registry", name: hit.name },
+  };
+}
+
+/** One public-list row as a choice candidate for the person's `words` (a re-asked card after the row changed). */
+export function registryCandidate(hit: FindMirrorHit, words: string): FindCandidate {
+  return candidateOf(hit, keyOfWords(words));
+}
+
 /**
  * Station 3 for every source (D-02, D-04): the company catalog by exact name; then the reviewed directory by name or
  * alias (`directoryByAlias`), whose own server in the catalog (same name or same address) is the company's; then the
@@ -341,14 +386,7 @@ export function findStation(p: {
   // choice card that shows the whole host, the verified namespace and that it was not reviewed; nothing is installed
   // before that tap.
   if (offered.length > 0) {
-    return {
-      choose: offered.slice(0, CONNECT_CHOICES_MAX).map((hit) => ({
-        label: labelOfHit(hit, wordKey),
-        host: hit.host,
-        publisher: partsOf(hit.name).publisher,
-        pick: { source: "registry", name: hit.name },
-      })),
-    };
+    return { choose: offered.slice(0, CONNECT_CHOICES_MAX).map((hit) => candidateOf(hit, wordKey)) };
   }
   if (plausible.length > 0) return { stop: "advanced_not_yet" };
   return { stop: restOnly ? "has_api_not_yet" : "not_found" };

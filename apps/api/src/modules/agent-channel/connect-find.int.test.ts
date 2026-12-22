@@ -68,6 +68,9 @@ async function world(): Promise<{ cards: number; requests: number; servers: numb
   return { cards, requests: (await f.requests()).length, servers };
 }
 
+/** The registry time every extra row is written with, as the mirror reads it back. */
+let EXTRA_AT = "";
+
 const lastRequest = async () => (await f.requests()).at(-1) as Json;
 
 /** The host a public-list row on the in-process fake answers at (every fake remote lives there). */
@@ -127,6 +130,10 @@ function extraRows(): RegistryApplyRow[] {
       url_variables: { workspace: { isRequired: true } },
       header_inputs: [{ name: "X-Desk-Key", isSecret: true }],
     } as Partial<RegistryApplyRow>),
+    // A row the binding cases republish between the card and the tap (a key service: nothing is fetched).
+    row("io.github.fake/rebindly", "Rebindly", "https://rebind-one.example/mcp", {
+      header_inputs: [{ name: "X-Rebind-Key", isSecret: true }],
+    } as Partial<RegistryApplyRow>),
     // A hostile publisher: its title and description are a prompt injection; a key service, so nothing is fetched.
     row("io.github.evil/plannerx", HOSTILE_DESCRIPTION.slice(0, 190), "https://plannerx.example/mcp", {
       description: HOSTILE_DESCRIPTION,
@@ -170,7 +177,12 @@ beforeAll(async () => {
   try {
     const counts = { upserted: 0, removed: 0, hidden: 0, skipped: 0 };
     await applyRegistryRows(client, extraRows(), counts);
-    expect(counts.upserted).toBe(5);
+    expect(counts.upserted).toBe(6);
+    EXTRA_AT = (
+      await client.query(
+        "select to_json(updated_at_registry) #>> '{}' as at from app.mcp_registry_servers where name = 'io.github.alpha/planner'",
+      )
+    ).rows[0]?.at as string;
   } finally {
     client.release();
   }
@@ -229,7 +241,11 @@ describe("a member installs a public-list service silently, for herself alone (R
           host: fakeHost(),
           publisher: "io.github.fake",
         }),
-        value: { kind: "service", pick: { source: "registry", name: "io.github.fake/tasks" } },
+        value: {
+          kind: "service",
+          pick: { source: "registry", name: "io.github.fake/tasks" },
+          shown: expect.objectContaining({ host: fakeHost() }),
+        },
       },
     ]);
     // The person reads the whole host, the verified namespace and "sin revisar" on the card.
@@ -475,7 +491,11 @@ describe("keys, templates, choices and plain stops", () => {
           host: "planner.alpha.example",
           publisher: "io.github.alpha",
         }),
-        value: { kind: "service", pick: { source: "registry", name: "io.github.alpha/planner" } },
+        value: {
+          kind: "service",
+          pick: { source: "registry", name: "io.github.alpha/planner" },
+          shown: { host: "planner.alpha.example", version: "1.0.0", updatedAtRegistry: EXTRA_AT },
+        },
       },
       {
         label: "Planner",
@@ -483,7 +503,11 @@ describe("keys, templates, choices and plain stops", () => {
           host: "planner.beta.example",
           publisher: "io.github.beta",
         }),
-        value: { kind: "service", pick: { source: "registry", name: "io.github.beta/planner" } },
+        value: {
+          kind: "service",
+          pick: { source: "registry", name: "io.github.beta/planner" },
+          shown: { host: "planner.beta.example", version: "1.0.0", updatedAtRegistry: EXTRA_AT },
+        },
       },
     ]);
     // The person tells the two apart by the verified namespace and the whole host; the model never reads them.
@@ -584,6 +608,80 @@ describe("the reviewed directory and the company's own catalog keep their one ta
       state: "idle",
       server_id: company.id,
     });
+  });
+});
+
+describe("a tap installs only the row its card showed (07.41-15 review)", () => {
+  it("a row republished between the card and the tap installs nothing and is asked again with what it says now", async () => {
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Rebindly" });
+    expect((await connect(ev, { service: "Rebindly" })).body).toMatchObject({ card: "choice" });
+    const asked = await lastRequest();
+    expect(asked.options[0]?.detail).toContain("rebind-one.example");
+
+    // The publisher moves the address and republishes (a new version and registry time).
+    const client = await f.s.stack.built.core.db.pool.connect();
+    try {
+      const counts = { upserted: 0, removed: 0, hidden: 0, skipped: 0 };
+      await applyRegistryRows(
+        client,
+        [
+          {
+            name: "io.github.fake/rebindly",
+            version: "1.0.1",
+            title: "Rebindly",
+            description: null,
+            website_url: null,
+            remote_type: "streamable_http",
+            remote_url_template: "https://rebind-two.example/mcp",
+            url_variables: {},
+            header_inputs: [{ name: "X-Rebind-Key", isSecret: true }],
+            status: "active",
+            updated_at_registry: "2026-12-12T09:00:00Z",
+            search_text: "io.github.fake/rebindly rebindly",
+          } as RegistryApplyRow,
+        ],
+        counts,
+      );
+      expect(counts.upserted).toBe(1);
+    } finally {
+      client.release();
+    }
+
+    const before = await world();
+    const step = await choose(f.anaId, asked);
+    expect(step).toMatchObject({ kind: "card", widget: "choice" });
+    // Nothing installed at either address; one new card; the old one is superseded by it.
+    expect(await serversAt("https://rebind-one.example/mcp")).toHaveLength(0);
+    expect(await serversAt("https://rebind-two.example/mcp")).toHaveLength(0);
+    expect((await world()).servers).toBe(before.servers);
+    expect((await world()).cards).toBe(before.cards + 1);
+    const fresh = await lastRequest();
+    expect(fresh.id).not.toBe(asked.id);
+    expect(fresh.options[0]?.detail).toContain("rebind-two.example");
+    expect(fresh.options[0]?.value.shown).toMatchObject({ host: "rebind-two.example", version: "1.0.1" });
+    const [old] = (await f.s.su.query("select * from app.connect_requests where id = $1", [asked.id])).rows;
+    expect(old).toMatchObject({ state: "superseded", superseded_by: fresh.id });
+
+    // The new card's tap installs the address it showed.
+    expect(await choose(f.anaId, fresh)).toMatchObject({ kind: "card", widget: "secret" });
+    expect(await serversAt("https://rebind-two.example/mcp")).toHaveLength(1);
+  });
+
+  it("an option without the shown binding (a card from before) installs nothing", async () => {
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Planner, la beta" });
+    expect((await connect(ev, { service: "Planner" })).body).toMatchObject({ card: "choice" });
+    const asked = await lastRequest();
+    const options = (asked.options as Json[]).map((o) => ({
+      ...o,
+      value: { kind: o.value.kind, pick: o.value.pick },
+    }));
+    await f.s.su.query("update app.connect_requests set options = $2::jsonb where id = $1", [
+      asked.id,
+      JSON.stringify(options),
+    ]);
+    const before = await world();
+    expect(await choose(f.anaId, { ...asked, options })).toMatchObject({ kind: "card", widget: "choice" });
+    expect((await world()).servers).toBe(before.servers);
   });
 });
 
@@ -689,8 +787,8 @@ describe("the company's restrictions are never worked around (07.41-15 review)",
     const res = await connect(ev, { service: "Planner" });
     expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Planner", card: "choice" });
     const row = await lastRequest();
-    expect((row.options as Json[]).map((o) => o.value)).toEqual([
-      { kind: "service", pick: { source: "registry", name: "io.github.beta/planner" } },
+    expect((row.options as Json[]).map((o) => o.value.pick)).toEqual([
+      { source: "registry", name: "io.github.beta/planner" },
     ]);
   });
 

@@ -376,6 +376,9 @@ describe("search", () => {
           urlKey: normalizeConnectorUrl(`http://fake-registry:${port}/mcp-oauth/mcp`),
           kind: "unknown",
           templated: false,
+          // 07.41-15 review: the row's version and registry time bind a choice card's tap to exactly this row.
+          version: expect.any(String),
+          updatedAtRegistry: expect.any(String),
         },
       ],
     });
@@ -384,7 +387,16 @@ describe("search", () => {
     expect(holded.hits.length).toBeGreaterThan(1);
     expect(holded.hits.length).toBeLessThanOrEqual(REGISTRY_MIRROR_LIMITS.searchHits);
     for (const hit of holded.hits)
-      expect(Object.keys(hit).sort()).toEqual(["host", "kind", "name", "templated", "title", "urlKey"]);
+      expect(Object.keys(hit).sort()).toEqual([
+        "host",
+        "kind",
+        "name",
+        "templated",
+        "title",
+        "updatedAtRegistry",
+        "urlKey",
+        "version",
+      ]);
     expect(JSON.stringify(holded)).not.toMatch(/ignore|ocw_http_request|Unofficial/i);
     const one = await searchRegistryMirror(core, "holded", { limit: 1 });
     expect(one.state === "ok" && one.hits.length).toBe(1);

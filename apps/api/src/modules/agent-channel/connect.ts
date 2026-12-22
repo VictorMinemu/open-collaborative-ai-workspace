@@ -56,9 +56,13 @@ import {
   type ConnectWayIn,
   type FindCandidate,
   type FindCatalogServer,
+  type FindMirrorHit,
   type FindPick,
   findStation,
   installPlan,
+  type RegistryBinding,
+  registryBindingMatches,
+  registryCandidate,
   signinKindOf,
   templateStation,
   understand,
@@ -76,6 +80,7 @@ import {
   optionById,
   optionsFor,
   supersede,
+  transition,
   transitionConnectRequest,
 } from "./connect-requests";
 import { postConnectCard, updateConnectCard } from "./connect-view";
@@ -156,6 +161,8 @@ interface ConnectDraft {
    * then runs for exactly this pick; a public-list row is installed only this way, never on a name or title match.
    */
   pick?: FindPick;
+  /** What the tapped public-list option showed (host, version, registry time): checked before any preview or install. */
+  shown?: RegistryBinding;
 }
 
 /**
@@ -235,7 +242,7 @@ async function catalogStation(
 
 /** The server-held value of a choice option this station posts (plan 20 resumes from it). */
 type ChoiceValue =
-  | { kind: "service"; pick: FindPick }
+  | { kind: "service"; pick: FindPick; shown?: RegistryBinding }
   | { kind: "template"; variable: string; value: string }
   | { kind: "ask_admin" };
 
@@ -250,6 +257,8 @@ interface ChoiceSpec {
 
 /** What station 3 hands on: a catalog server (station 4 follows), an install plan, a choice card, or a step. */
 type Located =
+  /** The public-list row changed since its card was shown: ask again with what it says now. */
+  | { rebind: ChoiceSpec }
   | { server: CatalogServer }
   | { install: InstallDraft }
   | { choice: ChoiceSpec }
@@ -293,12 +302,30 @@ async function registryStation(
   draft: ConnectDraft,
   name: string,
   chosen: Readonly<Record<string, string>> = {},
+  /** A tap's binding (undefined = not a tap): a row that changed since the card installs nothing and is asked again. */
+  expected?: RegistryBinding | null,
 ): Promise<Located> {
   // Never a template filled from the model's workspace, nor a preview or install, after outside content.
   if (draft.tainted && !allowedAfterOutsideContent("registry"))
     return { step: outsideContent(CONNECT_STATION.find) };
   const entry = await registryMirrorEntry(core, name);
   if (!entry) return { step: outcome(draft, "not_found", CONNECT_STATION.find) };
+  if (expected !== undefined) {
+    const current = { host: entry.host, version: entry.version, updatedAtRegistry: entry.updatedAtRegistry };
+    if (!registryBindingMatches(expected, current)) {
+      const hit: FindMirrorHit = {
+        name: entry.name,
+        title: entry.title,
+        host: entry.host,
+        urlKey: entry.templated ? null : normalizeConnectorUrl(entry.template),
+        kind: entry.kind,
+        templated: entry.templated,
+        version: entry.version,
+        updatedAtRegistry: entry.updatedAtRegistry,
+      };
+      return { rebind: serviceChoice(draft, [registryCandidate(hit, draft.understood.service)]) };
+    }
+  }
   let url = entry.template;
   if (entry.templated) {
     const filled = templateStation(
@@ -415,7 +442,12 @@ function serviceChoice(draft: ConnectDraft, candidates: readonly FindCandidate[]
       .map((c) => ({
         label: c.label,
         detail: connectText(language, "registry_option_detail", { host: c.host, publisher: c.publisher }),
-        value: { kind: "service", pick: c.pick } as const,
+        value: {
+          kind: "service",
+          pick: c.pick,
+          // The tap installs only this exact row: what the person read and the row's version and registry time.
+          shown: { host: c.host, version: c.version, updatedAtRegistry: c.updatedAtRegistry },
+        } as const,
       }))
       // Never cut: an option that can't be shown whole is not offered.
       .filter((o) => o.detail.length <= CONNECT_LIMITS.optionDetailMax),
@@ -455,7 +487,8 @@ async function locatePick(core: Core, draft: ConnectDraft, pick: FindPick): Prom
       },
     };
   }
-  return registryStation(core, draft, pick.name);
+  // A tapped option (draft.pick): bound to what its card showed.
+  return registryStation(core, draft, pick.name, {}, draft.pick ? (draft.shown ?? null) : undefined);
 }
 
 /**
@@ -690,6 +723,23 @@ async function cardStep(
   return card(newId);
 }
 
+/**
+ * 07.41-15 review: the tapped public-list row changed since its card (a new version, time or host). Nothing is
+ * installed: a NEW choice card asks again with what the row says now, and the old card is superseded (a pending one
+ * goes back to idle first, an allowed move, so the supersede of the new card's posting takes it).
+ */
+async function rebindStep(core: Core, d: ConnectDraft, spec: ChoiceSpec): Promise<ConnectStep> {
+  const old = d.request;
+  if (old?.state === "pending") {
+    const ctx = { organizationId: d.organizationId, userId: d.turn.userId };
+    await core.db.withTenant(ctx, async (tx) => {
+      const row = await loadConnectRequest(tx, old.id, { lock: true });
+      if (row?.state === "pending") await transition(tx, row, { widget: row.widget, state: "idle" });
+    });
+  }
+  return choiceStep(core, { ...d, request: null, pick: undefined, shown: undefined }, spec);
+}
+
 /** A choice card of station 2 or 3 (several services, a template value, or "Ask an admin"). */
 function choiceStep(core: Core, d: ConnectDraft, spec: ChoiceSpec): Promise<ConnectStep> {
   const options = optionsFor(spec.options.map((o) => ({ label: o.label, detail: o.detail, value: o.value })));
@@ -736,6 +786,7 @@ async function runStations(
     const found = d.pick ? await locatePick(core, d, d.pick) : await locate(core, perms, d);
     if ("step" in found) return found.step;
     if ("choice" in found) return choiceStep(core, d, found.choice);
+    if ("rebind" in found) return rebindStep(core, d, found.rebind);
     if ("install" in found) {
       const done = await installStations(core, perms, d, found.install);
       if ("step" in done) return done.step;
@@ -806,10 +857,10 @@ export async function advanceConnect(
   if (!loaded.rights.allowed)
     return { kind: "refused", code: "not_allowed", station: CONNECT_STATION.rights };
   const { request, turn } = loaded;
-  let pick: FindPick | undefined;
+  let picked: { pick: FindPick; shown?: RegistryBinding } | null = null;
   if (chosen) {
-    pick = chosenServicePick(request, chosen.optionId) ?? undefined;
-    if (!pick) return { kind: "refused", code: "not_in_turn", station: fromStation };
+    picked = chosenServicePick(request, chosen.optionId);
+    if (!picked) return { kind: "refused", code: "not_in_turn", station: fromStation };
   }
   return runStations(
     core,
@@ -829,7 +880,7 @@ export async function advanceConnect(
       request,
       server: loaded.server,
       wayIn: request.wayIn,
-      ...(pick ? { pick } : {}),
+      ...(picked ? { pick: picked.pick, ...(picked.shown ? { shown: picked.shown } : {}) } : {}),
     },
     fromStation,
   );
@@ -846,14 +897,18 @@ function workspaceOf(candidate: unknown): string | null {
  * idle or pending (the decision route moves it to pending first), and the id one of its own stored options whose value
  * is a service pick. Null otherwise.
  */
-function chosenServicePick(request: ConnectRequestRow, optionId: string): FindPick | null {
+function chosenServicePick(
+  request: ConnectRequestRow,
+  optionId: string,
+): { pick: FindPick; shown?: RegistryBinding } | null {
   if (request.widget !== "choice" || (request.state !== "idle" && request.state !== "pending")) return null;
   if (request.expiresAt !== null && new Date(request.expiresAt).getTime() <= Date.now()) return null;
   const detail = ConnectStoredChoice.safeParse(request.change);
   if (!detail.success || detail.data.question !== "which_service") return null;
   const option = optionById((request.options ?? []) as ConnectStoredOption[], optionId);
   const value = option?.value as ChoiceValue | undefined;
-  return value?.kind === "service" ? value.pick : null;
+  if (value?.kind !== "service") return null;
+  return value.shown ? { pick: value.pick, shown: value.shown } : { pick: value.pick };
 }
 
 /** A claim refusal's reason as the model's closed code. */

@@ -604,6 +604,9 @@ export interface RegistryMirrorHit {
   kind: RegistrySigninKind;
   /** True when the address needs values (a choice card or the admin's sentence). */
   templated: boolean;
+  /** The row's version and registry time as stored: a choice card binds the tap to exactly this row. */
+  version: string;
+  updatedAtRegistry: string;
 }
 
 export type RegistryMirrorSearch = { state: "off" } | { state: "ok"; hits: RegistryMirrorHit[] };
@@ -638,6 +641,8 @@ export async function searchRegistryMirror(
   const client = await core.db.pool.connect();
   let rows: {
     name: string;
+    version: string;
+    at: string;
     title: string | null;
     remote_url_template: string;
     signin_kind: RegistrySigninKind;
@@ -648,7 +653,7 @@ export async function searchRegistryMirror(
       String(REGISTRY_MIRROR_LIMITS.wordSimilarity),
     ]);
     ({ rows } = await client.query(
-      `select name, title, remote_url_template, signin_kind
+      `select name, version, to_json(updated_at_registry) #>> '{}' as at, title, remote_url_template, signin_kind
          from app.mcp_registry_servers
         where status = 'active' and $1 OPERATOR(app.<%) search_text
         order by ${KIND_ORDER}, app.word_similarity($1, search_text) desc, name
@@ -674,6 +679,8 @@ export async function searchRegistryMirror(
       urlKey: templated ? null : normalizeConnectorUrl(row.remote_url_template),
       kind: row.signin_kind,
       templated,
+      version: row.version,
+      updatedAtRegistry: row.at,
     });
   }
   return { state: "ok", hits };
