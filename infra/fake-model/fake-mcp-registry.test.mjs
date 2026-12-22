@@ -339,7 +339,8 @@ describe("incremental listing for the registry mirror (07.41-03)", () => {
     assert.equal((await list("updated_since=yesterday")).status, 422);
 
     const seen = await state();
-    assert.equal(seen.incrementalHits, 4);
+    // Four pages, two pages and one empty answer; the 422 is not counted.
+    assert.equal(seen.incrementalHits, 7);
     assert.ok(seen.sinceValues.includes(since));
   });
 
