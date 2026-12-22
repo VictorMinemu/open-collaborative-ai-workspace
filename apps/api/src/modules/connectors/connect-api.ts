@@ -189,6 +189,7 @@ export type ConnectSignInStart = { kind: "started"; authorizeUrl: string } | { k
  * in to this server for that audience (nothing is written then). A connector refusal (no HTTPS, discovery, no client)
  * throws its 409 as the Settings buttons do.
  *
+ * A server the organization turned off (`org_enabled` false) is `unavailable` for every audience (07.41 review LO-06).
  * - The asker alone (`owner`, or no audience): the member sign-in the Settings Connect button uses (principal
  *   `member`; a new account named `label`, or, without a label, the button's own default account), on a member sign-in
  *   server the asker may use.
@@ -218,7 +219,8 @@ export async function startConnectSignIn(
     if (!perms) return { kind: "unavailable" };
     const shared = await core.db.withTenant(tenant(req), async (tx) => {
       const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, p.serverId)).limit(1);
-      if (!server || accountMethodForMode(server.authMode) !== "oauth") return null;
+      // 07.41 review LO-06: a server the organization turned off takes no sign-in, whoever taps.
+      if (!server?.orgEnabled || accountMethodForMode(server.authMode) !== "oauth") return null;
       const user = { kind: "user" as const, userId };
       if (
         !(await mcpServerUsable(tx, server.id, userId)) &&
@@ -249,7 +251,8 @@ export async function startConnectSignIn(
   }
   const server = await core.db.withTenant(tenant(req), async (tx) => {
     const row = await perMemberServer(tx, p.serverId);
-    if (!row || !usesOAuthSignIn(row.authMode) || !(await mcpServerUsable(tx, row.id, userId))) return null;
+    if (!row?.orgEnabled || !usesOAuthSignIn(row.authMode) || !(await mcpServerUsable(tx, row.id, userId)))
+      return null;
     return row;
   });
   if (!server) return { kind: "unavailable" };
@@ -752,6 +755,8 @@ async function keyServerFor(
   const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, serverId)).limit(1);
   if (
     !server?.url ||
+    // 07.41 review LO-06: a server the organization turned off takes no key, whoever pastes it.
+    !server.orgEnabled ||
     accountMethodForMode(server.authMode) !== "secret" ||
     rendersInCell(server.authMode) ||
     server.transport === "sandboxed-stdio"
