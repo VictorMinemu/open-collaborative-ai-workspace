@@ -569,8 +569,14 @@ describe("per-turn policy (D-07, SC4)", () => {
    * finder; a personal agent's turn for its owner first offers the profile proposal (D-06). Turn-scoped like the others.
    * 07.27-10 (D-11): then the skill drafter, on every bot's turn.
    */
-  // 07.41-02 (D-01): `ocw_connect` right after the finder, on every bot's turn.
-  const BOOTSTRAP_TEAM = ["ocw_skill_read", "ocw_connector_find", "ocw_connect", "ocw_skill_draft"];
+  // 07.41-02 (D-01): `ocw_connect` right after the finder, on every bot's turn; 07.41-13: `ocw_connections` after it.
+  const BOOTSTRAP_TEAM = [
+    "ocw_skill_read",
+    "ocw_connector_find",
+    "ocw_connect",
+    "ocw_connections",
+    "ocw_skill_draft",
+  ];
   // Sam's untainted personal DM can propose projects. These tools are absent from a channel and
   // the cell-wide view, and the proposal routes check the human's live authority at use time.
   const BOOTSTRAP_OWN = [

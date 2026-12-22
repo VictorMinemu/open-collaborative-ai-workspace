@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { BUILTIN_TOOLS } from "@ocw/contracts";
+import { BUILTIN_TOOLS, type ConnectorAccountAudience } from "@ocw/contracts";
 import { expect } from "vitest";
+import { createSharedAccount } from "./modules/connectors";
 import { finishFixtureTurns, type TestClient } from "./testing";
 import {
   authorize,
@@ -26,6 +27,7 @@ import {
 
 export const CONNECT_CELL_TOKEN = "ocw-test-cell-token-connect-by-talking-0123456789abcd";
 export const CONNECT_TOOL = BUILTIN_TOOLS.connect;
+export const CONNECTIONS_TOOL = BUILTIN_TOOLS.connections;
 
 export interface ConnectFixture {
   s: ConnectorsStack;
@@ -41,16 +43,19 @@ export interface ConnectFixture {
   cell(path: string, body: unknown): Promise<Res>;
   /**
    * `who` writes in `conversationId` (mentioning `agentId` when asked); answers `agentId`'s one delivered turn event,
-   * with `ocw_connect` on the stored turn unless `withTool` is false (then the tool is removed from it).
+   * with `ocw_connect` and `ocw_connections` on the stored turn unless `withTool` is false (then `tool`, by default
+   * `ocw_connect`, is removed from it).
    */
   turnOf(
     who: TestClient,
     conversationId: string,
     agentId: string,
-    opts?: { mention?: boolean; text?: string; withTool?: boolean },
+    opts?: { mention?: boolean; text?: string; withTool?: boolean; tool?: string },
   ): Promise<Json>;
   /** `ocw_connect` on the turn `ev` (its event and agent ids) with `body`'s other fields. */
   connect(ev: Json, body: Json): Promise<Res>;
+  /** `ocw_connections` on the turn `ev` (its event and agent ids) with `body`'s other fields (07.41-13). */
+  connections(ev: Json, body: Json): Promise<Res>;
   /** The platform cards in `conversationId` (its threads included), oldest first. */
   cardsIn(conversationId: string, kind?: string): Promise<Json[]>;
   /** Every `connect_requests` row of the organization (superuser read), oldest first. */
@@ -145,17 +150,20 @@ export async function startConnectFixture(env: Record<string, string> = {}): Pro
         if (opts.withTool === false) {
           await s.su.query("update app.agent_turns set tools = array_remove(tools, $2) where event_id = $1", [
             ev.eventId,
-            CONNECT_TOOL,
+            opts.tool ?? CONNECT_TOOL,
           ]);
         } else {
-          await s.su.query(
-            "update app.agent_turns set tools = array_append(tools, $2) where event_id = $1 and not ($2 = any(tools))",
-            [ev.eventId, CONNECT_TOOL],
-          );
+          for (const tool of [CONNECT_TOOL, CONNECTIONS_TOOL]) {
+            await s.su.query(
+              "update app.agent_turns set tools = array_append(tools, $2) where event_id = $1 and not ($2 = any(tools))",
+              [ev.eventId, tool],
+            );
+          }
         }
         return ev;
       },
       connect: (ev, body) => cell("/connect", { eventId: ev.eventId, agentId: ev.agent.id, ...body }),
+      connections: (ev, body) => cell("/connections", { eventId: ev.eventId, agentId: ev.agent.id, ...body }),
       async cardsIn(conversationId, kind) {
         return (
           await s.su.query(
@@ -206,4 +214,49 @@ export async function startConnectFixture(env: Record<string, string> = {}): Pro
     await s.stop().catch(() => {});
     throw err;
   }
+}
+
+/** The "Zendesk" key service each fixture registers once (07.41-13). */
+const zendeskOf = new WeakMap<ConnectFixture, Json>();
+
+/**
+ * 07.41-13: a shared organization account on the "Zendesk" key service (registered by the admin on first use), created
+ * through 07.40's `createSharedAccount` as Víctor (the admin) with `audience` and `label`. Answers the server and the
+ * new account's row (superuser read). No provider is reached: a key account is sealed as given.
+ */
+export async function seedSharedZendesk(
+  f: ConnectFixture,
+  p: { audience: Extract<ConnectorAccountAudience, { kind: "company" | "units" | "people" }>; label: string },
+): Promise<{ server: Json; account: Json }> {
+  const { s } = f;
+  let server = zendeskOf.get(f);
+  if (!server) {
+    server = await ok(
+      s.victor.request("POST", "/api/v1/mcp-servers", {
+        name: "Zendesk",
+        transport: "streamable-http",
+        url: `${s.fakeBase}/zendesk/mcp`,
+        authMode: "per_member_secret",
+        memberHeaderName: "Authorization",
+        memberHeaderPrefix: "Bearer ",
+      }),
+    );
+    zendeskOf.set(f, server);
+  }
+  const zendesk = server;
+  const { core } = s.stack.built;
+  const created = await core.db.withTenant({ organizationId: s.orgA, userId: s.victorId }, (tx) =>
+    createSharedAccount(tx, core, {
+      serverId: zendesk.id,
+      label: p.label,
+      audience: p.audience,
+      method: "secret",
+      bundle: { kind: "secret", value: "zendesk-team-key-CANARY", serverUrl: zendesk.url },
+      createdBy: s.victorId,
+      checkedUrl: zendesk.url,
+    }),
+  );
+  const account = (await s.su.query("select * from app.connector_accounts where id = $1", [created.id]))
+    .rows[0] as Json;
+  return { server: zendesk, account };
 }

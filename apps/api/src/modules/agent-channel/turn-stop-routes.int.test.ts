@@ -596,6 +596,11 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
     body: (t) => ({ ...turn(t), service: "Notion" }),
     expected: { status: 200, code: "turn_stopped" },
   },
+  // 07.41-13: a stopped turn lists nothing and posts no confirm card; its own closed code says why.
+  "POST /connections": {
+    body: (t) => ({ ...turn(t), action: "list", service: "Notion" }),
+    expected: { status: 200, code: "turn_stopped" },
+  },
 
   // ---------------------------------------------------------------- the sandbox
   "POST /sandbox/exec": { body: (t) => ({ ...turn(t), argv: ["echo", "hi"] }), expected: NO_TRIGGER },

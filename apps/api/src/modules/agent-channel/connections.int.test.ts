@@ -1,0 +1,443 @@
+import { randomUUID } from "node:crypto";
+import { CONNECT_LIMITS, type ConnectRefusal, connectModelSentence } from "@ocw/contracts";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { sha256Hex } from "../../lib/crypto";
+import {
+  CONNECTIONS_TOOL,
+  type ConnectFixture,
+  seedSharedZendesk,
+  startConnectFixture,
+} from "../../testing-connect";
+import { assertNoGlobalFetch, auditRows, type Json, ok } from "../../testing-connectors";
+import { resolveAudienceWords } from "./connect-audience";
+
+/**
+ * 07.41-13 (D-01, D-03, R-03, R-05, R-06; CC-10, CC-12; T-07.41-13-01 … -05): `ocw_connections`, the cell route `POST
+ * /agent-channel/v1/connections`. A bot says who can use a connection (labels and audience names only, decided by 07.40's
+ * `whoCanUse`), and turns every access change it is asked for into ONE confirm card that states the change before and
+ * after; nothing changes until the person confirms (plan 16). After outside content only narrowing is posted. Team and
+ * person names resolve to stable ids among the units and members the asker can read, in the asker's tenant only.
+ *
+ * Cast (organization A): Víctor (admin) creates the shared "soporte@" Zendesk account for Soporte. Ana leads Ops (so she
+ * may share with Soporte and Ventas, both under Ops); Ben and Alex are in Soporte, Sam in Ventas. Two units are named
+ * "Calidad" (one under Ops, one under Ventas). Eve's bot Watcher lives in organization B.
+ *
+ * Real PostgreSQL + Redis; no provider is reached (the accounts are key accounts sealed as given).
+ */
+
+let f: ConnectFixture;
+const unit = { ops: "", soporte: "", ventas: "", calidadOps: "", calidadVentas: "" };
+let zendesk: Json;
+let soporteAt: Json;
+let eveToken = "";
+let watcherId = "";
+let eveDm = "";
+
+const core = () => f.s.stack.built.core;
+const tenantTx = <T>(
+  organizationId: string,
+  userId: string,
+  fn: Parameters<ReturnType<typeof core>["db"]["withTenant"]>[1],
+) => core().db.withTenant({ organizationId, userId }, fn) as Promise<T>;
+
+const refusalOf = (code: ConnectRefusal, language: "es" | "en" = "en", service = "Zendesk") => ({
+  ok: false,
+  code,
+  sentence: connectModelSentence(language, code, { service }),
+});
+
+/** Connect cards, request rows and audience rows of both organizations: a refusal or a card leaves accounts alone. */
+async function world(): Promise<{ cards: number; requests: number; audiences: string[]; accounts: number }> {
+  const one = async (q: string) => Number((await f.s.su.query(q)).rows[0]?.n);
+  return {
+    cards: await one("select count(*)::int as n from app.message_cards where kind = 'connect'"),
+    requests: await one("select count(*)::int as n from app.connect_requests"),
+    audiences: (
+      await f.s.su.query(
+        "select account_id || ':' || kind || ':' || target_id as k from app.connector_account_audiences order by 1",
+      )
+    ).rows.map((r) => r.k as string),
+    accounts: await one("select count(*)::int as n from app.connector_accounts"),
+  };
+}
+
+const toolCalls = async (eventId: string) =>
+  (
+    await f.s.su.query(
+      "select decision, reason, status from app.agent_tool_calls where event_id = $1 and tool = $2 order by created_at",
+      [eventId, CONNECTIONS_TOOL],
+    )
+  ).rows as Json[];
+
+/** No value names a stable id of `ids`, a URL, a host, an email or a secret. */
+function assertNoIds(body: unknown, ids: readonly string[] = []) {
+  const text = JSON.stringify(body);
+  expect(text).not.toMatch(/https?:|:\/\/|fake-mcp|127\.0\.0\.1|localhost|CANARY/iu);
+  expect(text).not.toMatch(/example\.test/iu);
+  for (const id of ids) expect(text).not.toContain(id);
+}
+
+/** A model answer: no stable id, URL, host, email or secret, and no key that could carry one. */
+function assertNothingTechnical(body: unknown, ids: readonly string[] = []) {
+  assertNoIds(body, ids);
+  const keys = (v: unknown): string[] =>
+    v && typeof v === "object"
+      ? Object.entries(v as Record<string, unknown>).flatMap(([k, x]) => [k, ...keys(x)])
+      : [];
+  for (const k of keys(body)) expect(k).not.toMatch(/url|host|token|secret|email|id$/iu);
+}
+
+const anaTurn = (opts: { withTool?: boolean } = {}) =>
+  f.turnOf(f.ana, f.novaDm, f.novaId, {
+    ...opts,
+    ...(opts.withTool === false ? { tool: CONNECTIONS_TOOL } : {}),
+  });
+const benTurn = () =>
+  f.turnOf(f.ben, f.supportChannel, f.soporteId, { mention: true, text: "@soporte quién usa Zendesk" });
+
+/** Eve's turn in organization B, delivered to her own cell. */
+async function eveTurn(): Promise<Json> {
+  await f.s.su.query("delete from app.agent_usage_daily");
+  const msg = await ok(
+    f.s.eve.request("POST", `/api/v1/conversations/${eveDm}/messages`, {
+      body: `who uses Zendesk ${randomUUID().slice(0, 6)}`,
+    }),
+  );
+  for (let i = 0; i < 50; i++) {
+    const rows = (
+      await f.s.su.query(
+        "select payload from app.stream_events where stream_id = $1 and type = 'agent.mention.v1' and payload->'message'->>'id' = $2 and payload->'agent'->>'id' = $3",
+        [`cell:${f.s.orgB}`, msg.id, watcherId],
+      )
+    ).rows;
+    if (rows.length === 1) {
+      const ev = rows[0]?.payload as Json;
+      await f.s.su.query(
+        "update app.agent_turns set tools = array_append(tools, $2) where event_id = $1 and not ($2 = any(tools))",
+        [ev.eventId, CONNECTIONS_TOOL],
+      );
+      return ev;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error("no delivered turn in organization B");
+}
+
+const eveConnections = async (ev: Json, body: Json) => {
+  const res = await fetch(`${f.s.stack.baseUrl}/agent-channel/v1/connections`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${eveToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ eventId: ev.eventId, agentId: ev.agent.id, ...body }),
+  });
+  return { status: res.status, body: (await res.json()) as Json };
+};
+
+beforeAll(async () => {
+  f = await startConnectFixture();
+  await f.registerService("Notion");
+  const mk = async (kind: string, name: string, parentId: string | null) =>
+    (await ok(f.s.victor.request("POST", "/api/v1/units", { kind, name, parentId }))).id as string;
+  unit.ops = await mk("department", "Ops", null);
+  unit.soporte = await mk("team", "Soporte", unit.ops);
+  unit.ventas = await mk("team", "Ventas", unit.ops);
+  unit.calidadOps = await mk("team", "Calidad", unit.ops);
+  unit.calidadVentas = await mk("team", "Calidad", unit.ventas);
+  // Only a member whose role is Lead (or Admin) can lead a unit.
+  await f.s.su.query("update app.org_members set role = 'lead' where organization_id = $1 and user_id = $2", [
+    f.s.orgA,
+    f.anaId,
+  ]);
+  await ok(
+    f.s.victor.request("POST", `/api/v1/units/${unit.ops}/members`, { userId: f.anaId, role: "lead" }),
+  );
+  for (const [unitId, userId] of [
+    [unit.soporte, f.benId],
+    [unit.soporte, f.s.alexId],
+    [unit.ventas, f.s.samId],
+  ] as const) {
+    await ok(f.s.victor.request("POST", `/api/v1/units/${unitId}/members`, { userId, role: "member" }));
+  }
+  const seeded = await seedSharedZendesk(f, {
+    label: "soporte@",
+    audience: { kind: "units", unitIds: [unit.soporte] },
+  });
+  zendesk = seeded.server;
+  soporteAt = seeded.account;
+
+  // Organization B: Eve's own cell and her bot Watcher.
+  eveToken = `ocw_cell_${randomUUID()}${randomUUID()}`;
+  await f.s.su.query(
+    "insert into app.agent_credentials (organization_id, kind, token_hash) values ($1, 'channel_plugin', $2)",
+    [f.s.orgB, sha256Hex(eveToken)],
+  );
+  watcherId = (
+    await ok(
+      f.s.eve.request("POST", "/api/v1/agents", {
+        name: "Watcher",
+        username: "watcher",
+        instructions: "You are Watcher.",
+        modelProvider: "mock",
+        modelId: "mock-1",
+      }),
+    )
+  ).id as string;
+  await f.s.su.query("update app.agents set status = 'ready' where id = $1", [watcherId]);
+  eveDm = (
+    await ok(f.s.eve.request("POST", "/api/v1/dms", { participants: [{ kind: "agent", id: watcherId }] }))
+  ).id as string;
+  await ok(f.s.eve.request("POST", "/api/v1/units", { kind: "department", name: "Soporte", parentId: null }));
+}, 240_000);
+
+afterEach(() => {
+  assertNoGlobalFetch(f.s);
+});
+
+afterAll(async () => {
+  await f?.stop();
+});
+
+describe("resolveAudienceWords: names to stable ids among what the asker can read", () => {
+  const asAna = (words: Parameters<typeof resolveAudienceWords>[2]) =>
+    tenantTx(f.s.orgA, f.anaId, (tx) => resolveAudienceWords(tx, f.anaId, words));
+
+  it("no words or me is the asker alone; company is the company", async () => {
+    expect(await asAna(undefined)).toEqual({ audience: { kind: "owner" } });
+    expect(await asAna({ kind: "me" })).toEqual({ audience: { kind: "owner" } });
+    expect(await asAna({ kind: "company" })).toEqual({ audience: { kind: "company" } });
+  });
+
+  it("a team name resolves to its unit by stable id, NFKC and case-insensitive, exact only", async () => {
+    expect(await asAna({ kind: "teams", names: ["Soporte"] })).toEqual({
+      audience: { kind: "units", unitIds: [unit.soporte] },
+    });
+    expect(await asAna({ kind: "teams", names: ["  SOPORTE ", "ventas"] })).toEqual({
+      audience: { kind: "units", unitIds: [unit.soporte, unit.ventas].sort() },
+    });
+    // Fullwidth letters are the same name after NFKC.
+    expect(await asAna({ kind: "teams", names: ["Ｓｏｐｏｒｔｅ"] })).toEqual({
+      audience: { kind: "units", unitIds: [unit.soporte] },
+    });
+    expect(await asAna({ kind: "teams", names: ["Sopor"] })).toEqual({
+      unknown: { kind: "teams", word: "Sopor" },
+    });
+  });
+
+  it("two units with the same name are ambiguous, with their parents as detail; an unknown name is unknown", async () => {
+    const r = (await asAna({ kind: "teams", names: ["Calidad"] })) as Json;
+    expect(Object.keys(r)).toEqual(["ambiguous"]);
+    expect(r.ambiguous.kind).toBe("teams");
+    expect(r.ambiguous.word).toBe("Calidad");
+    expect(
+      [...r.ambiguous.candidates].sort((a: Json, b: Json) => String(a.detail).localeCompare(b.detail)),
+    ).toEqual([
+      { id: unit.calidadOps, name: "Calidad", detail: "Ops" },
+      { id: unit.calidadVentas, name: "Calidad", detail: "Ventas" },
+    ]);
+    expect(await asAna({ kind: "teams", names: ["Soporte", "Nadie"] })).toEqual({
+      unknown: { kind: "teams", word: "Nadie" },
+    });
+  });
+
+  it("people resolve by display name among the organization's active members only", async () => {
+    expect(await asAna({ kind: "people", names: ["ben ortega", "Sam Lee"] })).toEqual({
+      audience: { kind: "people", userIds: [f.benId, f.s.samId].sort() },
+    });
+    expect(await asAna({ kind: "people", names: ["Eve"] })).toEqual({
+      unknown: { kind: "people", word: "Eve" },
+    });
+    await f.s.su.query(
+      "update app.org_members set deactivated_at = now() where organization_id = $1 and user_id = $2",
+      [f.s.orgA, f.s.alexId],
+    );
+    try {
+      expect(await asAna({ kind: "people", names: ["Alex Kim"] })).toEqual({
+        unknown: { kind: "people", word: "Alex Kim" },
+      });
+    } finally {
+      await f.s.su.query(
+        "update app.org_members set deactivated_at = null where organization_id = $1 and user_id = $2",
+        [f.s.orgA, f.s.alexId],
+      );
+    }
+  });
+
+  it("a team name of organization B never resolves in A, nor A's in B (T-07.41-13-02)", async () => {
+    // B has its own "Soporte": from A, Ana gets A's; from B, Eve gets B's, never A's.
+    const inB = (await tenantTx(f.s.orgB, f.s.eveId, (tx) =>
+      resolveAudienceWords(tx, f.s.eveId, { kind: "teams", names: ["Soporte"] }),
+    )) as Json;
+    expect(inB.audience.unitIds).toHaveLength(1);
+    expect(inB.audience.unitIds[0]).not.toBe(unit.soporte);
+    expect(
+      await tenantTx(f.s.orgB, f.s.eveId, (tx) =>
+        resolveAudienceWords(tx, f.s.eveId, { kind: "teams", names: ["Ventas"] }),
+      ),
+    ).toEqual({ unknown: { kind: "teams", word: "Ventas" } });
+    expect(
+      await tenantTx(f.s.orgB, f.s.eveId, (tx) =>
+        resolveAudienceWords(tx, f.s.eveId, { kind: "people", names: ["Ana Ruiz"] }),
+      ),
+    ).toEqual({ unknown: { kind: "people", word: "Ana Ruiz" } });
+  });
+});
+
+describe("list: who can use a connection, by name only", () => {
+  it("Ana (who manages soporte@) reads its label and the teams by name; no card, no request, one audit", async () => {
+    const ev = await anaTurn();
+    const before = await world();
+    const res = await f.connections(ev, { action: "list", service: "zendesk", language: "es" });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toEqual({
+      ok: true,
+      outcome: "listed",
+      service: "Zendesk",
+      accounts: [{ label: "soporte@", audience: { kind: "teams", names: ["Soporte"], more: 0 } }],
+    });
+    assertNothingTechnical(res.body, [zendesk.id, soporteAt.id, unit.soporte]);
+    expect(await world()).toEqual(before);
+    expect(await toolCalls(ev.eventId)).toEqual([{ decision: "allowed", reason: null, status: "ok" }]);
+    const audit = (await auditRows(f.s, f.s.orgA, ["connector.connections_requested"])).at(-1);
+    expect(audit?.metadata).toMatchObject({
+      eventId: ev.eventId,
+      action: "list",
+      serverId: zendesk.id,
+      outcome: "listed",
+    });
+    expect(JSON.stringify(audit)).not.toMatch(/Zendesk|soporte@|Soporte/u);
+  });
+
+  it("Ben (in Soporte, who may not manage it) reads the label and the kind, never the names", async () => {
+    const ev = await benTurn();
+    const res = await f.connections(ev, { action: "list", service: "Zendesk" });
+    expect(res.body).toEqual({
+      ok: true,
+      outcome: "listed",
+      service: "Zendesk",
+      accounts: [{ label: "soporte@", audience: { kind: "teams", names: [], more: 0 } }],
+    });
+  });
+
+  it("a service with no account Ana can see answers nothing_to_change; an unknown service not_found", async () => {
+    const ev = await anaTurn();
+    expect((await f.connections(ev, { action: "list", service: "Notion" })).body).toEqual({
+      ok: true,
+      outcome: "nothing_to_change",
+      service: "Notion",
+    });
+    expect((await f.connections(ev, { action: "list", service: "Holded" })).body).toEqual({
+      ok: true,
+      outcome: "not_found",
+      service: "Holded",
+    });
+  });
+
+  it("organization B asking about A's Zendesk answers not_found", async () => {
+    const ev = await eveTurn();
+    const before = await world();
+    const res = await eveConnections(ev, { action: "list", service: "Zendesk" });
+    expect(res.body).toEqual({ ok: true, outcome: "not_found", service: "Zendesk" });
+    const grant = await eveConnections(ev, {
+      action: "grant",
+      service: "Zendesk",
+      for: { kind: "teams", names: ["Soporte"] },
+    });
+    expect(grant.body).toEqual({ ok: true, outcome: "not_found", service: "Zendesk" });
+    expect(await world()).toEqual(before);
+  });
+});
+
+describe("refusals before the claim", () => {
+  it("a turn without the tool answers tool_not_offered and is a denied row", async () => {
+    const ev = await anaTurn({ withTool: false });
+    expect((await f.connections(ev, { action: "list", service: "Zendesk" })).body).toEqual(
+      refusalOf("tool_not_offered"),
+    );
+    expect(await toolCalls(ev.eventId)).toEqual([
+      { decision: "denied", reason: "tool_not_offered", status: null },
+    ]);
+  });
+
+  it("a stopped turn answers turn_stopped and records nothing", async () => {
+    const ev = await anaTurn();
+    await f.s.su.query("update app.agent_turns set stopped_at = now() where event_id = $1", [ev.eventId]);
+    const before = await world();
+    expect((await f.connections(ev, { action: "list", service: "Zendesk", language: "es" })).body).toEqual(
+      refusalOf("turn_stopped", "es"),
+    );
+    expect(await toolCalls(ev.eventId)).toEqual([]);
+    expect(await world()).toEqual(before);
+  });
+
+  it("another agent's turn answers not_in_turn", async () => {
+    const ev = await anaTurn();
+    const res = await f.cell("/connections", {
+      eventId: ev.eventId,
+      agentId: f.soporteId,
+      action: "list",
+      service: "Zendesk",
+    });
+    expect(res.body).toEqual(refusalOf("not_in_turn"));
+  });
+
+  it(`a call past ${CONNECT_LIMITS.connectionsPerTurn} in one turn answers limit_reached`, async () => {
+    const ev = await anaTurn();
+    for (let i = 0; i < CONNECT_LIMITS.connectionsPerTurn; i++) {
+      expect((await f.connections(ev, { action: "list", service: "Zendesk" })).body).toMatchObject({
+        outcome: "listed",
+      });
+    }
+    expect((await f.connections(ev, { action: "list", service: "Zendesk" })).body).toEqual(
+      refusalOf("limit_reached"),
+    );
+    expect((await toolCalls(ev.eventId)).at(-1)).toMatchObject({
+      decision: "denied",
+      reason: "limit_reached",
+    });
+  });
+
+  it(`with ${CONNECT_LIMITS.connectionsPerDay} allowed calls of the asker in 24 hours the next answers limit_reached`, async () => {
+    const seed = (
+      await f.s.su.query(
+        "select id from app.agent_tool_calls where user_id = $1 and tool = $2 and decision = 'allowed' limit 1",
+        [f.anaId, CONNECTIONS_TOOL],
+      )
+    ).rows[0] as Json;
+    const have = Number(
+      (
+        await f.s.su.query(
+          "select count(*)::int as n from app.agent_tool_calls where user_id = $1 and tool = $2 and decision = 'allowed'",
+          [f.anaId, CONNECTIONS_TOOL],
+        )
+      ).rows[0]?.n,
+    );
+    await f.s.su.query(
+      `insert into app.agent_tool_calls (organization_id, event_id, agent_id, user_id, tool, source_kind, decision)
+       select organization_id, event_id, agent_id, user_id, tool, source_kind, decision
+         from app.agent_tool_calls, generate_series(1, $2::int) where id = $1`,
+      [seed.id, CONNECT_LIMITS.connectionsPerDay - have],
+    );
+    try {
+      const ev = await anaTurn();
+      expect((await f.connections(ev, { action: "list", service: "Zendesk" })).body).toEqual(
+        refusalOf("limit_reached"),
+      );
+      expect(await toolCalls(ev.eventId)).toEqual([
+        { decision: "denied", reason: "limit_reached", status: null },
+      ]);
+    } finally {
+      await f.s.su.query(
+        "delete from app.agent_tool_calls where user_id = $1 and tool = $2 and status is null and decision = 'allowed'",
+        [f.anaId, CONNECTIONS_TOOL],
+      );
+    }
+  });
+
+  it("after outside content, a list still answers (it changes nothing)", async () => {
+    const ev = await anaTurn();
+    await f.s.su.query("update app.agent_turns set tainted = true where event_id = $1", [ev.eventId]);
+    expect((await f.connections(ev, { action: "list", service: "Zendesk" })).body).toMatchObject({
+      ok: true,
+      outcome: "listed",
+    });
+  });
+});

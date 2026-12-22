@@ -236,6 +236,8 @@ const MEMORY_DM_TOOLS = [
   "ocw_connector_find",
   // 07.41-02 (D-01): and connect a service for its turn's human by talking.
   "ocw_connect",
+  // 07.41-13 (D-01): and say who can use a connection, or change it through a confirm card.
+  "ocw_connections",
   // 07.27-10 (D-11): every bot may draft a skill for its turn's human.
   "ocw_skill_draft",
   // 07.24-31 (D-18, D-19): a personal agent's turn for its owner, with the time, may set and manage their reminders.
@@ -394,6 +396,8 @@ describe("agent reads follow the audience of the conversation (D-08, Pitfall 5)"
       "ocw_connector_find",
       // 07.41-02 (D-01): and connect a service for its turn's human by talking.
       "ocw_connect",
+      // 07.41-13 (D-01): and say who can use a connection, or change it through a confirm card.
+      "ocw_connections",
       // 07.27-10 (D-11): and draft a skill for its turn's human.
       "ocw_skill_draft",
       "ocw_search",

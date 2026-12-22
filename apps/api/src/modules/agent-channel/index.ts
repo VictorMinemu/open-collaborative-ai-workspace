@@ -90,6 +90,7 @@ import { registerConnectRoutes } from "./connect";
 import { registerConnectCards } from "./connect-complete";
 import { registerConnectUserRoutes } from "./connect-routes";
 import { registerConnectCardView } from "./connect-view";
+import { registerConnectionsRoutes } from "./connections";
 import { registerConnectorCardRoutes, registerConnectorCards } from "./connector-cards";
 import { registerConnectorFindRoutes, registerConnectorFindUserRoutes } from "./connector-find";
 import { registerConnectorRoutes } from "./connectors";
@@ -948,6 +949,8 @@ export function createAgentChannelModule(
           registerConnectorFindRoutes(scope, core, { perms });
           // 07.41 (D-01, D-02): a bot connects a service for its turn's human by talking (`ocw_connect`, 07.41-02).
           registerConnectRoutes(scope, core, { perms });
+          // 07.41 (D-01, D-03): who can use a connection; access changes as one confirm card (`ocw_connections`).
+          registerConnectionsRoutes(scope, core, { perms });
           // Reminders (07.24-31, D-16, D-19, D-31, D-34): a personal agent's reminders and scheduled tasks for its owner,
           // on a turn run for that owner; a notice reminder is created, anything that runs later is an automation.create
           // proposal the owner approves; list and cancel only that owner's items with this bot; ids-only audit.

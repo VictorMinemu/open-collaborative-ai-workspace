@@ -15,6 +15,7 @@ import {
   CHAT_OPEN_FLAGS,
   CONFINED_TOOL_FLAGS,
   CONNECT_FLAGS,
+  CONNECTIONS_FLAGS,
   CONNECTOR_FIND_FLAGS,
   CONTEXT_READ_FLAGS,
   CONTEXT_READ_TOOL_NAME,
@@ -1798,6 +1799,9 @@ export async function turnPolicy(
       // Phase 07.41 (D-01, D-05): `ocw_connect` beside the find (which stays offered), on every bot's turn; the route
       // decides the rest (rights, caps, R-05 after outside content).
       [BUILTIN_TOOLS.connect, CONNECT_FLAGS] as const,
+      // 07.41-13 (D-01, R-03, R-05): `ocw_connections` right after: who can use a connection, and access changes as one
+      // confirm card; the route decides the rest (rights, caps, a grant refused after outside content).
+      [BUILTIN_TOOLS.connections, CONNECTIONS_FLAGS] as const,
       [BUILTIN_TOOLS.skillDraft, SKILL_DRAFT_FLAGS] as const,
     ];
     for (const [name, flags] of bootstrap) {

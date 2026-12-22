@@ -143,6 +143,12 @@ const EN = {
   model_not_allowed: "You can't do this. Ask an admin if you need it.",
   model_outside_content:
     "After reading outside content, I can only connect things just for you or narrow who has access.",
+  // `ocw_connections` (07.41-13) and the audience station (07.41-18): sentences the API sends with a refusal.
+  model_name_not_found: "I couldn't find a team or person called {name}.",
+  model_audience_fixed: "{label} is a personal account. Only its owner decides who uses it.",
+  model_audience_empty:
+    "{label} needs at least one team or person. If no one should use it, disconnect it instead.",
+  model_audience_mixed: "{label} can be shared with teams or with named people, not both at once.",
 } as const;
 
 /** A key of the copy table. */
@@ -274,6 +280,12 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   model_not_allowed: "No puedes hacer esto. Pídeselo a un administrador si lo necesitas.",
   model_outside_content:
     "Después de leer contenido externo, solo puedo conectar cosas para ti o reducir quién tiene acceso.",
+  model_name_not_found: "No encontré ningún equipo ni ninguna persona llamada {name}.",
+  model_audience_fixed: "{label} es una cuenta personal. Solo su dueño decide quién la usa.",
+  model_audience_empty:
+    "{label} necesita al menos un equipo o una persona. Si nadie debe usarla, desconéctala.",
+  model_audience_mixed:
+    "{label} se puede compartir con equipos o con personas concretas, pero no con ambos a la vez.",
 };
 
 /** The connect path's copy, per language. Both languages hold the same keys and the same placeholders. */
