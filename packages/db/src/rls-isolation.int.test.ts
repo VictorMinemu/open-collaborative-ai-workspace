@@ -4792,7 +4792,9 @@ describe("tenant isolation (RLS)", () => {
       inTenant(A, () => app.query(`update app.work_connector_calls set ${set}`));
     const waiting = "state = 'awaiting_approval', finished_at = null, arguments_canonical = ";
     await expect(change("arguments_canonical = '{}'")).rejects.toThrow(/work_connector_calls_arguments_ck/);
-    await expect(change(`${waiting} repeat('a', 32769)`)).rejects.toThrow(/work_connector_calls_arguments_ck/);
+    await expect(change(`${waiting} repeat('a', 32769)`)).rejects.toThrow(
+      /work_connector_calls_arguments_ck/,
+    );
     expect((await change(`${waiting} '{}'`)).rowCount).toBe(1);
     await expect(change("state = 'refused'")).rejects.toThrow(/work_connector_calls_code_ck/);
     await expect(change("state = 'running'")).rejects.toThrow(/work_connector_calls_finished_ck/);

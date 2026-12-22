@@ -7955,14 +7955,7 @@ export const workBrowsers = appSchema.table(
 // ---------------------------------------------------------------- connector calls (Phase 07.42)
 
 /** `awaiting_approval` and `running` are open; every other state is final. As `@ocw/contracts` `WorkConnectorCallState`. */
-const CONNECTOR_CALL_STATES = [
-  "awaiting_approval",
-  "running",
-  "ok",
-  "refused",
-  "failed",
-  "unknown",
-] as const;
+const CONNECTOR_CALL_STATES = ["awaiting_approval", "running", "ok", "refused", "failed", "unknown"] as const;
 /** Why a call was refused or failed. As `@ocw/contracts` `WorkConnectorCallCode`. */
 const CONNECTOR_CALL_CODES = [
   "not_connected",

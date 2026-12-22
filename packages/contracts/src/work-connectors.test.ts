@@ -368,13 +368,20 @@ describe("the timeline of connector calls", () => {
     );
   });
 
-  it.each(["accountLabel", "label", "service", "name", "tool", "arguments", "content", "code", "authorUserId"])(
-    "refuses %s in an event",
-    (field) => {
-      for (const event of events)
-        expect(SessionEvent.safeParse({ ...event, [field]: "x" }).success).toBe(false);
-    },
-  );
+  it.each([
+    "accountLabel",
+    "label",
+    "service",
+    "name",
+    "tool",
+    "arguments",
+    "content",
+    "code",
+    "authorUserId",
+  ])("refuses %s in an event", (field) => {
+    for (const event of events)
+      expect(SessionEvent.safeParse({ ...event, [field]: "x" }).success).toBe(false);
+  });
 
   const view = {
     callId,
@@ -417,7 +424,6 @@ describe("the timeline of connector calls", () => {
   });
 
   it("can say every refusal a device can be told", () => {
-    for (const code of ConnectorBridgeRefusal.options)
-      expect(WorkConnectorCallCode.options).toContain(code);
+    for (const code of ConnectorBridgeRefusal.options) expect(WorkConnectorCallCode.options).toContain(code);
   });
 });
