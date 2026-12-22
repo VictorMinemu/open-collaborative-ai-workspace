@@ -6737,6 +6737,7 @@ describe("07.42-07 the connector bridge over the Device Link (ADR-0117)", () => 
       /Synthetic|Created/,
     );
     const waiting = snapshot?.invoke(TOOL, {});
+    await server.waitFor(() => (h.calls().length === 2 ? true : undefined));
     server.push({ type: "connector.revoke", sessionId, generation });
     expect(await waiting).toEqual({ status: "unknown" });
     expect(h.connectors.snapshot()).toBeNull();
@@ -6776,8 +6777,9 @@ describe("07.42-07 the connector bridge over the Device Link (ADR-0117)", () => 
       else if (cause === "daemon stop") await daemon.stop();
       else {
         runtime.bridgesConnectors = false;
-        await setIsolatedServer(home, true);
-        await controlRequest(socketPath(), { cmd: "reloadConfig" });
+        // Any report re-checks the runtimes; here the owner's opt-in changes.
+        await setFullAccessOptIn(home, true);
+        expect(await controlRequest(socketPath(), { cmd: "reloadConfig" })).toMatchObject({ ok: true });
       }
       expect(await waiting).toEqual({ status: "unknown" });
       expect(h.connectors.snapshot()).toBeNull();

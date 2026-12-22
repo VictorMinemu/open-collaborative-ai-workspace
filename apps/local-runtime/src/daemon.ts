@@ -1,4 +1,9 @@
-import { OCW_MCP_PROTOCOL, type WorkspaceMcpCapability } from "@ocw/contracts";
+import {
+  type ConnectorBridgeCapability,
+  OCW_MCP_PROTOCOL,
+  type WorkspaceMcpCapability,
+} from "@ocw/contracts";
+import { ConnectorBridgeRelay } from "./connectors/relay.js";
 import { FolderExecutor } from "./local-folders/executor.js";
 import { WorkspaceMcpRelay } from "./ocw-mcp/relay.js";
 import { WorkspaceShimRegistry } from "./ocw-mcp/shim-token.js";
@@ -1132,6 +1137,8 @@ export class Daemon {
   readonly sessionTools: SessionToolRelay;
   readonly workspaceMcp: WorkspaceMcpRelay;
   private readonly workspaceShims: WorkspaceShimRegistry;
+  /** 07.42 (D-01, ADR-0117): every session's connector tools (one relay per daemon, with its own lease). */
+  readonly connectorBridge: ConnectorBridgeRelay;
   /** 07.13 (D-18, PD-21): `OCW_APP_VERSION` (the desktop app's version) when it is a semver, read once. */
   private readonly appVersion: string | null;
   /** 07.27 (D-23): where skills bundles are cached (`<OCW home>/skills/<sha12>/`), never a repository or CODEX_HOME. */
@@ -1202,6 +1209,10 @@ export class Daemon {
     );
     this.workspaceMcp = new WorkspaceMcpRelay({
       send: (frame) => this.link?.sendWorkspaceCall(frame) ?? false,
+      rootsFor: (id) => this.rootsBySession.get(id) ?? [],
+    });
+    this.connectorBridge = new ConnectorBridgeRelay({
+      send: (frame) => this.link?.sendConnectorCall(frame) ?? false,
       rootsFor: (id) => this.rootsBySession.get(id) ?? [],
     });
     this.sessionTools = new SessionToolRelay({
@@ -1835,6 +1846,7 @@ export class Daemon {
         this.folders?.disconnect();
         this.folderService?.disconnect();
         this.workspaceMcp.disconnect();
+        this.connectorBridge.disconnect();
       },
       onServerFrame: (frame) => this.onServerFrame(frame, proof),
       logger: this.log,
@@ -1890,6 +1902,11 @@ export class Daemon {
     }
     if (frame.type === "workspace.mcp.result" || frame.type === "workspace.mcp.revoke") {
       this.workspaceMcp.onServerFrame(frame);
+      return;
+    }
+    // 07.42 (ADR-0117): the answer to one connector call, or the end of its grant; ephemeral, never queued or acked.
+    if (frame.type === "connector.result" || frame.type === "connector.revoke") {
+      this.connectorBridge.onServerFrame(frame);
       return;
     }
     // 07.13.1.1 (PD-09): the API's answer to one of this device's renames (07.13.1.1.2 D-06: or settles); ephemeral,
@@ -2002,6 +2019,7 @@ export class Daemon {
     for (const gate of this.gates.values()) gate.seal();
     for (const login of this.accountLogins.values()) login.abort();
     this.workspaceMcp.disconnect();
+    this.connectorBridge.disconnect();
     for (const active of this.sessions.values()) {
       void active.runtime.interrupt(active.sessionId).catch(() => {});
     }
@@ -2021,6 +2039,7 @@ export class Daemon {
     await this.slotKeepAlive?.stop();
     // 07.13.1 (D-07): the app's hold keeps its gates sealed; no timer reopens anything and nobody is told.
     await this.workspaceMcp.stop();
+    this.connectorBridge.stop();
     await this.workspaceShims.stop();
     this.appHold.stop();
     await this.selfUpdate?.stop();
@@ -2338,6 +2357,27 @@ export class Daemon {
     return runtimes.length ? { workspaceMcp: { version: 1, protocol: OCW_MCP_PROTOCOL, runtimes } } : {};
   }
 
+  /**
+   * 07.42 (D-01, R-05): the runtimes the connector bridge serves now. Announced when empty too: it tells the API that
+   * this daemon reads the bridge's frames and the `ocw` scopes that came with them.
+   */
+  private connectorCapability(infos: readonly RuntimeInfo[]): { connectorBridge: ConnectorBridgeCapability } {
+    const runtimes: ConnectorBridgeCapability["runtimes"] = [];
+    for (const i of infos) {
+      if (
+        (i.id === "claude-code" || i.id === "codex") &&
+        i.installed &&
+        !i.unavailable &&
+        this.runtimes.get(i.id)?.capabilities.connectorBridge?.(i.version)
+      )
+        runtimes.push(i.id);
+    }
+    for (const session of this.sessions.values()) {
+      if (!runtimes.some((id) => id === session.runtime.id)) this.connectorBridge.retire(session.sessionId);
+    }
+    return { connectorBridge: { version: 1, runtimes } };
+  }
+
   /** An inventory request never enters the command or prompt queues. */
   private async lookupSessionFiles(frame: SessionFilesQueryFrame, socket: AbortSignal): Promise<void> {
     const { sessionId, checkoutGeneration, requestId, deadline, query } = frame;
@@ -2414,6 +2454,7 @@ export class Daemon {
         ? { promptOrigin: 1 as const }
         : {}),
       ...this.workspaceCapability(runtimes),
+      ...this.connectorCapability(runtimes),
       protocolVersion: DEVICE_LINK_PROTOCOL_VERSION,
       ...((await checkoutHelperAvailable())
         ? {
@@ -2517,6 +2558,7 @@ export class Daemon {
       type: "capabilities",
       runtimeInfo,
       ...this.workspaceCapability(runtimeInfo),
+      ...this.connectorCapability(runtimeInfo),
       // Collection is asynchronous. Withdraw a stale catalog if the adapter changed while collecting it.
       catalogs: catalogs.filter((c) =>
         runtimeInfo.some((info) => info.id === c.runtime && info.installed && !info.unavailable),
@@ -2877,6 +2919,8 @@ export class Daemon {
     // 07.13.1.1 (D-07): a rename is possible only during a turn, with that turn's grant.
     if (event.type === "prompt.started") this.workspaceMcp.onTurnStarted(sessionId, event.promptId);
     else if (event.type === "prompt.completed") this.workspaceMcp.onTurnEnded(sessionId, event.promptId);
+    if (event.type === "prompt.started") this.connectorBridge.onTurnStarted(sessionId, event.promptId);
+    else if (event.type === "prompt.completed") this.connectorBridge.onTurnEnded(sessionId, event.promptId);
     if (event.type === "prompt.started") this.sessionTools.onTurnStarted(sessionId, event.promptId);
     else if (event.type === "prompt.completed") this.sessionTools.onTurnEnded(sessionId, event.promptId);
     // 07.11 (PD-07): a turn ended or a session changed state: a pending update may take this idle moment.
@@ -2933,6 +2977,7 @@ export class Daemon {
     // 07.13.1.1: its waiting renames end and its shim token dir goes.
     void this.sessionTools.endSession(sessionId);
     void this.workspaceMcp.endSession(sessionId);
+    this.connectorBridge.endSession(sessionId);
     // 07.27: its skills bundle goes unless another session uses it.
     if (this.sessionSkills.delete(sessionId)) void this.pruneSkills();
     // A concurrent Stop must join this generation until the checkout is released.
@@ -3601,6 +3646,7 @@ export class Daemon {
           // There is no await between comparing the running attempt and stopping it.
           this.flushAnswers(session);
           this.workspaceMcp.retire(cmd.sessionId);
+          this.connectorBridge.retire(cmd.sessionId);
           await session.runtime.interrupt(cmd.sessionId);
           break;
         }
@@ -3643,6 +3689,7 @@ export class Daemon {
               throw Error("retirement_unconfirmed");
           }
           this.workspaceMcp.retire(cmd.sessionId);
+          this.connectorBridge.retire(cmd.sessionId);
           await this.launching.get(cmd.sessionId)?.catch(() => undefined);
           const s = this.sessions.get(cmd.sessionId);
           if (retirement && (!s || (active && active !== s) || (queued && queued !== s)))
@@ -3702,7 +3749,10 @@ export class Daemon {
     } catch (err) {
       if (err === retiredDelivery) return;
       if (this.referenceOffers.has(cmd)) {
-        if (!queued || this.sessions.get(cmd.sessionId) === queued) this.workspaceMcp.retire(cmd.sessionId);
+        if (!queued || this.sessions.get(cmd.sessionId) === queued) {
+          this.workspaceMcp.retire(cmd.sessionId);
+          this.connectorBridge.retire(cmd.sessionId);
+        }
         finish(REFERENCE_UNAVAILABLE);
         return;
       }
@@ -3729,8 +3779,10 @@ export class Daemon {
         finish("checkout_unavailable");
         return;
       }
-      if (cmd.kind === "prompt" && (!queued || this.sessions.get(cmd.sessionId) === queued))
+      if (cmd.kind === "prompt" && (!queued || this.sessions.get(cmd.sessionId) === queued)) {
         this.workspaceMcp.retire(cmd.sessionId);
+        this.connectorBridge.retire(cmd.sessionId);
+      }
       if (cmd.kind === "session.file.read" || cmd.kind === "session.file.write") {
         // 07.17.1.1 (P1): a code and at most a size; the log line carries the command id and the code only.
         const e = err instanceof SessionFileError ? err : new SessionFileError("transfer_failed");
@@ -4105,7 +4157,15 @@ export class Daemon {
     };
     if (reference) await validateReferences();
     checkTurn();
+    // A prompt with files is always its own turn (ADR-0045), never a steer.
+    const steer =
+      !prompt.files?.length &&
+      prompt.delivery === "steer" &&
+      s.runtime.capabilities.supportsSteer &&
+      !!s.runtime.steer;
     this.workspaceMcp.retire(cmd.sessionId);
+    // 07.42 (ADR-0117 §1): a steer joins the running turn, which keeps its connector tools.
+    if (!steer) this.connectorBridge.retire(cmd.sessionId);
     // P-10: images go to the adapter in memory only, and only to a runtime that can take them.
     if (prompt.images?.length && !s.runtime.capabilities.supportsImages) {
       throw new Error(IMAGES_NOT_SUPPORTED_MESSAGE);
@@ -4160,12 +4220,6 @@ export class Daemon {
     // 07.13 (PD-09): this turn's browser grant (absent = not allowed) and whether it runs in Full access.
     if (this.revoked) return;
     checkTurn();
-    // A prompt with files is always its own turn (ADR-0045), never a steer.
-    const steer =
-      paths === null &&
-      prompt.delivery === "steer" &&
-      s.runtime.capabilities.supportsSteer &&
-      !!s.runtime.steer;
     // LO-04: a steer that joins the running turn keeps that turn's member data and unloads another member's sign-in.
     this.browser.onPrompt(cmd.sessionId, prompt.promptId, prompt.browser, {
       fullAccess: mode === "fullAccess" && this.gate.optIn,
@@ -4174,6 +4228,7 @@ export class Daemon {
     // 07.13.1.1 (PD-10): this turn's `ocw_session` grant (absent = no tool); a steer joins the running turn.
     this.sessionTools.onPrompt(cmd.sessionId, prompt.promptId, prompt.sessionTools, { steer });
     this.workspaceMcp.onPrompt(cmd.sessionId, prompt.promptId, steer ? undefined : prompt.workspaceMcp);
+    this.connectorBridge.onPrompt(cmd.sessionId, prompt.promptId, prompt.connectors, { steer });
     // 07.13.1.1.4 review CR-01 (LO-04): a joined steer emits no `prompt.started`, so another member's signed-in page is
     // closed (and the running turn marked mixed) before the runtime can read the steer.
     if (steer) await this.browser.onSteer(cmd.sessionId, prompt.promptId);
@@ -4635,6 +4690,7 @@ export class Daemon {
       // 07.13.1.1 (PD-10): the start's grant decides whether the adapter offers `ocw_session` from the start.
       this.sessionTools.onPrompt(cmd.sessionId, null, payload.sessionTools);
       this.workspaceMcp.onPrompt(cmd.sessionId, null, payload.workspaceMcp);
+      this.connectorBridge.onPrompt(cmd.sessionId, null, payload.connectors);
       // 07.27 (D-23, D-34): the session's skills bundle is ready on disk before its runtime starts; a bundle that
       // cannot be loaded leaves the session without skills (`ok: false` below), it never fails the start.
       const skills = payload.skills ? await this.loadSkills(cmd.sessionId, payload.skills) : null;
@@ -4670,6 +4726,7 @@ export class Daemon {
                           this.workspaceMcp.forSession(cmd.sessionId),
                         )
                       : this.workspaceMcp.forSession(cmd.sessionId),
+                  connectors: this.connectorBridge.forSession(cmd.sessionId),
                 }),
             ...(payload.model ? { model: payload.model } : {}),
             ...(payload.effort ? { effort: payload.effort } : {}),
