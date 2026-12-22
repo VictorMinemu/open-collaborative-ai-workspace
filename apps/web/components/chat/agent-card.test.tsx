@@ -1786,7 +1786,10 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC § 2.1, �
       badge: "Creada por el espacio de trabajo",
       note: "Esta tarjeta la creó el espacio de trabajo, no el bot.",
     });
-    const english = { badge: "Created by the workspace", note: "This card was made by the workspace, not by the bot." };
+    const english = {
+      badge: "Created by the workspace",
+      note: "This card was made by the workspace, not by the bot.",
+    };
     const enView = { ...connectView(), language: "en" } as AgentCard["connect"];
     expect(badgeOf(render(connectCard(enView), "c", { me: ANA, author: NOVA }))).toEqual(english);
     // A connect card without its view knows no language, and a non-connect card is English (the app UI is).
