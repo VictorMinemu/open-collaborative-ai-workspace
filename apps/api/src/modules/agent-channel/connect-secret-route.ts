@@ -24,6 +24,7 @@ import {
   transition,
 } from "./connect-requests";
 import { updateConnectCard } from "./connect-view";
+import { statedHostHolds } from "./public-list";
 
 /**
  * Phase 07.41-21 (D-02 station 7, D-03 W3, D-05, Pitfall 5; CC-11, CC-12; T-07.41-21-01 … -05): the sealed key field.
@@ -33,7 +34,9 @@ import { updateConnectCard } from "./connect-view";
  *    character (else 400 `invalid_key`, the same answer for every shape; nothing reaches the service).
  * 2. One tenant transaction as the caller: the request (404 when not theirs: owner-only RLS), the secret widget in
  *    state idle or failed and the same hash (else 409 `card_not_decidable`), not expired (else 409 `card_expired`),
- *    `connector.connect` decided again, and the card's audience decided again (`decideTap`: a team, people or the
+ *    `connector.connect` decided again, the server still at the host the card showed (07.41 review ME-04,
+ *    `statedHostHolds`: else the card fails and 409 `changed_since`, nothing is sent), and the card's audience decided
+ *    again (`decideTap`: a team, people or the
  *    company must still be allowed, and the server's widening must still be exactly the one the card stated). A
  *    refusal fails the card with `not_allowed` (403). Otherwise the request moves to pending (a second key waits).
  * 3. `saveConnectSecret` (connectors): the key lists the server's tools through egress, outside any transaction; only
@@ -55,6 +58,7 @@ const CARD_NOT_FOUND = "Card not found";
 const NOT_DECIDABLE = "This card can't do that";
 const EXPIRED = "This card expired. Ask again to connect.";
 const NOT_ALLOWED = "You can't do this anymore. Ask an admin if you need it.";
+const CHANGED_SINCE = "This service changed since the card was posted. Ask again to connect.";
 const INVALID_KEY = "Paste the key on one line, up to 4,096 characters.";
 const KEY_REJECTED = "That key didn't work. Copy it again and paste it here.";
 
@@ -203,6 +207,13 @@ export function registerConnectSecretRoute(
           await failConnectRequest(tx, core, row, "not_allowed");
           return { kind: "not_allowed" as const };
         }
+        // 07.41 review ME-04: the key goes only to the host the card showed (the server's address as it is now).
+        const candidate = ConnectStoredCandidate.safeParse(row.candidate ?? {});
+        const stated = candidate.success ? (candidate.data.unreviewed ?? null) : null;
+        if (!(await statedHostHolds(tx, row.serverId, stated))) {
+          await failConnectRequest(tx, core, row, "not_allowed");
+          return { kind: "changed" as const };
+        }
         if (!(await perms.can(req, tx, "connector.connect"))) {
           await failConnectRequest(tx, core, row, "not_allowed");
           return { kind: "not_allowed" as const };
@@ -223,6 +234,7 @@ export function registerConnectSecretRoute(
         return { kind: "allowed" as const, row: pending, ...tap };
       });
       if (decided.kind === "expired") throw conflict(EXPIRED, "card_expired");
+      if (decided.kind === "changed") throw conflict(CHANGED_SINCE, "changed_since");
       if (decided.kind === "not_allowed") throw forbidden(NOT_ALLOWED, "not_allowed");
       const { row, audience, consented } = decided;
       const userId = row.askerUserId;

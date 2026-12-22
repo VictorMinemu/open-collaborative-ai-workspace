@@ -26,6 +26,7 @@ import { failConnectRequest } from "./connect-complete";
 import { registerConnectConfirmRoutes } from "./connect-confirm-routes";
 import {
   type ConnectRequestRow,
+  ConnectStoredCandidate,
   loadConnectRequest,
   serverWideningOf,
   signInAbandoned,
@@ -33,6 +34,7 @@ import {
 } from "./connect-requests";
 import { registerConnectSecretRoute } from "./connect-secret-route";
 import { updateConnectCard } from "./connect-view";
+import { statedHostHolds } from "./public-list";
 
 /**
  * Phase 07.41 (D-02 station 7, D-03, R-03; CC-10 … CC-12): the person's routes on their own `connect` card, under
@@ -46,8 +48,9 @@ import { updateConnectCard } from "./connect-view";
  * 1. One tenant transaction as the caller: the request (404 when not theirs), the sign-in widget in state idle or
  *    failed (or, 07.41 review ME-02, pending past its flow's life: abandoned at the vendor, failed `vendor_cancel`
  *    first) and the same hash (else 409 `card_not_decidable`, the 07.26 card routes' code), not expired (else the
- *    request is marked expired and 409 `card_expired`), and `connector.connect` decided again now (else the request
- *    fails with `not_allowed` and 403 `not_allowed`). Refusals write no flow record.
+ *    request is marked expired and 409 `card_expired`), the server still at the host the card showed (07.41 review
+ *    ME-04, `statedHostHolds`: else the request fails and 409 `changed_since`), and `connector.connect` decided again
+ *    now (else the request fails with `not_allowed` and 403 `not_allowed`). Refusals write no flow record.
  * 2. Outside any transaction: `startConnectSignIn` (the Settings button's `startOAuthFlow`, with the request carried
  *    in the flow record). A server the asker can no longer use fails the request (`not_allowed`); a connector refusal
  *    fails it as retryable (`service_down`) and answers the connector's own 409.
@@ -70,6 +73,7 @@ const CARD_NOT_FOUND = "Card not found";
 const NOT_DECIDABLE = "This card can't do that";
 const EXPIRED = "This card expired. Ask again to connect.";
 const NOT_ALLOWED = "You can't do this anymore. Ask an admin if you need it.";
+const CHANGED_SINCE = "This service changed since the card was posted. Ask again to connect.";
 
 const cardNotFound = () => notFound(CARD_NOT_FOUND, "card_not_found");
 const notDecidable = () => conflict(NOT_DECIDABLE, "card_not_decidable");
@@ -119,6 +123,12 @@ export async function decideTapAudience(
   return { audience: decision.audience, consented: widening };
 }
 
+/** The public-list host and namespace the request's card showed (`ConnectStoredCandidate.unreviewed`), or null. */
+export function statedUnreviewedOf(row: ConnectRequestRow): { host: string; publisher: string } | null {
+  const candidate = ConnectStoredCandidate.safeParse(row.candidate ?? {});
+  return candidate.success ? (candidate.data.unreviewed ?? null) : null;
+}
+
 /**
  * The sign-in tap (steps 1–3 above) on `requestId` with `actionHash`, as the caller: the `sign-in` route's whole body,
  * and 07.41-20's multi-select commit (R-03: the selection and the sign-in are one tap, so the choose route starts the
@@ -150,6 +160,11 @@ export async function signInFromCard(
       return { kind: "expired" as const };
     }
     if (!row.actionHash || row.actionHash !== actionHash || !row.serverId) throw notDecidable();
+    // 07.41 review ME-04: the sign-in goes only to the host the card showed (the server's address as it is now).
+    if (!(await statedHostHolds(tx, row.serverId, statedUnreviewedOf(row)))) {
+      await failConnectRequest(tx, core, row, "not_allowed");
+      return { kind: "changed" as const };
+    }
     if (!(await perms.can(req, tx, "connector.connect"))) {
       await failConnectRequest(tx, core, row, "not_allowed");
       return { kind: "not_allowed" as const };
@@ -162,6 +177,7 @@ export async function signInFromCard(
     return { kind: "allowed" as const, row, audience: tap.audience, consented: tap.consented };
   });
   if (decided.kind === "expired") throw conflict(EXPIRED, "card_expired");
+  if (decided.kind === "changed") throw conflict(CHANGED_SINCE, "changed_since");
   if (decided.kind === "not_allowed") throw forbidden(NOT_ALLOWED, "not_allowed");
   const { row, audience, consented } = decided;
 
