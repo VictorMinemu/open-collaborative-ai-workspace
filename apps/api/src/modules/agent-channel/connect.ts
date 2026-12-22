@@ -63,6 +63,7 @@ import {
   type RegistryBinding,
   registryBindingMatches,
   registryCandidate,
+  registryDisplayName,
   signinKindOf,
   templateStation,
   understand,
@@ -280,20 +281,12 @@ const memberUrlOptions = (core: Core) => ({
 });
 
 /**
- * The name a public-list install gets: the row's title when its words are exactly the person's, else the person's own
- * words. No other registry text ever becomes a catalog name, a card body or an answer (T-07.41-15-04).
+ * The name a public-list install gets: the person's own words when the row's title says exactly them, else the row's
+ * name slug (`registryDisplayName`, 07.41-15 review). No registry free text ever becomes a catalog name, a card body
+ * or an answer (T-07.41-15-04).
  */
 function installNameOf(understood: ConnectUnderstood, entry: RegistryMirrorEntry): string {
-  const words = (v: string) =>
-    v
-      .normalize("NFKD")
-      .replace(/\p{M}+/gu, "")
-      .toLowerCase()
-      .split(/[^\p{L}\p{N}]+/u)
-      .filter(Boolean)
-      .join(" ");
-  const title = entry.title?.trim() ?? "";
-  return title && words(title) === words(understood.service) ? title : understood.service;
+  return registryDisplayName(entry, understood.service);
 }
 
 /** A public-list pick: its row, its address (filled when templated) and the install plan, or why not. */

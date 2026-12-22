@@ -28,6 +28,15 @@ describe("cut", () => {
     expect(cut("ab🚀", 3)).toBe("ab");
   });
 
+  it("drops every format character (bidi overrides, zero-width marks, BOM, soft hyphen): 07.41-15 review", () => {
+    expect(cut("\u202eskaT", 200)).toBe("skaT");
+    expect(cut("No\u200btion", 200)).toBe("Notion");
+    expect(cut("No\u200c\u200dtion\u2060", 200)).toBe("Notion");
+    expect(cut("\ufeffNotion\u00ad", 200)).toBe("Notion");
+    expect(cut("Notion\u2066 official\u2069", 200)).toBe("Notion official");
+    expect(cut("\u200b\u202e", 10)).toBeNull();
+  });
+
   it("is null for blank text, including text that is only control characters", () => {
     expect(cut(undefined, 10)).toBeNull();
     expect(cut("   ", 10)).toBeNull();

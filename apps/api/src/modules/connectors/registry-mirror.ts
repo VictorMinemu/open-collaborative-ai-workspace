@@ -167,14 +167,19 @@ function withoutControls(text: string): string {
   for (const ch of text) {
     const c = ch.charCodeAt(0);
     if ((c >= 0x09 && c <= 0x0d) || c === 0x85) out += " ";
-    else if (c > 0x1f && (c < 0x7f || c > 0x9f)) out += ch;
+    // 07.41-15 review: format characters (\p{Cf}: bidi overrides and isolates, zero-width marks, BOM, soft hyphen)
+    // are dropped too, so no stored title can look like another one.
+    else if (c > 0x1f && (c < 0x7f || c > 0x9f) && !FORMAT_CHAR.test(ch)) out += ch;
   }
   return out;
 }
 
+/** One format character (Unicode general category Cf). */
+const FORMAT_CHAR = /^\p{Cf}$/u;
+
 /**
  * Registry text as the database can hold it: whitespace controls read as spaces, every other control character
- * dropped, a lone surrogate replaced by U+FFFD (`toWellFormed`); then at most `max` UTF-16 units, never ending in half
+ * and every format character (\p{Cf}) dropped, a lone surrogate replaced by U+FFFD (`toWellFormed`); then at most `max` UTF-16 units, never ending in half
  * a surrogate pair; blank = null. One bad string can otherwise fail the whole `app.mcp_registry_apply` batch.
  */
 export function cut(text: string | undefined, max: number): string | null {

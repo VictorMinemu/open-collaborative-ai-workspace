@@ -284,26 +284,37 @@ function scoreOf(hit: FindMirrorHit, key: string): number | null {
   if (keyWords.every((w) => verified.has(w))) score += 4;
   const meaningful = wordsOf(last).filter((w) => !GENERIC_WORDS.has(w));
   if (keyOfWords(last) === key || (meaningful.length > 0 && meaningful.join(" ") === key)) score += 2;
-  if (hit.title && keyOfWords(hit.title) === key) score += 1;
+  if (titleSaysWords(hit.title, key)) score += 1;
   if (score > 0) return score;
   const all = new Set([...wordsOf(hit.title ?? ""), ...wordsOf(hit.name), ...wordsOf(hit.host)]);
   return keyWords.every((w) => all.has(w)) ? 0 : null;
 }
 
 /**
- * The label a person reads for a row (07.41-15 review: a publisher's free text is never trusted): its title only when
- * the title's words are exactly the person's (it then says nothing the person did not), else its name's last part, a
- * short slug the public list restricts to letters, digits, dots, dashes and underscores. Never its description.
+ * 07.41-15 review: a publisher's title "says" the person's words only when the two are equal after NFKC, case folding
+ * and whitespace collapsing (`serviceKeyOf`). Symbols, bidi controls and zero-width characters stay significant, so
+ * "Tasks\u200b", "\u202eTasks" or "Tasks ✓" never pass for "Tasks".
  */
-function labelOfHit(hit: FindMirrorHit, key: string): string {
-  const title = hit.title?.trim() ?? "";
-  const raw = title && keyOfWords(title) === key ? title : partsOf(hit.name).last;
-  return raw.slice(0, 120) || hit.name.slice(0, 120);
+function titleSaysWords(title: string | null, words: string): boolean {
+  const said = serviceKeyOf(words);
+  return title !== null && said.length > 0 && serviceKeyOf(title) === said;
 }
 
-function candidateOf(hit: FindMirrorHit, wordKey: string): FindCandidate {
+/**
+ * The name a person reads for a public-list row, on its option and on the catalog row an install creates (07.41-15
+ * review: a publisher's free text is never trusted, nor shown raw). The person's OWN words when the row's title says
+ * exactly them (`titleSaysWords`), else the row's name slug (the part after "/", which the public list restricts to
+ * letters, digits, dots, dashes and underscores). Never its title as written, never its description.
+ */
+export function registryDisplayName(row: { name: string; title: string | null }, words: string): string {
+  const own = words.normalize("NFKC").replace(/\s+/gu, " ").trim();
+  const raw = titleSaysWords(row.title, words) ? own : partsOf(row.name).last;
+  return raw.slice(0, 120) || row.name.slice(0, 120);
+}
+
+function candidateOf(hit: FindMirrorHit, words: string): FindCandidate {
   return {
-    label: labelOfHit(hit, wordKey),
+    label: registryDisplayName(hit, words),
     host: hit.host,
     publisher: partsOf(hit.name).publisher,
     version: hit.version,
@@ -314,7 +325,7 @@ function candidateOf(hit: FindMirrorHit, wordKey: string): FindCandidate {
 
 /** One public-list row as a choice candidate for the person's `words` (a re-asked card after the row changed). */
 export function registryCandidate(hit: FindMirrorHit, words: string): FindCandidate {
-  return candidateOf(hit, keyOfWords(words));
+  return candidateOf(hit, words);
 }
 
 /**
@@ -386,7 +397,7 @@ export function findStation(p: {
   // choice card that shows the whole host, the verified namespace and that it was not reviewed; nothing is installed
   // before that tap.
   if (offered.length > 0) {
-    return { choose: offered.slice(0, CONNECT_CHOICES_MAX).map((hit) => candidateOf(hit, wordKey)) };
+    return { choose: offered.slice(0, CONNECT_CHOICES_MAX).map((hit) => candidateOf(hit, p.words)) };
   }
   if (plausible.length > 0) return { stop: "advanced_not_yet" };
   return { stop: restOnly ? "has_api_not_yet" : "not_found" };

@@ -9,6 +9,7 @@ import {
   installPlan,
   registryBindingMatches,
   registryCandidate,
+  registryDisplayName,
   signinKindOf,
   templateStation,
   wayInStation,
@@ -297,6 +298,38 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
     expect(JSON.stringify(out)).not.toContain("verified by your admin");
   });
 
+  it("a label is never the publisher's raw title: the person's own words when it matches, else the slug", () => {
+    const label = (title: string, words = "Tasks") => {
+      const out = findStation({
+        words,
+        catalog: [],
+        mirror: [hit("io.github.a/tasks", { title, kind: "direct" })],
+      });
+      return "choose" in out ? out.choose[0]?.label : null;
+    };
+    // NFKC, case and whitespace do not matter: the label is the person's own words, never the title's spelling.
+    expect(label("TASKS")).toBe("Tasks");
+    expect(label("Ｔａｓｋｓ")).toBe("Tasks");
+    expect(label("  tasks  ", "Tasks")).toBe("Tasks");
+    // Symbols, bidi and zero-width characters do: a lookalike title reads as the name's slug.
+    for (const lookalike of [
+      "Tasks\u200b",
+      "Ta\u200dsks",
+      "\u202eTasks",
+      "Tasks\u2066",
+      "Tasks!",
+      "Tasks ✓",
+    ]) {
+      expect(label(lookalike), JSON.stringify(lookalike)).toBe("tasks");
+    }
+  });
+
+  it("the install name follows the same rule (the person's words, else the slug)", () => {
+    expect(registryDisplayName({ name: "io.github.a/tasks", title: "tasks" }, "Tasks")).toBe("Tasks");
+    expect(registryDisplayName({ name: "io.github.a/tasks", title: "Tasks\u200b" }, "Tasks")).toBe("tasks");
+    expect(registryDisplayName({ name: "io.github.a/tasks-x", title: null }, "Tasks")).toBe("tasks-x");
+  });
+
   it("no public-list row is ever a pick, whatever its name or title says", () => {
     const cases = [
       [hit("io.github.notion/notion", { title: "Notion", kind: "direct" })],
@@ -321,7 +354,8 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
     expect(out.choose).toHaveLength(CONNECT_CHOICES_MAX);
     expect(CONNECT_CHOICES_MAX).toBe(6);
     expect(out.choose[0]).toEqual({
-      label: "Planner",
+      // The person's own words ("planner"), never the publisher's spelling of the title.
+      label: "planner",
       host: "p0.example",
       publisher: "io.github.p0",
       ...SHOWN,
