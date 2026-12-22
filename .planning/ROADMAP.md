@@ -3194,7 +3194,7 @@ Plans:
 - [x] 07.42-03-PLAN.md — W1 · ocw catalog: connect and connections tools, connectors:* scopes kept workspace-only (ExternalMcpScope)
 - [x] 07.42-04-PLAN.md — W1 · ADR for the Work Zone connector bridge plus its decision test
 - [x] 07.42-05-PLAN.md — W2 · Tracer 3/6: API half part 1 (connector generation migration, principal, work-connectors grant, relay and call)
-- [ ] 07.42-06-PLAN.md — W3 · Tracer 4/6: API half part 2 (hub/link/app wiring, test helper) proven against FakeDevice and whoami
+- [x] 07.42-06-PLAN.md — W3 · Tracer 4/6: API half part 2 (hub/link/app wiring, test helper) proven against FakeDevice and whoami
 - [x] 07.42-07-PLAN.md — W2 · Tracer 5/6: daemon half (relay, in-process ocw_connectors for Claude Code, redacted mapper rows, Device Link wiring)
 - [ ] 07.42-08-PLAN.md — W4 · Tracer 6/6: Claude Code calls whoami end to end (real API + real daemon + fake SDK), audited work_zone, canary-clean
 - [ ] 07.42-09-PLAN.md — W5 · Codex: connectors-mcp stdio shim, control socket family, -c overrides, digest-keyed restart, alias reservation
