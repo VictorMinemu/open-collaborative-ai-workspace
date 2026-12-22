@@ -114,17 +114,23 @@ it("upgrades real single-account rows and their shares, keeping labels usable an
         values($1,$2,$3,$4,$5,'SO-1','get_order','id','[{"pointer":"/status","label":"Status"}]',$6,60,$6)`,
         [org, message, chat, agent, server, user],
       );
-      rows.push({ ...fixture, account, secret, sealed, message });
+      rows.push({ ...fixture, user, account, secret, sealed, message });
     }
     await runMigrations({ migratorUrl, log: () => {} });
+    // The pre-migration seeds above run on the earlier schema; at head the account is read where every account lives now
+    // (07.40): a member-custody row of connector_accounts with the same id.
     for (const row of rows) {
       const [saved] = (
         await pool.query(
-          "select c.label,c.label_key,c.account_label,c.is_default,c.aad_form,c.secret_id,s.ciphertext,h.resource_id from app.connector_connections c join app.secrets s on s.id=c.secret_id join app.member_account_shares h on h.user_id=c.user_id and h.resource_kind='connector' where c.id=$1",
+          "select c.custody,c.audience_kind,c.method,c.owner_user_id,c.label,c.label_key,c.account_label,c.is_default,c.aad_form,c.secret_id,s.ciphertext,h.resource_id from app.connector_accounts c join app.secrets s on s.id=c.secret_id join app.member_account_shares h on h.user_id=c.owner_user_id and h.resource_kind='connector' where c.id=$1",
           [row.account],
         )
       ).rows;
       expect(saved).toEqual({
+        custody: "member",
+        audience_kind: "owner",
+        method: "secret",
+        owner_user_id: row.user,
         label: row.name,
         label_key: connectorLabelKey(row.name),
         account_label: row.source,

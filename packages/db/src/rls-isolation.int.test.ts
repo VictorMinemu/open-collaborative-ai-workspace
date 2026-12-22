@@ -609,13 +609,22 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.connector_oauth_clients (organization_id, server_id, issuer, client_id, client_secret_id, method) values ($1, $2, 'https://auth.crm.example.test', 'ocw-client', $3, 'pre_registered')",
     [org, crm, clientSecret],
   );
+  // 07.40 (D-01, D-05): the member's own account lives in connector_accounts (member custody, owner audience, AAD form
+  // 2); the share names that account.
+  const memberAccount = randomUUID();
   await q(
-    "insert into app.connector_connections (organization_id, user_id, server_id, status, secret_id, issuer, client_id, scopes, account_label, access_expires_at) values ($1, $2, $3, 'connected', $4, 'https://auth.crm.example.test', 'ocw-client', '{crm.read}', 'ada@example.test', now() + interval '1 hour')",
-    [org, user, crm, connSecret],
+    "insert into app.connector_accounts (id, organization_id, server_id, custody, method, audience_kind, owner_user_id, label, label_key, is_default, aad_form, status, secret_id, issuer, client_id, scopes, account_label, access_expires_at, created_by) values ($1, $2, $3, 'member', 'oauth', 'owner', $4, 'Account 1', 'account 1', true, 2, 'connected', $5, 'https://auth.crm.example.test', 'ocw-client', '{crm.read}', 'ada@example.test', now() + interval '1 hour', $4)",
+    [memberAccount, org, crm, user, connSecret],
+  );
+  // Enumeration-only row of the earlier member table while it still exists (07.40-20 drops the table and this row with
+  // the enumerations that name it). On the organization-secret Docs server, so the mirror makes no account of it.
+  await q(
+    "insert into app.connector_connections (organization_id, user_id, server_id, status) values ($1, $2, $3, 'connected')",
+    [org, user, mcp],
   );
   await q(
     "insert into app.member_account_shares (organization_id, user_id, conversation_id, resource_kind, resource_id, readers_at_grant) values ($1, $2, $3, 'connector', $4, 1)",
-    [org, user, conv, crm],
+    [org, user, conv, memberAccount],
   );
   // Phase 07.14 (D-06): the organization's own account on an `org_oauth` server; only state, the bundle is sealed.
   const ops = randomUUID();
@@ -628,9 +637,16 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.secrets (id, organization_id, name, kind, ciphertext, iv, tag) values ($1, $2, 'org conn', 'connector_credential', 'c', 'i', 't')",
     [orgConnSecret, org],
   );
+  // 07.40: the organization's per-server account (organization custody, company audience, AAD form 3).
   await q(
-    "insert into app.connector_org_connections (organization_id, server_id, method, status, secret_id, issuer, client_id, scopes, account_label, connected_by, access_expires_at) values ($1, $2, 'oauth', 'connected', $3, 'https://auth.ops.example.test', 'ocw-client', '{ops.read}', 'ops@example.test', $4, now() + interval '1 hour')",
+    "insert into app.connector_accounts (organization_id, server_id, custody, method, audience_kind, label, label_key, aad_form, status, secret_id, issuer, client_id, scopes, account_label, access_expires_at, created_by) values ($1, $2, 'org', 'oauth', 'company', 'ops@example.test', 'ops@example.test', 3, 'connected', $3, 'https://auth.ops.example.test', 'ocw-client', '{ops.read}', 'ops@example.test', now() + interval '1 hour', $4)",
     [org, ops, orgConnSecret, user],
+  );
+  // Enumeration-only row of the earlier organization table (dropped by 07.40-20); on the organization-secret Docs
+  // server, so the mirror makes no account of it.
+  await q(
+    "insert into app.connector_org_connections (organization_id, server_id, method, status) values ($1, $2, 'oauth', 'connected')",
+    [org, mcp],
   );
   await q(
     `insert into app.vault_items (id, organization_id, scope, owner_user_id, name, handle, kind, injection, allowed_hosts, secret_ref, created_by) values ($1, $2, 'personal', $3, 'ERP key', 'k_abcdefghij', 'api_key', '{"header":"Authorization","scheme":"bearer"}', '{erp.example.test}', $4::jsonb, $3)`,
@@ -1430,12 +1446,19 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.connector_proposals (organization_id, proposer_user_id, url, url_key, source, expires_at) values ($1, $2, 'https://mcp.holded.example/mcp', 'https://mcp.holded.example/mcp', 'url', now() + interval '30 days')",
     [org, user],
   );
+  // 07.40: the bot's fixed account (bot custody and audience, AAD form 5).
   await q(
-    "insert into app.connector_bot_connections (organization_id, agent_id, server_id, status, secret_id, connected_by) values ($1, $2, $3, 'connected', $4, $5)",
-    [org, agent, crm, connSecret, user],
+    "insert into app.connector_accounts (organization_id, server_id, custody, method, audience_kind, agent_id, label, label_key, aad_form, status, secret_id, created_by) values ($1, $2, 'bot', 'oauth', 'bot', $3, 'Bot account', 'bot account', 5, 'connected', $4, $5)",
+    [org, crm, agent, connSecret, user],
   );
-  // Phase 07.40 (D-01, D-05): the three connections above are mirrored into connector_accounts with their ids; one
-  // shared team account (AAD form 4) on the organization server, usable by Engineering, adds the audience table.
+  // Enumeration-only row of the earlier bot table (dropped by 07.40-20); on the organization-secret Docs server, so the
+  // mirror makes no account of it.
+  await q(
+    "insert into app.connector_bot_connections (organization_id, agent_id, server_id, status, connected_by) values ($1, $2, $3, 'connected', $4)",
+    [org, agent, mcp, user],
+  );
+  // Phase 07.40 (D-01, D-05): next to the member, organization and bot accounts above, one shared team account (AAD
+  // form 4) on the organization server, usable by Engineering, adds the audience table.
   const teamAccount = randomUUID();
   await q(
     "insert into app.connector_accounts (id, organization_id, server_id, custody, method, audience_kind, label, label_key, aad_form, status, created_by) values ($1, $2, $3, 'org', 'oauth', 'units', 'Engineering', 'engineering', 4, 'connected', $4)",
@@ -3472,29 +3495,37 @@ describe("tenant isolation (RLS)", () => {
         tbl === "app.connector_accounts";
       expect(scoped.get(tbl), tbl).toMatchObject({ rls: true, force: true, policies: ownerOnly ? 2 : 1 });
       const owner =
-        tbl === "app.connector_connections" || tbl === "app.connector_accounts"
+        tbl === "app.connector_connections"
           ? (
               await migrator.query(
                 "select user_id from app.connector_connections where organization_id = $1 limit 1",
                 [A],
               )
             ).rows[0].user_id
-          : null;
+          : tbl === "app.connector_accounts"
+            ? (
+                await migrator.query(
+                  "select owner_user_id from app.connector_accounts where organization_id = $1 and custody = 'member' limit 1",
+                  [A],
+                )
+              ).rows[0].owner_user_id
+            : null;
       const own = await inTenant(A, () => app.query(`select count(*)::int as n from ${tbl}`), owner);
       expect(own.rows[0].n, `${tbl} seeded`).toBeGreaterThan(0);
     }
-    // The `mcp.manage` path over every member's connection (WINDOWS #186): migrator-owned, fixed search_path,
-    // executable by the app role only, scoped to the tenant transaction's organization.
+    // The `mcp.manage` path over every member's account (WINDOWS #186; since 07.40 the counts and the one clearing for
+    // every custody read connector_accounts): migrator-owned, fixed search_path, executable by the app role only, scoped
+    // to the tenant transaction's organization.
     const fns = await migrator.query(
       `select p.proname, p.prosecdef, pg_get_userbyid(p.proowner) as owner, p.proconfig,
               has_function_privilege('ocw_app', p.oid, 'execute') as app,
               has_function_privilege('public', p.oid, 'execute') as public
          from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-        where n.nspname = 'app' and p.proname in ('connector_connection_counts', 'clear_connector_connections')
+        where n.nspname = 'app' and p.proname in ('connector_connection_counts', 'clear_connector_accounts')
         order by 1`,
     );
     expect(fns.rows).toEqual(
-      ["clear_connector_connections", "connector_connection_counts"].map((proname) => ({
+      ["clear_connector_accounts", "connector_connection_counts"].map((proname) => ({
         proname,
         prosecdef: true,
         owner: "ocw_migrator",
@@ -3503,67 +3534,101 @@ describe("tenant isolation (RLS)", () => {
         public: false,
       })),
     );
-    const total = async (org: string) =>
+    /** Members with an account per server (what the counts report), and every account of `org`. */
+    const members = async (org: string) =>
       (
         await migrator.query(
-          "select count(*)::int as n from app.connector_connections where organization_id = $1",
+          "select count(distinct (server_id, owner_user_id))::int as n from app.connector_accounts where organization_id = $1 and custody = 'member'",
           [org],
         )
       ).rows[0].n as number;
+    const total = async (org: string) =>
+      (
+        await migrator.query(
+          "select count(*)::int as n from app.connector_accounts where organization_id = $1",
+          [org],
+        )
+      ).rows[0].n as number;
+    expect(await members(A)).toBeGreaterThan(0);
     const counted = await inTenant(A, () =>
       app.query("select coalesce(sum(connections), 0)::int as n from app.connector_connection_counts(null)"),
     );
-    expect(counted.rows[0].n).toBe(await total(A));
+    expect(counted.rows[0].n).toBe(await members(A));
     // Without a tenant the functions see nothing; org B's clearing never reaches org A's rows.
     expect(
       (await app.query("select count(*)::int as n from app.connector_connection_counts(null)")).rows[0].n,
     ).toBe(0);
-    const aServer = (
+    const { server_id: aServer, agent_id: aBot } = (
       await migrator.query(
-        "select server_id from app.connector_connections where organization_id = $1 limit 1",
+        "select server_id, agent_id from app.connector_accounts where organization_id = $1 and custody = 'bot' limit 1",
         [A],
       )
-    ).rows[0].server_id;
+    ).rows[0];
     const before = await total(A);
-    await inTenant(B, () => app.query("select * from app.clear_connector_connections($1)", [aServer]));
+    for (const [server, bot] of [
+      [aServer, null],
+      [null, aBot],
+      [aServer, aBot],
+    ]) {
+      const cleared = await inTenant(B, () =>
+        app.query("select * from app.clear_connector_accounts($1, $2, '{member,org,bot}')", [server, bot]),
+      );
+      expect(cleared.rows, `B clears A's ${server ? "server" : ""} ${bot ? "bot" : ""}`).toEqual([]);
+    }
+    // Without a tenant the clearing deletes nothing either.
+    expect(
+      (await app.query("select * from app.clear_connector_accounts($1, null, '{member,org,bot}')", [aServer]))
+        .rows,
+    ).toEqual([]);
     expect(await total(A)).toBe(before);
   });
 
-  it("Phase 07.4: a member's connector connection of org B is invisible, unchangeable and unforgeable from org A", async () => {
+  it("Phase 07.4: a member's connector account of org B is invisible, unchangeable and unforgeable from org A", async () => {
     const b = (
       await migrator.query(
-        "select id, user_id, server_id from app.connector_connections where organization_id = $1",
+        "select id, owner_user_id, server_id from app.connector_accounts where organization_id = $1 and custody = 'member' limit 1",
         [B],
       )
     ).rows[0];
     expect(b).toBeDefined();
-    await inTenant(A, async () => {
-      expect(
-        (await app.query("select * from app.connector_connections where id = $1", [b.id])).rowCount,
-      ).toBe(0);
-      expect(
-        (
-          await app.query(
-            "update app.connector_connections set status = 'needs_reconnect', last_error = 'revoked' where id = $1",
-            [b.id],
-          )
-        ).rowCount,
-      ).toBe(0);
-      expect((await app.query("delete from app.connector_connections where id = $1", [b.id])).rowCount).toBe(
-        0,
+    // Neither a user-less session of A nor A's session carrying B's member id reaches it.
+    for (const user of [null, b.owner_user_id as string]) {
+      await inTenant(
+        A,
+        async () => {
+          expect(
+            (await app.query("select * from app.connector_accounts where id = $1", [b.id])).rowCount,
+          ).toBe(0);
+          expect(
+            (
+              await app.query(
+                "update app.connector_accounts set status = 'needs_reconnect', last_error = 'revoked' where id = $1",
+                [b.id],
+              )
+            ).rowCount,
+          ).toBe(0);
+          expect((await app.query("delete from app.connector_accounts where id = $1", [b.id])).rowCount).toBe(
+            0,
+          );
+        },
+        user,
       );
-    });
-    // A row claiming organization B, written in A's context, is refused by the tenant policy.
+    }
+    // A row claiming organization B, written in A's context (even as its own owner), is refused by the tenant policy.
+    const forged = randomUUID();
     await expect(
-      inTenant(A, () =>
-        app.query(
-          "insert into app.connector_connections (organization_id, user_id, server_id, status) values ($1, $2, $3, 'connected')",
-          [B, randomUUID(), b.server_id],
-        ),
+      inTenant(
+        A,
+        () =>
+          app.query(
+            "insert into app.connector_accounts (organization_id, server_id, custody, method, audience_kind, owner_user_id, label, label_key, aad_form, status) values ($1, $2, 'member', 'oauth', 'owner', $3, 'Forged', 'forged', 2, 'connected')",
+            [B, b.server_id, forged],
+          ),
+        forged,
       ),
     ).rejects.toThrow(/row-level security/);
     const after = await migrator.query(
-      "select status, last_error from app.connector_connections where id = $1",
+      "select status, last_error from app.connector_accounts where id = $1",
       [b.id],
     );
     expect(after.rows).toEqual([{ status: "connected", last_error: null }]);
@@ -3651,6 +3716,14 @@ describe("tenant isolation (RLS)", () => {
       }
     }
     expect((await byCustody(B)).rows.length).toBe(3);
+    // Nobody of the tenant truncates the accounts or their targets, not even a member account's owner (the bot accounts'
+    // 07.26 guarantee included).
+    for (const tbl of ["app.connector_accounts", "app.connector_account_audiences"]) {
+      await expect(
+        inTenant(A, () => app.query(`truncate ${tbl} cascade`), member.owner_user_id),
+        `truncate ${tbl}`,
+      ).rejects.toThrow(/permission denied/);
+    }
     // The candidates function answers only the caller's own lens in the caller's organization.
     const server = (
       await migrator.query(
