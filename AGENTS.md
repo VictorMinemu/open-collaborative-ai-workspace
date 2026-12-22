@@ -96,7 +96,7 @@ pnpm dev                # turbo dev for all apps
 pnpm lint               # biome check
 pnpm typecheck          # tsc --noEmit across workspaces
 pnpm test               # vitest
-pnpm verify             # lint, guard (Semgrep, licenses, CODEOWNERS), typecheck, every test; before any commit. Reuses passes whose inputs did not change; `--no-cache` runs everything and closes a phase; `pnpm verify:changed [ref]` = affected tests only, for iterating
+pnpm verify             # lint, guard (Semgrep, licenses, CODEOWNERS), typecheck, every test; before any commit. Reuses passes whose inputs did not change (`--no-cache` runs everything, about 27 min: only when the user asks); `pnpm verify:changed [ref]` = affected tests only, for iterating
 pnpm ocw setup && docker compose up -d --build --wait   # self-hosted stack (docs/INSTALL.md)
 pnpm gate:compose       # release gate on real images (isolated project, 34xx)
 ```
