@@ -243,3 +243,58 @@ it("recovery repairs a member, organization or bot failure only with that exact 
     await s.su.query("delete from app.connector_accounts where id=$1", [bot.id]);
   }
 });
+
+// 07.40 review MD-05: a shared organization-held account on a per-member server (AAD form 4, plans 13 and 15) that failed
+// in the background is offered for repair to whoever may manage that account, and to nobody else.
+it("recovery offers a failed shared account of a per-member server to the people who may manage it", async () => {
+  expect(atlasId).not.toBe("");
+  const { core } = s.stack.built;
+  const perms = createPermissionService(core);
+  const shared = (
+    await core.db.withTenant({ organizationId: s.orgA, userId: s.victorId }, (tx) =>
+      storeSharedAccount(tx, core, {
+        serverId: crm.id,
+        label: "info@",
+        audience: { kind: "company" },
+        method: "oauth",
+        bundle: {
+          kind: "oauth",
+          accessToken: "FAKE-SHARED-TOKEN",
+          expiresAt: null,
+          scopes: [],
+          issuer: `${s.fakeBase}/mcp-oauth`,
+          clientId: "ocw-test",
+          resource: `${s.fakeBase}/mcp-oauth/mcp`,
+          tokenEndpoint: `${s.fakeBase}/mcp-oauth/token`,
+          revocationEndpoint: null,
+          authMethod: "none",
+          accountLabel: null,
+        },
+        createdBy: s.victorId,
+      }),
+    )
+  ).id;
+  try {
+    const repairableBy = async (userId: string) => {
+      const f = {
+        id: randomUUID(),
+        organizationId: s.orgA,
+        userId,
+        agentId: atlasId,
+        cause: "managed_connection_lost",
+        connectionKind: "organization",
+        serverId: crm.id,
+        connectionId: shared,
+      } as unknown as Failure;
+      const found = await core.db.withTenant({ organizationId: s.orgA, userId }, (tx) =>
+        recoveryConnections(tx, perms, [f], true),
+      );
+      return found.get(f.id)?.kind ?? null;
+    };
+    // Víctor (mcp.manage) may manage a company account; Sam, a member, may not.
+    expect(await repairableBy(s.victorId)).toBe("manager");
+    expect(await repairableBy(s.samId)).toBeNull();
+  } finally {
+    await s.su.query("delete from app.connector_accounts where id=$1", [shared]);
+  }
+});

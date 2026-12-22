@@ -97,6 +97,10 @@ function accountsOf(mode: ConnectorAuthMode, candidates: readonly AccountCandida
   const labelOf = (c: AccountCandidate) => ({ label: cardTitle(c.label), isDefault: c.isDefault });
   if (isPerMemberMode(mode)) {
     const rows = candidates.filter((c) => c.audienceKind === "owner").slice(0, ACCOUNT_CHOICE_LABELS_MAX);
+    // 07.40 review MD-05: without an own account, the shared organization-held account the viewer's calls use there
+    // (company, team or named people in their audience; the same pick as on an organization server).
+    const shared = candidates.filter((c) => c.custody === "org");
+    if (!rows.length && shared.length > 0) return sharedAccountsOf(shared);
     const status = !rows.length
       ? "Not connected"
       : rows.some((r) => r.status === "needs_reconnect")
@@ -107,6 +111,12 @@ function accountsOf(mode: ConnectorAuthMode, candidates: readonly AccountCandida
     return { status, accounts: rows.map(labelOf), organizationAccount: false };
   }
   if (!isOrgCredentialMode(mode)) return { status: "Connected", accounts: [], organizationAccount: true };
+  return sharedAccountsOf(candidates);
+}
+
+/** The most specific shared account that answers for the viewer, or every tied one when a person has to choose. */
+function sharedAccountsOf(candidates: readonly AccountCandidate[]): ServerAccounts {
+  const labelOf = (c: AccountCandidate) => ({ label: cardTitle(c.label), isDefault: c.isDefault });
   const pick = pickAccount(candidates);
   if ("none" in pick) return { status: "Not connected", accounts: [], organizationAccount: false };
   if ("refused" in pick)

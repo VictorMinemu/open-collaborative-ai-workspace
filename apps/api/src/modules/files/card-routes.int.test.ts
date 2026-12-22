@@ -230,3 +230,49 @@ it("uses a uniform miss across agents, members, administrators, tenants and inve
       expect((await s.sam.request("GET", url)).status).toBe(404);
   }
 });
+
+// 07.40 review MD-05: on a per-member service, a viewer without an own account sees the shared organization-held
+// account their calls use (here the company's key), never "Not connected" and never another member's own account.
+it("a per-member connector card shows the shared account a viewer without an own account uses", async () => {
+  const { core } = s.stack.built;
+  const teamKey = await core.db.withTenant({ organizationId: s.orgA, userId: s.victorId }, (tx) =>
+    storeSharedAccount(tx, core, {
+      serverId: serviceId,
+      label: "team-key",
+      audience: { kind: "company" },
+      method: "secret",
+      bundle: { kind: "secret", value: secret },
+      createdBy: s.victorId,
+    }),
+  );
+  try {
+    const alexAgent = (await ok(s.alex.request("POST", "/api/v1/agents/personal", {}))).agent.id;
+    await ok(
+      s.alex.request("PATCH", "/api/v1/agents/" + alexAgent + "/capabilities", {
+        tools: [{ sourceKind: "mcp", sourceId: serviceId, tool: serviceTool }],
+      }),
+    );
+    const alexCard = CardFile.parse(
+      await ok(
+        s.alex.request(
+          "GET",
+          "/api/v1/files/card?ref=" +
+            encodeURIComponent(JSON.stringify({ root: "connector", id: serviceId, agentId: alexAgent })),
+        ),
+      ),
+    );
+    expect(alexCard).toMatchObject({
+      status: "Connected",
+      accounts: [{ label: "team-key", isDefault: false }],
+      organizationAccount: true,
+    });
+    expect(JSON.stringify(alexCard)).not.toMatch(/Not Sam|Work/);
+    // Sam's own account still answers his card.
+    expect(await card("connector", serviceId)).toMatchObject({
+      accounts: [{ label: "Work", isDefault: true }],
+      organizationAccount: false,
+    });
+  } finally {
+    await s.su.query("delete from app.connector_accounts where id=$1", [teamKey.id]);
+  }
+});

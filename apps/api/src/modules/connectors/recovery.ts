@@ -11,6 +11,8 @@ import {
   readCapabilities,
 } from "../bot-capabilities";
 import { agentResource, orgResource, type PermissionService } from "../organization";
+import { decideAccountManage } from "./account-rights";
+import { accountAudienceOf } from "./account-store";
 import { botAccountRights } from "./bot-accounts";
 
 type Failure = typeof backgroundFailures.$inferSelect;
@@ -48,6 +50,7 @@ export async function recoveryConnections(
       custody: A.custody,
       ownerUserId: A.ownerUserId,
       agentId: A.agentId,
+      audienceKind: A.audienceKind,
       status: A.status,
       usable: sql<boolean>`${isNotNull(A.secretId)}`,
     })
@@ -134,9 +137,13 @@ export async function recoveryConnections(
         row = failed;
       else if (
         f.connectionKind === "organization" &&
-        canManage &&
-        isOrgCredentialMode(server.authMode) &&
-        failed?.custody === "org"
+        failed?.custody === "org" &&
+        (isOrgCredentialMode(server.authMode)
+          ? canManage
+          : // 07.40 review MD-05: a shared organization-held account on a per-member server is repaired by whoever may
+            // manage that account (its audience decided by the one rule), never by every admin of the mode.
+            isPerMemberMode(server.authMode) &&
+            (await decideAccountManage(tx, perms, principal, await accountAudienceOf(tx, failed))).allowed)
       )
         row = failed;
       else if (
