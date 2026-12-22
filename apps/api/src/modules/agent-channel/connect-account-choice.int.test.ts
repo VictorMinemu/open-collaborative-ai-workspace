@@ -228,6 +228,8 @@ beforeAll(async () => {
           .filter((t: Json) => t.granted)
           .map((t: Json) => ({ sourceKind: t.sourceKind, sourceId: t.sourceId, tool: t.tool })),
         { sourceKind: "mcp", sourceId: server.id, tool: `${safe}__whoami` },
+        // A side-effecting tool (the fake declares it destructive), for the marks a choice must carry.
+        { sourceKind: "mcp", sourceId: server.id, tool: `${safe}__create_record` },
       ],
     }),
   );
@@ -478,5 +480,79 @@ describe("one tap decides the mailbox for the rest of the conversation (Task 2)"
     const only = await call((await turnOf(s.sam, samDm)).eventId);
     expect(only.status, JSON.stringify(only.body)).toBe(200);
     expect(await lastAccount(s.samId)).toBe(account.info);
+  });
+});
+
+/**
+ * Security review (07.41-22): a choice never launders a turn's marks. The re-run turn carries the taint, member data and
+ * session-output marks of the turn the card was posted from AND of every turn that reused the waiting card; the
+ * originating turn is read again at the tap (marks only ever go up).
+ */
+describe("the choice carries the asking turns' marks (security review)", () => {
+  // Sam is back in Soporte, so soporte@ and info@ both answer in #ops again (Alex's tie there).
+  beforeAll(async () => {
+    await ok(s.victor.request("POST", `/api/v1/units/${unit.soporte}/members`, { userId: s.samId }));
+  });
+
+  /** Alex's waiting card in `conversationId` (one posted by an earlier, unmarked turn). */
+  const waitingCard = async (conversationId: string) => {
+    const rows = (await choicesOf(s.alexId, conversationId)).filter((r) => r.state === "idle");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.tainted).toBe(false);
+    return rows[0] as Json;
+  };
+
+  /** The re-run turn's row after `who` taps `label` on `card`. */
+  async function tapAndRerun(card: Json, label: string): Promise<Json> {
+    const chosen = await tap(s.alex, String(card.card_message_id), label);
+    expect(chosen.status, JSON.stringify(chosen.body)).toBe(200);
+    const [delivery] = await cardActions(String(card.card_message_id));
+    expect(delivery?.cardAction.connected).toEqual({ service: "Gmail", label });
+    return (
+      await s.su.query(
+        "select event_id, tainted, member_data, session_output_read from app.agent_turns where event_id = $1",
+        [delivery?.eventId],
+      )
+    ).rows[0] as Json;
+  }
+
+  it("an untainted card reused by a tainted turn resumes tainted", async () => {
+    const card = await waitingCard(alexDm);
+    const ev = await turnOf(s.alex, alexDm);
+    await s.su.query("update app.agent_turns set tainted = true where event_id = $1", [ev.eventId]);
+    const asked = await call(ev.eventId);
+    expect(asked.status).toBe(409);
+    expect(asked.body?.error.message).toMatch(ASKED);
+    // The same card waits (no second one), now marked tainted.
+    const rows = await choicesOf(s.alexId, alexDm);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: card.id, tainted: true });
+
+    const rerun = await tapAndRerun(card, "info@");
+    expect(rerun.tainted).toBe(true);
+  });
+
+  it("a side-effecting call stays refused after a choice made from a turn that read session output", async () => {
+    const card = await waitingCard(opsId);
+    const ev = await turnOf(s.alex, opsId, true);
+    await s.su.query("update app.agent_turns set session_output_read = true where event_id = $1", [
+      ev.eventId,
+    ]);
+    const asked = await call(ev.eventId);
+    expect(asked.status).toBe(409);
+    expect(asked.body?.error.message).toMatch(ASKED);
+    expect(await choicesOf(s.alexId, opsId)).toHaveLength(1);
+
+    const rerun = await tapAndRerun(card, "soporte@");
+    expect(rerun.session_output_read).toBe(true);
+    const write = await cell("/connectors/call", {
+      eventId: rerun.event_id,
+      agentId: scoutId,
+      connector: safe,
+      tool: "create_record",
+      arguments: { text: "from the choice" },
+    });
+    expect(write.status, JSON.stringify(write.body)).toBe(409);
+    expect(write.body?.error.code).toBe("tainted");
   });
 });
