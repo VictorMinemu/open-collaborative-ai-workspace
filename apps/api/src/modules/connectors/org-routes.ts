@@ -1,4 +1,5 @@
 import {
+  accountMethodForMode,
   ClientCredentialsInput,
   ConnectorAuthFailure,
   ConnectStartResponse,
@@ -9,14 +10,23 @@ import {
   OAuthTestResponse,
   type OrgSignInError,
 } from "@ocw/contracts";
-import { mcpServers, type Tx } from "@ocw/db";
+import { mcpServers, mcpServerTools, type Tx } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { type App, type AuthContext, authOf, type Core, tenant } from "../../core";
 import { egressFor } from "../../lib/egress";
 import { badRequest, conflict, HttpError, notFound } from "../../lib/errors";
-import { checkMcpUrl, getMcpServer, mcpReadOptions, setAuthFailure, setOAuthStatus } from "../mcp";
+import {
+  checkMcpUrl,
+  getMcpServer,
+  mcpReadOptions,
+  mcpServerUsable,
+  setAuthFailure,
+  setOAuthStatus,
+} from "../mcp";
 import { orgResource, type PermissionService } from "../organization";
+import { decideAccountAudience } from "./account-rights";
+import { assertSharedLabelFree, createSharedAccount } from "./account-store";
 import {
   ccBundleFrom,
   clientSecretFor,
@@ -27,7 +37,14 @@ import {
   storeOrgConnection,
 } from "./credentials";
 import { authFailureOf, type DiagnoseInput, diagnose } from "./diagnosis";
-import { type FlowRecord, flowAuth, serverClientsOf, settingsUrl, startOAuthFlow } from "./flow";
+import {
+  type FlowRecord,
+  type FlowShared,
+  flowAuth,
+  serverClientsOf,
+  settingsUrl,
+  startOAuthFlow,
+} from "./flow";
 import {
   type ClientCredentialsToken,
   ConnectorOAuthError,
@@ -424,7 +441,9 @@ export async function grantClientCredentials(
  * A failed organization sign-in: audited `connector.connect_failed` with `principal: organization` in the flow's
  * tenant, then the browser goes back to Settings › MCP servers with the closed code. A D-10 code is also recorded as
  * the server's `auth_failure` (D-10, D-15), while the server is still an organization-account one; `access_denied`,
- * `flow_expired` and `session_mismatch` never are (they say nothing about the provider's setup).
+ * `flow_expired` and `session_mismatch` never are (they say nothing about the provider's setup). A shared account's
+ * sign-in (07.40-15) never records it (the primary connection is another account) and lands on Settings › Connections,
+ * where it was started.
  */
 export async function orgSignInFailed(
   core: Core,
@@ -443,12 +462,15 @@ export async function orgSignInFailed(
         resourceId: flow.serverId,
         metadata: { serverId: flow.serverId, code, principal: "organization" },
       });
-      if (failure.success && (await orgAccountServer(tx, flow.serverId))) {
+      if (!flow.shared && failure.success && (await orgAccountServer(tx, flow.serverId))) {
         await setAuthFailure(tx, flow.serverId, failure.data);
       }
     })
     .catch(() => {});
-  return reply.redirect(settingsUrl(core, "organization", { error: code, connector: flow.serverId }), 302);
+  return reply.redirect(
+    settingsUrl(core, flow.shared ? "member" : "organization", { error: code, connector: flow.serverId }),
+    302,
+  );
 }
 
 /**
@@ -460,7 +482,8 @@ export async function orgSignInFailed(
  * `connector.org_connected` in one tenant transaction that holds the server row, then lists the tools with the new
  * token and sends the admin back to Settings › MCP servers. A server that left `org_oauth`, or whose URL is no longer
  * the one the flow started on (CR-01), stores nothing (`flow_expired`); a grant that could not be stored is revoked at
- * its issuer.
+ * its issuer. A flow carrying `shared` (07.40-15) creates that shared account instead (`completeSharedSignIn`); a flow
+ * without it behaves exactly as before.
  */
 export async function completeOrgSignIn(
   core: Core,
@@ -471,6 +494,7 @@ export async function completeOrgSignIn(
   session: Pick<AuthContext, "sessionId" | "clientKind">,
   q: { code?: string | undefined; error?: string | undefined },
 ) {
+  if (flow.shared) return completeSharedSignIn(core, perms, req, reply, flow, flow.shared, session, q);
   const failed = (code: OrgSignInError) => orgSignInFailed(core, req, reply, flow, code);
   const ctx = {
     organizationId: flow.organizationId,
@@ -566,6 +590,162 @@ export async function completeOrgSignIn(
       connected: flow.serverId,
       ...(probe.ok ? {} : { probe: "failed" }),
     }),
+    302,
+  );
+}
+
+/**
+ * Whether the person who started a shared account's sign-in may still create it, decided again now in their tenant
+ * transaction (07.40-15, T-07.40-15-01): the server still takes sign-in accounts on the URL the flow started with, they
+ * may still use it (or manage MCP servers), `decideAccountAudience` still allows the audience, and the label is still
+ * free among the server's shared accounts. `denied` = their rights changed; `gone` = the server or the name did.
+ */
+async function sharedSignInHolds(
+  tx: Tx,
+  perms: PermissionService,
+  flow: FlowRecord,
+  shared: FlowShared,
+): Promise<"ok" | "denied" | "gone"> {
+  const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, flow.serverId)).limit(1);
+  if (
+    !server ||
+    accountMethodForMode(server.authMode) !== "oauth" ||
+    server.url !== flow.discovered.serverUrl
+  )
+    return "gone";
+  const user = { kind: "user" as const, userId: shared.createdBy };
+  if (
+    !(await mcpServerUsable(tx, server.id, shared.createdBy)) &&
+    !(await perms.decide(tx, user, "mcp.manage", orgResource())).allowed
+  )
+    return "denied";
+  const decision = await decideAccountAudience(tx, perms, user, shared.audience);
+  if (!decision.allowed || !["company", "units", "people"].includes(decision.audience.kind)) return "denied";
+  try {
+    await assertSharedLabelFree(tx, server.id, shared.label);
+  } catch (err) {
+    if (err instanceof HttpError) return "gone";
+    throw err;
+  }
+  return "ok";
+}
+
+/**
+ * The shared-account branch of the organization callback (07.40-15, D-02, D-06; CC-02, CC-06), after the callback's
+ * shared checks (the flow consumed first, the session's user and organization equal the flow's, RFC 9207 `iss`). The
+ * starter's rights are decided again before the code is redeemed (`sharedSignInHolds`: a lead who lost the unit gets
+ * `session_mismatch`, a server or name that changed `flow_expired`; nothing is redeemed or stored), then the code is
+ * redeemed against the flow's issuer, and in the sealing transaction the audience is decided once more and the account
+ * sealed for itself alone (`createSharedAccount`: AAD form 4, method oauth, the URL the flow checked, audited
+ * `connector.account_created`). A grant that could not be stored is revoked at its issuer. The organization's primary
+ * connection, `auth_failure` and `oauth_status` are never touched. The tools are listed with the new token only when the
+ * server has none yet. The browser lands on Settings › Connections; nothing returned carries a token or code.
+ */
+async function completeSharedSignIn(
+  core: Core,
+  perms: PermissionService,
+  req: FastifyRequest,
+  reply: FastifyReply,
+  flow: FlowRecord,
+  shared: FlowShared,
+  session: Pick<AuthContext, "sessionId" | "clientKind">,
+  q: { code?: string | undefined; error?: string | undefined },
+) {
+  const failed = (code: OrgSignInError) => orgSignInFailed(core, req, reply, flow, code);
+  const ctx = {
+    organizationId: flow.organizationId,
+    userId: shared.createdBy,
+    sessionId: session.sessionId,
+    clientKind: session.clientKind,
+  };
+  const prepared = await core.db
+    .withTenant(ctx, async (tx) => {
+      const holds = await sharedSignInHolds(tx, perms, flow, shared);
+      if (holds !== "ok") return holds;
+      return {
+        clientSecret: await clientSecretFor(
+          tx,
+          core,
+          flow.serverId,
+          flow.client.issuer,
+          flow.client.clientId,
+        ),
+      };
+    })
+    .catch(() => "denied" as const);
+  if (prepared === "denied") return failed("session_mismatch");
+  if (q.error) {
+    return failed(
+      q.error === "access_denied"
+        ? "access_denied"
+        : q.error === "invalid_scope"
+          ? "scope_rejected"
+          : "token_exchange_failed",
+    );
+  }
+  if (!q.code) return failed("token_exchange_failed");
+  if (prepared === "gone") return failed("flow_expired");
+  const { d, client } = flowAuth(flow, prepared.clientSecret);
+  const egress = egressFor(core.env);
+  let bundle: TokenBundle;
+  try {
+    bundle = await exchangeCode(egress, d, client, {
+      code: q.code,
+      codeVerifier: flow.verifier,
+      redirectUri: flow.redirectUri,
+      ...(flow.scope ? { scope: flow.scope } : {}),
+    });
+  } catch (err) {
+    return failed(authFailureOf(err));
+  }
+
+  let stored: { needsProbe: boolean } | "denied" | "gone" | "failed";
+  try {
+    stored = await core.db.withTenant(ctx, async (tx) => {
+      // Decided again where it is sealed: a rule or membership that changed during the code exchange wins.
+      const holds = await sharedSignInHolds(tx, perms, flow, shared);
+      if (holds !== "ok") return holds;
+      await createSharedAccount(tx, core, {
+        serverId: flow.serverId,
+        label: shared.label,
+        audience: shared.audience,
+        method: "oauth",
+        bundle: oauthBundleOf(bundle),
+        createdBy: shared.createdBy,
+        checkedUrl: flow.discovered.serverUrl,
+      });
+      const [tool] = await tx
+        .select({ name: mcpServerTools.name })
+        .from(mcpServerTools)
+        .where(eq(mcpServerTools.serverId, flow.serverId))
+        .limit(1);
+      return { needsProbe: !tool };
+    });
+  } catch (err) {
+    // A server, URL or name that changed between the check and the seal (`createSharedAccount`'s 404 / 409).
+    stored = err instanceof HttpError ? "gone" : "failed";
+  }
+  if (typeof stored === "string") {
+    // Nothing was stored: do not leave a live grant behind at the provider.
+    await revokeToken(egress, bundle, prepared.clientSecret);
+    return failed(
+      stored === "denied" ? "session_mismatch" : stored === "gone" ? "flow_expired" : "token_exchange_failed",
+    );
+  }
+  // Like a first key: the catalog is filled from the first credential that works, never replaced by a shared one.
+  const probe = stored.needsProbe
+    ? await probeConnector(
+        core,
+        { organizationId: flow.organizationId, userId: shared.createdBy, serverId: flow.serverId },
+        {
+          headerName: "Authorization",
+          headerValue: `Bearer ${bundle.accessToken}`,
+          url: flow.discovered.serverUrl,
+        },
+      )
+    : { ok: true };
+  return reply.redirect(
+    settingsUrl(core, "member", { connected: flow.serverId, ...(probe.ok ? {} : { probe: "failed" }) }),
     302,
   );
 }

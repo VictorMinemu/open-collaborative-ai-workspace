@@ -1,4 +1,10 @@
-import { type ConnectorErrorCode, connectorOAuthUrls, isOrgCredentialMode } from "@ocw/contracts";
+import {
+  ConnectorAccountAudienceChange,
+  ConnectorAccountLabel,
+  type ConnectorErrorCode,
+  connectorOAuthUrls,
+  isOrgCredentialMode,
+} from "@ocw/contracts";
 import { connectorOAuthClients, type mcpServers, type Tx } from "@ocw/db";
 import { and, eq } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
@@ -36,6 +42,17 @@ export const STATE_RE = /^[A-Za-z0-9_-]{43}$/u;
 export const FlowPrincipal = z.enum(["member", "organization", "bot"]);
 export type FlowPrincipal = z.infer<typeof FlowPrincipal>;
 
+/**
+ * A shared account a sign-in creates (07.40-15, D-02, D-06): its name, who it is for (stable ids only) and who started
+ * it. Server-side only (Redis); the callback decides the audience again as `createdBy` before anything is stored.
+ */
+export const FlowShared = z.strictObject({
+  label: ConnectorAccountLabel,
+  audience: ConnectorAccountAudienceChange,
+  createdBy: z.string(),
+});
+export type FlowShared = z.infer<typeof FlowShared>;
+
 /** Header values carry visible ASCII / Latin-1 and tab only: a key with CR, LF or NUL could smuggle a header. */
 export const HEADER_VALUE_RE = /^[\t\x20-\x7e\x80-\xff]+$/u;
 
@@ -45,7 +62,9 @@ export const HEADER_VALUE_RE = /^[\t\x20-\x7e\x80-\xff]+$/u;
  * with; a client secret never does (it is read again from `connector_oauth_clients`). `principal` defaults to
  * `member`, so a record written by a pre-07.14 instance stays valid for its 10 minutes (A-01). `agentId` is the bot a
  * `bot` sign-in is for (07.26), present exactly then: a record without it (or with one for another principal) does not
- * parse, and its state is treated as unknown.
+ * parse, and its state is treated as unknown. `shared` (07.40-15) is a shared account an `organization` sign-in creates
+ * instead of the organization's primary connection, started by the record's own user; it is optional, so a record
+ * written before it completes as before, and a record carrying it for another principal or another user does not parse.
  */
 export const FlowRecord = z
   .object({
@@ -60,6 +79,7 @@ export const FlowRecord = z
       ])
       .optional(),
     agentId: z.string().optional(),
+    shared: FlowShared.optional(),
     verifier: z.string(),
     redirectUri: z.string(),
     scope: z.string().nullable(),
@@ -78,7 +98,11 @@ export const FlowRecord = z
   })
   .refine((r) => (r.principal === "bot") === (r.agentId !== undefined), {
     message: "agentId names the bot of a bot sign-in, and only then",
-  });
+  })
+  .refine(
+    (r) => r.shared === undefined || (r.principal === "organization" && r.shared.createdBy === r.userId),
+    { message: "a shared account is created only by an organization sign-in, by the user who started it" },
+  );
 export type FlowRecord = z.infer<typeof FlowRecord>;
 
 const MESSAGES: Record<ConnectorErrorCode, string> = {
@@ -210,6 +234,8 @@ export async function startOAuthFlow(
         server: ServerRow;
         principal: Exclude<FlowPrincipal, "bot">;
         account?: import("./credentials").MemberConnectionTarget;
+        /** 07.40-15: an `organization` sign-in that creates this shared account instead of the primary connection. */
+        shared?: FlowShared;
       }
     | { server: ServerRow; principal: "bot"; agentId: string },
 ): Promise<{ authorizeUrl: string }> {
@@ -225,8 +251,9 @@ export async function startOAuthFlow(
         : e.code === "pkce_unsupported" || (e.code === "discovery_failed" && e.terminal)
           ? ("error" as const)
           : null;
-    // D-10, D-15: the organization's server shows the step that failed; member flows never write it.
-    const failure = principal === "organization" ? authFailureOf(e) : null;
+    // D-10, D-15: the organization's server shows the step that failed; member flows never write it, nor does a shared
+    // account's sign-in (the primary connection is another account, 07.40-15).
+    const failure = principal === "organization" && !("shared" in p && p.shared) ? authFailureOf(e) : null;
     if (status || failure) {
       await core.db
         .withTenant(tenant(req), async (tx) => {
@@ -334,6 +361,7 @@ export async function startOAuthFlow(
     principal,
     ...(p.principal === "bot" ? { agentId: p.agentId } : {}),
     ...(p.principal === "member" && p.account ? { account: p.account } : {}),
+    ...(p.principal === "organization" && p.shared ? { shared: FlowShared.parse(p.shared) } : {}),
     verifier: started.codeVerifier,
     redirectUri: oauthUrls.redirectUri,
     scope: scope ?? null,

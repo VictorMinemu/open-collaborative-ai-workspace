@@ -189,8 +189,9 @@ async function checkSharedKey(
  * call; then the key lists the tools, or the client-credentials grant succeeds (the organization connection's own
  * discover → grant, `grantClientCredentials`); then, deciding again in the sealing transaction, the credential is
  * sealed for this account alone (AAD form 4) and audited once (`connector.account_created`). A sign-in service answers
- * 409 `wrong_auth_mode` until the shared sign-in lands (07.40-15). No answer, audit row or log line carries the key,
- * client secret or token.
+ * an authorize URL instead (07.40-15): the organization sign-in carries the label and the decided audience in its flow
+ * record, and the callback decides again before it seals. No answer, audit row or log line carries the key, client
+ * secret or token.
  */
 async function createShared(
   core: Core,
@@ -201,11 +202,11 @@ async function createShared(
   const ctx = tenant(req);
   const { label, secret, clientCredentials } = req.body;
   const audience = req.body.audience as ConnectorAccountAudience;
-  const { server, method } = await core.db.withTenant(ctx, async (tx) => {
+  const { server, method, target } = await core.db.withTenant(ctx, async (tx) => {
     const found = await sharedServer(tx, perms, userId, req.params.id);
-    await decided(tx, perms, userId, audience);
+    const target = await decided(tx, perms, userId, audience);
     await assertSharedLabelFree(tx, found.server.id, label);
-    return found;
+    return { ...found, target };
   });
 
   let bundle: StoredBundle;
@@ -245,8 +246,15 @@ async function createShared(
       throw new HttpError(409, code, "The client-credentials check failed");
     }
   } else {
-    // Shared sign-in accounts start an organization sign-in (07.40-15); until then they are refused here.
-    throw conflict("Shared accounts on this connector need a sign-in, not available yet", "wrong_auth_mode");
+    // 07.40-15: a sign-in service starts an organization sign-in that carries the account's name and audience; the
+    // callback decides them again as this person before anything is stored (`completeOrgSignIn`).
+    if (secret !== undefined || clientCredentials !== undefined)
+      throw conflict("This connector uses sign-in", "wrong_auth_mode");
+    return startOAuthFlow(core, req, {
+      server,
+      principal: "organization",
+      shared: { label, audience: target, createdBy: userId },
+    });
   }
 
   const saved = await core.db.withTenant(ctx, async (tx) => {
