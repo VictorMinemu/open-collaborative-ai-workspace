@@ -20,7 +20,7 @@ import { canonicalHash } from "../../lib/canonical-json";
 import { randomToken } from "../../lib/crypto";
 import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import {
-  botAccountVersionOf,
+  accountVersionOf,
   decideAccountAudience,
   disconnectBotAccount,
   mayConfigureBotAccount,
@@ -437,6 +437,18 @@ async function decideUndo(
 }
 
 /**
+ * 07.41-25 security review: whether `account` (held `for update`) is still the very credential the connect sealed, by
+ * the version its storing transaction computed and the receipt kept (`candidate.accountVersion`). Missing = no.
+ */
+function stillConnectedVersion(
+  row: ConnectRequestRow,
+  account: Pick<AccountRow, "id" | "connectedAt">,
+): string | null {
+  const version = (row.candidate as { accountVersion?: unknown } | null)?.accountVersion;
+  return typeof version === "string" && accountVersionOf(account) === version ? version : null;
+}
+
+/**
  * The audience Connect again asks for: a disconnected account's audience before the disconnect (a connections card's
  * "before"), or the connect request's own (the asker alone when none was stored). Null when it cannot be read.
  */
@@ -706,9 +718,15 @@ export function registerConnectConfirmRoutes(
             // 07.41 review HI-02: a shared account this card connected is removed through 07.40's shared disconnect,
             // decided again now as the asker (`decideAccountManage`), and only while its audience is still the one
             // the card connected it for (any change since is someone else's to keep: `changed_since`).
+            // 07.41-25 security review: and only the credential it sealed, at that version (a re-seal since is someone
+            // else's to keep).
             const current = await accountAudienceOf(tx, account);
             const connectedFor = oldAudienceOf(row);
-            if (!connectedFor || !sameAudience(current, connectedFor)) {
+            if (
+              !connectedFor ||
+              !sameAudience(current, connectedFor) ||
+              stillConnectedVersion(row, account) === null
+            ) {
               await dropUndo(tx, core, row);
               return { kind: "error" as const, error: changedSince() };
             }
@@ -744,12 +762,11 @@ export function registerConnectConfirmRoutes(
             const connectedFor = oldAudienceOf(row);
             // 07.41-25 security review: only the very account this card connected, at the version it saved (held
             // `for update` here; a replacement since is someone else's to keep).
-            const version = (row.candidate as { botAccountVersion?: unknown } | null)?.botAccountVersion;
+            const version = stillConnectedVersion(row, account);
             if (
               connectedFor?.kind !== "bot" ||
               connectedFor.agentId !== account.agentId ||
-              typeof version !== "string" ||
-              botAccountVersionOf(account) !== version
+              version === null
             ) {
               await dropUndo(tx, core, row);
               return { kind: "error" as const, error: changedSince() };
@@ -985,8 +1002,9 @@ export function registerConnectConfirmRoutes(
         const wayIn = keyed ? ("key" as const) : row.wayIn;
         const candidate = {
           ...Object.fromEntries(
+            // The earlier receipt's account version names a credential this new sign-in never sealed.
             Object.entries((row.candidate ?? {}) as Record<string, unknown>).filter(
-              ([k]) => k !== "unreviewed",
+              ([k]) => k !== "unreviewed" && k !== "accountVersion",
             ),
           ),
           ...(gate.unreviewed ? { unreviewed: gate.unreviewed } : {}),

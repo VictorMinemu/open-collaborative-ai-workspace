@@ -34,6 +34,7 @@ import { clientMetadataDocument } from "./client-metadata";
 import { answerConnectCard as answerCard, connectFailureOf } from "./connect-api";
 import {
   accessTokenFor,
+  accountVersionOf,
   ConnectorTokenUnavailableError,
   type CredentialKey,
   clientSecretFor,
@@ -287,7 +288,7 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
                 code: connectBotFailureOf(code),
               }),
             ),
-          complete: (accountId, providerLabel) =>
+          complete: (accountId, providerLabel, accountVersion) =>
             answerConnectCard((cards, tx) =>
               cards.complete(tx, {
                 requestId: connect.requestId,
@@ -295,6 +296,7 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
                 userId: f.userId,
                 serverId: f.serverId,
                 accountId,
+                accountVersion,
                 providerLabel,
               }),
             ),
@@ -381,56 +383,57 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
         return memberFailed(err instanceof ConnectorOAuthError ? err.code : "token_exchange_failed");
       }
 
-      let stored: "gone" | { needsProbe: boolean; accountId: string; providerLabel: string | null };
+      type Stored = {
+        needsProbe: boolean;
+        accountId: string;
+        accountVersion: string;
+        providerLabel: string | null;
+      };
+      let stored: "gone" | Stored;
       try {
-        stored = await core.db.withTenant(
-          ctx,
-          async (
-            tx,
-          ): Promise<"gone" | { needsProbe: boolean; accountId: string; providerLabel: string | null }> => {
-            // Held until commit: a concurrent URL or mode change waits, or has already happened and is read here.
-            const server = await perMemberServer(tx, f.serverId, true);
-            if (
-              server?.authMode !== "per_member_oauth" ||
-              server.url !== f.discovered.serverUrl ||
-              !(await mcpServerUsable(tx, f.serverId, f.userId)) ||
-              !(
-                await perms.decide(tx, { kind: "user", userId: f.userId }, "connector.connect", orgResource())
-              ).allowed
-            )
-              return "gone";
-            const row = await storeConnection(tx, core, {
-              userId: f.userId,
+        stored = await core.db.withTenant(ctx, async (tx): Promise<"gone" | Stored> => {
+          // Held until commit: a concurrent URL or mode change waits, or has already happened and is read here.
+          const server = await perMemberServer(tx, f.serverId, true);
+          if (
+            server?.authMode !== "per_member_oauth" ||
+            server.url !== f.discovered.serverUrl ||
+            !(await mcpServerUsable(tx, f.serverId, f.userId)) ||
+            !(await perms.decide(tx, { kind: "user", userId: f.userId }, "connector.connect", orgResource()))
+              .allowed
+          )
+            return "gone";
+          const row = await storeConnection(tx, core, {
+            userId: f.userId,
+            serverId: f.serverId,
+            bundle: oauthBundleOf(bundle),
+            ...(f.account ? { account: f.account } : {}),
+          });
+          if (server.oauthStatus === "needs_client" || server.oauthStatus === "error") {
+            await setOAuthStatus(tx, server.id, null);
+          }
+          await core.audit.record(tx, {
+            action: "connector.connected",
+            resourceType: "connector_connection",
+            resourceId: row.id,
+            metadata: {
               serverId: f.serverId,
-              bundle: oauthBundleOf(bundle),
-              ...(f.account ? { account: f.account } : {}),
-            });
-            if (server.oauthStatus === "needs_client" || server.oauthStatus === "error") {
-              await setOAuthStatus(tx, server.id, null);
-            }
-            await core.audit.record(tx, {
-              action: "connector.connected",
-              resourceType: "connector_connection",
-              resourceId: row.id,
-              metadata: {
-                serverId: f.serverId,
-                connectionId: row.id,
-                method: "oauth",
-                issuer: bundle.issuer,
-              },
-            });
-            const [tool] = await tx
-              .select({ name: mcpServerTools.name })
-              .from(mcpServerTools)
-              .where(eq(mcpServerTools.serverId, f.serverId))
-              .limit(1);
-            return {
-              needsProbe: tool === undefined,
-              accountId: row.id,
-              providerLabel: row.accountLabel ?? null,
-            };
-          },
-        );
+              connectionId: row.id,
+              method: "oauth",
+              issuer: bundle.issuer,
+            },
+          });
+          const [tool] = await tx
+            .select({ name: mcpServerTools.name })
+            .from(mcpServerTools)
+            .where(eq(mcpServerTools.serverId, f.serverId))
+            .limit(1);
+          return {
+            needsProbe: tool === undefined,
+            accountId: row.id,
+            accountVersion: accountVersionOf(row),
+            providerLabel: row.accountLabel ?? null,
+          };
+        });
       } catch {
         // Nothing was stored: do not leave a live grant behind at the provider.
         await revokeToken(egress, bundle, prepared.clientSecret);
@@ -458,6 +461,7 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
             userId: f.userId,
             serverId: f.serverId,
             accountId: saved.accountId,
+            accountVersion: saved.accountVersion,
             providerLabel: saved.providerLabel,
           }),
         );

@@ -47,7 +47,7 @@ import {
 } from "../mcp";
 import { orgResource, type PermissionService } from "../organization";
 import { decideAccountAudience } from "./account-rights";
-import { createSharedAccount } from "./account-store";
+import { createSharedAccountVersioned } from "./account-store";
 import { auditBotAccountConnected, botAccountServerOrNull, mayConfigureBotAccount } from "./bot-accounts";
 import {
   addressFor,
@@ -57,7 +57,13 @@ import {
   nameRestricted,
   ruleRowsOf,
 } from "./catalog-rules";
-import { BotAccountChangedError, perMemberServer, storeBotConnection, storeConnection } from "./credentials";
+import {
+  accountVersionOf,
+  BotAccountChangedError,
+  perMemberServer,
+  storeBotConnection,
+  storeConnection,
+} from "./credentials";
 import {
   connectFlowKey,
   type FlowConnect,
@@ -866,7 +872,8 @@ export async function saveConnectSecret(
     /** The server audience the card stated it widens the server to (bound into its hash), or null. */
     consented: McpServerAudience | null;
     value: string;
-    complete: (tx: Tx, accountId: string) => Promise<boolean>;
+    /** `accountVersion`: the stored row's `accountVersionOf`, computed here in the storing transaction. */
+    complete: (tx: Tx, accountId: string, accountVersion: string) => Promise<boolean>;
   },
 ): Promise<ConnectSecretResult> {
   const askerId = p.ctx.userId;
@@ -916,6 +923,7 @@ export async function saveConnectSecret(
         throw new SealAbort("unavailable");
       const bundle = { kind: "secret" as const, value: p.value, serverUrl: url };
       let id: string;
+      let version: string;
       if (botId !== null) {
         if (!(await forBot(tx))) throw new SealAbort("unavailable");
         const row = await storeBotConnection(tx, core, {
@@ -931,6 +939,7 @@ export async function saveConnectSecret(
         });
         await auditBotAccountConnected(core, tx, row);
         id = row.id;
+        version = accountVersionOf(row);
       } else if (!shared) {
         const row = await storeConnection(tx, core, {
           userId: askerId,
@@ -945,6 +954,7 @@ export async function saveConnectSecret(
           metadata: { serverId: now.id, connectionId: row.id, method: "secret" },
         });
         id = row.id;
+        version = accountVersionOf(row);
       } else {
         const decision = await decideAccountAudience(
           tx,
@@ -966,7 +976,7 @@ export async function saveConnectSecret(
           throw new SealAbort("unavailable");
         const label = await sharedLabelFor(tx, now, p.label);
         if (!label) throw new SealAbort("unavailable");
-        const account = await createSharedAccount(tx, core, {
+        const created = await createSharedAccountVersioned(tx, core, {
           serverId: now.id,
           label,
           audience: decided,
@@ -975,7 +985,8 @@ export async function saveConnectSecret(
           createdBy: askerId,
           checkedUrl: url,
         });
-        id = account.id;
+        id = created.account.id;
+        version = created.version;
       }
       // Like a first key anywhere: the catalog is filled from the first credential that works, never replaced.
       const [tool] = await tx
@@ -997,7 +1008,7 @@ export async function saveConnectSecret(
           })),
         );
       }
-      if (!(await p.complete(tx, id))) throw new SealAbort("moved");
+      if (!(await p.complete(tx, id, version))) throw new SealAbort("moved");
       return id;
     });
     return { kind: "saved", accountId };

@@ -26,7 +26,7 @@ import {
 } from "../mcp";
 import { orgResource, type PermissionService } from "../organization";
 import { decideAccountAudience } from "./account-rights";
-import { assertSharedLabelFree, createSharedAccount } from "./account-store";
+import { assertSharedLabelFree, createSharedAccountVersioned } from "./account-store";
 import { answerConnectCard, connectOrgFailureOf, lockMcpServer, widenServerAudience } from "./connect-api";
 import {
   ccBundleFrom,
@@ -720,7 +720,7 @@ async function completeSharedSignIn(
   }
 
   let stored:
-    | { needsProbe: boolean; accountId: string; accountLabel: string | null }
+    | { needsProbe: boolean; accountId: string; accountVersion: string; accountLabel: string | null }
     | "denied"
     | "gone"
     | "failed";
@@ -744,7 +744,7 @@ async function completeSharedSignIn(
         }))
       )
         return "denied";
-      const account = await createSharedAccount(tx, core, {
+      const { account, version } = await createSharedAccountVersioned(tx, core, {
         serverId: flow.serverId,
         label: shared.label,
         audience: shared.audience,
@@ -758,7 +758,12 @@ async function completeSharedSignIn(
         .from(mcpServerTools)
         .where(eq(mcpServerTools.serverId, flow.serverId))
         .limit(1);
-      return { needsProbe: !tool, accountId: account.id, accountLabel: account.accountLabel };
+      return {
+        needsProbe: !tool,
+        accountId: account.id,
+        accountVersion: version,
+        accountLabel: account.accountLabel,
+      };
     });
   } catch (err) {
     // A server, URL or name that changed between the check and the seal (`createSharedAccount`'s 404 / 409).
@@ -784,7 +789,7 @@ async function completeSharedSignIn(
       )
     : { ok: true };
   const connect = flow.connect;
-  const { accountId, accountLabel } = stored;
+  const { accountId, accountVersion, accountLabel } = stored;
   const location = connect
     ? await answerConnectCard(core, req, flow, (cards, tx) =>
         cards.complete(tx, {
@@ -793,6 +798,7 @@ async function completeSharedSignIn(
           userId: flow.userId,
           serverId: flow.serverId,
           accountId,
+          accountVersion,
           providerLabel: accountLabel,
         }),
       )

@@ -300,6 +300,11 @@ export interface ConnectCards {
       userId: string;
       serverId: string;
       accountId: string;
+      /**
+       * 07.41-25 security review: the saved row's `accountVersionOf`, computed in the transaction that stored it. The
+       * receipt offers Undo only while the account is still at this version, and Undo removes only this version.
+       */
+      accountVersion: string;
       providerLabel: string | null;
     },
   ): Promise<{ route: string | null }>;

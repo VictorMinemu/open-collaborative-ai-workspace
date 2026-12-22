@@ -632,10 +632,12 @@ export async function primaryOrgAccountKey(
 
 /** A bot's fixed account of a server in any status (a `pending` choice included; tenant RLS), optionally locked. */
 /**
- * 07.41-25 security review: one bot credential's version, its row and its connection time (a new sign-in or key on the
- * same row moves it; a token refresh does not). A hash of ids and a time only, never a secret.
+ * 07.41-25 security review: one account credential's version (a bot's, a shared or a member's account), its row and its
+ * connection time (a new sign-in or key re-sealed on the same row moves it; a token refresh does not). A hash of ids
+ * and a time only, never a secret. Computed from the row a store returns, inside the storing transaction, so a connect
+ * receipt's Undo names exactly the credential that connect sealed.
  */
-export function botAccountVersionOf(row: { id: string; connectedAt: string | Date | null }): string {
+export function accountVersionOf(row: { id: string; connectedAt: string | Date | null }): string {
   const at = row.connectedAt === null ? null : new Date(row.connectedAt).toISOString();
   return canonicalHash({ v: 1, id: row.id, connectedAt: at });
 }
@@ -1980,13 +1982,13 @@ export async function disconnectBotConnection(
   core: Core,
   key: BotConnectionKey,
   /**
-   * 07.41-25 security review: only this version of the account (`botAccountVersionOf`), checked before the grant is
+   * 07.41-25 security review: only this version of the account (`accountVersionOf`), checked before the grant is
    * revoked and again under the row lock before the delete; another version (replaced since) answers null, untouched.
    */
   opts: { expectedVersion?: string } = {},
 ): Promise<{ revoked: boolean } | null> {
   const other = (row: { id: string; connectedAt: string | Date | null }) =>
-    opts.expectedVersion !== undefined && botAccountVersionOf(row) !== opts.expectedVersion;
+    opts.expectedVersion !== undefined && accountVersionOf(row) !== opts.expectedVersion;
   const store = storeOf(key);
   const sameVersion = (
     a: Pick<AccountRow, "id" | "secretId" | "updatedAt">,

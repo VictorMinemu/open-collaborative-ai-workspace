@@ -24,6 +24,7 @@ import { connectorApprovalSettings } from "../tool-approval";
 import { clearAccounts } from "./account-store";
 import {
   accessTokenFor,
+  accountVersionOf,
   asBotAccount,
   BotAccountChangedError,
   type BotAccountRow,
@@ -338,7 +339,8 @@ export type BotSignInError = ConnectorErrorCode | "bot_account_not_allowed";
  */
 export interface BotSignInCard {
   fail(code: BotSignInError): Promise<string | null>;
-  complete(accountId: string, providerLabel: string | null): Promise<string | null>;
+  /** `accountVersion`: the stored row's `accountVersionOf`, computed in the storing transaction (Undo names that one). */
+  complete(accountId: string, providerLabel: string | null, accountVersion: string): Promise<string | null>;
 }
 
 /** How a bot sign-in's failure reads on its `connect` card (as `connectFailureOf`, plus D-30's refusal). */
@@ -446,7 +448,12 @@ export async function completeBotSignIn(
     return failed(err instanceof ConnectorOAuthError ? err.code : "token_exchange_failed");
   }
 
-  let stored: "forbidden" | "gone" | "changed" | "failed" | { needsProbe: boolean; accountId: string };
+  let stored:
+    | "forbidden"
+    | "gone"
+    | "changed"
+    | "failed"
+    | { needsProbe: boolean; accountId: string; accountVersion: string };
   try {
     stored = await core.db.withTenant(ctx, async (tx) => {
       if ((await mayNow(tx)) !== "allowed") return "forbidden" as const;
@@ -472,7 +479,11 @@ export async function completeBotSignIn(
         await setOAuthStatus(tx, server.id, null);
       }
       await auditBotAccountConnected(core, tx, row);
-      return { needsProbe: await hasNoTools(tx, flow.serverId), accountId: row.id };
+      return {
+        needsProbe: await hasNoTools(tx, flow.serverId),
+        accountId: row.id,
+        accountVersion: accountVersionOf(row),
+      };
     });
   } catch (err) {
     stored = err instanceof BotAccountChangedError ? "changed" : "failed";
@@ -496,7 +507,9 @@ export async function completeBotSignIn(
     });
   }
   // 07.41-25: saved and probed, so a `connect` card becomes the receipt and the bot continues, in the chat.
-  const location = card ? await card.complete(stored.accountId, bundle.accountLabel ?? null) : null;
+  const location = card
+    ? await card.complete(stored.accountId, bundle.accountLabel ?? null, stored.accountVersion)
+    : null;
   return reply.redirect(location ?? botLandingUrl(core, agentId, { connector: flow.serverId }), 302);
 }
 

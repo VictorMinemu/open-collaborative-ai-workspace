@@ -5,7 +5,7 @@ import type { Core } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
 import type { ConnectCards } from "../../lib/chat-agent-bridge";
 import { randomToken } from "../../lib/crypto";
-import { botAccountVersionOf } from "../connectors";
+import { accountVersionOf } from "../connectors";
 import { isSharedAccount } from "../connectors/account-store";
 import { chatRouteOf } from "./connect-card";
 import { continuationMarks } from "./connect-marks";
@@ -109,12 +109,12 @@ async function requestOf(
  * 07.41 review HI-02: whether the Undo route can remove the account a connect just saved (read as the asker): their own
  * personal account, or a shared one (07.40's shared disconnect, decided again at the tap). 07.41-25: or a bot's fixed
  * account (the bot's Disconnect, D-30 decided again at the tap). Anything else gets no Undo.
+ *
+ * 07.41-25 security review: `version` is the version the storing transaction sealed (`accountVersionOf` of the row it
+ * returned). The account is undoable only while it is still at that version (an account re-sealed or replaced since
+ * gets no Undo), and that version is what the Undo route compares again before it removes anything.
  */
-async function undoable(
-  tx: Tx,
-  accountId: string,
-  userId: string,
-): Promise<{ undoable: boolean; botVersion: string | null }> {
+async function undoable(tx: Tx, accountId: string, userId: string, version: string): Promise<boolean> {
   const [account] = await tx
     .select({
       id: connectorAccounts.id,
@@ -126,13 +126,12 @@ async function undoable(
     .from(connectorAccounts)
     .where(eq(connectorAccounts.id, accountId))
     .limit(1);
-  if (!account) return { undoable: false, botVersion: null };
-  // 07.41-25 security review: a bot's account is undone only at this version (kept on the request, compared by Undo).
-  if (account.custody === "bot") return { undoable: true, botVersion: botAccountVersionOf(account) };
-  return {
-    undoable: (account.custody === "member" && account.ownerUserId === userId) || isSharedAccount(account),
-    botVersion: null,
-  };
+  if (!account || accountVersionOf(account) !== version) return false;
+  return (
+    account.custody === "bot" ||
+    (account.custody === "member" && account.ownerUserId === userId) ||
+    isSharedAccount(account)
+  );
 }
 
 /** See the file's comment: the receipt, then the bot's card action. */
@@ -155,7 +154,7 @@ export async function completeConnectRequest(
   // `name@` local part), so the receipt shows the mismatch line with Undo; a match, or a label that names no account,
   // stores nothing.
   const providerLabel = providerLabelMismatch(row.label, p.providerLabel?.trim() || null);
-  const undo = await undoable(tx, p.accountId, p.userId);
+  const undo = await undoable(tx, p.accountId, p.userId, p.accountVersion);
   const done = await transition(
     tx,
     row,
@@ -169,13 +168,15 @@ export async function completeConnectRequest(
       expiresAt: null,
       // 07.41-16 (UI-SPEC W5): Undo of a fresh connect removes that account, once, for 24 hours; 07.41 review HI-02:
       // only an account the Undo route can remove (the asker's own, or a shared one), never a receipt that always fails.
-      ...(undo.undoable
-        ? { undoHash: newUndoHash(row.id), undoUntil: undoUntil(Date.now()) }
+      // 07.41-25 security review: the version of the account this connect sealed is kept with the Undo, and Undo removes
+      // only that version.
+      ...(undo
+        ? {
+            undoHash: newUndoHash(row.id),
+            undoUntil: undoUntil(Date.now()),
+            candidate: { ...(row.candidate ?? {}), accountVersion: p.accountVersion },
+          }
         : { undoHash: null, undoUntil: null }),
-      // The version of the bot account this connect saved: Undo removes only that one (07.41-25 security review).
-      ...(undo.botVersion
-        ? { candidate: { ...(row.candidate ?? {}), botAccountVersion: undo.botVersion } }
-        : {}),
     },
   );
   if (!done) return { route };

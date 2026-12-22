@@ -35,7 +35,14 @@ import { orgResource, type PermissionService } from "../organization";
 import type { AccountCandidate } from "./account-choice";
 import { decideAccountManage } from "./account-rights";
 import { botAccountRights } from "./bot-accounts";
-import { accountAad, clientSecretFor, orgAccountServer, perMemberServer, StoredBundle } from "./credentials";
+import {
+  accountAad,
+  accountVersionOf,
+  clientSecretFor,
+  orgAccountServer,
+  perMemberServer,
+  StoredBundle,
+} from "./credentials";
 import { revokeToken, type TokenBundle } from "./oauth";
 
 /**
@@ -386,12 +393,24 @@ export async function createSharedAccount(
   core: Core,
   p: Parameters<typeof storeSharedAccount>[2] & { checkedUrl: string | null },
 ): Promise<ConnectorAccount> {
+  return (await createSharedAccountVersioned(tx, core, p)).account;
+}
+
+/**
+ * `createSharedAccount`, with the stored row's `accountVersionOf` computed in the same transaction (07.41-25 security
+ * review): a connect receipt's Undo is bound to exactly the credential this sealed, never to one read back later.
+ */
+export async function createSharedAccountVersioned(
+  tx: Tx,
+  core: Core,
+  p: Parameters<typeof createSharedAccount>[2],
+): Promise<{ account: ConnectorAccount; version: string }> {
   const { checkedUrl, ...store } = p;
   const server = await sharedAccountServer(tx, p.serverId, p.method);
   if (server.url !== checkedUrl)
     throw conflict("This connector's URL changed while saving. Add the account again.", "url_changed");
   const row = await storeSharedAccount(tx, core, store);
-  return accountDto({ ...row, status: "connected" });
+  return { account: accountDto({ ...row, status: "connected" }), version: accountVersionOf(row) };
 }
 
 /** The audience's targets, checked against the tenant (RLS): live units, active members. Unknown ids are a 404. */

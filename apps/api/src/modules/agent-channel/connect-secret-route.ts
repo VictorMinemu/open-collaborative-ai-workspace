@@ -257,13 +257,14 @@ export function registerConnectSecretRoute(
           audience,
           consented,
           value,
-          complete: async (tx, accountId) => {
+          complete: async (tx, accountId, accountVersion) => {
             await completeConnectRequest(tx, core, {
               requestId: row.id,
               actionHash: hash,
               userId,
               serverId: row.serverId ?? "",
               accountId,
+              accountVersion,
               providerLabel: null,
             });
             const done = await loadConnectRequest(tx, row.id);
