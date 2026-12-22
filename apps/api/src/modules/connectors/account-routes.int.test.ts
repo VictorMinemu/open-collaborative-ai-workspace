@@ -6,15 +6,19 @@ import type { TestClient } from "../../testing";
 import {
   accountBundleOf,
   auditRows,
+  authorize,
   CC_SECRET,
   type ConnectorsStack,
+  callback,
   fails,
   type Json,
   ok,
+  orgConnectionRow,
   PRE_REGISTERED_CC,
   type Res,
   registerCcConnector,
   registerConnector,
+  registerOrgConnector,
   startConnectorsStack,
 } from "../../testing-connectors";
 
@@ -41,6 +45,7 @@ let keyedPort = 0;
 let keyServer: Json;
 let ccServer: Json;
 let oauthServer: Json;
+let orgOAuthServer: Json;
 let foreignServer: Json;
 let ops = "";
 let soporte = "";
@@ -147,6 +152,7 @@ beforeAll(async () => {
   );
   ccServer = await registerCcConnector(s);
   oauthServer = await registerConnector(s);
+  orgOAuthServer = await registerOrgConnector(s);
   foreignServer = await ok(
     s.eve.request("POST", "/api/v1/mcp-servers", {
       name: "Evil Ledger",
@@ -400,9 +406,19 @@ describe("refusals store nothing (T-07.40-13-01..03)", () => {
     );
   });
 
-  it("a sign-in service answers wrong_auth_mode for a shared audience until the shared sign-in lands", async () => {
+  it("a sign-in service refuses a key or client credentials for a shared audience", async () => {
     await refused(
-      () => create(s.victor, oauthServer.id, { label: "Shared", audience: company }),
+      () => create(s.victor, oauthServer.id, { label: "Shared", secret: TEAM_KEY, audience: company }),
+      409,
+      "wrong_auth_mode",
+    );
+    await refused(
+      () =>
+        create(s.victor, oauthServer.id, {
+          label: "Shared",
+          audience: company,
+          clientCredentials: { clientId: PRE_REGISTERED_CC, clientSecret: CC_SECRET },
+        }),
       409,
       "wrong_auth_mode",
     );
@@ -428,10 +444,211 @@ describe("refusals store nothing (T-07.40-13-01..03)", () => {
   });
 });
 
+describe("shared accounts by provider sign-in (07.40-15, D-02, D-06)", () => {
+  const CONN_WEB = "http://localhost:3999/settings/connections";
+  const MCP_WEB = "http://localhost:3999/settings/mcp-servers";
+  const flowKeys = async () => (await s.stack.built.core.bus.pub.keys("ocw:conn:oauth:*")).sort();
+
+  /** POST accounts with a shared audience answers an authorize URL only; the browser then signs in at the provider. */
+  async function startShared(as: TestClient, serverId: string, body: Json): Promise<string> {
+    const started = await ok(create(as, serverId, body));
+    expect(Object.keys(started)).toEqual(["authorizeUrl"]);
+    return authorize(s, started.authorizeUrl);
+  }
+
+  const sharedRow = async (serverId: string, label: string) =>
+    (
+      await s.su.query(
+        "select * from app.connector_accounts where server_id = $1 and custody = 'org' and label = $2",
+        [serverId, label],
+      )
+    ).rows[0] as Json | undefined;
+
+  /** A signed-in shared account: organization custody, AAD form 4, method oauth, its audience rows, audited once. */
+  async function expectSignedIn(
+    serverId: string,
+    label: string,
+    p: { audience: string; targets: string[]; by: string },
+  ): Promise<Json> {
+    const row = await sharedRow(serverId, label);
+    expect(row).toMatchObject({
+      organization_id: s.orgA,
+      custody: "org",
+      audience_kind: p.audience,
+      method: "oauth",
+      aad_form: 4,
+      owner_user_id: null,
+      agent_id: null,
+      created_by: p.by,
+      status: "connected",
+    });
+    if (!row) throw new Error("no shared account");
+    expect(await targetsOf(row.id)).toEqual([...p.targets].sort());
+    expect(await accountBundleOf(s, row)).toMatchObject({ kind: "oauth" });
+    const audited = (await auditRows(s, s.orgA, ["connector.account_created"])).filter(
+      (r) => r.resource_id === row.id,
+    );
+    expect(audited).toHaveLength(1);
+    created.push({
+      id: row.id,
+      serverId,
+      audience: p.audience,
+      targetCount: p.targets.length,
+      method: "oauth",
+    });
+    return row;
+  }
+
+  it("an admin signs in a company mailbox on a per-member sign-in service", async () => {
+    const location = await startShared(s.victor, oauthServer.id, { label: "info@", audience: company });
+    const done = await callback(s, location, s.victor);
+    expect(done.status).toBe(302);
+    expect(done.location.startsWith(`${CONN_WEB}?connected=${oauthServer.id}`), done.location).toBe(true);
+    await expectSignedIn(oauthServer.id, "info@", { audience: "company", targets: [], by: s.victorId });
+    // A shared account is not the admin's personal account.
+    const personal = await s.su.query(
+      "select count(*)::int as n from app.connector_accounts where server_id = $1 and custody = 'member'",
+      [oauthServer.id],
+    );
+    expect(personal.rows[0].n).toBe(0);
+  });
+
+  it("the lead of Soporte signs in an account for Soporte", async () => {
+    const location = await startShared(s.sam, oauthServer.id, {
+      label: "soporte@",
+      audience: units(soporte),
+    });
+    const done = await callback(s, location, s.sam);
+    expect(done.location.startsWith(`${CONN_WEB}?connected=${oauthServer.id}`), done.location).toBe(true);
+    await expectSignedIn(oauthServer.id, "soporte@", {
+      audience: "units",
+      targets: [`unit:${soporte}`],
+      by: s.samId,
+    });
+  });
+
+  it("an admin signs in an account for named people on an organization sign-in service; the primary stays unconnected", async () => {
+    const location = await startShared(s.victor, orgOAuthServer.id, {
+      label: "pair@",
+      audience: people(s.alexId, s.samId),
+    });
+    const done = await callback(s, location, s.victor);
+    expect(done.location.startsWith(`${CONN_WEB}?connected=${orgOAuthServer.id}`), done.location).toBe(true);
+    await expectSignedIn(orgOAuthServer.id, "pair@", {
+      audience: "people",
+      targets: [`user:${s.alexId}`, `user:${s.samId}`],
+      by: s.victorId,
+    });
+    expect(await orgConnectionRow(s, s.orgA, orgOAuthServer.id)).toBeUndefined();
+  });
+
+  it("a lead removed from Soporte before the provider returns gets nothing stored (T-07.40-15-01)", async () => {
+    const location = await startShared(s.sam, oauthServer.id, { label: "lost@", audience: units(soporte) });
+    await ok(s.victor.request("DELETE", `/api/v1/units/${soporte}/members/${s.samId}`));
+    try {
+      const before = await stored();
+      const done = await callback(s, location, s.sam);
+      expect(done.location).toBe(`${CONN_WEB}?error=session_mismatch&connector=${oauthServer.id}`);
+      expect(await stored()).toEqual(before);
+      expect(await sharedRow(oauthServer.id, "lost@")).toBeUndefined();
+      const failed = (await auditRows(s, s.orgA, ["connector.connect_failed"])).filter(
+        (r) => r.resource_id === oauthServer.id && r.metadata.code === "session_mismatch",
+      );
+      expect(failed.length).toBeGreaterThan(0);
+      // The primary connection's diagnosis belongs to another account: a shared sign-in never writes it.
+      const server = await s.su.query("select auth_failure from app.mcp_servers where id = $1", [
+        oauthServer.id,
+      ]);
+      expect(server.rows[0].auth_failure).toBeNull();
+    } finally {
+      await ok(
+        s.victor.request("POST", `/api/v1/units/${soporte}/members`, { userId: s.samId, role: "lead" }),
+      );
+    }
+  });
+
+  it("a member with a shared audience is refused at the start and no flow is written", async () => {
+    const keys = await flowKeys();
+    for (const audience of [company, units(soporte), people(s.samId)]) {
+      await refused(
+        () => create(s.alex, oauthServer.id, { label: "Team", audience }),
+        403,
+        "audience_not_allowed",
+      );
+    }
+    expect(await flowKeys()).toEqual(keys);
+  });
+
+  it("a label already used by a shared account of the server is refused before the sign-in starts", async () => {
+    const keys = await flowKeys();
+    await refused(
+      () => create(s.victor, oauthServer.id, { label: "INFO@", audience: people(s.samId) }),
+      409,
+      "account_label_taken",
+    );
+    expect(await flowKeys()).toEqual(keys);
+  });
+
+  it("a replayed or expired state stores nothing (T-07.40-15-02)", async () => {
+    const location = await startShared(s.victor, oauthServer.id, { label: "replay@", audience: company });
+    expect((await callback(s, location, s.victor)).location.startsWith(`${CONN_WEB}?connected=`)).toBe(true);
+    await expectSignedIn(oauthServer.id, "replay@", { audience: "company", targets: [], by: s.victorId });
+    const before = await stored();
+    expect((await callback(s, location, s.victor)).location).toBe(`${CONN_WEB}?error=flow_expired`);
+    expect(await stored()).toEqual(before);
+
+    const expiring = await ok(create(s.victor, oauthServer.id, { label: "expired@", audience: company }));
+    const state = new URL(expiring.authorizeUrl).searchParams.get("state") ?? "";
+    const returned = await authorize(s, expiring.authorizeUrl);
+    await s.stack.built.core.bus.pub.del(`ocw:conn:oauth:${state}`);
+    expect((await callback(s, returned, s.victor)).location).toBe(`${CONN_WEB}?error=flow_expired`);
+    expect(await stored()).toEqual(before);
+    expect(await sharedRow(oauthServer.id, "expired@")).toBeUndefined();
+  });
+
+  it("the flow record carries the label, audience and creator; one written before 07.40-15 still connects the organization (T-07.40-15-04)", async () => {
+    const shared = await ok(create(s.victor, oauthServer.id, { label: "record@", audience: units(soporte) }));
+    const sharedState = new URL(shared.authorizeUrl).searchParams.get("state") ?? "";
+    const redis = s.stack.built.core.bus.pub;
+    const sharedRecord = JSON.parse((await redis.get(`ocw:conn:oauth:${sharedState}`)) ?? "{}") as Json;
+    expect(sharedRecord).toMatchObject({
+      principal: "organization",
+      userId: s.victorId,
+      shared: { label: "record@", audience: units(soporte), createdBy: s.victorId },
+    });
+    await redis.del(`ocw:conn:oauth:${sharedState}`);
+
+    const start = await ok(
+      s.victor.request("POST", `/api/v1/connectors/${orgOAuthServer.id}/org-connection/connect`),
+    );
+    const state = new URL(start.authorizeUrl).searchParams.get("state") ?? "";
+    const record = JSON.parse((await redis.get(`ocw:conn:oauth:${state}`)) ?? "{}") as Json;
+    expect(record.principal).toBe("organization");
+    expect(record).not.toHaveProperty("shared");
+    // Exactly the shape the previous code wrote.
+    await redis.set(`ocw:conn:oauth:${state}`, JSON.stringify(record), {
+      expiration: { type: "EX", value: 600 },
+    });
+    const done = await callback(s, await authorize(s, start.authorizeUrl), s.victor);
+    expect(done.location.startsWith(`${MCP_WEB}?connected=${orgOAuthServer.id}`), done.location).toBe(true);
+    expect(await orgConnectionRow(s, s.orgA, orgOAuthServer.id)).toMatchObject({
+      custody: "org",
+      audience_kind: "company",
+      method: "oauth",
+      aad_form: 3,
+    });
+    // The account signed in for named people is untouched by the primary connection.
+    expect(await sharedRow(orgOAuthServer.id, "pair@")).toMatchObject({
+      aad_form: 4,
+      audience_kind: "people",
+    });
+  });
+});
+
 describe("audit (CC-06)", () => {
   it("one connector.account_created per shared account, ids and counts only, no secret anywhere", async () => {
     const rows = (await auditRows(s, s.orgA, ["connector.account_created"])).filter((r) =>
-      [keyServer.id, ccServer.id].includes(r.metadata.serverId),
+      [keyServer.id, ccServer.id, oauthServer.id, orgOAuthServer.id].includes(r.metadata.serverId),
     );
     expect(rows).toHaveLength(created.length);
     for (const c of created) {
