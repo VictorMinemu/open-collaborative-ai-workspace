@@ -1,4 +1,5 @@
 import {
+  type ConnectorAccountCustody,
   canonicalJson,
   isInventoryMode,
   isOrgCredentialMode,
@@ -10,9 +11,7 @@ import {
   agentToolCalls,
   type agentTurns,
   approvalRequests,
-  connectorBotConnections,
-  connectorConnections,
-  connectorOrgConnections,
+  connectorAccounts,
   mcpServers,
   mcpServerTools,
   type Tx,
@@ -21,6 +20,7 @@ import {
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { sha256Hex } from "../../lib/crypto";
 import { activeApprovalTask, approvalParent, approvalSourceTurn } from "../approval";
+import { accountCandidates, pickAccount } from "../connectors";
 import { type PersonalRule, personalRulesFor } from "./personal";
 import { type ApprovalSubject, approvalFactsFor, loadToolApprovalPolicies } from "./policies";
 import { applicablePolicies } from "./resolve";
@@ -36,48 +36,58 @@ function credential(
   return [row.id, row.secretId, new Date(row.connectedAt).toISOString()];
 }
 
-/** Never copy a credential. Include the account and connection epoch so a reconnect cannot inherit consent. */
-async function account(tx: Tx, p: Actor, mode: typeof mcpServers.$inferSelect.authMode) {
-  if (isPerMemberMode(mode)) {
-    const [fixed] = await tx
-      .select()
-      .from(connectorBotConnections)
-      .where(
-        and(
-          eq(connectorBotConnections.serverId, p.serverId),
-          eq(connectorBotConnections.agentId, p.agentId),
-          inArray(connectorBotConnections.status, ["connected", "needs_reconnect"]),
-        ),
-      )
-      .limit(1);
-    if (fixed) return p.connectionId ? null : credential(fixed);
-    const [own] = await tx
-      .select()
-      .from(connectorConnections)
-      .where(
-        and(
-          eq(connectorConnections.serverId, p.serverId),
-          eq(connectorConnections.userId, p.userId),
-          // Dispatch and approval decisions pin the actual account. A schedule offer
-          // without an explicit selection can only describe the current default.
-          p.connectionId
-            ? eq(connectorConnections.id, p.connectionId)
-            : eq(connectorConnections.isDefault, true),
-        ),
-      )
-      .limit(1);
-    return credential(own);
+/** The custodies a server's mode runs a call with (07.40 D-04): the person's own accounts or the turn's bot's fixed
+ * account on a member mode, a shared account on an organization-credential mode, none (header or inventory) else. */
+function custodiesOf(
+  mode: typeof mcpServers.$inferSelect.authMode,
+): ReadonlySet<ConnectorAccountCustody> | null {
+  if (isPerMemberMode(mode)) return MEMBER_CUSTODIES;
+  if (isOrgCredentialMode(mode)) return ORG_CUSTODIES;
+  return null;
+}
+const MEMBER_CUSTODIES: ReadonlySet<ConnectorAccountCustody> = new Set(["member", "bot"]);
+const ORG_CUSTODIES: ReadonlySet<ConnectorAccountCustody> = new Set(["org"]);
+
+/**
+ * Never copy a credential. Include the account and connection epoch so a reconnect cannot inherit consent (07.40-12,
+ * D-04, D-05): the identity is `[id, secretId, connectedAt]` of one `connector_accounts` row, whatever its custody, so an
+ * account connected before 07.40 (same id, secret id and connected_at) keeps its consents. A bound account must be one
+ * the asker may use on this server now (`accountCandidates`: own accounts only the asker's, shared ones only in their
+ * audience); with a bot's fixed account in use only that account binds. Unbound, the identity is the account
+ * `pickAccount` would choose (no label, no binding); a tie or no account binds nothing. Header servers (R-07) keep the
+ * organization binding.
+ */
+export async function consentAccount(
+  tx: Tx,
+  p: Actor,
+  mode: typeof mcpServers.$inferSelect.authMode,
+): Promise<string[] | null> {
+  const custodies = custodiesOf(mode);
+  if (!custodies) return p.connectionId ? null : ["organization"];
+  const candidates = (
+    await accountCandidates(tx, { serverId: p.serverId, userId: p.userId, agentId: p.agentId })
+  ).filter((c) => custodies.has(c.custody));
+  let chosen: string | undefined;
+  if (p.connectionId) {
+    const bot = candidates.find((c) => c.audienceKind === "bot");
+    if (bot && bot.accountId !== p.connectionId) return null;
+    chosen = candidates.find((c) => c.accountId === p.connectionId)?.accountId;
+  } else {
+    const pick = pickAccount(candidates);
+    chosen = "account" in pick ? pick.account.accountId : undefined;
   }
-  if (p.connectionId) return null;
-  if (isOrgCredentialMode(mode)) {
-    const [shared] = await tx
-      .select()
-      .from(connectorOrgConnections)
-      .where(eq(connectorOrgConnections.serverId, p.serverId))
-      .limit(1);
-    return credential(shared);
-  }
-  return ["organization"];
+  if (!chosen) return null;
+  const [row] = await tx
+    .select({
+      id: connectorAccounts.id,
+      secretId: connectorAccounts.secretId,
+      connectedAt: connectorAccounts.connectedAt,
+      status: connectorAccounts.status,
+    })
+    .from(connectorAccounts)
+    .where(and(eq(connectorAccounts.id, chosen), eq(connectorAccounts.serverId, p.serverId)))
+    .limit(1);
+  return credential(row);
 }
 
 export interface ToolAuthority {
@@ -117,7 +127,7 @@ export async function connectorAuthorities(
   if (!rows.length) return result;
   const policies = await loadToolApprovalPolicies(tx, subject.userId);
   const facts = await approvalFactsFor(tx, subject);
-  const identities = new Map<string, Awaited<ReturnType<typeof account>>>();
+  const identities = new Map<string, Awaited<ReturnType<typeof consentAccount>>>();
   for (const { server, tool } of rows) {
     if (isInventoryMode(server.authMode)) continue;
     const name = tool.openclawName;
@@ -126,7 +136,7 @@ export async function connectorAuthorities(
     if (!identities.has(server.id))
       identities.set(
         server.id,
-        await account(
+        await consentAccount(
           tx,
           { agentId: subject.agentId, userId: subject.userId, serverId: server.id, connectionId },
           server.authMode,
