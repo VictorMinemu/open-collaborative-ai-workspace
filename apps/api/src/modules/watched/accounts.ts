@@ -1,10 +1,14 @@
 import { isInventoryMode, isPerMemberMode, pickWatchAccount, type WatchAccount } from "@ocw/contracts";
-import { connectorConnections, memberAccountShares, type Tx } from "@ocw/db";
+import { connectorAccounts, memberAccountShares, type Tx } from "@ocw/db";
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { mcpServerUsable } from "../mcp";
 import type { ServerRow } from "./service";
 
-/** Read member labels only for the current viewer. A board share names one connection. */
+/**
+ * Read member labels only for the current viewer. A board share names one connection. 07.40 (CC-04): only the viewer's
+ * own accounts (member custody, owner = the viewer) from `connector_accounts`, never a pooled company or team account;
+ * account ids are those of the legacy rows, so a stored `check_connection_id` keeps resolving.
+ */
 export async function watchAccounts(
   tx: Tx,
   userId: string,
@@ -13,7 +17,7 @@ export async function watchAccounts(
 ) {
   const result = new Map<string, WatchAccount[]>();
   if (!servers.length) return result;
-  const c = connectorConnections;
+  const c = connectorAccounts;
   const s = memberAccountShares;
   const rows = await tx
     .select({
@@ -29,18 +33,23 @@ export async function watchAccounts(
       s,
       and(
         eq(s.organizationId, c.organizationId),
-        eq(s.userId, c.userId),
+        eq(s.userId, c.ownerUserId),
         eq(s.resourceKind, "connector"),
         eq(s.resourceId, c.id),
         eq(s.conversationId, conversationId),
         isNull(s.revokedAt),
       ),
     )
-    .where(and(eq(c.userId, userId), inArray(c.serverId, [...servers])))
+    .where(and(eq(c.custody, "member"), eq(c.ownerUserId, userId), inArray(c.serverId, [...servers])))
     .orderBy(asc(c.connectedAt), asc(c.id));
-  for (const { serverId, share, ...account } of rows) {
+  for (const { serverId, share, status, ...account } of rows) {
     const list = result.get(serverId) ?? [];
-    list.push({ ...account, shared: share !== null });
+    // A member account is never pending (a CHECK in the schema); anything but connected reads as needs_reconnect.
+    list.push({
+      ...account,
+      status: status === "connected" ? status : "needs_reconnect",
+      shared: share !== null,
+    });
     result.set(serverId, list);
   }
   return result;

@@ -805,6 +805,74 @@ describe("audience: a per-member connector needs the linker's share in the board
     }
   });
 
+  it("07.40 (CC-04): accounts come from connector_accounts, own only; a shared company account id is never accepted", async () => {
+    const options = async () =>
+      (
+        (await ok(s.victor.request("GET", `/api/v1/watched-records/options?conversationId=${ordersId}`)))
+          .connectors as Json[]
+      ).find((item) => item.id === personal.id)!;
+    // An own account that exists only in connector_accounts (written there directly, not mirrored from the legacy table).
+    const own = async (userId: string, label: string) =>
+      (
+        await s.su.query(
+          `insert into app.connector_accounts (organization_id, server_id, custody, method, audience_kind,
+             owner_user_id, label, label_key, aad_form, status, created_by)
+           values ($1, $2, 'member', 'secret', 'owner', $3, $4, lower($4), 1, 'connected', $3) returning id`,
+          [s.orgA, personal.id, userId, label],
+        )
+      ).rows[0]!.id as string;
+    // The company row only exercises the reader: no route creates a shared account on a per-member server.
+    const company = await s.su.query(
+      `insert into app.connector_accounts (organization_id, server_id, custody, method, audience_kind, label, label_key,
+         aad_form, status, created_by)
+       values ($1, $2, 'org', 'oauth', 'company', 'info@', 'info@', 4, 'connected', $3) returning id`,
+      [s.orgA, personal.id, s.victorId],
+    );
+    const companyId = company.rows[0]!.id as string;
+    const seeded = [companyId];
+    try {
+      const original = (await options()).accounts as Json[];
+      expect(original.map((a) => a.id)).not.toContain(companyId);
+      // Víctor's direct account is listed, unshared; Sam's never is.
+      const direct = await own(s.victorId, "Direct ERP");
+      seeded.push(direct);
+      const sam = await own(s.samId, "Sam ERP");
+      seeded.push(sam);
+      const listed = (await options()).accounts as Json[];
+      expect(listed.map((a) => a.id)).toEqual([...original.map((a) => a.id), direct]);
+      expect(listed.at(-1)).toMatchObject({ label: "Direct ERP", isDefault: false, shared: false });
+      // Even with a share row naming it in #orders, a company account id is never a watched-record account.
+      await s.su.query(
+        `insert into app.member_account_shares (organization_id, user_id, conversation_id, resource_kind, resource_id,
+           readers_at_grant) values ($1, $2, $3, 'connector', $4, 1)`,
+        [s.orgA, s.victorId, ordersId, companyId],
+      );
+      const calls = erp.state.calls.length;
+      for (const id of [companyId, sam]) {
+        await fails(
+          s.victor.request("POST", "/api/v1/watched-records/preview", {
+            conversationId: ordersId,
+            mcpServerId: personal.id,
+            externalRef: "SO-10442",
+            readTool: "get_record",
+            idArg: "id",
+            connectionId: id,
+          }),
+          409,
+          "member_account",
+        );
+      }
+      expect(erp.state.calls).toHaveLength(calls);
+      // The stored selection (a mirrored member account id) keeps checking with that account.
+      await forceCheck(w.id);
+      expect((await row(w.id)).last_status).toBe("ok");
+      expect((await row(w.id)).check_connection_id).toBe(original[0]!.id);
+    } finally {
+      await s.su.query("delete from app.member_account_shares where resource_id = any($1::uuid[])", [seeded]);
+      await s.su.query("delete from app.connector_accounts where id = any($1::uuid[])", [seeded]);
+    }
+  });
+
   it("discards a preview if the server audience changed during the read and keeps later checks off the network", async () => {
     const admin = `/api/v1/mcp-servers/${personal.id}/audience`;
     const preview = () =>
