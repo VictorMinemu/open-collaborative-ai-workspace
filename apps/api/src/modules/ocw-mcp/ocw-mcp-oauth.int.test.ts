@@ -1,5 +1,6 @@
 import { ExternalMcpScope } from "@ocw/contracts";
 import { expect, it } from "vitest";
+import { ownerPath } from "../../testing-external-mcp";
 import {
   afterCutoff,
   apiMetadata,
@@ -64,8 +65,10 @@ it("never gives a client a workspace-only scope: not by consent, by bearer or by
   const list = (token: string) =>
     fixtureRpc(f, token, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
   const body = await prepare();
-  const widened = [...body.scopes, "connectors:connect"] as never;
-  expect((await consent({ ...body, scopes: widened })).status).toBe(400);
+  // Straight to the route: the shared consent helper already refuses to sign a body like this one.
+  const ask = (scopes: string[]) => f.sam.request("POST", `${ownerPath}/consent`, { ...body, scopes });
+  expect((await ask([...body.scopes, "connectors:connect"])).status).toBe(400);
+  expect((await ask(body.scopes)).status).toBe(403);
   expect((await consent(body)).status).toBe(200);
   const grant = (await read()).grants[0]!;
   await afterCutoff(grant.issuedAt);
