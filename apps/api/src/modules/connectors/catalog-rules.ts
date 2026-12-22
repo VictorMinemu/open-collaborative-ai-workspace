@@ -5,10 +5,12 @@ import { CONNECTOR_PROXY_MODES, type ConnectorAuthMode, normalizeConnectorUrl } 
  * transaction decide the same way.
  *
  * An ADMIN's decision restricts: a server an admin added (`install_origin = 'admin'`), or a member's install an admin
- * has since re-scoped, that the asker may not use holds its address and its name for everyone it is not open to. A
- * MEMBER's personal install (`install_origin = 'member'` and still audience user{created_by}) restricts nobody: another
- * member who asks for the same service gets their own member-scoped server (`installForAsker`), never the first one's.
- * An admin disabling a member's install makes it an admin's decision (H).
+ * has since re-scoped (`updateMcpServer` records an admin's audience change on it as `install_origin = 'admin'`), that
+ * the asker may not use holds its address and its name for everyone it is not open to. A MEMBER's install
+ * (`install_origin = 'member'`, still on) restricts nobody, whatever its audience: a lead opening their own install to
+ * the teams they lead (`widenServerAudience`) decides for those teams only, never against everyone else (07.41 review
+ * HI-03). Another member who asks for the same service gets their own member-scoped server (`installForAsker`), never
+ * the first one's. An admin disabling a member's install makes it an admin's decision (H).
  *
  * Usability is computed once (`catalogUsable`): the audience (`app.mcp_server_usable`), the organization's switch on
  * the server and a mode the API's proxy answers. Every row these rules read carries that one value.
@@ -29,7 +31,7 @@ export interface CatalogRuleRow {
   name: string;
   /** The asker may use it (`catalogUsable`: audience, enabled, proxied). */
   usable: boolean;
-  /** A member's personal install (origin `member`, audience exactly its creator): never an admin's decision. */
+  /** A member's install (`isMemberInstall`: origin `member`, still on): never an admin's decision. */
   memberInstalled: boolean;
 }
 
@@ -59,7 +61,7 @@ export function sameServiceName(a: string, b: string): boolean {
 
 /**
  * True when an admin's decision restricts one of `names` for this asker: a server the asker may not use, that is not a
- * member's personal install, has that name (exactly after NFKC, case and spaces, or word for word without symbols and
+ * member's install (`isMemberInstall`), has that name (exactly after NFKC, case and spaces, or word for word without symbols and
  * accents). The first run, the tap and the install transaction all call this.
  */
 export function nameRestricted(rows: readonly CatalogRuleRow[], names: readonly string[]): boolean {
@@ -67,17 +69,29 @@ export function nameRestricted(rows: readonly CatalogRuleRow[], names: readonly 
 }
 
 /**
- * A member's personal install: origin `member`, still on, and an audience of exactly one user, its creator. Anything
- * else (an admin's server, a member's install an admin re-scoped or disabled) is an admin's decision.
+ * A member's install, as the catalog rules read it (07.41 review HI-03): origin `member`, a creator, and still on. Its
+ * audience does not matter: the creator (a lead) may have opened it to the teams they lead, which decides nothing for
+ * anyone else. An admin's server, a member's install an admin re-scoped (its origin then reads `admin`) or disabled
+ * is an admin's decision.
+ */
+export function isMemberInstall(server: {
+  installOrigin: string;
+  createdBy: string | null;
+  orgEnabled: boolean;
+}): boolean {
+  return server.installOrigin === "member" && server.orgEnabled === true && server.createdBy !== null;
+}
+
+/**
+ * A member's personal install: a member's install (`isMemberInstall`) whose audience is still exactly one user, its
+ * creator. The one server a non-admin may open to the teams they lead (`serverAudienceFit`), once.
  */
 export function isMemberPersonalInstall(
   server: { installOrigin: string; createdBy: string | null; orgEnabled: boolean },
   audience: ReadonlyArray<{ kind: string; targetId: string }>,
 ): boolean {
   return (
-    server.installOrigin === "member" &&
-    server.orgEnabled === true &&
-    server.createdBy !== null &&
+    isMemberInstall(server) &&
     audience.length === 1 &&
     audience[0]?.kind === "user" &&
     audience[0].targetId === server.createdBy
@@ -94,7 +108,8 @@ export interface AddressRow<S extends { url: string | null }> {
 /**
  * What a member's install finds at an address key: the asker's own usable server (`existing`), an admin's decision
  * the asker may not use, a disabled server included (`held`), or nothing that stops a new install of their own
- * (`open`). Another member's personal install at the same address is ignored: 07.40/07.41 model a member install as a
+ * (`open`). Another member's install at the same address (`isMemberInstall`, even one its lead opened to a team) is
+ * ignored: 07.40/07.41 model a member install as a
  * server whose audience is that one member (`McpServerAudience` user{userId}, one user), so the new asker gets a
  * SEPARATE member-scoped server rather than being added to someone else's personal server (adding them would turn one
  * member's install into a shared one that member controls, and the audience kind holds one user only).

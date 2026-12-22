@@ -50,6 +50,7 @@ import { createSharedAccount } from "./account-store";
 import {
   addressFor,
   catalogUsable,
+  isMemberInstall,
   isMemberPersonalInstall,
   nameRestricted,
   ruleRowsOf,
@@ -453,7 +454,11 @@ export async function widenServerAudience(
   const admin = (await perms.decide(tx, { kind: "user", userId: p.askerId }, "mcp.manage", orgResource()))
     .allowed;
   if (!admin && (to.kind !== "units" || !(await ownPersonalInstall(tx, p.serverId, p.askerId)))) return false;
-  await updateMcpServer(core, tx, p.serverId, UpdateMcpServerRequest.parse({ audience: to }));
+  // 07.41 review HI-03: an admin's widening is an admin's decision (a member's install becomes `admin`); the lead's
+  // own install opened to the teams they lead stays a member's install, so it restricts nobody outside those teams.
+  await updateMcpServer(core, tx, p.serverId, UpdateMcpServerRequest.parse({ audience: to }), {
+    decidedBy: admin ? "admin" : "creator",
+  });
   return true;
 }
 
@@ -559,36 +564,26 @@ export interface AskerCatalogRow {
   server: typeof mcpServers.$inferSelect;
   /** `catalogUsable`: the audience, the organization's switch on the server and a proxied mode, computed once here. */
   usable: boolean;
-  /** A member's personal install (`isMemberPersonalInstall`, still on): it restricts nobody else. */
+  /**
+   * A member's install (`isMemberInstall`, still on, whatever its audience: a lead may have opened it to their teams):
+   * it restricts nobody else (07.41 review HI-03).
+   */
   memberInstalled: boolean;
 }
 
 /**
  * Every catalog server of the organization as `askerId` reads it (tenant RLS; members see the rows, not the secrets):
- * whether the asker may use it (`catalogUsable`) and whether it is a member's personal install. Name, then id order.
+ * whether the asker may use it (`catalogUsable`) and whether it is a member's install. Name, then id order.
  */
 export async function askerCatalog(tx: Tx, askerId: string): Promise<AskerCatalogRow[]> {
   const rows = await tx
     .select({ server: mcpServers, usable: usableMcpServerSql(askerId) })
     .from(mcpServers)
     .orderBy(asc(mcpServers.name), asc(mcpServers.id));
-  const audiences = await tx
-    .select({
-      serverId: mcpServerAudiences.serverId,
-      kind: mcpServerAudiences.kind,
-      targetId: mcpServerAudiences.targetId,
-    })
-    .from(mcpServerAudiences);
-  const byServer = new Map<string, Array<{ kind: string; targetId: string }>>();
-  for (const a of audiences) {
-    const list = byServer.get(a.serverId) ?? [];
-    list.push({ kind: a.kind, targetId: a.targetId });
-    byServer.set(a.serverId, list);
-  }
   return rows.map(({ server, usable }) => ({
     server,
     usable: catalogUsable(usable === true, server),
-    memberInstalled: isMemberPersonalInstall(server, byServer.get(server.id) ?? []),
+    memberInstalled: isMemberInstall(server),
   }));
 }
 

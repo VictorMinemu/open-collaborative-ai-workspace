@@ -1095,6 +1095,13 @@ export async function updateMcpServer(
   tx: Tx,
   id: string,
   input: UpdateMcpServerRequest,
+  /**
+   * 07.41 review HI-03: who decided an audience change. `admin` (every Settings route, an admin's connect): a member's
+   * install it re-scopes becomes an admin's decision (`install_origin = 'admin'`), which the catalog rules honour as a
+   * restriction. `creator`: only `widenServerAudience`, for the creator's own install opened to the teams they lead; it
+   * stays a member's install, so it restricts nobody outside those teams.
+   */
+  opts: { decidedBy: "admin" | "creator" } = { decidedBy: "admin" },
 ): Promise<McpServer> {
   const row = await findServer(tx, id, true);
   const from = row.authMode;
@@ -1155,7 +1162,10 @@ export async function updateMcpServer(
 
   const patch: Partial<typeof mcpServers.$inferInsert> = {};
   const changed: string[] = [];
-  if (input.audience && (await setServerAudience(core, tx, id, input.audience))) changed.push("audience");
+  if (input.audience && (await setServerAudience(core, tx, id, input.audience))) {
+    changed.push("audience");
+    if (row.installOrigin === "member" && opts.decidedBy === "admin") patch.installOrigin = "admin";
+  }
   if (input.accountChoice !== undefined && row.accountChoice !== input.accountChoice) {
     patch.accountChoice = input.accountChoice;
     changed.push("accountChoice");

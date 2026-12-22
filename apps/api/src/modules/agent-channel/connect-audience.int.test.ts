@@ -443,7 +443,7 @@ describe("a shared sign-in saves exactly the audience the card stated", () => {
     // The previous case opened Alex's own install to Soporte, the one team he leads: a lead's act, never an admin's.
     expect(await serverAudience(linear.id)).toEqual([`unit:${unit.soporte}`]);
     const [stored] = (
-      await f.s.su.query("select install_origin, url from app.mcp_servers where id = $1", [linear.id])
+      await f.s.su.query("select install_origin from app.mcp_servers where id = $1", [linear.id])
     ).rows as Json[];
     expect(stored?.install_origin).toBe("member");
     const core = f.s.stack.built.core;
@@ -457,6 +457,7 @@ describe("a shared sign-in saves exactly the audience the card stated", () => {
     });
     const asked = await f.connect(await anaTurn(), { service: "Tablero" });
     expect(asked.body?.outcome, JSON.stringify(asked.body)).not.toBe("not_available_here");
+    // By name (every fixture server shares the fake's one address, so the address rule is the unit test's).
     const done = await core.db.withTenant(asAna, (tx) =>
       installForAsker(core, tx, {
         source: "directory",
@@ -464,7 +465,7 @@ describe("a shared sign-in saves exactly the audience the card stated", () => {
         words: ["Tablero"],
         plan: {
           name: "Tablero",
-          url: stored?.url as string,
+          url: "https://tablero.example/mcp",
           transport: "streamable-http",
           authMode: "per_member_oauth",
         },
@@ -491,7 +492,7 @@ describe("a shared sign-in saves exactly the audience the card stated", () => {
       }),
     );
     const [stored] = (
-      await f.s.su.query("select install_origin, url from app.mcp_servers where id = $1", [pizarron.id])
+      await f.s.su.query("select install_origin from app.mcp_servers where id = $1", [pizarron.id])
     ).rows as Json[];
     expect(stored?.install_origin).toBe("admin");
     const core = f.s.stack.built.core;
@@ -508,7 +509,7 @@ describe("a shared sign-in saves exactly the audience the card stated", () => {
         words: ["Pizarrón"],
         plan: {
           name: "Pizarrón",
-          url: stored?.url as string,
+          url: "https://pizarron.example/mcp",
           transport: "streamable-http",
           authMode: "per_member_oauth",
         },
