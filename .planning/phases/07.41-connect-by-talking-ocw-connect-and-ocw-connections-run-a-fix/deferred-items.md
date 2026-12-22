@@ -9,3 +9,6 @@
   behavior), so `done` already replaced `older`. The fixture must build `older`/`newer` without the driver's supersede
   (for example insert the rows, or ask in different conversations) or assert the driver's result. Not edited here:
   the file belonged to the concurrent connect-view fixer. Every other connect suite passes.
+  **Resolved (07.41-15 review fix):** the fixture now asks `done` before `older` and `newer` in another conversation, and
+  asserts that the driver's own supersede left `older`, `otherLabel` and `done` alone. Every original expectation about
+  the view holds; the suite passes 10/10.

@@ -152,13 +152,17 @@ describe("supersede and transitions on real rows (T-07.41-06-04)", () => {
   let bens: Json;
 
   beforeAll(async () => {
-    older = await ask(f.ana, f.novaDm, f.novaId, { service: "Notion" });
+    // Since 07.41-15 the driver itself supersedes the asker's open card for the same service and label in the SAME
+    // conversation when it posts a new one. So `done` is asked (and closed) before `older`, and `newer` is asked in
+    // another conversation: the driver leaves `older` idle, and the hand-run `supersede` below (no conversation
+    // filter) is what moves it.
     otherLabel = await ask(f.ana, f.novaDm, f.novaId, { service: "Notion", account: "info@" });
     done = await ask(f.ana, f.novaDm, f.novaId, { service: "Notion" });
     await f.s.su.query(
       "update app.connect_requests set widget = 'receipt', state = 'done', outcome = 'connected', expires_at = null where id = $1",
       [done.id],
     );
+    older = await ask(f.ana, f.novaDm, f.novaId, { service: "Notion" });
     bens = await ask(
       f.ben,
       f.supportChannel,
@@ -166,7 +170,17 @@ describe("supersede and transitions on real rows (T-07.41-06-04)", () => {
       { service: "Notion" },
       { mention: true, text: "@soporte conecta mi Notion" },
     );
-    newer = await ask(f.ana, f.novaDm, f.novaId, { service: "Notion" });
+    newer = await ask(
+      f.ana,
+      f.supportChannel,
+      f.soporteId,
+      { service: "Notion" },
+      { mention: true, text: "@soporte conecta mi Notion" },
+    );
+    // The driver's own supersede ran for each request and spared these (another label, closed, another conversation).
+    expect(await stateOf(older.id)).toEqual({ state: "idle", superseded_by: null });
+    expect(await stateOf(otherLabel.id)).toEqual({ state: "idle", superseded_by: null });
+    expect(await stateOf(done.id)).toEqual({ state: "done", superseded_by: null });
   });
 
   const stateOf = async (id: string) =>
