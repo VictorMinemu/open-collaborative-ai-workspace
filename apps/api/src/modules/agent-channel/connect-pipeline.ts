@@ -861,9 +861,31 @@ export function keyInChat(
     body.account,
     understood.label,
     body.workspace,
-    ...(body.for && (body.for.kind === "teams" || body.for.kind === "people") ? body.for.names : []),
+    ...audienceNamesOf(body.for),
   ];
   return names.some((name) => typeof name === "string" && isSecretShaped(name));
+}
+
+/**
+ * Every name the audience words carry, by kind (07.41-25 security review: the bot's name too). Exhaustive: a new kind
+ * of `ConnectAudienceWords` does not compile until it says which names it carries.
+ */
+function audienceNamesOf(words: ConnectAudienceWords | undefined): readonly string[] {
+  if (words === undefined) return [];
+  switch (words.kind) {
+    case "me":
+    case "company":
+      return [];
+    case "teams":
+    case "people":
+      return words.names;
+    case "bot":
+      return [words.name];
+    default: {
+      const unhandled: never = words;
+      return unhandled;
+    }
+  }
 }
 
 /**
