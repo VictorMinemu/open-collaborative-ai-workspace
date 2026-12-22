@@ -1,4 +1,5 @@
 import { CONNECTOR_DIRECTORY, type ConnectorAccountAudience, normalizeConnectorUrl } from "@ocw/contracts";
+import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   type AudienceFacts,
@@ -12,6 +13,7 @@ import {
   findStation,
   installPlan,
   isSecretShaped,
+  keyInChat,
   nameRestricted,
   providerLabelMismatch,
   registryBindingMatches,
@@ -1018,6 +1020,32 @@ describe("providerLabelMismatch", () => {
     expect(providerLabelMismatch("Ventas", "ventas@fake-mcp.test")).toBeNull();
     expect(providerLabelMismatch("soporte@", null)).toBeNull();
     expect(providerLabelMismatch("soporte@", "   ")).toBeNull();
+  });
+});
+
+/** 07.41-25 security review (MEDIUM 3): every name the model sends is checked, the bot's name included. */
+describe("keyInChat: every audience word kind", () => {
+  const key = () => ["sk", "live", randomBytes(12).toString("hex")].join("_");
+  it("a key typed as a bot's name, a team, a person, the service, the account or the workspace", () => {
+    const k = key();
+    const said = (body: Parameters<typeof keyInChat>[0]) => keyInChat(body, understand(body));
+    expect(said({ service: "Correo", for: { kind: "bot", name: k } })).toBe(true);
+    expect(said({ service: "Correo", for: { kind: "bot", name: `Soporte ${k}` } })).toBe(true);
+    expect(said({ service: "Correo", for: { kind: "teams", names: ["Soporte", k] } })).toBe(true);
+    expect(said({ service: "Correo", for: { kind: "people", names: [k] } })).toBe(true);
+    expect(said({ service: k })).toBe(true);
+    expect(said({ service: "Correo", account: k })).toBe(true);
+    expect(said({ service: "Correo", workspace: k })).toBe(true);
+  });
+
+  it("plain names of every kind are not keys", () => {
+    const said = (body: Parameters<typeof keyInChat>[0]) => keyInChat(body, understand(body));
+    expect(said({ service: "Correo", for: { kind: "bot", name: "Soporte" } })).toBe(false);
+    expect(said({ service: "Correo", for: { kind: "me" } })).toBe(false);
+    expect(said({ service: "Correo", for: { kind: "company" } })).toBe(false);
+    expect(
+      said({ service: "Correo", account: "info@", for: { kind: "people", names: ["Ben Ortega"] } }),
+    ).toBe(false);
   });
 });
 

@@ -317,6 +317,67 @@ describe("refusals leave nothing behind", () => {
   });
 });
 
+/**
+ * 07.41-25 security review (MEDIUM 3): a key typed as the bot's name is refused at station 1 (`key_in_chat`), on both
+ * tools, before the taint, the caps and the claim: never looked up, stored or echoed. Key shapes built at runtime.
+ */
+describe("a key typed as a bot's name", () => {
+  const stripeShaped = () => ["sk", "live", randomBytes(12).toString("hex")].join("_");
+  const githubShaped = () => ["ghp", randomBytes(18).toString("hex")].join("_");
+  const deniedKeyInChat = async (eventId: string) =>
+    (
+      await f.s.su.query(
+        "select decision, reason from app.agent_tool_calls where event_id = $1 order by created_at",
+        [eventId],
+      )
+    ).rows;
+  const rowsHolding = async (k: string) =>
+    Number(
+      (
+        await f.s.su.query(
+          "select (select count(*) from app.connect_requests where row_to_json(connect_requests)::text like $1) + (select count(*) from app.audit_events where row_to_json(audit_events)::text like $1) as n",
+          [`%${k}%`],
+        )
+      ).rows[0]?.n,
+    );
+
+  it("ocw_connect and ocw_connections answer key_in_chat with the fixed sentence and keep nothing", async () => {
+    const keys: string[] = [];
+    const cases: Array<["connect" | "connections", (k: string) => Json, "en" | "es"]> = [
+      ["connect", (k) => ({ service: "Correo", for: { kind: "bot", name: k } }), "en"],
+      [
+        "connect",
+        (k) => ({ service: "Correo", for: { kind: "bot", name: `Soporte ${k}` }, language: "es" }),
+        "es",
+      ],
+      ["connections", (k) => ({ action: "grant", service: "Correo", for: { kind: "bot", name: k } }), "en"],
+      [
+        "connections",
+        (k) => ({ action: "revoke", service: "Correo", for: { kind: "bot", name: k }, language: "es" }),
+        "es",
+      ],
+    ];
+    for (const [tool, bodyOf, language] of cases) {
+      for (const make of [stripeShaped, githubShaped]) {
+        const k = make();
+        keys.push(k);
+        const ev = await victorTurn();
+        const before = await world();
+        const body = bodyOf(k);
+        const res: Res = tool === "connect" ? await f.connect(ev, body) : await f.connections(ev, body);
+        expect(res.body, `${tool} ${language}`).toEqual({
+          ok: false,
+          code: "key_in_chat",
+          sentence: connectText(language, "model_key_in_chat"),
+        });
+        expect(await deniedKeyInChat(ev.eventId)).toEqual([{ decision: "denied", reason: "key_in_chat" }]);
+        expect(await world()).toEqual(before);
+      }
+    }
+    for (const k of keys) expect(await rowsHolding(k)).toBe(0);
+  });
+});
+
 describe("ocw_connections for a bot", () => {
   it("who can use it lists the bot's account to Víctor and not to Ana; revoke removes it after a confirm", async () => {
     // A bot account to manage: Víctor connects Correo for Soporte.
