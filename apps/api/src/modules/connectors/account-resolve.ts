@@ -73,6 +73,11 @@ export async function resolveAccount(
     custodies: ReadonlySet<ConnectorAccountCustody>;
     readers: AccountReaders;
     surface: ConnectorCallSurface;
+    /**
+     * The account an approval or an earlier step of the same operation is bound to: exactly that account when it may
+     * still answer here, else a refusal (never another account).
+     */
+    boundAccountId?: string;
   },
 ): Promise<ResolvedAccount> {
   const all = (
@@ -92,8 +97,14 @@ export async function resolveAccount(
         kept.push(c);
     }
   }
-  const pick = pickAccount({ candidates: kept, accountChoice: p.server.accountChoice });
+  const pick = pickAccount({
+    candidates: kept,
+    accountChoice: p.server.accountChoice,
+    ...(p.boundAccountId !== undefined ? { boundAccountId: p.boundAccountId } : {}),
+  });
   if ("none" in pick) return { none: true, any: true };
+  if ("account" in pick && p.boundAccountId !== undefined && pick.account.accountId !== p.boundAccountId)
+    return { refused: "account_not_found", accounts: [] };
   if ("refused" in pick) {
     return {
       refused: pick.refused === "account_choice_required" ? "account_choice_required" : "account_not_found",

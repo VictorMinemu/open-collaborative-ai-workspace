@@ -54,6 +54,8 @@ function fakeIo(p: {
   note?: CallOutcome;
   begin?: boolean;
   lease?: "ok" | "record_changed" | "write_in_progress";
+  /** The account each read reports (07.40 security review); none by default. */
+  readAccount?: string;
 }) {
   const log: string[] = [];
   /** The lease's own trail (kept apart so `log` shows only the record's calls). */
@@ -65,7 +67,13 @@ function fakeIo(p: {
     async read(): Promise<ReadOutcome> {
       log.push("read");
       const r = p.records[Math.min(reads++, p.records.length - 1)];
-      return { ok: true, record: r };
+      return {
+        ok: true,
+        record: r,
+        ...(p.readAccount
+          ? { account: { accountId: p.readAccount, audience: "company", surface: "watched_record" } }
+          : {}),
+      };
     },
     async write(args) {
       log.push("write");
@@ -135,6 +143,25 @@ describe("runCompareAndSet", () => {
     });
     await runCompareAndSet(failed.io, row(), { "/status": "Shipped" }, OPTS);
     for (const f of [written, conflict, failed]) expect(f.leases).toEqual(["lease", "release"]);
+  });
+
+  // 07.40 security review (TOCTOU): an organization-account write is bound to the one account its rules resolved.
+  it("the comparison read used another account than the write is bound to: refused, nothing written", async () => {
+    const f = fakeIo({ records: [SEEN], readAccount: "account-b" });
+    const out = await runCompareAndSet(
+      f.io,
+      row(),
+      { "/status": "Shipped" },
+      { ...OPTS, account: "account-a" },
+    );
+    expect(out).toEqual({ kind: "refused", code: "connector_error" });
+    expect(f.log).toEqual(["read"]);
+    expect(f.writes).toEqual([]);
+    // The same account reads and writes.
+    const same = fakeIo({ records: [SEEN], readAccount: "account-a" });
+    expect(
+      await runCompareAndSet(same.io, row(), { "/status": "Shipped" }, { ...OPTS, account: "account-a" }),
+    ).toEqual({ kind: "written", recordId: "SO-10442" });
   });
 
   it("the record changed since the last check: conflict, and the write tool is never called", async () => {

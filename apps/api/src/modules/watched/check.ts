@@ -122,14 +122,19 @@ type WatchAccess = {
   organizationId: string;
   userId: string;
   conversationId: string;
+  /**
+   * A per-member connector: the member's own account. An organization-account connector: the organization account the
+   * call is bound to (a write-back's approved account), or null to resolve it (a check).
+   */
   connectionId: string | null;
   server: ServerRow;
 };
 
 // A queued dispatch, credential refresh, retry or in-flight read can outlive the grant.
 async function checkAccess(core: Core, p: WatchAccess): Promise<ReadFailure | null> {
+  const org = isOrgCredentialMode(p.server.authMode);
   const access = await core.db.withTenant({ organizationId: p.organizationId, userId: p.userId }, (tx) =>
-    watchAuthority(tx, p.server, p.userId, p.conversationId, p.connectionId),
+    watchAuthority(tx, p.server, p.userId, p.conversationId, org ? null : p.connectionId),
   );
   if (access.code === "connector_error") return fail("error", "connector_unavailable");
   if (access.code)
@@ -193,6 +198,8 @@ export async function callWith(
         custodies: ORG_CUSTODY,
         readers: { kind: "conversation", conversationId: p.conversationId },
         surface: "watched_record",
+        // 07.40 security review (TOCTOU): a write-back's approved account, exactly, or nothing.
+        ...(p.connectionId !== null ? { boundAccountId: p.connectionId } : {}),
       }),
     );
     if (!("account" in resolved)) return fail("error", "connector_unavailable");

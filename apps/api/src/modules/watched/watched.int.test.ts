@@ -25,7 +25,7 @@ import {
 } from "../../testing-connectors";
 import { callTool, markNeedsReconnect } from "../connectors";
 import { replaceServerTools } from "../mcp";
-import { compareAndSet, preflight } from "./write";
+import { compareAndSet, createRecordWrites, preflight } from "./write";
 
 /**
  * 07.6-07 (AUTO-04, D-04, D-07, P-13; Pattern 8, Pitfalls 8 and 9): watched records. A board card is linked to a record
@@ -1315,14 +1315,14 @@ describe("organization-account connectors (07.14)", () => {
     let ww: Json;
     const changes = { "/title": "Q3 report" } as const;
 
-    const cas = async () =>
+    const cas = async (connectionId: string | null = null) =>
       compareAndSet(
         core(),
         {},
         {
           organizationId: s.orgA,
           watchedRecordId: ww.id,
-          connectionId: null,
+          connectionId,
           base: (await row(ww.id)).snapshot_hash as string,
           requesterUserId: s.samId,
           requesterName: "Sam",
@@ -1369,6 +1369,28 @@ describe("organization-account connectors (07.14)", () => {
       );
       expect(written).toHaveLength(1);
       expect(written[0]).toMatchObject({ user_id: s.samId });
+    });
+
+    // 07.40 security review (TOCTOU): the approval and the write are bound to the account the rules resolved.
+    it("the rules bind the organization account they resolved; a write bound to another account never runs", async () => {
+      const account = (await orgConnectionRow(s, s.orgA, drive.id))?.id as string;
+      const decided = await core().db.withTenant({ organizationId: s.orgA, userId: s.samId }, async (tx) => {
+        const [wr] = await tx.select().from(watchedRecords).where(eq(watchedRecords.id, ww.id));
+        const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, drive.id));
+        if (!wr || !server) throw new Error("watch or server missing");
+        return createRecordWrites(core()).preflight(tx, {
+          w: wr,
+          server,
+          requesterUserId: s.samId,
+          agentId: opsId,
+          changes,
+        });
+      });
+      expect(decided).toEqual({ code: null, connectionId: account });
+      const before = await fakeStats(s);
+      expect(await cas(randomUUID())).toEqual({ kind: "refused", code: "connector_error" });
+      expect((await fakeStats(s)).mcpRequests).toBe(before.mcpRequests);
+      expect(await cas(account)).toEqual({ kind: "written", recordId: "me" });
     });
 
     it("switched off for the organization: refused connector_error before any request", async () => {
