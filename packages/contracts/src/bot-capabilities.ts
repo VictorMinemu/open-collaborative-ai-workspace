@@ -437,6 +437,9 @@ export const TurnWithheldReason = z.enum([
   // platform or keeps what it read (web, keys, connectors, MCP and plugin tools, sandbox, browser, Work Zone, memory,
   // consults, automations, long tasks): its turns read people's pay.
   "hr_agent",
+  // 07.40 review LO-04 (additive): the bot's fixed account on this connector needs reconnecting by whoever set it up;
+  // it excludes every other account (07.26 D-31), so the tool is not offered until then (the call says the same).
+  "needs_reconnect",
 ]);
 export type TurnWithheldReason = z.infer<typeof TurnWithheldReason>;
 

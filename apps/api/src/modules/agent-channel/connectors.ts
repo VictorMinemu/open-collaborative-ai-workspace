@@ -852,6 +852,18 @@ export async function callConnector(
           (w) =>
             w.reason === "member_account" && w.resource?.kind === "connector" && w.resource.id === server.id,
         );
+        // 07.40 review LO-04: the bot's fixed account needs reconnecting: the same answer the account step gives.
+        const reconnect = now.withheld.some((w) => w.tool === logical && w.reason === "needs_reconnect");
+        if (reconnect && !withheld) {
+          await refuse("needs_reconnect");
+          return {
+            refused: "needs_reconnect",
+            message: botReconnectSentence(
+              sentenceName(server),
+              bot ? await botConfigurerName(tx, bot) : null,
+            ),
+          };
+        }
         return refuse(withheld ? "member_account" : "not_in_turn");
       }
       if (!now.tools.includes(logical)) return refuse("policy_changed");

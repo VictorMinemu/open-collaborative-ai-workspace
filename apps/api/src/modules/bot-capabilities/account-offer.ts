@@ -173,9 +173,12 @@ export async function accountsUsableHere<T extends UsableAccount>(
 
 /**
  * The accounts a turn may be offered, per server: the person's own and shared accounts (`app.connector_account_offers`,
- * the server's own audience included), and the turn's bot's own accounts that are `connected` (07.26 D-46: a pending or
- * `needs_reconnect` fixed account is not used, and reading it does not depend on whose lens the transaction has, as
- * the bot accounts were tenant-readable before). The conversation rule (`accountsUsableHere`) is applied on top.
+ * the server's own audience included), and the turn's bot's own accounts that are not pending (07.26 D-46; reading
+ * them does not depend on whose lens the transaction has, as the bot accounts were tenant-readable before). A fixed
+ * account that needs reconnecting is kept with its status (07.40 review LO-04): it excludes every other account at the
+ * offer exactly as at the call (`app.connector_account_candidates`), and turn policy withholds the tool
+ * (`needs_reconnect`) instead of deciding on the asker's own or shared accounts. The conversation rule
+ * (`accountsUsableHere`) is applied on top.
  */
 export async function turnAccountOffers(
   tx: Tx,
@@ -183,18 +186,28 @@ export async function turnAccountOffers(
 ): Promise<Map<string, AccountOffer[]>> {
   const offers = (await accountOffers(tx, p)).filter((o) => o.audienceKind !== "bot");
   const bots = await tx
-    .select({ serverId: connectorAccounts.serverId, accountId: connectorAccounts.id })
+    .select({
+      serverId: connectorAccounts.serverId,
+      accountId: connectorAccounts.id,
+      status: connectorAccounts.status,
+    })
     .from(connectorAccounts)
     .where(
       and(
         eq(connectorAccounts.agentId, p.agentId),
         eq(connectorAccounts.custody, "bot"),
-        eq(connectorAccounts.status, "connected"),
+        inArray(connectorAccounts.status, ["connected", "needs_reconnect"]),
       ),
     );
   const byServer = new Map<string, AccountOffer[]>();
   const add = (o: AccountOffer) => byServer.set(o.serverId, [...(byServer.get(o.serverId) ?? []), o]);
   for (const o of offers) add(o);
-  for (const b of bots) add({ ...b, custody: "bot", audienceKind: "bot" });
+  for (const b of bots)
+    add({
+      ...b,
+      custody: "bot",
+      audienceKind: "bot",
+      status: b.status === "needs_reconnect" ? "needs_reconnect" : "connected",
+    });
   return byServer;
 }

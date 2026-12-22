@@ -870,6 +870,12 @@ export async function computeTurn(
         else withhold(t.tool, here.reason ?? "shared_with_group");
         continue;
       }
+      // 07.40 review LO-04: the bot's fixed account answers alone (D-31); while it needs reconnecting every call refuses,
+      // so the tool is not offered and the turn says why (the call path answers the same for a call anyway).
+      if (here.kept.every((a) => a.audienceKind === "bot" && a.status === "needs_reconnect")) {
+        withhold(t.tool, "needs_reconnect");
+        continue;
+      }
       allowed.add(toolKey(t));
       continue;
     } else if (source && memberAccountSource(source)) {

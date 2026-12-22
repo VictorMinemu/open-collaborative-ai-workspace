@@ -133,6 +133,8 @@ export interface AccountOffer {
   accountId: string;
   custody: ConnectorAccountCustody;
   audienceKind: ConnectorAccountAudienceKind;
+  /** The turn's bot's fixed account only (`turnAccountOffers`): whether it needs reconnecting (07.40 review LO-04). */
+  status?: "connected" | "needs_reconnect";
 }
 
 /**

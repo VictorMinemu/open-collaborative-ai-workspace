@@ -798,7 +798,9 @@ describe("in a group conversation a per-member Holded tool is withheld as member
     expect(now.tools).toContain(HOLDED_READ);
   });
 
-  it("a fixed account that needs reconnecting is not used: Scout's tool is withheld member_account again", async () => {
+  // 07.40 review LO-04: the fixed account still excludes every other account (as the call keeps it), so the tool is
+  // withheld because it needs reconnecting, not decided on the asker's own account.
+  it("a fixed account that needs reconnecting withholds Scout's tool as needs_reconnect, as the call refuses", async () => {
     await su.query(
       "update app.connector_accounts set status = 'needs_reconnect' where agent_id = $1 and server_id = $2",
       [scoutId, holdedId],
@@ -806,7 +808,7 @@ describe("in a group conversation a per-member Holded tool is withheld as member
     try {
       const ev = await botTurn(victor, scoutId, "scout");
       expect(ev.turn.tools).not.toContain(HOLDED_READ);
-      expect(holdedEntries(ev)).toEqual([holdedWithheld()]);
+      expect(holdedEntries(ev)).toEqual([{ tool: HOLDED_READ, reason: "needs_reconnect" }]);
     } finally {
       await su.query(
         "update app.connector_accounts set status = 'connected' where agent_id = $1 and server_id = $2",
@@ -1174,7 +1176,10 @@ describe("connector offers are decided per account: a team account only where ev
       [scoutId, ids[BOOKS]],
     );
     try {
-      expect(entriesOf(await ask(sam, mixedId), BOOKS)).toEqual([booksWithheld]);
+      // 07.40 review LO-04: withheld while the fixed account needs reconnecting (the call refuses the same way).
+      const dead = await ask(sam, mixedId);
+      expect(dead.turn.tools).not.toContain(whoami(BOOKS));
+      expect(entriesOf(dead, BOOKS)).toEqual([{ tool: whoami(BOOKS), reason: "needs_reconnect" }]);
     } finally {
       await su.query(
         "update app.connector_accounts set status = 'connected' where agent_id = $1 and server_id = $2",

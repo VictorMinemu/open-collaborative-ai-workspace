@@ -405,8 +405,15 @@ describe("tracer: Sam gives Finanzas a fixed Holded key and every asker's call u
       );
       expect(upstreamCalls.length).toBe(before);
       expect(await cardsIn(miaDm, finanzasId)).toEqual(cardsBefore);
+      // 07.40 review LO-04: the tool is not offered while the fixed account needs reconnecting; the turn says why.
+      expect(ev.turn.withheld ?? []).toContainEqual(
+        expect.objectContaining({
+          reason: "needs_reconnect",
+          tool: expect.stringMatching(`^${holded.safeName}__`),
+        }),
+      );
       const listed = await cell("/connectors/list", { eventId: ev.eventId, agentId: finanzasId });
-      expect(listedStatus(listed, holded.safeName)).toBe("needs_reconnect");
+      expect(listedStatus(listed, holded.safeName)).toBeUndefined();
     } finally {
       await s.su.query(
         "update app.connector_accounts set status = 'connected' where agent_id = $1 and server_id = $2",

@@ -1041,6 +1041,44 @@ describe("every account kind answers through one resolver (07.40-14, D-03, D-04)
       await s.su.query("delete from app.connector_accounts where id=$1", [bot.id]);
     }
   });
+
+  // 07.40 review LO-04: the offer and the call keep the same accounts for a bot's fixed account that needs reconnecting.
+  it("a bot's fixed account that needs reconnecting is withheld at offer time and refused at call time alike", async () => {
+    const { core } = s.stack.built;
+    const bot = await core.db.withTenant({ organizationId: s.orgA, userId: s.victorId }, (tx) =>
+      storeBotConnection(tx, core, {
+        agentId: scoutId,
+        serverId: tickets.id,
+        // biome-ignore lint/suspicious/noExplicitAny: the test reuses a sealed bundle the fake issued
+        bundle: bundles.victor as any,
+        connectedBy: s.victorId,
+        connectedAs: null,
+      }),
+    );
+    try {
+      await s.su.query("update app.connector_accounts set status='needs_reconnect' where id=$1", [bot.id]);
+      // Alex could use info@ (the company account), but the bot's fixed account excludes every other account: the
+      // tool is not offered, and the turn says why.
+      const ev = await turnOf(s.alex, alexDm);
+      const tool = `${tsafe}__whoami`;
+      expect(ev.turn.tools).not.toContain(tool);
+      expect(ev.turn.withheld ?? []).toContainEqual({ tool, reason: "needs_reconnect" });
+      // A call anyway (a forged one) answers exactly as the call path does: the fixed account needs reconnecting.
+      const before = await fakeStats(s);
+      const dead = await callT(ev);
+      expect(dead.status, JSON.stringify(dead.body)).toBe(409);
+      expect(dead.body?.error.code).toBe("needs_reconnect");
+      expect(dead.body?.error.message).toMatch(
+        /^The fixed Tickets account this bot uses needs to be reconnected\./u,
+      );
+      expect((await fakeStats(s)).mcpRequests).toBe(before.mcpRequests);
+      // Reconnected: offered again.
+      await s.su.query("update app.connector_accounts set status='connected' where id=$1", [bot.id]);
+      expect((await turnOf(s.alex, alexDm)).turn.tools).toContain(tool);
+    } finally {
+      await s.su.query("delete from app.connector_accounts where id=$1", [bot.id]);
+    }
+  });
 });
 
 describe("one typed wrapper per audience question (07.40-02, D-04, R-02, R-04)", () => {
