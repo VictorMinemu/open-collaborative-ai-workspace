@@ -286,16 +286,16 @@ function scoreOf(hit: FindMirrorHit, key: string): number | null {
   if (key.length === 0) return null;
   const keyWords = key.split(" ");
   const { publisher, last } = partsOf(hit.name);
-  const verified = new Set(
-    [...wordsOf(publisher), ...wordsOf(hit.host)].filter((w) => !GENERIC_WORDS.has(w)),
-  );
+  // A template's variable names (`{workspace}`) are never words of its host.
+  const hostWords = wordsOf(hit.host.replace(/\{[^{}]*\}/gu, " "));
+  const verified = new Set([...wordsOf(publisher), ...hostWords].filter((w) => !GENERIC_WORDS.has(w)));
   let score = 0;
   if (keyWords.every((w) => verified.has(w))) score += 4;
   const meaningful = wordsOf(last).filter((w) => !GENERIC_WORDS.has(w));
   if (keyOfWords(last) === key || (meaningful.length > 0 && meaningful.join(" ") === key)) score += 2;
   if (titleSaysWords(hit.title, key)) score += 1;
   if (score > 0) return score;
-  const all = new Set([...wordsOf(hit.title ?? ""), ...wordsOf(hit.name), ...wordsOf(hit.host)]);
+  const all = new Set([...wordsOf(hit.title ?? ""), ...wordsOf(hit.name), ...hostWords]);
   return keyWords.every((w) => all.has(w)) ? 0 : null;
 }
 

@@ -744,3 +744,25 @@ describe("a public-list install never takes a reviewed or existing name (07.41-1
     });
   });
 });
+
+describe("a template's host pattern (07.41-15 review E)", () => {
+  it("a variable's name is never a word of the host: '{tasks}.x.example' does not match 'tasks'", () => {
+    const out = findStation({
+      words: "tasks",
+      catalog: [],
+      mirror: [hit("io.github.x/foo", { host: "{tasks}.x.example", templated: true, urlKey: null })],
+    });
+    expect(out).toEqual({ stop: "not_found" });
+  });
+
+  it("the candidate carries the whole host pattern the card shows", () => {
+    const out = findStation({
+      words: "deskly",
+      catalog: [],
+      mirror: [
+        hit("io.github.fake/deskly", { host: "evil-{team}.desk.example", templated: true, urlKey: null }),
+      ],
+    });
+    expect(out).toMatchObject({ choose: [{ host: "evil-{team}.desk.example" }] });
+  });
+});

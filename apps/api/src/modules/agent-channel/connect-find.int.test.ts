@@ -511,8 +511,14 @@ describe("keys, templates, choices and plain stops", () => {
     expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Tenantly", card: "choice" });
     expect(await serversAt("https://acme.tpl.test/mcp")).toHaveLength(0);
     const asked = await lastRequest();
-    // A template shows its fixed host; the workspace the person named is kept for the resume.
-    expect(asked.options[0]?.detail).toContain("tpl.test");
+    // A template shows its WHOLE host pattern, never only the suffix (07.41-15 review E); the workspace the person
+    // named is kept for the resume.
+    expect(asked.options[0]?.detail).toBe(
+      connectText("en", "registry_option_detail", {
+        host: "{workspace}.tpl.test",
+        publisher: "io.github.fake",
+      }),
+    );
     expect(asked.candidate).toEqual({ workspace: "acme" });
     expect(await choose(f.anaId, asked)).toMatchObject({ kind: "card", widget: "secret" });
     const [server] = await serversAt("https://acme.tpl.test/mcp");

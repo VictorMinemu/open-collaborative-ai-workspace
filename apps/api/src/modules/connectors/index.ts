@@ -194,7 +194,7 @@ export {
   type TemplateUrl,
   type TemplateVariable,
   type TemplateVariableView,
-  templateSuffix,
+  templateHost,
   templateVariablesView,
 } from "./registry-template";
 export { connectorNotesFor } from "./sheet";

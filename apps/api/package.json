@@ -70,6 +70,7 @@
     "robots-parser": "3.0.1",
     "sharp": "0.35.4",
     "standardwebhooks": "1.1.1",
+    "tldts": "7.6.8",
     "tsx": "4.23.15",
     "turndown": "7.2.5",
     "undici": "8.11.2",

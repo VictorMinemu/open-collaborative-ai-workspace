@@ -256,7 +256,8 @@ describe("incremental sync", () => {
       name: "io.github.fake/zendesk-like",
       version: "1.0.0",
       title: "Zendesk-like",
-      host: "zendesk-like.test",
+      // The whole host pattern a person is shown (07.41-15 review E), never only the suffix.
+      host: "{subdomain}.zendesk-like.test",
       remoteType: "streamable-http",
       templated: true,
       variables: [

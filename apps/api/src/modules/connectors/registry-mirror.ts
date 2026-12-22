@@ -8,7 +8,7 @@ import {
   acceptTemplate,
   type TemplateVariable,
   type TemplateVariableView,
-  templateSuffix,
+  templateHost,
   templateVariablesView,
 } from "./registry-template";
 
@@ -602,7 +602,7 @@ export function registerRegistryMirror(
 export interface RegistryMirrorHit {
   name: string;
   title: string | null;
-  /** The host a person sees (a template's fixed suffix). */
+  /** The host a person sees (a template's whole host pattern, `templateHost`). */
   host: string;
   /** The address key (`normalizeConnectorUrl`) of a plain address; null for a template (known only once filled). */
   urlKey: string | null;
@@ -617,7 +617,7 @@ export interface RegistryMirrorHit {
 export type RegistryMirrorSearch = { state: "off" } | { state: "ok"; hits: RegistryMirrorHit[] };
 
 function hostOf(template: string): string | null {
-  if (template.includes("{")) return templateSuffix(template);
+  if (template.includes("{")) return templateHost(template);
   try {
     return new URL(template).hostname.toLowerCase();
   } catch {

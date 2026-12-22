@@ -1,4 +1,5 @@
 import { normalizeConnectorUrl } from "@ocw/contracts";
+import { getDomain } from "tldts";
 import { isMemberProposableUrl, type MemberUrlOptions } from "../mcp";
 
 /**
@@ -8,6 +9,9 @@ import { isMemberProposableUrl, type MemberUrlOptions } from "../mcp";
  * - the scheme is literal `https://` or `http://`;
  * - no variable sits in the credentials or the port;
  * - the host's fixed suffix after the last label carrying a variable has at least two labels and is not numeric;
+ * - when a variable sits in the host, that suffix is a registrable domain or below one under the Public Suffix List,
+ *   private section included (`tldts` `getDomain(suffix, { allowPrivateDomains: true })`): a suffix such as
+ *   `vercel.app`, `github.io` or `co.uk` is refused, since anyone may register a name under it (07.41-15 review E);
  * - every variable used is declared, not secret, and has no `filepath` (or unknown) format.
  *
  * A value fills a variable only as one of its fixed choices (exact match) or, for a free variable, as one DNS label
@@ -73,6 +77,8 @@ interface ParsedTemplate {
   /** Variable names in the order they first appear. */
   names: string[];
   suffix: string;
+  /** The whole host as written, variables kept, lowercased: what a person is shown (`templateHost`). */
+  hostPattern: string;
   /** How many host labels the filled host has. */
   hostLabels: number;
   /** True when no variable sits in the host: the filled host must equal `suffix`. */
@@ -109,9 +115,15 @@ function parseTemplate(raw: string): ParsedTemplate | null {
   if (fixed.length < 2 || fixed.some((l) => l.length === 0)) return null;
   // A numeric last label would make the host an IPv4 address (WHATWG URL), never a name under a fixed suffix.
   if (/^[0-9]+$/.test(fixed[fixed.length - 1] as string)) return null;
+  const suffix = fixed.join(".").toLowerCase();
+  // 07.41-15 review (E): a variable host must stay under one registrant's domain. A public suffix (ICANN or private,
+  // such as vercel.app or github.io) lets anyone register the filled name. Hosts outside the list (`.test` in the
+  // stack's fixtures) are treated by tldts as one-label suffixes, so `vendor.test` is its own registrable domain.
+  if (last !== -1 && getDomain(suffix, { allowPrivateDomains: true }) === null) return null;
   return {
     names: [...new Set(names)],
-    suffix: fixed.join(".").toLowerCase(),
+    suffix,
+    hostPattern: host.toLowerCase(),
     hostLabels: labels.length,
     fixedHost: last === -1,
   };
@@ -210,9 +222,13 @@ export function substituteTemplate(
   return url === null ? REFUSED : { ok: true, url };
 }
 
-/** The host a person may be shown for a template: its fixed suffix (the whole host when no variable is in it). */
-export function templateSuffix(template: string): string | null {
-  return parseTemplate(template)?.suffix ?? null;
+/**
+ * The host a person is shown for a template: the WHOLE host pattern, every fixed part and every variable kept
+ * (`evil-{team}.vercel.app`, never only the suffix, which would hide what the publisher put before it), lowercased;
+ * null for a template these rules refuse (07.41-15 review E).
+ */
+export function templateHost(template: string): string | null {
+  return parseTemplate(template)?.hostPattern ?? null;
 }
 
 /** What a choice card may show: each variable's name, its fixed choices (or null) and whether it is free. */

@@ -3,6 +3,7 @@ import {
   type AcceptedTemplate,
   acceptTemplate,
   substituteTemplate,
+  templateHost,
   templateVariablesView,
 } from "./registry-template";
 
@@ -260,5 +261,51 @@ describe("templateVariablesView", () => {
     expect(
       templateVariablesView({ template: "https://{url}", variables: { url: { isRequired: true } } }),
     ).toEqual([]);
+  });
+});
+
+describe("a variable host sits under a registrable domain (07.41-15 review E)", () => {
+  it.each([
+    ["a private-section suffix (vercel.app)", "https://{team}.vercel.app/mcp"],
+    ["a private-section suffix after a fixed prefix (github.io)", "https://evil-{team}.github.io/mcp"],
+    ["an ICANN two-label suffix (co.uk)", "https://{x}.co.uk/mcp"],
+    ["a cloud bucket suffix (s3.amazonaws.com)", "https://{b}.s3.amazonaws.com/mcp"],
+  ])("refuses %s: anyone may register a name there", (_label, raw) => {
+    const vars = Object.fromEntries([...raw.matchAll(/\{([a-z]+)\}/g)].map((m) => [m[1], SUBDOMAIN]));
+    expect(acceptTemplate(raw, vars)).toEqual({ ok: false, code: "template_refused" });
+  });
+
+  it("refuses at fill time too: a stored row under a public suffix fills nothing", () => {
+    expect(
+      substituteTemplate(
+        { template: "https://{team}.vercel.app/mcp", variables: { team: { isRequired: true } } },
+        { team: "acme" },
+      ),
+    ).toEqual({ ok: false, code: "template_refused" });
+  });
+
+  it("keeps a vendor's own domain and the test hosts the stack uses", () => {
+    expect(accepted("https://{sub}.vendor.com/mcp", { sub: SUBDOMAIN }).suffix).toBe("vendor.com");
+    expect(accepted("https://{sub}.api.vendor.com/mcp", { sub: SUBDOMAIN }).suffix).toBe("api.vendor.com");
+    expect(accepted("https://{subdomain}.zendesk-like.test/mcp", { subdomain: SUBDOMAIN }).suffix).toBe(
+      "zendesk-like.test",
+    );
+  });
+});
+
+describe("templateHost: what a person is shown is the whole host pattern", () => {
+  it("keeps every fixed part and every variable of the host, never only the suffix", () => {
+    expect(templateHost("https://evil-{team}.vendor.com/mcp")).toBe("evil-{team}.vendor.com");
+    expect(templateHost("https://{team}.login-{region}.vendor.com/mcp")).toBe(
+      "{team}.login-{region}.vendor.com",
+    );
+    // A template refused under a public suffix is never shown at all.
+    expect(templateHost("https://evil-{team}.vercel.app/mcp")).toBeNull();
+    expect(templateHost("https://{subdomain}.zendesk-like.test/{region}/mcp")).toBe(
+      "{subdomain}.zendesk-like.test",
+    );
+    expect(templateHost("https://API.Vendor.com/{tenant}/mcp")).toBe("api.vendor.com");
+    expect(templateHost("https://{a}.b.example.com:8443/mcp")).toBe("{a}.b.example.com");
+    expect(templateHost("not a template")).toBeNull();
   });
 });
