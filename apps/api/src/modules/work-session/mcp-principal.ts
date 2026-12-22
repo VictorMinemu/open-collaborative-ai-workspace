@@ -6,6 +6,7 @@ import {
   OCW_MCP_TOOLS,
   OcwMcpName,
   OcwMcpScope,
+  WORKSPACE_ONLY_MCP_SCOPES,
   type WorkspaceMcpCapability,
   type WorkspaceMcpGrant,
   type WorkspaceMcpLease,
@@ -234,8 +235,12 @@ export async function resolveMcpPrincipal(
   const decider = await perms.usersDecider(tx, audience);
   const facts = await sessionFactsForUsers(tx, s, audience);
   if (facts.size !== audience.length) return null;
+  // ADR-0117 §6: only the words of the person in the turn connect or manage accounts, and never in plan mode.
+  const mayConnect =
+    !sponsored && p.permissionMode !== "plan" && participating.every((x) => !x.proposedByAgentId);
   const scopes: OcwMcpScope[] = [];
   for (const name of OcwMcpName.options) {
+    if (!mayConnect && WORKSPACE_ONLY_MCP_SCOPES.some((s) => s === OCW_MCP_TOOLS[name].scopes[0])) continue;
     const forTool = (id: string) => ({ ...facts.get(id)!, tool: `mcp__ocw__${name}` });
     if (
       decider.allowed(audience, "work_session.read", forTool).length !== audience.length ||
@@ -256,6 +261,7 @@ export async function resolveMcpPrincipal(
       workSessionId: s.id,
       deviceId: s.deviceId,
       promptId: p.id,
+      permissionMode: p.permissionMode,
       generation: lease.generation,
       tainted,
       ...(sponsored ? { agentId: sponsored.agentId, sponsorId: sponsored.sponsorId } : {}),

@@ -3,6 +3,8 @@ import {
   mcpScope,
   OCW_MCP_LIMITS,
   type OcwMcpResponse,
+  type OcwMcpScope,
+  WORKSPACE_ONLY_MCP_SCOPES,
   type WorkspaceMcpCallFrame,
   type WorkspaceMcpGrant,
 } from "@ocw/contracts";
@@ -33,6 +35,11 @@ export function createDeviceWorkspace(
     const system = { organizationId: device.organizationId, userId: null };
     const leases = new Map<string, Lease>();
     let capability = hello.workspaceMcp;
+    // ADR-0117 §6: a daemon from before the bridge refuses a whole frame that names a scope it does not know, in a grant
+    // or in the answer of `whoami`. What a daemon knows does not change with a later capabilities report.
+    const known = (scope: OcwMcpScope) =>
+      !!hello.connectorBridge || !WORKSPACE_ONLY_MCP_SCOPES.some((s) => s === scope);
+    const supported = service.supported.filter(known);
     let closed = false;
     async function guard(tx: Tx) {
       try {
@@ -112,7 +119,7 @@ export function createDeviceWorkspace(
         await check(tx);
         const principal = await sessions.resolveMcpPrincipal(tx, device, frame);
         await check(tx);
-        return principal;
+        return principal && { ...principal, scopes: principal.scopes.filter(known) };
       };
       const initial = await core.db.withTenant(system, async (tx) => {
         await tx.execute(sql`set local lock_timeout='12s'`);
@@ -178,7 +185,7 @@ export function createDeviceWorkspace(
         const grant = await core.db.withTenant(system, async (tx) => {
           await currentGrant(tx);
           if (previous) await sessions.retireMcpGeneration(tx, device, sessionId, previous);
-          const next = await sessions.grantMcpCommand(tx, device, cmd, negotiated, service.supported);
+          const next = await sessions.grantMcpCommand(tx, device, cmd, negotiated, supported);
           await currentGrant(tx);
           return next;
         });
