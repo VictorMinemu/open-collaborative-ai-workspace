@@ -783,7 +783,7 @@ export function saveVerifyCache(root, passedMap, meta = null) {
 
 function summarizeInvalidationReasons(state, meta) {
   const reasons = [];
-  if (state.status === "missing") {
+  if (state.status === "missing" || (state.status === "ok" && !state.meta.globalHash)) {
     reasons.push("no prior cache (cold)");
     return reasons;
   }

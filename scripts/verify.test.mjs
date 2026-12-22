@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { stages, verify } from "./verify.mjs";
+import { planTestBatch, stages, verify } from "./verify.mjs";
 import { planCachedTests, recordPassedFromVitestReport, verifyCachePath } from "./verify-cache.mjs";
 import { parseRequestedProjects, resolveProjectSplitMode } from "./vitest/project-split.mjs";
 
@@ -329,7 +329,8 @@ test("resolveProjectSplitMode keeps isolated files in the base project on focuse
   });
 });
 
-test("overlapping batches keep each other's passes and drop a later failure", () => {
+test("overlapping batches share an empty cache, keep passes and drop a later failure", async () => {
+  const lang = process.env.LANG;
   const root = mkdtempSync(join(tmpdir(), "ocw-overlap-"));
   try {
     mkdirSync(join(root, "apps/api/src"), { recursive: true });
@@ -341,15 +342,18 @@ test("overlapping batches keep each other's passes and drop a later failure", ()
       writeFileSync(path, JSON.stringify({ testResults: [result] }));
       recordPassedFromVitestReport(root, path, plan.entries, plan.cached, plan.meta);
     };
-    record(planCachedTests(root), files[0]);
-    const slow = planCachedTests(root);
-    const fast = planCachedTests(root);
+    process.env.LANG = "es_ES.UTF-8";
+    const [slow, fast] = await Promise.all([planTestBatch(root), planTestBatch(root)]);
+    assert.equal(slow.meta.envSalt, fast.meta.envSalt);
+    record(fast, files[0]);
     record(fast, files[1]);
     record(slow, files[2]);
     assert.deepEqual(planCachedTests(root).reused, files);
     record(slow, files[1], "failed");
     assert.deepEqual(planCachedTests(root).toRun, [files[1]]);
   } finally {
+    if (lang === undefined) delete process.env.LANG;
+    else process.env.LANG = lang;
     rmSync(root, { recursive: true, force: true });
   }
 });

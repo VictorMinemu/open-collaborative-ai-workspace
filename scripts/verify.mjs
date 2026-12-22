@@ -7,12 +7,19 @@
 //   node scripts/verify.mjs --warm [N] [--project P]   # fill up to N uncached test files into the cache in one bounded batch
 // Runs at a lower priority, so a long run never slows the person's other apps.
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { setPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { acquireLock } from "./gate/lib.mjs";
-import { planCachedTests, recordPassedFromVitestReport, verifyCacheDir } from "./verify-cache.mjs";
+import {
+  loadVerifyCacheState,
+  planCachedTests,
+  recordPassedFromVitestReport,
+  saveVerifyCache,
+  verifyCacheDir,
+} from "./verify-cache.mjs";
 
 const MAX_TEST_ARG_BYTES = 250_000;
 const USAGE =
@@ -114,10 +121,32 @@ function matchesBaseProject(projectName, base) {
   return projectName === base || projectName === `${base}-isolated`;
 }
 
+// Neither fingerprinting nor running Vitest holds the lock.
+async function withResultsLock(root, write) {
+  const dir = verifyCacheDir(root);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const release = await acquireLock(join(dir, "results.lock"), { pollMs: 25, timeoutMs: 5000 });
+  try {
+    return write();
+  } finally {
+    release();
+  }
+}
+
+export async function planTestBatch(root, options) {
+  // Agree on one salt before parallel batches hash environment inputs for the first time.
+  await withResultsLock(root, () => {
+    if (loadVerifyCacheState(root).status !== "ok") {
+      saveVerifyCache(root, new Map(), { envSalt: randomBytes(32).toString("base64url") });
+    }
+  });
+  return planCachedTests(root, options);
+}
+
 /** Runs the test stage with fail-closed per-file pass caching (or full uncached run with `--no-cache`). */
 export async function runCachedTestStep(step, { root = process.cwd(), live = true } = {}) {
   const started = Date.now();
-  const plan = planCachedTests(root, { noCache: Boolean(step.noCache) });
+  const plan = await planTestBatch(root, { noCache: Boolean(step.noCache) });
   const total = plan.entries.size;
   const reusedCount = plan.reused.length;
 
@@ -189,11 +218,7 @@ export async function runCachedTestStep(step, { root = process.cwd(), live = tru
   const actualSummary = narrow ? summary : `(${total} ran, 0 reused)`;
   try {
     const ok = await runCommandStep({ name: step.name, command, env: childEnv }, live, actualSummary);
-    // Only serialize publication. Unit, web and integration batches can run at the same time.
-    const dir = verifyCacheDir(root);
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const release = await acquireLock(join(dir, "results.lock"), { pollMs: 25, timeoutMs: 5000 });
-    try {
+    await withResultsLock(root, () => {
       recordPassedFromVitestReport(
         root,
         reportPath,
@@ -201,9 +226,7 @@ export async function runCachedTestStep(step, { root = process.cwd(), live = tru
         step.noCache ? null : plan.cached,
         plan.meta,
       );
-    } finally {
-      release();
-    }
+    });
     return ok;
   } finally {
     rmSync(reportPath, { force: true });
