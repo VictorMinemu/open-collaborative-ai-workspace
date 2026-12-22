@@ -19,6 +19,7 @@ import {
 } from "./bot-tasks";
 import { BrowserEndReason, BrowserHost, BrowserSignInStatus } from "./browser";
 import { Id, IsoDateTime, PrincipalKind } from "./common";
+import { ConnectCardView } from "./connect";
 import { ProfileSectionKey, ProfileSections } from "./memory";
 import { WorkProjectCardView, WorkProjectUpdateCardView } from "./project-tools";
 import { QuestionView } from "./questions";
@@ -80,6 +81,9 @@ export const AgentCardKind = z.enum([
   "work_project_update",
   "mini_app_draft",
   "mini_app",
+  // Phase 07.41 (D-03, ADR-0115 §2): the platform-owned connect card (`ocw_connect` / `ocw_connections`), one kind for
+  // its five widgets; agents never post it.
+  "connect",
 ]);
 export type AgentCardKind = z.infer<typeof AgentCardKind>;
 
@@ -525,6 +529,11 @@ const CardShape = z.object({
   /** Owner projection for an authorized review proposal. Never accepted from the agent. */
   automationReview: AutomationDraftView.nullable().optional(),
   /**
+   * Phase 07.41 (D-03): the `connect` card's view, composed per viewer by the API (the 07.26 card view registry), never
+   * by an agent: the asker gets the widget's full state, every other reader the reader view. Absent on every other card.
+   */
+  connect: ConnectCardView.nullable().optional(),
+  /**
    * Phase 07.6 (R1, P-12): the pill's word instead of the generic status label, and up to three notices. Honoured by the
    * API only for platform-owned cards (set through `updatePlatformCard`); absent on older cards, which render as before.
    */
@@ -569,6 +578,8 @@ export const PLATFORM_OWNED_CARD_KINDS = [
   "work_project_update",
   "mini_app_draft",
   "mini_app",
+  // 07.41 (D-03): the connect card.
+  "connect",
 ] as const satisfies readonly AgentCardKind[];
 
 export const AgentCardInput = CardShape.pick({

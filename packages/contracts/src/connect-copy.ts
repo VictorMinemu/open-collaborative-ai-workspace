@@ -1,0 +1,298 @@
+import type { ConnectLanguage, ConnectOutcome, ConnectRefusal } from "./connect";
+
+/**
+ * Phase 07.41 (D-05, R-07; UI-SPEC "Copywriting Contract"): every word the connect path shows a person, in English and
+ * Spanish (informal tú), keyed by closed codes. Values interpolate only service names, account labels, audience names,
+ * counts and times (`{service}`, `{label}`, `{names}`, `{n}`, …); the client renders each through `UntrustedText`.
+ * No value ever holds a technical word (`FORBIDDEN_CONNECT_WORDS`; "key" / "clave" are allowed: the person must know
+ * what to paste). Plans 06, 13 and 18 add keys; both languages always have the same keys and placeholders.
+ */
+
+const EN = {
+  // Kind row and pill words (UI-SPEC "State vocabulary").
+  kind_label: "Connection",
+  pill_idle: "Waiting for you",
+  pill_idle_reader: "Waiting for {name}",
+  pill_signing_in: "Signing in",
+  pill_checking: "Checking",
+  pill_saving: "Saving",
+  pill_connected: "Connected",
+  pill_granted: "Access given",
+  pill_revoked: "Access removed",
+  pill_disconnected: "Disconnected",
+  pill_undone: "Undone",
+  pill_failed: "Didn't work",
+  pill_expired: "Expired",
+  pill_superseded: "Replaced",
+  pill_cancelled: "Cancelled",
+  // Buttons.
+  sign_in_cta: "Sign in with {service}",
+  sign_in_cta_for: "Sign in with {service} for {audience}",
+  continue_with: "Continue with {n}",
+  secret_cta: "Connect",
+  try_again: "Try again",
+  cancel: "Cancel",
+  give_access: "Give access",
+  remove_access: "Remove access",
+  disconnect: "Disconnect",
+  undo: "Undo",
+  connect_again: "Connect again",
+  // W1: choice.
+  who_for: "Who is it for?",
+  who_me: "Just me",
+  who_company: "Whole company",
+  who_team: "A team",
+  who_people: "Some people",
+  which_team: "Which team?",
+  which_mailbox: "Which mailbox?",
+  which_account: "Which account?",
+  account_yours: "Yours",
+  over_reach: "Only an admin can connect it for everyone. Just for you, or shall I ask an admin?",
+  just_for_me: "Just for me",
+  ask_admin: "Ask an admin",
+  asked_admin: "I asked your admins. I'll tell you here when it's ready.",
+  search_teams: "Search teams",
+  search_people: "Search people",
+  showing_of: "Showing {n} of {total}. Type to narrow.",
+  no_team_matches: "No team matches “{query}”.",
+  no_person_matches: "No one matches “{query}”.",
+  clear_search: "Clear search",
+  nothing_selectable: "There are no teams you can share this with. Connect it just for you instead?",
+  pick_hint: "Pick at least one.",
+  // Audience lines.
+  audience_me: "Only you can use it",
+  audience_company: "For the whole company · {n} people",
+  audience_teams: "For {names} · {n} people",
+  audience_people: "For {names}",
+  audience_bot: "Only {name} uses it",
+  names_and: "{first} and {last}",
+  names_and_more: "{names} and {n} more",
+  // W2: sign-in.
+  account_hint_mailbox: "Use the {label} mailbox.",
+  account_hint_account: "Use the {label} account.",
+  same_service_hint: "If {service} signs you in as {previous}, switch to {label} there.",
+  opening: "Opening {service}…",
+  // W3: secret.
+  secret_field: "{service} key",
+  secret_show: "Show key",
+  secret_hide: "Hide key",
+  secure_store: "Goes straight to the secure store, never into the chat.",
+  secret_checking: "Checking the key…",
+  // W4: confirmation.
+  confirm_grant: "{names} ({n} people) will be able to use {label}.",
+  confirm_revoke: "{names} ({n} people) will no longer use {label}.",
+  confirm_disconnect: "{label} will stop working for everyone who uses it ({audience}).",
+  cancelled: "Cancelled. Nothing changed.",
+  // W5: receipt.
+  receipt_me: "Your {service} is connected",
+  receipt_me_sub: "Only you can use it",
+  receipt_shared: "{label} is connected for {audience}",
+  receipt_shared_sub: "{n} people can use it now",
+  receipt_granted: "{names} can now use {label}",
+  receipt_revoked: "{names} no longer uses {label}",
+  receipt_disconnected: "{label} is disconnected",
+  receipt_undone: "Undone. {service} is no longer connected.",
+  undo_until: "You can undo until {time}.",
+  mismatch: "Connected as {actual} (you asked for {label}).",
+  // Shared state lines.
+  read_only: "Only {name} can answer this.",
+  reader_connecting: "{name} is connecting {service}.",
+  superseded: "Replaced by a newer request.",
+  go_to_newer: "Go to the newer one",
+  expired: "This expired. Ask me again to connect {service}.",
+  // Errors.
+  error_vendor_cancel: "You didn't finish signing in to {service}.",
+  error_service_down: "{service} isn't answering right now. Try again in a few minutes.",
+  error_key_rejected: "That key didn't work. Copy it again from {service} and paste it here.",
+  error_not_allowed: "You can't do this anymore. Ask an admin if you need it.",
+  error_insecure_install: "Connecting by chat needs a secure address for this workspace. Ask your admin.",
+  error_offline: "You're offline. Try again when you're back online.",
+  // The stored card summary (message body: search, notices, screen readers), per widget.
+  summary_choice: "Connecting {service}: pick an option.",
+  summary_sign_in: "Sign in with {service} to connect it.",
+  summary_secret: "Paste your {service} key to connect it.",
+  summary_confirm: "Confirm the change to {label}.",
+  summary_receipt: "{service} connection updated.",
+  // The model's sentence for every outcome and refusal (`connectModelSentence`).
+  model_card_posted: "A card to connect {service} is now in the chat. Ask the person to use it.",
+  model_already_connected: "{service} is already connected for this person.",
+  model_not_found: "I couldn't find a service called {service}.",
+  model_has_api_not_yet: "{service} can't be connected by chat yet.",
+  model_advanced_not_yet: "{service} needs advanced connections, which your company hasn't turned on yet.",
+  model_not_available_here: "Connecting by chat isn't available on this workspace. An admin can help.",
+  model_needs_workspace: "{service} needs the name of your company's workspace. Ask the person for it.",
+  model_listed: "Here is who can use {service}.",
+  model_nothing_to_change: "Nothing to change for {service}.",
+  model_not_in_turn: "Connecting isn't available on this turn.",
+  model_tool_not_offered: "Connecting isn't available to you here.",
+  model_turn_stopped: "This turn was stopped.",
+  model_private_turn: "Connecting isn't available in a private conversation.",
+  model_limit_reached: "You reached the limit for connecting for now. Try again later.",
+  model_not_allowed: "You can't do this. Ask an admin if you need it.",
+  model_outside_content:
+    "After reading outside content, I can only connect things just for you or narrow who has access.",
+} as const;
+
+/** A key of the copy table. */
+export type ConnectCopyKey = keyof typeof EN;
+
+const ES: Readonly<Record<ConnectCopyKey, string>> = {
+  kind_label: "Conexión",
+  pill_idle: "Te toca a ti",
+  pill_idle_reader: "Esperando a {name}",
+  pill_signing_in: "Iniciando sesión",
+  pill_checking: "Comprobando",
+  pill_saving: "Guardando",
+  pill_connected: "Conectado",
+  pill_granted: "Acceso dado",
+  pill_revoked: "Acceso quitado",
+  pill_disconnected: "Desconectado",
+  pill_undone: "Deshecho",
+  pill_failed: "No funcionó",
+  pill_expired: "Caducado",
+  pill_superseded: "Sustituido",
+  pill_cancelled: "Cancelado",
+  sign_in_cta: "Inicia sesión con {service}",
+  sign_in_cta_for: "Inicia sesión con {service} para {audience}",
+  continue_with: "Continuar con {n}",
+  secret_cta: "Conectar",
+  try_again: "Reintentar",
+  cancel: "Cancelar",
+  give_access: "Dar acceso",
+  remove_access: "Quitar acceso",
+  disconnect: "Desconectar",
+  undo: "Deshacer",
+  connect_again: "Conectar de nuevo",
+  who_for: "¿Para quién es?",
+  who_me: "Solo yo",
+  who_company: "Toda la empresa",
+  who_team: "Un equipo",
+  who_people: "Algunas personas",
+  which_team: "¿Qué equipo?",
+  which_mailbox: "¿Qué buzón?",
+  which_account: "¿Qué cuenta?",
+  account_yours: "La tuya",
+  over_reach:
+    "Solo un administrador puede conectarlo para todos. ¿Solo para ti o se lo pido a un administrador?",
+  just_for_me: "Solo para mí",
+  ask_admin: "Pedírselo a un administrador",
+  asked_admin: "Se lo he pedido a tus administradores. Te aviso aquí cuando esté listo.",
+  search_teams: "Buscar equipos",
+  search_people: "Buscar personas",
+  showing_of: "Se ven {n} de {total}. Escribe para acotar.",
+  no_team_matches: "Ningún equipo coincide con «{query}».",
+  no_person_matches: "Nadie coincide con «{query}».",
+  clear_search: "Borrar búsqueda",
+  nothing_selectable: "No hay equipos con los que puedas compartirlo. ¿Lo conecto solo para ti?",
+  pick_hint: "Elige al menos uno.",
+  audience_me: "Solo tú podrás usarla",
+  audience_company: "Para toda la empresa · {n} personas",
+  audience_teams: "Para {names} · {n} personas",
+  audience_people: "Para {names}",
+  audience_bot: "Solo {name} la usa",
+  names_and: "{first} y {last}",
+  names_and_more: "{names} y {n} más",
+  account_hint_mailbox: "Usa el buzón {label}.",
+  account_hint_account: "Usa la cuenta {label}.",
+  same_service_hint: "Si {service} entra como {previous}, cambia a {label} allí.",
+  opening: "Abriendo {service}…",
+  secret_field: "Clave de {service}",
+  secret_show: "Mostrar clave",
+  secret_hide: "Ocultar clave",
+  secure_store: "Va directa al almacén seguro, nunca al chat.",
+  secret_checking: "Comprobando la clave…",
+  confirm_grant: "{names} ({n} personas) podrá usar {label}.",
+  confirm_revoke: "{names} ({n} personas) dejará de usar {label}.",
+  confirm_disconnect: "{label} dejará de funcionar para todos los que la usan ({audience}).",
+  cancelled: "Cancelado. No cambió nada.",
+  receipt_me: "Tu {service} está conectado",
+  receipt_me_sub: "Solo tú puedes usarlo",
+  receipt_shared: "{label} está conectado para {audience}",
+  receipt_shared_sub: "{n} personas pueden usarlo ya",
+  receipt_granted: "{names} ya puede usar {label}",
+  receipt_revoked: "{names} ya no usa {label}",
+  receipt_disconnected: "{label} está desconectado",
+  receipt_undone: "Deshecho. {service} ya no está conectado.",
+  undo_until: "Puedes deshacerlo hasta las {time}.",
+  mismatch: "Conectado como {actual} (pediste {label}).",
+  read_only: "Solo {name} puede responder.",
+  reader_connecting: "{name} está conectando {service}.",
+  superseded: "Sustituida por una petición más reciente.",
+  go_to_newer: "Ir a la nueva",
+  expired: "Caducó. Pídeme de nuevo conectar {service}.",
+  error_vendor_cancel: "No terminaste de iniciar sesión en {service}.",
+  error_service_down: "{service} no responde ahora. Inténtalo de nuevo en unos minutos.",
+  error_key_rejected: "Esa clave no funcionó. Cópiala de nuevo en {service} y pégala aquí.",
+  error_not_allowed: "Ya no puedes hacer esto. Pídeselo a un administrador si lo necesitas.",
+  error_insecure_install:
+    "Conectar desde el chat necesita una dirección segura para este espacio. Pídeselo a tu administrador.",
+  error_offline: "No tienes conexión. Inténtalo cuando vuelvas a estar en línea.",
+  summary_choice: "Conectando {service}: elige una opción.",
+  summary_sign_in: "Inicia sesión con {service} para conectarlo.",
+  summary_secret: "Pega tu clave de {service} para conectarlo.",
+  summary_confirm: "Confirma el cambio en {label}.",
+  summary_receipt: "Conexión de {service} actualizada.",
+  model_card_posted: "Hay una tarjeta en el chat para conectar {service}. Pide a la persona que la use.",
+  model_already_connected: "{service} ya está conectado para esta persona.",
+  model_not_found: "No encontré ningún servicio llamado {service}.",
+  model_has_api_not_yet: "{service} todavía no se puede conectar desde el chat.",
+  model_advanced_not_yet: "{service} necesita conexiones avanzadas, que tu empresa aún no ha activado.",
+  model_not_available_here:
+    "Conectar desde el chat no está disponible en este espacio. Un administrador puede ayudar.",
+  model_needs_workspace: "{service} necesita el nombre del espacio de tu empresa. Pídeselo a la persona.",
+  model_listed: "Esto es quién puede usar {service}.",
+  model_nothing_to_change: "No hay nada que cambiar en {service}.",
+  model_not_in_turn: "Conectar no está disponible en este turno.",
+  model_tool_not_offered: "Conectar no está disponible para ti aquí.",
+  model_turn_stopped: "Este turno se detuvo.",
+  model_private_turn: "Conectar no está disponible en una conversación privada.",
+  model_limit_reached: "Llegaste al límite para conectar por ahora. Inténtalo más tarde.",
+  model_not_allowed: "No puedes hacer esto. Pídeselo a un administrador si lo necesitas.",
+  model_outside_content:
+    "Después de leer contenido externo, solo puedo conectar cosas para ti o reducir quién tiene acceso.",
+};
+
+/** The connect path's copy, per language. Both languages hold the same keys and the same placeholders. */
+export const CONNECT_COPY: Readonly<Record<ConnectLanguage, Readonly<Record<ConnectCopyKey, string>>>> =
+  Object.freeze({ en: Object.freeze({ ...EN }), es: Object.freeze({ ...ES }) });
+
+/**
+ * The words a person never reads on the connect path (D-05, R-07), as whole words in any case, plurals included.
+ * Unicode-aware boundaries, so "ámbito" is caught and "Contest", "Observer" or "Curl" are not. No `g` flag: `test`
+ * keeps no state between calls.
+ */
+export const FORBIDDEN_CONNECT_WORDS =
+  /(?<![\p{L}\p{N}_])(?:mcps?|oauth|servers?|servidor(?:es)?|scopes?|ámbitos?|alcances?|tools?|herramientas?|tests?|pruebas?|tokens?|urls?|apis?)(?![\p{L}\p{N}_])/iu;
+
+/** True when `text` holds a forbidden technical word. */
+export function hasForbiddenConnectWord(text: string): boolean {
+  return FORBIDDEN_CONNECT_WORDS.test(text);
+}
+
+/** The web's language: `es` when the browser's language starts with `es`, otherwise `en` (no i18n framework). */
+export function connectLanguage(navigatorLanguage: string | null | undefined): ConnectLanguage {
+  return typeof navigatorLanguage === "string" && /^es(?:$|[-_])/i.test(navigatorLanguage) ? "es" : "en";
+}
+
+/**
+ * One copy string with its `{placeholders}` filled from `vars` in a single pass (an inserted value is never read as a
+ * template again). A placeholder without a value stays visible, so a missing value shows instead of vanishing.
+ */
+export function connectText(
+  language: ConnectLanguage,
+  key: ConnectCopyKey,
+  vars: Readonly<Record<string, string | number>> = {},
+): string {
+  return CONNECT_COPY[language][key].replace(/\{([a-z]+)\}/g, (whole, name: string) =>
+    Object.hasOwn(vars, name) ? String(vars[name]) : whole,
+  );
+}
+
+/** The sentence the model reads for an outcome or a refusal, in the call's language. */
+export function connectModelSentence(
+  language: ConnectLanguage,
+  code: ConnectOutcome | ConnectRefusal,
+  vars: Readonly<Record<string, string | number>> = {},
+): string {
+  return connectText(language, `model_${code}`, vars);
+}

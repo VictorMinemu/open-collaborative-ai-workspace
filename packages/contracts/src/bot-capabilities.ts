@@ -957,6 +957,18 @@ export const BUILTIN_TOOLS = {
    */
   connectorFind: "ocw_connector_find",
   /**
+   * 07.41 D-01 (ADR-0115 §2): connects a service for the asker (or, with the rights, for a team or the company). The API
+   * runs a fixed pipeline and posts one platform `connect` card; the model sends closed words and reads closed codes,
+   * never a URL, a key or a token. `ocw_connector_find` stays offered to look up what exists. Turn-scoped, never
+   * approvable.
+   */
+  connect: "ocw_connect",
+  /**
+   * 07.41 D-01: who can use a service (`list`), and giving, removing or disconnecting access through a confirmation
+   * card. After outside content only narrowing actions run (R-05). Turn-scoped, never approvable.
+   */
+  connections: "ocw_connections",
+  /**
    * 07.24 (D-16, D-19, D-31): a personal bot's reminders and scheduled tasks for its owner, through
    * `POST /reminders`, `/reminders/list` and `/reminders/cancel`, decided as the asker (personal bots, owner turns only,
    * 100 active per person per bot, ids-only audit). A notice-only reminder is created directly; anything that starts an
@@ -1232,6 +1244,16 @@ export const MINI_APP_TOOL_FLAGS: Readonly<Record<MiniAppToolName, TurnToolFlags
  * pattern-checked fields, never a registry publisher's free text.
  */
 export const CONNECTOR_FIND_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/**
+ * 07.41 (D-01): connecting posts a platform `connect` card and may install a catalog entry, so it is side-effecting; the
+ * answer is a closed code plus labels, never outside content.
+ */
+export const CONNECT_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/**
+ * 07.41 (D-01): `list` reads the platform's own account rows (labels and audience names); grant, revoke and disconnect
+ * post a confirmation card. Side-effecting as a whole; the answer is never outside content.
+ */
+export const CONNECTIONS_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /** 07.24 (D-19): creating a reminder or a task schedules something for the owner; the answer is the platform's ids. */
 export const REMINDER_CREATE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /**

@@ -394,6 +394,16 @@ export const AgentCardActionEvent = AgentMentionEvent.omit({ type: true }).exten
         host: BrowserHost,
       })
       .optional(),
+    /**
+     * Phase 07.41 (D-02 station 8): the asker finished connecting through a `connect` card; the turn is theirs and the
+     * bot continues the original request. The service and the account label only, never a URL, a key or a token.
+     */
+    connected: z
+      .object({
+        service: z.string().min(1).max(80),
+        label: z.string().min(1).max(60).nullable(),
+      })
+      .optional(),
   }),
 });
 export type AgentCardActionEvent = z.infer<typeof AgentCardActionEvent>;

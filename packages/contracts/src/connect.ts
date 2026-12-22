@@ -1,0 +1,451 @@
+import { z } from "zod";
+import { ActionHash } from "./approvals";
+import { Id, IsoDateTime } from "./common";
+
+/**
+ * Phase 07.41 (ADR-0115 §2; D-01, D-03, D-05; CC-10, CC-12, CC-14): connect by talking. Two Agent Channel tools,
+ * `ocw_connect` and `ocw_connections`, run a fixed server pipeline and post one platform-owned `connect` card that moves
+ * through five widgets (choice, sign-in, secret, confirmation, receipt). The model sends closed words only (a service
+ * name, an account label, audience words, a language) and reads closed codes and labels back: never a URL, a host, a
+ * key, a token or an id. Every id is minted server-side and kept in `app.connect_requests`.
+ *
+ * Imports `approvals` and `common` only: `agent-cards.ts` imports this file for the card's per-viewer view.
+ */
+
+/** The bounds of both tools and of the card (D-01, UI-SPEC W1). */
+export const CONNECT_LIMITS = Object.freeze({
+  /** `ocw_connect`: at most 3 calls in one turn and 30 a day per asker. */
+  connectPerTurn: 3,
+  connectPerDay: 30,
+  /** `ocw_connections`: at most 5 calls in one turn and 60 a day per asker. */
+  connectionsPerTurn: 5,
+  connectionsPerDay: 60,
+  /** A choice card shows at most 8 options at a time (UI-SPEC W1: "Showing 8 of 23"). */
+  optionsMax: 8,
+  /** The most options a request keeps server-side (`connect_requests.options`). */
+  storedOptionsMax: 50,
+  /** An account label ("info@", "soporte@"): 1–60, as 07.40's account labels. */
+  labelMax: 60,
+  /** A service name as the person said it: 2–80. */
+  serviceMin: 2,
+  serviceMax: 80,
+  /** Audience words: at most 5 team names and 10 people names per call. */
+  teamNamesMax: 5,
+  peopleNamesMax: 10,
+  /** An audience line names at most 3 targets, then "and n more". */
+  lineNamesMax: 3,
+  /** A list answer holds at most 20 accounts. */
+  listAccountsMax: 20,
+  /** The option search query of a multi-select card. */
+  queryMax: 80,
+} as const);
+
+/** The language of the stored card summary and the model's sentence; the web picks its own from the browser. */
+export const ConnectLanguage = z.enum(["es", "en"]);
+export type ConnectLanguage = z.infer<typeof ConnectLanguage>;
+
+/** A C0/C1 control character or DEL (a newline included): never in a word the person or the model typed. */
+const hasControl = (v: string) => {
+  for (let i = 0; i < v.length; i++) {
+    const c = v.charCodeAt(i);
+    if (c <= 0x1f || (c >= 0x7f && c <= 0x9f)) return true;
+  }
+  return false;
+};
+const plainText = (min: number, max: number) =>
+  z
+    .string()
+    .trim()
+    .min(min)
+    .max(max)
+    .refine((v) => !hasControl(v), { message: "control character" });
+
+/** A service name as said ("Notion", "Outlook", "Microsoft 365"). */
+export const ConnectService = plainText(CONNECT_LIMITS.serviceMin, CONNECT_LIMITS.serviceMax);
+/** An account label ("info@", "soporte@", "Ventas"): a name for the account, never a key. */
+export const ConnectAccountLabel = plainText(1, CONNECT_LIMITS.labelMax);
+
+/**
+ * D-04: a templated remote's one variable (a tenant or workspace name) taken from the admin's sentence. One DNS label:
+ * letters, digits and inner hyphens, 1–63, never a dot, a slash, a scheme or a template brace.
+ */
+export const ConnectWorkspace = z
+  .string()
+  .regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/, "one DNS label");
+export type ConnectWorkspace = z.infer<typeof ConnectWorkspace>;
+
+/**
+ * Who it is for, in the person's words (D-02). Names are resolved server-side to stable ids among the units and members
+ * the asker can read; absent means "me" (a member is never asked "for whom").
+ */
+export const ConnectAudienceWords = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("me") }),
+  z.strictObject({ kind: z.literal("company") }),
+  z.strictObject({
+    kind: z.literal("teams"),
+    names: z.array(plainText(1, 80)).min(1).max(CONNECT_LIMITS.teamNamesMax),
+  }),
+  z.strictObject({
+    kind: z.literal("people"),
+    names: z.array(plainText(1, 120)).min(1).max(CONNECT_LIMITS.peopleNamesMax),
+  }),
+]);
+export type ConnectAudienceWords = z.infer<typeof ConnectAudienceWords>;
+
+/** `POST /agent-channel/v1/connect` (`ocw_connect`): bound to the delivered turn, decided as its asker. */
+export const AgentChannelConnect = z.strictObject({
+  eventId: Id,
+  agentId: Id,
+  service: ConnectService,
+  account: ConnectAccountLabel.optional(),
+  for: ConnectAudienceWords.optional(),
+  language: ConnectLanguage.optional(),
+  workspace: ConnectWorkspace.optional(),
+});
+export type AgentChannelConnect = z.infer<typeof AgentChannelConnect>;
+
+export const ConnectionsAction = z.enum(["list", "grant", "revoke", "disconnect"]);
+export type ConnectionsAction = z.infer<typeof ConnectionsAction>;
+
+/** `POST /agent-channel/v1/connections` (`ocw_connections`): who can use a service, and changes to that access. */
+export const AgentChannelConnections = z.strictObject({
+  eventId: Id,
+  agentId: Id,
+  action: ConnectionsAction,
+  service: ConnectService,
+  account: ConnectAccountLabel.optional(),
+  for: ConnectAudienceWords.optional(),
+  language: ConnectLanguage.optional(),
+});
+export type AgentChannelConnections = z.infer<typeof AgentChannelConnections>;
+
+/** What happened, for the model (one closed code; the plugin words it from `CONNECT_COPY`). */
+export const ConnectOutcome = z.enum([
+  "card_posted",
+  "already_connected",
+  "not_found",
+  "has_api_not_yet",
+  "advanced_not_yet",
+  "not_available_here",
+  "needs_workspace",
+  "listed",
+  "nothing_to_change",
+]);
+export type ConnectOutcome = z.infer<typeof ConnectOutcome>;
+
+/** Why a call was refused (no row, no card is left behind). */
+export const ConnectRefusal = z.enum([
+  "not_in_turn",
+  "tool_not_offered",
+  "turn_stopped",
+  "private_turn",
+  "limit_reached",
+  "not_allowed",
+  "outside_content",
+]);
+export type ConnectRefusal = z.infer<typeof ConnectRefusal>;
+
+/** The card's five widgets (D-03); one card moves through them (choice → sign-in or secret → receipt). */
+export const ConnectWidget = z.enum(["choice", "sign_in", "secret", "confirm", "receipt"]);
+export type ConnectWidget = z.infer<typeof ConnectWidget>;
+
+/** The UI-SPEC state vocabulary, shared by every widget. */
+export const ConnectState = z.enum([
+  "idle",
+  "pending",
+  "done",
+  "failed",
+  "expired",
+  "superseded",
+  "cancelled",
+]);
+export type ConnectState = z.infer<typeof ConnectState>;
+
+/** How an audience line reads: the asker alone, the whole company, teams, named people, or one bot's own account. */
+export const ConnectAudienceLineKind = z.enum(["me", "company", "teams", "people", "bot"]);
+export type ConnectAudienceLineKind = z.infer<typeof ConnectAudienceLineKind>;
+
+const displayName = z.string().min(1).max(200);
+
+/**
+ * An audience as a line ("For Soporte and Ventas · 9 people"): at most 3 names (as the viewer may read them; "Former
+ * team" / "Former member" for gone targets), how many more, and how many people it reaches (null when not counted).
+ * Names only, never ids.
+ */
+export const ConnectAudienceLine = z.strictObject({
+  kind: ConnectAudienceLineKind,
+  names: z.array(displayName).max(CONNECT_LIMITS.lineNamesMax),
+  more: z.number().int().nonnegative(),
+  people: z.number().int().nonnegative().nullable(),
+});
+export type ConnectAudienceLine = z.infer<typeof ConnectAudienceLine>;
+
+/** One account in a list answer: its label and who uses it, by name. */
+export const ConnectListedAccount = z.strictObject({
+  label: z.string().min(1).max(CONNECT_LIMITS.labelMax),
+  audience: ConnectAudienceLine.pick({ kind: true, names: true, more: true }).strict(),
+});
+export type ConnectListedAccount = z.infer<typeof ConnectListedAccount>;
+
+const answerService = z.string().min(1).max(CONNECT_LIMITS.serviceMax).optional();
+const answerLabel = z.string().min(1).max(CONNECT_LIMITS.labelMax).optional();
+const refusalAnswer = z.strictObject({
+  ok: z.literal(false),
+  code: ConnectRefusal,
+  sentence: z.string().max(300),
+});
+
+/** `ocw_connect`'s answer: one closed outcome plus labels, or a refusal. Strict: no URL, host or id can slip in. */
+export const AgentChannelConnectResponse = z.discriminatedUnion("ok", [
+  z.strictObject({
+    ok: z.literal(true),
+    outcome: ConnectOutcome,
+    service: answerService,
+    label: answerLabel,
+    card: ConnectWidget.optional(),
+  }),
+  refusalAnswer,
+]);
+export type AgentChannelConnectResponse = z.infer<typeof AgentChannelConnectResponse>;
+
+/** `ocw_connections`' answer: as `ocw_connect`'s, plus the accounts of a `list` (labels and audience names only). */
+export const AgentChannelConnectionsResponse = z.discriminatedUnion("ok", [
+  z.strictObject({
+    ok: z.literal(true),
+    outcome: ConnectOutcome,
+    service: answerService,
+    label: answerLabel,
+    card: ConnectWidget.optional(),
+    accounts: z.array(ConnectListedAccount).max(CONNECT_LIMITS.listAccountsMax).optional(),
+  }),
+  refusalAnswer,
+]);
+export type AgentChannelConnectionsResponse = z.infer<typeof AgentChannelConnectionsResponse>;
+
+// ---------------------------------------------------------------- the card's per-viewer view (D-03)
+
+/** An opaque option id minted by the server (16 random bytes, base64url); its value never leaves the server. */
+export const ConnectOptionId = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/, "an option id");
+export type ConnectOptionId = z.infer<typeof ConnectOptionId>;
+
+/** One option as a viewer sees it. The server-held `value` (a candidate, unit, person or variable) is never here. */
+export const ConnectOption = z.strictObject({
+  id: ConnectOptionId,
+  label: z.string().min(1).max(120),
+  detail: z.string().min(1).max(120).nullable(),
+});
+export type ConnectOption = z.infer<typeof ConnectOption>;
+
+/** The question a choice card asks (a copy key the client words). */
+export const ConnectChoiceQuestion = z.enum([
+  "who_for",
+  "which_team",
+  "which_people",
+  "which_mailbox",
+  "which_account",
+  "which_service",
+  "which_workspace",
+  "over_reach",
+  "nothing_selectable",
+]);
+export type ConnectChoiceQuestion = z.infer<typeof ConnectChoiceQuestion>;
+
+/** A retryable or final failure the card words from the copy table (offline is the browser's own). */
+export const ConnectErrorCode = z.enum([
+  "vendor_cancel",
+  "service_down",
+  "key_rejected",
+  "not_allowed",
+  "insecure_install",
+]);
+export type ConnectErrorCode = z.infer<typeof ConnectErrorCode>;
+
+export const ConnectError = z.strictObject({ code: ConnectErrorCode, retryable: z.boolean() });
+export type ConnectError = z.infer<typeof ConnectError>;
+
+/** The change a confirmation card asks about (R-03: only these three). */
+export const ConnectChange = z.enum(["grant", "revoke", "disconnect"]);
+export type ConnectChange = z.infer<typeof ConnectChange>;
+
+/** What a receipt says happened. `asked_admin` is the "I asked your admins" info receipt (no Undo). */
+export const ConnectReceiptOutcome = z.enum([
+  "connected",
+  "granted",
+  "revoked",
+  "disconnected",
+  "undone",
+  "asked_admin",
+]);
+export type ConnectReceiptOutcome = z.infer<typeof ConnectReceiptOutcome>;
+
+const labelOrNull = z.string().min(1).max(CONNECT_LIMITS.labelMax).nullable();
+
+/** Fields every asker view has: the request it acts on, its state, the service, its language and when it expires. */
+const askerBase = {
+  viewerIsAsker: z.literal(true),
+  requestId: Id,
+  state: ConnectState,
+  service: z.string().min(1).max(CONNECT_LIMITS.serviceMax),
+  language: ConnectLanguage,
+  /** Null for a card that does not expire (a receipt). */
+  expiresAt: IsoDateTime.nullable(),
+  /** The hash the next decision must carry (bound to service, label and audience where it changes access). */
+  actionHash: ActionHash,
+  error: ConnectError.nullable().optional(),
+  /** The newer card's message id when this one was superseded ("Go to the newer one"). */
+  supersededBy: Id.nullable().optional(),
+};
+
+/** W1: choice buttons, single (≤ 6 chips) or multi-select (teams or people, searchable). */
+export const ConnectChoiceView = z.strictObject({
+  ...askerBase,
+  widget: z.literal("choice"),
+  question: ConnectChoiceQuestion,
+  options: z.array(ConnectOption).max(CONNECT_LIMITS.optionsMax),
+  selectedIds: z.array(ConnectOptionId).max(CONNECT_LIMITS.storedOptionsMax),
+  multi: z.boolean(),
+  searchable: z.enum(["teams", "people"]).nullable(),
+  /** How many options matched in all (more than `options.length` shows "Showing 8 of 23"). */
+  total: z.number().int().nonnegative(),
+  /** A multi-select's commit: the sign-in itself (R-03, one tap) or "Continue with n"; null for single choice. */
+  commit: z.enum(["sign_in", "continue"]).nullable(),
+});
+
+/** W2: the sign-in button; the tap is the consent to exactly this audience (R-03). */
+export const ConnectSignInView = z.strictObject({
+  ...askerBase,
+  widget: z.literal("sign_in"),
+  label: labelOrNull,
+  /** How the account hint reads: "Use the {label} mailbox." or "Use the {label} account." */
+  labelKind: z.enum(["mailbox", "account"]),
+  audience: ConnectAudienceLine,
+  /** The label of the asker's other account of this service connected in the last 10 minutes (same-service hint). */
+  previousLabel: labelOrNull,
+});
+
+/** W3: the sealed secret field. Its value goes to the secret store only; never in a view. */
+export const ConnectSecretView = z.strictObject({
+  ...askerBase,
+  widget: z.literal("secret"),
+  label: labelOrNull,
+  /** The field's label key ("{Service} key"); 07.43 adds its own. */
+  fieldLabel: z.enum(["service_key"]),
+  /** Where to find the key, server-composed from the reviewed directory ("Holded → Settings → Developers"). */
+  hint: z.string().min(1).max(200).nullable(),
+  audience: ConnectAudienceLine,
+});
+
+/** W4: the confirmation of a grant, revoke or disconnect; the card itself is the confirmation. */
+export const ConnectConfirmView = z.strictObject({
+  ...askerBase,
+  widget: z.literal("confirm"),
+  change: ConnectChange,
+  label: z.string().min(1).max(CONNECT_LIMITS.labelMax),
+  /** Who is added or removed (grant, revoke), or everyone who uses it (disconnect). */
+  target: ConnectAudienceLine,
+  before: ConnectAudienceLine,
+  /** Null for a disconnect (nobody uses it after). */
+  after: ConnectAudienceLine.nullable(),
+});
+
+/** W5: the receipt, with Undo (connect, grant, revoke) or Connect again (disconnect, R-04). */
+export const ConnectReceiptView = z.strictObject({
+  ...askerBase,
+  widget: z.literal("receipt"),
+  outcome: ConnectReceiptOutcome,
+  label: labelOrNull,
+  audience: ConnectAudienceLine.nullable(),
+  /** The provider's account name, only when it differs from the requested label (Pitfall 8). */
+  providerLabel: z.string().min(1).max(200).nullable(),
+  /** While the 24 h window is open: until when, and the one-use hash the Undo tap carries. */
+  undo: z.strictObject({ until: IsoDateTime, undoHash: ActionHash }).nullable(),
+  connectAgain: z.boolean(),
+});
+
+/** The asker's view: the widget's full state. */
+export const ConnectAskerView = z.discriminatedUnion("widget", [
+  ConnectChoiceView,
+  ConnectSignInView,
+  ConnectSecretView,
+  ConnectConfirmView,
+  ConnectReceiptView,
+]);
+export type ConnectAskerView = z.infer<typeof ConnectAskerView>;
+
+/**
+ * Every other reader (a shared thread, a shared Work Zone session, an admin through the inbox): who is connecting what
+ * and where it stands. Never a request id, a hash, an audience, a label or options.
+ */
+export const ConnectReaderView = z.strictObject({
+  viewerIsAsker: z.literal(false),
+  widget: ConnectWidget,
+  state: ConnectState,
+  askerName: displayName,
+  service: z.string().min(1).max(CONNECT_LIMITS.serviceMax),
+});
+export type ConnectReaderView = z.infer<typeof ConnectReaderView>;
+
+/** The `connect` card's per-viewer view (`AgentCard.connect`), composed by the API for REST snapshots only. */
+export const ConnectCardView = z.discriminatedUnion("viewerIsAsker", [ConnectReaderView, ConnectAskerView]);
+export type ConnectCardView = z.infer<typeof ConnectCardView>;
+
+// ---------------------------------------------------------------- decision routes (`/api/v1/connect/:requestId/…`)
+
+/** `POST …/sign-in`: the asker's tap; answers where to sign in. */
+export const ConnectSignInBody = z.strictObject({ actionHash: ActionHash });
+export type ConnectSignInBody = z.infer<typeof ConnectSignInBody>;
+export const ConnectSignInAnswer = z.strictObject({ authorizeUrl: z.string().min(1).max(16384) });
+export type ConnectSignInAnswer = z.infer<typeof ConnectSignInAnswer>;
+
+/** `POST …/choose`: one tap (single) or the multi-select's commit; ids are the card's own opaque option ids. */
+export const ConnectChooseBody = z.strictObject({
+  actionHash: ActionHash,
+  optionIds: z
+    .array(ConnectOptionId)
+    .min(1)
+    .max(CONNECT_LIMITS.storedOptionsMax)
+    .refine((ids) => new Set(ids).size === ids.length, { message: "Duplicate option" }),
+});
+export type ConnectChooseBody = z.infer<typeof ConnectChooseBody>;
+/** The card moved to its next widget, or the commit was the sign-in itself. */
+export const ConnectChooseAnswer = z.union([
+  z.strictObject({ next: z.literal("card") }),
+  ConnectSignInAnswer,
+]);
+export type ConnectChooseAnswer = z.infer<typeof ConnectChooseAnswer>;
+
+/** `GET …/options?q=`: the multi-select's search. */
+export const ConnectOptionsQuery = z.strictObject({
+  q: z.string().trim().max(CONNECT_LIMITS.queryMax).default(""),
+});
+export type ConnectOptionsQuery = z.infer<typeof ConnectOptionsQuery>;
+export const ConnectOptionsAnswer = z.strictObject({
+  options: z.array(ConnectOption).max(CONNECT_LIMITS.optionsMax),
+  total: z.number().int().nonnegative(),
+});
+export type ConnectOptionsAnswer = z.infer<typeof ConnectOptionsAnswer>;
+
+/** `POST …/secret`: the sealed field's value, straight to the secret store (never echoed, logged or audited). */
+export const ConnectSecretBody = z.strictObject({
+  actionHash: ActionHash,
+  value: z.string().min(1).max(8192),
+});
+export type ConnectSecretBody = z.infer<typeof ConnectSecretBody>;
+
+/** `POST …/confirm` and `…/cancel`: the confirmation card's two buttons. */
+export const ConnectConfirmBody = z.strictObject({ actionHash: ActionHash });
+export type ConnectConfirmBody = z.infer<typeof ConnectConfirmBody>;
+export const ConnectCancelBody = z.strictObject({ actionHash: ActionHash });
+export type ConnectCancelBody = z.infer<typeof ConnectCancelBody>;
+
+/** `POST …/undo`: reverses the person's own fresh change; the hash is one-use. */
+export const ConnectUndoBody = z.strictObject({ undoHash: ActionHash });
+export type ConnectUndoBody = z.infer<typeof ConnectUndoBody>;
+
+/** `POST …/connect-again`: a disconnect receipt turns back into the sign-in widget with the old label and audience. */
+export const ConnectAgainBody = z.strictObject({ actionHash: ActionHash });
+export type ConnectAgainBody = z.infer<typeof ConnectAgainBody>;
+
+/** The answer of secret, confirm, cancel, undo and connect-again: the card itself carries the new state. */
+export const ConnectDecisionAnswer = z.strictObject({ ok: z.literal(true) });
+export type ConnectDecisionAnswer = z.infer<typeof ConnectDecisionAnswer>;

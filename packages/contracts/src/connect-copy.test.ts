@@ -1,0 +1,126 @@
+import { describe, expect, it } from "vitest";
+import { ConnectOutcome, ConnectRefusal } from "./connect";
+import {
+  CONNECT_COPY,
+  connectLanguage,
+  connectModelSentence,
+  connectText,
+  FORBIDDEN_CONNECT_WORDS,
+  hasForbiddenConnectWord,
+} from "./connect-copy";
+
+const placeholders = (s: string) => [...s.matchAll(/\{([a-z]+)\}/g)].map((m) => m[1]).sort();
+
+describe("CONNECT_COPY (D-05, R-07)", () => {
+  it("both languages have exactly the same keys", () => {
+    expect(Object.keys(CONNECT_COPY.es).sort()).toEqual(Object.keys(CONNECT_COPY.en).sort());
+    expect(Object.keys(CONNECT_COPY.en).length).toBeGreaterThan(40);
+  });
+
+  it("no value in either language holds a forbidden technical word", () => {
+    for (const lang of ["en", "es"] as const) {
+      for (const [key, value] of Object.entries(CONNECT_COPY[lang])) {
+        expect(value.trim().length, `${lang}.${key} empty`).toBeGreaterThan(0);
+        expect(FORBIDDEN_CONNECT_WORDS.test(value), `${lang}.${key}: ${value}`).toBe(false);
+      }
+    }
+  });
+
+  it("every {placeholder} in en appears in es, and the reverse", () => {
+    for (const key of Object.keys(CONNECT_COPY.en) as Array<keyof typeof CONNECT_COPY.en>) {
+      expect(placeholders(CONNECT_COPY.es[key]), key).toEqual(placeholders(CONNECT_COPY.en[key]));
+    }
+  });
+
+  it("has a model sentence for every outcome and refusal, at most 300 characters", () => {
+    for (const lang of ["en", "es"] as const) {
+      for (const code of [...ConnectOutcome.options, ...ConnectRefusal.options]) {
+        const s = connectModelSentence(lang, code, { service: "Notion" });
+        expect(s.length, `${lang}.${code}`).toBeGreaterThan(0);
+        expect(s.length, `${lang}.${code}`).toBeLessThanOrEqual(300);
+        expect(s, `${lang}.${code}`).not.toMatch(/\{[a-z]+\}/);
+      }
+    }
+  });
+
+  it("holds the exact UI-SPEC strings the tracer uses", () => {
+    expect(CONNECT_COPY.en.kind_label).toBe("Connection");
+    expect(CONNECT_COPY.es.kind_label).toBe("Conexión");
+    expect(CONNECT_COPY.en.sign_in_cta).toBe("Sign in with {service}");
+    expect(CONNECT_COPY.es.sign_in_cta).toBe("Inicia sesión con {service}");
+    expect(CONNECT_COPY.en.audience_me).toBe("Only you can use it");
+    expect(CONNECT_COPY.es.audience_me).toBe("Solo tú podrás usarla");
+    expect(CONNECT_COPY.es.opening).toBe("Abriendo {service}…");
+    expect(CONNECT_COPY.en.secure_store).toBe("Goes straight to the secure store, never into the chat.");
+    expect(CONNECT_COPY.es.read_only).toBe("Solo {name} puede responder.");
+    expect(CONNECT_COPY.en.error_key_rejected).toBe(
+      "That key didn't work. Copy it again from {service} and paste it here.",
+    );
+  });
+});
+
+describe("the forbidden-word rule", () => {
+  it("catches every listed word as a whole word in any case, plurals included", () => {
+    for (const word of [
+      "MCP",
+      "oauth",
+      "Server",
+      "servers",
+      "servidor",
+      "servidores",
+      "scope",
+      "ámbito",
+      "Alcance",
+      "tool",
+      "tools",
+      "herramienta",
+      "test",
+      "prueba",
+      "token",
+      "URL",
+      "url",
+      "API",
+      "apis",
+    ]) {
+      expect(hasForbiddenConnectWord(`Connect the ${word} now`), word).toBe(true);
+      expect(hasForbiddenConnectWord(word), word).toBe(true);
+    }
+  });
+
+  it("allows key and clave, and words that only contain a forbidden word", () => {
+    for (const ok of [
+      "Paste your key",
+      "Pega tu clave",
+      "Contest",
+      "Testigo",
+      "Rapidez",
+      "Observer",
+      "Curl",
+      "Atoken",
+      "Pruébalo",
+      "Servicio",
+    ]) {
+      expect(hasForbiddenConnectWord(ok), ok).toBe(false);
+    }
+  });
+});
+
+describe("helpers", () => {
+  it("connectLanguage: es for any es-* navigator language, else en", () => {
+    expect(connectLanguage("es")).toBe("es");
+    expect(connectLanguage("es-ES")).toBe("es");
+    expect(connectLanguage("ES-mx")).toBe("es");
+    expect(connectLanguage("en-GB")).toBe("en");
+    expect(connectLanguage("fr")).toBe("en");
+    expect(connectLanguage("")).toBe("en");
+    expect(connectLanguage(undefined)).toBe("en");
+    expect(connectLanguage(null)).toBe("en");
+  });
+
+  it("connectText fills only the named placeholders and leaves others visible", () => {
+    expect(connectText("es", "sign_in_cta", { service: "Notion" })).toBe("Inicia sesión con Notion");
+    expect(connectText("en", "sign_in_cta")).toBe("Sign in with {service}");
+    // A value is inserted once, never re-read as a template.
+    expect(connectText("en", "sign_in_cta", { service: "{name}" })).toBe("Sign in with {name}");
+  });
+});
