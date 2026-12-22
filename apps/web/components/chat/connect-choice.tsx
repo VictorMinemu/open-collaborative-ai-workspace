@@ -27,7 +27,6 @@ import {
   FOOTER,
   FOOTER_ROW,
   HINT,
-  joinNames,
   localErrorOf,
   Monogram,
 } from "./connect-parts";
@@ -42,21 +41,21 @@ import {
 
 type ChoiceView = Extract<ConnectAskerView, { widget: "choice" }>;
 
-/** The copy row each question reads; a question without a row of its own reads the stored summary. */
-const QUESTION: Record<ConnectChoiceQuestion, ConnectCopyKey | null> = {
+/** The copy row each question reads. */
+const QUESTION: Record<ConnectChoiceQuestion, ConnectCopyKey> = {
   who_for: "who_for",
   which_team: "which_team",
-  which_people: null,
+  which_people: "which_people",
   which_mailbox: "which_mailbox",
   which_account: "which_account",
-  which_service: null,
-  which_workspace: null,
+  which_service: "which_service",
+  which_workspace: "which_workspace",
   over_reach: "over_reach",
   nothing_selectable: "nothing_selectable",
 };
 
 function questionNodes(language: ConnectLanguage, view: ChoiceView): ReactNode {
-  return copyNodes(language, QUESTION[view.question] ?? "summary_choice", { service: view.service });
+  return copyNodes(language, QUESTION[view.question], { service: view.service });
 }
 
 /** The checklist's rows: the selection first (in the order picked), then the current matches not already selected. */
@@ -215,11 +214,16 @@ function MultiChoice({
     }
   };
 
-  const names = picked.slice(0, 3).map((o) => o.label);
+  // "for Soporte" with one selection, "for 2 teams" / "for 2 people" with several (UI-SPEC copy table).
   const commitLabel = signIn
     ? copyNodes(language, "sign_in_cta_for", {
         service: view.service,
-        audience: joinNames(language, names, Math.max(0, count - names.length)),
+        audience:
+          count === 1
+            ? (picked[0]?.label ?? "")
+            : connectText(language, view.searchable === "people" ? "cta_n_people" : "cta_n_teams", {
+                n: count,
+              }),
       })
     : copyNodes(language, "continue_with", { n: count });
   const status = noMatch

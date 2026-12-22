@@ -317,6 +317,16 @@ describe("connect choice: single (W1)", () => {
       "Only an admin can connect it for everyone. Just for you, or shall I ask an admin?",
     );
     h.controls.clear();
+    expect(text(render(single({ question: "which_service" })))).toContain("Which one do you mean?");
+    h.controls.clear();
+    expect(text(render(single({ question: "which_workspace" })))).toContain("Which Zendesk workspace?");
+    h.controls.clear();
+    expect(text(render(multi({ question: "which_people", searchable: "people" })))).toContain(
+      "Which people?",
+    );
+    h.controls.clear();
+    expect(text(render(single({ question: "which_workspace" }, "es")))).toContain("¿Qué espacio de Zendesk?");
+    h.controls.clear();
     const es = text(render(single({}, "es")));
     expect(es).toContain("¿Para quién es?");
     expect(es).not.toContain("Who is it for?");
@@ -373,9 +383,28 @@ describe("connect choice: multi-select (W1)", () => {
     expect(JSON.stringify(vi.mocked(api.post).mock.calls)).not.toContain("Soporte");
   });
 
-  it("several teams name the selection in the sign-in commit; without sign-in next it reads Continue with {n}", () => {
+  it("several teams or people read as a count in the sign-in commit; without sign-in next it reads Continue with {n}", () => {
     const two = text(render(multi({ selectedIds: [SOPORTE.id, VENTAS.id] })));
-    expect(two).toContain("Sign in with Zendesk for Soporte and Ventas");
+    expect(two).toContain("Sign in with Zendesk for 2 teams");
+    expect(two).not.toContain("for Soporte and Ventas");
+    h.controls.clear();
+    expect(text(render(multi({ selectedIds: [SOPORTE.id, VENTAS.id] }, "es")))).toContain(
+      "Inicia sesión con Zendesk para 2 equipos",
+    );
+    h.controls.clear();
+    expect(
+      text(
+        render(
+          multi({
+            question: "which_people",
+            searchable: "people",
+            options: [opt(51, "Ana", "Soporte"), opt(52, "Luis", "Ventas")],
+            selectedIds: [opt(51, "x").id, opt(52, "x").id],
+            total: 2,
+          }),
+        ),
+      ),
+    ).toContain("Sign in with Zendesk for 2 people");
     h.controls.clear();
     const cont = text(render(multi({ selectedIds: [SOPORTE.id, VENTAS.id], commit: "continue" })));
     expect(cont).toContain("Continue with 2");
@@ -543,8 +572,9 @@ describe("connect secret: the sealed field (W3)", () => {
   it("an uncontrolled password field with its label, the secure-store line, Show key, and Connect disabled while empty", () => {
     const out = render(secret());
     expect(tagsOf(out, "connect-card")[0]).toContain('data-widget="secret"');
-    expect(text(out)).toContain("Paste your Holded key to connect it.");
-    expect(text(out)).toContain("Holded → Settings → Developers");
+    // One lead with the directory's hint inline (UI-SPEC W3).
+    expect(text(out)).toContain("Paste your Holded key (Holded → Settings → Developers).");
+    expect(text(out)).not.toContain("to connect it");
     const field = control("connect-secret-field");
     expect(field.type).toBe("password");
     expect(field.autoComplete).toBe("off");
@@ -679,7 +709,11 @@ describe("connect secret: the sealed field (W3)", () => {
     expect(text(final)).toContain("You can't do this anymore. Ask an admin if you need it.");
     expect(final).not.toContain("<input");
     h.controls.clear();
+    expect(text(render(secret({ hint: null })))).toContain("Paste your Holded key.");
+    h.controls.clear();
     const es = text(render(secret({}, "es")));
+    // The hint is the server's (the fixture's is English); the sentence around it is the Spanish row.
+    expect(es).toContain("Pega tu clave de Holded (Holded → Settings → Developers).");
     expect(es).toContain("Clave de Holded");
     expect(es).toContain("Va directa al almacén seguro, nunca al chat.");
     expect(es).toContain("Conectar");

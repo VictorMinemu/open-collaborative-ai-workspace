@@ -432,7 +432,7 @@ describe("connect card: widgets of later plans", () => {
   it("the secret widget renders its sealed field (07.41-14, connect-widgets.test.tsx), with the waiting pill", () => {
     const out = render(anyWidget("secret", "idle", "en"));
     expect(tagsOf(out, "connect-card")[0]).toContain('data-widget="secret"');
-    expect(text(out)).toContain("Paste your Notion key to connect it.");
+    expect(text(out)).toContain("Paste your Notion key.");
     expect(out).toMatch(/<input[^>]*type="password"/);
     expect(connectPillOf(anyWidget("secret", "idle", "en"))).toEqual({
       status: "pending",

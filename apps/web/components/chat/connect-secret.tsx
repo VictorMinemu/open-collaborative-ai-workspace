@@ -3,7 +3,6 @@
 import { type ConnectAskerView, type ConnectState, connectText } from "@ocw/contracts";
 import { Eye, EyeOff } from "lucide-react";
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
-import { untrustedNodes } from "@/components/approvals/untrusted-text";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -77,9 +76,10 @@ export function ConnectSecret({
     <div className="min-w-0" aria-busy={busy || undefined}>
       <div className="grid min-w-0 gap-2 px-3.5 pb-3.5">
         <p tabIndex={-1} className={cn(BODY, "outline-none")}>
-          {copyNodes(language, "summary_secret", { service: view.service })}
+          {view.hint
+            ? copyNodes(language, "secret_lead_hint", { service: view.service, hint: view.hint })
+            : copyNodes(language, "secret_lead", { service: view.service })}
         </p>
-        {view.hint ? <p className={HINT}>{untrustedNodes(view.hint)}</p> : null}
         {canRetry ? (
           <div className="grid min-w-0 gap-1.5">
             <Label htmlFor={fieldId}>

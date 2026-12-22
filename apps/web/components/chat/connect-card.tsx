@@ -115,7 +115,8 @@ export function connectPillOf(
       };
     case "done": {
       const key = doneKey(view);
-      // "I asked your admins" (plan 17's info receipt) waits; it has no state word of its own yet.
+      // "I asked your admins" has no state word in CONNECT_COPY yet (gap: a `pill_asked_admin` row, "Waiting for an
+      // admin" / "Esperando a un administrador" in the pending tone); until then it reads the kind word, info tone.
       return key ? { status: "succeeded", label: t(key) } : { status: "info", label: t("kind_label") };
     }
     case "failed":
