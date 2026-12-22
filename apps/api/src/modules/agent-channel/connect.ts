@@ -1106,6 +1106,7 @@ function openOption(
  */
 async function resumedOf(
   tx: Tx,
+  perms: PermissionService,
   asker: string,
   request: ConnectRequestRow,
   resume: ConnectResume,
@@ -1145,7 +1146,7 @@ async function resumedOf(
       const kept = NameCandidate.safeParse(request.candidate);
       if (!kept.success) return null;
       const picked = { ...(kept.data.picked ?? {}), [audienceKeyOf(value.word)]: value.id };
-      const resolved = await resolveAudienceWords(tx, asker, kept.data.for, { picked });
+      const resolved = await resolveAudienceWords(tx, asker, kept.data.for, { picked, perms });
       if ("audience" in resolved) return { audience: resolved.audience };
       if ("unknown" in resolved) return { refuse: "not_allowed" };
       const { ambiguous } = resolved;
@@ -1197,7 +1198,7 @@ export async function advanceConnect(
     const server = request.serverId
       ? ((await tx.select().from(mcpServers).where(eq(mcpServers.id, request.serverId)))[0] ?? null)
       : null;
-    const resumed: Resumed | null = chosen ? await resumedOf(tx, ctx.userId, request, chosen) : {};
+    const resumed: Resumed | null = chosen ? await resumedOf(tx, perms, ctx.userId, request, chosen) : {};
     if (!resumed) return null;
     const audience = resumed.audience ??
       (request.audience as ConnectorAccountAudience | null) ?? { kind: "owner" };
@@ -1321,7 +1322,7 @@ async function audienceFactsOf(
   facts.admin = (await perms.decide(tx, user, "mcp.manage", orgResource())).allowed;
   facts.lead = !facts.admin && (await leadsAnyUnit(tx, p.asker));
   if (p.said === null) return facts;
-  const resolution = await resolveAudienceWords(tx, p.asker, p.words);
+  const resolution = await resolveAudienceWords(tx, p.asker, p.words, { perms });
   facts.resolution = resolution;
   if (!("audience" in resolution)) return facts;
   const decided = await decideAccountAudience(tx, perms, user, resolution.audience);

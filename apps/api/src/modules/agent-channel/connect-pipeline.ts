@@ -374,7 +374,8 @@ export interface FindCatalogServer {
   urlKey: string | null;
   usable: boolean;
   /**
-   * 07.41-15 review (D): a member's personal install (`isMemberPersonalInstall`). It is never an admin's decision, so
+   * 07.41-15 review (D), 07.41 review HI-03: a member's install (`isMemberInstall`: origin `member`, a creator, still
+   * on), whatever its audience (a lead may have opened it to the teams they lead). It is never an admin's decision, so
    * it holds neither its name nor its address for anyone else: they get their own server.
    */
   memberInstalled: boolean;

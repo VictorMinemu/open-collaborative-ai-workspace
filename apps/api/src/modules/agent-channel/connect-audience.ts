@@ -128,13 +128,13 @@ async function membersNamed(tx: Tx, keys: readonly string[]) {
  * `opts.perms` (07.41 review LO-07): the answer never tells the asker more than they may already see. Team words resolve
  * only for an asker who may see the organization's units (`unit.read`), people words only for one who may see its
  * members (`member.read`); otherwise every such word reads as unknown, exactly as a name that names nobody (no
- * candidates, no "exists but not yours"). Every caller passes it.
+ * candidates, no "exists but not yours"). It is required: a caller that forgets it does not compile, never sees every name.
  */
 export async function resolveAudienceWords(
   tx: Tx,
   asker: string,
   words: ConnectAudienceWords | undefined,
-  opts: { picked?: Readonly<Record<string, string>>; perms?: PermissionService } = {},
+  opts: { picked?: Readonly<Record<string, string>>; perms: PermissionService },
 ): Promise<AudienceWordsResolution> {
   if (tenantOf(tx).userId !== asker) throw new Error("resolveAudienceWords outside the asker's transaction");
   switch (words?.kind) {
@@ -148,9 +148,8 @@ export async function resolveAudienceWords(
       const kind = words.kind;
       const keys = [...new Set(words.names.map(audienceKeyOf))].filter((k) => k.length > 0);
       const grain = kind === "teams" ? "unit.read" : "member.read";
-      const sees =
-        !opts.perms ||
-        (await opts.perms.decide(tx, { kind: "user", userId: asker }, grain, orgResource())).allowed;
+      const sees = (await opts.perms.decide(tx, { kind: "user", userId: asker }, grain, orgResource()))
+        .allowed;
       const found = !sees ? [] : kind === "teams" ? await unitsNamed(tx, keys) : await membersNamed(tx, keys);
       const ids: string[] = [];
       for (const word of words.names) {

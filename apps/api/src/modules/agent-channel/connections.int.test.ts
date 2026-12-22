@@ -16,6 +16,7 @@ import {
   type Json,
   ok,
 } from "../../testing-connectors";
+import { createPermissionService } from "../organization";
 import { resolveAudienceWords } from "./connect-audience";
 
 /**
@@ -41,6 +42,7 @@ let watcherId = "";
 let eveDm = "";
 
 const core = () => f.s.stack.built.core;
+const perms = () => createPermissionService(core());
 const tenantTx = <T>(
   organizationId: string,
   userId: string,
@@ -208,7 +210,7 @@ afterAll(async () => {
 
 describe("resolveAudienceWords: names to stable ids among what the asker can read", () => {
   const asAna = (words: Parameters<typeof resolveAudienceWords>[2]) =>
-    tenantTx(f.s.orgA, f.anaId, (tx) => resolveAudienceWords(tx, f.anaId, words));
+    tenantTx(f.s.orgA, f.anaId, (tx) => resolveAudienceWords(tx, f.anaId, words, { perms: perms() }));
 
   it("no words or me is the asker alone; company is the company", async () => {
     expect(await asAna(undefined)).toEqual({ audience: { kind: "owner" } });
@@ -274,18 +276,18 @@ describe("resolveAudienceWords: names to stable ids among what the asker can rea
   it("a team name of organization B never resolves in A, nor A's in B (T-07.41-13-02)", async () => {
     // B has its own "Soporte": from A, Ana gets A's; from B, Eve gets B's, never A's.
     const inB = (await tenantTx(f.s.orgB, f.s.eveId, (tx) =>
-      resolveAudienceWords(tx, f.s.eveId, { kind: "teams", names: ["Soporte"] }),
+      resolveAudienceWords(tx, f.s.eveId, { kind: "teams", names: ["Soporte"] }, { perms: perms() }),
     )) as Json;
     expect(inB.audience.unitIds).toHaveLength(1);
     expect(inB.audience.unitIds[0]).not.toBe(unit.soporte);
     expect(
       await tenantTx(f.s.orgB, f.s.eveId, (tx) =>
-        resolveAudienceWords(tx, f.s.eveId, { kind: "teams", names: ["Ventas"] }),
+        resolveAudienceWords(tx, f.s.eveId, { kind: "teams", names: ["Ventas"] }, { perms: perms() }),
       ),
     ).toEqual({ unknown: { kind: "teams", word: "Ventas" } });
     expect(
       await tenantTx(f.s.orgB, f.s.eveId, (tx) =>
-        resolveAudienceWords(tx, f.s.eveId, { kind: "people", names: ["Ana Ruiz"] }),
+        resolveAudienceWords(tx, f.s.eveId, { kind: "people", names: ["Ana Ruiz"] }, { perms: perms() }),
       ),
     ).toEqual({ unknown: { kind: "people", word: "Ana Ruiz" } });
   });

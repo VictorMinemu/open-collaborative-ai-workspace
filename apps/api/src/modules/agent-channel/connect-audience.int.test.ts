@@ -5,6 +5,7 @@ import type { TestClient } from "../../testing";
 import { type ConnectFixture, startConnectFixture } from "../../testing-connect";
 import { assertNoGlobalFetch, type Json, ok, type Res } from "../../testing-connectors";
 import { askerCatalog, installForAsker } from "../connectors";
+import { createPermissionService } from "../organization";
 import { resolveAudienceWords } from "./connect-audience";
 import { actionHashOf } from "./connect-requests";
 
@@ -291,6 +292,7 @@ describe("an admin connects for anyone", () => {
           { kind: "teams", names: ["Calidad", "Ventas"] },
           {
             picked: { calidad: unit.calidadOps },
+            perms: createPermissionService(f.s.stack.built.core),
           },
         ),
     );
