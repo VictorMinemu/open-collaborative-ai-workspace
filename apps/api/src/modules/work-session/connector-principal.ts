@@ -7,6 +7,7 @@ import type { DeviceCommandRow, DeviceRef } from "../device";
 import type { PermissionService } from "../organization";
 import { loadControlsContext } from "./context";
 import { highestAvailableMode } from "./controls";
+import { PromptAuthority } from "./execution-grant";
 import { sessionFactsForUsers } from "./facts";
 import { mcpReaders, promptSponsor } from "./mcp-principal";
 import type { SessionRow, WorkSessionService } from "./service";
@@ -169,8 +170,34 @@ const serves = (capability: ConnectorBridgeCapability | undefined, s: SessionRow
   !!capability?.runtimes.some((r) => r === s.runtime);
 
 /**
+ * The turn a steer joins, when its lease may outlive the steer (ADR-0117 §1): the turn's own author both wrote the text
+ * and sent it. `resolveConnectorPrincipal` refuses the turn once anyone else's text is in it, whoever steered that.
+ */
+async function principalKeptBySteer(
+  tx: Tx,
+  deps: Deps,
+  device: DeviceRef,
+  cmd: DeviceCommandRow,
+  s: SessionRow,
+  steerId: string,
+): Promise<WorkPromptPrincipal | null> {
+  const [steer] = await tx
+    .select({ author: workPrompts.authorUserId, into: workPrompts.steeredInto })
+    .from(workPrompts)
+    .where(and(eq(workPrompts.id, steerId), eq(workPrompts.workSessionId, s.id)));
+  if (!steer?.into || !s.connectorGeneration) return null;
+  const lease = { sessionId: s.id, promptId: steer.into, generation: s.connectorGeneration };
+  const turn = await resolveConnectorPrincipal(tx, deps, device, lease, true);
+  const sentBy = PromptAuthority.safeParse(cmd.payload.promptAuthority).data?.controller;
+  return turn?.authorUserId === steer.author && sentBy === steer.author ? turn : null;
+}
+
+/**
  * A fresh generation for one `prompt` command, with the principal that holds it. Null for any other command, a runtime
  * the device does not bridge, and a prompt that may not act; the last one also leaves the session without a generation.
+ *
+ * A steer gets no generation of its own: the author's own steer returns the running turn's principal with the
+ * generation it already has, and any other steer clears that generation.
  */
 export async function grantConnectorGeneration(
   tx: Tx,
@@ -184,6 +211,12 @@ export async function grantConnectorGeneration(
     return null;
   const s = await lockedSession(tx, deps, device, cmd.workSessionId);
   if (!s || !serves(capability, s)) return null;
+  if (cmd.payload.delivery === "steer") {
+    const kept = await principalKeptBySteer(tx, deps, device, cmd, s, promptId.data);
+    if (!kept && s.connectorGeneration)
+      await retireConnectorGeneration(tx, device, s.id, s.connectorGeneration);
+    return kept;
+  }
   const generation = randomUUID();
   await tx.update(workSessions).set({ connectorGeneration: generation }).where(eq(workSessions.id, s.id));
   const principal = await resolveConnectorPrincipal(

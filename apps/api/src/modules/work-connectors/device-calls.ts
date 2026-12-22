@@ -166,8 +166,6 @@ export function createDeviceConnectors(
         };
       },
 
-      // A steer is a `prompt` command too. It never leads the turn, so it gets no grant, and the turn it joins loses its
-      // tools. Plan 12 keeps them for the author's own steer.
       async grant(cmd) {
         const sessionId = cmd.workSessionId;
         const negotiated = capability;
@@ -177,6 +175,8 @@ export function createDeviceConnectors(
           await guard(tx);
           if (negotiated !== capability) throw Error("Device capabilities changed");
         };
+        // A steer is a `prompt` command too, but it never leads the turn, so no tools are minted for it.
+        if (forPrompt && cmd.payload.delivery === "steer") return steered(cmd, sessionId, negotiated, ready);
         const previous = detach(sessionId);
         const principal = await core.db.withTenant(system, async (tx) => {
           await ready(tx);
@@ -257,6 +257,32 @@ export function createDeviceConnectors(
         }
       },
     };
+
+    /**
+     * The running turn's own grant, for its author's own steer: the device keeps a grant only when a steer names its
+     * generation. Any other steer ends the lease here, and on the device before the caller sends the steer's text.
+     */
+    async function steered(
+      cmd: DeviceCommandRow,
+      sessionId: string,
+      negotiated: ConnectorBridgeCapability | undefined,
+      ready: (tx: Tx) => Promise<void>,
+    ): Promise<ConnectorBridgeGrant | undefined> {
+      return core.db.withTenant(system, async (tx) => {
+        await ready(tx);
+        const kept = await sessions.grantConnectorGeneration(tx, device, cmd, negotiated);
+        await ready(tx);
+        const lease = leases.get(sessionId);
+        if (lease && lease.promptId === kept?.promptId && lease.grant.generation === kept.generation)
+          return lease.grant;
+        const ended = detach(sessionId);
+        for (const generation of new Set([ended, kept?.generation]))
+          if (generation) await sessions.retireConnectorGeneration(tx, device, sessionId, generation);
+        await ready(tx);
+        if (ended) send({ type: "connector.revoke", sessionId, generation: ended });
+        return undefined;
+      });
+    }
 
     /** No tools, or tools that could not be read: the prompt runs without the bridge. */
     async function mintOrNothing(principal: WorkPromptPrincipal): Promise<MintedGrant | null> {
