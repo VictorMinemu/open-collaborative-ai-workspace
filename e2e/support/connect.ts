@@ -196,19 +196,19 @@ export async function connectionStatus(api: APIRequestContext, name: string): Pr
 
 // ---------------------------------------------------------------- managing access by talking (07.41-19)
 
-/** Lucía (role Lead) leads Soporte and Ventas: she may share a Soporte mailbox with Ventas and take it back (07.40's lead rule). */
+/** Lucía (role Lead) leads Atención and Mayoristas: she may share an Atención mailbox with Mayoristas and take it back (07.40's lead rule). */
 export const LUCIA: Actor = {
   name: "Lucía Prieto",
   email: "lucia-0741@ocw.test",
   password: "lucia-e2e-password-123",
 };
-/** A Soporte member (the mailbox's people besides Lucía). */
+/** An Atención member (the mailbox's people besides Lucía). */
 export const SERGIO: Actor = {
   name: "Sergio Mena",
   email: "sergio-0741@ocw.test",
   password: "sergio-e2e-password-123",
 };
-/** A Ventas member. */
+/** A Mayoristas member. */
 export const VERA: Actor = {
   name: "Vera Solís",
   email: "vera-0741@ocw.test",
