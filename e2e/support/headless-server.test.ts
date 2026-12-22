@@ -26,8 +26,8 @@ const SETUP_OUTPUT = [
   "Direct link http://127.0.0.1:3290/settings/devices?pair=K7QD-3MXP",
   "User code K7QD-3MXP",
   "Machine Synthetic (linux)",
-  `Key checksum ${CHECKSUM}`,
-  "Approve only if the code, machine, key checksum and organization match.",
+  "Approve it in Settings › Devices if the code and machine match.",
+  `Key checksum ${CHECKSUM} (optional extra check)`,
   "Waiting for approval. The code expires in 10 minutes.",
   "",
 ].join("\n");
