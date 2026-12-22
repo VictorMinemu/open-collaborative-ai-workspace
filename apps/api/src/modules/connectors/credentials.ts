@@ -21,7 +21,7 @@ import {
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, asc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
 import { egressFor, hostPortOf } from "../../lib/egress";
@@ -457,7 +457,7 @@ export async function orgClientCredentialsOf(
   serverId: string,
 ): Promise<ClientCredentialsBundle | null> {
   if (!(await orgAccountServer(tx, serverId))) return null;
-  const row = await orgAccount(tx, serverId);
+  const row = await primaryOrgAccount(tx, serverId);
   if (!row?.secretId) return null;
   const { organizationId } = tenantOf(tx);
   try {
@@ -567,13 +567,35 @@ export async function ownConnection(
   return asMember(await readAccount(tx, memberAccountFilter(userId, serverId, connectionId), lock));
 }
 
-/** The organization's account of a server sealed per server (form 3; tenant RLS), optionally locked. */
-const orgAccount = (tx: Tx, serverId: string, lock = false) =>
-  credentialAccount(
-    tx,
-    { organizationId: tenantOf(tx).organizationId, serverId, principal: "organization", actingUserId: null },
-    lock,
-  );
+/**
+ * The organization connection Settings shows and manages (07.40 review MD-02), by the rule `primaryOrgAccounts` in
+ * `mcp/service.ts` applies: the server's per-server account (AAD form 3), else its oldest company-wide shared account
+ * holding a sign-in or client credentials (form 4). Connect, Client credentials and Disconnect act on this one account,
+ * so they never add a second company account beside the one shown (which would tie every unlabeled call). Tenant RLS;
+ * optionally locked.
+ */
+async function primaryOrgAccount(tx: Tx, serverId: string, lock = false): Promise<LiveAccountRow | null> {
+  const q = tx
+    .select()
+    .from(connectorAccounts)
+    .where(
+      and(
+        eq(connectorAccounts.custody, "org"),
+        eq(connectorAccounts.serverId, serverId),
+        inArray(connectorAccounts.method, ["oauth", "client_credentials"]),
+        holdsCredential(),
+        sql`(${connectorAccounts.aadForm} = 3 or ${connectorAccounts.audienceKind} = 'company')`,
+      ),
+    )
+    .orderBy(
+      desc(sql`${connectorAccounts.aadForm} = 3`),
+      asc(connectorAccounts.createdAt),
+      asc(connectorAccounts.id),
+    )
+    .limit(1);
+  const [row] = lock ? await q.for("update") : await q;
+  return live(row);
+}
 
 /** A bot's fixed account of a server in any status (a `pending` choice included; tenant RLS), optionally locked. */
 const anyBotAccount = (tx: Tx, agentId: string, serverId: string, lock = false) =>
@@ -1024,8 +1046,9 @@ function freeLabel(
 }
 
 /**
- * Seals the organization's bundle and upserts the server's one organization account sealed per server (07.14 D-06;
- * 07.40 D-05: custody `org`, audience `company`, AAD form 3, written to `connector_accounts` only). A first sign-in
+ * Seals the organization's bundle and upserts the server's organization connection (07.14 D-06; 07.40 D-05: custody
+ * `org`, audience `company`, written to `connector_accounts` only): the account Settings shows (`primaryOrgAccount`,
+ * re-sealed under its own AAD form), else a new one sealed per server (AAD form 3). A first sign-in
  * names it after the provider's account, else the first free "Company", "Company 2", … among the server's shared
  * accounts; a reconnect re-seals in place and replaces only its credential fields (method, state, issuer, client,
  * scopes, provider label, expiry, `connected_at`), keeping its id, label, audience and creator. The caller holds the
@@ -1045,12 +1068,14 @@ export async function storeOrgConnection(
 ): Promise<AccountRow> {
   const { organizationId } = tenantOf(tx);
   if (!ORG_KINDS.has(p.bundle.kind)) throw new Error("not an organization credential");
-  const previous = await orgAccount(tx, p.serverId, true);
+  // 07.40 review MD-02: the account the settings page shows (form 3, else the oldest company-wide shared account),
+  // re-sealed in place under its own AAD form; a new one only when the server has neither.
+  const previous = await primaryOrgAccount(tx, p.serverId, true);
   const secretId = await sealInPlace(tx, core, {
     previousSecretId: previous?.secretId ?? null,
     serverId: p.serverId,
     value: JSON.stringify(StoredBundle.parse(p.bundle)),
-    aad: orgConnectionAad(organizationId, p.serverId),
+    aad: previous ? aadOf(organizationId, previous) : orgConnectionAad(organizationId, p.serverId),
     name: "Organization connector sign-in",
   });
   const now = new Date().toISOString();
@@ -1823,7 +1848,7 @@ export async function disconnectOrg(
   for (let attempt = 0; attempt < DISCONNECT_ATTEMPTS; attempt++) {
     const found = await core.db.withTenant(store.tenant, async (tx) => {
       if (!(await store.server(tx))) return null;
-      const row = await orgAccount(tx, p.serverId);
+      const row = await primaryOrgAccount(tx, p.serverId);
       if (!row) return null;
       const version = { id: row.id, secretId: row.secretId, updatedAt: row.updatedAt };
       const bundle = await openBundle(tx, core, store, row);
@@ -1845,7 +1870,7 @@ export async function disconnectOrg(
     const done = await core.db.withTenant(store.tenant, async (tx) => {
       // The server row first, as the store paths take it, then the connection row, as refreshes take it.
       if (!(await orgAccountServer(tx, p.serverId, true))) return null;
-      const row = await orgAccount(tx, p.serverId, true);
+      const row = await primaryOrgAccount(tx, p.serverId, true);
       if (!row) return null;
       if (!sameVersion(row, found.version)) return "changed" as const;
       await deleteAccount(tx, row);
