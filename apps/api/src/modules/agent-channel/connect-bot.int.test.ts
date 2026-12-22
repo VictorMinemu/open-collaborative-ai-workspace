@@ -576,3 +576,55 @@ describe("a card never overwrites a bot's account set since it was posted", () =
     });
   });
 });
+
+/**
+ * 07.41-25 security review (MEDIUM 1): Undo removes only the very account its card connected. The receipt keeps that
+ * account's version (bound when the connect completed); an account replaced since (set again on the bot's page) is
+ * someone else's to keep: Undo answers 409 `changed_since`, removes nothing and is gone from the receipt.
+ */
+describe("Undo of a bot connect is bound to the account it connected", () => {
+  it("replaced on the bot's page since: Undo is changed_since and the new account stays", async () => {
+    const row = await cardOf(
+      await anaTurn(),
+      { service: "Clave", for: { kind: "bot", name: "Nova" } },
+      "secret",
+    );
+    const view = await viewOf(f.ana, row.card_message_id);
+    const saved: Res = await f.ana.request("POST", `/api/v1/connect/${row.id}/secret`, {
+      actionHash: view.actionHash,
+      value: KEY,
+    });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    const receipt = await viewOf(f.ana, row.card_message_id);
+    expect(receipt.undo).not.toBeNull();
+
+    // Set again on Nova's page: the same row, a new credential (a new connection time).
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const set: Res = await f.ana.request("PUT", `/api/v1/agents/${f.novaId}/connectors/${clave.id}/secret`, {
+      value: KEY,
+    });
+    expect(set.status, JSON.stringify(set.body)).toBe(200);
+    const replaced = (
+      await f.s.su.query(
+        "select id, secret_id, connected_at from app.connector_accounts where custody = 'bot' and agent_id = $1 and server_id = $2",
+        [f.novaId, clave.id],
+      )
+    ).rows;
+    expect(replaced).toHaveLength(1);
+
+    const undone: Res = await f.ana.request("POST", `/api/v1/connect/${row.id}/undo`, {
+      undoHash: receipt.undo.undoHash,
+    });
+    expect(undone.status, JSON.stringify(undone.body)).toBe(409);
+    expect(undone.body?.error?.code).toBe("changed_since");
+    expect(
+      (
+        await f.s.su.query(
+          "select id, secret_id, connected_at from app.connector_accounts where custody = 'bot' and agent_id = $1 and server_id = $2",
+          [f.novaId, clave.id],
+        )
+      ).rows,
+    ).toEqual(replaced);
+    expect(await requestRow(row.id)).toMatchObject({ outcome: "connected", undo_hash: null });
+  });
+});
