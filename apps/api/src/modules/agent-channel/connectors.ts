@@ -65,7 +65,7 @@ import {
   stripControl,
   touchCredential,
 } from "../connectors";
-import { mcpServerUsable, usableMcpServerSql, withoutSchemaText } from "../mcp";
+import { mcpServerUsable, structuralInputSchema, usableMcpServerSql } from "../mcp";
 import type { PermissionService } from "../organization";
 import {
   type AdaptiveClaim,
@@ -529,8 +529,9 @@ const shortName = (server: ServerRow, tool: ToolRow) => tool.openclawName.slice(
 
 /**
  * 07.41 review MD-05: a public-list server a member installed (`registry_name`) was reviewed by nobody. The model
- * reads none of its own words: no title or description (an empty description), and an input schema without free
- * text. Read here as well as at the store (`replaceServerTools`), so rows stored before that change are covered too.
+ * reads none of its own words: no title or description (an empty description), and an input schema reduced to an
+ * allowlist of structure (`structuralInputSchema`). Read here as well as at the store (`replaceServerTools`), so rows
+ * stored before that change are covered too.
  */
 const unreviewedServer = (server: ServerRow) => server.registryName !== null;
 
@@ -662,7 +663,7 @@ async function listedConnectors(
       description: toolWords(server, t).slice(0, CONNECTOR_TOOL_LIMITS.descriptionChars),
       inputSchema: withSchemas
         ? unreviewedServer(server) && t.inputSchema
-          ? (withoutSchemaText(t.inputSchema) as typeof t.inputSchema)
+          ? structuralInputSchema(t.inputSchema)
           : (t.inputSchema ?? null)
         : null,
     })),
