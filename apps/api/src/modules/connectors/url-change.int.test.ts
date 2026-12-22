@@ -14,6 +14,7 @@ import {
   connectOrgOAuth,
   fails,
   fakeStats,
+  insertConnectorAccount,
   type Json,
   ok,
   orgBundleOf,
@@ -464,12 +465,11 @@ describe("shared organization accounts follow the server's URL and mode (07.40-1
 });
 
 /**
- * 07.40-17: the API no longer writes the earlier organization table, so a row seeded there before the switch (and
- * mirrored into the account model) is stale from then on. Removing its sealed secret nulls the earlier row's secret by
- * foreign key: that must never bring a deleted account back or overwrite an account's newer state, and an update of
- * the earlier row still carries its sign-in method across while the mirror exists.
+ * 07.40-17: an organization account connected before 07.40 (AAD form 3, seeded below the API in connector_accounts
+ * since 07.40-18). Removing its sealed secret must never bring a disconnected account back or overwrite the account's
+ * newer state, and a change of its sign-in method is what the API reads.
  */
-describe("an organization row seeded in the earlier table stays in step (07.40-17)", () => {
+describe("an organization account seeded before 07.40 stays in step (07.40-17)", () => {
   async function seedLegacy(serverId: string): Promise<{ id: string; secretId: string }> {
     const { core } = s.stack.built;
     const secretId = await core.db.withTenant({ organizationId: s.orgA, userId: s.victorId }, (tx) =>
@@ -483,12 +483,17 @@ describe("an organization row seeded in the earlier table stays in step (07.40-1
     );
     const id = String(
       (
-        await s.su.query(
-          `insert into app.connector_org_connections (organization_id, server_id, method, status, secret_id, connected_by)
-           values ($1, $2, 'oauth', 'connected', $3, $4) returning id`,
-          [s.orgA, serverId, secretId, s.victorId],
-        )
-      ).rows[0].id,
+        await insertConnectorAccount(s.su, {
+          organization_id: s.orgA,
+          server_id: serverId,
+          custody: "org",
+          audience_kind: "company",
+          aad_form: 3,
+          method: "oauth",
+          secret_id: secretId,
+          created_by: s.victorId,
+        })
+      ).id,
     );
     return { id, secretId };
   }
@@ -519,12 +524,10 @@ describe("an organization row seeded in the earlier table stays in step (07.40-1
     });
   });
 
-  it("an update of the earlier row carries its method across", async () => {
+  it("an update of the account's method is what the API reads", async () => {
     const server = await registerOrgConnector(s);
     const { id } = await seedLegacy(server.id);
-    await s.su.query("update app.connector_org_connections set method = 'client_credentials' where id = $1", [
-      id,
-    ]);
+    await s.su.query("update app.connector_accounts set method = 'client_credentials' where id = $1", [id]);
     expect((await orgConnectionRow(s, s.orgA, server.id))?.method).toBe("client_credentials");
   });
 });

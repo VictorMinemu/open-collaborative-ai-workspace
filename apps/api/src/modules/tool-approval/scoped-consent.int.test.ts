@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { insertConnectorAccount } from "../../testing-connectors";
 import {
   approvalRow,
   callFor,
@@ -87,18 +88,16 @@ describe("explicit duration", () => {
           "insert into app.secrets (id,organization_id,name,kind,ciphertext,iv,tag) values ($1,$2,'test','connector_credential','c','i','t')",
           [secret, f.orgA],
         );
-        await f.su.query(
-          "insert into app.connector_connections (id,organization_id,user_id,server_id,secret_id,status,label,label_key,is_default) values ($1,$2,$3,$4,$5,'connected',$6,$6,$7)",
-          [
-            id,
-            f.orgA,
-            first.userId,
-            f.notesId,
-            secret,
-            id === primary ? "primary" : "secondary",
-            id === primary,
-          ],
-        );
+        await insertConnectorAccount(f.su, {
+          id,
+          organization_id: f.orgA,
+          server_id: f.notesId,
+          custody: "member",
+          owner_user_id: first.userId,
+          secret_id: secret,
+          label: id === primary ? "primary" : "secondary",
+          is_default: id === primary,
+        });
       }
       const selection = { connectionId: secondary, defaultAccount: false };
       const approval = requiredId(await callFor(f, first, args, selection));
@@ -113,7 +112,7 @@ describe("explicit duration", () => {
       ).toMatchObject({ kind: "required" });
       const reconnect = (id: string) =>
         f.su.query(
-          "update app.connector_connections set connected_at=connected_at+interval '1 hour' where id=$1",
+          "update app.connector_accounts set connected_at=connected_at+interval '1 hour' where id=$1",
           [id],
         );
       await reconnect(primary);
@@ -365,18 +364,11 @@ describe("private defaults and parent lineage", () => {
  */
 describe("consent binds to the exact account of any kind (07.40-12)", () => {
   type Mode = "per_member_oauth" | "org_oauth" | "org_secret";
-  const ACCOUNT_TABLES = [
-    "connector_connections",
-    "connector_org_connections",
-    "connector_bot_connections",
-    "connector_accounts",
-  ];
   async function dropAccounts() {
-    for (const table of ACCOUNT_TABLES)
-      await f.su.query(`delete from app.${table} where organization_id=$1 and server_id=$2`, [
-        f.orgA,
-        f.notesId,
-      ]);
+    await f.su.query("delete from app.connector_accounts where organization_id=$1 and server_id=$2", [
+      f.orgA,
+      f.notesId,
+    ]);
   }
   async function onMode(mode: Mode, run: () => Promise<void>) {
     await dropAccounts();
@@ -488,12 +480,15 @@ describe("consent binds to the exact account of any kind (07.40-12)", () => {
     });
   });
 
+  // The accounts are seeded in their pre-07.40 AAD forms (member 2, organization 3, bot 5) with the epoch they were
+  // connected at; the backfill from the earlier tables keeps id, secret id and epoch (proven by the upgrade tests).
   it("keeps the identity of accounts connected before 07.40 byte-identical (member, organization, bot)", async () => {
     const at = "2026-03-04 05:06:07.891234+00";
-    const legacy = async (table: string, id: string) => {
-      const { rows } = await f.su.query(`select id, secret_id, connected_at from app.${table} where id=$1`, [
-        id,
-      ]);
+    const legacy = async (id: string) => {
+      const { rows } = await f.su.query(
+        "select id, secret_id, connected_at from app.connector_accounts where id=$1",
+        [id],
+      );
       const row = rows[0];
       return [row.id, row.secret_id, new Date(row.connected_at).toISOString()];
     };
@@ -504,11 +499,19 @@ describe("consent binds to the exact account of any kind (07.40-12)", () => {
 
     await onMode("per_member_oauth", async () => {
       const member = randomUUID();
-      await f.su.query(
-        "insert into app.connector_connections (id,organization_id,user_id,server_id,secret_id,status,label,label_key,is_default,connected_at) values ($1,$2,$3,$4,$5,'connected','Work','work',true,$6)",
-        [member, f.orgA, f.samId, f.notesId, await newSecret(), at],
-      );
-      const own = await legacy("connector_connections", member);
+      await insertConnectorAccount(f.su, {
+        id: member,
+        organization_id: f.orgA,
+        server_id: f.notesId,
+        custody: "member",
+        owner_user_id: f.samId,
+        aad_form: 2,
+        secret_id: await newSecret(),
+        label: "Work",
+        is_default: true,
+        connected_at: at,
+      });
+      const own = await legacy(member);
       expect(own[2]).toBe("2026-03-04T05:06:07.891Z");
       expect(await identity("per_member_oauth", null)).toEqual(own);
       expect(await identity("per_member_oauth", member)).toEqual(own);
@@ -517,11 +520,17 @@ describe("consent binds to the exact account of any kind (07.40-12)", () => {
       expect(await identity("per_member_oauth", null)).toEqual(own);
 
       const bot = randomUUID();
-      await f.su.query(
-        "insert into app.connector_bot_connections (id,organization_id,agent_id,server_id,status,secret_id,connected_at) values ($1,$2,$3,$4,'connected',$5,$6)",
-        [bot, f.orgA, f.keeperId, f.notesId, await newSecret(), at],
-      );
-      const fixed = await legacy("connector_bot_connections", bot);
+      await insertConnectorAccount(f.su, {
+        id: bot,
+        organization_id: f.orgA,
+        server_id: f.notesId,
+        custody: "bot",
+        agent_id: f.keeperId,
+        aad_form: 5,
+        secret_id: await newSecret(),
+        connected_at: at,
+      });
+      const fixed = await legacy(bot);
       expect(await identity("per_member_oauth", null)).toEqual(fixed);
       expect(await identity("per_member_oauth", bot)).toEqual(fixed);
       // An explicit member account while the bot's own account is in use: no binding (07.26-16).
@@ -530,11 +539,19 @@ describe("consent binds to the exact account of any kind (07.40-12)", () => {
 
     await onMode("org_oauth", async () => {
       const org = randomUUID();
-      await f.su.query(
-        "insert into app.connector_org_connections (id,organization_id,server_id,method,status,secret_id,connected_by,connected_at) values ($1,$2,$3,'oauth','connected',$4,$5,$6)",
-        [org, f.orgA, f.notesId, await newSecret(), f.victorId, at],
-      );
-      const shared = await legacy("connector_org_connections", org);
+      await insertConnectorAccount(f.su, {
+        id: org,
+        organization_id: f.orgA,
+        server_id: f.notesId,
+        custody: "org",
+        audience_kind: "company",
+        aad_form: 3,
+        method: "oauth",
+        secret_id: await newSecret(),
+        created_by: f.victorId,
+        connected_at: at,
+      });
+      const shared = await legacy(org);
       expect(await identity("org_oauth", null)).toEqual(shared);
       expect(await identity("org_oauth", org)).toEqual(shared);
     });

@@ -1033,11 +1033,11 @@ describe("one typed wrapper per audience question (07.40-02, D-04, R-02, R-04)",
     expect(cleared.sort()).toEqual(before);
     expect(await sealed()).toEqual([]);
     expect(await orgConnectionRow(s, s.orgA, server.id)).toBeFalsy();
-    // The earlier organization row goes with it (the mirror can never bring the account back).
+    // No organization account of the server is left behind, shared or the organization's own.
     expect(
       (
         await s.su.query(
-          "select count(*)::int as n from app.connector_org_connections where server_id = $1",
+          "select count(*)::int as n from app.connector_accounts where server_id = $1 and custody = 'org'",
           [server.id],
         )
       ).rows[0].n,

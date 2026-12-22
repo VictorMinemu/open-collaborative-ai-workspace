@@ -3,6 +3,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { finishFixtureTurns, TEST_SETUP_TOKEN, TestClient } from "../../testing";
 import { type AiStack, seedPlan, startAiStack } from "../../testing-ai";
+import { insertConnectorAccount } from "../../testing-connectors";
 import { confirmedVault } from "../../testing-vault";
 import { invite } from "../../testing-workzone";
 import { claimToolCall } from "../agent-channel/claim";
@@ -122,13 +123,14 @@ const share = async (
 ) => {
   const shareId = randomUUID();
   if (kind === "connector") {
-    const [row] = (
-      await su.query(
-        "insert into app.connector_connections(organization_id,user_id,server_id,status) values($1,$2,$3,'needs_reconnect') returning id",
-        [orgId, userId, id],
-      )
-    ).rows;
-    id = row.id;
+    const row = await insertConnectorAccount(su, {
+      organization_id: orgId,
+      server_id: id,
+      custody: "member",
+      owner_user_id: userId,
+      status: "needs_reconnect",
+    });
+    id = row.id as string;
   }
   await su.query(
     `insert into app.member_account_shares (id, organization_id, user_id, conversation_id, resource_kind, resource_id, readers_at_grant)
@@ -891,14 +893,15 @@ describe("connector offers are decided per account: a team account only where ev
     return row.id;
   }
 
-  /** A member's own account (the 07.4 table, mirrored into connector_accounts with the same id). */
+  /** A member's own default account (custody member, audience owner), seeded directly in connector_accounts. */
   async function ownAccount(userId: string, serverId: string): Promise<string> {
-    const [row] = (
-      await su.query(
-        "insert into app.connector_connections(organization_id,user_id,server_id,status) values($1,$2,$3,'needs_reconnect') returning id",
-        [orgId, userId, serverId],
-      )
-    ).rows;
+    const row = await insertConnectorAccount(su, {
+      organization_id: orgId,
+      server_id: serverId,
+      custody: "member",
+      owner_user_id: userId,
+      status: "needs_reconnect",
+    });
     return row.id as string;
   }
 

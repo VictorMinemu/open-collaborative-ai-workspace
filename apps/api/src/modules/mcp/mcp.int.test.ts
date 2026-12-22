@@ -14,6 +14,7 @@ import {
   TestClient,
   type TestStack,
 } from "../../testing";
+import { insertConnectorAccount } from "../../testing-connectors";
 import { loadCatalog } from "../bot-capabilities";
 import { type SharedAccountAudience, storeSharedAccount } from "../connectors";
 import {
@@ -919,11 +920,18 @@ async function seedConnection(org: string, userId: string, serverId: string): Pr
       [org],
     )
   ).rows[0].id as string;
-  await su.query(
-    `insert into app.connector_connections (organization_id, user_id, server_id, status, secret_id)
-     values ($1, $2, $3, 'connected', $4)`,
-    [org, userId, serverId, secret],
-  );
+  // The member's own default account, with the method the server's mode takes (a per-member key server holds keys).
+  const mode = (await su.query("select auth_mode from app.mcp_servers where id = $1", [serverId])).rows[0]
+    ?.auth_mode;
+  if (mode === "org_secret") throw new Error("an organization-secret server holds no member account");
+  await insertConnectorAccount(su, {
+    organization_id: org,
+    server_id: serverId,
+    custody: "member",
+    owner_user_id: userId,
+    method: mode === "per_member_secret" ? "secret" : "oauth",
+    secret_id: secret,
+  });
   return secret;
 }
 
@@ -933,6 +941,8 @@ describe("connector rules (07.4-06 Task 2, D-01, D-06, R4)", () => {
   let std: TestClient;
   let stdId: string;
   let crm: Json;
+  /** Another organization's server with one member account (seeded by the memberConnections case). */
+  let otherServer: string;
 
   beforeAll(async () => {
     [std, stdId] = await joinAs("stan@example.test", "Stan Doe", "standard");
@@ -1052,7 +1062,19 @@ describe("connector rules (07.4-06 Task 2, D-01, D-06, R4)", () => {
       orgB,
       `other-${orgB}`,
     ]);
-    await seedConnection(orgB, randomUUID(), crm.id);
+    // The account model refuses such a row outright: an account's server is always one of its own organization's.
+    await expect(seedConnection(orgB, randomUUID(), crm.id)).rejects.toThrow(
+      /connector_accounts_mcp_server_fk/u,
+    );
+    // The other organization's own account, on its own server: never counted here, never touched by this one's edits.
+    otherServer = randomUUID();
+    await su.query(
+      `insert into app.mcp_servers (id, organization_id, name, safe_name, transport, url, status, auth_mode)
+       values ($1, $2, 'Rules CRM', 'rules_crm', 'streamable-http', 'https://rules.example.com/mcp', 'ready',
+         'per_member_oauth')`,
+      [otherServer, orgB],
+    );
+    await seedConnection(orgB, randomUUID(), otherServer);
     const list = await ok(admin.request("GET", "/api/v1/mcp-servers"));
     const byId = new Map((list.servers as Json[]).map((s) => [s.id, s]));
     expect(byId.get(crm.id)?.memberConnections).toBe(2);
@@ -1116,10 +1138,18 @@ describe("connector rules (07.4-06 Task 2, D-01, D-06, R4)", () => {
       authMode: "org_secret",
       previousAuthMode: "per_member_oauth",
     });
-    // The other organization's row is out of reach of this transaction (RLS): it exists only in the earlier table (its
-    // server is not that organization's, so no account mirrors it), and the cleanup still finds exactly that one row.
+    // The other organization's account is out of reach of this transaction (RLS): no account of another organization
+    // ever names this server, and the cleanup still finds exactly that organization's own one.
     expect(
-      (await su.query("delete from app.connector_connections where server_id = $1 returning 1", [crm.id]))
+      (
+        await rowsOf("select 1 from app.connector_accounts where server_id = $1 and organization_id <> $2", [
+          crm.id,
+          orgId,
+        ])
+      ).length,
+    ).toBe(0);
+    expect(
+      (await su.query("delete from app.connector_accounts where server_id = $1 returning 1", [otherServer]))
         .rowCount,
     ).toBe(1);
   });
@@ -1547,7 +1577,7 @@ const ORG_CLIENT_SECRET = "ORG-CLIENT-SECRET-CANARY";
 
 /**
  * The organization's account on a server, as the connectors module stores it (07): a sealed bundle (AAD
- * `<org>:org:connector:<server>`) and one `connector_org_connections` row. Returns the secret id.
+ * `<org>:org:connector:<server>`) and one company account of organization custody in AAD form 3. Returns the secret id.
  */
 async function seedOrgConnection(
   serverId: string,
@@ -1571,26 +1601,25 @@ async function seedOrgConnection(
       aad: `${orgId}:org:connector:${serverId}`,
     }),
   );
-  await su.query(
-    `insert into app.connector_org_connections
-       (organization_id, server_id, method, status, secret_id, issuer, client_id, token_endpoint, scopes,
-        account_label, last_error, connected_by, last_used_at)
-     values ($1, $2, $3, $4, $5, 'https://auth.org.example', $6, $7, $8, $9, $10, $11, $12)`,
-    [
-      orgId,
-      serverId,
-      row.method,
-      row.status ?? "connected",
-      secretId,
-      row.clientId ?? null,
-      row.tokenEndpoint ?? null,
-      row.scopes ?? [],
-      row.accountLabel ?? null,
-      row.lastError ?? null,
-      row.connectedBy,
-      row.lastUsedAt ?? null,
-    ],
-  );
+  await insertConnectorAccount(su, {
+    organization_id: orgId,
+    server_id: serverId,
+    custody: "org",
+    audience_kind: "company",
+    aad_form: 3,
+    label: row.accountLabel ?? "Company",
+    method: row.method,
+    status: row.status ?? "connected",
+    secret_id: secretId,
+    issuer: "https://auth.org.example",
+    client_id: row.clientId ?? null,
+    token_endpoint: row.tokenEndpoint ?? null,
+    scopes: row.scopes ?? [],
+    account_label: row.accountLabel ?? null,
+    last_error: row.lastError ?? null,
+    created_by: row.connectedBy,
+    last_used_at: row.lastUsedAt ?? null,
+  });
   return secretId;
 }
 
@@ -2279,11 +2308,15 @@ describe("a mode switch or delete racing the organization's connect (07.14-09, 0
         );
       for (let i = 0; i < 200 && (await waiting()) < 1; i++) await new Promise((r) => setTimeout(r, 25));
       expect(await waiting()).toBe(1);
-      await holder.query(
-        `insert into app.connector_org_connections (organization_id, server_id, method, status, client_id, connected_by)
-         values ($1, $2, 'client_credentials', 'connected', 'ocw-race', $3)`,
-        [orgId, serverId, adminId],
-      );
+      await insertConnectorAccount(holder, {
+        organization_id: orgId,
+        server_id: serverId,
+        custody: "org",
+        aad_form: 3,
+        method: "client_credentials",
+        client_id: "ocw-race",
+        created_by: adminId,
+      });
       await holder.query("commit");
       return await pending;
     } finally {

@@ -3,6 +3,7 @@ import { AgentCard, AgentCardActionEvent, ApprovalDetail, TOOL_CALL_KIND } from 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
 import type { TestClient } from "../../testing";
+import { insertConnectorAccount } from "../../testing-connectors";
 import {
   approvalRow,
   callFor,
@@ -479,15 +480,18 @@ describe("a bot's fixed account is bound into the action hash and named on the c
   const base = { agentId: A, requestedForUserId: B, conversationId: C, tool: TOOL, argumentsSha256: ARGS };
 
   const addBotAccount = () =>
-    f.su.query(
-      "insert into app.connector_bot_connections (organization_id, agent_id, server_id, status) values ($1, $2, $3, 'connected')",
-      [f.orgA, f.keeperId, f.notesId],
-    );
+    insertConnectorAccount(f.su, {
+      organization_id: f.orgA,
+      server_id: f.notesId,
+      custody: "bot",
+      agent_id: f.keeperId,
+      method: "secret",
+    });
   const dropBotAccount = () =>
-    f.su.query("delete from app.connector_bot_connections where agent_id = $1 and server_id = $2", [
-      f.keeperId,
-      f.notesId,
-    ]);
+    f.su.query(
+      "delete from app.connector_accounts where custody = 'bot' and agent_id = $1 and server_id = $2",
+      [f.keeperId, f.notesId],
+    );
 
   /** Notes as a per-member key server, so a bot account can apply; restored (and the bot row gone) after. */
   async function asPerMember(run: () => Promise<void>): Promise<void> {
@@ -586,18 +590,11 @@ describe("a bot's fixed account is bound into the action hash and named on the c
 
 describe("approval cards name the exact account from connector_accounts (07.40-12, D-04)", () => {
   type Mode = "per_member_oauth" | "per_member_secret" | "org_oauth";
-  const ACCOUNT_TABLES = [
-    "connector_connections",
-    "connector_org_connections",
-    "connector_bot_connections",
-    "connector_accounts",
-  ];
   async function dropAccounts() {
-    for (const table of ACCOUNT_TABLES)
-      await f.su.query(`delete from app.${table} where organization_id = $1 and server_id = $2`, [
-        f.orgA,
-        f.notesId,
-      ]);
+    await f.su.query("delete from app.connector_accounts where organization_id = $1 and server_id = $2", [
+      f.orgA,
+      f.notesId,
+    ]);
   }
   async function onMode(mode: Mode, run: () => Promise<void>) {
     await dropAccounts();
