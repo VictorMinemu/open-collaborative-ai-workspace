@@ -310,3 +310,259 @@ describe("after outside content, only the asker's own account (R-05)", () => {
     expect(row).toMatchObject({ audience: { kind: "owner" }, tainted: true });
   });
 });
+
+// ---------------------------------------------------------------- Task 2: the shared sign-in, start to receipt
+
+const WEB = () => (f.s.stack.built.core.env.OCW_PUBLIC_WEB_URL as string).replace(/\/+$/u, "");
+const requestRow = async (id: string) => (await f.requests()).find((r) => r.id === id) as Json;
+const cardActionsOf = async (messageId: string) =>
+  (
+    await f.s.su.query(
+      "select payload from app.stream_events where stream_id = $1 and type = 'agent.card_action.v1' and payload->'cardAction'->>'messageId' = $2 order by seq",
+      [`cell:${f.s.orgA}`, messageId],
+    )
+  ).rows.map((r) => r.payload as Json);
+const sharedAccounts = async (serverId: string) =>
+  (
+    await f.s.su.query(
+      `select a.*, coalesce((select array_agg(t.kind || ':' || t.target_id order by 1)
+                               from app.connector_account_audiences t where t.account_id = a.id), '{}') as targets
+         from app.connector_accounts a where a.server_id = $1 and a.custody = 'org' order by a.created_at`,
+      [serverId],
+    )
+  ).rows as Json[];
+const flowOf = async (requestId: string) =>
+  (await f.flowRecords()).find((r) => (r.connect as Json | undefined)?.requestId === requestId);
+
+/** Inserts deny rules for `fn`'s duration (the resolver reads rules on every decision). */
+async function withDenies(rows: Array<{ userId: string; permission: string }>, fn: () => Promise<void>) {
+  const ids: string[] = [];
+  try {
+    for (const r of rows) {
+      const res = await f.s.su.query(
+        `insert into app.permission_rules (organization_id, scope_unit_id, subject_kind, subject_id, permission, effect)
+         values ($1, null, 'user', $2, $3, 'deny') returning id`,
+        [f.s.orgA, r.userId, r.permission],
+      );
+      ids.push(res.rows[0].id as string);
+    }
+    await fn();
+  } finally {
+    if (ids.length > 0)
+      await f.s.su.query("delete from app.permission_rules where id = any($1::uuid[])", [ids]);
+  }
+}
+
+describe("a shared sign-in saves exactly the audience the card stated", () => {
+  let linear: Json;
+
+  beforeAll(async () => {
+    // Alex's own service: nobody else may use it yet.
+    linear = await f.registerService("Linear", { audience: { kind: "user", userId: f.s.alexId } });
+  });
+
+  it("Alex taps the Soporte card: the shared sign-in, the server opened to Soporte, one account for Soporte, the chat", async () => {
+    const row = await cardOf(
+      await alexTurn(),
+      { service: "Linear", account: "soporte@", for: { kind: "teams", names: ["Soporte"] } },
+      "sign_in",
+    );
+    expect(await serverAudience(linear.id)).toEqual([`user:${f.s.alexId}`]);
+
+    const authorizeUrl = await f.signInViaCard(f.s.alex, row.card_message_id);
+    expect(await flowOf(row.id)).toMatchObject({
+      principal: "organization",
+      userId: f.s.alexId,
+      serverId: linear.id,
+      shared: {
+        label: "soporte@",
+        audience: { kind: "units", unitIds: [unit.soporte] },
+        createdBy: f.s.alexId,
+      },
+      connect: { requestId: row.id, actionHash: row.action_hash },
+    });
+    // The tap is the consent (R-03): only now is the server opened to the team, with the unit Alex leads.
+    expect(await serverAudience(linear.id)).toEqual([`unit:${unit.soporte}`]);
+
+    f.s.fake.setScenario({ id_token_email: "soporte@fake-mcp.test" });
+    const done = await f.finishSignIn(f.s.alex, authorizeUrl);
+    expect(done.status).toBe(302);
+    expect(done.location).toBe(`${WEB()}/chat/dm/${agent.orionDm}?m=${row.card_message_id}`);
+
+    const accounts = await sharedAccounts(linear.id);
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]).toMatchObject({
+      label: "soporte@",
+      audience_kind: "units",
+      targets: [`unit:${unit.soporte}`],
+      created_by: f.s.alexId,
+      status: "connected",
+    });
+    expect(await requestRow(row.id)).toMatchObject({
+      widget: "receipt",
+      state: "done",
+      outcome: "connected",
+      account_id: accounts[0]?.id,
+      provider_label: null,
+      audience: { kind: "units", unitIds: [unit.soporte] },
+    });
+    const receipt = await viewOf(f.s.alex, row.card_message_id);
+    expect(receipt).toMatchObject({
+      widget: "receipt",
+      outcome: "connected",
+      label: "soporte@",
+      providerLabel: null,
+      audience: { kind: "teams", names: ["Soporte"] },
+    });
+    expect(receipt.undo).not.toBeNull();
+    const actions = await cardActionsOf(row.card_message_id);
+    expect(actions).toHaveLength(1);
+    expect(actions[0]?.cardAction).toMatchObject({
+      kind: "connect",
+      outcome: "approved",
+      connected: { service: "Linear", label: "soporte@" },
+    });
+    expect(JSON.stringify(actions[0])).not.toMatch(/https?:|fake-mcp|access_token|refresh/iu);
+  });
+
+  it("the vendor signs in as another account: saved under the provider's name, and the receipt says so with Undo", async () => {
+    const row = await cardOf(
+      await victorTurn(),
+      { service: "Notion", account: "mix@", for: { kind: "company" } },
+      "sign_in",
+    );
+    const authorizeUrl = await f.signInViaCard(f.s.victor, row.card_message_id);
+    f.s.fake.setScenario({ id_token_email: "ventas@fake-mcp.test" });
+    const done = await f.finishSignIn(f.s.victor, authorizeUrl);
+    expect(done.location).toBe(`${WEB()}/chat/dm/${agent.atlasDm}?m=${row.card_message_id}`);
+    const account = (await sharedAccounts(notion.id)).find((a) => a.label === "mix@") as Json;
+    expect(account).toMatchObject({ audience_kind: "company", account_label: "ventas@fake-mcp.test" });
+    expect(await requestRow(row.id)).toMatchObject({ provider_label: "ventas@fake-mcp.test" });
+    const receipt = await viewOf(f.s.victor, row.card_message_id);
+    expect(receipt).toMatchObject({
+      outcome: "connected",
+      label: "mix@",
+      providerLabel: "ventas@fake-mcp.test",
+    });
+    expect(receipt.undo).not.toBeNull();
+  });
+
+  it("a second account of the same service within 10 minutes: the sign-in card names the earlier one", async () => {
+    const first = await cardOf(
+      await victorTurn(),
+      { service: "Notion", account: "hint-a@", for: { kind: "company" } },
+      "sign_in",
+    );
+    await f.finishSignIn(f.s.victor, await f.signInViaCard(f.s.victor, first.card_message_id));
+    const second = await cardOf(
+      await victorTurn(),
+      { service: "Notion", account: "hint-b@", for: { kind: "company" } },
+      "sign_in",
+    );
+    expect(await viewOf(f.s.victor, second.card_message_id)).toMatchObject({
+      widget: "sign_in",
+      label: "hint-b@",
+      previousLabel: "hint-a@",
+    });
+  });
+
+  it("the tap decides again: without the right to share with Soporte, 403, no flow, the server untouched", async () => {
+    const asana = await f.registerService("Asana", { audience: { kind: "user", userId: f.s.alexId } });
+    const row = await cardOf(
+      await alexTurn(),
+      { service: "Asana", account: "soporte@", for: { kind: "teams", names: ["Soporte"] } },
+      "sign_in",
+    );
+    const flows = (await f.flowRecords()).length;
+    await withDenies([{ userId: f.s.alexId, permission: "connector.share" }], async () => {
+      const res = await f.tap(f.s.alex, row.id, row.action_hash);
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+      expect(res.body?.error?.code).toBe("not_allowed");
+    });
+    expect((await f.flowRecords()).length).toBe(flows);
+    expect(await requestRow(row.id)).toMatchObject({ state: "failed", result_code: "not_allowed" });
+    expect(await serverAudience(asana.id)).toEqual([`user:${f.s.alexId}`]);
+  });
+
+  it("a lead who loses the team before the callback gets nothing saved; the card says so, in the chat", async () => {
+    const row = await cardOf(
+      await alexTurn(),
+      { service: "Linear", account: "otro@", for: { kind: "teams", names: ["Soporte"] } },
+      "sign_in",
+    );
+    const authorizeUrl = await f.signInViaCard(f.s.alex, row.card_message_id);
+    let done: { status: number; location: string } | null = null;
+    await withDenies([{ userId: f.s.alexId, permission: "connector.share" }], async () => {
+      done = await f.finishSignIn(f.s.alex, authorizeUrl);
+    });
+    expect(done).toMatchObject({
+      status: 302,
+      location: `${WEB()}/chat/dm/${agent.orionDm}?m=${row.card_message_id}`,
+    });
+    expect((await sharedAccounts(linear.id)).map((a) => a.label)).toEqual(["soporte@"]);
+    expect(await requestRow(row.id)).toMatchObject({
+      widget: "sign_in",
+      state: "failed",
+      result_code: "not_allowed",
+    });
+    expect(await cardActionsOf(row.card_message_id)).toHaveLength(0);
+  });
+
+  it("the person cancels at the vendor: the card offers Try again, nothing is saved", async () => {
+    const row = await cardOf(
+      await alexTurn(),
+      { service: "Linear", account: "cancel@", for: { kind: "teams", names: ["Soporte"] } },
+      "sign_in",
+    );
+    const authorizeUrl = await f.signInViaCard(f.s.alex, row.card_message_id);
+    f.s.fake.setScenario({ deny: true });
+    const done = await f.finishSignIn(f.s.alex, authorizeUrl);
+    expect(done.location).toBe(`${WEB()}/chat/dm/${agent.orionDm}?m=${row.card_message_id}`);
+    expect(await requestRow(row.id)).toMatchObject({ state: "failed", result_code: "vendor_cancel" });
+    expect((await sharedAccounts(linear.id)).map((a) => a.label)).toEqual(["soporte@"]);
+  });
+
+  it("Connect again after disconnecting a team account signs in for that team again, never a personal account", async () => {
+    const ev = await alexTurn();
+    const res = await f.connections(ev, { action: "disconnect", service: "Linear", account: "soporte@" });
+    expect(res.body, JSON.stringify(res.body)).toMatchObject({ ok: true, card: "confirm" });
+    const row = (await requestOf(ev)) as Json;
+    const confirmed = await f.s.alex.request("POST", `/api/v1/connect/${row.id}/confirm`, {
+      actionHash: row.action_hash,
+    });
+    expect(confirmed.status, JSON.stringify(confirmed.body)).toBe(200);
+    expect(await sharedAccounts(linear.id)).toEqual([]);
+    const receipt = await viewOf(f.s.alex, row.card_message_id);
+    const again = await f.s.alex.request("POST", `/api/v1/connect/${row.id}/connect-again`, {
+      actionHash: receipt.actionHash,
+    });
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+
+    const authorizeUrl = await f.signInViaCard(f.s.alex, row.card_message_id);
+    expect(await flowOf(row.id)).toMatchObject({
+      principal: "organization",
+      shared: { label: "soporte@", audience: { kind: "units", unitIds: [unit.soporte] } },
+    });
+    expect((await f.finishSignIn(f.s.alex, authorizeUrl)).status).toBe(302);
+    expect(await sharedAccounts(linear.id)).toMatchObject([
+      { label: "soporte@", audience_kind: "units", targets: [`unit:${unit.soporte}`] },
+    ]);
+    const personal = await f.s.su.query(
+      "select count(*)::int as n from app.connector_accounts where server_id = $1 and custody = 'member'",
+      [linear.id],
+    );
+    expect(personal.rows[0]?.n).toBe(0);
+    expect(await requestRow(row.id)).toMatchObject({ widget: "receipt", outcome: "connected" });
+  });
+
+  it("a Settings shared sign-in (no connect request) lands on Settings exactly as before", async () => {
+    const started = await ok(
+      f.s.victor.request("POST", `/api/v1/connectors/${notion.id}/accounts`, {
+        label: "settings@",
+        audience: { kind: "company" },
+      }),
+    );
+    const done = await f.finishSignIn(f.s.victor, started.authorizeUrl as string);
+    expect(done).toEqual({ status: 302, location: `${WEB()}/settings/connections?connected=${notion.id}` });
+  });
+});
