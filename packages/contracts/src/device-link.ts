@@ -53,6 +53,13 @@ import {
   WorkBrowserStorageState,
 } from "./work-browser";
 import {
+  ConnectorBridgeCapabilityField,
+  ConnectorBridgeGrantField,
+  ConnectorCallFrame,
+  ConnectorResultFrame,
+  ConnectorRevokeFrame,
+} from "./work-connectors";
+import {
   CloneUrl,
   FolderSlug,
   RelativeFolder,
@@ -681,6 +688,11 @@ export const HelloFrame = z.object({
   folders: FolderCapabilities.optional().catch(undefined),
   workspaceMcp: WorkspaceMcpCapability.optional(),
   /**
+   * 07.42 (D-01, R-05): the daemon reads the connector bridge's frames. Absent, malformed or of a later version = no
+   * bridge: the API never sends that device a connector grant. Never folded into `workspaceMcp`, which is strict.
+   */
+  connectorBridge: ConnectorBridgeCapabilityField,
+  /**
    * 07.27 (D-23, D-58): `DEVICE_SKILLS_VERSION` (or a later version) when the daemon loads a session's skills bundle.
    * Optional so every older hello still parses (absent = the API never sends that device a `skills` field).
    */
@@ -761,6 +773,8 @@ export const CapabilitiesFrame = z.object({
   // the entire extension and cannot strand this device's ordinary sessions.
   folders: FolderCapabilities.optional().catch(undefined),
   workspaceMcp: WorkspaceMcpCapability.optional(),
+  /** 07.42 (D-01): the connector bridge again, re-sent when the runtimes it can serve change. */
+  connectorBridge: ConnectorBridgeCapabilityField,
 });
 export type CapabilitiesFrame = z.infer<typeof CapabilitiesFrame>;
 
@@ -1238,6 +1252,7 @@ export const DeviceToServerFrame = z.discriminatedUnion("type", [
   SessionRenameFrame,
   SessionSettleFrame,
   WorkspaceMcpCallFrame,
+  ConnectorCallFrame,
   ProjectCreateResultFrame,
   SessionSkillsAppliedFrame,
 ]);
@@ -1538,6 +1553,8 @@ export const ServerToDeviceFrame = z.discriminatedUnion("type", [
   SessionSettleResultFrame,
   WorkspaceMcpResultFrame,
   WorkspaceMcpRevokeFrame,
+  ConnectorResultFrame,
+  ConnectorRevokeFrame,
 ]);
 export type ServerToDeviceFrame = z.infer<typeof ServerToDeviceFrame>;
 
@@ -1589,6 +1606,11 @@ export const SessionStartPayload = z.object({
    */
   sessionTools: SessionToolsGrantField,
   workspaceMcp: WorkspaceMcpGrant.optional(),
+  /**
+   * 07.42 (D-02): the connector tools of the first prompt's author. Added to the sent copy only, for a device whose
+   * hello carried `connectorBridge`. Absent or unreadable = none.
+   */
+  connectors: ConnectorBridgeGrantField,
   /**
    * 07.27 (D-23, D-58): the skills the session starts with. Absent = none. Sent only to a device whose hello carried
    * `skills`; the device answers `session.skills.applied`.
@@ -1703,6 +1725,11 @@ export const PromptPayload = z.object({
    */
   sessionTools: SessionToolsGrantField,
   workspaceMcp: WorkspaceMcpGrant.optional(),
+  /**
+   * 07.42 (D-02): the connector tools of this prompt's author, decided per turn. Added to the sent copy only, for a
+   * device whose hello carried `connectorBridge`. Absent or unreadable = none.
+   */
+  connectors: ConnectorBridgeGrantField,
 });
 export type PromptPayload = z.infer<typeof PromptPayload>;
 
