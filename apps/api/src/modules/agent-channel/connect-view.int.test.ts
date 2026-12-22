@@ -1,4 +1,4 @@
-import { CONNECT_COPY, FORMER_MEMBER_NAME, FORMER_TEAM_NAME } from "@ocw/contracts";
+import { CONNECT_COPY, CONNECTOR_DIRECTORY, FORMER_MEMBER_NAME, FORMER_TEAM_NAME } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
 import { type ConnectFixture, startConnectFixture } from "../../testing-connect";
@@ -260,7 +260,7 @@ describe("supersede and transitions on real rows (T-07.41-06-04)", () => {
 });
 
 describe("one name for the service on every card (07.41-23 follow-up)", () => {
-  it("'conecta Outlook' straight to the company's Microsoft 365 sign-in: the card says Outlook, its sign-in line adds the provider", async () => {
+  it("'conecta Outlook' straight to the company's Microsoft 365 sign-in: the card says Outlook; the provider only at the entry's own address", async () => {
     const company = await f.registerService("Microsoft 365");
     const before = new Set((await f.requests()).map((r) => r.id as string));
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Outlook" });
@@ -269,10 +269,14 @@ describe("one name for the service on every card (07.41-23 follow-up)", () => {
     expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Outlook", card: "sign_in" });
     const request = (await f.requests()).find((r) => !before.has(r.id as string));
     expect(request).toMatchObject({ widget: "sign_in", service: "Outlook", server_id: company.id });
+    // The test server answers at the fake's address, not Microsoft's: the sign-in line names no provider.
     const view = await anaView(request?.card_message_id);
-    expect(view).toMatchObject({
-      viewerIsAsker: true,
-      widget: "sign_in",
+    expect(view).toMatchObject({ viewerIsAsker: true, widget: "sign_in", service: "Outlook" });
+    expect(view.signInService ?? null).toBeNull();
+    // At the reviewed entry's own address (read from the server row in Ana's transaction), it does.
+    const entryUrl = CONNECTOR_DIRECTORY.find((e) => e.id === "microsoft-365-mcp")?.url;
+    await f.s.su.query("update app.mcp_servers set url = $2 where id = $1", [company.id, entryUrl]);
+    expect(await anaView(request?.card_message_id)).toMatchObject({
       service: "Outlook",
       signInService: "Outlook (Microsoft 365)",
     });

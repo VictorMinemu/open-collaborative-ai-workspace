@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   CONNECT_COPY,
+  CONNECTOR_DIRECTORY,
   ConnectCardView,
   ConnectState,
   ConnectWidget,
@@ -689,13 +690,20 @@ describe("the 07.41 copy table (D-05, R-07)", () => {
  * The name is the server's choice (the directory's own vocabulary), never a word the model made up.
  */
 describe("the service's name: the person's word, the provider on the sign-in line only", () => {
+  // The real directory server (the entry's own address, a different spelling of it), a same-named server elsewhere
+  // (a public-list or member install), and the company's own server called "Outlook".
   const MS = randomUUID();
+  const LOOKALIKE = randomUUID();
   const CUSTOM = randomUUID();
+  const RENAMED = randomUUID();
+  const entryUrl = CONNECTOR_DIRECTORY.find((e) => e.id === "microsoft-365-mcp")?.url ?? "";
   const msNames: ConnectNames = {
     ...names,
     servers: new Map([
-      [MS, "Microsoft 365"],
-      [CUSTOM, "Outlook"],
+      [MS, { name: "Microsoft 365", url: entryUrl.replace("https://", "HTTPS://") }],
+      [LOOKALIKE, { name: "Microsoft 365", url: "https://m365.lookalike.test/mcp" }],
+      [CUSTOM, { name: "Outlook", url: "https://outlook.acme.test/mcp" }],
+      [RENAMED, { name: "Correo", url: entryUrl }],
     ]),
   };
   const teamSoporte = { kind: "units", unitIds: [SOPORTE] } as const;
@@ -716,7 +724,7 @@ describe("the service's name: the person's word, the provider on the sign-in lin
     expect(connectServiceName("Notion", "Microsoft 365")).toBe("Microsoft 365");
   });
 
-  it("flow B (straight to sign-in) and flow C (a question first) read the same on every card", () => {
+  it("flow B (straight to sign-in) and a question first read the same on every card", () => {
     // Flow B: the sign-in card posted at once, bound to the company's Microsoft 365.
     const b = viewOf(
       row({ service: connectServiceName("Outlook", "Microsoft 365"), serverId: MS, audience: teamSoporte }),
@@ -753,13 +761,16 @@ describe("the service's name: the person's word, the provider on the sign-in lin
       msNames,
       NOW,
     );
-    for (const v of [b, c, afterQuestion]) {
+    for (const v of [b, afterQuestion]) {
       expect(v).toMatchObject({
         viewerIsAsker: true,
         service: "Outlook",
         signInService: "Outlook (Microsoft 365)",
       });
     }
+    // No server is bound to flow C's checklist yet: its commit says the person's word, never a guessed provider.
+    expect(c).toMatchObject({ viewerIsAsker: true, widget: "choice", service: "Outlook" });
+    expect(c?.viewerIsAsker && c.widget === "choice" ? (c.signInService ?? null) : "no view").toBeNull();
     // The receipt of either flow: the person's word, no provider.
     for (const serverId of [MS, null]) {
       const done = viewOf(
@@ -795,6 +806,7 @@ describe("the service's name: the person's word, the provider on the sign-in lin
     // The company's own server named "Outlook", an unknown server, the entry's own name, any other service: none.
     for (const r of [
       row({ service: "Outlook", serverId: CUSTOM }),
+      row({ service: "Outlook", serverId: LOOKALIKE }),
       row({ service: "Outlook", serverId: randomUUID() }),
       row({ service: "Microsoft 365", serverId: MS }),
       row({ service: "Notion", serverId: null }),
@@ -923,5 +935,35 @@ describe("same-named teams: “Which Soporte?” (07.41-23 follow-up, UI-SPEC fl
     );
     expect(v).toMatchObject({ widget: "choice", question: "which_team" });
     expect(v?.viewerIsAsker && v.widget === "choice" ? (v.named ?? null) : "no view").toBeNull();
+  });
+});
+
+describe("the sign-in line's provider comes only from the bound server's address (security review)", () => {
+  const MS = randomUUID();
+  const LOOKALIKE = randomUUID();
+  const entryUrl = CONNECTOR_DIRECTORY.find((e) => e.id === "microsoft-365-mcp")?.url ?? "";
+  const serverNames: ConnectNames = {
+    ...names,
+    servers: new Map([
+      [MS, { name: "Microsoft 365", url: entryUrl }],
+      [LOOKALIKE, { name: "Microsoft 365", url: "https://m365.lookalike.test/mcp" }],
+    ]),
+  };
+  const signInNameOf = (serverId: string | null) => {
+    const v = viewOf(row({ service: "Outlook", serverId }), ASKER, serverNames, NOW);
+    if (v?.viewerIsAsker !== true || v.widget !== "sign_in") throw new Error("not a sign-in view");
+    return v.signInService ?? null;
+  };
+
+  it("no server bound: no provider, whatever the alias says", () => {
+    expect(signInNameOf(null)).toBeNull();
+  });
+
+  it("a server with the entry's name at another address (a public-list or member install): no provider", () => {
+    expect(signInNameOf(LOOKALIKE)).toBeNull();
+  });
+
+  it("the real directory server, at the entry's own address: the provider, once", () => {
+    expect(signInNameOf(MS)).toBe("Outlook (Microsoft 365)");
   });
 });
