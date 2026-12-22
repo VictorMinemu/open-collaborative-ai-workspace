@@ -3119,7 +3119,7 @@ records the implementation, focused test results and the remaining combined inte
 **Requirements**: CC-01, CC-02, CC-03, CC-04, CC-05, CC-06
 **Depends on:** Phase 07.39
 **Design:** docs/adr/0115-conversational-connectors.md
-**Plans:** 10/20 plans executed
+**Plans:** 20/20 plans complete
 
 Plans:
 
@@ -3133,16 +3133,16 @@ Plans:
 - [x] 07.40-08-PLAN.md — W2 · Files, listings, meetings, recovery and shares read connector_accounts
 - [x] 07.40-09-PLAN.md — W2 · MCP service org and bot reads; web formats
 - [x] 07.40-10-PLAN.md — W2 · Regression reads in bot, records, org sign-in and recovery tests
-- [ ] 07.40-11-PLAN.md — W3 · accountsUsableHere and per-account turn offer (every reader in audience)
-- [ ] 07.40-12-PLAN.md — W3 · Approval binding by account id; bot account kind
-- [ ] 07.40-13-PLAN.md — W3 · Shared accounts by key or client credentials via POST /connectors/:id/accounts
-- [ ] 07.40-14-PLAN.md — W4 · Proxy resolves every custody through candidates, audience, binding and pickAccount
-- [ ] 07.40-15-PLAN.md — W4 · Shared OAuth sign-in re-decided at callback
-- [ ] 07.40-16-PLAN.md — W5 · Audience change, revoke target, disconnect and who-can-use routes
-- [ ] 07.40-17-PLAN.md — W5 · Writers switched to connector_accounts (org, bot, member)
-- [ ] 07.40-18-PLAN.md — W6 · API test seeds on connector_accounts
-- [ ] 07.40-19-PLAN.md — W6 · Database test seeds and guarantees on connector_accounts
-- [ ] 07.40-20-PLAN.md — W7 · Migration B drops the legacy tables (one-way, gated on upgrade proof); AGENTS.md; full pnpm verify
+- [x] 07.40-11-PLAN.md — W3 · accountsUsableHere and per-account turn offer (every reader in audience)
+- [x] 07.40-12-PLAN.md — W3 · Approval binding by account id; bot account kind
+- [x] 07.40-13-PLAN.md — W3 · Shared accounts by key or client credentials via POST /connectors/:id/accounts
+- [x] 07.40-14-PLAN.md — W4 · Proxy resolves every custody through candidates, audience, binding and pickAccount
+- [x] 07.40-15-PLAN.md — W4 · Shared OAuth sign-in re-decided at callback
+- [x] 07.40-16-PLAN.md — W5 · Audience change, revoke target, disconnect and who-can-use routes
+- [x] 07.40-17-PLAN.md — W5 · Writers switched to connector_accounts (org, bot, member)
+- [x] 07.40-18-PLAN.md — W6 · API test seeds on connector_accounts
+- [x] 07.40-19-PLAN.md — W6 · Database test seeds and guarantees on connector_accounts
+- [x] 07.40-20-PLAN.md — W7 · Migration B drops the legacy tables (one-way, gated on upgrade proof); AGENTS.md; full pnpm verify
 
 ### Phase 07.41: Connect by talking: ocw_connect and ocw_connections run a fixed server pipeline (understand, check rights, find in the official MCP registry mirror, pick the way, install and test silently, sign in, save, continue) and post five chat widgets; no settings page in the path (INSERTED)
 

@@ -768,12 +768,12 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 
 ### Conversational connectors (phases 07.40–07.44, ADR-0115) — added 2026-12-21 by the owner
 
-- [ ] **CC-01** A connector account carries its own audience by stable id (company, units with subtree, named people, just its owner, one bot); one server holds any number of accounts.
-- [ ] **CC-02** Members create accounts for themselves without approval, leads for the units they lead, admins for anyone; deny lists and module access still win; decided in one place.
-- [ ] **CC-03** When several accounts fit: the named one, then the person's own default, then person > deepest unit > company; a tie asks the person; the model sees labels only.
-- [ ] **CC-04** Every connector path resolves accounts through the audience rule and audits caller, account, audience kind and surface.
-- [ ] **CC-05** Organization, member and bot connections migrate without loss or re-encryption and keep working in bots.
-- [ ] **CC-06** Typed, audited API to create, re-target, revoke, disconnect and list who can use an account; settings pages keep working.
+- [x] **CC-01** A connector account carries its own audience by stable id (company, units with subtree, named people, just its owner, one bot); one server holds any number of accounts.
+- [x] **CC-02** Members create accounts for themselves without approval, leads for the units they lead, admins for anyone; deny lists and module access still win; decided in one place.
+- [x] **CC-03** When several accounts fit: the named one, then the person's own default, then person > deepest unit > company; a tie asks the person; the model sees labels only.
+- [x] **CC-04** Every connector path resolves accounts through the audience rule and audits caller, account, audience kind and surface.
+- [x] **CC-05** Organization, member and bot connections migrate without loss or re-encryption and keep working in bots.
+- [x] **CC-06** Typed, audited API to create, re-target, revoke, disconnect and list who can use an account; settings pages keep working.
 - [ ] **CC-10** `ocw_connect` and `ocw_connections`: the API runs a fixed pipeline and posts the cards; the model never sees URLs, keys or tokens.
 - [ ] **CC-11** Pipeline: rights, find (catalog, registry mirror with aliases, API hand-off), way in (direct sign-in, company app, advanced connections, key), silent install and probe, sign-in, save with audience, continue the request.
 - [ ] **CC-12** Five chat widgets (choice, sign-in, sealed secret field, confirmation, receipt with Undo), each decision one audited server call.
@@ -1338,12 +1338,12 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | CHMU-06 | Phase 07.39 | Pending | Wave 5 group 3 |
 | CHMU-07 | Phase 07.39 | Pending | Wave 5 group 3 |
 | CHMU-08 | Phase 07.39 | Pending | Wave 5 group 3 |
-| CC-01 | Phase 07.40 | Pending | ADR-0115 |
-| CC-02 | Phase 07.40 | Pending | ADR-0115 |
-| CC-03 | Phase 07.40 | Pending | ADR-0115 |
-| CC-04 | Phase 07.40 | Pending | ADR-0115 |
-| CC-05 | Phase 07.40 | Pending | ADR-0115 |
-| CC-06 | Phase 07.40 | Pending | ADR-0115 |
+| CC-01 | Phase 07.40 | Complete | ADR-0115 |
+| CC-02 | Phase 07.40 | Complete | ADR-0115 |
+| CC-03 | Phase 07.40 | Complete | ADR-0115 |
+| CC-04 | Phase 07.40 | Complete | ADR-0115 |
+| CC-05 | Phase 07.40 | Complete | ADR-0115 |
+| CC-06 | Phase 07.40 | Complete | ADR-0115 |
 | CC-10 | Phase 07.41 | Pending | ADR-0115 |
 | CC-11 | Phase 07.41 | Pending | ADR-0115 |
 | CC-12 | Phase 07.41 | Pending | ADR-0115 |
