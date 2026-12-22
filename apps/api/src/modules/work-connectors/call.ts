@@ -6,16 +6,19 @@ import type { Core } from "../../core";
 import type {
   AccountKey,
   ConnectorCallAudit,
+  ConnectorCallOutcome,
   ConnectorCallService,
   WorkPromptPrincipal,
 } from "../connectors";
 import { orgCredentialSentence, touchCredential } from "../connectors";
 import type { DeviceRef } from "../device";
 import type { ConnectorLease, WorkSessionModule } from "../work-session";
+import { requesterRules } from "./approval-hold";
 import {
   accountFilterOf,
   type ConnectorEntry,
   type GrantDeps,
+  holdOf,
   isReadOnly,
   type UsableTool,
   usableTools,
@@ -28,11 +31,12 @@ import {
  * 2. As the prompt's author, under the session's lock: the principal again, the name through this lease's `entries`, the
  *    tool and its rules as they are NOW, and the one account (`resolveCallAccount`; never another when it cannot answer).
  * 3. Outside every transaction: the call, through `ConnectorCallService`, with egress, refresh and redaction there.
- * 4. As the author: one `work_session.connector_call` audit row, ids and codes only.
+ * 4. As the author, before anything is answered: the session is marked as one that read outside content, when the
+ *    service said anything, and one `work_session.connector_call` audit row is written, ids and codes only.
  *
  * An error thrown here means that nothing was sent to the service. Once something was, the answer is the outcome, or
- * `unknown` when it cannot be recorded. Per-tool approvals and the mode floor (plan 13), the ledger, the cap per prompt
- * and the taint (plan 11) join steps 2 and 4.
+ * `unknown` when it cannot be recorded. Until plan 13 can ask a person, step 2 refuses what would need one
+ * (`approval-hold.ts`). The ledger and the cap per prompt (plan 11) join steps 2 and 4.
  */
 
 export interface ConnectorCallRun {
@@ -47,12 +51,12 @@ export interface ConnectorCallRun {
 }
 
 export interface WorkCallDeps extends GrantDeps {
-  sessions: Pick<WorkSessionModule, "resolveConnectorPrincipal">;
+  sessions: Pick<WorkSessionModule, "resolveConnectorPrincipal" | "taintConnectorSession">;
   calls: ConnectorCallService;
 }
 
 const SENTENCES: Record<
-  Exclude<ConnectorBridgeRefusal, "approval_denied" | "approval_expired" | "plan_mode" | "cap_reached">,
+  Exclude<ConnectorBridgeRefusal, "approval_denied" | "approval_expired" | "cap_reached">,
   string
 > = {
   not_connected: "The person who wrote this prompt has not connected this service.",
@@ -60,6 +64,7 @@ const SENTENCES: Record<
   account_choice_required: "Several accounts fit. Ask the person which one to use.",
   account_not_found: "No account that can be used here fits this call.",
   insufficient_scope: "The account is missing a permission this action needs.",
+  plan_mode: "Plan mode does not allow a tool that changes something.",
   blocked: "The service is not reachable from the workspace.",
   error: "The service returned an error.",
 };
@@ -92,6 +97,20 @@ function failed(code: Failure, mayHaveChanged: boolean): ConnectorCallResponse {
   return refusal("error", code === "timeout" ? "The service did not answer in time." : SENTENCES.error);
 }
 
+/** What the device is told about a finished call. `address` is the service's own, which it never learns. */
+export function responseOf(
+  result: ConnectorCallOutcome,
+  { readOnly, address }: { readOnly: boolean; address: string | null },
+): ConnectorCallResponse {
+  if (result.kind === "refused") return refusal(result.reason);
+  if (result.kind === "failed") return failed(result.code, result.sent && !readOnly);
+  const { content, truncated, isError } = result.answer;
+  if (result.scopeRefused) return refusal("insufficient_scope", content);
+  // ADR-0117 §1: not even inside the service's own answer.
+  const text = address ? content.replaceAll(address, "(link)") : content;
+  return { status: "ok", content: text, truncated, isError };
+}
+
 /** What the audit says a response was: its code, `ok`, or the bare state. */
 const codeOf = (r: ConnectorCallResponse) =>
   r.status === "refused" ? r.code : r.status === "ok" ? (r.isError ? "service_error" : null) : r.status;
@@ -116,7 +135,7 @@ export async function runWorkConnectorCall(
     tx: Tx,
     principal: WorkPromptPrincipal,
     response: ConnectorCallResponse,
-    call: { tool: string | null; account: ConnectorCallAudit | null; durationMs: number },
+    call: { tool: string | null; account: ConnectorCallAudit | null; durationMs: number; code?: string },
   ) =>
     core.audit.record(tx, {
       action: "work_session.connector_call",
@@ -141,26 +160,40 @@ export async function runWorkConnectorCall(
         generation: principal.generation,
         durationMs: call.durationMs,
         outcome: outcomeOf(response),
-        code: codeOf(response),
+        code: call.code ?? codeOf(response),
       },
     });
 
-  const author = (await core.db.withTenant({ organizationId, userId: null }, resolve))?.authorUserId;
-  if (!author) return { status: "unavailable" };
-  const asAuthor = { organizationId, userId: author };
+  const found = await core.db.withTenant({ organizationId, userId: null }, resolve);
+  if (!found) return { status: "unavailable" };
+  const asAuthor = { organizationId, userId: found.authorUserId };
+  const requester = await requesterRules(core, found);
 
   const decided = await core.db.withTenant(asAuthor, async (tx): Promise<Decided> => {
     const principal = await resolve(tx);
     if (!principal) return { response: { status: "unavailable" } };
     const entry = run.entries.get(run.name);
-    const stop = async (response: ConnectorCallResponse, account: ConnectorCallAudit | null = null) => {
+    const stop = async (
+      response: ConnectorCallResponse,
+      account: ConnectorCallAudit | null = null,
+      code?: string,
+    ) => {
       // The device's name is untrusted text: only a name of this grant is recorded.
-      await audit(tx, principal, response, { tool: entry?.logicalTool ?? null, account, durationMs: 0 });
+      await audit(tx, principal, response, {
+        tool: entry?.logicalTool ?? null,
+        account,
+        durationMs: 0,
+        ...(code ? { code } : {}),
+      });
       return { response };
     };
     if (!entry) return stop({ status: "invalid" });
     const [usable] = await usableTools(tx, principal, deps.perms, entry);
     if (!usable) return stop({ status: "denied" });
+    const held = (await holdOf(tx, principal, [usable], requester)).get(usable.tool.openclawName);
+    if (held === "plan_mode") return stop(refusal(held));
+    // No person was asked, so this is not `approval_denied`. The audit says what was missing.
+    if (held) return stop({ status: "denied" }, null, held);
     const { server } = usable;
     const prepared = entry.prepare(run.arguments);
     const pick = await deps.calls.resolveCallAccount(tx, {
@@ -203,18 +236,11 @@ export async function runWorkConnectorCall(
     fixed: null,
     signal: run.signal,
   });
-  const respond = (): ConnectorCallResponse => {
-    if (result.kind === "refused") return refusal(result.reason);
-    if (result.kind === "failed") return failed(result.code, result.sent && !isReadOnly(usable));
-    const { content, truncated, isError } = result.answer;
-    if (result.scopeRefused) return refusal("insufficient_scope", content);
-    // ADR-0117 §1: the service's MCP address never reaches the device, not even in its own answer.
-    const text = server.url ? content.replaceAll(server.url, "(link)") : content;
-    return { status: "ok", content: text, truncated, isError };
-  };
-  const response = respond();
+  const response = responseOf(result, { readOnly: isReadOnly(usable), address: server.url });
   try {
     await core.db.withTenant(asAuthor, async (tx) => {
+      await boundLockWait(tx);
+      if (result.kind === "answer") await deps.sessions.taintConnectorSession(tx, principal);
       await audit(tx, principal, response, {
         tool: tool.openclawName,
         account,
@@ -223,7 +249,7 @@ export async function runWorkConnectorCall(
       if (result.sent) await touchCredential(tx, key);
     });
   } catch {
-    // An answer without its audit row is not given out, and the call may have run.
+    // An answer without its taint and its audit row is not given out, and the call may have run.
     core.log.warn({ workSessionId: principal.workSessionId }, "connector call could not be recorded");
     return { status: "unknown" };
   }

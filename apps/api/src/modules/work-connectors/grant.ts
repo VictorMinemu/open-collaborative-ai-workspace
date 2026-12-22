@@ -10,14 +10,25 @@ import { mcpServers, mcpServerTools, type Tx } from "@ocw/db";
 import { and, eq, inArray } from "drizzle-orm";
 import { canonicalHash } from "../../lib/canonical-json";
 import {
+  effectiveTools,
+  findBot,
+  loadBotFacts,
+  loadCatalog,
+  loadGrants,
+  loadPolicy,
+  readCapabilities,
+} from "../bot-capabilities";
+import {
   type AccountFilter,
   accountCovers,
   type ConnectorCallService,
   type WorkPromptPrincipal,
 } from "../connectors";
 import { structuralInputSchema, usableMcpServerSql } from "../mcp";
-import { orgResource, type PermissionService } from "../organization";
+import { agentResource, orgResource, type PermissionService } from "../organization";
+import type { StoredPolicy } from "../tool-approval";
 import { withoutAddresses, withoutSchemaAddresses } from "./addresses";
+import { heldTools } from "./approval-hold";
 
 /**
  * Phase 07.42-05 (ADR-0117 §1, §2, §5; D-02, D-05): the connector tools one prompt offers. The grant goes to the device
@@ -78,7 +89,8 @@ export function accountFilterOf(principal: WorkPromptPrincipal): AccountFilter {
 /**
  * The catalog tools the prompt's people may use now, before any account is looked at: the server is on, ready, in the
  * author's audience and answered through the API's proxy with an account; and no permission rule denies the tool to the
- * author or to the person who asked their bot. `only` narrows it to the one tool of a call.
+ * author or to the person who asked their bot. A bot's prompt also needs the bot's own leave (`botAllows`). `only`
+ * narrows it to the one tool of a call.
  */
 export async function usableTools(
   tx: Tx,
@@ -107,7 +119,43 @@ export async function usableTools(
       ...orgResource(),
       tool: tool.openclawName,
     }));
-  return rows;
+  return principal.sponsorAgentId ? botAllows(tx, principal, principal.sponsorAgentId, perms, rows) : rows;
+}
+
+/**
+ * What a turn of the sponsoring bot would keep of `rows`: the tools switched on for it that its scope and the
+ * organization's policy admit, then the resolver's decision for the bot acting for the person who asked, so a denial
+ * that names only the bot holds here too.
+ */
+async function botAllows(
+  tx: Tx,
+  principal: WorkPromptPrincipal,
+  agentId: string,
+  perms: GrantDeps["perms"],
+  rows: UsableTool[],
+): Promise<UsableTool[]> {
+  const bot = rows.length > 0 ? await findBot(tx, agentId) : null;
+  if (!bot || bot.status === "disabled") return [];
+  const effective = effectiveTools({
+    scope: bot.scope,
+    caps: readCapabilities(bot),
+    policy: await loadPolicy(tx),
+    catalog: await loadCatalog(tx),
+    grants: await loadGrants(tx, agentId),
+    humanToolAllowed: () => null,
+  });
+  const key = (serverId: string, name: string) => `${serverId}:${name}`;
+  const own = new Set(
+    effective.filter((t) => t.effective && t.sourceKind === "mcp").map((t) => key(t.sourceId, t.tool)),
+  );
+  const resource = agentResource(await loadBotFacts(tx, bot), principal.requesterUserId);
+  return perms.filterFor(
+    tx,
+    { kind: "agent", agentId, onBehalfOfUserId: principal.requesterUserId },
+    rows.filter(({ server, tool }) => own.has(key(server.id, tool.openclawName))),
+    "bot.tool.use",
+    ({ tool }) => ({ ...resource, tool: tool.openclawName }),
+  );
 }
 
 /**
@@ -120,7 +168,8 @@ const reviewed = (server: ServerRow) => server.registryName === null;
 export const isReadOnly = ({ server, tool }: UsableTool) =>
   reviewed(server) && tool.readOnly && !tool.destructive;
 
-function toolOf(row: UsableTool): BridgeTool | null {
+/** One tool as the device sees it; null when no grant can carry it. */
+export function offeredTool(row: UsableTool): BridgeTool | null {
   const { server, tool } = row;
   const words = reviewed(server);
   const schema = tool.inputSchema ?? {};
@@ -146,6 +195,20 @@ function toolOf(row: UsableTool): BridgeTool | null {
   return candidate.success ? candidate.data : null;
 }
 
+/** `heldTools` for catalog rows, with the API's own classification of what only reads. */
+export const holdOf = (
+  tx: Tx,
+  principal: WorkPromptPrincipal,
+  rows: readonly UsableTool[],
+  requester: readonly StoredPolicy[],
+) =>
+  heldTools(
+    tx,
+    principal,
+    rows.map((row) => ({ name: row.tool.openclawName, readOnly: isReadOnly(row) })),
+    requester,
+  );
+
 /**
  * The digest identifies the tool set of THIS author. A device keeps a runtime's tool server while the digest is the
  * same, so a call left running by an earlier author's turn is refused instead of using the new author's accounts. The
@@ -159,18 +222,26 @@ const digestOf = (principal: WorkPromptPrincipal, tools: readonly BridgeTool[]) 
     tools,
   });
 
-/** Every tool the prompt may offer, in a stable order, cut to the size of one grant. */
+/**
+ * Every tool the prompt may offer, in a stable order, cut to the size of one grant. A tool that a call would refuse for
+ * want of an approval (`heldTools`) is not offered. `requester` is what `requesterRules` read.
+ */
 export async function mintConnectorGrant(
   tx: Tx,
   principal: WorkPromptPrincipal,
   deps: GrantDeps,
+  requester: readonly StoredPolicy[],
 ): Promise<MintedGrant> {
-  const rows = (await usableTools(tx, principal, deps.perms)).sort(
-    (a, b) =>
-      byText(a.server.name, b.server.name) ||
-      byText(a.server.id, b.server.id) ||
-      byText(a.tool.openclawName, b.tool.openclawName),
-  );
+  const usable = await usableTools(tx, principal, deps.perms);
+  const held = await holdOf(tx, principal, usable, requester);
+  const rows = usable
+    .filter((row) => !held.has(row.tool.openclawName))
+    .sort(
+      (a, b) =>
+        byText(a.server.name, b.server.name) ||
+        byText(a.server.id, b.server.id) ||
+        byText(a.tool.openclawName, b.tool.openclawName),
+    );
   const filter = accountFilterOf(principal);
   const connected = new Map<string, boolean>();
   const tools: BridgeTool[] = [];
@@ -181,13 +252,13 @@ export async function mintConnectorGrant(
     const { server, tool } = row;
     if (tools.length >= CONNECTOR_BRIDGE_LIMITS.tools) break;
     if (!BridgeToolName.safeParse(tool.openclawName).success || entries.has(tool.openclawName)) continue;
-    let usable = connected.get(server.id);
-    if (usable === undefined) {
-      usable = (await deps.calls.candidatesFor(tx, { principal, server, filter })).kept.length > 0;
-      connected.set(server.id, usable);
+    let reachable = connected.get(server.id);
+    if (reachable === undefined) {
+      reachable = (await deps.calls.candidatesFor(tx, { principal, server, filter })).kept.length > 0;
+      connected.set(server.id, reachable);
     }
-    if (!usable) continue;
-    const offered = toolOf(row);
+    if (!reachable) continue;
+    const offered = offeredTool(row);
     if (!offered) continue;
     bytes += Buffer.byteLength(JSON.stringify(offered)) + 1;
     if (bytes > CONNECTOR_BRIDGE_LIMITS.grantBytes) break;

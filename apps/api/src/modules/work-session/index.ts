@@ -45,6 +45,7 @@ import {
   grantConnectorGeneration,
   resolveConnectorPrincipal,
   retireConnectorGeneration,
+  taintConnectorSession,
 } from "./connector-principal";
 import { grantMcpCommand, resolveMcpPrincipal, retireMcpGeneration } from "./mcp-principal";
 
@@ -236,6 +237,8 @@ export interface WorkSessionModule extends ApiModule {
     capability: ConnectorBridgeCapability | undefined,
   ): Promise<WorkPromptPrincipal | null>;
   retireConnectorGeneration: typeof retireConnectorGeneration;
+  /** 07.42 (ADR-0117 §3): a connected service answered in this prompt; the session now holds outside content. */
+  taintConnectorSession(tx: Tx, principal: WorkPromptPrincipal): Promise<void>;
   /**
    * Start a session for `actor` in their own tenant transaction, with the checks of `POST /work-sessions`. A Work
    * Zone proposal passes only projectId, deviceId, runtime and prompt (never a mode: it starts at `default` or lower).
@@ -576,6 +579,7 @@ export function createWorkSessionModule(
     connectorStartPrincipal: (tx, device, cmd, capability) =>
       connectorStartPrincipal(tx, { perms, service }, device, cmd, capability),
     retireConnectorGeneration,
+    taintConnectorSession: (tx, principal) => taintConnectorSession(tx, { service }, principal),
     register(app) {
       registerWorkSessionRoutes(app, core, hub, service);
       registerArtifactRoutes(app, artifacts);

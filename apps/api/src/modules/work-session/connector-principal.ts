@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { type ConnectorBridgeCapability, Id, type PermissionMode } from "@ocw/contracts";
 import { devices, projects, type Tx, tenantOf, workPrompts, workSessions } from "@ocw/db";
-import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { WorkPromptPrincipal } from "../connectors";
 import type { DeviceCommandRow, DeviceRef } from "../device";
 import type { PermissionService } from "../organization";
@@ -249,4 +249,26 @@ export async function retireConnectorGeneration(
         eq(workSessions.connectorGeneration, generation),
       ),
     );
+}
+
+/**
+ * Marks the session as one that read outside content, as `retainMcpSources` does: `mcp_tainted`, and `tainted_at` too
+ * when a bot started it. Throws when it cannot, so the caller's transaction, and the answer that waits for it, fail.
+ * It does not ask whether the lease is still live: the service has answered already.
+ */
+export async function taintConnectorSession(
+  tx: Tx,
+  { service }: Pick<Deps, "service">,
+  principal: WorkPromptPrincipal,
+): Promise<void> {
+  const s = await service.lock(tx, principal.workSessionId);
+  if (!s || s.deviceId !== principal.deviceId) throw Error("Work Zone session not found");
+  if (s.mcpTainted && (s.taintedAt || !s.startedByAgentId)) return;
+  await tx
+    .update(workSessions)
+    .set({
+      mcpTainted: true,
+      ...(s.startedByAgentId && !s.taintedAt ? { taintedAt: sql`clock_timestamp()` } : {}),
+    })
+    .where(eq(workSessions.id, s.id));
 }

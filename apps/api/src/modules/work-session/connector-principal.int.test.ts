@@ -179,6 +179,37 @@ describe("the connector principal of a Work Zone prompt", () => {
   });
 });
 
+describe("a session that got an answer from a service", () => {
+  const marks = async (h: ReturnType<typeof here>, sessionId: string) =>
+    (
+      await h.f.su.query(
+        "select mcp_tainted, tainted_at is not null as at from app.work_sessions where id=$1",
+        [sessionId],
+      )
+    ).rows[0];
+
+  it("is marked by its own organization and device only, and taints the prompt", async () => {
+    const h = here();
+    const { lease, granted } = await h.bound(h.open());
+    const taint = (principal = granted, organizationId = h.f.orgA) =>
+      h.inTenant((tx) => h.workSession.taintConnectorSession(tx, principal), organizationId);
+    await expect(taint(granted, h.f.orgB)).rejects.toThrow("not found");
+    await expect(taint({ ...granted, deviceId: randomUUID() })).rejects.toThrow("not found");
+    expect(await marks(h, lease.sessionId)).toEqual({ mcp_tainted: false, at: false });
+    await taint();
+    await taint();
+    expect(await marks(h, lease.sessionId)).toEqual({ mcp_tainted: true, at: false });
+    expect((await h.resolve(lease))?.tainted).toBe(true);
+  });
+
+  it("is marked as a bot's session when a bot started it", async () => {
+    const h = here();
+    const { lease, granted } = await h.bound(h.sponsored());
+    await h.inTenant((tx) => h.workSession.taintConnectorSession(tx, granted));
+    expect(await marks(h, lease.sessionId)).toEqual({ mcp_tainted: true, at: true });
+  });
+});
+
 describe("the connector generation", () => {
   it("is new for every prompt command and absent for anything else", async () => {
     const h = here();

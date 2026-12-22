@@ -3,6 +3,7 @@ import type { ApprovalService } from "../approval";
 import type { ConnectorCallService } from "../connectors";
 import type { PermissionService } from "../organization";
 import type { WorkSessionModule } from "../work-session";
+import { requesterRules } from "./approval-hold";
 import { runWorkConnectorCall } from "./call";
 import { createDeviceConnectors, type DeviceConnectorsFactory } from "./device-calls";
 import { mintConnectorGrant } from "./grant";
@@ -33,11 +34,13 @@ export function createWorkConnectorsModule(
   return {
     name: "work-connectors",
     bridge: createDeviceConnectors(core, sessions, {
-      mint: (principal) =>
-        core.db.withTenant(
+      mint: async (principal) => {
+        const requester = await requesterRules(core, principal);
+        return core.db.withTenant(
           { organizationId: principal.organizationId, userId: principal.authorUserId },
-          (tx) => mintConnectorGrant(tx, principal, { calls, perms }),
-        ),
+          (tx) => mintConnectorGrant(tx, principal, { calls, perms }, requester),
+        );
+      },
       call: (run) => runWorkConnectorCall(core, { sessions, calls, perms }, run),
     }),
   };
