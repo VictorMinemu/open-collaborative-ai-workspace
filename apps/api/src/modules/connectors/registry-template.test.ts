@@ -309,3 +309,91 @@ describe("templateHost: what a person is shown is the whole host pattern", () =>
     expect(templateHost("not a template")).toBeNull();
   });
 });
+
+describe("one reading of the host: ASCII names only, no whitespace or control characters (07.41-15 review I)", () => {
+  it.each([
+    ["a Cyrillic lookalike in the fixed host", "https://{sub}.vеndor.com/mcp"],
+    ["an IDN fixed host", "https://{sub}.bücher.de/mcp"],
+    ["a fullwidth dot", "https://{sub}．vendor.com/mcp"],
+    ["a lookalike next to a variable", "https://{sub}-а.vendor.com/mcp"],
+    ["a space in the host", "https://{sub}.vendor .com/mcp"],
+    ["a space in the path", "https://{sub}.vendor.com/m cp"],
+    ["a tab", "https://{sub}.vendor.com\t/mcp"],
+    ["a newline", "https://{sub}.vendor.com/mcp\n"],
+    ["a NUL in the host", "https://{sub}.ven\u0000dor.com/mcp"],
+    ["a bell in the host", "https://{sub}.vendor\u0007.com/mcp"],
+    ["a bidi override", "https://{sub}.vendor.com/mcp‮"],
+    ["a zero-width space in the host", "https://{sub}.vendor​.com/mcp"],
+    ["an underscore in the host", "https://{sub}.ven_dor.com/mcp"],
+  ])("refuses %s, on accept, on fill and on show", (_label, raw) => {
+    expect(acceptTemplate(raw, { sub: SUBDOMAIN })).toEqual({ ok: false, code: "template_refused" });
+    // parseTemplate runs on every read too: a row stored before this rule fills and shows nothing.
+    expect(
+      substituteTemplate({ template: raw, variables: { sub: { isRequired: true } } }, { sub: "acme" }),
+    ).toEqual({
+      ok: false,
+      code: "template_refused",
+    });
+    expect(templateHost(raw)).toBeNull();
+  });
+
+  it("an ASCII host with hyphens, digits and punycode labels is kept", () => {
+    expect(accepted("https://{sub}.xn--80ak6aa92e.com/mcp", { sub: SUBDOMAIN }).suffix).toBe(
+      "xn--80ak6aa92e.com",
+    );
+    expect(accepted("https://{sub}-eu1.vendor-2.com/mcp", { sub: SUBDOMAIN }).suffix).toBe("vendor-2.com");
+  });
+});
+
+describe("the filled host's whole registrable domain sits in the fixed suffix (07.41-15 review I)", () => {
+  const REGION_CHOICES = { isRequired: true, choices: ["eu-west-1", "us-east-1"] };
+
+  it("refuses a variable between fixed labels that reaches a public suffix with any declared choice", () => {
+    expect(
+      acceptTemplate("https://{team}.s3.{region}.amazonaws.com/mcp", {
+        team: SUBDOMAIN,
+        region: REGION_CHOICES,
+      }),
+    ).toEqual({ ok: false, code: "template_refused" });
+    // Only a later choice reaches it: every choice is checked, not only the first.
+    expect(
+      acceptTemplate("https://{team}.s3.{region}.amazonaws.com/mcp", {
+        team: SUBDOMAIN,
+        region: { isRequired: true, choices: ["zz", "eu-west-1"] },
+      }),
+    ).toEqual({ ok: false, code: "template_refused" });
+    // And the default.
+    expect(
+      acceptTemplate("https://{team}.s3.{region}.amazonaws.com/mcp", {
+        team: SUBDOMAIN,
+        region: { ...SUBDOMAIN, default: "eu-west-1" },
+      }),
+    ).toEqual({ ok: false, code: "template_refused" });
+  });
+
+  it("refuses at fill time a free value that makes the filled host its own registrable domain", () => {
+    expect(
+      substituteTemplate(
+        {
+          template: "https://{team}.s3.{region}.amazonaws.com/mcp",
+          variables: { team: { isRequired: true }, region: { isRequired: true } },
+        },
+        { team: "acme", region: "eu-west-1" },
+      ),
+    ).toEqual({ ok: false, code: "template_refused" });
+  });
+
+  it("refuses a wildcard public suffix ({team}.{region}.compute.amazonaws.com)", () => {
+    expect(
+      acceptTemplate("https://{team}.{region}.compute.amazonaws.com/mcp", {
+        team: SUBDOMAIN,
+        region: SUBDOMAIN,
+      }),
+    ).toEqual({ ok: false, code: "template_refused" });
+  });
+
+  it("keeps {team}.vendor.com, and a fill of it", () => {
+    const t = accepted("https://{team}.vendor.com/mcp", { team: SUBDOMAIN });
+    expect(substituteTemplate(t, { team: "acme" })).toEqual({ ok: true, url: "https://acme.vendor.com/mcp" });
+  });
+});

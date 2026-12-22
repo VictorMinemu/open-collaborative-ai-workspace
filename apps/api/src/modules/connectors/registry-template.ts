@@ -11,7 +11,10 @@ import { isMemberProposableUrl, type MemberUrlOptions } from "../mcp";
  * - the host's fixed suffix after the last label carrying a variable has at least two labels and is not numeric;
  * - when a variable sits in the host, that suffix is a registrable domain or below one under the Public Suffix List,
  *   private section included (`tldts` `getDomain(suffix, { allowPrivateDomains: true })`): a suffix such as
- *   `vercel.app`, `github.io` or `co.uk` is refused, since anyone may register a name under it (07.41-15 review E);
+ *   `vercel.app`, `github.io` or `co.uk` is refused, since anyone may register a name under it (07.41-15 review E),
+ *   and every filled host's whole registrable domain must sit inside that suffix (`checkFilled`, review I);
+ * - the raw template has no whitespace, control or format character, and its host, variables removed, is ASCII
+ *   letters, digits, dots and hyphens only, so every reader parses the same host (07.41-15 review I);
  * - every variable used is declared, not secret, and has no `filepath` (or unknown) format.
  *
  * A value fills a variable only as one of its fixed choices (exact match) or, for a free variable, as one DNS label
@@ -88,6 +91,9 @@ interface ParsedTemplate {
 /** The template's structure when it follows every rule above that does not need the declarations, else null. */
 function parseTemplate(raw: string): ParsedTemplate | null {
   if (typeof raw !== "string" || raw.length > TEMPLATE_LIMITS.urlMax) return null;
+  // 07.41-15 review (I): one reading for everyone (this parser, WHATWG URL, the card): no whitespace, control or
+  // format character anywhere. This runs on reads too, so a row stored before the rule fills and shows nothing.
+  if (UNSAFE_CHARS.test(raw)) return null;
   const scheme = /^https?:\/\//.exec(raw);
   if (!scheme) return null;
   const names: string[] = [];
@@ -105,6 +111,9 @@ function parseTemplate(raw: string): ParsedTemplate | null {
   const colon = authority.indexOf(":");
   const host = colon === -1 ? authority : authority.slice(0, colon);
   if (colon !== -1 && authority.slice(colon).includes("{")) return null;
+  // 07.41-15 review (I): the host's fixed parts are ASCII names only (no IDN or lookalike, no underscore), so the host
+  // a person is shown is the host the address resolves to.
+  if (!HOST_CHARS.test(host.replace(/\{[^{}]*\}/g, ""))) return null;
   const labels = host.split(".");
   let last = -1;
   labels.forEach((label, i) => {
@@ -129,6 +138,11 @@ function parseTemplate(raw: string): ParsedTemplate | null {
   };
 }
 
+/** Whitespace, control and format characters (bidi controls, zero-width): never in a template. */
+const UNSAFE_CHARS = /[\s\p{Cc}\p{Cf}]/u;
+/** A host's fixed characters once its variables are removed. */
+const HOST_CHARS = /^[A-Za-z0-9.-]*$/;
+
 function fill(template: string, values: ReadonlyMap<string, string>): string {
   return template.replace(/\{([^{}]*)\}/g, (_m, name: string) => values.get(name) ?? "");
 }
@@ -146,6 +160,12 @@ function checkFilled(raw: string, parsed: ParsedTemplate, opts?: MemberUrlOption
   }
   if (parsed.fixedHost ? host !== parsed.suffix : !host.endsWith(`.${parsed.suffix}`)) return null;
   if (host.split(".").length !== parsed.hostLabels) return null;
+  if (!parsed.fixedHost) {
+    // 07.41-15 review (I): the filled host's whole registrable domain sits inside the fixed suffix. A value that makes
+    // part of the host a public suffix (`{team}.s3.{region}.amazonaws.com` with `eu-west-1`) is refused.
+    const domain = getDomain(host, { allowPrivateDomains: true });
+    if (domain === null || !(parsed.suffix === domain || parsed.suffix.endsWith(`.${domain}`))) return null;
+  }
   return normalized;
 }
 
@@ -192,8 +212,17 @@ export function acceptTemplate(
     variables[name] = variable;
     sample.set(name, variable.choices?.[0] ?? "a");
   }
-  // The static parts (https, a public suffix, no local name) are checked once with sample values.
+  // The static parts (https, a public suffix, no local name) are checked with sample values; then every declared
+  // choice and default, one variable at a time (07.41-15 review I). A free value is checked again when it is filled.
   if (checkFilled(fill(raw, sample), parsed, opts) === null) return REFUSED;
+  for (const name of parsed.names) {
+    const variable = variables[name] as TemplateVariable;
+    const values = new Set([...(variable.choices ?? []), ...(variable.default ? [variable.default] : [])]);
+    for (const value of values) {
+      const one = new Map(sample).set(name, value);
+      if (checkFilled(fill(raw, one), parsed, opts) === null) return REFUSED;
+    }
+  }
   return { ok: true, template: raw, variables, suffix: parsed.suffix };
 }
 
