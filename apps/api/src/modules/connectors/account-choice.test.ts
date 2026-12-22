@@ -9,6 +9,7 @@ import {
   ACCOUNT_CHOICE_LABELS_MAX,
   type AccountCandidate,
   type AccountPick,
+  accountChoiceTie,
   pickAccount,
 } from "./account-choice";
 
@@ -398,5 +399,107 @@ describe("pickAccount: properties", () => {
         expect("account" in pick && pick.account.audienceKind).toBe("bot");
       }),
     );
+  });
+});
+
+/**
+ * 07.41-22 (R-06): a person's choice on an account-choice card (`chosenAccountId`) only settles a tie `pickAccount` would
+ * otherwise refuse (steps 3 and 5), and only when the chosen account is one of the tied candidates. It never beats a
+ * bot's fixed account, a bound account, a named label, the person's own default or a more specific shared account, and a
+ * choice that is no longer a candidate is ignored. `accountChoiceTie` names the candidates the card may offer.
+ */
+describe("pickAccount: a person's stored choice settles a tie only (07.41-22)", () => {
+  const soporte = cand("soporte@", "units", { rank: 101 });
+  const info = cand("info@", "units", { rank: 101 });
+  const ventas = cand("ventas@", "units", { rank: 101 });
+  const company = cand("Company", "company");
+
+  it("a tie at the top shared rank is settled by the chosen tied account", () => {
+    expect(
+      chosen(pickAccount({ candidates: [company, soporte, info, ventas], chosenAccountId: info.accountId })),
+    ).toBe(info.accountId);
+  });
+
+  it("the ask rule's own-account tie is settled by the chosen own account", () => {
+    const work = cand("Work", "owner", { isDefault: true });
+    const personal = cand("Personal", "owner");
+    expect(
+      chosen(
+        pickAccount({
+          candidates: [work, personal],
+          accountChoice: "ask",
+          chosenAccountId: personal.accountId,
+        }),
+      ),
+    ).toBe(personal.accountId);
+  });
+
+  it("a choice that is not one of the tied candidates is ignored (the tie refuses again)", () => {
+    const gone = "00000000-0000-4000-8000-0000000000ff";
+    expect(pickAccount({ candidates: [soporte, info], chosenAccountId: gone })).toEqual({
+      refused: "account_choice_required",
+      accounts: ["info@", "soporte@"],
+    });
+    // A candidate below the top rank is not in the tie either.
+    expect(pickAccount({ candidates: [soporte, info, company], chosenAccountId: company.accountId })).toEqual(
+      {
+        refused: "account_choice_required",
+        accounts: ["info@", "soporte@"],
+      },
+    );
+  });
+
+  it("never beats a named label, a bound account, the own default, a more specific account or a bot", () => {
+    const own = cand("Mine", "owner", { isDefault: true });
+    const people = cand("Named", "people");
+    const bot = cand("Bot inbox", "bot");
+    const choice = { chosenAccountId: soporte.accountId };
+    expect(chosen(pickAccount({ candidates: [soporte, info], requestedLabel: "info@", ...choice }))).toBe(
+      info.accountId,
+    );
+    expect(
+      chosen(pickAccount({ candidates: [soporte, info], boundAccountId: info.accountId, ...choice })),
+    ).toBe(info.accountId);
+    expect(chosen(pickAccount({ candidates: [soporte, info, own], ...choice }))).toBe(own.accountId);
+    expect(chosen(pickAccount({ candidates: [soporte, info, people], ...choice }))).toBe(people.accountId);
+    expect(chosen(pickAccount({ candidates: [soporte, info, bot], ...choice }))).toBe(bot.accountId);
+  });
+
+  it("without a tie the choice changes nothing", () => {
+    expect(chosen(pickAccount({ candidates: [soporte, company], chosenAccountId: company.accountId }))).toBe(
+      soporte.accountId,
+    );
+  });
+});
+
+describe("accountChoiceTie: the candidates a choice card may offer (07.41-22)", () => {
+  it("is exactly the tied candidates behind the refusal's labels, in the same order", () => {
+    const a = cand("Soporte", "units", { rank: 102 });
+    const b = cand("Ventas", "units", { rank: 102 });
+    const c = cand("Company", "company");
+    const input = { candidates: [c, b, a] };
+    expect(accountChoiceTie(input)).toEqual([a, b]);
+    const pick = pickAccount(input);
+    expect("refused" in pick && pick.accounts).toEqual(accountChoiceTie(input).map((x) => x.label));
+  });
+
+  it("is the person's own accounts under the ask rule, at most five", () => {
+    const own = ["F", "E", "D", "C", "B", "A"].map((l) => cand(l, "owner"));
+    expect(accountChoiceTie({ candidates: own, accountChoice: "ask" }).map((x) => x.label)).toEqual([
+      "A",
+      "B",
+      "C",
+      "D",
+      "E",
+    ]);
+  });
+
+  it("is empty whenever pickAccount does not refuse account_choice_required", () => {
+    const soporte = cand("soporte@", "units", { rank: 101 });
+    const info = cand("info@", "units", { rank: 101 });
+    expect(accountChoiceTie({ candidates: [soporte] })).toEqual([]);
+    expect(accountChoiceTie({ candidates: [soporte, info], requestedLabel: "nobody" })).toEqual([]);
+    expect(accountChoiceTie({ candidates: [soporte, info], chosenAccountId: info.accountId })).toEqual([]);
+    expect(accountChoiceTie({ candidates: [] })).toEqual([]);
   });
 });

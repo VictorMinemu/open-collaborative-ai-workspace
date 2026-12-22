@@ -35,6 +35,8 @@ const ALLOWED: ReadonlyArray<readonly [ConnectPosition, ConnectPosition]> = [
   [at("choice", "pending"), at("receipt", "done")],
   [at("choice", "pending"), at("choice", "failed")],
   [at("choice", "pending"), at("choice", "cancelled")],
+  // 07.41-22 (R-06, UI-SPEC W1): an account choice is decided on the card itself, which stays the choice, done.
+  [at("choice", "pending"), at("choice", "done")],
   // Try again on a retryable failed choice.
   [at("choice", "failed"), at("choice", "pending")],
   // sign_in and secret: idle or failed → pending → receipt done | failed.
