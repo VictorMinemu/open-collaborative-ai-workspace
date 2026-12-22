@@ -3185,7 +3185,7 @@ Plans:
 **Requirements**: CC-20, CC-21, CC-22, CC-23, CC-24
 **Depends on:** Phase 07.41
 **Design:** docs/adr/0115-conversational-connectors.md
-**Plans:** 19 plans
+**Plans:** 19/19 plans complete
 
 Plans:
 
@@ -3205,8 +3205,8 @@ Plans:
 - [x] 07.42-14-PLAN.md — W6 · startConnect/startConnections extracted from 07.41's cell routes with a Work Zone origin: session target, session-readable card record, one daily limit over chat and Work Zone, posting in the session
 - [x] 07.42-15-PLAN.md — W8 · ocw connect and connections handlers, gated on hello.connectorBridge, never for sponsored or plan-mode prompts
 - [x] 07.42-16-PLAN.md — W8 · Web pieces: copy, query hooks, call row, approval row and banner, connect card row with a chat or session host
-- [ ] 07.42-17-PLAN.md — W9 · Web wiring: stream and session view, sign-in scroll, Playwright proof at 375 and 1280 px
-- [ ] 07.42-18-PLAN.md — W10 · AGENTS.md connectors row rewritten in place, STATUS entry, full pnpm verify
+- [x] 07.42-17-PLAN.md — W9 · Web wiring: stream and session view, sign-in scroll, Playwright proof at 375 and 1280 px
+- [x] 07.42-18-PLAN.md — W10 · AGENTS.md connectors row rewritten in place, STATUS entry, full pnpm verify
 - [x] 07.42-19-PLAN.md — W7 · Session cards: per-viewer view route, 07.41's decision routes for session requests, sign-in return to the session
 
 ### Phase 07.43: Advanced connections: the company's own Composio account behind a ConnectionProvider, turned on from a chat card, with an automatic request to every admin when a member needs it (INSERTED)

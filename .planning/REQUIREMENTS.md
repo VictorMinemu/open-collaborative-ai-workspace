@@ -779,11 +779,11 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 - [x] **CC-12** Five chat widgets (choice, sign-in, sealed secret field, confirmation, receipt with Undo), each decision one audited server call.
 - [x] **CC-13** Hourly incremental mirror of the official MCP Registry through egress, off when disabled, templated remotes kept; directory gains Google, Microsoft and Slack.
 - [x] **CC-14** No settings page and no technical word in the path; 1 tap for a member's own account, 2–3 for an admin's shared account for a team.
-- [ ] **CC-20** `ocw_connectors` bridge in the daemon (in-process for Claude Code, stdio shim for Codex), announced in hello.
-- [ ] **CC-21** The bridge gets tool schemas for the prompt author's accounts only, never a token or URL; changes between turns only.
-- [ ] **CC-22** `connector.call` frames decided by a principal-neutral `ConnectorCallService` with the same resolver, approvals, taint, egress, caps and audit.
-- [ ] **CC-23** `connectors.connect` / `connectors.manage` on the `ocw` workspace server start the same cards in the session timeline.
-- [ ] **CC-24** Bot accounts never offered in human Work Zone sessions; bot-sponsored sessions use accounts that also cover the asking person.
+- [x] **CC-20** `ocw_connectors` bridge in the daemon (in-process for Claude Code, stdio shim for Codex), announced in hello.
+- [x] **CC-21** The bridge gets tool schemas for the prompt author's accounts only, never a token or URL; changes between turns only.
+- [x] **CC-22** `connector.call` frames decided by a principal-neutral `ConnectorCallService` with the same resolver, approvals, taint, egress, caps and audit.
+- [x] **CC-23** `connectors.connect` / `connectors.manage` on the `ocw` workspace server start the same cards in the session timeline.
+- [x] **CC-24** Bot accounts never offered in human Work Zone sessions; bot-sponsored sessions use accounts that also cover the asking person.
 - [ ] **CC-30** `ConnectionProvider` interface with a Composio implementation through egress; calls still pass our proxy.
 - [ ] **CC-31** The company's Composio key is a sealed organization secret set from a chat card, never sent to a device or the cell.
 - [ ] **CC-32** A member's need triggers one deduplicated turn-on request to every admin (agent chat, approvals inbox, notice); saving the key turns all waiting cards into sign-in.
@@ -1349,11 +1349,11 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | CC-12 | Phase 07.41 | Complete | ADR-0115 |
 | CC-13 | Phase 07.41 | Complete | ADR-0115 |
 | CC-14 | Phase 07.41 | Complete | ADR-0115 |
-| CC-20 | Phase 07.42 | Pending | ADR-0115 |
-| CC-21 | Phase 07.42 | Pending | ADR-0115 |
-| CC-22 | Phase 07.42 | Pending | ADR-0115 |
-| CC-23 | Phase 07.42 | Pending | ADR-0115 |
-| CC-24 | Phase 07.42 | Pending | ADR-0115 |
+| CC-20 | Phase 07.42 | Complete | ADR-0115 |
+| CC-21 | Phase 07.42 | Complete | ADR-0115 |
+| CC-22 | Phase 07.42 | Complete | ADR-0115 |
+| CC-23 | Phase 07.42 | Complete | ADR-0115 |
+| CC-24 | Phase 07.42 | Complete | ADR-0115 |
 | CC-30 | Phase 07.43 | Pending | ADR-0115 |
 | CC-31 | Phase 07.43 | Pending | ADR-0115 |
 | CC-32 | Phase 07.43 | Pending | ADR-0115 |
