@@ -182,6 +182,15 @@ const SEARCH_GUIDANCE = {
     "Use ocw_research_finish to submit the report. Cite [S1] style source ids. The workspace adds the links and posts the report.",
 } satisfies Record<keyof typeof SEARCH_ROUTES | "ocw_local_folder", string>;
 
+/**
+ * OCW-007: the one line a turn reads when it may look for connectors (`ocw_connector_find`) but carries no connector or
+ * key tool: the API offers `ocw_connector_call` and `ocw_http_request` only where one of the asker's connected accounts,
+ * enabled for this bot, or a key granted to this bot may be used in this conversation (07.4-11). The model then says
+ * what to set up instead of promising a tool it does not have. A withheld account or key has its own block.
+ */
+export const CONNECTOR_SETUP_GUIDANCE =
+  "You have no ocw_connector_call or ocw_http_request in this turn: none of the person's connected accounts or keys is enabled for you in this conversation. To use a service, look it up with ocw_connector_find and tell them what to connect (Settings, Connections) or which key to give you (Settings, Keychain).";
+
 export function buildPersonaPrompt(
   bot: Pick<CellAgent, "displayName" | "handle" | "instructions"> & { description?: string | null },
   opts: {
@@ -223,6 +232,11 @@ export function buildPersonaPrompt(
   const guidance = Object.entries(SEARCH_GUIDANCE)
     .filter(([name]) => opts.allowedTools?.includes(name))
     .map(([, line]) => line);
+  if (
+    opts.allowedTools?.includes("ocw_connector_find") &&
+    !opts.allowedTools.some((t) => t === "ocw_connector_call" || t === "ocw_http_request")
+  )
+    guidance.push(CONNECTOR_SETUP_GUIDANCE);
   if (guidance.length) lines.push("", ...guidance);
   const instructions = bot.instructions?.trim();
   if (instructions) lines.push("", "Instructions from the person who configured you:", instructions);

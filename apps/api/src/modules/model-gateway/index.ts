@@ -42,6 +42,12 @@ import {
   PlanTokenUnavailableError,
 } from "./errors";
 import { loadAiChatPolicy } from "./policy";
+import {
+  type PoolBilling,
+  type PoolUtilityCode,
+  poolUtilityAvailable,
+  resolvePoolUtilityModel,
+} from "./pool-utility";
 import { eligibleInference } from "./private-eligibility";
 
 export type { PrivateInference } from "./private-eligibility";
@@ -75,6 +81,9 @@ async function dictationModelsKeyRows(tx: Tx) {
  * the metered Vercel AI Gateway). `chatgpt_plan` uses the REQUESTER's own credential only (D-01: never pooled);
  * `org_key` uses an organization provider key, resolved only through its SecretReference (D-07, P-10) and governed
  * by the same allowed-models list as bots (`allowedModels`); `mock` exists only with `OCW_MODEL_PROVIDER=mock`.
+ * ADR-0114: the one pooled exception is `resolvePoolUtility`, a server-side utility call (an agent chat's title) on the
+ * organization's subscription account pool when its owner has no model of their own (`pool-utility.ts`); ADR-0115 adds
+ * memory growth when its owner explicitly chose the pool.
  * 07.13.1.1.5: the dictation `TranscriptionModel` is built here too (`transcription.ts`), and only here.
  */
 
@@ -113,6 +122,13 @@ export {
   PlanTokenUnavailableError,
 } from "./errors";
 export { loadAiChatPolicy, webPolicyReason } from "./policy";
+export {
+  PLAN_SMALL_MODELS,
+  POOL_UTILITY_MAX_ACCOUNTS,
+  type PoolBilling,
+  type PoolUtilityCode,
+  smallPlanSlug,
+} from "./pool-utility";
 /** For the opt-in metered eval (06-09): the same provider instance an organization key gets, never a model string. */
 export { type OrgProviderKind, orgLanguageModel } from "./registry";
 /** 07.13.1.1.5: dictation's names (the `dictation` module never builds a model itself). */
@@ -145,13 +161,34 @@ export interface ResolvedModel {
    * workspace search function, never a provider-hosted, metered one).
    */
   hostedTools: ToolSet;
+  /**
+   * ADR-0114: set only on a model that runs on the organization's subscription account pool
+   * (`resolvePoolUtility`): its usage is recorded as `pool_chatgpt` on the account that answered, never billed to a
+   * person's plan or quota.
+   */
+  pool?: PoolBilling;
 }
+
+/** `resolvePoolUtility`'s answer: the pool model, or why there is none (a log code). */
+export type PoolUtilityResolution =
+  | { ok: true; resolved: ResolvedModel }
+  | { ok: false; code: PoolUtilityCode };
 
 export interface ModelGateway {
   /** Only public-scope reservations may use this branch. It has no member credential path. */
   resolveExternal(tx: Tx, ref: ModelRef): Promise<ResolvedModel>;
   /** Throws `ModelUnavailableError` when the requester cannot use `ref` right now. */
   resolve(tx: Tx, ref: ModelRef, requesterUserId: string): Promise<ResolvedModel>;
+  /**
+   * ADR-0114: the small model of one server-side utility call (an agent chat's title) on the organization's
+   * subscription account pool, chosen by the pool's strategy. Outside any transaction; never a chat answer.
+   */
+  resolvePoolUtility(organizationId: string, opts?: { signal?: AbortSignal }): Promise<PoolUtilityResolution>;
+  /**
+   * ADR-0115: whether `resolvePoolUtility` has an account to try for the organization in `tx` (cooling aside). A read
+   * only: no selection, no token, no network call.
+   */
+  poolUtilityAvailable(tx: Tx): Promise<boolean>;
   listModels(tx: Tx, requesterUserId: string): Promise<AiModelList>;
   /** Only configured organization models. This enumeration never refreshes a subscription or fetches a catalog. */
   reviewCatalog(tx: Tx): Promise<{ models: ModelRef[]; versions: string[]; policy: AiChatPolicy }>;
@@ -454,6 +491,35 @@ export function createModelGateway(core: Core, opts: { fetch?: typeof fetch } = 
       if (ref.backend === "mock") return MOCK_LABEL;
       if (ref.backend === "org_key") return modelLabel(ref.provider, ref.modelId);
       return labels.get(ref.modelId) ?? ref.modelId;
+    },
+
+    poolUtilityAvailable(tx) {
+      return poolUtilityAvailable(tx);
+    },
+
+    async resolvePoolUtility(organizationId, opts = {}) {
+      const found = await resolvePoolUtilityModel(core, organizationId, opts);
+      if (!found.ok) return found;
+      const { ref, label, model, pool } = found.model;
+      labels.set(ref.modelId, label);
+      return {
+        ok: true,
+        resolved: {
+          ref,
+          model,
+          label,
+          providerLabel: "Subscription pool",
+          // The organization's own subscription: no per-token price to a person (ADR-0114).
+          metered: false,
+          caps: { vision: false, pdf: false, webSearch: "none" },
+          hostedTools: {},
+          // The plan route's rules (Pitfalls 4, 9): never retained, instructions as a developer item.
+          providerOptions: { openai: { store: false, systemMessageMode: "developer" } },
+          maxRetries: 0,
+          allowsMaxOutputTokens: false,
+          pool,
+        },
+      };
     },
 
     async resolve(tx, ref, requesterUserId) {

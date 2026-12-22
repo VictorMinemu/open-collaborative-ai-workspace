@@ -50,7 +50,7 @@ export function nextDefault<T extends { id: string; createdAt: string }>(
 }
 
 /**
- * The add / reconnect body: a new account's name, a key, and for an installed sign-in main's loopback (ADR-0115).
+ * The add / reconnect body: a new account's name, a key, and for an installed sign-in main's loopback (ADR-0116).
  */
 export function accountRequestBody(o: {
   add: boolean;
@@ -87,7 +87,7 @@ function AccountDialog({
   const needsKey =
     server.mode === "per_member_secret" && (action.kind === "add" || action.kind === "reconnect");
   const refresh = useRefreshSheet();
-  // ADR-0115: in the installed app the provider's page opens in the system browser and this dialog waits for it.
+  // ADR-0116: in the installed app the provider's page opens in the system browser and this dialog waits for it.
   const signIn = useInstalledConnectorSignIn((end) => {
     if (end.kind === "connected") {
       toast.success("Connected «" + label.trim() + "».");
@@ -275,7 +275,7 @@ export function AccountsSection({ sheet }: { sheet: ConnectorSheet }) {
   const [action, setAction] = useState<Action | null>(null);
   const [saving, setSaving] = useState(false);
   const refresh = useRefreshSheet();
-  // The installed workspace signs in from the dialog (ADR-0115); only a plain desktop window hands off to the browser.
+  // The installed workspace signs in from the dialog (ADR-0116); only a plain desktop window hands off to the browser.
   const desktop =
     useDesktop() !== null && !getRuntimeConfig().workspace && server.mode === "per_member_oauth";
   const atCap = accounts.length >= CONNECTOR_ACCOUNTS_MAX;

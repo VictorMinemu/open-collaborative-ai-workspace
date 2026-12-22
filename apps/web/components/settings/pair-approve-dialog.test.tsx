@@ -166,6 +166,24 @@ describe("signed owner review", () => {
       expect(lost.includes(text)).toBe(true);
   });
 
+  it("keeps the key checksum as optional details, never a required comparison (ADR-0110)", () => {
+    const html = renderToStaticMarkup(
+      <PairRequestDetails
+        request={request({ review: { ...review, intent: "new" } })}
+        now={NOW}
+        name="rack-01"
+        onNameChange={() => undefined}
+        organization="Demo organization"
+      />,
+    );
+    const details = html.slice(html.indexOf('data-testid="pair-key-details"'));
+    expect(html).toMatch(/<details[^>]*data-testid="pair-key-details"/);
+    expect(details).toContain(review.fingerprint);
+    expect(details).toContain("Optional");
+    expect(html).not.toContain("Compare the entire new key checksum");
+    expect(html).toContain("Confirm the code and machine");
+  });
+
   function prepare() {
     const qc = new QueryClient();
     const me = { user: { id: owner }, organization: { id: org }, sessionId: "session" };

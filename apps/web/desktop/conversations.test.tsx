@@ -152,7 +152,7 @@ describe("installed conversations", () => {
       path.replace(id, "%2e%2e"),
     ])
       expect(workspaceOperation("GET", bad)).toBeNull();
-    // ADR-0115: another member shape is at most the generic member request, never the typed message read.
+    // ADR-0116: another member shape is at most the generic member request, never the typed message read.
     expect(workspaceOperation("GET", path.replace(id, "me"))).toMatchObject({ generic: true });
     expect(workspaceOperation("GET", path.replace(id, "me"))?.query).toBeUndefined();
     const invitation = `/api/v1/invitations/${id}`;

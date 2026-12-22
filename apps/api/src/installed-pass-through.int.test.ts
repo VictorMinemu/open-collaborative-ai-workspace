@@ -5,7 +5,7 @@ import { startTestStack, type TestStack } from "./testing";
 import { syntheticMcpEnv } from "./testing-external-mcp";
 
 /**
- * ADR-0115: the installed workspace reaches every member route through a typed operation or the generic member
+ * ADR-0116: the installed workspace reaches every member route through a typed operation or the generic member
  * fallback. This guard reads the live route registry, so a new public, cell, device or MCP route can never become a
  * generic installed operation by accident, and the denylist can never go stale. The stack runs with every optional
  * route family on (external MCP, the mini-app viewer and public origins), so routes registered only behind a setting

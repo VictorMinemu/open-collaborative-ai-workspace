@@ -3,7 +3,7 @@
 // the cdhash of that one build, so every update would fail; it also listens on a loopback TCP port. macOS therefore
 // gets its own installer: the downloaded release zip is extracted with `ditto` into `.ocw-update-<version>/` beside
 // the installed `OCW.app` (same volume, so the swap is a rename), and the staged bundle is kept only when
-// `codesign --verify --deep --strict` passes, its bundle id is `dev.ocw.desktop`, its version is the expected stable
+// `codesign --verify --deep --strict` passes, its bundle id is `dev.ocw.desktop`, its version is the expected release
 // version, its bundled daemon is there and its framework symlinks survived. Anything else removes the staging folder
 // and leaves the installed app untouched. Every tool runs from its absolute path with an argv array, never through a
 // shell; errors carry a fixed code and a fixed sentence, never a path or a tool's output.
@@ -47,13 +47,13 @@ import {
   RESULT_FILE,
   type RunTool,
   runTool,
-  STABLE_VERSION,
   SwapResult,
   stagingDirName,
   swapBinding,
   UNSIGNED_PUBLISHER,
 } from "./mac-swap";
 import { selectedReleaseCache } from "./release-proof";
+import { UPDATE_VERSION } from "./update-channel";
 
 export { BUNDLE_ID, type RunTool, runTool } from "./mac-swap";
 
@@ -66,7 +66,7 @@ const MESSAGES = {
   translocated: "OCW is running from a translocated copy.",
   not_bundle: "OCW is not running from an OCW app bundle.",
   unwritable: "The folder that holds OCW is not writable.",
-  bad_version: "The update has no stable version.",
+  bad_version: "The update has no release version.",
   extract_failed: "The update could not be extracted.",
   no_app: "The update holds no OCW app.",
   seal_invalid: "The update's code signature is not valid.",
@@ -209,7 +209,7 @@ export async function stageUpdate(opts: {
   preview?: typeof fixtureStage;
 }): Promise<StagedUpdate> {
   const { zipPath, version, target } = opts;
-  if (!STABLE_VERSION.test(version)) throw new MacUpdateError("bad_version");
+  if (!UPDATE_VERSION.test(version)) throw new MacUpdateError("bad_version");
   const run = opts.run ?? runTool;
   const preview = !RELEASE_BUILD && !UNSIGNED_RELEASE_BUILD && opts.preview === fixtureStage;
   // ADR-0105: an unsigned release build accepts the ad-hoc seal (approvedMacPublisher, inlined so tests can stub the team).
@@ -602,10 +602,14 @@ export function recordInstallFailure(userData: string, version: string, now: () 
   }
 }
 
-const LEFTOVER = [/^\.OCW\.app\.old-\d{1,16}$/, /^\.ocw-update-\d{1,9}\.\d{1,9}\.\d{1,9}$/];
+const OLD_BUNDLE = /^\.OCW\.app\.old-\d{1,16}$/;
+const STAGING_PREFIX = ".ocw-update-";
+const isLeftover = (name: string) =>
+  OLD_BUNDLE.test(name) ||
+  (name.startsWith(STAGING_PREFIX) && UPDATE_VERSION.test(name.slice(STAGING_PREFIX.length)));
 
 /**
- * Removes old bundles (`.OCW.app.old-<digits>`) and staging folders (`.ocw-update-<x.y.z>`) beside the app, nothing
+ * Removes old bundles (`.OCW.app.old-<digits>`) and staging folders (`.ocw-update-<version>`) beside the app, nothing
  * else. Review WR-04: only when an `OCW.app` is there too; after a failed rollback a leftover is the only copy left.
  */
 export async function sweepLeftovers(parentDir: string): Promise<void> {
@@ -617,6 +621,6 @@ export async function sweepLeftovers(parentDir: string): Promise<void> {
   }
   if (!names.includes(APP_NAME)) return;
   for (const name of names) {
-    if (LEFTOVER.some((re) => re.test(name))) await removePath(join(parentDir, name)).catch(() => undefined);
+    if (isLeftover(name)) await removePath(join(parentDir, name)).catch(() => undefined);
   }
 }

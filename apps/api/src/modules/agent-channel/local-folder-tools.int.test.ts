@@ -4,6 +4,7 @@ import {
   type FolderOperationResult,
   type FolderWrite,
   type LocalFolderCall,
+  MAX_TOOL_CALLS_PER_TURN,
 } from "@ocw/contracts";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
@@ -199,7 +200,10 @@ it("allows a named personal agent and refuses another owner, a spent cap and an 
       kind: "roots",
       folders: [{ folderId: f.folderId }],
     });
-    await seed.query("update app.agent_turns set tool_calls=8 where event_id=$1", [id]);
+    await seed.query("update app.agent_turns set tool_calls=$2 where event_id=$1", [
+      id,
+      MAX_TOOL_CALLS_PER_TURN,
+    ]);
     expect((await cell(id, { op: "list" })).body).toMatchObject({ kind: "refused" });
     const adminId = (
       await seed.query("select user_id from app.org_members where user_id<>$1 limit 1", [ownerId])

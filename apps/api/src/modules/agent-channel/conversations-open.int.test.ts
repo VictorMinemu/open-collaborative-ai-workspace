@@ -616,7 +616,7 @@ describe("refusals (PD-07, E8): each with its fixed sentence, recorded through t
     ).toEqual({ tool_calls: 0 });
   });
 
-  it("the turn's ninth tool call → cap_reached", async () => {
+  it("the tool call past the turn's cap → cap_reached", async () => {
     const automationId = await createAutomation();
     const { ev } = await runTurn(automationId);
     await s.su.query("update app.agent_turns set tool_calls = $2 where event_id = $1", [

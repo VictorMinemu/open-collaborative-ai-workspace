@@ -208,7 +208,7 @@ describe("installed workspace API", () => {
     };
     Object.assign(config.getRuntimeConfig().workspace!, { viewer });
     const session = `/api/v1/work-sessions/${crypto.randomUUID()}`;
-    // ADR-0115: only denylisted or malformed paths are unavailable now.
+    // ADR-0116: only denylisted or malformed paths are unavailable now.
     const operation = await api.post("/api/v1/devices/pairings/lookup").catch((err: unknown) => err);
     expect(operation).toMatchObject(unsupported);
     expect(errorMessage(operation)).toBe("This action isn't available in the desktop app.");
@@ -250,7 +250,7 @@ describe("installed workspace API", () => {
   });
 });
 
-describe("installed generic member requests (ADR-0115)", () => {
+describe("installed generic member requests (ADR-0116)", () => {
   const viewer = {
     userId: crypto.randomUUID(),
     sessionId: crypto.randomUUID(),

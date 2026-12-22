@@ -44,7 +44,7 @@ export async function privateRequest<T>(
     throw new Error("Unsupported export operation");
   }
   if (workspace) {
-    // ADR-0115: the same human request through main, bound to the original cookie session and exact viewer. The
+    // ADR-0116: the same human request through main, bound to the original cookie session and exact viewer. The
     // proof travels as the confirmation header; a file goes only to a fixed raw upload with its fixed headers.
     if (options.headers && !file)
       throw new ApiRequestError(

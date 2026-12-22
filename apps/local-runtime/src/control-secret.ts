@@ -35,6 +35,10 @@ const unavailable = () => new Error("Protected runtime control unavailable");
 
 /** Called once by the trusted host. No registration is inferred from
  * configuration, a device key, a file in the installation or an environment. */
+export function serviceControlRegistered() {
+  return supervisor !== undefined;
+}
+
 export function registerServiceControlProvider(resolve: Supervisor) {
   if (supervisor) throw unavailable();
   supervisor = resolve;

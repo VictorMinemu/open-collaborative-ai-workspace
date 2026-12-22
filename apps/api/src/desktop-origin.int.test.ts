@@ -155,7 +155,7 @@ describe("installed workspace authentication", () => {
         ).toBe(403);
       }
     }
-    // ADR-0115: an unlisted query on a typed read, a malformed path and a denylisted route stay refused.
+    // ADR-0116: an unlisted query on a typed read, a malformed path and a denylisted route stay refused.
     for (const path of [
       "/api/v1/work-projects?next=x",
       "/api/v1/work-sessions/a%5cb/controls",
@@ -260,6 +260,42 @@ describe("installed workspace authentication", () => {
     } finally {
       await device.close();
     }
+  });
+  // OCW-002, OCW-012, OCW-013: these writes and reads reach their owning modules from the installed
+  // origin, which still decide them for the cookie owner. Nothing here is refused as an origin.
+  it("hands the clock, card decisions, answers and member attachment reads to their owning modules", async () => {
+    const me = MeResponse.parse((await other.request("GET", "/api/v1/me")).body);
+    const headers = {
+      origin,
+      "x-ocw-workspace": "installed",
+      "x-ocw-viewer": [me.sessionId, otherId, me.organization.id].join("."),
+    };
+    const card = `/api/v1/cards/${randomUUID()}`;
+    const tap = { action: "clock_in", clientKey: randomUUID(), source: "sidebar" };
+    for (const [method, path, body] of [
+      ["POST", "/api/v1/hr/clock", tap],
+      ["GET", card, undefined],
+      ["POST", `${card}/decision`, { outcome: "approved" }],
+      ["POST", `${card}/answer`, { option: 0 }],
+      ["GET", `/api/v1/attachments/${randomUUID()}/download?content=1`, undefined],
+    ] as const) {
+      const response = await other.request(method, path, body, { headers });
+      expect(response.status, path).not.toBe(401);
+      expect((response.body?.error as { code?: string } | undefined)?.code, path).not.toBe("invalid_origin");
+    }
+    // A field outside the clock contract is still refused at the installed boundary.
+    const extra = await other.request(
+      "POST",
+      "/api/v1/hr/clock",
+      { ...tap, personId: randomUUID() },
+      { headers },
+    );
+    expect(extra.status).toBe(403);
+    // Without the viewer proof the installed origin is refused before any module runs.
+    const { "x-ocw-viewer": _, ...unbound } = headers;
+    expect(
+      (await other.request("POST", `${card}/decision`, { outcome: "approved" }, { headers: unbound })).status,
+    ).toBe(403);
   });
   it("attributes a send once and refuses reads and writes after the channel owner removes access", async () => {
     const room = await admin.request("POST", "/api/v1/channels", {
@@ -467,7 +503,7 @@ describe("installed workspace authentication", () => {
   });
 });
 
-describe("installed generic member requests (ADR-0115)", () => {
+describe("installed generic member requests (ADR-0116)", () => {
   async function bound() {
     const client = await desktop();
     const me = MeResponse.parse((await client.request("GET", "/api/v1/me")).body);

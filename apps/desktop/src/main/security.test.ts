@@ -43,7 +43,7 @@ it.each([
   else expect(result).not.toHaveProperty("preload");
 });
 
-it("opens an installed window's own main-frame https navigation in the system browser once (ADR-0115)", () => {
+it("opens an installed window's own main-frame https navigation in the system browser once (ADR-0116)", () => {
   // A connector sign-in in the installed app assigns the provider's authorize URL to the page.
   const mainFrame = { url: "ocw-app://workspace/login", framesInSubtree: [] as unknown[] };
   const child = { url: "https://viewer.example/frame" };

@@ -18,7 +18,7 @@ files_reviewed_list:
   - apps/web/lib/api.ts
   - apps/web/lib/private-actions.ts
   - apps/web/lib/workspace-transfer.ts
-  - docs/adr/0115-installed-workspace-member-pass-through.md
+  - docs/adr/0116-installed-workspace-member-pass-through.md
 findings:
   critical: 1
   warning: 4
@@ -27,7 +27,7 @@ findings:
 status: issues_found
 ---
 
-# Quick 261221-m6u: Code Review Report (ADR-0115 installed member pass-through)
+# Quick 261221-m6u: Code Review Report (ADR-0116 installed member pass-through)
 
 **Reviewed:** 2026-12-21
 **Depth:** deep (contracts, Electron main, API hooks and the route handlers they reach)
@@ -87,7 +87,7 @@ const signal = AbortSignal.any([
 - `apps/api/src/modules/ocw-mcp/http.ts:241-273`. This is `POST|GET|DELETE /api/v1/ocw-mcp` with `authz: "mcp"`, registered only when `mcpOAuth.enabled` (`OCW_MCP_EXTERNAL`).
 - `apps/api/src/modules/mini-apps/viewer-response.ts:29-38`. This is `GET /api/v1/mini-apps/viewer/abi-1` (`MINI_APP_VIEWER_PATH`) with `authz: "public"`, registered only when `OCW_APP_VIEWER_ORIGIN` is set.
 
-**Issue:** ADR-0115 states that the guard "proves over the live route registry that every public, cell, device and MCP route is covered". The test stack sets neither `OCW_MCP_EXTERNAL` nor `OCW_APP_VIEWER_ORIGIN`, so neither route is registered while the test runs. I verified with the contracts at this tree:
+**Issue:** ADR-0116 states that the guard "proves over the live route registry that every public, cell, device and MCP route is covered". The test stack sets neither `OCW_MCP_EXTERNAL` nor `OCW_APP_VIEWER_ORIGIN`, so neither route is registered while the test runs. I verified with the contracts at this tree:
 
 ```
 workspaceOperation("POST", "/api/v1/ocw-mcp")                 -> { scope: "member", generic: true }
@@ -122,7 +122,7 @@ The renderer can choose `code` and `state`, and main attaches the real cookie. T
 - `apps/desktop/src/main/workspace-transport.ts:1783-1789` (generic replies skip `transfers.project`)
 - `apps/web/lib/workspace-transfer.ts:55-63` (`workspaceFetch` throws `unavailable()` for a non-ticket URL)
 
-**Issue:** `POST skills/:id/working/upload` has no typed entry, so it's generic. Main deliberately skips `project()` for generic replies, so the raw object-storage capability, a signed PUT URL, crosses IPC into the renderer. ADR-0081 says "An object capability stays in main. The renderer sees a one-use, random…", and ADR-0115 says generic replies never become grants. The next step, `uploadImportFile` → `uploadIssuedObject` → `workspaceFetch(url, PUT)`, needs a main-held ticket. The raw URL isn't one, so `workspaceFetch` throws `unavailable()`. The desktop user mints a storage URL, sees it leak into renderer memory, and then gets "Couldn't upload the file". The web coverage guard passes because it only checks that `workspaceOperation` accepts the first call.
+**Issue:** `POST skills/:id/working/upload` has no typed entry, so it's generic. Main deliberately skips `project()` for generic replies, so the raw object-storage capability, a signed PUT URL, crosses IPC into the renderer. ADR-0081 says "An object capability stays in main. The renderer sees a one-use, random…", and ADR-0116 says generic replies never become grants. The next step, `uploadImportFile` → `uploadIssuedObject` → `workspaceFetch(url, PUT)`, needs a main-held ticket. The raw URL isn't one, so `workspaceFetch` throws `unavailable()`. The desktop user mints a storage URL, sees it leak into renderer memory, and then gets "Couldn't upload the file". The web coverage guard passes because it only checks that `workspaceOperation` accepts the first call.
 
 **Fix:** Add a typed entry, for example `["POST skills/:id/working/upload", member(WorkingUploadView, StartWorkingUploadRequest)]`, and extend `project()` to turn `uploadUrl` into an upload ticket. Reuse the `/(attachments|imports|skill-imports)$` branch with the size and type checks against the request body, and allow `uploadUrl: null`. Until then, add the path to `typedOnlyPrefixes` so the call fails before a URL is minted. Separately, `WorkingUploadAnswer.parse` throws on `uploadUrl: null` (already stored), which the API returns on purpose (`working.ts:720`).
 
@@ -130,7 +130,7 @@ The renderer can choose `code` and `state`, and main attaches the real cookie. T
 
 **File:** `apps/desktop/src/main/workspace-transfer.ts:292-309` (`releaseParts` / `end`), `:938` (5 min expiry), `:964-976` (`write` → 413), `:989-1000` (finish)
 
-**Issue:** ADR-0115 says main "zero-fills the bytes once sent", citing ADR-0052. Parts are wiped only inside the `finish` branch. On `cancel`, the 5-minute expiry, a `413` from an oversized or mismatched write, a viewer or generation change, or `close()`, `end()` → `releaseParts()` sets `stream.parts = undefined` without wiping. Up to 10 MiB of dictation or meeting audio, or a 2 MiB key-export file, stays in the main-process heap until GC. A cancelled dictation is the common case (the user aborts recording upload).
+**Issue:** ADR-0116 says main "zero-fills the bytes once sent", citing ADR-0052. Parts are wiped only inside the `finish` branch. On `cancel`, the 5-minute expiry, a `413` from an oversized or mismatched write, a viewer or generation change, or `close()`, `end()` → `releaseParts()` sets `stream.parts = undefined` without wiping. Up to 10 MiB of dictation or meeting audio, or a 2 MiB key-export file, stays in the main-process heap until GC. A cancelled dictation is the common case (the user aborts recording upload).
 
 **Fix:**
 

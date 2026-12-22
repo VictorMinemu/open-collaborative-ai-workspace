@@ -11,6 +11,7 @@ import {
   type BotWorkSessionRefusal,
   type BotWorkZoneProfileInput,
   WORK_SESSION_GRAINS as G,
+  MAX_TOOL_CALLS_PER_TURN,
   RUNTIME_FILE_ROUTE,
 } from "@ocw/contracts";
 import pg from "pg";
@@ -1269,7 +1270,7 @@ describe("the session-output rule, both tools (D-11, WR-02, E11)", () => {
 });
 
 describe("caps and the hourly budget (D-06, PD-12, E8, E9, T-07.17.1.1-13-04)", () => {
-  it("five uploads then the sixth → file_cap_reached; downloads have their own five; the ninth call → cap_reached", async () => {
+  it("five uploads then the sixth → file_cap_reached; downloads have their own five; the call past the cap → cap_reached", async () => {
     const { workSessionId, rootId } = await idleSession();
     const file = await chatFile(randomBytes(256));
     const eventId = await askWithFile(rootId, file.id);
@@ -1292,7 +1293,11 @@ describe("caps and the hourly budget (D-06, PD-12, E8, E9, T-07.17.1.1-13-04)", 
       downloadedBody((await downloadServed({ eventId, workSessionId, path: "README.md" })).r);
     }
     expect((await turnRow(eventId)).tool_calls).toBe(8);
-    // The ninth call of the turn: the claim's cap.
+    // The call past the turn's cap (ADR-0112): the claim refuses it.
+    await su.query("update app.agent_turns set tool_calls = $2 where event_id = $1", [
+      eventId,
+      MAX_TOOL_CALLS_PER_TURN,
+    ]);
     await refusedWith(downloadCall({ eventId, workSessionId, path: "README.md" }), "cap_reached");
     const ledger = await ledgerOfTurn(eventId);
     expect(ledger.map((r) => [r.direction, r.status])).toEqual([
@@ -1302,10 +1307,13 @@ describe("caps and the hourly budget (D-06, PD-12, E8, E9, T-07.17.1.1-13-04)", 
     ]);
   });
 
-  it("a turn at 8 tool calls → cap_reached from the claim for both tools; nothing moves", async () => {
+  it("a turn at its tool-call cap → cap_reached from the claim for both tools; nothing moves", async () => {
     const { workSessionId, rootId } = await idleSession();
     const { eventId, attachmentId } = await fileTurn(rootId);
-    await su.query("update app.agent_turns set tool_calls = 8 where event_id = $1", [eventId]);
+    await su.query("update app.agent_turns set tool_calls = $2 where event_id = $1", [
+      eventId,
+      MAX_TOOL_CALLS_PER_TURN,
+    ]);
     for (const tool of BOTH) {
       await refusedWith(moveCall(tool, { eventId, workSessionId, attachmentId }), "cap_reached");
     }

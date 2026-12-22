@@ -47,6 +47,7 @@ export * from "./folder-policy";
 export * from "./folder-result";
 export * from "./folder-snapshot";
 export * from "./folder-transfer";
+export * from "./growth-model";
 export * from "./health";
 export * from "./hr/index";
 export * from "./hr-agent-channel";

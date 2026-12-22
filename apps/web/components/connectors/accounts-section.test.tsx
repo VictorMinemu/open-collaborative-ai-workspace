@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as ConfigModule from "@/lib/config";
 import { AccountsSection, accountRequestBody } from "./accounts-section";
 
-/** ADR-0115: which sign-in entry points the connector page offers in each client (rendered to static markup). */
+/** ADR-0116: which sign-in entry points the connector page offers in each client (rendered to static markup). */
 
 const h = vi.hoisted(() => ({ installed: false, desktop: null as Record<string, unknown> | null }));
 

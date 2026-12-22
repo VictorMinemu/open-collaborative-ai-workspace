@@ -1,4 +1,11 @@
-import { GROWTH_LIMITS, type GrowthPurpose, type GrowthReason, ModelRef, modelRefKey } from "@ocw/contracts";
+import {
+  GROWTH_LIMITS,
+  GrowthModel,
+  type GrowthPurpose,
+  type GrowthReason,
+  isGrowthPool,
+  modelRefKey,
+} from "@ocw/contracts";
 import { memoryGrowthRuns, memoryGrowthSteps, type Tx, withSavepoint } from "@ocw/db";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { backendClassOf, buildModelMessages, consumeGeneration, type GrowthBuildInput } from "../ai-chat";
@@ -36,9 +43,8 @@ export async function prepareGrowthCall<T>(
   const purposes = stages(recipe.kind);
   const live = await liveGrowthRun(tx, deps, identity, purposes[0]!, lock);
   if (!live) return refuse("consent_changed");
-  const parsed = ModelRef.safeParse(live.settings.model);
-  if (!parsed.success || parsed.data.backend === "chatgpt_plan" || !live.settings.model)
-    return refuse("model_unavailable");
+  const parsed = GrowthModel.safeParse(live.settings.model);
+  if (!parsed.success || !live.settings.model) return refuse("model_unavailable");
   const prepared = await recipe.prepare(tx, deps, live.run, lock);
   if (!prepared) return refuse("no_sources");
   if (prepared.inputs.length !== purposes.length || prepared.inputs.some((b, i) => b.stage !== purposes[i]))
@@ -61,8 +67,10 @@ export async function prepareGrowthCall<T>(
   };
 }
 
-export async function resolveGrowthModel(tx: Tx, deps: GrowthDeps, ref: ModelRef, userId: string) {
-  if (ref.backend === "chatgpt_plan") return null;
+/** An organization key or the mock, resolved in `tx`. The subscription pool is resolved outside any transaction
+ * (`dispatchGrowth`), so it never resolves here. */
+export async function resolveGrowthModel(tx: Tx, deps: GrowthDeps, ref: GrowthModel, userId: string) {
+  if (isGrowthPool(ref) || ref.backend === "chatgpt_plan") return null;
   try {
     const resolved = await deps.modelGateway.resolve(tx, ref, userId);
     return resolved.allowsMaxOutputTokens && modelRefKey(resolved.ref) === modelRefKey(ref) ? resolved : null;
@@ -117,19 +125,26 @@ export async function reserveGrowthCalls<T>(
     policy.dailyLimit,
   );
   if (denied) return refuse(denied);
-  if (!(await resolveGrowthModel(tx, deps, ref, ownerUserId))) return refuse("model_unavailable");
+  // ADR-0115: the pool's availability was just decided by the live policy (its account list, read here); its token
+  // and model are resolved per call, outside any transaction.
+  const pool = isGrowthPool(ref);
+  if (!pool && !(await resolveGrowthModel(tx, deps, ref, ownerUserId))) return refuse("model_unavailable");
   return withSavepoint<Reserved | Refusal>(
     tx,
     async (sp) => {
       const admitted: Step[] = [];
       for (const purpose of purposes) {
-        const counted = await consumeGeneration(sp, {
-          userId: ownerUserId,
-          backendClass: backendClassOf(ref.backend),
-          policy: policy.policy,
-          now,
-        });
-        if (!counted.ok) return refuse("quota");
+        // The organization's subscription is no person's quota and no organization-key spend (ADR-0114, ADR-0115):
+        // only the growth limits (steps per day) bound it.
+        if (!pool) {
+          const counted = await consumeGeneration(sp, {
+            userId: ownerUserId,
+            backendClass: backendClassOf(ref.backend),
+            policy: policy.policy,
+            now,
+          });
+          if (!counted.ok) return refuse("quota");
+        }
         const [step] = await sp
           .insert(steps)
           .values({

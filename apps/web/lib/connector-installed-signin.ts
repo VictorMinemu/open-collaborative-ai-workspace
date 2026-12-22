@@ -16,7 +16,7 @@ import { connectorKeys } from "./connector-queries";
 import { mcpKeys } from "./mcp-queries";
 
 /**
- * ADR-0115: a connector sign-in started in the installed desktop app. Main opens a one-shot 127.0.0.1 listener and
+ * ADR-0116: a connector sign-in started in the installed desktop app. Main opens a one-shot 127.0.0.1 listener and
  * the start request carries its port and flow token. The provider's page opens in the system browser; after consent
  * the API parks the code and sends that browser to the listener with a one-time release, which only a browser on
  * this machine can deliver. With the release, this redeems the sign-in (`POST /connectors/oauth/complete`). Without a

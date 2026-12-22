@@ -27,6 +27,8 @@ import {
   POOL_LIMITS,
   POOL_PROVIDER_OF_RUNTIME,
   PoolProvider,
+  PROJECT_FOLDER_UNAVAILABLE,
+  PROJECT_FOLDER_UNAVAILABLE_MESSAGE,
   PROMPT_FILES_UPDATE_DEVICE,
   PromptControlTarget,
   type RuntimeId,
@@ -2301,10 +2303,16 @@ export class WorkSessionService implements DeviceSessionHandler {
   }
 
   /** A live signed writer can be outside the requester's audience. The row check under the
-   * project lock covers starts still queued for delivery. Neither check grants a physical lease. */
+   * project lock covers starts still queued for delivery. Neither check grants a physical lease.
+   * ADR-0111: a folder the device reports without Git is shared, so it never has a writer. */
   async checkoutWriter(tx: Tx, projectId: string, deviceId: string) {
     const connection = this.deps.hub.checkoutConnection(deviceId);
     if (!connection) return null;
+    const [project] = await tx
+      .select({ git: projects.git })
+      .from(projects)
+      .where(and(eq(projects.id, projectId), eq(projects.deviceId, deviceId)));
+    if (project?.git === false) return null;
     const observed = connection.occupied(projectId);
     if (observed) return observed;
     const [writer] = await tx
@@ -2409,6 +2417,23 @@ export class WorkSessionService implements DeviceSessionHandler {
       await this.setStatus(tx, claimed, "completed");
     } else await this.restart(tx, claimed, "admit");
     return true;
+  }
+
+  /** Any start of this session named its checkout project (every launch since 0.7; never one from 0.6.8). */
+  private async launchedWithCheckout(tx: Tx, s: SessionRow): Promise<boolean> {
+    const [row] = await tx
+      .select({ id: deviceCommands.id })
+      .from(deviceCommands)
+      .where(
+        and(
+          eq(deviceCommands.organizationId, s.organizationId),
+          eq(deviceCommands.workSessionId, s.id),
+          eq(deviceCommands.kind, "session.start"),
+          sql`${deviceCommands.payload} ? 'checkoutProjectId'`,
+        ),
+      )
+      .limit(1);
+    return !!row;
   }
 
   /** A provider thread is only meaningful on its admitted project and adapter.
@@ -3979,8 +4004,18 @@ export class WorkSessionService implements DeviceSessionHandler {
         await this.requeueUnstarted(tx, s);
         await this.failInFlight(tx, s, "The device restarted");
         if (s.runtimeSessionId && !(await this.canResumeThread(tx, s))) {
-          await this.setStatus(tx, s, "host_offline");
-          continue;
+          // A session launched before checkouts were recorded (0.6.8: no start ever named a checkout project) can
+          // never prove its thread, so parking it waits forever. Start it fresh on the same project and keep its
+          // history. A 0.7 launch keeps its thread parked until the proof comes back.
+          if (s.checkoutAdmission !== null || (await this.launchedWithCheckout(tx, s))) {
+            await this.setStatus(tx, s, "host_offline");
+            continue;
+          }
+          await tx
+            .update(workSessions)
+            .set({ runtimeSessionId: null })
+            .where(and(eq(workSessions.organizationId, s.organizationId), eq(workSessions.id, s.id)));
+          s.runtimeSessionId = null;
         }
         await this.restart(tx, s);
       }
@@ -5190,7 +5225,9 @@ export class WorkSessionService implements DeviceSessionHandler {
           await this.setStatus(tx, s, "failed", {
             lastError: noGit
               ? `${NO_GIT_WORKTREE_MESSAGE}. The project is now known to have no git: a new session there runs in the project folder, without a worktree.`
-              : (error ?? "The session could not start"),
+              : error === PROJECT_FOLDER_UNAVAILABLE
+                ? PROJECT_FOLDER_UNAVAILABLE_MESSAGE
+                : (error ?? "The session could not start"),
           });
         } else {
           if (s.status === "provisioning") await this.setStatus(tx, s, "idle");

@@ -2545,6 +2545,9 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_automation_propose",
         "ocw_record_update",
         "ocw_consult_agent",
+        "ocw_connector_list",
+        "ocw_connector_call",
+        "ocw_http_request",
         "ocw_attachment_read",
         "ocw_work_session_start",
         "ocw_work_session_prompt",
@@ -7293,6 +7296,7 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
       "skill_draft_turn_limit",
       "skill_draft_daily_limit",
       "sandbox_unavailable",
+      "skill_draft_unavailable",
     ]);
     expect([...SKILL_REFUSAL_CODES]).toEqual([...skills.SKILL_REFUSAL_CODES]);
     expect([...SkillRefusalCode.options]).toEqual(skills.SkillRefusalCode.options);

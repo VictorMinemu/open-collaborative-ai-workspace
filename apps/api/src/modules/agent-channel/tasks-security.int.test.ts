@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { BUILTIN_TOOLS } from "@ocw/contracts";
+import { BUILTIN_TOOLS, MAX_TOOL_CALLS_PER_TURN } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
 import {
@@ -245,15 +245,18 @@ describe("turns without the tool (E14, E15)", () => {
     ).toBe(0);
   });
 
-  it("a turn that used its 8 tool calls still continues its task (D-13: outside the cap)", async () => {
+  it("a turn that used its tool calls (the cap) still continues its task (D-13: outside the cap)", async () => {
     const { taskId, event } = await startTaskFor(s, { who: s.sam, conversationId: engId });
-    await s.su.query("update app.agent_turns set tool_calls = 8 where event_id = $1", [event.eventId]);
+    await s.su.query("update app.agent_turns set tool_calls = $2 where event_id = $1", [
+      event.eventId,
+      MAX_TOOL_CALLS_PER_TURN,
+    ]);
     expect((await continueAs(s, event)).body).toMatchObject({ ok: true });
     expect((await taskRow(s, taskId)).status).toBe("waiting");
     expect(
       (await s.su.query("select tool_calls from app.agent_turns where event_id = $1", [event.eventId]))
         .rows[0],
-    ).toEqual({ tool_calls: 8 });
+    ).toEqual({ tool_calls: MAX_TOOL_CALLS_PER_TURN });
   });
 });
 

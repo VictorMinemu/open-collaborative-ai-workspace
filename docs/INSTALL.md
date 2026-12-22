@@ -341,12 +341,11 @@ and XFS project quotas in [infra/sandbox/README.md](../infra/sandbox/README.md).
 
 ## Work Zone servers (no desktop app)
 Your workspace serves the [Local Runtime installer](SERVER.md#pairing) for Linux and macOS.
-Before you start, confirm that the service account has a supported protected signer. **The stock
-installer alone cannot provide this.** A host without one stops before enrollment. Leave that
-service offline until its administrator can supply a qualified signer for the selected supervisor.
-
-Once the service account is ready, run `ocw-runtime setup` on the target. The device owner reviews
-the request in **Settings › Devices** and compares the machine, organization and key checksum.
+Run the install command from **Settings › Devices › Add a device › Server** as the service account,
+then run `ocw-runtime setup`. The owner enters the code it shows in **Settings › Devices** and
+confirms the machine. Comparing the key checksum is optional. The runtime keeps its device key in
+files owned by the service account, so the server ends up a signed device
+([ADR-0110](adr/0110-account-file-service-key-custody.md)).
 Finish registering the repositories, then check the service with `ocw-runtime doctor` before sharing it.
 See [the server guide](SERVER.md) for installation requirements and service diagnostics.
 
@@ -356,8 +355,8 @@ clients and complete the [device upgrade and activation checks](SERVER.md#device
 before retiring older readers. The signed-only release cannot admit a device using its old token.
 
 **Transition mode (0.7).** `OCW_ACCEPT_LEGACY_DEVICE_TOKEN` defaults to `true`. During the 0.7
-transition, devices paired with 0.6.8 keep connecting with their token, and a server without a
-protected signer can still pair with an approved user code. Every legacy use is audited. Once
+transition, devices paired with 0.6.8 keep connecting with their token, and a 0.7 runtime that
+still holds one binds its own key on start (no owner step). Every legacy use is audited. Once
 Settings › Devices shows every device as upgraded, set `OCW_ACCEPT_LEGACY_DEVICE_TOKEN=false` in
 `.env` and run `docker compose up -d`. Details:
 [SERVER.md › Transition mode](SERVER.md#transition-mode) and
@@ -484,6 +483,38 @@ The owner and admins see versions, status and history in Settings › Devices; o
 The runtime itself follows the same level on servers: the **OCW runtime** row in the same list updates it to the
 build your workspace serves ([SERVER.md › Updates](SERVER.md#updates)). On a desktop, the runtime ships inside the
 app and changes when you install a new app release.
+
+## Desktop app updates and the Staging channel
+
+The desktop app installed from a GitHub release updates itself from later releases: the tray and the Runtime menu show
+**Check for updates…**, the download and **Restart to update**, and the restart waits until no Work Zone turn runs.
+Where it cannot replace itself (the `.deb`, a Mac running from the disk image or a folder it cannot write), the same
+menus link to the release page instead.
+
+Each installation follows one **update channel**, chosen in the tray or the Runtime menu under **Update channel**
+([ADR-0109](adr/0109-desktop-update-channels.md)):
+
+| Channel | Follows | For |
+| --- | --- | --- |
+| Stable (default) | Releases tagged `vX.Y.Z`, the ones GitHub marks Latest | Everyone |
+| Staging | Pre-releases tagged `vX.Y.Z-staging.N`, built from the `staging` branch | Testers of the staging environment |
+
+- The choice belongs to this computer's app only. No workspace, web page or admin can change it.
+- A build installed from a staging pre-release starts on Staging; any other build starts on Stable.
+- Changing the channel checks for updates at once. The choice is locked while an update downloads or waits to restart.
+- There is no downgrade. Moving from Staging to Stable keeps the staging build until a newer stable release is out;
+  the app then says "OCW stays on this staging build until a newer stable release is out."
+- A Staging installation follows staging builds only. To pick up a stable release, switch back to Stable.
+- The release-page notice (`.deb`, disk image) always points to stable releases, and those installs show no channel
+  menu.
+
+Releasing a staging build: set `apps/local-runtime/package.json` to the base version (`0.7.5` for `v0.7.5-staging.1`),
+then run `gh workflow run release-unsigned.yml --ref staging -f tag=v0.7.5-staging.1`. The workflow publishes a GitHub
+pre-release (never Latest) with `staging.yml`, `staging-mac.yml` and `staging-linux.yml`. It refuses any other
+pre-release suffix.
+
+Headless servers have no channel. A server's runtime updates itself to the build its own server serves
+([SERVER.md › Updates](SERVER.md#updates)), so a device paired to the staging server follows the staging build.
 
 ## Search and web research
 

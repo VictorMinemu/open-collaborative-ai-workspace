@@ -310,7 +310,7 @@ export type MemberConnectorList = z.infer<typeof MemberConnectorList>;
 const LoopbackToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
 
 /**
- * ADR-0115: where the installed desktop app listens for the end of a connector sign-in, on 127.0.0.1 only. The API
+ * ADR-0116: where the installed desktop app listens for the end of a connector sign-in, on 127.0.0.1 only. The API
  * sends the consenting browser there with a one-time release; a browser on another machine reaches its own loopback
  * (nothing listens, or a listener for another token refuses), so the release never leaves the starting machine.
  */
@@ -326,7 +326,7 @@ export type ConnectStartRequest = z.infer<typeof ConnectStartRequest>;
 
 /**
  * `POST /api/v1/connectors/:id/connect`: only where to send the browser; the flow state stays server-side. A start
- * from the installed desktop client with a loopback (ADR-0115) also gets `flowId`: the client opens the system
+ * from the installed desktop client with a loopback (ADR-0116) also gets `flowId`: the client opens the system
  * browser, waits for the release on its loopback and redeems it with `POST /connectors/oauth/complete`.
  */
 export const ConnectStartResponse = z.object({ authorizeUrl: z.string(), flowId: Id.optional() });

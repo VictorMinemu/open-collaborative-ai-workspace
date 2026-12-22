@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { z } from "zod";
 import {
   BACKGROUND_SENTENCES,
   BACKGROUND_TOOLS,
   type PrivateEvent,
   type TurnContext,
 } from "./agent-channel-protocol.js";
-import { createAgentChannelClient } from "./api-client.js";
+import { type AgentChannelClient, AgentChannelHttpError, createAgentChannelClient } from "./api-client.js";
+import { BACKGROUND_TOOL_SENTENCES } from "./background-tools.js";
 import { openClawAgentIdFor } from "./mention-mapper.js";
 import { privateSessionKey } from "./subagent-lane.js";
 import { type FakeAgentChannelApi, startFakeAgentChannelApi } from "./testing/fake-agent-channel-api.js";
@@ -177,4 +179,73 @@ it("does not give a legacy public turn a result tool and uses only the fixed den
   api.backgroundAnswers.set("/subagents/launch", { ok: false, code: "unknown", reason: "secret canary" });
   expect(JSON.stringify(await t?.execute("two", calls[2][2]))).not.toContain("secret canary");
   expect(api.backgroundCalls[0]?.body.requestId).not.toBe(api.backgroundCalls[1]?.body.requestId);
+});
+
+it("OCW-010: proposing the same plan again in a turn reuses its request id (one mission); another plan gets its own", async () => {
+  const { ctx } = begin(["ocw_mission_propose"]);
+  const t = get("ocw_mission_propose", ctx);
+  if (!t) throw new Error("The offered tool is missing");
+  expect((await t.execute("one", { plan })).details.ok).toBe(true);
+  expect((await t.execute("two", { plan })).details.ok).toBe(true);
+  const other = { ...plan, objective: "Review the launch budget" };
+  expect((await t.execute("three", { plan: other })).details.ok).toBe(true);
+  const ids = api.backgroundCalls.map((c) => c.body.requestId);
+  expect(ids[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+  expect(ids[1]).toBe(ids[0]);
+  expect(ids[2]).not.toBe(ids[0]);
+});
+
+it("OCW-010: a failed call says what happened and whether trying again is safe, never 'This check was interrupted'", async () => {
+  const { ctx } = begin(["ocw_mission_propose", "ocw_subagent_launch"]);
+  const failures: Array<[unknown, string, string]> = [
+    [new TypeError("fetch failed"), "unconfirmed", BACKGROUND_TOOL_SENTENCES.unconfirmed_retry_safe],
+    [
+      new DOMException("The operation timed out.", "TimeoutError"),
+      "unconfirmed",
+      BACKGROUND_TOOL_SENTENCES.unconfirmed_retry_safe,
+    ],
+    [
+      new AgentChannelHttpError(500, "/missions/propose", "500"),
+      "unconfirmed",
+      BACKGROUND_TOOL_SENTENCES.unconfirmed_retry_safe,
+    ],
+    [new z.ZodError([]), "unconfirmed", BACKGROUND_TOOL_SENTENCES.unconfirmed_retry_safe],
+    [
+      new AgentChannelHttpError(400, "/missions/propose", "400", "bad_request"),
+      "invalid_request",
+      BACKGROUND_SENTENCES.invalid_request,
+    ],
+    [
+      new AgentChannelHttpError(404, "/missions/propose", "404", "unknown_turn"),
+      "not_in_turn",
+      BACKGROUND_SENTENCES.not_in_turn,
+    ],
+    [
+      new AgentChannelHttpError(409, "/missions/propose", "409", "conflict"),
+      "conflict",
+      BACKGROUND_SENTENCES.conflict,
+    ],
+  ];
+  for (const [error, code, text] of failures) {
+    setToolGuardClient({
+      missionPropose: async () => {
+        throw error;
+      },
+      subagentLaunch: async () => {
+        throw error;
+      },
+    } as unknown as AgentChannelClient);
+    const r = await get("ocw_mission_propose", ctx)?.execute(randomUUID(), { plan });
+    expect(r?.details, String(error)).toEqual({ ok: false, code });
+    expect(r?.content[0]?.text, String(error)).toBe(text);
+    expect(r?.content[0]?.text).not.toBe(BACKGROUND_SENTENCES.interrupted);
+  }
+  // A tool whose repeat is not deduplicated says to check first.
+  setToolGuardClient({
+    subagentLaunch: async () => {
+      throw new TypeError("fetch failed");
+    },
+  } as unknown as AgentChannelClient);
+  const launch = await get("ocw_subagent_launch", ctx)?.execute(randomUUID(), calls[2][2]);
+  expect(launch?.content[0]?.text).toBe(BACKGROUND_TOOL_SENTENCES.unconfirmed_check_first);
 });

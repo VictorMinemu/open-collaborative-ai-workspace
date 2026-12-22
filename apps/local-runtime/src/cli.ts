@@ -128,6 +128,7 @@ import { protectedRunningBuild } from "./maintenance/supervision.js";
 import { PairingCancelledError, pairByDeviceCode, rotateDeviceKey } from "./pair.js";
 import { assertProjectDirAllowed, noGitNotice } from "./project-dir.js";
 import { PROJECTS_ROOT_REFUSAL_SENTENCES, projectsRootStatus, setProjectsRoot } from "./projects-root.js";
+import { registerAccountFileCustody } from "./service/account-file-custody.js";
 import { createShutdownGuard, selfUpdateExit, stopSignal } from "./service/hand-over.js";
 import { defaultServiceDeps, serviceCommand } from "./service/index.js";
 import {
@@ -1045,6 +1046,9 @@ async function main(argv: string[]): Promise<void> {
   const [cmd = "run", ...rest] = argv;
   await new Promise<void>((ready) => setImmediate(ready));
   if (await startLinuxServiceHost(argv, (release) => verifyServiceVersion(true, release))) return;
+  // ADR-0110: without a qualified supervisor (ADR-0100 or an embedding desktop), the device key and the
+  // local control record are kept in files of this account. Nothing is read or written until used.
+  if (!currentLinuxService(ocwHome())) registerAccountFileCustody(ocwHome());
   switch (cmd) {
     case "run":
       await verifyServiceVersion(true);

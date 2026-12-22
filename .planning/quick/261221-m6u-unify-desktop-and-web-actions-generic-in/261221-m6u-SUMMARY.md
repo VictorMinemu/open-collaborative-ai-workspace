@@ -2,7 +2,7 @@
 phase: quick-261221-m6u
 plan: 01
 subsystem: desktop-workspace
-tags: [electron, installed-workspace, pass-through, oauth, connectors, contracts, adr-0115]
+tags: [electron, installed-workspace, pass-through, oauth, connectors, contracts, adr-0116]
 
 requires:
   - phase: ADR-0081
@@ -13,7 +13,7 @@ provides:
   - API acceptance of installed generic member requests, private actions and mini-app writes
   - web parity (private actions and raw uploads through the bridge) and a web-wide coverage guard
   - installed connector OAuth completion (flow id, parked outcome, POST /connectors/oauth/complete)
-  - ADR-0115
+  - ADR-0116
 affects: [desktop, installed-workspace, connectors, private-actions, dictation, meetings, keychain-import]
 
 actuals:
@@ -40,7 +40,7 @@ key-files:
     - apps/web/components/connectors/accounts-section.test.tsx
     - apps/desktop/src/main/connector-loopback.ts
     - apps/desktop/src/main/connector-loopback.test.ts
-    - docs/adr/0115-installed-workspace-member-pass-through.md
+    - docs/adr/0116-installed-workspace-member-pass-through.md
   modified:
     - packages/contracts/src/desktop-operations.ts
     - packages/contracts/src/desktop-transfer.ts
@@ -59,7 +59,7 @@ key-files:
     - apps/web/components/connectors/accounts-section.tsx
 
 key-decisions:
-  - "ADR-0115: untyped cookie member routes pass through the installed client generically; typed entries keep all special handling"
+  - "ADR-0116: untyped cookie member routes pass through the installed client generically; typed entries keep all special handling"
   - "Raw member uploads (dictation, meeting audio segments, keychain import preview/confirm) work from the desktop through main's transfer steps with fixed types, sizes and headers (orchestrator amendment to D-A3)"
   - "Installed connector sign-in is member-only; organization and bot sign-ins keep the browser completion"
   - "The transcript read admits limit=1 beside limit=50 (the only typed schema widened)"
@@ -75,7 +75,7 @@ status: complete
 
 # Quick 261221-m6u: Unify desktop and web actions Summary
 
-**The installed desktop app now reaches every cookie member route the web uses, through a viewer-bound generic pass-through, a fixed set of raw uploads and private-action proofs. Connector OAuth also completes from the desktop through a flow-id completion only the starting session can redeem. ADR-0115 records the design.**
+**The installed desktop app now reaches every cookie member route the web uses, through a viewer-bound generic pass-through, a fixed set of raw uploads and private-action proofs. Connector OAuth also completes from the desktop through a flow-id completion only the starting session can redeem. ADR-0116 records the design.**
 
 ## Accomplishments
 
@@ -94,23 +94,23 @@ status: complete
    - `39f944538` feat(desktop): forward generic member operations
    - `09e43ae78` feat(contracts): typed route shapes for the coverage guards; skill working files are generic
    - `56ea7a63c` feat(api): accept installed generic member operations and private actions
-2. **Task 2: web parity, coverage guard, ADR-0115**
+2. **Task 2: web parity, coverage guard, ADR-0116**
    - `ef15ec409` feat(web): route installed private actions through the workspace bridge
    - `495a3af6d` fix(contracts): the installed transcript read accepts the newest-message probe
    - `bb57420dc` test(web): guard desktop coverage of every web API call
-   - `f78032fb2` docs: ADR-0115 installed workspace member pass-through
+   - `f78032fb2` docs: ADR-0116 installed workspace member pass-through
 3. **Task 3: connector OAuth from the installed client**
    - `6a4329e91` feat(contracts): installed connector sign-in completion
    - `41479c43e` feat(api): complete connector OAuth from the installed client
    - `8dab49057` feat(web): finish connector sign-in in the desktop app
    - `deff495c5` test(desktop): an installed main-frame navigation opens the system browser once
-   - `3f86c04f5` docs: ADR-0115 connector sign-in section
+   - `3f86c04f5` docs: ADR-0116 connector sign-in section
 4. **Security fix: loopback release for installed connector sign-in (coordinator)**
    - `40943c21b` fix(contracts): bind installed connector sign-in to a loopback release
    - `65b0aa732` fix(api): redeem installed connector sign-ins only with the loopback release
    - `6d250a16d` feat(desktop): one-shot loopback listener for connector sign-in
    - `c63e9666e` fix(web): finish installed connector sign-in through the desktop loopback
-   - `59e2389a0` docs: ADR-0115 loopback release for connector sign-in
+   - `59e2389a0` docs: ADR-0116 loopback release for connector sign-in
 5. **Review findings (261221-m6u-REVIEW.md)**
    - `b6f847cf4` fix(desktop): generic member calls get the API's route budget, not 15 s (CR-01)
    - `e2baa11c3` fix(contracts): deny env-gated and callback routes to the generic operation (WR-01, WR-02)
@@ -118,7 +118,7 @@ status: complete
    - `aeb5bb2bb` fix(desktop): keep the skill working-copy upload URL in main (WR-03)
    - `0673835fa` fix(web): skip the skill working-copy PUT when the bytes are stored (WR-03)
    - `9bd134134` fix(desktop): zero-fill buffered upload bytes on every exit (WR-04)
-   - `3db896349` docs: ADR-0115 review fixes (budget, denylist, registry guard, uploads)
+   - `3db896349` docs: ADR-0116 review fixes (budget, denylist, registry guard, uploads)
 
 ## Final denylist (`WORKSPACE_GENERIC_DENYLIST`, relative to `/api/v1/`)
 
@@ -176,7 +176,7 @@ status: complete
 ## Decisions Made
 
 - Raw uploads from the desktop (orchestrator amendment to D-A3): the four raw member uploads are typed `raw` operations sent through main's transfer steps. None stays web-only, so EXCEPTIONS lists only device pairing.
-- Installed connector completion is member-only. Organization and bot completions redirect at many exit points, and restructuring them was not proportionate. ADR-0115 records this.
+- Installed connector completion is member-only. Organization and bot completions redirect at many exit points, and restructuring them was not proportionate. ADR-0116 records this.
 - The completion answers 404 to any other session without consuming the record. A missing or used record answers `failed` / `flow_expired`, so no existence signal leaks to others.
 
 ## Deviations from Plan
@@ -227,10 +227,10 @@ None.
 
 | Flag | File | Description |
 |------|------|-------------|
-| threat_flag: new-endpoint | apps/api/src/modules/connectors/routes.ts | `POST /api/v1/connectors/oauth/complete` (user, rate-limited 60/min, 256-byte body). Session- and release-bound redemption of a parked OAuth code, covered by ADR-0115's threat analysis and `installed-signin.int.test.ts`. |
+| threat_flag: new-endpoint | apps/api/src/modules/connectors/routes.ts | `POST /api/v1/connectors/oauth/complete` (user, rate-limited 60/min, 256-byte body). Session- and release-bound redemption of a parked OAuth code, covered by ADR-0116's threat analysis and `installed-signin.int.test.ts`. |
 | threat_flag: redirect | apps/api/src/modules/connectors/routes.ts | The installed branch of the public OAuth callback redirects (303) only to `http://127.0.0.1:<port>/ocw/connector/<flowToken>` stored at the installed start (port 1024–65535, 43-char token); the release is one-time, stored hashed, TTL ≤ 10 min. |
 | threat_flag: listening-port | apps/desktop/src/main/connector-loopback.ts | One-shot 127.0.0.1 listener in Electron main during a connector sign-in (Host-checked, one GET, fixed page, 10 min); same scoped exception as the ChatGPT loopback. |
-| threat_flag: pass-through | packages/contracts/src/desktop-operations.ts | The installed client can reach every cookie member route outside the denylist; authorization stays in the API (ADR-0115). |
+| threat_flag: pass-through | packages/contracts/src/desktop-operations.ts | The installed client can reach every cookie member route outside the denylist; authorization stays in the API (ADR-0116). |
 
 ## Self-Check: PASSED
 

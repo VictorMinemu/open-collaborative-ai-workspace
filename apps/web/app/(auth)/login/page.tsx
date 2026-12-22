@@ -127,31 +127,28 @@ function LoginContent() {
           />
         </FormField>
 
-        <FormField
-          id="password"
-          label="Password"
-          error={errors.password}
-          action={
-            <button
-              type="button"
-              data-testid="forgot-password"
-              onClick={() => setForgotOpen(true)}
-              className="rounded-sm font-medium text-[13px] text-muted-foreground underline-offset-4 outline-none transition-colors hover:text-foreground hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/40"
-            >
-              Forgot password?
-            </button>
-          }
-        >
-          <PasswordInput
-            id="password"
-            name="password"
-            autoComplete="current-password"
-            value={values.password}
-            onChange={set("password")}
-            aria-invalid={!!errors.password || !!formError}
-            aria-describedby={describedBy("password", errors.password)}
-          />
-        </FormField>
+        {/* OCW-001: "Forgot password?" follows the password field in the DOM, so Tab goes email → password. */}
+        <div className="grid gap-2">
+          <FormField id="password" label="Password" error={errors.password}>
+            <PasswordInput
+              id="password"
+              name="password"
+              autoComplete="current-password"
+              value={values.password}
+              onChange={set("password")}
+              aria-invalid={!!errors.password || !!formError}
+              aria-describedby={describedBy("password", errors.password)}
+            />
+          </FormField>
+          <button
+            type="button"
+            data-testid="forgot-password"
+            onClick={() => setForgotOpen(true)}
+            className="justify-self-end rounded-sm font-medium text-[13px] text-muted-foreground underline-offset-4 outline-none transition-colors hover:text-foreground hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/40"
+          >
+            Forgot password?
+          </button>
+        </div>
 
         <Button type="submit" className="mt-2 w-full" disabled={pending}>
           {pending ? <Spinner /> : null}

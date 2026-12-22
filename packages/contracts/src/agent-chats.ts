@@ -107,9 +107,10 @@ export const ORIGIN_DEFAULT_EMOJI = {
 // ---------------------------------------------------------------- chats (R3, D-04, D-05)
 
 /**
- * Where a chat's title came from (D-04). `pending`: a person-started chat waiting for its first exchange (shows "New
- * chat"); `auto`: the titler or its fallback; `agent`: the agent (`ocw_chat_open`) or an automation named it; `user`:
- * the owner renamed it, and nothing automatic overwrites it again.
+ * Where a chat's title came from (D-04, ADR-0113). `pending`: a chat waiting for the person's first message to name it
+ * (a person-started chat shows "New chat"; the agent's DM keeps showing "First chat"); `auto`: the titler or its
+ * fallback; `agent`: the agent (`ocw_chat_open`) or an automation named it; `user`: the owner renamed it, and nothing
+ * automatic overwrites it again.
  */
 export const AgentChatTitleSource = z.enum(["pending", "auto", "agent", "user"]);
 export type AgentChatTitleSource = z.infer<typeof AgentChatTitleSource>;

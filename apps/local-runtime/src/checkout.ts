@@ -59,6 +59,8 @@ interface Tree {
 
 // Shared by both adapters and every daemon in this process, independent of profile or socket.
 const owners = new Map<string, Reservation>();
+// ADR-0111: sessions in a folder without Git. They share it and take no native claim.
+const sharing = new Map<symbol, Tree>();
 const run = promisify(execFile);
 const unavailable = () => new Error("checkout_unavailable");
 
@@ -509,9 +511,11 @@ export async function withCheckoutAllocation<T>(
 
 export async function reserveCheckout(cwd: string): Promise<CheckoutBinding> {
   const tree = await locate(cwd);
+  if (!tree.git) return shareCheckout(cwd, tree);
   // The conflict check and insertion are synchronous. A contender cannot interleave
-  // while the owner checks Git or waits for its adapter to start.
-  for (const { tree: active } of owners.values()) {
+  // while the owner checks Git or waits for its adapter to start. A shared folder
+  // that contains this repository, or that became it, still holds sessions.
+  for (const active of [...[...owners.values()].map((o) => o.tree), ...sharing.values()]) {
     if (
       active.root === tree.root ||
       active.cwd === tree.cwd ||
@@ -669,4 +673,88 @@ export async function reserveCheckout(cwd: string): Promise<CheckoutBinding> {
     if (err instanceof CheckoutBusy) throw await contention(cwd, tree);
     throw unavailable();
   }
+}
+
+/** ADR-0111: a folder without Git admits any number of sessions at once, as before 0.7. No native
+ * claim is taken, so sessions in it never refuse each other. It still refuses a live Git writer it
+ * overlaps, and a Git writer refuses it. Setting up Git in place keeps the same physical folder. */
+async function shareCheckout(cwd: string, tree: Tree): Promise<CheckoutBinding> {
+  for (const { tree: active } of owners.values()) {
+    if (
+      active.root === tree.root ||
+      active.cwd === tree.cwd ||
+      tree.parents.has(active.root) ||
+      active.parents.has(tree.root)
+    )
+      throw await contention(cwd, tree);
+  }
+  const key = Symbol();
+  sharing.set(key, tree);
+  let retired = false;
+  let writes = 0;
+  let owner: CheckoutOwner | undefined;
+  const assertOwned = () => {
+    if (retired || sharing.get(key) !== tree || (owner && !owner.current())) throw unavailable();
+  };
+  const assertCurrent = async () => {
+    assertOwned();
+    const held = owner;
+    try {
+      await held?.validate?.();
+      const now = await locate(cwd);
+      if (now.cwd !== tree.cwd || now.root !== tree.root || held !== owner) throw unavailable();
+      assertOwned();
+    } catch {
+      throw unavailable();
+    }
+  };
+  const release = async () => {
+    retired = true;
+    if (!writes) sharing.delete(key);
+  };
+  return {
+    revision: { kind: "non_git" },
+    physical: { root: tree.root, cwd: tree.cwd, git: false },
+    assertCurrent,
+    async withWrite(effect) {
+      await assertCurrent();
+      writes++;
+      try {
+        return await effect();
+      } finally {
+        writes--;
+        if (retired) await release();
+      }
+    },
+    async arm(_lost, next) {
+      assertOwned();
+      if (
+        !checkoutWriterSupported(process.platform, process.arch) ||
+        owner ||
+        !next.sessionId ||
+        !next.current()
+      )
+        throw unavailable();
+      owner = Object.freeze({ ...next });
+    },
+    spawn(launch) {
+      assertOwned();
+      if (!owner || launch.cwd !== cwd || launch.signal?.aborted) throw unavailable();
+      const command = launch.command === "node" ? process.execPath : launch.command;
+      return spawn(command, [...launch.args], {
+        cwd,
+        env: launch.env,
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+        ...(launch.signal ? { signal: launch.signal } : {}),
+      });
+    },
+    waitForWriter: assertCurrent,
+    checkSession(options) {
+      assertOwned();
+      if (!owner || owner.sessionId !== options.sessionId || options.cwd !== cwd || options.folderIsolation)
+        throw unavailable();
+    },
+    release,
+  };
 }

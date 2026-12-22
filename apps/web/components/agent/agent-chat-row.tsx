@@ -11,7 +11,7 @@ import { useUpdateAgentChat } from "@/lib/agent-queries";
 import { useInboxByConversation } from "@/lib/inbox-queries";
 import { cn } from "@/lib/utils";
 import { AgentChatRowMenu } from "./agent-chat-row-menu";
-import { agentChatPath, agentColorVar, chatTitle, rowAccessibleName, rowTime } from "./model";
+import { agentChatPath, agentColorVar, awaitsTitle, chatTitle, rowAccessibleName, rowTime } from "./model";
 
 /**
  * A list row's link box (UI-SPEC § 4.3): 36 px on a desktop, 44 px below 1024, 56 px on phones. Shared with the
@@ -188,7 +188,7 @@ export function AgentChatRowRename({
     <div className="flex h-9 min-w-0 flex-1 items-center gap-2 px-2.5 max-lg:min-h-11 max-md:min-h-14">
       <RowEmoji emoji={row.emoji} ref={emojiRef} />
       <AiChatTitleInput
-        chat={{ id: row.id, title: row.titleSource === "pending" ? "" : row.title }}
+        chat={{ id: row.id, title: awaitsTitle(row) ? "" : row.title }}
         onDone={onDone}
         onSave={(title) => mutateAsync({ chatId: row.id, agentId: row.agentId, patch: { title } })}
         testId="agent-chat-row-title-input"

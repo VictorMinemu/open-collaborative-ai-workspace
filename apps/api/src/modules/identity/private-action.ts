@@ -31,7 +31,7 @@ const binding = (auth: AuthContext, action: PrivateAction) =>
   sha256Hex(canonicalJson([auth.organizationId, auth.userId, auth.sessionId, action]));
 
 /**
- * ADR-0115: an installed member request from the original cookie session, bound to the exact viewer. app.ts has
+ * ADR-0116: an installed member request from the original cookie session, bound to the exact viewer. app.ts has
  * already bound that viewer to the cookie owner. Personal exports additionally keep their desktop and primary rule.
  */
 export function installedMemberRequest(req: PrivateRequest, auth: AuthContext) {

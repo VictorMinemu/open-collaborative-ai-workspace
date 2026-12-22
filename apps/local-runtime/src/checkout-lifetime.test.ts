@@ -6,6 +6,7 @@ import {
   chmodSync,
   existsSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -25,12 +26,18 @@ import { CodexRuntime } from "./codex/codex-runtime.js";
 import { CodexSandboxProbe } from "./codex/sandbox-probe.js";
 import { writeSessionFile } from "./session-files.js";
 
+let repository: string;
 let project: string;
+// ADR-0111: only a folder in a Git repository takes the native writer guard. Keep the
+// project itself empty inside the repository's working tree.
 beforeEach(() => {
-  project = realpathSync(mkdtempSync(join(tmpdir(), "ocw-lifetime-")));
+  repository = realpathSync(mkdtempSync(join(tmpdir(), "ocw-lifetime-")));
+  execFileSync("git", ["init", "-q"], { cwd: repository });
+  project = join(repository, "work");
+  mkdirSync(project);
 });
 afterEach(() => {
-  rmSync(project, { recursive: true, force: true });
+  rmSync(repository, { recursive: true, force: true });
 });
 
 it("checks a revoked generation before the first directory mutation", async () => {
@@ -640,19 +647,25 @@ lines.on("line",line=>{
   const sandbox = new CodexSandboxProbe({ exec: async () => ({ stdout: "", stderr: "", code: 0 }) });
   const runtime = new CodexRuntime({ codexPath: cli, sandbox });
   try {
-    process.env = { HOME: project, CODEX_HOME: project, PATH: dirname(process.execPath) };
+    // A refused Git writer reads the repository's revision, so Git stays reachable.
+    const git = dirname(execFileSync("/usr/bin/which", ["git"], { encoding: "utf8" }).trim());
+    process.env = { HOME: project, CODEX_HOME: project, PATH: `${dirname(process.execPath)}:${git}` };
     expect(await sandbox.begin(cli)(true)).toBe(true);
     await checkout.arm(() => undefined, { sessionId: "owner", instance: Symbol(), current: () => true });
+    // A resumed thread has history, so its wake-up resumes it too (a turnless one would start afresh).
     await runtime.start(
-      bindAdapter({ sessionId: "owner", cwd: project, permissionMode: "plan" }, checkout),
+      bindAdapter(
+        { sessionId: "owner", cwd: project, permissionMode: "plan", resumeRuntimeSessionId: "thread-1" },
+        checkout,
+      ),
       () => undefined,
     );
-    await historyIncludes("thread/start");
+    await historyIncludes("thread/resume");
     expect(await runtime.retireIdle()).toBe(1);
     await checkout.waitForWriter();
     await expect(reserveCheckout(project)).rejects.toThrow("checkout_busy");
     await runtime.prompt("owner", { promptId: "next", text: "go" });
-    await historyIncludes("thread/resume");
+    await historyIncludes("thread/resume\nthread/resume");
     expect(guard).toHaveBeenCalledTimes(2);
   } finally {
     process.env = previous;

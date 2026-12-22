@@ -38,9 +38,34 @@ const identity = { agentId: Id, eventId: Id };
 const named = z.strictObject({ id: Id, name: z.string().min(1).max(200) });
 export const AgentChannelWorkProjectTargets = z.strictObject(identity);
 export type AgentChannelWorkProjectTargets = z.infer<typeof AgentChannelWorkProjectTargets>;
+/**
+ * OCW-006: why a device the person may use (`device.use`, not revoked) is not a creation target, in a fixed code the
+ * cell turns into one sentence. A device the person may not use is never named. `not_your_computer`: another person's
+ * desktop (projects are created only on servers or the person's own computer); `offline`; `update_needed`: its runtime
+ * does not announce project creation; `no_projects_folder`: no managed projects folder is set up on it;
+ * `creation_off`: its owner switched project creation off.
+ */
+export const WORK_PROJECT_GAP_REASONS = [
+  "not_your_computer",
+  "offline",
+  "update_needed",
+  "no_projects_folder",
+  "creation_off",
+] as const;
+export const WORK_PROJECT_GAPS_MAX = 20;
+export const WorkProjectCreationGap = z.strictObject({
+  name: WorkProjectCreationTarget.shape.name,
+  hostKind: WorkProjectCreationTarget.shape.hostKind,
+  reason: z.enum(WORK_PROJECT_GAP_REASONS),
+});
+export type WorkProjectCreationGap = z.infer<typeof WorkProjectCreationGap>;
 export const AgentChannelWorkProjectTargetsResponse = z.union([
   refusal,
-  z.strictObject({ teams: z.array(named), devices: z.array(WorkProjectCreationTarget) }),
+  z.strictObject({
+    teams: z.array(named),
+    devices: z.array(WorkProjectCreationTarget),
+    unavailable: z.array(WorkProjectCreationGap).max(WORK_PROJECT_GAPS_MAX).optional(),
+  }),
 ]);
 export type AgentChannelWorkProjectTargetsResponse = z.infer<typeof AgentChannelWorkProjectTargetsResponse>;
 export const AgentChannelWorkProjectCreate = z

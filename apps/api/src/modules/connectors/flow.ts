@@ -34,7 +34,7 @@ export const CONNECTOR_CLIENT_NAME = "Open Collaborative AI Workspace";
 export const CONNECT_FLOW_TTL_S = 600;
 export const connectFlowKey = (state: string) => `ocw:conn:oauth:${state}`;
 /**
- * ADR-0115: an installed member sign-in's completion record, keyed by the flow id only the starting desktop session
+ * ADR-0116: an installed member sign-in's completion record, keyed by the flow id only the starting desktop session
  * knows. `pending` until the browser's callback, then `ready` (the code) or `failed`, each with the sha256 of the
  * one-time release the callback sent to the starting machine's loopback. Only that release redeems it.
  */
@@ -74,7 +74,7 @@ export const FlowRecord = z
       .optional(),
     agentId: z.string().optional(),
     /**
-     * ADR-0115: `installed` when a member started from the installed desktop client with a loopback. The browser's
+     * ADR-0116: `installed` when a member started from the installed desktop client with a loopback. The browser's
      * callback then parks the outcome under `flowId` and sends the browser to `loopback` with a one-time release;
      * `sessionId` (the starting session) redeems it with that release.
      */
@@ -242,7 +242,7 @@ export async function startOAuthFlow(
         server: ServerRow;
         principal: Exclude<FlowPrincipal, "bot">;
         account?: import("./credentials").MemberConnectionTarget;
-        /** ADR-0115: the installed client's loopback, from the start request's body. */
+        /** ADR-0116: the installed client's loopback, from the start request's body. */
         loopback?: ConnectorLoopback | undefined;
       }
     | { server: ServerRow; principal: "bot"; agentId: string },
@@ -361,7 +361,7 @@ export async function startOAuthFlow(
       err instanceof ConnectorOAuthError ? err : new ConnectorOAuthError("discovery_failed"),
     );
   }
-  // ADR-0115: only a member's own sign-in from the installed client (exact origin, marker and viewer, checked by
+  // ADR-0116: only a member's own sign-in from the installed client (exact origin, marker and viewer, checked by
   // `installedMemberRequest` after the app hooks bound the viewer to the cookie owner) AND with a loopback completes
   // there. A web-origin start never does, whatever headers or body it sends; organization and bot sign-ins keep the
   // browser completion.
@@ -409,7 +409,7 @@ export async function startOAuthFlow(
     : { authorizeUrl: started.authorizationUrl };
 }
 
-/** The completion record of an installed sign-in (ADR-0115): whose it is, and where the browser left it. */
+/** The completion record of an installed sign-in (ADR-0116): whose it is, and where the browser left it. */
 const owner = {
   userId: z.string(),
   organizationId: z.string(),

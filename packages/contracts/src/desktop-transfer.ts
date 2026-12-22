@@ -14,7 +14,7 @@ const command = z.discriminatedUnion("op", [
     body: z.unknown().optional(),
     size: z.int().nonnegative().max(IMPORT_LIMITS.hardMaxBytes).optional(),
     textVersion: z.union([z.int().positive(), z.string().regex(/^[0-9a-f]{64}$/)]).optional(),
-    /** ADR-0115 raw uploads only: one of the operation's fixed types, its proof and its fixed extra headers. */
+    /** ADR-0116 raw uploads only: one of the operation's fixed types, its proof and its fixed extra headers. */
     contentType: z.string().max(128).optional(),
     confirmation: PrivateActionProof.shape.proof.optional(),
     headers: z

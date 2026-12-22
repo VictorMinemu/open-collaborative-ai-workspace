@@ -44,6 +44,9 @@ export interface SignedEnrollment {
   proof: VerifiedEnrollmentProof;
   /** Server-generated before activation so the client can recover an ambiguous reply. */
   newDeviceId?: string;
+  /** ADR-0110: an upgrade authorized by the device's own v0.6.8 token (its SHA-256). The binding
+   * succeeds only while that exact token is still the device's credential, and clears it. */
+  legacyTokenHash?: string;
   onSuperseded?: (old: SupersededIdentity) => Promise<void> | void;
   checkOffline?: OfflineCheck;
 }
@@ -109,6 +112,7 @@ export async function bindDeviceIdentity(
     throw invalidDeviceGrant();
   const details = deviceDetails.safeParse({ name: options.name, platform: options.platform });
   if (!details.success) throw invalidDeviceGrant();
+  if (options.legacyTokenHash !== undefined && c.purpose !== "upgrade") throw invalidDeviceGrant();
 
   const approved = and(
     eq(deviceEnrollments.organizationId, organizationId),
@@ -141,6 +145,7 @@ export async function bindDeviceIdentity(
         generation: devices.keyGeneration,
         fingerprint: devices.keyFingerprint,
         connectionId: devices.currentConnectionId,
+        tokenHash: devices.tokenHash,
       })
       .from(devices)
       .where(
@@ -160,7 +165,12 @@ export async function bindDeviceIdentity(
     )
       throw invalidDeviceGrant();
     if (c.purpose === "upgrade") {
-      if (target.state !== "unbound" || target.generation !== 0) throw invalidDeviceGrant();
+      if (
+        target.state !== "unbound" ||
+        target.generation !== 0 ||
+        (options.legacyTokenHash !== undefined && target.tokenHash !== options.legacyTokenHash)
+      )
+        throw invalidDeviceGrant();
     } else if (
       target.state !== "bound" ||
       c.generation !== target.generation ||
@@ -232,6 +242,9 @@ export async function bindDeviceIdentity(
                     eq(devices.identityState, "unbound"),
                     eq(devices.keyGeneration, 0),
                     isNull(devices.keyFingerprint),
+                    options.legacyTokenHash !== undefined
+                      ? eq(devices.tokenHash, options.legacyTokenHash)
+                      : undefined,
                   )
                 : and(
                     eq(devices.identityState, "bound"),
@@ -248,7 +261,11 @@ export async function bindDeviceIdentity(
     resourceType: "device",
     resourceId: bound.id,
     deviceId: bound.id,
-    metadata: { intent: c.purpose, generation },
+    metadata: {
+      intent: c.purpose,
+      generation,
+      ...(options.legacyTokenHash !== undefined ? { via: "legacy_token" } : {}),
+    },
   });
   await core.realtime.appendEvent(tx, `org:${organizationId}`, EventTypes.deviceUpdated, {
     deviceId: bound.id,

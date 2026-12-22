@@ -16,7 +16,7 @@ import {
 } from "../../testing-connectors";
 
 /**
- * ADR-0115: a member connects a per-member OAuth connector from the installed desktop app. The system browser that
+ * ADR-0116: a member connects a per-member OAuth connector from the installed desktop app. The system browser that
  * finishes the provider's sign-in has no desktop session cookie. The callback parks the code under the flow id and
  * sends that browser to the starting machine's own loopback listener with a one-time release; only the session that
  * started the flow, holding that release, redeems the code (`POST /connectors/oauth/complete`). A browser on another

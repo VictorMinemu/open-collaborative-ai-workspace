@@ -47,3 +47,18 @@ it("keeps legacy origins unknown and enforces one real source per automation dra
   ).rows.map((r) => r.conname);
   expect(constraints).toContain("automation_drafts_origin_ck");
 });
+it("accepts the subscription pool as a growth model with its account kept once, never metered (ADR-0115)", async () => {
+  const def = async (name: string) =>
+    (await client.query("select pg_get_constraintdef(oid) as c from pg_constraint where conname=$1", [name]))
+      .rows[0]?.c as string;
+  for (const name of ["growth_settings_model_ck", "growth_step_shape_ck", "growth_eval_shape_ck"])
+    expect(await def(name)).toContain("'pool'");
+  expect(await def("growth_settings_consent_ck")).toMatch(/'mock'.*'pool'.*allow_metered/su);
+  const pool = await def("growth_step_pool_ck");
+  for (const part of ["pool_account_id", "pool_model_id", "usage IS NOT NULL"]) expect(pool).toContain(part);
+  expect(await def("ai_usage_records_kind_check")).toMatch(/'pool_chatgpt'.*pool_account_id IS NOT NULL/su);
+  await client.query(readFileSync(new URL("../sql/post-migrate.sql", import.meta.url), "utf8"));
+  const guard = (await client.query("select prosrc from pg_proc where proname='growth_step_guard'")).rows[0]
+    .prosrc;
+  expect(guard).toContain("OLD.pool_account_id");
+});

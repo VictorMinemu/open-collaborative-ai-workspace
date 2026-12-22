@@ -154,7 +154,7 @@ Recent decisions affecting current work:
 | 261111-hs9 | Bot MCP tools past the per-turn cap were silently dropped: cap 128, over-limit warning, bulk enable by read/write | 2026-11-11 | (PR #71) | [261111-hs9-bot-mcp-tools-past-the-64-per-turn-cap-w](./quick/261111-hs9-bot-mcp-tools-past-the-64-per-turn-cap-w/) |
 | 261119-ngw | Bot sessions run in place in projects without git, also when the device never said (live git re-detection; API learns from the refusal) | 2026-11-19 | (PR) | [261119-ngw-bot-sessions-run-in-place-in-projects-without-git](./quick/261119-ngw-bot-sessions-run-in-place-in-projects-without-git/) |
 | 261126-f6s | Work Zone browser large view: Expand button, opened by Take control on desktop | 2026-11-26 | (PR) | [261126-f6s-work-zone-browser-large-view-and-auto-ex](./quick/261126-f6s-work-zone-browser-large-view-and-auto-ex/) |
-| 261221-m6u | Desktop app does every member action the web does (generic installed pass-through, ADR-0115); connector sign-in completes in the desktop via loopback release | 2026-12-21 | 3db896349 | [261221-m6u-unify-desktop-and-web-actions-generic-in](./quick/261221-m6u-unify-desktop-and-web-actions-generic-in/) |
+| 261221-m6u | Desktop app does every member action the web does (generic installed pass-through, ADR-0116); connector sign-in completes in the desktop via loopback release | 2026-12-21 | 3db896349 | [261221-m6u-unify-desktop-and-web-actions-generic-in](./quick/261221-m6u-unify-desktop-and-web-actions-generic-in/) |
 
 ### Roadmap Evolution
 

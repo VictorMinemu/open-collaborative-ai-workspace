@@ -150,7 +150,7 @@ export function ConnectionsSettings() {
   const revokeShare = useRevokeShare();
   const wide = useIsDesktop();
   const desktopApp = useDesktop();
-  // ADR-0115: the installed workspace finishes the sign-in itself (the system browser, then the API's completion),
+  // ADR-0116: the installed workspace finishes the sign-in itself (the system browser, then the API's completion),
   // so it never needs the browser hand-off of a plain desktop window.
   const installedApp = !!getRuntimeConfig().workspace;
   const canManageServers = useCan("mcp.manage");
@@ -846,7 +846,7 @@ function ConnectorRow({
   wide: boolean;
   desktopApp: boolean;
   opening: boolean;
-  /** ADR-0115: an installed sign-in for this row is open in the system browser. */
+  /** ADR-0116: an installed sign-in for this row is open in the system browser. */
   waiting?: boolean;
   onCancel?: () => void;
   highlighted: boolean;

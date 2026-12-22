@@ -20,7 +20,7 @@ export function memberRoute(ctx: MiniApps, grain: "use" | "draft" | "publish" | 
       // Member writes are browser actions. CORS on its own only controls response visibility.
       const origin = req.headers.origin;
       if (origin === INSTALLED_WORKSPACE_ORIGIN && req.method !== "GET") {
-        // app.ts binds the viewer to the cookie owner in preValidation (ADR-0115). The grain is decided below.
+        // app.ts binds the viewer to the cookie owner in preValidation (ADR-0116). The grain is decided below.
         if (
           req.headers["x-ocw-workspace"] !== "installed" ||
           typeof req.headers["x-ocw-viewer"] !== "string" ||

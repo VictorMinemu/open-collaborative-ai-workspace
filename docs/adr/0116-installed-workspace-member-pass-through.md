@@ -1,4 +1,4 @@
-# ADR-0115 · Installed workspace member pass-through
+# ADR-0116 · Installed workspace member pass-through
 
 **Status** Accepted
 

@@ -181,22 +181,30 @@ new release. Then restart the runtime (`ocw-runtime service restart`) and run `o
 ## Pairing
 
 Start `ocw-runtime setup` as the service account, or run `ocw-runtime enroll --server <url>`
-for enrollment alone. Check that the URL belongs to your workspace. The runtime needs a
-protected signing service that can confirm the account, service manager and workspace.
-Installing systemd, launchd or the runtime by itself does not establish that protection.
-If the signer is unavailable, stop here unless your workspace runs in
-[transition mode](#transition-mode). This release has no qualified default service
-provider. The installer can succeed even when service enrollment is unavailable.
+for enrollment alone. Check that the URL belongs to your workspace.
+
+The runtime keeps the device key in files owned by the service account
+([ADR-0110](adr/0110-account-file-service-key-custody.md)). It chooses this storage itself,
+so there is nothing to configure. The key, the key state and the local control record live in
+`~/.ocw/device-key/`. The folder has mode 0700 and each file has mode 0600. The runtime refuses
+the folder or its files if either is a symlink, has another owner or has a looser mode. It never
+repairs them. A process running as the same account, such as a coding session, can read this
+key, the same way it could read the v0.6.8 device token. Run the service under a dedicated
+account and leave `~/.ocw` out of shared backups. A host provisioned with the protected profile
+in [ADR-0100](adr/0100-linux-service-device-provider.md) uses that profile instead.
 
 1. Start pairing on the computer you control. Keep the terminal private. It shows a
-   time-limited user code, machine details and a key checksum.
+   time-limited user code and the machine details. It also prints the key checksum as an
+   optional extra check.
 2. As the device owner, open **Settings › Devices › Add a device** in the intended workspace.
-   Enter the displayed code. Check the organization, machine and **entire** new key checksum
-   against that computer. Deny unexpected requests or mismatches. A code alone cannot approve
-   a device. You need the **Pair your own devices** permission and access to Work Zone.
-3. Approve once. Wait for the runtime to confirm activation, then check `ocw-runtime doctor`.
+   Enter the displayed code. Check the organization and machine. Deny unexpected requests.
+   The key checksum appears under **Key details (optional)** if you want to compare it.
+   You need the **Pair your own devices** permission and access to Work Zone.
+3. Approve once. The runtime confirms activation. The server is now a signed (`bound`) device.
+   Check `ocw-runtime doctor`, which should report `Paired with a verified protected device key`.
    The device should come online under the expected owner. Verify the last seen time,
-   daemon version and runtime versions. Session links show only work you can read.
+   daemon version and runtime versions. Settings › Devices says the server keeps its device
+   credential in a file owned by its service account.
    Keep codes, approval links, key material and local paths out of recordings and support tickets.
 
 ### Transition mode
@@ -206,49 +214,51 @@ During the 0.7 transition, the server keeps admitting devices paired before sign
 defaults to `true`. With this setting:
 
 - A 0.6.8 desktop or server keeps connecting with its stored device token after the server
-  upgrade. A runtime updated in place keeps working without any action.
-- A server without a protected signer pairs the 0.6.8 way. `ocw-runtime setup` shows a user
-  code, and the owner approves it in **Settings › Devices** without a key checksum.
-- A service installed by 0.6.8 has no protected control supervisor. Its runtime starts without the
-  local control socket and logs a warning. CLI commands that change settings write the file only,
-  so run `ocw-runtime service restart` (or `systemctl --user restart ocw-runtime`) afterwards.
-- These devices run owner sessions. Approvals, steering, artifacts and shared launches need a
-  signed device, so run legacy sessions in a mode that does not ask, or upgrade the device.
+  upgrade.
+- **A 0.7 runtime that still holds a v0.6.8 token upgrades itself when it starts.** It creates
+  its key, binds it with a call authenticated by that token, and becomes a signed (`bound`)
+  device ([ADR-0110](adr/0110-account-file-service-key-custody.md)). It keeps the same device
+  ID, projects and grants. No owner approval, checksum or command is needed. The server clears
+  the token in the same step and audits it as `device.identity_bound` with `via: legacy_token`.
+  After the first signed reconnect, the runtime deletes its `device-token` file. If the
+  workspace is older or unreachable, the runtime keeps the token and tries again on its next
+  start.
+- Until it upgrades, a legacy device runs owner sessions only. Approvals, steering, artifacts
+  and shared launches need a signed device.
 - Every legacy connection and pairing is logged and audited (`device.legacy_token_used`,
   `device.enrolled` with `legacy`). A signed device is never admitted by a token.
 
 Turn it off once **Settings › Devices** shows every device as upgraded. Set
 `OCW_ACCEPT_LEGACY_DEVICE_TOKEN=false` in `.env` and run `docker compose up -d`. Any device that
-was not upgraded then gets HTTP 401 and must be upgraded or paired again.
+was not upgraded then gets HTTP 401 and must be paired again.
 
 ### Device upgrades and recovery
 
-Before changing any registration, inventory the affected clients and retain a compatible
-rollback build. Rehearse this sequence in a separate workspace.
+**Move an Ubuntu (or macOS) server from its v0.6.8 token to a signed device:**
 
-1. **Upgrade readers first.** Apply the compatible schema and update every API reader and
-   connection handler to understand signed registrations. Confirm each can serve the same
-   device after a restart. Do not mix older readers with activated registrations.
-2. **Migrate each known device.** Preserve the original profile, workspace and service
-   account. Run `ocw-runtime enroll --upgrade`, or choose **Upgrade this device** on desktop.
-   The owner compares the existing device and the proposed key, then approves that change.
-   Confirm the same device ID, registered projects and grants after reconnecting. If the old
-   record lacks a stable ID, ask its owner to retire it before a new enrollment.
-3. **Activate and verify.** Confirm a signed connection, restart the client and verify that
-   the same device reconnects once. Exercise an authorized session and check its visibility
-   from another account before moving the deployment to signed-only admission. Once
-   [transition mode](#transition-mode) is off, an older device token or a legacy
-   configuration value cannot enable access.
-4. **Rollback.** Use only a signed-capable build that understands the current schema,
-   protected identities and generations. If that build is unavailable, keep the affected
-   service offline. Preserve the current registration and revocation history.
+1. **Update the workspace server** to this release and keep transition mode on (the default).
+2. **Update the runtime on the server.** A service with automatic runtime updates does this by
+   itself. Otherwise, run the install command from **Settings › Devices › Add a device ›
+   Server** again as the service account, then run `ocw-runtime service restart`.
+3. **Done.** When it starts, the runtime binds its own key and reconnects as a signed device.
+   To check, run `ocw-runtime doctor` (look for `Paired with a verified protected device key`) and
+   `ocw-runtime status`. The local control socket now answers, so CLI commands reach the running
+   service. In **Settings › Devices**, the server stays the same device and is online. A
+   teammate can now ask to start a session on its projects, and you approve the launch.
+
+Nothing has to be re-registered. `ocw-runtime enroll --upgrade` still works for a device whose
+token is no longer accepted. In that case, the owner approves the request in Settings › Devices.
+
+On a desktop, choose **Upgrade this device**. Before you switch transition mode off, confirm
+that every device shows as signed in Settings › Devices. If you need to roll back, use only a
+build that understands signed identities. A pre-0.7 runtime cannot use a bound device.
 
 | What happened | Owner or operator action |
 | --- | --- |
 | Activation succeeded but its reply was lost | Resume the original operation on the same computer with the same key. Keep the pending state. Verify the existing ID after reconnecting. |
 | The current key is available and needs rotation | Run `ocw-runtime enroll --rotate-key`. The old and new keys both participate. Let the runtime confirm the new generation before retiring the previous key. Repeat the same operation if the reply is interrupted. |
-| The supervisor confirms the bound key was lost | Run `ocw-runtime enroll --replace-lost-key` or choose **Replace a lost key**. The owner must approve a fresh request for that device. Check the previous and new checksums and the generation change. Approval disconnects the old key. |
-| The store is locked or unavailable | Restore the original account's access to its protected store and retry. An unavailable store does not establish key loss. Do not create a replacement or remove the profile. |
+| The bound key was lost (on a server, `~/.ocw/device-key/key-*.pem` is gone) | Run `ocw-runtime enroll --replace-lost-key` or choose **Replace a lost key**. The owner must approve a fresh request for that device. Check the previous and new checksums and the generation change. Approval disconnects the old key. |
+| The store is locked or unavailable (on a server, `~/.ocw/device-key` has the wrong owner or mode) | Restore the original account's access to its protected store (`chmod 700 ~/.ocw/device-key`, `chmod 600` on its files) and retry. An unavailable store does not establish key loss. Do not create a replacement or remove the profile. |
 | The machine is retired or its access must end | In **Settings › Devices**, select **Revoke** on that device and confirm. An authorized owner or administrator needs `device.revoke`. Active work fails, the connection closes and old session links disappear. A revoked registration cannot reconnect. A new enrollment needs a fresh profile and owner approval. |
 
 Revocation ends workspace access. The owners of external credentials remain responsible

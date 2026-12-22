@@ -1497,7 +1497,7 @@ describe("the shared response schemas (07.26 plans 20, 28, 30)", () => {
   });
 });
 
-describe("installed connector sign-in completion (ADR-0115)", () => {
+describe("installed connector sign-in completion (ADR-0116)", () => {
   const flowId = "0190a0b1-2c3d-7e4f-8a9b-0c1d2e3f4a5b";
   const serverId = "0190a0b1-2c3d-7e4f-8a9b-0c1d2e3f4a5c";
   const accountId = "0190a0b1-2c3d-7e4f-8a9b-0c1d2e3f4a5d";

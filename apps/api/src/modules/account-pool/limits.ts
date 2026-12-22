@@ -29,8 +29,8 @@ export interface LimitInput {
   /** The reset the runtime reported, or null (unknown: 5 minutes, PD-08). */
   resetsAt: Date | null;
   now: Date;
-  /** The device whose runtime reported it (audited). */
-  deviceId: string;
+  /** The device whose runtime reported it (audited); null = the server's own call (ADR-0114), audited as the system. */
+  deviceId: string | null;
   /** The session it happened in (audited), or null. */
   sessionId: string | null;
 }
@@ -74,9 +74,9 @@ export async function markLimited(tx: Tx, ports: LimitPorts, input: LimitInput):
     action: "account_pool.limited",
     resourceType: "account_pool_account",
     resourceId: account.id,
-    actorKind: "device",
-    actorId: input.deviceId,
-    deviceId: input.deviceId,
+    ...(input.deviceId
+      ? { actorKind: "device" as const, actorId: input.deviceId, deviceId: input.deviceId }
+      : { actorKind: "system" as const }),
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     metadata: {
       provider: account.provider,

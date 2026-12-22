@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AccountPoolPreview, AccountPoolView, PoolAlertList } from "./account-pool";
 import { AgentCellStatus, AgentList, AllowedModelList, ModelProviderList } from "./agent";
+import { AgentCard, AgentCardDecisionRequest } from "./agent-cards";
 import { AgentMessagingSettings, AgentMessagingView } from "./agent-chains";
 import {
   AgentChatListResponse,
@@ -148,6 +149,7 @@ import {
   Period,
 } from "./hr/schemas";
 import {
+  HrClockRequest,
   HrClockView,
   HrMyTime,
   HrMyTimeQuery,
@@ -247,6 +249,7 @@ import {
 } from "./personal-export";
 import { PersonalUsage, PersonalUsageQuery } from "./personal-usage";
 import { PrivateActionProof } from "./private-action";
+import { QuestionAnswerRequest, QuestionAnswerResponse } from "./questions";
 import {
   AgentChannelSandboxWriteResponse,
   SANDBOX_LIMITS,
@@ -396,9 +399,9 @@ interface Operation {
   reply: z.ZodType;
   body?: z.ZodType;
   query?: z.ZodType;
-  /** ADR-0115: an untyped member route. It carries none of the flags above. */
+  /** ADR-0116: an untyped member route. It carries none of the flags above. */
   generic?: true;
-  /** ADR-0115: one of the fixed raw-body member uploads. Only main's byte transfer sends it. */
+  /** ADR-0116: one of the fixed raw-body member uploads. Only main's byte transfer sends it. */
   raw?: RawUpload;
 }
 export type WorkspaceOperation = Operation;
@@ -589,6 +592,7 @@ const operations = new Map<string, Operation>([
   ["GET hr/calendars", member(HrCalendarList)],
   ["GET hr/calendars/:id/holidays", member(HrHolidayList)],
   ["GET hr/clock", member(HrClockView)],
+  ["POST hr/clock", member(HrClockView, HrClockRequest)],
   ["GET hr/groups", member(z.array(HrGroup))],
   ["GET hr/managers", member(HrManagers)],
   ["GET hr/me", member(HrMe)],
@@ -686,7 +690,7 @@ const operations = new Map<string, Operation>([
     { ...member(SkillFileContentView), textDownload: "skill" },
   ],
   ["GET skills/:id/working", member(WorkingCopyView)],
-  // ADR-0115: the presigned PUT becomes a main-held upload ticket, like the other object uploads.
+  // ADR-0116: the presigned PUT becomes a main-held upload ticket, like the other object uploads.
   ["POST skills/:id/working/upload", member(WorkingUploadView, StartWorkingUploadRequest)],
   ["GET skills/builtin/:name", member(BuiltinSkillView)],
   ["GET tool-approval-policies", member(ToolApprovalPolicyPage, undefined, scope)],
@@ -727,6 +731,8 @@ const operations = new Map<string, Operation>([
     ),
   ],
   ["GET files/shared/:id/download", transfer("file", undefined, SharedFileVersion)],
+  // Main redeems a member attachment link here. The API rechecks the reader and audits the download.
+  ["GET attachments/:id/download", transfer("file", undefined, z.strictObject({ content: z.literal("1") }))],
   ["GET files/document", transfer("document", undefined, fileRef)],
   ["GET skills/:id/export", transfer("zip", undefined, z.strictObject({ seq: revision.optional() }))],
   ["POST skills/export", transfer("zip", ExportSkillsRequest)],
@@ -777,6 +783,11 @@ const operations = new Map<string, Operation>([
   ["GET approvals", member(ApprovalList, undefined, ApprovalListQuery.strict())],
   ["GET approvals/:id", member(ApprovalDetail)],
   ["POST approvals/:id/decision", member(ApprovalSummary, ApprovalDecisionRequest.strict())],
+  // A card (skill draft, automation, memory or approval mirror) is decided by the chat module for the
+  // cookie owner, with the same action hash, one-use and approver checks as the web client.
+  ["GET cards/:id", member(AgentCard)],
+  ["POST cards/:id/decision", member(AgentCard, AgentCardDecisionRequest)],
+  ["POST cards/:id/answer", member(QuestionAnswerResponse, QuestionAnswerRequest)],
   ["GET notifications", member(NotificationList, undefined, NotificationListQuery.strict())],
   ["POST notifications/read", member(Ok, MarkNotificationsReadRequest.strict())],
   ["GET me/notices", member(NoticeList, undefined, z.strictObject({ tab: NoticeTab, cursor }))],
@@ -911,7 +922,7 @@ const viewerInfo = member(MiniAppOrigin.nullable());
 const viewerOpen = member(MiniAppOrigin.nullable(), z.strictObject({ correlation: z.uuidv4() }));
 
 /**
- * ADR-0115: API routes the installed workspace never reaches through the generic member operation, relative to
+ * ADR-0116: API routes the installed workspace never reaches through the generic member operation, relative to
  * `/api/v1/`. Typed public and join operations above stay typed. A `prefix` entry covers the path itself and
  * everything below it; an `exact` entry only the path. apps/api/src/installed-pass-through.int.test.ts proves over
  * the live route registry of a stack with every optional route family on (external MCP, the mini-app viewer and
@@ -987,7 +998,7 @@ const rawUpload = (match: RawMatch, raw: RawUpload) => ({
   match,
   op: Object.freeze({ ...genericMember, raw: Object.freeze(raw) }) as Operation,
 });
-/** The fixed raw-body member uploads (ADR-0115, amending D-A3). Anything else with a raw body stays typed. */
+/** The fixed raw-body member uploads (ADR-0116, amending D-A3). Anything else with a raw body stays typed. */
 const rawUploads = [
   rawUpload(
     (p, q) => p === "me/dictation" && durationQuery.safeParse(q).success,
@@ -1053,7 +1064,7 @@ function denied(pathname: string) {
   );
 }
 
-/** ADR-0115: the generic member fallback. Called only after no typed operation matched. */
+/** ADR-0116: the generic member fallback. Called only after no typed operation matched. */
 function genericOperation(method: string, pathname: string, query: string | undefined): Operation | null {
   if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method)) return null;
   const params = canonicalQuery(query, 32);

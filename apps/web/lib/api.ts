@@ -117,7 +117,7 @@ const unsupportedWorkspaceOperation = () =>
     "This action isn't available in the desktop app.",
   );
 
-/** ADR-0115: a fixed raw member upload goes through main's byte transfer with one of its exact types. */
+/** ADR-0116: a fixed raw member upload goes through main's byte transfer with one of its exact types. */
 function workspaceRaw(method: string, path: string, outgoing: Outgoing, signal: AbortSignal | undefined) {
   const raw = method === "POST" ? workspaceOperation(method, path)?.raw : undefined;
   if (!raw || !(outgoing.body instanceof Blob)) throw unsupportedWorkspaceOperation();
@@ -208,7 +208,7 @@ export async function send<T>(
       reply = await transport(() => workspace.request(input));
     }
     signal?.throwIfAborted();
-    // A 204 carries no body (ADR-0115 forwards it as such).
+    // A 204 carries no body (ADR-0116 forwards it as such).
     res =
       reply.status === 204
         ? new Response(null, { status: 204 })

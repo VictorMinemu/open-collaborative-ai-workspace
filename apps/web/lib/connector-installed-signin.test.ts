@@ -69,7 +69,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("installed connector sign-in (ADR-0115)", () => {
+describe("installed connector sign-in (ADR-0116)", () => {
   it("prepares the loopback, sends it with the start, opens once and redeems the release it receives", async () => {
     const b = fakeBridge();
     const h = harness([{ status: "connected", serverId: SERVER, accountId: ACCOUNT }], b.bridge);

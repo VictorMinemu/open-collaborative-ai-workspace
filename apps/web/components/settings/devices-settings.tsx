@@ -595,10 +595,19 @@ export function DeviceFacts({ device: d, owned }: { device: Device; owned: boole
         <ScratchDeviceSwitch device={d} />
       ) : null}
       {d.hostKind === "service" ? <IsolatedServerFact on={d.isolatedServer === true} /> : null}
+      {d.hostKind === "service" ? (
+        // ADR-0110: a fixed fact, true of every service host today (account-file key or v0.6.8 token).
+        <p className="text-muted-foreground text-xs" data-testid="device-key-custody">
+          {SERVICE_KEY_CUSTODY}
+        </p>
+      ) : null}
       {d.runtimeMaintenance ? <DeviceRuntimeUpdates device={d} /> : null}
     </div>
   );
 }
+
+export const SERVICE_KEY_CUSTODY =
+  "This server keeps its device credential in a file owned by its service account.";
 
 /**
  * The Isolated server fact (D-08, D-19, PD-18), in the Full access row's style: a fact the server reports about itself,
@@ -770,7 +779,7 @@ export function DeviceSteps({
       )}
       <PairCodeField value={code} onChange={setCode} onSubmit={onContinue} />
       <p className="text-sm text-muted-foreground">
-        Compare the machine, organization and key checksum before you approve.
+        Confirm the code and machine before you approve. The key checksum is an optional extra check.
       </p>
     </div>
   );
@@ -801,8 +810,8 @@ export function ServerSteps({ apiUrl, onContinue }: { apiUrl: string; onContinue
       <Steps steps={["Enter the code the server shows:"]} start={3} />
       <PairCodeField value={value} onChange={setValue} onSubmit={onContinue} label="Code the server shows" />
       <p className="text-muted-foreground text-xs">
-        Needs Node 24 on the server. Linux or macOS. Opening the link the server prints works too. Compare the
-        machine, organization and key checksum before you approve.
+        Needs Node 24 on the server. Linux or macOS. Opening the link the server prints works too. Confirm the
+        code and machine before you approve; the key checksum is an optional extra check.
       </p>
     </div>
   );

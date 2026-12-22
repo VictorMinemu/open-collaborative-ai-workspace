@@ -76,7 +76,7 @@ describe("mini app viewer host", () => {
     expect((await post("mounts", { scope: changed })).status).toBe(404);
     await seeded.access(true);
     expect((await post("close", await open(changed))).status).toBe(200);
-    // ADR-0115: other installed member writes reach the route's own grain check like the web origin.
+    // ADR-0116: other installed member writes reach the route's own grain check like the web origin.
     const preview = `${base}access/preview`;
     const fromWeb = await member.request("POST", preview, {});
     const fromDesktop = await member.request("POST", preview, {}, { headers });

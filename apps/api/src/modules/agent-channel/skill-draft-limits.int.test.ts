@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { BUILTIN_TOOLS, SKILL_SENTENCES, type SkillRefusalCode, STORE_SKILL_LIMITS } from "@ocw/contracts";
+import {
+  BUILTIN_TOOLS,
+  MAX_TOOL_CALLS_PER_TURN,
+  SKILL_SENTENCES,
+  type SkillRefusalCode,
+  STORE_SKILL_LIMITS,
+} from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
 import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
@@ -171,6 +177,58 @@ describe("turn and daily limits (D-11, D-35)", () => {
     expect(bodies.filter((b) => b.ok === true)).toHaveLength(1);
     expect(bodies.filter((b) => b.ok === false)).toEqual([refusalOf("skill_draft_turn_limit")]);
     expect(await draftsOf(ev.eventId)).toHaveLength(1);
+  });
+});
+
+describe("OCW-008: the turn limit means a draft of this turn, nothing else", () => {
+  it("a turn that already spent its tool calls (the cap) still drafts: the draft has its own cap of one, and the turn's count is unchanged", async () => {
+    await ageAnasDrafts();
+    const ev = await novaTurn();
+    await s.su.query("update app.agent_turns set tool_calls = $2 where event_id = $1", [
+      ev.eventId,
+      MAX_TOOL_CALLS_PER_TURN,
+    ]);
+    const res = await draft(ev, { name: "after-eight-calls" });
+    expect(res.body, JSON.stringify(res.body)).toMatchObject({ ok: true, state: "pending" });
+    expect(await draftsOf(ev.eventId)).toHaveLength(1);
+    const [turn] = await q("select tool_calls from app.agent_turns where event_id = $1", [ev.eventId]);
+    expect(turn?.tool_calls).toBe(MAX_TOOL_CALLS_PER_TURN);
+    // A second, different draft of that turn is still the turn limit.
+    expect((await draft(ev, { name: "second-after-eight" })).body).toEqual(
+      refusalOf("skill_draft_turn_limit"),
+    );
+  });
+
+  it("a retried identical call (a lost answer) answers the same draft and card, never the turn limit", async () => {
+    await ageAnasDrafts();
+    const ev = await novaTurn();
+    const first = await draft(ev, { name: "retried-draft" });
+    expect(first.body).toMatchObject({ ok: true, state: "pending" });
+    const again = await draft(ev, { name: "retried-draft" });
+    expect(again.status).toBe(200);
+    expect(again.body).toEqual(first.body);
+    expect(await draftsOf(ev.eventId)).toHaveLength(1);
+    expect(await cardsOf(ev.eventId)).toHaveLength(1);
+    // Two identical concurrent calls: one draft, both answers the same card.
+    const ev2 = await novaTurn();
+    const both = await Promise.all([
+      draft(ev2, { name: "racing-same" }),
+      draft(ev2, { name: "racing-same" }),
+    ]);
+    expect(both[0]?.body).toMatchObject({ ok: true });
+    expect(both[1]?.body).toEqual(both[0]?.body);
+    expect(await draftsOf(ev2.eventId)).toHaveLength(1);
+  });
+
+  it("a turn refused for another reason (a Work Zone session's output was read) says so, not 'already drafted'", async () => {
+    await ageAnasDrafts();
+    const ev = await novaTurn();
+    await s.su.query("update app.agent_turns set session_output_read = true where event_id = $1", [
+      ev.eventId,
+    ]);
+    const res = await draft(ev, { name: "after-session-output" });
+    expect(res.body).toEqual(refusalOf("skill_draft_unavailable"));
+    expect(await draftsOf(ev.eventId)).toEqual([]);
   });
 });
 

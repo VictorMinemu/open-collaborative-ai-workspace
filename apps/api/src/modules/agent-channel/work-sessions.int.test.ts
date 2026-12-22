@@ -7,6 +7,8 @@ import {
   BUILTIN_TOOLS,
   WORK_SESSION_GRAINS as G,
   NO_GIT_WORKTREE_MESSAGE,
+  PROJECT_FOLDER_UNAVAILABLE,
+  PROJECT_FOLDER_UNAVAILABLE_MESSAGE,
   type TurnToolFlags,
   WORK_SESSION_CARD_LABELS,
 } from "@ocw/contracts";
@@ -677,6 +679,20 @@ describe("an isolated worktree only where the project is in git (quick 261113-hu
       return s?.status === "failed";
     });
     expect(await rowsOf("select git from app.projects where id = $1", [ledgerId])).toEqual([{ git: null }]);
+  });
+
+  it("a project folder the device waited for in vain fails the start with a sentence, not the device's code", async () => {
+    const first = await started(await askAtlas(), { projectId: ledgerId });
+    const cmd = (await server.command("session.start", first.workSessionId)) as Json;
+    server.ack(cmd.id as string, false, PROJECT_FOLDER_UNAVAILABLE);
+    await eventually(async () => {
+      const [s] = await rowsOf("select status from app.work_sessions where id = $1", [first.workSessionId]);
+      return s?.status === "failed";
+    });
+    const [failed] = await rowsOf("select last_error from app.work_sessions where id = $1", [
+      first.workSessionId,
+    ]);
+    expect(failed!.last_error).toBe(PROJECT_FOLDER_UNAVAILABLE_MESSAGE);
   });
 });
 

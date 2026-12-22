@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { OCW_MCP_PROTOCOL, OcwMcpScope } from "@ocw/contracts";
+import { OCW_MCP_PROTOCOL, OcwMcpScope, type SessionEvent } from "@ocw/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import { CodexRuntime, codexShimFor } from "../codex/codex-runtime.js";
 import { CodexEventMapper } from "../codex/mapper.js";
@@ -15,7 +15,12 @@ const clean: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const close of clean.splice(0).reverse()) await close();
 });
-async function setup({ collision = false, version = "0.172.0", resume = false } = {}) {
+async function setup({
+  collision = false,
+  version = "0.172.0",
+  resume = false,
+  rollouts = null as Set<string> | null,
+} = {}) {
   const home = await mkdtemp(join(tmpdir(), "ocw-stdio-spec-"));
   clean.push(() => rm(home, { recursive: true, force: true }));
   const cwd = join(home, "project"),
@@ -35,6 +40,8 @@ async function setup({ collision = false, version = "0.172.0", resume = false } 
     detect: async () => ({ id: "codex", installed: true, loggedIn: true, version }),
     spawnAppServer: ({ args }) => {
       const s = new ScriptedAppServer(args ?? []);
+      s.rollouts = rollouts;
+      s.startedThreadId = `thread-${servers.length + 1}`;
       servers.push(s);
       return s;
     },
@@ -57,6 +64,7 @@ async function setup({ collision = false, version = "0.172.0", resume = false } 
     return promptId;
   }
   grant();
+  const events: SessionEvent[] = [];
   await runtime.start(
     {
       sessionId,
@@ -66,9 +74,9 @@ async function setup({ collision = false, version = "0.172.0", resume = false } 
       permissionMode: "default",
       ...(resume ? { resumeRuntimeSessionId: "thread-1" } : {}),
     },
-    () => {},
+    (e) => events.push(e),
   );
-  return { sessionId, relay, grant, runtime, servers };
+  return { sessionId, relay, grant, runtime, servers, events };
 }
 function capability(server: ScriptedAppServer) {
   const env = server.args.find((a) => a.startsWith("mcp_servers.ocw.env="));
@@ -129,4 +137,33 @@ it("retires a child capability on stop and removes raw MCP arguments, outputs an
   expect(events).toContainEqual(expect.objectContaining({ type: "tool.started", name: "mcp__ocw__read" }));
   expect(events).toContainEqual(expect.objectContaining({ type: "tool.completed", ok: true }));
   expect(JSON.stringify(events)).not.toContain(marker);
+});
+it("a workspace change before the first turn restarts on a fresh thread, never a resume of a turnless one", async () => {
+  // Codex writes a thread's rollout with its first turn: resuming a thread that never ran one fails.
+  const rollouts = new Set<string>();
+  const { sessionId, runtime, grant, servers, events } = await setup({ rollouts });
+  expect(servers[0]!.received.map((m) => m.method)).toContain("thread/start");
+  const p = grant(); // a new workspace generation reaches the session after its thread/start
+  await runtime.prompt(sessionId, { promptId: p, text: "first" });
+  await vi.waitFor(() => expect(servers[1]?.received.some((m) => m.method === "turn/start")).toBe(true));
+  expect(servers[0]!.killed).toContain("SIGTERM");
+  expect(servers[1]!.received.map((m) => m.method)).not.toContain("thread/resume");
+  expect(servers[1]!.received.find((m) => m.method === "turn/start")?.params?.threadId).toBe("thread-2");
+  // The new thread is reported like a start, so a later resume names it.
+  expect(events.filter((e) => e.type === "session.started")).toEqual([
+    expect.objectContaining({ runtimeSessionId: "thread-1" }),
+    expect.objectContaining({ runtimeSessionId: "thread-2" }),
+  ]);
+  expect(events.some((e) => e.type === "session.error")).toBe(false);
+  servers[1]!.completeTurn();
+  await vi.waitFor(() =>
+    expect(events).toContainEqual(expect.objectContaining({ type: "prompt.completed", promptId: p })),
+  );
+  expect(events.find((e) => e.type === "prompt.completed" && e.promptId === p)).not.toHaveProperty("isError");
+  // Once a turn ran, the thread has a rollout and a later restart resumes it (A-02).
+  await runtime.prompt(sessionId, { promptId: grant(), text: "second" });
+  await vi.waitFor(() => expect(servers[2]?.received.some((m) => m.method === "turn/start")).toBe(true));
+  expect(servers[2]!.received.find((m) => m.method === "thread/resume")?.params?.threadId).toBe("thread-2");
+  expect(servers[2]!.received.map((m) => m.method)).not.toContain("thread/start");
+  servers[2]!.completeTurn();
 });

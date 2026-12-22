@@ -107,7 +107,7 @@ describe("tracer: a delivered turn starts a task (PD-08, PD-11)", () => {
 
     const turn = await turnRow(event.eventId as string);
     expect(turn.task_id).toBe(taskId);
-    // D-13: the start is outside the cap of 8.
+    // D-13: the start is outside the turn's cap.
     expect(turn.tool_calls).toBe(0);
 
     const card = await cardOf(row.card_message_id as string);

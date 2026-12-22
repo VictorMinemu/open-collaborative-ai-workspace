@@ -12,7 +12,7 @@ import {
 } from "./connector-loopback";
 
 /**
- * ADR-0115: main's one-shot listener that receives the release of an installed connector sign-in. Only a browser on
+ * ADR-0116: main's one-shot listener that receives the release of an installed connector sign-in. Only a browser on
  * this machine reaches it, so a victim consenting to someone else's flow elsewhere never hands over a release.
  */
 

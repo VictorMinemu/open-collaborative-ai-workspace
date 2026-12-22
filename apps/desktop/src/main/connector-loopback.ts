@@ -1,4 +1,4 @@
-// One-shot loopback listener for a connector sign-in started in the installed workspace (ADR-0115).
+// One-shot loopback listener for a connector sign-in started in the installed workspace (ADR-0116).
 //
 // The provider sends the consenting browser to the API's callback, which parks the authorization code and redirects
 // (303) to http://127.0.0.1:<port>/ocw/connector/<flowToken>?release=<one-time release>. Only a browser on THIS

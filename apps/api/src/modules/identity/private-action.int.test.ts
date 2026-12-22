@@ -67,7 +67,7 @@ it("rejects bearer credentials, a missing cookie, the wrong origin and incorrect
   ).toBe(400);
 });
 
-// ADR-0115: the installed client's original cookie session confirms private actions like the web.
+// ADR-0116: the installed client's original cookie session confirms private actions like the web.
 const installed = "ocw-app://workspace";
 async function installedHeaders(client: { request: TestRequest }, viewer?: string) {
   const me = MeResponse.parse((await client.request("GET", "/api/v1/me")).body);

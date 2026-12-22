@@ -154,7 +154,7 @@ type Redeemed = { ok: true; serverId: string; accountId: string } | { ok: false;
 /**
  * Redeems a member's authorization code (07.4-10): the permission and server re-decision, the code exchange with the
  * server-side verifier, the sealed connection, `connector.connected`, the probe, and a token revocation when nothing
- * could be stored. Shared by the cookie callback and the installed completion (ADR-0115); the caller records a
+ * could be stored. Shared by the cookie callback and the installed completion (ADR-0116); the caller records a
  * failure.
  */
 async function redeemMemberCode(
@@ -255,7 +255,7 @@ async function redeemMemberCode(
   return { ok: true, serverId: f.serverId, accountId: stored.accountId };
 }
 
-/** ADR-0115: an installed sign-in whose record is gone. Fixed text, no redirect, nothing from the query. */
+/** ADR-0116: an installed sign-in whose record is gone. Fixed text, no redirect, nothing from the query. */
 function installedExpiredPage(reply: FastifyReply) {
   return reply
     .code(200)
@@ -270,7 +270,7 @@ function installedExpiredPage(reply: FastifyReply) {
 }
 
 /**
- * ADR-0115: the one-time release of an installed sign-in. Minted at the callback, stored only as its sha256, and sent
+ * ADR-0116: the one-time release of an installed sign-in. Minted at the callback, stored only as its sha256, and sent
  * once to the starting machine's loopback; the completion must present it.
  */
 const mintRelease = () => randomBytes(32).toString("base64url");
@@ -355,7 +355,7 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
       ...member,
       logLevel: "info",
       bodyLimit: 1024,
-      // The body is optional: only the installed client sends one, with its loopback (ADR-0115).
+      // The body is optional: only the installed client sends one, with its loopback (ADR-0116).
       schema: {
         tags,
         params: IdParams,
@@ -401,7 +401,7 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
         await recordConnectFailed(core, req.log, f, code);
         return fail(code, f.serverId);
       };
-      // ADR-0115: an installed member sign-in. The system browser has no desktop session, so the outcome is parked
+      // ADR-0116: an installed member sign-in. The system browser has no desktop session, so the outcome is parked
       // under the flow id, bound to a one-time release that is sent only to the starting machine's loopback listener.
       // A browser elsewhere (a victim consenting to someone else's flow) reaches its own 127.0.0.1, where nothing
       // holds this flow's token, so the code is never redeemed. The code and the release never appear together in a
@@ -507,7 +507,7 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
     },
   );
 
-  // ADR-0115: the installed client redeems its member sign-in with the release its loopback received. Only the session
+  // ADR-0116: the installed client redeems its member sign-in with the release its loopback received. Only the session
   // that started the flow sees it: any other session, user or organization gets a 404 and the record stays for its
   // owner. A wrong release, or one presented before the callback, ends the sign-in (record deleted, audited); the
   // right one uses the stored outcome once (compare-and-delete), and a ready code is redeemed exactly as the cookie

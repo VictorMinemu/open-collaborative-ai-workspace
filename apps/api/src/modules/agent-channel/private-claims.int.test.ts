@@ -1,3 +1,4 @@
+import { MAX_TOOL_CALLS_PER_TURN } from "@ocw/contracts";
 import { expect, it } from "vitest";
 import { useBackground } from "../../testing-background";
 import { dispatchTestHelper } from "../../testing-helper-delivery";
@@ -23,8 +24,8 @@ it("shares the last search, page, web query and memory call among parent and sib
       expect.arrayContaining(["ocw_web_search", "ocw_web_read", "ocw_memory_list"]),
     );
     await s.su.query(
-      "update app.agent_turns set search_calls=9,web_searches=4,web_pages=9,tool_calls=7 where event_id=$1",
-      [p.origin.eventId],
+      "update app.agent_turns set search_calls=9,web_searches=4,web_pages=9,tool_calls=$2 where event_id=$1",
+      [p.origin.eventId, MAX_TOOL_CALLS_PER_TURN - 1],
     );
     for (const [path, body] of [
       ["/search", { query: "project scope" }],
@@ -47,7 +48,12 @@ it("shares the last search, page, web query and memory call among parent and sib
     expect(memory.some((r) => r.body?.refused === "cap_reached")).toBe(true);
     const parent = (await s.su.query("select * from app.agent_turns where event_id=$1", [p.origin.eventId]))
       .rows[0];
-    expect(parent).toMatchObject({ search_calls: 10, web_searches: 5, web_pages: 10, tool_calls: 8 });
+    expect(parent).toMatchObject({
+      search_calls: 10,
+      web_searches: 5,
+      web_pages: 10,
+      tool_calls: MAX_TOOL_CALLS_PER_TURN,
+    });
   });
 });
 it("will not admit restricted tools by calling the public or generic cell routes", async () => {

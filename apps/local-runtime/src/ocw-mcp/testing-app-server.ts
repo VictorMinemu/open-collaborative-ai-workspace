@@ -2,7 +2,13 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import type { AppServerProcess } from "../codex/codex-runtime.js";
 
-type Msg = { id?: number | string; method?: string; params?: Record<string, unknown>; result?: unknown };
+type Msg = {
+  id?: number | string;
+  method?: string;
+  params?: Record<string, unknown>;
+  result?: unknown;
+  error?: unknown;
+};
 
 /** The smallest `codex app-server` stand-in: initialize, a thread, turns, and requests towards the adapter. */
 export class ScriptedAppServer extends EventEmitter implements AppServerProcess {
@@ -12,6 +18,14 @@ export class ScriptedAppServer extends EventEmitter implements AppServerProcess 
   readonly killed: string[] = [];
   private nextId = 5000;
   private readonly waiters = new Map<number, (m: Msg) => void>();
+
+  /**
+   * Like Codex, the threads whose rollout exists (written by their first turn), shared by the servers of one test;
+   * `thread/resume` of any other thread fails. Null: every resume succeeds.
+   */
+  rollouts: Set<string> | null = null;
+  /** The id `thread/start` gives its thread. */
+  startedThreadId = "thread-1";
 
   constructor(readonly args: readonly string[]) {
     super();
@@ -71,11 +85,17 @@ export class ScriptedAppServer extends EventEmitter implements AppServerProcess 
           result: { userAgent: "fake", codexHome: "/x", platformFamily: "unix", platformOs: "macos" },
         });
       case "thread/start":
-      case "thread/resume":
+      case "thread/resume": {
+        const resumed = m.method === "thread/resume" ? String(m.params?.threadId) : null;
+        if (resumed !== null && this.rollouts && !this.rollouts.has(resumed))
+          return this.send({
+            id: m.id,
+            error: { code: -32600, message: `no rollout found for thread id ${resumed}` },
+          });
         return this.send({
           id: m.id,
           result: {
-            thread: { id: "thread-1" },
+            thread: { id: resumed ?? this.startedThreadId },
             model: "gpt-test",
             serviceTier: "default",
             reasoningEffort: "medium",
@@ -85,7 +105,9 @@ export class ScriptedAppServer extends EventEmitter implements AppServerProcess 
             sandbox: { type: "readOnly", networkAccess: false },
           },
         });
+      }
       case "turn/start":
+        this.rollouts?.add(String(m.params?.threadId));
         this.send({
           id: m.id,
           result: { turn: { id: "turn-1", status: "inProgress", items: [], error: null } },

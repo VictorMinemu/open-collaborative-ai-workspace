@@ -168,6 +168,18 @@ export const HR_TOOL_NAMES = [
   "ocw_hr_absences",
   "ocw_hr_profile",
 ] as const;
+/**
+ * OCW-007: `ocw_connector_list`, `ocw_connector_call` and `ocw_http_request`. The API offers them per turn, for the turn's
+ * human only (07.4-11: a connected account or a granted key this conversation may use), and the routes re-decide every
+ * call. The cell-wide snapshot lists them too, but it is not refreshed when a person grants a key to the bot or connects
+ * an account, so a turn that offered them lost them here. Same values as connector-tools.ts `CONNECTOR_TOOL_NAMES`,
+ * declared here without imports for the gate's sets.
+ */
+export const CONNECTOR_TURN_TOOL_NAMES = [
+  "ocw_connector_list",
+  "ocw_connector_call",
+  "ocw_http_request",
+] as const;
 /** Offered only on an eligible event. The factories never run on the host. */
 export const MINI_APP_TOOL_NAMES = ["ocw_app_draft", "ocw_app_query", "ocw_app_change"] as const;
 const DELIVERED_TURN_TOOL = "ocw_agent_card";
@@ -184,6 +196,7 @@ export function withTurnScopedTools(tools: readonly string[] | undefined): strin
     "ocw_work_project_update",
     ...AUTOMATION_TOOLS,
     CONSULT_TOOL_NAME,
+    ...CONNECTOR_TURN_TOOL_NAMES,
     ATTACHMENT_TOOL_NAME,
     ...WORK_SESSION_TOOL_NAMES,
     CONVERSATION_OPEN_TOOL,

@@ -11,6 +11,7 @@ import {
   WORK_ZONE_PROPOSAL_LIMITS,
   WORK_ZONE_PROPOSAL_REFUSALS,
   WORK_ZONE_RUNTIMES,
+  type WorkProjectGapReason,
   type WorkZoneProposalRefusal,
   type WorkZoneRuntime,
 } from "./agent-channel-protocol.js";
@@ -63,6 +64,23 @@ const deviceOf = (n: Names) => n.device ?? "that device";
  * What the model reads (UI-SPEC "Refusals that never create a card", R10): one fixed sentence per outcome, with the
  * names the workspace gave (sanitized) or neutral fallbacks. Never the API's text.
  */
+/**
+ * OCW-006: why a device the owner may use is not offered for a new project (the API's gap reason), in the words the
+ * device settings use (`/settings/devices`, the New projects fact). The owner relays it; nothing here changes a device.
+ */
+export const WORK_PROJECT_GAP_SENTENCES: Record<WorkProjectGapReason, string> = {
+  not_your_computer:
+    "It is another person's computer: projects are created only on a server or on the owner's own computer.",
+  offline: "It is offline: its runtime must be running and connected.",
+  update_needed: "Its runtime is too old to create projects: update the runtime on this device.",
+  no_projects_folder:
+    "It has no projects folder set up: on a server, run ocw-runtime projects-root <folder> there; on a computer, choose it in the desktop app, Runtime, Projects folder.",
+  creation_off: "Its owner turned off Members can create projects here, in Settings, Devices, New projects.",
+};
+/** OCW-006: what the owner reads when no device is offered at all. */
+export const WORK_PROJECT_NO_TARGET_NOTE =
+  "No device can take a new project for the owner right now. A device is offered when they may use it, it is online, its runtime can create projects, it has a projects folder set up and Members can create projects here is on (Settings, Devices).";
+
 export const WORK_ZONE_SENTENCES = {
   success: (n: Names) =>
     `I proposed a session in ${n.project ?? "that project"} on ${deviceOf(n)}. ` +
@@ -475,6 +493,17 @@ function workProjectTool(
             JSON.stringify({
               teams: result.teams.map((team) => ({ ...team, name: label(team.name) })),
               devices: result.devices.map((device) => ({ ...device, name: label(device.name) })),
+              // OCW-006: the devices the owner may use that are not offered, each with one fixed sentence.
+              ...(result.unavailable?.length
+                ? {
+                    unavailable: result.unavailable.map((d) => ({
+                      name: label(d.name),
+                      hostKind: d.hostKind,
+                      why: WORK_PROJECT_GAP_SENTENCES[d.reason],
+                    })),
+                  }
+                : {}),
+              ...(result.devices.length ? {} : { note: WORK_PROJECT_NO_TARGET_NOTE }),
             }),
             true,
           );

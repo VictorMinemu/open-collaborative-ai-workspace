@@ -125,10 +125,19 @@ export function skillDraftOf(
  */
 const drafted = new WeakSet<ActiveTurn>();
 
+/**
+ * OCW-008: the turn's draft call (its exact request and its answer). The same call again in the turn (a duplicated or
+ * retried tool call, while the first runs or after it posted) answers what the first one answers, with one request;
+ * it is never refused as a second draft. Cleared with the slot when a refusal frees it.
+ */
+const sent = new WeakMap<ActiveTurn, { key: string; result: Promise<SkillDraftToolResult> }>();
+
 /** The API's refusals that keep the turn's slot taken: drafting again in this turn cannot succeed. */
 const SLOT_KEEPING_REFUSALS: ReadonlySet<string> = new Set([
   "skill_draft_turn_limit",
   "skill_draft_daily_limit",
+  // OCW-008: the turn may not draft at all (a Work Zone session's output was read, or the tool is not offered).
+  "skill_draft_unavailable",
   "unknown_turn",
 ]);
 
@@ -247,27 +256,43 @@ export function createSkillDraftTool(
       const t = deps.guard.findTurn(ctx);
       if (!t) return refused(SKILL_DRAFT_TOOL_SENTENCES.no_turn, "no_turn");
       if (!t.turn.tools.includes(name)) return refused(SKILL_DRAFT_TOOL_SENTENCES.not_in_turn, "not_in_turn");
-      if (drafted.has(t)) return refused(SKILL_DRAFT_TOOL_SENTENCES.one_per_turn, "one_per_turn");
       const built = skillDraftOf(t, params);
-      if ("error" in built) return refused(built.error, built.code);
+      if ("error" in built) {
+        if (drafted.has(t)) return refused(SKILL_DRAFT_TOOL_SENTENCES.one_per_turn, "one_per_turn");
+        return refused(built.error, built.code);
+      }
+      const key = JSON.stringify(built.body);
+      const same = sent.get(t);
+      if (same?.key === key) return same.result;
+      if (drafted.has(t)) return refused(SKILL_DRAFT_TOOL_SENTENCES.one_per_turn, "one_per_turn");
       const client = deps.client();
       if (!client) return refused(SKILL_DRAFT_TOOL_SENTENCES.unreachable, "unreachable");
-      // Reserved before awaiting, so two concurrent calls of one turn can never both post.
+      // Reserved before awaiting, so two concurrent calls of one turn can never both post; the same call shares it.
+      let answer: (r: SkillDraftToolResult) => void = () => {};
+      const result = new Promise<SkillDraftToolResult>((resolve) => {
+        answer = resolve;
+      });
       drafted.add(t);
+      sent.set(t, { key, result });
+      const free = () => {
+        drafted.delete(t);
+        sent.delete(t);
+      };
       try {
         const r = await client.skillDraft(built.body, signal);
         if (r.ok) deps.logger?.info?.(`${name}: ${t.eventId} posted ${r.draftId} (${r.state})`);
         else {
           deps.logger?.warn?.(`${name}: ${t.eventId} refused (${approvalLabel(r.code, 64) ?? "refused"})`);
-          if (!SLOT_KEEPING_REFUSALS.has(r.code)) drafted.delete(t);
+          if (!SLOT_KEEPING_REFUSALS.has(r.code)) free();
         }
-        return renderSkillDraft(r, t.requesterName);
+        answer(renderSkillDraft(r, t.requesterName));
       } catch (error) {
         const failure = failureOf(error);
         deps.logger?.warn?.(`${name}: ${t.eventId} failed (${failure.log})`);
-        if (!SLOT_KEEPING_REFUSALS.has(failure.result.details.code ?? "")) drafted.delete(t);
-        return failure.result;
+        if (!SLOT_KEEPING_REFUSALS.has(failure.result.details.code ?? "")) free();
+        answer(failure.result);
       }
+      return result;
     },
   };
 }

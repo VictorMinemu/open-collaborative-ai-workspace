@@ -273,7 +273,7 @@ export function createInstalledWindow(input: WorkspaceWindow) {
         contents.ipc.handle(WORKSPACE_IPC.route, (event) => (secure.trusted(event) ? input.path : null));
       contents.ipc.handle(WORKSPACE_IPC.socket, (event, input: unknown) => secure.socket(event, input));
       contents.ipc.handle(WORKSPACE_IPC.request, (event, input: unknown) => secure.request(event, input));
-      // ADR-0115: a connector sign-in's release reaches only this machine's loopback; only the authorized member's
+      // ADR-0116: a connector sign-in's release reaches only this machine's loopback; only the authorized member's
       // main window (where Connections and account dialogs live) may open one.
       if (role === "main")
         contents.ipc.handle(WORKSPACE_IPC.connectorLoopback, (event, input: unknown) => {

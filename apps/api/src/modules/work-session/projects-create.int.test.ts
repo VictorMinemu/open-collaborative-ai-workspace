@@ -6,7 +6,9 @@ import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "..
 import { eventually, FakeDevice, sleep } from "../../testing-device";
 import { moveToNewOrganization } from "../../testing-dictation";
 import { invite, pairDevice } from "../../testing-workzone";
+import { createPermissionService } from "../organization";
 import type { CloneLookup } from "./clone-url";
+import { creationGaps } from "./projects-create";
 
 /**
  * Phase 07.22-07 (D-04, D-07, D-08, D-16, D-21; WZE-01): a member's request becomes a linked, listed team project only
@@ -1136,6 +1138,43 @@ describe("GET /work-projects/creation-targets (UI-SPEC R1, U-9)", () => {
       );
     } finally {
       await su.query("update app.devices set project_create_enabled = true where id = $1", [server.deviceId]);
+    }
+  });
+
+  it("OCW-006: says why a device the person may use is not a target, and never names one they may not use", async () => {
+    const gaps = () =>
+      stack.built.core.db.withTenant({ organizationId: orgA, userId: deeId }, (tx) =>
+        creationGaps(tx, createPermissionService(stack.built.core), deeId),
+      );
+    const reasonOf = (list: Awaited<ReturnType<typeof gaps>>, name: string) =>
+      list.find((g) => g.name === name)?.reason;
+    // Mo's laptop is shared with Dee, yet it is Mo's computer; the old box never connected; the private box is not
+    // Dee's to use (never listed, not even by name).
+    let list = await gaps();
+    expect(reasonOf(list, "Mo's laptop")).toBe("not_your_computer");
+    expect(reasonOf(list, "Old box")).toBe("offline");
+    expect(list.map((g) => g.name)).not.toContain("Private box");
+    // Usable targets are never gaps.
+    expect(list.map((g) => g.name)).not.toContain("Company server");
+    expect(list.map((g) => g.name)).not.toContain("Dee's laptop");
+    const set = (sql: string) => su.query(`update app.devices set ${sql} where id = $1`, [server.deviceId]);
+    const restore =
+      "project_create_enabled = true, project_root_configured = true, project_create_version = 1";
+    try {
+      await set("project_create_enabled = false");
+      expect(reasonOf(await gaps(), "Company server")).toBe("creation_off");
+      await set("project_create_enabled = true, project_root_configured = false");
+      expect(reasonOf(await gaps(), "Company server")).toBe("no_projects_folder");
+      await set("project_root_configured = true, project_create_version = null");
+      list = await gaps();
+      expect(reasonOf(list, "Company server")).toBe("update_needed");
+      expect(list.find((g) => g.name === "Company server")).toEqual({
+        name: "Company server",
+        hostKind: "service",
+        reason: "update_needed",
+      });
+    } finally {
+      await set(restore);
     }
   });
 

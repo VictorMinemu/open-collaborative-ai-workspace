@@ -39,3 +39,33 @@ it("delivers private calls only under their own discriminators and without an ac
     expect(mirror.AgentMentionEvent.safeParse(event).success).toBe(false);
   }
 });
+
+it("OCW-010: the mirror refuses every plan text the API refuses (credentials included), so nothing reaches a 400", async () => {
+  const contracts = (await import(
+    new URL("../../../packages/contracts/src/background-tasks.ts", import.meta.url).href
+  )) as Pick<typeof mirror, "MissionPlan">;
+  const { SECRET_RULES } = (await import(
+    new URL("../../../packages/contracts/src/sensitive-data.ts", import.meta.url).href
+  )) as { SECRET_RULES: readonly { source: string; flags: string }[] };
+  expect(mirror.BACKGROUND_SECRET_PATTERNS.map((r) => [r.source, r.flags])).toEqual(
+    SECRET_RULES.map((r) => [r.source, r.flags]),
+  );
+  const plan = (step: string) => ({
+    objective: "Rotate the supplier credentials",
+    criteria: ["Date", "Cost", "Audience"].map((label) => ({ id: randomUUID(), label })),
+    steps: [step],
+    assumptions: [],
+  });
+  for (const step of [
+    "Collect the facts",
+    "Use Bearer abcdefghijklmnop for the call",
+    "Set SUPPLIER_API_KEY=abcdef123456 in the vault",
+    `Try ${["sk", "ant", "api03", "Lm4Qx7Rt2Vb9Nc5Kd8Fg1"].join("-")}`,
+    "Read https://example.com",
+    "Tab\there",
+  ]) {
+    expect(mirror.MissionPlan.safeParse(plan(step)).success, step).toBe(
+      contracts.MissionPlan.safeParse(plan(step)).success,
+    );
+  }
+});

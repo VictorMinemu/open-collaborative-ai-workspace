@@ -2,6 +2,7 @@
 import {
   AutomationTimeZone,
   type GrowthSettingsUpdate,
+  isGrowthPool,
   type MemoryGrowthSettings,
   type MemoryScope,
   modelRefKey,
@@ -18,7 +19,7 @@ import { isApiError } from "@/lib/api";
 import { type GrowthKey, type GrowthUpdate, growthKey, useGrowthSettings } from "@/lib/memory-growth-queries";
 import { useMe } from "@/lib/queries";
 import { GrowthHistoryView } from "./growth-history";
-import { GrowthStatus, growthReasonText, growthStateText } from "./growth-status";
+import { GrowthStatus, growthModelName, growthReasonText, growthStateText } from "./growth-status";
 
 type Problem = "changed" | "offline" | "denied" | null;
 type Purpose = "memory" | "style" | "patterns" | "skills" | "completions";
@@ -83,6 +84,7 @@ export function ReviewForm({ settings: s, busy, problem, onChange, onRefresh }: 
   const validZone = AutomationTimeZone.safeParse(draft.timeZone).success;
   const active = callCeiling(draft, s.dailyLimit);
   const paid = hasModel && draft.model?.backend === "org_key";
+  const pooled = hasModel && isGrowthPool(draft.model);
   const stale =
     problem === "changed" || draft.policyId !== s.policyId || draft.expectedVersion !== s.revision;
   const blocked = s.reason === "access_lost" || problem === "denied";
@@ -184,7 +186,7 @@ export function ReviewForm({ settings: s, busy, problem, onChange, onRefresh }: 
                 <option value="">Choose a model</option>
                 {s.models.map((m) => (
                   <option value={modelRefKey(m)} key={modelRefKey(m)}>
-                    {m.provider} · {m.modelId} · {m.backend === "mock" ? "Local mock" : "Organization key"}
+                    {growthModelName(m)}
                   </option>
                 ))}
               </select>
@@ -204,8 +206,19 @@ export function ReviewForm({ settings: s, busy, problem, onChange, onRefresh }: 
         <div className="space-y-1 rounded-md bg-muted/50 p-3 text-sm">
           <p>
             <strong>{s.payer}</strong> ·{" "}
-            {paid ? "Metered organization key" : hasModel ? "Local mock, no charge" : "No model selected"}
+            {paid
+              ? "Metered organization key"
+              : pooled
+                ? "ChatGPT subscription (pool), not metered"
+                : hasModel
+                  ? "Local mock, no charge"
+                  : "No model selected"}
           </p>
+          {pooled ? (
+            <p>
+              Runs on {s.payer}’s ChatGPT subscription accounts. The pool picks a small model for each call.
+            </p>
+          ) : null}
           <p>
             Up to{" "}
             <strong>

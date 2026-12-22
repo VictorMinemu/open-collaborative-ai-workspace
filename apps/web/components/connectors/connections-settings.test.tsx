@@ -40,7 +40,7 @@ const h = vi.hoisted(() => ({
   seeds: new Map<unknown, unknown>(),
   dialog: null as Record<string, unknown> | null,
   mine: null as Record<string, unknown> | null,
-  /** ADR-0115: the installed workspace bridge is present. */
+  /** ADR-0116: the installed workspace bridge is present. */
   installed: false,
   desktop: null as Record<string, unknown> | null,
   signInState: { kind: "idle" } as Record<string, unknown>,
@@ -297,7 +297,7 @@ describe("connectionsArrivalTargets (R17)", () => {
   });
 });
 
-describe("connector sign-in in the installed desktop app (ADR-0115)", () => {
+describe("connector sign-in in the installed desktop app (ADR-0116)", () => {
   const FLOW = "7a1e2b3c-4d5e-4f60-8a71-0000000000f1";
   const AUTHORIZE = "https://idp.example/authorize?state=s";
   const oauthConnector = {

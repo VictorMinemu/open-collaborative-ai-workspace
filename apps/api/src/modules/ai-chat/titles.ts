@@ -18,6 +18,7 @@ import {
   ModelUnavailableError,
   PlanTokenUnavailableError,
   type ResolvedModel,
+  smallPlanSlug,
 } from "../model-gateway";
 import { buildModelMessages, type PersistedTurn } from "./build-model-messages";
 import { DEFAULT_CHAT_TITLE, emitChatUpdated, type GenerationRow } from "./dto";
@@ -58,12 +59,10 @@ export function heuristicTitle(firstMessage: string): string {
   return (space > 0 ? cut.slice(0, space) : cut).trim();
 }
 
-/** The small plan model used when the policy names none: a listed slug containing "luna" (05-RESEARCH A10). */
-const PLAN_SMALL_MODEL = "luna";
-
 /**
  * The model a title runs on, always on the chat's own backend:
- * - `chatgpt_plan` → `policy.titleModels.chatgpt_plan`, else a listed plan slug containing "luna", else the chat's;
+ * - `chatgpt_plan` → `policy.titleModels.chatgpt_plan`, else a listed small plan slug (luna, mini, nano), else the
+ *   chat's;
  * - `org_key` → `policy.titleModels[provider]`, else the cheapest available allowed model of that provider by output
  *   price (unpriced models are never assumed cheap), else the chat's;
  * - `mock` → the mock.
@@ -83,7 +82,8 @@ export async function pickTitleModel(
     const configured = policy.titleModels.chatgpt_plan;
     const pick =
       (configured ? plan.find((m) => m.ref.modelId === configured) : undefined) ??
-      plan.find((m) => m.ref.modelId.includes(PLAN_SMALL_MODEL));
+      // The small plan model when the policy names none: luna, else mini, else nano (model-gateway's one rule).
+      plan.find((m) => m.ref.modelId === smallPlanSlug(plan.map((p) => p.ref.modelId)));
     return pick?.ref ?? chatRef;
   }
   const same = listed.filter((m) => m.ref.backend === "org_key" && m.ref.provider === chatRef.provider);

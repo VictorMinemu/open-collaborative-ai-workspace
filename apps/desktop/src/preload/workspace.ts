@@ -37,7 +37,7 @@ if (process.isMainFrame === true) {
       };
     },
   };
-  // ADR-0115: only the main window opens a connector sign-in's loopback (main refuses every other window too).
+  // ADR-0116: only the main window opens a connector sign-in's loopback (main refuses every other window too).
   if (process.argv.includes("--ocw-main-window"))
     bridge.connectorLoopback = async (command) => {
       if (!fits(command, 256)) return null;

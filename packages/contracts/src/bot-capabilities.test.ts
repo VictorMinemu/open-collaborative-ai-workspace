@@ -1672,5 +1672,11 @@ it("reserves the workspace and research tools while web tools use the internet c
     c.RESEARCH_TOOL_RESERVE,
     c.MAX_TOOL_CALLS_PER_TURN,
     c.MAX_WEB_CALLS_PER_TURN,
-  ]).toEqual([3, 4, 8, 5]);
+  ]).toEqual([3, 4, 40, 5]);
+});
+
+it("OCW-009 (ADR-0112): a turn's ordinary tool calls match the sandbox and browser budget, 40", async () => {
+  const c = await import("./index");
+  expect(c.MAX_TOOL_CALLS_PER_TURN).toBe(c.SANDBOX_LIMITS.callsPerTurn);
+  expect(c.MAX_TOOL_CALLS_PER_TURN).toBe(40);
 });

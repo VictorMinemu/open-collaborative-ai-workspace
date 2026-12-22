@@ -12,8 +12,11 @@ import { openPoolToken } from "./tokens";
  * is the only writer of `last_used_at` and `wrr_current` and serializes on the provider's policy row.
  */
 
-/** Who an account serves: a Work Zone session or the organization's bots (the cell). */
-export type PoolConsumer = "work_zone" | "bots";
+/**
+ * Who an account serves: a Work Zone session, the organization's bots (the cell), or (ADR-0114) one server-side utility
+ * call the API makes itself on a server-held ChatGPT account (an agent chat's title when its owner has no model).
+ */
+export type PoolConsumer = "work_zone" | "bots" | "utility";
 
 export interface UsableContext {
   /** The Work Zone session's device (a ChatGPT slot serves only its own device); null for bots. */
@@ -41,20 +44,27 @@ const cooldownOf = (row: Pick<PoolAccountRow, "cooldownUntil">) =>
  * Whether the account could ever serve this consumer, cooling aside: live (not removed), enabled, a credential that
  * needs no new sign-in, and the kind of the consumer (PD-18): a Claude token whose scope covers it, a ChatGPT slot of
  * this very device for the Work Zone, a cell profile for bots, a server-held ChatGPT account (07.18.1 D-08) for the Work
- * Zone on a device that announced the model proxy only.
+ * Zone on a device that announced the model proxy only, and for the API's own utility calls (ADR-0114).
  */
 export function servesConsumer(row: PoolAccountRow, ctx: Omit<UsableContext, "now">): boolean {
   if (row.removedAt !== null || !row.enabled || row.credentialState !== "ok") return false;
   if (ctx.proxyOnly === true && row.kind !== "token" && row.kind !== "server_chatgpt") return false;
   switch (row.kind) {
     case "token":
-      return row.provider === "claude" && (ctx.scope === "all" || ctx.scope === ctx.consumer);
+      return (
+        row.provider === "claude" &&
+        ctx.consumer !== "utility" &&
+        (ctx.scope === "all" || ctx.scope === ctx.consumer)
+      );
     case "device_slot":
       return ctx.consumer === "work_zone" && ctx.deviceId !== null && row.deviceId === ctx.deviceId;
     case "cell_profile":
       return ctx.consumer === "bots";
     case "server_chatgpt":
-      return row.provider === "chatgpt" && ctx.consumer === "work_zone" && ctx.modelProxy === true;
+      return (
+        row.provider === "chatgpt" &&
+        ((ctx.consumer === "work_zone" && ctx.modelProxy === true) || ctx.consumer === "utility")
+      );
   }
 }
 

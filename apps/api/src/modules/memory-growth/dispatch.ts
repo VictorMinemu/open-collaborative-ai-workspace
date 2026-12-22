@@ -1,7 +1,8 @@
-import { GROWTH_LIMITS, type GrowthReason } from "@ocw/contracts";
+import { GROWTH_LIMITS, type GrowthReason, isGrowthPool } from "@ocw/contracts";
 import { memoryGrowthSteps } from "@ocw/db";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { runOneShot } from "../ai-chat";
+import type { ResolvedModel } from "../model-gateway";
 import {
   dayOf,
   type GrowthRecipe,
@@ -25,7 +26,9 @@ export interface DispatchOptions {
 }
 
 /** Claim, mark and account in separate short transactions. No open transaction,
- * row lock, or job-held authority travels across the provider call. */
+ * row lock, or job-held authority travels across the provider call. A pool step (ADR-0115) resolves the
+ * organization's subscription pool before its marker transaction, outside any transaction (the token refresh takes
+ * its own lock), and keeps the account and model that ran with its measurement. */
 export async function dispatchGrowth<T>(
   deps: GrowthDeps,
   run: GrowthRun,
@@ -51,12 +54,30 @@ export async function dispatchGrowth<T>(
     return refuse(reason);
   };
   for (const [i, step] of steps.entries()) {
+    let pooled: ResolvedModel | null = null;
+    if (isGrowthPool(step.model)) {
+      if (opts.signal?.aborted) return fail("interrupted");
+      // One pool resolution per call; pool-utility's single failover before the first byte is the only retry.
+      const found = await deps.modelGateway.resolvePoolUtility(
+        run.organizationId,
+        opts.signal ? { signal: opts.signal } : {},
+      );
+      if (!found.ok) {
+        deps.core.log.warn(
+          { runId: run.id, stepId: step.id, code: found.code },
+          "memory growth pool unavailable",
+        );
+        return fail("model_unavailable");
+      }
+      pooled = found.resolved;
+    }
     const start = await db.withTenant(context, async (tx) => {
       const check = await prepareGrowthCall(tx, deps, run, recipe, true);
       if (!check.ok) return check;
       if (step.sourceDigest !== check.digest || dayOf(now()) !== step.day) return refuse("source_changed");
       if (opts.signal?.aborted) return refuse("interrupted");
-      const model = await resolveGrowthModel(tx, deps, check.ref, run.ownerUserId);
+      if (isGrowthPool(check.ref) !== !!pooled) return refuse("model_unavailable");
+      const model = pooled ?? (await resolveGrowthModel(tx, deps, check.ref, run.ownerUserId));
       if (!model) return refuse("model_unavailable");
       const [marked] = await tx
         .update(t)
@@ -74,10 +95,14 @@ export async function dispatchGrowth<T>(
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
     const usage = measureGrowthReply(out);
+    // The account that answered (after any failover) and the model the pool chose, written with the measurement.
+    const pool = start.model.pool
+      ? { poolAccountId: start.model.pool.accountId(), poolModelId: start.model.ref.modelId }
+      : {};
     await db.withTenant(context, (tx) =>
       tx
         .update(t)
-        .set({ usage, updatedAt: sql`now()` })
+        .set({ usage, ...pool, updatedAt: sql`now()` })
         .where(and(eq(t.id, step.id), inArray(t.state, ["dispatching", "incomplete"]))),
     );
     await db.withTenant(context, (tx) => accountGrowthStep(tx, step.id));

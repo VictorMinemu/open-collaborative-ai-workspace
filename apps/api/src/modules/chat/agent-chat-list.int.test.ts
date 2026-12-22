@@ -245,6 +245,22 @@ beforeAll(async () => {
   await post(dmB, "and another one");
   c3 = await newChat(botB, "Plan the Q1 launch");
   chatC = await newChat(botC, "Something for C");
+  // The owner's first message names each chat they wrote in (07.23-17, D-04): let those runs settle so counts stay exact.
+  const written = [c1, c2, c3, dmB, chatC];
+  const until = Date.now() + 30_000;
+  while (
+    Number(
+      (
+        await su.query(
+          "select count(*) from app.agent_chats where title_source = 'pending' and conversation_id = any($1::uuid[])",
+          [written],
+        )
+      ).rows[0].count,
+    ) > 0
+  ) {
+    if (Date.now() > until) throw new Error("agent chat titles did not settle");
+    await new Promise((r) => setTimeout(r, 50));
+  }
 }, 240_000);
 
 afterAll(async () => {
@@ -272,7 +288,7 @@ describe("Task 1: the owner lists their chats with one agent, the DM first chat 
     });
     expect(chats.find((c) => c.id === c1)).toMatchObject({
       agentId: botB,
-      titleSource: "pending",
+      titleSource: "auto",
       isFirstChat: false,
       openedByAgent: false,
     });

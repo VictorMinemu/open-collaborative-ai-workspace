@@ -159,6 +159,32 @@ export async function checkSkillDraftLimits(
   return null;
 }
 
+/**
+ * OCW-008: the draft this turn already staged with exactly this content (same hash, same skill), still waiting on its
+ * card, else null. A cell that lost the answer and sends the identical call again gets the same draft and card back
+ * instead of `skill_draft_turn_limit`. Taken under the asker's draft lock (the one `checkSkillDraftLimits` takes,
+ * re-entrant in one transaction), so two identical concurrent calls stage one draft and both answer it. Runs as the
+ * asker (RLS: her own drafts only).
+ */
+export async function replayedSkillDraft(
+  tx: Tx,
+  p: { eventId: string; askerUserId: string; draft: PreparedSkillDraft; skillId: string | null },
+): Promise<{ draftId: string; messageId: string; state: "pending" | "blocked" } | null> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`ocw:skill_draft:${p.askerUserId}`}))`);
+  const res = await tx.execute(sql`
+    select id, message_id, state from app.skill_drafts
+     where owner_user_id = ${p.askerUserId}::uuid
+       and event_id = ${p.eventId}::uuid
+       and draft_sha256 = ${skillDraftHash(p.draft.payload)}
+       and skill_id is not distinct from ${p.skillId}::uuid
+       and state in ('pending', 'blocked')
+       and message_id is not null
+     order by created_at
+     limit 1`);
+  const row = res.rows[0] as { id: string; message_id: string; state: "pending" | "blocked" } | undefined;
+  return row ? { draftId: row.id, messageId: row.message_id, state: row.state } : null;
+}
+
 /** A draft ready to stage: its payload and the prepared version (normalised, scanned, hashed). */
 export type PreparedSkillDraft = {
   payload: SkillDraftPayload;

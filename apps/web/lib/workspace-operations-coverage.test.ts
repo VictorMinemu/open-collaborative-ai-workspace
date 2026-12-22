@@ -5,7 +5,7 @@ import { typedWorkspaceRoute, WorkspaceAuthRequest, workspaceOperation } from "@
 import { describe, expect, it } from "vitest";
 
 /**
- * ADR-0115 (D-A7): every API call the web app makes must also work from the installed desktop client. This scans the
+ * ADR-0116 (D-A7): every API call the web app makes must also work from the installed desktop client. This scans the
  * web source for `api.get|post|put|patch|del|postRaw(...)` and `privateRequest(...)`, resolves each call's path and
  * asserts that `workspaceOperation` accepts it (a typed operation or the generic member fallback). A call that
  * cannot work from the desktop is listed in EXCEPTIONS with its reason; a call whose path the scanner cannot resolve
@@ -516,7 +516,7 @@ const scanned = sources(root)
   .flatMap(calls)
   .map(({ key, method, pieces }) => ({ key, method, sample: pieces ? sample(pieces) : null }));
 
-describe("every web API call has a desktop operation (ADR-0115)", () => {
+describe("every web API call has a desktop operation (ADR-0116)", () => {
   const resolved = scanned.flatMap(({ key, method, sample }) =>
     method && sample ? [{ key, method, ...sample }] : [],
   );

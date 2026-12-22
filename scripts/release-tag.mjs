@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // node scripts/release-tag.mjs dispatch <tag>
 // node scripts/release-tag.mjs latest <tag> <current-latest-tag | "">
+// node scripts/release-tag.mjs channel <tag>
 // The release workflow's two tag decisions (review WR-06), in plain Node with no dependencies (the jobs run it on the
 // runner's own node, before any install):
 //   - `dispatch`: a workflow_dispatch rebuild only from v0.5.2 on (exit 0), else exit 1. An older tag's
@@ -8,11 +9,17 @@
 //   - `latest`: prints `true` when <tag> is a stable tag at least as new as the current latest release (or there is
 //     none), else `false`. Rebuilding an older tag must never mark it "Latest" again: the GitHub update provider reads
 //     /releases/latest, so every device would stop being offered the newer release.
+//   - `channel` (ADR-0109): prints the desktop update channel's file prefix: `latest` for a stable vX.Y.Z (latest*.yml,
+//     what every device reads), `staging` for a vX.Y.Z-staging.N pre-release (staging*.yml, read only by desktops on
+//     the Staging channel). Any other pre-release exits 1: no desktop reads its channel.
 // Exit 2: a usage error (an unknown command, or a value that is not a release tag).
 
 // The release workflow's "Check the tag" regex.
 const RELEASE_TAG = /^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$/;
 const FIRST_DISPATCH = "v0.5.2";
+const NUMBER = "(?:0|[1-9][0-9]{0,8})";
+const STABLE_TAG = new RegExp(`^v${NUMBER}\\.${NUMBER}\\.${NUMBER}$`);
+const STAGING_TAG = new RegExp(`^v${NUMBER}\\.${NUMBER}\\.${NUMBER}-staging\\.${NUMBER}$`);
 
 function parse(tag) {
   const m = typeof tag === "string" ? RELEASE_TAG.exec(tag) : null;
@@ -58,7 +65,17 @@ function main([command, tag, current]) {
     process.stdout.write(`${mark}\n`);
     return;
   }
-  usage("usage: release-tag.mjs dispatch <tag> | latest <tag> <current-latest-tag>");
+  if (command === "channel") {
+    if (!parsed) return usage(`not a release tag: ${tag ?? ""}`);
+    if (STABLE_TAG.test(tag)) return void process.stdout.write("latest\n");
+    if (STAGING_TAG.test(tag)) return void process.stdout.write("staging\n");
+    process.stderr.write(
+      `${tag} has no desktop update channel: release vX.Y.Z (Stable) or vX.Y.Z-staging.N (Staging) instead\n`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+  usage("usage: release-tag.mjs dispatch <tag> | latest <tag> <current-latest-tag> | channel <tag>");
 }
 
 main(process.argv.slice(2));

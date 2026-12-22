@@ -43,7 +43,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("installed private actions (ADR-0115)", () => {
+describe("installed private actions (ADR-0116)", () => {
   it("sends a JSON private action through the bridge with its proof and no raw fetch", async () => {
     const { request, fetch } = installed();
     request.mockResolvedValueOnce({ status: 201, data: { id: "k" } });

@@ -148,7 +148,9 @@ vi.mock("electron-updater", () => {
   return { NsisUpdater, AppImageUpdater, FakeUpdater };
 });
 
-const { createPlatformUpdater, isLoopbackHttpUrl, updaterMode } = await import("./platform-updater");
+const { channelSwitch, createPlatformUpdater, isLoopbackHttpUrl, updaterMode } = await import(
+  "./platform-updater"
+);
 const fakes = (await import("electron-updater")) as unknown as {
   FakeUpdater: new () => Record<string, unknown>;
 };
@@ -1180,5 +1182,205 @@ describe("unsigned release updates (ADR-0105)", () => {
     const { updater } = createPlatformUpdater({ platform: "win32", env: {}, mode: GITHUB, createMac: noMac });
     await expect(updater!.checkForUpdates()).rejects.toThrow("release verification failed");
     expect(updater!.install()).toBe(false);
+  });
+});
+
+// ADR-0109: the person picks Stable (unchanged) or Staging (GitHub pre-releases tagged vX.Y.Z-staging.N, with their own
+// staging*.yml channel files). Each channel's gate admits its own tags and channel file only; no downgrade ever.
+describe("update channels (ADR-0109)", () => {
+  const unsigned = () =>
+    updaterMode({ isPackaged: true, releaseBuild: false, unsignedReleaseBuild: true, env: {} });
+  const root = "https://github.com/VictorMinemu/open-collaborative-ai-workspace/releases";
+  const allowed = (url: string, method = "GET") => {
+    let result: boolean | undefined;
+    updates.gate?.({ url, method }, ({ cancel }) => {
+      result = !cancel;
+    });
+    return result;
+  };
+  type Channelled = { channel: string | null; allowPrerelease: boolean; allowDowngrade: boolean };
+  const state = (updater: unknown) => {
+    const u = updater as Channelled;
+    return { channel: u.channel, allowPrerelease: u.allowPrerelease, allowDowngrade: u.allowDowngrade };
+  };
+  const STABLE_STATE = { channel: null, allowPrerelease: false, allowDowngrade: false };
+  const STAGING_STATE = { channel: "staging", allowPrerelease: true, allowDowngrade: false };
+  const mac = () => {
+    const updater = new fakes.FakeUpdater();
+    return createPlatformUpdater({
+      platform: "darwin",
+      env: {},
+      mode: unsigned(),
+      channel: "staging",
+      createMac: () => ({ ok: true, updater: updater as never }),
+    });
+  };
+
+  it("defaults to stable: the feed, the gate and electron-updater's own settings are unchanged", () => {
+    const { updater } = createPlatformUpdater({
+      platform: "linux",
+      env: { APPIMAGE: "/home/u/OCW.AppImage" },
+      mode: unsigned(),
+      createMac: noMac,
+      isWritable: () => true,
+    });
+    expect(updater).toMatchObject({ feeds: [GITHUB_FEED] });
+    expect(state(updater)).toEqual(STABLE_STATE);
+    expect(allowed(`${root}/latest`)).toBe(true);
+    expect(allowed(`${root}/download/v1.2.4/latest-linux.yml`)).toBe(true);
+    for (const blocked of [
+      `${root}/download/v1.2.4-staging.1/latest-linux.yml`,
+      `${root}/download/v1.2.4-staging.1/staging-linux.yml`,
+      `${root}/download/v1.2.4/staging-linux.yml`,
+    ])
+      expect(allowed(blocked)).toBe(false);
+  });
+
+  it("staging reads only staging tags and this platform's staging channel file, never /releases/latest", () => {
+    const { updater } = mac();
+    expect(updater).toMatchObject({ feeds: [GITHUB_FEED] });
+    expect(state(updater)).toEqual(STAGING_STATE);
+    expect(allowed(`${root}.atom`)).toBe(true);
+    expect(allowed(`${root}/download/v1.2.4-staging.1/staging-mac.yml`)).toBe(true);
+    expect(allowed(`${root}/download/v0.7.5-staging.12/staging-mac.yml`)).toBe(true);
+    for (const blocked of [
+      `${root}/latest`,
+      `${root}/download/v1.2.4/latest-mac.yml`,
+      `${root}/download/v1.2.4/staging-mac.yml`,
+      `${root}/download/v1.2.4-staging.1/latest-mac.yml`,
+      `${root}/download/v1.2.4-staging.1/staging.yml`,
+      `${root}/download/v1.2.4-staging.1/staging-linux.yml`,
+      `${root}/download/v1.2.4-beta.1/staging-mac.yml`,
+      `${root}/download/v1.2.4-staging.01/staging-mac.yml`,
+      `${root}/download/v1.2.4-staging.1.2/staging-mac.yml`,
+      `${root}/download/v1.2.4-staging/staging-mac.yml`,
+      `${root}/download/v1.2.4-staging.1/OCW-v1.2.4-staging.1-macos-arm64.zip`,
+      `${root}/download/v1.2.4-staging.1/staging-mac.yml/x`,
+      `${root.replace("VictorMinemu", "Other")}/download/v1.2.4-staging.1/staging-mac.yml`,
+    ])
+      expect(allowed(blocked)).toBe(false);
+    expect(allowed(`${root}/download/v1.2.4-staging.1/staging-mac.yml`, "POST")).toBe(false);
+  });
+
+  it("staging opens the download of the one staging installer the checked feed names, and nothing stable", async () => {
+    const version = "1.2.4-staging.2";
+    const name = `OCW-v${version}-windows-x64-setup.exe`;
+    updates.info = { version, path: name, files: [{ url: name, sha512: "c2hh", size: 5 }] };
+    try {
+      const { updater } = createPlatformUpdater({
+        platform: "win32",
+        env: {},
+        mode: unsigned(),
+        channel: "staging",
+        createMac: noMac,
+      });
+      const file = `${root}/download/v${version}/${name}`;
+      expect(allowed(file)).toBe(false);
+      await updater!.checkForUpdates();
+      expect(allowed(file)).toBe(true);
+      expect(allowed(file.replace("staging.2", "staging.3"))).toBe(false);
+
+      // A stable version in a staging answer (or the reverse) opens nothing.
+      updates.info = {
+        version: "1.2.4",
+        path: "OCW-v1.2.4-windows-x64-setup.exe",
+        files: [{ url: "OCW-v1.2.4-windows-x64-setup.exe", sha512: "c2hh", size: 5 }],
+      };
+      await updater!.checkForUpdates();
+      expect(allowed(file)).toBe(false);
+      expect(allowed(`${root}/download/v1.2.4/OCW-v1.2.4-windows-x64-setup.exe`)).toBe(false);
+      expect(channelSwitch(updater)!("stable")).toBe(true);
+      updates.info = { version, path: name, files: [{ url: name, sha512: "c2hh", size: 5 }] };
+      await updater!.checkForUpdates();
+      expect(allowed(file)).toBe(false);
+    } finally {
+      updates.info = undefined;
+      updates.gate = undefined;
+    }
+  });
+
+  it("switching changes the channel, the gate and drops an earlier selection; downgrade stays off", async () => {
+    const name = "OCW-v1.2.4-windows-x64-setup.exe";
+    updates.info = { version: "1.2.4", path: name, files: [{ url: name, sha512: "c2hh", size: 5 }] };
+    try {
+      const { updater } = createPlatformUpdater({
+        platform: "win32",
+        env: {},
+        mode: unsigned(),
+        createMac: noMac,
+      });
+      const select = channelSwitch(updater);
+      expect(select).toBeTypeOf("function");
+      await updater!.checkForUpdates();
+      const file = `${root}/download/v1.2.4/${name}`;
+      expect(allowed(file)).toBe(true);
+
+      expect(select!("staging")).toBe(true);
+      expect(state(updater)).toEqual(STAGING_STATE);
+      expect(allowed(file)).toBe(false);
+      expect(allowed(`${root}/latest`)).toBe(false);
+      expect(allowed(`${root}/download/v1.2.4-staging.1/staging.yml`)).toBe(true);
+
+      expect(select!("stable")).toBe(true);
+      expect(state(updater)).toEqual(STABLE_STATE);
+      expect(allowed(`${root}/latest`)).toBe(true);
+      expect(allowed(`${root}/download/v1.2.4/latest.yml`)).toBe(true);
+      expect(allowed(`${root}/download/v1.2.4-staging.1/staging.yml`)).toBe(false);
+
+      expect(select!("beta" as never)).toBe(false);
+      expect(state(updater)).toEqual(STABLE_STATE);
+    } finally {
+      updates.info = undefined;
+      updates.gate = undefined;
+    }
+  });
+
+  it("nothing but the switch changes the channel, pre-releases or downgrades", () => {
+    const { updater } = mac();
+    const u = updater as unknown as Record<string, unknown>;
+    expect(() => {
+      u.channel = "latest";
+    }).toThrow();
+    expect(() => {
+      u.allowPrerelease = false;
+    }).toThrow();
+    expect(Reflect.set(u, "allowDowngrade", true)).toBe(false);
+    expect(state(updater)).toEqual(STAGING_STATE);
+  });
+
+  it("a protected build stays on stable: no switch, a stored staging choice is ignored", async () => {
+    const { updater } = createPlatformUpdater({
+      platform: "win32",
+      env: {},
+      mode: GITHUB,
+      channel: "staging",
+      createMac: noMac,
+    });
+    expect(channelSwitch(updater)).toBeNull();
+    expect(state(updater)).toEqual(STABLE_STATE);
+    expect(allowed(`${root}/download/v1.2.4-staging.1/staging.yml`)).toBe(false);
+    expect(channelSwitch(null)).toBeNull();
+    expect(channelSwitch({})).toBeNull();
+  });
+
+  it("the unpackaged test feed can switch too (the e2e test's own loopback server)", () => {
+    const { updater } = createPlatformUpdater({
+      platform: "linux",
+      env: { APPIMAGE: "/home/u/OCW.AppImage" },
+      isWritable: () => true,
+      mode: updaterMode({
+        isPackaged: false,
+        releaseBuild: false,
+        env: {
+          OCW_DESKTOP_UPDATE_FEED: "http://127.0.0.1:43123/",
+          OCW_DESKTOP_UPDATE_CONFIG: "/tmp/ocw-e2e/app-update.yml",
+        },
+      }),
+      channel: "staging",
+      createMac: noMac,
+    });
+    expect(state(updater)).toEqual(STAGING_STATE);
+    expect(channelSwitch(updater)!("stable")).toBe(true);
+    expect(state(updater)).toEqual(STABLE_STATE);
   });
 });

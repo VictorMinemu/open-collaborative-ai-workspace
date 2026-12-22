@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { MAX_TOOL_CALLS_PER_TURN } from "@ocw/contracts";
 import { agentTurns } from "@ocw/db";
 import { eq, sql } from "drizzle-orm";
 import pg from "pg";
@@ -146,7 +147,10 @@ describe("07.28 turn counters", () => {
   it("taints a web read even without an untrusted-output flag and never exempts side effects from the general cap", async () => {
     const row = await turn();
     await stack.built.core.db.withTenant(ctx, (tx) =>
-      tx.update(agentTurns).set({ toolCalls: 8 }).where(eq(agentTurns.eventId, row.eventId)),
+      tx
+        .update(agentTurns)
+        .set({ toolCalls: MAX_TOOL_CALLS_PER_TURN })
+        .where(eq(agentTurns.eventId, row.eventId)),
     );
     expect(
       await claim(row, { searchCall: true }, null, { sideEffecting: true, untrustedOutput: false }),
@@ -154,19 +158,27 @@ describe("07.28 turn counters", () => {
     expect(
       await claim(row, { webPage: 1 }, null, { sideEffecting: false, untrustedOutput: false }),
     ).toMatchObject({ allowed: true });
-    expect(await read(row)).toMatchObject({ toolCalls: 8, webPages: 1, searchCalls: 0, tainted: true });
+    expect(await read(row)).toMatchObject({
+      toolCalls: MAX_TOOL_CALLS_PER_TURN,
+      webPages: 1,
+      searchCalls: 0,
+      tainted: true,
+    });
   });
 
   it("keeps the three read budgets independent with the general and legacy web caps already reached", async () => {
     const row = await turn();
     await stack.built.core.db.withTenant(ctx, (tx) =>
-      tx.update(agentTurns).set({ toolCalls: 8, webCalls: 5 }).where(eq(agentTurns.eventId, row.eventId)),
+      tx
+        .update(agentTurns)
+        .set({ toolCalls: MAX_TOOL_CALLS_PER_TURN, webCalls: 5 })
+        .where(eq(agentTurns.eventId, row.eventId)),
     );
     for (const counter of [{ webPage: 3 }, { searchCall: true }, { webSearch: true }] as const) {
       expect(await claim(row, counter)).toMatchObject({ allowed: true });
     }
     expect(await read(row)).toMatchObject({
-      toolCalls: 8,
+      toolCalls: MAX_TOOL_CALLS_PER_TURN,
       webCalls: 5,
       webPages: 3,
       webSearches: 1,

@@ -670,6 +670,15 @@ async function deliver(setup: StoppedTurnFixture["setup"]): Promise<StoppedTurn>
     return { ev, eventId: ev.eventId, agentId: s.scoutId, conversationId: opsId, stopper: s.victor };
   }
   const ev = await s.turnOf(s.sam, novaDm, novaId);
+  // Sam's first post names the DM in the background (ADR-0113): let it settle so the world hash below is the route's.
+  for (const until = Date.now() + 15_000; ; ) {
+    const [row] = (
+      await s.su.query("select title_source from app.agent_chats where conversation_id = $1", [novaDm])
+    ).rows;
+    if (row?.title_source !== "pending") break;
+    if (Date.now() > until) throw new Error("the DM's title did not settle");
+    await new Promise((r) => setTimeout(r, 50));
+  }
   return { ev, eventId: ev.eventId, agentId: novaId, conversationId: novaDm, stopper: s.sam };
 }
 

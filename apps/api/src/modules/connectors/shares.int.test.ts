@@ -414,7 +414,7 @@ describe("organization B (WINDOWS #169)", () => {
         expect(res.headers.get("location")).toContain("error=session_mismatch");
       },
       "POST /api/v1/connectors/oauth/complete": async () => {
-        // ADR-0115: org A's installed sign-in, asked by org B with a release: a 404, and the record is untouched.
+        // ADR-0116: org A's installed sign-in, asked by org B with a release: a 404, and the record is untouched.
         const flowId = randomUUID();
         const key = `ocw:conn:oauth:installed:${flowId}`;
         const pending = JSON.stringify({

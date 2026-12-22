@@ -101,6 +101,7 @@ import { WorkspaceChannels as WORKSPACE_IPC } from "../shared/channels";
 import { WorkspaceEditorInput } from "../shared/ipc";
 import { deriveApiUrl, normalizeServerUrl } from "../shared/urls";
 import { requestDesktopEditor } from "./control-client";
+import { LocalRuntimeUnavailable, localRuntimeReply } from "./runtime-unavailable";
 import { privateArtifactReply, workspaceTransfers } from "./workspace-transfer";
 
 // Main-process handles only. Detached windows borrow the current network
@@ -244,10 +245,10 @@ async function readJson(res: Response, active: () => boolean, limit = maxReply):
   }
 }
 
-/** ADR-0115: the same bounds as a member reply. Equal to the API's global body limit. */
+/** ADR-0116: the same bounds as a member reply. Equal to the API's global body limit. */
 const genericBytes = 2 * 1024 * 1024;
 /**
- * ADR-0115: a generic member call waits as long as the API's own longest member-route budget (dictation's engine
+ * ADR-0116: a generic member call waits as long as the API's own longest member-route budget (dictation's engine
  * budget is 120 s; meeting minutes read the transcript for up to 30 s, then run a 60 s model call). The web client has
  * no cap at all; main keeps one so a stuck socket still ends, and the lease still cancels it at once. The reviewed
  * typed operations keep their 15 s.
@@ -579,7 +580,7 @@ async function exchange(
     )
       return await promptConflict(res, active);
     const exact = !res.redirected && (!res.url || res.url === permit.url);
-    // ADR-0115: ordinary member requests answer with the API's own error. Primary and transfer ones keep null.
+    // ADR-0116: ordinary member requests answer with the API's own error. Primary and transfer ones keep null.
     if (
       active() &&
       exact &&
@@ -1711,8 +1712,8 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
       if (attachment || !checked) return denied(403);
       try {
         proof = options.promptOrigin?.(api, viewer) ?? null;
-      } catch {
-        return denied(403);
+      } catch (error) {
+        return error instanceof LocalRuntimeUnavailable ? localRuntimeReply(error.reason) : denied(403);
       }
     }
     const paired = proof ? `${proof.deviceId}:${proof.generation}` : "";

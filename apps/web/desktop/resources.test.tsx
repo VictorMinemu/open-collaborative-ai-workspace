@@ -140,7 +140,7 @@ describe("member resource decisions", () => {
       "/devices/pairings/lookup",
     ])
       expect(workspaceOperation("GET", `/api/v1${path}`), path).toBeNull();
-    // ADR-0115: any other member shape is at most the generic member request, which the API itself decides.
+    // ADR-0116: any other member shape is at most the generic member request, which the API itself decides.
     for (const path of [
       "/hr/months/2026-13",
       "/hr/people/other",

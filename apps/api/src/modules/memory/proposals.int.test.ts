@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { AgentCard, AgentCardActionEvent, ApprovalDetail, type MemoryToolScope } from "@ocw/contracts";
+import {
+  AgentCard,
+  AgentCardActionEvent,
+  ApprovalDetail,
+  MAX_TOOL_CALLS_PER_TURN,
+  type MemoryToolScope,
+} from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
@@ -987,9 +993,12 @@ describe("refusals before anything is stored (Task 2)", () => {
     ).toEqual({ refused: "version_conflict" });
   });
 
-  it("the ninth memory tool call of a turn is cap_reached", async () => {
+  it("the memory tool call past the turn's cap is cap_reached", async () => {
     const t = await turn();
-    await su.query("update app.agent_turns set tool_calls = 7 where event_id = $1", [t.eventId]);
+    await su.query("update app.agent_turns set tool_calls = $2 where event_id = $1", [
+      t.eventId,
+      MAX_TOOL_CALLS_PER_TURN - 1,
+    ]);
     const base = { eventId: t.eventId, scope: scopeOf[A] as string, op: "create" as const, content: "x\n" };
     expect(await propose({ ...base, path: "eighth.md" })).toHaveProperty("approvalId");
     expect(await propose({ ...base, path: "ninth.md" })).toEqual({ refused: "cap_reached" });
@@ -998,7 +1007,7 @@ describe("refusals before anything is stored (Task 2)", () => {
         (await su.query("select tool_calls from app.agent_turns where event_id = $1", [t.eventId])).rows[0]
           .tool_calls,
       ),
-    ).toBe(8);
+    ).toBe(MAX_TOOL_CALLS_PER_TURN);
   });
 
   it("the 21st pending proposal of the same (bot, human) is too_many_pending", async () => {

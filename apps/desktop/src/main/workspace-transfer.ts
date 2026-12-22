@@ -49,7 +49,7 @@ interface Network {
   objects(): Session;
   chooseSave?(name: string): Promise<string | undefined>;
   readJson(response: Response, active: () => boolean, limit: number): Promise<unknown>;
-  /** The API's standard error fields only (ADR-0115). */
+  /** The API's standard error fields only (ADR-0116). */
   forwardError?(response: Response, active: () => boolean): Promise<WorkspaceReply>;
 }
 
@@ -120,9 +120,24 @@ const limits = {
   csv: miniAppLimits.exportBytes,
   zip: STORE_SKILL_LIMITS.versionBytes * 50,
   sandbox: 64 * 1024,
-  // ADR-0115: the JSON reply of a raw member upload, the same bound as a generic member reply.
+  // ADR-0116: the JSON reply of a raw member upload, the same bound as a generic member reply.
   raw: 2 * 1024 * 1024,
 };
+
+// The `proxy` profile serves the bucket on the workspace origin (OCW_S3_PUBLIC_URL equals
+// OCW_PUBLIC_API_URL). An object there needs a bucket and a key, and it is never a route the
+// workspace answers itself. It is still fetched only in the credential-free object partition.
+const workspaceRoute = /^\/(?:api|ws|runtime|docs|health|agent-channel|\.well-known)(?:[/.]|$)/i;
+function objectOnWorkspace(url: URL) {
+  let path: string;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    return false;
+  }
+  // Check the decoded form too: a proxy may match routes after percent-decoding.
+  return [url.pathname, path].every((p) => /^\/[^/]+\/[^/]/.test(p) && !workspaceRoute.test(p));
+}
 
 // An object capability stays in main. The renderer sees a one-use, random
 // handle for the original operation and cannot select a destination or header.
@@ -138,7 +153,7 @@ function destination(api: string, raw: string) {
       local(url.hostname));
   if (
     !permitted ||
-    url.origin === workspace.origin ||
+    (url.origin === workspace.origin && !objectOnWorkspace(url)) ||
     url.username ||
     url.password ||
     url.hash ||
@@ -219,12 +234,17 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
       const url = z.string().parse(record.url);
       if (path.startsWith("/api/v1/files/media?") && url === path.replace("/media?", "/media/stream?"))
         return reply;
+      // Only the exact member download of this attachment is redeemed with the viewer's session.
+      // Any other URL, including a presigned object on the workspace origin, is an object grant.
+      const member =
+        /^\/api\/v1\/attachments\/[a-f0-9-]+\/link$/i.test(path) &&
+        url === network.api + path.replace(/\/link$/, "/download?content=1");
       return result(200, {
         ...record,
         url: ticket({
           url,
           method: "GET",
-          ...(new URL(url).origin === new URL(network.api).origin ? { memberLink: path } : {}),
+          ...(member ? { memberLink: path } : {}),
           expires: Date.parse(z.string().parse(record.expiresAt)),
           maximum: maxFile,
         }),
@@ -242,7 +262,7 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
         downloadUrl: ticket({ url, method: "GET", expires: Date.now() + 60_000, maximum: bytes }, true),
       });
     }
-    // ADR-0115: a skill working-copy binary. The presigned PUT becomes a main-held ticket for exactly the declared
+    // ADR-0116: a skill working-copy binary. The presigned PUT becomes a main-held ticket for exactly the declared
     // size and type; `uploadUrl: null` (bytes already stored) passes through.
     if (/^\/api\/v1\/skills\/[^/]+\/working\/upload$/.test(path) && typeof record.uploadUrl === "string") {
       const answer = z
@@ -742,7 +762,7 @@ export function workspaceTransfers(network: Network, viewer: WorkspaceViewer) {
       (response.status >= 300 && response.status < 400)
     )
       return refuse(502);
-    // ADR-0115: a raw member upload answers with the API's own JSON or its standard error, then ends.
+    // ADR-0116: a raw member upload answers with the API's own JSON or its standard error, then ends.
     if (raw) {
       const reply = !response.ok
         ? ((await network.forwardError?.(response, stream.active)) ?? refuse(response.status))
