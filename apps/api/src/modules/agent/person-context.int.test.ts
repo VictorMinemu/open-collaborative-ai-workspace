@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { TURN_PERSON_CONTEXT_BYTES, TurnPersonContext } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { insertConnectorAccount } from "../../testing-connectors";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { storeSharedAccount } from "../connectors";
 import { createPermissionService } from "../organization";
@@ -103,10 +104,12 @@ beforeAll(async () => {
   );
 
   const holded = await server("Holded", "per_member_oauth");
-  await s.su.query(
-    "insert into app.connector_connections (organization_id, user_id, server_id, status) values ($1, $2, $3, 'connected')",
-    [s.orgA, s.samId, holded],
-  );
+  await insertConnectorAccount(s.su, {
+    organization_id: s.orgA,
+    server_id: holded,
+    custody: "member",
+    owner_user_id: s.samId,
+  });
   for (let i = 1; i <= 35; i++) await server(`Tool ${String(i).padStart(2, "0")}`, "per_member_secret");
   await server("Aaa Org Drive", "org_oauth");
 

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import { insertConnectorAccount } from "../../testing-connectors";
 
 /**
  * 07.4-08 (CONN-06, D-05, SC4): agent templates. A unit lead publishes immutable numbered versions; a member starts
@@ -752,10 +753,12 @@ describe("personal-agent caps apply on instantiation (model, daily limit, person
     expect(await status()).toEqual([{ serverId: crm, name: "Acme CRM", status: "not_connected" }]);
     seeded.push(await account("member", samId, "Old CRM", "needs_reconnect"));
     expect(await status()).toEqual([{ serverId: crm, name: "Acme CRM", status: "needs_reconnect" }]);
-    await su.query(
-      "insert into app.connector_connections (organization_id, user_id, server_id, status) values ($1, $2, $3, 'connected')",
-      [orgId, samId, crm],
-    );
+    await insertConnectorAccount(su, {
+      organization_id: orgId,
+      server_id: crm,
+      custody: "member",
+      owner_user_id: samId,
+    });
     // One connected own account wins over another that needs reconnecting.
     expect(await status()).toEqual([{ serverId: crm, name: "Acme CRM", status: "connected" }]);
     await su.query("delete from app.connector_accounts where id = any($1::uuid[])", [seeded]);

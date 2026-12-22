@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { insertConnectorAccount } from "../../testing-connectors";
 import { type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { markRunAnswered } from "../agent-channel";
 import { recordBackgroundFailure } from "./automation-failure";
@@ -27,10 +28,15 @@ beforeAll(async () => {
  values ($1,$2,'Books','books','streamable-http','https://test.invalid','per_member_secret')`,
     [server, s.orgA],
   );
-  await s.su.query(
-    `insert into app.connector_connections(id,organization_id,user_id,server_id,status) values($1,$2,$3,$4,'needs_reconnect')`,
-    [connection, s.orgA, s.samId, server],
-  );
+  await insertConnectorAccount(s.su, {
+    id: connection,
+    organization_id: s.orgA,
+    server_id: server,
+    custody: "member",
+    owner_user_id: s.samId,
+    method: "secret",
+    status: "needs_reconnect",
+  });
 }, 240000);
 afterAll(async () => {
   await s?.stop();
