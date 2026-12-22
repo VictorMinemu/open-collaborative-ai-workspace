@@ -32,6 +32,7 @@ import {
   clearAccounts,
   storeSharedAccount,
 } from "../connectors";
+import { connectorAuthorities, consentAccount } from "../tool-approval/eligibility";
 import { toolCallHashTuple } from "../tool-approval/kind";
 import { storeBotConnection } from "./credentials";
 
@@ -637,6 +638,50 @@ describe("every account kind answers through one resolver (07.40-14, D-03, D-04)
       expect(missing.body?.error).toMatchObject({ code: "account_not_found" });
       expect(missing.body?.error.details.accounts).toEqual(["soporte@", "info@"]);
     }
+  });
+
+  it("a consent on a per-member server is bound to the exact shared account it was given on (07.40-17)", async () => {
+    const { core } = s.stack.built;
+    const asUser = <T>(userId: string, fn: (tx: Tx) => Promise<T>) =>
+      core.db.withTenant({ organizationId: s.orgA, userId }, fn);
+    const identity = (userId: string, connectionId: string | null) =>
+      asUser(userId, (tx) =>
+        consentAccount(
+          tx,
+          { agentId: scoutId, userId, serverId: tickets.id, connectionId },
+          tickets.authMode,
+        ),
+      );
+    const epoch = async (id: string) => {
+      const row = (
+        await s.su.query("select id, secret_id, connected_at from app.connector_accounts where id = $1", [id])
+      ).rows[0] as Json;
+      return [row.id, row.secret_id, new Date(row.connected_at).toISOString()];
+    };
+    // Each organization-held account counts as itself: soporte@ and info@ never share an identity.
+    expect(await identity(s.samId, helpId)).toEqual(await epoch(helpId));
+    expect(await identity(s.samId, infoId)).toEqual(await epoch(infoId));
+    // Unbound, the account the resolver picks for Sam (soporte@, his team's).
+    expect(await identity(s.samId, null)).toEqual(await epoch(helpId));
+    // An account outside the asker's audience never binds.
+    expect(await identity(s.alexId, helpId)).toBeNull();
+    // The offer's binding differs per account, so a reusable consent on one never covers the other.
+    const binding = (connectionId: string) =>
+      asUser(s.samId, (tx) =>
+        connectorAuthorities(
+          tx,
+          { agentId: scoutId, userId: s.samId },
+          [`${tsafe}__whoami`],
+          new Map(),
+          tickets.id,
+          connectionId,
+        ),
+      );
+    const [help] = await binding(helpId);
+    const [info] = await binding(infoId);
+    expect(help?.authority.binding).toMatch(/^[0-9a-f]{64}$/u);
+    expect(info?.authority.binding).toMatch(/^[0-9a-f]{64}$/u);
+    expect(help?.authority.binding).not.toBe(info?.authority.binding);
   });
 
   it("two equally specific team accounts: account_choice_required with both labels", async () => {
