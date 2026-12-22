@@ -12067,5 +12067,190 @@ BEGIN
   END
   $fn$;
   REVOKE ALL ON FUNCTION app.check_background_account() FROM PUBLIC;
+
+  -- 07.40-02 (D-01, D-02, D-04; R-02, R-04, R-07): every audience question has one function. Each is SECURITY DEFINER as
+  -- ocw_migrator with a fixed search_path, takes the organization from the tenant transaction (`app.organization_id`,
+  -- never an argument), so another organization's account id answers nothing, and returns ids, kinds, booleans or counts
+  -- only: never a label, a secret reference, an issuer or an owner.
+
+  -- Changing a shared account's audience (company ↔ units ↔ people) drops the targets of the earlier kind: an account
+  -- never keeps a target its kind does not read, and a kind with no target left matches nobody (never everyone).
+  CREATE OR REPLACE FUNCTION app.prune_connector_account_audience() RETURNS trigger
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  BEGIN
+    DELETE FROM app.connector_account_audiences t
+     WHERE t.organization_id = NEW.organization_id AND t.account_id = NEW.id
+       AND NOT ((t.kind = 'unit' AND NEW.audience_kind = 'units') OR (t.kind = 'user' AND NEW.audience_kind = 'people'));
+    RETURN NEW;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.prune_connector_account_audience() FROM PUBLIC;
+  DROP TRIGGER IF EXISTS connector_account_audience_prune ON app.connector_accounts;
+  CREATE TRIGGER connector_account_audience_prune AFTER UPDATE OF audience_kind ON app.connector_accounts
+    FOR EACH ROW WHEN (OLD.audience_kind IS DISTINCT FROM NEW.audience_kind)
+    EXECUTE FUNCTION app.prune_connector_account_audience();
+
+  -- Is `p_user` in the account's audience? The owner for an own account; every active member for a company account; a
+  -- member matching some target for a units / people account (a unit target includes its subtree; a deleted unit or an
+  -- account without targets matches nobody); never a person for a bot's account. Always ANDed with the server's own
+  -- audience (`mcp_server_usable`, which also refuses a deactivated or foreign member). Used for readers (R-02), so it
+  -- may be asked about anyone of the organization; it answers a boolean only.
+  CREATE OR REPLACE FUNCTION app.connector_account_in_audience(p_account uuid, p_user uuid)
+  RETURNS boolean
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT EXISTS (
+      SELECT 1 FROM app.connector_accounts a
+       WHERE a.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND a.id = p_account
+         AND app.mcp_server_usable(a.server_id, p_user)
+         AND ((a.audience_kind = 'owner' AND a.owner_user_id = p_user)
+           OR a.audience_kind = 'company'
+           OR (a.audience_kind IN ('units', 'people') AND EXISTS (
+             SELECT 1 FROM app.connector_account_audiences t
+              WHERE t.organization_id = a.organization_id AND t.account_id = a.id
+                AND ((t.kind = 'unit' AND a.audience_kind = 'units') OR (t.kind = 'user' AND a.audience_kind = 'people'))
+                AND app.mcp_target_matches(a.organization_id, p_user, t.kind, t.target_id)))))
+  $fn$;
+  REVOKE ALL ON FUNCTION app.connector_account_in_audience(uuid, uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.connector_account_in_audience(uuid, uuid) TO ocw_app;
+
+  -- R-02: a team or named-people account is offered in a conversation only when EVERY reader is in its audience. No
+  -- readers, or an unknown (null) reader, is never covered.
+  CREATE OR REPLACE FUNCTION app.connector_account_covers(p_account uuid, p_readers uuid[])
+  RETURNS boolean
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT coalesce(cardinality(p_readers), 0) > 0
+       AND NOT EXISTS (
+         SELECT 1 FROM unnest(p_readers) AS r(user_id)
+          WHERE r.user_id IS NULL OR NOT app.connector_account_in_audience(p_account, r.user_id))
+  $fn$;
+  REVOKE ALL ON FUNCTION app.connector_account_covers(uuid, uuid[]) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.connector_account_covers(uuid, uuid[]) TO ocw_app;
+
+  -- The turn policy's offer list (D-04): every account `p_user` may use, plus the turn's bot's own account, per server,
+  -- with ids and kinds only (no label, status, owner or secret). A pending bot choice is no account. The session must be
+  -- `p_user`'s own or have no person at all (an actorless turn delivery, as `shared_connector_servers`); another person's
+  -- lens answers nothing. The conversation rule (who reads) is applied on top by the caller.
+  CREATE OR REPLACE FUNCTION app.connector_account_offers(p_user uuid, p_agent uuid)
+  RETURNS TABLE (server_id uuid, account_id uuid, custody text, audience_kind text)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT a.server_id, a.id, a.custody, a.audience_kind
+      FROM app.connector_accounts a
+     WHERE a.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+       AND a.status <> 'pending'
+       AND (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR nullif(current_setting('app.user_id', true), '')::uuid = p_user)
+       AND app.mcp_server_usable(a.server_id, p_user)
+       AND ((a.audience_kind = 'bot' AND a.agent_id = p_agent)
+         OR (a.audience_kind = 'owner' AND a.owner_user_id = p_user)
+         OR a.audience_kind = 'company'
+         OR (a.audience_kind IN ('units', 'people') AND EXISTS (
+           SELECT 1 FROM app.connector_account_audiences t
+            WHERE t.organization_id = a.organization_id AND t.account_id = a.id
+              AND ((t.kind = 'unit' AND a.audience_kind = 'units') OR (t.kind = 'user' AND a.audience_kind = 'people'))
+              AND app.mcp_target_matches(a.organization_id, p_user, t.kind, t.target_id))))
+  $fn$;
+  REVOKE ALL ON FUNCTION app.connector_account_offers(uuid, uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.connector_account_offers(uuid, uuid) TO ocw_app;
+
+  -- "Who can use X" (R-04): how many active members are in the account's audience. A count only; the API decides first
+  -- who may ask (members for accounts they can use, leads for their units, `mcp.manage` for every account).
+  CREATE OR REPLACE FUNCTION app.connector_account_people(p_account uuid)
+  RETURNS integer
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT count(*)::int FROM app.org_members m
+     WHERE m.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+       AND m.deactivated_at IS NULL
+       AND app.connector_account_in_audience(p_account, m.user_id)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.connector_account_people(uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.connector_account_people(uuid) TO ocw_app;
+
+  -- One clearing for every custody (Pitfall 10): a server deleted or its URL changed clears every custody, a mode change
+  -- the custodies the new mode no longer supports, a deleted bot its own accounts. In the caller's organization only; at
+  -- least one of server and bot, and one or more known custodies, else it raises and deletes nothing. While the earlier
+  -- tables are still written, their row with the same id goes too, so a later write there never brings an account back
+  -- through the mirror. Returns only the ids of the sealed secrets (non-null) the API then removes.
+  CREATE OR REPLACE FUNCTION app.clear_connector_accounts(p_server uuid, p_agent uuid, p_custodies text[])
+  RETURNS TABLE (secret_id uuid)
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  DECLARE
+    v_org uuid := nullif(current_setting('app.organization_id', true), '')::uuid;
+  BEGIN
+    IF p_server IS NULL AND p_agent IS NULL THEN
+      RAISE EXCEPTION 'clear_connector_accounts_needs_a_key' USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    IF coalesce(cardinality(p_custodies), 0) = 0 OR EXISTS (
+         SELECT 1 FROM unnest(p_custodies) AS c(custody) WHERE c.custody IS NULL OR c.custody NOT IN ('member', 'org', 'bot')) THEN
+      RAISE EXCEPTION 'clear_connector_accounts_custody' USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    RETURN QUERY
+      WITH gone AS (
+        DELETE FROM app.connector_accounts a
+         WHERE a.organization_id = v_org
+           AND (p_server IS NULL OR a.server_id = p_server)
+           AND (p_agent IS NULL OR a.agent_id = p_agent)
+           AND a.custody = ANY (p_custodies)
+        RETURNING a.id, a.custody, a.secret_id AS sid),
+      gone_member AS (
+        DELETE FROM app.connector_connections c USING gone g
+         WHERE g.custody = 'member' AND c.organization_id = v_org AND c.id = g.id RETURNING c.id),
+      gone_org AS (
+        DELETE FROM app.connector_org_connections c USING gone g
+         WHERE g.custody = 'org' AND c.organization_id = v_org AND c.id = g.id RETURNING c.id),
+      gone_bot AS (
+        DELETE FROM app.connector_bot_connections c USING gone g
+         WHERE g.custody = 'bot' AND c.organization_id = v_org AND c.id = g.id RETURNING c.id)
+      SELECT g.sid FROM gone g WHERE g.sid IS NOT NULL;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.clear_connector_accounts(uuid, uuid, text[]) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.clear_connector_accounts(uuid, uuid, text[]) TO ocw_app;
+
+  -- The earlier SQL readers answer from the one account table (CC-04), with the same signatures and result shapes; they
+  -- read member custody only, as they read `connector_connections` before (an account written only here counts too).
+  CREATE OR REPLACE FUNCTION app.connector_connection_counts(p_server_id uuid DEFAULT NULL)
+  RETURNS TABLE (server_id uuid, connections integer)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT a.server_id, count(DISTINCT a.owner_user_id)::int FROM app.connector_accounts a
+    WHERE a.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+      AND a.custody = 'member'
+      AND (p_server_id IS NULL OR a.server_id = p_server_id)
+    GROUP BY a.server_id
+  $fn$;
+  REVOKE ALL ON FUNCTION app.connector_connection_counts(uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.connector_connection_counts(uuid) TO ocw_app;
+
+  CREATE OR REPLACE FUNCTION app.shared_connector_servers(p_user uuid, p_conversation uuid)
+  RETURNS TABLE (server_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT DISTINCT a.server_id FROM app.member_account_shares s
+    JOIN app.connector_accounts a ON a.id = s.resource_id AND a.organization_id = s.organization_id
+      AND a.custody = 'member' AND a.owner_user_id = s.user_id
+    WHERE s.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+      AND s.user_id = p_user AND s.conversation_id = p_conversation AND s.revoked_at IS NULL
+      AND s.resource_kind = 'connector'
+      AND (nullif(current_setting('app.user_id', true), '') IS NULL
+        OR nullif(current_setting('app.user_id', true), '')::uuid = p_user)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.shared_connector_servers(uuid, uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.shared_connector_servers(uuid, uuid) TO ocw_app;
+
+  CREATE OR REPLACE FUNCTION app.mcp_audience_impact(p_server uuid, p_kind text, p_targets jsonb)
+  RETURNS integer
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT count(DISTINCT a.owner_user_id)::int
+    FROM app.connector_accounts a
+    JOIN app.org_members m ON m.organization_id = a.organization_id
+      AND m.user_id = nullif(current_setting('app.user_id', true), '')::uuid
+    WHERE a.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+      AND a.custody = 'member'
+      AND m.role = 'admin' AND m.deactivated_at IS NULL AND a.server_id = p_server AND p_kind IN ('user', 'unit')
+      AND app.mcp_server_usable(a.server_id, a.owner_user_id)
+      AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(p_targets) AS t(target_id)
+        WHERE app.mcp_target_matches(a.organization_id, a.owner_user_id, p_kind, t.target_id::uuid))
+  $fn$;
+  REVOKE ALL ON FUNCTION app.mcp_audience_impact(uuid, text, jsonb) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.mcp_audience_impact(uuid, text, jsonb) TO ocw_app;
 END
 $accounts$;
