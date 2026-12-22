@@ -76,3 +76,15 @@ test("the ADR keeps a session's connect request apart from the person's chats", 
   assert.match(prose(), /belongs to that session/iu);
   assert.match(prose(), /never supersedes a chat request/iu);
 });
+
+test("the contributor guide and the 07.42 status entry link to the connector bridge decision", () => {
+  const lines = readFileSync("AGENTS.md", "utf8").trimEnd().split("\n");
+  assert.ok(lines.length < 200);
+  const row = lines.find((line) => line.startsWith("| Connectors, keychain, templates |"));
+  assert.ok(row);
+  for (const item of ["`ocw_connectors`", "`work_connector.call`", `(docs/adr/${found[0]})`])
+    assert.ok(row.includes(item), item);
+  const status = readFileSync("docs/STATUS.md", "utf8");
+  const entry = status.split("\n- **").find((bullet) => bullet.startsWith("07.42 "));
+  assert.ok(entry?.includes(`[ADR-${found[0].slice(0, 4)}](adr/${found[0]})`));
+});

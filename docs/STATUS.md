@@ -1116,6 +1116,12 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   installed only after the person confirms its card. Services that need a registered app, or have only an API, answer
   that they are not available yet (07.43 and 07.44). The flow was checked with a fake model, not with a paid one.
 
+- **07.42 Connectors in Work Zone** ([ADR-0117](adr/0117-work-zone-connector-bridge.md)). Claude Code and Codex
+  can use services connected in chat. People can connect another service and review calls in the session timeline.
+  In shared sessions each prompt uses its author's eligible accounts. A bot can use a sponsor's account only if
+  it also covers the requester. Plan mode blocks writes and default mode asks before each write. The API keeps
+  credentials and checks the approved account again before sending the call.
+
 - **08 Device trust and Work Zone permissions** ([local checks](../.planning/phases/08-device-trust-protocol-and-work-zone-permissions/08-VALIDATION.md), integration in progress).
   The service ties device work to the current connection. Two API replicas exercised replacement,
   reconnect and withdrawal while waiting for browser, usage and workspace tool results.
