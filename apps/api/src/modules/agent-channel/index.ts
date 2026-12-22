@@ -87,6 +87,7 @@ import { recordChainReply, registerChainCellRoutes } from "./chains";
 import { registerChatOpenRoute } from "./chats-open";
 import { registerCompactRoutes, registerConversationCompactRoutes } from "./compact";
 import { registerConnectRoutes } from "./connect";
+import { registerConnectUserRoutes } from "./connect-routes";
 import { registerConnectCardView } from "./connect-view";
 import { registerConnectorCardRoutes, registerConnectorCards } from "./connector-cards";
 import { registerConnectorFindRoutes, registerConnectorFindUserRoutes } from "./connector-find";
@@ -1031,6 +1032,8 @@ export function createAgentChannelModule(
       // 07.26 (D-25, D-27, D-33): a person's own connector search and their actions on connector cards (07.26-14, -28).
       registerConnectorFindUserRoutes(app, core, { perms });
       registerConnectorCardRoutes(app, core, { perms, proposals: connectorProposals });
+      // 07.41 (D-02 station 7, R-03): the asker's taps on their own `connect` card (07.41-05).
+      registerConnectUserRoutes(app, core, { perms });
       // 07.27 (D-60, D-21, D-31): a person's `/compact` (07.27-18) and the skills a conversation's `/` menu offers
       // (07.27-30).
       registerConversationCompactRoutes(app, core, { perms });

@@ -53,6 +53,17 @@ export const FlowShared = z.strictObject({
 });
 export type FlowShared = z.infer<typeof FlowShared>;
 
+/**
+ * Phase 07.41 (D-02 stations 6–8, R-03): the connect request a member sign-in was started from (the asker's tap on a
+ * `connect` card) and the hash that tap consented to. Ids and the hash only; the callback completes the request only
+ * while it is still pending under that same hash.
+ */
+export const FlowConnect = z.strictObject({
+  requestId: z.uuid(),
+  actionHash: z.string().regex(/^[0-9a-f]{64}$/u),
+});
+export type FlowConnect = z.infer<typeof FlowConnect>;
+
 /** Header values carry visible ASCII / Latin-1 and tab only: a key with CR, LF or NUL could smuggle a header. */
 export const HEADER_VALUE_RE = /^[\t\x20-\x7e\x80-\xff]+$/u;
 
@@ -65,6 +76,7 @@ export const HEADER_VALUE_RE = /^[\t\x20-\x7e\x80-\xff]+$/u;
  * parse, and its state is treated as unknown. `shared` (07.40-15) is a shared account an `organization` sign-in creates
  * instead of the organization's primary connection, started by the record's own user; it is optional, so a record
  * written before it completes as before, and a record carrying it for another principal or another user does not parse.
+ * `connect` (07.41-05) is the connect request a member sign-in completes; optional likewise, member principal only.
  */
 export const FlowRecord = z
   .object({
@@ -80,6 +92,7 @@ export const FlowRecord = z
       .optional(),
     agentId: z.string().optional(),
     shared: FlowShared.optional(),
+    connect: FlowConnect.optional(),
     verifier: z.string(),
     redirectUri: z.string(),
     scope: z.string().nullable(),
@@ -102,7 +115,10 @@ export const FlowRecord = z
   .refine(
     (r) => r.shared === undefined || (r.principal === "organization" && r.shared.createdBy === r.userId),
     { message: "a shared account is created only by an organization sign-in, by the user who started it" },
-  );
+  )
+  .refine((r) => r.connect === undefined || r.principal === "member", {
+    message: "a connect request is completed only by a member sign-in",
+  });
 export type FlowRecord = z.infer<typeof FlowRecord>;
 
 const MESSAGES: Record<ConnectorErrorCode, string> = {
@@ -236,6 +252,8 @@ export async function startOAuthFlow(
         account?: import("./credentials").MemberConnectionTarget;
         /** 07.40-15: an `organization` sign-in that creates this shared account instead of the primary connection. */
         shared?: FlowShared;
+        /** 07.41-05: the connect request a `member` sign-in completes (the asker's tap on a `connect` card). */
+        connect?: FlowConnect;
       }
     | { server: ServerRow; principal: "bot"; agentId: string },
 ): Promise<{ authorizeUrl: string }> {
@@ -362,6 +380,7 @@ export async function startOAuthFlow(
     ...(p.principal === "bot" ? { agentId: p.agentId } : {}),
     ...(p.principal === "member" && p.account ? { account: p.account } : {}),
     ...(p.principal === "organization" && p.shared ? { shared: FlowShared.parse(p.shared) } : {}),
+    ...(p.principal === "member" && p.connect ? { connect: FlowConnect.parse(p.connect) } : {}),
     verifier: started.codeVerifier,
     redirectUri: oauthUrls.redirectUri,
     scope: scope ?? null,

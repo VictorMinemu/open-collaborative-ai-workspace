@@ -1,10 +1,12 @@
-import { type ConnectorOAuthStatus, connectorOAuthUrls } from "@ocw/contracts";
+import { type ConnectorOAuthStatus, connectorOAuthUrls, usesOAuthSignIn } from "@ocw/contracts";
 import { mcpServers } from "@ocw/db";
 import { eq } from "drizzle-orm";
-import type { Core } from "../../core";
+import type { FastifyRequest } from "fastify";
+import { type Core, tenant } from "../../core";
 import { egressFor } from "../../lib/egress";
-import { setOAuthStatus } from "../mcp";
-import { serverClientsOf } from "./flow";
+import { mcpServerUsable, setOAuthStatus } from "../mcp";
+import { perMemberServer } from "./credentials";
+import { connectFlowKey, type FlowConnect, STATE_RE, serverClientsOf, startOAuthFlow } from "./flow";
 import { ConnectorOAuthError, discover, previewClient } from "./oauth";
 
 /**
@@ -95,4 +97,52 @@ export async function previewWayIn(
     await core.db.withTenant(ctx, (tx) => setOAuthStatus(tx, server.id, status)).catch(() => {});
   }
   return result;
+}
+
+// ---------------------------------------------------------------- the sign-in tap (07.41-05, D-02 station 7, R-03)
+
+/** What the tap gets back: the authorize URL, or `unavailable` when the asker can no longer sign in to this server. */
+export type ConnectSignInStart = { kind: "started"; authorizeUrl: string } | { kind: "unavailable" };
+
+/**
+ * Starts the member sign-in a `connect` card's tap consented to, for the request's user (`req`'s session): the same
+ * `startOAuthFlow` the Settings Connect button uses (principal `member`; a new account named `label`, or, without a
+ * label, the button's own default account), with `connect` carried in the flow record so the callback completes that
+ * request. `unavailable` when the server is gone, is no longer a member sign-in server, or is not usable for the asker
+ * (nothing is written then). A connector refusal (no HTTPS, discovery, no client) throws its 409 as the button does.
+ * The shared-audience branch (an organization sign-in that creates a shared account) is plan 18's.
+ */
+export async function startConnectSignIn(
+  core: Core,
+  req: FastifyRequest,
+  p: { serverId: string; label: string | null; connect: FlowConnect },
+): Promise<ConnectSignInStart> {
+  const userId = req.auth?.userId ?? "";
+  const server = await core.db.withTenant(tenant(req), async (tx) => {
+    const row = await perMemberServer(tx, p.serverId);
+    if (!row || !usesOAuthSignIn(row.authMode) || !(await mcpServerUsable(tx, row.id, userId))) return null;
+    return row;
+  });
+  if (!server) return { kind: "unavailable" };
+  const started = await startOAuthFlow(core, req, {
+    server,
+    principal: "member",
+    ...(p.label ? { account: { mode: "new" as const, label: p.label } } : {}),
+    connect: p.connect,
+  });
+  return { kind: "started", authorizeUrl: started.authorizeUrl };
+}
+
+/**
+ * Forgets a sign-in started by `startConnectSignIn` that lost its race (another decision moved the request first):
+ * the flow record named by the authorize URL's `state` is deleted, so it can never complete anything.
+ */
+export async function discardConnectSignIn(core: Core, authorizeUrl: string): Promise<void> {
+  let state: string | null = null;
+  try {
+    state = new URL(authorizeUrl).searchParams.get("state");
+  } catch {
+    state = null;
+  }
+  if (state && STATE_RE.test(state)) await core.bus.pub.del(connectFlowKey(state));
 }

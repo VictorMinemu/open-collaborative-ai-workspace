@@ -3,7 +3,9 @@ import { BUILTIN_TOOLS } from "@ocw/contracts";
 import { expect } from "vitest";
 import { finishFixtureTurns, type TestClient } from "./testing";
 import {
+  authorize,
   type ConnectorsStack,
+  callback,
   type Json,
   join,
   ok,
@@ -57,6 +59,17 @@ export interface ConnectFixture {
   readCard(who: TestClient, messageId: string): Promise<Res>;
   /** The admin registers a per-member sign-in server named `name` on the fake (pre-registered client by default). */
   registerService(name: string, extra?: Json): Promise<Json>;
+  /** `POST /api/v1/connect/:requestId/sign-in {actionHash}` as `who` (07.41-05: the sign-in tap). */
+  tap(who: TestClient, requestId: string, actionHash: string): Promise<Res>;
+  /**
+   * The asker's tap on the connect card `cardMessageId` (07.41-05): reads `who`'s own view of the card, taps its
+   * sign-in with the view's request id and action hash, and answers the authorize URL (fails on anything but 200).
+   */
+  signInViaCard(who: TestClient, cardMessageId: string): Promise<string>;
+  /** Plays the browser after the tap: the fake's authorize, then the API callback with `who`'s session (no follow). */
+  finishSignIn(who: TestClient | null, authorizeUrl: string): Promise<{ status: number; location: string }>;
+  /** The sign-in flow records waiting in Redis, parsed (test-only: they hold a PKCE verifier). */
+  flowRecords(): Promise<Json[]>;
   stop(): Promise<void>;
 }
 
@@ -167,6 +180,26 @@ export async function startConnectFixture(env: Record<string, string> = {}): Pro
       },
       readCard: (who, messageId) => who.request("GET", `/api/v1/cards/${messageId}`),
       registerService: (name, extra = {}) => registerConnector(s, { name, ...extra }),
+      tap: (who, requestId, actionHash) =>
+        who.request("POST", `/api/v1/connect/${requestId}/sign-in`, { actionHash }),
+      async signInViaCard(who, cardMessageId) {
+        const view = (await ok(who.request("GET", `/api/v1/cards/${cardMessageId}`))).connect as
+          | Json
+          | undefined;
+        expect(view, "the asker's sign-in view").toMatchObject({ viewerIsAsker: true, widget: "sign_in" });
+        const started = await ok(
+          who.request("POST", `/api/v1/connect/${view?.requestId}/sign-in`, { actionHash: view?.actionHash }),
+        );
+        expect(Object.keys(started)).toEqual(["authorizeUrl"]);
+        return started.authorizeUrl as string;
+      },
+      finishSignIn: async (who, authorizeUrl) => callback(s, await authorize(s, authorizeUrl), who),
+      async flowRecords() {
+        const redis = s.stack.built.core.bus.pub;
+        const keys = await redis.keys("ocw:conn:oauth:*");
+        const values = await Promise.all(keys.map((k) => redis.get(k)));
+        return values.flatMap((v) => (v ? [JSON.parse(v) as Json] : []));
+      },
       stop: () => s.stop(),
     };
   } catch (err) {
