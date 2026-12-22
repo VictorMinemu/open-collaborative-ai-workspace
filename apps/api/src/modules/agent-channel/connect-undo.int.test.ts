@@ -554,7 +554,8 @@ describe("Undo reverses only that person's own fresh change, once, within 24 hou
 describe("Connect again: a disconnect (or an undone connect) becomes the sign-in again", () => {
   it("Undo of a connect removes that account; Connect again turns the card into the sign-in with the old label", async () => {
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta mi Notion" });
-    const asked = await f.connect(ev, { service: "Notion" });
+    // Ana leads Ops: "mi Notion" says who it is for (07.41-18: a lead who does not say is asked "Who is it for?").
+    const asked = await f.connect(ev, { service: "Notion", for: { kind: "me" } });
     expect(asked.body, JSON.stringify(asked.body)).toMatchObject({ ok: true, card: "sign_in" });
     const row = (await f.requests()).find((r) => r.turn_event_id === ev.eventId) as Json;
     const authorizeUrl = await f.signInViaCard(f.ana, row.card_message_id);

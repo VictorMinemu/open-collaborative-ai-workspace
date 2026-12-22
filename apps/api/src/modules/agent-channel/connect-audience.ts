@@ -119,11 +119,16 @@ async function membersNamed(tx: Tx, keys: readonly string[]) {
  * - `teams` / `people`: every word must name exactly one unit or active member. The first word naming none answers
  *   `unknown`; the first naming two or more answers `ambiguous` with its candidates (a choice card asks which). Ids are
  *   de-duplicated and sorted.
+ *
+ * `opts.picked` (07.41-18, plan 20's resume): the person's answer to an ambiguous word, by the word's key
+ * (`audienceKeyOf`) and the stable id they tapped. It settles that word only when the id is still one of the word's
+ * own matches in this tenant; otherwise the word reads as unknown (a tapped id never names anything else).
  */
 export async function resolveAudienceWords(
   tx: Tx,
   asker: string,
   words: ConnectAudienceWords | undefined,
+  opts: { picked?: Readonly<Record<string, string>> } = {},
 ): Promise<AudienceWordsResolution> {
   if (tenantOf(tx).userId !== asker) throw new Error("resolveAudienceWords outside the asker's transaction");
   switch (words?.kind) {
@@ -140,7 +145,9 @@ export async function resolveAudienceWords(
       const ids: string[] = [];
       for (const word of words.names) {
         const key = audienceKeyOf(word);
-        const hits = found.filter((r) => r.key === key);
+        const all = found.filter((r) => r.key === key);
+        const picked = opts.picked && Object.hasOwn(opts.picked, key) ? opts.picked[key] : undefined;
+        const hits = picked === undefined ? all : all.filter((r) => r.id === picked);
         const shown = word.normalize("NFKC").trim();
         if (hits.length === 0) return { unknown: { kind, word: shown } };
         if (hits.length > 1)

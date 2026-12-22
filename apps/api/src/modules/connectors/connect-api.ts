@@ -1,16 +1,33 @@
 import {
+  accountMethodForMode,
   type ConnectErrorCode,
+  type ConnectorAccountAudience,
+  ConnectorAccountLabel,
   type ConnectorErrorCode,
   type ConnectorOAuthStatus,
   CreateMcpServerRequest,
+  connectorLabelKey,
   connectorOAuthUrls,
+  isAgentCardRoute,
+  type McpServerAudience,
   normalizeConnectorUrl,
+  type OrgSignInError,
+  UpdateMcpServerRequest,
   usesOAuthSignIn,
 } from "@ocw/contracts";
-import { mcpServerAudiences, mcpServers, type Tx, tenantOf } from "@ocw/db";
-import { asc, eq, sql } from "drizzle-orm";
+import {
+  connectorAccounts,
+  mcpServerAudiences,
+  mcpServers,
+  orgUnits,
+  type Tx,
+  tenantOf,
+  unitMemberships,
+} from "@ocw/db";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type Core, tenant } from "../../core";
+import type { ConnectCards } from "../../lib/chat-agent-bridge";
 import { egressFor } from "../../lib/egress";
 import { HttpError } from "../../lib/errors";
 import {
@@ -18,9 +35,13 @@ import {
   createMcpServer,
   isMemberProposableUrl,
   mcpServerUsable,
+  serverAudience,
   setOAuthStatus,
+  updateMcpServer,
   usableMcpServerSql,
 } from "../mcp";
+import { orgResource, type PermissionService } from "../organization";
+import { decideAccountAudience } from "./account-rights";
 import {
   addressFor,
   catalogUsable,
@@ -29,7 +50,14 @@ import {
   ruleRowsOf,
 } from "./catalog-rules";
 import { perMemberServer } from "./credentials";
-import { connectFlowKey, type FlowConnect, STATE_RE, serverClientsOf, startOAuthFlow } from "./flow";
+import {
+  connectFlowKey,
+  type FlowConnect,
+  type FlowRecord,
+  STATE_RE,
+  serverClientsOf,
+  startOAuthFlow,
+} from "./flow";
 import { ConnectorOAuthError, discover, previewClient } from "./oauth";
 
 /**
@@ -148,19 +176,62 @@ export async function previewWayIn(
 export type ConnectSignInStart = { kind: "started"; authorizeUrl: string } | { kind: "unavailable" };
 
 /**
- * Starts the member sign-in a `connect` card's tap consented to, for the request's user (`req`'s session): the same
- * `startOAuthFlow` the Settings Connect button uses (principal `member`; a new account named `label`, or, without a
- * label, the button's own default account), with `connect` carried in the flow record so the callback completes that
- * request. `unavailable` when the server is gone, is no longer a member sign-in server, or is not usable for the asker
- * (nothing is written then). A connector refusal (no HTTPS, discovery, no client) throws its 409 as the button does.
- * The shared-audience branch (an organization sign-in that creates a shared account) is plan 18's.
+ * Starts the sign-in a `connect` card's tap consented to, for the request's user (`req`'s session), with `connect`
+ * carried in the flow record so the callback completes that request. `unavailable` when the asker can no longer sign
+ * in to this server for that audience (nothing is written then). A connector refusal (no HTTPS, discovery, no client)
+ * throws its 409 as the Settings buttons do.
+ *
+ * - The asker alone (`owner`, or no audience): the member sign-in the Settings Connect button uses (principal
+ *   `member`; a new account named `label`, or, without a label, the button's own default account), on a member sign-in
+ *   server the asker may use.
+ * - Anyone else (07.41-18, D-02, R-03): the shared account sign-in 07.40's Settings path starts (`createShared`): the
+ *   server takes sign-in accounts and the asker may use it (or manages MCP servers), `decideAccountAudience` allows the
+ *   audience now, and the account's name is free among the server's shared accounts (`label`, else the first free
+ *   name after the server's). Principal `organization` with `shared {label, audience, createdBy}`; the callback
+ *   (`completeOrgSignIn`) decides the audience again before it stores the one shared account.
  */
 export async function startConnectSignIn(
   core: Core,
   req: FastifyRequest,
-  p: { serverId: string; label: string | null; connect: FlowConnect },
+  p: {
+    serverId: string;
+    label: string | null;
+    connect: FlowConnect;
+    audience?: ConnectorAccountAudience | null;
+    perms?: PermissionService;
+  },
 ): Promise<ConnectSignInStart> {
   const userId = req.auth?.userId ?? "";
+  const audience = p.audience ?? { kind: "owner" as const };
+  if (audience.kind !== "owner") {
+    const perms = p.perms;
+    if (!perms) return { kind: "unavailable" };
+    const shared = await core.db.withTenant(tenant(req), async (tx) => {
+      const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, p.serverId)).limit(1);
+      if (!server || accountMethodForMode(server.authMode) !== "oauth") return null;
+      const user = { kind: "user" as const, userId };
+      if (
+        !(await mcpServerUsable(tx, server.id, userId)) &&
+        !(await perms.decide(tx, user, "mcp.manage", orgResource())).allowed
+      )
+        return null;
+      const decision = await decideAccountAudience(tx, perms, user, audience);
+      if (!decision.allowed) return null;
+      const decided = decision.audience;
+      if (decided.kind !== "company" && decided.kind !== "units" && decided.kind !== "people") return null;
+      const label = await sharedLabelFor(tx, server, p.label);
+      if (!label) return null;
+      return { server, label, audience: decided };
+    });
+    if (!shared) return { kind: "unavailable" };
+    const started = await startOAuthFlow(core, req, {
+      server: shared.server,
+      principal: "organization",
+      shared: { label: shared.label, audience: shared.audience, createdBy: userId },
+      connect: p.connect,
+    });
+    return { kind: "started", authorizeUrl: started.authorizeUrl };
+  }
   const server = await core.db.withTenant(tenant(req), async (tx) => {
     const row = await perMemberServer(tx, p.serverId);
     if (!row || !usesOAuthSignIn(row.authMode) || !(await mcpServerUsable(tx, row.id, userId))) return null;
@@ -174,6 +245,178 @@ export async function startConnectSignIn(
     connect: p.connect,
   });
   return { kind: "started", authorizeUrl: started.authorizeUrl };
+}
+
+/**
+ * The name a shared account a connect request creates gets (07.40: unique among the server's shared accounts): the
+ * label the person said, when it is a valid name and still free; without one, the server's own name, then "<name> 2",
+ * "<name> 3" … (the first free). Null when the said label is taken or invalid.
+ */
+export async function sharedLabelFor(
+  tx: Tx,
+  server: Pick<typeof mcpServers.$inferSelect, "id" | "name">,
+  label: string | null,
+): Promise<string | null> {
+  const rows = await tx
+    .select({ labelKey: connectorAccounts.labelKey })
+    .from(connectorAccounts)
+    .where(and(eq(connectorAccounts.serverId, server.id), eq(connectorAccounts.custody, "org")));
+  const taken = new Set(rows.map((r) => r.labelKey));
+  if (label !== null) {
+    const parsed = ConnectorAccountLabel.safeParse(label);
+    return parsed.success && !taken.has(connectorLabelKey(parsed.data)) ? parsed.data : null;
+  }
+  const cleaned = Array.from(
+    server.name
+      .replace(/[\p{Cc}\p{Cf}]/gu, "")
+      .replace(/\s+/gu, " ")
+      .trim(),
+  )
+    .slice(0, 55)
+    .join("")
+    .trim();
+  const base = ConnectorAccountLabel.safeParse(cleaned).success ? cleaned : "Shared";
+  for (let n = 1; n <= 50; n++) {
+    const name = n === 1 ? base : `${base} ${n}`;
+    if (!taken.has(connectorLabelKey(name))) return name;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- 07.41-18: the server's own audience (D-02 station 2)
+
+/**
+ * Whether a catalog server's own audience (who may use it at all, `mcp_server_audiences`) already covers an account
+ * audience, and if not, the audience it would be widened to by this asker:
+ * - `covered`: everyone may use it, or every unit of the account audience sits under one of its units, or every named
+ *   person may use it already; the owner audience is the asker's own (they found it in their catalog).
+ * - `widen`: an admin (`mcp.manage`) widens to everyone for the company or named people, and adds the units for teams;
+ *   a lead (no `mcp.manage`) only adds units 07.40 lets them give (`decideAccountAudience`), plus, when the server was
+ *   theirs alone, the units they lead above those, so they keep using it. Never more than 50 units.
+ * - `refused`: anything else (a lead asking for the company or people, a server another person holds alone).
+ * Read only: `widenServerAudience` writes it.
+ */
+export type ServerAudienceFit =
+  | { kind: "covered" }
+  | { kind: "widen"; to: McpServerAudience }
+  | { kind: "refused" };
+
+export async function serverAudienceFit(
+  tx: Tx,
+  perms: PermissionService,
+  p: { serverId: string; askerId: string; audience: ConnectorAccountAudience },
+): Promise<ServerAudienceFit> {
+  const { audience, askerId } = p;
+  if (audience.kind === "owner") return { kind: "covered" };
+  if (audience.kind === "bot") return { kind: "refused" };
+  const current = await serverAudience(tx, p.serverId);
+  if (current.kind === "everyone") return { kind: "covered" };
+  const user = { kind: "user" as const, userId: askerId };
+  const admin = (await perms.decide(tx, user, "mcp.manage", orgResource())).allowed;
+  if (current.kind === "user" && current.userId !== askerId && !admin) return { kind: "refused" };
+  if (audience.kind === "company")
+    return admin ? { kind: "widen", to: { kind: "everyone" } } : { kind: "refused" };
+  if (audience.kind === "people") {
+    let all = true;
+    for (const id of audience.userIds) if (!(await mcpServerUsable(tx, p.serverId, id))) all = false;
+    if (all) return { kind: "covered" };
+    return admin ? { kind: "widen", to: { kind: "everyone" } } : { kind: "refused" };
+  }
+  const have = current.kind === "units" ? current.units.map((u) => u.id) : [];
+  const paths = await unitPaths(tx, audience.unitIds);
+  if (audience.unitIds.some((id) => !paths.has(id))) return { kind: "refused" };
+  const under = (id: string) => (paths.get(id) ?? []).some((ancestor) => have.includes(ancestor));
+  if (audience.unitIds.every(under)) return { kind: "covered" };
+  let add = [...audience.unitIds];
+  if (!admin) {
+    const decided = await decideAccountAudience(tx, perms, user, audience);
+    if (!decided.allowed) return { kind: "refused" };
+    if (current.kind === "user") {
+      // The server was the lead's alone: the units they lead above (or at) the ones added keep it theirs.
+      const led = await tx
+        .select({ unitId: unitMemberships.unitId })
+        .from(unitMemberships)
+        .where(and(eq(unitMemberships.userId, askerId), eq(unitMemberships.role, "lead")));
+      const ledIds = new Set(led.map((r) => r.unitId));
+      const anchors = audience.unitIds.flatMap((id) => (paths.get(id) ?? []).filter((a) => ledIds.has(a)));
+      add = [...add, ...anchors];
+    }
+  }
+  const unitIds = [...new Set([...have, ...add])].sort();
+  if (unitIds.length > 50) return { kind: "refused" };
+  return { kind: "widen", to: { kind: "units", unitIds } };
+}
+
+/** The paths (ancestors first, the unit last) of `ids` in the caller's organization. */
+async function unitPaths(tx: Tx, ids: readonly string[]): Promise<Map<string, string[]>> {
+  if (ids.length === 0) return new Map();
+  const rows = await tx
+    .select({ id: orgUnits.id, path: orgUnits.path })
+    .from(orgUnits)
+    .where(and(eq(orgUnits.organizationId, tenantOf(tx).organizationId), inArray(orgUnits.id, [...ids])));
+  return new Map(rows.map((r) => [r.id, r.path]));
+}
+
+/**
+ * Writes `serverAudienceFit`'s widening, decided again in this transaction as the asker (the tap's consent, R-03),
+ * through `updateMcpServer` (which audits `connector.audience_changed` and `mcp.server.updated` as for any audience
+ * change). True when the server now covers the audience; false when the asker may not widen it.
+ */
+export async function widenServerAudience(
+  core: Core,
+  tx: Tx,
+  perms: PermissionService,
+  p: { serverId: string; askerId: string; audience: ConnectorAccountAudience },
+): Promise<boolean> {
+  const fit = await serverAudienceFit(tx, perms, p);
+  if (fit.kind === "refused") return false;
+  if (fit.kind === "widen")
+    await updateMcpServer(core, tx, p.serverId, UpdateMcpServerRequest.parse({ audience: fit.to }));
+  return true;
+}
+
+/**
+ * 07.41-18: answers the `connect` card a sign-in started from (`flow.connect`), as the flow's own user, through the
+ * chat bridge (this module never imports agent-channel). The browser's next stop: the card's chat route under the web
+ * origin, validated as an internal app route; null = the flow's usual redirect stands (no card registered, the request
+ * is gone or moved, or the answer failed: a code is logged, never the service or a label).
+ */
+export async function answerConnectCard(
+  core: Core,
+  req: FastifyRequest,
+  flow: FlowRecord,
+  act: (cards: ConnectCards, tx: Tx) => Promise<{ route: string | null }>,
+): Promise<string | null> {
+  const cards = flow.connect ? core.chatAgent.connectCards() : null;
+  if (!cards) return null;
+  try {
+    const { route } = await core.db.withTenant(
+      { organizationId: flow.organizationId, userId: flow.userId },
+      (tx) => act(cards, tx),
+    );
+    return route && isAgentCardRoute(route)
+      ? `${core.env.OCW_PUBLIC_WEB_URL.replace(/\/+$/u, "")}${route}`
+      : null;
+  } catch (err) {
+    req.log.warn(
+      { serverId: flow.serverId, code: (err as { code?: string })?.code ?? "error" },
+      "connect card not answered",
+    );
+    return null;
+  }
+}
+
+/**
+ * How an organization (shared account) sign-in's failure reads on its `connect` card: the person said no at the
+ * provider (`vendor_cancel`), the asker lost the right or the server changed (`not_allowed`, final), anything else is
+ * the provider's or the exchange's failure (`service_down`).
+ */
+export function connectOrgFailureOf(
+  code: OrgSignInError,
+): Extract<ConnectErrorCode, "vendor_cancel" | "service_down" | "not_allowed"> {
+  if (code === "access_denied") return "vendor_cancel";
+  if (code === "session_mismatch" || code === "flow_expired") return "not_allowed";
+  return "service_down";
 }
 
 /**

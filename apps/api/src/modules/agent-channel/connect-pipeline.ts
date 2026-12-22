@@ -3,6 +3,8 @@ import {
   type ConnectAudienceWords,
   type ConnectLanguage,
   type ConnectOutcome,
+  type ConnectorAccountAudience,
+  type ConnectorAccountAudienceRefusalCode,
   connectorLabelKey,
   directoryByAlias,
   normalizeConnectorUrl,
@@ -96,6 +98,118 @@ export function understand(
 
 /** True when the draft names anyone but the asker (R-05: never after outside content). */
 export const widensAccess = (draft: ConnectAudienceDraft): boolean => draft.kind !== "owner";
+
+// ---------------------------------------------------------------- 07.41-18: station 2, who it is for (D-02, R-03, R-05)
+
+/** One candidate of an ambiguous name (connect-audience's resolver): its stable id, its name and what tells it apart. */
+export interface AudienceNameCandidate {
+  id: string;
+  name: string;
+  detail: string | null;
+}
+
+/** What the person's words resolved to, by stable ids (`resolveAudienceWords`). */
+export type AudienceResolution =
+  | { audience: ConnectorAccountAudience }
+  | { ambiguous: { kind: "teams" | "people"; word: string; candidates: AudienceNameCandidate[] } }
+  | { unknown: { kind: "teams" | "people"; word: string } };
+
+/**
+ * What station 2 reads, in the asker's tenant transaction, before it decides: the words (null = the person did not say
+ * who), the turn's taint, whether the asker may connect at all (07.40's owner decision), their role (`mcp.manage`; a
+ * lead = leads at least one unit), the names resolved by stable ids and 07.40's decision on the resolved audience.
+ */
+export interface AudienceFacts {
+  said: ConnectAudienceDraft | null;
+  tainted: boolean;
+  mayConnect: boolean;
+  admin: boolean;
+  lead: boolean;
+  resolution: AudienceResolution | null;
+  decision:
+    | { allowed: true; audience: ConnectorAccountAudience }
+    | { allowed: false; code: ConnectorAccountAudienceRefusalCode }
+    | null;
+}
+
+/** The "Who is it for?" options a role allows, in the card's order. */
+export type WhoForOption = "me" | "company" | "team" | "people";
+
+/** Station 2's answer: the decided audience, a question for the person, or a refusal (no card). */
+export type AudienceStep =
+  | { audience: ConnectorAccountAudience }
+  | { choose: "who_for"; options: WhoForOption[] }
+  | { choose: "over_reach" }
+  | { choose: "which_team" | "which_people"; word: string; candidates: AudienceNameCandidate[] }
+  | { refuse: "not_allowed" | "outside_content"; unknownName?: string };
+
+/**
+ * The server-held value of a station 2 choice option (plan 20 resumes from it; never sent to a viewer):
+ * - `audience`: the audience the option stands for ("Just me", "Whole company", "Just for me");
+ * - `pick_audience`: "A team" / "Some people", answered by a multi-select of the asker's units or people;
+ * - `name`: one candidate of an ambiguous word, re-resolved with `resolveAudienceWords(…, {picked: {key: id}})`
+ *   against the words kept in `candidate.for`;
+ * - `ask_admin`: the over-reach's "Ask an admin" (the kept proposal station).
+ */
+export type ConnectAudienceChoiceValue =
+  | { kind: "audience"; audience: ConnectorAccountAudience }
+  | { kind: "pick_audience"; pick: "teams" | "people" }
+  | { kind: "name"; word: string; id: string }
+  | { kind: "ask_admin" };
+
+/**
+ * Station 2 (D-02; R-03, R-05): who the connection is for, from the facts the driver read. Pure.
+ * - Nobody connects without 07.40's right to connect for themselves (`not_allowed`).
+ * - Not said: a member is never asked (the owner audience). An admin or a lead gets one "Who is it for?" with only the
+ *   audiences their role can give (admin: me, company, a team, some people; lead: me, a team), unless the turn read
+ *   outside content: then nothing wider is offered, the owner audience is used.
+ * - "me" is an answer. Anything wider after outside content is `outside_content` (R-05).
+ * - An unknown name answers `not_allowed` with that name; an ambiguous one asks which (a member: the over-reach,
+ *   since no candidate is theirs to give); 07.40's refusal is the over-reach choice ("Just for me" / "Ask an admin"),
+ *   except a target it cannot find, which is a name not found.
+ */
+export function audienceStation(f: AudienceFacts): AudienceStep {
+  if (!f.mayConnect) return { refuse: "not_allowed" };
+  if (f.said === null) {
+    if (!f.tainted && f.admin) return { choose: "who_for", options: ["me", "company", "team", "people"] };
+    if (!f.tainted && f.lead) return { choose: "who_for", options: ["me", "team"] };
+    return { audience: { kind: "owner" } };
+  }
+  if (f.said.kind === "owner") return { audience: { kind: "owner" } };
+  if (f.tainted) return { refuse: "outside_content" };
+  const r = f.resolution;
+  if (r === null) return { refuse: "not_allowed" };
+  if ("unknown" in r) return { refuse: "not_allowed", unknownName: r.unknown.word };
+  if ("ambiguous" in r) {
+    if (!f.admin && !f.lead) return { choose: "over_reach" };
+    return {
+      choose: r.ambiguous.kind === "teams" ? "which_team" : "which_people",
+      word: r.ambiguous.word,
+      candidates: r.ambiguous.candidates,
+    };
+  }
+  const d = f.decision;
+  if (d === null) return { refuse: "not_allowed" };
+  if (d.allowed) return { audience: d.audience };
+  return d.code === "target_not_found" ? { refuse: "not_allowed" } : { choose: "over_reach" };
+}
+
+/**
+ * Pitfall 8: the account the provider signed in as (`actual`, its reported label) when it is not the one the person
+ * asked for (`requested`), else null. Compared only when the request named an address: "soporte@" matches any
+ * address whose local part is "soporte"; a whole address must match whole. Case and width folded (NFKC, lowercase).
+ */
+export function providerLabelMismatch(requested: string | null, actual: string | null): string | null {
+  const fold = (v: string) => v.normalize("NFKC").trim().toLowerCase();
+  const asked = requested === null ? "" : fold(requested);
+  const got = actual === null ? "" : actual.trim();
+  if (!asked.includes("@") || got === "") return null;
+  const folded = fold(got);
+  const matches = asked.endsWith("@")
+    ? folded.startsWith(asked) && !folded.slice(asked.length).includes("@")
+    : folded === asked;
+  return matches ? null : got.slice(0, 200);
+}
 
 /** One server of the company catalog the asker may use, as station 3 compares it. */
 export interface ConnectCatalogEntry {

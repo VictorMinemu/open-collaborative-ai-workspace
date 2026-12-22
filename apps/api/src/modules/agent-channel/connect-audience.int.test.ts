@@ -238,7 +238,7 @@ describe("an admin connects for anyone", () => {
       { service: "Notion", account: "dos@", for: { kind: "teams", names: ["Ventas", "Soporte"] } },
       "sign_in",
     );
-    const audience = { kind: "units", unitIds: [unit.soporte, unit.ventas].sort() };
+    const audience = { kind: "units" as const, unitIds: [unit.soporte, unit.ventas].sort() };
     expect(row.audience).toEqual(audience);
     const bound = { requestId: row.id, serverId: notion.id, label: "dos@", wayIn: row.way_in };
     expect(row.action_hash).toBe(actionHashOf({ ...bound, audience }));

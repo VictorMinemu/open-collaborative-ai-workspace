@@ -1,8 +1,9 @@
-import { CONNECTOR_DIRECTORY, normalizeConnectorUrl } from "@ocw/contracts";
+import { CONNECTOR_DIRECTORY, type ConnectorAccountAudience, normalizeConnectorUrl } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import {
   type AudienceFacts,
   allowedAfterOutsideContent,
+  type ConnectAudienceDraft,
   audienceStation,
   CONNECT_CHOICES_MAX,
   type FindCatalogServer,
@@ -782,7 +783,7 @@ describe("a template's host pattern (07.41-15 review E)", () => {
  * "Ask an admin"; after outside content only the asker's own account.
  */
 describe("audienceStation", () => {
-  const units = { kind: "units", unitIds: ["u-soporte"] } as const;
+  const units: ConnectorAccountAudience = { kind: "units", unitIds: ["u-soporte"] };
   const facts = (over: Partial<AudienceFacts> = {}): AudienceFacts => ({
     said: null,
     tainted: false,
@@ -836,7 +837,7 @@ describe("audienceStation", () => {
   });
 
   it("an allowed audience is the decided one; a refused one is the over-reach choice", () => {
-    const said = { kind: "teams", names: ["Soporte"] } as const;
+    const said: ConnectAudienceDraft = { kind: "teams", names: ["Soporte"] };
     expect(
       audienceStation(
         facts({
@@ -869,7 +870,7 @@ describe("audienceStation", () => {
   });
 
   it("an unknown name answers not found for that name; an ambiguous one asks which (a member: over-reach)", () => {
-    const said = { kind: "teams", names: ["Soporte"] } as const;
+    const said: ConnectAudienceDraft = { kind: "teams", names: ["Soporte"] };
     expect(
       audienceStation(
         facts({ admin: true, said, resolution: { unknown: { kind: "teams", word: "Nadie" } } }),

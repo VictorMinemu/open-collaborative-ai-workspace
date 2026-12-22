@@ -19,7 +19,16 @@ import {
   normalizeConnectorUrl,
   usesOAuthSignIn,
 } from "@ocw/contracts";
-import { agentToolCalls, agentTurns, botPolicies, connectorAccounts, mcpServers, type Tx } from "@ocw/db";
+import {
+  agentToolCalls,
+  agentTurns,
+  botPolicies,
+  connectorAccounts,
+  mcpServers,
+  type Tx,
+  tenantOf,
+  unitMemberships,
+} from "@ocw/db";
 import { and, count, eq, sql } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
@@ -38,6 +47,7 @@ import {
   resolveAccount,
   ruleRowsOf,
   searchRegistryMirror,
+  serverAudienceFit,
 } from "../connectors";
 import { createPermissionService, orgResource, type PermissionService } from "../organization";
 import { type CellPrincipal, cellOf } from "./auth";
@@ -49,9 +59,15 @@ import {
   finishToolCall,
   liveTurn,
 } from "./claim";
+import { resolveAudienceWords } from "./connect-audience";
 import {
+  type AudienceFacts,
+  type AudienceStep,
   allowedAfterOutsideContent,
+  audienceStation,
   CONNECT_STATION,
+  type ConnectAudienceChoiceValue,
+  type ConnectAudienceDraft,
   type ConnectInstallPlan,
   type ConnectStation,
   type ConnectUnderstood,
@@ -112,8 +128,13 @@ import { publicListGate } from "./public-list";
  *   card and its request row; a new request supersedes the asker's open card for the same service here).
  * - last: `finishToolCall` (counts only) and `connector.connect_requested` (ids and codes only).
  *
- * Until plan 18 decides shared audiences at station 2, every connect is for the asker alone (the card's audience line
- * says "Only you can use it").
+ * 07.41-18, station 2 for every audience (R-03, R-05): the person's words resolve to stable ids in the asker's tenant
+ * (`resolveAudienceWords`) and 07.40's `decideAccountAudience` decides them, as the asker, in tx1 (`audienceStation`).
+ * A member is never asked; an admin or a lead who did not say gets "Who is it for?"; asking for more than one may give
+ * is the "Just for me" / "Ask an admin" choice; an ambiguous name asks which; an unknown one is refused with its
+ * sentence. These station 2 cards are posted before any find, with no audience on the request (plan 20 decides it).
+ * A decided shared audience runs the stations like the asker's own, then the server's own audience must cover it, or
+ * be one the asker may widen (`serverAudienceFit`; widened only at the tap, the consent), else the over-reach choice.
  */
 
 const tags = ["agent-channel"];
@@ -227,6 +248,23 @@ async function catalogStation(
     // A server the organization's own headers or an inventory adapter answer: nobody signs in, it is usable already.
     return { step: outcome(found, "already_connected", CONNECT_STATION.find) };
   }
+  if (draft.audience.kind !== "owner") {
+    // 07.41-18: a shared account by that name exists already on this server (names are unique among shared accounts);
+    // without a name, a new shared account gets the first free one.
+    if (!draft.understood.labelKey) return { server };
+    const [shared] = await tx
+      .select({ id: connectorAccounts.id })
+      .from(connectorAccounts)
+      .where(
+        and(
+          eq(connectorAccounts.serverId, server.id),
+          eq(connectorAccounts.custody, "org"),
+          eq(connectorAccounts.labelKey, draft.understood.labelKey),
+        ),
+      )
+      .limit(1);
+    return shared ? { step: outcome(found, "already_connected", CONNECT_STATION.find) } : { server };
+  }
   const [own] = await tx
     .select({ id: connectorAccounts.id })
     .from(connectorAccounts)
@@ -249,7 +287,7 @@ async function catalogStation(
 type ChoiceValue =
   | { kind: "service"; pick: FindPick; shown?: RegistryBinding }
   | { kind: "template"; variable: string; value: string }
-  | { kind: "ask_admin" };
+  | ConnectAudienceChoiceValue;
 
 /** A choice card station 3 asks with, before any server exists. */
 interface ChoiceSpec {
@@ -258,6 +296,11 @@ interface ChoiceSpec {
   options: ReadonlyArray<{ label: string; detail: string | null; value: ChoiceValue }>;
   /** What the resume needs that the options do not carry (a public-list row's name, its address, the workspace). */
   candidate: Record<string, unknown> | null;
+  /**
+   * 07.41-18: the request's audience while this card asks (default: the draft's decided one). Station 2's questions
+   * store none: the person's answer decides it (plan 20).
+   */
+  audience?: ConnectorAccountAudience | null;
 }
 
 /** What station 3 hands on: a catalog server (station 4 follows), an install plan, a choice card, or a step. */
@@ -634,10 +677,13 @@ async function cardStep(
     options?: ReturnType<typeof optionsFor>;
     change?: Record<string, unknown> | null;
     candidate?: Record<string, unknown> | null;
+    /** The request's audience while this card asks (07.41-18); default the draft's. */
+    audience?: ConnectorAccountAudience | null;
     idempotencyKey: string;
   },
 ): Promise<ConnectStep> {
   const ctx = { organizationId: d.organizationId, userId: d.turn.userId };
+  const audience = spec.audience === undefined ? d.audience : spec.audience;
   const expiresAt = expiresAtFor(spec.widget);
   const label = d.understood.label;
   const serverId = spec.server?.id ?? null;
@@ -652,7 +698,7 @@ async function cardStep(
     label,
   });
   const hashOf = (requestId: string) =>
-    actionHashOf({ requestId, serverId, label, audience: d.audience, wayIn: spec.wayIn });
+    actionHashOf({ requestId, serverId, label, audience, wayIn: spec.wayIn });
 
   if (d.request) {
     const request = d.request;
@@ -666,7 +712,7 @@ async function cardStep(
           state: "idle",
           serverId,
           wayIn: spec.wayIn,
-          audience: d.audience,
+          audience,
           actionHash: hashOf(request.id),
           expiresAt,
           resultCode: null,
@@ -699,7 +745,7 @@ async function cardStep(
       service,
       serverId,
       label,
-      audience: d.audience,
+      audience,
       wayIn: spec.wayIn,
       actionHash: hashOf(requestId),
       tainted: d.tainted,
@@ -767,6 +813,7 @@ function choiceStep(core: Core, d: ConnectDraft, spec: ChoiceSpec): Promise<Conn
     options,
     change: change as unknown as Record<string, unknown>,
     candidate: spec.candidate,
+    ...(spec.audience !== undefined ? { audience: spec.audience } : {}),
     // One choice card per (turn, question, options): a retry answers the card already posted.
     idempotencyKey: `${d.turn.eventId}:choice:${key.slice(0, 32)}`,
   });
@@ -830,6 +877,17 @@ async function runStations(
   const wayIn = d.wayIn;
   if (!wayIn) return outcome(d, "not_available_here", CONNECT_STATION.wayIn);
 
+  // 07.41-18 (station 2 on the server): a shared audience the server's own audience does not cover must be one the asker
+  // may widen it to (widened only at the tap, the consent); otherwise "Just for me" / "Ask an admin".
+  if (d.audience.kind !== "owner") {
+    const audience = d.audience;
+    const fit = await core.db.withTenant(ctx, (tx) =>
+      serverAudienceFit(tx, perms, { serverId: server.id, askerId: d.turn.userId, audience }),
+    );
+    if (fit.kind === "refused")
+      return choiceStep(core, d, overReachChoice(d.understood.language, wordsOf(d.understood.audience)));
+  }
+
   // Station 6: the sign-in (or key) card, bound to the server, the label, the audience and the way in.
   return cardStep(core, d, {
     widget: widgetOf(wayIn),
@@ -877,6 +935,9 @@ export async function advanceConnect(
   if (!loaded) return { kind: "refused", code: "not_in_turn", station: fromStation };
   if (!loaded.rights.allowed)
     return { kind: "refused", code: "not_allowed", station: CONNECT_STATION.rights };
+  // R-05: a request from a tainted turn is only ever for its asker.
+  if (loaded.request.tainted && loaded.rights.audience.kind !== "owner")
+    return { kind: "refused", code: "outside_content", station: CONNECT_STATION.rights };
   const { request, turn } = loaded;
   let picked: { pick: FindPick; shown?: RegistryBinding } | null = null;
   if (chosen) {
@@ -932,6 +993,143 @@ function chosenServicePick(
   return value.shown ? { pick: value.pick, shown: value.shown } : { pick: value.pick };
 }
 
+// ---------------------------------------------------------------- 07.41-18: station 2 (who it is for)
+
+/** The call's audience words again (the request keeps them for plan 20's resume of a station 2 card). */
+function wordsOf(draft: ConnectAudienceDraft): Record<string, unknown> {
+  switch (draft.kind) {
+    case "owner":
+      return { kind: "me" };
+    case "company":
+      return { kind: "company" };
+    case "teams":
+    case "people":
+      return { kind: draft.kind, names: [...draft.names] };
+  }
+}
+
+/** True when the asker leads at least one unit of their organization (a lead may connect for the units they lead). */
+async function leadsAnyUnit(tx: Tx, asker: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ unitId: unitMemberships.unitId })
+    .from(unitMemberships)
+    .where(
+      and(
+        eq(unitMemberships.organizationId, tenantOf(tx).organizationId),
+        eq(unitMemberships.userId, asker),
+        eq(unitMemberships.role, "lead"),
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
+/**
+ * Station 2's facts, read in tx1 as the asker: 07.40's owner decision (may they connect at all), their role, the words
+ * resolved by stable ids in their tenant and 07.40's decision on the resolved audience. Only what the answer needs is
+ * read (a member's own connection reads no role, no name).
+ */
+async function audienceFactsOf(
+  tx: Tx,
+  perms: PermissionService,
+  p: {
+    asker: string;
+    words: AgentChannelConnect["for"];
+    said: ConnectAudienceDraft | null;
+    tainted: boolean;
+  },
+): Promise<AudienceFacts> {
+  const user = { kind: "user" as const, userId: p.asker };
+  const owner = await decideAccountAudience(tx, perms, user, { kind: "owner" });
+  const facts: AudienceFacts = {
+    said: p.said,
+    tainted: p.tainted,
+    mayConnect: owner.allowed,
+    admin: false,
+    lead: false,
+    resolution: null,
+    decision: null,
+  };
+  if (!owner.allowed || p.said?.kind === "owner" || (p.said !== null && p.tainted)) return facts;
+  if (p.said === null && p.tainted) return facts;
+  facts.admin = (await perms.decide(tx, user, "mcp.manage", orgResource())).allowed;
+  facts.lead = !facts.admin && (await leadsAnyUnit(tx, p.asker));
+  if (p.said === null) return facts;
+  const resolution = await resolveAudienceWords(tx, p.asker, p.words);
+  facts.resolution = resolution;
+  if (!("audience" in resolution)) return facts;
+  const decided = await decideAccountAudience(tx, perms, user, resolution.audience);
+  facts.decision = decided.allowed
+    ? { allowed: true, audience: decided.audience }
+    : { allowed: false, code: decided.refusal.code };
+  return facts;
+}
+
+/** The over-reach choice (UI-SPEC flow D): "Just for me" or "Ask an admin"; the words are kept for plan 20. */
+function overReachChoice(
+  language: ConnectUnderstood["language"],
+  words: Record<string, unknown>,
+): ChoiceSpec {
+  return {
+    question: "over_reach",
+    station: CONNECT_STATION.rights,
+    options: [
+      {
+        label: connectText(language, "just_for_me"),
+        detail: null,
+        value: { kind: "audience", audience: { kind: "owner" } },
+      },
+      { label: connectText(language, "ask_admin"), detail: null, value: { kind: "ask_admin" } },
+    ],
+    candidate: { for: words },
+    audience: null,
+  };
+}
+
+/** The station 2 card for a question `audienceStation` asked. */
+function audienceChoice(
+  language: ConnectUnderstood["language"],
+  step: Extract<AudienceStep, { choose: string }>,
+  words: Record<string, unknown>,
+): ChoiceSpec {
+  switch (step.choose) {
+    case "over_reach":
+      return overReachChoice(language, words);
+    case "who_for": {
+      const option = {
+        me: { key: "who_me", value: { kind: "audience", audience: { kind: "owner" } } },
+        company: { key: "who_company", value: { kind: "audience", audience: { kind: "company" } } },
+        team: { key: "who_team", value: { kind: "pick_audience", pick: "teams" } },
+        people: { key: "who_people", value: { kind: "pick_audience", pick: "people" } },
+      } as const;
+      return {
+        question: "who_for",
+        station: CONNECT_STATION.rights,
+        options: step.options.map((o) => ({
+          label: connectText(language, option[o].key),
+          detail: null,
+          value: option[o].value as ConnectAudienceChoiceValue,
+        })),
+        candidate: null,
+        audience: null,
+      };
+    }
+    case "which_team":
+    case "which_people":
+      return {
+        question: step.choose,
+        station: CONNECT_STATION.rights,
+        options: step.candidates.slice(0, CONNECT_LIMITS.storedOptionsMax).map((c) => ({
+          label: c.name.slice(0, 120),
+          detail: c.detail ? c.detail.slice(0, CONNECT_LIMITS.optionDetailMax) : null,
+          value: { kind: "name", word: step.word, id: c.id },
+        })),
+        candidate: { for: words },
+        audience: null,
+      };
+  }
+}
+
 /** A claim refusal's reason as the model's closed code. */
 function refusalOfClaim(reason: string | null): ConnectRefusal {
   switch (reason) {
@@ -962,12 +1160,14 @@ export function registerConnectRoutes(scope: App, core: Core, deps: { perms: Per
       const body = req.body;
       const cell = cellOf(req);
       const understood = understand(body);
-      const refusal = (code: ConnectRefusal): AgentChannelConnectResponse => ({
+      const refusal = (code: ConnectRefusal, sentence?: string): AgentChannelConnectResponse => ({
         ok: false,
         code,
-        sentence: connectModelSentence(understood.language, code, {
-          service: understood.service.slice(0, CONNECT_LIMITS.serviceMax),
-        }),
+        sentence:
+          sentence ??
+          connectModelSentence(understood.language, code, {
+            service: understood.service.slice(0, CONNECT_LIMITS.serviceMax),
+          }),
       });
       // Ids only: never the service, a label or audience words.
       const metadata: Record<string, unknown> = { eventId: body.eventId };
@@ -978,7 +1178,7 @@ export function registerConnectRoutes(scope: App, core: Core, deps: { perms: Per
       /** A refusal decided on a live turn before the claim: recorded and audited as a denied call. */
       const refuse = async (
         tx: Tx,
-        p: { cell: CellPrincipal; turn: AgentTurnRow; code: ConnectRefusal },
+        p: { cell: CellPrincipal; turn: AgentTurnRow; code: ConnectRefusal; sentence?: string },
       ): Promise<AgentChannelConnectResponse> => {
         await claimToolCall(tx, core, {
           cell: p.cell,
@@ -992,7 +1192,7 @@ export function registerConnectRoutes(scope: App, core: Core, deps: { perms: Per
           reason: p.code,
           metadata,
         });
-        return refusal(p.code);
+        return refusal(p.code, p.sentence);
       };
 
       // tx0 (no user): the turn of this agent and its human.
@@ -1024,7 +1224,12 @@ export function registerConnectRoutes(scope: App, core: Core, deps: { perms: Per
           tx,
         ): Promise<
           | AgentChannelConnectResponse
-          | { turn: AgentTurnRow; callId: string; tainted: boolean; audience: ConnectorAccountAudience }
+          | {
+              turn: AgentTurnRow;
+              callId: string;
+              tainted: boolean;
+              station2: Exclude<AudienceStep, { refuse: string }>;
+            }
         > => {
           const turn = await liveTurn(tx, core, body);
           if (!turn || turn.privateKind) return unknownTurn(tx, "not_in_turn");
@@ -1068,14 +1273,28 @@ export function registerConnectRoutes(scope: App, core: Core, deps: { perms: Per
           if (tainted && widensAccess(understood.audience))
             return refuse(tx, { ...base, code: "outside_content" });
 
-          // Station 2, the rights: 07.40's rule, as the turn's human. Until plan 18, the asker's own account only.
-          const rights = await decideAccountAudience(
-            tx,
-            deps.perms,
-            { kind: "user", userId: turn.userId },
-            { kind: "owner" },
+          // Station 2, who it is for (07.41-18): 07.40's rule on the person's words, as the turn's human.
+          const station2 = audienceStation(
+            await audienceFactsOf(tx, deps.perms, {
+              asker: turn.userId,
+              words: body.for,
+              said: body.for === undefined ? null : understood.audience,
+              tainted,
+            }),
           );
-          if (!rights.allowed) return refuse(tx, { ...base, code: "not_allowed" });
+          if ("refuse" in station2) {
+            return refuse(tx, {
+              ...base,
+              code: station2.refuse,
+              ...(station2.unknownName
+                ? {
+                    sentence: connectText(understood.language, "model_name_not_found", {
+                      name: station2.unknownName,
+                    }),
+                  }
+                : {}),
+            });
+          }
 
           const claim = await claimToolCall(tx, core, {
             cell,
@@ -1092,27 +1311,28 @@ export function registerConnectRoutes(scope: App, core: Core, deps: { perms: Per
             ...(tainted ? { outsideContent: true } : {}),
           });
           if (!claim.allowed) return refusal(refusalOfClaim(claim.reason));
-          return { turn, callId: claim.callId, tainted, audience: rights.audience };
+          return { turn, callId: claim.callId, tainted, station2 };
         },
       );
       if (!("turn" in claimed)) return claimed;
       const { turn } = claimed;
 
       const started = Date.now();
-      const step = await runStations(
-        core,
-        deps.perms,
-        {
-          organizationId: cell.organizationId,
-          turn,
-          understood,
-          tainted: claimed.tainted,
-          audience: claimed.audience,
-          request: null,
-          server: null,
-          wayIn: null,
-        },
-        CONNECT_STATION.find,
+      const { station2 } = claimed;
+      const draft: ConnectDraft = {
+        organizationId: cell.organizationId,
+        turn,
+        understood,
+        tainted: claimed.tainted,
+        audience: "audience" in station2 ? station2.audience : { kind: "owner" },
+        request: null,
+        server: null,
+        wayIn: null,
+      };
+      const step = await ("choose" in station2
+        ? // A station 2 question is the card; nothing is found, previewed or installed before the answer.
+          choiceStep(core, draft, audienceChoice(understood.language, station2, wordsOf(understood.audience)))
+        : runStations(core, deps.perms, draft, CONNECT_STATION.find)
       ).catch((err: unknown): ConnectStep => {
         // A code only: the model reads a closed stop, the log never carries the service or a URL.
         req.log.warn(
