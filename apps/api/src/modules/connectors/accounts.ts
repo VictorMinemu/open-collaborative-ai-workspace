@@ -1,21 +1,32 @@
 import {
-  type ConnectorAccount,
-  ConnectorAccountCreate,
+  accountMethodForMode,
+  type ConnectorAccountAudience,
   ConnectorAccountCreateAnswer,
+  ConnectorAccountCreateRequest,
   ConnectorAccountPatch,
   ConnectorAccountRemoved,
   ConnectorAccountResult,
   Id,
   IdParams,
+  rendersInCell,
 } from "@ocw/contracts";
-import { type connectorAccounts, connectorConnections, mcpServerTools, type Tx } from "@ocw/db";
+import { connectorConnections, mcpServers, mcpServerTools, type Tx } from "@ocw/db";
 import { eq } from "drizzle-orm";
+import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
-import { conflict, HttpError, notFound } from "../../lib/errors";
+import { egressFor } from "../../lib/egress";
+import { badRequest, conflict, HttpError, notFound } from "../../lib/errors";
 import { mcpServerUsable } from "../mcp";
-import type { PermissionService } from "../organization";
+import { orgResource, type PermissionService } from "../organization";
+import { decideAccountAudience } from "./account-rights";
+import {
+  accountDto,
+  assertSharedLabelFree,
+  createSharedAccount,
+  type SharedAccountAudience,
+} from "./account-store";
 import {
   checkAccountLabel,
   disconnect,
@@ -24,32 +35,19 @@ import {
   missingAccount,
   ownConnection,
   perMemberServer,
+  type StoredBundle,
   storeConnection,
 } from "./credentials";
+import { authFailureOf } from "./diagnosis";
 import { HEADER_VALUE_RE, startOAuthFlow } from "./flow";
+import { listTools } from "./mcp-client";
+import { grantClientCredentials } from "./org-routes";
 import { probeConnector } from "./probe";
 
-/**
- * A member's account as the sheet shows it, from its `connector_accounts` row (07.40 D-05): never its secret, issuer or
- * the provider's error text.
- */
-export function accountDto(
-  r: Pick<
-    typeof connectorAccounts.$inferSelect,
-    "id" | "label" | "isDefault" | "accountLabel" | "connectedAt" | "lastUsedAt" | "scopes"
-  > & { status: "connected" | "needs_reconnect" },
-): ConnectorAccount {
-  return {
-    id: r.id,
-    label: r.label,
-    isDefault: r.isDefault,
-    accountLabel: r.accountLabel,
-    createdAt: new Date(r.connectedAt).toISOString(),
-    lastUsedAt: r.lastUsedAt ? new Date(r.lastUsedAt).toISOString() : null,
-    scopes: r.status === "connected" ? r.scopes : [],
-    status: r.status,
-  };
-}
+export { accountDto } from "./account-store";
+
+/** Shared-account creates per person per minute (T-07.40-13-04): each one may reach a provider. */
+const SHARED_CREATES_PER_MINUTE = 10;
 
 async function available(tx: Tx, userId: string, id: string, lock = false) {
   const server = await perMemberServer(tx, id, lock);
@@ -108,6 +106,184 @@ async function probeKey(
   );
 }
 
+type CreateRequest = FastifyRequest<{ Params: { id: string }; Body: ConnectorAccountCreateRequest }>;
+
+/**
+ * Whether a create asks for the caller's own personal account: no audience, `owner`, or `people` naming only the
+ * caller (D-02). Those take today's personal path unchanged; anything else is a shared account.
+ */
+function isOwnAudience(req: FastifyRequest): boolean {
+  const audience = (req.body as { audience?: ConnectorAccountAudience } | undefined)?.audience;
+  const userId = req.auth?.userId;
+  if (!audience || audience.kind === "owner") return true;
+  return audience.kind === "people" && userId !== undefined && audience.userIds.every((id) => id === userId);
+}
+
+/** The server a shared account goes on, read in the caller's tenant: 404 outside it, 409 when it holds no accounts. */
+async function sharedServer(tx: Tx, perms: PermissionService, userId: string, serverId: string) {
+  const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, serverId)).limit(1);
+  // A server the caller may not use is as absent as another tenant's, unless they manage MCP servers.
+  if (
+    !server ||
+    (!(await mcpServerUsable(tx, server.id, userId)) &&
+      !(await perms.decide(tx, { kind: "user", userId }, "mcp.manage", orgResource())).allowed)
+  )
+    throw notFound("Connector not found", "connector_not_found");
+  const method = accountMethodForMode(server.authMode);
+  // Cell-rendered headers (R-07) and inventory servers hold no accounts.
+  if (method === null) throw conflict("This connector does not take accounts", "wrong_auth_mode");
+  return { server, method };
+}
+
+/** Decides the audience in this transaction: the decision's own status and code, before any secret is touched. */
+async function decided(
+  tx: Tx,
+  perms: PermissionService,
+  userId: string,
+  audience: ConnectorAccountAudience,
+): Promise<SharedAccountAudience> {
+  if (audience.kind === "bot") throw badRequest("A bot's account is set on the bot", "audience_invalid");
+  const decision = await decideAccountAudience(tx, perms, { kind: "user", userId }, audience);
+  if (!decision.allowed) {
+    const { status, code, denial } = decision.refusal;
+    throw new HttpError(status, code, "You cannot give this account to that audience", denial);
+  }
+  const a = decision.audience;
+  if (a.kind === "company" || a.kind === "units" || a.kind === "people") return a;
+  throw badRequest("Choose a team, people or the whole company", "audience_invalid");
+}
+
+/**
+ * The key a shared account will hold lists the service's tools, through the egress guard, before anything is sealed
+ * (T-07.40-13-02). Read only: a refused key changes no server status and stores nothing (409 `key_rejected`); the log
+ * line carries the upstream code alone.
+ */
+async function checkSharedKey(
+  core: Core,
+  server: typeof mcpServers.$inferSelect,
+  value: string,
+): Promise<void> {
+  if (!server.url || rendersInCell(server.authMode) || server.transport === "sandboxed-stdio")
+    throw conflict("This connector does not take accounts", "wrong_auth_mode");
+  try {
+    await listTools(
+      egressFor(core.env),
+      { url: server.url, transport: server.transport === "sse" ? "sse" : "streamable-http" },
+      {
+        headerName: server.memberHeaderName ?? "Authorization",
+        headerValue: (server.memberHeaderPrefix ?? "") + value,
+      },
+    );
+  } catch (err) {
+    const code =
+      err instanceof Error && "code" in err ? String((err as { code: unknown }).code) : "upstream_error";
+    core.log.info({ serverId: server.id, code }, "shared connector key refused");
+    throw conflict("The connector did not accept this key", "key_rejected");
+  }
+}
+
+/**
+ * 07.40-13 (D-02, D-05, D-06, R-03; CC-02, CC-06): a shared account (company, units or named people) on a key or
+ * client-credentials service. In one tenant transaction the server is read (404 outside the tenant), the audience is
+ * decided by `decideAccountAudience` and the label checked among the server's shared accounts, all before any network
+ * call; then the key lists the tools, or the client-credentials grant succeeds (the organization connection's own
+ * discover → grant, `grantClientCredentials`); then, deciding again in the sealing transaction, the credential is
+ * sealed for this account alone (AAD form 4) and audited once (`connector.account_created`). A sign-in service answers
+ * 409 `wrong_auth_mode` until the shared sign-in lands (07.40-15). No answer, audit row or log line carries the key,
+ * client secret or token.
+ */
+async function createShared(
+  core: Core,
+  perms: PermissionService,
+  req: CreateRequest,
+): Promise<ConnectorAccountCreateAnswer> {
+  const { userId, organizationId } = authOf(req);
+  const ctx = tenant(req);
+  const { label, secret, clientCredentials } = req.body;
+  const audience = req.body.audience as ConnectorAccountAudience;
+  const { server, method } = await core.db.withTenant(ctx, async (tx) => {
+    const found = await sharedServer(tx, perms, userId, req.params.id);
+    await decided(tx, perms, userId, audience);
+    await assertSharedLabelFree(tx, found.server.id, label);
+    return found;
+  });
+
+  let bundle: StoredBundle;
+  let grantedScopes: string[] | undefined;
+  let probeHeader: string | null = null;
+  if (method === "secret") {
+    if (clientCredentials !== undefined) throw conflict("This connector uses a key", "wrong_auth_mode");
+    const value = secret?.trim();
+    if (!value || !HEADER_VALUE_RE.test((server.memberHeaderPrefix ?? "") + value))
+      throw new HttpError(400, "invalid_key", "Enter a key without line breaks");
+    await checkSharedKey(core, server, value);
+    bundle = { kind: "secret", value, ...(server.url ? { serverUrl: server.url } : {}) };
+    probeHeader = (server.memberHeaderPrefix ?? "") + value;
+  } else if (method === "client_credentials") {
+    if (secret !== undefined) throw conflict("This connector uses client credentials", "wrong_auth_mode");
+    if (!clientCredentials) throw badRequest("Enter this client's id and secret", "secret_required");
+    try {
+      const granted = await grantClientCredentials(core, server, clientCredentials);
+      bundle = granted.bundle;
+      grantedScopes = granted.token.scopes;
+      probeHeader = `Bearer ${granted.token.accessToken}`;
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      const code = authFailureOf(err);
+      req.log.info({ serverId: server.id, code, principal: "organization" }, "client credentials refused");
+      // The organization's primary connection is another account: its `auth_failure` is left as it is.
+      await core.db
+        .withTenant(ctx, (tx) =>
+          core.audit.record(tx, {
+            action: "connector.connect_failed",
+            resourceType: "mcp_server",
+            resourceId: server.id,
+            metadata: { serverId: server.id, code, principal: "organization", method: "client_credentials" },
+          }),
+        )
+        .catch(() => {});
+      throw new HttpError(409, code, "The client-credentials check failed");
+    }
+  } else {
+    // Shared sign-in accounts start an organization sign-in (07.40-15); until then they are refused here.
+    throw conflict("Shared accounts on this connector need a sign-in, not available yet", "wrong_auth_mode");
+  }
+
+  const saved = await core.db.withTenant(ctx, async (tx) => {
+    // Decided again where it is sealed: a rule or membership that changed during the provider call wins.
+    const target = await decided(tx, perms, userId, audience);
+    const account = await createSharedAccount(tx, core, {
+      serverId: server.id,
+      label,
+      audience: target,
+      method,
+      bundle,
+      createdBy: userId,
+      checkedUrl: server.url,
+      ...(grantedScopes ? { grantedScopes } : {}),
+    });
+    const [tool] = await tx
+      .select({ name: mcpServerTools.name })
+      .from(mcpServerTools)
+      .where(eq(mcpServerTools.serverId, server.id))
+      .limit(1);
+    return { account, needsProbe: !tool };
+  });
+  // Like a first personal key: the catalog is filled from the first credential that works, never replaced by a shared one.
+  if (saved.needsProbe && probeHeader !== null) {
+    await probeConnector(
+      core,
+      { organizationId, userId, serverId: server.id },
+      {
+        headerName: method === "secret" ? (server.memberHeaderName ?? "Authorization") : "Authorization",
+        headerValue: probeHeader,
+        url: server.url ?? "",
+      },
+    );
+  }
+  return { account: saved.account };
+}
+
 export function registerAccountRoutes(app: App, core: Core, perms: PermissionService) {
   const tags = ["connectors"];
   const own = {
@@ -124,17 +300,34 @@ export function registerAccountRoutes(app: App, core: Core, perms: PermissionSer
     "/connectors/:id/accounts",
     {
       ...connect,
+      // A copy: the rate-limit plugin appends its hook to the route's own array, never the shared one.
+      preHandler: [...connect.preHandler],
+      config: {
+        ...connect.config,
+        // Shared accounts only (T-07.40-13-04): a personal account keeps today's route exactly, with no limit.
+        rateLimit: {
+          max: SHARED_CREATES_PER_MINUTE,
+          timeWindow: "1 minute",
+          hook: "preHandler" as const,
+          allowList: (r: FastifyRequest) => isOwnAudience(r),
+          keyGenerator: (r: FastifyRequest) => `account-shared:${r.auth?.userId ?? r.ip}`,
+        },
+      },
       schema: {
         tags,
         params: IdParams,
-        body: ConnectorAccountCreate,
+        body: ConnectorAccountCreateRequest,
         response: { 200: ConnectorAccountCreateAnswer },
       },
     },
     async (req, reply) => {
       reply.header("cache-control", "no-store");
+      if (!isOwnAudience(req)) return createShared(core, perms, req);
       const { userId } = authOf(req);
-      const { label, secret } = req.body;
+      const { label, secret, clientCredentials } = req.body;
+      // Client credentials are an organization's sign-in: a personal account never holds them.
+      if (clientCredentials !== undefined)
+        throw conflict("This connector does not use client credentials", "wrong_auth_mode");
       const account: MemberConnectionTarget = { mode: "new", label };
       const result = await core.db.withTenant(tenant(req), async (tx) => {
         const server = await available(tx, userId, req.params.id, true);

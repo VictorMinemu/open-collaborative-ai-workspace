@@ -302,53 +302,25 @@ async function saveClientCredentials(
     throw new HttpError(409, code, "The client-credentials check failed");
   };
 
-  const egress = egressFor(core.env);
-  const scopes = [...(server.oauthScopes ?? [])];
-  // The admin's Token URL meets the registry's URL policy before any request (trusted() and the guard follow).
-  if (body.tokenEndpoint !== undefined && !checkMcpUrl(body.tokenEndpoint).ok) {
-    return refused(new ConnectorOAuthError("token_exchange_failed", { step: "token_endpoint_untrusted" }));
-  }
-  let disc: TokenEndpointDiscovery;
-  let tokenEndpoint: string;
+  let granted: ClientCredentialsGrant;
   try {
-    if (!server.url) throw new ConnectorOAuthError("discovery_failed", { step: "discovery_failed" });
-    disc = await discoverTokenEndpoint(egress, server.url);
-    // Published metadata wins; without it the admin's Token URL is required (or the admin-entered one saved before).
-    const endpoint =
-      disc.tokenEndpoint ??
-      body.tokenEndpoint ??
-      (stored && stored.issuer === null ? stored.tokenEndpoint : undefined);
-    if (!endpoint) throw new ConnectorOAuthError("discovery_failed", { step: "discovery_failed" });
-    tokenEndpoint = endpoint;
-  } catch (err) {
-    return refused(err);
-  }
-  // A kept (stored) secret is write-only: it goes only to the issuer and token endpoint it was saved for. Another
-  // Token URL, or a server whose issuer or endpoint changed since, needs the secret typed again.
-  if (
-    body.clientSecret === undefined &&
-    (stored?.issuer !== disc.issuer || stored?.tokenEndpoint !== tokenEndpoint)
-  ) {
-    throw badRequest("Enter this client's secret again: its token endpoint changed", "secret_required");
-  }
-  let token: ClientCredentialsToken;
-  try {
-    token = await clientCredentialsGrant(egress, {
-      tokenEndpoint,
-      issuer: disc.issuer,
-      resource: disc.resource,
-      sameOrigin: disc.sameOrigin,
-      mcpOrigin: disc.mcpOrigin,
+    granted = await grantClientCredentials(core, server, {
       clientId: body.clientId,
       clientSecret,
-      scopes,
-      authMethods: disc.authMethods,
+      tokenEndpoint: body.tokenEndpoint,
+      savedTokenEndpoint: stored && stored.issuer === null ? stored.tokenEndpoint : undefined,
+      // A kept (stored) secret is write-only: it goes only to the issuer and token endpoint it was saved for.
+      pinned:
+        body.clientSecret === undefined && stored
+          ? { issuer: stored.issuer, tokenEndpoint: stored.tokenEndpoint }
+          : undefined,
     });
   } catch (err) {
+    // `secret_required` (a kept secret whose endpoint moved) is the admin's to fix, not a provider failure.
+    if (err instanceof HttpError) throw err;
     return refused(err);
   }
-
-  const bundle = ccBundleFrom(disc, { clientId: body.clientId, clientSecret, tokenEndpoint, scopes }, token);
+  const { bundle, token } = granted;
   const saved = await core.db.withTenant(ctx, async (tx) => {
     // The server row is held until commit: a concurrent mode switch or delete waits, or has already happened.
     const current = await orgAccountServer(tx, serverId, true);
@@ -386,6 +358,66 @@ async function saveClientCredentials(
     { headerName: "Authorization", headerValue: `Bearer ${token.accessToken}`, url: server.url ?? "" },
   );
   return core.db.withTenant(ctx, (tx) => getMcpServer(tx, serverId, mcpReadOptions(core)));
+}
+
+/** A client-credentials grant that succeeded: the bundle to seal and the token it holds (07.14 D-03, 07.40-13). */
+export interface ClientCredentialsGrant {
+  bundle: ReturnType<typeof ccBundleFrom>;
+  token: ClientCredentialsToken;
+}
+
+/**
+ * Discover → grant for one client of a proxied server (07.14 D-03, D-05, PD-07; reused by 07.40-13 for shared
+ * accounts). The token endpoint is the published one (RFC 9728 → RFC 8414, the issuer pinned), else the admin's Token
+ * URL, else `savedTokenEndpoint`; an admin's Token URL meets the registry's URL policy before any request, and the
+ * guard (`trusted()`, egress) follows. A `pinned` (kept, write-only) secret goes only to the issuer and endpoint it was
+ * saved for: anything else throws 400 `secret_required` with nothing sent. A refused discovery or grant throws the
+ * provider error (`authFailureOf` maps it); nothing is stored, audited or logged here, and nothing returned or thrown
+ * carries the secret or the token.
+ */
+export async function grantClientCredentials(
+  core: Core,
+  server: Pick<ServerRow, "url" | "oauthScopes">,
+  input: {
+    clientId: string;
+    clientSecret: string;
+    tokenEndpoint?: string | undefined;
+    savedTokenEndpoint?: string | undefined;
+    pinned?: { issuer: string | null; tokenEndpoint: string } | undefined;
+  },
+): Promise<ClientCredentialsGrant> {
+  const egress = egressFor(core.env);
+  const scopes = [...(server.oauthScopes ?? [])];
+  // The admin's Token URL meets the registry's URL policy before any request (trusted() and the guard follow).
+  if (input.tokenEndpoint !== undefined && !checkMcpUrl(input.tokenEndpoint).ok) {
+    throw new ConnectorOAuthError("token_exchange_failed", { step: "token_endpoint_untrusted" });
+  }
+  if (!server.url) throw new ConnectorOAuthError("discovery_failed", { step: "discovery_failed" });
+  const disc: TokenEndpointDiscovery = await discoverTokenEndpoint(egress, server.url);
+  // Published metadata wins; without it the admin's Token URL is required (or the admin-entered one saved before).
+  const tokenEndpoint = disc.tokenEndpoint ?? input.tokenEndpoint ?? input.savedTokenEndpoint;
+  if (!tokenEndpoint) throw new ConnectorOAuthError("discovery_failed", { step: "discovery_failed" });
+  // Another Token URL, or a server whose issuer or endpoint changed since, needs the secret typed again.
+  if (input.pinned && (input.pinned.issuer !== disc.issuer || input.pinned.tokenEndpoint !== tokenEndpoint)) {
+    throw badRequest("Enter this client's secret again: its token endpoint changed", "secret_required");
+  }
+  const token = await clientCredentialsGrant(egress, {
+    tokenEndpoint,
+    issuer: disc.issuer,
+    resource: disc.resource,
+    sameOrigin: disc.sameOrigin,
+    mcpOrigin: disc.mcpOrigin,
+    clientId: input.clientId,
+    clientSecret: input.clientSecret,
+    scopes,
+    authMethods: disc.authMethods,
+  });
+  const bundle = ccBundleFrom(
+    disc,
+    { clientId: input.clientId, clientSecret: input.clientSecret, tokenEndpoint, scopes },
+    token,
+  );
+  return { bundle, token };
 }
 
 /**

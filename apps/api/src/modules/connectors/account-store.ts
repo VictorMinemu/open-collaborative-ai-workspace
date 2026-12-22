@@ -1,5 +1,7 @@
 import {
+  accountMethodForMode,
   CONNECTOR_ACCOUNT_AAD_FORMS,
+  type ConnectorAccount,
   ConnectorAccountAudienceKind,
   ConnectorAccountCustody,
   ConnectorAccountLabel,
@@ -19,7 +21,7 @@ import { z } from "zod";
 import type { Core } from "../../core";
 import { badRequest, conflict, notFound } from "../../lib/errors";
 import type { AccountCandidate } from "./account-choice";
-import { accountAad, orgAccountServer, StoredBundle } from "./credentials";
+import { accountAad, orgAccountServer, perMemberServer, StoredBundle } from "./credentials";
 
 /**
  * The account store of 07.40 (D-01, D-03, D-05; CC-01, CC-03): the caller's candidates for one call, read only through
@@ -182,11 +184,34 @@ export const SHARED_ACCOUNT_TARGETS_MAX = 50;
 
 const ORG_METHODS: ReadonlySet<ConnectorAccountMethod> = new Set(["oauth", "client_credentials"]);
 
+type ServerRow = NonNullable<Awaited<ReturnType<typeof orgAccountServer>>>;
+
 /**
- * Seals a new shared organization-custody account on an organization-credential server and records its audience
- * (AAD form 4, `${org}:org:connector:${server}:${account}`): the id is minted first so the seal is bound to it. The
- * server row is locked (`for update`) as the organization sign-in does, so a concurrent mode or URL change waits. Unit
- * and person targets must be the tenant's (RLS) and active; the label is unique among the server's shared accounts.
+ * The server a new shared account of `method` goes on, held (`for update`) until commit so a concurrent mode or URL
+ * change waits: an organization-credential server takes an OAuth or client-credentials account (07.40-01), a per-member
+ * server only its own method (a key on a key service, 07.40-13). Absent or not this tenant's: 404. Another method:
+ * 409 `wrong_auth_mode` (the server's mode changed since the caller read it).
+ */
+async function sharedAccountServer(
+  tx: Tx,
+  serverId: string,
+  method: ConnectorAccountMethod,
+): Promise<ServerRow> {
+  const org = await orgAccountServer(tx, serverId, true);
+  const server = org ?? (await perMemberServer(tx, serverId, true));
+  if (!server) throw notFound("Connector not found", "connector_not_found");
+  const fits = org ? ORG_METHODS.has(method) : accountMethodForMode(server.authMode) === method;
+  if (!fits) throw conflict("This connector no longer signs in this way", "wrong_auth_mode");
+  return server;
+}
+
+/**
+ * Seals a new shared organization-custody account and records its audience (AAD form 4,
+ * `${org}:org:connector:${server}:${account}`): the id is minted first so the seal is bound to it. It goes on an
+ * organization-credential server (OAuth or client credentials) or, with its own method, on a per-member server (a key
+ * on a key service, 07.40-13). The server row is locked (`for update`) as the organization sign-in does, so a
+ * concurrent mode or URL change waits. Unit and person targets must be the tenant's (RLS) and active; the label is
+ * unique among the server's shared accounts.
  * Audited `connector.account_created` (ids and counts only, never a label, token or provider name). The caller has
  * decided that `createdBy` may share with this audience.
  */
@@ -206,26 +231,14 @@ export async function storeSharedAccount(
 ): Promise<AccountRow> {
   const { organizationId } = tenantOf(tx);
   const bundle = StoredBundle.parse(p.bundle);
-  if (!ORG_METHODS.has(p.method) || bundle.kind !== p.method)
-    throw new Error("not a shared organization credential");
+  if (bundle.kind !== p.method) throw new Error("not a shared organization credential");
   const label = ConnectorAccountLabel.safeParse(p.label);
   if (!label.success) throw badRequest("That account name cannot be used", "account_label_invalid");
   const labelKey = connectorLabelKey(label.data);
-  if (!(await orgAccountServer(tx, p.serverId, true))) throw notFound("Connector not found");
+  await sharedAccountServer(tx, p.serverId, p.method);
 
   const targets = await audienceTargets(tx, p.audience);
-  const [taken] = await tx
-    .select({ id: connectorAccounts.id })
-    .from(connectorAccounts)
-    .where(
-      and(
-        eq(connectorAccounts.serverId, p.serverId),
-        eq(connectorAccounts.custody, "org"),
-        eq(connectorAccounts.labelKey, labelKey),
-      ),
-    )
-    .limit(1);
-  if (taken) throw conflict("That account name is taken", "account_label_taken");
+  await assertSharedLabelFree(tx, p.serverId, label.data);
 
   const minted = await tx.execute(sql`select uuidv7()::text as id`);
   const id = String((minted.rows[0] as { id: string }).id);
@@ -291,12 +304,77 @@ export async function storeSharedAccount(
     resourceId: id,
     metadata: {
       serverId: p.serverId,
+      accountId: id,
       audience: p.audience.kind,
       targetCount: targets.length,
       method: p.method,
     },
   });
   return row;
+}
+
+/**
+ * 409 `account_label_taken` when `label` (compared by its key, so case and accents do not make a new name) names one of
+ * the server's shared accounts already. A route calls it before any network call; `storeSharedAccount` again at seal.
+ */
+export async function assertSharedLabelFree(tx: Tx, serverId: string, label: string): Promise<void> {
+  const parsed = ConnectorAccountLabel.safeParse(label);
+  if (!parsed.success) throw badRequest("That account name cannot be used", "account_label_invalid");
+  const [taken] = await tx
+    .select({ id: connectorAccounts.id })
+    .from(connectorAccounts)
+    .where(
+      and(
+        eq(connectorAccounts.serverId, serverId),
+        eq(connectorAccounts.custody, "org"),
+        eq(connectorAccounts.labelKey, connectorLabelKey(parsed.data)),
+      ),
+    )
+    .limit(1);
+  if (taken) throw conflict("That account name is taken", "account_label_taken");
+}
+
+/**
+ * An account as the account sheet shows it, from its `connector_accounts` row (07.40 D-05): never its secret, issuer
+ * or the provider's error text.
+ */
+export function accountDto(
+  r: Pick<
+    AccountRow,
+    "id" | "label" | "isDefault" | "accountLabel" | "connectedAt" | "lastUsedAt" | "scopes"
+  > & {
+    status: "connected" | "needs_reconnect";
+  },
+): ConnectorAccount {
+  return {
+    id: r.id,
+    label: r.label,
+    isDefault: r.isDefault,
+    accountLabel: r.accountLabel,
+    createdAt: new Date(r.connectedAt).toISOString(),
+    lastUsedAt: r.lastUsedAt ? new Date(r.lastUsedAt).toISOString() : null,
+    scopes: r.status === "connected" ? r.scopes : [],
+    status: r.status,
+  };
+}
+
+/**
+ * 07.40-13 (D-06): seals a shared account whose credential was checked against `checkedUrl` (the key listed the tools,
+ * or the client-credentials grant succeeded) and answers it as the account sheet shows it. A server whose URL is no
+ * longer the checked one is another target: 409 `url_changed`, nothing stored (07.14 CR-01). The caller decided the
+ * audience in this transaction (`decideAccountAudience`).
+ */
+export async function createSharedAccount(
+  tx: Tx,
+  core: Core,
+  p: Parameters<typeof storeSharedAccount>[2] & { checkedUrl: string | null },
+): Promise<ConnectorAccount> {
+  const { checkedUrl, ...store } = p;
+  const server = await sharedAccountServer(tx, p.serverId, p.method);
+  if (server.url !== checkedUrl)
+    throw conflict("This connector's URL changed while saving. Add the account again.", "url_changed");
+  const row = await storeSharedAccount(tx, core, store);
+  return accountDto({ ...row, status: "connected" });
 }
 
 /** The audience's targets, checked against the tenant (RLS): live units, active members. Unknown ids are a 404. */

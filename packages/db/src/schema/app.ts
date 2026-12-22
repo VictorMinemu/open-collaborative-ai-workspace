@@ -9891,7 +9891,8 @@ export const connectorAccounts = appSchema.table(
       sql`${t.audienceKind} in ('owner','company','units','people','bot')`,
     ),
     check("connector_accounts_status_ck", sql`${t.status} in ('pending','connected','needs_reconnect')`),
-    // A CHECK that yields NULL passes: every branch spells its nulls out and the whole is coalesced to false.
+    // A CHECK that yields NULL passes: every branch spells its nulls out and the whole is coalesced to false. An
+    // organization row holds a key only as a new shared account (AAD form 4) on a key service (07.40-13).
     check(
       "connector_accounts_custody_coherence_ck",
       sql`coalesce(
@@ -9900,7 +9901,9 @@ export const connectorAccounts = appSchema.table(
         or (${t.custody} = 'bot' and ${t.audienceKind} = 'bot' and ${t.agentId} is not null
           and ${t.ownerUserId} is null and ${t.aadForm} = 5 and ${t.method} in ('oauth','secret'))
         or (${t.custody} = 'org' and ${t.audienceKind} in ('company','units','people') and ${t.ownerUserId} is null
-          and ${t.agentId} is null and ${t.aadForm} in (3,4) and ${t.method} in ('oauth','client_credentials')),
+          and ${t.agentId} is null and (
+            (${t.aadForm} in (3,4) and ${t.method} in ('oauth','client_credentials'))
+            or (${t.aadForm} = 4 and ${t.method} = 'secret'))),
         false)`,
     ),
     check("connector_accounts_pending_ck", sql`${t.status} <> 'pending' or ${t.custody} = 'bot'`),
