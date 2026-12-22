@@ -145,7 +145,7 @@ const EN = {
     "After reading outside content, I can only connect things just for you or narrow who has access.",
   // `ocw_connections` (07.41-13) and the audience station (07.41-18): sentences the API sends with a refusal.
   model_name_not_found: "I couldn't find a team or person called {name}.",
-  model_audience_fixed: "{label} is a personal account. Only its owner decides who uses it.",
+  model_audience_fixed: "Who uses {label} is fixed and can't be changed from here.",
   model_audience_empty:
     "{label} needs at least one team or person. If no one should use it, disconnect it instead.",
   model_audience_mixed: "{label} can be shared with teams or with named people, not both at once.",
@@ -281,7 +281,7 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   model_outside_content:
     "Después de leer contenido externo, solo puedo conectar cosas para ti o reducir quién tiene acceso.",
   model_name_not_found: "No encontré ningún equipo ni ninguna persona llamada {name}.",
-  model_audience_fixed: "{label} es una cuenta personal. Solo su dueño decide quién la usa.",
+  model_audience_fixed: "Quién usa {label} está fijado y no se puede cambiar desde aquí.",
   model_audience_empty:
     "{label} necesita al menos un equipo o una persona. Si nadie debe usarla, desconéctala.",
   model_audience_mixed:

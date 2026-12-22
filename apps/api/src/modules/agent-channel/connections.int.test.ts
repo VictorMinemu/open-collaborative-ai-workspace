@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { CONNECT_LIMITS, type ConnectRefusal, connectModelSentence } from "@ocw/contracts";
+import { CONNECT_LIMITS, type ConnectRefusal, connectModelSentence, connectText } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { canonicalHash } from "../../lib/canonical-json";
 import { sha256Hex } from "../../lib/crypto";
 import {
   CONNECTIONS_TOOL,
@@ -8,7 +9,13 @@ import {
   seedSharedZendesk,
   startConnectFixture,
 } from "../../testing-connect";
-import { assertNoGlobalFetch, auditRows, type Json, ok } from "../../testing-connectors";
+import {
+  assertNoGlobalFetch,
+  auditRows,
+  insertConnectorAccount,
+  type Json,
+  ok,
+} from "../../testing-connectors";
 import { resolveAudienceWords } from "./connect-audience";
 
 /**
@@ -131,6 +138,9 @@ const eveConnections = async (ev: Json, body: Json) => {
   });
   return { status: res.status, body: (await res.json()) as Json };
 };
+
+/** The newest request row (superuser read). */
+const lastRequest = async () => (await f.requests()).at(-1) as Json;
 
 beforeAll(async () => {
   f = await startConnectFixture();
@@ -438,6 +448,412 @@ describe("refusals before the claim", () => {
     expect((await f.connections(ev, { action: "list", service: "Zendesk" })).body).toMatchObject({
       ok: true,
       outcome: "listed",
+    });
+  });
+});
+
+describe("grant, revoke and disconnect post one confirm card; nothing changes before the tap", () => {
+  const anaView = async (messageId: string) => (await ok(f.readCard(f.ana, messageId))).connect as Json;
+  const expectCard = async (ev: Json, body: Json, change: string) => {
+    const before = await world();
+    const res = await f.connections(ev, body);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toEqual({
+      ok: true,
+      outcome: "card_posted",
+      service: "Zendesk",
+      label: body.account ?? "soporte@",
+      card: "confirm",
+    });
+    const after = await world();
+    expect(after).toEqual({ ...before, cards: before.cards + 1, requests: before.requests + 1 });
+    const row = await lastRequest();
+    expect(row).toMatchObject({
+      asker_user_id: f.anaId,
+      turn_event_id: ev.eventId,
+      intent: "connections",
+      widget: "confirm",
+      state: "idle",
+      service: "Zendesk",
+      server_id: zendesk.id,
+    });
+    expect(row.change.kind).toBe(change);
+    // The hash binds the request, the account and the change (ids sorted), and nothing else.
+    const sorted = (a: Json | null) =>
+      a === null
+        ? null
+        : a.kind === "units"
+          ? { kind: "units", unitIds: [...a.unitIds].sort() }
+          : a.kind === "people"
+            ? { kind: "people", userIds: [...a.userIds].sort() }
+            : a;
+    expect(row.action_hash).toBe(
+      canonicalHash({
+        v: 1,
+        requestId: row.id,
+        accountId: row.account_id,
+        change: {
+          kind: row.change.kind,
+          target: sorted(row.change.target),
+          before: sorted(row.change.before),
+          after: sorted(row.change.after),
+        },
+      }),
+    );
+    // A confirmation waits 30 minutes.
+    const ttl = new Date(row.expires_at).getTime() - new Date(row.created_at).getTime();
+    expect(ttl).toBeGreaterThan(29 * 60_000);
+    expect(ttl).toBeLessThanOrEqual(30 * 60_000 + 5_000);
+    const card = (await f.cardsIn(f.novaDm, "connect")).at(-1) as Json;
+    expect(card.message_id).toBe(row.card_message_id);
+    expect(card.body).toBe(connectText("en", "summary_confirm", { label: row.label }));
+    return { row, view: await anaView(row.card_message_id) };
+  };
+
+  it("Ana grants Ventas on soporte@: one confirm card with the exact before and after; no audience row moves", async () => {
+    const ev = await anaTurn();
+    const { row, view } = await expectCard(
+      ev,
+      { action: "grant", service: "Zendesk", for: { kind: "teams", names: ["Ventas"] } },
+      "grant",
+    );
+    expect(row).toMatchObject({
+      account_id: soporteAt.id,
+      label: "soporte@",
+      tainted: false,
+      change: {
+        kind: "grant",
+        target: { kind: "units", unitIds: [unit.ventas] },
+        before: { kind: "units", unitIds: [unit.soporte] },
+        after: { kind: "units", unitIds: [unit.soporte, unit.ventas].sort() },
+      },
+    });
+    expect(view).toMatchObject({
+      viewerIsAsker: true,
+      widget: "confirm",
+      state: "idle",
+      change: "grant",
+      label: "soporte@",
+      target: { kind: "teams", names: ["Ventas"], more: 0, people: 1 },
+      before: { kind: "teams", names: ["Soporte"], more: 0, people: 2 },
+      after: { kind: "teams", names: ["Soporte", "Ventas"], more: 0, people: 3 },
+    });
+    // The view carries no stable id of a unit, a person or the account.
+    assertNoIds(view, [unit.soporte, unit.ventas, soporteAt.id, zendesk.id]);
+    // Ben is not in Ana's DM: he cannot read the card at all.
+    expect((await f.readCard(f.ben, row.card_message_id)).status).toBe(404);
+    const audit = (await auditRows(f.s, f.s.orgA, ["connector.connections_requested"])).at(-1);
+    expect(audit?.metadata).toMatchObject({
+      action: "grant",
+      requestId: row.id,
+      serverId: zendesk.id,
+      outcome: "card_posted",
+    });
+  });
+
+  it("Ben, who may not share it, is refused not_allowed and no card is posted", async () => {
+    const ev = await benTurn();
+    const before = await world();
+    const res = await f.connections(ev, {
+      action: "grant",
+      service: "Zendesk",
+      for: { kind: "teams", names: ["Ventas"] },
+    });
+    expect(res.body).toEqual(refusalOf("not_allowed"));
+    expect(await world()).toEqual(before);
+  });
+
+  it("a grant after outside content is refused outside_content before anything is read", async () => {
+    const ev = await anaTurn();
+    await f.s.su.query("update app.agent_turns set tainted = true where event_id = $1", [ev.eventId]);
+    const before = await world();
+    expect(
+      (
+        await f.connections(ev, {
+          action: "grant",
+          service: "Zendesk",
+          for: { kind: "teams", names: ["Ventas"] },
+        })
+      ).body,
+    ).toEqual(refusalOf("outside_content"));
+    expect(await toolCalls(ev.eventId)).toEqual([
+      { decision: "denied", reason: "outside_content", status: null },
+    ]);
+    expect(await world()).toEqual(before);
+  });
+
+  it("a grant that changes nothing answers nothing_to_change with no card", async () => {
+    const ev = await anaTurn();
+    const before = await world();
+    expect(
+      (
+        await f.connections(ev, {
+          action: "grant",
+          service: "Zendesk",
+          for: { kind: "teams", names: ["Soporte"] },
+        })
+      ).body,
+    ).toEqual({ ok: true, outcome: "nothing_to_change", service: "Zendesk", label: "soporte@" });
+    expect(
+      (
+        await f.connections(ev, {
+          action: "revoke",
+          service: "Zendesk",
+          for: { kind: "teams", names: ["Ventas"] },
+        })
+      ).body,
+    ).toEqual({ ok: true, outcome: "nothing_to_change", service: "Zendesk", label: "soporte@" });
+    expect(await world()).toEqual(before);
+  });
+
+  it("an unknown team name answers the name_not_found sentence and posts nothing", async () => {
+    const ev = await anaTurn();
+    const before = await world();
+    const res = await f.connections(ev, {
+      action: "grant",
+      service: "Zendesk",
+      for: { kind: "teams", names: ["Marketing"] },
+      language: "es",
+    });
+    expect(res.body).toEqual({
+      ok: false,
+      code: "not_allowed",
+      sentence: connectText("es", "model_name_not_found", { name: "Marketing" }),
+    });
+    expect(await world()).toEqual(before);
+  });
+
+  it("an ambiguous team name posts a choice card of the candidate units (plan 20 resumes it)", async () => {
+    const ev = await anaTurn();
+    const before = await world();
+    const res = await f.connections(ev, {
+      action: "grant",
+      service: "Zendesk",
+      for: { kind: "teams", names: ["Calidad"] },
+    });
+    expect(res.body).toEqual({
+      ok: true,
+      outcome: "card_posted",
+      service: "Zendesk",
+      label: "soporte@",
+      card: "choice",
+    });
+    expect(await world()).toEqual({ ...before, cards: before.cards + 1, requests: before.requests + 1 });
+    const row = await lastRequest();
+    expect(row).toMatchObject({
+      intent: "connections",
+      widget: "choice",
+      state: "idle",
+      account_id: soporteAt.id,
+      change: { kind: "choice", question: "which_team", multi: false },
+    });
+    expect(
+      row.options.map((o: Json) => o.value).sort((a: Json, b: Json) => a.id.localeCompare(b.id)),
+    ).toEqual(
+      [
+        { kind: "unit", id: unit.calidadOps },
+        { kind: "unit", id: unit.calidadVentas },
+      ].sort((a, b) => a.id.localeCompare(b.id)),
+    );
+    const view = await anaView(row.card_message_id);
+    expect(view).toMatchObject({ widget: "choice", question: "which_team", multi: false, total: 2 });
+    expect(view.options.map((o: Json) => `${o.label} · ${o.detail}`).sort()).toEqual([
+      "Calidad · Ops",
+      "Calidad · Ventas",
+    ]);
+    assertNoIds(view, [unit.calidadOps, unit.calidadVentas]);
+  });
+
+  it("disconnect posts one confirm card whose after line is no one", async () => {
+    const ev = await anaTurn();
+    const { row, view } = await expectCard(
+      ev,
+      { action: "disconnect", service: "Zendesk", account: "soporte@" },
+      "disconnect",
+    );
+    expect(row.change).toEqual({
+      kind: "disconnect",
+      target: { kind: "units", unitIds: [unit.soporte] },
+      before: { kind: "units", unitIds: [unit.soporte] },
+      after: null,
+    });
+    expect(view).toMatchObject({
+      change: "disconnect",
+      label: "soporte@",
+      before: { kind: "teams", names: ["Soporte"], people: 2 },
+      after: null,
+    });
+  });
+
+  describe("two accounts of the service", () => {
+    let infoAt: Json;
+
+    beforeAll(async () => {
+      infoAt = (
+        await seedSharedZendesk(f, {
+          label: "info@",
+          audience: { kind: "units", unitIds: [unit.soporte, unit.ventas] },
+        })
+      ).account;
+    });
+
+    it("without an account label, a change posts a choice card of the accounts (R-06)", async () => {
+      const ev = await anaTurn();
+      const before = await world();
+      const res = await f.connections(ev, {
+        action: "revoke",
+        service: "Zendesk",
+        for: { kind: "teams", names: ["Ventas"] },
+      });
+      expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Zendesk", card: "choice" });
+      expect(await world()).toEqual({ ...before, cards: before.cards + 1, requests: before.requests + 1 });
+      const row = await lastRequest();
+      expect(row).toMatchObject({
+        intent: "connections",
+        widget: "choice",
+        account_id: null,
+        change: { kind: "choice", question: "which_account", multi: false },
+      });
+      expect(row.options.map((o: Json) => o.label).sort()).toEqual(["info@", "soporte@"]);
+      expect(row.options.map((o: Json) => o.value.accountId).sort()).toEqual(
+        [infoAt.id, soporteAt.id].sort(),
+      );
+      const view = await anaView(row.card_message_id);
+      expect(view.options.map((o: Json) => o.label).sort()).toEqual(["info@", "soporte@"]);
+      assertNoIds(view, [infoAt.id, soporteAt.id]);
+    });
+
+    it("the list shows both accounts, ordered by label", async () => {
+      const ev = await anaTurn();
+      expect((await f.connections(ev, { action: "list", service: "Zendesk" })).body).toEqual({
+        ok: true,
+        outcome: "listed",
+        service: "Zendesk",
+        accounts: [
+          { label: "info@", audience: { kind: "teams", names: ["Soporte", "Ventas"], more: 0 } },
+          { label: "soporte@", audience: { kind: "teams", names: ["Soporte"], more: 0 } },
+        ],
+      });
+    });
+
+    it("revoke Ventas on info@ posts a confirm card that narrows to Soporte", async () => {
+      const ev = await anaTurn();
+      const { row, view } = await expectCard(
+        ev,
+        { action: "revoke", service: "Zendesk", account: "info@", for: { kind: "teams", names: ["Ventas"] } },
+        "revoke",
+      );
+      expect(row.change).toEqual({
+        kind: "revoke",
+        target: { kind: "units", unitIds: [unit.ventas] },
+        before: { kind: "units", unitIds: [unit.soporte, unit.ventas].sort() },
+        after: { kind: "units", unitIds: [unit.soporte] },
+      });
+      expect(view).toMatchObject({
+        change: "revoke",
+        label: "info@",
+        target: { names: ["Ventas"], people: 1 },
+        before: { names: ["Soporte", "Ventas"], people: 3 },
+        after: { names: ["Soporte"], people: 2 },
+      });
+    });
+
+    it("after outside content, revoke and disconnect still post their card (R-05: narrowing)", async () => {
+      const ev = await anaTurn();
+      await f.s.su.query("update app.agent_turns set tainted = true where event_id = $1", [ev.eventId]);
+      const revoke = await expectCard(
+        ev,
+        { action: "revoke", service: "Zendesk", account: "info@", for: { kind: "teams", names: ["Ventas"] } },
+        "revoke",
+      );
+      expect(revoke.row.tainted).toBe(true);
+      const disconnect = await expectCard(
+        ev,
+        { action: "disconnect", service: "Zendesk", account: "info@" },
+        "disconnect",
+      );
+      expect(disconnect.row.tainted).toBe(true);
+      expect((await toolCalls(ev.eventId)).map((c) => c.decision)).toEqual(["allowed", "allowed"]);
+    });
+
+    it("revoking the last team is refused with the disconnect hint", async () => {
+      const ev = await anaTurn();
+      const before = await world();
+      expect(
+        (
+          await f.connections(ev, {
+            action: "revoke",
+            service: "Zendesk",
+            account: "soporte@",
+            for: { kind: "teams", names: ["Soporte"] },
+          })
+        ).body,
+      ).toEqual({
+        ok: false,
+        code: "not_allowed",
+        sentence: connectText("en", "model_audience_empty", { label: "soporte@" }),
+      });
+      expect(await world()).toEqual(before);
+    });
+  });
+});
+
+describe("a personal account keeps its audience; its owner may still disconnect it", () => {
+  let mine: Json;
+
+  beforeAll(async () => {
+    mine = await insertConnectorAccount(f.s.su, {
+      organization_id: f.s.orgA,
+      server_id: zendesk.id,
+      custody: "member",
+      owner_user_id: f.anaId,
+      label: "mine",
+    });
+  });
+
+  it("granting it to a team is refused with the fixed-audience sentence and posts nothing", async () => {
+    const ev = await anaTurn();
+    const before = await world();
+    expect(
+      (
+        await f.connections(ev, {
+          action: "grant",
+          service: "Zendesk",
+          account: "mine",
+          for: { kind: "teams", names: ["Ventas"] },
+        })
+      ).body,
+    ).toEqual({
+      ok: false,
+      code: "not_allowed",
+      sentence: connectText("en", "model_audience_fixed", { label: "mine" }),
+    });
+    expect(await world()).toEqual(before);
+  });
+
+  it("disconnecting it posts one confirm card for the asker alone, after: no one", async () => {
+    const ev = await anaTurn();
+    const before = await world();
+    const res = await f.connections(ev, { action: "disconnect", service: "Zendesk", account: "mine" });
+    expect(res.body).toEqual({
+      ok: true,
+      outcome: "card_posted",
+      service: "Zendesk",
+      label: "mine",
+      card: "confirm",
+    });
+    expect(await world()).toEqual({ ...before, cards: before.cards + 1, requests: before.requests + 1 });
+    const row = await lastRequest();
+    expect(row).toMatchObject({
+      account_id: mine.id,
+      change: { kind: "disconnect", target: { kind: "owner" }, before: { kind: "owner" }, after: null },
+    });
+    const view = (await ok(f.readCard(f.ana, row.card_message_id))).connect as Json;
+    expect(view).toMatchObject({
+      change: "disconnect",
+      label: "mine",
+      before: { kind: "me", names: [] },
+      after: null,
     });
   });
 });

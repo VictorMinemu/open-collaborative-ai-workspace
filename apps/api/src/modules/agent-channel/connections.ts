@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   AgentChannelConnections,
   AgentChannelConnectionsResponse,
@@ -5,18 +6,32 @@ import {
   CONNECT_LIMITS,
   CONNECTIONS_FLAGS,
   CONNECTOR_PROXY_MODES,
+  type ConnectChoiceQuestion,
+  type ConnectCopyKey,
+  type ConnectionsAction,
   type ConnectLanguage,
   type ConnectListedAccount,
   type ConnectOutcome,
+  type ConnectorAccountAudience,
   type ConnectRefusal,
   type ConnectWidget,
   connectModelSentence,
+  connectText,
 } from "@ocw/contracts";
 import { agentToolCalls, agentTurns, connectorAccounts, mcpServers, type Tx } from "@ocw/db";
 import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
 import type { App, Core } from "../../core";
+import { canonicalHash } from "../../lib/canonical-json";
 import { HttpError } from "../../lib/errors";
 import { whoCanUse } from "../connectors";
+// 07.40's manage decisions and audience reader are not on the connectors module's public index yet (plan 11 owns that
+// file in this wave); they are the same functions its manage routes use, imported read-only from their own files.
+import {
+  type AccountAudienceDecision,
+  decideAccountManage,
+  decideAudienceChange,
+} from "../connectors/account-rights";
+import { accountAudienceOf, isSharedAccount } from "../connectors/account-store";
 import { usableMcpServerSql } from "../mcp";
 import { orgResource, type PermissionService } from "../organization";
 import { type CellPrincipal, cellOf } from "./auth";
@@ -28,8 +43,17 @@ import {
   finishToolCall,
   liveTurn,
 } from "./claim";
-import { lineOfAccountView } from "./connect-audience";
-import { serviceKeyOf, understand } from "./connect-pipeline";
+import { type AudienceCandidate, lineOfAccountView, resolveAudienceWords } from "./connect-audience";
+import { CONNECT_STATION, type ConnectStation, serviceKeyOf, understand } from "./connect-pipeline";
+import {
+  actionHashOf,
+  type ConnectStoredChange,
+  type ConnectStoredChoice,
+  expiresAtFor,
+  optionsFor,
+  sortedAudience,
+} from "./connect-requests";
+import { postConnectCard } from "./connect-view";
 
 /**
  * Phase 07.41 (D-01, D-03; CC-10, CC-12; R-03, R-05, R-06): `ocw_connections`, the cell route `POST
@@ -61,6 +85,17 @@ const TOOL = BUILTIN_TOOLS.connections;
 
 type AccountRow = typeof connectorAccounts.$inferSelect;
 type ServerRow = typeof mcpServers.$inferSelect;
+type SharedAudience = Extract<ConnectorAccountAudience, { kind: "company" | "units" | "people" }>;
+
+/** How a choice card for `ocw_connections` remembers the call it answers, so plan 20's `choose` can resume it. */
+export interface ConnectionsChoiceContext {
+  action: Exclude<ConnectionsAction, "list">;
+  /** The audience words of the call (null for a disconnect). */
+  for: AgentChannelConnections["for"] | null;
+}
+
+/** The value of one option of a connections choice card (server-held; the viewer sees the label only). */
+export type ConnectionsOptionValue = { accountId: string } | { kind: "unit" | "user"; id: string };
 
 /** What one call ended with. */
 export type ConnectionsStep =
@@ -81,6 +116,134 @@ export type ConnectionsStep =
       label: string | null;
     }
   | { kind: "refused"; code: ConnectRefusal; sentence?: string; serverId: string | null };
+
+/** The pre-decided change of one confirm card, by stable ids. */
+export type ConnectionsPlan =
+  | { kind: "change"; change: ConnectStoredChange }
+  | { kind: "nothing" }
+  | { kind: "refused"; sentence: ConnectCopyKey };
+
+/** The hash a confirm tap must carry (D-03): bound to the request, the account and the change (ids sorted). */
+export function connectionsHashOf(p: {
+  requestId: string;
+  accountId: string;
+  change: ConnectStoredChange;
+}): string {
+  return canonicalHash({
+    v: 1,
+    requestId: p.requestId,
+    accountId: p.accountId,
+    change: {
+      kind: p.change.kind,
+      target: sortedAudience(p.change.target),
+      before: sortedAudience(p.change.before),
+      after: p.change.after ? sortedAudience(p.change.after) : null,
+    },
+  });
+}
+
+/** 07.40's refusal code as the model's sentence (the decision's own reason; never a route-made one). */
+function sentenceOfRefusal(decision: Extract<AccountAudienceDecision, { allowed: false }>): ConnectCopyKey {
+  switch (decision.refusal.code) {
+    case "audience_fixed":
+      return "model_audience_fixed";
+    case "audience_empty":
+      return "model_audience_empty";
+    default:
+      return "model_not_allowed";
+  }
+}
+
+const targetsOf = (a: ConnectorAccountAudience): string[] =>
+  a.kind === "units" ? a.unitIds : a.kind === "people" ? a.userIds : [];
+
+const withTargets = (kind: "units" | "people", ids: readonly string[]): SharedAudience =>
+  kind === "units"
+    ? { kind: "units", unitIds: [...new Set(ids)].sort() }
+    : { kind: "people", userIds: [...new Set(ids)].sort() };
+
+/**
+ * Pre-decides one change as the asker, in their tenant transaction, exactly as the Connections page's manage routes
+ * decide it (07.40-16), so a refusal is known before any card exists. `target` is the resolved audience words (grant,
+ * revoke); a disconnect needs none.
+ * - grant: a shared account only (a personal or bot account keeps its audience); the target's ids are added to the
+ *   current audience of the same kind (company: everyone); `decideAudienceChange(from, to)`.
+ * - revoke: a shared account only; the target's ids present in the current audience are removed, never the last one;
+ *   `decideAccountManage` on the current audience and on what remains.
+ * - disconnect: the asker's own personal account, or a shared or organization account they may manage.
+ */
+export async function planConnectionsChange(
+  tx: Tx,
+  perms: PermissionService,
+  p: {
+    asker: string;
+    row: AccountRow;
+    action: Exclude<ConnectionsAction, "list">;
+    target: ConnectorAccountAudience | null;
+  },
+): Promise<ConnectionsPlan> {
+  const principal = { kind: "user" as const, userId: p.asker };
+  const { row } = p;
+  if (p.action === "disconnect") {
+    if (row.custody === "member") {
+      if (row.ownerUserId !== p.asker) return { kind: "refused", sentence: "model_not_allowed" };
+      const own: ConnectorAccountAudience = { kind: "owner" };
+      return { kind: "change", change: { kind: "disconnect", target: own, before: own, after: null } };
+    }
+    if (row.custody !== "org") return { kind: "refused", sentence: "model_audience_fixed" };
+    const before = await accountAudienceOf(tx, row);
+    const decided = await decideAccountManage(tx, perms, principal, before);
+    if (!decided.allowed) return { kind: "refused", sentence: sentenceOfRefusal(decided) };
+    return { kind: "change", change: { kind: "disconnect", target: before, before, after: null } };
+  }
+
+  if (!isSharedAccount(row)) return { kind: "refused", sentence: "model_audience_fixed" };
+  const from = await accountAudienceOf(tx, row);
+  if (from.kind !== "company" && from.kind !== "units" && from.kind !== "people")
+    return { kind: "refused", sentence: "model_audience_fixed" };
+  // "Me" names the asker as a person: a shared account never becomes a personal one here.
+  const target: ConnectorAccountAudience | null =
+    p.target?.kind === "owner" ? { kind: "people", userIds: [p.asker] } : p.target;
+  if (!target || target.kind === "bot") return { kind: "nothing" };
+
+  if (p.action === "grant") {
+    let to: SharedAudience;
+    let added: ConnectorAccountAudience;
+    if (from.kind === "company") return { kind: "nothing" };
+    if (target.kind === "company") {
+      to = { kind: "company" };
+      added = { kind: "company" };
+    } else if (target.kind === from.kind) {
+      const have = new Set(targetsOf(from));
+      const fresh = targetsOf(target).filter((id) => !have.has(id));
+      if (fresh.length === 0) return { kind: "nothing" };
+      to = withTargets(from.kind, [...have, ...fresh]);
+      added = withTargets(from.kind, fresh);
+    } else {
+      return { kind: "refused", sentence: "model_audience_mixed" };
+    }
+    const decided = await decideAudienceChange(tx, perms, principal, from, to);
+    if (!decided.allowed) return { kind: "refused", sentence: sentenceOfRefusal(decided) };
+    return { kind: "change", change: { kind: "grant", target: added, before: from, after: to } };
+  }
+
+  // revoke
+  if (from.kind === "company" || target.kind !== from.kind) return { kind: "nothing" };
+  const removing = new Set(targetsOf(target));
+  const present = targetsOf(from).filter((id) => removing.has(id));
+  if (present.length === 0) return { kind: "nothing" };
+  const rest = targetsOf(from).filter((id) => !removing.has(id));
+  if (rest.length === 0) return { kind: "refused", sentence: "model_audience_empty" };
+  const manage = await decideAccountManage(tx, perms, principal, from);
+  if (!manage.allowed) return { kind: "refused", sentence: sentenceOfRefusal(manage) };
+  const remaining = withTargets(from.kind, rest);
+  const narrowed = await decideAccountManage(tx, perms, principal, remaining);
+  if (!narrowed.allowed) return { kind: "refused", sentence: sentenceOfRefusal(narrowed) };
+  return {
+    kind: "change",
+    change: { kind: "revoke", target: withTargets(from.kind, present), before: from, after: remaining },
+  };
+}
 
 /**
  * The service the person named, among the proxied servers of the asker's organization they may use or (with
@@ -128,8 +291,37 @@ async function visibleRows(
   return { who, rows };
 }
 
-/** What tx2 decided: an answer (07.41-13 task 2 adds the confirm and choice cards). */
-type Decided = { step: ConnectionsStep };
+/** What tx2 decided: an answer, or a card to post (its request fields, minus what the post adds). */
+type Decided =
+  | { step: ConnectionsStep }
+  | {
+      card: {
+        widget: "confirm" | "choice";
+        station: ConnectStation;
+        server: ServerRow;
+        account: AccountRow | null;
+        change: ConnectStoredChange | (ConnectStoredChoice & { connections: ConnectionsChoiceContext });
+        options: ReturnType<typeof optionsFor>;
+        audience: ConnectorAccountAudience | null;
+      };
+    };
+
+function choiceOf(
+  question: ConnectChoiceQuestion,
+  context: ConnectionsChoiceContext,
+  total: number,
+): ConnectStoredChoice & { connections: ConnectionsChoiceContext } {
+  return {
+    kind: "choice",
+    question,
+    multi: false,
+    searchable: null,
+    commit: null,
+    selectedIds: [],
+    total,
+    connections: context,
+  };
+}
 
 async function decide(
   tx: Tx,
@@ -168,7 +360,177 @@ async function decide(
     return { step: { kind: "listed", serverId: server.id, service, accounts } };
   }
 
-  return nothing();
+  // The accounts this action may name: a grant or a revoke only a shared account (07.40: a personal account, the
+  // organization's primary account and a bot's keep their audience); a disconnect also the organization's accounts and
+  // the asker's own. A bot's fixed account follows D-30 on its own page.
+  const named = visible.rows.filter((r) => p.labelKey === null || r.labelKey === p.labelKey);
+  const own = (r: AccountRow) => r.custody === "member" && r.ownerUserId === p.asker;
+  const eligible = named.filter((r) =>
+    action === "disconnect" ? r.custody === "org" || own(r) : isSharedAccount(r),
+  );
+  if (eligible.length === 0) {
+    // Only accounts whose audience is fixed: say so rather than "nothing to change".
+    const fixed = named.find((r) => r.custody === "org" || own(r));
+    if (!fixed) return nothing();
+    return {
+      step: {
+        kind: "refused",
+        code: "not_allowed",
+        sentence: connectText(p.language, "model_audience_fixed", { label: fixed.label, service }),
+        serverId: server.id,
+      },
+    };
+  }
+  const context: ConnectionsChoiceContext = {
+    action,
+    for: action === "disconnect" ? null : (p.body.for ?? null),
+  };
+  if (eligible.length > 1) {
+    // R-06: which account; the person picks once, plan 20's choose resumes the call with it.
+    const picks = eligible.slice(0, CONNECT_LIMITS.storedOptionsMax);
+    return {
+      card: {
+        widget: "choice",
+        station: CONNECT_STATION.find,
+        server,
+        account: null,
+        change: choiceOf("which_account", context, picks.length),
+        options: optionsFor(
+          picks.map((r) => ({
+            label: r.label.slice(0, 120),
+            value: { accountId: r.id } satisfies ConnectionsOptionValue,
+          })),
+        ),
+        audience: null,
+      },
+    };
+  }
+  const row = eligible[0] as AccountRow;
+
+  let target: ConnectorAccountAudience | null = null;
+  if (action !== "disconnect") {
+    const resolved = await resolveAudienceWords(tx, p.asker, p.body.for);
+    if ("unknown" in resolved)
+      return {
+        step: {
+          kind: "refused",
+          code: "not_allowed",
+          sentence: connectText(p.language, "model_name_not_found", { name: resolved.unknown.word }),
+          serverId: server.id,
+        },
+      };
+    if ("ambiguous" in resolved) {
+      const { kind, candidates } = resolved.ambiguous;
+      const picks = candidates.slice(0, CONNECT_LIMITS.storedOptionsMax);
+      return {
+        card: {
+          widget: "choice",
+          station: CONNECT_STATION.rights,
+          server,
+          account: row,
+          change: choiceOf(kind === "teams" ? "which_team" : "which_people", context, picks.length),
+          options: optionsFor(
+            picks.map((c: AudienceCandidate) => ({
+              label: c.name.slice(0, 120),
+              detail: c.detail ? c.detail.slice(0, 120) : null,
+              value: { kind: kind === "teams" ? "unit" : "user", id: c.id } satisfies ConnectionsOptionValue,
+            })),
+          ),
+          audience: null,
+        },
+      };
+    }
+    target = resolved.audience;
+  }
+
+  const plan = await planConnectionsChange(tx, perms, { asker: p.asker, row, action, target });
+  if (plan.kind === "nothing") return nothing(row.label);
+  if (plan.kind === "refused")
+    return {
+      step: {
+        kind: "refused",
+        code: "not_allowed",
+        sentence: connectText(p.language, plan.sentence, { label: row.label, service }),
+        serverId: server.id,
+      },
+    };
+  return {
+    card: {
+      widget: "confirm",
+      station: CONNECT_STATION.signIn,
+      server,
+      account: row,
+      change: plan.change,
+      options: [],
+      audience: plan.change.after,
+    },
+  };
+}
+
+/** Posts the decided card with its request row (one transaction); never applies anything. */
+async function postCard(
+  core: Core,
+  p: {
+    organizationId: string;
+    turn: AgentTurnRow;
+    tainted: boolean;
+    language: ConnectLanguage;
+    card: Extract<Decided, { card: unknown }>["card"];
+  },
+): Promise<ConnectionsStep> {
+  const { card, turn } = p;
+  const service = card.server.name.slice(0, CONNECT_LIMITS.serviceMax);
+  const label = card.account ? card.account.label.slice(0, CONNECT_LIMITS.labelMax) : null;
+  const requestId = randomUUID();
+  const actionHash =
+    card.widget === "confirm" && card.account
+      ? connectionsHashOf({
+          requestId,
+          accountId: card.account.id,
+          change: card.change as ConnectStoredChange,
+        })
+      : actionHashOf({ requestId, serverId: card.server.id, label, audience: null, wayIn: null });
+  const changeKey = canonicalHash({ change: card.change, options: card.options.map((o) => o.value) }).slice(
+    0,
+    24,
+  );
+  const posted = await postConnectCard(core, {
+    organizationId: p.organizationId,
+    turn,
+    // One card per (turn, account, change): a retry of the same call answers the card already posted.
+    idempotencyKey: `${turn.eventId}:connections:${card.account?.id ?? card.server.id}:${changeKey}`,
+    request: {
+      id: requestId,
+      agentId: turn.agentId,
+      turnEventId: turn.eventId,
+      conversationId: turn.conversationId,
+      threadRootId: turn.messageId,
+      intent: "connections",
+      station: card.station,
+      widget: card.widget,
+      state: "idle",
+      service,
+      serverId: card.server.id,
+      label,
+      accountId: card.account?.id ?? null,
+      audience: card.audience as Record<string, unknown> | null,
+      options: card.options,
+      change: card.change as unknown as Record<string, unknown>,
+      actionHash,
+      tainted: p.tainted,
+      language: p.language,
+      expiresAt: expiresAtFor(card.widget),
+    },
+  });
+  if (!posted.posted) return { kind: "refused", code: "turn_stopped", serverId: card.server.id };
+  return {
+    kind: "card",
+    widget: card.widget,
+    requestId: posted.requestId,
+    serverId: card.server.id,
+    service,
+    label,
+  };
 }
 
 /** A claim refusal's reason as the model's closed code. */
@@ -337,7 +699,14 @@ export function registerConnectionsRoutes(scope: App, core: Core, deps: { perms:
             language,
           }),
         );
-        return decided.step;
+        if ("step" in decided) return decided.step;
+        return postCard(core, {
+          organizationId: cell.organizationId,
+          turn,
+          tainted: claimed.tainted,
+          language,
+          card: decided.card,
+        });
       })().catch((err: unknown): ConnectionsStep => {
         // A code only: the log never carries the service, a label or a name.
         req.log.warn(
