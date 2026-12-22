@@ -1,0 +1,373 @@
+"use client";
+
+import {
+  type ConnectAskerView,
+  type ConnectChoiceQuestion,
+  type ConnectCopyKey,
+  type ConnectLanguage,
+  type ConnectOption,
+  type ConnectState,
+  connectText,
+} from "@ocw/contracts";
+import { Check } from "lucide-react";
+import { type KeyboardEvent, type ReactNode, useId, useState } from "react";
+import { untrustedNodes } from "@/components/approvals/untrusted-text";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Spinner } from "@/components/ui/spinner";
+import { CONNECT_OPTIONS_DEBOUNCE_MS, useConnectChoose, useConnectOptions } from "@/lib/connect-queries";
+import { useDebounced } from "@/lib/search-queries";
+import { cn } from "@/lib/utils";
+import {
+  ACTION,
+  BODY,
+  copyNodes,
+  errorKey,
+  FOOTER,
+  FOOTER_ROW,
+  HINT,
+  joinNames,
+  localErrorOf,
+  Monogram,
+} from "./connect-parts";
+
+/**
+ * W1, choice buttons (07.41 D-03, R-03, R-06; UI-SPEC W1): who it is for, which team, which mailbox, which service.
+ * A single choice is a row of chips where one tap is the decision (no Continue). A multi-select (teams or people) is a
+ * searchable checklist whose selections stay pinned at the top; its footer commit is the sign-in itself when sign-in is
+ * next (one tap, hash-bound to the audience), else "Continue with n". Only the card's opaque option ids go back to the
+ * server, never a label. Every word comes from `CONNECT_COPY`; labels and details are untrusted text.
+ */
+
+type ChoiceView = Extract<ConnectAskerView, { widget: "choice" }>;
+
+/** The copy row each question reads; a question without a row of its own reads the stored summary. */
+const QUESTION: Record<ConnectChoiceQuestion, ConnectCopyKey | null> = {
+  who_for: "who_for",
+  which_team: "which_team",
+  which_people: null,
+  which_mailbox: "which_mailbox",
+  which_account: "which_account",
+  which_service: null,
+  which_workspace: null,
+  over_reach: "over_reach",
+  nothing_selectable: "nothing_selectable",
+};
+
+function questionNodes(language: ConnectLanguage, view: ChoiceView): ReactNode {
+  return copyNodes(language, QUESTION[view.question] ?? "summary_choice", { service: view.service });
+}
+
+/** The checklist's rows: the selection first (in the order picked), then the current matches not already selected. */
+export function checklistRows(
+  selected: readonly ConnectOption[],
+  results: readonly ConnectOption[],
+): ConnectOption[] {
+  const picked = new Set(selected.map((o) => o.id));
+  return [...selected, ...results.filter((o) => !picked.has(o.id))];
+}
+
+/** The error line of a failed card or a refused tap, and whether the widget is offered again. */
+function errorLineOf(view: ChoiceView, shown: ConnectState, err: unknown, busy: boolean) {
+  const serverError = shown === "failed" && !busy ? (view.error ?? null) : null;
+  const local = busy ? null : localErrorOf(err);
+  const code = local ?? serverError?.code ?? null;
+  const canRetry = serverError === null || serverError.retryable || local !== null;
+  const line =
+    code === null ? null : (
+      <p data-testid="connect-error" className={BODY}>
+        {copyNodes(view.language, errorKey(code), { service: view.service })}
+      </p>
+    );
+  return { line, canRetry };
+}
+
+const CHIP =
+  "h-auto min-h-8 max-w-full whitespace-normal rounded-full px-3 py-1 text-left font-medium text-[13px] leading-5 max-lg:min-h-11";
+const SELECTED =
+  "border-primary bg-primary/5 text-primary-text disabled:opacity-100 data-disabled:opacity-100";
+
+/** Single choice: one chip tap is one audited call. */
+function SingleChoice({
+  messageId,
+  view,
+  shown,
+}: {
+  messageId: string;
+  view: ChoiceView;
+  shown: ConnectState;
+}) {
+  const language = view.language;
+  const questionId = useId();
+  const choose = useConnectChoose(messageId);
+  const busy = shown === "pending" || choose.isPending || choose.isSuccess;
+  const { line, canRetry } = errorLineOf(view, shown, choose.error, busy);
+  const pressedId =
+    choose.isPending || choose.isSuccess
+      ? (choose.variables?.optionIds[0] ?? null)
+      : shown === "pending"
+        ? (view.selectedIds[0] ?? null)
+        : null;
+
+  return (
+    <div className="grid min-w-0 gap-2 px-3.5 pb-3.5" aria-busy={busy || undefined}>
+      <p id={questionId} tabIndex={-1} className={cn(BODY, "outline-none")}>
+        {questionNodes(language, view)}
+      </p>
+      {line}
+      {canRetry ? (
+        <div role="group" aria-labelledby={questionId} className="flex min-w-0 flex-wrap gap-2">
+          {view.options.map((option) => {
+            const pressed = option.id === pressedId;
+            return (
+              <Button
+                key={option.id}
+                type="button"
+                variant="outline"
+                data-testid={`connect-chip-${option.id}`}
+                aria-pressed={pressed}
+                disabled={busy}
+                onClick={() =>
+                  choose.mutate({
+                    requestId: view.requestId,
+                    actionHash: view.actionHash,
+                    optionIds: [option.id],
+                  })
+                }
+                className={cn(CHIP, pressed && SELECTED)}
+              >
+                {pressed ? (
+                  <>
+                    <Check data-testid="connect-chip-check" aria-hidden className="size-3.5" />
+                    <Spinner className="size-3.5 motion-reduce:animate-none" />
+                  </>
+                ) : null}
+                <span className="min-w-0 break-words">{untrustedNodes(option.label)}</span>
+                {option.detail ? (
+                  <span className="min-w-0 break-words font-normal text-muted-foreground text-xs leading-4">
+                    <span aria-hidden>· </span>
+                    {untrustedNodes(option.detail)}
+                  </span>
+                ) : null}
+              </Button>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Multi-select: search, a checklist with the selection pinned, and the commit in the footer. */
+function MultiChoice({
+  messageId,
+  view,
+  shown,
+}: {
+  messageId: string;
+  view: ChoiceView;
+  shown: ConnectState;
+}) {
+  const language = view.language;
+  const id = useId();
+  const questionId = `${id}-question`;
+  const searchId = `${id}-search`;
+  const listId = `${id}-list`;
+  const hintId = `${id}-hint`;
+  const [query, setQuery] = useState("");
+  const [picked, setPicked] = useState<readonly ConnectOption[]>(() =>
+    view.selectedIds.flatMap((sid) => view.options.filter((o) => o.id === sid)),
+  );
+  const q = useDebounced(query.trim(), CONNECT_OPTIONS_DEBOUNCE_MS);
+  const found = useConnectOptions(view.requestId, q, { enabled: view.searchable !== null });
+  const choose = useConnectChoose(messageId);
+  const busy = shown === "pending" || choose.isPending || choose.isSuccess;
+  const { line, canRetry } = errorLineOf(view, shown, choose.error, busy);
+
+  const searching = q !== "" && found.data !== undefined;
+  const results = searching ? found.data.options : view.options;
+  const total = searching ? found.data.total : view.total;
+  const rows = checklistRows(picked, results);
+  const noMatch = searching && results.length === 0;
+  const more = total > results.length;
+  const pickedIds = new Set(picked.map((o) => o.id));
+  const count = picked.length;
+  const signIn = view.commit === "sign_in";
+
+  const toggle = (option: ConnectOption) =>
+    setPicked(pickedIds.has(option.id) ? picked.filter((o) => o.id !== option.id) : [...picked, option]);
+  const commit = () => {
+    if (count === 0) return;
+    choose.mutate({
+      requestId: view.requestId,
+      actionHash: view.actionHash,
+      optionIds: picked.map((o) => o.id),
+    });
+  };
+  const onSearchKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== "Escape") return;
+    // Escape clears the query; it never dismisses the card (a second Escape does nothing).
+    e.stopPropagation();
+    if (query !== "") {
+      e.preventDefault();
+      setQuery("");
+    }
+  };
+
+  const names = picked.slice(0, 3).map((o) => o.label);
+  const commitLabel = signIn
+    ? copyNodes(language, "sign_in_cta_for", {
+        service: view.service,
+        audience: joinNames(language, names, Math.max(0, count - names.length)),
+      })
+    : copyNodes(language, "continue_with", { n: count });
+  const status = noMatch
+    ? connectText(language, view.searchable === "people" ? "no_person_matches" : "no_team_matches", {
+        query: q,
+      })
+    : more
+      ? connectText(language, "showing_of", { n: results.length, total })
+      : "";
+
+  return (
+    <div className="min-w-0" aria-busy={busy || undefined}>
+      <div className="grid min-w-0 gap-2 px-3.5 pb-3.5">
+        <p id={questionId} tabIndex={-1} className={cn(BODY, "outline-none")}>
+          {questionNodes(language, view)}
+        </p>
+        {line}
+        {canRetry && view.searchable ? (
+          <div className="min-w-0">
+            <Label htmlFor={searchId} className="sr-only">
+              {connectText(language, view.searchable === "people" ? "search_people" : "search_teams")}
+            </Label>
+            <Input
+              id={searchId}
+              type="search"
+              data-testid="connect-search"
+              placeholder={connectText(
+                language,
+                view.searchable === "people" ? "search_people" : "search_teams",
+              )}
+              aria-controls={listId}
+              autoComplete="off"
+              spellCheck={false}
+              value={query}
+              disabled={busy}
+              maxLength={80}
+              onChange={(e) => setQuery(e.currentTarget.value)}
+              onKeyDown={onSearchKey}
+              onFocus={(e) => e.currentTarget.scrollIntoView?.({ block: "nearest" })}
+              className="max-lg:h-11"
+            />
+          </div>
+        ) : null}
+        {canRetry ? (
+          <div id={listId} role="group" aria-labelledby={questionId} className="grid min-w-0 gap-0.5">
+            {rows.map((option) => {
+              const on = pickedIds.has(option.id);
+              return (
+                <Button
+                  key={option.id}
+                  type="button"
+                  variant="ghost"
+                  data-testid={`connect-row-${option.id}`}
+                  aria-pressed={on}
+                  aria-label={option.detail ? `${option.label}, ${option.detail}` : option.label}
+                  disabled={busy}
+                  onClick={() => toggle(option)}
+                  className="h-auto min-h-10 w-full justify-start gap-2 whitespace-normal px-2 py-1.5 text-left font-normal max-lg:min-h-11"
+                >
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "inline-flex size-4 shrink-0 items-center justify-center rounded-sm border",
+                      on ? "border-primary bg-primary text-primary-foreground" : "border-input bg-background",
+                    )}
+                  >
+                    {on ? <Check className="size-3" /> : null}
+                  </span>
+                  <span className="min-w-0 flex-1 break-words font-medium text-[13px] leading-5">
+                    {untrustedNodes(option.label)}
+                  </span>
+                  {option.detail ? (
+                    <span className="min-w-0 shrink break-words text-muted-foreground text-xs leading-4">
+                      {untrustedNodes(option.detail)}
+                    </span>
+                  ) : null}
+                </Button>
+              );
+            })}
+          </div>
+        ) : null}
+        {canRetry && noMatch ? (
+          <p className={cn(HINT, "flex flex-wrap items-center gap-x-2")}>
+            <span>{status}</span>
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              data-testid="connect-clear-search"
+              onClick={() => setQuery("")}
+              className="h-auto text-xs max-lg:min-h-11"
+            >
+              {connectText(language, "clear_search")}
+            </Button>
+          </p>
+        ) : null}
+        {canRetry && more && !noMatch ? <p className={cn(HINT, "tabular-nums")}>{status}</p> : null}
+        <p className="sr-only" aria-live="polite">
+          {status}
+        </p>
+      </div>
+      {canRetry ? (
+        <div className={FOOTER}>
+          <div className={FOOTER_ROW}>
+            {count === 0 ? (
+              <p id={hintId} className={cn(HINT, "max-sm:text-center")}>
+                {connectText(language, "pick_hint")}
+              </p>
+            ) : null}
+            <Button
+              type="button"
+              variant={signIn ? "outline" : "default"}
+              size={signIn ? "lg" : "default"}
+              data-testid="connect-choice-commit"
+              disabled={busy || count === 0}
+              aria-describedby={count === 0 ? hintId : undefined}
+              onClick={commit}
+              className={cn(ACTION, "h-auto min-h-9 whitespace-normal", signIn && "min-h-10")}
+            >
+              {busy ? (
+                <Spinner className="motion-reduce:animate-none" />
+              ) : signIn ? (
+                <Monogram service={view.service} />
+              ) : null}
+              <span className="min-w-0 break-words">
+                {busy && signIn ? copyNodes(language, "opening", { service: view.service }) : commitLabel}
+              </span>
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** The choice widget: chips for a single choice, the searchable checklist for a multi-select. */
+export function ConnectChoice({
+  messageId,
+  view,
+  shown,
+}: {
+  messageId: string;
+  view: ChoiceView;
+  shown: ConnectState;
+}) {
+  return view.multi ? (
+    <MultiChoice messageId={messageId} view={view} shown={shown} />
+  ) : (
+    <SingleChoice messageId={messageId} view={view} shown={shown} />
+  );
+}

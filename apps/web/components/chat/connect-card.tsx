@@ -3,38 +3,45 @@
 import {
   type AgentCard,
   type AgentCardStatus,
-  CONNECT_COPY,
   type ConnectAskerView,
-  type ConnectAudienceLine,
   type ConnectCardView,
   type ConnectCopyKey,
-  type ConnectErrorCode,
   type ConnectLanguage,
   type ConnectState,
   connectLanguage,
   connectText,
 } from "@ocw/contracts";
 import { CircleCheck } from "lucide-react";
-import { createElement, Fragment, type ReactNode, useId } from "react";
-import { untrustedNodes } from "@/components/approvals/untrusted-text";
+import { type ReactNode, useId } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { isApiError } from "@/lib/api";
-import { UnsafeAuthorizeUrlError, useConnectSignIn } from "@/lib/connect-queries";
+import { useConnectSignIn } from "@/lib/connect-queries";
 import { cn } from "@/lib/utils";
+import { ConnectChoice } from "./connect-choice";
+import {
+  audienceLine,
+  audienceNames,
+  BODY,
+  copyNodes,
+  errorKey,
+  HINT,
+  localErrorOf,
+  Monogram,
+  type Vars,
+} from "./connect-parts";
 
 /**
  * The `connect` card (07.41 D-03, D-05, R-03; UI-SPEC "Shared card anatomy", W2, W5, state vocabulary): one platform
  * message whose per-viewer view moves through five widgets. This body renders the sign-in widget, the basic receipt,
- * the read-only variant for every other reader and the shared state lines; choice, secret and confirm show the stored
- * summary until their renderers land (plans 14 and 17). Every word comes from `CONNECT_COPY` in the view's language;
+ * the read-only variant for every other reader and the shared state lines; the choice widget (plan 14,
+ * `connect-choice.tsx`) and the sealed secret (plan 14, `connect-secret.tsx`) own their padding and footer; confirm shows
+ * the stored summary until plan 17. Every word comes from `CONNECT_COPY` in the view's language;
  * service names, labels and audience names go through `untrustedNodes` (text only, never a link). Nothing is
  * optimistic: a new state shows only once `GET /cards/:id` returns it.
  */
 
 type View = ConnectCardView;
 type Asker = ConnectAskerView;
-type Vars = Readonly<Record<string, string | number>>;
 
 /** The browser's language for a viewer whose view names none (a reader), guarded for the server render. */
 function browserLanguage(): ConnectLanguage {
@@ -133,105 +140,6 @@ export function connectLeadOf(view: View): string {
     return connectText(language, "reader_connecting", { name: view.askerName, service: view.service });
   const vars = { service: view.service, label: "label" in view && view.label ? view.label : view.service };
   return connectText(language, `summary_${view.widget}`, vars);
-}
-
-/** One copy row as nodes: the template's words as they are, each value through `untrustedNodes`, numbers tabular. */
-function copyNodes(language: ConnectLanguage, key: ConnectCopyKey, vars: Vars = {}): ReactNode {
-  const template = CONNECT_COPY[language][key];
-  const out: ReactNode[] = [];
-  let last = 0;
-  let n = 0;
-  for (const m of template.matchAll(/\{([a-z]+)\}/g)) {
-    const at = m.index ?? 0;
-    if (at > last) out.push(template.slice(last, at));
-    const name = m[1] ?? "";
-    const value = Object.hasOwn(vars, name) ? vars[name] : undefined;
-    n += 1;
-    out.push(
-      value === undefined ? (
-        m[0]
-      ) : typeof value === "number" ? (
-        <span key={n} className="tabular-nums">
-          {value}
-        </span>
-      ) : (
-        <Fragment key={n}>{untrustedNodes(value)}</Fragment>
-      ),
-    );
-    last = at + m[0].length;
-  }
-  if (last < template.length) out.push(template.slice(last));
-  return createElement(Fragment, null, ...out);
-}
-
-/** "Soporte", "Soporte and Ventas", "Ana, Luis and 3 more" (at most 3 names, then how many more). */
-function joinNames(language: ConnectLanguage, names: readonly string[], more: number): string {
-  if (more > 0) return connectText(language, "names_and_more", { names: names.join(", "), n: more });
-  if (names.length <= 1) return names[0] ?? "";
-  return connectText(language, "names_and", {
-    first: names.slice(0, -1).join(", "),
-    last: names[names.length - 1] ?? "",
-  });
-}
-
-/** Who can use it, as one line ("Only you can use it", "For Soporte · 4 people"). */
-function audienceLine(language: ConnectLanguage, line: ConnectAudienceLine): ReactNode {
-  const names = joinNames(language, line.names, line.more);
-  switch (line.kind) {
-    case "me":
-      return copyNodes(language, "audience_me");
-    case "company":
-      return line.people === null
-        ? copyNodes(language, "who_company")
-        : copyNodes(language, "audience_company", { n: line.people });
-    case "teams":
-      return line.people === null
-        ? copyNodes(language, "audience_people", { names })
-        : copyNodes(language, "audience_teams", { names, n: line.people });
-    case "people":
-      return copyNodes(language, "audience_people", { names });
-    case "bot":
-      return copyNodes(language, "audience_bot", { name: line.names[0] ?? "" });
-  }
-}
-
-/** The audience as a name inside a receipt sentence ("Soporte", "whole company"). */
-function audienceNames(language: ConnectLanguage, line: ConnectAudienceLine): string {
-  if (line.kind === "company") {
-    const words = connectText(language, "who_company");
-    return words.charAt(0).toLocaleLowerCase(language) + words.slice(1);
-  }
-  return joinNames(language, line.names, line.more);
-}
-
-const HINT = "break-words text-muted-foreground text-xs leading-4";
-const BODY = "break-words text-[13px] leading-5";
-
-/** The error a failed card or a refused tap reads: the server's code, or the browser's own (offline, unsafe address). */
-function errorKey(code: ConnectErrorCode | "offline"): ConnectCopyKey {
-  return `error_${code}`;
-}
-
-function localErrorOf(err: unknown): ConnectErrorCode | "offline" | null {
-  if (!err) return null;
-  if (err instanceof UnsafeAuthorizeUrlError) return "insecure_install";
-  if (isApiError(err, 0) || (typeof navigator !== "undefined" && navigator.onLine === false))
-    return "offline";
-  return null;
-}
-
-/** The service's monogram: its first letter on a muted tile, never brand colours (untrusted registry data). */
-function Monogram({ service }: { service: string }) {
-  const letter = [...service.trim()][0]?.toLocaleUpperCase() ?? "?";
-  return (
-    <span
-      aria-hidden
-      data-testid="connect-monogram"
-      className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm bg-muted font-medium text-foreground text-xs"
-    >
-      {letter}
-    </span>
-  );
 }
 
 /** W2: one full-width outline button, the account hint, the same-service hint and the audience it consents to. */
@@ -432,6 +340,21 @@ function AskerBody({ messageId, view, shown }: { messageId: string; view: Asker;
   return <SummaryBody view={view} shown={shown} />;
 }
 
+/** A widget that owns its padding and its footer band (choice, secret), or null for the padded bodies. */
+function ownFrameBody({
+  messageId,
+  view,
+  shown,
+}: {
+  messageId: string;
+  view: Asker;
+  shown: ConnectState;
+}): ReactNode {
+  if (CLOSED.includes(shown) || shown === "done") return null;
+  if (view.widget === "choice") return <ConnectChoice messageId={messageId} view={view} shown={shown} />;
+  return null;
+}
+
 /**
  * The card body inside the agent-card frame. The asker gets the widget; every other reader gets one muted line (who is
  * connecting what) and never a button, an option, an audience or a hash.
@@ -469,6 +392,7 @@ export function ConnectCard({
       </div>
     );
   }
+  const own = ownFrameBody({ messageId, view, shown });
   return (
     <div
       data-testid="connect-card"
@@ -477,9 +401,15 @@ export function ConnectCard({
       data-state={shown}
       className={frame}
     >
-      <div key={`${view.widget}:${shown}`} className="grid min-w-0 gap-2 px-3.5 pb-3.5">
-        <AskerBody messageId={messageId} view={view} shown={shown} />
-      </div>
+      {own ? (
+        <div key={`${view.widget}:${shown}`} className="min-w-0">
+          {own}
+        </div>
+      ) : (
+        <div key={`${view.widget}:${shown}`} className="grid min-w-0 gap-2 px-3.5 pb-3.5">
+          <AskerBody messageId={messageId} view={view} shown={shown} />
+        </div>
+      )}
     </div>
   );
 }

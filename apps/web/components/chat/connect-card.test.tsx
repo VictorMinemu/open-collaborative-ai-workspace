@@ -418,9 +418,19 @@ describe("connect card: other readers", () => {
 });
 
 describe("connect card: widgets of later plans", () => {
-  it("choice, secret and confirm show the stored summary and the pill, never a button", () => {
+  it("the choice widget renders its own chips (07.41-14, connect-widgets.test.tsx), with the waiting pill", () => {
+    const out = render(anyWidget("choice", "idle", "en"));
+    expect(tagsOf(out, "connect-card")[0]).toContain('data-widget="choice"');
+    expect(text(out)).toContain("Who is it for?");
+    expect(h.controls.has("connect-chip-opt_aaaaaaaaaaaaaaaa")).toBe(true);
+    expect(connectPillOf(anyWidget("choice", "idle", "en"))).toEqual({
+      status: "pending",
+      label: "Waiting for you",
+    });
+  });
+
+  it("secret and confirm show the stored summary and the pill, never a button", () => {
     const summaries: Array<[ConnectWidget, string]> = [
-      ["choice", "Connecting Notion: pick an option."],
       ["secret", "Paste your Notion key to connect it."],
       ["confirm", "Confirm the change to soporte@."],
     ];

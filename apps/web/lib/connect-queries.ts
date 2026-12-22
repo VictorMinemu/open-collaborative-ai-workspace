@@ -1,7 +1,19 @@
 "use client";
 
-import { ConnectSignInAnswer, isAgentCardRoute } from "@ocw/contracts";
-import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  ConnectChooseAnswer,
+  ConnectOptionsAnswer,
+  ConnectSignInAnswer,
+  isAgentCardRoute,
+} from "@ocw/contracts";
+import {
+  keepPreviousData,
+  type QueryClient,
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { api } from "./api";
 import { refreshCard } from "./card-queries";
 
@@ -89,6 +101,19 @@ export function takeConnectCardReturn(requestId: string): string | null {
 }
 
 /**
+ * Sends the whole page to the vendor's authorize address (no popup, Pitfall 3), after remembering the chat route. An
+ * address the page refuses to follow (not absolute https, or http off an http page) throws `UnsafeAuthorizeUrlError`.
+ */
+function followAuthorizeUrl(requestId: string, raw: string): string {
+  const target = safeAuthorizeUrl(raw, window.location.protocol);
+  if (!target) throw new UnsafeAuthorizeUrlError();
+  const { pathname, search, hash } = window.location;
+  rememberConnectCardReturn(requestId, `${pathname}${search}${hash}`);
+  window.location.assign(target);
+  return target;
+}
+
+/**
  * The sign-in tap (R-03: the tap is the consent to exactly the audience the hash binds): `POST …/sign-in {actionHash}`,
  * then the whole page goes to the vendor. A refused tap (expired, replaced, no longer allowed) reads the card again so
  * it shows the server's state.
@@ -101,15 +126,77 @@ export function useConnectSignIn(messageId: string) {
         body: { actionHash },
         schema: ConnectSignInAnswer,
       });
-      const target = safeAuthorizeUrl(answer.authorizeUrl, window.location.protocol);
-      if (!target) throw new UnsafeAuthorizeUrlError();
-      const { pathname, search, hash } = window.location;
-      rememberConnectCardReturn(requestId, `${pathname}${search}${hash}`);
-      window.location.assign(target);
-      return target;
+      return followAuthorizeUrl(requestId, answer.authorizeUrl);
     },
     onError: (err) => {
       if (!(err instanceof UnsafeAuthorizeUrlError)) void refreshConnectCard(qc, messageId);
     },
+  });
+}
+
+// ---------------------------------------------------------------- W1: choice (07.41-14)
+
+/**
+ * A choice: one chip tap, or a multi-select's commit (R-03: when sign-in is next, the commit is the sign-in itself, one
+ * tap). `POST …/choose {actionHash, optionIds}` sends the card's own opaque ids only, never a label; the answer moves the
+ * card on (`{next: "card"}`, read again) or is the vendor's authorize address (followed like the sign-in tap).
+ */
+export function useConnectChoose(messageId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      requestId,
+      actionHash,
+      optionIds,
+    }: {
+      requestId: string;
+      actionHash: string;
+      optionIds: readonly string[];
+    }): Promise<"card" | "vendor"> => {
+      const answer = await api.post(connectRoute(requestId, "choose"), {
+        body: { actionHash, optionIds: [...optionIds] },
+        schema: ConnectChooseAnswer,
+      });
+      if ("authorizeUrl" in answer) {
+        followAuthorizeUrl(requestId, answer.authorizeUrl);
+        return "vendor";
+      }
+      return "card";
+    },
+    onSuccess: (next) => {
+      if (next === "card") void refreshConnectCard(qc, messageId);
+    },
+    onError: (err) => {
+      if (!(err instanceof UnsafeAuthorizeUrlError)) void refreshConnectCard(qc, messageId);
+    },
+  });
+}
+
+/** A multi-select's search waits this long after the last keystroke (UI-SPEC W1). */
+export const CONNECT_OPTIONS_DEBOUNCE_MS = 250;
+
+/** `GET …/options?q=`: the server's matches for a query, as opaque ids with labels and details (at most 8, plus total). */
+export function connectOptionsQuery(requestId: string, q: string) {
+  const query = q.trim();
+  return queryOptions({
+    queryKey: connectRequestKeys.options(requestId, query),
+    queryFn: ({ signal }) =>
+      api.get(`${connectRoute(requestId, "options")}?q=${encodeURIComponent(query)}`, {
+        schema: ConnectOptionsAnswer,
+        signal,
+      }),
+    staleTime: 30_000,
+  });
+}
+
+/**
+ * The multi-select's search for the debounced query `q`: enabled only for a searchable multi-select view and a
+ * non-empty query (the view itself carries the first page). The previous answer stays while the next one loads.
+ */
+export function useConnectOptions(requestId: string, q: string, { enabled }: { enabled: boolean }) {
+  return useQuery({
+    ...connectOptionsQuery(requestId, q),
+    enabled: enabled && q.trim() !== "",
+    placeholderData: keepPreviousData,
   });
 }
