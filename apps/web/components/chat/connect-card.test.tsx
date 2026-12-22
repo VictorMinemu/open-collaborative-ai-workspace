@@ -1,0 +1,524 @@
+import {
+  type AgentCard,
+  type ConnectAskerView,
+  type ConnectCardView,
+  type ConnectLanguage,
+  ConnectSignInAnswer,
+  type ConnectState,
+  type ConnectWidget,
+  hasForbiddenConnectWord,
+} from "@ocw/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "@/lib/api";
+import {
+  CONNECT_CARD_RETURN_KEY,
+  connectRequestKeys,
+  safeAuthorizeUrl,
+  takeConnectCardReturn,
+} from "@/lib/connect-queries";
+import { ConnectCard, connectLeadOf, connectPillOf } from "./connect-card";
+
+/**
+ * The `connect` card (07.41 D-03, D-05, R-03; UI-SPEC W2, W5, state vocabulary, read-only variant), rendered to static
+ * markup in node like every web component test: buttons are recorded with their props by test id so a test runs what
+ * pressing one runs, against a real query client and a mocked `@/lib/api`. Every word comes from `CONNECT_COPY`, and
+ * none of the forbidden technical words appears in any widget, state or language. Focus, the real press and the touch
+ * sizes are the e2e's (plans 10 and 23).
+ */
+
+type Recorded = Record<string, unknown>;
+
+const h = vi.hoisted(() => ({ controls: new Map<string, Record<string, unknown>>() }));
+
+const record = (props: Recorded) => {
+  const testId = props["data-testid"];
+  if (typeof testId === "string") h.controls.set(testId, props);
+};
+
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
+});
+vi.mock("@/components/ui/button", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/ui/button")>();
+  const { createElement } = await import("react");
+  return {
+    ...actual,
+    Button: (props: Parameters<typeof actual.Button>[0]) => {
+      record(props as Recorded);
+      return createElement(actual.Button, props);
+    },
+  };
+});
+
+const MESSAGE = "7a1e2b3c-4d5e-4f60-8a71-000000000101";
+const REQUEST = "7a1e2b3c-4d5e-4f60-8a71-000000000201";
+const HASH = "a".repeat(64);
+const UNDO_HASH = "b".repeat(64);
+const LATER = "2099-12-22T10:00:00.000Z";
+
+const card = {
+  kind: "connect",
+  title: "Sign in with Notion to connect it.",
+  fields: [],
+  status: "info",
+  actions: [],
+  version: 1,
+  decision: null,
+  updatedAt: "2026-12-22T09:30:00.000Z",
+  platformOwned: true,
+} as unknown as AgentCard;
+
+const ME_LINE = { kind: "me", names: [], more: 0, people: 1 } as const;
+const TEAM_LINE = { kind: "teams", names: ["Soporte"], more: 0, people: 4 } as const;
+
+const base = (language: ConnectLanguage, state: ConnectState) => ({
+  viewerIsAsker: true as const,
+  requestId: REQUEST,
+  state,
+  service: "Notion",
+  language,
+  expiresAt: LATER,
+  actionHash: HASH,
+});
+
+function signIn(
+  over: Partial<Extract<ConnectAskerView, { widget: "sign_in" }>> = {},
+  language: ConnectLanguage = "en",
+): ConnectCardView {
+  return {
+    ...base(language, "idle"),
+    widget: "sign_in",
+    label: null,
+    labelKind: "account",
+    audience: ME_LINE,
+    previousLabel: null,
+    ...over,
+  };
+}
+
+function receipt(
+  over: Partial<Extract<ConnectAskerView, { widget: "receipt" }>> = {},
+  language: ConnectLanguage = "en",
+): ConnectCardView {
+  return {
+    ...base(language, "done"),
+    expiresAt: null,
+    widget: "receipt",
+    outcome: "connected",
+    label: null,
+    audience: ME_LINE,
+    providerLabel: null,
+    undo: { until: LATER, undoHash: UNDO_HASH },
+    connectAgain: false,
+    ...over,
+  };
+}
+
+const reader = (state: ConnectState = "idle", widget: ConnectWidget = "sign_in"): ConnectCardView => ({
+  viewerIsAsker: false,
+  widget,
+  state,
+  askerName: "Ana",
+  service: "Notion",
+});
+
+/** One asker view of every widget, for the dispatch and forbidden-word sweeps. */
+function anyWidget(widget: ConnectWidget, state: ConnectState, language: ConnectLanguage): ConnectCardView {
+  const b = base(language, state);
+  switch (widget) {
+    case "sign_in":
+      return signIn({ state, label: "info@", labelKind: "mailbox", previousLabel: "ventas@" }, language);
+    case "receipt":
+      return receipt({ state, providerLabel: "ventas@", label: "soporte@", audience: TEAM_LINE }, language);
+    case "choice":
+      return {
+        ...b,
+        widget,
+        question: "who_for",
+        options: [{ id: "opt_aaaaaaaaaaaaaaaa", label: "Soporte", detail: null }],
+        selectedIds: [],
+        multi: false,
+        searchable: null,
+        total: 1,
+        commit: null,
+      };
+    case "secret":
+      return { ...b, widget, label: null, fieldLabel: "service_key", hint: null, audience: ME_LINE };
+    case "confirm":
+      return {
+        ...b,
+        widget,
+        change: "grant",
+        label: "soporte@",
+        target: TEAM_LINE,
+        before: TEAM_LINE,
+        after: TEAM_LINE,
+      };
+  }
+}
+
+function client(): QueryClient {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false, retryOnMount: false }, mutations: { retry: false } },
+  });
+}
+
+const wrap = (qc: QueryClient, node: ReactNode) =>
+  renderToStaticMarkup(<QueryClientProvider client={qc}>{node}</QueryClientProvider>);
+
+function render(view: ConnectCardView, qc = client()): string {
+  return wrap(qc, <ConnectCard messageId={MESSAGE} card={card} view={view} />);
+}
+
+/** The control recorded under `key`, failing the test when it never rendered. */
+function control(key: string): Recorded {
+  const props = h.controls.get(key);
+  if (!props) throw new Error(`no control recorded as ${key}`);
+  return props;
+}
+
+/** The visible text of some markup: React's text separators joined, tags dropped, entities read back. */
+const text = (html: string) =>
+  html
+    .replaceAll("<!-- -->", "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&#x27;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** Every opening tag carrying `data-testid="<id>"`. */
+const tagsOf = (html: string, testId: string) =>
+  [...html.matchAll(new RegExp(`<[a-z]+[^>]*data-testid="${testId}"[^>]*>`, "g"))].map((m) => m[0]);
+
+/** The text inside the element whose id is `id`. */
+const textById = (html: string, id: string) => {
+  const at = html.indexOf(`id="${id}"`);
+  if (at < 0) return null;
+  const open = html.lastIndexOf("<", at);
+  const tag = /^<([a-z]+)/.exec(html.slice(open))?.[1] ?? "p";
+  const end = html.indexOf(`</${tag}>`, at);
+  return text(html.slice(html.indexOf(">", at) + 1, end));
+};
+
+const assign = vi.fn();
+const storage = new Map<string, string>();
+
+function stubPage(protocol: "https:" | "http:" = "https:") {
+  vi.stubGlobal("window", {
+    location: { protocol, pathname: "/agent/chats/7a1e2b3c", search: "?m=1", hash: "", assign },
+  });
+  vi.stubGlobal("sessionStorage", {
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => void storage.set(k, v),
+    removeItem: (k: string) => void storage.delete(k),
+  });
+  // A reader's language is the browser's: pinned so the machine's own locale never changes a case.
+  vi.stubGlobal("navigator", { language: "en-US", onLine: true });
+}
+
+beforeEach(() => {
+  h.controls.clear();
+  storage.clear();
+  stubPage();
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  assign.mockReset();
+  for (const fn of [api.get, api.post, api.put, api.del, api.patch]) vi.mocked(fn).mockReset();
+});
+
+describe("connect card: sign-in (W2)", () => {
+  it("the asker sees the monogram, Sign in with {Service}, the audience tied to the button, and no account hint without a label", () => {
+    const out = render(signIn());
+    const [root] = tagsOf(out, "connect-card");
+    expect(root).toContain('data-widget="sign_in"');
+    expect(root).toContain('data-state="idle"');
+    expect(text(out)).toContain("Sign in with Notion");
+    expect(text(tagsOf(out, "connect-monogram")[0] ?? "")).toBe("");
+    expect(out).toMatch(/data-testid="connect-monogram"[^>]*>N</);
+    const button = control("connect-sign-in");
+    expect(button.disabled).toBeFalsy();
+    expect(button.variant).toBe("outline");
+    expect(button.size).toBe("lg");
+    expect(String(button.className)).toContain("w-full");
+    expect(String(button.className)).toContain("max-lg:h-11");
+    const described = String(button["aria-describedby"]).split(" ");
+    const audience = described.map((id) => textById(out, id));
+    expect(audience).toContain("Only you can use it");
+    expect(text(out)).not.toContain("Use the");
+    // The audience is never truncated: it wraps.
+    const [line] = tagsOf(out, "connect-audience");
+    expect(line).not.toContain("truncate");
+    expect(line).toContain("break-words");
+  });
+
+  it("with a label the account hint shows, tied to the button; a mailbox reads 'mailbox'; the same-service hint names the previous account", () => {
+    const out = render(
+      signIn({ label: "info@", labelKind: "mailbox", audience: TEAM_LINE, previousLabel: "ventas@" }),
+    );
+    const described = String(control("connect-sign-in")["aria-describedby"]).split(" ");
+    const lines = described.map((id) => textById(out, id));
+    expect(lines).toContain("Use the info@ mailbox.");
+    expect(lines).toContain("For Soporte · 4 people");
+    expect(text(out)).toContain("If Notion signs you in as ventas@, switch to info@ there.");
+    h.controls.clear();
+    expect(text(render(signIn({ label: "Ventas" })))).toContain("Use the Ventas account.");
+  });
+
+  it("in Spanish every word is the Spanish row", () => {
+    const out = text(render(signIn({}, "es")));
+    expect(out).toContain("Inicia sesión con Notion");
+    expect(out).toContain("Solo tú podrás usarla");
+    expect(out).not.toContain("Sign in");
+  });
+
+  it("one tap posts the hash-bound sign-in and sends the whole page to the vendor, remembering the chat route", async () => {
+    vi.mocked(api.post).mockResolvedValue({ authorizeUrl: "https://api.notion.example/authorize?state=x" });
+    render(signIn());
+    (control("connect-sign-in").onClick as () => void)();
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+    expect(assign).toHaveBeenCalledWith("https://api.notion.example/authorize?state=x");
+    expect(api.post).toHaveBeenCalledWith(`/api/v1/connect/${REQUEST}/sign-in`, {
+      body: { actionHash: HASH },
+      schema: ConnectSignInAnswer,
+    });
+    expect(JSON.parse(storage.get(CONNECT_CARD_RETURN_KEY) ?? "{}")).toEqual({
+      requestId: REQUEST,
+      return: "/agent/chats/7a1e2b3c?m=1",
+    });
+    expect(takeConnectCardReturn(REQUEST)).toBe("/agent/chats/7a1e2b3c?m=1");
+    expect(storage.has(CONNECT_CARD_RETURN_KEY)).toBe(false);
+  });
+
+  it("a non-https or non-absolute authorize URL is never followed (http only on an http page)", async () => {
+    for (const bad of [
+      "http://evil.example/authorize",
+      "javascript:alert(1)",
+      "/settings/connections",
+      "//evil.example/x",
+      "data:text/html,x",
+      "notaurl",
+    ]) {
+      expect(safeAuthorizeUrl(bad, "https:")).toBeNull();
+    }
+    expect(safeAuthorizeUrl("https://a.example/x", "https:")).toBe("https://a.example/x");
+    expect(safeAuthorizeUrl("http://localhost:3400/x", "http:")).toBe("http://localhost:3400/x");
+    expect(safeAuthorizeUrl("javascript:alert(1)", "http:")).toBeNull();
+
+    vi.mocked(api.post).mockResolvedValue({ authorizeUrl: "http://evil.example/authorize" });
+    const qc = client();
+    render(signIn(), qc);
+    (control("connect-sign-in").onClick as () => void)();
+    await vi.waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("pending reads Opening {Service}… with no enabled button, busy and announced politely", () => {
+    const out = render(signIn({ state: "pending" }));
+    expect(text(out)).toContain("Opening Notion…");
+    expect(control("connect-sign-in").disabled).toBe(true);
+    expect(out).toContain('aria-busy="true"');
+    expect(out).toMatch(/aria-live="polite"[^>]*>Opening Notion…</);
+    expect(out).toContain("motion-reduce:animate-none");
+    expect(connectPillOf(signIn({ state: "pending" }))).toEqual({
+      status: "running",
+      label: "Signing in",
+    });
+  });
+
+  it("a vendor cancel reads You didn't finish signing in, with Try again; Try again runs the same sign-in", async () => {
+    const view = signIn({ state: "failed", error: { code: "vendor_cancel", retryable: true } });
+    const out = render(view);
+    expect(text(out)).toContain("You didn't finish signing in to Notion.");
+    const again = control("connect-sign-in");
+    expect(text(out)).toContain("Try again");
+    expect(again.disabled).toBeFalsy();
+    expect(text(out)).toContain("Only you can use it");
+    vi.mocked(api.post).mockResolvedValue({ authorizeUrl: "https://api.notion.example/authorize" });
+    (again.onClick as () => void)();
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith("https://api.notion.example/authorize"));
+    // A final failure offers no retry.
+    h.controls.clear();
+    const final = render(signIn({ state: "failed", error: { code: "not_allowed", retryable: false } }));
+    expect(text(final)).toContain("You can't do this anymore. Ask an admin if you need it.");
+    expect(h.controls.has("connect-sign-in")).toBe(false);
+  });
+});
+
+describe("connect card: state lines and receipts", () => {
+  it("expired, superseded and cancelled show their fixed line and no button", () => {
+    const lines: Array<[ConnectState, string, string]> = [
+      ["expired", "This expired. Ask me again to connect Notion.", "Expired"],
+      ["superseded", "Replaced by a newer request.", "Replaced"],
+      ["cancelled", "Cancelled. Nothing changed.", "Cancelled"],
+    ];
+    for (const [state, line, pill] of lines) {
+      h.controls.clear();
+      const out = render(signIn({ state }));
+      expect(text(out)).toContain(line);
+      expect(out).not.toContain("<button");
+      expect(text(out)).not.toContain("Sign in with");
+      expect(connectPillOf(signIn({ state }))).toEqual({ status: "cancelled", label: pill });
+    }
+  });
+
+  it("an open card reads Expired on its own once expiresAt passed", () => {
+    const view = signIn({ expiresAt: "2026-12-22T10:00:00.000Z" });
+    const after = Date.parse("2026-12-22T10:00:01.000Z");
+    expect(connectPillOf(view, after)).toEqual({ status: "cancelled", label: "Expired" });
+    const out = wrap(client(), <ConnectCard messageId={MESSAGE} card={card} view={view} now={after} />);
+    expect(text(out)).toContain("This expired. Ask me again to connect Notion.");
+    expect(out).not.toContain("<button");
+  });
+
+  it("the done receipt for me says Your {Service} is connected; a different provider account reads the mismatch line", () => {
+    const out = render(receipt());
+    expect(tagsOf(out, "connect-card")[0]).toContain('data-widget="receipt"');
+    expect(text(out)).toContain("Your Notion is connected");
+    expect(text(out)).toContain("Only you can use it");
+    expect(out).toContain("text-success-text");
+    // Undo and Connect again are plan 17's: no button yet.
+    expect(out).not.toContain("<button");
+    const mismatch = text(render(receipt({ label: "soporte@", providerLabel: "ventas@" })));
+    expect(mismatch).toContain("Connected as ventas@ (you asked for soporte@).");
+    const shared = text(render(receipt({ label: "soporte@", audience: TEAM_LINE })));
+    expect(shared).toContain("soporte@ is connected for Soporte");
+    expect(shared).toContain("4 people can use it now");
+    expect(connectPillOf(receipt())).toEqual({ status: "succeeded", label: "Connected" });
+    expect(text(render(receipt({}, "es")))).toContain("Tu Notion está conectado");
+  });
+});
+
+describe("connect card: other readers", () => {
+  it("a reader sees who is connecting what in a muted line: no button, no audience, no hash", () => {
+    const out = render(reader());
+    expect(tagsOf(out, "connect-card")[0]).toContain('data-viewer="reader"');
+    expect(text(out)).toContain("Ana is connecting Notion.");
+    const [line] = tagsOf(out, "connect-reader");
+    expect(line).toContain("text-muted-foreground");
+    expect(text(out)).toContain("Only Ana can answer this.");
+    expect(out).not.toContain("<button");
+    expect(out).not.toContain(HASH);
+    expect(out).not.toContain(REQUEST);
+    expect(text(out)).not.toContain("Only you can use it");
+    expect(text(out)).not.toContain("Sign in");
+    expect(connectPillOf(reader())).toEqual({ status: "pending", label: "Waiting for Ana" });
+    expect(connectLeadOf(reader())).toBe("Ana is connecting Notion.");
+  });
+});
+
+describe("connect card: widgets of later plans", () => {
+  it("choice, secret and confirm show the stored summary and the pill, never a button", () => {
+    const summaries: Array<[ConnectWidget, string]> = [
+      ["choice", "Connecting Notion: pick an option."],
+      ["secret", "Paste your Notion key to connect it."],
+      ["confirm", "Confirm the change to soporte@."],
+    ];
+    for (const [widget, summary] of summaries) {
+      h.controls.clear();
+      const out = render(anyWidget(widget, "idle", "en"));
+      expect(tagsOf(out, "connect-card")[0]).toContain(`data-widget="${widget}"`);
+      expect(text(out)).toContain(summary);
+      expect(out).not.toContain("<button");
+      expect(out).not.toContain("<input");
+      expect(connectPillOf(anyWidget(widget, "idle", "en"))).toEqual({
+        status: "pending",
+        label: "Waiting for you",
+      });
+    }
+  });
+});
+
+describe("connect card: pill words", () => {
+  it("connectPillOf maps every state to the UI-SPEC word and tone", () => {
+    const cases: Array<[ConnectCardView, { status: string; label: string }]> = [
+      [signIn(), { status: "pending", label: "Waiting for you" }],
+      [signIn({ state: "pending" }), { status: "running", label: "Signing in" }],
+      [anyWidget("secret", "pending", "en"), { status: "running", label: "Checking" }],
+      [anyWidget("confirm", "pending", "en"), { status: "running", label: "Saving" }],
+      [signIn({ state: "failed" }), { status: "failed", label: "Didn't work" }],
+      [receipt({ outcome: "granted" }), { status: "succeeded", label: "Access given" }],
+      [receipt({ outcome: "revoked" }), { status: "succeeded", label: "Access removed" }],
+      [receipt({ outcome: "disconnected" }), { status: "succeeded", label: "Disconnected" }],
+      [receipt({ outcome: "undone" }), { status: "succeeded", label: "Undone" }],
+      [reader("done", "receipt"), { status: "succeeded", label: "Connected" }],
+      [reader("failed"), { status: "failed", label: "Didn't work" }],
+      [signIn({}, "es"), { status: "pending", label: "Te toca a ti" }],
+    ];
+    for (const [view, pill] of cases) expect(connectPillOf(view)).toEqual(pill);
+  });
+
+  it("connectRequestKeys scope the card's request queries for the later widgets", () => {
+    expect(connectRequestKeys.all).toEqual(["connect"]);
+    expect(connectRequestKeys.options(REQUEST, "sop")).toEqual(["connect", REQUEST, "options", "sop"]);
+  });
+});
+
+describe("connect card: no technical words (D-05, R-07)", () => {
+  it("every widget × state × language renders without a forbidden word", () => {
+    const widgets: ConnectWidget[] = ["choice", "sign_in", "secret", "confirm", "receipt"];
+    const states: ConnectState[] = [
+      "idle",
+      "pending",
+      "done",
+      "failed",
+      "expired",
+      "superseded",
+      "cancelled",
+    ];
+    const errors = [
+      "vendor_cancel",
+      "service_down",
+      "key_rejected",
+      "not_allowed",
+      "insecure_install",
+    ] as const;
+    let rendered = 0;
+    for (const language of ["en", "es"] as const) {
+      for (const widget of widgets) {
+        for (const state of states) {
+          const views: ConnectCardView[] = [anyWidget(widget, state, language), reader(state, widget)];
+          if (state === "failed") {
+            for (const code of errors) {
+              views.push({
+                ...(anyWidget(widget, state, language) as ConnectAskerView),
+                error: { code, retryable: true },
+              } as ConnectCardView);
+            }
+          }
+          for (const view of views) {
+            const words = text(render(view));
+            expect(words.length).toBeGreaterThan(0);
+            expect(hasForbiddenConnectWord(words), `${language} ${widget} ${state}: ${words}`).toBe(false);
+            const pill = connectPillOf(view);
+            expect(hasForbiddenConnectWord(pill.label)).toBe(false);
+            expect(hasForbiddenConnectWord(connectLeadOf(view))).toBe(false);
+            rendered++;
+          }
+        }
+      }
+      for (const outcome of [
+        "connected",
+        "granted",
+        "revoked",
+        "disconnected",
+        "undone",
+        "asked_admin",
+      ] as const) {
+        const words = text(render(receipt({ outcome, label: "soporte@", audience: TEAM_LINE }, language)));
+        expect(hasForbiddenConnectWord(words), words).toBe(false);
+        rendered++;
+      }
+    }
+    expect(rendered).toBeGreaterThan(150);
+  });
+});
