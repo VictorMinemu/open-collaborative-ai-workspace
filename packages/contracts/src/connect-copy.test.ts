@@ -32,6 +32,15 @@ describe("CONNECT_COPY (D-05, R-07)", () => {
     }
   });
 
+  it("a card summary (the message body every reader, search and notice gets) never names the account (07.41 review LO-02)", () => {
+    for (const lang of ["en", "es"] as const) {
+      for (const [key, value] of Object.entries(CONNECT_COPY[lang])) {
+        if (!key.startsWith("summary_")) continue;
+        expect(placeholders(value), `${lang}.${key}`).not.toContain("label");
+      }
+    }
+  });
+
   it("has a model sentence for every outcome and refusal, at most 300 characters", () => {
     for (const lang of ["en", "es"] as const) {
       for (const code of [...ConnectOutcome.options, ...ConnectRefusal.options]) {

@@ -508,7 +508,9 @@ describe("grant, revoke and disconnect post one confirm card; nothing changes be
     expect(ttl).toBeLessThanOrEqual(30 * 60_000 + 5_000);
     const card = (await f.cardsIn(f.novaDm, "connect")).at(-1) as Json;
     expect(card.message_id).toBe(row.card_message_id);
-    expect(card.body).toBe(connectText("en", "summary_confirm", { label: row.label }));
+    // The body every reader gets names the service, never the account (07.41 review LO-02).
+    expect(card.body).toBe(connectText("en", "summary_confirm", { service: row.service }));
+    expect(card.body).not.toContain(row.label);
     return { row, view: await anaView(row.card_message_id) };
   };
 
