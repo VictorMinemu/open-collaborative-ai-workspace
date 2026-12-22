@@ -203,7 +203,8 @@ describe("confirm applies exactly the change the card showed, once", () => {
       state: "done",
       outcome: "granted",
       label: "grant@",
-      audience: { kind: "teams", names: ["Soporte", "Ventas"] },
+      // The receipt names who was added ("Ventas can now use grant@"), not everyone who uses it after.
+      audience: { kind: "teams", names: ["Ventas"] },
       undo: { undoHash: after.undo_hash },
       connectAgain: false,
     });
@@ -334,7 +335,8 @@ describe("confirm applies exactly the change the card showed, once", () => {
     expect(await requestRow(row.id)).toMatchObject({ widget: "receipt", state: "done", outcome: "revoked" });
     expect(await viewOf(f.ana, row.card_message_id)).toMatchObject({
       outcome: "revoked",
-      audience: { kind: "teams", names: ["Soporte"] },
+      // The receipt names who was removed ("Ventas no longer uses revoke@").
+      audience: { kind: "teams", names: ["Ventas"] },
       undo: { undoHash: expect.any(String) },
       connectAgain: false,
     });

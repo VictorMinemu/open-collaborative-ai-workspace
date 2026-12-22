@@ -521,12 +521,17 @@ function askerViewOfRow(row: ConnectRequestRow, names: ConnectNames, now: number
       // Undo for a fresh connect, grant or revoke (R-04: never for a disconnect), while its window is open.
       const undoable = outcome === "connected" || outcome === "granted" || outcome === "revoked";
       const until = isoOf(row.undoUntil);
+      // A grant or revoke says who was added or removed (the change's target, "Ventas can now use soporte@"); the
+      // stored audience is everyone who uses it after, which an undone change reads as "who uses it now".
+      const change =
+        outcome === "granted" || outcome === "revoked" ? ConnectStoredChange.safeParse(row.change) : null;
+      const shown = change?.success ? change.data.target : audience;
       return {
         ...base,
         widget: "receipt",
         outcome,
         label: row.label,
-        audience: outcome === "asked_admin" ? null : line(audience),
+        audience: outcome === "asked_admin" ? null : line(shown),
         providerLabel: mismatch ? row.providerLabel : null,
         undo:
           undoable && row.undoHash && until && Date.parse(until) > now
@@ -605,7 +610,8 @@ export async function connectNamesOf(tx: Tx, rows: readonly ConnectRequestRow[])
   for (const row of rows) {
     const audience = storedAudienceOf(row.audience);
     if (audience) audiences.push(audience);
-    if (row.widget === "confirm") {
+    // A confirmation names the change's audiences; a grant or revoke receipt names its target (`viewOf`).
+    if (row.widget === "confirm" || row.widget === "receipt") {
       const change = ConnectStoredChange.safeParse(row.change);
       if (change.success)
         audiences.push(

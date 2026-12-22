@@ -462,6 +462,45 @@ describe("receipt (W5)", () => {
     });
   });
 
+  it("a grant or revoke receipt names who was added or removed (the change's target), never the whole audience after", () => {
+    const after = { kind: "units" as const, unitIds: [SOPORTE, VENTAS] };
+    const granted = row({
+      ...widgetRow("receipt", "done"),
+      intent: "connections",
+      outcome: "granted",
+      audience: after,
+      change: {
+        kind: "grant",
+        target: { kind: "units", unitIds: [VENTAS] },
+        before: { kind: "units", unitIds: [SOPORTE] },
+        after,
+      },
+    });
+    expect(viewOf(granted, ASKER, names, NOW)).toMatchObject({
+      outcome: "granted",
+      audience: { kind: "teams", names: ["Ventas"] },
+    });
+    const revoked = row({
+      ...granted,
+      outcome: "revoked",
+      audience: { kind: "units", unitIds: [SOPORTE] },
+      change: {
+        kind: "revoke",
+        target: { kind: "units", unitIds: [VENTAS] },
+        before: after,
+        after: { kind: "units", unitIds: [SOPORTE] },
+      },
+    });
+    expect(viewOf(revoked, ASKER, names, NOW)).toMatchObject({
+      outcome: "revoked",
+      audience: { kind: "teams", names: ["Ventas"] },
+    });
+    // An undone change reads who uses it now (the stored audience), as before.
+    expect(viewOf({ ...revoked, outcome: "undone" }, ASKER, names, NOW)).toMatchObject({
+      audience: { kind: "teams", names: ["Soporte"] },
+    });
+  });
+
   it("an Undo refused for good (changed_since) shows the asker the not-allowed line, without Undo; never a reader", () => {
     // 07.41-16 dropUndo: the receipt stays done, without its Undo hash or window, and records not_allowed.
     const refused = row({
