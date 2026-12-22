@@ -1,13 +1,16 @@
 import {
   CONNECT_LIMITS,
+  ConnectChange,
+  ConnectChoiceQuestion,
   type ConnectOption,
   ConnectOptionId,
-  type ConnectorAccountAudience,
+  ConnectorAccountAudience,
   type ConnectState,
   type ConnectWidget,
 } from "@ocw/contracts";
 import { connectRequests, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
+import { z } from "zod";
 import { canonicalHash } from "../../lib/canonical-json";
 import { randomToken } from "../../lib/crypto";
 import { conflict } from "../../lib/errors";
@@ -89,6 +92,41 @@ export async function loadConnectRequest(
   const [row] = opts.lock ? await query.for("update") : await query;
   return row ?? null;
 }
+
+// ---------------------------------------------------------------- the widgets' server-held detail (07.41-06)
+
+/**
+ * A choice card's detail, kept in the request's `change` jsonb (kind `choice`): the question, single or multi-select,
+ * what a multi-select searches, its commit (the sign-in itself, or Continue), the options picked so far (opaque ids of
+ * `options`) and how many options matched in all (defaults to the stored options). The values stay in `options`.
+ */
+export const ConnectStoredChoice = z.object({
+  kind: z.literal("choice"),
+  question: ConnectChoiceQuestion,
+  multi: z.boolean(),
+  searchable: z.enum(["teams", "people"]).nullable(),
+  commit: z.enum(["sign_in", "continue"]).nullable(),
+  selectedIds: z.array(z.string()).max(CONNECT_LIMITS.storedOptionsMax).default([]),
+  total: z.number().int().nonnegative().optional(),
+});
+export type ConnectStoredChoice = z.infer<typeof ConnectStoredChoice>;
+
+/**
+ * A confirmation's change, kept in `change` (R-03: grant, revoke or disconnect only): who is added or removed (or, for
+ * a disconnect, everyone who uses it), the audience before and after (null after a disconnect), by stable ids. Not
+ * strict: the confirm route adds what it applied (`applied`, plan 16) so an Undo reverses exactly that.
+ */
+export const ConnectStoredChange = z.object({
+  kind: ConnectChange,
+  target: ConnectorAccountAudience,
+  before: ConnectorAccountAudience,
+  after: ConnectorAccountAudience.nullable(),
+});
+export type ConnectStoredChange = z.infer<typeof ConnectStoredChange>;
+
+/** The part of `candidate` a secret card shows: where to find the key, from the reviewed directory (display only). */
+export const ConnectStoredCandidate = z.object({ keyHint: z.string().min(1).max(200).optional() });
+export type ConnectStoredCandidate = z.infer<typeof ConnectStoredCandidate>;
 
 /** What a transition may change (never the asker, the agent, the turn, the conversation or the intent). */
 export type ConnectRequestChange = Partial<

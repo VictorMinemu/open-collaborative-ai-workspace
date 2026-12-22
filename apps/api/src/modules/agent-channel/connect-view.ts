@@ -1,20 +1,33 @@
 import {
   type AgentCardField,
   type AgentCardStatus,
+  CONNECT_LIMITS,
   type ConnectAskerView,
   type ConnectAudienceLine,
   ConnectCardView,
   type ConnectCopyKey,
+  ConnectErrorCode,
   type ConnectLanguage,
-  type ConnectorAccountAudience,
+  ConnectorAccountAudience,
+  type ConnectReaderView,
   type ConnectReceiptOutcome,
   ConnectState,
   ConnectWidget,
   connectText,
+  FORMER_MEMBER_NAME,
   Id,
 } from "@ocw/contracts";
-import { connectorAccounts, connectRequests, messageCards, orgMembers, type Tx } from "@ocw/db";
-import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import {
+  agents,
+  connectorAccounts,
+  connectRequests,
+  messageCards,
+  orgMembers,
+  orgUnits,
+  type Tx,
+  unitMemberships,
+} from "@ocw/db";
+import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
@@ -22,7 +35,17 @@ import { updatePlatformCardNotified } from "./card-followers";
 import type { AgentTurnRow } from "./claim";
 import { postConnectorTurnCard } from "./connect-card";
 import { labelKindOf } from "./connect-pipeline";
-import { type ConnectRequestRow, createConnectRequest } from "./connect-requests";
+import {
+  type ConnectRequestRow,
+  ConnectStoredCandidate,
+  ConnectStoredChange,
+  ConnectStoredChoice,
+  type ConnectStoredOption,
+  connectKeyOf,
+  createConnectRequest,
+  expiryFor,
+  optionView,
+} from "./connect-requests";
 
 /**
  * Phase 07.41 (D-03; CC-12): the platform-owned `connect` card. One card per request moves through the five widgets;
@@ -40,8 +63,8 @@ import { type ConnectRequestRow, createConnectRequest } from "./connect-requests
  */
 
 export const CONNECT_FIELD_LABEL = "connect";
-/** UI-SPEC: the sign-in card (and the choice and secret cards) expire after 24 hours. */
-export const CONNECT_CARD_TTL_MS = 24 * 60 * 60 * 1000;
+/** UI-SPEC: the sign-in card (and the choice and secret cards) expire after 24 hours (`expiryFor`). */
+export const CONNECT_CARD_TTL_MS = expiryFor("sign_in") as number;
 /** UI-SPEC W2: the same-service hint names an account connected in the last 10 minutes. */
 const PREVIOUS_LABEL_WINDOW = "10 minutes";
 const STATUS_LABEL_MAX = 24;
@@ -229,7 +252,49 @@ export async function updateConnectCard(tx: Tx, core: Core, row: ConnectRequestR
 
 // ---------------------------------------------------------------- the per-viewer view
 
-/** How an audience reads on the card (names are resolved per viewer by later widgets; counts only here). */
+/**
+ * The names and counts a batch of views needs, read in the viewer's own tenant transaction (`connectNamesOf`), so a
+ * view never shows what the viewer could not read. Keys are stable ids; nothing here leaves the server as an id.
+ */
+export interface ConnectNames {
+  /** Unit id → name, for units that still exist. */
+  units: ReadonlyMap<string, string>;
+  /** User id → display name, for active members. */
+  people: ReadonlyMap<string, string>;
+  /** Bot id → name. */
+  bots: ReadonlyMap<string, string>;
+  /** How many active people an audience reaches (`connectAudienceKey`). */
+  counts: ReadonlyMap<string, number>;
+  /** Request id → the label of the asker's other account of this service connected in the last 10 minutes. */
+  previousLabels: ReadonlyMap<string, string>;
+  /** Request id → its card's message id (the newer card a superseded one points at). */
+  cards: ReadonlyMap<string, string>;
+}
+
+export const emptyConnectNames = (): ConnectNames => ({
+  units: new Map(),
+  people: new Map(),
+  bots: new Map(),
+  counts: new Map(),
+  previousLabels: new Map(),
+  cards: new Map(),
+});
+
+/** A stable key of an audience (ids sorted), for its people count. */
+export function connectAudienceKey(audience: ConnectorAccountAudience): string {
+  switch (audience.kind) {
+    case "units":
+      return `units:${[...audience.unitIds].sort().join(",")}`;
+    case "people":
+      return `people:${[...audience.userIds].sort().join(",")}`;
+    case "bot":
+      return `bot:${audience.agentId}`;
+    default:
+      return audience.kind;
+  }
+}
+
+/** How an audience reads on the card from its ids alone (counts, no names); `namedLineOf` is the named line. */
 export function audienceLineOf(audience: ConnectorAccountAudience | null): ConnectAudienceLine {
   switch (audience?.kind) {
     case undefined:
@@ -244,6 +309,242 @@ export function audienceLineOf(audience: ConnectorAccountAudience | null): Conne
     case "bot":
       return { kind: "bot", names: [], more: 0, people: null };
   }
+}
+
+const NAME_MAX = 200;
+
+/**
+ * A line's names (R-04): the live names in alphabetical order, then one "Former team" / "Former member" per gone
+ * target. Up to `CONNECT_LIMITS.lineNamesMax` names are all shown; more read as the first two and "and n more".
+ */
+function listedNames(
+  found: ReadonlyArray<string | undefined>,
+  former: string,
+  language: ConnectLanguage,
+): { names: string[]; more: number } {
+  const collator = new Intl.Collator(language, { sensitivity: "base" });
+  const live = found.filter((n): n is string => typeof n === "string").sort(collator.compare);
+  const all = [...live, ...Array.from({ length: found.length - live.length }, () => former)].map((n) =>
+    n.slice(0, NAME_MAX),
+  );
+  if (all.length <= CONNECT_LIMITS.lineNamesMax) return { names: all, more: 0 };
+  return { names: all.slice(0, 2), more: all.length - 2 };
+}
+
+/** An audience as the viewer reads it: names as they may see them, the people it reaches, never an id. */
+export function namedLineOf(
+  audience: ConnectorAccountAudience | null,
+  names: ConnectNames,
+  language: ConnectLanguage,
+): ConnectAudienceLine {
+  if (!audience || audience.kind === "owner") return { kind: "me", names: [], more: 0, people: null };
+  const people = names.counts.get(connectAudienceKey(audience)) ?? null;
+  switch (audience.kind) {
+    case "company":
+      return { kind: "company", names: [], more: 0, people };
+    case "units":
+      return {
+        kind: "teams",
+        ...listedNames(
+          audience.unitIds.map((id) => names.units.get(id)),
+          connectText(language, "former_team"),
+          language,
+        ),
+        people,
+      };
+    case "people":
+      return {
+        kind: "people",
+        ...listedNames(
+          audience.userIds.map((id) => names.people.get(id)),
+          connectText(language, "former_member"),
+          language,
+        ),
+        people,
+      };
+    case "bot":
+      return {
+        kind: "bot",
+        names: [(names.bots.get(audience.agentId) ?? connectText(language, "former_bot")).slice(0, NAME_MAX)],
+        more: 0,
+        people: null,
+      };
+  }
+}
+
+/** The row's stored audience, strictly parsed; null when absent (the asker alone), undefined when malformed. */
+function storedAudienceOf(value: unknown): ConnectorAccountAudience | null | undefined {
+  if (value === null || value === undefined) return null;
+  const parsed = ConnectorAccountAudience.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** Whether a failure can be tried again from the same card (UI-SPEC errors). */
+const ERROR_RETRYABLE: Readonly<Record<ConnectErrorCode, boolean>> = {
+  vendor_cancel: true,
+  service_down: true,
+  key_rejected: true,
+  not_allowed: false,
+  insecure_install: false,
+};
+
+function errorOf(row: ConnectRequestRow): ConnectAskerView["error"] {
+  if (row.state !== "failed" || !row.resultCode) return null;
+  const code = ConnectErrorCode.safeParse(row.resultCode);
+  return code.success ? { code: code.data, retryable: ERROR_RETRYABLE[code.data] } : null;
+}
+
+const isoOf = (value: string | null): string | null => (value ? new Date(value).toISOString() : null);
+
+/** The reader view: who is connecting what and where it stands; never a request id, a hash, an audience or a label. */
+function readerViewOf(
+  p: { widget: ConnectWidget; state: ConnectState; service: string; expiresAt: string | null },
+  askerName: string,
+  now: number,
+): ConnectReaderView {
+  return {
+    viewerIsAsker: false,
+    widget: p.widget,
+    state: isExpired(p.state, p.expiresAt, now) ? "expired" : p.state,
+    askerName: askerName.slice(0, NAME_MAX),
+    service: p.service,
+  };
+}
+
+/** The asker's view of a row, before the contract check (null when the row lacks what its widget needs). */
+function askerViewOfRow(row: ConnectRequestRow, names: ConnectNames, now: number): unknown {
+  if (!row.actionHash) return null;
+  const language = row.language as ConnectLanguage;
+  // A receipt does not expire (UI-SPEC); every other widget expires at its stored time.
+  const expiresAt = row.widget === "receipt" ? null : isoOf(row.expiresAt);
+  const state: ConnectState = isExpired(row.state, expiresAt, now) ? "expired" : row.state;
+  const base = {
+    viewerIsAsker: true as const,
+    requestId: row.id,
+    state,
+    service: row.service,
+    language,
+    expiresAt,
+    actionHash: row.actionHash,
+    error: errorOf(row),
+    supersededBy:
+      row.state === "superseded" && row.supersededBy ? (names.cards.get(row.supersededBy) ?? null) : null,
+  };
+  const audience = storedAudienceOf(row.audience);
+  const line = (a: ConnectorAccountAudience | null) => namedLineOf(a, names, language);
+
+  switch (row.widget) {
+    case "choice": {
+      const detail = ConnectStoredChoice.safeParse(row.change);
+      if (!detail.success) return null;
+      const stored = row.options as ConnectStoredOption[];
+      const byId = new Map(stored.map((o) => [o.id, o]));
+      const selectedIds = [...new Set(detail.data.selectedIds)].filter((id) => byId.has(id));
+      const picked = new Set(selectedIds);
+      // Selected options stay pinned at the top (UI-SPEC W1), then the rest in stored order.
+      const ordered = [
+        ...selectedIds.map((id) => byId.get(id) as ConnectStoredOption),
+        ...stored.filter((o) => !picked.has(o.id)),
+      ];
+      return {
+        ...base,
+        widget: "choice",
+        question: detail.data.question,
+        options: ordered.slice(0, CONNECT_LIMITS.optionsMax).map(optionView),
+        selectedIds,
+        multi: detail.data.multi,
+        searchable: detail.data.searchable,
+        total: Math.max(
+          detail.data.total ?? stored.length,
+          Math.min(stored.length, CONNECT_LIMITS.optionsMax),
+        ),
+        commit: detail.data.multi ? (detail.data.commit ?? "continue") : null,
+      };
+    }
+    case "sign_in":
+      if (audience === undefined) return null;
+      return {
+        ...base,
+        widget: "sign_in",
+        label: row.label,
+        labelKind: row.label ? labelKindOf(row.label) : "account",
+        audience: line(audience),
+        previousLabel: names.previousLabels.get(row.id) ?? null,
+      };
+    case "secret": {
+      if (audience === undefined) return null;
+      const candidate = ConnectStoredCandidate.safeParse(row.candidate ?? {});
+      return {
+        ...base,
+        widget: "secret",
+        label: row.label,
+        fieldLabel: "service_key",
+        hint: candidate.success ? (candidate.data.keyHint ?? null) : null,
+        audience: line(audience),
+      };
+    }
+    case "confirm": {
+      const change = ConnectStoredChange.safeParse(row.change);
+      if (!change.success || !row.label) return null;
+      return {
+        ...base,
+        widget: "confirm",
+        change: change.data.kind,
+        label: row.label,
+        target: line(change.data.target),
+        before: line(change.data.before),
+        after: change.data.after ? line(change.data.after) : null,
+      };
+    }
+    case "receipt": {
+      if (!row.outcome || audience === undefined) return null;
+      const outcome = row.outcome;
+      const mismatch =
+        row.label !== null &&
+        row.providerLabel !== null &&
+        connectKeyOf(row.providerLabel) !== connectKeyOf(row.label);
+      // Undo for a fresh connect, grant or revoke (R-04: never for a disconnect), while its window is open.
+      const undoable = outcome === "connected" || outcome === "granted" || outcome === "revoked";
+      const until = isoOf(row.undoUntil);
+      return {
+        ...base,
+        widget: "receipt",
+        outcome,
+        label: row.label,
+        audience: outcome === "asked_admin" ? null : line(audience),
+        providerLabel: mismatch ? row.providerLabel : null,
+        undo:
+          undoable && row.undoHash && until && Date.parse(until) > now
+            ? { until, undoHash: row.undoHash }
+            : null,
+        connectAgain: outcome === "disconnected" || (outcome === "undone" && row.intent === "connect"),
+      };
+    }
+  }
+}
+
+/**
+ * The `connect` view of `row` as `viewerId` sees it, checked against the contract (null when the row lacks what its
+ * widget needs). The asker gets the widget's full state; anyone else the reader view (`names.people` names the asker,
+ * "Former member" once they are gone). Pure: names and counts come from `connectNamesOf`.
+ */
+export function viewOf(
+  row: ConnectRequestRow,
+  viewerId: string,
+  names: ConnectNames,
+  now = Date.now(),
+): ConnectCardView | null {
+  const view =
+    viewerId === row.askerUserId
+      ? askerViewOfRow(row, names, now)
+      : readerViewOf(
+          { ...row, expiresAt: row.widget === "receipt" ? null : isoOf(row.expiresAt) },
+          names.people.get(row.askerUserId) ?? FORMER_MEMBER_NAME,
+          now,
+        );
+  if (view === null) return null;
+  const checked = ConnectCardView.safeParse(view);
+  return checked.success ? checked.data : null;
 }
 
 /** The label of the asker's other account of this server connected in the last 10 minutes (UI-SPEC W2 hint). */
@@ -267,39 +568,137 @@ async function previousLabelOf(tx: Tx, row: ConnectRequestRow): Promise<string |
   return prev ? prev.label.slice(0, 60) : null;
 }
 
+const uuidArray = (ids: readonly string[]) =>
+  sql`array[${sql.join(
+    ids.map((id) => sql`${id}::uuid`),
+    sql`, `,
+  )}]::uuid[]`;
+
 /**
- * The asker's view of their request (null when the row's widget has no view yet: plan 06 completes the choice,
- * secret, confirm and receipt views). Read in the asker's own transaction.
+ * The names and counts the views of `rows` need (T-07.41-06-02), read in the caller's tenant transaction as the viewer:
+ * unit and bot names, active members' names (a deleted unit or a deactivated member is simply absent, and reads "Former
+ * team" / "Former member"), how many active people each audience reaches (a team counts its members and those of the
+ * teams below it), the same-service hint of sign-in cards and the newer card of superseded ones (the asker's own rows).
  */
+export async function connectNamesOf(tx: Tx, rows: readonly ConnectRequestRow[]): Promise<ConnectNames> {
+  const audiences: ConnectorAccountAudience[] = [];
+  for (const row of rows) {
+    const audience = storedAudienceOf(row.audience);
+    if (audience) audiences.push(audience);
+    if (row.widget === "confirm") {
+      const change = ConnectStoredChange.safeParse(row.change);
+      if (change.success)
+        audiences.push(
+          change.data.target,
+          change.data.before,
+          ...(change.data.after ? [change.data.after] : []),
+        );
+    }
+  }
+  const unitIds = [...new Set(audiences.flatMap((a) => (a.kind === "units" ? a.unitIds : [])))];
+  const userIds = [
+    ...new Set([
+      ...audiences.flatMap((a) => (a.kind === "people" ? a.userIds : [])),
+      ...rows.map((r) => r.askerUserId),
+    ]),
+  ];
+  const botIds = [...new Set(audiences.flatMap((a) => (a.kind === "bot" ? [a.agentId] : [])))];
+
+  const units = new Map(
+    unitIds.length === 0
+      ? []
+      : (
+          await tx
+            .select({ id: orgUnits.id, name: orgUnits.name })
+            .from(orgUnits)
+            .where(inArray(orgUnits.id, unitIds))
+        ).map((u) => [u.id, u.name]),
+  );
+  const people = new Map(
+    userIds.length === 0
+      ? []
+      : (
+          await tx
+            .select({ id: orgMembers.userId, name: orgMembers.displayName })
+            .from(orgMembers)
+            .where(and(inArray(orgMembers.userId, userIds), isNull(orgMembers.deactivatedAt)))
+        ).map((m) => [m.id, m.name]),
+  );
+  const bots = new Map(
+    botIds.length === 0
+      ? []
+      : (
+          await tx.select({ id: agents.id, name: agents.name }).from(agents).where(inArray(agents.id, botIds))
+        ).map((b) => [b.id, b.name]),
+  );
+
+  const counts = new Map<string, number>();
+  for (const audience of audiences) {
+    const key = connectAudienceKey(audience);
+    if (counts.has(key)) continue;
+    if (audience.kind === "company") {
+      const [r] = await tx
+        .select({ n: sql<number>`count(*)::int` })
+        .from(orgMembers)
+        .where(isNull(orgMembers.deactivatedAt));
+      counts.set(key, Number(r?.n ?? 0));
+    } else if (audience.kind === "units") {
+      const [r] = await tx
+        .select({ n: sql<number>`count(distinct ${orgMembers.userId})::int` })
+        .from(orgMembers)
+        .innerJoin(
+          unitMemberships,
+          and(
+            eq(unitMemberships.organizationId, orgMembers.organizationId),
+            eq(unitMemberships.userId, orgMembers.userId),
+          ),
+        )
+        .innerJoin(
+          orgUnits,
+          and(
+            eq(orgUnits.organizationId, unitMemberships.organizationId),
+            eq(orgUnits.id, unitMemberships.unitId),
+          ),
+        )
+        .where(
+          and(isNull(orgMembers.deactivatedAt), sql`${orgUnits.path} && ${uuidArray(audience.unitIds)}`),
+        );
+      counts.set(key, Number(r?.n ?? 0));
+    } else if (audience.kind === "people") {
+      counts.set(key, new Set(audience.userIds.filter((id) => people.has(id))).size);
+    }
+  }
+
+  const previousLabels = new Map<string, string>();
+  for (const row of rows) {
+    if (row.widget !== "sign_in") continue;
+    const label = await previousLabelOf(tx, row);
+    if (label) previousLabels.set(row.id, label);
+  }
+
+  const newer = [
+    ...new Set(rows.flatMap((r) => (r.state === "superseded" && r.supersededBy ? [r.supersededBy] : []))),
+  ];
+  const cards = new Map<string, string>();
+  for (const r of newer.length === 0
+    ? []
+    : await tx
+        .select({ id: connectRequests.id, cardMessageId: connectRequests.cardMessageId })
+        .from(connectRequests)
+        .where(inArray(connectRequests.id, newer))) {
+    if (r.cardMessageId) cards.set(r.id, r.cardMessageId);
+  }
+  return { units, people, bots, counts, previousLabels, cards };
+}
+
+/** The asker's view of their request, read in the asker's own transaction (null when it has no view). */
 export async function askerViewOf(
   tx: Tx,
   row: ConnectRequestRow,
   now = Date.now(),
 ): Promise<ConnectAskerView | null> {
-  if (!row.actionHash) return null;
-  const expiresAt = row.expiresAt ? new Date(row.expiresAt).toISOString() : null;
-  const base = {
-    viewerIsAsker: true as const,
-    requestId: row.id,
-    state: isExpired(row.state, expiresAt, now) ? ("expired" as const) : row.state,
-    service: row.service,
-    language: row.language as ConnectLanguage,
-    expiresAt,
-    actionHash: row.actionHash,
-    error: null,
-    supersededBy: row.supersededBy,
-  };
-  if (row.widget === "sign_in") {
-    return {
-      ...base,
-      widget: "sign_in",
-      label: row.label,
-      labelKind: row.label ? labelKindOf(row.label) : "account",
-      audience: audienceLineOf(row.audience as ConnectorAccountAudience | null),
-      previousLabel: await previousLabelOf(tx, row),
-    };
-  }
-  return null;
+  const view = viewOf(row, row.askerUserId, await connectNamesOf(tx, [row]), now);
+  return view?.viewerIsAsker ? view : null;
 }
 
 /** The `connect` views of `messageIds` as `viewerId` sees them (see the file's comment). */
@@ -344,6 +743,7 @@ async function connectViewsOf(
             ),
           );
   const byId = new Map(rows.map((r) => [r.id, r]));
+  const ownNames = rows.length === 0 ? emptyConnectNames() : await connectNamesOf(tx, rows);
 
   const askerIds = [
     ...new Set(parsed.filter((c) => c.header.askerId !== viewerId).map((c) => c.header.askerId)),
@@ -360,21 +760,18 @@ async function connectViewsOf(
   );
 
   for (const { messageId, header } of parsed) {
-    let view: unknown = null;
+    let view: ConnectCardView | null = null;
     if (header.askerId === viewerId) {
       const row = byId.get(header.requestId);
-      if (row && row.cardMessageId === messageId) view = await askerViewOf(tx, row, now);
+      if (row && row.cardMessageId === messageId) view = viewOf(row, viewerId, ownNames, now);
     } else {
-      view = {
-        viewerIsAsker: false,
-        widget: header.widget,
-        state: isExpired(header.state, header.expiresAt, now) ? "expired" : header.state,
-        askerName: (names.get(header.askerId) ?? "Former member").slice(0, 200),
-        service: header.service,
-      };
+      // The reader cannot read the owner-only row: the view comes from the card's own field.
+      const checked = ConnectCardView.safeParse(
+        readerViewOf(header, names.get(header.askerId) ?? FORMER_MEMBER_NAME, now),
+      );
+      view = checked.success ? checked.data : null;
     }
-    const checked = ConnectCardView.safeParse(view);
-    if (checked.success) out.set(messageId, checked.data);
+    if (view) out.set(messageId, view);
   }
   return out;
 }
