@@ -583,3 +583,130 @@ describe("a bot's fixed account is bound into the action hash and named on the c
     });
   });
 });
+
+describe("approval cards name the exact account from connector_accounts (07.40-12, D-04)", () => {
+  type Mode = "per_member_oauth" | "per_member_secret" | "org_oauth";
+  const ACCOUNT_TABLES = [
+    "connector_connections",
+    "connector_org_connections",
+    "connector_bot_connections",
+    "connector_accounts",
+  ];
+  async function dropAccounts() {
+    for (const table of ACCOUNT_TABLES)
+      await f.su.query(`delete from app.${table} where organization_id = $1 and server_id = $2`, [
+        f.orgA,
+        f.notesId,
+      ]);
+  }
+  async function onMode(mode: Mode, run: () => Promise<void>) {
+    await dropAccounts();
+    await f.su.query("update app.mcp_servers set auth_mode = $2 where id = $1", [f.notesId, mode]);
+    try {
+      await run();
+    } finally {
+      await dropAccounts();
+      await f.su.query("update app.mcp_servers set auth_mode = 'org_secret' where id = $1", [f.notesId]);
+    }
+  }
+  /** One account written straight to connector_accounts (no earlier table row). */
+  async function account(p: {
+    custody: "member" | "org" | "bot";
+    label: string;
+    people?: string[];
+  }): Promise<string> {
+    const id = randomUUID();
+    const shape = {
+      member: { audience: "owner", owner: f.samId, agent: null, aad: 2, isDefault: true },
+      org: { audience: p.people ? "people" : "company", owner: null, agent: null, aad: 4, isDefault: false },
+      bot: { audience: "bot", owner: null, agent: f.keeperId, aad: 5, isDefault: false },
+    }[p.custody];
+    await f.su.query(
+      `insert into app.connector_accounts (id, organization_id, server_id, custody, method, audience_kind, owner_user_id,
+         agent_id, label, label_key, is_default, aad_form, status, created_by)
+       values ($1, $2, $3, $4, 'oauth', $5, $6, $7, $8, lower($8), $9, $10, 'connected', $11)`,
+      [
+        id,
+        f.orgA,
+        f.notesId,
+        p.custody,
+        shape.audience,
+        shape.owner,
+        shape.agent,
+        p.label,
+        shape.isDefault,
+        shape.aad,
+        f.victorId,
+      ],
+    );
+    for (const userId of p.people ?? [])
+      await f.su.query(
+        "insert into app.connector_account_audiences (organization_id, account_id, kind, target_id, created_by) values ($1, $2, 'user', $3, $4)",
+        [f.orgA, id, userId, f.victorId],
+      );
+    return id;
+  }
+  async function boundRequest(connectionId: string, text: string) {
+    const t = await seedTurn(f);
+    const id = requiredId(await callFor(f, t, { text }, { connectionId, defaultAccount: false }));
+    const row = await approvalRow(f, id);
+    return { id, cardMessageId: row.card_message_id as string };
+  }
+  const viewAccount = async (as: TestClient, id: string) => {
+    const detail = ApprovalDetail.parse(await ok(get(as, id)));
+    if (detail.view.type !== "tool_call") throw new Error("not a tool_call view");
+    return detail.view.account;
+  };
+
+  it("a call bound to a team account shows its label to the asker; a removed account says so", async () => {
+    await setRule(f, { mode: "always", approverKind: "admins" });
+    await onMode("org_oauth", async () => {
+      const soporte = await account({ custody: "org", label: "Soporte", people: [f.samId] });
+      const { id, cardMessageId } = await boundRequest(soporte, "team");
+      expect(await viewAccount(f.sam, id)).toEqual({ name: "Soporte", isDefault: false });
+      expect((await cardOf(f.sam, cardMessageId)).approval?.account).toEqual({
+        name: "Soporte",
+        isDefault: false,
+      });
+      // Another decider learns only that some other account is bound, never its label.
+      expect(await viewAccount(f.victor, id)).toEqual({ other: true });
+      await f.su.query("delete from app.connector_accounts where id = $1", [soporte]);
+      expect(await viewAccount(f.sam, id)).toEqual({ removed: true });
+    });
+  });
+
+  it("a personal account's label is shown only to its owner", async () => {
+    await setRule(f, { mode: "always", approverKind: "admins" });
+    await onMode("per_member_oauth", async () => {
+      const own = await account({ custody: "member", label: "Work mail" });
+      const { id } = await boundRequest(own, "mine");
+      expect(await viewAccount(f.sam, id)).toEqual({ name: "Work mail", isDefault: true });
+      expect(await viewAccount(f.victor, id)).toEqual({ other: true });
+      expect(JSON.stringify(await ok(get(f.victor, id)))).not.toContain("Work mail");
+    });
+  });
+
+  it("the bot atom comes from a bot account in connector_accounts, connected or needing a reconnect", async () => {
+    await setRule(f, { mode: "always", approverKind: "requester" });
+    await onMode("per_member_secret", async () => {
+      const plain = await requestFor({ text: "atom" });
+      const plainHash = (await storedAction(f, plain.id)).action_hash as string;
+      await clearRequests(f);
+      const bot = await account({ custody: "bot", label: "Keeper mailbox" });
+      const fixed = await requestFor({ text: "atom" });
+      const detail = ApprovalDetail.parse(await ok(get(f.sam, fixed.id)));
+      if (detail.view.type !== "tool_call") throw new Error("not a tool_call view");
+      expect(detail.view.source).toEqual({ kind: "connector", name: "Notes", account: "bot", keyName: null });
+      const fixedHash = (await storedAction(f, fixed.id)).action_hash as string;
+      expect(fixedHash).not.toBe(plainHash);
+      expect((await approvalRow(f, fixed.id)).action_hash).toBe(fixedHash);
+      await f.su.query("update app.connector_accounts set status = 'needs_reconnect' where id = $1", [bot]);
+      await expectStatus(decideAs(f, f.sam, fixed.id, "approved"), 200);
+      // Without the bot's account the call is the asker's again, with the hash of before.
+      await clearRequests(f);
+      await f.su.query("delete from app.connector_accounts where id = $1", [bot]);
+      const gone = await requestFor({ text: "atom" });
+      expect((await storedAction(f, gone.id)).action_hash).toBe(plainHash);
+    });
+  });
+});
