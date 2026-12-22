@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { CONNECT_LIMITS, type ConnectLanguage, connectText, Id } from "@ocw/contracts";
-import { connectRequests, type Tx, tenantOf } from "@ocw/db";
-import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
+import { agentTurns, connectRequests, type Tx, tenantOf } from "@ocw/db";
+import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
@@ -41,6 +41,11 @@ import { postConnectCard, updateConnectCard } from "./connect-view";
  *   The connector proxy passes it to `pickAccount` as `chosenAccountId`, which only settles a tie among the accounts
  *   usable now: 07.40 decides again on every call, and a choice whose account is no longer usable is ignored.
  *
+ * Security review: a choice never launders a turn's marks (they only ever go up). The request keeps the taint (`tainted`)
+ * and the member-data and session-output marks (`candidate.marks`) of the turn that posted it, raised by every turn that
+ * reuses the waiting card and carried into a card that replaces it; the posting transaction re-reads the turn's taint
+ * (`postConnectCard`), and the tap re-reads the originating turn. The re-run turn starts with all three marks.
+ *
  * Only a turn a person is waiting on posts a card (`accountChoiceTurn`): an automation run, a consultation, a Work Zone
  * wake-up or a private helper keeps 07.40's refusal unchanged. Ids and codes only in audits.
  */
@@ -55,6 +60,57 @@ const CARD_ORIGINS: ReadonlySet<string> = new Set(["mention", "reply_mode", "que
 /** Whether a refused tie on this turn may become a choice card. */
 export const accountChoiceTurn = (turn: Pick<AgentTurnRow, "privateKind" | "originKind">): boolean =>
   !turn.privateKind && CARD_ORIGINS.has(turn.originKind);
+
+/** The marks a turn's continuation carries: its taint, a member's sign-in data and a Work Zone session's output. */
+export interface TurnMarks {
+  tainted: boolean;
+  memberData: boolean;
+  sessionOutputRead: boolean;
+}
+
+const NO_MARKS: TurnMarks = { tainted: false, memberData: false, sessionOutputRead: false };
+
+/** What a request keeps in `candidate` (unused otherwise by an account choice): the marks besides `tainted`. */
+const StoredMarks = z.object({
+  marks: z.object({ memberData: z.boolean(), sessionOutputRead: z.boolean() }),
+});
+
+const unionMarks = (a: TurnMarks, b: TurnMarks): TurnMarks => ({
+  tainted: a.tainted || b.tainted,
+  memberData: a.memberData || b.memberData,
+  sessionOutputRead: a.sessionOutputRead || b.sessionOutputRead,
+});
+
+const sameMarks = (a: TurnMarks, b: TurnMarks): boolean =>
+  a.tainted === b.tainted && a.memberData === b.memberData && a.sessionOutputRead === b.sessionOutputRead;
+
+/** The marks a request carries. */
+function marksOf(row: Pick<ConnectRequestRow, "tainted" | "candidate">): TurnMarks {
+  const stored = StoredMarks.safeParse(row.candidate ?? {});
+  return {
+    tainted: row.tainted,
+    memberData: stored.success && stored.data.marks.memberData,
+    sessionOutputRead: stored.success && stored.data.marks.sessionOutputRead,
+  };
+}
+
+const storedMarks = (m: TurnMarks) => ({
+  marks: { memberData: m.memberData, sessionOutputRead: m.sessionOutputRead },
+});
+
+/** A turn's marks as they stand now (none when the turn is gone). */
+async function liveMarks(tx: Tx, eventId: string): Promise<TurnMarks> {
+  const [row] = await tx
+    .select({
+      tainted: agentTurns.tainted,
+      memberData: agentTurns.memberData,
+      sessionOutputRead: agentTurns.sessionOutputRead,
+    })
+    .from(agentTurns)
+    .where(eq(agentTurns.eventId, eventId))
+    .limit(1);
+  return row ?? NO_MARKS;
+}
 
 /** An option's server-held value: the account it stands for. */
 const AccountOptionValue = z.strictObject({ kind: z.literal("account"), accountId: Id });
@@ -118,16 +174,17 @@ export async function latestAccountChoice(tx: Tx, p: ChoiceKey): Promise<string 
 
 /** What `planAccountChoice` decided: post a card (replacing a waiting one), or nothing (the person is already asked). */
 export type AccountChoicePlan =
-  | { post: true; replaces: string | null; language: ConnectLanguage }
+  | { post: true; replaces: string | null; language: ConnectLanguage; marks: TurnMarks }
   | { post: false };
 
 /**
  * In the call's transaction, as the asker: whether the tie `tie` needs a new card. A waiting (idle or pending, not
- * expired) account-choice card of the asker for this conversation and server with the same accounts answers "no".
+ * expired) account-choice card of the asker for this conversation and server with the same accounts answers "no", and
+ * takes on this turn's marks (`turnEventId`, read now); a card that replaces a waiting one carries both turns' marks.
  */
 export async function planAccountChoice(
   tx: Tx,
-  p: ChoiceKey & { tie: readonly AccountCandidate[] },
+  p: ChoiceKey & { tie: readonly AccountCandidate[]; turnEventId: string },
 ): Promise<AccountChoicePlan> {
   if (tenantOf(tx).userId !== p.askerId || p.tie.length < 2) return { post: false };
   const mine = await tx
@@ -143,13 +200,39 @@ export async function planAccountChoice(
         inArray(connectRequests.state, ["idle", "pending"]),
       ),
     )
-    .orderBy(desc(connectRequests.createdAt));
+    .orderBy(desc(connectRequests.createdAt))
+    .for("update");
   const waiting = mine.find((r) => !lapsed(r));
   const wanted = p.tie.map((c) => c.accountId).sort();
+  const turn = await liveMarks(tx, p.turnEventId);
   if (waiting) {
-    if (waiting.state === "pending") return { post: false };
     const shown = accountIdsOf(waiting.options as ConnectStoredOption[]);
-    if (shown.length === wanted.length && shown.every((id, i) => id === wanted[i])) return { post: false };
+    const same = shown.length === wanted.length && shown.every((id, i) => id === wanted[i]);
+    if (waiting.state === "pending" || same) {
+      // The person is already asked: the waiting card takes on this turn's marks (they only ever go up).
+      const before = marksOf(waiting);
+      const after = unionMarks(before, turn);
+      if (!sameMarks(before, after)) {
+        // Only ever up: the taint is OR-ed in SQL (a transition never lowers or sets it), on the row read above.
+        const raised = await tx
+          .update(connectRequests)
+          .set({
+            tainted: sql`${connectRequests.tainted} or ${after.tainted}`,
+            candidate: storedMarks(after),
+            updatedAt: sql`clock_timestamp()`,
+          })
+          .where(
+            and(
+              eq(connectRequests.id, waiting.id),
+              eq(connectRequests.askerUserId, p.askerId),
+              eq(connectRequests.updatedAt, waiting.updatedAt),
+            ),
+          )
+          .returning({ id: connectRequests.id });
+        if (raised.length !== 1) throw new Error("account choice marks not raised");
+      }
+      return { post: false };
+    }
   }
   // The card speaks the language of the asker's newest connect card (English when there is none).
   const [last] = await tx
@@ -158,7 +241,12 @@ export async function planAccountChoice(
     .where(eq(connectRequests.askerUserId, p.askerId))
     .orderBy(desc(connectRequests.createdAt))
     .limit(1);
-  return { post: true, replaces: waiting?.id ?? null, language: (last?.language ?? "en") as ConnectLanguage };
+  return {
+    post: true,
+    replaces: waiting?.id ?? null,
+    language: (last?.language ?? "en") as ConnectLanguage,
+    marks: unionMarks(turn, waiting ? marksOf(waiting) : NO_MARKS),
+  };
 }
 
 /**
@@ -221,7 +309,9 @@ export async function postAccountChoice(
       options,
       change: change as unknown as Record<string, unknown>,
       actionHash: accountChoiceHashOf({ requestId, serverId: server.id, options }),
-      tainted: turn.tainted,
+      // The posting transaction raises `tainted` again from the turn as it stands then (`postConnectCard`).
+      tainted: plan.marks.tainted || turn.tainted,
+      candidate: storedMarks(plan.marks),
       language: plan.language,
       expiresAt: expiresAtFor("choice"),
     },
@@ -309,6 +399,8 @@ export async function resumeAccountChoice(
     );
     if (!done) return "moved";
     await updateConnectCard(tx, core, done);
+    // Security review: the re-run carries every asking turn's marks, the originating turn's read again now.
+    const marks = unionMarks(marksOf(done), await liveMarks(tx, done.turnEventId));
     if (done.cardMessageId) {
       await core.chatAgent.emitCardAction(
         tx,
@@ -318,8 +410,10 @@ export async function resumeAccountChoice(
           actorUserId: ctx.userId,
           turnUserId: ctx.userId,
           connected: { service: done.service, label },
-          // A choice asked from a tainted turn continues in a tainted turn (set before the event is appended).
-          tainted: done.tainted,
+          // A choice asked from a marked turn continues in a turn with the same marks (set before the append).
+          tainted: marks.tainted,
+          memberData: marks.memberData,
+          sessionOutputRead: marks.sessionOutputRead,
         },
         tenantOf(tx).afterCommit,
       );

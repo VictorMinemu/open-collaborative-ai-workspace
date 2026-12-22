@@ -19,6 +19,7 @@ import {
 } from "@ocw/contracts";
 import {
   agents,
+  agentTurns,
   connectorAccounts,
   connectRequests,
   messageCards,
@@ -227,7 +228,17 @@ export async function postConnectCard(
       origin: { kind: turn.originKind, refId: turn.originRef, turnEventId: turn.eventId },
       // The row is the turn's human's (the post's transaction runs as them), inserted right after the message.
       onInserted: async (tx, messageId) => {
-        inserted = await createConnectRequest(tx, { ...request, cardMessageId: messageId });
+        // Security review (07.41-22): the taint is read again in the posting transaction; it only ever goes up.
+        const [live] = await tx
+          .select({ tainted: agentTurns.tainted })
+          .from(agentTurns)
+          .where(eq(agentTurns.eventId, turn.eventId))
+          .limit(1);
+        inserted = await createConnectRequest(tx, {
+          ...request,
+          tainted: request.tainted === true || live?.tainted === true,
+          cardMessageId: messageId,
+        });
       },
     });
     if (!posted) return { posted: false, messageId: null, requestId: null };

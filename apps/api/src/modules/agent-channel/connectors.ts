@@ -989,6 +989,7 @@ export async function callConnector(
             conversationId: turn.conversationId,
             serverId: server.id,
             tie,
+            turnEventId: turn.eventId,
           });
           return {
             refused: pick.refused,
