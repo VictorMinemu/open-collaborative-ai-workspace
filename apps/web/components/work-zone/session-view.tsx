@@ -471,6 +471,7 @@ function LoadedSession({
   } = useSessionPanel(wide, session.browser, showChanges, hasTimeline, query.data?.checkingChanges === true);
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
+  const returnScrollTop = useRef<number | null>(null);
   const [mode, setMode] = useState<StreamMode>("normal");
   const reading = useRef<ReadingSpot[] | null>(null);
   function changeMode(next: StreamMode) {
@@ -695,7 +696,18 @@ function LoadedSession({
       inBanner,
       onGrow: () => {
         const el = scroller.current;
-        if (el && pinned.current) el.scrollTop = el.scrollHeight;
+        if (!el) return;
+        // Earlier rows can arrive after the receipt. Keep it in view only until the person moves or changes focus.
+        if (el.scrollTop === returnScrollTop.current) {
+          const title = el.querySelector('[data-testid="connect-card-title"]:focus');
+          const card = title?.closest('[data-testid="connect-card-row"]');
+          if (card) {
+            card.scrollIntoView({ block: "nearest" });
+            returnScrollTop.current = el.scrollTop;
+            return;
+          }
+        }
+        if (pinned.current) el.scrollTop = el.scrollHeight;
       },
     }),
     [inBanner],
@@ -713,6 +725,7 @@ function LoadedSession({
       if (!card) return false;
       pinned.current = false;
       card.scrollIntoView({ block: "center" });
+      returnScrollTop.current = el.scrollTop;
       card.querySelector<HTMLElement>('[data-testid="connect-card-title"]')?.focus({ preventScroll: true });
       // Once: a reload later on opens the session where it stands.
       window.history.replaceState(window.history.state, "", window.location.pathname);
@@ -804,6 +817,7 @@ function LoadedSession({
               data-testid="session-scroller"
               onScroll={(e) => {
                 const el = e.currentTarget;
+                if (el.scrollTop !== returnScrollTop.current) returnScrollTop.current = null;
                 pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
               }}
               // The stream fades under the borderless header (ref-4).

@@ -398,12 +398,25 @@ for (const size of SIZES)
         const requestId = await card(page).getAttribute("data-request-id");
         const visited: string[] = [];
         page.on("framenavigated", (f) => f === page.mainFrame() && visited.push(f.url()));
+        // Let the receipt arrive before the rows above it get their height on desktop.
+        const calls = Promise.withResolvers<void>();
+        const lateRows = !phone && language === "es";
+        if (lateRows) {
+          await page.route(`**/work-sessions/${id}/connector-calls?*`, async (route) => {
+            await calls.promise;
+            await route.continue();
+          });
+        }
         await card(page).getByTestId("connect-sign-in").click();
         await expect.poll(() => visited, WAIT).toContain(`${BASE_URL}/work-zone/${id}?connect=${requestId}`);
         const back = card(page).getByTestId("connect-card");
         await expect(back).toHaveAttribute("data-widget", "receipt", WAIT);
         await expect(card(page)).toHaveCount(1);
-        await expect(card(page)).toBeInViewport();
+        await expect(card(page).getByTestId("connect-card-title")).toBeFocused(WAIT);
+        if (lateRows) await expect(rows(page)).toHaveCount(0);
+        calls.resolve();
+        await expect(rows(page).nth(3)).toHaveAttribute("data-state", "ok", WAIT);
+        await expect(card(page)).toBeInViewport({ ratio: phone ? 0 : 0.9 });
         await expect(card(page).getByTestId("connect-card-title")).toBeFocused(WAIT);
         await expect(page).toHaveURL(`${BASE_URL}/work-zone/${id}`);
         expect(await connectionStatus(ana, "Notion")).toBe("connected");
