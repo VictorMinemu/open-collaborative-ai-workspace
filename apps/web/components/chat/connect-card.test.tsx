@@ -14,12 +14,7 @@ import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/lib/api";
-import {
-  CONNECT_CARD_RETURN_KEY,
-  connectRequestKeys,
-  safeAuthorizeUrl,
-  takeConnectCardReturn,
-} from "@/lib/connect-queries";
+import { connectRequestKeys, safeAuthorizeUrl } from "@/lib/connect-queries";
 import { ConnectCard, connectLeadOf, connectPillOf } from "./connect-card";
 
 /**
@@ -292,7 +287,7 @@ describe("connect card: sign-in (W2)", () => {
     expect(out).not.toContain("Sign in");
   });
 
-  it("one tap posts the hash-bound sign-in and sends the whole page to the vendor, remembering the chat route", async () => {
+  it("one tap posts the hash-bound sign-in and sends the whole page to the vendor; the server brings the person back", async () => {
     vi.mocked(api.post).mockResolvedValue({ authorizeUrl: "https://api.notion.example/authorize?state=x" });
     render(signIn());
     (control("connect-sign-in").onClick as () => void)();
@@ -302,12 +297,9 @@ describe("connect card: sign-in (W2)", () => {
       body: { actionHash: HASH },
       schema: ConnectSignInAnswer,
     });
-    expect(JSON.parse(storage.get(CONNECT_CARD_RETURN_KEY) ?? "{}")).toEqual({
-      requestId: REQUEST,
-      return: "/agent/chats/7a1e2b3c?m=1",
-    });
-    expect(takeConnectCardReturn(REQUEST)).toBe("/agent/chats/7a1e2b3c?m=1");
-    expect(storage.has(CONNECT_CARD_RETURN_KEY)).toBe(false);
+    // 07.41 review IN-01: the return to the card is the server's (the sign-in ends at the card's own chat); nothing is
+    // kept in the page's storage that no page ever reads.
+    expect(storage.size).toBe(0);
   });
 
   it("a non-https or non-absolute authorize URL is never followed (http only on an http page)", async () => {
