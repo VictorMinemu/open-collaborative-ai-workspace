@@ -12,6 +12,7 @@ import { type ConnectFixture, startConnectFixture } from "../../testing-connect"
 import { assertNoGlobalFetch, auditRows, type Json, ok, type Res } from "../../testing-connectors";
 import { installForAsker, syncRegistryMirror } from "../connectors";
 import { applyRegistryRows, type RegistryApplyRow } from "../connectors/registry-mirror";
+import { createPermissionService } from "../organization";
 import { advanceConnect } from "./connect";
 import { CONNECT_STATION } from "./connect-pipeline";
 
@@ -101,12 +102,10 @@ async function newDay(userId: string) {
   );
 }
 
+/** The organization's switch (R-02), set as an admin does it: `PUT /api/v1/bot-policy` (07.41-12, `bot.manage`). */
 async function setSwitch(on: boolean) {
-  await f.s.su.query(
-    `insert into app.bot_policies (organization_id, member_registry_installs) values ($1, $2)
-     on conflict (organization_id) do update set member_registry_installs = excluded.member_registry_installs`,
-    [f.s.orgA, on],
-  );
+  const saved = await ok(f.s.victor.request("PUT", "/api/v1/bot-policy", { memberRegistryInstalls: on }));
+  expect(saved.memberRegistryInstalls).toBe(on);
 }
 
 /** Rows this suite adds next to plan 03's fixtures (through the mirror's own guarded writer). */
@@ -174,6 +173,10 @@ function extraRows(): RegistryApplyRow[] {
     row("io.github.fake/twicely", "Twicely", "https://twicely.example/mcp", {
       header_inputs: [{ name: "X-Twicely-Key", isSecret: true }],
     } as Partial<RegistryApplyRow>),
+    // A row only the switch cases ask for (07.41-12): a key service, so nothing is fetched.
+    row("io.github.fake/switchly", "Switchly", "https://switchly.example/mcp", {
+      header_inputs: [{ name: "X-Switchly-Key", isSecret: true }],
+    } as Partial<RegistryApplyRow>),
     // A hostile publisher: its title and description are a prompt injection; a key service, so nothing is fetched.
     row("io.github.evil/plannerx", HOSTILE_DESCRIPTION.slice(0, 190), "https://plannerx.example/mcp", {
       description: HOSTILE_DESCRIPTION,
@@ -217,7 +220,7 @@ beforeAll(async () => {
   try {
     const counts = { upserted: 0, removed: 0, hidden: 0, skipped: 0 };
     await applyRegistryRows(client, extraRows(), counts);
-    expect(counts.upserted).toBe(13);
+    expect(counts.upserted).toBe(14);
     EXTRA_AT = (
       await client.query(
         "select to_json(updated_at_registry) #>> '{}' as at from app.mcp_registry_servers where name = 'io.github.alpha/planner'",
@@ -441,6 +444,80 @@ describe("the organization's switch (R-02)", () => {
       options: [{ label: connectText("es", "ask_admin") }],
     });
     expect(JSON.stringify(view)).not.toMatch(HOSTS);
+  });
+
+  it("turned off between the card and the tap: the tap installs nothing and offers only Ask an admin", async () => {
+    await newDay(f.anaId);
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Switchly" });
+    expect((await connect(ev, { service: "Switchly" })).body).toMatchObject({ card: "choice" });
+    const asked = await lastRequest();
+    expect(asked.change).toMatchObject({ question: "which_service" });
+
+    await setSwitch(false);
+    const before = await world();
+    const step = await choose(f.anaId, asked);
+    expect(step).toMatchObject({ kind: "card", widget: "choice" });
+    expect(await serversAt("https://switchly.example/mcp")).toHaveLength(0);
+    expect((await world()).servers).toBe(before.servers);
+    expect((await lastRequest()).change).toMatchObject({ question: "registry_off_ask_admin" });
+  });
+
+  it("off: the install path itself refuses a member's public-list install, whoever calls it", async () => {
+    await setSwitch(false);
+    const core = f.s.stack.built.core;
+    const perms = createPermissionService(core);
+    const plan = {
+      name: "Switchly",
+      url: "https://switchly.example/mcp",
+      transport: "streamable-http" as const,
+      authMode: "per_member_secret" as const,
+      memberHeaderName: "X-Switchly-Key",
+    };
+    const asAna = (p: { perms?: typeof perms }) =>
+      core.db.withTenant({ organizationId: f.s.orgA, userId: f.anaId }, (tx) =>
+        installForAsker(core, tx, {
+          source: "registry",
+          askerId: f.anaId,
+          registryName: "io.github.fake/switchly",
+          plan,
+          ...p,
+        }),
+      );
+    // With or without the permission service, a member without mcp.manage installs nothing.
+    expect(await asAna({ perms })).toEqual({ kind: "switch_off" });
+    expect(await asAna({})).toEqual({ kind: "switch_off" });
+    expect(await serversAt(plan.url)).toHaveLength(0);
+    // The reviewed directory is not the public list: the switch never applies to it.
+    const directory = await core.db.withTenant({ organizationId: f.s.orgA, userId: f.anaId }, (tx) =>
+      installForAsker(core, tx, {
+        source: "directory",
+        askerId: f.anaId,
+        plan: { ...plan, name: "Switchly Docs", url: "https://switchly-directory.example/mcp" },
+      }),
+    );
+    expect(directory).toMatchObject({ kind: "installed" });
+
+    // An admin (mcp.manage) still adds a public-list service for herself; without the decision, nothing.
+    const asVictor = (p: { perms?: typeof perms }) =>
+      core.db.withTenant({ organizationId: f.s.orgA, userId: f.s.victorId }, (tx) =>
+        installForAsker(core, tx, {
+          source: "registry",
+          askerId: f.s.victorId,
+          registryName: "io.github.fake/switchly",
+          plan: { ...plan, name: "Switchly (admin)" },
+          ...p,
+        }),
+      );
+    expect(await asVictor({})).toEqual({ kind: "switch_off" });
+    expect(await serversAt(plan.url)).toHaveLength(0);
+    expect(await asVictor({ perms })).toMatchObject({ kind: "installed" });
+    const [server] = await serversAt(plan.url);
+    expect(server).toMatchObject({ created_by: f.s.victorId, registry_name: "io.github.fake/switchly" });
+
+    // On again: the member installs her own.
+    await setSwitch(true);
+    expect(await asAna({ perms })).toMatchObject({ kind: "installed" });
+    expect(await serversAt(plan.url)).toHaveLength(2);
   });
 
   it("off: a reviewed directory service still installs (the directory is the reviewed tier)", async () => {

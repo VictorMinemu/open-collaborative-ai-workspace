@@ -16,6 +16,7 @@ import {
   BotCapabilities,
   BotCapabilityView,
   BotPolicy,
+  BotPolicyView,
   BROWSER_TOOL_NAMES,
   BUILTIN_TOOLS,
   BuiltinCapability,
@@ -206,6 +207,50 @@ describe("update requests", () => {
     expect(UpdateBotPolicyRequest.parse({}).searchProvider).toBeUndefined();
     expect(UpdateBotPolicyRequest.safeParse({ maxPersonalBotsPerUser: 21 }).success).toBe(false);
     expect(UpdateBotPolicyRequest.safeParse({ searchProvider: "brave" }).success).toBe(false);
+  });
+});
+
+describe("the public list switch (07.41-12, R-02, D-04)", () => {
+  it("members may add services from the public list by default", () => {
+    expect(DEFAULT_BOT_POLICY.memberRegistryInstalls).toBe(true);
+    expect(BotPolicy.parse({ ...DEFAULT_BOT_POLICY, updatedAt: null }).memberRegistryInstalls).toBe(true);
+  });
+
+  it("a policy update may carry only the switch, and only a boolean", () => {
+    expect(UpdateBotPolicyRequest.parse({ memberRegistryInstalls: false })).toEqual({
+      memberRegistryInstalls: false,
+    });
+    expect(UpdateBotPolicyRequest.parse({}).memberRegistryInstalls).toBeUndefined();
+    expect(UpdateBotPolicyRequest.safeParse({ memberRegistryInstalls: "off" }).success).toBe(false);
+  });
+
+  it("the view carries the list's state and last update only: no address, error code or count", () => {
+    const view = {
+      ...DEFAULT_BOT_POLICY,
+      updatedAt: null,
+      availableSearchProviders: ["duckduckgo"],
+      registryList: { state: "ok", lastOkAt: "2026-12-22T10:00:00.000Z" },
+    };
+    expect(BotPolicyView.parse(view).registryList).toEqual({
+      state: "ok",
+      lastOkAt: "2026-12-22T10:00:00.000Z",
+    });
+    for (const state of ["off", "never", "ok", "error"]) {
+      expect(BotPolicyView.safeParse({ ...view, registryList: { state, lastOkAt: null } }).success).toBe(
+        true,
+      );
+    }
+    expect(
+      BotPolicyView.safeParse({ ...view, registryList: { state: "busy", lastOkAt: null } }).success,
+    ).toBe(false);
+    for (const extra of [{ errorCode: "http_500" }, { servers: 12 }, { url: "https://registry.example" }]) {
+      expect(
+        BotPolicyView.safeParse({ ...view, registryList: { state: "error", lastOkAt: null, ...extra } })
+          .success,
+      ).toBe(false);
+    }
+    const { registryList: _r, ...withoutList } = view;
+    expect(BotPolicyView.safeParse(withoutList).success).toBe(false);
   });
 });
 

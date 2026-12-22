@@ -562,6 +562,50 @@ describe("the person's route (R10)", () => {
   });
 });
 
+describe("the organization's public list switch off (07.41-12, R-02): the proposal route stays", () => {
+  const serverCount = async () =>
+    (await s.su.query("select count(*)::int as n from app.mcp_servers where organization_id = $1", [s.orgA]))
+      .rows[0]?.n as number;
+
+  afterAll(async () => {
+    await ok(s.victor.request("PUT", "/api/v1/bot-policy", { memberRegistryInstalls: true }));
+  });
+
+  it("Ana's bot find and her own find still offer the public list as a proposal; nothing is installed", async () => {
+    const saved = await ok(s.victor.request("PUT", "/api/v1/bot-policy", { memberRegistryInstalls: false }));
+    expect(saved.memberRegistryInstalls).toBe(false);
+    const before = await serverCount();
+
+    const ev = await turnOf(ana, novaDm, novaId, { text: "conecta Holded" });
+    const result = await findOk(ev);
+    expect(result.registryState).toBe("ok");
+    expect((result.registry as Json[]).length).toBeGreaterThan(0);
+    const cards = await cardsIn(novaDm, "connector_offer");
+    const offer = (await ok(readCard(ana, cards.at(-1)?.message_id))).connectorOffer as Json;
+    expect(offer.variant).toBe("propose");
+
+    const mine = await ok(ana.request("POST", "/api/v1/connectors/find", { query: "Holded" }));
+    expect(mine.offer.variant).toBe("propose");
+    const listed = (mine.offer.candidates as Json[]).find((c) => c.source === "registry");
+    expect(listed).toMatchObject({ source: "registry", checked: false });
+
+    // The proposal route an admin decides: a pending proposal, still nothing in the catalog.
+    const proposal = await ok(
+      ana.request("POST", "/api/v1/connector-proposals", {
+        url: listed?.url,
+        source: "registry",
+        registryName: listed?.registryName,
+      }),
+    );
+    expect(proposal).toMatchObject({
+      status: "pending",
+      source: "registry",
+      registryName: listed?.registryName,
+    });
+    expect(await serverCount()).toBe(before);
+  });
+});
+
 describe("ids and counts only (D-26)", () => {
   it("no audit row and no captured log line carries the registry's text or the query", async () => {
     const rows = await auditRows(s, s.orgA, ["bot.tool_call", "bot.tool_call.completed"]);
