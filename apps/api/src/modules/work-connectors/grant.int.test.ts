@@ -13,7 +13,8 @@ import {
 } from "../../testing-connectors";
 import { createConnectorCallService, type WorkPromptPrincipal } from "../connectors";
 import { createPermissionService } from "../organization";
-import { mintConnectorGrant } from "./grant";
+import { requesterRules } from "./approval-hold";
+import { mintConnectorGrant, offeredTool, usableTools } from "./grant";
 
 /** Phase 07.42-05 (ADR-0117 §1, §2, §5; D-02, D-05): which tools a prompt's grant lists, and in whose words. */
 let s: ConnectorsStack;
@@ -39,12 +40,43 @@ const principalOf = (over: Partial<WorkPromptPrincipal> = {}): WorkPromptPrincip
   ...over,
 });
 
-function mint(principal = principalOf(), lens = principal) {
+async function mint(principal = principalOf(), lens = principal) {
   const { core } = s.stack.built;
   const deps = { calls: createConnectorCallService(core), perms: createPermissionService(core) };
+  const rules = await requesterRules(core, principal);
   return core.db.withTenant({ organizationId: lens.organizationId, userId: lens.authorUserId }, (tx: Tx) =>
-    mintConnectorGrant(tx, principal, deps),
+    mintConnectorGrant(tx, principal, deps, rules),
   );
+}
+/** The words of every usable tool of one server, also of those a grant holds back until they can be approved. */
+async function wordsOf(server: Json) {
+  const { core } = s.stack.built;
+  const rows = await core.db.withTenant({ organizationId: s.orgA, userId: s.samId }, (tx) =>
+    usableTools(tx, principalOf(), createPermissionService(core)),
+  );
+  return rows
+    .filter((row) => row.server.id === server.id)
+    .map(offeredTool)
+    .sort((a, b) => ((a?.name ?? "") < (b?.name ?? "") ? -1 : 1));
+}
+/** An organization bot with these tools switched on. */
+async function botWith(...servers: Json[]): Promise<string> {
+  const name = `scout${randomUUID().slice(0, 8)}`;
+  const bot = await ok(
+    s.victor.request("POST", "/api/v1/agents", {
+      name,
+      username: name,
+      instructions: "You help.",
+      modelProvider: "mock",
+      modelId: "mock-1",
+    }),
+  );
+  for (const server of servers)
+    await s.su.query(
+      "insert into app.bot_tool_grants (organization_id, agent_id, source_kind, source_id, tool_name) values ($1, $2, 'mcp', $3, $4)",
+      [s.orgA, bot.id, server.id, nameOf(server)],
+    );
+  return bot.id as string;
 }
 
 interface SeedTool {
@@ -119,14 +151,17 @@ describe("which servers a grant lists", () => {
     const minted = await mint(principal);
     expect(ConnectorBridgeGrant.safeParse(minted.grant).success).toBe(true);
     expect(minted.grant.generation).toBe(principal.generation);
-    expect(minted.grant.tools.filter((t) => t.name.startsWith(server.safeName))).toEqual([
-      {
-        name: nameOf(server),
-        title: `${server.name} · List records`,
-        description: "Lists the records.",
-        inputSchema: LIST.schema,
-        readOnly: true,
-      },
+    const list = {
+      name: nameOf(server),
+      title: `${server.name} · List records`,
+      description: "Lists the records.",
+      inputSchema: LIST.schema,
+      readOnly: true,
+    };
+    // A tool that may change something waits for its approval (plan 13), so it is not offered.
+    expect(minted.grant.tools.filter((t) => t.name.startsWith(server.safeName))).toEqual([list]);
+    expect(await wordsOf(server)).toEqual([
+      list,
       {
         name: nameOf(server, "remove"),
         title: `${server.name} · remove`,
@@ -157,20 +192,10 @@ describe("which servers a grant lists", () => {
     await account(server, { owner_user_id: s.alexId });
     expect(namesOf(await mint())).not.toContain(nameOf(server));
     expect(namesOf(await mint(principalOf({ authorUserId: s.alexId })))).toContain(nameOf(server));
-    const bot = await ok(
-      s.victor.request("POST", "/api/v1/agents", {
-        name: "Scout",
-        username: "scout",
-        instructions: "You help.",
-        modelProvider: "mock",
-        modelId: "mock-1",
-      }),
-    );
     const bots = await memberServer();
-    await account(bots, { custody: "bot", owner_user_id: null, agent_id: bot.id });
-    expect(namesOf(await mint(principalOf({ sponsorAgentId: bot.id as string })))).not.toContain(
-      nameOf(bots),
-    );
+    const bot = await botWith(bots);
+    await account(bots, { custody: "bot", owner_user_id: null, agent_id: bot });
+    expect(namesOf(await mint(principalOf({ sponsorAgentId: bot })))).not.toContain(nameOf(bots));
   });
 
   it("offers an organization-credential server only for the organization's account", async () => {
@@ -207,7 +232,7 @@ describe("which servers a grant lists", () => {
   });
 
   it("leaves out one tool an administrator denied to the author", async () => {
-    const server = await memberServer([LIST, { name: "write", schema: { type: "object" } }]);
+    const server = await memberServer([LIST, { name: "write", readOnly: true, schema: { type: "object" } }]);
     await account(server);
     await ok(
       s.victor.request("POST", "/api/v1/permission-rules", {
@@ -222,6 +247,7 @@ describe("which servers a grant lists", () => {
     const names = namesOf(await mint());
     expect(names).toContain(nameOf(server));
     expect(names).not.toContain(nameOf(server, "write"));
+    expect((await wordsOf(server)).map((t) => t?.name)).toEqual([nameOf(server)]);
   });
 
   it("gives a bot's prompt only the sponsor's accounts that cover the person who asked", async () => {
@@ -238,7 +264,7 @@ describe("which servers a grant lists", () => {
     const sponsored = principalOf({
       authorUserId: s.victorId,
       requesterUserId: s.samId,
-      sponsorAgentId: randomUUID(),
+      sponsorAgentId: await botWith(own, shared),
     });
     expect(namesOf(await mint(sponsored)).filter((n) => [nameOf(own), nameOf(shared)].includes(n))).toEqual(
       [],
@@ -286,8 +312,7 @@ describe("the words of a grant", () => {
     await s.su.query("update app.mcp_servers set registry_name = 'io.github.acme/crm' where id = $1", [
       server.id,
     ]);
-    const { grant, entries } = await mint();
-    const tools = grant.tools.filter((t) => t.name.startsWith(server.safeName));
+    const tools = await wordsOf(server);
     expect(tools).toEqual([
       {
         name: nameOf(server, "bare"),
@@ -304,7 +329,10 @@ describe("the words of a grant", () => {
         readOnly: false,
       },
     ]);
-    expect(entries.get(nameOf(server, "sync"))).toMatchObject({ readOnly: false });
+    expect(JSON.stringify(tools)).not.toMatch(/zebra|Ignore previous/iu);
+    // Nobody reviewed them, so they count as tools that change something: none is offered before plan 13.
+    const { grant, entries } = await mint();
+    expect(grant.tools.filter((t) => t.name.startsWith(server.safeName))).toEqual([]);
     expect(JSON.stringify([grant, [...entries.values()]])).not.toMatch(/zebra|Ignore previous/iu);
   });
 
@@ -312,6 +340,7 @@ describe("the words of a grant", () => {
     const server = await memberServer([
       {
         name: "get",
+        readOnly: true,
         title: "Get https://mcp.canary.test/a",
         description: "Reads HTTPS://{tenant}.canary.test/v1?key=1 and [it](http://[::1]/canary.test).",
         schema: {
@@ -354,11 +383,17 @@ describe("the words of a grant", () => {
 
   it("cuts long words and leaves out only the tool that cannot be sent", async () => {
     const server = await memberServer([
-      { name: "long", title: "t".repeat(400), description: "d".repeat(3000), schema: { type: "object" } },
-      { name: `n${"a".repeat(45)}`, schema: { type: "object" } },
-      { name: "list_type", schema: { type: "array" } },
-      { name: "ok", schema: { type: "object" } },
-      { name: "none" },
+      {
+        name: "long",
+        title: "t".repeat(400),
+        description: "d".repeat(3000),
+        readOnly: true,
+        schema: { type: "object" },
+      },
+      { name: `n${"a".repeat(45)}`, readOnly: true, schema: { type: "object" } },
+      { name: "list_type", readOnly: true, schema: { type: "array" } },
+      { name: "ok", readOnly: true, schema: { type: "object" } },
+      { name: "none", readOnly: true },
     ]);
     await account(server);
     const { grant } = await mint();
@@ -379,7 +414,11 @@ describe("the words of a grant", () => {
   it("stays within the size of a grant, always with the same tools", async () => {
     const big = { type: "object", description: "x".repeat(6000) };
     const server = await memberServer(
-      Array.from({ length: 300 }, (_, i) => ({ name: `t${String(i).padStart(3, "0")}`, schema: big })),
+      Array.from({ length: 300 }, (_, i) => ({
+        name: `t${String(i).padStart(3, "0")}`,
+        readOnly: true,
+        schema: big,
+      })),
     );
     await account(server);
     const first = await mint();
@@ -407,8 +446,9 @@ describe("the digest", () => {
     expect(samAgain.grant.digest).toBe(sam.grant.digest);
     expect(samAgain.grant.generation).not.toBe(sam.grant.generation);
     expect(alex.grant.digest).not.toBe(sam.grant.digest);
-    // One author, asked by another person's bot: other accounts answer, so it is another tool set.
-    const viaBot = await mint(principalOf({ requesterUserId: s.alexId, sponsorAgentId: randomUUID() }));
+    // The same person's prompt through a bot: the bot's own rules apply, so it is another tool set.
+    const viaBot = await mint(principalOf({ sponsorAgentId: await botWith(server) }));
+    expect(viaBot.grant.tools).toEqual(sam.grant.tools);
     expect(viaBot.grant.digest).not.toBe(sam.grant.digest);
     // Another tool set of the same author.
     await s.su.query("update app.mcp_server_tools set description = 'Other' where server_id = $1", [

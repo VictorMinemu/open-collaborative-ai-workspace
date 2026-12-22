@@ -23,9 +23,17 @@ import {
 } from "../../testing-connectors";
 import { eventually, type FakeDevice } from "../../testing-device";
 import { CLAUDE_CATALOG, connectWithProject, pairDevice, startSession } from "../../testing-workzone";
-import { type ConnectorCallOutcome, createConnectorCallService } from "../connectors";
-import type { DeviceCommandRow } from "../device";
+import {
+  type ConnectorCallOutcome,
+  type ConnectorCallService,
+  createConnectorCallService,
+  type WorkPromptPrincipal,
+} from "../connectors";
+import type { DeviceCommandRow, DeviceRef } from "../device";
 import { createPermissionService } from "../organization";
+import { requesterRules } from "./approval-hold";
+import { responseOf, runWorkConnectorCall } from "./call";
+import { mintConnectorGrant } from "./grant";
 import { createWorkConnectorsModule, type DeviceConnectorsRelay } from "./index";
 
 /**
@@ -44,6 +52,8 @@ let projectId: string;
 let server: Json;
 let accountId: string;
 let relay: DeviceConnectorsRelay;
+let ref: DeviceRef;
+let connectorCalls: ConnectorCallService;
 let sent: Sent[] = [];
 let execute: ((real: () => Promise<ConnectorCallOutcome>) => Promise<ConnectorCallOutcome>) | null = null;
 
@@ -51,17 +61,19 @@ beforeAll(async () => {
   s = await startConnectorsStack();
   const { core, workSession, deviceHub } = s.stack.built;
   const calls = createConnectorCallService(core);
+  connectorCalls = {
+    ...calls,
+    execute: (p) => (execute ? execute(() => calls.execute(p)) : calls.execute(p)),
+  };
   const { bridge: factory } = createWorkConnectorsModule(core, {
     sessions: workSession,
-    connectorCalls: {
-      ...calls,
-      execute: (p) => (execute ? execute(() => calls.execute(p)) : calls.execute(p)),
-    },
+    connectorCalls,
     approvals: null,
     perms: createPermissionService(core),
   });
-  deviceHub.setWorkspaceMcp((ref, hello, current) => {
-    relay = factory(ref, { ...hello, connectorBridge: bridge }, current, (frame) => {
+  deviceHub.setWorkspaceMcp((socket, hello, current) => {
+    ref = socket;
+    relay = factory(socket, { ...hello, connectorBridge: bridge }, current, (frame) => {
       sent.push(structuredClone(frame));
     });
     return {
@@ -178,7 +190,7 @@ const generationOf = async (sessionId: string) =>
 describe("a granted call", () => {
   it("answers with the author's account, is audited once and puts nothing private on the wire", async () => {
     const { grant, lease, promptId, sessionId } = await granted();
-    expect(grant.tools.map((t) => t.name)).toEqual([tool("create_record"), tool()]);
+    expect(grant.tools.map((t) => t.name)).toEqual([tool()]);
     expect(relay.offer(sessionId, "claude-code")).toEqual({ supported: true, current: { promptId, grant } });
     expect(relay.offer(sessionId, "codex")?.supported).toBe(false);
     const response = await call(lease);
@@ -333,10 +345,10 @@ describe("a call that does not run", () => {
   it("explains a missing permission of the account", async () => {
     const { lease, promptId } = await granted();
     s.fake.setScenario({ insufficient_scope: true });
-    const response = await call(lease, tool("create_record"), { title: "One" });
+    const response = await call(lease);
     expect(response).toMatchObject({ status: "refused", code: "insufficient_scope" });
     expect((await audits(promptId))[0]?.metadata).toMatchObject({
-      tool: tool("create_record"),
+      tool: tool(),
       outcome: "refused",
       code: "insufficient_scope",
     });
@@ -355,8 +367,6 @@ describe("a call that does not run", () => {
       { status: "refused", code: "error" },
     ],
     ["whoami", { kind: "failed", code: "timeout", outcome: "error" }, { status: "refused", code: "error" }],
-    // A change that timed out may have been made.
-    ["create_record", { kind: "failed", code: "timeout", outcome: "error" }, { status: "unknown" }],
   ] as const)("maps %s ending as %o", async (name, outcome, expected) => {
     const { lease, promptId } = await granted();
     execute = async () => ({ ...outcome, sent: true, durationMs: 5 });
@@ -367,6 +377,317 @@ describe("a call that does not run", () => {
     expect(row?.metadata).toMatchObject({ accountId, durationMs: 5 });
     expect(row?.metadata.outcome).toBe(expected.status);
   });
+
+  it("does not know how a change that timed out ended", () => {
+    const timedOut = { kind: "failed", code: "timeout", outcome: "error", durationMs: 5 } as const;
+    const response = (sent: boolean, readOnly: boolean) =>
+      responseOf({ ...timedOut, sent }, { readOnly, address: null });
+    expect(response(true, false)).toEqual({ status: "unknown" });
+    expect(response(true, true)).toMatchObject({ status: "refused", code: "error" });
+    expect(response(false, false)).toMatchObject({ status: "refused", code: "error" });
+  });
+});
+
+/** A stored rule, removed after `run`. A personal one names its person. */
+async function withRule<T>(rule: Json, run: () => Promise<T>): Promise<T> {
+  const row: Json = {
+    organization_id: s.orgA,
+    tool_pattern: tool(),
+    mode: "always",
+    approver_kind: "requester",
+    ...rule,
+  };
+  const columns = Object.keys(row);
+  const { rows } = await s.su.query(
+    `insert into app.tool_approval_policies (${columns.join(", ")})
+     values (${columns.map((_, i) => `$${i + 1}`).join(", ")}) returning id`,
+    Object.values(row),
+  );
+  try {
+    return await run();
+  } finally {
+    await s.su.query("delete from app.tool_approval_policies where id = $1", [rows[0].id]);
+  }
+}
+/** `whoami` starts to change things after it was granted. */
+async function whileChanging<T>(run: () => Promise<T>): Promise<T> {
+  const set = (readOnly: boolean) =>
+    s.su.query("update app.mcp_server_tools set read_only = $2 where server_id = $1 and name = 'whoami'", [
+      server.id,
+      readOnly,
+    ]);
+  await set(false);
+  try {
+    return await run();
+  } finally {
+    await set(true);
+  }
+}
+const taintOf = async (sessionId: string) =>
+  (
+    await s.su.query(
+      "select mcp_tainted, tainted_at is not null as at from app.work_sessions where id = $1",
+      [sessionId],
+    )
+  ).rows[0] as { mcp_tainted: boolean; at: boolean };
+
+/** One prompt with another mode, bot or requester than the real one: what it is offered, and one call of `whoami`. */
+async function actingAs(over: Partial<WorkPromptPrincipal>) {
+  const { lease, promptId } = await granted();
+  const { core } = s.stack.built;
+  const deps = { calls: connectorCalls, perms: createPermissionService(core) };
+  const principal: WorkPromptPrincipal = {
+    kind: "work_prompt",
+    organizationId: s.orgA,
+    authorUserId: s.victorId,
+    requesterUserId: s.victorId,
+    sponsorAgentId: null,
+    workSessionId: lease.sessionId,
+    promptId,
+    deviceId,
+    generation: lease.generation,
+    tainted: false,
+    permissionMode: "default",
+    ...over,
+  };
+  return {
+    lease,
+    promptId,
+    offered: async () => {
+      const rules = await requesterRules(core, principal);
+      const minted = await core.db.withTenant({ organizationId: s.orgA, userId: s.victorId }, (tx) =>
+        mintConnectorGrant(tx, principal, deps, rules),
+      );
+      return minted.grant.tools.map((t) => t.name);
+    },
+    call: () =>
+      runWorkConnectorCall(
+        core,
+        {
+          ...deps,
+          sessions: { ...s.stack.built.workSession, resolveConnectorPrincipal: async () => principal },
+        },
+        {
+          device: ref,
+          lease,
+          name: tool(),
+          arguments: {},
+          entries: new Map([
+            [
+              tool(),
+              {
+                serverId: server.id as string,
+                toolName: "whoami",
+                logicalTool: tool(),
+                readOnly: true,
+                title: "whoami",
+                prepare: (args: Json) => ({ arguments: args }),
+              },
+            ],
+          ]),
+          check: async () => {},
+          signal: new AbortController().signal,
+        },
+      ),
+  };
+}
+
+describe("a call that would need a person's approval", () => {
+  it("is refused for a tool that changes something, and the tool is never offered", async () => {
+    const { grant, lease, promptId } = await granted();
+    expect(grant.tools.map((t) => t.name)).not.toContain(tool("create_record"));
+    expect(await call(lease, tool("create_record"))).toEqual({ status: "invalid" });
+    const before = await calls();
+    expect(await whileChanging(() => call(lease))).toEqual({ status: "denied" });
+    expect(await calls()).toBe(before);
+    expect((await audits(promptId)).map((r) => [r.metadata.outcome, r.metadata.code])).toEqual([
+      ["refused", "invalid"],
+      ["refused", "approval_required"],
+    ]);
+  });
+
+  it.each(["default", "acceptEdits", "auto", "fullAccess"] as const)(
+    "is refused for a change in %s mode",
+    async (permissionMode) => {
+      const p = await actingAs({ permissionMode });
+      const before = await calls();
+      await whileChanging(async () => {
+        expect(await p.offered()).toEqual([]);
+        expect(await p.call()).toEqual({ status: "denied" });
+      });
+      expect(await calls()).toBe(before);
+      expect(await p.offered()).toEqual([tool()]);
+    },
+  );
+
+  it("says so when plan mode is what forbids the change, and still reads", async () => {
+    const p = await actingAs({ permissionMode: "plan" });
+    const before = await calls();
+    await whileChanging(async () => {
+      expect(await p.offered()).toEqual([]);
+      expect(await p.call()).toMatchObject({ status: "refused", code: "plan_mode" });
+    });
+    expect(await calls()).toBe(before);
+    expect(await p.offered()).toEqual([tool()]);
+    expect(await p.call()).toMatchObject({ status: "ok" });
+  });
+
+  it("is refused when a rule of the organization, of the server or of the author asks", async () => {
+    const { lease, command } = await granted();
+    const before = await calls();
+    for (const rule of [
+      { approver_kind: "admins" },
+      { tool_pattern: `${server.safeName}__*`, approver_kind: "admins" },
+      { scope_user_id: s.victorId },
+    ])
+      await withRule(rule, async () => {
+        expect(await call(lease)).toEqual({ status: "denied" });
+      });
+    expect(await calls()).toBe(before);
+    // Another person's own rule is theirs alone.
+    await withRule({ scope_user_id: s.samId }, async () => {
+      expect(await call(lease)).toMatchObject({ status: "ok" });
+    });
+    await withRule({}, async () => {
+      expect(await relay.grant(command)).toBeUndefined();
+    });
+  });
+
+  it("follows a rule for after outside content from the first answer on", async () => {
+    await withRule({ mode: "when_tainted" }, async () => {
+      const { lease, command } = await granted();
+      expect(await call(lease)).toMatchObject({ status: "ok" });
+      const before = await calls();
+      expect(await call(lease)).toEqual({ status: "denied" });
+      expect(await calls()).toBe(before);
+      expect(await relay.grant(command)).toBeUndefined();
+    });
+  });
+
+  it("follows the own rule of the person who asked a bot, which the sponsor cannot read", async () => {
+    const agent = await bot([tool()]);
+    const p = await actingAs({ sponsorAgentId: agent, requesterUserId: s.samId });
+    // Without the rule, the sponsor's own account does not cover the person who asked.
+    expect(await p.call()).toMatchObject({ status: "refused", code: "account_not_found" });
+    await withRule({ scope_user_id: s.samId }, async () => {
+      expect(await p.call()).toEqual({ status: "denied" });
+    });
+  });
+});
+
+/** An organization bot with these connector tools switched on. */
+async function bot(tools: string[]): Promise<string> {
+  const name = `scout${randomUUID().slice(0, 8)}`;
+  const created = await ok(
+    s.victor.request("POST", "/api/v1/agents", {
+      name,
+      username: name,
+      instructions: "You help.",
+      modelProvider: "mock",
+      modelId: "mock-1",
+    }),
+  );
+  for (const t of tools)
+    await s.su.query(
+      "insert into app.bot_tool_grants (organization_id, agent_id, source_kind, source_id, tool_name) values ($1, $2, 'mcp', $3, $4)",
+      [s.orgA, created.id, server.id, t],
+    );
+  return created.id as string;
+}
+
+describe("a bot's prompt", () => {
+  it("uses only the tools the bot itself has", async () => {
+    const before = await calls();
+    const without = await actingAs({ sponsorAgentId: await bot([]) });
+    expect(await without.offered()).toEqual([]);
+    expect(await without.call()).toEqual({ status: "denied" });
+    expect(await calls()).toBe(before);
+    const having = await actingAs({ sponsorAgentId: await bot([tool()]) });
+    expect(await having.offered()).toEqual([tool()]);
+    expect(await having.call()).toMatchObject({ status: "ok" });
+  });
+
+  it("keeps a denial that names the bot and none of its people", async () => {
+    const agent = await bot([tool()]);
+    const p = await actingAs({ sponsorAgentId: agent });
+    const own = await actingAs({});
+    expect(await p.offered()).toEqual([tool()]);
+    await ok(
+      s.victor.request("POST", "/api/v1/permission-rules", {
+        scopeUnitId: null,
+        subjectKind: "agent",
+        subjectId: agent,
+        permission: "bot.tool.use",
+        tool: tool(),
+        effect: "deny",
+      }),
+    );
+    const before = await calls();
+    expect(await p.offered()).toEqual([]);
+    expect(await p.call()).toEqual({ status: "denied" });
+    expect(await calls()).toBe(before);
+    expect(await own.offered()).toEqual([tool()]);
+    expect(await own.call()).toMatchObject({ status: "ok" });
+  });
+
+  it("is refused once the bot is switched off", async () => {
+    const agent = await bot([tool()]);
+    const p = await actingAs({ sponsorAgentId: agent });
+    await s.su.query("update app.agents set status = 'disabled' where id = $1", [agent]);
+    expect(await p.offered()).toEqual([]);
+    expect(await p.call()).toEqual({ status: "denied" });
+  });
+});
+
+describe("outside content", () => {
+  it("taints the session with the first answer, not with the offer or a refusal", async () => {
+    const { lease, sessionId } = await granted();
+    execute = async () => ({
+      kind: "failed",
+      code: "egress_refused",
+      outcome: "blocked",
+      sent: false,
+      durationMs: 1,
+    });
+    await call(lease);
+    expect(await taintOf(sessionId)).toEqual({ mcp_tainted: false, at: false });
+    execute = async () => ({
+      kind: "answer",
+      answer: { content: "It failed", truncated: false, isError: true },
+      scopeRefused: false,
+      sent: true,
+      durationMs: 1,
+    });
+    expect(await call(lease)).toMatchObject({ status: "ok", isError: true });
+    expect(await taintOf(sessionId)).toEqual({ mcp_tainted: true, at: false });
+  });
+
+  it("marks a session a bot started as one that read outside content", async () => {
+    const agent = await bot([tool()]);
+    const p = await actingAs({ sponsorAgentId: agent });
+    await s.su.query("update app.work_sessions set started_by_agent_id = $2 where id = $1", [
+      p.lease.sessionId,
+      agent,
+    ]);
+    expect(await p.call()).toMatchObject({ status: "ok" });
+    expect(await taintOf(p.lease.sessionId)).toEqual({ mcp_tainted: true, at: true });
+  });
+
+  it("gives out nothing when the session cannot be marked", async () => {
+    const { lease, promptId, sessionId } = await granted();
+    const before = await calls();
+    await s.su.query(
+      "alter table app.work_sessions add constraint no_taint check (not mcp_tainted) not valid",
+    );
+    try {
+      expect(await call(lease)).toEqual({ status: "unknown" });
+    } finally {
+      await s.su.query("alter table app.work_sessions drop constraint no_taint");
+    }
+    expect(await calls()).toBe(before + 1);
+    expect(await audits(promptId)).toEqual([]);
+    expect(await taintOf(sessionId)).toEqual({ mcp_tainted: false, at: false });
+  });
 });
 
 describe("the life of a lease", () => {
@@ -374,7 +695,7 @@ describe("the life of a lease", () => {
     const { sessionId, promptId } = await running();
     sent = [];
     const grant = await relay.grant(await commandOf(sessionId, "session.start"));
-    expect(grant?.tools.map((t) => t.name)).toEqual([tool("create_record"), tool()]);
+    expect(grant?.tools.map((t) => t.name)).toEqual([tool()]);
     expect(await generationOf(sessionId)).toBeNull();
     expect(relay.offer(sessionId, "claude-code")?.current).toBeNull();
     expect(await call({ sessionId, promptId, generation: grant?.generation ?? "" })).toEqual({
