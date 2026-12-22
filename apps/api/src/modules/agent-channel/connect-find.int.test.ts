@@ -1,6 +1,7 @@
+import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { BUILTIN_TOOLS, connectModelSentence, connectText } from "@ocw/contracts";
+import { BUILTIN_TOOLS, ConnectWorkspace, connectModelSentence, connectText } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   createFakeMcpRegistry,
@@ -14,6 +15,7 @@ import { installForAsker, syncRegistryMirror } from "../connectors";
 import { applyRegistryRows, type RegistryApplyRow } from "../connectors/registry-mirror";
 import { createPermissionService } from "../organization";
 import { advanceConnect } from "./connect";
+import { isSecretShaped } from "./connect-pipeline";
 
 /**
  * 07.41-15 (D-02 stations 3–5, D-04, D-05, R-02, R-07; CC-10, CC-11, CC-13): "conecta X" for services the company never
@@ -915,6 +917,42 @@ describe("after outside content: only the catalog and the reviewed directory (07
     expect(value).toMatchObject({ kind: "refused", code: "outside_content" });
     expect(hosts).toEqual([]);
     expect(await world()).toEqual(before);
+  });
+
+  it("a stored workspace that looks like a key is refused on resume with key_in_chat: nothing filled, stored or echoed (07.41 gap 2)", async () => {
+    await newDay(f.anaId);
+    // Built at runtime, so no key-shaped literal sits in the source. One DNS label: the contract alone would take it.
+    const key = ["ocw", "canary", randomBytes(20).toString("hex")].join("-");
+    expect(ConnectWorkspace.safeParse(key).success).toBe(true);
+    expect(isSecretShaped(key)).toBe(true);
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Deskly de hooli" });
+    expect((await connect(ev, { service: "Deskly", workspace: "hooli" })).body).toMatchObject({
+      card: "choice",
+    });
+    const asked = await lastRequest();
+    // A row stored before station 1 refused a key-shaped workspace (07.41-21): the same request, its workspace a key.
+    await f.s.su.query(
+      "update app.connect_requests set candidate = jsonb_set(candidate, '{workspace}', to_jsonb($2::text)) where id = $1",
+      [asked.id, key],
+    );
+    const row = await lastRequest();
+    expect(row.candidate).toEqual({ workspace: key });
+    const before = await world();
+    const { value, hosts } = await outbound(() => choose(f.anaId, row));
+    expect(value).toEqual({ kind: "refused", code: "key_in_chat", station: 1 });
+    expect(hosts).toEqual([]);
+    expect(await world()).toEqual(before);
+    expect(await lastRequest()).toEqual(row);
+    expect(await serversAt(`https://${key}.desk.test/mcp`)).toHaveLength(0);
+    expect(await serversAt("https://hooli.desk.test/mcp")).toHaveLength(0);
+    // Echoed nowhere: no card, message, audit row, tool call or catalog row holds it.
+    for (const table of ["message_cards", "messages", "audit_events", "agent_tool_calls", "mcp_servers"]) {
+      const { rows } = await f.s.su.query(
+        `select count(*)::int as n from app.${table} t where strpos(t::text, $1) > 0`,
+        [key],
+      );
+      expect(rows[0]?.n, table).toBe(0);
+    }
   });
 
   it("the reviewed directory (a fixed address) and the asker's own catalog still connect", async () => {
