@@ -1,5 +1,5 @@
-import { CONNECTOR_DIRECTORY, type ConnectorAccountAudience, normalizeConnectorUrl } from "@ocw/contracts";
 import { randomBytes } from "node:crypto";
+import { CONNECTOR_DIRECTORY, type ConnectorAccountAudience, normalizeConnectorUrl } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import {
   type AudienceFacts,
