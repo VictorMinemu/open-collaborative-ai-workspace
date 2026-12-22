@@ -2,6 +2,7 @@ import type { MemoryService } from "../memory";
 import { registerMcpLinks } from "./link-routes";
 
 export { createMcpAskAgent } from "./ask-agent";
+export { createMcpConnect } from "./connect";
 export { createMcpFiles } from "./files";
 export { createMcpMemory } from "./memory";
 export { createMcpPost } from "./post";

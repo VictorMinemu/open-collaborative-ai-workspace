@@ -126,6 +126,7 @@ import { createNotificationModule } from "./modules/notification";
 import {
   createDeviceWorkspace,
   createMcpAskAgent,
+  createMcpConnect,
   createMcpFiles,
   createMcpMemory,
   createMcpPost,
@@ -736,6 +737,7 @@ export async function buildApp(
       post: createMcpPost(chat),
       ask_agent: createMcpAskAgent(chat),
       tasks: createMcpTasks(perms),
+      ...createMcpConnect({ perms }),
       search: createMcpSearch({
         memory,
         embeddings: createEmbeddingsClient(core.env),
