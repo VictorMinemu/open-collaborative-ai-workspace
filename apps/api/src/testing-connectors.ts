@@ -11,6 +11,7 @@ import {
   type FakeMcpOAuthStats,
 } from "../../../infra/fake-model/fake-mcp-oauth.mjs";
 import { createEgress, type Egress } from "./lib/egress";
+import { accountAad } from "./modules/connectors/credentials";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "./testing";
 
 /**
@@ -353,23 +354,44 @@ export async function connectOrgOAuth(
   return callback(s, await authorize(s, start.authorizeUrl), as);
 }
 
-/** The organization's connection row of a server (superuser read). */
+/**
+ * The organization's account of a server sealed with the per-server AAD (07.40 D-05: custody `org`, AAD form 3, the
+ * account an organization connection became), superuser read from the account model. `connected_by` names the account's
+ * creator (`created_by`), the admin who first connected it.
+ */
 export const orgConnectionRow = async (s: ConnectorsStack, orgId: string, serverId: string) =>
   (
     await s.su.query(
-      "select * from app.connector_org_connections where organization_id = $1 and server_id = $2",
+      `select *, created_by as connected_by from app.connector_accounts
+        where organization_id = $1 and server_id = $2 and custody = 'org' and aad_form = 3`,
       [orgId, serverId],
     )
   ).rows[0] as Json | undefined;
 
-/** The organization's sealed bundle of a server, opened with the organization AAD (test-only: never printed). */
-export async function orgBundleOf(s: ConnectorsStack, orgId: string, serverId: string): Promise<Json | null> {
-  const row = await orgConnectionRow(s, orgId, serverId);
+/**
+ * Opens a `connector_accounts` row's sealed bundle with the AAD its stored form names (`accountAad`), the way the API
+ * does (test-only: never printed). Null without a secret.
+ */
+export async function accountBundleOf(s: ConnectorsStack, row: Json | undefined): Promise<Json | null> {
   if (!row?.secret_id) return null;
   const { core } = s.stack.built;
-  return core.db.withTenant({ organizationId: orgId }, async (tx) =>
-    JSON.parse(await core.secrets.revealSealed(tx, row.secret_id, `${orgId}:org:connector:${serverId}`)),
+  const aad = accountAad({
+    organizationId: row.organization_id,
+    serverId: row.server_id,
+    id: row.id,
+    aadForm: row.aad_form,
+    ownerUserId: row.owner_user_id ?? null,
+    agentId: row.agent_id ?? null,
+  });
+  return core.db.withTenant(
+    { organizationId: row.organization_id, userId: row.owner_user_id ?? null },
+    async (tx) => JSON.parse(await core.secrets.revealSealed(tx, row.secret_id, aad)),
   );
+}
+
+/** The organization's sealed bundle of a server, opened from its account row (test-only: never printed). */
+export async function orgBundleOf(s: ConnectorsStack, orgId: string, serverId: string): Promise<Json | null> {
+  return accountBundleOf(s, await orgConnectionRow(s, orgId, serverId));
 }
 
 /** Plays the browser at the authorization server: follows the authorize URL once, returns the redirect. */
@@ -405,39 +427,26 @@ export async function connectOAuth(
   return callback(s, await authorize(s, start.authorizeUrl), as);
 }
 
-/** The member's sealed connection bundle, opened the way the API does (test-only: never printed). */
+/** The member's default account of a server, superuser read from the account model (07.40 D-05: custody `member`). */
+export const connectionRow = async (s: ConnectorsStack, userId: string, serverId: string) =>
+  (
+    await s.su.query(
+      `select *, owner_user_id as user_id from app.connector_accounts
+        where custody = 'member' and owner_user_id = $1 and server_id = $2 and is_default`,
+      [userId, serverId],
+    )
+  ).rows[0] as Json | undefined;
+
+/** The member's sealed default bundle, opened from its account row the way the API does (test-only: never printed). */
 export async function bundleOf(
   s: ConnectorsStack,
   orgId: string,
   userId: string,
   serverId: string,
 ): Promise<Json | null> {
-  const row = (
-    await s.su.query(
-      "select id, aad_form,secret_id from app.connector_connections where organization_id = $1 and user_id = $2 and server_id = $3 and is_default",
-      [orgId, userId, serverId],
-    )
-  ).rows[0] as Json | undefined;
-  if (!row?.secret_id) return null;
-  const { core } = s.stack.built;
-  return core.db.withTenant({ organizationId: orgId }, async (tx) =>
-    JSON.parse(
-      await core.secrets.revealSealed(
-        tx,
-        row.secret_id,
-        `${orgId}:${userId}:connector:${serverId}${row.aad_form === 1 ? "" : ":" + row.id}`,
-      ),
-    ),
-  );
+  const row = await connectionRow(s, userId, serverId);
+  return row?.organization_id === orgId ? accountBundleOf(s, row) : null;
 }
-
-export const connectionRow = async (s: ConnectorsStack, userId: string, serverId: string) =>
-  (
-    await s.su.query(
-      "select * from app.connector_connections where user_id = $1 and server_id = $2 and is_default",
-      [userId, serverId],
-    )
-  ).rows[0] as Json | undefined;
 
 export const auditRows = async (s: ConnectorsStack, orgId: string, actions: string[]) =>
   (

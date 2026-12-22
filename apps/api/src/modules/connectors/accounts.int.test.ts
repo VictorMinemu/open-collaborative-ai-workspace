@@ -60,8 +60,13 @@ it("seals each account against its row and selects the named credential independ
     ok: true,
     headerValue: "fake-key-Work",
   });
-  const [row] = (await s.su.query("select * from app.connector_connections where id=$1", [work.id])).rows;
-  expect(row.aad_form).toBe(2);
+  const [row] = (await s.su.query("select * from app.connector_accounts where id=$1", [work.id])).rows;
+  expect(row).toMatchObject({
+    custody: "member",
+    audience_kind: "owner",
+    owner_user_id: s.samId,
+    aad_form: 2,
+  });
   const core = s.stack.built.core;
   await expect(
     core.db.withTenant({ organizationId: s.orgA, userId: s.samId }, (tx) =>
@@ -90,8 +95,12 @@ it("serializes the last available place across concurrent adds", async () => {
   expect(results.find((r) => r.status !== 200)?.body).toMatchObject({
     error: { code: "connector_account_cap" },
   });
-  const rows = (await s.su.query("select is_default from app.connector_connections where server_id=$1", [id]))
-    .rows;
+  const rows = (
+    await s.su.query(
+      "select is_default from app.connector_accounts where server_id=$1 and custody='member' and owner_user_id=$2",
+      [id, s.samId],
+    )
+  ).rows;
   expect(rows).toHaveLength(5);
   expect(rows.filter((r) => r.is_default)).toHaveLength(1);
 });
@@ -106,7 +115,7 @@ it("round trips a second OAuth label through the session-bound callback", async 
   }
   const rows = (
     await s.su.query(
-      "select label,is_default from app.connector_connections where server_id=$1 order by label",
+      "select label,is_default from app.connector_accounts where server_id=$1 and custody='member' order by label",
       [server.id],
     )
   ).rows;
@@ -121,12 +130,16 @@ it("opens a migrated credential with the original AAD and binds a replacement to
     s.alex.request("POST", path(), { label: "Legacy", secret: "fake-key-original" }),
   );
   const [row] = (
-    await s.su.query("select user_id,secret_id from app.connector_connections where id=$1", [account.id])
+    await s.su.query(
+      "select owner_user_id,secret_id,custody,aad_form from app.connector_accounts where id=$1",
+      [account.id],
+    )
   ).rows;
-  const tenant = { organizationId: s.orgA, userId: row.user_id };
+  expect(row).toMatchObject({ custody: "member", owner_user_id: s.alexId, aad_form: 2 });
+  const tenant = { organizationId: s.orgA, userId: row.owner_user_id };
   const core = s.stack.built.core;
-  const legacy = connectionAad(s.orgA, row.user_id, id);
-  const current = connectionAad(s.orgA, row.user_id, id, account.id);
+  const legacy = connectionAad(s.orgA, row.owner_user_id, id);
+  const current = connectionAad(s.orgA, row.owner_user_id, id, account.id);
   await core.db.withTenant(tenant, async (tx) => {
     const bundle = await core.secrets.revealSealed(tx, row.secret_id, current);
     if (!bundle) throw new Error("Missing sealed credential");
@@ -135,9 +148,22 @@ it("opens a migrated credential with the original AAD and binds a replacement to
   await s.su.query("update app.connector_connections set aad_form=1 where id=$1", [account.id]);
   const target = { ...tenant, serverId: id, connectionId: account.id };
   expect(await accessTokenFor(core, target)).toMatchObject({ ok: true, headerValue: "fake-key-original" });
+  // The account model reads the same form-1 seal by account id: nothing was re-encrypted (07.40 D-05).
+  expect(
+    (await s.su.query("select aad_form from app.connector_accounts where id=$1", [account.id])).rows[0],
+  ).toEqual({ aad_form: 1 });
+  const byAccount = {
+    principal: "account" as const,
+    accountId: account.id,
+    custody: "member" as const,
+    organizationId: s.orgA,
+    serverId: id,
+    actingUserId: s.alexId,
+  };
+  expect(await accessTokenFor(core, byAccount)).toMatchObject({ ok: true, headerValue: "fake-key-original" });
   await ok(s.alex.request("POST", path(account.id) + "/reconnect", { secret: "fake-key-replacement" }));
   expect(
-    (await s.su.query("select aad_form,secret_id from app.connector_connections where id=$1", [account.id]))
+    (await s.su.query("select aad_form,secret_id from app.connector_accounts where id=$1", [account.id]))
       .rows,
   ).toEqual([{ aad_form: 2, secret_id: row.secret_id }]);
   expect(await accessTokenFor(core, target)).toMatchObject({ ok: true, headerValue: "fake-key-replacement" });
