@@ -42,6 +42,23 @@ export {
   startBotOAuth,
   testBotAccount,
 } from "./bot-accounts";
+export {
+  type AccountFilter,
+  type AccountReference,
+  type BotTurnPrincipal,
+  CONNECTOR_CALL_TIMEOUT_MS,
+  type ConnectorCallAudit,
+  type ConnectorCallFailure,
+  type ConnectorCallOutcome,
+  type ConnectorCallService,
+  type ConnectorPrincipal,
+  connectorFailureOf,
+  createConnectorCallService,
+  custodiesOf,
+  type ResolvedCallAccount,
+  surfaceOf,
+  type WorkPromptPrincipal,
+} from "./call-service";
 export { recoveryConnections } from "./recovery";
 
 import { registerOrgConnectionRoutes } from "./org-routes";
