@@ -774,11 +774,11 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 - [x] **CC-04** Every connector path resolves accounts through the audience rule and audits caller, account, audience kind and surface.
 - [x] **CC-05** Organization, member and bot connections migrate without loss or re-encryption and keep working in bots.
 - [x] **CC-06** Typed, audited API to create, re-target, revoke, disconnect and list who can use an account; settings pages keep working.
-- [ ] **CC-10** `ocw_connect` and `ocw_connections`: the API runs a fixed pipeline and posts the cards; the model never sees URLs, keys or tokens.
-- [ ] **CC-11** Pipeline: rights, find (catalog, registry mirror with aliases, API hand-off), way in (direct sign-in, company app, advanced connections, key), silent install and probe, sign-in, save with audience, continue the request.
-- [ ] **CC-12** Five chat widgets (choice, sign-in, sealed secret field, confirmation, receipt with Undo), each decision one audited server call.
-- [ ] **CC-13** Hourly incremental mirror of the official MCP Registry through egress, off when disabled, templated remotes kept; directory gains Google, Microsoft and Slack.
-- [ ] **CC-14** No settings page and no technical word in the path; 1 tap for a member's own account, 2–3 for an admin's shared account for a team.
+- [x] **CC-10** `ocw_connect` and `ocw_connections`: the API runs a fixed pipeline and posts the cards; the model never sees URLs, keys or tokens.
+- [x] **CC-11** Pipeline: rights, find (catalog, registry mirror with aliases, API hand-off), way in (direct sign-in, company app, advanced connections, key), silent install and probe, sign-in, save with audience, continue the request.
+- [x] **CC-12** Five chat widgets (choice, sign-in, sealed secret field, confirmation, receipt with Undo), each decision one audited server call.
+- [x] **CC-13** Hourly incremental mirror of the official MCP Registry through egress, off when disabled, templated remotes kept; directory gains Google, Microsoft and Slack.
+- [x] **CC-14** No settings page and no technical word in the path; 1 tap for a member's own account, 2–3 for an admin's shared account for a team.
 - [ ] **CC-20** `ocw_connectors` bridge in the daemon (in-process for Claude Code, stdio shim for Codex), announced in hello.
 - [ ] **CC-21** The bridge gets tool schemas for the prompt author's accounts only, never a token or URL; changes between turns only.
 - [ ] **CC-22** `connector.call` frames decided by a principal-neutral `ConnectorCallService` with the same resolver, approvals, taint, egress, caps and audit.
@@ -1344,11 +1344,11 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | CC-04 | Phase 07.40 | Complete | ADR-0115 |
 | CC-05 | Phase 07.40 | Complete | ADR-0115 |
 | CC-06 | Phase 07.40 | Complete | ADR-0115 |
-| CC-10 | Phase 07.41 | Pending | ADR-0115 |
-| CC-11 | Phase 07.41 | Pending | ADR-0115 |
-| CC-12 | Phase 07.41 | Pending | ADR-0115 |
-| CC-13 | Phase 07.41 | Pending | ADR-0115 |
-| CC-14 | Phase 07.41 | Pending | ADR-0115 |
+| CC-10 | Phase 07.41 | Complete | ADR-0115 |
+| CC-11 | Phase 07.41 | Complete | ADR-0115 |
+| CC-12 | Phase 07.41 | Complete | ADR-0115 |
+| CC-13 | Phase 07.41 | Complete | ADR-0115 |
+| CC-14 | Phase 07.41 | Complete | ADR-0115 |
 | CC-20 | Phase 07.42 | Pending | ADR-0115 |
 | CC-21 | Phase 07.42 | Pending | ADR-0115 |
 | CC-22 | Phase 07.42 | Pending | ADR-0115 |

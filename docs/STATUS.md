@@ -1105,6 +1105,17 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   session and notification tests used synthetic clients and loopback providers.
   See [configuration and operation](operations/chat-meetings-usage-and-mobile.md).
 
+- **07.40 Connector accounts with audiences (Phase 07.40)** ([ADR-0115](adr/0115-conversational-connectors.md)). One
+  server holds any number of accounts, and each account says who may use it: the whole company, teams, named people, only
+  its owner, or one bot. Existing organization, member and bot connections moved over without being encrypted again.
+  One rule picks the account and one decides who may share it; every call is audited with the account and its audience.
+- **07.41 Connect by talking (Phase 07.41)** ([ADR-0115](adr/0115-conversational-connectors.md)). A person tells their
+  agent to connect, share or disconnect a service. The API checks their rights, finds the service (company catalog,
+  reviewed directory, then an hourly mirror of the official MCP Registry) and posts chat cards: a choice, a sign-in, a
+  sealed key field, a confirmation, and a receipt with Undo. Nobody is sent to Settings. A public-list service is
+  installed only after the person confirms its card. Services that need a registered app, or have only an API, answer
+  that they are not available yet (07.43 and 07.44). The flow was checked with a fake model, not with a paid one.
+
 - **08 Device trust and Work Zone permissions** ([local checks](../.planning/phases/08-device-trust-protocol-and-work-zone-permissions/08-VALIDATION.md), integration in progress).
   The service ties device work to the current connection. Two API replicas exercised replacement,
   reconnect and withdrawal while waiting for browser, usage and workspace tool results.

@@ -3154,30 +3154,30 @@ Plans:
 
 Plans:
 
-- [ ] 07.41-01-PLAN.md — W1 · Interfaces: contracts for both tools and five widgets, es/en copy table, connect_requests (owner RLS) and its migration, `connect` card kind across DB, plugin mirror and web
-- [ ] 07.41-02-PLAN.md — W2 · Tracer (ask): ocw_connect cell route, station driver, card view, way-in preview, bootstrap offer; "conecta mi Notion" posts one sign-in card
-- [ ] 07.41-03-PLAN.md — W1 · Fake registry: updated_since, deleted/deprecated, page size, templated, keyed and direct-sign-in fixtures
-- [ ] 07.41-04-PLAN.md — W1 · Directory gains Google Workspace, Microsoft 365 and Slack (company app or advanced) plus alias lookup
-- [ ] 07.41-05-PLAN.md — W3 · Tracer (complete): one-tap sign-in route, OAuth callback completes the card, account saved through 07.40, turn continues
-- [ ] 07.41-06-PLAN.md — W3 · View model: transitions, expiries, undo window, opaque options, asker/reader views for all five widgets, full es/en copy
-- [ ] 07.41-07-PLAN.md — W2 · Plugin: thin ocw_connect / ocw_connections tools, bootstrap slots, allowlisted model text, parity
-- [ ] 07.41-08-PLAN.md — W2 · Web tracer: connect card (sign-in, receipt, read-only, states), per-viewer wiring
-- [ ] 07.41-09-PLAN.md — W2 · Registry mirror storage: global tables, guarded writers, trigram index, member-install switch column, sync queue
-- [ ] 07.41-10-PLAN.md — W4 · E2E: "conecta mi Notion" in one tap, turn resumes, reader read-only, no Settings
-- [ ] 07.41-11-PLAN.md — W3 · Hourly incremental mirror sync through egress, off switch, safe templates, ranked search
-- [ ] 07.41-12-PLAN.md — W4 · Organization switch "members can add services from the public list" with list status in Settings
-- [ ] 07.41-13-PLAN.md — W4 · ocw_connections: list by name, grant/revoke/disconnect post one confirm card, R-05
-- [ ] 07.41-14-PLAN.md — W3 · Web choice (single, multi-select into sign-in) and sealed secret widgets
-- [ ] 07.41-15-PLAN.md — W5 · Find and way in for every source, silent member install (R-02 over research Q1), plain stops, choice cards, supersede
-- [ ] 07.41-16-PLAN.md — W5 · Confirm, cancel, Undo (24 h, one use) and Connect again routes
-- [ ] 07.41-17-PLAN.md — W4 · Web confirmation and complete receipt (Undo, Connect again, mismatch)
-- [ ] 07.41-18-PLAN.md — W6 · Audiences: member never asked, over-reach, who-is-it-for, server widening, shared sign-in through 07.40
-- [ ] 07.41-19-PLAN.md — W7 · E2E: manage access by talking (grant, undo, revoke, disconnect, connect again, cancel, tainted)
-- [ ] 07.41-20-PLAN.md — W7 · Choice routes: resume every choice, multi-select into sign-in, Ask an admin, options search
-- [ ] 07.41-21-PLAN.md — W8 · Secret route: test then seal through 07.40, unconditional log redaction, canary sweep including request logs
-- [ ] 07.41-22-PLAN.md — W8 · R-06: account_choice_required becomes a one-tap mailbox choice held for the conversation
-- [ ] 07.41-23-PLAN.md — W9 · E2E: flows B–E, public-list install with the switch, key DOM canary, a11y and 1440/390 light/dark evidence
-- [ ] 07.41-24-PLAN.md — W10 · AGENTS.md Connectors row rewritten in place after 07.40-20, INSTALL.md, full pnpm verify and every connect spec
+- [x] 07.41-01-PLAN.md — W1 · Interfaces: contracts for both tools and five widgets, es/en copy table, connect_requests (owner RLS) and its migration, `connect` card kind across DB, plugin mirror and web
+- [x] 07.41-02-PLAN.md — W2 · Tracer (ask): ocw_connect cell route, station driver, card view, way-in preview, bootstrap offer; "conecta mi Notion" posts one sign-in card
+- [x] 07.41-03-PLAN.md — W1 · Fake registry: updated_since, deleted/deprecated, page size, templated, keyed and direct-sign-in fixtures
+- [x] 07.41-04-PLAN.md — W1 · Directory gains Google Workspace, Microsoft 365 and Slack (company app or advanced) plus alias lookup
+- [x] 07.41-05-PLAN.md — W3 · Tracer (complete): one-tap sign-in route, OAuth callback completes the card, account saved through 07.40, turn continues
+- [x] 07.41-06-PLAN.md — W3 · View model: transitions, expiries, undo window, opaque options, asker/reader views for all five widgets, full es/en copy
+- [x] 07.41-07-PLAN.md — W2 · Plugin: thin ocw_connect / ocw_connections tools, bootstrap slots, allowlisted model text, parity
+- [x] 07.41-08-PLAN.md — W2 · Web tracer: connect card (sign-in, receipt, read-only, states), per-viewer wiring
+- [x] 07.41-09-PLAN.md — W2 · Registry mirror storage: global tables, guarded writers, trigram index, member-install switch column, sync queue
+- [x] 07.41-10-PLAN.md — W4 · E2E: "conecta mi Notion" in one tap, turn resumes, reader read-only, no Settings
+- [x] 07.41-11-PLAN.md — W3 · Hourly incremental mirror sync through egress, off switch, safe templates, ranked search
+- [x] 07.41-12-PLAN.md — W4 · Organization switch "members can add services from the public list" with list status in Settings
+- [x] 07.41-13-PLAN.md — W4 · ocw_connections: list by name, grant/revoke/disconnect post one confirm card, R-05
+- [x] 07.41-14-PLAN.md — W3 · Web choice (single, multi-select into sign-in) and sealed secret widgets
+- [x] 07.41-15-PLAN.md — W5 · Find and way in for every source, silent member install (R-02 over research Q1), plain stops, choice cards, supersede
+- [x] 07.41-16-PLAN.md — W5 · Confirm, cancel, Undo (24 h, one use) and Connect again routes
+- [x] 07.41-17-PLAN.md — W4 · Web confirmation and complete receipt (Undo, Connect again, mismatch)
+- [x] 07.41-18-PLAN.md — W6 · Audiences: member never asked, over-reach, who-is-it-for, server widening, shared sign-in through 07.40
+- [x] 07.41-19-PLAN.md — W7 · E2E: manage access by talking (grant, undo, revoke, disconnect, connect again, cancel, tainted)
+- [x] 07.41-20-PLAN.md — W7 · Choice routes: resume every choice, multi-select into sign-in, Ask an admin, options search
+- [x] 07.41-21-PLAN.md — W8 · Secret route: test then seal through 07.40, unconditional log redaction, canary sweep including request logs
+- [x] 07.41-22-PLAN.md — W8 · R-06: account_choice_required becomes a one-tap mailbox choice held for the conversation
+- [x] 07.41-23-PLAN.md — W9 · E2E: flows B–E, public-list install with the switch, key DOM canary, a11y and 1440/390 light/dark evidence
+- [x] 07.41-24-PLAN.md — W10 · AGENTS.md Connectors row rewritten in place after 07.40-20, INSTALL.md, full pnpm verify and every connect spec
 
 ### Phase 07.42: Connectors in Work Zone: a Device Link bridge gives Claude Code and Codex the tools of the accounts the prompt author can use, tokens stay on the server, connect and manage from the session timeline (INSERTED)
 
@@ -3190,9 +3190,9 @@ Plans:
 Plans:
 
 - [ ] 07.42-01-PLAN.md — W1 · Tracer 1/6: extract the principal-neutral ConnectorCallService from the bot proxy, zero behaviour change; the upstream target comes from the token when it carries one
-- [ ] 07.42-02-PLAN.md — W1 · Tracer 2/6: bridge wire contract (connectorBridge hello field, grant, connector.call/result/revoke frames, limits, work_zone surface)
+- [x] 07.42-02-PLAN.md — W1 · Tracer 2/6: bridge wire contract (connectorBridge hello field, grant, connector.call/result/revoke frames, limits, work_zone surface)
 - [ ] 07.42-03-PLAN.md — W1 · ocw catalog: connect and connections tools, connectors:* scopes kept workspace-only (ExternalMcpScope)
-- [ ] 07.42-04-PLAN.md — W1 · ADR for the Work Zone connector bridge plus its decision test
+- [x] 07.42-04-PLAN.md — W1 · ADR for the Work Zone connector bridge plus its decision test
 - [ ] 07.42-05-PLAN.md — W2 · Tracer 3/6: API half part 1 (connector generation migration, principal, work-connectors grant, relay and call)
 - [ ] 07.42-06-PLAN.md — W3 · Tracer 4/6: API half part 2 (hub/link/app wiring, test helper) proven against FakeDevice and whoami
 - [ ] 07.42-07-PLAN.md — W2 · Tracer 5/6: daemon half (relay, in-process ocw_connectors for Claude Code, redacted mapper rows, Device Link wiring)
