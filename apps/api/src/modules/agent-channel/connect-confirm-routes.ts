@@ -46,14 +46,17 @@ import { disconnect, disconnectOrg } from "../connectors/credentials";
 import type { PermissionService } from "../organization";
 import { newUndoHash } from "./connect-complete";
 import { continuationMarks } from "./connect-marks";
+import { loadDecidableRequest } from "./connect-origin";
 import { CONNECT_STATION } from "./connect-pipeline";
 import {
+  type AnyConnectRequestRow,
   actionHashOf,
+  auditTargetOf,
   type ConnectRequestChange,
-  type ConnectRequestRow,
   ConnectStoredChange,
   expiresAtFor,
-  loadConnectRequest,
+  isSessionRequest,
+  loadAnyConnectRequest,
   serverWideningOf,
   sortedAudience,
   transition,
@@ -117,7 +120,7 @@ function refusalError(refusal: AccountAudienceRefusal): HttpError {
     : new HttpError(409, refusal.code, NOT_ALLOWED);
 }
 
-const lapsed = (row: ConnectRequestRow, now = Date.now()): boolean =>
+const lapsed = (row: AnyConnectRequestRow, now = Date.now()): boolean =>
   row.expiresAt !== null && new Date(row.expiresAt).getTime() <= now;
 
 const targetsOf = (a: ConnectorAccountAudience): string[] =>
@@ -196,7 +199,7 @@ async function heldAccount(tx: Tx, accountId: string | null): Promise<AccountRow
 async function auditDecision(
   tx: Tx,
   core: Core,
-  row: ConnectRequestRow,
+  row: AnyConnectRequestRow,
   widget: ConnectWidget,
   decision: "confirmed" | "cancelled" | "refused" | "undone" | "connect_again",
   code?: string,
@@ -205,17 +208,17 @@ async function auditDecision(
     action: "connector.connect_decided",
     resourceType: "connect_request",
     resourceId: row.id,
-    agentId: row.agentId,
+    ...auditTargetOf(row),
     metadata: { requestId: row.id, widget, decision, ...(code ? { code } : {}) },
   });
 }
 
 /**
  * The bot hears one approved card action for the asker's confirm (R-05: the request's taint and, 07.41 review HI-01,
- * the originating turn's live marks are carried, `continuationMarks`).
+ * the originating turn's live marks are carried, `continuationMarks`). A session's card has no bot to tell.
  */
-async function emitConfirmed(tx: Tx, core: Core, row: ConnectRequestRow, userId: string): Promise<void> {
-  if (!row.cardMessageId) return;
+async function emitConfirmed(tx: Tx, core: Core, row: AnyConnectRequestRow, userId: string): Promise<void> {
+  if (isSessionRequest(row) || !row.cardMessageId) return;
   const marks = await continuationMarks(tx, row);
   await core.chatAgent.emitCardAction(
     tx,
@@ -232,7 +235,7 @@ async function emitConfirmed(tx: Tx, core: Core, row: ConnectRequestRow, userId:
 }
 
 /** A confirm card's request that `actionHash` may decide (409 otherwise); expiry is checked by the caller first. */
-function confirmChangeOf(row: ConnectRequestRow, actionHash: string): ConnectStoredChange {
+function confirmChangeOf(row: AnyConnectRequestRow, actionHash: string): ConnectStoredChange {
   if (row.widget !== "confirm" || row.state !== "idle") throw notDecidable();
   const parsed = ConnectStoredChange.safeParse(row.change);
   if (!parsed.success || !row.accountId || !row.actionHash || row.actionHash !== actionHash)
@@ -327,7 +330,7 @@ async function decideConfirm(
 
 /** The receipt a confirmed change becomes (`set` for `transition`). */
 function receiptOf(
-  row: ConnectRequestRow,
+  row: AnyConnectRequestRow,
   change: ConnectStoredChange,
   applied: ConnectApplied | null,
 ): Omit<ConnectRequestChange, "widget" | "state"> {
@@ -349,7 +352,7 @@ function receiptOf(
 async function failPending(
   tx: Tx,
   core: Core,
-  pending: ConnectRequestRow,
+  pending: AnyConnectRequestRow,
   code: ConnectErrorCode,
   auditCode: string,
 ): Promise<void> {
@@ -362,7 +365,7 @@ async function failPending(
  * Undo is refused for good (`changed_since`): the receipt stays what it was, without Undo, and records why (the
  * existing "not allowed" result); nothing else changes.
  */
-async function dropUndo(tx: Tx, core: Core, row: ConnectRequestRow): Promise<void> {
+async function dropUndo(tx: Tx, core: Core, row: AnyConnectRequestRow): Promise<void> {
   const pending = await transition(tx, row, { widget: "receipt", state: "pending" });
   const done = pending
     ? await transition(
@@ -441,7 +444,7 @@ async function decideUndo(
  * the version its storing transaction computed and the receipt kept (`candidate.accountVersion`). Missing = no.
  */
 function stillConnectedVersion(
-  row: ConnectRequestRow,
+  row: AnyConnectRequestRow,
   account: Pick<AccountRow, "id" | "connectedAt">,
 ): string | null {
   const version = (row.candidate as { accountVersion?: unknown } | null)?.accountVersion;
@@ -452,7 +455,7 @@ function stillConnectedVersion(
  * The audience Connect again asks for: a disconnected account's audience before the disconnect (a connections card's
  * "before"), or the connect request's own (the asker alone when none was stored). Null when it cannot be read.
  */
-function oldAudienceOf(row: ConnectRequestRow): ConnectorAccountAudience | null {
+function oldAudienceOf(row: AnyConnectRequestRow): ConnectorAccountAudience | null {
   if (row.intent === "connections") {
     const change = ConnectStoredChange.safeParse(row.change);
     return change.success ? change.data.before : null;
@@ -505,7 +508,7 @@ export function registerConnectConfirmRoutes(
       const principal: Principal = { kind: "user", userId };
 
       const decided = await core.db.withTenant(tenant(req), async (tx) => {
-        const row = await loadConnectRequest(tx, requestId, { lock: true });
+        const row = await loadDecidableRequest(tx, perms, requestId, { lock: true });
         if (!row) throw cardNotFound();
         markDecided(req);
         if (row.widget === "confirm" && row.state === "idle" && lapsed(row)) {
@@ -620,7 +623,7 @@ export function registerConnectConfirmRoutes(
         failure = "service_down";
       }
       await core.db.withTenant(tenant(req), async (tx) => {
-        const current = await loadConnectRequest(tx, pending.id, { lock: true });
+        const current = await loadAnyConnectRequest(tx, pending.id, { lock: true });
         if (current?.widget !== "confirm" || current.state !== "pending") return;
         if (failure) {
           await failPending(
@@ -658,7 +661,7 @@ export function registerConnectConfirmRoutes(
       const { requestId } = req.params;
       const { actionHash } = req.body;
       const refused = await core.db.withTenant(tenant(req), async (tx) => {
-        const row = await loadConnectRequest(tx, requestId, { lock: true });
+        const row = await loadDecidableRequest(tx, perms, requestId, { lock: true });
         if (!row) throw cardNotFound();
         markDecided(req);
         if (row.widget === "confirm" && row.state === "idle" && lapsed(row)) {
@@ -698,7 +701,7 @@ export function registerConnectConfirmRoutes(
       const principal: Principal = { kind: "user", userId };
 
       const decided = await core.db.withTenant(tenant(req), async (tx) => {
-        const row = await loadConnectRequest(tx, requestId, { lock: true });
+        const row = await loadDecidableRequest(tx, perms, requestId, { lock: true });
         if (!row) throw cardNotFound();
         markDecided(req);
         if (
@@ -904,7 +907,7 @@ export function registerConnectConfirmRoutes(
               : "error";
       }
       await core.db.withTenant(tenant(req), async (tx) => {
-        const current = await loadConnectRequest(tx, pending.id, { lock: true });
+        const current = await loadAnyConnectRequest(tx, pending.id, { lock: true });
         if (current?.widget !== "receipt" || current.state !== "pending") return;
         const set: Omit<ConnectRequestChange, "widget" | "state"> =
           failure === "error" || failure === "refused"
@@ -944,7 +947,7 @@ export function registerConnectConfirmRoutes(
       const { actionHash } = req.body;
       const { userId } = authOf(req);
       const refused = await core.db.withTenant(tenant(req), async (tx) => {
-        const row = await loadConnectRequest(tx, requestId, { lock: true });
+        const row = await loadDecidableRequest(tx, perms, requestId, { lock: true });
         if (!row) throw cardNotFound();
         markDecided(req);
         // R-04: Connect again follows a disconnect, or an undone connect; never a grant or a revoke.

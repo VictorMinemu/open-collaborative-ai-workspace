@@ -7,10 +7,18 @@ import type { ConnectCards } from "../../lib/chat-agent-bridge";
 import { randomToken } from "../../lib/crypto";
 import { accountVersionOf } from "../connectors";
 import { isSharedAccount } from "../connectors/account-store";
-import { chatRouteOf } from "./connect-card";
+import type { PermissionService } from "../organization";
+import { chatRouteOf, sessionRouteOf } from "./connect-card";
 import { continuationMarks } from "./connect-marks";
+import { readsSession } from "./connect-origin";
 import { providerLabelMismatch } from "./connect-pipeline";
-import { type ConnectRequestRow, loadConnectRequest, transition, undoUntil } from "./connect-requests";
+import {
+  type AnyConnectRequestRow,
+  isSessionRequest,
+  loadAnyConnectRequest,
+  transition,
+  undoUntil,
+} from "./connect-requests";
 import { updateConnectCard } from "./connect-view";
 
 /**
@@ -30,27 +38,30 @@ import { updateConnectCard } from "./connect-view";
  *   (it never imports this module). Both act only on the transaction user's own request (owner RLS), only while it is
  *   pending under the flow record's hash and server, and answer the card's chat route (validated as an internal app
  *   route) so the browser lands back in the chat, or null (then the callback's own Settings redirect stands).
+ *
+ * 07.42-19 (ADR-0117 §6): a session's request ends the same way in its session. It is loaded even when the author lost
+ * the session meanwhile, so the card closes, but then the route is null. No bot is told and no turn starts.
  */
 
 /** A fresh one-use Undo hash (64 hex characters, the contract's `ActionHash`), 07.41-16. */
 export const newUndoHash = (requestId: string): string =>
   canonicalHash({ v: 1, undo: requestId, nonce: randomToken(16) });
 
-const lapsed = (row: ConnectRequestRow, now = Date.now()): boolean =>
+const lapsed = (row: AnyConnectRequestRow, now = Date.now()): boolean =>
   row.expiresAt !== null && new Date(row.expiresAt).getTime() <= now;
 
 /**
  * Fails `row` with `code` and updates its card, in the caller's transaction (as the asker). Null when the request is
  * not open (done, cancelled, superseded, expired) or moved meanwhile.
  */
-export async function failConnectRequest(
+export async function failConnectRequest<R extends AnyConnectRequestRow>(
   tx: Tx,
   core: Core,
-  row: ConnectRequestRow,
+  row: R,
   code: ConnectErrorCode,
-): Promise<ConnectRequestRow | null> {
+): Promise<R | null> {
   const widget = row.widget;
-  let current: ConnectRequestRow | null = row;
+  let current: R | null = row;
   if (current.state !== "idle" && current.state !== "pending" && current.state !== "failed") return null;
   if (lapsed(current)) {
     const expired = await transition(tx, current, { widget, state: "expired" });
@@ -64,8 +75,21 @@ export async function failConnectRequest(
   return failed;
 }
 
-/** The chat route of the request's card, the way the web builds permalinks; null unless it is an internal app route. */
-async function cardRouteOf(tx: Tx, row: ConnectRequestRow): Promise<string | null> {
+/**
+ * Where the request's card is read, the way the web builds permalinks; null unless it is an internal app route. Built
+ * from stored ids alone. A session's is answered only while the transaction's user may read it.
+ */
+async function cardRouteOf(
+  tx: Tx,
+  perms: PermissionService,
+  row: AnyConnectRequestRow,
+): Promise<string | null> {
+  if (isSessionRequest(row)) {
+    const route = sessionRouteOf(row.workSessionId, row.id);
+    return route && isAgentCardRoute(route) && (await readsSession(tx, perms, row.workSessionId))
+      ? route
+      : null;
+  }
   if (!row.cardMessageId) return null;
   const [conv] = await tx
     .select({
@@ -97,9 +121,9 @@ async function cardRouteOf(tx: Tx, row: ConnectRequestRow): Promise<string | nul
 async function requestOf(
   tx: Tx,
   p: { requestId: string; actionHash: string; userId: string; serverId?: string },
-): Promise<ConnectRequestRow | null> {
+): Promise<AnyConnectRequestRow | null> {
   if (tenantOf(tx).userId !== p.userId) return null;
-  const row = await loadConnectRequest(tx, p.requestId, { lock: true });
+  const row = await loadAnyConnectRequest(tx, p.requestId, { lock: true });
   if (!row || row.askerUserId !== p.userId || row.actionHash !== p.actionHash) return null;
   if (p.serverId !== undefined && row.serverId !== p.serverId) return null;
   return row;
@@ -138,11 +162,12 @@ async function undoable(tx: Tx, accountId: string, userId: string, version: stri
 export async function completeConnectRequest(
   tx: Tx,
   core: Core,
+  perms: PermissionService,
   p: Parameters<ConnectCards["complete"]>[1],
 ): Promise<{ route: string | null }> {
   const row = await requestOf(tx, p);
   if (!row) return { route: null };
-  const route = await cardRouteOf(tx, row);
+  const route = await cardRouteOf(tx, perms, row);
   if (row.state !== "pending") return { route };
   if (lapsed(row)) {
     // The card expired while the person was away: the account stays saved; the card says it expired.
@@ -181,7 +206,8 @@ export async function completeConnectRequest(
   );
   if (!done) return { route };
   await updateConnectCard(tx, core, done);
-  if (done.cardMessageId) {
+  // A session has no bot to continue: its timeline heard of the receipt above.
+  if (!isSessionRequest(done) && done.cardMessageId) {
     // R-05 (07.41 review HI-01): the request's taint and the originating turn's marks as they stand now, so a turn that
     // read outside content, a member's data or a session's output after posting the card never continues clean.
     const marks = await continuationMarks(tx, done);
@@ -208,11 +234,12 @@ export async function completeConnectRequest(
 export async function failConnectSignIn(
   tx: Tx,
   core: Core,
+  perms: PermissionService,
   p: Parameters<ConnectCards["fail"]>[1],
 ): Promise<{ route: string | null }> {
   const row = await requestOf(tx, p);
   if (!row) return { route: null };
-  const route = await cardRouteOf(tx, row);
+  const route = await cardRouteOf(tx, perms, row);
   if (row.state !== "pending") return { route };
   const parsed = ConnectErrorCode.safeParse(p.code);
   await failConnectRequest(tx, core, row, parsed.success ? parsed.data : "service_down");
@@ -220,9 +247,9 @@ export async function failConnectSignIn(
 }
 
 /** Registers the `ConnectCards` provider (once, at module creation). */
-export function registerConnectCards(core: Core): void {
+export function registerConnectCards(core: Core, perms: PermissionService): void {
   core.chatAgent.registerConnectCards({
-    complete: (tx, input) => completeConnectRequest(tx, core, input),
-    fail: (tx, input) => failConnectSignIn(tx, core, input),
+    complete: (tx, input) => completeConnectRequest(tx, core, perms, input),
+    fail: (tx, input) => failConnectSignIn(tx, core, perms, input),
   });
 }

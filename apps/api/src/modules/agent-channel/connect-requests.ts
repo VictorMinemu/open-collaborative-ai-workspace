@@ -29,8 +29,9 @@ import type { ConnectWayIn } from "./connect-pipeline";
  * no row (RLS) and answers null.
  *
  * 07.42-14 (ADR-0117 §6): a request answers one target, a bot's turn or the prompt of a Work Zone session
- * (`connect_requests_target_ck`). `loadConnectRequest` reads chat requests only, so nothing that decides on a chat card
- * serves a session's; `loadAnyConnectRequest` reads either.
+ * (`connect_requests_target_ck`). `loadConnectRequest` reads chat requests only and `loadAnyConnectRequest` either one. A
+ * person's decision loads its request with `loadDecidableRequest` (connect-origin.ts), which also asks whether they may
+ * still read the session.
  */
 
 type StoredRequest = typeof connectRequests.$inferSelect;
@@ -56,6 +57,10 @@ export type ConnectSessionRequestInsert = Omit<
 
 export const isSessionRequest = (row: AnyConnectRequestRow): row is ConnectSessionRequestRow =>
   "workSessionId" in row && row.workSessionId !== null;
+
+/** Where an audit row places a decision on a request: with the bot that asked for it, or in its session. */
+export const auditTargetOf = (row: AnyConnectRequestRow): { agentId: string } | { sessionId: string } =>
+  isSessionRequest(row) ? { sessionId: row.workSessionId } : { agentId: row.agentId };
 
 /** `connect_requests_target_ck` makes every stored row one of the two. */
 const typed = (row: StoredRequest) => row as AnyConnectRequestRow;

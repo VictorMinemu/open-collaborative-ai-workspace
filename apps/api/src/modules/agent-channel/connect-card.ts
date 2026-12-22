@@ -89,6 +89,13 @@ export function chatRouteOf(p: {
   }
 }
 
+/** The Work Zone route of a session's connect card. Ids only; null when either is not an id. */
+export function sessionRouteOf(workSessionId: string, requestId: string): string | null {
+  return UUID.test(workSessionId) && UUID.test(requestId)
+    ? `/work-zone/${workSessionId}?connect=${requestId}`
+    : null;
+}
+
 /** Settings › Connections for this connector, with the encoded way back when the whole route stays a card route. */
 export function connectTarget(serverId: string, chatRoute: string | null): string {
   const base = `/settings/connections?connector=${encodeURIComponent(serverId)}`;

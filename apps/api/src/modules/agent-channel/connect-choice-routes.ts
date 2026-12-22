@@ -21,9 +21,11 @@ import { badRequest, conflict, forbidden, HttpError, notFound } from "../../lib/
 import { convTopic } from "../chat";
 import { createConnectorProposal, decideAccountAudience } from "../connectors";
 import { orgResource, type PermissionService, unitResource } from "../organization";
+import { wsTopic } from "../work-session";
 import { advanceConnect, askAdminOf, type ConnectStep } from "./connect";
 import { accountChoiceAllowed, resumeAccountChoice } from "./connect-account-choice";
 import { failConnectRequest } from "./connect-complete";
+import { loadDecidableRequest, readsSession } from "./connect-origin";
 import {
   CONNECT_STATION,
   type ConnectChoiceKind,
@@ -31,12 +33,14 @@ import {
   choiceStopOf,
 } from "./connect-pipeline";
 import {
-  type ConnectRequestRow,
+  type AnyConnectRequestRow,
+  auditTargetOf,
   ConnectStoredCandidate,
   ConnectStoredChoice,
   type ConnectStoredOption,
   expiresAtFor,
-  loadConnectRequest,
+  isSessionRequest,
+  loadAnyConnectRequest,
   optionById,
   optionsFor,
   optionView,
@@ -102,7 +106,7 @@ const cardNotFound = () => notFound(CARD_NOT_FOUND, "card_not_found");
 const notDecidable = () => conflict(NOT_DECIDABLE, "card_not_decidable");
 const unknownOption = () => badRequest(UNKNOWN_OPTION, "unknown_option");
 
-const lapsed = (row: ConnectRequestRow, now = Date.now()): boolean =>
+const lapsed = (row: AnyConnectRequestRow, now = Date.now()): boolean =>
   row.expiresAt !== null && new Date(row.expiresAt).getTime() <= now;
 
 /** The sign-in tap of `registerConnectUserRoutes` (passed in, so the two files do not import each other). */
@@ -126,7 +130,7 @@ type Classified =
 const TargetValue = z.strictObject({ kind: z.enum(["unit", "user"]), id: Id });
 
 function classify(
-  row: ConnectRequestRow,
+  row: AnyConnectRequestRow,
   choice: ConnectStoredChoice,
   picked: readonly ConnectStoredOption[],
 ): Classified | null {
@@ -331,7 +335,7 @@ const targetKey = (v: ConnectTargetOptionValue) => `${v.kind}:${v.id}`;
  * Whether a sign-in request's card states something a multi-select's commit did not (security review, 07.41-20): a
  * widening of the server's own audience, or a public-list server's host and namespace. Such a card is shown, not tapped.
  */
-function discloses(row: ConnectRequestRow): boolean {
+function discloses(row: AnyConnectRequestRow): boolean {
   if (serverWideningOf(row.change)) return true;
   const candidate = ConnectStoredCandidate.safeParse(row.candidate ?? {});
   return !candidate.success || candidate.data.unreviewed !== undefined;
@@ -388,7 +392,7 @@ export function registerConnectChoiceRoutes(
     const stop = choiceStopOf(step);
     const rights = stop.state === "failed" && stop.rights;
     await core.db.withTenant(tenant(req), async (tx) => {
-      const current = await loadConnectRequest(tx, requestId, { lock: true });
+      const current = await loadAnyConnectRequest(tx, requestId, { lock: true });
       if (current?.widget !== "choice" || current.state !== "pending") return;
       if (stop.state !== "failed") {
         // Nothing to do (cancelled), or the card moved on meanwhile (back to idle, nothing decided).
@@ -416,7 +420,7 @@ export function registerConnectChoiceRoutes(
   ): Promise<ConnectChooseAnswer> {
     const { userId } = authOf(req);
     await core.db.withTenant(tenant(req), async (tx) => {
-      const current = await loadConnectRequest(tx, requestId, { lock: true });
+      const current = await loadAnyConnectRequest(tx, requestId, { lock: true });
       if (current?.widget !== "choice" || current.state !== "pending") throw notDecidable();
       const found = await searchTargets(tx, perms, {
         asker: userId,
@@ -477,16 +481,20 @@ export function registerConnectChoiceRoutes(
   async function askAdmin(req: FastifyRequest, requestId: string): Promise<ConnectChooseAnswer> {
     const { userId } = authOf(req);
     await core.db.withTenant(tenant(req), async (tx) => {
-      const current = await loadConnectRequest(tx, requestId, { lock: true });
+      const current = await loadAnyConnectRequest(tx, requestId, { lock: true });
       if (current?.widget !== "choice" || current.state !== "pending") throw notDecidable();
       const ask = askAdminOf(current);
-      if (!ask || !(await perms.can(req, tx, "connector.connect"))) {
+      const session = isSessionRequest(current) ? current.workSessionId : null;
+      const placed = session === null || (await readsSession(tx, perms, session));
+      if (!ask || !placed || !(await perms.can(req, tx, "connector.connect"))) {
         await failConnectRequest(tx, core, current, "not_allowed");
         return;
       }
-      // Stream lock order (07.5-16): the conversation first (the card's update), then the proposal's `user:` streams
-      // in ascending order (`createConnectorProposal` locks them).
-      await core.realtime.lockStreams(tx, [convTopic(current.conversationId)]);
+      // Stream lock order (07.5-16): the conversation (or the session) first (the card's update), then the proposal's
+      // `user:` streams in ascending order (`createConnectorProposal` locks them).
+      await core.realtime.lockStreams(tx, [
+        isSessionRequest(current) ? wsTopic(current.workSessionId) : convTopic(current.conversationId),
+      ]);
       try {
         await createConnectorProposal(core, tx, {
           proposerUserId: userId,
@@ -496,8 +504,10 @@ export function registerConnectChoiceRoutes(
           ...(ask.registryName ? { registryName: ask.registryName } : {}),
           ...(ask.registryVersion ? { registryVersion: ask.registryVersion } : {}),
           ...(ask.directoryId ? { directoryId: ask.directoryId } : {}),
-          conversationId: current.conversationId,
-          agentId: current.agentId,
+          // A proposal made in a session names no chat, so its approval has none to answer in.
+          ...(isSessionRequest(current)
+            ? {}
+            : { conversationId: current.conversationId, agentId: current.agentId }),
         });
       } catch (err) {
         // A refusal (already available or proposed, a cap, an address no longer allowed) writes nothing before it
@@ -556,7 +566,7 @@ export function registerConnectChoiceRoutes(
 
       // 1. The decision, as the caller.
       const decided = await core.db.withTenant(tenant(req), async (tx) => {
-        const row = await loadConnectRequest(tx, requestId, { lock: true });
+        const row = await loadDecidableRequest(tx, perms, requestId, { lock: true });
         if (!row) throw cardNotFound();
         markDecided(req);
         if (row.widget !== "choice") throw notDecidable();
@@ -579,8 +589,11 @@ export function registerConnectChoiceRoutes(
         // The rights at the tap: connecting at all, and a multi-select's teams or people as they stand now.
         let allowed = row.intent !== "connect" || (await perms.can(req, tx, "connector.connect"));
         // 07.41-22: an account choice never widens access: the account must still be one of the asker's candidates.
-        if (classified.kind === "account_choice")
+        if (classified.kind === "account_choice") {
+          // Only a bot's call asks which account; the database refuses one on a session's request.
+          if (isSessionRequest(row)) throw notDecidable();
           allowed = await accountChoiceAllowed(tx, row, picked[0] as ConnectStoredOption);
+        }
         if (allowed && classified.kind === "targets") {
           const rights = await decideAccountAudience(
             tx,
@@ -612,7 +625,7 @@ export function registerConnectChoiceRoutes(
           action: "connector.connect_decided",
           resourceType: "connect_request",
           resourceId: row.id,
-          agentId: row.agentId,
+          ...auditTargetOf(row),
           // Ids and codes only: never the option's label, a service, a URL or an audience.
           metadata: {
             requestId: row.id,
@@ -664,7 +677,7 @@ export function registerConnectChoiceRoutes(
         if (!(err instanceof HttpError)) {
           await core.db
             .withTenant(tenant(req), async (tx) => {
-              const current = await loadConnectRequest(tx, requestId, { lock: true });
+              const current = await loadAnyConnectRequest(tx, requestId, { lock: true });
               if (current?.widget === "choice" && current.state === "pending")
                 await failConnectRequest(tx, core, current, "service_down");
             })
@@ -680,7 +693,7 @@ export function registerConnectChoiceRoutes(
         step.widget === "sign_in" &&
         step.requestId === requestId
       ) {
-        const signing = await core.db.withTenant(tenant(req), (tx) => loadConnectRequest(tx, requestId));
+        const signing = await core.db.withTenant(tenant(req), (tx) => loadAnyConnectRequest(tx, requestId));
         if (!signing?.actionHash) throw notDecidable();
         // Security review: a sign-in card that says more than the choice card did (it opens the server wider, or the
         // server is a public-list install shown with its host and "not reviewed") is shown first, never tapped for
@@ -717,7 +730,7 @@ export function registerConnectChoiceRoutes(
       const { requestId } = req.params;
       const { userId } = authOf(req);
       return core.db.withTenant(tenant(req), async (tx) => {
-        const row = await loadConnectRequest(tx, requestId, { lock: true });
+        const row = await loadDecidableRequest(tx, perms, requestId, { lock: true });
         if (!row) throw cardNotFound();
         markDecided(req);
         if (row.widget !== "choice" || row.state !== "idle" || lapsed(row)) throw notDecidable();

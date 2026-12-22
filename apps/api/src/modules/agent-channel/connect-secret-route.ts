@@ -15,11 +15,13 @@ import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import { isConnectKeyValue, saveConnectSecret } from "../connectors";
 import type { PermissionService } from "../organization";
 import { completeConnectRequest, failConnectRequest } from "./connect-complete";
+import { loadDecidableRequest } from "./connect-origin";
 import {
+  type AnyConnectRequestRow,
   actionHashOf,
-  type ConnectRequestRow,
+  auditTargetOf,
   ConnectStoredCandidate,
-  loadConnectRequest,
+  loadAnyConnectRequest,
   serverWideningOf,
   transition,
 } from "./connect-requests";
@@ -70,7 +72,7 @@ const invalidKey = () => new HttpError(400, "invalid_key", INVALID_KEY);
 export type DecideTap = (
   tx: Tx,
   perms: PermissionService,
-  row: ConnectRequestRow,
+  row: AnyConnectRequestRow,
 ) => Promise<
   { audience: ConnectorAccountAudience; consented: McpServerAudience | null } | { changed: true } | null
 >;
@@ -117,7 +119,7 @@ async function secretErrorHandler(
  * The action hash of exactly what the stored request's card states (`actionHashOf` over the request, server, label,
  * audience, way in, the server widening in `change` and the public-list host in `candidate`), as `cardStep` minted it.
  */
-function statedHashOf(row: ConnectRequestRow): string {
+function statedHashOf(row: AnyConnectRequestRow): string {
   const audience = ConnectorAccountAudience.safeParse(row.audience);
   const candidate = ConnectStoredCandidate.safeParse(row.candidate ?? {});
   return actionHashOf({
@@ -134,18 +136,18 @@ function statedHashOf(row: ConnectRequestRow): string {
 /** Fails an open request with `code` in its own transaction (the refusal that follows must not roll it back). */
 async function failRequest(core: Core, req: FastifyRequest, requestId: string, code: ConnectErrorCode) {
   await core.db.withTenant(tenant(req), async (tx) => {
-    const row = await loadConnectRequest(tx, requestId, { lock: true });
+    const row = await loadAnyConnectRequest(tx, requestId, { lock: true });
     if (row) await failConnectRequest(tx, core, row, code);
   });
 }
 
 /** One `connector.connect_decided` row: ids and codes only (never a key, a label, a service, a URL or an audience). */
-async function auditDecided(core: Core, tx: Tx, row: ConnectRequestRow, decision: "saved" | "rejected") {
+async function auditDecided(core: Core, tx: Tx, row: AnyConnectRequestRow, decision: "saved" | "rejected") {
   await core.audit.record(tx, {
     action: "connector.connect_decided",
     resourceType: "connect_request",
     resourceId: row.id,
-    agentId: row.agentId,
+    ...auditTargetOf(row),
     metadata: { requestId: row.id, widget: "secret", decision },
   });
 }
@@ -193,7 +195,7 @@ export function registerConnectSecretRoute(
 
       // 2. The decision, as the caller; the request moves to pending.
       const decided = await core.db.withTenant(tenant(req), async (tx) => {
-        const row = await loadConnectRequest(tx, requestId, { lock: true });
+        const row = await loadDecidableRequest(tx, perms, requestId, { lock: true });
         if (!row) throw cardNotFound();
         markDecided(req);
         if (row.widget !== "secret" || (row.state !== "idle" && row.state !== "failed")) throw notDecidable();
@@ -258,7 +260,7 @@ export function registerConnectSecretRoute(
           consented,
           value,
           complete: async (tx, accountId, accountVersion) => {
-            await completeConnectRequest(tx, core, {
+            await completeConnectRequest(tx, core, perms, {
               requestId: row.id,
               actionHash: hash,
               userId,
@@ -267,7 +269,7 @@ export function registerConnectSecretRoute(
               accountVersion,
               providerLabel: null,
             });
-            const done = await loadConnectRequest(tx, row.id);
+            const done = await loadAnyConnectRequest(tx, row.id);
             if (done?.state !== "done" || done.accountId !== accountId) return false;
             await auditDecided(core, tx, row, "saved");
             return true;
@@ -281,7 +283,7 @@ export function registerConnectSecretRoute(
       if (saved.kind === "saved") return { ok: true };
       if (saved.kind === "rejected") {
         await core.db.withTenant(tenant(req), async (tx) => {
-          const current = await loadConnectRequest(tx, row.id, { lock: true });
+          const current = await loadAnyConnectRequest(tx, row.id, { lock: true });
           if (!current) return;
           const failed = await failConnectRequest(tx, core, current, "key_rejected");
           if (failed) await auditDecided(core, tx, current, "rejected");

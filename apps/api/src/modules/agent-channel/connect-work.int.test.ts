@@ -802,7 +802,7 @@ describe("the audit", () => {
   });
 });
 
-describe("a person's decision, before plan 19 opens the routes", () => {
+describe("a person's decision", () => {
   it("the chat loader reads no session request; the other reads it for its asker alone", async () => {
     const row = await cardOf(connect(await anaPrompt(), { service: "Notion" }), "sign_in");
     const load = (userId: string) =>
@@ -814,7 +814,7 @@ describe("a person's decision, before plan 19 opens the routes", () => {
     for (const other of [f.s.victorId, f.benId]) expect(await load(other)).toEqual([null, null]);
   });
 
-  it("every decision route answers 404 and moves nothing", async () => {
+  it("every decision route answers 404 to another reader of the session and moves nothing", async () => {
     const row = await cardOf(connect(await anaPrompt(), { service: "Notion" }), "sign_in");
     const { action_hash: actionHash } = row;
     const routes: Record<string, Json> = {
@@ -827,10 +827,10 @@ describe("a person's decision, before plan 19 opens the routes", () => {
       "connect-again": { actionHash },
     };
     for (const [route, body] of Object.entries(routes)) {
-      const res = await f.ana.request("POST", `/api/v1/connect/${row.id}/${route}`, body);
+      const res = await f.ben.request("POST", `/api/v1/connect/${row.id}/${route}`, body);
       expect(res.status, `${route}: ${JSON.stringify(res.body)}`).toBe(404);
     }
-    expect((await f.ana.request("GET", `/api/v1/connect/${row.id}/options?q=`)).status).toBe(404);
+    expect((await f.ben.request("GET", `/api/v1/connect/${row.id}/options?q=`)).status).toBe(404);
     expect((await q("select state from app.connect_requests"))[0]).toEqual({ state: "idle" });
   });
 

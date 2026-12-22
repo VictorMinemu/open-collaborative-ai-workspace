@@ -36,6 +36,7 @@ import {
   orgMembers,
   orgUnits,
   type Tx,
+  tenantOf,
   unitMemberships,
 } from "@ocw/db";
 import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
@@ -50,7 +51,9 @@ import { postConnectorTurnCard } from "./connect-card";
 import {
   type ConnectOrigin,
   liveWorkPrompt,
+  loadDecidableRequest,
   lockSessionTaint,
+  readsSession,
   type WorkPromptOrigin,
 } from "./connect-origin";
 import { labelKindOf, serviceKeyOf } from "./connect-pipeline";
@@ -90,7 +93,8 @@ import {
  *
  * 07.42-14 (ADR-0117 §6): a request that answers a Work Zone prompt has no message. Its card is a `connect_session_cards`
  * row with the same coarse fields (`coarseFieldsOf` fills both) and one `connector.card` event on the session's stream,
- * which says the card's id only. `postRequestCard` picks the surface from the request's origin.
+ * which says the card's id only. `postRequestCard` picks the surface from the request's origin, and each viewer opens the
+ * card by its id (`sessionCardView`, 07.42-19).
  */
 
 export const CONNECT_FIELD_LABEL = "connect";
@@ -273,7 +277,7 @@ function signInServiceOf(
 }
 
 /** The row's bound server as this viewer reads it; null when none is bound or it is not readable. */
-const boundServerOf = (row: Pick<ConnectRequestRow, "serverId">, names: ConnectNames) =>
+const boundServerOf = (row: Pick<AnyConnectRequestRow, "serverId">, names: ConnectNames) =>
   row.serverId === null ? null : (names.servers.get(row.serverId) ?? null);
 
 /**
@@ -722,7 +726,7 @@ const ERROR_RETRYABLE: Readonly<Record<ConnectErrorCode, boolean>> = {
  * which 07.41-16 records when an Undo is refused for good (`changed_since`) and the receipt stays without Undo; any
  * other code on a receipt is stale and never shown. Readers never get an error (`readerViewOf` has none).
  */
-function errorOf(row: ConnectRequestRow): ConnectAskerView["error"] {
+function errorOf(row: AnyConnectRequestRow): ConnectAskerView["error"] {
   if (!row.resultCode) return null;
   const refusedUndo = row.widget === "receipt" && row.state === "done" && row.resultCode === "not_allowed";
   if (row.state !== "failed" && !refusedUndo) return null;
@@ -766,7 +770,7 @@ function readerViewOf(
 }
 
 /** The asker's view of a row, before the contract check (null when the row lacks what its widget needs). */
-function askerViewOfRow(row: ConnectRequestRow, names: ConnectNames, now: number): unknown {
+function askerViewOfRow(row: AnyConnectRequestRow, names: ConnectNames, now: number): unknown {
   if (!row.actionHash) return null;
   const language = row.language as ConnectLanguage;
   // A receipt does not expire (UI-SPEC); every other widget expires at its stored time.
@@ -909,7 +913,7 @@ function askerViewOfRow(row: ConnectRequestRow, names: ConnectNames, now: number
  * "Former member" once they are gone). Pure: names and counts come from `connectNamesOf`.
  */
 export function viewOf(
-  row: ConnectRequestRow,
+  row: AnyConnectRequestRow,
   viewerId: string,
   names: ConnectNames,
   now = Date.now(),
@@ -939,7 +943,7 @@ export function viewOf(
  * The label of the asker's other account of this server connected in the last 10 minutes (UI-SPEC W2 hint): their own
  * account, or (07.41-18) a shared account they connected for a team, people or the company.
  */
-async function previousLabelOf(tx: Tx, row: ConnectRequestRow): Promise<string | null> {
+async function previousLabelOf(tx: Tx, row: AnyConnectRequestRow): Promise<string | null> {
   if (!row.serverId) return null;
   const [prev] = await tx
     .select({ label: connectorAccounts.label })
@@ -973,7 +977,7 @@ const uuidArray = (ids: readonly string[]) =>
  * team" / "Former member"), how many active people each audience reaches (a team counts its members and those of the
  * teams below it), the same-service hint of sign-in cards and the newer card of superseded ones (the asker's own rows).
  */
-export async function connectNamesOf(tx: Tx, rows: readonly ConnectRequestRow[]): Promise<ConnectNames> {
+export async function connectNamesOf(tx: Tx, rows: readonly AnyConnectRequestRow[]): Promise<ConnectNames> {
   const audiences: ConnectorAccountAudience[] = [];
   for (const row of rows) {
     const audience = storedAudienceOf(row.audience);
@@ -1176,6 +1180,56 @@ async function connectViewsOf(
     if (view) out.set(messageId, view);
   }
   return out;
+}
+
+/**
+ * What a session's other readers see as the service. A card that asks a question first keeps the person's own words
+ * there, so any address among them is left out.
+ */
+const readerService = (service: string): string =>
+  service
+    .split(/\s+/u)
+    .filter((word) => !word.includes("@") && !word.includes("://"))
+    .join(" ") || "…";
+
+/**
+ * 07.42-19 (ADR-0117 §6): a session's card as the transaction's user sees it. Its author gets the full view of their
+ * request, another reader of the session one line built from `connect_session_cards` alone. Null for everyone else, for
+ * an id that is no session's card and for an author who lost the session.
+ */
+export async function sessionCardView(
+  tx: Tx,
+  perms: PermissionService,
+  requestId: string,
+): Promise<ConnectCardView | null> {
+  const { userId } = tenantOf(tx);
+  if (!userId) return null;
+  const own = await loadDecidableRequest(tx, perms, requestId);
+  if (own) return isSessionRequest(own) ? viewOf(own, userId, await connectNamesOf(tx, [own])) : null;
+  const [card] = await tx
+    .select()
+    .from(connectSessionCards)
+    .where(and(eq(connectSessionCards.requestId, requestId), ne(connectSessionCards.askerUserId, userId)));
+  if (!card || !(await readsSession(tx, perms, card.workSessionId))) return null;
+  const [asker] = await tx
+    .select({ name: orgMembers.displayName })
+    .from(orgMembers)
+    .where(and(eq(orgMembers.userId, card.askerUserId), isNull(orgMembers.deactivatedAt)));
+  const line = readerViewOf(
+    {
+      widget: card.widget,
+      state: card.state,
+      service: readerService(card.service),
+      expiresAt: card.expiresAt,
+      outcome: card.outcome ?? undefined,
+      change: card.change ?? undefined,
+    },
+    asker?.name ?? FORMER_MEMBER_NAME,
+    Date.now(),
+    card.updatedAt,
+  );
+  const checked = ConnectCardView.safeParse(line);
+  return checked.success ? checked.data : null;
 }
 
 /** Registers the `connect` card's per-viewer view (once, at module creation). */

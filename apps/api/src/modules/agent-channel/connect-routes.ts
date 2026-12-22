@@ -1,4 +1,5 @@
 import {
+  ConnectCardView,
   type ConnectErrorCode,
   ConnectorAccountAudience,
   ConnectSignInAnswer,
@@ -25,16 +26,19 @@ import type { PermissionService } from "../organization";
 import { registerConnectChoiceRoutes } from "./connect-choice-routes";
 import { failConnectRequest } from "./connect-complete";
 import { registerConnectConfirmRoutes } from "./connect-confirm-routes";
+import { loadDecidableRequest } from "./connect-origin";
 import {
-  type ConnectRequestRow,
+  type AnyConnectRequestRow,
+  auditTargetOf,
   ConnectStoredCandidate,
-  loadConnectRequest,
+  isSessionRequest,
+  loadAnyConnectRequest,
   serverWideningOf,
   signInAbandoned,
   transition,
 } from "./connect-requests";
 import { registerConnectSecretRoute } from "./connect-secret-route";
-import { updateConnectCard } from "./connect-view";
+import { sessionCardView, updateConnectCard } from "./connect-view";
 import { statedHostHolds } from "./public-list";
 
 /**
@@ -70,10 +74,16 @@ import { statedHostHolds } from "./public-list";
  * 07.41-25 (gap A): a card for one bot (its fixed account, ADR-0062's exception). Step 1 decides D-30 again
  * (`decideAccountAudience`'s bot branch); step 2 starts the bot's sign-in (principal `bot`, the request in the record),
  * whose callback decides D-30 once more before and while it seals the account for the bot.
+ *
+ * 07.42-19 (ADR-0117 §6): the same routes serve the card of a Work Zone session. `loadDecidableRequest` opens each
+ * decision, so its author also has to read the session at that moment; losing it reads like a card that never existed.
+ * A chat's view travels with its message, a session's is `GET /connect/:requestId` (`sessionCardView`).
  */
 
 /** Taps per member and minute (each one may reach the provider's discovery once). */
 const CONNECT_TAPS_PER_MINUTE = 20;
+/** Readings of a session's card per member and minute: every viewer reads it again on each `connector.card` event. */
+const CONNECT_VIEWS_PER_MINUTE = 60;
 const CARD_NOT_FOUND = "Card not found";
 const NOT_DECIDABLE = "This card can't do that";
 const EXPIRED = "This card expired. Ask again to connect.";
@@ -91,7 +101,7 @@ async function failRequest(
   code: ConnectErrorCode,
 ): Promise<void> {
   await core.db.withTenant(tenant(req), async (tx) => {
-    const row = await loadConnectRequest(tx, requestId, { lock: true });
+    const row = await loadAnyConnectRequest(tx, requestId, { lock: true });
     if (row) await failConnectRequest(tx, core, row, code);
   });
 }
@@ -107,7 +117,7 @@ async function failRequest(
 export async function decideTapAudience(
   tx: Tx,
   perms: PermissionService,
-  row: ConnectRequestRow,
+  row: AnyConnectRequestRow,
 ): Promise<
   { audience: ConnectorAccountAudience; consented: McpServerAudience | null } | { changed: true } | null
 > {
@@ -139,7 +149,7 @@ export async function decideTapAudience(
 }
 
 /** The public-list host and namespace the request's card showed (`ConnectStoredCandidate.unreviewed`), or null. */
-export function statedUnreviewedOf(row: ConnectRequestRow): { host: string; publisher: string } | null {
+export function statedUnreviewedOf(row: AnyConnectRequestRow): { host: string; publisher: string } | null {
   const candidate = ConnectStoredCandidate.safeParse(row.candidate ?? {});
   return candidate.success ? (candidate.data.unreviewed ?? null) : null;
 }
@@ -158,7 +168,7 @@ export async function signInFromCard(
 ): Promise<ConnectSignInAnswer> {
   // 1. The decision, as the caller.
   const decided = await core.db.withTenant(tenant(req), async (tx) => {
-    const loaded = await loadConnectRequest(tx, requestId, { lock: true });
+    const loaded = await loadDecidableRequest(tx, perms, requestId, { lock: true });
     if (!loaded) throw cardNotFound();
     markDecided(req);
     // 07.41 review ME-02: a sign-in abandoned at the vendor (its flow record lapsed, so no callback can complete it)
@@ -223,32 +233,34 @@ export async function signInFromCard(
   // 3. Pending, the card's "Opening…" view and the one audit row.
   const pending = await core.db
     .withTenant(tenant(req), async (tx) => {
+      // 07.42-19: preparing the sign-in took a while, so a session's card asks again before the consent stands.
+      if (isSessionRequest(row) && !(await loadDecidableRequest(tx, perms, row.id))) return "gone";
       const moved = await transition(
         tx,
         row,
         { widget: "sign_in", state: "pending" },
         { station: 7, resultCode: null },
       );
-      if (!moved) return false;
+      if (!moved) return "moved";
       await updateConnectCard(tx, core, moved);
       await core.audit.record(tx, {
         action: "connector.connect_decided",
         resourceType: "connect_request",
         resourceId: row.id,
-        agentId: row.agentId,
+        ...auditTargetOf(row),
         // Ids and codes only: never the service, a label, a URL or an audience.
         metadata: { requestId: row.id, widget: "sign_in", decision: "started" },
       });
-      return true;
+      return "started";
     })
     .catch(async (err: unknown) => {
       // The flow record must never outlive a tap that did not stand.
       await discardConnectSignIn(core, started.authorizeUrl);
       throw err;
     });
-  if (!pending) {
+  if (pending !== "started") {
     await discardConnectSignIn(core, started.authorizeUrl);
-    throw notDecidable();
+    throw pending === "gone" ? cardNotFound() : notDecidable();
   }
   return { authorizeUrl: started.authorizeUrl };
 }
@@ -265,6 +277,34 @@ export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: P
       registerConnectChoiceRoutes(scope, core, { perms, signIn: signInFromCard });
       // 07.41-21: the sealed key field (connect-secret-route.ts), with this file's tap decision.
       registerConnectSecretRoute(scope, core, { perms, decideTap: decideTapAudience });
+      scope.get(
+        "/connect/:requestId",
+        {
+          config: {
+            authz: "user" as const,
+            rateLimit: {
+              max: CONNECT_VIEWS_PER_MINUTE,
+              timeWindow: "1 minute",
+              hook: "preHandler" as const,
+              keyGenerator: (r: FastifyRequest) => `connect-view:${r.auth?.userId ?? r.ip}`,
+            },
+          },
+          onRequest: core.identity.requireUser,
+          schema: {
+            tags: ["work-sessions"],
+            params: z.object({ requestId: Id }),
+            response: { 200: ConnectCardView },
+          },
+        },
+        async (req, reply): Promise<ConnectCardView> => {
+          reply.header("cache-control", "no-store");
+          const { requestId } = req.params;
+          const view = await core.db.withTenant(tenant(req), (tx) => sessionCardView(tx, perms, requestId));
+          if (!view) throw cardNotFound();
+          markDecided(req);
+          return view;
+        },
+      );
       scope.post(
         "/connect/:requestId/sign-in",
         {

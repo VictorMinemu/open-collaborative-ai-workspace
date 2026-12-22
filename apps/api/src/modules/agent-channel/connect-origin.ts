@@ -24,7 +24,7 @@ import type { PermissionService } from "../organization";
 import { sessionFacts } from "../work-session";
 import type { AgentTurnRow } from "./claim";
 import { type ConnectUnderstood, keyInChat, understand } from "./connect-pipeline";
-import { type AnyConnectRequestRow, isSessionRequest } from "./connect-requests";
+import { type AnyConnectRequestRow, isSessionRequest, loadAnyConnectRequest } from "./connect-requests";
 
 /**
  * Phase 07.42-14 (ADR-0117 §6; D-04): what a connect request answers. The pipelines of `ocw_connect` and
@@ -68,6 +68,33 @@ export async function originOfRequest(tx: Tx, request: AnyConnectRequestRow): Pr
   }
   const [turn] = await tx.select().from(agentTurns).where(eq(agentTurns.eventId, request.turnEventId));
   return turn?.userId === userId ? { kind: "bot_turn", turn } : null;
+}
+
+/** Whether the transaction's user may read the session now. A session that is gone, or another tenant's, reads false. */
+export async function readsSession(tx: Tx, perms: PermissionService, sessionId: string): Promise<boolean> {
+  const { userId } = tenantOf(tx);
+  const s = userId ? await sessionOf(tx, sessionId) : undefined;
+  if (!userId || !s) return false;
+  const facts = await sessionFacts(tx, userId, s);
+  return (await perms.decide(tx, { kind: "user", userId }, "work_session.read", facts)).allowed;
+}
+
+/**
+ * 07.42-19 (ADR-0117 §6): the transaction user's own request, to decide on it: a chat's as `loadConnectRequest` reads
+ * it, a session's only while they may still read the session. Null for anything else, whatever the reason.
+ *
+ * It opens a decision. What only records how a decision already taken ended loads with `loadAnyConnectRequest`, so
+ * losing the session in between never leaves a card pending.
+ */
+export async function loadDecidableRequest(
+  tx: Tx,
+  perms: PermissionService,
+  requestId: string,
+  opts: { lock?: boolean } = {},
+): Promise<AnyConnectRequestRow | null> {
+  const row = await loadAnyConnectRequest(tx, requestId, opts);
+  if (row && isSessionRequest(row) && !(await readsSession(tx, perms, row.workSessionId))) return null;
+  return row;
 }
 
 /** The language of a card nobody named one for: the person's newest connect request, on either surface, else English. */

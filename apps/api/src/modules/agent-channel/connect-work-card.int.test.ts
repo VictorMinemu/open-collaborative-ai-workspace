@@ -154,6 +154,8 @@ const post = (who: TestClient, id: string, action: string, body: Json): Promise<
 const tap = (who: TestClient, row: Json) => post(who, row.id, "sign-in", { actionHash: row.action_hash });
 const choose = (who: TestClient, row: Json, optionIds: string[]) =>
   post(who, row.id, "choose", { actionHash: row.action_hash, optionIds });
+/** What an answer says: its status and body. The headers also carry the caller's own rate-limit count. */
+const said = ({ status, body }: Res) => ({ status, body });
 const codeOf = (res: Res) => `${res.status} ${res.body?.error?.code ?? ""}`;
 const optionWith = (row: Json, value: Json): string => {
   const hit = (row.options as Json[]).find((o) =>
@@ -197,14 +199,18 @@ async function withoutSession(userId: string, fn: () => Promise<void>) {
   }
 }
 
-/** What a chat or a bot would notice. */
+/**
+ * What a chat or a bot would notice. Sealing an account also tells the cell to read its configuration again: ids only,
+ * and it starts nothing, so it is left out.
+ */
 const chatWorld = async () =>
   (
     await q(
       `select (select count(*)::int from app.messages) as messages,
               (select count(*)::int from app.agent_turns) as turns,
               (select count(*)::int from app.work_prompts) - $1::int as prompts,
-              (select count(*)::int from app.stream_events where type like 'agent.%' or stream_id like 'cell:%') as cell`,
+              (select count(*)::int from app.stream_events
+                where (type like 'agent.%' or stream_id like 'cell:%') and type <> 'cell.config.changed') as cell`,
       [prompts],
     )
   )[0] as Json;
@@ -335,11 +341,11 @@ describe("the card as each viewer may see it", () => {
 
   it("the same 404 for every id a person may not open", async () => {
     const row = await anaCard("Notion");
-    const unknown = await view(f.ana, randomUUID());
+    const unknown = said(await view(f.ana, randomUUID()));
     expect(codeOf(unknown)).toBe("404 card_not_found");
-    for (const who of [f.s.sam, f.s.eve]) expect(await view(who, row.id)).toEqual(unknown);
+    for (const who of [f.s.sam, f.s.eve]) expect(said(await view(who, row.id))).toEqual(unknown);
     await withoutSession(f.anaId, async () => {
-      expect(await view(f.ana, row.id)).toEqual(unknown);
+      expect(said(await view(f.ana, row.id))).toEqual(unknown);
       expect((await viewed(f.ben, row.id)).viewerIsAsker).toBe(false);
     });
     expect((await viewed(f.ana, row.id)).viewerIsAsker).toBe(true);
@@ -350,8 +356,8 @@ describe("the card as each viewer may see it", () => {
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId);
     expect((await f.connect(ev, { service: "Notion" })).body).toMatchObject({ outcome: "card_posted" });
     const [row] = await f.requests();
-    const unknown = await view(f.ana, randomUUID());
-    for (const who of [f.ana, f.ben]) expect(await view(who, row?.id)).toEqual(unknown);
+    const unknown = said(await view(f.ana, randomUUID()));
+    for (const who of [f.ana, f.ben]) expect(said(await view(who, row?.id))).toEqual(unknown);
   });
 
   it("an author who left the company reads Former member", async () => {
@@ -393,12 +399,12 @@ describe("the card as each viewer may see it", () => {
 describe("who decides", () => {
   it("nobody but the author, on any route: a reader, an admin, an outsider and another organization get one 404", async () => {
     const row = await anaCard("Notion");
-    const unknown = await tap(f.ana, { id: randomUUID(), action_hash: row.action_hash });
+    const unknown = said(await tap(f.ana, { id: randomUUID(), action_hash: row.action_hash }));
     expect(codeOf(unknown)).toBe("404 card_not_found");
     for (const who of [f.ben, f.s.victor, f.s.sam, f.s.eve]) {
       for (const [route, body] of Object.entries(everyRoute(row)))
-        expect(await post(who, row.id, route, body), route).toEqual(unknown);
-      expect(await who.request("GET", `/api/v1/connect/${row.id}/options?q=`)).toEqual(unknown);
+        expect(said(await post(who, row.id, route, body)), route).toEqual(unknown);
+      expect(said(await who.request("GET", `/api/v1/connect/${row.id}/options?q=`))).toEqual(unknown);
     }
     expect(await requestRow(row.id)).toEqual(row);
     expect(await decisions(row)).toEqual([]);
@@ -516,7 +522,7 @@ describe("the sign-in", () => {
       JSON.stringify({ route: evil, return: evil }),
       "//evil.test",
     ]);
-    const back = new URL(await authorize(f.s, started.body?.authorizeUrl));
+    const back = new URL(await authorize(f.s, String(started.body?.authorizeUrl)));
     back.searchParams.set("return", evil);
     back.searchParams.set("redirect_uri", evil);
     const res = await fetch(`${f.s.stack.baseUrl}${back.pathname}${back.search}`, {
@@ -695,6 +701,30 @@ describe("a choice", () => {
     expect(await accountRow(receipt.account_id)).toBeTruthy();
     expect(await viewed(victor, row.id)).toMatchObject({ outcome: "connected", undo: null });
     expect((await decisions(row)).map((d) => d.decision)).toEqual(["chosen", "chosen", "started", "refused"]);
+  });
+
+  it("Ask an admin files nothing once the session is lost between the tap and the proposal", async () => {
+    const row = await anaCard("Linear", { for: { kind: "company" } }, "choice");
+    // The tap commits its decision first; the session goes in that same commit, before the proposal's transaction.
+    await q(`create function app.test_lose_session() returns trigger language plpgsql security definer as $$
+      begin
+        update app.device_grants set revoked_at = now()
+          where device_id = '${deviceId}' and principal_id = '${f.anaId}' and revoked_at is null;
+        return null;
+      end $$`);
+    await q(`create trigger test_lose_session after update on app.connect_requests
+      for each row when (new.state = 'pending') execute function app.test_lose_session()`);
+    try {
+      await ok(choose(f.ana, row, [optionWith(row, { kind: "ask_admin" })]));
+    } finally {
+      await q("drop trigger test_lose_session on app.connect_requests");
+      await q("drop function app.test_lose_session()");
+      await shareDevice(f.s.victor, deviceId, f.anaId);
+    }
+    expect(await q("select id from app.connector_proposals where proposer_user_id = $1", [f.anaId])).toEqual(
+      [],
+    );
+    expect(await viewed(f.ana, row.id)).toMatchObject({ state: "failed", error: { code: "not_allowed" } });
   });
 
   it("Ask an admin files the author's proposal without a chat; its approval posts in none", async () => {
