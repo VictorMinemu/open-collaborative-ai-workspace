@@ -1,7 +1,7 @@
 /**
  * Phase 07.42-05 (ADR-0117 §1): no address reaches a device in a grant. A reviewed server's words and schemas may still
- * hold one, and the wire contract only refuses address KEYS, so they are taken out here. This is about addresses only;
- * plan 10 adds the allowlist of JSON Schema keywords.
+ * hold one, and the wire contract only refuses address KEYS, so they are taken out here. This is about addresses only:
+ * `schema-sanitize.ts` holds the allowlist of JSON Schema keywords.
  */
 
 const ADDRESS = /[a-z][a-z0-9+.-]{0,30}:\/\/[^\s"'<>()`]*/giu;
