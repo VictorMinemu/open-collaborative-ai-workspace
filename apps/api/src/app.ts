@@ -88,7 +88,7 @@ import {
   storeImportedSignIns,
 } from "./modules/browser";
 import * as chatPublic from "./modules/chat";
-import { createConnectorsModule, onBotDeleted } from "./modules/connectors";
+import { createConnectorCallService, createConnectorsModule, onBotDeleted } from "./modules/connectors";
 import { bindPromptOrigin, createDeviceModule, type DeviceHub } from "./modules/device";
 import { createDictationModule } from "./modules/dictation";
 import { createDigestModule } from "./modules/digest";
@@ -155,6 +155,7 @@ import { createTransfersModule } from "./modules/transfers";
 import { createRecordWrites, createWatchedModule } from "./modules/watched";
 import { createWebResearchModule } from "./modules/web-research";
 import { createWorkBrowserModule, type WorkBrowserModule } from "./modules/work-browser";
+import { createWorkConnectorsModule } from "./modules/work-connectors";
 import { createWorkMemoryModule } from "./modules/work-memory";
 import {
   activeSessionsByDevice,
@@ -744,6 +745,14 @@ export async function buildApp(
   });
   registerMcpHttp(app, core, perms, workspaceMcp);
   deviceModule.hub.setWorkspaceMcp(createDeviceWorkspace(core, workSession, workspaceMcp));
+  // Phase 07.42 (ADR-0117): a person's connected services inside their Work Zone sessions, over the same device links.
+  const workConnectors = createWorkConnectorsModule(core, {
+    sessions: workSession,
+    connectorCalls: createConnectorCallService(core),
+    approvals: approvals.service,
+    perms,
+  });
+  deviceModule.hub.setConnectorBridge(workConnectors.bridge);
   const browser = createBrowserModule(core, {
     mail: createSignInMail(core, perms),
     events: sandbox.events,

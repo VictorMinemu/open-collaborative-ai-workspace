@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { ConnectorBridgeGrant } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   auditRows,
@@ -6,6 +7,7 @@ import {
   connectionRow,
   fakeStats,
   type Json,
+  ok,
   registerConnector,
 } from "../../testing-connectors";
 import { eventually, type FakeDevice } from "../../testing-device";
@@ -66,6 +68,8 @@ describe("a prompt on a device that announced the bridge", () => {
     expect(prompt.payload).toHaveProperty("connectors");
     const { grant, lease } = grantOf(prompt);
     expect(grant.tools.find((t) => t.name === tool())).toMatchObject({ readOnly: true });
+    // Until plan 13 can ask a person, a tool that changes something is not offered at all.
+    expect(grant.tools.map((t) => t.name)).not.toContain(tool("create_record"));
     expect(await generationOf(lease.sessionId)).toBe(lease.generation);
 
     const before = await calls();
@@ -107,16 +111,18 @@ describe("a prompt on a device that announced the bridge", () => {
   });
 
   it("shows the tools at the start of the session, without a way to call them", async () => {
-    const { s, ana, tool } = fixture();
-    const { sessionId } = await startBridgePrompt(s, host, ana);
-    const start = host.frames
-      .map((text) => JSON.parse(text) as Json)
-      .find((f) => f.type === "command" && f.kind === "session.start" && f.sessionId === sessionId);
-    expect(start?.payload.connectors.tools.map((t: Json) => t.name)).toContain(tool());
+    const { ana, tool } = fixture();
+    const session = await ok(
+      ana.request("POST", "/api/v1/work-sessions", { projectId: host.projectId, prompt: "Who am I?" }),
+    );
+    const start = await host.device.command("session.start", session.id);
+    const grant = ConnectorBridgeGrant.parse(start.payload.connectors);
+    expect(grant.tools.map((t) => t.name)).toContain(tool());
+    expect(await generationOf(session.id)).toBeNull();
     await unavailable(host.device, {
-      sessionId,
+      sessionId: session.id,
       promptId: randomUUID(),
-      generation: start?.payload.connectors.generation,
+      generation: grant.generation,
     });
   });
 
@@ -203,11 +209,20 @@ describe("a call that gets nothing", () => {
     }
   });
 
-  it("follows a stop of the session", async () => {
+  it.each(["interrupt", "archive"])("follows the person's %s", async (action) => {
     const { s, ana } = fixture();
-    const { lease } = grantOf(await startBridgePrompt(s, host, ana));
-    const stop = await ana.request("POST", `/api/v1/work-sessions/${lease.sessionId}/stop`);
-    expect(stop.status, JSON.stringify(stop.body)).toBe(200);
+    const prompt = await startBridgePrompt(s, host, ana);
+    const { lease } = grantOf(prompt);
+    const target = prompt.payload.controlTarget as Json;
+    await ok(
+      ana.request(
+        "POST",
+        `/api/v1/work-sessions/${lease.sessionId}/${action}`,
+        action === "interrupt"
+          ? { expectedActivePromptId: target.promptId, expectedAttemptId: target.attemptId }
+          : {},
+      ),
+    );
     await revoked(host.device, lease);
     await unavailable(host.device, lease);
   });
