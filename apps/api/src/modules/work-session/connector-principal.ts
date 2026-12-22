@@ -190,27 +190,32 @@ export async function resolveConnectorPrincipal(
   });
 }
 
+/** A call's session as whoever is asked to approve the call needs it. */
+export interface ConnectorTurnView {
+  runtime: SessionRow["runtime"];
+  /** Everyone who reads the session now. */
+  readers: readonly string[];
+  /** Null once the lease is over: then nobody decides anything for it. */
+  turn: { tainted: boolean } | null;
+}
+
 /**
- * What an approval of a waiting call needs of its turn (ADR-0117 §4), in the transaction of anyone who reads the
- * session: who reads it now, and whether it read outside content. Null once the lease is over. It takes no lock and is
- * no right to act: the call itself still resolves its principal under the session's lock before it leaves.
+ * Who reads a waiting call's session, and whether its turn still runs (ADR-0117 §4), in the transaction of anyone who
+ * reads the session; null for anyone else. It takes no lock and is no right to act: the call itself still resolves its
+ * principal under the session's lock before it leaves.
  */
 export async function connectorTurnView(
   tx: Tx,
   { perms }: Pick<Deps, "perms">,
   lease: ConnectorLease,
-): Promise<{ runtime: SessionRow["runtime"]; tainted: boolean; readers: readonly string[] } | null> {
+): Promise<ConnectorTurnView | null> {
   const [s] = await tx.select().from(workSessions).where(eq(workSessions.id, lease.sessionId));
-  const turn = s && !s.folderPreparationId ? await runningTurn(tx, s, lease) : null;
-  if (!s || !turn) return null;
-  const byAgent = s.startedByAgentId !== null || turn.prompt.authorAgentId !== null;
-  const sponsored = byAgent ? await promptSponsor(tx, perms, s, turn.prompt) : null;
-  if (byAgent && !sponsored) return null;
-  return {
-    runtime: s.runtime,
-    tainted: turn.tainted || !!sponsored?.tainted,
-    readers: await mcpReaders(tx, perms, s),
-  };
+  if (!s) return null;
+  const found = s.folderPreparationId ? null : await runningTurn(tx, s, lease);
+  const byAgent = !!found && (s.startedByAgentId !== null || found.prompt.authorAgentId !== null);
+  const sponsored = byAgent ? await promptSponsor(tx, perms, s, found.prompt) : null;
+  const turn = found && (!byAgent || sponsored) ? { tainted: found.tainted || !!sponsored?.tainted } : null;
+  return { runtime: s.runtime, readers: await mcpReaders(tx, perms, s), turn };
 }
 
 const serves = (capability: ConnectorBridgeCapability | undefined, s: SessionRow) =>
