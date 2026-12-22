@@ -586,6 +586,16 @@ function cacheTrace(qc: QueryClient) {
 const CONSOLE = ["log", "info", "warn", "error", "debug"] as const;
 
 describe("connect secret: the sealed field (W3)", () => {
+  it("a key card that opens the service to the whole company says so, tied to the field (07.41-21 review)", () => {
+    const out = render(secret({ opensServer: "company" }));
+    const described = String(control("connect-secret-field")["aria-describedby"]).split(" ");
+    expect(described.map((id) => textById(out, id))).toContain("This opens Holded to the whole company.");
+    h.controls.clear();
+    expect(text(render(secret({ opensServer: null })))).not.toContain("whole company");
+    h.controls.clear();
+    expect(text(render(secret()))).not.toContain("whole company");
+  });
+
   it("an uncontrolled password field with its label, the secure-store line, Show key, and Connect disabled while empty", () => {
     const out = render(secret());
     expect(tagsOf(out, "connect-card")[0]).toContain('data-widget="secret"');

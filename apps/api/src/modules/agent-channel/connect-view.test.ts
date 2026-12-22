@@ -302,6 +302,24 @@ describe("secret (W3)", () => {
     });
   });
 
+  it("a key card for named people that opens the service to everyone says so, like the sign-in card (07.41-21 review)", () => {
+    const people = { kind: "people", userIds: [LUIS] } as const;
+    const opens = viewOf(
+      row({
+        widget: "secret",
+        audience: people,
+        change: { kind: "server_audience", to: { kind: "everyone" } },
+      }),
+      ASKER,
+      names,
+      NOW,
+    );
+    expect(opens).toMatchObject({ widget: "secret", opensServer: "company" });
+    const covered = viewOf(row({ widget: "secret", audience: people, change: null }), ASKER, names, NOW);
+    expect(covered).toMatchObject({ widget: "secret", opensServer: null });
+    expect(viewOf(widgetRow("secret", "idle"), ASKER, names, NOW)).toMatchObject({ opensServer: null });
+  });
+
   it("a failed key check carries its closed error, retryable", () => {
     const v = viewOf(
       row({ widget: "secret", state: "failed", resultCode: "key_rejected" }),

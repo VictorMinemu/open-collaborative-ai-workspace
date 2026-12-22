@@ -15,6 +15,7 @@ import {
   type Res,
   registerConnector,
 } from "../../testing-connectors";
+import { actionHashOf } from "./connect-requests";
 
 /**
  * 07.41-21 (D-02 station 7, D-03 W3, D-05, Pitfall 5; CC-11, CC-12; T-07.41-21-01 … -05): the sealed key field. A key
@@ -437,6 +438,69 @@ describe("a shared key: the audience decided again at the tap, the server opened
       account_id: accounts[0]?.id,
     });
     expect(await cardActionsOf(row.card_message_id)).toHaveLength(1);
+  });
+
+  it("Víctor for Sam on a Comercial-only service: the key card says it opens to the whole company, and only that card opens it", async () => {
+    const bizum = await registerKeyService("Bizum", {
+      audience: { kind: "units", unitIds: [unit.comercial] },
+    });
+    const row = await victorCard({
+      service: "Bizum",
+      account: "sam@",
+      for: { kind: "people", names: ["Sam Lee"] },
+    });
+    expect(row.audience).toEqual({ kind: "people", userIds: [f.s.samId] });
+    expect(row.change).toEqual({ kind: "server_audience", to: { kind: "everyone" } });
+    expect(row.action_hash).toBe(
+      actionHashOf({
+        requestId: row.id,
+        serverId: bizum.id,
+        label: "sam@",
+        audience: { kind: "people", userIds: [f.s.samId] },
+        wayIn: "key",
+        serverAudience: { kind: "everyone" },
+      }),
+    );
+    const view = await viewOf(f.s.victor, row.card_message_id);
+    expect(view).toMatchObject({ widget: "secret", opensServer: "company" });
+    expect(await serverAudience(bizum.id)).toEqual([`unit:${unit.comercial}`]);
+
+    const res = await post(f.s.victor, view.requestId, { actionHash: view.actionHash, value: KEY });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(await serverAudience(bizum.id)).toEqual([]);
+    expect(await sharedAccounts(bizum.id)).toMatchObject([
+      { label: "sam@", audience_kind: "people", targets: [`user:${f.s.samId}`], method: "secret" },
+    ]);
+  });
+
+  it("a hash that does not bind the widening is refused: 403, nothing opened, nothing stored", async () => {
+    const revolut = await registerKeyService("Revolut", {
+      audience: { kind: "units", unitIds: [unit.comercial] },
+    });
+    const row = await victorCard({
+      service: "Revolut",
+      account: "sam@",
+      for: { kind: "people", names: ["Sam Lee"] },
+    });
+    expect(row.change).toEqual({ kind: "server_audience", to: { kind: "everyone" } });
+    // A card whose hash never stated the widening (as a card that did not show it would carry).
+    const unshown = actionHashOf({
+      requestId: row.id,
+      serverId: revolut.id,
+      label: "sam@",
+      audience: { kind: "people", userIds: [f.s.samId] },
+      wayIn: "key",
+    });
+    await f.s.su.query("update app.connect_requests set action_hash = $2 where id = $1", [row.id, unshown]);
+    const hits = keyedHits;
+    const before = await stored();
+    const res = await post(f.s.victor, row.id, { actionHash: unshown, value: KEY });
+    expect(res.status, JSON.stringify(res.body)).toBe(403);
+    expect(res.body?.error?.code).toBe("not_allowed");
+    expect(keyedHits).toBe(hits);
+    expect(await stored()).toEqual(before);
+    expect(await serverAudience(revolut.id)).toEqual([`unit:${unit.comercial}`]);
+    expect(await requestRow(row.id)).toMatchObject({ state: "failed", result_code: "not_allowed" });
   });
 
   it("an admin narrows the server between the card and the tap: 403, nothing stored, nothing re-added", async () => {
