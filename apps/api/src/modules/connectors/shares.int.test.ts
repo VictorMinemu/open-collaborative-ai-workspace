@@ -6,6 +6,7 @@ import {
   type ConnectorsStack,
   connectOAuth,
   fails,
+  insertConnectorAccount,
   type Json,
   join,
   ok,
@@ -492,10 +493,13 @@ describe("a member-account share is only for a member's own account (07.14 PD-09
           ],
         );
         // The same stray row for every mode: only the server's mode decides whether it is Víctor's account.
-        await s.su.query(
-          "insert into app.connector_connections (organization_id, user_id, server_id, status) values ($1, $2, $3, 'connected')",
-          [s.orgA, s.victorId, id],
-        );
+        await insertConnectorAccount(s.su, {
+          organization_id: s.orgA,
+          server_id: id,
+          custody: "member",
+          owner_user_id: s.victorId,
+          method: mode === "per_member_secret" ? "secret" : "oauth",
+        });
       }
       const [[drive], [billing], [keys]] = servers;
       const shareOf = (resourceId: string) =>

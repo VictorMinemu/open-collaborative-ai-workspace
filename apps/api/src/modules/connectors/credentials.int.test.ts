@@ -11,6 +11,7 @@ import {
   connectOrgOAuth,
   fails,
   fakeStats,
+  insertConnectorAccount,
   type Json,
   ok,
   orgBundleOf,
@@ -521,10 +522,13 @@ describe("member and tenant isolation", () => {
     });
     await expect(
       asUser(s.victorId, () =>
-        s.appRole.query(
-          "insert into app.connector_connections (organization_id, user_id, server_id, status) values ($1, $2, $3, 'connected')",
-          [s.orgA, s.alexId, oauth.id],
-        ),
+        insertConnectorAccount(s.appRole, {
+          organization_id: s.orgA,
+          server_id: oauth.id,
+          custody: "member",
+          owner_user_id: s.alexId,
+          created_by: s.victorId,
+        }),
       ),
     ).rejects.toThrow(/row-level security/u);
     expect(await connectionRow(s, s.samId, oauth.id)).toMatchObject({ status: "connected" });
@@ -605,10 +609,17 @@ describe("member and tenant isolation", () => {
         aad: connectionAad(s.orgB, s.eveId, oauth.id),
       }),
     );
-    await s.su.query(
-      "insert into app.connector_connections (organization_id, user_id, server_id, status, secret_id) values ($1, $2, $3, 'connected', $4)",
-      [s.orgB, s.eveId, oauth.id, secretId],
-    );
+    // The account model refuses the forged row itself: an account's server is always one of its own organization's.
+    await expect(
+      insertConnectorAccount(s.su, {
+        organization_id: s.orgB,
+        server_id: oauth.id,
+        custody: "member",
+        owner_user_id: s.eveId,
+        aad_form: 1,
+        secret_id: secretId,
+      }),
+    ).rejects.toThrow(/connector_accounts_mcp_server_fk/u);
     const eve = key(s.eveId, oauth.id, s.orgB);
     expect(await accessTokenFor(core, eve)).toEqual({ ok: false, reason: "not_connected" });
     expect(await forceRefresh(core, eve)).toEqual({ ok: false, reason: "not_connected" });
@@ -627,7 +638,7 @@ describe("member and tenant isolation", () => {
     ).rows[0].n;
     expect(a.memberConnections).toBe(counted);
     expect(JSON.stringify(await listOf())).not.toContain(canary);
-    await s.su.query("delete from app.connector_connections where organization_id = $1", [s.orgB]);
+    await s.su.query("delete from app.connector_accounts where organization_id = $1", [s.orgB]);
   });
 
   it("a member denied connector.connect gets 403 on the connect routes, still lists and disconnects their own connections (#196)", async () => {
