@@ -5,6 +5,10 @@ node_modules/
 # Build outputs
 dist/
 build/
+# The desktop app's macOS entitlements are source, read by apps/desktop/scripts/mac-release.mjs.
+!apps/desktop/build/
+apps/desktop/build/*
+!apps/desktop/build/entitlements.mac.plist
 out/
 .next/
 .next-e2e/
