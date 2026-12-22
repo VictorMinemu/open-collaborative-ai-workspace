@@ -657,7 +657,7 @@ async function installStations(
     install.auth,
   );
   if (install.registry) {
-    const kind = signinKindOf(way);
+    const kind = signinKindOf(way, install.registry);
     // Best effort: false = the row moved on meanwhile (the next check finds again).
     if (kind) await markSigninKind(core, install.registry, kind).catch(() => false);
   }

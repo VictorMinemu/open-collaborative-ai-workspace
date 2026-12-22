@@ -776,8 +776,14 @@ export function wayInStation(preview: WayInPreview | null, auth: ConnectAuthKind
 /**
  * What station 4 learned about a public-list row, cached on it (`markSigninKind`): direct, key, or company app (a
  * service that needs a registered app). A stop about this workspace (no https, no answer) says nothing about the row.
+ *
+ * 07.41 review LO-04: the public list is one for every company, so only what holds for every company is cached. A
+ * templated row's preview ran at one company's filled address (its workspace), so it says nothing about the row: never
+ * cached. A key row's way in is its own header, never a preview, so it is the same for everyone.
  */
-export function signinKindOf(result: WayInOutcome): RegistrySigninKind | null {
+export function signinKindOf(result: WayInOutcome, row: { templated: boolean }): RegistrySigninKind | null {
+  if ("wayIn" in result && result.wayIn === "key") return "key";
+  if (row.templated) return null;
   if ("wayIn" in result) return result.wayIn;
   return result.stop === "advanced_not_yet" ? "company_app" : null;
 }
