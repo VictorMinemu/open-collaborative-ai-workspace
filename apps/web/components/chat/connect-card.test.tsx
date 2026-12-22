@@ -1,6 +1,7 @@
 import {
   type AgentCard,
   type ConnectAskerView,
+  type ConnectAudienceLine,
   type ConnectCardView,
   type ConnectLanguage,
   ConnectSignInAnswer,
@@ -72,8 +73,8 @@ const card = {
   platformOwned: true,
 } as unknown as AgentCard;
 
-const ME_LINE = { kind: "me", names: [], more: 0, people: 1 } as const;
-const TEAM_LINE = { kind: "teams", names: ["Soporte"], more: 0, people: 4 } as const;
+const ME_LINE: ConnectAudienceLine = { kind: "me", names: [], more: 0, people: 1 };
+const TEAM_LINE: ConnectAudienceLine = { kind: "teams", names: ["Soporte"], more: 0, people: 4 };
 
 const base = (language: ConnectLanguage, state: ConnectState) => ({
   viewerIsAsker: true as const,
