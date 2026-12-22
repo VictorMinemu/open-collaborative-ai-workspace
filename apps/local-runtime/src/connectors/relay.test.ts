@@ -92,12 +92,32 @@ describe("ConnectorBridgeRelay: the grant", () => {
     expect(frames).toHaveLength(0);
   });
 
-  it("keeps the running turn's grant on a steer, whatever the steer carries", async () => {
+  it.each(["no grant", "another generation"])(
+    "retires the running turn's grant on a steer with %s",
+    async (c) => {
+      const { relay, id, handle, frames, live } = fixture();
+      const turn = live();
+      const write = turn.snapshot.invoke(WRITE, {});
+      relay.onPrompt(id, randomUUID(), c === "no grant" ? undefined : grant(), { steer: true });
+      // Never the steer's own grant either: the turn that runs is not its turn.
+      expect(handle.snapshot()).toBeNull();
+      expect(await write).toEqual({ status: "unknown" });
+      expect(await turn.snapshot.invoke(READ, {})).toEqual({ status: "unavailable" });
+      expect(frames).toHaveLength(1);
+    },
+  );
+
+  it("a steer never installs a grant where none is live", () => {
+    const { relay, id, handle } = fixture();
+    relay.onPrompt(id, randomUUID(), grant(), { steer: true });
+    expect(handle.snapshot()).toBeNull();
+  });
+
+  it("keeps the running turn's grant on a steer that carries the same generation", async () => {
     const { relay, id, handle, frames, live } = fixture();
     const turn = live();
     const steer = randomUUID();
-    relay.onPrompt(id, steer, undefined, { steer: true });
-    relay.onPrompt(id, steer, grant(), { steer: true });
+    relay.onPrompt(id, steer, turn.grant, { steer: true });
     expect(handle.snapshot()).toBe(turn.snapshot);
     const pending = turn.snapshot.invoke(READ, {});
     expect(frames[0]).toMatchObject({ promptId: turn.promptId, generation: turn.grant.generation });

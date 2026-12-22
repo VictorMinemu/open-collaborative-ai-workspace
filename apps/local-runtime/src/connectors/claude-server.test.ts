@@ -40,7 +40,11 @@ async function fixture(respond: (name: string, args: unknown) => ConnectorCallRe
     },
   };
   const state: { live: ConnectorBridgeSnapshot | null } = { live: snapshot };
-  const config = createClaudeConnectorsServer({ version: "1.0.0", current: () => state.live });
+  const config = createClaudeConnectorsServer({
+    version: "1.0.0",
+    digest: snapshot.digest,
+    current: () => state.live,
+  });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "synthetic-device", version: "1.0.0" });
   await config.instance.connect(serverSide);
@@ -123,6 +127,18 @@ it("lists and runs nothing without a current grant", async () => {
     isError: true,
   });
   expect(invoked).toHaveLength(0);
+});
+
+it("belongs to one tool set: a call left from it never uses the grant of another author", async () => {
+  const { state, snapshot, client, call, invoked } = await fixture(() => ok());
+  // The next author has the very same tools; the API puts the author in the digest.
+  state.live = { ...snapshot, generation: randomUUID(), digest: "b".repeat(64) };
+  expect((await client.listTools()).tools).toEqual([]);
+  expect((await call("linear_create_issue")).text).toEqual([CONNECTOR_STATUS_TEXT.unavailable]);
+  // The same author again: the instance works on.
+  state.live = { ...snapshot, generation: randomUUID() };
+  expect((await call("linear_create_issue")).text).toEqual(["Synthetic answer"]);
+  expect(invoked).toHaveLength(1);
 });
 
 it("withholds an answer that arrives after its grant ended, even when the next grant has the same tools", async () => {

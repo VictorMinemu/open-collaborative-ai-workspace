@@ -3009,12 +3009,20 @@ describe("ClaudeCodeRuntime — the connector bridge (07.42-07, D-01, D-02, R-05
       });
     return { ...base, relay, calls, grant, start, turn, endTurn, listed, call };
   }
+  /** Ben's tools have Ana's names and shapes; only the digest differs, because the API puts the author in it. */
+  const BEN = LINEAR.map((t) => ({ ...t }));
+  const subagent = (q: FakeQuery, event: "SubagentStart" | "SubagentStop", agent_id: string) =>
+    (q.params.options.hooks?.[event]?.[0]?.hooks[0] as HookCallback | undefined)?.(
+      { hook_event_name: event, agent_id } as never,
+      undefined,
+      { signal: signal() },
+    );
   const ask = (q: FakeQuery, name: string, source?: string) =>
     q.params.options.canUseTool?.(name, { query: "canary-argument" }, {
       signal: signal(),
       ...(source ? { mcpServer: { name: "ocw_connectors", source } } : {}),
     } as never);
-  const preToolUse = (q: FakeQuery, source: string) => {
+  const preToolUse = (q: FakeQuery, source: string, agent_id?: string) => {
     const hook = q.params.options.hooks?.PreToolUse?.[0]?.hooks[0] as HookCallback;
     return hook(
       {
@@ -3022,11 +3030,69 @@ describe("ClaudeCodeRuntime — the connector bridge (07.42-07, D-01, D-02, R-05
         tool_name: "mcp__ocw_connectors__linear_list_issues",
         tool_input: {},
         mcp_server: { name: "ocw_connectors", source },
+        ...(agent_id ? { agent_id } : {}),
       } as never,
       undefined,
       { signal: signal() },
     );
   };
+
+  it("the server of an earlier author's prompt never uses the next author's grant", async () => {
+    const h = connectorSetup();
+    h.grant(null, LINEAR);
+    const q = await h.start();
+    await h.turn("p1", LINEAR);
+    const old = await mcpClient(q.connected.get("ocw_connectors") as McpSdkServerConfigWithInstance);
+    const viaOld = async () => {
+      const { content } = await old.callTool({ name: "linear_create_issue", arguments: {} });
+      return (content as Array<{ text: string }>)[0]?.text;
+    };
+    expect(await viaOld()).toBe("answer to linear_create_issue");
+    await h.endTurn(q, "p1");
+    // The old generation is retired and there is no new grant.
+    expect(await viaOld()).toBe(UNAVAILABLE);
+    await h.turn("p2", BEN);
+    expect(await viaOld()).toBe(UNAVAILABLE);
+    expect(h.calls.map((c) => c.promptId)).toEqual(["p1"]);
+    await old.close();
+    expect(await h.call(q, "linear_create_issue")).toBe("answer to linear_create_issue");
+    expect(h.calls.map((c) => c.promptId)).toEqual(["p1", "p2"]);
+    await h.runtime.stopAll();
+  });
+
+  it("a sub-agent uses connector tools only for the author whose prompt started it", async () => {
+    const h = connectorSetup();
+    h.grant(null, LINEAR);
+    const q = await h.start();
+    const denied = {
+      hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: UNAVAILABLE },
+    };
+    await h.turn("p1", LINEAR);
+    await subagent(q, "SubagentStart", "ana");
+    await expect(preToolUse(q, "sdk", "ana")).resolves.toEqual({});
+    // One whose start was not seen belongs to nobody.
+    await expect(preToolUse(q, "sdk", "unseen")).resolves.toMatchObject(denied);
+    await h.endTurn(q, "p1");
+    await h.turn("p2", BEN);
+    // The CLI routes by the server's name, so Ana's background agent reaches Ben's server: refused before that.
+    await expect(preToolUse(q, "sdk", "ana")).resolves.toMatchObject(denied);
+    await expect(
+      q.params.options.canUseTool?.("mcp__ocw_connectors__linear_list_issues", {}, {
+        signal: signal(),
+        agentID: "ana",
+        mcpServer: { name: "ocw_connectors", source: "sdk" },
+      } as never),
+    ).resolves.toEqual({ behavior: "deny", message: UNAVAILABLE });
+    await expect(preToolUse(q, "sdk")).resolves.toEqual({});
+    // Hers may have started this one: nothing says who did.
+    await subagent(q, "SubagentStart", "nested");
+    await expect(preToolUse(q, "sdk", "nested")).resolves.toMatchObject(denied);
+    await subagent(q, "SubagentStop", "nested");
+    await subagent(q, "SubagentStop", "ana");
+    await subagent(q, "SubagentStart", "ben");
+    await expect(preToolUse(q, "sdk", "ben")).resolves.toEqual({});
+    await h.runtime.stopAll();
+  });
 
   it("offers the granted tools from the start, allows them without asking and runs a call in its turn", async () => {
     const h = connectorSetup();

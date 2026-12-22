@@ -6677,7 +6677,7 @@ describe("07.42-07 the connector bridge over the Device Link (ADR-0117)", () => 
         ...payload,
       });
       expect(ack).toMatchObject({ ok: true });
-      return { ...target, generation: connectors.generation };
+      return { ...target, connectors };
     };
     const calls = () => server.allFrames.filter((f) => f.type === "connector.call");
     return { sessionId, connectors, deliver, prompt, calls };
@@ -6706,7 +6706,8 @@ describe("07.42-07 the connector bridge over the Device Link (ADR-0117)", () => 
     const start = h.connectors.snapshot();
     expect(start?.tools.map((t) => t.name)).toEqual([TOOL]);
     expect(await start?.invoke(TOOL, {})).toEqual(unavailable);
-    const { promptId, generation } = await h.prompt();
+    const { promptId, connectors } = await h.prompt();
+    const { generation } = connectors;
     const snapshot = h.connectors.snapshot();
     const pending = snapshot?.invoke(TOOL, { title: "Synthetic" });
     const frame = await server.frame("connector.call");
@@ -6744,20 +6745,35 @@ describe("07.42-07 the connector bridge over the Device Link (ADR-0117)", () => 
     expect(h.calls()).toHaveLength(2);
   });
 
-  it("keeps the grant on a steer, and drops it on the turn's end or a prompt without one", async () => {
-    runtime.supportsSteer = true;
-    runtime.steer = async () => {};
+  it.each(["the same generation", "no grant", "another generation"])(
+    "a steer with %s: the turn's grant is decided before the runtime reads the text",
+    async (carries) => {
+      const h = await bridged();
+      const seen: unknown[] = [];
+      runtime.supportsSteer = true;
+      runtime.steer = async () => {
+        seen.push(h.connectors.snapshot());
+      };
+      const { promptId, attemptId, connectors } = await h.prompt();
+      const running = h.connectors.snapshot();
+      const steer = { delivery: "steer", controlTarget: { promptId, attemptId } };
+      if (carries === "the same generation") await h.prompt({ ...steer, connectors });
+      else await h.prompt({ ...steer, connectors: carries === "no grant" ? undefined : grant() });
+      expect(running).not.toBeNull();
+      expect(seen).toEqual([carries === "the same generation" ? running : null]);
+      if (carries !== "the same generation") expect(await running?.invoke(TOOL, {})).toEqual(unavailable);
+      expect(h.calls()).toHaveLength(0);
+    },
+  );
+
+  it("drops the grant on the turn's end and on a prompt without one", async () => {
     const h = await bridged();
-    const target = await h.prompt();
-    const running = h.connectors.snapshot();
-    const { promptId, attemptId } = target;
-    await h.prompt({ delivery: "steer", controlTarget: { promptId, attemptId }, connectors: undefined });
-    expect(h.connectors.snapshot()).toBe(running);
+    const { promptId } = await h.prompt();
     const usage = { inputTokens: 0, outputTokens: 0 };
     runtime.emit(h.sessionId, { type: "prompt.completed", promptId, usage });
     expect(h.connectors.snapshot()).toBeNull();
     const second = await h.prompt();
-    expect(h.connectors.snapshot()?.generation).toBe(second.generation);
+    expect(h.connectors.snapshot()?.generation).toBe(second.connectors.generation);
     runtime.emit(h.sessionId, { type: "prompt.completed", promptId: second.promptId, usage });
     await h.prompt({ connectors: undefined });
     expect(h.connectors.snapshot()).toBeNull();
