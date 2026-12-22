@@ -1,6 +1,13 @@
 import { z } from "zod";
 import { BotTaskStatus } from "./bot-tasks";
 import { Id, IsoDateTime } from "./common";
+import {
+  ConnectAccountLabel,
+  ConnectAudienceWords,
+  ConnectionsAction,
+  ConnectService,
+  ConnectWorkspace,
+} from "./connect";
 import { isSafeWorkspaceText } from "./keys-projections";
 import { privateAction } from "./private-action";
 
@@ -29,8 +36,15 @@ export const OcwMcpScope = z.enum([
   "memory:read",
   "memory:propose",
   "files:read",
+  "connectors:connect",
+  "connectors:manage",
 ]);
 export type OcwMcpScope = z.infer<typeof OcwMcpScope>;
+/** ADR-0117 §6: only a session's own device receives these. No external client is offered or granted them. */
+export const WORKSPACE_ONLY_MCP_SCOPES = ["connectors:connect", "connectors:manage"] as const;
+/** What an approved external client may be offered, consent to and hold (ADR-0071). */
+export const ExternalMcpScope = OcwMcpScope.exclude(WORKSPACE_ONLY_MCP_SCOPES);
+export type ExternalMcpScope = z.infer<typeof ExternalMcpScope>;
 export const OcwMcpName = z.enum([
   "whoami",
   "search",
@@ -40,6 +54,8 @@ export const OcwMcpName = z.enum([
   "tasks",
   "memory",
   "files",
+  "connect",
+  "connections",
 ]);
 export type OcwMcpName = z.infer<typeof OcwMcpName>;
 const encoder = new TextEncoder();
@@ -113,6 +129,24 @@ const searchHit = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("memory"), ...note, excerpt }),
 ]);
 export type OcwMcpSearchHit = z.infer<typeof searchHit>;
+/** The words of `ocw_connect` and `ocw_connections`, without their `language`: the server works out the card's. */
+const connectWords = {
+  service: ConnectService.describe("The service's name, as the person said it."),
+  account: ConnectAccountLabel.optional().describe(
+    "An account name, such as info@, only when they named one.",
+  ),
+  for: ConnectAudienceWords.optional().describe(
+    "Who it is for, only when the person said so. Leave it out for themselves.",
+  ),
+};
+/** A card the person finishes in the session, or the answer in words (a list names up to 20 accounts, one a line). */
+const connectAnswer = z.discriminatedUnion("state", [
+  z.strictObject({ state: z.literal("pending"), cardId: Id }),
+  z.strictObject({
+    state: z.literal("done"),
+    summary: z.string().trim().min(1).max(4000).refine(isSafeWorkspaceText),
+  }),
+]);
 export const OCW_MCP_TOOLS = {
   whoami: {
     description: "Identify the current workspace member and permitted operations.",
@@ -178,6 +212,25 @@ export const OCW_MCP_TOOLS = {
       z.strictObject({ op: z.literal("read"), file, text: content }),
     ]),
   },
+  connect: {
+    description:
+      "Connect an account of a service the person uses. The person finishes on a card in this session. Never ask for links, keys or passwords here.",
+    scopes: ["connectors:connect"],
+    input: z.strictObject({
+      ...connectWords,
+      workspace: ConnectWorkspace.optional().describe(
+        "The company's own name in the service's address (acme in acme.example.com). Pass it only when the person gave it or this tool asked for it.",
+      ),
+    }),
+    output: connectAnswer,
+  },
+  connections: {
+    description:
+      "Say who can use a connected service (list), or give, remove or disconnect access. The person confirms every change on a card in this session. Nothing changes until they do.",
+    scopes: ["connectors:manage"],
+    input: z.strictObject({ action: ConnectionsAction, ...connectWords }),
+    output: connectAnswer,
+  },
 } as const satisfies Record<
   OcwMcpName,
   { description: string; scopes: readonly OcwMcpScope[]; input: z.ZodType; output: z.ZodType }
@@ -204,6 +257,8 @@ export const OcwMcpCall = z
     request("tasks"),
     request("memory"),
     request("files"),
+    request("connect"),
+    request("connections"),
   ])
   .refine((value) => fitsMcpBytes(value, OCW_MCP_LIMITS.input));
 export type OcwMcpCall = z.infer<typeof OcwMcpCall>;
@@ -222,6 +277,8 @@ const ok = z.discriminatedUnion("name", [
   success("tasks"),
   success("memory"),
   success("files"),
+  success("connect"),
+  success("connections"),
 ]);
 export const OcwMcpResponse = z
   .union([OcwMcpRefusal, ok])
@@ -243,6 +300,8 @@ export function isMcpWrite(call: OcwMcpCall) {
   return (
     call.name === "post" ||
     call.name === "ask_agent" ||
+    call.name === "connect" ||
+    call.name === "connections" ||
     (call.name === "tasks" && call.arguments.op === "stop") ||
     (call.name === "memory" && call.arguments.op === "propose")
   );
@@ -268,6 +327,11 @@ export const OcwMcpTarget = z.strictObject({
 export type OcwMcpTarget = z.infer<typeof OcwMcpTarget>;
 export function mcpReplySchema(name: OcwMcpName, scopes: readonly OcwMcpScope[]) {
   let result: z.ZodType = OCW_MCP_TOOLS[name].output;
+  // A caller without the workspace-only scopes never reads that they exist, not even in this schema.
+  if (name === "whoami" && !WORKSPACE_ONLY_MCP_SCOPES.some((s) => scopes.includes(s)))
+    result = OCW_MCP_TOOLS.whoami.output.extend({
+      operations: z.array(ExternalMcpScope).max(ExternalMcpScope.options.length),
+    });
   if (name === "tasks") {
     const [list, inspect, stop] = OCW_MCP_TOOLS.tasks.output.options;
     if (!scopes.includes("tasks:stop")) result = z.discriminatedUnion("op", [list, inspect]);
@@ -304,8 +368,8 @@ export function workspaceCatalog(scopes: readonly OcwMcpScope[] = OcwMcpScope.op
  * are independent. A missing selection never means "all". */
 export const McpClientId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/);
 export const McpScopes = z
-  .array(OcwMcpScope)
-  .max(10)
+  .array(ExternalMcpScope)
+  .max(ExternalMcpScope.options.length)
   .refine((a) => new Set(a).size === a.length);
 export const McpTargets = z
   .array(OcwMcpTarget)
