@@ -484,3 +484,95 @@ describe("ocw_connections for a bot", () => {
     expect(res.body).toMatchObject({ ok: false, code: "outside_content" });
   });
 });
+
+/**
+ * 07.41-25 security review (MEDIUM 2): a connect card never replaces a bot's account it did not show. A card is posted
+ * only while the bot has no account on that server; one that appears since (set on the bot's page) is refused at the tap
+ * and at the seal (`changed_since`), and the account stays exactly as it was.
+ */
+describe("a card never overwrites a bot's account set since it was posted", () => {
+  const accountOf = async (agentId: string, serverId: string) =>
+    (
+      await f.s.su.query(
+        "select id, secret_id, connected_at, account_label, status from app.connector_accounts where custody = 'bot' and agent_id = $1 and server_id = $2",
+        [agentId, serverId],
+      )
+    ).rows as Json[];
+
+  it("a key card: the account set on the bot's page meanwhile makes the key tap 409 changed_since; nothing replaced", async () => {
+    const row = await cardOf(
+      await victorTurn(),
+      { service: "Clave", for: { kind: "bot", name: "Atlas" } },
+      "secret",
+    );
+    const view = await viewOf(f.s.victor, row.card_message_id);
+    const set = await f.s.victor.request(
+      "PUT",
+      `/api/v1/agents/${agent.atlas}/connectors/${clave.id}/secret`,
+      {
+        value: KEY,
+      },
+    );
+    expect(set.status, JSON.stringify(set.body)).toBe(200);
+    const before = await accountOf(agent.atlas, clave.id);
+    expect(before).toHaveLength(1);
+    const saved = await f.s.victor.request("POST", `/api/v1/connect/${row.id}/secret`, {
+      actionHash: view.actionHash,
+      value: KEY,
+    });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(409);
+    expect(saved.body?.error?.code).toBe("changed_since");
+    expect(await accountOf(agent.atlas, clave.id)).toEqual(before);
+    expect(await requestRow(row.id)).toMatchObject({ state: "failed", account_id: null });
+  });
+
+  it("a sign-in card: an account set on the bot's page meanwhile makes the tap 409 changed_since; no flow starts", async () => {
+    const row = await cardOf(
+      await victorTurn(),
+      { service: "Correo", account: "ventas@", for: { kind: "bot", name: "Atlas" } },
+      "sign_in",
+    );
+    const view = await viewOf(f.s.victor, row.card_message_id);
+    f.s.fake.setScenario({ id_token_email: "atlas@fake-mcp.test" });
+    const page = await ok(
+      f.s.victor.request("POST", `/api/v1/agents/${agent.atlas}/connectors/${correo.id}/connect`, {}),
+    );
+    expect((await f.finishSignIn(f.s.victor, page.authorizeUrl as string)).status).toBe(302);
+    const before = await accountOf(agent.atlas, correo.id);
+    expect(before).toHaveLength(1);
+    const flows = (await f.flowRecords()).length;
+    const tap = await f.s.victor.request("POST", `/api/v1/connect/${row.id}/sign-in`, {
+      actionHash: view.actionHash,
+    });
+    expect(tap.status, JSON.stringify(tap.body)).toBe(409);
+    expect(tap.body?.error?.code).toBe("changed_since");
+    expect((await f.flowRecords()).length).toBe(flows);
+    expect(await accountOf(agent.atlas, correo.id)).toEqual(before);
+  });
+
+  it("a sign-in already under way: an account set on the bot's page before the callback is never replaced", async () => {
+    const row = await cardOf(
+      await anaTurn(),
+      { service: "Correo", for: { kind: "bot", name: "Nova" } },
+      "sign_in",
+    );
+    const cardUrl = await f.signInViaCard(f.ana, row.card_message_id);
+    f.s.fake.setScenario({ id_token_email: "nova-page@fake-mcp.test" });
+    const page = await ok(
+      f.ana.request("POST", `/api/v1/agents/${f.novaId}/connectors/${correo.id}/connect`, {}),
+    );
+    expect((await f.finishSignIn(f.ana, page.authorizeUrl as string)).status).toBe(302);
+    const before = await accountOf(f.novaId, correo.id);
+    expect(before).toHaveLength(1);
+    f.s.fake.setScenario({ id_token_email: "nova-card@fake-mcp.test" });
+    const done = await f.finishSignIn(f.ana, cardUrl);
+    expect(done.status).toBe(302);
+    expect(done.location).toBe(`${WEB()}/chat/dm/${f.novaDm}?m=${row.card_message_id}`);
+    expect(await accountOf(f.novaId, correo.id)).toEqual(before);
+    expect(await requestRow(row.id)).toMatchObject({
+      state: "failed",
+      result_code: "not_allowed",
+      account_id: null,
+    });
+  });
+});
