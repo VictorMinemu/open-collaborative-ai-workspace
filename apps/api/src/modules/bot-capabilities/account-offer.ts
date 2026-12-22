@@ -148,10 +148,16 @@ export async function accountsUsableHere<T extends UsableAccount>(
         const here = await readersHere(facts.judged);
         if (here.unbounded || here.userIds.length === 0) dropped.add("shared_with_group");
         else if (
-          await accountCovers(tx, { accountId: account.accountId, readerIds: [...new Set(here.userIds)] })
+          !(await accountCovers(tx, { accountId: account.accountId, readerIds: [...new Set(here.userIds)] }))
         )
-          kept.push(account);
-        else dropped.add("not_every_participant");
+          dropped.add("not_every_participant");
+        else {
+          // Gate parity: before 07.40 a shared account reached the organization-resource checks for this tool (every
+          // listed reader may use it), and being in the account's audience does not replace them.
+          const reason = await groupHere();
+          if (reason) dropped.add(reason);
+          else kept.push(account);
+        }
         break;
       }
       default:

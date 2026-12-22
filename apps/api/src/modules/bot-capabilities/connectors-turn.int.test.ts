@@ -1103,6 +1103,47 @@ describe("connector offers are decided per account: a team account only where ev
     ]);
   });
 
+  it("a Soporte account in a shared AI chat: every reader in Soporte is not enough when one of them may not use the tool", async () => {
+    const created = await ok(
+      victor.request("POST", "/api/v1/ai-chats", {
+        clientMessageId: cid(),
+        body: "Check the desk",
+        model: PLAN_MODEL,
+      }),
+      201,
+    );
+    const chatId = (created.chat as Json).id as string;
+    await settled((created.generation as Json).id as string);
+    await ok(victor.request("POST", `/api/v1/ai-chats/${chatId}/agents`, { agentId: scoutId }), 201);
+    await ok(
+      victor.request("POST", `/api/v1/ai-chats/${chatId}/grants`, {
+        subject: { kind: "user", id: samId },
+        level: "chat",
+      }),
+      201,
+    );
+    // Víctor and Sam are both in Soporte: the Soporte account answers.
+    const shared = await turnInAiChat(victor, chatId);
+    expect(shared.turn.tools).toEqual(expect.arrayContaining([whoami(HELP), "ocw_connector_call"]));
+
+    // Sam may not use bot tools: the organization's per-tool check still applies to a team account (gate parity).
+    const rule = randomUUID();
+    await su.query(
+      `insert into app.permission_rules (id, organization_id, subject_kind, subject_id, permission, effect)
+       values ($1, $2, 'user', $3, 'bot.tool.use', 'deny')`,
+      [rule, orgId, samId],
+    );
+    try {
+      const denied = await turnInAiChat(victor, chatId);
+      expect(denied.turn.tools).not.toContain(whoami(HELP));
+      expect(denied.turn.withheld).toEqual(
+        expect.arrayContaining([{ tool: whoami(HELP), reason: "not_every_participant" }]),
+      );
+    } finally {
+      await su.query("delete from app.permission_rules where id = $1", [rule]);
+    }
+  });
+
   it("a bot's fixed account keeps today's rule: offered to anyone in any channel while connected", async () => {
     const booksWithheld = {
       tool: whoami(BOOKS),
