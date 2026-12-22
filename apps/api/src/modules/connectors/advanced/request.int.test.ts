@@ -105,3 +105,53 @@ it("inbox returns only counts, times and the viewer's own pointer to current adm
   await s.su.query("update app.org_members set role='standard' where user_id=$1", [s.alexId]);
   expect(await inbox(s.alexId)).toBeNull();
 });
+
+it("selects administrators at dispatch and refreshes the same card when another member joins", async () => {
+  const stack = await startAdvancedStack();
+  try {
+    const { orgA: organizationId, alexId, victorId, samId, su } = stack;
+    const core = stack.stack.built.core;
+    for (const admin of [stack.victor, stack.alex]) {
+      const atlas = await ok(admin.request("POST", "/api/v1/agents/personal", { name: "Atlas" }));
+      await su.query("update app.agents set status='ready' where id=$1", [atlas.agent.id]);
+    }
+    const role = (value: string) =>
+      su.query("update app.org_members set role=$1 where user_id=$2", [value, alexId]);
+    await role("admin");
+    const queue = (userId: string) =>
+      core.db.withTenant({ organizationId, userId }, (tx) =>
+        ensureAdvancedRequest(core, tx, { organizationId, userId, toolkit: "gmail", connectRequestId: null }),
+      );
+    const { requestId } = await queue(samId);
+    const dispatch = () => createAdvancedJobs(core).notifyAdmins({ organizationId, requestId });
+    const cards = async () =>
+      (
+        await su.query(
+          "select a.admin_user_id, a.message_id,c.version from app.advanced_connection_admin_cards a join app.message_cards c on c.message_id=a.message_id where a.request_id=$1",
+          [requestId],
+        )
+      ).rows;
+    const notices = async () =>
+      (
+        await su.query(
+          "select user_id from app.notices where kind='connections.advanced_requested' and organization_id=$1",
+          [organizationId],
+        )
+      ).rows;
+    await role("standard");
+    await dispatch();
+    const first = await cards();
+    expect(first).toEqual([{ admin_user_id: victorId, message_id: expect.any(String), version: 1 }]);
+    expect(await notices()).toEqual([{ user_id: victorId }]);
+    const view = async () =>
+      (await ok(stack.victor.request("GET", `/api/v1/cards/${first[0]?.message_id}`))).connect;
+    expect(await view()).toMatchObject({ widget: "turn_on", waitingCount: 1 });
+    expect((await queue(alexId)).requestId).toBe(requestId);
+    await dispatch();
+    expect(await cards()).toEqual([{ ...first[0], version: 2 }]);
+    expect(await notices()).toEqual([{ user_id: victorId }]);
+    expect(await view()).toMatchObject({ widget: "turn_on", waitingCount: 2 });
+  } finally {
+    await stack.stop();
+  }
+}, 60000);

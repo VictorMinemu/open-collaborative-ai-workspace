@@ -185,3 +185,41 @@ it("undoes a shared hosted account and offers a fresh hosted sign-in", async () 
     await f.stop();
   }
 }, 60000);
+
+it("refuses hosted consent when the asker loses permission after the tap", async () => {
+  const s = await startAdvancedStack();
+  const f = await startConnectFixture({}, s);
+  try {
+    await ok(saveComposioKey(s, FAKE_COMPOSIO_KEY));
+    const result = await f.connect(await f.turnOf(f.ana, f.novaDm, f.novaId), {
+      service: "Gmail",
+      for: { kind: "me" },
+    });
+    expect(result.body).toMatchObject({ card: "sign_in" });
+    const [card] = await f.cardsIn(f.novaDm, "connect");
+    const id = card?.message_id;
+    const link = await f.signInViaCard(f.ana, id);
+    await s.su.query(
+      "insert into app.permission_rules (organization_id, scope_unit_id, subject_kind, subject_id, permission, effect) values ($1, null, 'user', $2, 'connector.connect', 'deny')",
+      [s.orgA, f.anaId],
+    );
+    await completeHostedSignIn(s, link, f.ana);
+    expect((await ok(f.readCard(f.ana, id))).connect).toMatchObject({
+      state: "failed",
+      error: { code: "not_allowed" },
+    });
+    expect((await s.su.query("select id from app.connector_accounts where method='provider'")).rowCount).toBe(
+      0,
+    );
+    expect(
+      (
+        await s.su.query(
+          "select payload from app.stream_events where stream_id=$1 and type='agent.card_action.v1' and payload->'cardAction'->>'messageId'=$2",
+          [`cell:${s.orgA}`, id],
+        )
+      ).rowCount,
+    ).toBe(0);
+  } finally {
+    await f.stop();
+  }
+}, 60000);

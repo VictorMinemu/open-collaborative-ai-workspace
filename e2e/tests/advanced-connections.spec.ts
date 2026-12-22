@@ -65,6 +65,11 @@ test("an admin turns advanced connections on and the member signs in from the or
       `${member.actor.name.split(" ")[0]} is waiting for advanced connections`,
     );
     await expect(notice).not.toContainText(/Gmail|Composio/i);
+    const noticeId = await notice.getAttribute("data-id");
+    expect(noticeId).toBeTruthy();
+    await reviewAdvanced(inboxPage, "notice", `[data-testid="notice-row"][data-id="${noticeId}"]`);
+    await notice.locator("h2 a").click();
+    expect(await cardMessageId(await connectCard(inboxPage))).toBe(adminCardId);
     await inboxPage.goto(`${BASE_URL}/agent/approvals`);
     const row = '[data-testid="approval-item"][data-type="connection_request"]';
     await expect(inboxPage.locator(row)).toContainText("1 person waiting", wait);
