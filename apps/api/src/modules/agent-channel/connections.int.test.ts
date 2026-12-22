@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { CONNECT_LIMITS, type ConnectRefusal, connectModelSentence, connectText } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { canonicalHash } from "../../lib/canonical-json";
@@ -855,5 +855,164 @@ describe("a personal account keeps its audience; its owner may still disconnect 
       before: { kind: "me", names: [] },
       after: null,
     });
+  });
+});
+
+describe("a key typed in chat as any name is refused key_in_chat before the claim (07.41-21 follow-up, Pitfall 5)", () => {
+  // Built at runtime, so no literal in this file looks like a key to a secret scanner.
+  const stripe = () => ["sk", "live", randomBytes(12).toString("hex")].join("_");
+  const github = () => ["ghp", randomBytes(18).toString("hex")].join("_");
+  // Fullwidth forms (U+FF01..U+FF5E) fold to ASCII under NFKC, as a stored name does.
+  const fullwidth = (text: string) =>
+    Array.from(text, (ch) => {
+      const code = ch.codePointAt(0) ?? 0;
+      return code >= 0x21 && code <= 0x7e ? String.fromCodePoint(code + 0xfee0) : ch;
+    }).join("");
+  const used: string[] = [];
+  const key = (make: () => string) => {
+    const k = make();
+    used.push(k);
+    return k;
+  };
+
+  /** Rows of the tables a call could write (and the cell and realtime events), as text, that hold `value`. */
+  async function rowsHolding(value: string): Promise<number> {
+    let n = 0;
+    for (const table of [
+      "app.audit_events",
+      "app.agent_tool_calls",
+      "app.connect_requests",
+      "app.messages",
+      "app.message_cards",
+      "app.stream_events",
+    ]) {
+      const r = await f.s.su.query(`select count(*)::int as n from ${table} t where t::text like $1`, [
+        `%${value}%`,
+      ]);
+      n += Number(r.rows[0]?.n);
+    }
+    return n;
+  }
+
+  it("the service, the account and every team or person name: the fixed sentence, a denied row, nothing kept", async () => {
+    const cases: Array<[Json, "en" | "es"]> = [
+      [{ action: "list", service: key(stripe) }, "en"],
+      [{ action: "list", service: `Zendesk ${key(github)}` }, "en"],
+      [{ action: "list", service: fullwidth(key(stripe)) }, "en"],
+      [
+        {
+          action: "grant",
+          service: "Zendesk",
+          account: key(stripe),
+          for: { kind: "teams", names: ["Soporte"] },
+          language: "es",
+        },
+        "es",
+      ],
+      [{ action: "revoke", service: "Zendesk", account: `${key(github)}@empresa.es` }, "en"],
+      [
+        {
+          action: "grant",
+          service: "Zendesk",
+          account: "soporte@",
+          for: { kind: "teams", names: ["Ventas", key(stripe)] },
+        },
+        "en",
+      ],
+      [
+        {
+          action: "revoke",
+          service: "Zendesk",
+          account: "soporte@",
+          for: { kind: "people", names: [key(github)] },
+          language: "es",
+        },
+        "es",
+      ],
+      [{ action: "disconnect", service: "Zendesk", account: `soporte@${key(stripe)}.com` }, "en"],
+    ];
+    for (const [body, language] of cases) {
+      const ev = await anaTurn();
+      const before = await world();
+      const res = await f.connections(ev, body);
+      expect(res.status, JSON.stringify(body)).toBe(200);
+      expect(res.body, JSON.stringify(body)).toEqual({
+        ok: false,
+        code: "key_in_chat",
+        sentence: connectText(language, "model_key_in_chat"),
+      });
+      expect(await toolCalls(ev.eventId)).toEqual([
+        { decision: "denied", reason: "key_in_chat", status: null },
+      ]);
+      expect(await world()).toEqual(before);
+    }
+    for (const k of used) expect(await rowsHolding(k)).toBe(0);
+  });
+
+  it("refused before the taint and the caps: a key in a grant after outside content is still key_in_chat", async () => {
+    const ev = await anaTurn();
+    await f.s.su.query("update app.agent_turns set tainted = true where event_id = $1", [ev.eventId]);
+    const k = key(stripe);
+    const res = await f.connections(ev, {
+      action: "grant",
+      service: "Zendesk",
+      account: "soporte@",
+      for: { kind: "people", names: [k] },
+    });
+    expect(res.body).toEqual({
+      ok: false,
+      code: "key_in_chat",
+      sentence: connectText("en", "model_key_in_chat"),
+    });
+    expect(await toolCalls(ev.eventId)).toEqual([
+      { decision: "denied", reason: "key_in_chat", status: null },
+    ]);
+    expect(await rowsHolding(k)).toBe(0);
+  });
+
+  it("plain names and addresses still pass: no key_in_chat for a label, an email, a team or a person", async () => {
+    for (const body of [
+      { action: "list", service: "Zendesk", account: "facturas@empresa.es" },
+      { action: "list", service: "Zendesk", account: "soporte@" },
+      { action: "list", service: "Microsoft365BusinessPremium" },
+      {
+        action: "grant",
+        service: "Zendesk",
+        account: "soporte@",
+        for: { kind: "teams", names: ["Soporte"] },
+      },
+      {
+        action: "revoke",
+        service: "Zendesk",
+        account: "soporte@",
+        for: { kind: "people", names: ["Ben Ortega", "ana.ruiz@autofy.ing"] },
+      },
+    ] as Json[]) {
+      const ev = await anaTurn();
+      const res = await f.connections(ev, body);
+      expect(res.status, JSON.stringify(body)).toBe(200);
+      expect(res.body?.code, JSON.stringify(body)).not.toBe("key_in_chat");
+      expect((await toolCalls(ev.eventId))[0], JSON.stringify(body)).toMatchObject({ decision: "allowed" });
+    }
+    expect(
+      (
+        await f.connections(await anaTurn(), {
+          action: "grant",
+          service: "Zendesk",
+          account: "soporte@",
+          for: { kind: "teams", names: ["Soporte"] },
+        })
+      ).body,
+    ).toEqual({ ok: true, outcome: "nothing_to_change", service: "Zendesk", label: "soporte@" });
+  });
+
+  it("a workspace (not a field of this tool) is a 400 that echoes nothing", async () => {
+    const ev = await anaTurn();
+    const k = key(stripe);
+    const res = await f.connections(ev, { action: "list", service: "Zendesk", workspace: k });
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body)).not.toContain(k);
+    expect(await toolCalls(ev.eventId)).toEqual([]);
+    expect(await rowsHolding(k)).toBe(0);
   });
 });
