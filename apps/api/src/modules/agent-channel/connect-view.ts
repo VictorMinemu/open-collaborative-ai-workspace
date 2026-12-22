@@ -51,7 +51,6 @@ import {
   type ConnectStoredOption,
   connectKeyOf,
   createConnectRequest,
-  expiryFor,
   optionView,
   serverWideningOf,
   signInAbandoned,
@@ -73,8 +72,6 @@ import {
  */
 
 export const CONNECT_FIELD_LABEL = "connect";
-/** UI-SPEC: the sign-in card (and the choice and secret cards) expire after 24 hours (`expiryFor`). */
-export const CONNECT_CARD_TTL_MS = expiryFor("sign_in") as number;
 /** UI-SPEC W2: the same-service hint names an account connected in the last 10 minutes. */
 const PREVIOUS_LABEL_WINDOW = "10 minutes";
 const STATUS_LABEL_MAX = 24;
@@ -910,16 +907,6 @@ export async function connectNamesOf(tx: Tx, rows: readonly ConnectRequestRow[])
         ).map((m) => [m.id, { name: m.name, url: m.url }]),
   );
   return { units, people, bots, counts, previousLabels, cards, servers };
-}
-
-/** The asker's view of their request, read in the asker's own transaction (null when it has no view). */
-export async function askerViewOf(
-  tx: Tx,
-  row: ConnectRequestRow,
-  now = Date.now(),
-): Promise<ConnectAskerView | null> {
-  const view = viewOf(row, row.askerUserId, await connectNamesOf(tx, [row]), now);
-  return view?.viewerIsAsker ? view : null;
 }
 
 /** The `connect` views of `messageIds` as `viewerId` sees them (see the file's comment). */
