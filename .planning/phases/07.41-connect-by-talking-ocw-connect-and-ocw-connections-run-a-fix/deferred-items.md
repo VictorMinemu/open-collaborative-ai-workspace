@@ -3,3 +3,9 @@
 - 07.41-11: `pnpm guard --only semgrep` reports `ocw.rls-bypass` at `packages/db/src/registry-mirror.int.test.ts:14`
   (plan 09's test seeds through the BYPASSRLS migrator role). The file predates plan 11 and is outside its scope; the
   rule's exclude list or the test needs a decision in the phase's final verify.
+- 07.41-15: `apps/api/src/modules/agent-channel/connect-view.int.test.ts` › "supersede and transitions on real rows" (2 cases)
+  now fails by design. Its `beforeAll` asks `ocw_connect` for Notion three times in one DM and then calls `supersede`
+  by hand, expecting `older` still idle. Since plan 15 the driver supersedes at request creation (the plan's own
+  behavior), so `done` already replaced `older`. The fixture must build `older`/`newer` without the driver's supersede
+  (for example insert the rows, or ask in different conversations) or assert the driver's result. Not edited here:
+  the file belonged to the concurrent connect-view fixer. Every other connect suite passes.
