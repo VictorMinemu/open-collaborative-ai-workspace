@@ -865,6 +865,10 @@ export async function replaceServerTools(
     tools.map((t) => t.name),
   );
   const before = await toolsOf(tx, row.id);
+  // 07.41 review MD-05: a public-list server a member installed (`registry_name`) was reviewed by nobody, so its own
+  // annotations are not believed: every tool is stored as neither read-only nor safe, which keeps the per-tool approval
+  // defaults and the outside-content write gates on it.
+  const unreviewed = row.registryName !== null;
   await tx.delete(mcpServerTools).where(eq(mcpServerTools.serverId, row.id));
   if (tools.length > 0) {
     await tx.insert(mcpServerTools).values(
@@ -875,8 +879,8 @@ export async function replaceServerTools(
         openclawName: names[i] as string,
         title: t.title ?? null,
         description: t.description ?? null,
-        readOnly: t.readOnly,
-        destructive: t.destructive,
+        readOnly: unreviewed ? false : t.readOnly,
+        destructive: unreviewed ? true : t.destructive,
         inputSchema: boundedSchema(t.inputSchema),
       })),
     );
