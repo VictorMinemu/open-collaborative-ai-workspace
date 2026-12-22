@@ -39,10 +39,21 @@ const REASON_ORDER: readonly AccountWithheldReason[] = [
   "shared_with_group",
 ];
 
+/** Why the organization's own checks withhold a tool in an AI chat others read (`organizationGroupCheck`). */
+export type AccountGroupReason = Extract<
+  AccountWithheldReason,
+  "not_every_participant" | "shared_with_group"
+>;
+
 /**
  * Keeps each account only where what it returns may be read by this conversation's readers:
- * - the turn's bot's own account (`bot`) and a `company` account: kept; the organization-resource checks of every
- *   catalog tool (`shared_with_group`, `not_every_participant` over the AI chat's readers) stay with the caller;
+ * - the turn's bot's own account (`bot`, 07.26 D-31): when the bot holds one on this server it is the only account
+ *   considered (every call of that bot uses it, whoever asks; never the asker's own instead), kept only when the
+ *   organization-resource checks (`group`) pass;
+ * - a `company` account: kept only when the organization-resource checks (`group`: `shared_with_group`,
+ *   `not_every_participant` over the AI chat's readers) pass. 07.40-14 (gate parity): applied here, once, so an owner
+ *   account kept beside it never lets a company account answer where those checks would withhold it, and the offer
+ *   (turn policy) and the call (the connector proxy) keep exactly the same accounts;
  * - the person's own account (`owner`): only where `memberAccountAllowed` holds (their DM with the bot, an AI chat
  *   nobody else reads, or an active share of that exact account in this conversation, or `sharedHere`);
  * - a team (`units`) or named-people (`people`) account (R-02): only when every reader of the conversation is in its
@@ -60,10 +71,19 @@ export async function accountsUsableHere<T extends UsableAccount>(
     sharedHere?: (account: T) => boolean;
     /** The conversation's readers when the caller has already read them (`conversationReaders`). */
     readers?: () => Promise<TurnAudience>;
+    /**
+     * The organization-resource checks for this tool (`organizationGroupCheck` / `accountGroupCheck`): null when a
+     * `company` or `bot` account may answer here, else why not. Asked at most once.
+     */
+    group: () => Promise<AccountGroupReason | null>;
   },
-  accounts: readonly T[],
+  all: readonly T[],
 ): Promise<AccountsHere<T>> {
+  let accounts = all;
   const facts = p.facts;
+  // 07.26 D-31: the bot's fixed account excludes every other account of the server.
+  const bots = accounts.filter((a) => a.audienceKind === "bot");
+  if (bots.length > 0) accounts = bots;
   const owners = accounts.filter((a) => a.audienceKind === "owner").map((a) => a.accountId);
   const shared =
     facts && owners.length > 0
@@ -90,14 +110,23 @@ export async function accountsUsableHere<T extends UsableAccount>(
     return readers;
   };
 
+  let group: AccountGroupReason | null | undefined;
+  const groupHere = async (): Promise<AccountGroupReason | null> => {
+    if (group === undefined) group = await p.group();
+    return group;
+  };
+
   const kept: T[] = [];
   const dropped = new Set<AccountWithheldReason>();
   for (const account of accounts) {
     switch (account.audienceKind) {
       case "bot":
-      case "company":
-        kept.push(account);
+      case "company": {
+        const reason = await groupHere();
+        if (reason) dropped.add(reason);
+        else kept.push(account);
         break;
+      }
       case "owner": {
         const allowed =
           facts !== null &&
@@ -130,6 +159,9 @@ export async function accountsUsableHere<T extends UsableAccount>(
     }
   }
   if (kept.length > 0 || dropped.size === 0) return { kept, reason: null };
+  // A company or bot account withheld by the organization's checks says so first: before 07.40-14 it reached those
+  // checks whatever else the server held, and the turn named their reason.
+  if (group) return { kept, reason: group };
   return { kept, reason: REASON_ORDER.find((r) => dropped.has(r)) ?? "shared_with_group" };
 }
 

@@ -1,4 +1,5 @@
 export {
+  type AccountGroupReason,
   type AccountHereFacts,
   type AccountsHere,
   type AccountWithheldReason,
@@ -54,6 +55,7 @@ export {
 } from "./policy";
 export { botFacts, findBot, governanceList, loadBotFacts, notifyCellConfig, usageToday } from "./routes";
 export {
+  accountGroupCheck,
   type CurrentTurnTools,
   cellAgentCapabilities,
   currentTurn,
