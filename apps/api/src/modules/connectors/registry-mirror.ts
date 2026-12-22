@@ -548,9 +548,14 @@ export async function syncRegistryMirror(
     core.log.warn({ errName: err instanceof Error ? err.name : "unknown" }, "registry mirror: sync failed");
     return { state: "error", pages, errorCode: "database_error", counts };
   } finally {
+    // 07.41 review LO-05: a session lock that could not be released must never go back to the pool with the
+    // connection (every later sync would answer busy until the pool recycled it): destroy that connection instead.
+    let unlockFailed = false;
     if (locked)
-      await client.query("select pg_advisory_unlock(hashtextextended($1, 0))", [LOCK_KEY]).catch(() => {});
-    client.release();
+      await client.query("select pg_advisory_unlock(hashtextextended($1, 0))", [LOCK_KEY]).catch(() => {
+        unlockFailed = true;
+      });
+    client.release(unlockFailed ? true : undefined);
   }
 }
 
