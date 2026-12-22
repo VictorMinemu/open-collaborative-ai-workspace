@@ -1,13 +1,15 @@
 // Fail-closed per-test-file result cache for `scripts/verify.mjs`.
 //
 // Each test file's key covers:
-//   1. Global toolchain, Vitest config, lockfile, workspace configs and test-affecting env vars.
-//   2. Every file in the test's transitive static import/export/mock graph.
-//   3. Runtime assets in the test's workspace and imported workspaces (fixtures, JSON, SQL, worker scripts, etc.).
-//   4. All DB migrations/SQL/scripts (`packages/db/{drizzle,sql,scripts}`) and `infra/` for integration/DB tests.
+//   1. Global toolchain, Vitest config, lockfile, root configs and test-affecting env vars.
+//   2. Every file in the test's transitive static import/export/mock/URL-ref graph.
+//   3. Workspace configs (`package.json`, `tsconfig.json`) and runtime assets (fixtures, JSON, SQL,
+//      scripts, `apps/local-runtime/{bin,scripts,native}`, etc.) for every touched workspace.
+//   4. All DB migrations/SQL/scripts/upgrade dumps (`packages/db/{drizzle,sql,scripts,test/upgrade}`),
+//      `infra/`, and shared integration helpers for integration/DB tests.
 //
-// Fail-closed rule: any dynamic `import(expr)`, unresolved relative/workspace import, symlink, repo directory
-// walk (`readdir*` outside DB migrations) or cross-workspace/source filesystem read inside a test marks that test
+// Fail-closed rule: any dynamic `import(expr)`, unresolved relative/workspace import, symlink, repo
+// directory walk or cross-workspace/source filesystem read outside hashed assets marks that test
 // uncacheable so it always runs. Only a clean pass with >= 1 assertion and 0 failures is ever stored.
 import { createHash } from "node:crypto";
 import {
@@ -23,7 +25,7 @@ import {
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileNeedsIsolation } from "./vitest/isolated-files.mjs";
 
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 const SKIP_DIRS = new Set(["node_modules", "dist", "build", "out", ".turbo", ".cache", "coverage", ".git"]);
 const ASSET_EXTS = new Set([
   ".sql",
@@ -54,7 +56,7 @@ const ASSET_EXTS = new Set([
 const RESOLVE_EXTS = ["", ".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".json"];
 const INDEX_FILES = ["index.ts", "index.tsx", "index.mts", "index.js", "index.mjs"];
 
-export const verifyCachePath = (root) => join(root, ".cache", "ocw-verify", "results-v1.json");
+export const verifyCachePath = (root) => join(root, ".cache", "ocw-verify", `results-v${CACHE_VERSION}.json`);
 
 const toPosix = (p) => p.replaceAll("\\", "/");
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
@@ -88,7 +90,9 @@ export function discoverTestFiles(root) {
   const add = (rel, baseProject) => {
     if (seen.has(rel)) return;
     seen.add(rel);
-    const isolated = fileNeedsIsolation(readFileSync(join(root, rel), "utf8"));
+    // Integration always runs in one `isolate: true` project; unit and web split clean vs isolated.
+    const isolated =
+      baseProject !== "integration" && fileNeedsIsolation(readFileSync(join(root, rel), "utf8"));
     const project = isolated ? `${baseProject}-isolated` : baseProject;
     files.push({ file: rel, project, baseProject });
   };
@@ -131,15 +135,55 @@ const CALL_IMPORT_RE =
   /\b(?:import|require|vi\.(?:mock|doMock|importActual|importMock))\s*\(\s*["']([^"'\n]+)["']/g;
 const NEW_URL_IMPORT_RE =
   /(?<![.$\w])import\s*\(\s*new\s+URL\(\s*["']([^"'\n]+)["']\s*,\s*import\.meta\.url\s*\)(?:\.href)?\s*\)/g;
+const NEW_URL_FILE_RE =
+  /\bnew\s+URL\(\s*["'](\.\.?\/[^"'\n]+\.(?:ts|tsx|mts|cts|js|mjs|cjs|json|sql|sh))["']\s*,\s*import\.meta\.url\s*\)/g;
+const DIRNAME_SAME_DIR_FILE_RE =
+  /\bjoin\(\s*import\.meta\.dirname\s*,\s*["']([^"'/\n]+\.(?:ts|tsx|mts|cts|js|mjs|cjs|json|sql|sh))["']\s*\)/g;
+
+// Concrete repo-anchored expressions whose targets are already tracked by the static graph,
+// workspace assets (`__fixtures__`, `apps/local-runtime/bin`), or `dbAssetsHash`.
+const SAFE_ANCHOR_PATTERNS = [
+  NEW_URL_FILE_RE,
+  DIRNAME_SAME_DIR_FILE_RE,
+  /\bimport\.meta\.resolve\(\s*["'][^"'\n./][^"'\n]*["']\s*\)/g,
+  /\bjoin\(\s*dirname\(\s*fileURLToPath\(\s*import\.meta\.url\s*\)\s*\)\s*,\s*["'`][^"'`\n]*packages\/db\/(?:drizzle|sql|test\/upgrade|scripts)[^"'`\n]*["'`]\s*,?\s*\)/g,
+  /\bjoin\(\s*import\.meta\.dirname\s*,\s*["'`][^"'`\n]*packages\/db\/(?:drizzle|sql|test\/upgrade|scripts)[^"'`\n]*["'`]\s*,?\s*\)/g,
+  /\bjoin\(\s*(?:import\.meta\.dirname|fileURLToPath\(\s*new\s+URL\(\s*["']\.["']\s*,\s*import\.meta\.url\s*\)\s*\))\s*,[\s\S]{0,160}["']__fixtures__["'][\s\S]{0,160}\)/g,
+  /\bjoin\(\s*import\.meta\.dirname\s*,\s*(?:["']\.\.["']\s*,\s*["']bin["']\s*,\s*["']ocw-runtime["']|["']\.\.\/bin\/ocw-runtime["'])\s*\)/g,
+];
+
+function hasUnsafeRepoAnchor(clean) {
+  let scrubbed = clean;
+  for (const re of SAFE_ANCHOR_PATTERNS) {
+    scrubbed = scrubbed.replace(re, '""');
+  }
+  if (/\b(?:import\.meta\.url|import\.meta\.dirname|__dirname)\b/.test(scrubbed)) {
+    return true;
+  }
+  // Treat `process.cwd()` as a repo-read anchor only when passed into path/fs APIs (not assertions/strings).
+  return /\b(?:join|resolve|readdirSync|readdir|readFileSync|readFile|createReadStream)\s*\([^)\n]{0,120}\bprocess\.cwd\s*\(\s*\)/.test(
+    scrubbed,
+  );
+}
 
 /** Extracts static module specifiers and fail-closed flags from one JS/TS source file. */
-export function analyzeSource(source) {
+export function analyzeSource(source, { checkFsReads = true } = {}) {
   const clean = stripComments(source);
   const specifiers = new Set();
+  const optionalFileRefs = new Set();
 
   for (const m of clean.matchAll(IMPORT_FROM_RE)) specifiers.add(m[1]);
   for (const m of clean.matchAll(CALL_IMPORT_RE)) specifiers.add(m[1]);
   for (const m of clean.matchAll(NEW_URL_IMPORT_RE)) specifiers.add(m[1]);
+  if (checkFsReads) {
+    for (const m of clean.matchAll(NEW_URL_FILE_RE)) {
+      // Only follow TS source files into the import graph; `.mjs`/`.json`/`.sql`/`.sh` assets are hashed per workspace.
+      if (/\.(?:ts|tsx|mts|cts)$/.test(m[1])) optionalFileRefs.add(m[1]);
+    }
+    for (const m of clean.matchAll(DIRNAME_SAME_DIR_FILE_RE)) {
+      if (/\.(?:ts|tsx|mts|cts)$/.test(m[1])) optionalFileRefs.add(`./${m[1]}`);
+    }
+  }
 
   const noStaticNewUrl = clean.replace(NEW_URL_IMPORT_RE, 'import("")');
   const noStrings = stripCommentsAndStrings(noStaticNewUrl);
@@ -151,31 +195,47 @@ export function analyzeSource(source) {
     }
   }
 
+  if (!checkFsReads) {
+    return {
+      specifiers: [...specifiers],
+      optionalFileRefs: [],
+      hasDynamicImport,
+      walksRepoDirs: false,
+      readsCrossWorkspaceOrSource: false,
+    };
+  }
+
   const importsFs =
     specifiers.has("node:fs") ||
     specifiers.has("fs") ||
     specifiers.has("node:fs/promises") ||
     specifiers.has("fs/promises");
-  // Only flag runtime repo reads when the file uses an actual repo path anchor (not mkdtemp/tmpdir only).
-  const hasRepoAnchor = /\b(?:import\.meta\.url|import\.meta\.dirname|__dirname|process\.cwd)\b/.test(clean);
+  const unsafeAnchor = hasUnsafeRepoAnchor(clean);
   const readsFs =
     importsFs &&
-    hasRepoAnchor &&
+    unsafeAnchor &&
     /\b(?:readFileSync|readFile|readdirSync|readdir|createReadStream)\b/.test(clean);
-  const walksRepoDirs = importsFs && hasRepoAnchor && /\b(?:readdirSync|readdir)\b/.test(clean);
-  const readsOnlyDrizzleOrSql =
+  const walksRepoDirs = importsFs && unsafeAnchor && /\b(?:readdirSync|readdir)\b/.test(clean);
+  const readsOnlyDbAssets =
     readsFs &&
-    /(?:packages\/db\/drizzle|\.\.\/drizzle|\.\.\/sql\/)/.test(clean) &&
-    !/(?:docs\/|\.planning|compose\.yaml|\.github\/|\.semgrep|scripts\/|\.tsx?["'`])/.test(clean);
+    /(?:MIGRATIONS_DIR|packages\/db\/drizzle|packages\/db\/sql|packages\/db\/test\/upgrade|\.\.\/drizzle|\.\.\/sql\/|\.\.\/scripts\/upgrade-baseline\.mjs)/.test(
+      clean,
+    ) &&
+    !/(?:docs\/|\.planning|compose\.yaml|\.github\/|\.semgrep|(?<!\.\.)\/scripts\/|\.tsx?["'`]|Dockerfile)/.test(
+      clean,
+    );
   const readsCrossWorkspaceOrSource =
     readsFs &&
-    !readsOnlyDrizzleOrSql &&
-    /(?:docs\/|\.planning|compose\.yaml|\.github\/|\.semgrep|scripts\/|\.tsx?["'`]|native\/)/.test(clean);
+    !readsOnlyDbAssets &&
+    /(?:docs\/|\.planning|compose\.yaml|\.github\/|\.semgrep|scripts\/|\.tsx?["'`]|native\/|Dockerfile)/.test(
+      clean,
+    );
 
   return {
     specifiers: [...specifiers],
+    optionalFileRefs: [...optionalFileRefs],
     hasDynamicImport,
-    walksRepoDirs: walksRepoDirs && !readsOnlyDrizzleOrSql,
+    walksRepoDirs: walksRepoDirs && !readsOnlyDbAssets,
     readsCrossWorkspaceOrSource,
   };
 }
@@ -259,23 +319,30 @@ function workspaceKeyOf(relPath) {
   return parts[0] ?? "";
 }
 
+function hashFile(root, rel, fileHashes) {
+  const abs = join(root, rel);
+  if (!existsSync(abs)) return "<absent>";
+  let fh = fileHashes.get(rel);
+  if (!fh) {
+    fh = sha256(readFileSync(abs));
+    fileHashes.set(rel, fh);
+  }
+  return fh;
+}
+
 function hashDirectoryTree(root, relDir, fileHashes, filterFn = null) {
   const files = walkFiles(root, relDir, filterFn);
   const h = createHash("sha256");
   for (const rel of files) {
-    let fh = fileHashes.get(rel);
-    if (!fh) {
-      fh = sha256(readFileSync(join(root, rel)));
-      fileHashes.set(rel, fh);
-    }
+    const fh = hashFile(root, rel, fileHashes);
     h.update(`${rel}\0${fh}\n`);
   }
   return h.digest("hex");
 }
 
-function computeGlobalHash(root, fileHashes) {
-  const h = createHash("sha256");
-  h.update(`v${CACHE_VERSION}\0${process.version}\0${process.platform}\0${process.arch}\0`);
+function computeGlobalState(root, fileHashes) {
+  const parts = {};
+  parts.runtime = `${CACHE_VERSION}:${process.version}:${process.platform}:${process.arch}`;
 
   const globalFiles = [
     "vitest.config.ts",
@@ -283,76 +350,82 @@ function computeGlobalHash(root, fileHashes) {
     "pnpm-lock.yaml",
     "tsconfig.json",
     "pnpm-workspace.yaml",
-    "packages/db/src/testing.ts",
-    "apps/api/src/testing-redis.ts",
     ...walkFiles(root, "scripts/vitest"),
     ...walkFiles(root, "scripts", (r) => /^scripts\/verify[^/]*\.mjs$/.test(r)),
   ];
-  for (const top of ["packages", "apps"]) {
-    const absTop = join(root, top);
-    if (!existsSync(absTop)) continue;
-    for (const entry of readdirSync(absTop, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      for (const cfg of ["package.json", "tsconfig.json"]) {
-        const rel = `${top}/${entry.name}/${cfg}`;
-        if (existsSync(join(root, rel))) globalFiles.push(rel);
-      }
-    }
-  }
   for (const rel of [...new Set(globalFiles)].sort()) {
-    const abs = join(root, rel);
-    if (!existsSync(abs)) {
-      h.update(`${rel}\0<absent>\n`);
-      continue;
-    }
-    let fh = fileHashes.get(rel);
-    if (!fh) {
-      fh = sha256(readFileSync(abs));
-      fileHashes.set(rel, fh);
-    }
-    h.update(`${rel}\0${fh}\n`);
+    parts[rel] = hashFile(root, rel, fileHashes);
   }
 
   const envKeys = Object.keys(process.env)
-    .filter((k) => /^(?:OCW_|VITEST_|TZ$|LANG$|NODE_ENV$)/.test(k) && k !== "OCW_VERIFY_NO_CACHE")
+    .filter(
+      (k) =>
+        /^(?:OCW_|VITEST_|TZ$|LANG$|NODE_ENV$)/.test(k) &&
+        k !== "OCW_VERIFY_NO_CACHE" &&
+        k !== "OCW_VITEST_SPLIT" &&
+        k !== "OCW_INTEGRATION_WORKERS",
+    )
     .sort();
-  for (const k of envKeys) h.update(`env:${k}=${process.env[k] ?? ""}\n`);
+  for (const k of envKeys) parts[`env:${k}`] = process.env[k] ?? "";
 
-  return h.digest("hex");
+  const h = createHash("sha256");
+  for (const k of Object.keys(parts).sort()) {
+    h.update(`${k}\0${parts[k]}\n`);
+  }
+  return { hash: h.digest("hex"), parts };
 }
 
 /**
  * Computes fail-closed cache keys for every discovered test file under `root`.
  * Uses Tarjan SCC condensation so shared subgraphs (e.g. `apps/api/src/app.ts`) are hashed once.
- * Returns `{ globalHash, entries: Map<relPath, { project, key, uncacheableReason }> }`.
+ * Returns `{ globalHash, meta, entries: Map<relPath, { project, key, uncacheableReason }> }`.
  */
 export function computeTestFingerprints(root, testFiles = discoverTestFiles(root)) {
   const fileHashes = new Map();
   const parsedCache = new Map();
   const workspacePackages = loadWorkspacePackages(root);
-  const globalHash = computeGlobalHash(root, fileHashes);
+  const globalState = computeGlobalState(root, fileHashes);
+  const globalHash = globalState.hash;
 
   const dbAssetsHash = createHash("sha256")
     .update(hashDirectoryTree(root, "packages/db/drizzle", fileHashes))
     .update(hashDirectoryTree(root, "packages/db/sql", fileHashes))
     .update(hashDirectoryTree(root, "packages/db/scripts", fileHashes))
+    .update(hashDirectoryTree(root, "packages/db/test/upgrade", fileHashes))
     .digest("hex");
   const infraAssetsHash = hashDirectoryTree(root, "infra", fileHashes);
-  const installScriptHash = existsSync(join(root, "scripts/install.sh"))
-    ? sha256(readFileSync(join(root, "scripts/install.sh")))
-    : "absent";
+  const integrationRuntimeHash = createHash("sha256")
+    .update(`packages/db/src/testing.ts\0${hashFile(root, "packages/db/src/testing.ts", fileHashes)}\n`)
+    .update(`apps/api/src/testing-redis.ts\0${hashFile(root, "apps/api/src/testing-redis.ts", fileHashes)}\n`)
+    .digest("hex");
+  const installScriptHash = hashFile(root, "scripts/install.sh", fileHashes);
 
   const workspaceAssetsCache = new Map();
   const getWorkspaceAssetsHash = (ws) => {
     if (workspaceAssetsCache.has(ws)) return workspaceAssetsCache.get(ws);
-    const hash = hashDirectoryTree(root, ws, fileHashes, (r) => {
-      if (r.includes(".test.")) return false;
-      return ASSET_EXTS.has(extname(r).toLowerCase());
-    });
+    const h = createHash("sha256");
+    h.update(`pkg:${hashFile(root, `${ws}/package.json`, fileHashes)}\n`);
+    h.update(`tsc:${hashFile(root, `${ws}/tsconfig.json`, fileHashes)}\n`);
+    h.update(
+      hashDirectoryTree(root, ws, fileHashes, (r) => {
+        if (r.includes(".test.")) return false;
+        if (
+          ws === "apps/local-runtime" &&
+          (r.startsWith("apps/local-runtime/bin/") ||
+            r.startsWith("apps/local-runtime/scripts/") ||
+            r.startsWith("apps/local-runtime/native/"))
+        ) {
+          return true;
+        }
+        return ASSET_EXTS.has(extname(r).toLowerCase());
+      }),
+    );
+    const hash = h.digest("hex");
     workspaceAssetsCache.set(ws, hash);
     return hash;
   };
 
+  const testFileSet = new Set(testFiles.map((t) => t.file));
   const getFileInfo = (rel) => {
     if (parsedCache.has(rel)) return parsedCache.get(rel);
     const abs = join(root, rel);
@@ -362,8 +435,14 @@ export function computeTestFingerprints(root, testFiles = discoverTestFiles(root
     const ext = extname(rel).toLowerCase();
     const isCode = [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"].includes(ext);
     const analysis = isCode
-      ? analyzeSource(buf.toString("utf8"))
-      : { specifiers: [], hasDynamicImport: false, walksRepoDirs: false, readsCrossWorkspaceOrSource: false };
+      ? analyzeSource(buf.toString("utf8"), { checkFsReads: testFileSet.has(rel) })
+      : {
+          specifiers: [],
+          optionalFileRefs: [],
+          hasDynamicImport: false,
+          walksRepoDirs: false,
+          readsCrossWorkspaceOrSource: false,
+        };
     const info = { hash, ...analysis };
     parsedCache.set(rel, info);
     return info;
@@ -423,6 +502,12 @@ export function computeTestFingerprints(root, testFiles = discoverTestFiles(root
           error = res.error;
           break;
         }
+        if (res.file) deps.push(res.file);
+      }
+    }
+    if (!error && info.optionalFileRefs?.length) {
+      for (const ref of info.optionalFileRefs) {
+        const res = resolveSpecifier(rel, ref);
         if (res.file) deps.push(res.file);
       }
     }
@@ -550,7 +635,8 @@ export function computeTestFingerprints(root, testFiles = discoverTestFiles(root
 
     const h = createHash("sha256");
     h.update(`project:${project}\0global:${globalHash}\0graph:${sum.graphHash}\n`);
-    const isInt = project === "integration" || project === "integration-isolated";
+    const isInt = project === "integration";
+    if (isInt) h.update(`intRuntime:${integrationRuntimeHash}\n`);
     if (isInt || sum.touchesDb) h.update(`db:${dbAssetsHash}\n`);
     if (isInt || sum.touchesInfra) h.update(`infra:${infraAssetsHash}\n`);
     if (sum.touchesInstallScript) h.update(`install:${installScriptHash}\n`);
@@ -560,29 +646,47 @@ export function computeTestFingerprints(root, testFiles = discoverTestFiles(root
     entries.set(file, { project, key: h.digest("hex"), uncacheableReason: null });
   }
 
-  return { globalHash, entries };
+  const meta = {
+    globalHash,
+    globalParts: globalState.parts,
+    dbAssetsHash,
+    infraAssetsHash,
+    integrationRuntimeHash,
+    wsAssets: Object.fromEntries(workspaceAssetsCache),
+  };
+
+  return { globalHash, meta, entries };
 }
 
-export function loadVerifyCache(root) {
+export function loadVerifyCacheState(root) {
   const file = verifyCachePath(root);
-  if (!existsSync(file)) return new Map();
+  if (!existsSync(file)) return { status: "missing", meta: null, passed: new Map() };
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8"));
     if (parsed?.version !== CACHE_VERSION || !parsed.passed || typeof parsed.passed !== "object") {
-      return new Map();
+      return { status: "version_mismatch", meta: null, passed: new Map() };
     }
-    return new Map(Object.entries(parsed.passed));
+    return {
+      status: "ok",
+      meta: parsed.meta && typeof parsed.meta === "object" ? parsed.meta : null,
+      passed: new Map(Object.entries(parsed.passed)),
+    };
   } catch {
-    return new Map();
+    return { status: "corrupt", meta: null, passed: new Map() };
   }
 }
 
-export function saveVerifyCache(root, passedMap) {
+export function loadVerifyCache(root) {
+  return loadVerifyCacheState(root).passed;
+}
+
+export function saveVerifyCache(root, passedMap, meta = null) {
   const file = verifyCachePath(root);
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   const payload = JSON.stringify({
     version: CACHE_VERSION,
+    ...(meta ? { meta } : {}),
     passed: Object.fromEntries(passedMap),
   });
   try {
@@ -595,13 +699,56 @@ export function saveVerifyCache(root, passedMap) {
   }
 }
 
+function summarizeInvalidationReasons(state, meta) {
+  const reasons = [];
+  if (state.status === "missing") {
+    reasons.push("no prior cache (cold)");
+    return reasons;
+  }
+  if (state.status !== "ok") {
+    reasons.push(`cache reset (${state.status})`);
+    return reasons;
+  }
+  const prev = state.meta;
+  if (!prev) return reasons;
+
+  if (prev.globalHash !== meta.globalHash) {
+    const prevParts = prev.globalParts ?? {};
+    const changed = [];
+    for (const k of new Set([...Object.keys(prevParts), ...Object.keys(meta.globalParts)])) {
+      if (prevParts[k] !== meta.globalParts[k]) changed.push(k);
+    }
+    changed.sort();
+    const preview = changed.slice(0, 4).join(", ") + (changed.length > 4 ? ` (+${changed.length - 4})` : "");
+    reasons.push(`global config changed: ${preview || "unknown"}`);
+  }
+  if (prev.integrationRuntimeHash && prev.integrationRuntimeHash !== meta.integrationRuntimeHash) {
+    reasons.push("shared integration harness changed");
+  }
+  if (prev.dbAssetsHash && prev.dbAssetsHash !== meta.dbAssetsHash) {
+    reasons.push("DB migrations/SQL changed");
+  }
+  if (prev.infraAssetsHash && prev.infraAssetsHash !== meta.infraAssetsHash) {
+    reasons.push("infra/ changed");
+  }
+  const prevWs = prev.wsAssets ?? {};
+  const changedWs = [];
+  for (const [ws, hash] of Object.entries(meta.wsAssets)) {
+    if (prevWs[ws] && prevWs[ws] !== hash) changedWs.push(ws);
+  }
+  if (changedWs.length > 0) {
+    reasons.push(`workspace assets/config changed: ${changedWs.sort().join(", ")}`);
+  }
+  return reasons;
+}
+
 /**
- * Splits discovered tests into `{ toRun, reused, uncacheable, entries, cached }`.
+ * Splits discovered tests into `{ toRun, reused, uncacheable, entries, cached, meta, reasons }`.
  * Anything missing, mismatched, or uncacheable is placed in `toRun`.
  */
 export function planCachedTests(root, { noCache = false } = {}) {
   const testFiles = discoverTestFiles(root);
-  const { entries } = computeTestFingerprints(root, testFiles);
+  const { entries, meta } = computeTestFingerprints(root, testFiles);
   if (noCache) {
     return {
       toRun: testFiles.map((t) => t.file),
@@ -609,9 +756,12 @@ export function planCachedTests(root, { noCache = false } = {}) {
       uncacheable: [],
       entries,
       cached: new Map(),
+      meta,
+      reasons: ["--no-cache requested"],
     };
   }
-  const cached = loadVerifyCache(root);
+  const state = loadVerifyCacheState(root);
+  const cached = state.passed;
   const toRun = [];
   const reused = [];
   const uncacheable = [];
@@ -626,14 +776,15 @@ export function planCachedTests(root, { noCache = false } = {}) {
       toRun.push(file);
     }
   }
-  return { toRun, reused, uncacheable, entries, cached };
+  const reasons = summarizeInvalidationReasons(state, meta);
+  return { toRun, reused, uncacheable, entries, cached, meta, reasons };
 }
 
 /**
  * Records ONLY cleanly passed test files from a Vitest JSON report into the cache.
  * A file is stored iff `status === "passed"`, it ran at least one test, and none failed.
  */
-export function recordPassedFromVitestReport(root, reportPath, entries, existingCache) {
+export function recordPassedFromVitestReport(root, reportPath, entries, existingCache, meta = null) {
   if (!existsSync(reportPath)) return 0;
   let report;
   try {
@@ -663,6 +814,6 @@ export function recordPassedFromVitestReport(root, reportPath, entries, existing
       stored += 1;
     }
   }
-  saveVerifyCache(root, next);
+  saveVerifyCache(root, next, meta);
   return stored;
 }

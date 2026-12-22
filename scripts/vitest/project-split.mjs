@@ -1,11 +1,12 @@
-// Decides whether each base Vitest project (`unit`, `integration`, `web`) should split into
+// Decides whether each split Vitest project (`unit`, `web`) should split into
 // `<base>` (`isolate: false`) + `<base>-isolated` (`isolate: true`).
+// (`integration` always runs as a single `isolate: true` project.)
 //
 // When a caller explicitly selects `--project <base>` (without `--project <base>-isolated` and
 // without `OCW_VITEST_SPLIT=1`), keep every `<base>` file inside `<base>` with `isolate: true`
 // so focused commands like `vitest run --project unit <files>` never silently skip isolated files.
 
-const BASE_PROJECTS = ["unit", "integration", "web"];
+const SPLIT_PROJECTS = ["unit", "web"];
 
 /** Extracts all `--project` / `-p` values from a Vitest CLI argv list. */
 export function parseRequestedProjects(argv = process.argv.slice(2)) {
@@ -36,20 +37,20 @@ function matchesProjectPattern(pattern, projectName) {
 }
 
 /**
- * Returns `{ unit, integration, web }` booleans: `true` means split `<base>` (`isolate: false`)
+ * Returns `{ unit, web }` booleans: `true` means split `<base>` (`isolate: false`)
  * and `<base>-isolated` (`isolate: true`); `false` means keep all `<base>` files in `<base>`
  * with `isolate: true`.
  */
 export function resolveProjectSplitMode(argv = process.argv.slice(2), env = process.env) {
   if (env.OCW_VITEST_SPLIT === "1") {
-    return { unit: true, integration: true, web: true };
+    return { unit: true, web: true };
   }
   const requested = parseRequestedProjects(argv);
   if (requested.length === 0) {
-    return { unit: true, integration: true, web: true };
+    return { unit: true, web: true };
   }
   const result = {};
-  for (const base of BASE_PROJECTS) {
+  for (const base of SPLIT_PROJECTS) {
     const iso = `${base}-isolated`;
     const wantsBase = requested.some((p) => matchesProjectPattern(p, base));
     const wantsIso = requested.some((p) => matchesProjectPattern(p, iso));

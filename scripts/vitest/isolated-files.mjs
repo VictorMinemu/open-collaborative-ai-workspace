@@ -14,6 +14,7 @@ export const ISOLATION_PATTERN = new RegExp(
     String.raw`\bprocess\.chdir\s*\(`,
     String.raw`\bvi\.spyOn\s*\(\s*(?:process|globalThis|global|Date|console)\b`,
     String.raw`\b(?:registerAccountFileCustody|registerPairingAuthority|registerServiceControlProvider|testControlHost|setDefaultCACertificates|setGlobalDispatcher)\s*\(`,
+    String.raw`(?:@opentelemetry/sdk-|@fastify/otel|\b(?:NodeSDK|FastifyOtelInstrumentation|setGlobalTracerProvider|setGlobalMeterProvider|diagnostics_channel)\b)`,
   ].join("|"),
 );
 

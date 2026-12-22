@@ -35,8 +35,16 @@ test("--changed only narrows the tests", () => {
     "origin/staging",
     "--passWithNoTests",
   ]);
-  for (const bad of [["--fast"], ["--changed", "--bail"], ["--changed", "a", "b"]])
+  for (const bad of [["--fast"], ["--changed", "--bail"], ["--changed", "a", "b"], ["--project", "unit"]])
     assert.throws(() => stages(bad), /usage/);
+});
+
+test("--warm runs only a bounded test cache-fill batch", () => {
+  const plan = stages(["--warm", "50", "--project", "integration"]);
+  assert.deepEqual(names(plan), [["test"]]);
+  assert.equal(plan[0][0].warmLimit, 50);
+  assert.equal(plan[0][0].project, "integration");
+  assert.equal(plan[0][0].noCache, false);
 });
 
 test("a failed step fails the run, its stage still finishes and no later stage starts", async () => {
@@ -143,7 +151,7 @@ test("fail-closed test cache invalidates on transitive imports, migrations, fixt
         assertionResults: [{ status: "passed" }],
       },
     ]);
-    recordPassedFromVitestReport(root, report1, cold.entries, cold.cached);
+    recordPassedFromVitestReport(root, report1, cold.entries, cold.cached, cold.meta);
 
     // Failed unit.test.ts and uncacheable dyn.test.ts must still run; db.int + web are reused.
     const afterFail = planCachedTests(root);
@@ -158,7 +166,7 @@ test("fail-closed test cache invalidates on transitive imports, migrations, fixt
         assertionResults: [{ status: "passed" }],
       },
     ]);
-    recordPassedFromVitestReport(root, report2, afterFail.entries, afterFail.cached);
+    recordPassedFromVitestReport(root, report2, afterFail.entries, afterFail.cached, afterFail.meta);
     const warm = planCachedTests(root);
     assert.deepEqual(warm.reused, [
       "apps/api/src/db.int.test.ts",
@@ -198,6 +206,13 @@ test("fail-closed test cache invalidates on transitive imports, migrations, fixt
     assert.ok(afterCrossPkg.reused.includes("apps/api/src/unit.test.ts"));
     assert.ok(afterCrossPkg.reused.includes("apps/web/components/a.test.tsx"));
 
+    // Global config change reports the exact changed file in `reasons`.
+    put("packages/contracts/src/local-control-proof.ts", "export const proofV = 1;\n");
+    put("vitest.config.ts", "export default { changed: true };\n");
+    const afterGlobal = planCachedTests(root);
+    assert.equal(afterGlobal.reused.length, 0);
+    assert.ok(afterGlobal.reasons.some((r) => r.includes("vitest.config.ts")));
+
     // --no-cache forces every file to run regardless of cache hits.
     const noCache = planCachedTests(root, { noCache: true });
     assert.equal(noCache.reused.length, 0);
@@ -214,28 +229,24 @@ test("resolveProjectSplitMode keeps isolated files in the base project on focuse
     "integration",
   ]);
 
-  // Default (no --project) and paired --project flags keep the fast isolate:false split.
-  assert.deepEqual(resolveProjectSplitMode(["run"], {}), { unit: true, integration: true, web: true });
+  // Default (no --project) and paired --project flags keep the fast isolate:false split for unit and web.
+  assert.deepEqual(resolveProjectSplitMode(["run"], {}), { unit: true, web: true });
   assert.deepEqual(resolveProjectSplitMode(["run", "--project", "unit", "--project", "unit-isolated"], {}), {
     unit: true,
-    integration: true,
     web: true,
   });
   assert.deepEqual(resolveProjectSplitMode(["run", "--project", "unit"], { OCW_VITEST_SPLIT: "1" }), {
     unit: true,
-    integration: true,
     web: true,
   });
 
   // Focused `--project unit <file>` merges unit-isolated into unit (with isolate: true) so nothing is silently skipped.
   assert.deepEqual(resolveProjectSplitMode(["run", "--project", "unit", "a.test.ts"], {}), {
     unit: false,
-    integration: true,
     web: true,
   });
-  assert.deepEqual(resolveProjectSplitMode(["run", "--project=integration", "b.int.test.ts"], {}), {
+  assert.deepEqual(resolveProjectSplitMode(["run", "--project=web", "b.test.tsx"], {}), {
     unit: true,
-    integration: false,
-    web: true,
+    web: false,
   });
 });
