@@ -6,6 +6,7 @@ import { type AiStack, seedPlan, startAiStack } from "../../testing-ai";
 import { confirmedVault } from "../../testing-vault";
 import { invite } from "../../testing-workzone";
 import { claimToolCall } from "../agent-channel/claim";
+import { storeSharedAccount } from "../connectors";
 import { createPermissionService } from "../organization";
 import { currentTurnTools, memberAccountAllowed } from "./index";
 
@@ -765,7 +766,7 @@ describe("in a group conversation a per-member Holded tool is withheld as member
     expect(
       (
         await su.query(
-          "select status from app.connector_bot_connections where agent_id = $1 and server_id = $2",
+          "select status from app.connector_accounts where custody = 'bot' and agent_id = $1 and server_id = $2",
           [scoutId, holdedId],
         )
       ).rows,
@@ -810,5 +811,344 @@ describe("in a group conversation a per-member Holded tool is withheld as member
         [scoutId, holdedId],
       );
     }
+  });
+});
+
+// ---------------------------------------------------------------- 07.40-11 (D-04, R-02; CC-03, CC-04)
+
+describe("connector offers are decided per account: a team account only where every reader is in its audience", () => {
+  // Sam and Víctor are in Soporte, Lee is not. `desk` is read by Víctor and Sam (all Soporte), `mixed` also by Lee, and
+  // `lobby` is a public channel (its readers are not a list).
+  const HELP = "m1f2e3d4c";
+  const MAIL = "m2f3e4d5c";
+  const NOTES = "m3f4e5d6c";
+  const TICKETS = "m4f5e6d7c";
+  const WIKI = "m5f6e7d8c";
+  const BOOKS = "m7f8e9d0c";
+  const DRIVE_WHOAMI = "m8c9d0e1f__whoami";
+  const whoami = (safe: string) => `${safe}__whoami`;
+  const BUNDLE = {
+    kind: "oauth",
+    accessToken: "fakeat_TEAM-ACCOUNT-CANARY",
+    expiresAt: null,
+    scopes: [],
+    issuer: "https://issuer.example.test",
+    clientId: "client-test",
+    resource: "https://issuer.example.test/mcp",
+    tokenEndpoint: "https://issuer.example.test/token",
+    revocationEndpoint: null,
+    authMethod: "none",
+    accountLabel: null,
+  } as const;
+
+  let lee: TestClient;
+  let leeId = "";
+  let soporte = "";
+  let deskId = "";
+  let mixedId = "";
+  let lobbyId = "";
+  let samDmId = "";
+  const ids: Record<string, string> = {};
+  let notesAccount = "";
+
+  const grantsOf = async (agentId: string) =>
+    (await ok(victor.request("GET", `/api/v1/agents/${agentId}/capabilities`))).tools
+      .filter((t: Json) => t.granted)
+      .map((t: Json) => ({ sourceKind: t.sourceKind, sourceId: t.sourceId, tool: t.tool }));
+
+  async function server(name: string, safe: string, mode: string): Promise<string> {
+    const id = randomUUID();
+    await su.query(
+      `insert into app.mcp_servers (id, organization_id, name, safe_name, transport, url, status, auth_mode)
+       values ($1, $2, $3, $4, 'streamable-http', $5, 'ready', $6)`,
+      [id, orgId, name, safe, `https://${safe}.example.test/mcp`, mode],
+    );
+    await su.query(
+      `insert into app.mcp_server_tools (organization_id, server_id, name, openclaw_name, read_only)
+       values ($1, $2, 'whoami', $3, true)`,
+      [orgId, id, whoami(safe)],
+    );
+    return id;
+  }
+
+  /** A shared organization-custody account sealed through the account store, as the account routes do. */
+  async function sharedAccount(
+    serverId: string,
+    label: string,
+    audience: { kind: "company" } | { kind: "units"; unitIds: string[] },
+  ): Promise<string> {
+    const { core } = stack.built;
+    const row = await core.db.withTenant({ organizationId: orgId, userId: victorId }, (tx) =>
+      storeSharedAccount(tx, core, {
+        serverId,
+        label,
+        audience,
+        method: "oauth",
+        bundle: { ...BUNDLE, scopes: [] },
+        createdBy: victorId,
+      }),
+    );
+    return row.id;
+  }
+
+  /** A member's own account (the 07.4 table, mirrored into connector_accounts with the same id). */
+  async function ownAccount(userId: string, serverId: string): Promise<string> {
+    const [row] = (
+      await su.query(
+        "insert into app.connector_connections(organization_id,user_id,server_id,status) values($1,$2,$3,'needs_reconnect') returning id",
+        [orgId, userId, serverId],
+      )
+    ).rows;
+    return row.id as string;
+  }
+
+  /** `who` mentions Scout in `conversationId` (the daily limit reset first); the delivered event. */
+  async function ask(who: TestClient, conversationId: string): Promise<Json> {
+    await su.query("delete from app.agent_usage_daily");
+    return turnIn(who, conversationId, "@scout which account answers here?");
+  }
+
+  const entriesOf = (ev: Json, safe: string) =>
+    ((ev.turn.withheld ?? []) as Json[]).filter(
+      (w) => w.tool === whoami(safe) || w.resource?.id === ids[safe],
+    );
+
+  async function channel(name: string, visibility: "private" | "public", users: string[]): Promise<string> {
+    const id = (await ok(victor.request("POST", "/api/v1/channels", { name, visibility }))).id as string;
+    for (const userId of users)
+      await ok(victor.request("POST", `/api/v1/channels/${id}/members`, { kind: "user", id: userId }));
+    await ok(victor.request("POST", `/api/v1/channels/${id}/members`, { kind: "agent", id: scoutId }));
+    return id;
+  }
+
+  beforeAll(async () => {
+    ({ client: lee, userId: leeId } = await invite(
+      stack,
+      victor,
+      "lee@example.test",
+      "Lee Park",
+      "standard",
+    ));
+    soporte = (
+      await ok(
+        victor.request("POST", "/api/v1/units", { kind: "department", name: "Soporte", parentId: null }),
+      )
+    ).id;
+    for (const userId of [samId, victorId])
+      await ok(victor.request("POST", `/api/v1/units/${soporte}/members`, { userId }));
+    deskId = await channel("desk", "private", [samId]);
+    mixedId = await channel("desk-mixed", "private", [samId, leeId]);
+    lobbyId = await channel("lobby", "public", [samId]);
+    samDmId = (
+      await ok(sam.request("POST", "/api/v1/dms", { participants: [{ kind: "agent", id: scoutId }] }))
+    ).id;
+
+    // HELP: an organization sign-in server with only a Soporte account. MAIL: only a company account.
+    ids[HELP] = await server("Helpdesk", HELP, "org_oauth");
+    await sharedAccount(ids[HELP], "soporte@", { kind: "units", unitIds: [soporte] });
+    ids[MAIL] = await server("Mail", MAIL, "org_oauth");
+    await sharedAccount(ids[MAIL], "info@", { kind: "company" });
+    // NOTES: a per-member server where Víctor has his own account. WIKI: a per-member server nobody connected.
+    ids[NOTES] = await server("Notes", NOTES, "per_member_oauth");
+    notesAccount = await ownAccount(victorId, ids[NOTES]);
+    ids[WIKI] = await server("Wiki", WIKI, "per_member_oauth");
+    // TICKETS: one server holding Sam's own account and a Soporte account (D-01: a server is only a catalog entry). The
+    // account store seals shared accounts on organization sign-in servers only, so the server is switched to the
+    // per-member mode after the Soporte account is sealed: the offer must not depend on the server's mode.
+    ids[TICKETS] = await server("Tickets", TICKETS, "org_oauth");
+    await sharedAccount(ids[TICKETS], "soporte@", { kind: "units", unitIds: [soporte] });
+    await su.query("update app.mcp_servers set auth_mode = 'per_member_oauth' where id = $1", [ids[TICKETS]]);
+    await ownAccount(samId, ids[TICKETS]);
+    // BOOKS: a per-member key server where Scout gets a fixed account below.
+    ids[BOOKS] = await server("Books", BOOKS, "per_member_secret");
+
+    await ok(
+      victor.request("PATCH", `/api/v1/agents/${scoutId}/capabilities`, {
+        tools: [
+          ...(await grantsOf(scoutId)),
+          ...[HELP, MAIL, NOTES, WIKI, TICKETS, BOOKS].map((safe) => ({
+            sourceKind: "mcp",
+            sourceId: ids[safe],
+            tool: whoami(safe),
+          })),
+        ],
+      }),
+    );
+  });
+
+  it("a Soporte account only: offered in Sam's DM and in a channel every reader of which is in Soporte", async () => {
+    for (const conversation of [samDmId, deskId]) {
+      const ev = await ask(sam, conversation);
+      expect(ev.turn.tools).toEqual(expect.arrayContaining([whoami(HELP), "ocw_connector_call"]));
+      expect(entriesOf(ev, HELP)).toEqual([]);
+      expect(JSON.stringify(ev)).not.toContain("TEAM-ACCOUNT-CANARY");
+    }
+  });
+
+  it("a Soporte account only: not_every_participant when a reader is outside Soporte, shared_with_group in a public channel", async () => {
+    const mixed = await ask(sam, mixedId);
+    expect(mixed.turn.tools).not.toContain(whoami(HELP));
+    expect(entriesOf(mixed, HELP)).toEqual([{ tool: whoami(HELP), reason: "not_every_participant" }]);
+
+    const lobby = await ask(sam, lobbyId);
+    expect(lobby.turn.tools).not.toContain(whoami(HELP));
+    expect(entriesOf(lobby, HELP)).toEqual([{ tool: whoami(HELP), reason: "shared_with_group" }]);
+    // The withheld entry never names the account or the server.
+    expect(JSON.stringify(lobby.turn.withheld)).not.toContain(ids[HELP]);
+  });
+
+  it("a company account only: the same answer as today's organization account (Drive) in every conversation", async () => {
+    for (const [who, conversation] of [
+      [sam, samDmId],
+      [sam, deskId],
+      [sam, mixedId],
+      [sam, lobbyId],
+      [victor, dmId],
+    ] as const) {
+      const ev = await ask(who, conversation);
+      expect(ev.turn.tools).toContain(whoami(MAIL));
+      expect(ev.turn.tools.includes(whoami(MAIL))).toBe(ev.turn.tools.includes(DRIVE_WHOAMI));
+      expect(entriesOf(ev, MAIL)).toEqual([]);
+    }
+
+    const created = await ok(
+      victor.request("POST", "/api/v1/ai-chats", {
+        clientMessageId: cid(),
+        body: "Mail?",
+        model: PLAN_MODEL,
+      }),
+      201,
+    );
+    const chatId = (created.chat as Json).id as string;
+    await settled((created.generation as Json).id as string);
+    await ok(victor.request("POST", `/api/v1/ai-chats/${chatId}/agents`, { agentId: scoutId }), 201);
+    await ok(
+      victor.request("POST", `/api/v1/ai-chats/${chatId}/grants`, {
+        subject: { kind: "org" },
+        level: "chat",
+      }),
+      201,
+    );
+    await su.query("delete from app.agent_usage_daily");
+    const group = await turnInAiChat(victor, chatId);
+    for (const tool of [whoami(MAIL), DRIVE_WHOAMI]) {
+      expect(group.turn.tools).not.toContain(tool);
+      expect(group.turn.withheld).toEqual(expect.arrayContaining([{ tool, reason: "shared_with_group" }]));
+    }
+  });
+
+  it("a personal account only: DM and private AI chat yes, a group no unless shared (today's rule)", async () => {
+    const notesWithheld = {
+      tool: whoami(NOTES),
+      reason: "member_account",
+      resource: { kind: "connector", id: ids[NOTES], name: "Notes" },
+    };
+    const dm = await ask(victor, dmId);
+    expect(dm.turn.tools).toContain(whoami(NOTES));
+    expect(entriesOf(dm, NOTES)).toEqual([]);
+
+    const created = await ok(
+      victor.request("POST", "/api/v1/ai-chats", {
+        clientMessageId: cid(),
+        body: "Notes?",
+        model: PLAN_MODEL,
+      }),
+      201,
+    );
+    const chatId = (created.chat as Json).id as string;
+    await settled((created.generation as Json).id as string);
+    await ok(victor.request("POST", `/api/v1/ai-chats/${chatId}/agents`, { agentId: scoutId }), 201);
+    await su.query("delete from app.agent_usage_daily");
+    const alone = await turnInAiChat(victor, chatId);
+    expect(alone.turn.tools).toContain(whoami(NOTES));
+    expect(entriesOf(alone, NOTES)).toEqual([]);
+
+    for (const conversation of [deskId, groupDmId]) {
+      const ev = await ask(victor, conversation);
+      expect(ev.turn.tools).not.toContain(whoami(NOTES));
+      expect(entriesOf(ev, NOTES)).toEqual([notesWithheld]);
+    }
+
+    // An active share of that exact account in `desk` offers it there; revoked, it is withheld again.
+    const shareId = randomUUID();
+    await su.query(
+      `insert into app.member_account_shares (id, organization_id, user_id, conversation_id, resource_kind, resource_id, readers_at_grant)
+       values ($1, $2, $3, $4, 'connector', $5, 2)`,
+      [shareId, orgId, victorId, deskId, notesAccount],
+    );
+    const shared = await ask(victor, deskId);
+    expect(shared.turn.tools).toContain(whoami(NOTES));
+    expect(entriesOf(shared, NOTES)).toEqual([]);
+    await su.query("update app.member_account_shares set revoked_at = now() where id = $1", [shareId]);
+    expect(entriesOf(await ask(victor, deskId), NOTES)).toEqual([notesWithheld]);
+  });
+
+  it("a personal account and a Soporte account on one server: the Soporte account keeps the tool in a Soporte-only channel", async () => {
+    const desk = await ask(sam, deskId);
+    expect(desk.turn.tools).toEqual(expect.arrayContaining([whoami(TICKETS), "ocw_connector_call"]));
+    // The personal account is not usable there, and the turn does not say so: another account answers.
+    expect(entriesOf(desk, TICKETS)).toEqual([]);
+
+    expect((await ask(sam, samDmId)).turn.tools).toContain(whoami(TICKETS));
+
+    // Neither account may answer where Lee reads: the personal one is named (Sam can share it), the team one is not.
+    const mixed = await ask(sam, mixedId);
+    expect(mixed.turn.tools).not.toContain(whoami(TICKETS));
+    expect(entriesOf(mixed, TICKETS)).toEqual([
+      {
+        tool: whoami(TICKETS),
+        reason: "member_account",
+        resource: { kind: "connector", id: ids[TICKETS], name: "Tickets" },
+      },
+    ]);
+  });
+
+  it("a bot's fixed account keeps today's rule: offered to anyone in any channel while connected", async () => {
+    const booksWithheld = {
+      tool: whoami(BOOKS),
+      reason: "member_account",
+      resource: { kind: "connector", id: ids[BOOKS], name: "Books" },
+    };
+    expect(entriesOf(await ask(sam, mixedId), BOOKS)).toEqual([booksWithheld]);
+    await ok(
+      victor.request("PUT", `/api/v1/agents/${scoutId}/connectors/${ids[BOOKS]}/secret`, {
+        value: "BOOKS-BOT-KEY-CANARY",
+      }),
+    );
+    for (const [who, conversation] of [
+      [sam, mixedId],
+      [lee, mixedId],
+      [sam, lobbyId],
+    ] as const) {
+      const ev = await ask(who, conversation);
+      expect(ev.turn.tools).toContain(whoami(BOOKS));
+      expect(entriesOf(ev, BOOKS)).toEqual([]);
+      expect(JSON.stringify(ev)).not.toContain("BOOKS-BOT-KEY-CANARY");
+    }
+    await su.query(
+      "update app.connector_bot_connections set status = 'needs_reconnect' where agent_id = $1 and server_id = $2",
+      [scoutId, ids[BOOKS]],
+    );
+    try {
+      expect(entriesOf(await ask(sam, mixedId), BOOKS)).toEqual([booksWithheld]);
+    } finally {
+      await su.query(
+        "update app.connector_bot_connections set status = 'connected' where agent_id = $1 and server_id = $2",
+        [scoutId, ids[BOOKS]],
+      );
+    }
+  });
+
+  it("no account at all on a per-member server: offered in the DM as today (the call answers with a connect card)", async () => {
+    const dm = await ask(victor, dmId);
+    expect(dm.turn.tools).toEqual(expect.arrayContaining([whoami(WIKI), "ocw_connector_call"]));
+    expect(entriesOf(dm, WIKI)).toEqual([]);
+    expect(entriesOf(await ask(victor, deskId), WIKI)).toEqual([
+      {
+        tool: whoami(WIKI),
+        reason: "member_account",
+        resource: { kind: "connector", id: ids[WIKI], name: "Wiki" },
+      },
+    ]);
   });
 });
