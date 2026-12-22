@@ -3207,7 +3207,7 @@ Plans:
 - [ ] 07.42-16-PLAN.md — W8 · Web pieces: copy, query hooks, call row, approval row and banner, connect card row with a chat or session host
 - [ ] 07.42-17-PLAN.md — W9 · Web wiring: stream and session view, sign-in scroll, Playwright proof at 375 and 1280 px
 - [ ] 07.42-18-PLAN.md — W10 · AGENTS.md connectors row rewritten in place, STATUS entry, full pnpm verify
-- [ ] 07.42-19-PLAN.md — W7 · Session cards: per-viewer view route, 07.41's decision routes for session requests, sign-in return to the session
+- [x] 07.42-19-PLAN.md — W7 · Session cards: per-viewer view route, 07.41's decision routes for session requests, sign-in return to the session
 
 ### Phase 07.43: Advanced connections: the company's own Composio account behind a ConnectionProvider, turned on from a chat card, with an automatic request to every admin when a member needs it (INSERTED)
 
