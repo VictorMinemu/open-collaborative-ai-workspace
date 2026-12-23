@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
+  accountBundleOf,
   assertNoGlobalFetch,
   auditRows,
   bundleOf,
@@ -10,6 +11,7 @@ import {
   connectOrgOAuth,
   fails,
   fakeStats,
+  insertConnectorAccount,
   type Json,
   ok,
   orgBundleOf,
@@ -20,7 +22,7 @@ import {
   resetConnectorRateLimits,
   startConnectorsStack,
 } from "../../testing-connectors";
-import { storeConnection } from "./credentials";
+import { type AccountKey, type CredentialKey, storeBotConnection, storeConnection } from "./credentials";
 import {
   accessTokenFor,
   ConnectorTokenUnavailableError,
@@ -448,7 +450,7 @@ describe("member and tenant isolation", () => {
     expect(sam.headerValue).not.toBe(v.headerValue);
 
     // AAD: Víctor's secret on Sam's row does not open for Sam.
-    await s.su.query("update app.connector_connections set secret_id = $1 where id = $2", [
+    await s.su.query("update app.connector_accounts set secret_id = $1 where id = $2", [
       victorRow?.secret_id,
       samRow?.id,
     ]);
@@ -460,7 +462,7 @@ describe("member and tenant isolation", () => {
     expect(
       (await s.su.query("select 1 from app.secrets where id = $1", [victorRow?.secret_id])).rowCount,
     ).toBe(1);
-    await s.su.query("update app.connector_connections set secret_id = $1 where id = $2", [
+    await s.su.query("update app.connector_accounts set secret_id = $1 where id = $2", [
       samRow?.secret_id,
       samRow?.id,
     ]);
@@ -489,35 +491,44 @@ describe("member and tenant isolation", () => {
       }
     };
     await asUser(s.victorId, async () => {
-      const rows = (await s.appRole.query("select user_id from app.connector_connections")).rows;
-      expect(rows.every((r) => r.user_id === s.victorId)).toBe(true);
+      const rows = (
+        await s.appRole.query("select owner_user_id from app.connector_accounts where custody = 'member'")
+      ).rows;
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows.every((r) => r.owner_user_id === s.victorId)).toBe(true);
       expect(
-        (await s.appRole.query("select * from app.connector_connections where id = $1", [samRow?.id]))
-          .rowCount,
+        (await s.appRole.query("select * from app.connector_accounts where id = $1", [samRow?.id])).rowCount,
       ).toBe(0);
       expect(
         (
           await s.appRole.query(
-            "update app.connector_connections set status = 'needs_reconnect' where id = $1",
+            "update app.connector_accounts set status = 'needs_reconnect' where id = $1",
             [samRow?.id],
           )
         ).rowCount,
       ).toBe(0);
       expect(
-        (await s.appRole.query("delete from app.connector_connections where id = $1", [samRow?.id])).rowCount,
+        (await s.appRole.query("delete from app.connector_accounts where id = $1", [samRow?.id])).rowCount,
       ).toBe(0);
     });
     await asUser(null, async () => {
       expect(
-        (await s.appRole.query("select count(*)::int as n from app.connector_connections")).rows[0].n,
+        (
+          await s.appRole.query(
+            "select count(*)::int as n from app.connector_accounts where custody = 'member'",
+          )
+        ).rows[0].n,
       ).toBe(0);
     });
     await expect(
       asUser(s.victorId, () =>
-        s.appRole.query(
-          "insert into app.connector_connections (organization_id, user_id, server_id, status) values ($1, $2, $3, 'connected')",
-          [s.orgA, s.alexId, oauth.id],
-        ),
+        insertConnectorAccount(s.appRole, {
+          organization_id: s.orgA,
+          server_id: oauth.id,
+          custody: "member",
+          owner_user_id: s.alexId,
+          created_by: s.victorId,
+        }),
       ),
     ).rejects.toThrow(/row-level security/u);
     expect(await connectionRow(s, s.samId, oauth.id)).toMatchObject({ status: "connected" });
@@ -541,7 +552,10 @@ describe("member and tenant isolation", () => {
       expect(all).not.toContain(b?.refreshToken);
     }
     const secrets = (
-      await s.su.query("select secret_id from app.connector_connections where server_id = $1", [svc.id])
+      await s.su.query(
+        "select secret_id from app.connector_accounts where server_id = $1 and custody = 'member'",
+        [svc.id],
+      )
     ).rows.map((r) => r.secret_id);
     await fails(
       s.victor.request("PATCH", `/api/v1/mcp-servers/${svc.id}`, { authMode: "org_secret" }),
@@ -556,7 +570,7 @@ describe("member and tenant isolation", () => {
     );
     expect(
       (
-        await s.su.query("select count(*)::int as n from app.connector_connections where server_id = $1", [
+        await s.su.query("select count(*)::int as n from app.connector_accounts where server_id = $1", [
           svc.id,
         ])
       ).rows[0].n,
@@ -576,7 +590,7 @@ describe("member and tenant isolation", () => {
     await ok(s.victor.request("DELETE", `/api/v1/mcp-servers/${del.id}?clearConnections=true`));
     expect(
       (
-        await s.su.query("select count(*)::int as n from app.connector_connections where server_id = $1", [
+        await s.su.query("select count(*)::int as n from app.connector_accounts where server_id = $1", [
           del.id,
         ])
       ).rows[0].n,
@@ -595,10 +609,17 @@ describe("member and tenant isolation", () => {
         aad: connectionAad(s.orgB, s.eveId, oauth.id),
       }),
     );
-    await s.su.query(
-      "insert into app.connector_connections (organization_id, user_id, server_id, status, secret_id) values ($1, $2, $3, 'connected', $4)",
-      [s.orgB, s.eveId, oauth.id, secretId],
-    );
+    // The account model refuses the forged row itself: an account's server is always one of its own organization's.
+    await expect(
+      insertConnectorAccount(s.su, {
+        organization_id: s.orgB,
+        server_id: oauth.id,
+        custody: "member",
+        owner_user_id: s.eveId,
+        aad_form: 1,
+        secret_id: secretId,
+      }),
+    ).rejects.toThrow(/connector_accounts_mcp_server_fk/u);
     const eve = key(s.eveId, oauth.id, s.orgB);
     expect(await accessTokenFor(core, eve)).toEqual({ ok: false, reason: "not_connected" });
     expect(await forceRefresh(core, eve)).toEqual({ ok: false, reason: "not_connected" });
@@ -611,13 +632,13 @@ describe("member and tenant isolation", () => {
     const a = await ok(s.victor.request("GET", `/api/v1/mcp-servers/${oauth.id}`));
     const counted = (
       await s.su.query(
-        "select count(*)::int as n from app.connector_connections where server_id = $1 and organization_id = $2",
+        "select count(*)::int as n from app.connector_accounts where server_id = $1 and organization_id = $2 and custody = 'member'",
         [oauth.id, s.orgA],
       )
     ).rows[0].n;
     expect(a.memberConnections).toBe(counted);
     expect(JSON.stringify(await listOf())).not.toContain(canary);
-    await s.su.query("delete from app.connector_connections where organization_id = $1", [s.orgB]);
+    await s.su.query("delete from app.connector_accounts where organization_id = $1", [s.orgB]);
   });
 
   it("a member denied connector.connect gets 403 on the connect routes, still lists and disconnects their own connections (#196)", async () => {
@@ -851,18 +872,19 @@ describe("organization custody (07.14)", () => {
     const memberSecret = (await connectionRow(s, s.victorId, org.id))?.secret_id;
     const before = (await fakeStats(s)).tokenRequests;
     try {
-      await s.su.query("update app.connector_org_connections set secret_id = $1 where server_id = $2", [
-        memberSecret,
-        org.id,
-      ]);
+      // The credentials live in the account model (07.40-17): the swap is made there.
+      await s.su.query(
+        "update app.connector_accounts set secret_id = $1 where server_id = $2 and custody = 'org' and aad_form = 3",
+        [memberSecret, org.id],
+      );
       expect(await accessTokenFor(core, orgKey())).toEqual({ ok: false, reason: "needs_reconnect" });
       // The member's key path, with the org secret on the member row and the server read as a member one.
-      await s.su.query("update app.connector_org_connections set secret_id = $1 where server_id = $2", [
-        orgSecret,
-        org.id,
-      ]);
       await s.su.query(
-        "update app.connector_connections set secret_id = $1 where user_id = $2 and server_id = $3",
+        "update app.connector_accounts set secret_id = $1 where server_id = $2 and custody = 'org' and aad_form = 3",
+        [orgSecret, org.id],
+      );
+      await s.su.query(
+        "update app.connector_accounts set secret_id = $1 where custody = 'member' and owner_user_id = $2 and server_id = $3",
         [orgSecret, s.victorId, org.id],
       );
       await s.su.query("update app.mcp_servers set auth_mode = 'per_member_oauth' where id = $1", [org.id]);
@@ -872,10 +894,10 @@ describe("organization custody (07.14)", () => {
       });
     } finally {
       await s.su.query("update app.mcp_servers set auth_mode = 'org_oauth' where id = $1", [org.id]);
-      await s.su.query("delete from app.connector_connections where user_id = $1 and server_id = $2", [
-        s.victorId,
-        org.id,
-      ]);
+      await s.su.query(
+        "delete from app.connector_accounts where custody = 'member' and owner_user_id = $1 and server_id = $2",
+        [s.victorId, org.id],
+      );
       await s.su.query("delete from app.secrets where id = $1", [memberSecret]);
     }
     expect((await fakeStats(s)).tokenRequests).toEqual(before);
@@ -922,5 +944,165 @@ describe("organization custody (07.14)", () => {
     // A member key never reads the organization row, and the organization key never reads a member's.
     expect(await inA((tx) => credentialStatusFor(tx, key(s.victorId, org.id)))).toBe("not_connected");
     expect(await inA((tx) => credentialStatusFor(tx, orgKey(oauth.id)))).toBe("not_connected");
+  });
+});
+
+// ---------------------------------------------------------------- 07.40-06: every custody reads connector_accounts
+
+describe("legacy-sealed credentials open from connector_accounts (07.40 D-05)", () => {
+  /** The account key of a `connector_accounts` row: the same credential named by its account id. */
+  const byAccount = (row: Json, custody: AccountKey["custody"], actingUserId: string | null): AccountKey => ({
+    principal: "account",
+    accountId: row.id,
+    custody,
+    organizationId: row.organization_id,
+    serverId: row.server_id,
+    actingUserId,
+  });
+  /** The refresh locks (Redis `SET NX`) a call takes, by key name. */
+  async function locksTakenBy(fn: () => Promise<unknown>): Promise<string[]> {
+    const set = vi.spyOn(s.stack.built.core.bus.pub, "set");
+    try {
+      await fn();
+      return [
+        ...new Set(set.mock.calls.map((c) => String(c[0])).filter((k) => k.startsWith("ocw:conn:refresh:"))),
+      ];
+    } finally {
+      set.mockRestore();
+    }
+  }
+  /** Both keys open the same seal, and a forced refresh through either takes the one legacy lock. */
+  async function sameCredential(legacy: CredentialKey, account: AccountKey, lock: string) {
+    const { core } = s.stack.built;
+    const a = await accessTokenFor(core, legacy);
+    const b = await accessTokenFor(core, account);
+    if (!a.ok || !b.ok) throw new Error("expected tokens");
+    expect(b.headerValue).toBe(a.headerValue);
+    expect(await locksTakenBy(() => forceRefresh(core, account))).toEqual([lock]);
+    expect(await locksTakenBy(() => forceRefresh(core, legacy))).toEqual([lock]);
+    const after = await accessTokenFor(core, legacy);
+    const again = await accessTokenFor(core, account);
+    if (!after.ok || !again.ok) throw new Error("expected tokens after the refresh");
+    expect(again.headerValue).toBe(after.headerValue);
+  }
+  /**
+   * The legacy key answers from the account row: a state written to `connector_accounts` alone (the mirror is one-way,
+   * so the earlier table still says `connected`) is what the earlier key sees; then it is put back.
+   */
+  async function readsTheAccountRow(legacy: CredentialKey, accountId: string) {
+    const { core } = s.stack.built;
+    await s.su.query("update app.connector_accounts set status = 'needs_reconnect' where id = $1", [
+      accountId,
+    ]);
+    try {
+      expect(await accessTokenFor(core, legacy)).toEqual({ ok: false, reason: "needs_reconnect" });
+      expect(
+        await core.db.withTenant(
+          { organizationId: legacy.organizationId, userId: "userId" in legacy ? legacy.userId : s.victorId },
+          (tx) => credentialStatusFor(tx, legacy),
+        ),
+      ).toBe("needs_reconnect");
+    } finally {
+      await s.su.query("update app.connector_accounts set status = 'connected' where id = $1", [accountId]);
+    }
+    expect(await accessTokenFor(core, legacy)).toMatchObject({ ok: true });
+  }
+
+  it("a member account made by the real connect flow (form 2) opens by account id, locks per connection", async () => {
+    const server = await registerConnector(s);
+    expect((await connectOAuth(s, s.victor, server.id)).status).toBe(302);
+    const row = await connectionRow(s, s.victorId, server.id);
+    expect(row).toMatchObject({ custody: "member", audience_kind: "owner", aad_form: 2, method: "oauth" });
+    const legacy = key(s.victorId, server.id);
+    await sameCredential(legacy, byAccount(row as Json, "member", s.victorId), `ocw:conn:refresh:${row?.id}`);
+    await readsTheAccountRow(legacy, row?.id);
+  });
+
+  it("a member account still sealed with the form without its id (form 1) opens, refreshes and stays form 1", async () => {
+    const server = await registerConnector(s);
+    expect((await connectOAuth(s, s.sam, server.id)).status).toBe(302);
+    const row = (await connectionRow(s, s.samId, server.id)) as Json;
+    const { core } = s.stack.built;
+    // Seeded as a credential sealed before 07.4 multi-account: the AAD without the connection id.
+    await core.db.withTenant({ organizationId: s.orgA, userId: s.samId }, async (tx) => {
+      const value = await core.secrets.revealSealed(
+        tx,
+        row.secret_id,
+        connectionAad(s.orgA, s.samId, server.id, row.id),
+      );
+      await core.secrets.replaceSealed(tx, row.secret_id, value, connectionAad(s.orgA, s.samId, server.id));
+    });
+    await s.su.query("update app.connector_accounts set aad_form = 1 where id = $1", [row.id]);
+    expect(await connectionRow(s, s.samId, server.id)).toMatchObject({
+      aad_form: 1,
+      secret_id: row.secret_id,
+    });
+    const legacy = key(s.samId, server.id);
+    await sameCredential(legacy, byAccount(row, "member", s.samId), `ocw:conn:refresh:${row.id}`);
+    // The refreshed bundle was sealed in place with the same form: nothing moved to another AAD.
+    const after = (await connectionRow(s, s.samId, server.id)) as Json;
+    expect(after).toMatchObject({ aad_form: 1, secret_id: row.secret_id });
+    expect(await accountBundleOf(s, after)).toMatchObject({ kind: "oauth" });
+    await readsTheAccountRow(legacy, row.id);
+  });
+
+  it("the organization's account (form 3) opens by account id and keeps the per-server lock", async () => {
+    const org = await registerOrgConnector(s);
+    expect((await connectOrgOAuth(s, s.victor, org.id)).status).toBe(302);
+    const row = (await orgConnectionRow(s, s.orgA, org.id)) as Json;
+    expect(row).toMatchObject({ custody: "org", audience_kind: "company", aad_form: 3, method: "oauth" });
+    const legacy = {
+      organizationId: s.orgA,
+      serverId: org.id,
+      principal: "organization" as const,
+      actingUserId: s.samId,
+    };
+    await sameCredential(legacy, byAccount(row, "org", s.samId), `ocw:conn:refresh:org:${org.id}`);
+    await readsTheAccountRow(legacy, row.id);
+  });
+
+  it("a bot's fixed account (form 5) opens by account id and keeps the per-row bot lock", async () => {
+    const server = await registerConnector(s);
+    expect((await connectOAuth(s, s.alex, server.id)).status).toBe(302);
+    // A live grant for the bot: the fake's refresh tokens work for whoever presents them with the client.
+    const grant = await bundleOf(s, s.orgA, s.alexId, server.id);
+    await s.su.query(
+      "delete from app.connector_accounts where custody = 'member' and owner_user_id = $1 and server_id = $2",
+      [s.alexId, server.id],
+    );
+    const agentId = (
+      await s.su.query(
+        `insert into app.agents (organization_id, name, username, instructions, model_provider, model_id, status, scope)
+         values ($1, 'Ledger', $2, 'Help', 'mock', 'mock-1', 'ready', 'team') returning id`,
+        [s.orgA, `ledger-${server.id.slice(0, 6)}`],
+      )
+    ).rows[0].id as string;
+    const { core } = s.stack.built;
+    await core.db.withTenant({ organizationId: s.orgA, userId: s.victorId }, async (tx) => {
+      await storeBotConnection(tx, core, {
+        agentId,
+        serverId: server.id,
+        // biome-ignore lint/suspicious/noExplicitAny: the sealed bundle read back above, stored as-is
+        bundle: grant as any,
+        connectedBy: s.victorId,
+        connectedAs: null,
+      });
+    });
+    const row = (
+      await s.su.query(
+        "select * from app.connector_accounts where custody = 'bot' and agent_id = $1 and server_id = $2",
+        [agentId, server.id],
+      )
+    ).rows[0] as Json;
+    expect(row).toMatchObject({ audience_kind: "bot", aad_form: 5, method: "oauth", owner_user_id: null });
+    const legacy = {
+      organizationId: s.orgA,
+      agentId,
+      serverId: server.id,
+      principal: "bot" as const,
+      actingUserId: s.samId,
+    };
+    await sameCredential(legacy, byAccount(row, "bot", s.samId), `ocw:conn:refresh:bot:${row.id}`);
+    await readsTheAccountRow(legacy, row.id);
   });
 });

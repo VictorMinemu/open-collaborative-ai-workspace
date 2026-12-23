@@ -3,6 +3,19 @@ import { JOB_QUEUE_NAMES } from "@ocw/db/migrate";
 import { describe, expect, it } from "vitest";
 import { JOB_QUEUES, type TickQueue } from "./jobs";
 
+it("advanced connection workers accept only their ids", () => {
+  const organizationId = randomUUID();
+  for (const [queue, payload] of [
+    ["advanced_connection.notify_admins", { organizationId, requestId: randomUUID() }],
+    ["advanced_connection.wake", { organizationId, waiterId: randomUUID(), userId: randomUUID() }],
+    ["advanced_connection.expire", {}],
+  ] as const) {
+    expect(JOB_QUEUE_NAMES).toContain(queue);
+    expect(JOB_QUEUES[queue].parse(payload)).toEqual(payload);
+    expect(JOB_QUEUES[queue].safeParse({ ...payload, toolkit: "gmail" }).success).toBe(false);
+  }
+});
+
 /**
  * Phase 07.16 (D-09, PD-16, ADR-0028): the bot session wake queue is in the migrator's catalog and the API's, with an
  * ids-only payload (job tables live outside RLS: never a prompt, an output or a title).

@@ -1,4 +1,4 @@
-import { canonicalJson, InventoryArguments, isInventoryMode } from "@ocw/contracts";
+import { canonicalJson, InventoryArguments, isInventoryMode, isStreamableMcp } from "@ocw/contracts";
 import type { mcpServers, mcpServerTools } from "@ocw/db";
 import { sha256Hex } from "../../lib/crypto";
 import { inventoryToolSchema, reviewedInventoryTool } from "../../lib/reviewed-inventory";
@@ -31,7 +31,7 @@ export function inventoryBinding(allowed: readonly string[], server: Installatio
   if (
     !server.url ||
     !allowed.includes(server.url) ||
-    server.transport !== "streamable-http" ||
+    !isStreamableMcp(server.transport) ||
     !isInventoryMode(server.authMode) ||
     server.headers.length !== 0 ||
     server.trustedChaining ||

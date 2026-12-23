@@ -8,7 +8,6 @@ import { checkSchema, createTenantDb, localMigrations, type TenantDb } from "@oc
 import { bootstrapRoles, JOB_QUEUE_NAMES, MIGRATIONS_DIR, runMigrations } from "@ocw/db/migrate";
 import { POSTGRES_TEST_IMAGE, startAllOrNone } from "@ocw/db/testing";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
-import { RedisContainer, type StartedRedisContainer } from "@testcontainers/redis";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
@@ -24,6 +23,7 @@ import { orgResource, unitResource, workSessionResource } from "./modules/organi
 import { decide } from "./modules/organization/permissions/resolve";
 import { TestClient, type TestStack } from "./testing";
 import { FakeDevice, pairTestDevice } from "./testing-device";
+import { startTestRedis, type TestRedis } from "./testing-redis";
 import { deviceBarrier } from "./testing-work-session-core";
 
 /**
@@ -174,6 +174,32 @@ const SESSION_ARTIFACTS = "20261216121000_session_artifacts";
 const WORK_LAUNCH = "20261216122000_work_launch";
 const LEGACY_DEVICE_APPROVALS = "20261220165127_legacy_device_approvals";
 const AGENT_DM_TITLES = "20261221172832_agent_dm_titles";
+const MEMORY_GROWTH_POOL = "20261221222417_memory_growth_pool";
+const CONNECTOR_ACCOUNTS = "20261222090000_connector_accounts";
+const CONNECTOR_ACCOUNTS_ORG_SECRET = "20261222100000_connector_accounts_org_secret";
+/** 07.40 migration B (D-05): drops the earlier connection tables once the backfill is proven. */
+const CONNECTOR_ACCOUNTS_CONTRACT = "20261222190000_connector_accounts_contract";
+/** 07.40 review LO-03: drops audience targets naming another organization's unit or a non-member. */
+const CONNECTOR_ACCOUNT_AUDIENCE_ORG_GUARD = "20261222200000_connector_account_audience_org_guard";
+/** 07.41 (D-02, D-03): the owner-only connect requests and the `connect` card kind. */
+const CONNECT_REQUESTS = "20261223090000_connect_requests";
+/** 07.41 (D-04, R-02): the global registry mirror, its guarded writers and `bot_policies.member_registry_installs`. */
+const REGISTRY_MIRROR = "20261223100000_registry_mirror";
+/** 07.41-15 review: `mcp_servers.install_origin` (admin or a member's own install through ocw_connect). */
+const MCP_SERVER_INSTALL_ORIGIN = "20261223110000_mcp_server_install_origin";
+const MCP_SERVER_REGISTRY_NAME = "20261223120000_mcp_server_registry_name";
+/** 07.42 (ADR-0117 §1): `work_sessions.connector_generation`, the lease of the Work Zone connector bridge. */
+const WORK_CONNECTOR_GENERATION = "20261227090000_work_connector_generation";
+/** 07.42 (ADR-0117 §3): `work_connector_calls`, the ledger of that bridge's calls. */
+const WORK_CONNECTOR_CALLS = "20261227100000_work_connector_calls";
+/** 07.42 (ADR-0117 §6): a connect request may answer a Work Zone prompt; its readers' card and the calls that count. */
+const CONNECT_WORK_TARGET = "20261227110000_connect_work_target";
+const ADVANCED_CONNECTIONS = "20261228090000_advanced_connections";
+const ADVANCED_REQUESTS = "20261228100000_advanced_connection_requests";
+const API_CONNECTORS = "20261229090000_api_connectors";
+const API_CONNECTOR_DRAFTS = "20261229091000_api_connector_drafts";
+const API_CONNECTOR_OUTCOMES = "20261229092000_api_connector_outcomes";
+const API_CLIENT_CREDENTIALS = "20261229093000_api_client_credentials";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -282,6 +308,24 @@ const HEAD_ONLY = [
   WORK_LAUNCH,
   LEGACY_DEVICE_APPROVALS,
   AGENT_DM_TITLES,
+  MEMORY_GROWTH_POOL,
+  CONNECTOR_ACCOUNTS,
+  CONNECTOR_ACCOUNTS_ORG_SECRET,
+  CONNECTOR_ACCOUNTS_CONTRACT,
+  CONNECTOR_ACCOUNT_AUDIENCE_ORG_GUARD,
+  CONNECT_REQUESTS,
+  REGISTRY_MIRROR,
+  MCP_SERVER_INSTALL_ORIGIN,
+  MCP_SERVER_REGISTRY_NAME,
+  WORK_CONNECTOR_GENERATION,
+  WORK_CONNECTOR_CALLS,
+  CONNECT_WORK_TARGET,
+  ADVANCED_CONNECTIONS,
+  ADVANCED_REQUESTS,
+  API_CONNECTORS,
+  API_CONNECTOR_DRAFTS,
+  API_CONNECTOR_OUTCOMES,
+  API_CLIENT_CREDENTIALS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -565,7 +609,7 @@ type CheckoutTenant = Awaited<ReturnType<typeof checkoutTenant>>;
 // Hash on the server so a failed comparison never prints participant content.
 async function checkoutFacts(prior: pg.Pool, org: string) {
   const existing = {
-    work_sessions: ["offline_since", "completed_at", "queue_revision"],
+    work_sessions: ["offline_since", "completed_at", "queue_revision", "connector_generation"],
     work_zone_policies: [
       "completed_archive_days",
       "artifact_storage_mode",
@@ -715,7 +759,7 @@ async function checkRecoveredWorkspace(stack: TestStack, t: CheckoutTenant, othe
 
 describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
   let pgc: StartedPostgreSqlContainer;
-  let redis: StartedRedisContainer;
+  let redis: TestRedis;
   let urls: { superuser: string; migrator: string; app: string; auth: string };
   let before: Map<string, number>;
   let originalAuditIds: string[];
@@ -770,7 +814,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         .withUsername("postgres")
         .withPassword("postgres")
         .start(),
-      new RedisContainer("redis:8").start(),
+      startTestRedis(),
     ]);
     const url = (u: string, p: string) => `postgres://${u}:${p}@${pgc.getHost()}:${pgc.getPort()}/ocw`;
     urls = {
@@ -1086,6 +1130,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
             "work_prompt_revisions",
             "work_session_allowances",
             "work_session_retirements",
+            "work_connector_calls",
           ]) {
             expect(
               (await prior.query(`select 1 from app.${table} where organization_id=$1`, [t.org])).rows,
@@ -1094,7 +1139,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
           }
           const missing = await prior.query(
             `select (select count(*)::int from app.work_sessions where organization_id=$1 and
-                (queue_revision<>1 or offline_since is not null or completed_at is not null)) as clocks,
+                (queue_revision<>1 or num_nonnulls(offline_since,completed_at,connector_generation)>0)) as clocks,
              (select count(*)::int from app.work_zone_policies where organization_id=$1 and completed_archive_days is not null) as policy,
              (select count(*)::int from app.work_prompts where organization_id=$1 and
                 (origin_source<>'unknown' or num_nonnulls(operation_id,client_kind,execution_device_id,requested_mode,execution_mode)>0
@@ -2499,6 +2544,24 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         WORK_LAUNCH,
         LEGACY_DEVICE_APPROVALS,
         AGENT_DM_TITLES,
+        MEMORY_GROWTH_POOL,
+        CONNECTOR_ACCOUNTS,
+        CONNECTOR_ACCOUNTS_ORG_SECRET,
+        CONNECTOR_ACCOUNTS_CONTRACT,
+        CONNECTOR_ACCOUNT_AUDIENCE_ORG_GUARD,
+        CONNECT_REQUESTS,
+        REGISTRY_MIRROR,
+        MCP_SERVER_INSTALL_ORIGIN,
+        MCP_SERVER_REGISTRY_NAME,
+        WORK_CONNECTOR_GENERATION,
+        WORK_CONNECTOR_CALLS,
+        CONNECT_WORK_TARGET,
+        ADVANCED_CONNECTIONS,
+        ADVANCED_REQUESTS,
+        API_CONNECTORS,
+        API_CONNECTOR_DRAFTS,
+        API_CONNECTOR_OUTCOMES,
+        API_CLIENT_CREDENTIALS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();
@@ -2712,10 +2775,11 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
           },
         ]);
         const empty = await c.query(
-          `select (select count(*)::int from app.connector_connections) + (select count(*)::int from app.vault_items)
+          `select (select count(*)::int from app.connector_accounts where custody = 'member')
+                + (select count(*)::int from app.vault_items)
                 + (select count(*)::int from app.agent_templates) + (select count(*)::int from app.member_account_shares) as n,
                   (select count(*)::int from app.agents where template_id is not null) as linked,
-                  (select count(*)::int from app.connector_org_connections) as org_connections`,
+                  (select count(*)::int from app.connector_accounts where custody = 'org') as org_connections`,
         );
         // 07.14 D-12: the upgrade connects no organization account; every server keeps what it had.
         expect(empty.rows).toEqual([{ n: 0, linked: 0, org_connections: 0 }]);
@@ -4056,7 +4120,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
                       (select count(*)::int from app.assistant_imports) as imports,
                       (select count(*)::int from app.assistant_import_files) as import_files,
                       (select count(*)::int from app.connector_proposals) as proposals,
-                      (select count(*)::int from app.connector_bot_connections) as bot_accounts,
+                      (select count(*)::int from app.connector_accounts where custody = 'bot') as bot_accounts,
                       (select count(*)::int from app.memory_files) as files,
                       (select count(*)::int from app.memory_files where outside_content) as flagged_files,
                       (select count(*)::int from app.memory_file_revisions) as revisions,
@@ -4087,7 +4151,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
                         where p.polrelid = c.oid) as policies
                  from pg_class c join pg_namespace n on n.oid = c.relnamespace
                 where n.nspname = 'app' and c.relname in ('agent_onboarding','assistant_imports',
-                      'assistant_import_files','connector_proposals','connector_bot_connections')
+                      'assistant_import_files','connector_proposals','connector_accounts')
                 order by 1`,
             )
           ).rows;
@@ -4101,7 +4165,13 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
           owner("agent_onboarding"),
           owner("assistant_import_files"),
           owner("assistant_imports"),
-          { tbl: "connector_bot_connections", rls: true, force: true, policies: ["tenant_isolation"] },
+          // The bots' fixed accounts are bot-custody connector_accounts rows since 07.40 (member rows owner-only on top).
+          {
+            tbl: "connector_accounts",
+            rls: true,
+            force: true,
+            policies: ["personal_owner_only", "tenant_isolation"],
+          },
           {
             tbl: "connector_proposals",
             rls: true,
@@ -4163,7 +4233,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         expect(
           (
             await c.query(
-              "select id from app.connector_connections where not is_default or aad_form <> 1 or label_key=''",
+              "select id from app.connector_accounts where custody='member' and (not is_default or aad_form <> 1 or label_key='')",
             )
           ).rowCount,
         ).toBe(0);
@@ -4531,8 +4601,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         expect(rows.map((r) => r.tbl)).toEqual(
           expect.arrayContaining(["app.ai_chat_grants", "app.message_cards"]),
         );
-        // 07.14 D-06: the organization connection table is covered by the same loop, with no code of its own.
-        expect(rows.map((r) => r.tbl)).toContain("app.connector_org_connections");
+        // 07.14 D-06 / 07.40 D-05: the one account table is covered by the same loop, with no code of its own.
+        expect(rows.map((r) => r.tbl)).toContain("app.connector_accounts");
         expect(rows.filter((r) => !(r.rls && r.force && r.policy))).toEqual([]);
       } finally {
         await c.end();

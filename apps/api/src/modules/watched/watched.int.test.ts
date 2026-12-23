@@ -25,7 +25,7 @@ import {
 } from "../../testing-connectors";
 import { callTool, markNeedsReconnect } from "../connectors";
 import { replaceServerTools } from "../mcp";
-import { compareAndSet, preflight } from "./write";
+import { compareAndSet, createRecordWrites, preflight } from "./write";
 
 /**
  * 07.6-07 (AUTO-04, D-04, D-07, P-13; Pattern 8, Pitfalls 8 and 9): watched records. A board card is linked to a record
@@ -805,6 +805,74 @@ describe("audience: a per-member connector needs the linker's share in the board
     }
   });
 
+  it("07.40 (CC-04): accounts come from connector_accounts, own only; a shared company account id is never accepted", async () => {
+    const options = async () =>
+      (
+        (await ok(s.victor.request("GET", `/api/v1/watched-records/options?conversationId=${ordersId}`)))
+          .connectors as Json[]
+      ).find((item) => item.id === personal.id)!;
+    // An own account that exists only in connector_accounts (written there directly, not mirrored from the legacy table).
+    const own = async (userId: string, label: string) =>
+      (
+        await s.su.query(
+          `insert into app.connector_accounts (organization_id, server_id, custody, method, audience_kind,
+             owner_user_id, label, label_key, aad_form, status, created_by)
+           values ($1, $2, 'member', 'secret', 'owner', $3, $4, lower($4), 1, 'connected', $3) returning id`,
+          [s.orgA, personal.id, userId, label],
+        )
+      ).rows[0]!.id as string;
+    // The company row only exercises the reader: no route creates a shared account on a per-member server.
+    const company = await s.su.query(
+      `insert into app.connector_accounts (organization_id, server_id, custody, method, audience_kind, label, label_key,
+         aad_form, status, created_by)
+       values ($1, $2, 'org', 'oauth', 'company', 'info@', 'info@', 4, 'connected', $3) returning id`,
+      [s.orgA, personal.id, s.victorId],
+    );
+    const companyId = company.rows[0]!.id as string;
+    const seeded = [companyId];
+    try {
+      const original = (await options()).accounts as Json[];
+      expect(original.map((a) => a.id)).not.toContain(companyId);
+      // Víctor's direct account is listed, unshared; Sam's never is.
+      const direct = await own(s.victorId, "Direct ERP");
+      seeded.push(direct);
+      const sam = await own(s.samId, "Sam ERP");
+      seeded.push(sam);
+      const listed = (await options()).accounts as Json[];
+      expect(listed.map((a) => a.id)).toEqual([...original.map((a) => a.id), direct]);
+      expect(listed.at(-1)).toMatchObject({ label: "Direct ERP", isDefault: false, shared: false });
+      // Even with a share row naming it in #orders, a company account id is never a watched-record account.
+      await s.su.query(
+        `insert into app.member_account_shares (organization_id, user_id, conversation_id, resource_kind, resource_id,
+           readers_at_grant) values ($1, $2, $3, 'connector', $4, 1)`,
+        [s.orgA, s.victorId, ordersId, companyId],
+      );
+      const calls = erp.state.calls.length;
+      for (const id of [companyId, sam]) {
+        await fails(
+          s.victor.request("POST", "/api/v1/watched-records/preview", {
+            conversationId: ordersId,
+            mcpServerId: personal.id,
+            externalRef: "SO-10442",
+            readTool: "get_record",
+            idArg: "id",
+            connectionId: id,
+          }),
+          409,
+          "member_account",
+        );
+      }
+      expect(erp.state.calls).toHaveLength(calls);
+      // The stored selection (a mirrored member account id) keeps checking with that account.
+      await forceCheck(w.id);
+      expect((await row(w.id)).last_status).toBe("ok");
+      expect((await row(w.id)).check_connection_id).toBe(original[0]!.id);
+    } finally {
+      await s.su.query("delete from app.member_account_shares where resource_id = any($1::uuid[])", [seeded]);
+      await s.su.query("delete from app.connector_accounts where id = any($1::uuid[])", [seeded]);
+    }
+  });
+
   it("discards a preview if the server audience changed during the read and keeps later checks off the network", async () => {
     const admin = `/api/v1/mcp-servers/${personal.id}/audience`;
     const preview = () =>
@@ -1097,7 +1165,7 @@ describe("organization-account connectors (07.14)", () => {
   const memberRows = async () =>
     (
       await s.su.query(
-        `select (select count(*)::int from app.connector_connections where server_id = $1) as connections,
+        `select (select count(*)::int from app.connector_accounts where custody = 'member' and server_id = $1) as connections,
                 (select count(*)::int from app.member_account_shares where resource_id = $1) as shares`,
         [drive.id],
       )
@@ -1243,18 +1311,46 @@ describe("organization-account connectors (07.14)", () => {
     expect(["ok", "changed"]).toContain((await row(w.id)).last_status);
   });
 
+  // 07.40 security review (TOCTOU): the account a check read with is checked again before its result is disclosed.
+  it("the organization account the read used leaves the audience while the read is in flight: nothing stored or posted", async () => {
+    await forceCheck(w.id);
+    const before = await row(w.id);
+    const changes = (await auditRows(s, s.orgA, ["watched_record.changed"])).length;
+    s.fake.setScenario({ slow_mcp_ms: 1500 });
+    const pending = forceCheck(w.id);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    // The account the read used leaves the watch's audience (named people, nobody named) while the read is in flight.
+    const account = (await orgConnectionRow(s, s.orgA, drive.id))?.id as string;
+    await s.su.query("update app.connector_accounts set audience_kind = 'people' where id = $1", [account]);
+    try {
+      await pending;
+    } finally {
+      await s.su.query("update app.connector_accounts set audience_kind = 'company' where id = $1", [
+        account,
+      ]);
+    }
+    const after = await row(w.id);
+    expect(after.last_status).toBe("error");
+    expect(after.snapshot_hash).toBe(before.snapshot_hash);
+    expect((await lastFailure(w.id))?.metadata).toMatchObject({ code: "connector_unavailable" });
+    expect((await auditRows(s, s.orgA, ["watched_record.changed"])).length).toBe(changes);
+    s.fake.setScenario({});
+    await forceCheck(w.id);
+    expect(["ok", "changed"]).toContain((await row(w.id)).last_status);
+  });
+
   describe("write-back (compare-and-set) with the organization's account", () => {
     let ww: Json;
     const changes = { "/title": "Q3 report" } as const;
 
-    const cas = async () =>
+    const cas = async (connectionId: string | null = null) =>
       compareAndSet(
         core(),
         {},
         {
           organizationId: s.orgA,
           watchedRecordId: ww.id,
-          connectionId: null,
+          connectionId,
           base: (await row(ww.id)).snapshot_hash as string,
           requesterUserId: s.samId,
           requesterName: "Sam",
@@ -1302,6 +1398,64 @@ describe("organization-account connectors (07.14)", () => {
       expect(written).toHaveLength(1);
       expect(written[0]).toMatchObject({ user_id: s.samId });
     });
+
+    // 07.40 security review (TOCTOU): the approval and the write are bound to the account the rules resolved.
+    it("the rules bind the organization account they resolved; a write bound to another account never runs", async () => {
+      const account = (await orgConnectionRow(s, s.orgA, drive.id))?.id as string;
+      const decided = await core().db.withTenant({ organizationId: s.orgA, userId: s.samId }, async (tx) => {
+        const [wr] = await tx.select().from(watchedRecords).where(eq(watchedRecords.id, ww.id));
+        const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, drive.id));
+        if (!wr || !server) throw new Error("watch or server missing");
+        return createRecordWrites(core()).preflight(tx, {
+          w: wr,
+          server,
+          requesterUserId: s.samId,
+          agentId: opsId,
+          changes,
+        });
+      });
+      expect(decided).toEqual({ code: null, connectionId: account });
+      const before = await fakeStats(s);
+      expect(await cas(randomUUID())).toEqual({ kind: "refused", code: "connector_error" });
+      expect((await fakeStats(s)).mcpRequests).toBe(before.mcpRequests);
+      expect(await cas(account)).toEqual({ kind: "written", recordId: "me" });
+    });
+
+    // 07.40 security review (audit integrity): a write that happened is never reported or audited as refused.
+    it("the account leaves the audience after the write was sent: written_unverified, audited as written, nothing stored", async () => {
+      const account = (await orgConnectionRow(s, s.orgA, drive.id))?.id as string;
+      const before = await row(ww.id);
+      const refusedBefore = (await auditRows(s, s.orgA, ["watched_record.write_refused"])).filter(
+        (a) => a.resource_id === ww.id,
+      ).length;
+      s.fake.setScenario({ slow_mcp_ms: 2000 });
+      const pending = cas(account);
+      // The comparison read takes ~2 s; the write ~2 s more: the account leaves while the write is in flight.
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      await s.su.query("update app.connector_accounts set audience_kind = 'people' where id = $1", [account]);
+      let out: Awaited<ReturnType<typeof cas>>;
+      try {
+        out = await pending;
+      } finally {
+        await s.su.query("update app.connector_accounts set audience_kind = 'company' where id = $1", [
+          account,
+        ]);
+        s.fake.setScenario({});
+      }
+      expect(out).toEqual({ kind: "written_unverified", recordId: "me" });
+      const after = await row(ww.id);
+      expect(after.snapshot_hash).toBe(before.snapshot_hash);
+      expect(after.snapshot).toEqual(before.snapshot);
+      const refused = (await auditRows(s, s.orgA, ["watched_record.write_refused"])).filter(
+        (a) => a.resource_id === ww.id,
+      );
+      expect(refused).toHaveLength(refusedBefore);
+      const written = (await auditRows(s, s.orgA, ["watched_record.written"]))
+        .filter((a) => a.resource_id === ww.id)
+        .at(-1);
+      expect(written?.metadata).toMatchObject({ verified: false, accountId: account });
+      expect(JSON.stringify(written)).not.toContain("Q3 report");
+    }, 30_000);
 
     it("switched off for the organization: refused connector_error before any request", async () => {
       await ok(s.victor.request("PATCH", `/api/v1/mcp-servers/${drive.id}`, { orgEnabled: false }));

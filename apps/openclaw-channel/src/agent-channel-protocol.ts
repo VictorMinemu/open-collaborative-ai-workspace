@@ -2060,6 +2060,14 @@ export const AgentCardActionEvent = AgentMentionEvent.omit({ type: true }).exten
       .object({ status: z.enum(["signed_in", "skipped"]), host: z.string().min(1).max(260) })
       .optional()
       .catch(undefined),
+    /**
+     * 07.41 (D-02 station 8): the asker finished connecting through a `connect` card (the service and the account label,
+     * never a URL, a key or a token); the bot continues the original request. A malformed value reads as absent.
+     */
+    connected: z
+      .object({ service: z.string().min(1).max(80), label: z.string().min(1).max(60).nullable() })
+      .optional()
+      .catch(undefined),
   }),
 });
 export type AgentCardActionEvent = z.infer<typeof AgentCardActionEvent>;
@@ -2963,6 +2971,289 @@ export const SKILL_READ_TOOL_DESCRIPTION =
 /** Plugin-local: what the model is told about `ocw_connector_find`. */
 export const CONNECTOR_FIND_TOOL_DESCRIPTION =
   "Search for a way to connect a service (an app or tool the person uses) by its name: your organization's connectors, OCW's reviewed list and the public MCP registry. A card may be posted for the person to connect or propose it.";
+
+// ---------------------------------------------------------------- connect by talking (Phase 07.41)
+
+/**
+ * Phase 07.41 (D-01, D-05, R-05; ADR-0115 §2), plan 07: mirror of what `ocw_connect` and `ocw_connections` exchange with
+ * `POST /connect` and `POST /connections`. From the contracts' `connect.ts`: `CONNECT_LIMITS`, `ConnectLanguage`,
+ * `ConnectService`, `ConnectAccountLabel`, `ConnectWorkspace`, `ConnectAudienceWords`, `AgentChannelConnect`,
+ * `ConnectionsAction`, `AgentChannelConnections`, `ConnectOutcome`, `ConnectRefusal`, `ConnectWidget`,
+ * `ConnectAudienceLineKind`, `ConnectListedAccount`, `AgentChannelConnectResponse`, `AgentChannelConnectionsResponse`;
+ * from `connect-copy.ts`: the `model_*` sentences (`CONNECT_MODEL_SENTENCES`); from `bot-capabilities.ts`:
+ * `CONNECT_FLAGS`, `CONNECTIONS_FLAGS`. Parity: plugin-contract.test.ts. The tool names live in turn-scoped-tools.ts.
+ *
+ * The bodies name only the turn's ids and the model's closed words (a service, an account label, audience words, a
+ * language, a workspace name); the routes decide everything and post the cards. The answers are closed codes and
+ * labels. Two intended differences, as the bootstrap mirror above: a refusal code from a newer API stays a string, and
+ * the answers' objects drop keys they do not know instead of refusing them, so a field a newer (or misbehaving) API
+ * adds never makes an answer unreadable and never reaches the model.
+ */
+
+/** Contracts `CONNECT_LIMITS` (connect.ts, D-01, UI-SPEC W1). */
+export const CONNECT_LIMITS = {
+  connectPerTurn: 3,
+  connectPerDay: 30,
+  connectionsPerTurn: 5,
+  connectionsPerDay: 60,
+  optionsMax: 8,
+  storedOptionsMax: 50,
+  labelMax: 60,
+  serviceMin: 2,
+  serviceMax: 80,
+  teamNamesMax: 5,
+  peopleNamesMax: 10,
+  lineNamesMax: 3,
+  listAccountsMax: 20,
+  queryMax: 80,
+  /** A choice option's detail (a whole host, a namespace, "not reviewed"): never cut (07.41-15 review). */
+  optionDetailMax: 480,
+} as const;
+
+/** Contracts `ConnectLanguage`: the language of the model's sentence. */
+export const ConnectLanguage = z.enum(["es", "en"]);
+export type ConnectLanguage = z.infer<typeof ConnectLanguage>;
+
+/** A C0/C1 control character or DEL (a newline included): never in a word the model typed. */
+const hasConnectControl = (v: string) => {
+  for (let i = 0; i < v.length; i++) {
+    const c = v.charCodeAt(i);
+    if (c <= 0x1f || (c >= 0x7f && c <= 0x9f)) return true;
+  }
+  return false;
+};
+const connectPlainText = (min: number, max: number) =>
+  z
+    .string()
+    .trim()
+    .min(min)
+    .max(max)
+    .refine((v) => !hasConnectControl(v), { message: "control character" });
+
+/** Contracts `ConnectService`: a service name as said ("Notion", "Microsoft 365"). */
+export const ConnectService = connectPlainText(CONNECT_LIMITS.serviceMin, CONNECT_LIMITS.serviceMax);
+/** Contracts `ConnectAccountLabel`: a name for the account ("info@", "Ventas"), never a key. */
+export const ConnectAccountLabel = connectPlainText(1, CONNECT_LIMITS.labelMax);
+/** Contracts `ConnectWorkspace` (D-04): one DNS label, never a dot, a slash, a scheme or a template brace. */
+export const ConnectWorkspace = z
+  .string()
+  .regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/, "one DNS label");
+
+/** Contracts `ConnectAudienceWords` (D-02): who it is for, in the person's words; absent means "me". */
+export const ConnectAudienceWords = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("me") }),
+  z.strictObject({ kind: z.literal("company") }),
+  z.strictObject({
+    kind: z.literal("teams"),
+    names: z.array(connectPlainText(1, 80)).min(1).max(CONNECT_LIMITS.teamNamesMax),
+  }),
+  z.strictObject({
+    kind: z.literal("people"),
+    names: z.array(connectPlainText(1, 120)).min(1).max(CONNECT_LIMITS.peopleNamesMax),
+  }),
+  /** 07.41-25: one bot's fixed account, used by that bot whoever asks it (ADR-0062's stated exception). */
+  z.strictObject({ kind: z.literal("bot"), name: connectPlainText(1, 80) }),
+]);
+export type ConnectAudienceWords = z.infer<typeof ConnectAudienceWords>;
+
+/** `POST /connect` (`ocw_connect`): strict, the turn's event and bot and the model's closed words. */
+export const AgentChannelConnect = z.strictObject({
+  eventId: Id,
+  agentId: Id,
+  service: ConnectService,
+  account: ConnectAccountLabel.optional(),
+  for: ConnectAudienceWords.optional(),
+  language: ConnectLanguage.optional(),
+  workspace: ConnectWorkspace.optional(),
+});
+export type AgentChannelConnect = z.infer<typeof AgentChannelConnect>;
+
+/** Contracts `ConnectionsAction`. */
+export const ConnectionsAction = z.enum(["list", "grant", "revoke", "disconnect"]);
+export type ConnectionsAction = z.infer<typeof ConnectionsAction>;
+
+/** `POST /connections` (`ocw_connections`): strict, who can use a service and changes to that access. */
+export const AgentChannelConnections = z.strictObject({
+  eventId: Id,
+  agentId: Id,
+  action: ConnectionsAction,
+  service: ConnectService,
+  account: ConnectAccountLabel.optional(),
+  for: ConnectAudienceWords.optional(),
+  language: ConnectLanguage.optional(),
+});
+export type AgentChannelConnections = z.infer<typeof AgentChannelConnections>;
+
+/** Contracts `ConnectOutcome`: what happened, one closed code. */
+export const ConnectOutcome = z.enum([
+  "card_posted",
+  "already_connected",
+  "not_found",
+  "has_api_not_yet",
+  "registry_off_ask_admin",
+  "has_api",
+  "advanced_not_yet",
+  "not_available_here",
+  "needs_workspace",
+  "listed",
+  "nothing_to_change",
+  "service_down",
+]);
+export type ConnectOutcome = z.infer<typeof ConnectOutcome>;
+
+/** Contracts `ConnectRefusal`: why a call was refused. */
+export const ConnectRefusal = z.enum([
+  "not_in_turn",
+  "tool_not_offered",
+  "turn_stopped",
+  "private_turn",
+  "limit_reached",
+  "not_allowed",
+  "outside_content",
+  "key_in_chat",
+]);
+export type ConnectRefusal = z.infer<typeof ConnectRefusal>;
+
+/** Contracts `ConnectWidget`: the card's five widgets. */
+export const ConnectWidget = z.enum([
+  "choice",
+  "sign_in",
+  "secret",
+  "confirm",
+  "receipt",
+  "waiting_admin",
+  "turn_on",
+]);
+export type ConnectWidget = z.infer<typeof ConnectWidget>;
+
+/** Contracts `ConnectAudienceLineKind`. */
+export const ConnectAudienceLineKind = z.enum(["me", "company", "teams", "people", "bot"]);
+export type ConnectAudienceLineKind = z.infer<typeof ConnectAudienceLineKind>;
+
+/** Contracts `ConnectListedAccount`: one account in a list answer, its label and who uses it by name (never ids). */
+export const ConnectListedAccount = z.object({
+  label: z.string().min(1).max(CONNECT_LIMITS.labelMax),
+  audience: z.object({
+    kind: ConnectAudienceLineKind,
+    names: z.array(z.string().min(1).max(200)).max(CONNECT_LIMITS.lineNamesMax),
+    more: z.number().int().nonnegative(),
+  }),
+});
+export type ConnectListedAccount = z.infer<typeof ConnectListedAccount>;
+
+const connectAnswerService = z.string().min(1).max(CONNECT_LIMITS.serviceMax).optional();
+const connectAnswerLabel = z.string().min(1).max(CONNECT_LIMITS.labelMax).optional();
+const connectRefusalAnswer = z.object({
+  ok: z.literal(false),
+  code: OpenCode,
+  sentence: z.string().max(300),
+});
+
+/** Contracts `AgentChannelConnectResponse`: one closed outcome plus labels, or a refusal. */
+export const AgentChannelConnectResponse = z.union([
+  z.strictObject({
+    ok: z.literal(true),
+    outcome: z.literal("has_api"),
+    requestId: z.uuid(),
+    sentence: z.string().min(1).max(300),
+    service: z.never().optional(),
+    label: z.never().optional(),
+    card: z.never().optional(),
+  }),
+  z.object({
+    ok: z.literal(true),
+    outcome: ConnectOutcome.exclude(["has_api"]),
+    service: connectAnswerService,
+    label: connectAnswerLabel,
+    card: ConnectWidget.optional(),
+  }),
+  connectRefusalAnswer,
+]);
+export type AgentChannelConnectResponse = z.infer<typeof AgentChannelConnectResponse>;
+
+/** Contracts `AgentChannelConnectionsResponse`: as `ocw_connect`'s, plus the accounts of a `list`. */
+export const AgentChannelConnectionsResponse = z.discriminatedUnion("ok", [
+  z.object({
+    ok: z.literal(true),
+    outcome: ConnectOutcome.refine((outcome) => outcome !== "has_api"),
+    service: connectAnswerService,
+    label: connectAnswerLabel,
+    card: ConnectWidget.optional(),
+    accounts: z.array(ConnectListedAccount).max(CONNECT_LIMITS.listAccountsMax).optional(),
+  }),
+  connectRefusalAnswer,
+]);
+export type AgentChannelConnectionsResponse = z.infer<typeof AgentChannelConnectionsResponse>;
+
+/**
+ * Contracts `CONNECT_COPY[language].model_<code>` (connect-copy.ts, D-05): the sentence the model reads for every
+ * outcome and refusal, per language, with `{service}` still to fill (connect-tools.ts fills it in one pass).
+ */
+export const CONNECT_MODEL_SENTENCES: Readonly<
+  Record<ConnectLanguage, Readonly<Record<ConnectOutcome | ConnectRefusal, string>>>
+> = {
+  en: {
+    card_posted: "A card to connect {service} is now in the chat. Ask the person to use it.",
+    already_connected: "{service} is already connected.",
+    not_found: "I couldn't find a service called {service}.",
+    has_api: "Use ocw_api_draft with this request id to draft a connection from the service's documentation.",
+    registry_off_ask_admin: "Ask an admin to add this service for your company.",
+    has_api_not_yet: "{service} can't be connected by chat yet.",
+    advanced_not_yet: "{service} needs advanced connections, which your company hasn't turned on yet.",
+    not_available_here: "{service} can't be connected by chat here. An admin can help.",
+    needs_workspace: "{service} needs the name of your company's workspace. Ask the person for it.",
+    listed: "Here is who can use {service}.",
+    nothing_to_change: "Nothing to change for {service}.",
+    service_down: "{service} isn't answering right now. Try again in a few minutes.",
+    not_in_turn: "Connecting isn't available on this turn.",
+    tool_not_offered: "Connecting isn't available to you here.",
+    turn_stopped: "This turn was stopped.",
+    private_turn: "Connecting isn't available in a private conversation.",
+    limit_reached: "You reached the limit for connecting for now. Try again later.",
+    not_allowed: "You can't do this. Ask an admin if you need it.",
+    outside_content:
+      "After reading outside content, I can only connect things just for you or narrow who has access.",
+    key_in_chat:
+      "That looks like a key. Paste it in the card, not in the chat; ask to connect by the service's name.",
+  },
+  es: {
+    card_posted: "Hay una tarjeta en el chat para conectar {service}. Pide a la persona que la use.",
+    already_connected: "{service} ya está conectado.",
+    not_found: "No encontré ningún servicio llamado {service}.",
+    has_api:
+      "Usa ocw_api_draft con este id de solicitud para preparar una conexión a partir de la documentación del servicio.",
+    registry_off_ask_admin: "Pide a un administrador que añada este servicio para tu empresa.",
+    has_api_not_yet: "{service} todavía no se puede conectar desde el chat.",
+    advanced_not_yet: "{service} necesita conexiones avanzadas, que tu empresa aún no ha activado.",
+    not_available_here: "{service} no se puede conectar desde el chat aquí. Un administrador puede ayudar.",
+    needs_workspace: "{service} necesita el nombre del espacio de tu empresa. Pídeselo a la persona.",
+    listed: "Esto es quién puede usar {service}.",
+    nothing_to_change: "No hay nada que cambiar en {service}.",
+    service_down: "{service} no responde ahora. Inténtalo de nuevo en unos minutos.",
+    not_in_turn: "Conectar no está disponible en este turno.",
+    tool_not_offered: "Conectar no está disponible para ti aquí.",
+    turn_stopped: "Este turno se detuvo.",
+    private_turn: "Conectar no está disponible en una conversación privada.",
+    limit_reached: "Llegaste al límite para conectar por ahora. Inténtalo más tarde.",
+    not_allowed: "No puedes hacer esto. Pídeselo a un administrador si lo necesitas.",
+    outside_content:
+      "Después de leer contenido externo, solo puedo conectar cosas para ti o reducir quién tiene acceso.",
+    key_in_chat:
+      "Eso parece una clave. Pégala en la tarjeta, no en el chat; pide conectar por el nombre del servicio.",
+  },
+};
+
+/** Contracts `CONNECT_FLAGS`: connecting posts a platform card; the answer is a closed code plus labels. */
+export const CONNECT_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** Contracts `CONNECTIONS_FLAGS`: a list reads platform rows; the changes post a confirmation card. */
+export const CONNECTIONS_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+
+/** Plugin-local: what the model is told about `ocw_connect` (D-01, D-05; no URL, key or technical step). */
+export const CONNECT_TOOL_DESCRIPTION =
+  "Use this whenever the person wants to connect or sign in to a service (an app they use, such as Notion or Outlook). It posts a card the person taps to sign in or paste their key; never ask for links, keys or passwords in the chat. Give the service's name as they said it, and an account name (like info@) only when they named one. Pass `for` only when the person said who it is for (themselves, the whole company, teams or people by name, or one bot by its name, for that bot's own account). Pass `language` as the language of this conversation (es or en). Use ocw_connector_find only to look up what exists, and ocw_connections to say who can use a service or to give, remove or disconnect access.";
+/** Plugin-local: what the model is told about `ocw_connections` (D-01, D-05, R-05). */
+export const CONNECTIONS_TOOL_DESCRIPTION =
+  "Use this to say who can use a connected service (action list), or to give, remove or disconnect access (grant, revoke, disconnect). A change posts a card the person confirms; nothing changes until they do. Give the service's name, the account name when there is more than one, and `for` only when the person said who (teams, people or one bot by name). Pass `language` as the language of this conversation (es or en). Use ocw_connect to connect a new account; never ask for links, keys or passwords in the chat.";
 
 // ---------------------------------------------------------------- reminders (Phase 07.24)
 
@@ -4193,6 +4484,8 @@ export const AGENT_CARD_KINDS = [
   "work_project_update",
   "mini_app_draft",
   "mini_app",
+  // 07.41 (D-03): the connect card (`ocw_connect` / `ocw_connections`), platform-owned.
+  "connect",
 ] as const;
 export const AGENT_CARD_STATUSES = [
   "info",
@@ -5911,3 +6204,234 @@ export const DelegateResult = z.discriminatedUnion("status", [
   }),
 ]);
 export type DelegateResult = z.infer<typeof DelegateResult>;
+
+/** 07.44 D-02. Cell mirror of api-connector-draft.ts. The API owns semantic validation and authorization. */
+function draftBytes(value: unknown) {
+  try {
+    return new TextEncoder().encode(JSON.stringify(value)).length;
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+const draftFixed = z
+  .array(z.strictObject({ name: z.string().max(64), value: z.string().max(256) }))
+  .max(8)
+  .default([]);
+const currentDefinition = z
+  .strictObject({
+    format: z.literal("ocw.api-connector/1"),
+    name: z.string().min(1).max(80),
+    baseUrl: z.string().max(2048),
+    auth: z.discriminatedUnion("kind", [
+      z.strictObject({
+        kind: z.literal("api_key_header"),
+        header: z.string().max(64),
+        prefix: z.string().max(32).optional(),
+      }),
+      z.strictObject({ kind: z.literal("api_key_query"), param: z.string().max(64) }),
+      z.strictObject({ kind: z.literal("bearer") }),
+      z.strictObject({ kind: z.literal("basic") }),
+      z.strictObject({
+        kind: z.literal("oauth_company_app"),
+        flow: z.enum(["authorization_code", "client_credentials"]),
+        authorizationUrl: z.string().max(2048).optional(),
+        tokenUrl: z.string().max(2048),
+        scopes: z.array(z.string().max(200)).max(32).default([]),
+      }),
+    ]),
+    fixedHeaders: draftFixed,
+    fixedQuery: draftFixed,
+    keyCheck: z.string().max(48).optional(),
+    tools: z
+      .array(
+        z
+          .strictObject({
+            name: z.string().regex(/^[a-z][a-z0-9_]{0,47}$/u),
+            title: z.string().min(1).max(120).optional(),
+            description: z.string().min(1).max(1024),
+            method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
+            pathTemplate: z.string().min(1).max(512),
+            query: z.array(z.string().max(64)).max(32).default([]),
+            body: z.array(z.string().max(64)).max(32).default([]),
+            inputSchema: z.strictObject({
+              type: z.literal("object"),
+              description: z.string().max(1024).optional(),
+              properties: z.record(z.string(), z.record(z.string(), z.unknown())),
+              required: z.array(z.string()).default([]),
+              additionalProperties: z.literal(false).default(false),
+            }),
+            readOnly: z.boolean(),
+          })
+          .refine((t) => t.method === "GET" || !t.readOnly),
+      )
+      .min(1)
+      .max(64),
+  })
+  .refine((v) => draftBytes(v) <= 65536);
+export const API_DRAFT_LIMITS = {
+  stagedPerTurn: 1,
+  perDay: 10,
+  indexCallsPerTurn: 3,
+  indexRows: 500,
+  indexBytes: 32768,
+  include: 64,
+  specBytes: 4194304,
+  specMs: 20000,
+  draftTtlDays: 14,
+} as const;
+const draftText = (max: number, min = 1) =>
+  z
+    .string()
+    .min(min)
+    .max(max)
+    .refine((s) => !/\p{Cc}/u.test(s));
+const draftHost = z
+  .string()
+  .min(1)
+  .max(253)
+  .refine((s) => s.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label)));
+const specUrl = draftText(2048).refine((s) => {
+  const url = URL.parse(s);
+  return (
+    !!url &&
+    /^https?:\/\/[^/]/iu.test(s) &&
+    !/[#\\\s]/u.test(s) &&
+    !url.username &&
+    !url.password &&
+    !s.split("/")[2]?.includes("@")
+  );
+});
+const operationKey = draftText(600).refine((s) => /^[A-Z]+ \/\S*$/u.test(s));
+export const apiOperationKey = (method: string, path: string) =>
+  operationKey.parse(method.toUpperCase() + " " + path);
+const selection = z
+  .strictObject({
+    kind: z.literal("openapi"),
+    mode: z.literal("include"),
+    url: specUrl,
+    include: z.array(operationKey).min(1).max(API_DRAFT_LIMITS.include),
+    names: z.record(operationKey, z.string().regex(/^[a-z][a-z0-9_]{0,47}$/u)).optional(),
+    descriptions: z.record(operationKey, draftText(1024)).optional(),
+    keyCheck: operationKey.optional(),
+    title: draftText(120).optional(),
+  })
+  .refine((v) => {
+    const selected = new Set(v.include);
+    return (
+      selected.size === v.include.length &&
+      (!v.keyCheck || selected.has(v.keyCheck)) &&
+      [...Object.keys(v.names ?? {}), ...Object.keys(v.descriptions ?? {})].every((k) => selected.has(k))
+    );
+  });
+const inlineDefinition = z.unknown().refine((v) => {
+  const bytes = draftBytes(v);
+  return bytes > 0 && bytes <= 65536;
+});
+export const ApiDraftSource = z.union([
+  z.strictObject({
+    kind: z.literal("openapi"),
+    mode: z.literal("index"),
+    url: specUrl,
+    filter: draftText(100, 0).optional(),
+  }),
+  selection,
+  z.strictObject({ kind: z.literal("definition"), definition: inlineDefinition }),
+  z.strictObject({ kind: z.literal("current") }),
+]);
+export type ApiDraftSource = z.infer<typeof ApiDraftSource>;
+export const AgentChannelApiDraft = z
+  .strictObject({
+    eventId: z.uuid(),
+    agentId: z.uuid(),
+    request: z.uuid().optional(),
+    connector: z.string().regex(CONNECTOR_SAFE_NAME).optional(),
+    source: ApiDraftSource,
+    language: z.enum(["en", "es"]).optional(),
+  })
+  .refine(
+    (v) => Boolean(v.request) !== Boolean(v.connector) && (v.source.kind !== "current" || !!v.connector),
+  );
+export type AgentChannelApiDraft = z.infer<typeof AgentChannelApiDraft>;
+export const ApiDraftRefusal = z.enum([
+  "request_not_found",
+  "not_editor",
+  "api_draft_turn_limit",
+  "api_draft_daily_limit",
+  "api_definition_invalid",
+  "api_definition_refused",
+  "spec_unreachable",
+  "spec_too_large",
+  "unsupported_spec",
+  "unsupported_auth",
+  "spec_invalid",
+  "parser_busy",
+  "edit_conflict",
+  "not_in_turn",
+]);
+export type ApiDraftRefusal = z.infer<typeof ApiDraftRefusal>;
+export const API_DRAFT_REFUSAL_SENTENCES = {
+  request_not_found: "Ask the person to start a new connection request.",
+  not_editor: "You cannot edit this connection.",
+  api_draft_turn_limit: "Wait for the next turn before drafting again.",
+  api_draft_daily_limit: "You have reached today's limit for connection drafts.",
+  api_definition_invalid: "Correct the listed fields before drafting again.",
+  api_definition_refused: "The draft failed a safety check. Remove secrets and check the service address.",
+  spec_unreachable: "The document was unreachable. Ask for its final public address.",
+  spec_too_large: "Ask for a smaller document.",
+  unsupported_spec: "Ask for an OpenAPI 3 document or read the service documentation.",
+  unsupported_auth: "This sign-in method is unavailable.",
+  spec_invalid: "The document is invalid. Ask for a corrected document.",
+  parser_busy: "The document reader is busy. Try again later.",
+  edit_conflict: "The connection changed. Read the current version and try again.",
+  not_in_turn: "Drafting a connection is unavailable on this turn.",
+} as const satisfies Record<ApiDraftRefusal, string>;
+export const ApiOperation = z.strictObject({
+  key: operationKey,
+  summary: draftText(200, 0),
+  readOnlyCandidate: z.boolean(),
+});
+export type ApiOperation = z.infer<typeof ApiOperation>;
+const draftCode = z.string().regex(/^[a-z0-9_]{1,80}$/u);
+const ApiScanWarningCode = z.enum([
+  "invisible_unicode",
+  "instruction_override",
+  "encoded_blob",
+  "get_looks_like_write",
+]);
+const draftWarnings = z.array(ApiScanWarningCode).max(256);
+export const AgentChannelApiDraftResponse = z.discriminatedUnion("status", [
+  z
+    .strictObject({
+      status: z.literal("index"),
+      operations: z.array(ApiOperation).max(API_DRAFT_LIMITS.indexRows),
+      total: z.int().nonnegative(),
+      truncated: z.boolean(),
+    })
+    .refine((v) => draftBytes(v) <= API_DRAFT_LIMITS.indexBytes),
+  z.strictObject({
+    status: z.literal("card_posted"),
+    draftId: z.uuid(),
+    tools: z.int().min(1).max(64),
+    warnings: draftWarnings,
+  }),
+  z.strictObject({ status: z.literal("same_draft"), draftId: z.uuid() }),
+  z.strictObject({
+    status: z.literal("current"),
+    definition: currentDefinition,
+    seq: z.int().positive(),
+  }),
+  z
+    .strictObject({
+      status: z.literal("refused"),
+      code: ApiDraftRefusal,
+      sentence: draftText(300),
+      issues: z
+        .array(z.strictObject({ path: draftText(512, 0), code: draftCode }))
+        .max(64)
+        .optional(),
+      codes: z.array(draftCode).max(256).optional(),
+      redirectHost: draftHost.optional(),
+    })
+    .refine((r) => !r.redirectHost || r.code === "spec_unreachable"),
+]);
+export type AgentChannelApiDraftResponse = z.infer<typeof AgentChannelApiDraftResponse>;

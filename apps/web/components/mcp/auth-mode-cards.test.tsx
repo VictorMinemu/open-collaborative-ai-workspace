@@ -93,6 +93,22 @@ function block(html: string, testId: string): string | null {
   return null;
 }
 
+describe("Editing an API connector", () => {
+  it.each(["per_member_secret", "per_member_oauth"] as const)(
+    "keeps the definition locked for %s",
+    (mode) => {
+      const html = dialog(server(mode, { transport: "http-api", url: null, oauthScopes: ["items.read"] }));
+      for (const id of ["mcp-name", "audience-picker", "account-choice"]) {
+        expect(html).toContain(`data-testid="${id}"`);
+      }
+      expect(html.includes('data-testid="mcp-oauth-client-toggle"')).toBe(mode === "per_member_oauth");
+      expect(html).not.toMatch(
+        /data-testid="mcp-(transport-|url|auth-modes|member-key-fields|oauth-scopes|auth-test|oauth-cimd|client-metadata-url|cc-fields)/,
+      );
+    },
+  );
+});
+
 describe("the dialog's markup before the extraction (R14: no visual change)", () => {
   it("the Authentication cards, a new server, sign-in unavailable", () => {
     expect(block(dialog(null, OAUTH_OFF), "mcp-auth-modes")).toMatchInlineSnapshot(

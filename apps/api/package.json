@@ -70,11 +70,13 @@
     "robots-parser": "3.0.1",
     "sharp": "0.35.4",
     "standardwebhooks": "1.1.1",
+    "tldts": "7.6.8",
     "tsx": "4.23.15",
     "turndown": "7.2.5",
     "undici": "8.11.2",
     "unpdf": "1.9.1",
     "web-push": "4.0.0",
+    "yaml": "2.9.1",
     "zod": "4.6.5"
   },
   "devDependencies": {

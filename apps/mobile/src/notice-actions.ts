@@ -49,6 +49,8 @@ export async function noticeDestination(request: Request, seen: Notice) {
       return `/work-zone/${ref.sessionId}?convert=1`;
     case "account_pool":
       return "/settings/account-pool";
+    case "advanced_connections":
+      return "/settings/connections#advanced";
     case "connector":
       return "/settings/connections?connector=" + ref.serverId;
     case "connector_proposal":

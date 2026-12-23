@@ -66,6 +66,8 @@ describe("07.26 platform cards (D-34, D-55)", () => {
     "work_project_update",
     "mini_app_draft",
     "mini_app",
+    // 07.41 (D-03): the connect card (five widgets in one kind) joins at the end.
+    "connect",
   ];
   const POSTABLE = [
     "work_zone",
@@ -128,8 +130,10 @@ describe("07.26 platform cards (D-34, D-55)", () => {
   });
 
   it("every platform-owned kind — browser, task, hr, question, profile, connector_offer, connector_setup — is excluded from AgentCardInput", () => {
-    // 07.27 appended skill_draft after the three 07.26 kinds.
-    expect(AgentCardKind.options.slice(-8, -5)).toEqual(["profile", "connector_offer", "connector_setup"]);
+    // 07.27 appended skill_draft after the three 07.26 kinds; 07.41 appended connect at the end.
+    expect(AgentCardKind.options.slice(-9, -6)).toEqual(["profile", "connector_offer", "connector_setup"]);
+    expect(AgentCardKind.options.at(-1)).toBe("connect");
+    expect(PLATFORM_OWNED_CARD_KINDS.at(-1)).toBe("connect");
     expect([...AgentCardKind.options].sort()).toEqual([...PLATFORM, ...POSTABLE].sort());
     for (const kind of PLATFORM) {
       expect(AgentCardInput.safeParse({ ...input, kind }).success, kind).toBe(false);
@@ -287,9 +291,10 @@ describe("07.26 platform cards (D-34, D-55)", () => {
 
 describe("07.27 skill_draft card (D-11, D-47)", () => {
   it("skill_draft is platform-owned and excluded from AgentCardInput", () => {
-    expect(AgentCardKind.options.at(-5)).toBe("skill_draft");
+    // 07.41 appended connect after it, so skill_draft is sixth from the end.
+    expect(AgentCardKind.options.at(-6)).toBe("skill_draft");
     expect(PLATFORM_OWNED_CARD_KINDS).toContain("skill_draft");
-    expect(PLATFORM_OWNED_CARD_KINDS.at(-5)).toBe("skill_draft");
+    expect(PLATFORM_OWNED_CARD_KINDS.at(-6)).toBe("skill_draft");
     expect(AgentCardInput.safeParse({ ...input, kind: "skill_draft" }).success).toBe(false);
     expect(AgentCardInput.safeParse(input).success).toBe(true);
   });
@@ -360,5 +365,42 @@ describe("a projected human Work Zone notice", () => {
       ).toEqual({ expectedVersion: 1, status: "running" });
       expect(AgentCardPatch.safeParse({ expectedVersion: 1, workCard }).success).toBe(false);
     }
+  });
+});
+
+describe("07.41 connect card (D-03)", () => {
+  const AT = "2026-12-23T10:00:00.000Z";
+  const card = {
+    kind: "connect",
+    title: "Notion",
+    fields: [],
+    status: "pending",
+    actions: [],
+    version: 1,
+    decision: null,
+    updatedAt: AT,
+    platformOwned: true,
+  };
+  const reader = {
+    viewerIsAsker: false,
+    widget: "sign_in",
+    state: "idle",
+    askerName: "Ana Pérez",
+    service: "Notion",
+  };
+
+  it("is platform-owned: an agent can never post it", () => {
+    expect(PLATFORM_OWNED_CARD_KINDS).toContain("connect");
+    expect(AgentCardInput.safeParse({ ...input, kind: "connect" }).success).toBe(false);
+  });
+
+  it("carries the per-viewer view only on AgentCard, never on the agent's input", () => {
+    expect(AgentCard.parse({ ...card, connect: reader }).connect).toEqual(reader);
+    expect(AgentCard.parse({ ...card, connect: null }).connect).toBeNull();
+    expect(AgentCard.parse(card)).not.toHaveProperty("connect");
+    expect(AgentCard.safeParse({ ...card, connect: { ...reader, actionHash: "a".repeat(64) } }).success).toBe(
+      false,
+    );
+    expect(AgentCardInput.parse({ ...input, connect: reader })).not.toHaveProperty("connect");
   });
 });

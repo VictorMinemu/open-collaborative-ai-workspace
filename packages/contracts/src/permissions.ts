@@ -151,6 +151,9 @@ export const Permission = z.enum([
   "bot.delegate_create",
   "bot.delegate_configure",
   ...WORK_SESSION_EXPLICIT_GRAINS,
+  // Phase 07.40 (07.40-05, ADR-0115, D-02, R-06): give a connector account to units; admins anywhere, leads on the
+  // units they lead (LEAD_PERMISSIONS), decided only by `decideAccountAudience`.
+  "connector.share",
 ]);
 export type Permission = z.infer<typeof Permission>;
 
@@ -296,6 +299,7 @@ export const PERMISSION_SURFACE: Record<Permission, PermissionSurface> = {
   "work_session.diff_view": "workzone",
   "work_session.terminal_view": "workzone",
   "work_session.full_control": "workzone",
+  "connector.share": "team",
 };
 
 export const ROLE_SURFACES: Record<OrgRole, PermissionSurface[]> = {
@@ -415,6 +419,8 @@ const ADMIN: readonly Permission[] = [
   "messaging.assign",
   "mini_app.publish",
   "mini_app.share",
+  // Phase 07.40 (D-02, R-06): share connector accounts with any unit; leads only on the subtree they lead.
+  "connector.share",
 ];
 
 /**
@@ -456,6 +462,8 @@ export const LEAD_PERMISSIONS: readonly Permission[] = [
   // one for, the units they lead, never the whole organization.
   "skill.publish",
   "skill.enforce",
+  // Phase 07.40 (D-02, R-06): give a connector account to the units they lead (and below), never above or beside them.
+  "connector.share",
 ];
 /**
  * Upper bound for an agent principal (intersected with the triggering human). Agents never hold `memory.promote`:
@@ -711,6 +719,7 @@ export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   "work_session.diff_view": "View changes in a Work Zone session",
   "work_session.terminal_view": "View terminal output in a Work Zone session",
   "work_session.full_control": "Exercise full session control within the effective Work Zone policy",
+  "connector.share": "Share connector accounts with the teams you lead",
 };
 
 // ---------------------------------------------------------------- tokens (AUTH-06)

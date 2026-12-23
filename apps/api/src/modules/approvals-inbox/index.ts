@@ -1,6 +1,7 @@
 import type { ApiModule, App, Core } from "../../core";
 import type { ApprovalService } from "../approval";
 import { createConversationAccess } from "../chat";
+import type { AdvancedInboxSource } from "../connectors";
 import { registerInboxRoutes } from "./routes";
 import { createInboxService } from "./service";
 
@@ -12,9 +13,13 @@ import { createInboxService } from "./service";
  */
 export { createInboxService, type InboxService } from "./service";
 
-export function createApprovalsInboxModule(core: Core, deps: { approvals: ApprovalService }): ApiModule {
+export function createApprovalsInboxModule(
+  core: Core,
+  deps: { approvals: ApprovalService; advancedConnections: () => AdvancedInboxSource | null },
+): ApiModule {
   const inbox = createInboxService({
     approvals: deps.approvals,
+    advancedConnections: deps.advancedConnections,
     access: createConversationAccess(core),
     // Registered by agent-channel at its creation; read per request (none = no question items).
     questions: () => core.chatAgent.questionCards(),

@@ -54,6 +54,10 @@ function fakeIo(p: {
   note?: CallOutcome;
   begin?: boolean;
   lease?: "ok" | "record_changed" | "write_in_progress";
+  /** The account each read reports (07.40 security review); none by default. */
+  readAccount?: string;
+  /** What `conflict` and `written` answer: false = the account no longer holds, nothing stored. */
+  stored?: boolean;
 }) {
   const log: string[] = [];
   /** The lease's own trail (kept apart so `log` shows only the record's calls). */
@@ -65,7 +69,13 @@ function fakeIo(p: {
     async read(): Promise<ReadOutcome> {
       log.push("read");
       const r = p.records[Math.min(reads++, p.records.length - 1)];
-      return { ok: true, record: r };
+      return {
+        ok: true,
+        record: r,
+        ...(p.readAccount
+          ? { account: { accountId: p.readAccount, audience: "company", surface: "watched_record" } }
+          : {}),
+      };
     },
     async write(args) {
       log.push("write");
@@ -93,11 +103,13 @@ function fakeIo(p: {
     },
     async conflict(after, _hash, by) {
       log.push(`conflict:${by}:${String(after["/delivery_date"])}`);
+      return p.stored ?? true;
     },
     async written(after, hash, count) {
       log.push(
         `written:${String(after["/status"])}:${count}:${hash === hashOf({ status: after["/status"], delivery_date: after["/delivery_date"] })}`,
       );
+      return p.stored ?? true;
     },
     async noted(isOk, code) {
       log.push(`noted:${isOk}:${code}`);
@@ -135,6 +147,43 @@ describe("runCompareAndSet", () => {
     });
     await runCompareAndSet(failed.io, row(), { "/status": "Shipped" }, OPTS);
     for (const f of [written, conflict, failed]) expect(f.leases).toEqual(["lease", "release"]);
+  });
+
+  // 07.40 security review (TOCTOU): an organization-account write is bound to the one account its rules resolved.
+  it("the comparison read used another account than the write is bound to: refused, nothing written", async () => {
+    const f = fakeIo({ records: [SEEN], readAccount: "account-b" });
+    const out = await runCompareAndSet(
+      f.io,
+      row(),
+      { "/status": "Shipped" },
+      { ...OPTS, account: "account-a" },
+    );
+    expect(out).toEqual({ kind: "refused", code: "connector_error" });
+    expect(f.log).toEqual(["read"]);
+    expect(f.writes).toEqual([]);
+    // The same account reads and writes.
+    const same = fakeIo({ records: [SEEN], readAccount: "account-a" });
+    expect(
+      await runCompareAndSet(same.io, row(), { "/status": "Shipped" }, { ...OPTS, account: "account-a" }),
+    ).toEqual({ kind: "written", recordId: "SO-10442" });
+  });
+
+  it("the bound account no longer holds when the outcome is stored: sent but unverified (no note), or no conflict", async () => {
+    // The write already happened outside: never reported as refused, and nothing read afterwards is stored or noted.
+    const written = fakeIo({ records: [SEEN], stored: false });
+    expect(await runCompareAndSet(written.io, row(), { "/status": "Shipped" }, OPTS)).toEqual({
+      kind: "written_unverified",
+      recordId: "SO-10442",
+    });
+    expect(written.writes).toHaveLength(1);
+    expect(written.notes).toEqual([]);
+    expect(written.log).not.toContain("note");
+    const conflict = fakeIo({ records: [{ ...SEEN, delivery_date: "2026-10-20" }], stored: false });
+    expect(await runCompareAndSet(conflict.io, row(), { "/status": "Shipped" }, OPTS)).toEqual({
+      kind: "refused",
+      code: "connector_error",
+    });
+    expect(conflict.writes).toEqual([]);
   });
 
   it("the record changed since the last check: conflict, and the write tool is never called", async () => {

@@ -50,6 +50,13 @@ async function taskQuestion(tx: Tx, userId: string, taskId: string) {
   return task;
 }
 
+/**
+ * The source revision binds what the person reviewed (ADR-0074: audience, message revisions, references, permissions,
+ * requester, session), not a physical row version. A chat's name, emoji and activity time are rewritten in the
+ * background (ADR-0113's titler after the first post, every reply), so each source row is hashed as its value without
+ * those columns; every other column, present or future, still binds the receipt. Selected messages keep their own
+ * per-row revisions.
+ */
 export async function selectTransferSource(
   core: Core,
   req: FastifyRequest,
@@ -63,7 +70,7 @@ export async function selectTransferSource(
   const id = source.kind === "conversation" ? source.conversationId : task?.conversationId;
   if (!id) throw missing();
   const [locked] = await tx
-    .select({ id: conversations.id, version: sql<string>`xmin::text` })
+    .select({ id: conversations.id, state: sql<string>`(to_jsonb(${conversations}.*) - 'name')::text` })
     .from(conversations)
     .where(and(eq(conversations.id, id), isNull(conversations.archivedAt)))
     .for("share");
@@ -79,7 +86,7 @@ export async function selectTransferSource(
       .select({
         agentId: agentChats.agentId,
         origin: agentChats.originKind,
-        version: sql<string>`xmin::text`,
+        state: sql<string>`(to_jsonb(${agentChats}.*) - 'title' - 'title_source' - 'emoji' - 'last_activity_at')::text`,
       })
       .from(agentChats)
       .where(
@@ -96,7 +103,7 @@ export async function selectTransferSource(
     if (agent.status !== "ready") throw missing();
     entitlement = canonicalJson(chat);
   } else throw missing();
-  const revision = sha256Hex(canonicalJson([source, locked.version, task, entitlement]));
+  const revision = sha256Hex(canonicalJson([source, locked.state, task, entitlement]));
   const visible = await tx
     .select({ id: messages.id, text: messages.body, version: sql<string>`${messages}.xmin::text` })
     .from(messages)

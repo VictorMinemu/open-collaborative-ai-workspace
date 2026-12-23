@@ -1,16 +1,16 @@
 import { WEB_PROVIDER_IDS } from "@ocw/contracts";
-import { RedisContainer, type StartedRedisContainer } from "@testcontainers/redis";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { RedisBus } from "../../../lib/redis";
+import { startTestRedis, type TestRedis } from "../../../testing-redis";
 import { type FakeWeb, startFakeWeb, webTestEnv } from "../testing";
 import { providers } from "./registry";
 
 describe("real egress into local fixtures", () => {
-  let server: StartedRedisContainer;
+  let server: TestRedis;
   let bus: RedisBus;
   let fake: FakeWeb;
   beforeAll(async () => {
-    server = await new RedisContainer("redis:8").start();
+    server = await startTestRedis();
     bus = await RedisBus.connect(server.getConnectionUrl());
     fake = await startFakeWeb();
   });

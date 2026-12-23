@@ -4182,3 +4182,198 @@ it("only maps the selected logical connector to its real agent-channel proxy whe
     },
   );
 });
+
+// ---------------------------------------------------------------- 07.41-10: ocw_connect, ocw_connections, connected
+
+const CONNECT = "/agent-channel/v1/connect";
+const CONNECTIONS = "/agent-channel/v1/connections";
+const CONNECT_CARD = "00000000-0000-4000-8000-000000000301";
+
+describe("FakeCellPlugin ocw_connect, ocw_connections and the connected card action (07.41-10, D-01)", () => {
+  /** Nova answering Ana in her agent chat, offered both connect tools. */
+  const anaTurn = (over: Record<string, unknown> = {}) =>
+    novaTurn({
+      message: {
+        id: CHAT_MSG,
+        text: "conecta mi Notion",
+        author: { kind: "user", id: ANA_ID, displayName: "Ana" },
+      },
+      turn: { tools: ["ocw_connect", "ocw_connections"] },
+      ...over,
+    });
+  const call = (tool: string, args: Record<string, unknown>, over: Record<string, unknown> = {}) =>
+    plugin.simulateToolCalls(anaTurn(over), [{ tool, args }]);
+
+  it("[[call ocw_connect …]] and [[call ocw_connections …]] post only their own keys plus the turn's ids, and log the answer as received", async () => {
+    const posted = { ok: true, outcome: "card_posted", service: "Notion", card: "sign_in" };
+    const listed = {
+      ok: true,
+      outcome: "listed",
+      service: "Notion",
+      accounts: [{ label: "Notion", audience: { kind: "me", names: [], more: 0 } }],
+    };
+    const route: Route = (method, url) =>
+      method !== "POST"
+        ? undefined
+        : url === CONNECT
+          ? [200, posted]
+          : url === CONNECTIONS
+            ? [200, listed]
+            : undefined;
+    await withRoutes([route], async () => {
+      const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true, autoDone: true });
+      // Anything outside the tool's own keys (another turn, a person, a conversation, a URL) is dropped.
+      const stray = {
+        eventId: "00000000-0000-4000-8000-0000000000ff",
+        userId: ANA_ID,
+        conversationId: AGENT_CHAT,
+        url: "https://evil.example/mcp",
+      };
+      const connect = {
+        service: "Notion",
+        account: "Ana",
+        for: { kind: "me" },
+        language: "es",
+        workspace: "acme",
+      };
+      const connections = {
+        action: "list",
+        service: "Notion",
+        account: "Ana",
+        for: { kind: "me" },
+        language: "es",
+      };
+      const m = anaTurn({
+        message: {
+          id: CHAT_MSG,
+          text: [
+            `conecta mi Notion [[call ocw_connect ${JSON.stringify({ ...connect, ...stray })}]]`,
+            `[[call ocw_connections ${JSON.stringify({ ...connections, ...stray, workspace: "acme" })}]]`,
+          ].join(" "),
+          author: { kind: "user", id: ANA_ID, displayName: "Ana" },
+        },
+      });
+      const from = seen.length;
+      await cell.onEvent("agent.mention.v1", asEvent(m));
+      expect(since(from)).toEqual([
+        CONNECT,
+        CONNECTIONS,
+        "/agent-channel/v1/typing",
+        "/agent-channel/v1/messages",
+        `/agent-channel/v1/turns/${m.eventId}/done`,
+      ]);
+      const sentConnect = { eventId: m.eventId, agentId: NOVA.id, ...connect };
+      const sentConnections = { eventId: m.eventId, agentId: NOVA.id, ...connections };
+      expect(seen[from]?.body).toEqual(sentConnect);
+      expect(seen[from + 1]?.body).toEqual(sentConnections);
+      expect(String(seen[from + 3]?.body.text)).toMatch(
+        /^Tool ocw_connect: Connect: card_posted Notion\nTool ocw_connections: Connections: listed Notion /u,
+      );
+      expect(cell.connectRequests).toEqual([
+        { eventId: m.eventId, path: "/connect", sent: sentConnect, status: 200, body: posted },
+      ]);
+      expect(cell.connectionsRequests).toEqual([
+        { eventId: m.eventId, path: "/connections", sent: sentConnections, status: 200, body: listed },
+      ]);
+    });
+  });
+
+  it("a refusal reads the API's own sentence; a malformed answer or error reads `refused (<code|status>)`; a bad body sends nothing", async () => {
+    const answer: Record<string, readonly [number, unknown]> = {};
+    const route: Route = (method, url) => {
+      const a = answer[url];
+      return method === "POST" && a ? [...a] : undefined;
+    };
+    await withRoutes([route], async () => {
+      answer[CONNECT] = [
+        200,
+        { ok: false, code: "limit_reached", sentence: "Llegaste al límite para conectar." },
+      ];
+      answer[CONNECTIONS] = [200, { ok: false, code: "not_allowed", sentence: "No puedes hacer esto." }];
+      expect(await call("ocw_connect", { service: "Notion" })).toEqual([
+        "Tool ocw_connect: Llegaste al límite para conectar.",
+      ]);
+      expect(await call("ocw_connections", { action: "list", service: "Notion" })).toEqual([
+        "Tool ocw_connections: No puedes hacer esto.",
+      ]);
+
+      // An answer the contracts refuse (an extra field: a URL slipped in) is never rendered as a success.
+      answer[CONNECT] = [
+        200,
+        { ok: true, outcome: "card_posted", service: "Notion", url: "https://x.example" },
+      ];
+      answer[CONNECTIONS] = [404, { error: { code: "unknown_turn", message: "x" } }];
+      expect(await call("ocw_connect", { service: "Notion" })).toEqual(["Tool ocw_connect: refused (200)"]);
+      expect(await call("ocw_connections", { action: "list", service: "Notion" })).toEqual([
+        "Tool ocw_connections: refused (unknown_turn)",
+      ]);
+
+      const from = seen.length;
+      expect(await call("ocw_connect", { service: "N" })).toEqual(["Tool ocw_connect: refused (bad_args)"]);
+      expect(await call("ocw_connections", { action: "share", service: "Notion" })).toEqual([
+        "Tool ocw_connections: refused (bad_args)",
+      ]);
+      const without = { turn: { tools: ["web_search"] } };
+      expect(await call("ocw_connect", { service: "Notion" }, without)).toEqual([
+        "Tool ocw_connect: not offered",
+      ]);
+      expect(await call("ocw_connections", { action: "list", service: "Notion" }, without)).toEqual([
+        "Tool ocw_connections: not offered",
+      ]);
+      expect(since(from)).toEqual([]);
+    });
+  });
+
+  it("an approved connect card action with `connected` answers that the turn continues; without it nothing changes", async () => {
+    const cell = new FakeCellPlugin({ apiUrl, token: "cell-token", autoReply: true, autoDone: true });
+    const action = (eventId: string, connected?: { service: string; label: string | null }) =>
+      anaTurn({
+        eventId,
+        message: {
+          id: CONNECT_CARD,
+          text: "Ana connected Notion.",
+          author: { kind: "user", id: ANA_ID, displayName: "Ana" },
+        },
+        cardAction: {
+          messageId: CONNECT_CARD,
+          kind: "connect",
+          title: "Connection",
+          outcome: "approved",
+          ...(connected ? { connected } : {}),
+        },
+      });
+
+    let m = action("00000000-0000-4000-8000-000000000311", { service: "Notion", label: null });
+    let from = seen.length;
+    await cell.onEvent("agent.card_action.v1", asEvent(m));
+    expect(since(from)).toEqual([
+      "/agent-channel/v1/typing",
+      "/agent-channel/v1/messages",
+      `/agent-channel/v1/turns/${m.eventId}/done`,
+    ]);
+    expect(seen[from + 1]?.body).toMatchObject({
+      eventId: m.eventId,
+      inReplyToMessageId: CONNECT_CARD,
+      text: "Connected Notion. Continuing.",
+    });
+
+    m = action("00000000-0000-4000-8000-000000000312", { service: "Gmail", label: "info@" });
+    from = seen.length;
+    await cell.onEvent("agent.card_action.v1", asEvent(m));
+    expect(seen[from + 1]?.body.text).toBe("Connected Gmail (info@). Continuing.");
+
+    // Without `connected` an approved card action stays a quiet turn (done, no reply), as before 07.41.
+    m = action("00000000-0000-4000-8000-000000000313");
+    from = seen.length;
+    await cell.onEvent("agent.card_action.v1", asEvent(m));
+    expect(since(from)).toEqual([`/agent-channel/v1/turns/${m.eventId}/done`]);
+
+    // Without autoReply nothing answers at all.
+    from = seen.length;
+    await new FakeCellPlugin({ apiUrl, token: "cell-token" }).onEvent(
+      "agent.card_action.v1",
+      asEvent(action("00000000-0000-4000-8000-000000000314", { service: "Notion", label: null })),
+    );
+    expect(since(from)).toEqual([]);
+  });
+});

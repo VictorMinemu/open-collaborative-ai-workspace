@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import { insertConnectorAccount } from "../../testing-connectors";
 
 /**
  * 07.4-08 (CONN-06, D-05, SC4): agent templates. A unit lead publishes immutable numbered versions; a member starts
@@ -731,13 +732,37 @@ describe("personal-agent caps apply on instantiation (model, daily limit, person
     expect((await ok(sam.request("GET", `/api/v1/agents/${capsBotId}/template`))).requiredConnectors).toEqual(
       [{ serverId: crm, name: "Acme CRM", status: "not_connected" }],
     );
-    await su.query(
-      "insert into app.connector_connections (organization_id, user_id, server_id, status) values ($1, $2, $3, 'connected')",
-      [orgId, samId, crm],
-    );
-    expect((await ok(sam.request("GET", `/api/v1/agents/${capsBotId}/template`))).requiredConnectors).toEqual(
-      [{ serverId: crm, name: "Acme CRM", status: "connected" }],
-    );
+    // 07.40 (CC-04): accounts live in connector_accounts. A pooled company account on the server and Jo's own account
+    // never count as Sam's connection; Sam's own account (here one written there directly) does.
+    const status = async () =>
+      (await ok(sam.request("GET", `/api/v1/agents/${capsBotId}/template`))).requiredConnectors;
+    const account = async (custody: "member" | "org", userId: string | null, label: string, state: string) =>
+      (
+        await su.query(
+          `insert into app.connector_accounts (organization_id, server_id, custody, method, audience_kind,
+             owner_user_id, label, label_key, aad_form, status, created_by)
+           values ($1, $2, $3::text, 'oauth', case when $3::text = 'member' then 'owner' else 'company' end, $4, $5::text,
+             lower($5::text), case when $3::text = 'member' then 1 else 4 end, $6, $7) returning id`,
+          [orgId, crm, custody, userId, label, state, userId ?? rileyId],
+        )
+      ).rows[0]!.id as string;
+    const seeded = [
+      await account("org", null, "info@", "connected"),
+      await account("member", joId, "Jo CRM", "connected"),
+    ];
+    expect(await status()).toEqual([{ serverId: crm, name: "Acme CRM", status: "not_connected" }]);
+    seeded.push(await account("member", samId, "Old CRM", "needs_reconnect"));
+    expect(await status()).toEqual([{ serverId: crm, name: "Acme CRM", status: "needs_reconnect" }]);
+    await insertConnectorAccount(su, {
+      organization_id: orgId,
+      server_id: crm,
+      custody: "member",
+      owner_user_id: samId,
+    });
+    // One connected own account wins over another that needs reconnecting.
+    expect(await status()).toEqual([{ serverId: crm, name: "Acme CRM", status: "connected" }]);
+    await su.query("delete from app.connector_accounts where id = any($1::uuid[])", [seeded]);
+    expect(await status()).toEqual([{ serverId: crm, name: "Acme CRM", status: "connected" }]);
   });
 
   it("applying an update replaces the template's tools and keeps the ones the owner added himself", async () => {

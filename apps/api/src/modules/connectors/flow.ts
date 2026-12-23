@@ -1,9 +1,14 @@
 import { randomUUID } from "node:crypto";
 import {
+  CONNECT_SIGN_IN_WAIT_MS,
+  ConnectorAccountAudienceChange,
+  ConnectorAccountLabel,
   ConnectorErrorCode,
   ConnectorLoopback,
   connectorOAuthUrls,
+  isApiConnector,
   isOrgCredentialMode,
+  McpServerAudience,
 } from "@ocw/contracts";
 import { connectorOAuthClients, type mcpServers, type Tx } from "@ocw/db";
 import { and, eq } from "drizzle-orm";
@@ -14,6 +19,9 @@ import { egressFor } from "../../lib/egress";
 import { HttpError } from "../../lib/errors";
 import { installedMemberRequest } from "../identity";
 import { oauthClientsOf, setAuthFailure, setOAuthStatus } from "../mcp";
+import { apiHostFindings } from "./api-host";
+import type { ApiDiscoveredAuth } from "./api-oauth";
+import { latestApiVersion } from "./api-versions";
 import { authFailureOf } from "./diagnosis";
 import { stripControl } from "./mcp-client";
 import {
@@ -30,8 +38,11 @@ import {
 /** The client name the instance presents to authorization servers (CIMD and dynamic registration). */
 export const CONNECTOR_CLIENT_NAME = "Open Collaborative AI Workspace";
 
-/** A started sign-in lives this long, single use (GETDEL), bound to the user, organization and connector. */
-export const CONNECT_FLOW_TTL_S = 600;
+/**
+ * A started sign-in lives this long, single use (GETDEL), bound to the user, organization and connector. 07.41 review
+ * ME-02: the same wait after which a connect card's pending sign-in reads abandoned (`CONNECT_SIGN_IN_WAIT_MS`).
+ */
+export const CONNECT_FLOW_TTL_S = CONNECT_SIGN_IN_WAIT_MS / 1000;
 export const connectFlowKey = (state: string) => `ocw:conn:oauth:${state}`;
 /**
  * ADR-0116: an installed member sign-in's completion record, keyed by the flow id only the starting desktop session
@@ -49,6 +60,33 @@ export const STATE_RE = /^[A-Za-z0-9_-]{43}$/u;
 export const FlowPrincipal = z.enum(["member", "organization", "bot"]);
 export type FlowPrincipal = z.infer<typeof FlowPrincipal>;
 
+/**
+ * A shared account a sign-in creates (07.40-15, D-02, D-06): its name, who it is for (stable ids only) and who started
+ * it. Server-side only (Redis); the callback decides the audience again as `createdBy` before anything is stored.
+ */
+export const FlowShared = z.strictObject({
+  label: ConnectorAccountLabel,
+  audience: ConnectorAccountAudienceChange,
+  createdBy: z.string(),
+  /**
+   * 07.41-18 review: the server audience the connect card stated and its hash bound (`serverAudienceFit`'s widening),
+   * written only where the shared account is sealed, and only if the widening decided there is exactly this one.
+   */
+  serverAudience: McpServerAudience.optional(),
+});
+export type FlowShared = z.infer<typeof FlowShared>;
+
+/**
+ * Phase 07.41 (D-02 stations 6–8, R-03): the connect request a member sign-in was started from (the asker's tap on a
+ * `connect` card) and the hash that tap consented to. Ids and the hash only; the callback completes the request only
+ * while it is still pending under that same hash.
+ */
+export const FlowConnect = z.strictObject({
+  requestId: z.uuid(),
+  actionHash: z.string().regex(/^[0-9a-f]{64}$/u),
+});
+export type FlowConnect = z.infer<typeof FlowConnect>;
+
 /** Header values carry visible ASCII / Latin-1 and tab only: a key with CR, LF or NUL could smuggle a header. */
 export const HEADER_VALUE_RE = /^[\t\x20-\x7e\x80-\xff]+$/u;
 
@@ -58,21 +96,40 @@ export const HEADER_VALUE_RE = /^[\t\x20-\x7e\x80-\xff]+$/u;
  * with; a client secret never does (it is read again from `connector_oauth_clients`). `principal` defaults to
  * `member`, so a record written by a pre-07.14 instance stays valid for its 10 minutes (A-01). `agentId` is the bot a
  * `bot` sign-in is for (07.26), present exactly then: a record without it (or with one for another principal) does not
- * parse, and its state is treated as unknown.
+ * parse, and its state is treated as unknown. `shared` (07.40-15) is a shared account an `organization` sign-in creates
+ * instead of the organization's primary connection, started by the record's own user; it is optional, so a record
+ * written before it completes as before, and a record carrying it for another principal or another user does not parse.
+ * `connect` (07.41-05) is the connect request a member sign-in completes; optional likewise. 07.41-18: a shared
+ * account's `organization` sign-in (with `shared`) completes one too (an admin or a lead connecting for a team or the
+ * company, the audience decided again at the callback); 07.41-25: and a bot's fixed account sign-in (a person D-30
+ * allows connecting an account for a bot by talking, decided again at the callback); any other principal with it does
+ * not parse.
  */
 export const FlowRecord = z
   .object({
     organizationId: z.string(),
     userId: z.string(),
     serverId: z.string(),
+    apiVersionId: z.uuid().optional(),
     principal: FlowPrincipal.default("member"),
     account: z
       .discriminatedUnion("mode", [
         z.strictObject({ mode: z.literal("new"), label: z.string().trim().min(1).max(60) }),
-        z.strictObject({ mode: z.literal("reconnect"), connectionId: z.uuid() }),
+        z.strictObject({
+          mode: z.literal("reconnect"),
+          connectionId: z.uuid(),
+          apiReconnect: z
+            .strictObject({
+              accountVersion: z.string().regex(/^[0-9a-f]{64}$/u),
+              label: ConnectorAccountLabel.nullable(),
+            })
+            .optional(),
+        }),
       ])
       .optional(),
     agentId: z.string().optional(),
+    shared: FlowShared.optional(),
+    connect: FlowConnect.optional(),
     /**
      * ADR-0116: `installed` when a member started from the installed desktop client with a loopback. The browser's
      * callback then parks the outcome under `flowId` and sends the browser to `loopback` with a one-time release;
@@ -101,6 +158,29 @@ export const FlowRecord = z
   .refine((r) => (r.principal === "bot") === (r.agentId !== undefined), {
     message: "agentId names the bot of a bot sign-in, and only then",
   })
+  .refine(
+    (r) =>
+      r.account?.mode !== "reconnect" ||
+      (r.apiVersionId
+        ? !!r.account.apiReconnect && r.principal === "member" && !!r.connect
+        : !r.account.apiReconnect),
+    { message: "An API reconnect requires the member's card and the original account version" },
+  )
+  .refine(
+    (r) => r.shared === undefined || (r.principal === "organization" && r.shared.createdBy === r.userId),
+    { message: "a shared account is created only by an organization sign-in, by the user who started it" },
+  )
+  .refine(
+    (r) =>
+      r.connect === undefined ||
+      r.principal === "member" ||
+      r.principal === "bot" ||
+      (r.principal === "organization" && r.shared !== undefined),
+    {
+      message:
+        "a connect request is completed only by a member, a shared account's or a bot account's sign-in",
+    },
+  )
   .refine(
     (r) =>
       r.completion === "installed"
@@ -237,15 +317,28 @@ export async function serverClientsOf(
 export async function startOAuthFlow(
   core: Core,
   req: FastifyRequest,
-  p:
+  p: { discovered?: ApiDiscoveredAuth | undefined } & (
     | {
         server: ServerRow;
         principal: Exclude<FlowPrincipal, "bot">;
-        account?: import("./credentials").MemberConnectionTarget;
-        /** ADR-0116: the installed client's loopback, from the start request's body. */
         loopback?: ConnectorLoopback | undefined;
+        account?: FlowRecord["account"];
+        /** 07.40-15: an `organization` sign-in that creates this shared account instead of the primary connection. */
+        shared?: FlowShared;
+        /**
+         * 07.41-05: the connect request a `member` sign-in completes (the asker's tap on a `connect` card); 07.41-18: or
+         * a shared account's `organization` sign-in (with `shared`).
+         */
+        connect?: FlowConnect;
       }
-    | { server: ServerRow; principal: "bot"; agentId: string },
+    | {
+        server: ServerRow;
+        principal: "bot";
+        agentId: string;
+        /** 07.41-25: the connect request a bot's fixed account sign-in completes (a `connect` card for a bot). */
+        connect?: FlowConnect;
+      }
+  ),
 ): Promise<{ authorizeUrl: string; flowId?: string }> {
   const { server, principal } = p;
   const auth = authOf(req);
@@ -259,8 +352,9 @@ export async function startOAuthFlow(
         : e.code === "pkce_unsupported" || (e.code === "discovery_failed" && e.terminal)
           ? ("error" as const)
           : null;
-    // D-10, D-15: the organization's server shows the step that failed; member flows never write it.
-    const failure = principal === "organization" ? authFailureOf(e) : null;
+    // D-10, D-15: the organization's server shows the step that failed; member flows never write it, nor does a shared
+    // account's sign-in (the primary connection is another account, 07.40-15).
+    const failure = principal === "organization" && !("shared" in p && p.shared) ? authFailureOf(e) : null;
     if (status || failure) {
       await core.db
         .withTenant(tenant(req), async (tx) => {
@@ -284,15 +378,36 @@ export async function startOAuthFlow(
   let d: DiscoveredAuth;
   let client: ClientChoice;
   try {
-    d = await discover(egress, server.url);
-    client = await chooseClient(egress, d, {
-      preRegistered: loaded.preRegistered,
-      stored: loaded.stored,
-      urls: oauthUrls,
-      clientName: CONNECTOR_CLIENT_NAME,
-      // WINDOWS #179: the admin turned the client metadata document off for this server.
-      allowCimd: server.oauthUseCimd,
-    });
+    if (isApiConnector(server.transport)) {
+      const explicit = p.discovered;
+      if (
+        !explicit?.apiVersionId ||
+        explicit.serverUrl !== server.url ||
+        explicit.resource !== server.url ||
+        [server.url, explicit.metadata.authorization_endpoint, explicit.metadata.token_endpoint].some(
+          (url) => !url || apiHostFindings(url, { env: core.env }).length,
+        )
+      )
+        throw new ConnectorOAuthError("discovery_failed");
+      const latest = await core.db.withTenant(tenant(req), (tx) => latestApiVersion(tx, server.id));
+      if (latest?.id !== explicit.apiVersionId) throw new ConnectorOAuthError("discovery_failed");
+      d = explicit;
+      const registered = loaded.preRegistered.find((c) => c.issuer === d.issuer);
+      if (!registered)
+        throw new ConnectorOAuthError("needs_client", { step: "client_registration_unavailable" });
+      client = { ...registered, method: "pre_registered" };
+    } else {
+      if (p.discovered) throw new ConnectorOAuthError("discovery_failed");
+      d = await discover(egress, server.url);
+      client = await chooseClient(egress, d, {
+        preRegistered: loaded.preRegistered,
+        stored: loaded.stored,
+        urls: oauthUrls,
+        clientName: CONNECTOR_CLIENT_NAME,
+        // WINDOWS #179: the admin turned the client metadata document off for this server.
+        allowCimd: server.oauthUseCimd,
+      });
+    }
   } catch (err) {
     throw await refuse(
       err instanceof ConnectorOAuthError ? err : new ConnectorOAuthError("discovery_failed"),
@@ -352,7 +467,7 @@ export async function startOAuthFlow(
     client = kept;
   }
 
-  const scope = chooseScope(d, undefined, server.oauthScopes);
+  const scope = chooseScope(d, undefined, p.discovered ? d.scopes : server.oauthScopes);
   let started: Awaited<ReturnType<typeof buildAuthorization>>;
   try {
     started = await buildAuthorization(d, client, oauthUrls, scope);
@@ -373,8 +488,14 @@ export async function startOAuthFlow(
     userId: auth.userId,
     serverId: server.id,
     principal,
+    ...(p.discovered?.apiVersionId ? { apiVersionId: p.discovered.apiVersionId } : {}),
     ...(p.principal === "bot" ? { agentId: p.agentId } : {}),
     ...(p.principal === "member" && p.account ? { account: p.account } : {}),
+    ...(p.principal === "organization" && p.shared ? { shared: FlowShared.parse(p.shared) } : {}),
+    ...((p.principal === "member" || p.principal === "bot" || (p.principal === "organization" && p.shared)) &&
+    p.connect
+      ? { connect: FlowConnect.parse(p.connect) }
+      : {}),
     completion: flowId ? "installed" : "browser",
     ...(flowId && loopback ? { flowId, sessionId: auth.sessionId, loopback } : {}),
     verifier: started.codeVerifier,

@@ -52,6 +52,8 @@ it("refuses non-access classes, invalid lifetimes, unknown clients, ambiguous au
     { exp: now + 86400 * 3 },
     { nbf: now + 30 },
     { scope: "admin" },
+    { scope: "connectors:connect" },
+    { scope: "identity:read connectors:manage" },
     { scope: "identity:read identity:read" },
     { scope: "" },
     { grant_type: "client_credentials" },

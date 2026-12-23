@@ -1,0 +1,284 @@
+import {
+  API_CONNECTOR_LIMITS,
+  API_DRAFT_LIMITS,
+  ApiConnectorDefinition,
+  ApiScanFinding,
+  ApiScanWarningCode,
+  ConnectApiPreview,
+  canonicalJson,
+  isApiWrite,
+} from "@ocw/contracts";
+import {
+  apiConnectorVersions,
+  connectorAccounts,
+  apiConnectorDrafts as drafts,
+  type Tx,
+  tenantOf,
+} from "@ocw/db";
+import { and, count, eq, gt, lte, sql } from "drizzle-orm";
+import type { Core } from "../../core";
+import { sha256Hex } from "../../lib/crypto";
+import { conflict, HttpError } from "../../lib/errors";
+import { accountEntryFor } from "./account-store";
+import { apiHostResolves } from "./api-host";
+import {
+  checkApiDefinition,
+  checkApiEdit,
+  latestApiVersion,
+  mayEditApiConnector,
+  refusedDefinition,
+} from "./api-versions";
+import { proposalDepsOf } from "./proposals";
+
+type Draft = typeof drafts.$inferSelect;
+type Input = {
+  eventId: string;
+  agentId: string | null;
+  conversationId: string;
+  connectRequestId: string | null;
+  createRequest?: ((tx: Tx) => Promise<string>) | undefined;
+  serverId?: string | null | undefined;
+  baseVersionId?: string | null | undefined;
+  definition: unknown;
+  source: Draft["source"];
+  outsideContent: boolean;
+};
+const labels = {
+  api_key_header: "header_key",
+  api_key_query: "query_key",
+  bearer: "bearer",
+  basic: "basic",
+  oauth_company_app: "company_sign_in",
+} as const;
+
+export function apiPreviewOf(
+  definition: ApiConnectorDefinition,
+  {
+    service,
+    outsideContent,
+    sourceHost,
+    warnings,
+  }: {
+    service: string;
+    outsideContent: boolean;
+    sourceHost?: string | null | undefined;
+    warnings: readonly ApiScanWarningCode[];
+  },
+): ConnectApiPreview {
+  const base = new URL(definition.baseUrl);
+  // Match buildApiRequest while leaving placeholders intact and omitting request data.
+  const prefix = base.pathname.replace(/\/$/u, "");
+  const preview = ConnectApiPreview.safeParse({
+    service,
+    host: base.hostname,
+    auth: labels[definition.auth.kind],
+    actions: definition.tools.map((tool) => ({
+      title: tool.title ?? tool.name,
+      method: tool.method,
+      path:
+        prefix.length + tool.pathTemplate.length <= API_CONNECTOR_LIMITS.pathChars
+          ? prefix + tool.pathTemplate
+          : tool.pathTemplate,
+      changesData: isApiWrite(tool),
+    })),
+    outsideContent,
+    ...(sourceHost ? { sourceHost } : {}),
+    warnings: [...new Set(warnings)],
+  });
+  if (!preview.success) refusedDefinition("schema_unsupported");
+  return preview.data;
+}
+
+function previewOfRow(row: Draft) {
+  const payload = ApiConnectorDefinition.parse(row.payload);
+  const scan = ApiScanFinding.array().parse(row.scan);
+  const warnings = scan.filter((f) => f.severity === "warn").map((f) => ApiScanWarningCode.parse(f.code));
+  const preview = apiPreviewOf(payload, {
+    service: payload.name,
+    outsideContent: row.outsideContent,
+    sourceHost: row.source.host,
+    warnings,
+  });
+  return { ...row, payload, scan, preview };
+}
+
+export async function loadApiDraft(tx: Tx, id: string) {
+  const [row] = await tx.select().from(drafts).where(eq(drafts.id, id));
+  return row ? previewOfRow(row) : null;
+}
+
+export async function closeApiDraft(tx: Tx, id: string, state: "saved" | "superseded") {
+  const [closed] = await tx
+    .update(drafts)
+    .set({ state, decidedAt: sql`now()` })
+    .where(and(eq(drafts.id, id), eq(drafts.state, "staged"), gt(drafts.expiresAt, sql`now()`)))
+    .returning({ id: drafts.id });
+  if (!closed) throw conflict("This draft is no longer available.", "edit_conflict");
+}
+
+/** The shared version gate runs the scan and static host checks first. DNS is never resolved while holding a lock. */
+export async function verifyApiDefinition(core: Core, value: unknown) {
+  const checked = checkApiDefinition(core, value);
+  const { baseUrl, auth } = checked.definition;
+  const hosts = new Set([new URL(baseUrl).hostname]);
+  if (auth.kind === "oauth_company_app") {
+    hosts.add(new URL(auth.tokenUrl).hostname);
+    if (auth.authorizationUrl) hosts.add(new URL(auth.authorizationUrl).hostname);
+  }
+  for (const host of hosts) {
+    const failure = await apiHostResolves(core, host);
+    if (failure) refusedDefinition(failure);
+  }
+  return checked;
+}
+
+export async function apiEditAccounts(tx: Tx, serverId: string, core: Core) {
+  const { userId } = tenantOf(tx);
+  if (!userId) throw new HttpError(403, "not_editor", "Missing editor.");
+  const { perms } = proposalDepsOf(core);
+  const rows = await tx
+    .select({ id: connectorAccounts.id })
+    .from(connectorAccounts)
+    .where(eq(connectorAccounts.serverId, serverId))
+    .orderBy(connectorAccounts.id);
+  const own: string[] = [];
+  const managed: Array<{ accountId: string; label: string; audienceLabel: string }> = [];
+  for (const { id } of rows) {
+    const entry = await accountEntryFor(tx, perms, userId, id);
+    if (!entry?.canManage) continue;
+    const audience = entry.audience;
+    if (audience.kind === "owner") {
+      own.push(id);
+      continue;
+    }
+    const name =
+      audience.kind === "units"
+        ? audience.units?.map((t) => t.name).join(", ")
+        : audience.kind === "people"
+          ? audience.people?.map((t) => t.name).join(", ")
+          : audience.kind === "bot"
+            ? audience.name
+            : "Company";
+    managed.push({ accountId: id, label: entry.label, audienceLabel: (name || audience.kind).slice(0, 512) });
+  }
+  return { own, managed };
+}
+
+export async function apiEditPreviewOf(
+  tx: Tx,
+  draft: ReturnType<typeof previewOfRow>,
+  { editorUserId }: { editorUserId: string },
+  core: Core,
+) {
+  const { serverId, baseVersionId } = draft;
+  if (
+    !serverId ||
+    !baseVersionId ||
+    draft.ownerUserId !== editorUserId ||
+    !(await mayEditApiConnector(tx, { userId: editorUserId, serverId }, core))
+  )
+    throw new HttpError(422, "not_editor", "Cannot edit this connection.");
+  const [base] = await tx
+    .select({ definition: apiConnectorVersions.definition })
+    .from(apiConnectorVersions)
+    .where(and(eq(apiConnectorVersions.id, baseVersionId), eq(apiConnectorVersions.serverId, serverId)));
+  if (!base) throw conflict("The connection changed.", "edit_conflict");
+  const changes = apiToolChanges(ApiConnectorDefinition.parse(base.definition), draft.payload);
+  const { own, managed } = await apiEditAccounts(tx, serverId, core);
+  return ConnectApiPreview.parse({ ...draft.preview, changes, accounts: { own: own.length, managed } });
+}
+
+export function apiToolChanges(base: ApiConnectorDefinition, next: ApiConnectorDefinition) {
+  const defaults = ({ baseUrl, auth, fixedHeaders, fixedQuery }: ApiConnectorDefinition) =>
+    canonicalJson({ baseUrl, auth, fixedHeaders, fixedQuery });
+  const allChanged = defaults(base) !== defaults(next);
+  const map = (d: ApiConnectorDefinition) => new Map(d.tools.map((t) => [t.name, canonicalJson(t)]));
+  const before = map(base);
+  const after = map(next);
+  return {
+    added: [...after.keys()].filter((k) => !before.has(k)),
+    removed: [...before.keys()].filter((k) => !after.has(k)),
+    changed: [...after.keys()].filter((k) => before.has(k) && (allChanged || before.get(k) !== after.get(k))),
+  };
+}
+
+export async function stageApiDraft(
+  core: Core,
+  ctx: { organizationId: string; userId: string },
+  input: Input,
+) {
+  const serverId = input.serverId ?? null;
+  // Refuse a different origin before resolving any model-chosen destination.
+  const baseVersionId = serverId
+    ? await core.db.withTenant(ctx, async (tx) => {
+        if (!(await mayEditApiConnector(tx, { serverId, userId: ctx.userId }, core)))
+          throw new HttpError(422, "not_editor", "Cannot edit this connection.");
+        const base = await latestApiVersion(tx, serverId);
+        if (!base || (input.baseVersionId && input.baseVersionId !== base.id))
+          throw conflict("The connection changed.", "edit_conflict");
+        checkApiEdit(base.definition, checkApiDefinition(core, input.definition).definition);
+        return base.id;
+      })
+    : null;
+  const { definition, scan } = await verifyApiDefinition(core, input.definition);
+  const draftSha256 = sha256Hex(canonicalJson(definition));
+  return core.db.withTenant(ctx, async (tx) => {
+    const { organizationId, userId } = tenantOf(tx);
+    if (!userId) throw new Error("Missing draft owner");
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${"api-draft:" + organizationId + ":" + userId},0))`,
+    );
+    const owner = eq(drafts.ownerUserId, userId);
+    await tx.delete(drafts).where(and(owner, lte(drafts.expiresAt, sql`now()`)));
+    const previous = await tx
+      .select()
+      .from(drafts)
+      .where(and(owner, eq(drafts.eventId, input.eventId)));
+    const same = previous.find(
+      (d) =>
+        d.draftSha256 === draftSha256 &&
+        d.serverId === serverId &&
+        d.baseVersionId === baseVersionId &&
+        (d.connectRequestId === input.connectRequestId ||
+          (serverId && input.connectRequestId === null && input.createRequest && d.connectRequestId)),
+    );
+    const preview = async (row: Draft) => {
+      const draft = previewOfRow(row);
+      if (!serverId) return draft.preview;
+      if ((await latestApiVersion(tx, serverId))?.id !== baseVersionId)
+        throw conflict("The connection changed.", "edit_conflict");
+      return apiEditPreviewOf(tx, draft, { editorUserId: userId }, core);
+    };
+    if (same) return { status: "same_draft" as const, draftId: same.id, preview: await preview(same) };
+    if (previous.length >= API_DRAFT_LIMITS.stagedPerTurn)
+      throw new HttpError(422, "api_draft_turn_limit", "Only one draft is allowed per turn.");
+    const [day] = await tx
+      .select({ total: count() })
+      .from(drafts)
+      .where(and(owner, gt(drafts.createdAt, sql`now()-interval '24 hours'`)));
+    if ((day?.total ?? 0) >= API_DRAFT_LIMITS.perDay)
+      throw new HttpError(422, "api_draft_daily_limit", "The daily draft limit was reached.");
+    const [row] = await tx
+      .insert(drafts)
+      .values({
+        organizationId,
+        ownerUserId: userId,
+        agentId: input.agentId,
+        conversationId: input.conversationId,
+        eventId: input.eventId,
+        connectRequestId:
+          input.connectRequestId ?? (serverId ? await input.createRequest?.(tx) : null) ?? null,
+        serverId,
+        baseVersionId,
+        source: { kind: input.source.kind, host: input.source.host },
+        outsideContent: input.outsideContent,
+        scan,
+        payload: definition,
+        draftSha256,
+        expiresAt: sql`now()+make_interval(days=>${API_DRAFT_LIMITS.draftTtlDays})`,
+      })
+      .returning();
+    if (!row) throw new Error("Failed to stage an API draft");
+    return { status: "staged" as const, draftId: row.id, preview: await preview(row) };
+  });
+}

@@ -1,5 +1,7 @@
 import {
   AGENT_CHANNEL_BASE_PATH,
+  type AgentChannelApiDraft,
+  AgentChannelApiDraftResponse,
   type AgentChannelApprovalDenial,
   AgentChannelApprovalRefusalDetails,
   type AgentChannelAsk,
@@ -19,12 +21,16 @@ import {
   type AgentChannelChatOpen,
   AgentChannelChatOpenResponse,
   AgentChannelCompactionResult,
+  type AgentChannelConnect,
+  type AgentChannelConnections,
+  AgentChannelConnectionsResponse,
   type AgentChannelConnectorCall,
   AgentChannelConnectorCallResponse,
   type AgentChannelConnectorFind,
   AgentChannelConnectorFindResponse,
   type AgentChannelConnectorList,
   AgentChannelConnectorListResponse,
+  AgentChannelConnectResponse,
   type AgentChannelConsultRequest,
   AgentChannelConsultResponse,
   type AgentChannelContextRead,
@@ -201,6 +207,8 @@ export class AgentChannelHttpError extends Error {
      */
     readonly conflictCard?: AgentChannelBoardCard,
     readonly accounts?: string[],
+    /** 07.41-22 follow-up: a 409 `account_choice_required` whose card the API posted (`error.details.asked === true`). */
+    readonly choiceAsked?: boolean,
   ) {
     super(message);
     this.name = "AgentChannelHttpError";
@@ -242,7 +250,18 @@ function refusalDetailsOf(body: string): AgentChannelApprovalRefusalDetails | un
   }
 }
 
-/** `error.details.approval` of an API error body when it is a well-formed approval (07.5), else undefined. */
+/** 07.41-22 follow-up: the API posted the account choice card (`error.details.asked` is literally `true`). */
+export function choiceAskedOf(body: string): boolean {
+  try {
+    return (
+      (JSON.parse(body) as { error?: { details?: { asked?: unknown } } } | null)?.error?.details?.asked ===
+      true
+    );
+  } catch {
+    return false;
+  }
+}
+
 function accountNames(body: string) {
   try {
     const list: unknown = JSON.parse(body)?.error?.details?.accounts;
@@ -255,6 +274,8 @@ function accountNames(body: string) {
     return undefined;
   }
 }
+
+/** `error.details.approval` of an API error body when it is a well-formed approval (07.5), else undefined. */
 export function approvalOf(body: string): AgentChannelToolCallApproval | undefined {
   return refusalDetailsOf(body)?.approval;
 }
@@ -383,12 +404,22 @@ export const SKILL_REQUEST_TIMEOUT_MS = 10_000;
  * card in one transaction: the profile budget, under OpenClaw's per-tool budget.
  */
 export const SKILL_DRAFT_REQUEST_TIMEOUT_MS = 15_000;
+/** Document fetch and parse have separate 20 s deadlines. */
+export const API_DRAFT_REQUEST_TIMEOUT_MS = 50_000;
 
 /**
  * 07.26 (D-25): one `/connectors/find` call searches the catalog and the directory, asks the MCP registry through egress
  * (5 s, cached) and may post one card: four times the registry's budget, still under OpenClaw's per-tool budget.
  */
 export const CONNECTOR_FIND_REQUEST_TIMEOUT_MS = 20_000;
+
+/**
+ * 07.41 (D-01): one `/connect` call runs the fixed pipeline (the catalog, the way-in preview through egress, the request
+ * row) and posts one card; one `/connections` call reads or stages one change and may post one card. The find budget
+ * plus the preview's discovery for connect, the notice budget for connections, both under OpenClaw's per-tool budget.
+ */
+export const CONNECT_REQUEST_TIMEOUT_MS = 30_000;
+export const CONNECTIONS_REQUEST_TIMEOUT_MS = 15_000;
 
 /**
  * 07.24 (D-19): one `/reminders`, `/reminders/list` or `/reminders/cancel` call is one short transaction (a create or a
@@ -583,6 +614,7 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
           sentenceAnswerOf(raw.slice(0, 4_000)),
           res.status === 409 ? conflictCardOf(raw.slice(0, 64_000)) : undefined,
           res.status === 409 ? accountNames(raw.slice(0, 4000)) : undefined,
+          res.status === 409 ? choiceAskedOf(raw.slice(0, 4000)) : undefined,
         );
         if (!isRetryableStatus(res.status)) throw err;
         lastError = err;
@@ -1434,6 +1466,18 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
       const raw = await request("POST", "/skills/draft", body, signal, 1, SKILL_DRAFT_REQUEST_TIMEOUT_MS);
       return AgentChannelSkillDraftResponse.parse(raw);
     },
+    /** 07.44 D-02. A draft can post a card, so never retry it automatically. */
+    async apiDraft(body: AgentChannelApiDraft, signal?: AbortSignal): Promise<AgentChannelApiDraftResponse> {
+      const raw = await request(
+        "POST",
+        "/connectors/api-draft",
+        body,
+        signal,
+        1,
+        API_DRAFT_REQUEST_TIMEOUT_MS,
+      );
+      return AgentChannelApiDraftResponse.parse(raw);
+    },
     // Each operation charges a live turn. Never retry after an uncertain response.
     async appDraft(
       body: AgentChannelMiniAppDraft,
@@ -1504,6 +1548,30 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
         CONNECTOR_FIND_REQUEST_TIMEOUT_MS,
       );
       return AgentChannelConnectorFindResponse.parse(raw);
+    },
+    /**
+     * `ocw_connect` (07.41 D-01, R-05): the turn's ids and the model's closed words (service, account label, audience
+     * words, language, workspace name); the API decides as the turn's asker (rights, audience, way in, 3 a turn and 30 a
+     * day, taint), posts the `connect` card and answers one closed outcome plus labels (the mirror drops any other key).
+     * One attempt (a retry after a lost answer could post a second card). Refusals are a 200 `{ok: false, code,
+     * sentence}` (a 4xx carrying that body rides on the error); an ended turn throws (404 `unknown_turn`). Never logs
+     * the body or the answer.
+     */
+    async connect(body: AgentChannelConnect, signal?: AbortSignal): Promise<AgentChannelConnectResponse> {
+      const raw = await request("POST", "/connect", body, signal, 1, CONNECT_REQUEST_TIMEOUT_MS);
+      return AgentChannelConnectResponse.parse(raw);
+    },
+    /**
+     * `ocw_connections` (07.41 D-01, R-05): the turn's ids, the action and the model's closed words; the API decides as
+     * the turn's asker (5 a turn and 60 a day; after outside content only list and narrowing), answers a list with
+     * labels and audience names only, or posts the confirmation card. One attempt, as connect.
+     */
+    async connections(
+      body: AgentChannelConnections,
+      signal?: AbortSignal,
+    ): Promise<AgentChannelConnectionsResponse> {
+      const raw = await request("POST", "/connections", body, signal, 1, CONNECTIONS_REQUEST_TIMEOUT_MS);
+      return AgentChannelConnectionsResponse.parse(raw);
     },
     /**
      * `ocw_reminder_create|list|cancel` (07.24 D-18, D-19, D-31): the turn's ids and the reminder's own fields (a local

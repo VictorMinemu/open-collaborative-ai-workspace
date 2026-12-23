@@ -343,7 +343,7 @@ export function AccountsSection({ sheet }: { sheet: ConnectorSheet }) {
                   {new Date(a.createdAt).toLocaleDateString()}
                 </p>
               </div>
-              {usable && a.status === "needs_reconnect" && !desktop ? (
+              {usable && !server.api && a.status === "needs_reconnect" && !desktop ? (
                 <Button
                   className="max-sm:hidden"
                   size="sm"
@@ -379,7 +379,7 @@ export function AccountsSection({ sheet }: { sheet: ConnectorSheet }) {
                       {!a.isDefault ? (
                         <DropdownMenuItem onClick={() => void choose(a)}>Make default</DropdownMenuItem>
                       ) : null}
-                      {desktop ? (
+                      {server.api ? null : desktop ? (
                         <DropdownMenuItem render={<a href={desktopHref} target="_blank" rel="noreferrer" />}>
                           Reconnect in browser
                         </DropdownMenuItem>
@@ -409,7 +409,11 @@ export function AccountsSection({ sheet }: { sheet: ConnectorSheet }) {
       )}
       {usable ? (
         <div className="grid gap-2">
-          {desktop && !atCap ? (
+          {server.api ? (
+            <p className="text-muted-foreground text-xs">
+              Ask your agent in chat to connect or reconnect {server.name}.
+            </p>
+          ) : desktop && !atCap ? (
             <a
               className={buttonVariants({ variant: "outline", className: "sm:w-fit" })}
               href={desktopHref}
@@ -433,7 +437,7 @@ export function AccountsSection({ sheet }: { sheet: ConnectorSheet }) {
               {accounts.length ? "Add another account" : "Connect"}
             </Button>
           )}
-          {atCap ? (
+          {!server.api && atCap ? (
             <p id="account-cap" className="text-muted-foreground text-xs">
               You can connect up to 5 {server.name} accounts.
             </p>

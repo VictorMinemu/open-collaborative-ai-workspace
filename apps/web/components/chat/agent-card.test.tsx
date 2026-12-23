@@ -1715,6 +1715,94 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC § 2.1, �
     expect(generic).toContain('aria-label="Status: Info"');
   });
 
+  const connectCard = (view: AgentCard["connect"], over: Partial<AgentCard> = {}): AgentCard => ({
+    kind: "connect",
+    title: "Sign in with Notion to connect it.",
+    fields: [],
+    status: "info",
+    actions: [],
+    version: 1,
+    decision: null,
+    updatedAt: "2026-12-22T09:00:00.000Z",
+    following: false,
+    viewerCan: [],
+    platformOwned: true,
+    ...(view === undefined ? {} : { connect: view }),
+    ...over,
+  });
+  const connectView = (state: "idle" | "expired" = "idle"): AgentCard["connect"] => ({
+    viewerIsAsker: true,
+    requestId: "01a11635-d6e7-7c87-9f17-b6b1dc048b06",
+    state,
+    service: "Notion",
+    language: "es",
+    expiresAt: "2099-12-22T10:00:00.000Z",
+    actionHash: "c".repeat(64),
+    widget: "sign_in",
+    label: null,
+    labelKind: "account",
+    audience: { kind: "me", names: [], more: 0, people: 1 },
+    previousLabel: null,
+  });
+
+  it("a connect card with its view renders ConnectCard with its pill, kind word and hidden lead in the view's language; without it the generic card", () => {
+    const html = render(connectCard(connectView()), "Inicia sesión con Notion para conectarlo.", {
+      me: ANA,
+      author: NOVA,
+    });
+    expect(html).toContain('data-kind="connect"');
+    expect(textOf(html, "agent-card-kind")).toBe("Conexión");
+    expect(html).toContain('data-testid="agent-card-workspace"');
+    expect(html).toContain('data-testid="connect-card"');
+    expect(html).toContain('aria-label="Status: Te toca a ti"');
+    expect(html).toMatch(/data-testid="agent-card-title" class="sr-only"/);
+    expect(buttons(html).map((b) => b.replaceAll("<!-- -->", ""))).toEqual(["NInicia sesión con Notion"]);
+    expect(html).not.toContain("agent-card-fields");
+    expect(render(connectCard(connectView("expired")), "c", { me: ANA })).toContain(
+      'aria-label="Status: Caducado"',
+    );
+    const generic = render(connectCard(undefined), "c", { me: ANA });
+    expect(generic).not.toContain('data-testid="connect-card"');
+    expect(textOf(generic, "agent-card-kind")).toBe("Connection");
+    expect(generic).toMatch(/data-testid="agent-card-title"[^>]*>Sign in with Notion to connect it\.</);
+    // A bot's card (not platform-owned) never renders the connect body, whatever its data says.
+    const bot = render(connectCard(connectView(), { platformOwned: false }), "c", { me: ANA });
+    expect(bot).not.toContain('data-testid="connect-card"');
+  });
+
+  it("the workspace badge and its screen-reader line speak the connect card's language; other cards stay English (07.41 gap 2)", () => {
+    /** The badge's visible text and the text of the element its `aria-describedby` names. */
+    const badgeOf = (html: string) => {
+      const id =
+        /data-testid="agent-card-workspace"[^>]*aria-describedby="([^"]+)"|aria-describedby="([^"]+)"[^>]*data-testid="agent-card-workspace"/.exec(
+          html,
+        );
+      const describedBy = id?.[1] ?? id?.[2] ?? "";
+      const note = new RegExp(`id="${describedBy}"[^>]*>([^<]*)<`).exec(html)?.[1] ?? null;
+      return { badge: textOf(html, "agent-card-workspace"), note };
+    };
+    const es = badgeOf(render(connectCard(connectView()), "c", { me: ANA, author: NOVA }));
+    expect(es).toEqual({
+      badge: "Creada por el espacio de trabajo",
+      note: "Esta tarjeta la creó el espacio de trabajo, no el bot.",
+    });
+    const english = {
+      badge: "Created by the workspace",
+      note: "This card was made by the workspace, not by the bot.",
+    };
+    const enView = { ...connectView(), language: "en" } as AgentCard["connect"];
+    expect(badgeOf(render(connectCard(enView), "c", { me: ANA, author: NOVA }))).toEqual(english);
+    // A connect card without its view knows no language, and a non-connect card is English (the app UI is).
+    expect(badgeOf(render(connectCard(undefined), "c", { me: ANA }))).toEqual(english);
+    expect(badgeOf(render(setupCard(setupView("member")), "c", { me: ANA, author: NOVA }))).toEqual(english);
+  });
+
+  it("keepViewerView keeps the viewer's connect view across a live update that carries none", () => {
+    const kept = keepViewerView(connectCard(undefined, { version: 2 }), connectCard(connectView()));
+    expect(kept.connect).toEqual(connectView());
+    expect(kept.version).toBe(2);
+  });
+
   it("the guarded chain keeps the 07.5 kinds first: a profile or connector card linked to a tool.call renders the tool card", () => {
     const tool = render(toolCard({ kind: "profile", profile: profileView() }), TOOL_SUMMARY, {
       me: ME,
@@ -1737,6 +1825,7 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC § 2.1, �
   describe("keepViewerView (live updates keep the viewer's view until GET /cards/:id answers)", () => {
     it("includes the per-viewer Mini app kinds alongside the existing viewer cards", () => {
       expect([...PER_VIEWER_CARD_KINDS].sort()).toEqual([
+        "connect",
         "connector_offer",
         "connector_setup",
         "mini_app",

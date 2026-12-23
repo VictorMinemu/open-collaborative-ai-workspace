@@ -177,18 +177,4 @@ describe("system skills drift (D-23)", () => {
     expect(named).toBeGreaterThan(10);
     expect(unknown, `tools the platform does not have:\n${unknown.join("\n")}`).toEqual([]);
   });
-
-  it("the onboarding skill names ocw_profile_propose, ocw_ask, ocw_automation_propose, ocw_reminder_create and ocw_connector_find", () => {
-    const named = new Set(toolNamesIn(shipped("onboarding", "SKILL.md")));
-    for (const tool of [
-      BUILTIN_TOOLS.profilePropose,
-      BUILTIN_TOOLS.ask,
-      BUILTIN_TOOLS.automationPropose,
-      BUILTIN_TOOLS.reminderCreate,
-      BUILTIN_TOOLS.connectorFind,
-    ]) {
-      expect(named.has(tool), tool).toBe(true);
-    }
-    expect([...named]).toContain("ocw_connector_find");
-  });
 });

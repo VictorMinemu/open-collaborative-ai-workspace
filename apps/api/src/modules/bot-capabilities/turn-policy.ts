@@ -1,6 +1,7 @@
 import {
   A2A_MAX_DEPTH,
   A2A_MAX_TARGETS,
+  API_DRAFT_FLAGS,
   ASK_FLAGS,
   ASK_NOTICE_REMINDER_TOOL_NAMES,
   ATTACHMENT_READ_FLAGS,
@@ -14,6 +15,8 @@ import {
   BUILTIN_TOOLS,
   CHAT_OPEN_FLAGS,
   CONFINED_TOOL_FLAGS,
+  CONNECT_FLAGS,
+  CONNECTIONS_FLAGS,
   CONNECTOR_FIND_FLAGS,
   CONTEXT_READ_FLAGS,
   CONTEXT_READ_TOOL_NAME,
@@ -81,7 +84,6 @@ import {
   agents,
   agentTurns,
   aiChatGrants,
-  connectorBotConnections,
   conversationMembers,
   conversations,
   delegatedTurns,
@@ -97,7 +99,7 @@ import type { Env } from "../../config/env";
 import type { Core } from "../../core";
 import { type AttachmentRow, objectStorageConfigured } from "../artifact";
 import { channelFacts, createConversationAccess } from "../chat";
-import { connectorNotesFor } from "../connectors";
+import { type AccountOffer, connectorNotesFor } from "../connectors";
 // Types only: the memory service is injected by the caller (a value import would be a module cycle).
 import { type EffectiveVaultItem, effectiveVaultItems, unitAudienceAllows } from "../keychain";
 import type { MemoryAudience, MemoryService } from "../memory";
@@ -111,7 +113,18 @@ import {
   type PrincipalRef,
 } from "../organization";
 import { sandboxAvailable } from "../sandbox";
-import { approvalModesFor, scheduledSelections, sharedConnectorGrant } from "../tool-approval";
+import {
+  approvalModesFor,
+  scheduledSelections,
+  sharedAccountGrant,
+  sharedConnectorGrant,
+} from "../tool-approval";
+import {
+  type AccountGroupReason,
+  type AccountsHere,
+  accountsUsableHere,
+  turnAccountOffers,
+} from "./account-offer";
 import { backgroundOffer } from "./background-offer";
 import {
   type CatalogSource,
@@ -406,6 +419,8 @@ export function memberAccountAllowed(p: {
  */
 function catalogFlags(source: CatalogSource, sideEffecting: boolean): TurnToolFlags {
   const effecting = source.sourceKind === "plugin" ? true : sideEffecting;
+  if (source.alwaysAskWrites && effecting)
+    return { untrustedOutput: true, sideEffecting: true, approval: "always" };
   return { untrustedOutput: true, sideEffecting: effecting && !source.trustedChaining };
 }
 
@@ -583,6 +598,56 @@ interface ComputedTurn extends AssembledTools {
 }
 
 /**
+ * The organization-resource checks of one tool (06-10, D-06), the agent acting for the turn's human: in an AI chat that
+ * anyone may read (`audience.unbounded`) → `shared_with_group`; in one where the agent may not use the tool on behalf of
+ * EVERY other listed reader (`bot.tool.use`, resolver) → `not_every_participant`; anywhere else (channels, DMs: no
+ * audience) null. Every catalog tool without an account, and every `company` or `bot` connector account
+ * (`accountsUsableHere`), is decided by this one rule, at offer time and at call time (07.40-14, gate parity).
+ */
+function organizationGroupCheck(
+  tx: Tx,
+  perms: PermissionService,
+  p: {
+    agentId: string;
+    humanUserId: string;
+    facts: Awaited<ReturnType<typeof loadBotFacts>>;
+    audience: TurnAudience | null;
+  },
+): (tool: string) => Promise<AccountGroupReason | null> {
+  const audience = p.audience;
+  const others = audience ? [...new Set(audience.userIds)].filter((id) => id !== p.humanUserId) : [];
+  return async (tool) => {
+    if (!audience) return null;
+    if (audience.unbounded) return "shared_with_group";
+    for (const userId of others) {
+      const d = await perms.decide(
+        tx,
+        { kind: "agent", agentId: p.agentId, onBehalfOfUserId: userId },
+        "bot.tool.use",
+        { ...agentResource(p.facts, userId), tool },
+      );
+      if (!d.allowed) return "not_every_participant";
+    }
+    return null;
+  };
+}
+
+/**
+ * `organizationGroupCheck` for a caller outside turn policy (the connector proxy, 07.40-14): the turn's bot read here;
+ * a bot that is gone or disabled fails closed. `audience` is the AI chat's current readers (`audienceOf`), null
+ * elsewhere, exactly as the call-time re-decision (`currentTurn`) receives it.
+ */
+export async function accountGroupCheck(
+  tx: Tx,
+  perms: PermissionService,
+  p: { agentId: string; humanUserId: string; audience: TurnAudience | null },
+): Promise<(tool: string) => Promise<AccountGroupReason | null>> {
+  const row = await findBot(tx, p.agentId);
+  if (!row || row.status === "disabled") return async () => "shared_with_group";
+  return organizationGroupCheck(tx, perms, { ...p, agentId: row.id, facts: await loadBotFacts(tx, row) });
+}
+
+/**
  * The tools of one turn. Agent ∩ asking human, as always. With an `audience` (a shared AI chat, D-06): web tools follow
  * the asker (they reach only public pages), and every catalog tool (MCP servers, plugins: scoped data) is kept only when
  * no unit or organization grant makes the readers unbounded AND `bot.tool.use` is allowed for EVERY listed reader, the
@@ -686,6 +751,18 @@ export async function computeTurn(
           userId: p.humanUserId,
         })
       : null;
+  // 07.40 review MD-01: a re-run delivered inside the approver's decision transaction reads no offers for the asker; the
+  // shared organization-held account its live grant is bound to (still in the asker's audience) is offered for that one
+  // tool, and the conversation rule below still decides it.
+  const grantedAccount =
+    member && p.messageId && p.conversationId
+      ? await sharedAccountGrant(tx, {
+          messageId: p.messageId,
+          conversationId: p.conversationId,
+          agentId: p.agentId,
+          userId: p.humanUserId,
+        })
+      : null;
   /** Fails closed without a conversation (the rule cannot be decided). */
   const memberMay = (kind: TurnWithheldResource["kind"], id: string, tool?: string) =>
     member !== null &&
@@ -697,46 +774,63 @@ export async function computeTurn(
         (kind === "connector" && grant?.serverId === id && grant.tool === tool),
     });
   const sources = new Map(catalog.map((s) => [`${s.sourceKind}:${s.sourceId}`, s]));
+  /** Who reads the judged conversation (`conversationReaders`), read once and only when a rule needs it. */
+  let readers: TurnAudience | null = null;
+  const readersHere = async (): Promise<TurnAudience> => {
+    readers ??= member ? await conversationReaders(tx, member.judged, audience ?? null) : UNBOUNDED;
+    return readers;
+  };
   // Web is off for this asker only (their own permission), not for the bot: say so in a shared chat.
   if (audience && effective.internet.enabled && effective.internet.reason === "denied_for_you") {
     withhold(BUILTIN_TOOLS.ocwWebSearch, "denied_for_you");
     withhold(BUILTIN_TOOLS.ocwWebRead, "denied_for_you");
   }
-  const others = audience ? [...new Set(audience.userIds)].filter((id) => id !== p.humanUserId) : [];
-  /** `bot.tool.use` for every other reader of the chat, the agent acting on behalf of each (fail closed). */
-  const everyoneMay = async (tool: string) => {
-    for (const userId of others) {
-      const d = await perms.decide(
-        tx,
-        { kind: "agent", agentId: row.id, onBehalfOfUserId: userId },
-        "bot.tool.use",
-        { ...agentResource(facts, userId), tool },
-      );
-      if (!d.allowed) return false;
-    }
-    return true;
-  };
-  // Phase 07.26 (D-31, D-46): the per-member servers this bot has a fixed account for (a `connected` row only; a
-  // `pending` or `needs_reconnect` one is not usable). Read once, only when a candidate acts with a member's account; the
-  // table is tenant-only, so the asker's lens reads it.
-  const fixedAccounts = candidates.some((t) => {
+  /** The organization-resource checks of one tool in a shared AI chat (one rule with the connector proxy). */
+  const groupCheck = organizationGroupCheck(tx, perms, {
+    agentId: row.id,
+    humanUserId: p.humanUserId,
+    facts,
+    audience: audience ?? null,
+  });
+  // 07.40-11 (D-04, R-02): the accounts this turn may use, per server: the asker's own and shared accounts and the bot's
+  // own connected account (07.26 D-46), read once and only when a candidate is a proxied connector. A source with at
+  // least one account is decided per account (`accountsUsableHere`, the filter the proxy reuses), never by the server's
+  // auth mode; a source with none keeps the per-mode rule below.
+  const accountsByServer = candidates.some((t) => {
     const source = sources.get(`${t.sourceKind}:${t.sourceId}`);
-    return source !== undefined && memberAccountSource(source);
+    return source !== undefined && proxiedSource(source);
   })
-    ? new Set(
-        (
-          await tx
-            .select({ serverId: connectorBotConnections.serverId })
-            .from(connectorBotConnections)
-            .where(
-              and(
-                eq(connectorBotConnections.agentId, row.id),
-                eq(connectorBotConnections.status, "connected"),
-              ),
-            )
-        ).map((r) => r.serverId),
-      )
-    : new Set<string>();
+    ? await turnAccountOffers(tx, { userId: p.humanUserId, agentId: row.id })
+    : new Map<string, AccountOffer[]>();
+  const accountFacts = member
+    ? { scopeKind: member.scopeKind, aiChatShared: member.aiChatShared, judged: member.judged }
+    : null;
+  const accountsHere = new Map<string, AccountsHere<AccountOffer>>();
+  /**
+   * The accounts of one server usable here for one tool (the organization's checks are per tool); an approved one-call
+   * grant (07.5) covers the asker's own on its tool.
+   */
+  const usableHere = async (serverId: string, tool: string, accounts: readonly AccountOffer[]) => {
+    const granted = grant?.serverId === serverId && grant.tool === tool;
+    const key = `${serverId}:${tool}`;
+    let here = accountsHere.get(key);
+    if (!here) {
+      here = await accountsUsableHere(
+        tx,
+        {
+          humanUserId: p.humanUserId,
+          facts: accountFacts,
+          audience: audience ?? null,
+          sharedHere: () => granted,
+          readers: readersHere,
+          group: () => groupCheck(tool),
+        },
+        accounts,
+      );
+      accountsHere.set(key, here);
+    }
+    return here;
+  };
   const availableMcp = new Set(
     (
       await tx.execute(
@@ -744,6 +838,12 @@ export async function computeTurn(
       )
     ).rows.map((r) => String(r.id)),
   );
+  /** A member-account entry names the connector (UI-SPEC R7): its id and name, never an account. */
+  const memberResource = (s: CatalogSource): TurnWithheldResource => ({
+    kind: "connector",
+    id: s.sourceId,
+    name: s.sourceName.slice(0, 80),
+  });
   const allowed = new Set<string>();
   for (const t of candidates) {
     if (t.sourceKind === "mcp" && !availableMcp.has(t.sourceId)) continue;
@@ -753,29 +853,47 @@ export async function computeTurn(
       continue;
     }
     const source = sources.get(`${t.sourceKind}:${t.sourceId}`);
-    // A server the bot has a fixed account for (07.26 D-46) is not a member's own account: the configurer shared it with
-    // everyone who talks to the bot by an explicit, audited choice (D-31), so it gets the organization-resource checks
-    // below like an organization account. The proxy re-decides the account at call time.
-    if (source && memberAccountSource(source) && !fixedAccounts.has(source.sourceId)) {
-      // The member's own account: only where they alone read the result, or where they shared it (their explicit,
-      // audited choice covers that audience, so the group checks below do not apply). The organization's account
-      // (07.14) is not a member's: it falls through to the organization-resource checks below.
-      if (memberMay("connector", source.sourceId, t.tool)) allowed.add(toolKey(t));
-      else {
-        withhold(t.tool, "member_account", {
-          kind: "connector",
-          id: source.sourceId,
-          name: source.sourceName.slice(0, 80),
-        });
+    let accounts = source && proxiedSource(source) ? (accountsByServer.get(source.sourceId) ?? []) : [];
+    if (
+      source &&
+      proxiedSource(source) &&
+      grantedAccount?.serverId === source.sourceId &&
+      grantedAccount.tool === t.tool &&
+      !accounts.some((a) => a.accountId === grantedAccount.account.accountId)
+    )
+      accounts = [...accounts, { serverId: source.sourceId, ...grantedAccount.account }];
+    if (source && accounts.length > 0) {
+      // 07.40-11 (D-04, R-02): decided per account. The asker's own account where they alone read or shared it (their
+      // explicit, audited choice covers that audience); a team or named-people account only where every reader is in its
+      // audience; the company account and the bot's fixed account (D-31: the configurer shared it with everyone who
+      // talks to the bot) only where the organization-resource checks pass (07.40-14: decided inside the one filter, so
+      // a kept owner account never lets a company account answer where those checks withhold it). The proxy re-decides
+      // the account at call time with the same filter: the tool is offered exactly when one account may answer.
+      const here = await usableHere(source.sourceId, t.tool, accounts);
+      if (here.kept.length === 0) {
+        if (here.reason === "member_account") withhold(t.tool, "member_account", memberResource(source));
+        else withhold(t.tool, here.reason ?? "shared_with_group");
+        continue;
       }
+      // 07.40 review LO-04: the bot's fixed account answers alone (D-31); while it needs reconnecting every call refuses,
+      // so the tool is not offered and the turn says why (the call path answers the same for a call anyway).
+      if (here.kept.every((a) => a.audienceKind === "bot" && a.status === "needs_reconnect")) {
+        withhold(t.tool, "needs_reconnect");
+        continue;
+      }
+      allowed.add(toolKey(t));
+      continue;
+    } else if (source && memberAccountSource(source)) {
+      // No account at all on a per-member server: the member's own account rule decides, as before 07.40 (the call
+      // answers with a connect card). The organization's account (07.14) is not a member's: it falls through to the
+      // organization-resource checks below.
+      if (memberMay("connector", source.sourceId, t.tool)) allowed.add(toolKey(t));
+      else withhold(t.tool, "member_account", memberResource(source));
       continue;
     }
-    if (audience?.unbounded) {
-      withhold(t.tool, "shared_with_group");
-      continue;
-    }
-    if (audience && !(await everyoneMay(t.tool))) {
-      withhold(t.tool, "not_every_participant");
+    const group = await groupCheck(t.tool);
+    if (group) {
+      withhold(t.tool, group);
       continue;
     }
     allowed.add(toolKey(t));
@@ -791,11 +909,6 @@ export async function computeTurn(
   const usable: EffectiveVaultItem[] = [];
   const memberAccount: EffectiveVaultItem[] = [];
   const unitAudience: EffectiveVaultItem[] = [];
-  let readers: TurnAudience | null = null;
-  const readersHere = async (): Promise<TurnAudience> => {
-    readers ??= member ? await conversationReaders(tx, member.judged, audience ?? null) : UNBOUNDED;
-    return readers;
-  };
   for (const key of await effectiveVaultItems(tx, perms, { agentId: row.id, humanUserId: p.humanUserId })) {
     if (key.scope === "unit" && key.unitId !== null) {
       if (await unitAudienceAllows(tx, perms, key.unitId, await readersHere())) usable.push(key);
@@ -884,7 +997,7 @@ export async function computeTurn(
   const modes = await approvalModesFor(tx, { agentId: row.id, userId: p.humanUserId }, assembled.tools);
   for (const [tool, mode] of modes) {
     const flags = assembled.toolFlags[tool];
-    if (flags) assembled.toolFlags[tool] = { ...flags, approval: mode };
+    if (flags && flags.approval !== "always") assembled.toolFlags[tool] = { ...flags, approval: mode };
   }
   return {
     effective,
@@ -1081,9 +1194,19 @@ export async function memberAccountFacts(
   tx: Tx,
   p: { conversationId: string; conversationKind: string; agentId: string; humanUserId: string },
   audience: TurnAudience | null,
-): Promise<{ scopeKind: string; aiChatShared: boolean | null; judgedId: string }> {
+): Promise<{
+  scopeKind: string;
+  aiChatShared: boolean | null;
+  judgedId: string;
+  judged: { id: string; kind: string };
+}> {
   const facts = await memberAccountContext(tx, { ...p, audience });
-  return { scopeKind: facts.scopeKind, aiChatShared: facts.aiChatShared, judgedId: facts.judged.id };
+  return {
+    scopeKind: facts.scopeKind,
+    aiChatShared: facts.aiChatShared,
+    judgedId: facts.judged.id,
+    judged: facts.judged,
+  };
 }
 
 /**
@@ -1676,6 +1799,14 @@ export async function turnPolicy(
         : []),
       [BUILTIN_TOOLS.skillRead, SKILL_READ_FLAGS] as const,
       [BUILTIN_TOOLS.connectorFind, CONNECTOR_FIND_FLAGS] as const,
+      // Phase 07.41 (D-01, D-05): `ocw_connect` beside the find (which stays offered), on every bot's turn; the route
+      // decides the rest (rights, caps, R-05 after outside content).
+      [BUILTIN_TOOLS.connect, CONNECT_FLAGS] as const,
+      // 07.44 D-02. Only a person can publish the resulting draft.
+      [BUILTIN_TOOLS.apiDraft, API_DRAFT_FLAGS] as const,
+      // 07.41-13 (D-01, R-03, R-05): `ocw_connections` right after: who can use a connection, and access changes as one
+      // confirm card; the route decides the rest (rights, caps, a grant refused after outside content).
+      [BUILTIN_TOOLS.connections, CONNECTIONS_FLAGS] as const,
       [BUILTIN_TOOLS.skillDraft, SKILL_DRAFT_FLAGS] as const,
     ];
     for (const [name, flags] of bootstrap) {

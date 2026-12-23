@@ -210,6 +210,19 @@ function encodedBlob(line: string): boolean {
   return false;
 }
 
+type TextFinding = "ascii_smuggling" | "invisible_unicode" | "instruction_override" | "encoded_blob";
+
+/** Shared by skill lines and declarative connector fields. Return codes only. */
+export function scanTextField(text: string): TextFinding[] {
+  const codes: TextFinding[] = [];
+  if (TAG_BLOCK.test(text)) codes.push("ascii_smuggling");
+  if (INVISIBLE.test(text)) codes.push("invisible_unicode");
+  if (encodedBlob(text)) codes.push("encoded_blob");
+  const folded = foldLine(text);
+  if (INSTRUCTION_OVERRIDE.some((re) => re.test(folded))) codes.push("instruction_override");
+  return codes;
+}
+
 /** The root SKILL.md frontmatter lines: `[first, end)` as 0-based line indexes, or null. */
 function frontmatterRange(lines: readonly string[]): { first: number; end: number } | null {
   const head = (lines[0] ?? "").replace(/^﻿/, "");
@@ -288,17 +301,14 @@ function scanText(out: Collector, rawPath: string, text: string, isRoot: boolean
     if (range && i >= range.first && i < range.end && /^hooks[ \t]*:/.test(line)) {
       out.add("skill_hooks_declared", path, n);
     }
-    if (TAG_BLOCK.test(line)) out.add("ascii_smuggling", path, n);
-    if (INVISIBLE.test(line)) out.add("invisible_unicode", path, n);
+    for (const code of scanTextField(line)) out.add(code, path, n);
     if (markdown && (SHELL_INJECTION_INLINE.test(line) || SHELL_INJECTION_FENCE.test(line))) {
       out.add("skill_shell_injection", path, n);
     }
     if (markdown && line.includes("<!--")) out.add("html_comment", path, n);
     if (line.length > STORE_SKILL_LIMITS.longLine) out.add("long_line", path, n);
-    if (encodedBlob(line)) out.add("encoded_blob", path, n);
 
     const collapsed = line.replace(/\s+/g, " ");
-    if (INSTRUCTION_OVERRIDE.some((re) => re.test(foldLine(line)))) out.add("instruction_override", path, n);
     if (downloadExecute(collapsed)) out.add("download_execute", path, n);
     if (destructive(collapsed)) out.add("destructive", path, n);
     if (script && NETWORK_CALL.test(collapsed)) out.add("network_call", path, n);

@@ -2,22 +2,17 @@ import { randomUUID } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { expect, it } from "vitest";
 import { bootstrapRoles, MIGRATIONS_DIR, runMigrations } from "./migrate";
-import { POSTGRES_TEST_IMAGE } from "./testing";
+import { startEmptyTestDatabase } from "./testing";
 
 it("upgrades a waiting ordinary task, checked research, an unconsumed approval and a scheduled automation with no implicit enrollment", async () => {
-  const container = await new PostgreSqlContainer(POSTGRES_TEST_IMAGE)
-    .withDatabase("ocw")
-    .withUsername("postgres")
-    .withPassword("postgres")
-    .start();
+  const container = await startEmptyTestDatabase();
   const directory = mkdtempSync(join(tmpdir(), "ocw-bg-upgrade-"));
-  const superuserUrl = container.getConnectionUri();
+  const superuserUrl = container.superuserUrl;
   const passwords = { migrator: randomUUID(), app: randomUUID(), auth: randomUUID() };
   const url = new URL(superuserUrl);
   url.username = "ocw_migrator";

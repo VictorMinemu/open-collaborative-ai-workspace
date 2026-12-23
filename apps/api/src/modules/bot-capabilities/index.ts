@@ -1,3 +1,12 @@
+export {
+  type AccountGroupReason,
+  type AccountHereFacts,
+  type AccountsHere,
+  type AccountWithheldReason,
+  accountsUsableHere,
+  turnAccountOffers,
+  type UsableAccount,
+} from "./account-offer";
 export { backgroundOffer, backgroundScope } from "./background-offer";
 export { isOrganizationHrAgent, organizationHrAgentMatcher } from "./hr-lock";
 export { type PrivatePolicyInput, privateTurnPolicy } from "./private-policy";
@@ -46,8 +55,10 @@ export {
 } from "./policy";
 export { botFacts, findBot, governanceList, loadBotFacts, notifyCellConfig, usageToday } from "./routes";
 export {
+  accountGroupCheck,
   type CurrentTurnTools,
   cellAgentCapabilities,
+  conversationReaders,
   currentTurn,
   currentTurnTools,
   inChannel,

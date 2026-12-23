@@ -1,13 +1,13 @@
 import { z } from "zod";
 import { AgentColor } from "./agent-colors";
 import { ApprovalSummary } from "./approvals";
-import { Id } from "./common";
+import { Id, IsoDateTime } from "./common";
 import { QuestionView } from "./questions";
 
 // Phase 07.24 (D-02, D-03, D-36): `GET /approvals-inbox`, every pending decision that is the viewer's, from any agent
 // and any conversation. Aggregation only: each item is decided through the same route its in-chat card uses.
 
-/** At most this many items, expiring soonest first (UI-SPEC CD-2: one list, no filter). */
+/** One list ordered by expiry, using the opening date for connection requests. */
 export const INBOX_LIMIT = 100;
 
 /** Where the item was raised, for the "in «…»" line. */
@@ -51,6 +51,16 @@ export type InboxAgent = z.infer<typeof InboxAgent>;
  */
 export const InboxItem = z.discriminatedUnion("type", [
   z.strictObject({
+    type: z.literal("connection_request"),
+    request: z.strictObject({
+      id: Id,
+      waitingCount: z.number().int().positive(),
+      openedAt: IsoDateTime,
+      expiresAt: IsoDateTime,
+    }),
+    pointer: InboxPointer.nullable(),
+  }),
+  z.strictObject({
     type: z.literal("approval"),
     approval: ApprovalSummary,
     decision: z.enum(["inline", "open"]),
@@ -64,6 +74,17 @@ export const InboxItem = z.discriminatedUnion("type", [
   }),
 ]);
 export type InboxItem = z.infer<typeof InboxItem>;
+
+export function inboxItemId(item: InboxItem): string {
+  switch (item.type) {
+    case "approval":
+      return item.approval.id;
+    case "question":
+      return item.question.id;
+    case "connection_request":
+      return item.request.id;
+  }
+}
 
 /**
  * `GET /approvals-inbox`. `total` counts every pending item (the badge); `byConversation` counts the pending items per

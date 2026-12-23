@@ -4,16 +4,18 @@ import { type DecisionResult, decisionMessage } from "./decisions";
 import { type Inbox, itemKey } from "./inbox";
 import { Action, Copy, Group, Page, Stack } from "./native-ui";
 import type { Navigation } from "./navigation";
-import { approvalLine, instant, quorumLines } from "./presentation";
+import { advancedWords, approvalLine, instant, quorumLines } from "./presentation";
 
 function ApprovalRow({ row, nav, index }: { row: InboxItem; nav: Navigation; index: number }) {
   const line = approvalLine(row);
   const label =
-    row.type === "question"
-      ? "Review question"
-      : row.decision === "inline"
-        ? "Review request"
-        : "Open request";
+    row.type === "connection_request"
+      ? advancedWords().advanced_open
+      : row.type === "question"
+        ? "Review question"
+        : row.decision === "inline"
+          ? "Review request"
+          : "Open request";
   return (
     <Group>
       <Copy kind="hint">{line.kind}</Copy>
@@ -21,7 +23,7 @@ function ApprovalRow({ row, nav, index }: { row: InboxItem; nav: Navigation; ind
       <Copy>{line.actor}</Copy>
       {line.agent && line.actor !== line.agent ? <Copy>{"Agent · " + line.agent}</Copy> : null}
       {line.origin ? <Copy>{"In " + line.origin}</Copy> : null}
-      <Copy kind="hint">{"Expires " + line.expires}</Copy>
+      {row.type !== "connection_request" ? <Copy kind="hint">{"Expires " + line.expires}</Copy> : null}
       {row.type === "approval"
         ? quorumLines(row.approval.quorum).map((value) => <Copy key={value}>{value}</Copy>)
         : null}
@@ -101,7 +103,7 @@ export function InboxScreen({ nav, inbox, tab, result, noticeChanged }: Props) {
           <Copy kind="label">Needs your attention</Copy>
           {inbox.total === 0 ? <Copy>No pending approvals or questions.</Copy> : null}
           {inbox.total > inbox.approvals.length ? (
-            <Copy kind="hint">{`Showing the first ${inbox.approvals.length} of ${inbox.total}, expiring soonest first.`}</Copy>
+            <Copy kind="hint">{`Showing the first ${inbox.approvals.length} of ${inbox.total}.`}</Copy>
           ) : null}
           {inbox.approvals.map((row, index) => (
             <ApprovalRow key={itemKey(row)} index={index} row={row} nav={nav} />

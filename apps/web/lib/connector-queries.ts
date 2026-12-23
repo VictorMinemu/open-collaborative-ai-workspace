@@ -87,8 +87,9 @@ export function useConnectSecret() {
   });
 }
 
-/** `DELETE /connectors/:id/connection` (204): revokes at the provider and deletes the member's credential. */
+/** Remove only the confirmed personal accounts. An owner can withdraw even when new sign-ins are denied. */
 export function useDisconnect() {
+  const qc = useQueryClient();
   const invalidate = useInvalidateConnections();
   return useMutation({
     mutationFn: async ({ serverId, accountIds }: { serverId: string; accountIds: string[] }) => {
@@ -96,6 +97,25 @@ export function useDisconnect() {
       for (const id of accountIds)
         await api.del(`/api/v1/connectors/${serverId}/accounts/${id}`, { schema: ConnectorAccountRemoved });
     },
+    onSuccess: (_, { accountIds }) =>
+      qc.setQueryData<MemberConnectorList>(connectorKeys.list, (prev) =>
+        prev?.hostedAccounts
+          ? {
+              ...prev,
+              hostedAccounts: prev.hostedAccounts.filter((account) => !accountIds.includes(account.id)),
+            }
+          : prev,
+      ),
+    onSettled: invalidate,
+  });
+}
+
+/** Retry a failed tool list on the member's selected hosted account. */
+export function useRetryHostedTools(serverId: string, accountId: string) {
+  const invalidate = useInvalidateConnections();
+  return useMutation({
+    mutationFn: () => api.post(`/api/v1/connectors/${serverId}/accounts/${accountId}/probe`),
+    retry: false,
     onSettled: invalidate,
   });
 }

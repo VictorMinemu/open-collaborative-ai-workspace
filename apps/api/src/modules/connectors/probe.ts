@@ -1,10 +1,42 @@
-import { rendersInCell } from "@ocw/contracts";
+import {
+  type ConnectorAccountAudienceKind,
+  isProviderHostedMode,
+  isRemoteMcp,
+  rendersInCell,
+} from "@ocw/contracts";
 import { mcpServers } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { Core } from "../../core";
 import { egressFor } from "../../lib/egress";
 import { replaceServerTools } from "../mcp";
-import { listTools, McpUpstreamError } from "./mcp-client";
+import { AdvancedRefusal } from "./advanced/credentials";
+import { accessTokenFor } from "./credentials";
+import { listTools, type McpTarget, McpUpstreamError } from "./mcp-client";
+
+type ProbeContext = { organizationId: string; userId: string; serverId: string };
+
+/** Only the account just authorized in the callback or selected again from this user's candidates. */
+export async function probeHostedAccount(
+  core: Core,
+  p: ProbeContext & { accountId: string; audience: { kind: ConnectorAccountAudienceKind } },
+): Promise<{ ok: boolean; code?: string }> {
+  try {
+    const kind = p.audience.kind;
+    const token = await accessTokenFor(core, {
+      principal: "account",
+      accountId: p.accountId,
+      serverId: p.serverId,
+      custody: kind === "owner" ? "member" : kind === "bot" ? "bot" : "org",
+      organizationId: p.organizationId,
+      actingUserId: p.userId,
+    });
+    if (!token.ok || !token.target) return { ok: false, code: "not_connected" };
+    return probeConnector(core, p, token);
+  } catch (err) {
+    // A session failure happens before tools/list. Keep the account so Settings can retry without consent.
+    return probeFailure(core, p, err instanceof AdvancedRefusal ? err.reason : "provider_unavailable");
+  }
+}
 
 /**
  * The API-side probe of a proxied connector (07.4 D-02; 07.14 D-05): the cell never probes these servers, so the
@@ -19,8 +51,8 @@ import { listTools, McpUpstreamError } from "./mcp-client";
  */
 export async function probeConnector(
   core: Core,
-  p: { organizationId: string; userId: string; serverId: string },
-  auth: { headerName: string; headerValue: string; url: string },
+  p: ProbeContext,
+  auth: { headerName: string; headerValue: string; url: string; target?: McpTarget },
 ): Promise<{ ok: boolean; code?: string }> {
   try {
     return await probe(core, p, auth);
@@ -32,22 +64,27 @@ export async function probeConnector(
 
 async function probe(
   core: Core,
-  p: { organizationId: string; userId: string; serverId: string },
-  auth: { headerName: string; headerValue: string; url: string },
+  p: ProbeContext,
+  auth: { headerName: string; headerValue: string; url: string; target?: McpTarget },
 ): Promise<{ ok: boolean; code?: string }> {
   const ctx = { organizationId: p.organizationId, userId: p.userId };
   const server = await core.db.withTenant(ctx, async (tx) => {
     const [row] = await tx.select().from(mcpServers).where(eq(mcpServers.id, p.serverId)).limit(1);
     return row ?? null;
   });
-  if (!server?.url || rendersInCell(server.authMode) || server.transport === "sandboxed-stdio") {
+  if (!server?.url || rendersInCell(server.authMode) || !isRemoteMcp(server.transport)) {
     return { ok: false, code: "not_probeable" };
   }
   // The credential goes only to the URL it was granted for (07.14 review CR-01): a URL changed since sends nothing.
-  if (server.url !== auth.url) return { ok: false, code: "url_changed" };
-  const target = {
+  if (
+    isProviderHostedMode(server.authMode) !== !!auth.target ||
+    (auth.target?.url ?? server.url) !== auth.url ||
+    (auth.target && server.url !== core.env.composioBaseUrl)
+  )
+    return { ok: false, code: "url_changed" };
+  const target = auth.target ?? {
     url: server.url,
-    transport: server.transport === "sse" ? ("sse" as const) : ("streamable-http" as const),
+    transport: server.transport,
   };
   try {
     const tools = await listTools(egressFor(core.env), target, {
@@ -70,9 +107,14 @@ async function probe(
     );
     return { ok: true };
   } catch (err) {
-    const code = err instanceof McpUpstreamError ? err.code : "upstream_error";
-    core.log.warn({ serverId: p.serverId, code }, "connector probe failed");
-    await core.db.withTenant(ctx, async (tx) => {
+    return probeFailure(core, p, err instanceof McpUpstreamError ? err.code : "upstream_error");
+  }
+}
+
+async function probeFailure(core: Core, p: ProbeContext, code: string) {
+  core.log.warn({ serverId: p.serverId, code }, "connector probe failed");
+  await core.db
+    .withTenant({ organizationId: p.organizationId, userId: p.userId }, async (tx) => {
       const now = new Date().toISOString();
       await tx
         .update(mcpServers)
@@ -83,9 +125,12 @@ async function probe(
         resourceType: "mcp_server",
         resourceId: p.serverId,
         actorKind: "system",
+        result: "error",
         metadata: { ok: false, toolCount: 0, code },
       });
-    });
-    return { ok: false, code };
-  }
+    })
+    .catch(() =>
+      core.log.warn({ serverId: p.serverId, code: "probe_failed" }, "connector probe could not be recorded"),
+    );
+  return { ok: false, code };
 }

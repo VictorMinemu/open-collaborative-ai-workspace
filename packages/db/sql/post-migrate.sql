@@ -254,42 +254,6 @@ $fn$;
 REVOKE ALL ON FUNCTION app.vault_grant_agents() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.vault_grant_agents() TO ocw_app;
 
--- Per-member connector connections (Phase 07.4, D-01; WINDOWS #170): a member's connection (the id of its sealed
--- credential, issuer, scopes, account label) is its owner's alone, as a personal key is. Same RESTRICTIVE shape, ANDed
--- with tenant_isolation, on the row's own `user_id`: an admin of the same organization, a session without a user and
--- any other member read 0 rows and cannot write one. FK cascades (a deleted connector) are not subject to it.
-DROP POLICY IF EXISTS personal_owner_only ON app.connector_connections;
-CREATE POLICY personal_owner_only ON app.connector_connections AS RESTRICTIVE FOR ALL
-  USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
-  WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
-
--- The `mcp.manage` path over every member's connection (WINDOWS #186): the admin's member count (UI-SPEC R4) and the
--- clearing on a mode switch or a delete (07.4-06) must still see and remove every member's row. SECURITY DEFINER as
--- ocw_migrator (BYPASSRLS), fixed search_path, scoped to the CALLER's organization (`app.organization_id` of the tenant
--- transaction, never an argument): the count returns numbers only, the clearing deletes and returns only the ids of the
--- sealed secrets the API then removes (they open only with each member's AAD). No function returns a credential, an
--- issuer, a scope or a user id. The API calls them only from the `mcp.manage` routes (`mcp/service.ts`).
-CREATE OR REPLACE FUNCTION app.connector_connection_counts(p_server_id uuid DEFAULT NULL)
-RETURNS TABLE (server_id uuid, connections integer)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
-  SELECT c.server_id, count(DISTINCT c.user_id)::int FROM app.connector_connections c
-  WHERE c.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
-    AND (p_server_id IS NULL OR c.server_id = p_server_id)
-  GROUP BY c.server_id
-$fn$;
-CREATE OR REPLACE FUNCTION app.clear_connector_connections(p_server_id uuid)
-RETURNS TABLE (secret_id uuid)
-LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
-  DELETE FROM app.connector_connections c
-  WHERE c.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
-    AND c.server_id = p_server_id
-  RETURNING c.secret_id
-$fn$;
-REVOKE ALL ON FUNCTION app.connector_connection_counts(uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION app.clear_connector_connections(uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app.connector_connection_counts(uuid) TO ocw_app;
-GRANT EXECUTE ON FUNCTION app.clear_connector_connections(uuid) TO ocw_app;
-
 -- Sealed browser sessions (Phase 07.8, D-08, F-10, P-09): a member's sign-in to a site with a bot (the id of its sealed
 -- `browser_session` secret, the site, the expiry) is its owner's alone, as a member connector connection is. Same
 -- RESTRICTIVE shape, ANDed with tenant_isolation, on the row's own `user_id`: an admin of the same organization, a
@@ -2277,7 +2241,7 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
                              'automation.model_refused', 'automation.done', 'task.finished', 'task.stopped',
                              'system.agent_chat_opened', 'onboarding.paused', 'connector.proposed',
                              'connector.expired', 'skill.required', 'skill.review_requested','work_session.scratch_expiring', 'messaging.assigned','meeting.due','usage.budget',
-                             'work_session.follow']::text[])
+                             'connections.advanced_requested','work_session.follow']::text[])
            AND coalesce((SELECT pp.digest_enabled FROM app.person_preferences pp
                           WHERE pp.organization_id = ctx.org AND pp.user_id = p_user), false),
          p_dedupe_key
@@ -2293,7 +2257,7 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
                                  'system.agent_chat_opened', 'onboarding.paused', 'connector.proposed',
                                  'connector.approved', 'connector.rejected', 'connector.expired', 'skill.offered',
                                  'skill.required', 'skill.review_requested', 'skill.review_decided', 'work_session.scratch_expiring', 'messaging.assigned','meeting.due','usage.budget',
-                                 'work_session.follow']::text[])
+                                 'connections.advanced_requested','work_session.follow']::text[])
              AND EXISTS (SELECT 1 FROM app.notice_mutes nm
                           WHERE nm.organization_id = ctx.org AND nm.user_id = p_user AND nm.kind = p_kind))
   -- Deduplicate on the producer key and, for follow, the original occurrence across epochs.
@@ -2412,10 +2376,9 @@ GRANT EXECUTE ON FUNCTION app.purge_saved_files_of(uuid) TO ocw_app;
 
 -- ---------------------------------------------------------------------------------------------------------------------
 -- 07.26 Bootstrap and connect (D-02, D-20, D-29, D-45, D-58; T-0726-04-I, -E). `app.agent_onboarding`,
--- `app.assistant_imports`, `app.assistant_import_files`, `app.connector_proposals` and `app.connector_bot_connections`
--- carry `organization_id`, so the loop at the top already gave them ENABLE + FORCE RLS and `tenant_isolation`.
--- `connector_bot_connections` stays tenant-only (D-29, D-31: any asker's proxy transaction reads the bot's account;
--- writes only through routes that check D-30).
+-- `app.assistant_imports`, `app.assistant_import_files` and `app.connector_proposals` carry `organization_id`, so the
+-- loop at the top already gave them ENABLE + FORCE RLS and `tenant_isolation`. Bots' fixed accounts are bot-custody
+-- `connector_accounts` rows (07.40 section below), tenant-readable as before (D-29, D-31).
 
 -- An interview, an import and an import's file rows are their owner's alone (D-02, D-20): another member, an admin of the
 -- same organization and a user-less session read 0 rows and cannot write one. Two policies per table:
@@ -2463,9 +2426,9 @@ DROP POLICY IF EXISTS connector_proposals_proposer_only ON app.connector_proposa
 CREATE POLICY connector_proposals_proposer_only ON app.connector_proposals AS RESTRICTIVE FOR ALL
   USING (proposer_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
   WITH CHECK (proposer_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
--- TRUNCATE ignores RLS: the app role never truncates any of the five tables.
-REVOKE TRUNCATE ON app.agent_onboarding, app.assistant_imports, app.assistant_import_files, app.connector_proposals,
-  app.connector_bot_connections FROM ocw_app;
+-- TRUNCATE ignores RLS: the app role never truncates any of the four tables.
+REVOKE TRUNCATE ON app.agent_onboarding, app.assistant_imports, app.assistant_import_files, app.connector_proposals
+  FROM ocw_app;
 
 -- The admins' lens over proposals (D-58, the HR lens pattern): the CALLER's organization's proposals only
 -- (`app.organization_id` of the tenant transaction, never an argument), filtered by status when one is given, newest
@@ -2482,30 +2445,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
 $fn$;
 REVOKE ALL ON FUNCTION app.connector_proposals_for_admin(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.connector_proposals_for_admin(text) TO ocw_app;
-
--- Clearing bots' fixed accounts (D-45), next to `app.clear_connector_connections`: deletes, in the CALLER's
--- organization only, the bot accounts of one server (a server deleted or its URL or mode changed), of one bot (a bot
--- deleted), or of that pair, and returns the ids of their sealed secrets (non-null ones) so the API removes them. At
--- least one key: both null raises and deletes nothing. Never returns a credential, a label or a user id.
-CREATE OR REPLACE FUNCTION app.clear_connector_bot_connections(p_server_id uuid, p_agent_id uuid)
-RETURNS TABLE (secret_id uuid)
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
-BEGIN
-  IF p_server_id IS NULL AND p_agent_id IS NULL THEN
-    RAISE EXCEPTION 'clear_connector_bot_connections_needs_a_key' USING ERRCODE = 'invalid_parameter_value';
-  END IF;
-  RETURN QUERY
-    WITH gone AS (
-      DELETE FROM app.connector_bot_connections b
-       WHERE b.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
-         AND (p_server_id IS NULL OR b.server_id = p_server_id)
-         AND (p_agent_id IS NULL OR b.agent_id = p_agent_id)
-      RETURNING b.secret_id AS sid)
-    SELECT g.sid FROM gone g WHERE g.sid IS NOT NULL;
-END
-$fn$;
-REVOKE ALL ON FUNCTION app.clear_connector_bot_connections(uuid, uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app.clear_connector_bot_connections(uuid, uuid) TO ocw_app;
 
 -- The hourly `onboarding.sweep` (D-03): an interview idle for 14 days (no interview turn since, or since its start)
 -- becomes `skipped`. Across organizations by design (the tick has no tenant, and the owner-only policy hides every row
@@ -3589,21 +3528,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
      ))
  )
 $fn$;
--- The review counts people, even when they have several accounts. No connection or owner id is returned.
-CREATE OR REPLACE FUNCTION app.mcp_audience_impact(p_server uuid, p_kind text, p_targets jsonb)
-RETURNS integer LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
- SELECT count(DISTINCT c.user_id)::int
- FROM app.connector_connections c
- JOIN app.org_members m ON m.organization_id=c.organization_id AND m.user_id=nullif(current_setting('app.user_id',true),'')::uuid
- WHERE c.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
- AND m.role='admin' AND m.deactivated_at IS NULL AND c.server_id=p_server AND p_kind IN ('user','unit')
- AND app.mcp_server_usable(c.server_id,c.user_id)
- AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(p_targets) AS t(target_id)
-   WHERE app.mcp_target_matches(c.organization_id,c.user_id,p_kind,t.target_id::uuid))
-$fn$;
-REVOKE ALL ON FUNCTION app.mcp_audience_impact(uuid,text,jsonb) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app.mcp_audience_impact(uuid,text,jsonb) TO ocw_app;
-
 -- Personal rules are private under RLS. Only deletion of the corresponding server can clean up every owner's rules.
 CREATE OR REPLACE FUNCTION app.delete_personal_server_rules() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
@@ -3639,19 +3563,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
 $fn$;
 REVOKE ALL ON FUNCTION app.mcp_server_usable(uuid,uuid), app.personal_rule_counts() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.mcp_server_usable(uuid,uuid), app.personal_rule_counts() TO ocw_app;
-
--- An actorless turn delivery may see whether one of the person's accounts has been shared with
--- this conversation. It gets only the server id, never the account, its label, status or credentials.
-CREATE OR REPLACE FUNCTION app.shared_connector_servers(p_user uuid,p_conversation uuid)
-RETURNS TABLE(server_id uuid) LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
- SELECT DISTINCT c.server_id FROM app.member_account_shares s
- JOIN app.connector_connections c ON c.id=s.resource_id AND c.organization_id=s.organization_id AND c.user_id=s.user_id
- WHERE s.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
-   AND s.user_id=p_user AND s.conversation_id=p_conversation AND s.revoked_at IS NULL AND s.resource_kind='connector'
-   AND (nullif(current_setting('app.user_id',true),'') IS NULL OR nullif(current_setting('app.user_id',true),'')::uuid=p_user)
-$fn$;
-REVOKE ALL ON FUNCTION app.shared_connector_servers(uuid,uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app.shared_connector_servers(uuid,uuid) TO ocw_app;
 
 -- ADR-0066. The daily worker discovers tenant ids only. Each eviction still uses withTenant and checks the cutoff.
 CREATE OR REPLACE FUNCTION app.due_file_rendition_orgs(p_after uuid)
@@ -3985,25 +3896,6 @@ CREATE CONSTRAINT TRIGGER follow_up_reviewed_revision AFTER INSERT OR UPDATE OF 
 DROP TRIGGER IF EXISTS mission_reviewed_revision ON app.missions;
 CREATE CONSTRAINT TRIGGER mission_reviewed_revision AFTER INSERT OR UPDATE OF revision,task_id,root_message_id,step,agent_id,user_id ON app.missions
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.check_background_revision();
-
--- Account deletion must not erase an unresolved refusal before a late answer. Verify the
--- exact former account on insertion and make only a verified repair timestamp mutable.
-CREATE OR REPLACE FUNCTION app.check_background_account() RETURNS trigger
-LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
-BEGIN
-  IF NEW.connection_kind IS NULL THEN RETURN NEW; END IF;
-  IF (NEW.connection_kind='member' AND EXISTS (SELECT FROM app.connector_connections c WHERE c.organization_id=NEW.organization_id
-     AND c.server_id=NEW.server_id AND c.id=NEW.connection_id AND c.user_id=NEW.user_id))
-   OR (NEW.connection_kind='organization' AND EXISTS (SELECT FROM app.connector_org_connections c WHERE c.organization_id=NEW.organization_id
-     AND c.server_id=NEW.server_id AND c.id=NEW.connection_id))
-   OR (NEW.connection_kind='bot' AND EXISTS (SELECT FROM app.connector_bot_connections c WHERE c.organization_id=NEW.organization_id
-     AND c.server_id=NEW.server_id AND c.id=NEW.connection_id AND c.agent_id=NEW.agent_id)) THEN RETURN NEW; END IF;
-  RAISE EXCEPTION 'connection not found' USING ERRCODE='foreign_key_violation';
-END
-$fn$;
-REVOKE ALL ON FUNCTION app.check_background_account() FROM PUBLIC;
-DROP TRIGGER IF EXISTS background_account_identity ON app.background_failures;
-CREATE TRIGGER background_account_identity AFTER INSERT ON app.background_failures FOR EACH ROW EXECUTE FUNCTION app.check_background_account();
 
 CREATE OR REPLACE FUNCTION app.check_background_execution() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
@@ -11828,3 +11720,780 @@ BEGIN
   GRANT EXECUTE ON FUNCTION app.advance_work_card(uuid,uuid,integer,text) TO ocw_app;
 END
 $launch$;
+
+-- ---------------------------------------------------------------- connector accounts (Phase 07.40, ADR-0115 §1)
+--
+-- D-01, D-03, D-04, D-05. Both tables carry organization_id, so the loop at the top gives them ENABLE + FORCE RLS and
+-- tenant_isolation. A member's own account keeps 07.4's strict owner-only rule (an admin of the same organization, a
+-- session without a user and any other member read 0 member rows and cannot write one); organization and bot accounts
+-- stay tenant-readable as their earlier tables were (any asker's proxy transaction reads the account it uses). FK
+-- cascades are not subject to it.
+-- Upgrade rehearsals replay this file on schemas from before 07.40: the section applies only once the table exists.
+DO $accounts$
+BEGIN
+  IF to_regclass('app.connector_accounts') IS NULL THEN RETURN; END IF;
+
+  DROP POLICY IF EXISTS personal_owner_only ON app.connector_accounts;
+  CREATE POLICY personal_owner_only ON app.connector_accounts AS RESTRICTIVE FOR ALL
+    USING (custody <> 'member' OR owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (custody <> 'member' OR owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+  REVOKE TRUNCATE ON app.connector_accounts, app.connector_account_audiences FROM ocw_app;
+
+  -- A display name made safe for selection, as the 07.30 backfill did: control and format characters removed, at most 60
+  -- UTF-16 units, "default" and empty refused. `p_fallback` (a plain ASCII word) is used when nothing safe is left.
+  CREATE OR REPLACE FUNCTION app.connector_account_label(p_raw text, p_fallback text)
+  RETURNS TABLE (label text, label_key text)
+  LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $fn$
+  DECLARE
+    v_name text;
+    v_key text;
+  BEGIN
+    v_name := left(btrim(regexp_replace(coalesce(p_raw, ''),
+      U&'[[:cntrl:]\00ad\0600-\0605\061c\06dd\070f\0890\0891\08e2\180e\200b-\200f\202a-\202e\2060-\206f\feff\fff9-\fffb\+0110bd\+0110cd\+013430-\+01343f\+01bca0-\+01bca3\+01d173-\+01d17a\+0e0001\+0e0020-\+0e007f]', '', 'g')), 60);
+    IF char_length(v_name) + regexp_count(v_name, U&'[\+010000-\+10ffff]') > 60 THEN
+      v_name := left(v_name, 30);
+    END IF;
+    v_name := btrim(v_name);
+    v_key := lower(app.unaccent('app.unaccent'::regdictionary, normalize(v_name, NFKD)));
+    IF v_key IS NULL OR v_key IN ('', 'default') OR char_length(v_key) > 240 THEN
+      RETURN QUERY SELECT p_fallback, lower(p_fallback);
+    ELSE
+      RETURN QUERY SELECT v_name, v_key;
+    END IF;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.connector_account_label(text, text) FROM PUBLIC;
+
+  -- A unit target only on a `units` account, a person only on a `people` account: a target never silently turns another
+  -- kind of account into a shared one; and only a unit or member of the same organization. AFTER the row: the tenant
+  -- policy refuses a cross-tenant row first.
+  CREATE OR REPLACE FUNCTION app.check_connector_account_audience() RETURNS trigger
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  BEGIN
+    IF NOT EXISTS (SELECT 1 FROM app.connector_accounts a
+       WHERE a.organization_id = NEW.organization_id AND a.id = NEW.account_id
+         AND ((NEW.kind = 'unit' AND a.audience_kind = 'units') OR (NEW.kind = 'user' AND a.audience_kind = 'people'))) THEN
+      RAISE EXCEPTION 'connector_account_audience_kind' USING ERRCODE = 'check_violation';
+    END IF;
+    -- 07.40 review LO-03: the target is a unit or a member of the account's own organization, on insert and on every
+    -- update. A unit deleted later leaves its row (it then matches nobody); a target never names another tenant's id.
+    IF NEW.kind = 'unit' AND NOT EXISTS (SELECT 1 FROM app.org_units u
+       WHERE u.id = NEW.target_id AND u.organization_id = NEW.organization_id) THEN
+      RAISE EXCEPTION 'connector_account_audience_target' USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.kind = 'user' AND NOT EXISTS (SELECT 1 FROM app.org_members m
+       WHERE m.user_id = NEW.target_id AND m.organization_id = NEW.organization_id) THEN
+      RAISE EXCEPTION 'connector_account_audience_target' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.check_connector_account_audience() FROM PUBLIC;
+  DROP TRIGGER IF EXISTS connector_account_audience_kind ON app.connector_account_audiences;
+  CREATE TRIGGER connector_account_audience_kind AFTER INSERT OR UPDATE ON app.connector_account_audiences
+    FOR EACH ROW EXECUTE FUNCTION app.check_connector_account_audience();
+
+  -- The accounts one call may use (D-03, D-04): the turn's bot's own account, the caller's own accounts, and every shared
+  -- account whose audience holds the caller (a unit target includes its subtree), ranked by specificity: bot 3000 > owner
+  -- 2000 > people 1000 > units 100 + the depth of the deepest matched unit > company 0. Only the caller's own lens: the
+  -- organization is the tenant transaction's, the user must be the transaction's user, and the server's own audience still
+  -- wins (`mcp_server_usable`). A pending bot choice is no account. Never returns a secret reference, an issuer or another
+  -- person's account. The conversation rule (who reads the result) is applied by the API on top.
+  CREATE OR REPLACE FUNCTION app.connector_account_candidates(p_server uuid, p_user uuid, p_agent uuid)
+  RETURNS TABLE (account_id uuid, label text, label_key text, custody text, audience_kind text, rank integer,
+    is_default boolean, status text, legacy_org boolean)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT a.id, a.label, a.label_key, a.custody, a.audience_kind,
+      CASE a.audience_kind
+        WHEN 'bot' THEN 3000
+        WHEN 'owner' THEN 2000
+        WHEN 'people' THEN 1000
+        WHEN 'units' THEN 100 + coalesce((
+          SELECT max(cardinality(u.path)) FROM app.connector_account_audiences t
+            JOIN app.org_units u ON u.organization_id = t.organization_id AND u.id = t.target_id
+           WHERE t.organization_id = a.organization_id AND t.account_id = a.id AND t.kind = 'unit'
+             AND app.mcp_target_matches(a.organization_id, p_user, 'unit', t.target_id)), 0)
+        ELSE 0 END,
+      a.is_default, a.status, coalesce(a.aad_form = 3, false)
+    FROM app.connector_accounts a
+    WHERE a.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+      AND a.server_id = p_server AND a.status <> 'pending'
+      AND p_user = nullif(current_setting('app.user_id', true), '')::uuid
+      AND app.mcp_server_usable(p_server, p_user)
+      AND ((a.audience_kind = 'bot' AND a.agent_id = p_agent)
+        OR (a.audience_kind = 'owner' AND a.owner_user_id = p_user)
+        OR a.audience_kind = 'company'
+        OR (a.audience_kind IN ('units', 'people') AND EXISTS (
+          SELECT 1 FROM app.connector_account_audiences t
+           WHERE t.organization_id = a.organization_id AND t.account_id = a.id
+             AND ((t.kind = 'unit' AND a.audience_kind = 'units') OR (t.kind = 'user' AND a.audience_kind = 'people'))
+             AND app.mcp_target_matches(a.organization_id, p_user, t.kind, t.target_id))))
+  $fn$;
+  REVOKE ALL ON FUNCTION app.connector_account_candidates(uuid, uuid, uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.connector_account_candidates(uuid, uuid, uuid) TO ocw_app;
+
+  -- Account deletion must not erase an unresolved refusal before a late answer: a background failure names the exact
+  -- account it refused on, checked on insertion against the one account table (07.40, D-05; every account kept its
+  -- earlier id). The custody must match the recorded kind and its owner or bot.
+  CREATE OR REPLACE FUNCTION app.check_background_account() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+  BEGIN
+    IF NEW.connection_kind IS NULL THEN RETURN NEW; END IF;
+    IF EXISTS (SELECT FROM app.connector_accounts a WHERE a.organization_id=NEW.organization_id
+       AND a.server_id=NEW.server_id AND a.id=NEW.connection_id
+       AND ((NEW.connection_kind='member' AND a.custody='member' AND a.owner_user_id=NEW.user_id)
+         OR (NEW.connection_kind='organization' AND a.custody='org')
+         OR (NEW.connection_kind='bot' AND a.custody='bot' AND a.agent_id=NEW.agent_id))) THEN RETURN NEW; END IF;
+    RAISE EXCEPTION 'connection not found' USING ERRCODE='foreign_key_violation';
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.check_background_account() FROM PUBLIC;
+  DROP TRIGGER IF EXISTS background_account_identity ON app.background_failures;
+  CREATE TRIGGER background_account_identity AFTER INSERT ON app.background_failures
+    FOR EACH ROW EXECUTE FUNCTION app.check_background_account();
+
+  -- 07.40-02 (D-01, D-02, D-04; R-02, R-04, R-07): every audience question has one function. Each is SECURITY DEFINER as
+  -- ocw_migrator with a fixed search_path, takes the organization from the tenant transaction (`app.organization_id`,
+  -- never an argument), so another organization's account id answers nothing, and returns ids, kinds, booleans or counts
+  -- only: never a label, a secret reference, an issuer or an owner.
+
+  -- Changing a shared account's audience (company ↔ units ↔ people) drops the targets of the earlier kind: an account
+  -- never keeps a target its kind does not read, and a kind with no target left matches nobody (never everyone).
+  CREATE OR REPLACE FUNCTION app.prune_connector_account_audience() RETURNS trigger
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  BEGIN
+    DELETE FROM app.connector_account_audiences t
+     WHERE t.organization_id = NEW.organization_id AND t.account_id = NEW.id
+       AND NOT ((t.kind = 'unit' AND NEW.audience_kind = 'units') OR (t.kind = 'user' AND NEW.audience_kind = 'people'));
+    RETURN NEW;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.prune_connector_account_audience() FROM PUBLIC;
+  DROP TRIGGER IF EXISTS connector_account_audience_prune ON app.connector_accounts;
+  CREATE TRIGGER connector_account_audience_prune AFTER UPDATE OF audience_kind ON app.connector_accounts
+    FOR EACH ROW WHEN (OLD.audience_kind IS DISTINCT FROM NEW.audience_kind)
+    EXECUTE FUNCTION app.prune_connector_account_audience();
+
+  -- Is `p_user` in the account's audience? The owner for an own account; every active member for a company account; a
+  -- member matching some target for a units / people account (a unit target includes its subtree; a deleted unit or an
+  -- account without targets matches nobody); never a person for a bot's account. Always ANDed with the server's own
+  -- audience (`mcp_server_usable`, which also refuses a deactivated or foreign member). Used for readers (R-02), so it
+  -- may be asked about anyone of the organization; it answers a boolean only.
+  CREATE OR REPLACE FUNCTION app.connector_account_in_audience(p_account uuid, p_user uuid)
+  RETURNS boolean
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT EXISTS (
+      SELECT 1 FROM app.connector_accounts a
+       WHERE a.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+         AND a.id = p_account
+         AND app.mcp_server_usable(a.server_id, p_user)
+         AND ((a.audience_kind = 'owner' AND a.owner_user_id = p_user)
+           OR a.audience_kind = 'company'
+           OR (a.audience_kind IN ('units', 'people') AND EXISTS (
+             SELECT 1 FROM app.connector_account_audiences t
+              WHERE t.organization_id = a.organization_id AND t.account_id = a.id
+                AND ((t.kind = 'unit' AND a.audience_kind = 'units') OR (t.kind = 'user' AND a.audience_kind = 'people'))
+                AND app.mcp_target_matches(a.organization_id, p_user, t.kind, t.target_id)))))
+  $fn$;
+  REVOKE ALL ON FUNCTION app.connector_account_in_audience(uuid, uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.connector_account_in_audience(uuid, uuid) TO ocw_app;
+
+  -- R-02: a team or named-people account is offered in a conversation only when EVERY reader is in its audience. No
+  -- readers, or an unknown (null) reader, is never covered.
+  CREATE OR REPLACE FUNCTION app.connector_account_covers(p_account uuid, p_readers uuid[])
+  RETURNS boolean
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT coalesce(cardinality(p_readers), 0) > 0
+       AND NOT EXISTS (
+         SELECT 1 FROM unnest(p_readers) AS r(user_id)
+          WHERE r.user_id IS NULL OR NOT app.connector_account_in_audience(p_account, r.user_id))
+  $fn$;
+  REVOKE ALL ON FUNCTION app.connector_account_covers(uuid, uuid[]) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.connector_account_covers(uuid, uuid[]) TO ocw_app;
+
+  -- The turn policy's offer list (D-04): every account `p_user` may use, plus the turn's bot's own account, per server,
+  -- with ids and kinds only (no label, status, owner or secret). A pending bot choice is no account. The session must be
+  -- `p_user`'s own or have no person at all (an actorless turn delivery, as `shared_connector_servers`); another person's
+  -- lens answers nothing. The conversation rule (who reads) is applied on top by the caller.
+  CREATE OR REPLACE FUNCTION app.connector_account_offers(p_user uuid, p_agent uuid)
+  RETURNS TABLE (server_id uuid, account_id uuid, custody text, audience_kind text)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT a.server_id, a.id, a.custody, a.audience_kind
+      FROM app.connector_accounts a
+     WHERE a.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+       AND a.status <> 'pending'
+       AND (nullif(current_setting('app.user_id', true), '') IS NULL
+         OR nullif(current_setting('app.user_id', true), '')::uuid = p_user)
+       AND app.mcp_server_usable(a.server_id, p_user)
+       AND ((a.audience_kind = 'bot' AND a.agent_id = p_agent)
+         OR (a.audience_kind = 'owner' AND a.owner_user_id = p_user)
+         OR a.audience_kind = 'company'
+         OR (a.audience_kind IN ('units', 'people') AND EXISTS (
+           SELECT 1 FROM app.connector_account_audiences t
+            WHERE t.organization_id = a.organization_id AND t.account_id = a.id
+              AND ((t.kind = 'unit' AND a.audience_kind = 'units') OR (t.kind = 'user' AND a.audience_kind = 'people'))
+              AND app.mcp_target_matches(a.organization_id, p_user, t.kind, t.target_id))))
+  $fn$;
+  REVOKE ALL ON FUNCTION app.connector_account_offers(uuid, uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.connector_account_offers(uuid, uuid) TO ocw_app;
+
+  -- "Who can use X" (R-04): how many active members are in the account's audience. A count only; the API decides first
+  -- who may ask (members for accounts they can use, leads for their units, `mcp.manage` for every account).
+  CREATE OR REPLACE FUNCTION app.connector_account_people(p_account uuid)
+  RETURNS integer
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT count(*)::int FROM app.org_members m
+     WHERE m.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+       AND m.deactivated_at IS NULL
+       AND app.connector_account_in_audience(p_account, m.user_id)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.connector_account_people(uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.connector_account_people(uuid) TO ocw_app;
+
+  -- One clearing for every custody (Pitfall 10): a server deleted or its URL changed clears every custody, a mode change
+  -- the custodies the new mode no longer supports, a deleted bot its own accounts. In the caller's organization only; at
+  -- least one of server and bot, and one or more known custodies, else it raises and deletes nothing. Returns only the ids
+  -- of the sealed secrets (non-null) the API then removes.
+  CREATE OR REPLACE FUNCTION app.clear_connector_accounts(p_server uuid, p_agent uuid, p_custodies text[])
+  RETURNS TABLE (secret_id uuid)
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  DECLARE
+    v_org uuid := nullif(current_setting('app.organization_id', true), '')::uuid;
+  BEGIN
+    IF p_server IS NULL AND p_agent IS NULL THEN
+      RAISE EXCEPTION 'clear_connector_accounts_needs_a_key' USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    IF coalesce(cardinality(p_custodies), 0) = 0 OR EXISTS (
+         SELECT 1 FROM unnest(p_custodies) AS c(custody) WHERE c.custody IS NULL OR c.custody NOT IN ('member', 'org', 'bot')) THEN
+      RAISE EXCEPTION 'clear_connector_accounts_custody' USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    RETURN QUERY
+      WITH gone AS (
+        DELETE FROM app.connector_accounts a
+         WHERE a.organization_id = v_org
+           AND (p_server IS NULL OR a.server_id = p_server)
+           AND (p_agent IS NULL OR a.agent_id = p_agent)
+           AND a.custody = ANY (p_custodies)
+        RETURNING a.secret_id AS sid)
+      SELECT g.sid FROM gone g WHERE g.sid IS NOT NULL;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.clear_connector_accounts(uuid, uuid, text[]) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.clear_connector_accounts(uuid, uuid, text[]) TO ocw_app;
+
+  -- The member readers answer from the one account table (CC-04), with their 07.4 signatures and result shapes; they read
+  -- member custody only. The admin's member count (UI-SPEC R4) is a number per server, never an owner id.
+  CREATE OR REPLACE FUNCTION app.connector_connection_counts(p_server_id uuid DEFAULT NULL)
+  RETURNS TABLE (server_id uuid, connections integer)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT a.server_id, count(DISTINCT a.owner_user_id)::int FROM app.connector_accounts a
+    WHERE a.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+      AND a.custody = 'member'
+      AND (p_server_id IS NULL OR a.server_id = p_server_id)
+    GROUP BY a.server_id
+  $fn$;
+  REVOKE ALL ON FUNCTION app.connector_connection_counts(uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.connector_connection_counts(uuid) TO ocw_app;
+
+  -- An actorless turn delivery may see whether one of the person's accounts has been shared with this conversation. It
+  -- gets only the server id, never the account, its label, status or credentials.
+  CREATE OR REPLACE FUNCTION app.shared_connector_servers(p_user uuid, p_conversation uuid)
+  RETURNS TABLE (server_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT DISTINCT a.server_id FROM app.member_account_shares s
+    JOIN app.connector_accounts a ON a.id = s.resource_id AND a.organization_id = s.organization_id
+      AND a.custody = 'member' AND a.owner_user_id = s.user_id
+    WHERE s.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+      AND s.user_id = p_user AND s.conversation_id = p_conversation AND s.revoked_at IS NULL
+      AND s.resource_kind = 'connector'
+      AND (nullif(current_setting('app.user_id', true), '') IS NULL
+        OR nullif(current_setting('app.user_id', true), '')::uuid = p_user)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.shared_connector_servers(uuid, uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.shared_connector_servers(uuid, uuid) TO ocw_app;
+
+  -- The review counts people, even when they have several accounts. No account or owner id is returned.
+  CREATE OR REPLACE FUNCTION app.mcp_audience_impact(p_server uuid, p_kind text, p_targets jsonb)
+  RETURNS integer
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT count(DISTINCT a.owner_user_id)::int
+    FROM app.connector_accounts a
+    JOIN app.org_members m ON m.organization_id = a.organization_id
+      AND m.user_id = nullif(current_setting('app.user_id', true), '')::uuid
+    WHERE a.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+      AND a.custody = 'member'
+      AND m.role = 'admin' AND m.deactivated_at IS NULL AND a.server_id = p_server AND p_kind IN ('user', 'unit')
+      AND app.mcp_server_usable(a.server_id, a.owner_user_id)
+      AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(p_targets) AS t(target_id)
+        WHERE app.mcp_target_matches(a.organization_id, a.owner_user_id, p_kind, t.target_id::uuid))
+  $fn$;
+  REVOKE ALL ON FUNCTION app.mcp_audience_impact(uuid, text, jsonb) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.mcp_audience_impact(uuid, text, jsonb) TO ocw_app;
+END
+$accounts$;
+
+-- ---------------------------------------------------------------- connect by talking (Phase 07.41, ADR-0115 §2)
+--
+-- D-02, D-03. `connect_requests` carries organization_id, so the loop at the top gives it ENABLE + FORCE RLS and
+-- tenant_isolation. A request is its asker's alone, the strict owner-only shape on the row's own `asker_user_id`: an
+-- admin of the same organization, another member and a session without a user read 0 rows and cannot insert, update or
+-- delete one (the OAuth callback reads it as the asker). FK cascades are not subject to it.
+-- Upgrade rehearsals replay this file on schemas from before 07.41: the section applies only once the table exists.
+DO $connect$
+BEGIN
+  IF to_regclass('app.connect_requests') IS NULL THEN RETURN; END IF;
+
+  DROP POLICY IF EXISTS personal_owner_only ON app.connect_requests;
+  CREATE POLICY personal_owner_only ON app.connect_requests AS RESTRICTIVE FOR ALL
+    USING (asker_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (asker_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+  REVOKE TRUNCATE ON app.connect_requests FROM ocw_app;
+END
+$connect$;
+
+-- Connect from a session (Phase 07.42, ADR-0117 §6). Both tables carry organization_id, so the loop at the top gives them
+-- ENABLE + FORCE RLS and tenant_isolation.
+-- - `connect_session_cards`: a request stays its asker's alone (above), so what the session's other readers see of its
+--   card is this copy of its coarse fields. A row is read by whoever has one of the seeing relations of the
+--   `work_sessions` backstop, decided by `app.work_session_access` alone; a transaction without a user reads none. Only
+--   the asker writes it, and only a reader of the session starts one. The asker keeps reading their own row after losing
+--   the session: PostgreSQL judges an UPDATE by the SELECT policy too, and the last state of a sign-in that was already
+--   under way must still land. It tells them nothing their own request does not. The route decides what is shown.
+-- - `connect_work_calls`: a person's own calls, append-only, so nobody but the clock gives a call back.
+-- TRUNCATE ignores RLS, so the app role never truncates either.
+DO $connect_work$
+BEGIN
+  IF to_regclass('app.connect_session_cards') IS NULL THEN RETURN; END IF;
+
+  DROP POLICY IF EXISTS session_readers ON app.connect_session_cards;
+  CREATE POLICY session_readers ON app.connect_session_cards AS RESTRICTIVE FOR SELECT
+    USING (asker_user_id = nullif(current_setting('app.user_id', true), '')::uuid
+      OR app.work_session_access(work_session_id, nullif(current_setting('app.user_id', true), '')::uuid)
+         && ARRAY['creator', 'creator_left', 'device_owner', 'viewer', 'admin']::text[]);
+  DROP POLICY IF EXISTS asker_insert ON app.connect_session_cards;
+  CREATE POLICY asker_insert ON app.connect_session_cards AS RESTRICTIVE FOR INSERT
+    WITH CHECK (asker_user_id = nullif(current_setting('app.user_id', true), '')::uuid
+      AND app.work_session_access(work_session_id, nullif(current_setting('app.user_id', true), '')::uuid)
+          && ARRAY['creator', 'creator_left', 'device_owner', 'viewer', 'admin']::text[]);
+  DROP POLICY IF EXISTS asker_update ON app.connect_session_cards;
+  CREATE POLICY asker_update ON app.connect_session_cards AS RESTRICTIVE FOR UPDATE
+    USING (asker_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (asker_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+  DROP POLICY IF EXISTS asker_delete ON app.connect_session_cards;
+  CREATE POLICY asker_delete ON app.connect_session_cards AS RESTRICTIVE FOR DELETE
+    USING (asker_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+  REVOKE TRUNCATE ON app.connect_session_cards FROM ocw_app;
+
+  DROP POLICY IF EXISTS personal_owner_only ON app.connect_work_calls;
+  CREATE POLICY personal_owner_only ON app.connect_work_calls AS RESTRICTIVE FOR ALL
+    USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+  REVOKE UPDATE, DELETE, TRUNCATE ON app.connect_work_calls FROM ocw_app;
+END
+$connect_work$;
+
+-- ---------------------------------------------------------------- registry mirror (Phase 07.41, D-04, R-07, ADR-0115)
+--
+-- One copy of the public MCP registry per install. Both tables are global (no organization_id, so the tenant loop
+-- above leaves them alone) and hold public data only: registry rows with header names, never values, and the sync
+-- cursor. Every request reads them (`registry_read`, no tenant needed). A server the registry removed stays as an
+-- inert tombstone (status `deleted`, name and registry time only) that every read path filters out. Nobody writes
+-- the tables directly: the generic grant at the top of this file is taken back, and only the three SECURITY DEFINER
+-- writers below change them. All three refuse a tenant or a user context, the same guard as app.purge_web_cache: only
+-- the global tick (and the sync worker's sign-in check, which runs without a tenant) may call them.
+-- Upgrade rehearsals replay this file on schemas from before 07.41: the section applies only once the tables exist.
+DO $registry$
+BEGIN
+  IF to_regclass('app.mcp_registry_servers') IS NULL OR to_regclass('app.mcp_registry_sync') IS NULL THEN RETURN; END IF;
+
+  ALTER TABLE app.mcp_registry_servers ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE app.mcp_registry_servers FORCE ROW LEVEL SECURITY;
+  ALTER TABLE app.mcp_registry_sync ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE app.mcp_registry_sync FORCE ROW LEVEL SECURITY;
+  DROP POLICY IF EXISTS registry_read ON app.mcp_registry_servers;
+  -- The policy stays USING (true) on purpose. A real qual here (e.g. `status <> 'deleted'`) becomes a security
+  -- barrier, and the planner may then no longer push the non-leakproof pg_trgm operators (`%`, ILIKE) into the GIN
+  -- index, so every search would read the whole table. Tombstones are kept out of reads instead by what they hold:
+  -- `mcp_registry_servers_tombstone_ck` leaves them no version, remote, URL or search text (so no search matches one
+  -- and no connect can use one), and every read path filters `status = 'active'` (search) or `status <> 'deleted'`.
+  CREATE POLICY registry_read ON app.mcp_registry_servers AS PERMISSIVE FOR SELECT TO ocw_app USING (true);
+  DROP POLICY IF EXISTS registry_read ON app.mcp_registry_sync;
+  CREATE POLICY registry_read ON app.mcp_registry_sync AS PERMISSIVE FOR SELECT TO ocw_app USING (true);
+  REVOKE ALL ON app.mcp_registry_servers, app.mcp_registry_sync FROM ocw_app, ocw_auth, PUBLIC;
+  GRANT SELECT ON app.mcp_registry_servers, app.mcp_registry_sync TO ocw_app;
+
+  -- Fuzzy search over the server's short name and title (pg_trgm lives in schema app). Serves `search_text
+  -- OPERATOR(app.%) $q` and `OPERATOR(app.<%)`; search keeps `status = 'active'` in the query, which excludes
+  -- `deprecated` rows and tombstones (whose search_text is NULL, so they can never match a search anyway).
+  CREATE INDEX IF NOT EXISTS mcp_registry_servers_search_trgm
+    ON app.mcp_registry_servers USING gin (search_text app.gin_trgm_ops);
+
+  INSERT INTO app.mcp_registry_sync (id) VALUES (1) ON CONFLICT DO NOTHING;
+
+  -- Applies one page of registry rows (at most 500), upserting by name. Monotonic: a row older than the stored
+  -- `updated_at_registry` changes nothing, so an old page never rolls a newer row back. `status: deleted` (moderation
+  -- removals) never DELETEs: it turns the row into a tombstone that keeps the name and the registry time and clears
+  -- everything else, and it is stored even for a name never seen, so a stale or retried page carrying an older active
+  -- or deprecated version can never bring the server back. A tombstone yields only to a strictly newer row (a tie goes
+  -- to the removal). `deprecated` is kept and hidden from search. A row that breaks a CHECK, a closed value or a type
+  -- is skipped and counted, never stored. `signin_kind`, when given, caches the way in; when omitted, a refresh of the
+  -- same version and address keeps it, and any change of either (a restore included) resets it to unknown.
+  -- Counts: `upserted` active rows written, `hidden` deprecated rows written, `removed` live rows turned into
+  -- tombstones (a new or refreshed tombstone is not counted), `skipped` refused rows; a stale row is counted nowhere.
+  CREATE OR REPLACE FUNCTION app.mcp_registry_apply(p_rows jsonb) RETURNS jsonb
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = app, pg_temp AS $fn$
+  DECLARE
+    r jsonb;
+    n int;
+    v_at timestamptz;
+    v_status text;
+    v_kind text;
+    v_prev text;
+    v_upserted int := 0;
+    v_removed int := 0;
+    v_hidden int := 0;
+    v_skipped int := 0;
+  BEGIN
+    IF nullif(current_setting('app.organization_id', true), '') IS NOT NULL
+       OR nullif(current_setting('app.user_id', true), '') IS NOT NULL THEN
+      RAISE EXCEPTION 'the registry mirror is written only without a tenant or a user' USING ERRCODE = '42501';
+    END IF;
+    IF p_rows IS NULL OR jsonb_typeof(p_rows) <> 'array' OR jsonb_array_length(p_rows) > 500 THEN
+      RAISE EXCEPTION 'registry rows must be a JSON array of at most 500' USING ERRCODE = '22023';
+    END IF;
+    FOR r IN SELECT e FROM jsonb_array_elements(p_rows) AS e LOOP
+      BEGIN
+        IF jsonb_typeof(r) IS DISTINCT FROM 'object'
+           OR jsonb_typeof(r -> 'name') IS DISTINCT FROM 'string'
+           OR jsonb_typeof(r -> 'status') IS DISTINCT FROM 'string'
+           OR jsonb_typeof(r -> 'updated_at_registry') IS DISTINCT FROM 'string'
+           OR EXISTS (SELECT 1 FROM unnest(ARRAY['version', 'title', 'description', 'website_url', 'remote_type',
+                                                 'remote_url_template', 'search_text', 'signin_kind']) AS k(key)
+                       WHERE jsonb_typeof(r -> k.key) NOT IN ('string', 'null')) THEN
+          v_skipped := v_skipped + 1;
+          CONTINUE;
+        END IF;
+        v_status := r ->> 'status';
+        v_at := (r ->> 'updated_at_registry')::timestamptz;
+        v_prev := NULL;
+        SELECT s.status INTO v_prev FROM app.mcp_registry_servers s WHERE s.name = r ->> 'name' FOR UPDATE;
+        IF v_status = 'deleted' THEN
+          INSERT INTO app.mcp_registry_servers AS s (name, status, updated_at_registry, synced_at)
+          VALUES (r ->> 'name', 'deleted', v_at, now())
+          ON CONFLICT (name) DO UPDATE SET
+            version = NULL,
+            title = NULL,
+            description = NULL,
+            website_url = NULL,
+            remote_type = NULL,
+            remote_url_template = NULL,
+            url_variables = '{}'::jsonb,
+            header_inputs = '[]'::jsonb,
+            status = 'deleted',
+            updated_at_registry = excluded.updated_at_registry,
+            search_text = NULL,
+            signin_kind = 'unknown',
+            signin_checked_at = NULL,
+            synced_at = now()
+          WHERE s.updated_at_registry <= excluded.updated_at_registry;
+          GET DIAGNOSTICS n = ROW_COUNT;
+          IF n > 0 AND v_prev IS NOT NULL AND v_prev <> 'deleted' THEN v_removed := v_removed + 1; END IF;
+          CONTINUE;
+        END IF;
+        v_kind := r ->> 'signin_kind';
+        INSERT INTO app.mcp_registry_servers AS s (name, version, title, description, website_url, remote_type,
+            remote_url_template, url_variables, header_inputs, status, updated_at_registry, search_text, signin_kind,
+            signin_checked_at, synced_at)
+        VALUES (r ->> 'name', r ->> 'version', r ->> 'title', r ->> 'description', r ->> 'website_url',
+            r ->> 'remote_type', r ->> 'remote_url_template', coalesce(r -> 'url_variables', '{}'::jsonb),
+            coalesce(r -> 'header_inputs', '[]'::jsonb), v_status, v_at, r ->> 'search_text',
+            coalesce(v_kind, 'unknown'), CASE WHEN v_kind IS NOT NULL AND v_kind <> 'unknown' THEN now() END, now())
+        ON CONFLICT (name) DO UPDATE SET
+          version = excluded.version,
+          title = excluded.title,
+          description = excluded.description,
+          website_url = excluded.website_url,
+          remote_type = excluded.remote_type,
+          remote_url_template = excluded.remote_url_template,
+          url_variables = excluded.url_variables,
+          header_inputs = excluded.header_inputs,
+          status = excluded.status,
+          updated_at_registry = excluded.updated_at_registry,
+          search_text = excluded.search_text,
+          signin_kind = CASE
+            WHEN v_kind IS NOT NULL THEN excluded.signin_kind
+            WHEN (s.version, s.remote_type, s.remote_url_template, s.url_variables, s.header_inputs)
+                 IS DISTINCT FROM (excluded.version, excluded.remote_type, excluded.remote_url_template,
+                                   excluded.url_variables, excluded.header_inputs) THEN 'unknown'
+            ELSE s.signin_kind END,
+          signin_checked_at = CASE
+            WHEN v_kind IS NOT NULL THEN excluded.signin_checked_at
+            WHEN (s.version, s.remote_type, s.remote_url_template, s.url_variables, s.header_inputs)
+                 IS DISTINCT FROM (excluded.version, excluded.remote_type, excluded.remote_url_template,
+                                   excluded.url_variables, excluded.header_inputs) THEN NULL
+            ELSE s.signin_checked_at END,
+          synced_at = now()
+        WHERE s.updated_at_registry < excluded.updated_at_registry
+           OR (s.status <> 'deleted' AND s.updated_at_registry = excluded.updated_at_registry);
+        GET DIAGNOSTICS n = ROW_COUNT;
+        IF v_status = 'deprecated' THEN v_hidden := v_hidden + n; ELSE v_upserted := v_upserted + n; END IF;
+      EXCEPTION WHEN integrity_constraint_violation OR data_exception THEN
+        v_skipped := v_skipped + 1;
+      END;
+    END LOOP;
+    RETURN jsonb_build_object('upserted', v_upserted, 'removed', v_removed, 'hidden', v_hidden, 'skipped', v_skipped);
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.mcp_registry_apply(jsonb) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.mcp_registry_apply(jsonb) TO ocw_app;
+
+  -- Caches the way in found by a sign-in check for exactly the row that was checked: same name, version and
+  -- `updated_at_registry`, not a tombstone. UPDATE only: it never inserts, so a check that finishes after the server
+  -- was removed, replaced or never stored changes nothing (returns false). `unknown` clears the checked time.
+  CREATE OR REPLACE FUNCTION app.mcp_registry_set_signin_kind(p_name text, p_version text,
+    p_updated_at_registry timestamptz, p_kind text) RETURNS boolean
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = app, pg_temp AS $fn$
+  DECLARE
+    n int;
+  BEGIN
+    IF nullif(current_setting('app.organization_id', true), '') IS NOT NULL
+       OR nullif(current_setting('app.user_id', true), '') IS NOT NULL THEN
+      RAISE EXCEPTION 'the registry mirror is written only without a tenant or a user' USING ERRCODE = '42501';
+    END IF;
+    IF p_kind IS NULL OR p_kind NOT IN ('direct', 'company_app', 'key', 'unknown') THEN
+      RAISE EXCEPTION 'unknown sign-in kind' USING ERRCODE = '23514', CONSTRAINT = 'mcp_registry_servers_signin_kind_ck';
+    END IF;
+    UPDATE app.mcp_registry_servers s
+       SET signin_kind = p_kind,
+           signin_checked_at = CASE WHEN p_kind <> 'unknown' THEN now() END
+     WHERE s.name = p_name
+       AND s.version = p_version
+       AND s.updated_at_registry = p_updated_at_registry
+       AND s.status <> 'deleted';
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n > 0;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.mcp_registry_set_signin_kind(text, text, timestamptz, text) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.mcp_registry_set_signin_kind(text, text, timestamptz, text) TO ocw_app;
+
+  -- Sets the singleton's cursor state as given (the tick reads it first and passes what it keeps). The CHECKs bound
+  -- the cursor (512) and close the error code to `^[a-z_]{1,40}$`.
+  CREATE OR REPLACE FUNCTION app.mcp_registry_checkpoint(p_checkpoint timestamptz, p_pending_since timestamptz,
+    p_pending_cursor text, p_last_ok_at timestamptz, p_error_code text) RETURNS void
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = app, pg_temp AS $fn$
+  BEGIN
+    IF nullif(current_setting('app.organization_id', true), '') IS NOT NULL
+       OR nullif(current_setting('app.user_id', true), '') IS NOT NULL THEN
+      RAISE EXCEPTION 'the registry mirror is written only without a tenant or a user' USING ERRCODE = '42501';
+    END IF;
+    INSERT INTO app.mcp_registry_sync AS s (id, checkpoint, pending_since, pending_cursor, last_ok_at,
+        last_error_code, updated_at)
+    VALUES (1, p_checkpoint, p_pending_since, p_pending_cursor, p_last_ok_at, p_error_code, now())
+    ON CONFLICT (id) DO UPDATE SET
+      checkpoint = excluded.checkpoint,
+      pending_since = excluded.pending_since,
+      pending_cursor = excluded.pending_cursor,
+      last_ok_at = excluded.last_ok_at,
+      last_error_code = excluded.last_error_code,
+      updated_at = now();
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.mcp_registry_checkpoint(timestamptz, timestamptz, text, timestamptz, text) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.mcp_registry_checkpoint(timestamptz, timestamptz, text, timestamptz, text) TO ocw_app;
+END
+$registry$;
+
+-- Connector calls of Work Zone prompts (Phase 07.42, ADR-0117 §3; D-03). `work_connector_calls` carries organization_id,
+-- so the loop at the top gives it ENABLE + FORCE RLS and `tenant_isolation`. A row names a person's account, so it also
+-- follows its session's audience, as the session's prompts do; a user-less system transaction passes through the session
+-- policy's own rule. TRUNCATE ignores RLS, and the rows are what keeps a replayed frame from calling a service twice and
+-- what a prompt's cap counts, so the app role never truncates them.
+DO $work_connector_calls$
+BEGIN
+  IF to_regclass('app.work_connector_calls') IS NULL THEN RETURN; END IF;
+
+  DROP POLICY IF EXISTS audience_backstop ON app.work_connector_calls;
+  CREATE POLICY audience_backstop ON app.work_connector_calls AS RESTRICTIVE FOR ALL
+    USING (EXISTS (SELECT 1 FROM app.work_sessions s WHERE s.id = work_connector_calls.work_session_id))
+    WITH CHECK (EXISTS (SELECT 1 FROM app.work_sessions s WHERE s.id = work_connector_calls.work_session_id));
+  REVOKE TRUNCATE ON app.work_connector_calls FROM ocw_app;
+END
+$work_connector_calls$;
+
+-- Advanced connections. The generic loop enables and forces tenant RLS.
+DO $providers$
+BEGIN
+  IF to_regclass('app.connection_providers') IS NULL THEN RETURN; END IF;
+  REVOKE TRUNCATE ON app.connection_providers FROM ocw_app;
+END
+$providers$;
+
+-- An advanced connection request coalesces asks for the organization. The service waits themselves
+-- remain private even from admins. Only bounded summaries and the ids needed for delivery cross RLS.
+DO $advanced$
+BEGIN
+  IF to_regclass('app.advanced_connection_requests') IS NULL THEN RETURN; END IF;
+  REVOKE TRUNCATE ON app.advanced_connection_requests, app.advanced_connection_waiters,
+    app.advanced_connection_admin_cards FROM ocw_app;
+  DROP POLICY IF EXISTS personal_owner_only ON app.advanced_connection_waiters;
+  CREATE POLICY personal_owner_only ON app.advanced_connection_waiters AS RESTRICTIVE FOR ALL
+    USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+
+  -- The nullable FK must belong to the same member and tenant (FK existence alone bypasses RLS).
+  CREATE OR REPLACE FUNCTION app.advanced_waiter_owner() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+  BEGIN
+    IF NEW.connect_request_id IS NOT NULL AND NOT EXISTS (
+      SELECT FROM app.connect_requests c WHERE c.id=NEW.connect_request_id
+        AND c.organization_id=NEW.organization_id AND c.asker_user_id=NEW.user_id
+    ) THEN
+      RAISE EXCEPTION 'invalid waiting card' USING ERRCODE='23503';
+    END IF;
+    RETURN NEW;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.advanced_waiter_owner() FROM PUBLIC;
+  DROP TRIGGER IF EXISTS advanced_waiter_owner ON app.advanced_connection_waiters;
+  CREATE TRIGGER advanced_waiter_owner BEFORE INSERT OR UPDATE OF connect_request_id, organization_id, user_id
+    ON app.advanced_connection_waiters FOR EACH ROW EXECUTE FUNCTION app.advanced_waiter_owner();
+
+  CREATE OR REPLACE FUNCTION app.advanced_request_summary(p_org uuid, p_request uuid)
+  RETURNS TABLE (waiting_count integer, user_ids uuid[], toolkits text[], opened_at timestamptz, expires_at timestamptz)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    -- Keep the bounded details for the final card after release/expiry. Withdrawn waits are private.
+    WITH visible AS (
+      SELECT w.user_id, w.toolkit, w.created_at, w.status FROM app.advanced_connection_waiters w
+      JOIN app.advanced_connection_requests a ON a.organization_id=w.organization_id AND a.id=w.request_id
+      WHERE w.organization_id=p_org AND w.request_id=p_request
+        AND ((w.status='waiting' AND w.created_at > now()-interval '14 days')
+          OR (a.closed_reason='key_saved' AND w.status='released')
+          OR (a.closed_reason='no_waiters' AND w.status='expired'))
+        AND p_org=nullif(current_setting('app.organization_id',true),'')::uuid
+    )
+    SELECT (SELECT count(DISTINCT l.user_id)::integer FROM visible l WHERE l.status='waiting'),
+      ARRAY(SELECT l.user_id FROM visible l GROUP BY l.user_id ORDER BY min(l.created_at),l.user_id LIMIT 2),
+      ARRAY(SELECT l.toolkit FROM visible l GROUP BY l.toolkit ORDER BY min(l.created_at),l.toolkit LIMIT 4),
+      r.opened_at, coalesce((SELECT max(l.created_at) FROM visible l),r.opened_at) + interval '14 days'
+    FROM app.advanced_connection_requests r
+    WHERE r.id=p_request AND r.organization_id=p_org
+      AND p_org=nullif(current_setting('app.organization_id',true),'')::uuid
+  $fn$;
+  REVOKE ALL ON FUNCTION app.advanced_request_summary(uuid,uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.advanced_request_summary(uuid,uuid) TO ocw_app;
+
+  CREATE OR REPLACE FUNCTION app.advanced_request_waiters(p_org uuid, p_request uuid)
+  RETURNS TABLE (waiter_id uuid, user_id uuid, connect_request_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT w.id, w.user_id, w.connect_request_id FROM app.advanced_connection_waiters w
+    WHERE w.organization_id=p_org AND w.request_id=p_request AND w.status='waiting'
+      AND w.created_at > now()-interval '14 days'
+      AND p_org=nullif(current_setting('app.organization_id',true),'')::uuid
+  $fn$;
+  REVOKE ALL ON FUNCTION app.advanced_request_waiters(uuid,uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.advanced_request_waiters(uuid,uuid) TO ocw_app;
+
+  -- Global tick only. Lock parent requests first, just like join and save. A request can also
+  -- become empty through cancellation without a single waiter expiring on this tick.
+  CREATE OR REPLACE FUNCTION app.expire_advanced_waiters(p_now timestamptz)
+  RETURNS TABLE (organization_id uuid,request_id uuid,waiter_id uuid,user_id uuid,connect_request_id uuid)
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  BEGIN
+    IF nullif(current_setting('app.organization_id',true),'') IS NOT NULL
+       OR nullif(current_setting('app.user_id',true),'') IS NOT NULL THEN
+      RAISE EXCEPTION 'global tick only' USING ERRCODE='42501';
+    END IF;
+    -- An earlier tick can commit the expiry but fail to refresh a card in the subsequent
+    -- member transaction. Revisit only still-idle cards, which the handler locks and rechecks.
+    RETURN QUERY
+      SELECT w.organization_id,w.request_id,w.id,w.user_id,w.connect_request_id
+      FROM app.advanced_connection_waiters w JOIN app.connect_requests c
+        ON c.id=w.connect_request_id AND c.organization_id=w.organization_id AND c.asker_user_id=w.user_id
+      WHERE w.status='expired' AND c.widget='waiting_admin' AND c.state='idle';
+    PERFORM 1 FROM app.advanced_connection_requests r
+      WHERE r.status='open' AND NOT EXISTS (
+        SELECT FROM app.advanced_connection_waiters w
+        WHERE w.request_id=r.id AND w.status='waiting' AND w.created_at>p_now-interval '14 days'
+      ) ORDER BY r.id FOR UPDATE;
+    RETURN QUERY
+      UPDATE app.advanced_connection_waiters w SET status='expired',ended_at=p_now
+      WHERE w.status='waiting' AND w.created_at <= p_now-interval '14 days'
+      RETURNING w.organization_id,w.request_id,w.id,w.user_id,w.connect_request_id;
+    RETURN QUERY
+      UPDATE app.advanced_connection_requests r SET status='closed',closed_reason='no_waiters',closed_at=p_now
+      WHERE r.status='open' AND NOT EXISTS (SELECT FROM app.advanced_connection_waiters w
+        WHERE w.request_id=r.id AND w.status='waiting')
+      RETURNING r.organization_id,r.id,NULL::uuid,NULL::uuid,NULL::uuid;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.expire_advanced_waiters(timestamptz) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.expire_advanced_waiters(timestamptz) TO ocw_app;
+END
+$advanced$;
+
+-- 07.44. Version changes are inserts. All account writers inherit the latest version
+-- on first connection, and an existing pin survives credential updates.
+DO $api_connectors$
+BEGIN
+  IF to_regclass('app.api_connector_versions') IS NULL THEN RETURN; END IF;
+  REVOKE TRUNCATE ON app.api_connector_versions FROM ocw_app;
+  CREATE OR REPLACE FUNCTION app.api_connector_versions_immutable() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+  BEGIN
+    -- Permit only the parent's cascading deletion. Even an unpinned historical
+    -- version cannot be erased to reuse its sequence number or change the catalog.
+    IF TG_OP='DELETE' AND NOT EXISTS (SELECT FROM app.mcp_servers
+        WHERE organization_id=OLD.organization_id AND id=OLD.server_id) THEN
+      RETURN OLD;
+    END IF;
+    RAISE EXCEPTION 'API connector versions are immutable' USING ERRCODE='23514';
+  END
+  $fn$;
+  DROP TRIGGER IF EXISTS api_connector_versions_immutable ON app.api_connector_versions;
+  CREATE TRIGGER api_connector_versions_immutable BEFORE UPDATE OR DELETE ON app.api_connector_versions
+    FOR EACH ROW EXECUTE FUNCTION app.api_connector_versions_immutable();
+
+  CREATE OR REPLACE FUNCTION app.connector_accounts_api_pin() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+  BEGIN
+    IF EXISTS (SELECT FROM app.mcp_servers WHERE organization_id=NEW.organization_id
+        AND id=NEW.server_id AND transport='http-api') THEN
+      IF NEW.api_version_id IS NULL THEN
+        SELECT id INTO NEW.api_version_id FROM app.api_connector_versions
+          WHERE organization_id=NEW.organization_id AND server_id=NEW.server_id
+          ORDER BY seq DESC LIMIT 1;
+        IF NEW.api_version_id IS NULL THEN
+          RAISE EXCEPTION 'Account requires an API version' USING ERRCODE='23514';
+        END IF;
+      END IF;
+    ELSIF NEW.api_version_id IS NOT NULL THEN
+      RAISE EXCEPTION 'Account cannot pin an API version' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+  END
+  $fn$;
+  DROP TRIGGER IF EXISTS connector_accounts_api_pin ON app.connector_accounts;
+  CREATE TRIGGER connector_accounts_api_pin BEFORE INSERT OR UPDATE ON app.connector_accounts
+    FOR EACH ROW EXECUTE FUNCTION app.connector_accounts_api_pin();
+END
+$api_connectors$;
+
+-- 07.44. A draft is its author's private working copy. The restrictive check
+-- still applies if another permissive policy later grants tenant access.
+DO $api_drafts$
+BEGIN
+  IF to_regclass('app.api_connector_drafts') IS NULL THEN RETURN; END IF;
+  REVOKE TRUNCATE ON app.api_connector_drafts FROM ocw_app;
+  DROP POLICY IF EXISTS api_connector_drafts_owner_only ON app.api_connector_drafts;
+  CREATE POLICY api_connector_drafts_owner_only ON app.api_connector_drafts AS PERMISSIVE FOR ALL
+    USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+           AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+           AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+  DROP POLICY IF EXISTS api_connector_drafts_owner_restrict ON app.api_connector_drafts;
+  CREATE POLICY api_connector_drafts_owner_restrict ON app.api_connector_drafts AS RESTRICTIVE FOR ALL
+    USING (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+END
+$api_drafts$;

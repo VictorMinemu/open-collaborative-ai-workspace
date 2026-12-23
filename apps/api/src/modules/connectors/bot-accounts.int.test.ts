@@ -103,13 +103,34 @@ const messageOf = (r: Res) => (r.body?.error as Json | undefined)?.message;
 const listedStatus = (r: Res, name: string) =>
   ((r.body?.connectors ?? []) as Json[]).find((c) => c.connector === name)?.status;
 
+/** A bot's fixed account on a server, read from the account model (07.40, D-05): the custody bot row. */
 const botRow = async (agentId: string, serverId: string) =>
   (
-    await s.su.query("select * from app.connector_bot_connections where agent_id = $1 and server_id = $2", [
-      agentId,
-      serverId,
-    ])
+    await s.su.query(
+      "select * from app.connector_accounts where custody = 'bot' and agent_id = $1 and server_id = $2",
+      [agentId, serverId],
+    )
   ).rows[0] as Json | undefined;
+
+/** Every bot account's fixed shape (07.40, D-05): custody and audience bot, AAD form 5, bound to its bot only. */
+const botAccount = (agentId: string, method: "secret" | "oauth") => ({
+  custody: "bot",
+  audience_kind: "bot",
+  method,
+  aad_form: 5,
+  agent_id: agentId,
+  owner_user_id: null,
+  is_default: false,
+});
+
+/** How many member (owner) accounts a server holds. */
+const memberAccounts = async (serverId: string) =>
+  (
+    await s.su.query(
+      "select count(*)::int as n from app.connector_accounts where custody = 'member' and server_id = $1",
+      [serverId],
+    )
+  ).rows[0].n as number;
 
 /** The messages with a card a bot posted in a conversation. */
 const cardsIn = async (conversationId: string, agentId: string) =>
@@ -218,10 +239,11 @@ describe("tracer: Sam gives Finanzas a fixed Holded key and every asker's call u
     await ok(putKey(sam, finanzasId, holded.id));
     const row = await botRow(finanzasId, holded.id);
     expect(row).toMatchObject({
+      ...botAccount(finanzasId, "secret"),
       organization_id: s.orgA,
       status: "connected",
-      connected_by: samId,
-      connected_as: null,
+      created_by: samId,
+      account_label: null,
     });
     const secret = (
       await s.su.query("select kind, provider from app.secrets where id = $1", [row?.secret_id])
@@ -233,13 +255,7 @@ describe("tracer: Sam gives Finanzas a fixed Holded key and every asker's call u
     expect(await reveal(row?.secret_id, connectionAad(s.orgA, samId, holded.id))).toBeNull();
     expect(await reveal(row?.secret_id, botConnectionAad(s.orgA, novaId, holded.id))).toBeNull();
     // Nobody has a member connection: the probe ran with the bot's key and filled the catalog.
-    expect(
-      (
-        await s.su.query("select count(*)::int as n from app.connector_connections where server_id = $1", [
-          holded.id,
-        ])
-      ).rows[0].n,
-    ).toBe(0);
+    expect(await memberAccounts(holded.id)).toBe(0);
     const tools = (
       await s.su.query("select name from app.mcp_server_tools where server_id = $1 order by name", [
         holded.id,
@@ -297,13 +313,7 @@ describe("tracer: Sam gives Finanzas a fixed Holded key and every asker's call u
       { name: "echo", arguments: { text: "hi" } },
     ]);
     // Still nobody's own connection: the key was the bot's.
-    expect(
-      (
-        await s.su.query("select count(*)::int as n from app.connector_connections where server_id = $1", [
-          holded.id,
-        ])
-      ).rows[0].n,
-    ).toBe(0);
+    expect(await memberAccounts(holded.id)).toBe(0);
     expect((await botRow(finanzasId, holded.id))?.last_used_at).not.toBeNull();
     expect(s.logs.join("\n")).not.toContain(FINANZAS_KEY);
   });
@@ -353,11 +363,15 @@ describe("tracer: Sam gives Finanzas a fixed Holded key and every asker's call u
     // None of the refusals wrote a row or touched Finanzas's key.
     expect(await botRow(finanzasId, orgOAuth.id)).toBeUndefined();
     expect(await botRow(finanzasId, orgSecret.id)).toBeUndefined();
-    expect((await botRow(finanzasId, holded.id))?.connected_by).toBe(samId);
+    expect((await botRow(finanzasId, holded.id))?.created_by).toBe(samId);
     expect(await botRow(novaId, holded.id)).toBeUndefined();
     // The owner sets her own agent's account.
     await ok(putKey(ana, novaId, holded.id, "ana-nova-key-0001"));
-    expect(await botRow(novaId, holded.id)).toMatchObject({ status: "connected", connected_by: anaId });
+    expect(await botRow(novaId, holded.id)).toMatchObject({
+      ...botAccount(novaId, "secret"),
+      status: "connected",
+      created_by: anaId,
+    });
     await fails(
       sam.request("PUT", `/api/v1/agents/${finanzasId}/connectors/${holded.id}/secret`, { value: "a\nb" }),
       400,
@@ -366,11 +380,20 @@ describe("tracer: Sam gives Finanzas a fixed Holded key and every asker's call u
   });
 
   it("a fixed account that needs reconnecting refuses with who set it up, and posts no Connect card to the asker", async () => {
+    const connected = await botRow(finanzasId, holded.id);
+    expect(connected).toMatchObject({ ...botAccount(finanzasId, "secret"), status: "connected" });
     await s.su.query(
-      "update app.connector_bot_connections set status = 'needs_reconnect' where agent_id = $1 and server_id = $2",
+      "update app.connector_accounts set status = 'needs_reconnect' where agent_id = $1 and server_id = $2",
       [finanzasId, holded.id],
     );
     try {
+      // The same account (id and sealed secret) now needs reconnecting on the account model.
+      expect(await botRow(finanzasId, holded.id)).toMatchObject({
+        ...botAccount(finanzasId, "secret"),
+        id: connected?.id,
+        secret_id: connected?.secret_id,
+        status: "needs_reconnect",
+      });
       const cardsBefore = await cardsIn(miaDm, finanzasId);
       const before = upstreamCalls.length;
       const ev = await turnOf(mia, miaDm, finanzasId);
@@ -382,11 +405,18 @@ describe("tracer: Sam gives Finanzas a fixed Holded key and every asker's call u
       );
       expect(upstreamCalls.length).toBe(before);
       expect(await cardsIn(miaDm, finanzasId)).toEqual(cardsBefore);
+      // 07.40 review LO-04: the tool is not offered while the fixed account needs reconnecting; the turn says why.
+      expect(ev.turn.withheld ?? []).toContainEqual(
+        expect.objectContaining({
+          reason: "needs_reconnect",
+          tool: expect.stringMatching(`^${holded.safeName}__`),
+        }),
+      );
       const listed = await cell("/connectors/list", { eventId: ev.eventId, agentId: finanzasId });
-      expect(listedStatus(listed, holded.safeName)).toBe("needs_reconnect");
+      expect(listedStatus(listed, holded.safeName)).toBeUndefined();
     } finally {
       await s.su.query(
-        "update app.connector_bot_connections set status = 'connected' where agent_id = $1 and server_id = $2",
+        "update app.connector_accounts set status = 'connected' where agent_id = $1 and server_id = $2",
         [finanzasId, holded.id],
       );
     }
@@ -422,9 +452,10 @@ describe("bot sign-in: Sam signs Finanzas in to a per-member OAuth CRM, bound to
     expect(done).toEqual({ status: 302, location: landing(crm.id) });
     const row = await botRow(finanzasId, crm.id);
     expect(row).toMatchObject({
+      ...botAccount(finanzasId, "oauth"),
       status: "connected",
-      connected_by: samId,
-      connected_as: expect.stringMatching(/^sub_[A-Za-z0-9_-]+@fake-mcp\.test$/u),
+      created_by: samId,
+      account_label: expect.stringMatching(/^sub_[A-Za-z0-9_-]+@fake-mcp\.test$/u),
       issuer: expect.any(String),
     });
     // Sealed for the bot: the bot's AAD opens an OAuth bundle; Sam has no member connection of his own.
@@ -450,7 +481,7 @@ describe("bot sign-in: Sam signs Finanzas in to a per-member OAuth CRM, bound to
       /@fake-mcp\.test$/u,
       "",
     );
-    const botSubject = String((await botRow(finanzasId, crm.id))?.connected_as ?? "").replace(
+    const botSubject = String((await botRow(finanzasId, crm.id))?.account_label ?? "").replace(
       /@fake-mcp\.test$/u,
       "",
     );

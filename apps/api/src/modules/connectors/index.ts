@@ -1,8 +1,37 @@
 import type { ApiModule, Core } from "../../core";
 import type { ApprovalService } from "../approval";
 import { createPermissionService } from "../organization";
+import { registerAccountManageRoutes } from "./account-routes";
+import { type AdvancedInboxSource, createAdvancedInbox } from "./advanced/inbox";
+import { registerAdvancedJobs } from "./advanced/jobs";
+import { registerAdvancedKeys } from "./advanced/key-routes";
+import { registerAdvancedSignIn } from "./advanced/signin-routes";
+import { registerAdvancedWaiters } from "./advanced/waiter-routes";
 import { registerBotAccountRoutes } from "./bot-account-routes";
 
+export {
+  ACCOUNT_CHOICE_LABELS_MAX,
+  type AccountCandidate,
+  type AccountPick,
+  type AccountPickRefusal,
+  accountChoiceTie,
+  type PickAccountInput,
+  pickAccount,
+} from "./account-choice";
+export {
+  type AccountOffer,
+  accountAudienceOf,
+  accountCandidates,
+  accountCovers,
+  accountInAudience,
+  accountOffers,
+  accountPeople,
+  clearAccounts,
+  SHARED_ACCOUNT_TARGETS_MAX,
+  type SharedAccountAudience,
+  storeSharedAccount,
+  whoCanUse,
+} from "./account-store";
 export {
   type BotAccountPermission,
   type BotConnectionSummary,
@@ -18,18 +47,42 @@ export {
   startBotOAuth,
   testBotAccount,
 } from "./bot-accounts";
+export {
+  type AccountFilter,
+  type AccountReference,
+  type BotTurnPrincipal,
+  CONNECTOR_CALL_TIMEOUT_MS,
+  type ConnectorCallAudit,
+  type ConnectorCallFailure,
+  type ConnectorCallOutcome,
+  type ConnectorCallService,
+  type ConnectorPrincipal,
+  connectorFailureOf,
+  createConnectorCallService,
+  custodiesOf,
+  type ResolvedCallAccount,
+  surfaceOf,
+  type WorkPromptPrincipal,
+} from "./call-service";
 export { recoveryConnections } from "./recovery";
 
 import { registerOrgConnectionRoutes } from "./org-routes";
 import { registerProposalRoutes } from "./proposal-routes";
 import { type ConnectorProposals, registerProposals } from "./proposals";
+import { registerRegistryMirror } from "./registry-mirror";
 import { registerConnectorRoutes } from "./routes";
 
 export {
   type AccessToken,
+  type AccountKey,
   accessTokenFor,
+  accountAad,
+  accountLockKey,
+  accountVersionOf,
+  BotAccountChangedError,
   type BotConnectionKey,
   botConnectionAad,
+  botCredentialHeld,
   type ConnectionKey,
   ConnectorTokenUnavailableError,
   type CredentialKey,
@@ -41,8 +94,10 @@ export {
   disconnectBotConnection,
   disconnectOrg,
   forceRefresh,
+  isAccountKey,
   isBotKey,
   isOrgKey,
+  keyCustody,
   markNeedsReconnect,
   type OrgConnectionKey,
   orgAccountServer,
@@ -93,24 +148,102 @@ export { accountAudience, activeShare, readersOf } from "./shares";
 export function createConnectorsModule(
   core: Core,
   deps: { approvals: ApprovalService },
-): ApiModule & { proposals: ConnectorProposals } {
+): ApiModule & { proposals: ConnectorProposals; advancedInbox: AdvancedInboxSource } {
   const perms = createPermissionService(core);
   const proposals = registerProposals(core, { perms, approvals: deps.approvals });
+  // 07.41-11 (D-04, R-07): the hourly registry mirror; nothing is scheduled when the registry is off.
+  const registryMirror = registerRegistryMirror(core);
+  registerAdvancedJobs(core);
   return {
     name: "connectors",
     proposals,
+    advancedInbox: createAdvancedInbox(core),
     register(app) {
+      registerAdvancedWaiters(app, core);
+      registerAdvancedKeys(app, core, perms);
+      registerAdvancedSignIn(app, core, perms);
+      if (registryMirror) {
+        // After the job runtime started (root hooks run first): a worker that never synced starts at once.
+        app.addHook("onReady", async () => {
+          await registryMirror.start();
+        });
+        app.addHook("onClose", async () => {
+          registryMirror.stop();
+          await registryMirror.settled();
+        });
+      }
       registerConnectorRoutes(app, core, perms);
       registerOrgConnectionRoutes(app, core, perms);
       registerProposalRoutes(app, core, { perms, approvals: deps.approvals });
       registerBotAccountRoutes(app, core, { perms });
+      // 07.40-16 (D-06): change, revoke, disconnect and "who can use X" for connector accounts.
+      registerAccountManageRoutes(app, core, perms);
     },
   };
 }
 
-export { memberAccounts } from "./credentials";
+export {
+  type AccountReaders,
+  type AccountUse,
+  orgAccountHolds,
+  type ResolvedAccount,
+  resolveAccount,
+} from "./account-resolve";
+// Phase 07.41 (D-02): what the connect pipeline needs from this module (agent-channel never imports OAuth internals).
+export { decideAccountAudience } from "./account-rights";
+export {
+  changeAccountAudience,
+  createSharedAccount,
+  disconnectSharedAccount,
+  revokeAccountTarget,
+} from "./account-store";
+export {
+  adminNoticeViews,
+  adminTurnOnView,
+  advancedEnabled,
+  memberAdvancedView,
+} from "./advanced/card-views";
+export { type AdvancedInboxSource, createAdvancedInbox } from "./advanced/inbox";
+export { createAdvancedJobs } from "./advanced/jobs";
+export { ensureAdvancedRequest } from "./advanced/requests";
+export { startAdvancedSignIn } from "./advanced/signin-routes";
+export { advancedWayIn, attachAdvancedWaiter, releaseAtTap } from "./advanced/way-in";
+export * from "./api-drafts";
+export * from "./api-edit";
+export * from "./api-host";
+export * from "./api-oauth";
+export * from "./api-run";
+export * from "./api-save";
+export * from "./api-versions";
+export * from "./catalog-rules";
+export * from "./connect-api";
+export { memberAccounts, storeConnection } from "./credentials";
 export { connectorFiles } from "./files";
 export { refuseMeeting } from "./meeting-protocol";
-
 export { meetingSource } from "./meeting-source";
+export {
+  markSigninKind,
+  REGISTRY_MIRROR_LIMITS,
+  type RegistryMirrorEntry,
+  type RegistryMirrorHit,
+  type RegistryMirrorSearch,
+  type RegistryMirrorStatus,
+  type RegistrySigninKind,
+  registryMirrorEntry,
+  registryMirrorStatus,
+  searchRegistryMirror,
+  syncRegistryMirror,
+} from "./registry-mirror";
+export {
+  type AcceptedTemplate,
+  acceptTemplate,
+  isSafeTemplateValue,
+  substituteTemplate,
+  type TemplateRow,
+  type TemplateUrl,
+  type TemplateVariable,
+  type TemplateVariableView,
+  templateHost,
+  templateVariablesView,
+} from "./registry-template";
 export { connectorNotesFor } from "./sheet";

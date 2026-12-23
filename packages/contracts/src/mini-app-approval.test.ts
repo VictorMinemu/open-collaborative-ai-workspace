@@ -35,7 +35,13 @@ it("registers only the four human decisions with a bounded app review destinatio
 
 it("admits the complete actions inbox without expanding arbitrary kind filters", () => {
   const query = (kinds: string) => ApprovalListQuery.safeParse({ role: "decider", status: "pending", kinds });
-  const actions = ["tool.call", "work_zone.start", "agent.delegate_change", ...MINI_APP_APPROVAL_KINDS];
+  const actions = [
+    "tool.call",
+    "work_zone.start",
+    "agent.delegate_change",
+    ...MINI_APP_APPROVAL_KINDS,
+    "work_connector.call",
+  ];
   expect(query(actions.join(",")).data?.kinds).toEqual(actions);
   for (const invalid of [
     "a,b,c,d,e",

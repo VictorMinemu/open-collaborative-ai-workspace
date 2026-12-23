@@ -7,11 +7,11 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import {
+  ExternalMcpScope,
   OCW_MCP_LIMITS,
   OCW_MCP_PROTOCOL,
   OCW_MCP_SERVER,
   OcwMcpCall,
-  OcwMcpScope,
   workspaceCatalog,
 } from "@ocw/contracts";
 import type { FastifyReply, FastifyRequest } from "fastify";
@@ -260,7 +260,7 @@ export function registerMcpHttp(app: App, core: Core, perms: PermissionService, 
       resource: policy.resource,
       authorization_servers: [policy.issuer],
       bearer_methods_supported: ["header"],
-      scopes_supported: OcwMcpScope.options,
+      scopes_supported: ExternalMcpScope.options,
     };
   });
   for (const method of ["GET", "DELETE"] as const)

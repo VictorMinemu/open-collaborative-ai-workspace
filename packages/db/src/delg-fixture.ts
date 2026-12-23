@@ -93,9 +93,10 @@ export async function seedDelgTenant(c: pg.Client) {
     event = randomUUID(),
     server = randomUUID(),
     saved = randomUUID();
-  const past = new Date(Date.now() - 60_000),
-    now = new Date(),
-    short = new Date(Date.now() + 180_000),
+  // One clock reading: a claim may last exactly 60 s, so `past` and `now` read a millisecond apart break its check.
+  const now = new Date(),
+    past = new Date(now.getTime() - 60_000),
+    short = new Date(now.getTime() + 180_000),
     later = new Date(now.getTime() + 3599_000);
   const digest = "a".repeat(64);
   const insert = async (table: string, fields: Record<string, unknown>) => {

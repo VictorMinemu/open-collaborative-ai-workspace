@@ -14,9 +14,12 @@ import {
   connectOrgOAuth,
   fails,
   fakeStats,
+  insertConnectorAccount,
+  type Json,
   ok,
   orgBundleOf,
   orgConnectionRow,
+  PRE_REGISTERED_CC,
   registerCcConnector,
   registerConnector,
   registerOrgConnector,
@@ -24,7 +27,7 @@ import {
   saveCc,
   startConnectorsStack,
 } from "../../testing-connectors";
-import { accessTokenFor, forceRefresh } from "./index";
+import { accessTokenFor, disconnectOrg, forceRefresh, markNeedsReconnect, storeSharedAccount } from "./index";
 
 /**
  * 07.14 review CR-01: a stored credential belongs to the server URL it was granted for. Changing a proxied server's URL
@@ -278,6 +281,297 @@ describe("at use time a credential is sent only to the URL it was granted for", 
     const token = await accessTokenFor(s.stack.built.core, orgKey(server.id));
     expect(token).toMatchObject({ ok: true, headerName: "Authorization", url: server.url });
     await ok(s.victor.request("POST", `/api/v1/connectors/${server.id}/probe`));
+  });
+});
+
+/**
+ * 07.40-17 (D-05, T-07.40-17-02): shared organization-custody accounts (AAD form 4) belong to the URL they were granted
+ * for like every other account. A URL change clears every account of the server, shared team accounts included, each
+ * audited; a mode switch clears what it cleared before plus the shared accounts whose method the new mode no longer
+ * takes, and keeps those it still takes.
+ */
+describe("shared organization accounts follow the server's URL and mode (07.40-17)", () => {
+  const SHARED_KEY = "SHARED-KEY-URL-CHANGE-CANARY";
+  let soporte = "";
+
+  beforeAll(async () => {
+    soporte = (
+      await ok(
+        s.victor.request("POST", "/api/v1/units", {
+          kind: "department",
+          name: `Soporte ${Math.random().toString(36).slice(2, 8)}`,
+          parentId: null,
+        }),
+      )
+    ).id;
+  });
+
+  /** A shared organization-custody account sealed the way the account routes seal it (AAD form 4). */
+  async function shared(serverId: string, label: string, method: string, bundle: Json): Promise<string> {
+    const { core } = s.stack.built;
+    const row = await core.db.withTenant({ organizationId: s.orgA, userId: s.victorId }, (tx) =>
+      storeSharedAccount(tx, core, {
+        serverId,
+        label,
+        audience: { kind: "units", unitIds: [soporte] },
+        // biome-ignore lint/suspicious/noExplicitAny: the method literal is one of ConnectorAccountMethod's
+        method: method as any,
+        // biome-ignore lint/suspicious/noExplicitAny: the test builds the sealed bundle literally
+        bundle: bundle as any,
+        createdBy: s.victorId,
+      }),
+    );
+    return row.id;
+  }
+  const accountRow = async (id: string) =>
+    (await s.su.query("select * from app.connector_accounts where id = $1", [id])).rows[0] as
+      | Json
+      | undefined;
+  const ccBundle = (server: Json): Json => ({
+    kind: "client_credentials",
+    clientId: PRE_REGISTERED_CC,
+    clientSecret: CC_SECRET,
+    tokenEndpoint: `${s.fakeBase}/mcp-oauth/token`,
+    issuer: `${s.fakeBase}/mcp-oauth`,
+    resource: server.url,
+    revocationEndpoint: null,
+    authMethod: "client_secret_post",
+    scopes: [],
+    accessToken: "shared-cc-token",
+    expiresAt: Date.now() + 3_600_000,
+  });
+  const oauthBundle = (server: Json): Json => ({
+    kind: "oauth",
+    accessToken: "shared-oauth-token",
+    expiresAt: null,
+    scopes: [],
+    issuer: `${s.fakeBase}/mcp-oauth`,
+    clientId: "ocw-test",
+    resource: server.url,
+    tokenEndpoint: `${s.fakeBase}/mcp-oauth/token`,
+    revocationEndpoint: null,
+    authMethod: "none",
+    accountLabel: null,
+  });
+  const disconnectedAudits = async (serverId: string) =>
+    (await auditRows(s, s.orgA, ["connector.account_disconnected"])).filter(
+      (a) => a.metadata.serverId === serverId,
+    );
+
+  it("a key service's URL change removes the shared Soporte key with its secret, audited", async () => {
+    const server = await registerConnector(s, {
+      authMode: "per_member_secret",
+      memberHeaderName: "X-Api-Key",
+      oauthClient: undefined,
+    });
+    await ok(s.sam.request("PUT", `/api/v1/connectors/${server.id}/secret`, { value: KEY_CANARY }));
+    const soporteId = await shared(server.id, "soporte@", "secret", {
+      kind: "secret",
+      value: SHARED_KEY,
+      serverUrl: server.url,
+    });
+    const secretId = (await accountRow(soporteId))?.secret_id as string;
+    expect(await secretExists(secretId)).toBe(true);
+
+    await fails(
+      s.victor.request("PATCH", `/api/v1/mcp-servers/${server.id}`, { url: canaryUrl }),
+      409,
+      "connections_exist",
+    );
+    expect(await accountRow(soporteId)).toBeDefined();
+    await ok(
+      s.victor.request("PATCH", `/api/v1/mcp-servers/${server.id}`, {
+        url: canaryUrl,
+        clearConnections: true,
+      }),
+    );
+    expect(await accountRow(soporteId)).toBeUndefined();
+    expect(await secretExists(secretId)).toBe(false);
+    expect(await disconnectedAudits(server.id)).toEqual([
+      expect.objectContaining({
+        resource_id: soporteId,
+        metadata: {
+          serverId: server.id,
+          accountId: soporteId,
+          audience: "units",
+          method: "secret",
+          revoked: false,
+          reason: "url_changed",
+        },
+      }),
+    ]);
+    expect(JSON.stringify(await disconnectedAudits(server.id))).not.toContain(SHARED_KEY);
+    expectCanaryUntouched([KEY_CANARY, SHARED_KEY]);
+  });
+
+  it("an organization server's URL change removes the company account and every shared account, each audited", async () => {
+    const server = await registerCcConnector(s);
+    await ok(saveCc(s, s.victor, server.id));
+    const company = await orgConnectionRow(s, s.orgA, server.id);
+    const soporteId = await shared(server.id, "soporte@", "client_credentials", ccBundle(server));
+    const secretId = (await accountRow(soporteId))?.secret_id as string;
+
+    await ok(
+      s.victor.request("PATCH", `/api/v1/mcp-servers/${server.id}`, {
+        url: canaryUrl,
+        clearConnections: true,
+      }),
+    );
+    expect(await orgConnectionRow(s, s.orgA, server.id)).toBeUndefined();
+    expect(await accountRow(soporteId)).toBeUndefined();
+    expect(await secretExists(company?.secret_id)).toBe(false);
+    expect(await secretExists(secretId)).toBe(false);
+    expect(
+      (await auditRows(s, s.orgA, ["connector.org_disconnected"])).filter(
+        (a) => a.metadata.serverId === server.id,
+      ),
+    ).toEqual([expect.objectContaining({ resource_id: company?.id })]);
+    expect(await disconnectedAudits(server.id)).toEqual([
+      expect.objectContaining({
+        resource_id: soporteId,
+        metadata: expect.objectContaining({ method: "client_credentials", reason: "url_changed" }),
+      }),
+    ]);
+    expectCanaryUntouched([CC_SECRET]);
+  });
+
+  // 07.40 review MD-04 / W-1: shared team accounts are confirmed like the organization's own account before they go.
+  it("a URL or mode change that would clear only shared accounts asks the same 409 confirmation first", async () => {
+    const keyed = await registerConnector(s, {
+      authMode: "per_member_secret",
+      memberHeaderName: "X-Api-Key",
+      oauthClient: undefined,
+    });
+    const keyId = await shared(keyed.id, "soporte@", "secret", {
+      kind: "secret",
+      value: SHARED_KEY,
+      serverUrl: keyed.url,
+    });
+    const refusedKey = await fails(
+      s.victor.request("PATCH", `/api/v1/mcp-servers/${keyed.id}`, { url: canaryUrl }),
+      409,
+      "org_connection_exists",
+    );
+    expect(refusedKey.error.details).toMatchObject({ shared: 1 });
+    expect(await accountRow(keyId)).toBeDefined();
+    await ok(
+      s.victor.request("PATCH", `/api/v1/mcp-servers/${keyed.id}`, {
+        url: canaryUrl,
+        clearConnections: true,
+      }),
+    );
+    expect(await accountRow(keyId)).toBeUndefined();
+
+    // An organization server holding only a team account (no organization connection shown): the same.
+    const team = await registerCcConnector(s);
+    const ccId = await shared(team.id, "soporte@", "client_credentials", ccBundle(team));
+    await fails(
+      s.victor.request("PATCH", `/api/v1/mcp-servers/${team.id}`, { authMode: "org_oauth" }),
+      409,
+      "org_connection_exists",
+    );
+    expect(await accountRow(ccId)).toBeDefined();
+    // A switch that keeps every shared account asks nothing.
+    const kept = await registerCcConnector(s);
+    const oauthId = await shared(kept.id, "ventas@", "oauth", oauthBundle(kept));
+    await ok(s.victor.request("PATCH", `/api/v1/mcp-servers/${kept.id}`, { authMode: "org_oauth" }));
+    expect(await accountRow(oauthId)).toMatchObject({ status: "connected" });
+  });
+
+  it("a mode switch removes the shared accounts the new mode cannot use and keeps the ones it can", async () => {
+    const server = await registerCcConnector(s);
+    await ok(saveCc(s, s.victor, server.id));
+    const ccId = await shared(server.id, "soporte@", "client_credentials", ccBundle(server));
+    const oauthId = await shared(server.id, "ventas@", "oauth", oauthBundle(server));
+    const ccSecret = (await accountRow(ccId))?.secret_id as string;
+
+    await ok(
+      s.victor.request("PATCH", `/api/v1/mcp-servers/${server.id}`, {
+        authMode: "org_oauth",
+        clearConnections: true,
+      }),
+    );
+    // What a mode switch cleared before: the organization's own account (form 3).
+    expect(await orgConnectionRow(s, s.orgA, server.id)).toBeUndefined();
+    // A client-credentials account cannot sign in on a sign-in server: gone with its secret, audited.
+    expect(await accountRow(ccId)).toBeUndefined();
+    expect(await secretExists(ccSecret)).toBe(false);
+    expect(await disconnectedAudits(server.id)).toEqual([
+      expect.objectContaining({
+        resource_id: ccId,
+        metadata: expect.objectContaining({ method: "client_credentials", reason: "mode_changed" }),
+      }),
+    ]);
+    // A sign-in account still fits the new mode: kept as it was.
+    expect(await accountRow(oauthId)).toMatchObject({ status: "connected", method: "oauth", aad_form: 4 });
+  });
+});
+
+/**
+ * 07.40-17: an organization account connected before 07.40 (AAD form 3, seeded below the API in connector_accounts
+ * since 07.40-18). Removing its sealed secret must never bring a disconnected account back or overwrite the account's
+ * newer state, and a change of its sign-in method is what the API reads.
+ */
+describe("an organization account seeded before 07.40 stays in step (07.40-17)", () => {
+  async function seedLegacy(serverId: string): Promise<{ id: string; secretId: string }> {
+    const { core } = s.stack.built;
+    const secretId = await core.db.withTenant({ organizationId: s.orgA, userId: s.victorId }, (tx) =>
+      core.secrets.putSealed(tx, {
+        name: "Organization connector sign-in",
+        kind: "connector_credential",
+        provider: serverId,
+        value: JSON.stringify({ kind: "secret", value: "x" }),
+        aad: `${s.orgA}:org:connector:${serverId}`,
+      }),
+    );
+    const id = String(
+      (
+        await insertConnectorAccount(s.su, {
+          organization_id: s.orgA,
+          server_id: serverId,
+          custody: "org",
+          audience_kind: "company",
+          aad_form: 3,
+          method: "oauth",
+          secret_id: secretId,
+          created_by: s.victorId,
+        })
+      ).id,
+    );
+    return { id, secretId };
+  }
+
+  it("a disconnected account does not come back when its secret goes", async () => {
+    const server = await registerOrgConnector(s);
+    const { id } = await seedLegacy(server.id);
+    expect((await orgConnectionRow(s, s.orgA, server.id))?.id).toBe(id);
+    await disconnectOrg(s.stack.built.core, {
+      organizationId: s.orgA,
+      serverId: server.id,
+      actingUserId: s.victorId,
+    });
+    expect((await s.su.query("select 1 from app.connector_accounts where id = $1", [id])).rowCount).toBe(0);
+  });
+
+  it("a reconnect state written to the account is not overwritten by the earlier row", async () => {
+    const server = await registerOrgConnector(s);
+    const { id } = await seedLegacy(server.id);
+    expect(
+      await markNeedsReconnect(s.stack.built.core, { ...orgKey(server.id), code: "upstream_unauthorized" }),
+    ).toBe("needs_reconnect");
+    expect(await orgConnectionRow(s, s.orgA, server.id)).toMatchObject({
+      id,
+      status: "needs_reconnect",
+      secret_id: null,
+      last_error: "upstream_unauthorized",
+    });
+  });
+
+  it("an update of the account's method is what the API reads", async () => {
+    const server = await registerOrgConnector(s);
+    const { id } = await seedLegacy(server.id);
+    await s.su.query("update app.connector_accounts set method = 'client_credentials' where id = $1", [id]);
+    expect((await orgConnectionRow(s, s.orgA, server.id))?.method).toBe("client_credentials");
   });
 });
 

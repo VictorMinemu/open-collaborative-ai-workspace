@@ -4,11 +4,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { LiveSession } from "@/lib/use-live-session";
 import { buildItems, type Item } from "./event-stream";
+import { projectTurn } from "./stream-modes";
 import { ThoughtLine } from "./thought-line";
 import {
   buildTurnView,
+  connectorCalls,
   liveTurnId,
   looseSteering,
+  oldestWaiting,
   QUEUED_SHOWN,
   queuedPrompts,
   queuePositionLabel,
@@ -637,5 +640,141 @@ describe("queued prompts in the chat (D-01)", () => {
     expect(showAllQueuedLabel(4)).toBe("Show all 4 queued");
     expect(queuePositionLabel(1)).toBe("#1 in queue");
     expect(queuePositionLabel(2)).toBe("#2 in queue");
+  });
+});
+
+/** 07.42-17 (ADR-0117 §3, §6): a connected service in the timeline. The events carry ids and a state, never a name. */
+describe("connector calls and connect cards", () => {
+  const C1 = "c0000000-0000-4000-8000-000000000001";
+  const C2 = "c0000000-0000-4000-8000-000000000002";
+  const K1 = "d0000000-0000-4000-8000-000000000001";
+  const A1 = "a0000000-0000-4000-8000-000000000001";
+  const callEvent = (callId: string, state: string, approvalId?: string) =>
+    ({ type: "connector.call", callId, state, ...(approvalId ? { approvalId } : {}) }) as SessionEvent;
+  const card = (cardId = K1): SessionEvent => ({ type: "connector.card", cardId });
+  const items = (events: SessionEvent[], prompts: WorkPrompt[] = [prompt(P1)]) =>
+    buildItems(live(events, prompts));
+  const kinds = (list: Item[]) => list.map(kindName);
+
+  it("a call is one row at the place of its first event, however often it changes", () => {
+    const list = items([
+      started(),
+      callEvent(C1, "awaiting_approval", A1),
+      note("m1", "One moment."),
+      callEvent(C1, "running", A1),
+      callEvent(C1, "ok", A1),
+    ]);
+    expect(kinds(list)).toEqual(["prompt", "connector", "assistant"]);
+    expect(list[1]).toMatchObject({
+      kind: "connector",
+      key: `c${C1}`,
+      callId: C1,
+      promptId: P1,
+      state: "ok",
+      approvalId: A1,
+      prompt: { id: P1 },
+    });
+  });
+
+  it("a card is one row, however often it changes", () => {
+    const list = items([started(), card(), note("m1", "Sign in there."), card(), card()]);
+    expect(kinds(list)).toEqual(["prompt", "connect", "assistant"]);
+    expect(list[1]).toMatchObject({ kind: "connect", key: `k${K1}`, requestId: K1 });
+  });
+
+  it("the runtime's own row for the same call is not shown, and any other tool's still is", () => {
+    const list = items([
+      started(),
+      toolStart("t1", "Connector"),
+      callEvent(C1, "running"),
+      toolStart("t2", "Tool"),
+      callEvent(C1, "ok"),
+      toolDone("t1"),
+      toolDone("t2"),
+    ]);
+    expect(kinds(list)).toEqual(["prompt", "connector", "Tool"]);
+    expect(list[2]).toMatchObject({ done: { ok: true } });
+  });
+
+  it("belongs to the prompt that leads the turn, also after a message joined it", () => {
+    const calls = connectorCalls(
+      live([started(), steered(P2), callEvent(C1, "ok"), completed(), started(P3), callEvent(C2, "ok")])
+        .events,
+      [],
+    );
+    expect(calls.get(C1)?.promptId).toBe(P1);
+    expect(calls.get(C2)?.promptId).toBe(P3);
+  });
+
+  it("finds its prompt when the start of the turn is not loaded: by its end, else by the running one", () => {
+    expect(connectorCalls(live([callEvent(C1, "ok"), completed(P2)]).events, []).get(C1)?.promptId).toBe(P2);
+    const running = [prompt(P1, { status: "completed" }), prompt(P2)];
+    expect(connectorCalls(live([callEvent(C1, "running")]).events, running).get(C1)?.promptId).toBe(P2);
+  });
+
+  it("shows nothing for a call whose prompt nobody knows: there is no way to read it", () => {
+    expect(items([callEvent(C1, "ok")], [])).toEqual([]);
+  });
+
+  it("a finished turn keeps in sight what a person was asked, and folds the rest", () => {
+    const turn = turnOf(
+      [started(), callEvent(C1, "ok"), callEvent(C2, "ok", A1), card(), note("m1", "Done."), completed()],
+      [prompt(P1)],
+    );
+    const [segment] = buildTurnView(turn, []).segments;
+    expect(segment?.entries.map((e) => e.key)).toEqual([`c${C1}`]);
+    expect(segment?.pinned.map((i) => i.key)).toEqual([`c${C2}`, `k${K1}`]);
+    expect(turn.finalMessage?.text).toBe("Done.");
+  });
+
+  it("an unconfirmed call stays in sight too: somebody has to check it", () => {
+    const turn = turnOf([started(), callEvent(C1, "unknown"), completed()], [prompt(P1)]);
+    expect(buildTurnView(turn, []).segments[0]?.pinned.map((i) => i.key)).toEqual([`c${C1}`]);
+  });
+
+  it("the short reading leaves out a call that simply worked", () => {
+    const turn = turnOf(
+      [started(), callEvent(C1, "ok"), callEvent(C2, "failed"), card(), completed()],
+      [prompt(P1)],
+    );
+    const keys = projectTurn(buildTurnView(turn, []), "summary").flatMap((s) => s.entries.map((e) => e.key));
+    expect(keys).toEqual([`c${C2}`, `k${K1}`]);
+  });
+
+  it("a call after the last tool is what the turn does now, so that tool is not repeated below it", () => {
+    const turn = turnOf([started(), toolStart("t1", "Read"), toolDone("t1"), callEvent(C1, "running")], []);
+    const view = buildTurnView(turn, [], true);
+    expect(view.segments[0]?.entries.map(shape)).toEqual(["group(Read)", "connector"]);
+    expect(view.live?.tool).toBeNull();
+  });
+
+  describe("which question the banner asks", () => {
+    const at = (s: number) => new Date(T0 + s * 1000).toISOString();
+    const wants = (id: string, s: number) => ({ id, status: "pending", createdAt: at(s) }) as WorkApproval;
+    const calls = connectorCalls(
+      live([
+        started(),
+        callEvent(C1, "awaiting_approval", A1),
+        callEvent(C2, "awaiting_approval", K1),
+        callEvent(C2, "running", K1),
+      ]).events,
+      [],
+    );
+    it("the one that has waited longest, whoever asks it, with how many wait", () => {
+      expect(oldestWaiting([wants("older", 1)], calls)).toMatchObject({
+        count: 2,
+        approval: { id: "older" },
+        call: null,
+      });
+      expect(oldestWaiting([wants("newer", 9)], calls)).toMatchObject({
+        count: 2,
+        approval: null,
+        call: { callId: C1, approvalId: A1, promptId: P1 },
+      });
+    });
+    it("nothing when nobody waits; an answered call does not count", () => {
+      expect(oldestWaiting([], new Map())).toBeNull();
+      expect(oldestWaiting([], calls)?.count).toBe(1);
+    });
   });
 });

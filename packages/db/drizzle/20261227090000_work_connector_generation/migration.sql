@@ -1,0 +1,1 @@
+ALTER TABLE "app"."work_sessions" ADD COLUMN "connector_generation" uuid;

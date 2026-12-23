@@ -1,6 +1,6 @@
 "use client";
 
-import { type ConnectorProposalAdminView, Id, type InboxItem } from "@ocw/contracts";
+import { type ConnectorProposalAdminView, Id, type InboxItem, inboxItemId as itemId } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { Hand, RotateCcw } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -37,8 +37,6 @@ import {
   OUTCOME_WORDS,
   openHrefOf,
 } from "./approval-item-decision";
-
-const itemId = (i: InboxItem) => (i.type === "approval" ? i.approval.id : i.question.id);
 
 /** How long an item shows Already decided, Expired or "You can't decide this anymore." before it leaves (UI-SPEC § 3.4). */
 export const OUTCOME_HOLD_MS = 3_000;
@@ -319,7 +317,7 @@ const firstControl = (li: Element | undefined): HTMLElement | null =>
 
 /**
  * `/agent/approvals` (07.24 D-01, D-02; UI-SPEC § 3): everything that waits for the viewer, from any agent and any
- * conversation, in the order the server sends (expiring soonest first), at most 100. No filter, no bulk action. An item
+ * conversation, in the order the server sends, at most 100. No filter, no bulk action. An item
  * decided here leaves at once (before the refetch confirms it) and the page's live region says so; one decided elsewhere
  * leaves with the live refetch, silently, unless the viewer is deciding it right then: it then stays until their
  * decision ends and shows its outcome (07.24-27, UI-SPEC § 3.4). A new item is announced ("New: {title}").

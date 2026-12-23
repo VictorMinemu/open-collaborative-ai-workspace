@@ -3,13 +3,12 @@ import { existsSync, mkdtempSync, readdirSync, rmdirSync, symlinkSync, unlinkSyn
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { UNIT_HANDLE_RE, unitHandle } from "@ocw/contracts";
-import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { bootstrapRoles, MIGRATIONS_DIR, runMigrations } from "./migrate";
-import { POSTGRES_TEST_IMAGE } from "./testing";
+import { type EmptyTestDatabase, startEmptyTestDatabase } from "./testing";
 
 /**
  * Phase 07.17 (D-02, D-03, D-07, D-08, D-10, D-11, D-14, PD-04, PD-05, PD-12): the fan-out storage. The shapes a bug in
@@ -30,7 +29,7 @@ import { POSTGRES_TEST_IMAGE } from "./testing";
 const PW = { migrator: "fan-out-migrator-pw", app: "fan-out-app-pw", auth: "fan-out-auth-pw" };
 const FAN_OUT_SUFFIX = "_automation_fan_out";
 
-let container: StartedPostgreSqlContainer;
+let container: EmptyTestDatabase;
 let db: pg.Client;
 let app: pg.Client;
 
@@ -247,13 +246,8 @@ let preAutomation: string;
 let preNotification: string;
 
 beforeAll(async () => {
-  container = await new PostgreSqlContainer(POSTGRES_TEST_IMAGE)
-    .withDatabase("ocw")
-    .withUsername("postgres")
-    .withPassword("postgres")
-    .start();
-  const url = (u: string, p: string) =>
-    `postgres://${u}:${p}@${container.getHost()}:${container.getPort()}/ocw`;
+  container = await startEmptyTestDatabase();
+  const url = (u: string, p: string) => container.url(u, p);
   const superuserUrl = url("postgres", "postgres");
   const migratorUrl = url("ocw_migrator", PW.migrator);
   await bootstrapRoles(superuserUrl, PW);

@@ -4,6 +4,8 @@
 import type {
   AccountUsageSnapshot,
   ApprovalDecision,
+  BridgeTool,
+  ConnectorCallResponse,
   OcwMcpResponse,
   OcwMcpScope,
   PermissionMode,
@@ -68,9 +70,52 @@ export interface WorkspaceMcpHandle {
   onChange(listener: () => void): () => void;
 }
 
+/**
+ * 07.42 (D-01, D-02): the connector tools of one prompt's author, as the API granted them. A snapshot stops working when
+ * its grant ends; it never moves to the next author or turn. `digest` names the tool set, so an adapter registers again
+ * only when the set changed.
+ */
+export interface ConnectorBridgeSnapshot {
+  readonly generation: string;
+  /** The prompt this grant belongs to. Null = the session's start: it shows the tools, it runs no call. */
+  readonly promptId: string | null;
+  readonly digest: string;
+  readonly tools: readonly BridgeTool[];
+  /** One call, decided by the API. Never throws. `unknown` = it may have run. */
+  invoke(name: string, args: unknown, signal?: AbortSignal): Promise<ConnectorCallResponse>;
+}
+/**
+ * 07.42-09: the capability of one Codex process for `ocw_connectors`. It names the author's tool set (`digest`) and not
+ * one prompt, so it outlives a turn; each list and call still needs a live grant with that digest.
+ */
+export interface ConnectorShim {
+  session: string;
+  project: string;
+  digest: string;
+  tokenFile: string;
+  /** False = its process can serve nothing any more: it was withdrawn, or it asked for its tools without a live grant. */
+  usable(): boolean;
+  close(): Promise<void>;
+}
+/** 07.42: what an adapter gets for one session's `ocw_connectors` server. A null snapshot = no tools now. */
+export interface ConnectorBridgeHandle {
+  snapshot(): ConnectorBridgeSnapshot | null;
+  /**
+   * How often the line of one author's prompts was broken: a prompt lost its grant before it ended (another author's
+   * steer, a revoke, an interrupt, a lost link), or a prompt came without a grant. What runs since then may belong to
+   * someone else, so nothing issued before the last cut works again.
+   */
+  cuts(): number;
+  /** A capability for a separate process (Codex); absent for a runtime that calls in process. */
+  shim?(): Promise<ConnectorShim | null>;
+  onChange(listener: () => void): () => void;
+}
+
 export interface RuntimeCapabilities extends Omit<WireRuntimeCapabilities, "supportsPermissionModes"> {
   /** Explicit adapter support for the installed CLI revision. */
   workspaceMcp?: (version: string | null) => boolean;
+  /** 07.42 (D-01): whether this adapter offers the connector bridge on that CLI version. Absent = never. */
+  connectorBridge?: (version: string | null) => boolean;
   /** Evaluated on every report, including after an owner changes the full access gate. */
   supportsPermissionModes: Readonly<WireRuntimeCapabilities["supportsPermissionModes"]>;
   /**
@@ -231,6 +276,8 @@ export interface StartSessionOptions {
    */
   sessionTools?: SessionToolsHandle;
   workspaceMcp?: WorkspaceMcpHandle;
+  /** 07.42 (D-01): the session's connector tools. The adapter changes the list only between turns. Absent = none. */
+  connectors?: ConnectorBridgeHandle;
   /**
    * 07.27 (D-23, D-24, D-34): the session's skills, as the daemon extracted them (`skills/bundle-cache.ts`). Claude Code
    * loads the folder as a local plugin; Codex lists the skills in its developer instructions and reads them through

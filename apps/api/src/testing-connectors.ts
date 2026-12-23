@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { connectorLabelKey } from "@ocw/contracts";
 import pg from "pg";
 import { expect, vi } from "vitest";
 import {
@@ -11,6 +12,7 @@ import {
   type FakeMcpOAuthStats,
 } from "../../../infra/fake-model/fake-mcp-oauth.mjs";
 import { createEgress, type Egress } from "./lib/egress";
+import { accountAad } from "./modules/connectors/credentials";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "./testing";
 
 /**
@@ -82,6 +84,14 @@ export async function startConnectorsStack(
   opts: {
     /** Extra env vars for the API (e.g. `OCW_CELL_TOKEN` for the Agent Channel proxy tests). */
     env?: Record<string, string>;
+    mount?: (base: string) => {
+      env: Record<string, string>;
+      handle: (
+        req: import("node:http").IncomingMessage,
+        res: import("node:http").ServerResponse,
+        url: URL,
+      ) => boolean;
+    };
     /** Log level of the captured API output (default `info`; the leak sweep reads `debug`). */
     logLevel?: string;
     /** Extra fake options (the leak sweep's canary keychain credentials); the pre-registered clients stay. */
@@ -108,7 +118,7 @@ export async function startConnectorsStack(
       return;
     }
     const url = new URL(req.url ?? "/", "http://fake-mcp");
-    if (!fake.handle(req, res, url)) {
+    if (!extra?.handle(req, res, url) && !fake.handle(req, res, url)) {
       res.writeHead(404);
       res.end();
     }
@@ -116,6 +126,7 @@ export async function startConnectorsStack(
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const fakePort = (server.address() as AddressInfo).port;
 
+  const extra = opts.mount?.(`http://fake-mcp:${fakePort}`);
   const realFetch = globalThis.fetch;
   const globalFakeCalls: string[] = [];
   vi.stubGlobal("fetch", (input: string | URL | Request, init?: RequestInit) => {
@@ -143,6 +154,7 @@ export async function startConnectorsStack(
         OCW_PUBLIC_API_URL: PUBLIC_API_URL,
         OCW_EGRESS_TEST_HOSTS: "fake-mcp=127.0.0.1",
         LOG_LEVEL: opts.logLevel ?? "info",
+        ...extra?.env,
         ...opts.env,
       },
       logStream: { write: (line: string) => void logs.push(line) },
@@ -353,23 +365,96 @@ export async function connectOrgOAuth(
   return callback(s, await authorize(s, start.authorizeUrl), as);
 }
 
-/** The organization's connection row of a server (superuser read). */
+/**
+ * The organization's account of a server sealed with the per-server AAD (07.40 D-05: custody `org`, AAD form 3, the
+ * account an organization connection became), superuser read from the account model. `connected_by` names the account's
+ * creator (`created_by`), the admin who first connected it.
+ */
 export const orgConnectionRow = async (s: ConnectorsStack, orgId: string, serverId: string) =>
   (
     await s.su.query(
-      "select * from app.connector_org_connections where organization_id = $1 and server_id = $2",
+      `select *, created_by as connected_by from app.connector_accounts
+        where organization_id = $1 and server_id = $2 and custody = 'org' and aad_form = 3`,
       [orgId, serverId],
     )
   ).rows[0] as Json | undefined;
 
-/** The organization's sealed bundle of a server, opened with the organization AAD (test-only: never printed). */
-export async function orgBundleOf(s: ConnectorsStack, orgId: string, serverId: string): Promise<Json | null> {
-  const row = await orgConnectionRow(s, orgId, serverId);
+/** Anything that runs a parameterized query (a pg client or pool, usually the stack's superuser `s.su`). */
+export interface Queryable {
+  query(text: string, values?: unknown[]): Promise<{ rows: Json[] }>;
+}
+
+/**
+ * The columns of one `connector_accounts` row a seed names (07.40-17, for plan 18's seeds): the organization, the
+ * server and the custody, plus the owner (member custody) or the bot (bot custody). Everything else defaults per custody.
+ */
+export interface ConnectorAccountSeed {
+  organization_id: string;
+  server_id: string;
+  custody: "member" | "org" | "bot";
+  owner_user_id?: string | null;
+  agent_id?: string | null;
+  [column: string]: unknown;
+}
+
+/**
+ * Inserts one complete `connector_accounts` row below the API (raw, as the superuser: no RLS, no mirror, no secret
+ * sealed) and returns it. Defaults per custody: a member's own account (`owner`, AAD form 2, the default, labelled
+ * "Account 1"), an organization account for the whole company (`company`, form 4, "Company") or a bot's fixed account
+ * (`bot`, form 5, "Bot account"); every one `oauth`, `connected`, created by its owner (else nobody). Any column given
+ * in `row` wins; `label_key` follows `label` unless given.
+ */
+export async function insertConnectorAccount(q: Queryable, row: ConnectorAccountSeed): Promise<Json> {
+  const byCustody = {
+    member: { audience_kind: "owner", aad_form: 2, label: "Account 1", is_default: true },
+    org: { audience_kind: "company", aad_form: 4, label: "Company", is_default: false },
+    bot: { audience_kind: "bot", aad_form: 5, label: "Bot account", is_default: false },
+  }[row.custody];
+  const values: Record<string, unknown> = {
+    id: randomUUID(),
+    method: "oauth",
+    status: "connected",
+    owner_user_id: null,
+    agent_id: null,
+    created_by: row.owner_user_id ?? null,
+    ...byCustody,
+    ...row,
+  };
+  values.label_key ??= connectorLabelKey(String(values.label));
+  const columns = Object.keys(values);
+  for (const c of columns) if (!/^[a-z_]+$/u.test(c)) throw new Error(`not a column name: ${c}`);
+  const res = await q.query(
+    `insert into app.connector_accounts (${columns.join(", ")})
+     values (${columns.map((_, i) => `$${i + 1}`).join(", ")}) returning *`,
+    columns.map((c) => values[c]),
+  );
+  return res.rows[0] as Json;
+}
+
+/**
+ * Opens a `connector_accounts` row's sealed bundle with the AAD its stored form names (`accountAad`), the way the API
+ * does (test-only: never printed). Null without a secret.
+ */
+export async function accountBundleOf(s: ConnectorsStack, row: Json | undefined): Promise<Json | null> {
   if (!row?.secret_id) return null;
   const { core } = s.stack.built;
-  return core.db.withTenant({ organizationId: orgId }, async (tx) =>
-    JSON.parse(await core.secrets.revealSealed(tx, row.secret_id, `${orgId}:org:connector:${serverId}`)),
+  const aad = accountAad({
+    organizationId: row.organization_id,
+    serverId: row.server_id,
+    id: row.id,
+    aadForm: row.aad_form,
+    ownerUserId: row.owner_user_id ?? null,
+    agentId: row.agent_id ?? null,
+  });
+  return core.db.withTenant(
+    { organizationId: row.organization_id, userId: row.owner_user_id ?? null },
+    async (tx) => JSON.parse(await core.secrets.revealSealed(tx, row.secret_id, aad)),
   );
+}
+
+/** The organization's sealed bundle of a server, opened from its account row (test-only: never printed). */
+export async function orgBundleOf(s: ConnectorsStack, orgId: string, serverId: string): Promise<Json | null> {
+  return accountBundleOf(s, await orgConnectionRow(s, orgId, serverId));
 }
 
 /** Plays the browser at the authorization server: follows the authorize URL once, returns the redirect. */
@@ -405,39 +490,26 @@ export async function connectOAuth(
   return callback(s, await authorize(s, start.authorizeUrl), as);
 }
 
-/** The member's sealed connection bundle, opened the way the API does (test-only: never printed). */
+/** The member's default account of a server, superuser read from the account model (07.40 D-05: custody `member`). */
+export const connectionRow = async (s: ConnectorsStack, userId: string, serverId: string) =>
+  (
+    await s.su.query(
+      `select *, owner_user_id as user_id from app.connector_accounts
+        where custody = 'member' and owner_user_id = $1 and server_id = $2 and is_default`,
+      [userId, serverId],
+    )
+  ).rows[0] as Json | undefined;
+
+/** The member's sealed default bundle, opened from its account row the way the API does (test-only: never printed). */
 export async function bundleOf(
   s: ConnectorsStack,
   orgId: string,
   userId: string,
   serverId: string,
 ): Promise<Json | null> {
-  const row = (
-    await s.su.query(
-      "select id, aad_form,secret_id from app.connector_connections where organization_id = $1 and user_id = $2 and server_id = $3 and is_default",
-      [orgId, userId, serverId],
-    )
-  ).rows[0] as Json | undefined;
-  if (!row?.secret_id) return null;
-  const { core } = s.stack.built;
-  return core.db.withTenant({ organizationId: orgId }, async (tx) =>
-    JSON.parse(
-      await core.secrets.revealSealed(
-        tx,
-        row.secret_id,
-        `${orgId}:${userId}:connector:${serverId}${row.aad_form === 1 ? "" : ":" + row.id}`,
-      ),
-    ),
-  );
+  const row = await connectionRow(s, userId, serverId);
+  return row?.organization_id === orgId ? accountBundleOf(s, row) : null;
 }
-
-export const connectionRow = async (s: ConnectorsStack, userId: string, serverId: string) =>
-  (
-    await s.su.query(
-      "select * from app.connector_connections where user_id = $1 and server_id = $2 and is_default",
-      [userId, serverId],
-    )
-  ).rows[0] as Json | undefined;
 
 export const auditRows = async (s: ConnectorsStack, orgId: string, actions: string[]) =>
   (

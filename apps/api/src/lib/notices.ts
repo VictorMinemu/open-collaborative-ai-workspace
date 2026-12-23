@@ -93,6 +93,7 @@ function linkColumns(link: NoticeLink | null | undefined, agentId: string | null
     case "meeting":
       return { kind: link.kind, conversationId: null, refId: link.occurrenceId };
     case "usage":
+    case "advanced_connections":
     case "account_pool":
       return { kind: link.kind, conversationId: null, refId: null };
     // 07.26 (D-28): a connector proposal or a registered MCP server, by id only (never a URL or host).

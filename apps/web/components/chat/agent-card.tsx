@@ -9,6 +9,8 @@ import {
   type AgentCardStatus,
   APPROVAL_NOTE_MAX,
   type ApprovalRequestStatus,
+  type ConnectLanguage,
+  connectText,
   Id,
   type Message,
   researchPill,
@@ -122,6 +124,13 @@ import { useMe, useMembers } from "@/lib/queries";
 import { useSkillDraftDiff } from "@/lib/skill-chat-queries";
 import { cn } from "@/lib/utils";
 import { useDevices, useWorkZoneOrgSync } from "@/lib/workzone-queries";
+import {
+  ConnectCard,
+  connectKindLabelOf,
+  connectLanguageOf,
+  connectLeadOf,
+  connectPillOf,
+} from "./connect-card";
 import { connectorOfferPillOf } from "./connector-offer-body";
 import { ConnectorOfferCard } from "./connector-offer-card";
 import { ConnectorSetupCard, connectorSetupPillOf } from "./connector-setup-card";
@@ -180,6 +189,8 @@ const KIND: Record<AgentCardKind, { label: string; icon: ComponentType<{ classNa
   work_project_update: { label: "Project", icon: FolderSync },
   mini_app_draft: { label: "App draft", icon: FileText },
   mini_app: { label: "Mini app", icon: LayoutGrid },
+  // Phase 07.41 (D-03): the platform-owned connect card (body: `ConnectCard`, 07.41-08).
+  connect: { label: "Connection", icon: Plug },
 };
 
 /** Status pill colours: text at AA contrast on its tint in light and dark. */
@@ -223,7 +234,15 @@ const decidedFmt = new Intl.DateTimeFormat("en", {
   minute: "2-digit",
 });
 
-function StatusPill({ status, label }: { status: AgentCardStatus; label?: string | undefined }) {
+export function StatusPill({
+  status,
+  label,
+  waiting,
+}: {
+  status: AgentCardStatus;
+  label?: string | undefined;
+  waiting?: boolean;
+}) {
   const s = STATUS[status] ?? STATUS.info;
   // 07.6 (R1): a platform-owned card's own word ("No reply", "Received"); the tone stays the status's.
   const word = label ?? s.label;
@@ -239,17 +258,21 @@ function StatusPill({ status, label }: { status: AgentCardStatus; label?: string
         s.tone,
       )}
     >
-      <span aria-hidden className="relative inline-flex size-1.5">
-        {status === "running" ? (
-          <span
-            className={cn(
-              "absolute inset-0 animate-ping rounded-full opacity-60 motion-reduce:hidden",
-              s.dot,
-            )}
-          />
-        ) : null}
-        <span className={cn("relative inline-flex size-1.5 rounded-full", s.dot)} />
-      </span>
+      {waiting ? (
+        <Hourglass aria-hidden className="size-3.5" />
+      ) : (
+        <span aria-hidden className="relative inline-flex size-1.5">
+          {status === "running" ? (
+            <span
+              className={cn(
+                "absolute inset-0 animate-ping rounded-full opacity-60 motion-reduce:hidden",
+                s.dot,
+              )}
+            />
+          ) : null}
+          <span className={cn("relative inline-flex size-1.5 rounded-full", s.dot)} />
+        </span>
+      )}
       {word}
     </span>
   );
@@ -425,8 +448,20 @@ function ApprovalStatusPill({ status }: { status: ApprovalRequestStatus }) {
   );
 }
 
-/** "Created by the workspace" (UI-SPEC Card mirror), described for screen readers. */
-function WorkspaceBadge({ id }: { id: string }) {
+/**
+ * "Created by the workspace" (UI-SPEC Card mirror), described for screen readers. A connect card passes its language
+ * (07.41 gap 2), so a Spanish card reads Spanish; every other card is English, like the app. `note` replaces the
+ * description where no bot is around: a Work Zone session's card (07.42-16).
+ */
+export function WorkspaceBadge({
+  id,
+  language = "en",
+  note = connectText(language, "workspace_badge_note"),
+}: {
+  id: string;
+  language?: ConnectLanguage;
+  note?: string;
+}) {
   return (
     <>
       <Badge
@@ -436,10 +471,10 @@ function WorkspaceBadge({ id }: { id: string }) {
         className="normal-case tracking-normal"
       >
         <ShieldCheck aria-hidden />
-        Created by the workspace
+        {connectText(language, "workspace_badge")}
       </Badge>
       <span id={id} className="sr-only">
-        This card was made by the workspace, not by the bot.
+        {note}
       </span>
     </>
   );
@@ -867,7 +902,7 @@ export function cardExpiresIn(iso: string, now: number = Date.now()): string {
 }
 
 /** Re-renders once `deadline` passes, so "Approved" turns "Not used" and a timer moves on without a reload. */
-function useNow(deadline: string | null | undefined): number {
+export function useNow(deadline: string | null | undefined): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!deadline) return;
@@ -1013,11 +1048,12 @@ const HIDDEN_MARKER = /⟨U\+[0-9A-F]{4,6}⟩/;
  * A field list of an action card: label-left from 26rem, label over value below; values 14/400 through
  * `UntrustedText`, block values clamped to 6 lines with Show more (display only: the full value is in the card).
  */
-function ToolFieldList({
+export function ToolFieldList({
   fields,
   section,
   inline = false,
   browser = null,
+  clamp = true,
 }: {
   fields: AgentCard["fields"];
   section: "action" | "value";
@@ -1025,6 +1061,8 @@ function ToolFieldList({
   inline?: boolean;
   /** 07.8 (Surface 6): a browser action's page, so Page reads as the host chip and Session carries the lock. */
   browser?: NonNullable<AgentCardApprovalLink["browser"]> | null;
+  /** False where a person must have the whole value in front of them: no Show more. */
+  clamp?: boolean;
 }) {
   return (
     <dl
@@ -1072,7 +1110,7 @@ function ToolFieldList({
                   data-testid="agent-card-block-value"
                   className="min-w-0 rounded-lg bg-muted/50 px-3 py-2 dark:bg-white/[0.03]"
                 >
-                  <UntrustedText text={f.value} clampLines={6} />
+                  <UntrustedText text={f.value} {...(clamp ? { clampLines: 6 } : {})} />
                 </div>
               ) : (
                 <UntrustedText text={f.value} mono={mono} />
@@ -1360,7 +1398,7 @@ function DecidedBlock({
 const FOOTER = "flex flex-wrap items-center gap-2 border-t bg-muted/35 px-3.5 py-2.5 dark:bg-white/[0.02]";
 
 /** Focus moves to the decided block once the server took a decision made in this card (UI-SPEC Focus management). */
-function useFocusAfterDecision(decided: boolean) {
+export function useFocusAfterDecision(decided: boolean) {
   const ref = useRef<HTMLDivElement>(null);
   const [pending, setPending] = useState(false);
   useEffect(() => {
@@ -2297,6 +2335,12 @@ function OrdinaryAgentCard({
   const plain = platform && !link && !signIn && !live && !task && !hr && !question && !profile && !skillDraft;
   const connectorOffer = plain && card.kind === "connector_offer" ? (card.connectorOffer ?? null) : null;
   const connectorSetup = plain && card.kind === "connector_setup" ? (card.connectorSetup ?? null) : null;
+  // 07.41-08 (D-03, R-03): the connect card with its per-viewer view renders as `ConnectCard` (its pill, kind word and
+  // accessible name in the card's language); without the view the generic frame shows the stored summary.
+  const connect = plain && card.kind === "connect" ? (card.connect ?? null) : null;
+  const connectOpen =
+    connect?.viewerIsAsker === true && (connect.state === "idle" || connect.state === "failed");
+  const connectNow = useNow(connectOpen ? connect.expiresAt : null);
   const viewerId = useMe({ enabled: false }).data?.user.id ?? null;
   const automation = link && linkedKind === "automation" ? automationForViewer(card, link, viewerId) : null;
   // An open profile (pending, blocked, stale) reads Expired on its own at its expiry, like a question.
@@ -2328,7 +2372,9 @@ function OrdinaryAgentCard({
           ? connectorOfferPillOf(connectorOffer)
           : connectorSetup
             ? connectorSetupPillOf(connectorSetup)
-            : null);
+            : connect
+              ? connectPillOf(connect, connectNow)
+              : null);
   // One body of the 07.26 kinds: it shows its own lines, so the frame's notices, fields and approval parts stay out.
   const own = !!ownPill;
   const projectedPill = questionPill ?? ownPill ?? (research ? researchPill(research.phase) : null);
@@ -2392,11 +2438,20 @@ function OrdinaryAgentCard({
               badge && "flex-wrap gap-y-1",
             )}
           >
-            <KindIcon className="size-3.5 shrink-0" aria-hidden />
+            {connect?.widget === "waiting_admin" || connect?.widget === "turn_on" ? (
+              <PlugZap className="size-3.5 shrink-0" aria-hidden />
+            ) : (
+              <KindIcon className="size-3.5 shrink-0" aria-hidden />
+            )}
             <span className={cn("truncate", badge && "shrink-0")} data-testid="agent-card-kind">
-              {kind.label}
+              {connect ? connectKindLabelOf(connect) : kind.label}
             </span>
-            {badge ? <WorkspaceBadge id={`${summaryId}-workspace`} /> : null}
+            {badge ? (
+              <WorkspaceBadge
+                id={`${summaryId}-workspace`}
+                {...(connect ? { language: connectLanguageOf(connect) } : {})}
+              />
+            ) : null}
           </span>
           {/* Keyed by status: a change re-mounts the pill only, which fades it in (nothing else moves). */}
           {signIn ? (
@@ -2418,7 +2473,12 @@ function OrdinaryAgentCard({
               />
             </div>
           ) : (
-            <StatusPill key={`${pillStatus}:${statusLabel ?? ""}`} status={pillStatus} label={statusLabel} />
+            <StatusPill
+              key={`${pillStatus}:${statusLabel ?? ""}`}
+              status={pillStatus}
+              label={statusLabel}
+              waiting={connect?.widget === "waiting_admin" && pillStatus === "pending"}
+            />
           )}
         </div>
         {live ? (
@@ -2429,9 +2489,16 @@ function OrdinaryAgentCard({
           <h3
             id={`${summaryId}-title`}
             data-testid="agent-card-title"
-            className="break-words font-semibold text-[15px] leading-snug"
+            // The connect card has no visible title (UI-SPEC anatomy): its lead names the card for screen readers.
+            className={connect ? "sr-only" : "break-words font-semibold text-[15px] leading-snug"}
           >
-            {question ? <UntrustedText text={question.question} /> : (automation?.title ?? card.title)}
+            {question ? (
+              <UntrustedText text={question.question} />
+            ) : connect ? (
+              connectLeadOf(connect)
+            ) : (
+              (automation?.title ?? card.title)
+            )}
           </h3>
         )}
         {notices.map((n, i) => (
@@ -2552,6 +2619,8 @@ function OrdinaryAgentCard({
         <ConnectorOfferCard messageId={messageId} card={card} view={connectorOffer} agent={agent} />
       ) : connectorSetup ? (
         <ConnectorSetupCard messageId={messageId} card={card} view={connectorSetup} agent={agent} />
+      ) : connect ? (
+        <ConnectCard messageId={messageId} card={card} view={connect} now={connectNow} />
       ) : hasActions || card.decision ? (
         <div
           data-testid="agent-card-actions"

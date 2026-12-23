@@ -5,9 +5,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkSchema } from "@ocw/db";
 import { startAllOrNone, startTestDatabase, type TestDatabase } from "@ocw/db/testing";
-import { RedisContainer, type StartedRedisContainer } from "@testcontainers/redis";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { startTestRedis, type TestRedis } from "./testing-redis";
 
 /**
  * SELF-03 / D-06 / D-18 (plan 07-02): the API refuses to start when the database's applied migrations differ from
@@ -19,7 +19,7 @@ const API_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const EXIT_TIMEOUT_MS = 30_000;
 
 let tdb: TestDatabase;
-let redis: StartedRedisContainer;
+let redis: TestRedis;
 let su: pg.Client;
 
 interface Run {
@@ -108,7 +108,7 @@ async function newestMigration(): Promise<{ id: number; hash: string; created_at
 }
 
 beforeAll(async () => {
-  [tdb, redis] = await startAllOrNone([startTestDatabase(), new RedisContainer("redis:8").start()]);
+  [tdb, redis] = await startAllOrNone([startTestDatabase(), startTestRedis()]);
   su = new pg.Client({ connectionString: tdb.superuserUrl });
   await su.connect();
 });

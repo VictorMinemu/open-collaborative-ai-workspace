@@ -1,7 +1,12 @@
 export { contextSessionNames, readSessionForPerson } from "./bot-read";
 
 import { randomUUID } from "node:crypto";
-import type { OcwMcpScope, WorkspaceMcpCapability, WorkspaceMcpGrant } from "@ocw/contracts";
+import type {
+  ConnectorBridgeCapability,
+  OcwMcpScope,
+  WorkspaceMcpCapability,
+  WorkspaceMcpGrant,
+} from "@ocw/contracts";
 import type { FastifyRequest } from "fastify";
 import type { DeviceCommandRow } from "../device";
 import { type TransferOrigin, transferAuthority } from "./file-authority";
@@ -12,6 +17,8 @@ export {
   recheckArtifactSelection,
   resolveArtifactSelection,
 } from "./artifact-selection";
+// 07.42 (ADR-0117 §1): the lease a device names in every connector call.
+export type { ConnectorLease } from "./connector-principal";
 export { decideWorkSessionFileAccess, type TransferOrigin } from "./file-authority";
 export { resolveHostFileSelection } from "./host-files";
 export { dependentMcpTopics } from "./mcp-audience";
@@ -29,8 +36,19 @@ import {
 import { orgMembers, permissionRules, type Tx, workPrompts, workSessions } from "@ocw/db";
 import { eq, sql } from "drizzle-orm";
 import type { ApiModule, Core } from "../../core";
+import type { WorkPromptPrincipal } from "../connectors";
 import type { DeviceRef } from "../device";
 import type { McpPrincipal, McpSource } from "../ocw-mcp";
+import {
+  type ConnectorLease,
+  type ConnectorTurnView,
+  connectorStartPrincipal,
+  connectorTurnView,
+  grantConnectorGeneration,
+  resolveConnectorPrincipal,
+  retireConnectorGeneration,
+  taintConnectorSession,
+} from "./connector-principal";
 import { grantMcpCommand, resolveMcpPrincipal, retireMcpGeneration } from "./mcp-principal";
 
 export { workApprovalRecipients } from "./approval-notices";
@@ -141,6 +159,7 @@ export type { CloneLookup } from "./clone-url";
 export { activeSessionsByDevice } from "./device-sessions";
 export { sessionFacts, sessionFactsForUsers } from "./facts";
 export { loadWorkGrowthFeedback, type WorkGrowthFeedback } from "./growth-feedback";
+export { sessionNotFound } from "./hidden";
 export { createWorkSessionAttachmentScope } from "./images";
 export type { OrgQueueOptions, OrgTask } from "./org-queue";
 export { decideArtifactStorage, loadWorkZonePolicy } from "./policy";
@@ -200,6 +219,31 @@ export interface WorkSessionModule extends ApiModule {
   retireMcpGeneration: typeof retireMcpGeneration;
   retainMcpSources(tx: Tx, principal: McpPrincipal, sources: readonly McpSource[]): Promise<boolean>;
   resolveMcpPrincipal(tx: Tx, device: DeviceRef, lease: WorkspaceMcpLease): Promise<McpPrincipal | null>;
+  /** 07.42 (ADR-0117): whose accounts a connector call of this lease uses; null = nobody's, the call does not run. */
+  resolveConnectorPrincipal(
+    tx: Tx,
+    device: DeviceRef,
+    lease: ConnectorLease,
+  ): Promise<WorkPromptPrincipal | null>;
+  /** A new generation for a `prompt` command and the principal that holds it; null = no connector tools for it. */
+  grantConnectorGeneration(
+    tx: Tx,
+    device: DeviceRef,
+    cmd: DeviceCommandRow,
+    capability: ConnectorBridgeCapability | undefined,
+  ): Promise<WorkPromptPrincipal | null>;
+  /** Whose tools a `session.start` shows; its generation is never stored, so no call can use it. */
+  connectorStartPrincipal(
+    tx: Tx,
+    device: DeviceRef,
+    cmd: DeviceCommandRow,
+    capability: ConnectorBridgeCapability | undefined,
+  ): Promise<WorkPromptPrincipal | null>;
+  /** 07.42-13: the session and the turn of a call that waits for an approval, for whoever reads the session. */
+  connectorTurnView(tx: Tx, lease: ConnectorLease): Promise<ConnectorTurnView | null>;
+  retireConnectorGeneration: typeof retireConnectorGeneration;
+  /** 07.42 (ADR-0117 §3): a connected service answered in this prompt; the session now holds outside content. */
+  taintConnectorSession(tx: Tx, principal: WorkPromptPrincipal): Promise<void>;
   /**
    * Start a session for `actor` in their own tenant transaction, with the checks of `POST /work-sessions`. A Work
    * Zone proposal passes only projectId, deviceId, runtime and prompt (never a mode: it starts at `default` or lower).
@@ -533,6 +577,15 @@ export function createWorkSessionModule(
     retainMcpSources: (tx, principal, sources) =>
       retainMcpSources(tx, { perms, service }, principal, sources),
     resolveMcpPrincipal: (tx, device, lease) => resolveMcpPrincipal(tx, { perms, service }, device, lease),
+    resolveConnectorPrincipal: (tx, device, lease) =>
+      resolveConnectorPrincipal(tx, { perms, service }, device, lease),
+    grantConnectorGeneration: (tx, device, cmd, capability) =>
+      grantConnectorGeneration(tx, { perms, service }, device, cmd, capability),
+    connectorStartPrincipal: (tx, device, cmd, capability) =>
+      connectorStartPrincipal(tx, { perms, service }, device, cmd, capability),
+    connectorTurnView: (tx, lease) => connectorTurnView(tx, { perms }, lease),
+    retireConnectorGeneration,
+    taintConnectorSession: (tx, principal) => taintConnectorSession(tx, { service }, principal),
     register(app) {
       registerWorkSessionRoutes(app, core, hub, service);
       registerArtifactRoutes(app, artifacts);

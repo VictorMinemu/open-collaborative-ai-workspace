@@ -27,16 +27,39 @@ const id = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e5f";
 const now = 1_790_000_000;
 
 describe("permission vocabulary", () => {
-  it("has exactly the 114 agreed permissions", () => {
+  it("has exactly the 115 agreed permissions", () => {
     // 64 through 07.4; 07.5-01 appended `tool_approval.manage`; 07.8-30 appended the five sandbox and browser grains;
     // 07.9-01 appended `work_session.visibility` and `work_project.manage`; 07.11-01 appended `device.maintain`;
     // 07.6-01 appended the three automation grains and `record.watch`; 07.7-01 appended `agent.message` (ADR-0027);
     // 07.13.1.1.5-01 appended `dictation.use` (ADR-0052); 07.19-02 appended hr.read and hr.manage (ADR-0054);
     // 07.22-01 appended `work_project.create` and `unit.subunits.manage` (ADR-0058); 07.27-02 appended the five skill
     // grains (D-15, D-18, D-27). ADR-0072 adds three local folder permissions. ADR-0070 adds four messaging permissions and ADR-0073 adds four for mini apps.
-    // ADR-0074 adds three delegation permissions. ADR-0079 adds twelve Work Zone actions.
-    expect(Permission.options).toHaveLength(114);
-    expect(new Set(Permission.options).size).toBe(114);
+    // ADR-0074 adds three delegation permissions. ADR-0079 adds twelve Work Zone actions. 07.40-05 appends
+    // `connector.share` (ADR-0115, D-02, R-06).
+    expect(Permission.options).toHaveLength(115);
+    expect(new Set(Permission.options).size).toBe(115);
+  });
+
+  it("Phase 07.40 `connector.share` is a team grain for admins and for leads on the units they lead (D-02, R-06)", () => {
+    expect(Permission.options.at(-1)).toBe("connector.share");
+    expect(PERMISSION_SURFACE["connector.share"]).toBe("team");
+    expect(ROLE_PERMISSIONS.admin).toContain("connector.share");
+    for (const role of ["standard", "developer", "lead"] as const) {
+      expect(ROLE_PERMISSIONS[role], role).not.toContain("connector.share");
+    }
+    expect(LEAD_PERMISSIONS).toContain("connector.share");
+    expect(AGENT_PERMISSIONS).not.toContain("connector.share");
+    expect(NON_DELEGABLE_PERMISSIONS).not.toContain("connector.share");
+    expect(PermissionPattern.safeParse("connector.share").success).toBe(true);
+    expect(PERMISSION_DESCRIPTIONS["connector.share"]).toBe(
+      "Share connector accounts with the teams you lead",
+    );
+    // No module owns it: module access decides `connector.connect`, which every non-admin creator also needs.
+    expect(
+      ModuleId.options.filter((m) =>
+        MODULE_CATALOG[m].patterns.some((p) => permissionMatches(p, "connector.share")),
+      ),
+    ).toEqual([]);
   });
 
   it("maps every PRD Work Zone action without widening a role or device permission", () => {
@@ -72,7 +95,7 @@ describe("permission vocabulary", () => {
       "work_session.terminal_view",
       "work_session.full_control",
     ] as const;
-    expect(Permission.options.slice(102)).toEqual(added);
+    expect(Permission.options.slice(102, 114)).toEqual(added);
     for (const permission of added) {
       expect(PERMISSION_SURFACE[permission]).toBe("workzone");
       expect(PERMISSION_DESCRIPTIONS[permission].length).toBeGreaterThan(10);
@@ -569,6 +592,8 @@ describe("permission vocabulary", () => {
       // 07.27-02 (D-18): publishing and requiring skills on the led subtree.
       "skill.publish",
       "skill.enforce",
+      // 07.40-05 (D-02, R-06): giving connector accounts to the led subtree.
+      "connector.share",
     ]);
     for (const p of ["ai_chat.manage", "bot.manage_unit", "agent_card.approve"] as const) {
       expect(NON_DELEGABLE_PERMISSIONS, p).not.toContain(p);

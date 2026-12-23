@@ -1,4 +1,4 @@
-import type { ToolGrant } from "@ocw/contracts";
+import { isApiConnector, type ToolGrant } from "@ocw/contracts";
 import {
   botToolGrants,
   cellPlugins,
@@ -16,6 +16,10 @@ import type { CatalogSource } from "./capabilities";
  * plugins, plus the per-bot grants. Source metadata is untrusted (names are re-checked against the dangerous
  * list by the pure decision). Sources that are not usable are still listed, so a granted tool shows
  * `source_unavailable` instead of disappearing; uninstalled plugins are omitted.
+ *
+ * 07.41 review MD-05: a public-list server a member installed (`registry_name` set) was reviewed by nobody. Its tools
+ * are always side-effecting (its own read-only annotation is not believed, whatever a stored row says), and its own
+ * titles and descriptions are not carried: the tool name only.
  */
 export async function loadCatalog(tx: Tx): Promise<CatalogSource[]> {
   const servers = await tx.select().from(mcpServers).orderBy(asc(mcpServers.name));
@@ -29,6 +33,7 @@ export async function loadCatalog(tx: Tx): Promise<CatalogSource[]> {
 
   const out: CatalogSource[] = [];
   for (const s of servers) {
+    const unreviewed = s.registryName !== null;
     out.push({
       sourceKind: "mcp",
       sourceId: s.id,
@@ -38,14 +43,15 @@ export async function loadCatalog(tx: Tx): Promise<CatalogSource[]> {
       personalAllowed: s.personalAllowed,
       trustedChaining: s.trustedChaining,
       authMode: s.authMode,
+      ...(isApiConnector(s.transport) ? { alwaysAskWrites: true } : {}),
       tools: serverTools
         .filter((t) => t.serverId === s.id)
         .map((t) => ({
           name: t.openclawName,
-          title: t.title,
-          description: t.description,
-          // MCP annotations: only a read-only, non-destructive tool is free of side effects.
-          sideEffecting: !t.readOnly || t.destructive,
+          title: unreviewed ? null : t.title,
+          description: unreviewed ? null : t.description,
+          // MCP annotations: only a read-only, non-destructive tool of a reviewed server is free of side effects.
+          sideEffecting: unreviewed || !t.readOnly || t.destructive,
         })),
     });
   }

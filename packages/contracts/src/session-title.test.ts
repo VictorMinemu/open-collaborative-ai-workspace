@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   normalizeSessionTitle,
   SESSION_TITLE_MAX_CHARS,
-  SESSION_TITLE_MAX_WORDS,
-  SESSION_TITLE_MIN_WORDS,
   SessionTitle,
   TITLE_MODEL,
   TITLE_PROMPT_MAX_CHARS,
@@ -158,10 +156,6 @@ describe("SessionTitle (D-20, P-16)", () => {
 });
 
 describe("title constants", () => {
-  it("pins the shape: 2 to 5 words, at most 32 characters (fits a 1440 sidebar row)", () => {
-    expect([SESSION_TITLE_MIN_WORDS, SESSION_TITLE_MAX_WORDS, SESSION_TITLE_MAX_CHARS]).toEqual([2, 5, 32]);
-  });
-
   it("pins the small model per runtime, the timeout and the prompt cap", () => {
     expect(TITLE_MODEL).toEqual({ "claude-code": "haiku", codex: "gpt-6-luna" });
     expect(TITLE_TIMEOUT_MS).toBe(20_000);

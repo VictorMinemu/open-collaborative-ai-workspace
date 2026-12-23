@@ -878,6 +878,7 @@ export const TOOL_ACTIVITY: Readonly<Record<string, readonly [ActivityVerb, stri
   ocw_connector_find: ["searched", "available connectors"],
   ocw_skill_read: ["read", "a skill"],
   ocw_skill_draft: ["posted_card", "a skill draft"],
+  ocw_api_draft: ["posted_card", "a connection draft"],
   ocw_chat_open: ["opened", "a chat"],
   ocw_automation_propose: ["posted_card", "a schedule"],
 };

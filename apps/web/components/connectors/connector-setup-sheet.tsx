@@ -96,6 +96,7 @@ const STATUS: Record<
 
 /** The sign-in words (mcp-servers-settings.tsx `MODE_BADGE`, copied; organization headers named, § 8). */
 const MODE_WORDS: Record<ConnectorAuthMode, string> = {
+  provider_hosted: "Advanced connection (Composio)",
   inventory_public: "Verified public inventory",
   org_secret: "Organization headers",
   per_member_oauth: "Member sign-in",

@@ -1146,6 +1146,19 @@ async function main(argv: string[]): Promise<void> {
         return;
       }
     }
+    case "connectors-mcp": {
+      try {
+        if (process.stdin.isTTY || rest.length !== 0) throw Error();
+        console.log = console.error;
+        console.info = console.error;
+        const { connectorsMcpShim } = await import("./connectors/mcp-shim.js");
+        return await connectorsMcpShim({ env: process.env, stdin: process.stdin, stdout: process.stdout });
+      } catch {
+        process.stderr.write("Connector tools unavailable.\n");
+        process.exitCode = 2;
+        return;
+      }
+    }
     case "session-mcp":
       return sessionMcpCommand();
     default:

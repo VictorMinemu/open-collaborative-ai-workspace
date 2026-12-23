@@ -576,6 +576,48 @@ describe("CodexEventMapper — Work Zone browser calls (07.13-14, PD-11)", () =>
   );
 });
 
+describe("connector tools (07.42-09)", () => {
+  const FILE = "codex-0.172.0.connectors-mcp.synthetic.rpc.jsonl";
+  const incoming = () =>
+    load(FILE)
+      .filter((l) => l.dir === "in" && l.msg.method && l.msg.id === undefined)
+      .map((l) => ({ method: l.msg.method, params: l.msg.params }) as JsonRpcNotification);
+
+  it("the replay names the tool and says Connector, never an argument, a result or an error", () => {
+    expect(
+      readFileSync(join(FIXTURE_DIR, FILE), "utf8").match(/FIXTURE-(ARGUMENT|RESULT|ERROR)/g),
+    ).not.toBeNull();
+    const m = new CodexEventMapper();
+    const events = incoming().flatMap((n) => m.map(n));
+    const toolUseId = expect.any(String);
+    expect(events.filter((e) => e.type.startsWith("tool."))).toEqual([
+      { type: "tool.started", toolUseId, name: "mcp__ocw_connectors__crm__whoami", summary: "Connector" },
+      { type: "tool.completed", toolUseId, ok: true, summary: "Connector" },
+      {
+        type: "tool.started",
+        toolUseId,
+        name: "mcp__ocw_connectors__crm__create_record",
+        summary: "Connector",
+      },
+      { type: "tool.completed", toolUseId, ok: false, summary: "Connector" },
+    ]);
+    expect(events).toContainEqual(expect.objectContaining({ type: "assistant.message" }));
+    expect(JSON.stringify(events)).not.toContain("FIXTURE-");
+  });
+
+  it("hides a name the API did not mint, and the whole of an event it does not know", () => {
+    const m = new CodexEventMapper();
+    const item = incoming().find(
+      (n) => n.method === "item/started" && JSON.stringify(n).includes("mcpToolCall"),
+    )?.params as { item: Record<string, unknown> };
+    const odd = { ...item, item: { ...item.item, tool: "https://private.test/x" } };
+    expect(m.map({ method: "item/started", params: odd })).toEqual([
+      expect.objectContaining({ name: "mcp__ocw_connectors__unknown", summary: "Connector" }),
+    ]);
+    expect(JSON.stringify(m.map({ method: "item/unheardOf", params: item }))).not.toContain("FIXTURE-");
+  });
+});
+
 it("uses only a matching completed aggregate, redacted before UTF-8 chunking", () => {
   const fixture = load("codex-0.172.0.plan-read.rpc.jsonl").filter(
     (l) => (l.msg.params as { item?: { type?: string } } | undefined)?.item?.type === "commandExecution",

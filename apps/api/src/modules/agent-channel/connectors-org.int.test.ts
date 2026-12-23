@@ -98,9 +98,10 @@ async function orgSubjectOf(serverId: string): Promise<string> {
 
 const memberConnectionsOf = async (serverId: string) =>
   (
-    await s.su.query("select count(*)::int as n from app.connector_connections where server_id = $1", [
-      serverId,
-    ])
+    await s.su.query(
+      "select count(*)::int as n from app.connector_accounts where custody = 'member' and server_id = $1",
+      [serverId],
+    )
   ).rows[0].n as number;
 
 /** The granted tools of Scout, plus `extra` (a PATCH replaces the whole set). */

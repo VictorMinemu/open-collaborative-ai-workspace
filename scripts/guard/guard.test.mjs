@@ -733,3 +733,65 @@ describe("guard: mini app isolation", () => {
       assert.ok(result.out.includes(name), result.out);
   });
 });
+
+describe("guard: fail-closed Semgrep cache", () => {
+  it("reuses passing files on unchanged re-runs, rescans only edited files, and never caches failures", () => {
+    put("apps/api/src/a.ts", "export const a = 1;\n");
+    put("apps/api/src/b.ts", "export const b = 2;\n");
+
+    const first = semgrep();
+    assert.equal(first.status, 0, first.out);
+
+    const second = semgrep();
+    assert.equal(second.status, 0, second.out);
+    assert.match(second.out, /semgrep: 0 scanned, 2 cached/);
+
+    // Edit b.ts to introduce a violation: must scan b.ts and fail, and never cache the failure.
+    put("apps/api/src/b.ts", `export const mode = "${TOKEN}";\n`);
+    const bad = semgrep();
+    assert.notEqual(bad.status, 0, bad.out);
+    assert.match(bad.out, /ocw\.permission-bypass-token/);
+
+    // Re-running without fixing must still fail (failures are never stored).
+    const stillBad = semgrep();
+    assert.notEqual(stillBad.status, 0, stillBad.out);
+    assert.match(stillBad.out, /ocw\.permission-bypass-token/);
+
+    // Fixing b.ts scans only b.ts (reusing a.ts) and stores the new pass.
+    put("apps/api/src/b.ts", "export const b = 3;\n");
+    const fixed = semgrep();
+    assert.equal(fixed.status, 0, fixed.out);
+    assert.match(fixed.out, /semgrep: 1 scanned, 1 cached/);
+
+    // --no-cache forces a fresh scan without reusing cached entries, and refreshes the cache on pass.
+    const forced = guard(["--only", "semgrep", "--no-cache", "--root", root]);
+    assert.equal(forced.status, 0, forced.out);
+    assert.doesNotMatch(forced.out, /cached/);
+
+    const afterForced = semgrep();
+    assert.equal(afterForced.status, 0, afterForced.out);
+    assert.match(afterForced.out, /semgrep: 0 scanned, 2 cached/);
+  });
+
+  it("populates the cache from a cold --no-cache pass", () => {
+    put("apps/api/src/fresh.ts", "export const fresh = 1;\n");
+    const cold = guard(["--only", "semgrep", "--no-cache", "--root", root]);
+    assert.equal(cold.status, 0, cold.out);
+    assert.doesNotMatch(cold.out, /cached/);
+
+    const warm = semgrep();
+    assert.equal(warm.status, 0, warm.out);
+    assert.match(warm.out, /semgrep: 0 scanned, 1 cached/);
+  });
+
+  it("invalidates the entire cache when .semgrepignore changes", () => {
+    put("apps/api/src/a.ts", "export const a = 1;\n");
+    assert.equal(semgrep().status, 0);
+    assert.match(semgrep().out, /semgrep: 0 scanned, 1 cached/);
+
+    put(".semgrepignore", "docs/\n");
+    const afterIgnore = semgrep();
+    assert.equal(afterIgnore.status, 0, afterIgnore.out);
+    assert.match(afterIgnore.out, /semgrep: 1 scanned, 0 cached/);
+  });
+});

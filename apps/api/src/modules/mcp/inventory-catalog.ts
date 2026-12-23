@@ -1,4 +1,4 @@
-import { type CreateMcpServerRequest, isInventoryMode, ReviewLabel } from "@ocw/contracts";
+import { type CreateMcpServerRequest, isInventoryMode, isStreamableMcp, ReviewLabel } from "@ocw/contracts";
 import type { Core } from "../../core";
 import { egressFor } from "../../lib/egress";
 import { badRequest } from "../../lib/errors";
@@ -16,7 +16,7 @@ export function validateInventoryInstall(core: Core, input: CreateMcpServerReque
     !checkMcpUrl(input.url).ok ||
     !core.env.OCW_INVENTORY_ENDPOINTS.includes(input.url) ||
     !ReviewLabel.safeParse(input.name).success ||
-    input.transport !== "streamable-http" ||
+    !isStreamableMcp(input.transport) ||
     input.headers.length ||
     input.sandboxServer ||
     input.trustedChaining ||

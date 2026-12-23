@@ -2,8 +2,13 @@ import { randomUUID } from "node:crypto";
 import {
   AgentChannelEventTypes,
   type AgentChannelMcpProbeResult,
+  ApiConnectorDefinition,
+  accountMethodForMode,
   CELL_MODES,
   type CellMcpServer,
+  CONNECTOR_ACCOUNT_AAD_FORMS,
+  type ConnectorAccountCustody,
+  type ConnectorAccountMethod,
   type ConnectorAuthFailure,
   type ConnectorAuthMode,
   type ConnectorOAuthClientInput,
@@ -14,14 +19,18 @@ import {
   cellTopic,
   connectorOAuthUrls,
   isAllowedInjectionHeader,
+  isApiConnector,
   isDangerousToolName,
   isInventoryMode,
   isOrgCredentialMode,
   isPerMemberMode,
+  isProviderHostedMode,
+  isSandboxedStdio,
   jsonBytes,
   MCP_INPUT_SCHEMA_MAX_BYTES,
   type McpHeaderInput,
   type McpServer,
+  mcpWireTransport,
   type OrgConnection,
   type OrgConnectionMethod,
   rendersInCell,
@@ -31,10 +40,10 @@ import {
 } from "@ocw/contracts";
 import {
   agents,
+  apiConnectorVersions,
   botToolGrants,
-  connectorBotConnections,
+  connectorAccounts,
   connectorOAuthClients,
-  connectorOrgConnections,
   mcpServers,
   mcpServerTools,
   orgMembers,
@@ -49,6 +58,7 @@ import { notifyCellConfig } from "../bot-capabilities";
 import { serverAudiences, setServerAudience } from "./audience";
 import { inventoryError, type probeInventory, validateInventoryInstall } from "./inventory-catalog";
 import { cellEnvName, openclawToolNames, safeServerName } from "./names";
+import { structuralInputSchema } from "./untrusted-schema";
 import { checkMcpUrl } from "./url-policy";
 
 /**
@@ -127,27 +137,67 @@ export function reconnectReasonOfCode(lastError: string | null): ConnectorReconn
 
 const iso = (t: string | null) => (t ? new Date(t).toISOString() : null);
 
+type AccountRow = typeof connectorAccounts.$inferSelect;
+type PrimaryOrgAccount = AccountRow & {
+  method: OrgConnectionMethod;
+  status: "connected" | "needs_reconnect";
+  /** The display name of the member who connected it, while they are still a member of the organization. */
+  connectedByName: string | null;
+};
+
 /**
- * The organization's connection per server (all, or one), as the `mcp.manage` DTO shows it (D-06, D-11): the state,
- * the account label, the client-credential identifiers and who connected it, by name from the organization's members.
- * Never the sealed bundle or its id: only whether one is stored. Tenant RLS scopes it to this organization.
+ * The organization connection of each server (all, or one), on the account model (07.40 D-05, D-06): the server's
+ * primary company account, which is the organization-custody row with AAD form 3 (the admin's sign-in, migrated from
+ * the earlier per-server organization account with its id), else the oldest organization-custody account whose audience is the whole
+ * company. A team or named-people account is never the organization connection, so adding one changes nothing here.
+ * Tenant RLS scopes it to this organization; a pending row (no credential yet) is never shown.
  */
-async function orgConnectionsOf(tx: Tx, serverId?: string): Promise<Map<string, OrgConnection>> {
+async function primaryOrgAccounts(tx: Tx, serverId?: string): Promise<Map<string, PrimaryOrgAccount>> {
   const rows = await tx
-    .select({ c: connectorOrgConnections, connectedByName: orgMembers.displayName })
-    .from(connectorOrgConnections)
+    .select({ a: connectorAccounts, connectedByName: orgMembers.displayName })
+    .from(connectorAccounts)
     .leftJoin(
       orgMembers,
       and(
-        eq(orgMembers.organizationId, connectorOrgConnections.organizationId),
-        eq(orgMembers.userId, connectorOrgConnections.connectedBy),
+        eq(orgMembers.organizationId, connectorAccounts.organizationId),
+        eq(orgMembers.userId, connectorAccounts.createdBy),
       ),
     )
-    .where(serverId ? eq(connectorOrgConnections.serverId, serverId) : undefined);
+    .where(
+      and(
+        eq(connectorAccounts.custody, "org"),
+        inArray(connectorAccounts.method, ["oauth", "client_credentials"]),
+        inArray(connectorAccounts.status, ["connected", "needs_reconnect"]),
+        sql`(${connectorAccounts.aadForm} = 3 or ${connectorAccounts.audienceKind} = 'company')`,
+        serverId ? eq(connectorAccounts.serverId, serverId) : undefined,
+      ),
+    )
+    .orderBy(
+      asc(connectorAccounts.serverId),
+      desc(sql`${connectorAccounts.aadForm} = 3`),
+      asc(connectorAccounts.createdAt),
+      asc(connectorAccounts.id),
+    );
+  const out = new Map<string, PrimaryOrgAccount>();
+  for (const { a, connectedByName } of rows) {
+    if (out.has(a.serverId)) continue;
+    if ((a.method !== "oauth" && a.method !== "client_credentials") || a.status === "pending") continue;
+    out.set(a.serverId, { ...a, method: a.method, status: a.status, connectedByName });
+  }
+  return out;
+}
+
+/**
+ * The organization's connection per server (all, or one), as the `mcp.manage` DTO shows it (D-06, D-11): the state,
+ * the account label, the client-credential identifiers and who connected it, by name from the organization's members.
+ * Never the sealed bundle or its id: only whether one is stored. Read from the server's primary company account
+ * (`primaryOrgAccounts`), with the same fields as before the account model (07.40 D-06).
+ */
+async function orgConnectionsOf(tx: Tx, serverId?: string): Promise<Map<string, OrgConnection>> {
   const out = new Map<string, OrgConnection>();
-  for (const { c, connectedByName } of rows) {
+  for (const [id, c] of await primaryOrgAccounts(tx, serverId)) {
     const cc = c.method === "client_credentials";
-    out.set(c.serverId, {
+    out.set(id, {
       method: c.method,
       status: c.status,
       accountLabel: c.accountLabel,
@@ -156,7 +206,7 @@ async function orgConnectionsOf(tx: Tx, serverId?: string): Promise<Map<string, 
       scopes: [...c.scopes],
       // The admin who connected it, while they are still a member of the organization.
       connectedBy:
-        c.connectedBy && connectedByName !== null ? { id: c.connectedBy, name: connectedByName } : null,
+        c.createdBy && c.connectedByName !== null ? { id: c.createdBy, name: c.connectedByName } : null,
       connectedAt: iso(c.connectedAt),
       lastUsedAt: iso(c.lastUsedAt),
       reconnectReason: c.status === "needs_reconnect" ? reconnectReasonOfCode(c.lastError) : null,
@@ -231,7 +281,10 @@ function toDto(row: ServerRow, extras: DtoExtras, opts: McpReadOptions): McpServ
         hasSecret: c.clientSecretId !== null,
         method: c.method,
       })),
-    memberConnections: isPerMemberMode(row.authMode) ? (extras.connections.get(row.id) ?? 0) : 0,
+    memberConnections:
+      isPerMemberMode(row.authMode) || isProviderHostedMode(row.authMode)
+        ? (extras.connections.get(row.id) ?? 0)
+        : 0,
     orgConnection: isOrgCredentialMode(row.authMode) ? (extras.orgConnections.get(row.id) ?? null) : null,
     authFailure: row.authFailure ?? null,
   };
@@ -537,21 +590,19 @@ function connectionsExist(count: number, what: string): HttpError {
 
 /**
  * Deletes every bot's fixed account of a server and its sealed credential (07.26 D-45), in the caller's transaction:
- * the rows through `app.clear_connector_bot_connections(serverId, null)` (the caller's organization only), each
- * returned secret removed with them, one `connector.bot_account_disconnected { agentId, serverId }` per account. Tokens
- * are destroyed locally, never revoked (no egress inside a transaction; mcp does not depend on the connectors module).
+ * the accounts through `clearAccounts` (custody `bot`, the caller's organization only), each returned secret removed
+ * with them, one `connector.bot_account_disconnected { agentId, serverId }` per account. Tokens are destroyed locally,
+ * never revoked (no egress inside a transaction; mcp does not depend on the connectors module).
  */
 async function clearBotConnections(core: Core, tx: Tx, serverId: string): Promise<void> {
+  // The server row is already held; the accounts next, as every store and refresh takes them.
   const bots = await tx
-    .select({ id: connectorBotConnections.id, agentId: connectorBotConnections.agentId })
-    .from(connectorBotConnections)
-    .where(eq(connectorBotConnections.serverId, serverId))
+    .select({ id: connectorAccounts.id, agentId: connectorAccounts.agentId })
+    .from(connectorAccounts)
+    .where(and(eq(connectorAccounts.serverId, serverId), eq(connectorAccounts.custody, "bot")))
     .for("update");
-  const res = await tx.execute(
-    sql`select secret_id from app.clear_connector_bot_connections(${serverId}::uuid, null::uuid)`,
-  );
-  for (const r of res.rows as Array<{ secret_id: string | null }>) {
-    if (r.secret_id) await core.secrets.remove(tx, r.secret_id);
+  for (const secretId of await clearAccounts(tx, { serverId, agentId: null, custodies: ["bot"] })) {
+    await core.secrets.remove(tx, secretId);
   }
   for (const bot of bots) {
     await core.audit.record(tx, {
@@ -564,77 +615,179 @@ async function clearBotConnections(core: Core, tx: Tx, serverId: string): Promis
 }
 
 /**
- * Deletes every member connection of a server and its sealed credential, in the caller's transaction, and audits the
- * count; then every bot's fixed account of the server and its secret (07.26 D-45, `clearBotConnections`). Tokens are
- * destroyed locally; nothing is revoked at the provider (mcp does not depend on the connectors module; a member's own
- * disconnect revokes there).
+ * Deletes every member's own account of a server and its sealed credential (custody `member`, through `clearAccounts`,
+ * past the owner-only policy on this `mcp.manage` path, WINDOWS #186), in the caller's transaction, and audits how many
+ * members were connected (the count the confirmation named); then every bot's fixed account of the server and its secret
+ * (07.26 D-45, `clearBotConnections`). Tokens are destroyed locally; nothing is revoked at the provider (mcp does not
+ * depend on the connectors module; a member's own disconnect revokes there).
  */
 async function clearConnections(core: Core, tx: Tx, serverId: string, reason: ClearReason): Promise<number> {
-  // Every member's row, past the owner-only policy, through the `mcp.manage` path (WINDOWS #186): the function deletes
-  // the tenant's rows of this server and hands back only the ids of their sealed secrets.
-  const res = await tx.execute(sql`select secret_id from app.clear_connector_connections(${serverId}::uuid)`);
-  const removed = (res.rows as Array<{ secret_id: string | null }>).map((r) => ({ secretId: r.secret_id }));
-  for (const r of removed) if (r.secretId) await core.secrets.remove(tx, r.secretId);
-  if (removed.length > 0) {
+  const members = (await connectionCounts(tx, serverId)).get(serverId) ?? 0;
+  for (const secretId of await clearAccounts(tx, { serverId, agentId: null, custodies: ["member"] })) {
+    await core.secrets.remove(tx, secretId);
+  }
+  if (members > 0) {
     await core.audit.record(tx, {
       action: "connector.connections_cleared",
       resourceType: "mcp_server",
       resourceId: serverId,
-      metadata: { serverId, count: removed.length, reason },
+      metadata: { serverId, count: members, reason },
     });
   }
   await clearBotConnections(core, tx, serverId);
-  return removed.length;
-}
-
-/** The method of a server's organization connection, if one is stored (07.14 PD-05; tenant RLS). */
-async function orgConnectionMethodOf(tx: Tx, serverId: string): Promise<OrgConnectionMethod | null> {
-  const [row] = await tx
-    .select({ method: connectorOrgConnections.method })
-    .from(connectorOrgConnections)
-    .where(eq(connectorOrgConnections.serverId, serverId));
-  return row?.method ?? null;
-}
-
-/** 409 `org_connection_exists` with the method, so the admin confirms before the organization's account goes (D-08). */
-function orgConnectionExists(method: OrgConnectionMethod, what: string): HttpError {
-  return new HttpError(
-    409,
-    "org_connection_exists",
-    `The organization's account is connected. Confirm to ${what} and disconnect it.`,
-    { method },
-  );
+  return members;
 }
 
 /**
- * Deletes the organization's connection of a server and its sealed bundle in the caller's transaction (07.14 D-08,
- * PD-11), as `clearConnections` does for members, and audits the disconnect with its reason. Nothing is revoked at the
- * provider (`revoked: false`): only the admin's Disconnect in the connectors module revokes. Returns the method, or
- * null when there was no connection.
+ * 409 `org_connection_exists` with the method, so the admin confirms before the organization's account goes (D-08);
+ * with `shared`, how many organization-held shared accounts (team, named people or company) go too (07.40 review MD-04).
+ * Without an organization connection shown, the same confirmation names the shared accounts alone.
  */
-async function clearOrgConnection(
+function orgConnectionExists(method: OrgConnectionMethod | null, what: string, shared = 0): HttpError {
+  const message =
+    method !== null
+      ? `The organization's account is connected. Confirm to ${what} and disconnect it.`
+      : `${shared === 1 ? "A shared account is" : `${shared} shared accounts are`} connected. Confirm to ${what} and disconnect ${shared === 1 ? "it" : "them"}.`;
+  return new HttpError(409, "org_connection_exists", message, {
+    ...(method !== null ? { method } : {}),
+    ...(shared > 0 ? { shared } : {}),
+  });
+}
+
+/**
+ * The organization-custody accounts of a server a credential change would remove (07.40-17): every one on a URL change
+ * or a delete; on a mode switch the organization's own (AAD form 3) and each shared one whose method the new mode no
+ * longer takes (`keep`). Oldest first; locked when asked (the caller holds the server row).
+ */
+async function orgAccountsGone(
+  tx: Tx,
+  serverId: string,
+  reason: ClearReason,
+  keep: ConnectorAccountMethod | null,
+  lock = false,
+) {
+  const q = tx
+    .select({
+      id: connectorAccounts.id,
+      aadForm: connectorAccounts.aadForm,
+      method: connectorAccounts.method,
+      audienceKind: connectorAccounts.audienceKind,
+      secretId: connectorAccounts.secretId,
+    })
+    .from(connectorAccounts)
+    .where(and(eq(connectorAccounts.serverId, serverId), eq(connectorAccounts.custody, "org")))
+    .orderBy(asc(connectorAccounts.createdAt), asc(connectorAccounts.id));
+  const rows = lock ? await q.for("update") : await q;
+  const gone = rows.filter(
+    (r) =>
+      reason !== "mode_changed" ||
+      r.aadForm === CONNECTOR_ACCOUNT_AAD_FORMS.orgLegacy ||
+      keep === null ||
+      r.method !== keep,
+  );
+  return { rows, gone };
+}
+
+/**
+ * 07.40 review MD-04 (W-1): the confirmation a credential change or a delete asks before it clears organization-held
+ * accounts. The organization connection Settings shows (07.14 PD-05: the primary company account, 07.40 D-06) answers
+ * with its method as before; shared accounts (any other
+ * organization-custody account the change removes) are counted in `shared`, and alone they ask the same 409.
+ */
+async function confirmOrgAccountsGone(
+  tx: Tx,
+  serverId: string,
+  p: { reason: ClearReason; keep: ConnectorAccountMethod | null; shownMethod: boolean; what: string },
+): Promise<void> {
+  const primary = (await primaryOrgAccounts(tx, serverId)).get(serverId) ?? null;
+  const { gone } = await orgAccountsGone(tx, serverId, p.reason, p.keep);
+  const method = p.shownMethod && primary ? primary.method : null;
+  const shared = gone.filter((r) => r.id !== primary?.id || method === null).length;
+  if (method !== null || shared > 0) throw orgConnectionExists(method, p.what, shared);
+}
+
+/**
+ * Deletes the accounts of a server (07.40 D-05, Pitfall 10) in the caller's organization, in the caller's transaction:
+ * those of one server and/or one bot whose custody is listed, through `app.clear_connector_accounts` (SECURITY DEFINER:
+ * every member's own accounts too, past the owner-only policy, only on these `mcp.manage` paths and bot deletion). Returns
+ * the ids of their sealed secrets, which the caller removes. The connectors module's `clearAccounts` is the same call;
+ * this module does not depend on that one.
+ */
+async function clearAccounts(
+  tx: Tx,
+  p: { serverId: string | null; agentId: string | null; custodies: readonly ConnectorAccountCustody[] },
+): Promise<string[]> {
+  if (p.serverId === null && p.agentId === null) throw new Error("clearAccounts needs a server or a bot");
+  if (p.custodies.length === 0) throw new Error("clearAccounts needs a custody");
+  const custodies = sql.join(
+    [...new Set(p.custodies)].map((c) => sql`${c}`),
+    sql`, `,
+  );
+  const res = await tx.execute(
+    sql`select secret_id from app.clear_connector_accounts(${p.serverId}::uuid, ${p.agentId}::uuid, array[${custodies}]::text[])`,
+  );
+  return (res.rows as Array<{ secret_id: string | null }>).flatMap((r) => (r.secret_id ? [r.secret_id] : []));
+}
+
+/**
+ * Deletes a server's organization-custody accounts and their sealed bundles in the caller's transaction (07.14 D-08,
+ * PD-11; 07.40-17), as `clearConnections` does for members. A URL change or a delete takes every one of them (a token or
+ * key belongs to the URL it was granted for, shared team accounts included); a mode switch takes the organization's own
+ * account (AAD form 3, as before 07.40) and every shared account whose method the new mode no longer takes (`keep`, the
+ * new mode's method), and keeps those it still takes. Each is audited with the reason: `connector.org_disconnected` for
+ * the organization's own account, `connector.account_disconnected` for a shared one. Nothing is revoked at the provider
+ * (`revoked: false`): only an admin's Disconnect in the connectors module revokes.
+ */
+async function clearOrgAccounts(
   core: Core,
   tx: Tx,
   serverId: string,
   reason: ClearReason,
-): Promise<OrgConnectionMethod | null> {
-  const [removed] = await tx
-    .delete(connectorOrgConnections)
-    .where(eq(connectorOrgConnections.serverId, serverId))
-    .returning({
-      id: connectorOrgConnections.id,
-      method: connectorOrgConnections.method,
-      secretId: connectorOrgConnections.secretId,
-    });
-  if (!removed) return null;
-  if (removed.secretId) await core.secrets.remove(tx, removed.secretId);
-  await core.audit.record(tx, {
-    action: "connector.org_disconnected",
-    resourceType: "connector_org_connection",
-    resourceId: removed.id,
-    metadata: { serverId, method: removed.method, revoked: false, reason },
-  });
-  return removed.method;
+  keep: ConnectorAccountMethod | null,
+): Promise<void> {
+  // The server row is already held (`findServer(tx, id, true)`); the accounts next, as every store and refresh takes them.
+  const { rows, gone } = await orgAccountsGone(tx, serverId, reason, keep, true);
+  if (gone.length === 0) return;
+  const secretIds =
+    gone.length === rows.length
+      ? await clearAccounts(tx, { serverId, agentId: null, custodies: ["org"] })
+      : (
+          await tx
+            .delete(connectorAccounts)
+            .where(
+              inArray(
+                connectorAccounts.id,
+                gone.map((r) => r.id),
+              ),
+            )
+            .returning({ secretId: connectorAccounts.secretId })
+        ).flatMap((r) => (r.secretId ? [r.secretId] : []));
+  for (const secretId of secretIds) await core.secrets.remove(tx, secretId);
+  for (const r of gone) {
+    await core.audit.record(
+      tx,
+      r.aadForm === CONNECTOR_ACCOUNT_AAD_FORMS.orgLegacy
+        ? {
+            action: "connector.org_disconnected",
+            resourceType: "connector_org_connection",
+            resourceId: r.id,
+            metadata: { serverId, method: r.method, revoked: false, reason },
+          }
+        : {
+            action: "connector.account_disconnected",
+            resourceType: "connector_account",
+            resourceId: r.id,
+            metadata: {
+              serverId,
+              accountId: r.id,
+              audience: r.audienceKind,
+              method: r.method,
+              revoked: false,
+              reason,
+            },
+          },
+    );
+  }
 }
 
 // ---------------------------------------------------------------- probe
@@ -643,6 +796,12 @@ async function clearOrgConnection(
 export async function requestProbe(core: Core, tx: Tx, serverId: string): Promise<string> {
   const { organizationId } = tenantOf(tx);
   const probeId = randomUUID();
+  const [stored] = await tx
+    .select({ transport: mcpServers.transport })
+    .from(mcpServers)
+    .where(eq(mcpServers.id, serverId))
+    .limit(1);
+  if (isApiConnector(stored?.transport)) return probeId;
   await tx
     .update(mcpServers)
     .set({ status: "probing", statusDetail: null, updatedAt: new Date().toISOString() })
@@ -722,6 +881,12 @@ export async function replaceServerTools(
     tools.map((t) => t.name),
   );
   const before = await toolsOf(tx, row.id);
+  // 07.41 review MD-05: a public-list server a member installed (`registry_name`) was reviewed by nobody, so its own
+  // annotations are not believed: every tool is stored as neither read-only nor safe, which keeps the per-tool approval
+  // defaults and the outside-content write gates on it. Its own words are not kept either: no title or description, and
+  // an input schema reduced to an allowlist of structure (`structuralInputSchema`), so nothing it wrote reaches a model
+  // or a page.
+  const unreviewed = row.registryName !== null;
   await tx.delete(mcpServerTools).where(eq(mcpServerTools.serverId, row.id));
   if (tools.length > 0) {
     await tx.insert(mcpServerTools).values(
@@ -730,11 +895,13 @@ export async function replaceServerTools(
         serverId: row.id,
         name: t.name,
         openclawName: names[i] as string,
-        title: t.title ?? null,
-        description: t.description ?? null,
-        readOnly: t.readOnly,
-        destructive: t.destructive,
-        inputSchema: boundedSchema(t.inputSchema),
+        title: unreviewed ? null : (t.title ?? null),
+        description: unreviewed ? null : (t.description ?? null),
+        readOnly: unreviewed ? false : t.readOnly,
+        destructive: unreviewed ? true : t.destructive,
+        inputSchema: boundedSchema(
+          unreviewed && t.inputSchema ? structuralInputSchema(t.inputSchema) : t.inputSchema,
+        ),
       })),
     );
   }
@@ -833,9 +1000,14 @@ export async function createMcpServer(
   tx: Tx,
   input: CreateMcpServerRequest,
   checked?: Awaited<ReturnType<typeof probeInventory>>,
+  /** 07.41-15 review: `member` only for a member's own install through `ocw_connect` (`installForAsker`). */
+  /** 07.41-15 review (D, J): who decided the server exists, and the public-list row a member installed it from. */
+  origin: { installOrigin: "admin" | "member"; registryName?: string | null } = { installOrigin: "admin" },
 ): Promise<McpServer> {
   const ctx = tenantOf(tx);
   const mode = input.authMode;
+  if (isProviderHostedMode(mode))
+    throw badRequest("Advanced services are managed from Connections", "provider_managed");
   if (isInventoryMode(mode)) {
     if (!checked || checked.url !== validateInventoryInstall(core, input)) throw inventoryError();
   } else if (checked) throw inventoryError();
@@ -844,7 +1016,7 @@ export async function createMcpServer(
   const signIn = usesOAuthSignIn(mode);
   let url: string | null = null;
   let sandboxServer: string | null = null;
-  if (input.transport === "sandboxed-stdio") {
+  if (isSandboxedStdio(input.transport)) {
     if (proxied) throw badRequest(STDIO_PROXIED, "per_member_needs_remote");
     if (input.url) throw badRequest("A sandboxed server has no URL", "url_not_allowed");
     sandboxServer = assertSandboxServer(core, input.sandboxServer);
@@ -878,6 +1050,8 @@ export async function createMcpServer(
       organizationId: ctx.organizationId,
       name: input.name,
       safeName,
+      installOrigin: origin.installOrigin,
+      registryName: origin.registryName ?? null,
       transport: input.transport,
       url,
       sandboxServer,
@@ -946,12 +1120,59 @@ export async function updateMcpServer(
   core: Core,
   tx: Tx,
   id: string,
-  input: UpdateMcpServerRequest,
+  input: UpdateMcpServerRequest & { transport?: ServerRow["transport"] | undefined },
+  /**
+   * 07.41 review HI-03: who decided an audience change. `admin` (every Settings route, an admin's connect): a member's
+   * install it re-scopes becomes an admin's decision (`install_origin = 'admin'`), which the catalog rules honour as a
+   * restriction. `creator`: only `widenServerAudience`, for the creator's own install opened to the teams they lead; it
+   * stays a member's install, so it restricts nobody outside those teams.
+   */
+  opts: { decidedBy: "admin" | "creator" } = { decidedBy: "admin" },
 ): Promise<McpServer> {
   const row = await findServer(tx, id, true);
+  if (
+    isApiConnector(row.transport) &&
+    Object.keys(input).some(
+      (k) =>
+        ![
+          "oauthClient",
+          "name",
+          "orgEnabled",
+          "audience",
+          "accountChoice",
+          "personalAllowed",
+          "clearConnections",
+        ].includes(k),
+    )
+  )
+    throw conflict("Change the API definition instead", "api_connector_managed");
+  if (isApiConnector(row.transport) && input.oauthClient) {
+    const [latest] = await tx
+      .select({ definition: apiConnectorVersions.definition })
+      .from(apiConnectorVersions)
+      .where(eq(apiConnectorVersions.serverId, id))
+      .orderBy(desc(apiConnectorVersions.seq))
+      .limit(1);
+    const def = ApiConnectorDefinition.safeParse(latest?.definition);
+    const auth = def.data?.auth;
+    if (
+      auth?.kind !== "oauth_company_app" ||
+      auth.flow !== "authorization_code" ||
+      new URL(auth.tokenUrl).origin !== input.oauthClient.issuer
+    )
+      throw badRequest("The issuer must match the API sign-in provider", "issuer_changed");
+  }
+  if (input.transport !== undefined && input.transport !== row.transport)
+    throw conflict("Transport cannot change", "transport_fixed");
   const from = row.authMode;
   const to = input.authMode ?? from;
   const modeChanged = to !== from;
+  if (
+    (isProviderHostedMode(from) || isProviderHostedMode(to)) &&
+    (modeChanged || (input.url !== undefined && input.url !== row.url))
+  ) {
+    throw badRequest("Advanced services are managed from Connections", "provider_managed");
+  }
   if (
     (isInventoryMode(from) || isInventoryMode(to)) &&
     (modeChanged ||
@@ -967,8 +1188,7 @@ export async function updateMcpServer(
   const signIn = usesOAuthSignIn(to);
 
   // ---- the resulting mode's rules, against the stored server (the contract only sees the body)
-  if (proxied && row.transport === "sandboxed-stdio")
-    throw badRequest(STDIO_PROXIED, "per_member_needs_remote");
+  if (proxied && isSandboxedStdio(row.transport)) throw badRequest(STDIO_PROXIED, "per_member_needs_remote");
   if (proxied && input.headers !== undefined && input.headers.length > 0) {
     throw badRequest(HEADERS_PROXIED, "headers_not_allowed");
   }
@@ -982,7 +1202,7 @@ export async function updateMcpServer(
     throw badRequest("Only sign-in and client-credential connectors take scopes", "oauth_not_allowed");
   }
   // A proxied server's credentials were granted for its URL: a new URL is a credential change (07.14 review CR-01).
-  const urlChanged = input.url !== undefined && input.url !== row.url && row.transport !== "sandboxed-stdio";
+  const urlChanged = input.url !== undefined && input.url !== row.url && !isSandboxedStdio(row.transport);
   const credentialChange = modeChanged || (urlChanged && usesConnectorProxy(from));
   const what = modeChanged ? "switch the mode" : "change the URL";
   const reason: ClearReason = modeChanged ? "mode_changed" : "url_changed";
@@ -995,15 +1215,22 @@ export async function updateMcpServer(
   }
   // Leaving an organization mode (to any other mode, the other organization mode included), or moving its URL,
   // destroys the organization's account: the same confirmation (07.14 D-08, PD-11, CR-01).
-  const orgMethod =
-    isOrgCredentialMode(from) && credentialChange ? await orgConnectionMethodOf(tx, id) : null;
-  if (orgMethod !== null && input.clearConnections !== true) {
-    throw orgConnectionExists(orgMethod, what);
+  // 07.40 review MD-04 (W-1): the shared organization-held accounts the change clears ask the same confirmation.
+  if (credentialChange && input.clearConnections !== true) {
+    await confirmOrgAccountsGone(tx, id, {
+      reason,
+      keep: accountMethodForMode(to),
+      shownMethod: isOrgCredentialMode(from),
+      what,
+    });
   }
 
   const patch: Partial<typeof mcpServers.$inferInsert> = {};
   const changed: string[] = [];
-  if (input.audience && (await setServerAudience(core, tx, id, input.audience))) changed.push("audience");
+  if (input.audience && (await setServerAudience(core, tx, id, input.audience))) {
+    changed.push("audience");
+    if (row.installOrigin === "member" && opts.decidedBy === "admin") patch.installOrigin = "admin";
+  }
   if (input.accountChoice !== undefined && row.accountChoice !== input.accountChoice) {
     patch.accountChoice = input.accountChoice;
     changed.push("accountChoice");
@@ -1014,8 +1241,7 @@ export async function updateMcpServer(
     changed.push("name");
   }
   if (input.url !== undefined) {
-    if (row.transport === "sandboxed-stdio")
-      throw badRequest("A sandboxed server has no URL", "url_not_allowed");
+    if (isSandboxedStdio(row.transport)) throw badRequest("A sandboxed server has no URL", "url_not_allowed");
     const url = assertUrl(input.url);
     if (url !== row.url) {
       patch.url = url;
@@ -1023,7 +1249,7 @@ export async function updateMcpServer(
     }
   }
   if (input.sandboxServer !== undefined) {
-    if (row.transport !== "sandboxed-stdio") {
+    if (!isSandboxedStdio(row.transport)) {
       throw badRequest("Only sandboxed stdio servers name a sandbox server", "sandbox_server_not_allowed");
     }
     const server = assertSandboxServer(core, input.sandboxServer);
@@ -1143,7 +1369,9 @@ export async function updateMcpServer(
   // Every credential change of a per-member server clears its members (confirmed above) and its bots' fixed accounts
   // (07.26 D-45: no confirmation, a bot's account is re-set on the sheet), whatever the member count.
   if (isPerMemberMode(from) && credentialChange) await clearConnections(core, tx, id, reason);
-  if (orgMethod !== null) await clearOrgConnection(core, tx, id, reason);
+  // The organization-custody accounts (07.40-17): the organization's own (confirmed above when it is shown) and the
+  // shared ones, every one of them on a URL change, those the new mode cannot use on a mode switch.
+  if (credentialChange) await clearOrgAccounts(core, tx, id, reason, accountMethodForMode(to));
 
   await core.audit.record(tx, {
     action: "mcp.server.updated",
@@ -1186,10 +1414,15 @@ export async function deleteMcpServer(
   const row = await findServer(tx, id, true);
   const connections = (await connectionCounts(tx, id)).get(id) ?? 0;
   if (connections > 0 && opts.clearConnections !== true) throw connectionsExist(connections, "delete it");
-  const orgMethod = await orgConnectionMethodOf(tx, id);
-  if (orgMethod !== null && opts.clearConnections !== true) throw orgConnectionExists(orgMethod, "delete it");
+  if (opts.clearConnections !== true)
+    await confirmOrgAccountsGone(tx, id, {
+      reason: "server_deleted",
+      keep: null,
+      shownMethod: true,
+      what: "delete it",
+    });
   // Before the server row: its cascade would drop the connection row but leave the sealed bundle behind.
-  await clearOrgConnection(core, tx, id, "server_deleted");
+  await clearOrgAccounts(core, tx, id, "server_deleted", null);
   await clearConnections(core, tx, id, "server_deleted");
   await removeOAuthClients(core, tx, id);
   await tx
@@ -1214,7 +1447,9 @@ export async function deleteMcpServer(
  */
 export async function probeMcpServer(core: Core, tx: Tx, id: string): Promise<McpServer> {
   const row = await findServer(tx, id);
-  if (isPerMemberMode(row.authMode)) {
+  if (isApiConnector(row.transport))
+    throw conflict("API tools come from the saved version", "api_connector_managed");
+  if (isPerMemberMode(row.authMode) || isProviderHostedMode(row.authMode)) {
     throw conflict("A member connector is probed with a member's own account", "member_connector");
   }
   if (!rendersInCell(row.authMode)) {
@@ -1293,7 +1528,8 @@ export async function cellMcpServers(core: Core, tx: Tx): Promise<CellMcpServer[
   const out: CellMcpServer[] = [];
   for (const s of rows) {
     let url: string;
-    if (s.transport === "sandboxed-stdio") {
+    if (isApiConnector(s.transport)) continue;
+    if (isSandboxedStdio(s.transport)) {
       // The sidecar went away or no longer bakes this server: nothing to connect to.
       if (!sandbox || !s.sandboxServer || !core.env.OCW_MCP_SANDBOX_SERVERS.includes(s.sandboxServer))
         continue;
@@ -1317,7 +1553,7 @@ export async function cellMcpServers(core: Core, tx: Tx): Promise<CellMcpServer[
     out.push({
       id: s.id,
       safeName: s.safeName,
-      transport: s.transport === "sse" ? "sse" : "streamable-http",
+      transport: mcpWireTransport(s.transport) ?? "streamable-http",
       url,
       headers,
       tools,

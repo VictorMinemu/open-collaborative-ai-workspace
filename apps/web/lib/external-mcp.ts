@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  type ExternalMcpScope,
   Id,
   McpAccess,
   McpBeginResponse,
@@ -25,9 +26,11 @@ export const mcpOperationLabels: Record<OcwMcpScope, string> = {
   "memory:read": "Read memory",
   "memory:propose": "Propose memory changes",
   "files:read": "Read files",
+  "connectors:connect": "Connect services",
+  "connectors:manage": "Manage who uses them",
 };
 
-export const changesWorkspace = new Set<OcwMcpScope>([
+export const changesWorkspace = new Set<ExternalMcpScope>([
   "agent:ask",
   "chat:post",
   "tasks:stop",

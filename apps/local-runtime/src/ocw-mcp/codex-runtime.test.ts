@@ -20,14 +20,17 @@ async function setup({
   version = "0.172.0",
   resume = false,
   rollouts = null as Set<string> | null,
+  config = '[mcp_servers."ocw"]\nenabled = true\n',
+  folder = "",
 } = {}) {
   const home = await mkdtemp(join(tmpdir(), "ocw-stdio-spec-"));
   clean.push(() => rm(home, { recursive: true, force: true }));
-  const cwd = join(home, "project"),
+  const cwd = join(home, "project", folder),
     sessionId = randomUUID(),
     localId = `lp_${randomUUID()}`;
-  await mkdir(join(cwd, ".codex"), { recursive: true });
-  if (collision) await writeFile(join(cwd, ".codex", "config.toml"), '[mcp_servers."ocw"]\nenabled = true\n');
+  await mkdir(join(home, "project", ".codex"), { recursive: true });
+  await mkdir(cwd, { recursive: true });
+  if (collision) await writeFile(join(home, "project", ".codex", "config.toml"), config);
   const relay = new WorkspaceMcpRelay({ send: () => false });
   const registry = new WorkspaceShimRegistry(home, () => localId);
   const handle = registry.handle(sessionId, localId, relay.forSession(sessionId));
@@ -113,6 +116,26 @@ it("does not install the shim on unsupported CLIs or conflicting project setting
     expect(servers[0]!.args.some((a) => a.includes('"workspace-mcp"'))).toBe(false);
     expect(servers[0]!.args.some((a) => a.includes('"session-mcp"'))).toBe(true);
   }
+});
+it.each([
+  ["in a parent folder of the session's", { folder: "packages/app" }],
+  ["behind a hex escape", { config: '[mcp_servers."\\x6fcw"]\nenabled = true\n' }],
+  ["under an escaped table", { config: '["mcp_server\\u0073".ocw]\nenabled = true\n' }],
+])("finds the name in a project's settings %s", async (_, options) => {
+  const { servers } = await setup({ collision: true, ...options });
+  expect(servers[0]!.args.some((a) => a.includes('"workspace-mcp"'))).toBe(false);
+});
+it("reserves the name in a form Codex can load: a server without a transport stops the app-server", async () => {
+  const reserved = async (options: Parameters<typeof setup>[0]) =>
+    (await setup(options)).servers[0]!.args.filter(
+      (a) => a.startsWith("mcp_servers.ocw") && !/_/.test(a.slice(12)),
+    );
+  expect(await reserved({ version: "0.171.0" })).toEqual([
+    'mcp_servers.ocw={enabled=false,command="ocw-disabled"}',
+  ]);
+  // Codex refuses a command beside the address that the project gave.
+  const config = '[mcp_servers.ocw]\nurl = "https://x.test/mcp"\n';
+  expect(await reserved({ collision: true, config })).toEqual(["mcp_servers.ocw.enabled=false"]);
 });
 it("retires a child capability on stop and removes raw MCP arguments, outputs and errors", async () => {
   const { servers, runtime, sessionId } = await setup();

@@ -127,6 +127,32 @@ afterEach(() => {
   for (const fn of [api.get, api.post, api.put, api.del, api.patch]) vi.mocked(fn).mockReset();
 });
 
+it("labels API definitions and omits MCP-only actions", () => {
+  const qc = client(0);
+  qc.setQueryData(mcpKeys.servers, {
+    ...qc.getQueryData<McpServerList>(mcpKeys.servers),
+    servers: [
+      {
+        id: P(7),
+        name: "Items",
+        safeName: "m0123abcd",
+        status: "ready",
+        transport: "http-api",
+        authMode: "per_member_secret",
+        orgEnabled: true,
+        headers: [],
+        tools: [],
+        oauthClients: [],
+        memberConnections: 0,
+      },
+    ],
+  });
+  const html = render("", { qc });
+  expect(html).toContain(">API<");
+  expect(html).toContain('data-testid="mcp-edit"');
+  expect(html).not.toMatch(/data-testid="mcp-(reprobe|org-connection)"/);
+});
+
 describe("mcpTabOf and mcpSearchWith", () => {
   it("only tab=proposals is the Proposals tab; anything else is Servers", () => {
     expect(mcpTabOf(new URLSearchParams("tab=proposals"))).toBe("proposals");

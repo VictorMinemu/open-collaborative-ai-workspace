@@ -609,13 +609,16 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.connector_oauth_clients (organization_id, server_id, issuer, client_id, client_secret_id, method) values ($1, $2, 'https://auth.crm.example.test', 'ocw-client', $3, 'pre_registered')",
     [org, crm, clientSecret],
   );
+  // 07.40 (D-01, D-05): the member's own account lives in connector_accounts (member custody, owner audience, AAD form
+  // 2); the share names that account.
+  const memberAccount = randomUUID();
   await q(
-    "insert into app.connector_connections (organization_id, user_id, server_id, status, secret_id, issuer, client_id, scopes, account_label, access_expires_at) values ($1, $2, $3, 'connected', $4, 'https://auth.crm.example.test', 'ocw-client', '{crm.read}', 'ada@example.test', now() + interval '1 hour')",
-    [org, user, crm, connSecret],
+    "insert into app.connector_accounts (id, organization_id, server_id, custody, method, audience_kind, owner_user_id, label, label_key, is_default, aad_form, status, secret_id, issuer, client_id, scopes, account_label, access_expires_at, created_by) values ($1, $2, $3, 'member', 'oauth', 'owner', $4, 'Account 1', 'account 1', true, 2, 'connected', $5, 'https://auth.crm.example.test', 'ocw-client', '{crm.read}', 'ada@example.test', now() + interval '1 hour', $4)",
+    [memberAccount, org, crm, user, connSecret],
   );
   await q(
     "insert into app.member_account_shares (organization_id, user_id, conversation_id, resource_kind, resource_id, readers_at_grant) values ($1, $2, $3, 'connector', $4, 1)",
-    [org, user, conv, crm],
+    [org, user, conv, memberAccount],
   );
   // Phase 07.14 (D-06): the organization's own account on an `org_oauth` server; only state, the bundle is sealed.
   const ops = randomUUID();
@@ -628,8 +631,9 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.secrets (id, organization_id, name, kind, ciphertext, iv, tag) values ($1, $2, 'org conn', 'connector_credential', 'c', 'i', 't')",
     [orgConnSecret, org],
   );
+  // 07.40: the organization's per-server account (organization custody, company audience, AAD form 3).
   await q(
-    "insert into app.connector_org_connections (organization_id, server_id, method, status, secret_id, issuer, client_id, scopes, account_label, connected_by, access_expires_at) values ($1, $2, 'oauth', 'connected', $3, 'https://auth.ops.example.test', 'ocw-client', '{ops.read}', 'ops@example.test', $4, now() + interval '1 hour')",
+    "insert into app.connector_accounts (organization_id, server_id, custody, method, audience_kind, label, label_key, aad_form, status, secret_id, issuer, client_id, scopes, account_label, access_expires_at, created_by) values ($1, $2, 'org', 'oauth', 'company', 'ops@example.test', 'ops@example.test', 3, 'connected', $3, 'https://auth.ops.example.test', 'ocw-client', '{ops.read}', 'ops@example.test', now() + interval '1 hour', $4)",
     [org, ops, orgConnSecret, user],
   );
   await q(
@@ -1167,6 +1171,16 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.work_browsers (work_session_id, organization_id, origin, signin_id, signin_user_id) values ($1, $2, 'https://github.com:443', $3, $4)",
     [ws, org, wbSignin, user],
   );
+  // Phase 07.42 (ADR-0117 §3): one answered connector call of the session's bound prompt.
+  await q(
+    `insert into app.work_connector_calls
+      (organization_id, work_session_id, prompt_id, author_user_id, requester_user_id, device_id, generation, request_id,
+       server_id, tool_name, logical_tool, title, account_id, account_label, own_account, read_only, state,
+       arguments_sha256, finished_at)
+     values ($1, $2, $3, $4, $4, $5, uuidv7(), uuidv7(), $6, 'search', 'mx__search', 'Docs · Search', uuidv7(), 'Work',
+       true, true, 'ok', repeat('a', 64), now())`,
+    [org, ws, opPrompt, user, device, mcp],
+  );
 
   // Phase 07.17 (D-02, D-03): a fan-out automation posting to the channel, one Run now and the one item it opened, with
   // the channel's message as its root (the item's key is stored only as a sha256 hex).
@@ -1430,9 +1444,79 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.connector_proposals (organization_id, proposer_user_id, url, url_key, source, expires_at) values ($1, $2, 'https://mcp.holded.example/mcp', 'https://mcp.holded.example/mcp', 'url', now() + interval '30 days')",
     [org, user],
   );
+  // 07.40: the bot's fixed account (bot custody and audience, AAD form 5).
   await q(
-    "insert into app.connector_bot_connections (organization_id, agent_id, server_id, status, secret_id, connected_by) values ($1, $2, $3, 'connected', $4, $5)",
-    [org, agent, crm, connSecret, user],
+    "insert into app.connector_accounts (organization_id, server_id, custody, method, audience_kind, agent_id, label, label_key, aad_form, status, secret_id, created_by) values ($1, $2, 'bot', 'oauth', 'bot', $3, 'Bot account', 'bot account', 5, 'connected', $4, $5)",
+    [org, crm, agent, connSecret, user],
+  );
+  // Phase 07.40 (D-01, D-05): next to the member, organization and bot accounts above, one shared team account (AAD
+  // form 4) on the organization server, usable by Engineering, adds the audience table.
+  const teamAccount = randomUUID();
+  await q(
+    "insert into app.connector_accounts (id, organization_id, server_id, custody, method, audience_kind, label, label_key, aad_form, status, created_by) values ($1, $2, $3, 'org', 'oauth', 'units', 'Engineering', 'engineering', 4, 'connected', $4)",
+    [teamAccount, org, ops, user],
+  );
+  await q(
+    "insert into app.connector_account_audiences (organization_id, account_id, kind, target_id, created_by) values ($1, $2, 'unit', $3, $4)",
+    [org, teamAccount, unit, user],
+  );
+  // Phase 07.41 (D-02, D-03): the member's open connect request for the CRM server from their DM turn, waiting at the
+  // sign-in widget (owner audience). Owner-only: only the asker's own session reads it.
+  await q(
+    `insert into app.connect_requests (organization_id, asker_user_id, agent_id, turn_event_id, conversation_id, intent, station, widget, state, service, server_id, label, audience, way_in, action_hash, language, expires_at) values ($1, $2, $3, $4, $5, 'connect', 6, 'sign_in', 'idle', 'CRM', $6, 'Account 1', '{"kind":"owner"}', 'direct', $7, 'es', now() + interval '24 hours')`,
+    [org, user, personal, eventId, dm, crm, "c".repeat(64)],
+  );
+  // Phase 07.42 (ADR-0117 §6): the same member's request from the session's bound prompt, what its readers see of it, and
+  // the call that counts against their day.
+  const sessionRequest = randomUUID();
+  await q(
+    `insert into app.connect_requests (id, organization_id, asker_user_id, work_session_id, prompt_id, idempotency_key, intent, station, widget, state, service, server_id, label, audience, way_in, action_hash, expires_at) values ($1, $2, $3, $4, $5, $6, 'connect', 6, 'sign_in', 'idle', 'CRM', $7, 'Account 2', '{"kind":"owner"}', 'direct', $6, now() + interval '24 hours')`,
+    [sessionRequest, org, user, ws, opPrompt, "d".repeat(64), crm],
+  );
+  await q(
+    "insert into app.connect_session_cards (request_id, organization_id, work_session_id, asker_user_id, widget, state, service, expires_at) values ($1, $2, $3, $4, 'sign_in', 'idle', 'CRM', now() + interval '24 hours')",
+    [sessionRequest, org, ws, user],
+  );
+  await q(
+    "insert into app.connect_work_calls (organization_id, user_id, work_session_id, prompt_id, tool) values ($1, $2, $3, $4, 'connect')",
+    [org, user, ws, opPrompt],
+  );
+
+  const apiServer = randomUUID();
+  await q(
+    "insert into app.mcp_servers (id,organization_id,name,safe_name,transport,url,auth_mode) values ($1,$2,'Items','m01543210','http-api','https://items.example','per_member_secret')",
+    [apiServer, org],
+  );
+  await q(
+    "insert into app.api_connector_versions(organization_id,server_id,seq,definition,definition_sha256,origin,author_user_id) values ($1,$2,1,'{}',$3,'editor',$4)",
+    [org, apiServer, "a".repeat(64), user],
+  );
+
+  await q(
+    `insert into app.api_connector_drafts(organization_id,owner_user_id,event_id,agent_id,conversation_id,payload,draft_sha256,source,outside_content,expires_at)
+    values ($1,$2,$3,$4,$5,'{}',$6,'{"kind":"manual","host":null}',false,now()+interval '14 days')`,
+    [org, user, eventId, personal, dm, "d".repeat(64)],
+  );
+
+  // 07.43. One provider and an advanced request in each tenant.
+  const advanced = randomUUID();
+  const providerSecret = randomUUID();
+  await q(
+    "insert into app.secrets(id,organization_id,name,kind,ciphertext,iv,tag) values($1,$2,'advanced','connection_provider_key','c','i','t')",
+    [providerSecret, org],
+  );
+  await q(
+    "insert into app.connection_providers(organization_id,provider,secret_id,status,tested_at,set_by) values($1,'composio',$2,'needs_key',now(),$3)",
+    [org, providerSecret, user],
+  );
+  await q("insert into app.advanced_connection_requests(id,organization_id) values($1,$2)", [advanced, org]);
+  await q(
+    "insert into app.advanced_connection_waiters(organization_id,request_id,user_id,toolkit) values($1,$2,$3,'gmail')",
+    [org, advanced, user],
+  );
+  await q(
+    "insert into app.advanced_connection_admin_cards(organization_id,request_id,admin_user_id,message_id) values($1,$2,$3,$4)",
+    [org, advanced, user, msg],
   );
 
   // Phase 07.27 (D-04, D-15, D-17, D-26, D-38, D-46, D-58, D-59): the member's personal skill with its one version and
@@ -1714,6 +1798,9 @@ const HR_TABLES = [
   "app.hr_agenda_runs",
 ] as const;
 
+/** Phase 07.42: the ledger of the Work Zone connector bridge (tenant + the session's audience). */
+const CONNECTOR_LEDGER_TABLES = ["app.work_connector_calls"] as const;
+
 /** Phase 07.16: the bot Work Zone profile, its projects, the device consents and the bot side of a session. */
 const BOT_WORK_ZONE_TABLES = [
   "app.bot_work_zone_profiles",
@@ -1769,14 +1856,26 @@ const TOOL_APPROVAL_TABLES = [
 ] as const;
 
 const CONNECTOR_TABLES = [
+  "app.api_connector_versions",
   "app.connector_oauth_clients",
-  "app.connector_connections",
   "app.member_account_shares",
   "app.vault_items",
   "app.agent_vault_grants",
   "app.agent_templates",
   "app.agent_template_versions",
+  // Phase 07.40: every connector account (member rows owner-only on top of the tenant's) and its audience targets.
+  "app.connector_accounts",
+  "app.connector_account_audiences",
 ] as const;
+
+/** Phase 07.41 (D-02, D-03): a connect request is its asker's alone (tenant policy + restrictive owner policy). */
+const CONNECT_TABLES = ["app.connect_requests"] as const;
+
+/**
+ * Phase 07.42 (ADR-0117 §6): what a session's readers see of a connect card started there, and a person's own calls. A
+ * transaction without a user reads and writes neither.
+ */
+const CONNECT_WORK_TABLES = ["app.connect_session_cards", "app.connect_work_calls"] as const;
 
 const WORK_ZONE_VISIBILITY_TABLES = [
   "app.work_project_settings",
@@ -1810,15 +1909,15 @@ const FILES_TABLES = ["app.saved_files", "app.message_file_refs"] as const;
 
 /**
  * Phase 07.26: the onboarding interview, the imports and their file rows (tenant policy + plan 07.26-04's permissive
- * owner policy and RESTRICTIVE owner policy: three policies, strict), the connector proposals (tenant + the RESTRICTIVE
- * proposer policy: two, strict) and the bots' fixed accounts (tenant policy only: every member of the tenant reads them).
+ * owner policy and RESTRICTIVE owner policy: three policies, strict) and the connector proposals (tenant + the RESTRICTIVE
+ * proposer policy: two, strict). The bots' fixed accounts are bot-custody `connector_accounts` rows since 07.40
+ * (CONNECTOR_TABLES and the 07.40 checks: tenant-readable, never truncated).
  */
 const BOOTSTRAP_TABLES = [
   "app.agent_onboarding",
   "app.assistant_imports",
   "app.assistant_import_files",
   "app.connector_proposals",
-  "app.connector_bot_connections",
 ] as const;
 
 /**
@@ -2015,7 +2114,29 @@ describe("tenant isolation (RLS)", () => {
     const scoped = await orgScopedTables();
     // Installation generation is deployment-wide, even while the last organization is disabled.
     const installations = ["app.mcp_installation_state", "app.mini_app_policies"];
-    expect([...scoped.map((t) => t.tbl), ...installations].sort()).toEqual(all.rows.map((r) => r.tbl).sort());
+    // Phase 07.41 (D-04): the public registry mirror is global too. ocw_app may only read it; its guarded writers
+    // are proven in registry-mirror.int.test.ts.
+    const publicMirror = ["app.mcp_registry_servers", "app.mcp_registry_sync"];
+    expect([...scoped.map((t) => t.tbl), ...installations, ...publicMirror].sort()).toEqual(
+      all.rows.map((r) => r.tbl).sort(),
+    );
+    const mirror = await migrator.query(
+      `select relrowsecurity,relforcerowsecurity,
+      has_table_privilege('ocw_app',oid,'select') as app_read,
+      has_table_privilege('ocw_app',oid,'insert,update,delete,truncate') as app_write,
+      has_table_privilege('ocw_auth',oid,'select,insert,update,delete,truncate') as auth
+      from pg_class where oid=any($1::regclass[])`,
+      [publicMirror],
+    );
+    expect(mirror.rows).toEqual(
+      publicMirror.map(() => ({
+        relrowsecurity: true,
+        relforcerowsecurity: true,
+        app_read: true,
+        app_write: false,
+        auth: false,
+      })),
+    );
     const singleton = await migrator.query(
       `select relrowsecurity,relforcerowsecurity,
       has_table_privilege('ocw_app',oid,'select,insert,update,delete,truncate') as app,
@@ -2179,67 +2300,78 @@ describe("tenant isolation (RLS)", () => {
                   [sourceOrg],
                 )
               ).rows[0].n
-            : tbl === "app.connector_connections" ||
-                tbl === "app.browser_sessions" ||
-                tbl === "app.work_browser_signins" ||
-                tbl === "app.work_session_follows" ||
-                tbl === "app.work_zone_user_preferences" ||
-                tbl === "app.dictation_user_preferences" ||
-                tbl === "app.notices" ||
-                tbl === "app.saved_files" ||
-                tbl === "app.agent_onboarding" ||
-                tbl === "app.assistant_imports" ||
-                tbl === "app.assistant_import_files" ||
-                tbl === "app.connector_proposals" ||
-                [
-                  "app.key_use_requests",
-                  "app.key_use_grants",
-                  "app.key_use_events",
-                  "app.key_import_receipts",
-                  "app.signin_profiles",
-                  "app.signin_profile_grants",
-                  "app.signin_private_holds",
-                  "app.signin_mail_receipts",
-                  "app.approval_policy_revisions",
-                  "app.approval_review_bindings",
-                  "app.approval_votes",
-                  "app.workspace_mcp_sources",
-                  "app.workspace_mcp_audience",
-                  "app.mcp_call_receipts",
-                  "app.mcp_client_policies",
-                  "app.mcp_subject_links",
-                  "app.mcp_user_consents",
-                  "app.approval_consents",
-                  "app.connector_approval_preferences",
-                  "app.automation_tool_consents",
-                  "app.approval_push_subscriptions",
-                  "app.approval_subagent_turns",
-                ].includes(tbl) ||
-                tbl === "app.connector_member_notes" ||
-                tbl === "app.memory_growth_evidence" ||
-                tbl === "app.memory_growth_runs" ||
-                tbl === "app.memory_growth_settings" ||
-                tbl === "app.memory_growth_steps" ||
-                tbl === "app.memory_growth_suggestions" ||
-                tbl === "app.saved_file_revisions" ||
-                tbl === "app.skill_growth_evaluations" ||
-                tbl === "app.skill_growth_examples" ||
-                tbl === "app.work_project_proposals" ||
-                tbl.startsWith("app.local_folder") ||
-                BACKGROUND_TABLES.includes(tbl) ||
-                tbl.startsWith("app.mini_app") ||
-                scoped ||
-                privateTables.includes(tbl) ||
-                SKILL_STRICT_TABLES.includes(tbl)
-              ? seeded.rows[0].n
-              : tbl === "app.agent_vault_grants"
-                ? (
-                    await migrator.query(
-                      "select count(*)::int as n from app.agent_vault_grants g join app.vault_items v on v.id = g.vault_item_id where g.organization_id = $1 and v.scope = 'personal'",
-                      [sourceOrg],
-                    )
-                  ).rows[0].n
-                : 0;
+            : // 07.40: a member's own accounts are owner-only; organization and bot accounts stay tenant-readable.
+              tbl === "app.connector_accounts"
+              ? (
+                  await migrator.query(
+                    "select count(*)::int as n from app.connector_accounts where organization_id = $1 and custody = 'member'",
+                    [sourceOrg],
+                  )
+                ).rows[0].n
+              : tbl === "app.browser_sessions" ||
+                  tbl === "app.work_browser_signins" ||
+                  tbl === "app.work_session_follows" ||
+                  tbl === "app.work_zone_user_preferences" ||
+                  tbl === "app.dictation_user_preferences" ||
+                  tbl === "app.notices" ||
+                  tbl === "app.saved_files" ||
+                  tbl === "app.agent_onboarding" ||
+                  tbl === "app.assistant_imports" ||
+                  tbl === "app.assistant_import_files" ||
+                  tbl === "app.connector_proposals" ||
+                  tbl === "app.advanced_connection_waiters" ||
+                  tbl === "app.api_connector_drafts" ||
+                  CONNECT_TABLES.includes(tbl as (typeof CONNECT_TABLES)[number]) ||
+                  CONNECT_WORK_TABLES.includes(tbl as (typeof CONNECT_WORK_TABLES)[number]) ||
+                  [
+                    "app.key_use_requests",
+                    "app.key_use_grants",
+                    "app.key_use_events",
+                    "app.key_import_receipts",
+                    "app.signin_profiles",
+                    "app.signin_profile_grants",
+                    "app.signin_private_holds",
+                    "app.signin_mail_receipts",
+                    "app.approval_policy_revisions",
+                    "app.approval_review_bindings",
+                    "app.approval_votes",
+                    "app.workspace_mcp_sources",
+                    "app.workspace_mcp_audience",
+                    "app.mcp_call_receipts",
+                    "app.mcp_client_policies",
+                    "app.mcp_subject_links",
+                    "app.mcp_user_consents",
+                    "app.approval_consents",
+                    "app.connector_approval_preferences",
+                    "app.automation_tool_consents",
+                    "app.approval_push_subscriptions",
+                    "app.approval_subagent_turns",
+                  ].includes(tbl) ||
+                  tbl === "app.connector_member_notes" ||
+                  tbl === "app.memory_growth_evidence" ||
+                  tbl === "app.memory_growth_runs" ||
+                  tbl === "app.memory_growth_settings" ||
+                  tbl === "app.memory_growth_steps" ||
+                  tbl === "app.memory_growth_suggestions" ||
+                  tbl === "app.saved_file_revisions" ||
+                  tbl === "app.skill_growth_evaluations" ||
+                  tbl === "app.skill_growth_examples" ||
+                  tbl === "app.work_project_proposals" ||
+                  tbl.startsWith("app.local_folder") ||
+                  BACKGROUND_TABLES.includes(tbl) ||
+                  tbl.startsWith("app.mini_app") ||
+                  scoped ||
+                  privateTables.includes(tbl) ||
+                  SKILL_STRICT_TABLES.includes(tbl)
+                ? seeded.rows[0].n
+                : tbl === "app.agent_vault_grants"
+                  ? (
+                      await migrator.query(
+                        "select count(*)::int as n from app.agent_vault_grants g join app.vault_items v on v.id = g.vault_item_id where g.organization_id = $1 and v.scope = 'personal'",
+                        [sourceOrg],
+                      )
+                    ).rows[0].n
+                  : 0;
       const own = await inTenant(sourceOrg, () => app.query(`select count(*)::int as n from ${tbl}`));
       expect(own.rows[0].n, `${tbl} own rows`).toBe(seeded.rows[0].n - ownerOnly);
 
@@ -3207,7 +3339,7 @@ describe("tenant isolation (RLS)", () => {
       ).rejects.toThrow(/row-level security/);
     }
     // The four memory tables (and, since 07.4-07, the keychain's personal keys, their grants since 07.4-14 and member
-    // connections since 07.4-10, sealed browser sessions since 07.8-02, Work Zone sign-ins since 07.13-03, Work Zone start
+    // accounts since 07.4-10, in connector_accounts since 07.40, sealed browser sessions since 07.8-02, Work Zone sign-ins since 07.13-03, Work Zone start
     // preferences since 07.13.1.1.3, dictation languages since 07.13.1.1.5) carry the restrictive owner-only policy on
     // top of the tenant policy.
     const restrictive = await migrator.query(
@@ -3215,14 +3347,19 @@ describe("tenant isolation (RLS)", () => {
     );
     expect(restrictive.rows).toEqual(
       [
+        "advanced_connection_waiters",
         "agent_vault_grants",
         "approval_consents",
         "approval_push_subscriptions",
         "approval_subagent_turns",
         "automation_tool_consents",
         "browser_sessions",
+        // 07.41 (D-02): a connect request, on its own `asker_user_id`.
+        "connect_requests",
+        // 07.42 (ADR-0117 §6): the connect calls a person made from Work Zone.
+        "connect_work_calls",
+        "connector_accounts",
         "connector_approval_preferences",
-        "connector_connections",
         "dictation_user_preferences",
         "memory_file_revisions",
         "memory_files",
@@ -3437,38 +3574,148 @@ describe("tenant isolation (RLS)", () => {
     expect(unlinked).toEqual([{ card_message_id: null }]);
   });
 
-  it("Phase 07.4: the seven connector, keychain and template tables are org-scoped, forced, seeded, with the tenant policy (+ owner-only on keys)", async () => {
+  it("07.44 member and bot client credentials require an API pin and the current custody AAD", async () => {
+    const [api] = (
+      await migrator.query(
+        "select server_id,author_user_id from app.api_connector_versions where organization_id=$1",
+        [A],
+      )
+    ).rows;
+    const regular = (
+      await migrator.query(
+        "select id from app.mcp_servers where organization_id=$1 and transport='streamable-http' limit 1",
+        [A],
+      )
+    ).rows[0].id;
+    const bot = (await migrator.query("select id from app.agents where organization_id=$1 limit 1", [A]))
+      .rows[0].id;
+    const store = (server: string, custody: "member" | "bot", form: number) =>
+      inTenant(
+        A,
+        () =>
+          app.query(
+            `
+      insert into app.connector_accounts(organization_id,server_id,custody,method,audience_kind,owner_user_id,agent_id,label,label_key,aad_form,status,created_by)
+      values($1,$2,$3,'client_credentials',$4,$5,$6,'OAuth app','oauth app',$7,'needs_reconnect',$8) returning api_version_id`,
+            [
+              A,
+              server,
+              custody,
+              custody === "member" ? "owner" : "bot",
+              custody === "member" ? api.author_user_id : null,
+              custody === "bot" ? bot : null,
+              form,
+              api.author_user_id,
+            ],
+          ),
+        api.author_user_id,
+      );
+    for (const [custody, form] of [
+      ["member", 2],
+      ["bot", 5],
+    ] as const) {
+      expect((await store(api.server_id, custody, form)).rows[0].api_version_id).toBeTruthy();
+      await expect(store(regular, custody, form)).rejects.toThrow(/connector_accounts_custody_coherence_ck/);
+      await expect(store(api.server_id, custody, 1)).rejects.toThrow(
+        /connector_accounts_custody_coherence_ck/,
+      );
+    }
+  });
+
+  it("07.44 versions are immutable, tenant-scoped and pin API accounts to the newest version by default", async () => {
+    const [{ id, server_id, author_user_id }] = (
+      await migrator.query("select * from app.api_connector_versions where organization_id=$1", [A])
+    ).rows;
+    const read = () => app.query("select id from app.api_connector_versions where id=$1", [id]);
+    expect((await inTenant(B, read)).rowCount).toBe(0);
+    const insert = () =>
+      app.query(
+        "insert into app.api_connector_versions(organization_id,server_id,seq,definition,definition_sha256,origin,author_user_id) values ($1,$2,2,'{}',$3,'editor',$4) returning id",
+        [A, server_id, "b".repeat(64), author_user_id],
+      );
+    await expect(inTenant(B, insert)).rejects.toThrow(/row-level security/);
+    await expect(
+      inTenant(A, () => app.query("update app.api_connector_versions set definition='{}' where id=$1", [id])),
+    ).rejects.toMatchObject({ code: "23514", message: "API connector versions are immutable" });
+
+    const empty = (
+      await migrator.query(
+        "insert into app.mcp_servers(organization_id,name,safe_name,transport,url,auth_mode) values ($1,'No versions','m01543211','http-api','https://items.example','per_member_secret') returning id",
+        [A],
+      )
+    ).rows[0].id;
+    const account = (server: string, pin: string | null = null) =>
+      app.query(
+        "insert into app.connector_accounts(organization_id,server_id,custody,method,audience_kind,owner_user_id,label,label_key,aad_form,status,created_by,api_version_id) values ($1,$2,'member','secret','owner',$3,'Items','items',2,'needs_reconnect',$3,$4) returning id,api_version_id",
+        [A, server, author_user_id, pin],
+      );
+    const other = (
+      await migrator.query(
+        "select id from app.mcp_servers where organization_id=$1 and transport='streamable-http' limit 1",
+        [A],
+      )
+    ).rows[0].id;
+    await expect(inTenant(A, () => account(empty), author_user_id)).rejects.toThrow(
+      /requires an API version/,
+    );
+    await expect(inTenant(A, () => account(other, id), author_user_id)).rejects.toThrow(
+      /cannot pin an API version/,
+    );
+    await inTenant(
+      A,
+      async () => {
+        const latest = (await insert()).rows[0].id;
+        const [created] = (await account(server_id)).rows;
+        expect(created.api_version_id).toBe(latest);
+      },
+      author_user_id,
+    );
+    for (const change of [
+      "headers='[{}]'",
+      "url=null",
+      "sandbox_server='x'",
+      "auth_mode='org_secret'",
+      "auth_mode='inventory_public'",
+    ])
+      await expect(
+        inTenant(A, () => app.query(`update app.mcp_servers set ${change} where id=$1`, [empty])),
+      ).rejects.toThrow(/mcp_servers_api_ck/);
+    await migrator.query("delete from app.mcp_servers where id=$1", [empty]);
+  });
+
+  it("Phase 07.4: the connector, keychain and template tables are org-scoped, forced, seeded, with the tenant policy (+ owner-only on keys)", async () => {
     const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
     for (const tbl of CONNECTOR_TABLES) {
-      // vault_items (personal keys, 07.4-07), their grants (07.4-14) and connector_connections (07.4-10) also carry the restrictive owner-only
-      // policy; a connection is visible to its member's own session only.
+      // vault_items (personal keys, 07.4-07), their grants (07.4-14) and connector_accounts (member custody, 07.4-10 then
+      // 07.40) also carry the restrictive owner-only policy; a member account is visible to its member's own session only.
       const ownerOnly =
-        tbl === "app.vault_items" || tbl === "app.connector_connections" || tbl === "app.agent_vault_grants";
+        tbl === "app.vault_items" || tbl === "app.agent_vault_grants" || tbl === "app.connector_accounts";
       expect(scoped.get(tbl), tbl).toMatchObject({ rls: true, force: true, policies: ownerOnly ? 2 : 1 });
       const owner =
-        tbl === "app.connector_connections"
+        tbl === "app.connector_accounts"
           ? (
               await migrator.query(
-                "select user_id from app.connector_connections where organization_id = $1 limit 1",
+                "select owner_user_id from app.connector_accounts where organization_id = $1 and custody = 'member' limit 1",
                 [A],
               )
-            ).rows[0].user_id
+            ).rows[0].owner_user_id
           : null;
       const own = await inTenant(A, () => app.query(`select count(*)::int as n from ${tbl}`), owner);
       expect(own.rows[0].n, `${tbl} seeded`).toBeGreaterThan(0);
     }
-    // The `mcp.manage` path over every member's connection (WINDOWS #186): migrator-owned, fixed search_path,
-    // executable by the app role only, scoped to the tenant transaction's organization.
+    // The `mcp.manage` path over every member's account (WINDOWS #186; since 07.40 the counts and the one clearing for
+    // every custody read connector_accounts): migrator-owned, fixed search_path, executable by the app role only, scoped
+    // to the tenant transaction's organization.
     const fns = await migrator.query(
       `select p.proname, p.prosecdef, pg_get_userbyid(p.proowner) as owner, p.proconfig,
               has_function_privilege('ocw_app', p.oid, 'execute') as app,
               has_function_privilege('public', p.oid, 'execute') as public
          from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-        where n.nspname = 'app' and p.proname in ('connector_connection_counts', 'clear_connector_connections')
+        where n.nspname = 'app' and p.proname in ('connector_connection_counts', 'clear_connector_accounts')
         order by 1`,
     );
     expect(fns.rows).toEqual(
-      ["clear_connector_connections", "connector_connection_counts"].map((proname) => ({
+      ["clear_connector_accounts", "connector_connection_counts"].map((proname) => ({
         proname,
         prosecdef: true,
         owner: "ocw_migrator",
@@ -3477,74 +3724,240 @@ describe("tenant isolation (RLS)", () => {
         public: false,
       })),
     );
-    const total = async (org: string) =>
+    /** Members with an account per server (what the counts report), and every account of `org`. */
+    const members = async (org: string) =>
       (
         await migrator.query(
-          "select count(*)::int as n from app.connector_connections where organization_id = $1",
+          "select count(distinct (server_id, owner_user_id))::int as n from app.connector_accounts where organization_id = $1 and custody = 'member'",
           [org],
         )
       ).rows[0].n as number;
+    const total = async (org: string) =>
+      (
+        await migrator.query(
+          "select count(*)::int as n from app.connector_accounts where organization_id = $1",
+          [org],
+        )
+      ).rows[0].n as number;
+    expect(await members(A)).toBeGreaterThan(0);
     const counted = await inTenant(A, () =>
       app.query("select coalesce(sum(connections), 0)::int as n from app.connector_connection_counts(null)"),
     );
-    expect(counted.rows[0].n).toBe(await total(A));
+    expect(counted.rows[0].n).toBe(await members(A));
     // Without a tenant the functions see nothing; org B's clearing never reaches org A's rows.
     expect(
       (await app.query("select count(*)::int as n from app.connector_connection_counts(null)")).rows[0].n,
     ).toBe(0);
-    const aServer = (
+    const { server_id: aServer, agent_id: aBot } = (
       await migrator.query(
-        "select server_id from app.connector_connections where organization_id = $1 limit 1",
+        "select server_id, agent_id from app.connector_accounts where organization_id = $1 and custody = 'bot' limit 1",
         [A],
       )
-    ).rows[0].server_id;
+    ).rows[0];
     const before = await total(A);
-    await inTenant(B, () => app.query("select * from app.clear_connector_connections($1)", [aServer]));
+    for (const [server, bot] of [
+      [aServer, null],
+      [null, aBot],
+      [aServer, aBot],
+    ]) {
+      const cleared = await inTenant(B, () =>
+        app.query("select * from app.clear_connector_accounts($1, $2, '{member,org,bot}')", [server, bot]),
+      );
+      expect(cleared.rows, `B clears A's ${server ? "server" : ""} ${bot ? "bot" : ""}`).toEqual([]);
+    }
+    // Without a tenant the clearing deletes nothing either.
+    expect(
+      (await app.query("select * from app.clear_connector_accounts($1, null, '{member,org,bot}')", [aServer]))
+        .rows,
+    ).toEqual([]);
     expect(await total(A)).toBe(before);
   });
 
-  it("Phase 07.4: a member's connector connection of org B is invisible, unchangeable and unforgeable from org A", async () => {
+  it("Phase 07.4: a member's connector account of org B is invisible, unchangeable and unforgeable from org A", async () => {
     const b = (
       await migrator.query(
-        "select id, user_id, server_id from app.connector_connections where organization_id = $1",
+        "select id, owner_user_id, server_id from app.connector_accounts where organization_id = $1 and custody = 'member' limit 1",
         [B],
       )
     ).rows[0];
     expect(b).toBeDefined();
-    await inTenant(A, async () => {
-      expect(
-        (await app.query("select * from app.connector_connections where id = $1", [b.id])).rowCount,
-      ).toBe(0);
-      expect(
-        (
-          await app.query(
-            "update app.connector_connections set status = 'needs_reconnect', last_error = 'revoked' where id = $1",
-            [b.id],
-          )
-        ).rowCount,
-      ).toBe(0);
-      expect((await app.query("delete from app.connector_connections where id = $1", [b.id])).rowCount).toBe(
-        0,
+    // Neither a user-less session of A nor A's session carrying B's member id reaches it.
+    for (const user of [null, b.owner_user_id as string]) {
+      await inTenant(
+        A,
+        async () => {
+          expect(
+            (await app.query("select * from app.connector_accounts where id = $1", [b.id])).rowCount,
+          ).toBe(0);
+          expect(
+            (
+              await app.query(
+                "update app.connector_accounts set status = 'needs_reconnect', last_error = 'revoked' where id = $1",
+                [b.id],
+              )
+            ).rowCount,
+          ).toBe(0);
+          expect((await app.query("delete from app.connector_accounts where id = $1", [b.id])).rowCount).toBe(
+            0,
+          );
+        },
+        user,
       );
-    });
-    // A row claiming organization B, written in A's context, is refused by the tenant policy.
+    }
+    // A row claiming organization B, written in A's context (even as its own owner), is refused by the tenant policy.
+    const forged = randomUUID();
     await expect(
-      inTenant(A, () =>
-        app.query(
-          "insert into app.connector_connections (organization_id, user_id, server_id, status) values ($1, $2, $3, 'connected')",
-          [B, randomUUID(), b.server_id],
-        ),
+      inTenant(
+        A,
+        () =>
+          app.query(
+            "insert into app.connector_accounts (organization_id, server_id, custody, method, audience_kind, owner_user_id, label, label_key, aad_form, status) values ($1, $2, 'member', 'oauth', 'owner', $3, 'Forged', 'forged', 2, 'connected')",
+            [B, b.server_id, forged],
+          ),
+        forged,
       ),
     ).rejects.toThrow(/row-level security/);
     const after = await migrator.query(
-      "select status, last_error from app.connector_connections where id = $1",
+      "select status, last_error from app.connector_accounts where id = $1",
       [b.id],
     );
     expect(after.rows).toEqual([{ status: "connected", last_error: null }]);
   });
 
+  it("Phase 07.40: member accounts are their owner's alone, organization and bot accounts stay tenant-readable, nothing crosses tenants", async () => {
+    const byCustody = (org: string) =>
+      migrator.query(
+        "select custody, count(*)::int as n from app.connector_accounts where organization_id = $1 group by custody order by custody",
+        [org],
+      );
+    const all = (await byCustody(A)).rows as Array<{ custody: string; n: number }>;
+    expect(all.map((r) => r.custody)).toEqual(["bot", "member", "org"]);
+    const shared = all.filter((r) => r.custody !== "member");
+    const member = (
+      await migrator.query(
+        "select id, server_id, owner_user_id from app.connector_accounts where organization_id = $1 and custody = 'member' limit 1",
+        [A],
+      )
+    ).rows[0];
+    const seen = (user: string | null) =>
+      inTenant(
+        A,
+        async () =>
+          (
+            await app.query(
+              "select custody, count(*)::int as n from app.connector_accounts group by custody order by custody",
+            )
+          ).rows,
+        user,
+      );
+    // The owner reads every row; anyone else of the tenant (an admin included) and a user-less session read no member row.
+    expect(await seen(member.owner_user_id)).toEqual(all);
+    const someoneElse = randomUUID();
+    expect(await seen(someoneElse)).toEqual(shared);
+    expect(await seen(null)).toEqual(shared);
+    await inTenant(
+      A,
+      async () => {
+        expect(
+          (await app.query("update app.connector_accounts set last_error = 'x' where id = $1", [member.id]))
+            .rowCount,
+        ).toBe(0);
+        expect(
+          (await app.query("delete from app.connector_accounts where id = $1", [member.id])).rowCount,
+        ).toBe(0);
+      },
+      someoneElse,
+    );
+    await expect(
+      inTenant(
+        A,
+        () =>
+          app.query(
+            "insert into app.connector_accounts (organization_id, server_id, custody, method, audience_kind, owner_user_id, label, label_key, aad_form, status) values ($1, $2, 'member', 'oauth', 'owner', $3, 'Forged', 'forged', 2, 'connected')",
+            [A, member.server_id, member.owner_user_id],
+          ),
+        someoneElse,
+      ),
+    ).rejects.toThrow(/row-level security/);
+    // Org B's accounts and targets: invisible and untouchable from A, even with B's member id as the session's user.
+    const bOwner = (
+      await migrator.query(
+        "select owner_user_id from app.connector_accounts where organization_id = $1 and custody = 'member' limit 1",
+        [B],
+      )
+    ).rows[0].owner_user_id;
+    for (const tbl of ["app.connector_accounts", "app.connector_account_audiences"]) {
+      for (const user of [null, bOwner]) {
+        await inTenant(
+          A,
+          async () => {
+            const n = await app.query(`select count(*)::int as n from ${tbl} where organization_id = $1`, [
+              B,
+            ]);
+            expect(n.rows[0].n, `${tbl} cross-tenant select`).toBe(0);
+            for (const stmt of [
+              `update ${tbl} set organization_id = organization_id where organization_id = $1`,
+              `delete from ${tbl} where organization_id = $1`,
+            ])
+              expect((await app.query(stmt, [B])).rowCount, `${tbl}: ${stmt}`).toBe(0);
+          },
+          user,
+        );
+      }
+    }
+    expect((await byCustody(B)).rows.length).toBe(3);
+    // Nobody of the tenant truncates the accounts or their targets, not even a member account's owner (the bot accounts'
+    // 07.26 guarantee included).
+    for (const tbl of ["app.connector_accounts", "app.connector_account_audiences"]) {
+      await expect(
+        inTenant(A, () => app.query(`truncate ${tbl} cascade`), member.owner_user_id),
+        `truncate ${tbl}`,
+      ).rejects.toThrow(/permission denied/);
+    }
+    // The candidates function answers only the caller's own lens in the caller's organization.
+    const server = (
+      await migrator.query(
+        "select server_id from app.connector_accounts where organization_id = $1 and audience_kind = 'units' limit 1",
+        [A],
+      )
+    ).rows[0].server_id;
+    const candidates = (org: string, user: string, lens: string | null) =>
+      inTenant(
+        org,
+        async () =>
+          (
+            await app.query("select account_id from app.connector_account_candidates($1, $2, null)", [
+              server,
+              user,
+            ])
+          ).rows,
+        lens,
+      );
+    const engineer = member.owner_user_id;
+    expect((await candidates(A, engineer, engineer)).length).toBeGreaterThan(0);
+    expect(await candidates(A, engineer, someoneElse)).toEqual([]);
+    expect(await candidates(A, engineer, null)).toEqual([]);
+    expect(await candidates(B, engineer, engineer)).toEqual([]);
+    const fn = await migrator.query(
+      `select p.prosecdef, pg_get_userbyid(p.proowner) as owner, p.proconfig,
+              has_function_privilege('ocw_app', p.oid, 'execute') as app,
+              has_function_privilege('public', p.oid, 'execute') as public
+         from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'app' and p.proname = 'connector_account_candidates'`,
+    );
+    expect(fn.rows).toEqual([
+      {
+        prosecdef: true,
+        owner: "ocw_migrator",
+        proconfig: ["search_path=pg_catalog, pg_temp"],
+        app: true,
+        public: false,
+      },
+    ]);
+  });
+
   it("Phase 07.4: OAuth clients, shares, keys, key grants, templates and versions of org B are invisible and unwritable from org A", async () => {
-    for (const tbl of CONNECTOR_TABLES.filter((t) => t !== "app.connector_connections")) {
+    for (const tbl of CONNECTOR_TABLES) {
       const seeded = await migrator.query(
         `select count(*)::int as n from ${tbl} where organization_id = $1`,
         [B],
@@ -3571,7 +3984,9 @@ describe("tenant isolation (RLS)", () => {
       ).rejects.toThrow(
         tbl === "app.agent_template_versions"
           ? /agent template versions are immutable/
-          : /row-level security/,
+          : tbl === "app.api_connector_versions"
+            ? /API connector versions are immutable/
+            : /row-level security/,
       );
       const row = await migrator.query(
         `select row_to_json(t) as j from ${tbl} t where organization_id = $1 limit 1`,
@@ -4518,6 +4933,57 @@ describe("tenant isolation (RLS)", () => {
     }
   });
 
+  it("Phase 07.42: the connector call ledger belongs to its organization and its session's audience, is never truncated, and keeps arguments only while a person decides (ADR-0117 §3)", async () => {
+    const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
+    for (const tbl of CONNECTOR_LEDGER_TABLES) {
+      expect(scoped.get(tbl), tbl).toMatchObject({ rls: true, force: true, policies: 2 });
+      for (const [org, other] of [
+        [A, B],
+        [B, A],
+      ] as const) {
+        const { rows } = await migrator.query(
+          "select id, request_id, author_user_id from app.work_connector_calls where organization_id = $1",
+          [org],
+        );
+        expect(rows, `${tbl} seeded for ${org}`).toHaveLength(1);
+        const seen = async (tenant: string, user: string | null) =>
+          (await inTenant(tenant, () => app.query(`select id from ${tbl}`), user)).rows.map((r) => r.id);
+        // The person who may read the session, and a system transaction.
+        expect(await seen(org, rows[0].author_user_id)).toEqual([rows[0].id]);
+        expect(await seen(org, null)).toEqual([rows[0].id]);
+        // Someone outside the session, and the same person in another organization.
+        expect(await seen(org, randomUUID())).toEqual([]);
+        expect(await seen(other, rows[0].author_user_id)).toEqual([]);
+        // Nobody moves a row to another organization or writes one there.
+        await expect(
+          inTenant(org, () => app.query(`update ${tbl} set organization_id = $1`, [other])),
+        ).rejects.toThrow(/row-level security/);
+        await expect(
+          inTenant(org, () => app.query(`truncate ${tbl}`)),
+          `truncate ${tbl}`,
+        ).rejects.toThrow(/permission denied/);
+      }
+    }
+    const change = (set: string) =>
+      inTenant(A, () => app.query(`update app.work_connector_calls set ${set}`));
+    const waiting = "state = 'awaiting_approval', finished_at = null, arguments_canonical = ";
+    await expect(change("arguments_canonical = '{}'")).rejects.toThrow(/work_connector_calls_arguments_ck/);
+    await expect(change(`${waiting} repeat('a', 32769)`)).rejects.toThrow(
+      /work_connector_calls_arguments_ck/,
+    );
+    expect((await change(`${waiting} '{}'`)).rowCount).toBe(1);
+    await expect(change("state = 'refused'")).rejects.toThrow(/work_connector_calls_code_ck/);
+    await expect(change("state = 'running'")).rejects.toThrow(/work_connector_calls_finished_ck/);
+    await expect(change("server_id = null")).rejects.toThrow(/work_connector_calls_tool_ck/);
+    await expect(change("account_id = null")).rejects.toThrow(/work_connector_calls_account_ck/);
+    const twice = `insert into app.work_connector_calls
+        (organization_id, work_session_id, prompt_id, author_user_id, requester_user_id, device_id, generation,
+         request_id, state, arguments_sha256)
+      select organization_id, work_session_id, prompt_id, author_user_id, requester_user_id, device_id, generation,
+         request_id, 'running', arguments_sha256 from app.work_connector_calls`;
+    await expect(inTenant(A, () => app.query(twice))).rejects.toThrow(/work_connector_calls_request_uq/);
+  });
+
   it("Phase 07.22: project creations and invitation units are org-scoped, forced, seeded, invisible across tenants with or without a user, creations are their requester's alone, and neither is truncated (D-14, D-21)", async () => {
     const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
     const requesterOf = async (org: string) =>
@@ -4786,7 +5252,445 @@ describe("tenant isolation (RLS)", () => {
     ).rejects.toThrow(/row-level security/);
   });
 
-  it("Phase 07.26: onboarding, imports, proposals and bot accounts are org-scoped, forced and seeded; owner tables strict; proposals the proposer's; bot accounts tenant-wide; never truncated (D-02, D-20, D-29, D-38, D-39, D-58)", async () => {
+  it("Phase 07.41: a connect request is its asker's alone: another member, an admin, a user-less session and another organization read and change nothing (D-02, D-03)", async () => {
+    const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
+    for (const tbl of CONNECT_TABLES) {
+      const name = tbl.slice("app.".length);
+      expect(scoped.get(tbl), tbl).toMatchObject({ rls: true, force: true, policies: 2 });
+      const policies = await migrator.query(
+        "select policyname, permissive, cmd from pg_policies where schemaname = 'app' and tablename = $1 order by policyname",
+        [name],
+      );
+      expect(policies.rows, `${tbl} policies`).toEqual([
+        { policyname: "personal_owner_only", permissive: "RESTRICTIVE", cmd: "ALL" },
+        { policyname: "tenant_isolation", permissive: "PERMISSIVE", cmd: "ALL" },
+      ]);
+    }
+    // The seeded request gives the agent, turn and conversation Ana's own request reuses (FKs ignore RLS).
+    const seeded = (
+      await migrator.query(
+        "select asker_user_id, agent_id, turn_event_id, conversation_id, server_id from app.connect_requests where organization_id = $1 and work_session_id is null",
+        [A],
+      )
+    ).rows[0];
+    const [ana, ben, admin] = [randomUUID(), randomUUID(), randomUUID()];
+    for (const [id, role] of [
+      [ana, "standard"],
+      [ben, "standard"],
+      [admin, "admin"],
+    ] as const) {
+      await migrator.query("insert into auth.user (id, name, email) values ($1, 'P', $2)", [
+        id,
+        `${id}@example.test`,
+      ]);
+      await migrator.query(
+        "insert into app.org_members (organization_id, user_id, display_name, role) values ($1, $2, 'P', $3)",
+        [A, id, role],
+      );
+    }
+    const insertAs = (as: string | null, asker: string, org = A) =>
+      inTenant(
+        org,
+        () =>
+          app.query(
+            `insert into app.connect_requests (organization_id, asker_user_id, agent_id, turn_event_id, conversation_id, intent, station, widget, state, service, language, expires_at) values ($1, $2, $3, $4, $5, 'connect', 6, 'sign_in', 'idle', 'Notion', 'en', now() + interval '1 day') returning id`,
+            [org, asker, seeded.agent_id, seeded.turn_event_id, seeded.conversation_id],
+          ),
+        as,
+      );
+    const count = (as: string | null, org = A, where = "true", values: unknown[] = []) =>
+      inTenant(
+        org,
+        async () =>
+          (await app.query(`select count(*)::int as n from app.connect_requests where ${where}`, values))
+            .rows[0].n as number,
+        as,
+      );
+    // Ana writes her own request and reads it back in one transaction (inTenant rolls back, so write and read together).
+    const ownRead = await inTenant(
+      A,
+      async () => {
+        const id = (
+          await app.query(
+            `insert into app.connect_requests (organization_id, asker_user_id, agent_id, turn_event_id, conversation_id, intent, station, widget, state, service, language, expires_at) values ($1, $2, $3, $4, $5, 'connect', 6, 'sign_in', 'idle', 'Notion', 'en', now() + interval '1 day') returning id`,
+            [A, ana, seeded.agent_id, seeded.turn_event_id, seeded.conversation_id],
+          )
+        ).rows[0].id as string;
+        return { id, seen: (await app.query("select id from app.connect_requests")).rows.map((r) => r.id) };
+      },
+      ana,
+    );
+    expect(ownRead.seen).toEqual([ownRead.id]);
+    // Persist one Ana row (as the migrator) so the other readers have something to miss.
+    const anaRow = (
+      await migrator.query(
+        `insert into app.connect_requests (organization_id, asker_user_id, agent_id, turn_event_id, conversation_id, intent, station, widget, state, service, language, expires_at) values ($1, $2, $3, $4, $5, 'connect', 6, 'sign_in', 'idle', 'Notion', 'en', now() + interval '1 day') returning id`,
+        [A, ana, seeded.agent_id, seeded.turn_event_id, seeded.conversation_id],
+      )
+    ).rows[0].id as string;
+    try {
+      expect(await count(ana, A, "id = $1", [anaRow]), "Ana reads her own").toBe(1);
+      for (const [who, as] of [
+        ["another member", ben],
+        ["an admin", admin],
+        ["a user-less session", null],
+      ] as const) {
+        expect(await count(as, A, "id = $1", [anaRow]), who).toBe(0);
+        const changed = await inTenant(
+          A,
+          () =>
+            app
+              .query("update app.connect_requests set state = 'cancelled' where id = $1", [anaRow])
+              .then((r) => r.rowCount),
+          as,
+        );
+        expect(changed, `${who} update`).toBe(0);
+        const removed = await inTenant(
+          A,
+          () => app.query("delete from app.connect_requests where id = $1", [anaRow]).then((r) => r.rowCount),
+          as,
+        );
+        expect(removed, `${who} delete`).toBe(0);
+      }
+      // Nobody writes a request in Ana's name, and Ana cannot hand hers to Ben.
+      for (const as of [ben, admin, null]) {
+        await expect(insertAs(as, ana), `insert as ${as ?? "user-less"}`).rejects.toThrow(
+          /row-level security/,
+        );
+      }
+      await expect(
+        inTenant(
+          A,
+          () => app.query("update app.connect_requests set asker_user_id = $1 where id = $2", [ben, anaRow]),
+          ana,
+        ),
+      ).rejects.toThrow(/row-level security/);
+      // Another organization reads and changes none of A's rows, with or without Ana's own user id, and cannot write
+      // a request into A.
+      for (const as of [null, ana]) {
+        expect(await count(as, B, "organization_id = $1", [A]), `cross-tenant as ${as ?? "user-less"}`).toBe(
+          0,
+        );
+        const changed = await inTenant(
+          B,
+          () =>
+            app
+              .query("delete from app.connect_requests where organization_id = $1", [A])
+              .then((r) => r.rowCount),
+          as,
+        );
+        expect(changed, `cross-tenant delete as ${as ?? "user-less"}`).toBe(0);
+      }
+      await expect(
+        inTenant(
+          B,
+          () =>
+            app.query(
+              `insert into app.connect_requests (organization_id, asker_user_id, agent_id, turn_event_id, conversation_id, intent, station, widget, state, service, language, expires_at) values ($1, $2, $3, $4, $5, 'connect', 6, 'sign_in', 'idle', 'Notion', 'en', now() + interval '1 day')`,
+              [A, ana, seeded.agent_id, seeded.turn_event_id, seeded.conversation_id],
+            ),
+          ana,
+        ),
+      ).rejects.toThrow(/row-level security/);
+      await expect(
+        inTenant(A, () => app.query("truncate app.connect_requests"), ana),
+        "truncate",
+      ).rejects.toThrow(/permission denied/);
+    } finally {
+      await migrator.query("delete from app.connect_requests where id = $1", [anaRow]);
+      for (const id of [ana, ben, admin]) {
+        await migrator.query("delete from app.org_members where organization_id = $1 and user_id = $2", [
+          A,
+          id,
+        ]);
+        await migrator.query("delete from auth.user where id = $1", [id]);
+      }
+    }
+  });
+
+  it("Phase 07.41: connect_requests checks refuse an unknown widget, state, intent, way in, station or hash", async () => {
+    const seeded = (
+      await migrator.query(
+        "select organization_id, asker_user_id, agent_id, turn_event_id, conversation_id from app.connect_requests where organization_id = $1 and work_session_id is null",
+        [A],
+      )
+    ).rows[0];
+    const insert = (over: Record<string, unknown>) => {
+      const row: Record<string, unknown> = {
+        ...seeded,
+        intent: "connect",
+        station: 6,
+        widget: "sign_in",
+        state: "idle",
+        service: "Notion",
+        language: "en",
+        ...over,
+      };
+      const cols = Object.keys(row);
+      return migrator.query(
+        `insert into app.connect_requests (${cols.join(", ")}) values (${cols.map((_, i) => `$${i + 1}`).join(", ")})`,
+        cols.map((c) => row[c]),
+      );
+    };
+    await migrator.query("begin");
+    try {
+      for (const [over, check] of [
+        [{ widget: "waiting" }, "connect_requests_widget_ck"],
+        [{ state: "open" }, "connect_requests_state_ck"],
+        [{ intent: "install" }, "connect_requests_intent_ck"],
+        [{ way_in: "composio" }, "connect_requests_way_in_ck"],
+        [{ station: 9 }, "connect_requests_station_ck"],
+        [{ station: 0 }, "connect_requests_station_ck"],
+        [{ action_hash: "XYZ" }, "connect_requests_hashes_ck"],
+        [{ undo_hash: "d".repeat(64) }, "connect_requests_undo_ck"],
+        [{ language: "fr" }, "connect_requests_language_ck"],
+        [{ service: "N" }, "connect_requests_lengths_ck"],
+        [{ label: "x".repeat(61) }, "connect_requests_lengths_ck"],
+        [{ options: JSON.stringify({ a: 1 }) }, "connect_requests_json_ck"],
+        [{ audience: JSON.stringify([1]) }, "connect_requests_json_ck"],
+      ] as const) {
+        await migrator.query("savepoint s");
+        await expect(insert(over), check).rejects.toThrow(new RegExp(check));
+        await migrator.query("rollback to savepoint s");
+      }
+      await migrator.query("savepoint s");
+      await expect(
+        insert({
+          options: JSON.stringify(Array.from({ length: 51 }, (_, i) => ({ id: `o${i}`, label: "x" }))),
+        }),
+      ).rejects.toThrow(/connect_requests_json_ck/);
+      await migrator.query("rollback to savepoint s");
+    } finally {
+      await migrator.query("rollback");
+    }
+  });
+
+  it("Phase 07.42: a session's connect card is read by the session's readers only and written by its asker only; the request and the calls stay the asker's (ADR-0117 §6)", async () => {
+    const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
+    for (const tbl of CONNECT_WORK_TABLES) {
+      expect(scoped.get(tbl), tbl).toMatchObject({ rls: true, force: true });
+      const { rows } = await migrator.query(
+        "select permissive, cmd from pg_policies where schemaname = 'app' and tablename = $1 and policyname <> 'tenant_isolation' order by cmd",
+        [tbl.slice("app.".length)],
+      );
+      expect(
+        rows.every((r) => r.permissive === "RESTRICTIVE"),
+        tbl,
+      ).toBe(true);
+      expect(rows.length, tbl).toBeGreaterThan(0);
+    }
+    const seeded = (
+      await migrator.query(
+        "select request_id, work_session_id, asker_user_id from app.connect_session_cards where organization_id = $1",
+        [A],
+      )
+    ).rows[0];
+    const { request_id: request, work_session_id: session, asker_user_id: asker } = seeded;
+    // A second admin may read the session (07.9's explicit admin relation); a plain member outside it may not.
+    const [reader, outsider] = [randomUUID(), randomUUID()];
+    for (const [id, role] of [
+      [reader, "admin"],
+      [outsider, "standard"],
+    ] as const) {
+      await migrator.query("insert into auth.user (id, name, email) values ($1, 'P', $2)", [
+        id,
+        `${id}@example.test`,
+      ]);
+      await migrator.query(
+        "insert into app.org_members (organization_id, user_id, display_name, role) values ($1, $2, 'P', $3)",
+        [A, id, role],
+      );
+    }
+    const n = (org: string, as: string | null, text: string, values: unknown[]) =>
+      inTenant(org, () => app.query(text, values).then((r) => r.rowCount), as);
+    const card = "select 1 from app.connect_session_cards where request_id = $1";
+    const own = "select 1 from app.connect_requests where id = $1";
+    const calls = "select 1 from app.connect_work_calls where user_id = $1";
+    try {
+      // [who, tenant, user] → [card, request, calls] each of them reads.
+      for (const [who, org, as, sees] of [
+        ["the asker", A, asker, [1, 1, 1]],
+        ["another reader of the session", A, reader, [1, 0, 0]],
+        ["a member outside the session", A, outsider, [0, 0, 0]],
+        ["a transaction without a user", A, null, [0, 0, 0]],
+        ["the asker in another organization", B, asker, [0, 0, 0]],
+      ] as const) {
+        const read = [
+          await n(org, as, card, [request]),
+          await n(org, as, own, [request]),
+          await n(org, as, calls, [asker]),
+        ];
+        expect(read, who).toEqual(sees);
+        if (who === "the asker") continue;
+        expect(
+          await n(org, as, "update app.connect_session_cards set state = 'done' where request_id = $1", [
+            request,
+          ]),
+          `${who} update`,
+        ).toBe(0);
+        expect(
+          await n(org, as, "delete from app.connect_session_cards where request_id = $1", [request]),
+          `${who} delete`,
+        ).toBe(0);
+        // Nobody writes one in the asker's name, nor a call against their day.
+        await expect(
+          n(
+            org,
+            as,
+            "insert into app.connect_session_cards (request_id, organization_id, work_session_id, asker_user_id, widget, state, service) values ($1, $2, $3, $4, 'choice', 'idle', 'CRM')",
+            [request, A, session, asker],
+          ),
+          `${who} insert`,
+        ).rejects.toThrow(/row-level security/);
+        await expect(
+          n(
+            org,
+            as,
+            "insert into app.connect_work_calls (organization_id, user_id, work_session_id, prompt_id, tool) values ($1, $2, $3, $3, 'connect')",
+            [A, asker, session],
+          ),
+          `${who} call`,
+        ).rejects.toThrow(/row-level security/);
+      }
+      expect(
+        await n(A, asker, "update app.connect_session_cards set state = 'done' where request_id = $1", [
+          request,
+        ]),
+      ).toBe(1);
+      // Even in their own name, someone outside the session puts no card in it.
+      await expect(
+        n(
+          A,
+          outsider,
+          "insert into app.connect_session_cards (request_id, organization_id, work_session_id, asker_user_id, widget, state, service) values ($1, $2, $3, $4, 'choice', 'idle', 'CRM')",
+          [randomUUID(), A, session, outsider],
+        ),
+      ).rejects.toThrow(/row-level security/);
+      // Who asked and lost the session since keeps the coarse copy of their own request: its last state still lands there.
+      const lost = randomUUID();
+      await migrator.query(
+        `insert into app.connect_requests (id, organization_id, asker_user_id, work_session_id, prompt_id, idempotency_key, intent, station, widget, state, service)
+         select $1, organization_id, $2, work_session_id, prompt_id, idempotency_key, 'connect', 6, 'sign_in', 'pending', 'CRM' from app.connect_requests where id = $3`,
+        [lost, outsider, request],
+      );
+      await migrator.query(
+        "insert into app.connect_session_cards (request_id, organization_id, work_session_id, asker_user_id, widget, state, service) values ($1, $2, $3, $4, 'sign_in', 'pending', 'CRM')",
+        [lost, A, session, outsider],
+      );
+      expect(
+        await n(A, outsider, "update app.connect_session_cards set state = 'done' where request_id = $1", [
+          lost,
+        ]),
+      ).toBe(1);
+      expect(await n(A, outsider, card, [request])).toBe(0);
+      // A card says who asked and where as its request does, never otherwise.
+      await expect(
+        n(A, asker, "update app.connect_session_cards set asker_user_id = $2 where request_id = $1", [
+          request,
+          reader,
+        ]),
+      ).rejects.toThrow(/row-level security/);
+      await expect(
+        migrator.query("update app.connect_session_cards set asker_user_id = $2 where request_id = $1", [
+          request,
+          reader,
+        ]),
+      ).rejects.toThrow(/connect_session_cards_request_fk/);
+      // The calls are append-only, and neither table is ever truncated.
+      for (const stmt of [
+        "update app.connect_work_calls set tool = 'connections'",
+        "delete from app.connect_work_calls",
+        "truncate app.connect_work_calls",
+        "truncate app.connect_session_cards",
+      ])
+        await expect(n(A, asker, stmt, []), stmt).rejects.toThrow(/permission denied/);
+    } finally {
+      for (const id of [reader, outsider]) {
+        await migrator.query("delete from app.org_members where organization_id = $1 and user_id = $2", [
+          A,
+          id,
+        ]);
+        await migrator.query("delete from auth.user where id = $1", [id]);
+      }
+    }
+  });
+
+  it("Phase 07.42: a connect request has exactly one kind of target (ADR-0117 §6)", async () => {
+    const of = async (session: boolean) =>
+      (
+        await migrator.query(
+          `select organization_id, asker_user_id, agent_id, turn_event_id, conversation_id, work_session_id, prompt_id, idempotency_key
+             from app.connect_requests where organization_id = $1 and (work_session_id is not null) = $2`,
+          [A, session],
+        )
+      ).rows[0] as Record<string, unknown>;
+    const [chat, session] = [await of(false), await of(true)];
+    const insert = (over: Record<string, unknown>) => {
+      const row: Record<string, unknown> = {
+        intent: "connect",
+        station: 6,
+        widget: "sign_in",
+        state: "idle",
+        service: "Notion",
+        ...over,
+      };
+      const cols = Object.keys(row);
+      return migrator.query(
+        `insert into app.connect_requests (${cols.join(", ")}) values (${cols.map((_, i) => `$${i + 1}`).join(", ")})`,
+        cols.map((c) => row[c]),
+      );
+    };
+    const key = "e".repeat(64);
+    await migrator.query("begin");
+    try {
+      await insert(chat);
+      await insert({ ...session, idempotency_key: key });
+      const { organization_id, asker_user_id } = chat;
+      const nobody = { organization_id, asker_user_id };
+      for (const [what, row, constraint] of [
+        ["no target", nobody, "connect_requests_target_ck"],
+        [
+          "both targets",
+          {
+            ...chat,
+            work_session_id: session.work_session_id,
+            prompt_id: session.prompt_id,
+            idempotency_key: key,
+          },
+          "connect_requests_target_ck",
+        ],
+        ["a chat without its turn", { ...chat, turn_event_id: null }, "connect_requests_target_ck"],
+        ["a session without its prompt", { ...session, prompt_id: null }, "connect_requests_target_ck"],
+        ["a session without a key", { ...session, idempotency_key: null }, "connect_requests_target_ck"],
+        [
+          "a session card in a chat",
+          { ...session, card_message_id: randomUUID() },
+          "connect_requests_target_ck",
+        ],
+        [
+          "a session card in a thread",
+          { ...session, thread_root_id: randomUUID() },
+          "connect_requests_target_ck",
+        ],
+        ["an account choice", { ...session, intent: "account_choice" }, "connect_requests_target_ck"],
+        ["a key that is no hash", { ...session, idempotency_key: "k" }, "connect_requests_hashes_ck"],
+        ["the same key again", { ...session, idempotency_key: key }, "connect_requests_session_key_uq"],
+        [
+          "another organization's session",
+          { ...session, idempotency_key: "f".repeat(64), work_session_id: randomUUID() },
+          "connect_requests_(session|prompt)_fk",
+        ],
+      ] as const) {
+        await migrator.query("savepoint s");
+        await expect(insert(row), what).rejects.toThrow(new RegExp(constraint));
+        await migrator.query("rollback to savepoint s");
+      }
+    } finally {
+      await migrator.query("rollback");
+    }
+  });
+
+  it("Phase 07.26: onboarding, imports and proposals are org-scoped, forced and seeded; owner tables strict; proposals the proposer's; never truncated (D-02, D-20, D-38, D-39, D-58; bot accounts: the 07.40 check)", async () => {
     const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
     const ownerColumn = (tbl: string) =>
       tbl === "app.connector_proposals" ? "proposer_user_id" : "owner_user_id";
@@ -4848,27 +5752,21 @@ describe("tenant isolation (RLS)", () => {
         );
         expect(changed, `${tbl} cross-tenant delete as ${as ?? "user-less"}`).toBe(0);
       }
-      // Inside A: the strict tables are their owner's alone (another member, an admin and a user-less session read 0);
-      // the bot accounts are read by every member of the tenant.
-      const strict = tbl !== "app.connector_bot_connections";
+      // Inside A: every table here is its owner's alone (another member, an admin and a user-less session read 0).
       for (const as of [null, randomUUID()]) {
-        expect(await count(A, tbl, as), `${tbl} in A as ${as ? "another member" : "user-less"}`).toBe(
-          strict ? 0 : 1,
-        );
+        expect(await count(A, tbl, as), `${tbl} in A as ${as ? "another member" : "user-less"}`).toBe(0);
       }
-      if (strict) {
-        // Another member cannot take the row over or write one in the owner's name.
-        const other = randomUUID();
-        const moved = await inTenant(
-          A,
-          () =>
-            app
-              .query(`update ${tbl} set ${ownerColumn(tbl)} = $1 where organization_id = $2`, [other, A])
-              .then((r) => r.rowCount),
-          other,
-        );
-        expect(moved, `${tbl} update as another member`).toBe(0);
-      }
+      // Another member cannot take the row over or write one in the owner's name.
+      const other = randomUUID();
+      const moved = await inTenant(
+        A,
+        () =>
+          app
+            .query(`update ${tbl} set ${ownerColumn(tbl)} = $1 where organization_id = $2`, [other, A])
+            .then((r) => r.rowCount),
+        other,
+      );
+      expect(moved, `${tbl} update as another member`).toBe(0);
       await expect(
         inTenant(A, () => app.query(`truncate ${tbl} cascade`), members[A]),
         `truncate ${tbl}`,
@@ -4888,9 +5786,125 @@ describe("tenant isolation (RLS)", () => {
     ).rejects.toThrow(/row-level security/);
   });
 
-  it("Phase 07.27: skill tables are org-scoped, forced and seeded; personal and owner rows strict (D-04, D-06, D-15, D-38, D-46, D-59)", async () => {
+  it("07.44 stores the API draft outcome privately and only projects the update receipt", async () => {
+    const [row] = (
+      await migrator.query(
+        "select request_id,asker_user_id from app.connect_session_cards where organization_id=$1",
+        [A],
+      )
+    ).rows;
+    const params = [row.request_id];
+    await inTenant(
+      A,
+      async () => {
+        for (const outcome of ["has_api", "updated"]) {
+          expect(
+            (
+              await app.query("update app.connect_requests set outcome=$2 where id=$1", [
+                row.request_id,
+                outcome,
+              ])
+            ).rowCount,
+          ).toBe(1);
+        }
+        expect(
+          (
+            await app.query(
+              "update app.connect_session_cards set outcome='updated',change='update' where request_id=$1",
+              params,
+            )
+          ).rowCount,
+        ).toBe(1);
+      },
+      row.asker_user_id,
+    );
+    await expect(
+      inTenant(
+        A,
+        () => app.query("update app.connect_session_cards set outcome='has_api' where request_id=$1", params),
+        row.asker_user_id,
+      ),
+    ).rejects.toThrow(/connect_session_cards_outcome_ck/);
+  });
+
+  it("07.44 draft writes are owner-only and references never cross the tenant", async () => {
+    const [row] = (
+      await migrator.query("select * from app.api_connector_drafts where organization_id=$1", [A])
+    ).rows;
+    const { owner_user_id: owner, event_id: event, conversation_id: conversation } = row;
+    const [own] = (
+      await migrator.query("select server_id,id from app.api_connector_versions where organization_id=$1", [
+        A,
+      ])
+    ).rows;
+    const [other] = (
+      await migrator.query("select server_id,id from app.api_connector_versions where organization_id=$1", [
+        B,
+      ])
+    ).rows;
+    const request = (
+      await migrator.query("select id from app.connect_requests where organization_id=$1 limit 1", [B])
+    ).rows[0].id;
+    const create = (as: string | null, refs: { server?: string; version?: string; request?: string } = {}) =>
+      inTenant(
+        A,
+        () =>
+          app.query(
+            `insert into app.api_connector_drafts(organization_id,owner_user_id,event_id,conversation_id,payload,draft_sha256,source,outside_content,expires_at,server_id,base_version_id,connect_request_id)
+      values($1,$2,$3,$4,'{}',$5,'{"kind":"manual","host":null}',false,now()+interval '14 days',$6,$7,$8)`,
+            [
+              A,
+              owner,
+              event,
+              conversation,
+              "b".repeat(64),
+              refs.server ?? null,
+              refs.version ?? null,
+              refs.request ?? null,
+            ],
+          ),
+        as,
+      );
+    expect((await create(owner, { server: own.server_id, version: own.id })).rowCount).toBe(1);
+    await expect(create(owner, { request })).rejects.toMatchObject({
+      code: "23503",
+      constraint: "api_connector_drafts_request_fk",
+    });
+    await expect(create(owner, { server: other.server_id, version: other.id })).rejects.toMatchObject({
+      code: "23503",
+    });
+    await expect(create(owner, { server: own.server_id, version: other.id })).rejects.toMatchObject({
+      code: "23503",
+      constraint: "api_connector_drafts_version_fk",
+    });
+    const rename = (as: string | null) =>
+      inTenant(
+        A,
+        () => app.query("update app.api_connector_drafts set state='superseded' where id=$1", [row.id]),
+        as,
+      );
+    expect((await rename(owner)).rowCount).toBe(1);
+    for (const as of [null, randomUUID()]) {
+      expect((await rename(as)).rowCount).toBe(0);
+      await expect(create(as)).rejects.toThrow(/row-level security/);
+    }
+    await expect(
+      inTenant(
+        A,
+        () =>
+          app.query("update app.api_connector_drafts set owner_user_id=$1 where id=$2", [
+            randomUUID(),
+            row.id,
+          ]),
+        owner,
+      ),
+    ).rejects.toThrow(/row-level security/);
+  });
+
+  it("Phase 07.27 and 07.44: skills and private drafts are org-scoped, forced and seeded; personal and owner rows strict", async () => {
     const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
     const OWNER_PAIR = [
+      "app.api_connector_drafts",
       "app.skill_drafts",
       "app.skill_working_copies",
       "app.skill_working_files",
@@ -4920,7 +5934,7 @@ describe("tenant isolation (RLS)", () => {
         as,
       );
     expect(SKILL_TABLES).toHaveLength(16);
-    for (const tbl of SKILL_TABLES) {
+    for (const tbl of [...SKILL_TABLES, "app.api_connector_drafts"]) {
       const name = tbl.slice("app.".length);
       const expected = OWNER_PAIR.includes(tbl)
         ? [
@@ -4968,7 +5982,7 @@ describe("tenant isolation (RLS)", () => {
       }
       // Inside A: the strict tables are the member's alone (a user-less session and anyone else read 0); bundles and
       // compactions are read by the tenant.
-      const strict = SKILL_STRICT_TABLES.includes(tbl);
+      const strict = OWNER_PAIR.includes(tbl) || SKILL_STRICT_TABLES.includes(tbl);
       for (const as of [null, randomUUID()]) {
         expect(await count(A, tbl, as), `${tbl} in A as ${as ? "another person" : "user-less"}`).toBe(
           strict ? 0 : 1,

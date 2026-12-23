@@ -8,6 +8,7 @@
 import { randomUUID } from "node:crypto";
 import {
   type ConfirmPromptOrigin,
+  type ConnectorCallFrame,
   LOCAL_CONTROL_PENDING,
   LOCAL_CONTROL_PROOF_MS,
   LOCAL_CONTROL_RECENT_IDS,
@@ -660,6 +661,11 @@ export class DeviceLink {
     return this.connected && this.trySend(frame);
   }
 
+  /** 07.42 (ADR-0117): one connector call now, or nothing: it holds a person's data and belongs to the running prompt. */
+  sendConnectorCall(frame: ConnectorCallFrame): boolean {
+    return this.connected && this.trySend(frame);
+  }
+
   private trySend(frame: DeviceToServerFrame): boolean {
     try {
       this.ws?.send(JSON.stringify(frame));
@@ -1200,6 +1206,7 @@ function isEphemeral(frame: DeviceToServerFrame): boolean {
   if (
     frame.type === "heartbeat" ||
     frame.type === "workspace.mcp.call" ||
+    frame.type === "connector.call" ||
     frame.type === "session.files.result"
   )
     return true;

@@ -33,6 +33,7 @@ import {
   CONNECTOR_LIST_LIMITS,
   CONNECTOR_PROPOSAL_LIMITS,
   CONNECTOR_PROXY_MODES,
+  CONNECTOR_TRANSPORTS,
   ConnectionStatus,
   ConnectorAccountCreate,
   ConnectorAccountCreateAnswer,
@@ -74,8 +75,12 @@ import {
   CreateMemberAccountShareRequest,
   connectorOAuthUrls,
   InstantiateAgentTemplateResponse,
+  isApiConnector,
   isOrgCredentialMode,
   isPerMemberMode,
+  isProviderHostedMode,
+  isRemoteMcp,
+  isSandboxedStdio,
   McpServer,
   McpServerList,
   McpServerStatus,
@@ -84,6 +89,7 @@ import {
   MemberAccountShareList,
   MemberConnector,
   MemberConnectorList,
+  mcpWireTransport,
   normalizeConnectorUrl,
   OAUTH_SIGN_IN_MODES,
   OAuthTestResponse,
@@ -96,6 +102,7 @@ import {
   PROPOSAL_SENTENCES,
   PROPOSAL_TEST_FAILURE_SENTENCES,
   PROPOSAL_TEST_FAILURES,
+  PROVIDER_HOSTED_MODES,
   ProposalApproveRequest,
   ProposalAuthSettings,
   ProposalRefusalCode,
@@ -126,6 +133,7 @@ describe("connector vocabulary (07.4 D-01, CONN-01)", () => {
       "org_oauth",
       "org_client_credentials",
       "inventory_public",
+      "provider_hosted",
     ]);
     expect(ConnectorOAuthStatus.options).toEqual(["ready", "needs_client", "https_required", "error"]);
     expect(ConnectionStatus.options).toEqual(["not_connected", "connected", "needs_reconnect"]);
@@ -174,6 +182,7 @@ describe("auth-mode predicates and mode lists (07.14 D-01, D-16)", () => {
     { cell: boolean; proxy: boolean; member: boolean; orgCredential: boolean; signIn: boolean }
   > = {
     inventory_public: { cell: false, proxy: true, member: false, orgCredential: false, signIn: false },
+    provider_hosted: { cell: false, proxy: true, member: false, orgCredential: false, signIn: false },
     org_secret: { cell: true, proxy: false, member: false, orgCredential: false, signIn: false },
     per_member_oauth: { cell: false, proxy: true, member: true, orgCredential: false, signIn: true },
     per_member_secret: { cell: false, proxy: true, member: true, orgCredential: false, signIn: false },
@@ -194,6 +203,7 @@ describe("auth-mode predicates and mode lists (07.14 D-01, D-16)", () => {
       expect(isPerMemberMode(mode)).toBe(row.member);
       expect(isOrgCredentialMode(mode)).toBe(row.orgCredential);
       expect(usesOAuthSignIn(mode)).toBe(row.signIn);
+      expect(isProviderHostedMode(mode)).toBe(mode === "provider_hosted");
     });
   });
 
@@ -204,6 +214,7 @@ describe("auth-mode predicates and mode lists (07.14 D-01, D-16)", () => {
       [PER_MEMBER_MODES, isPerMemberMode],
       [ORG_CREDENTIAL_MODES, isOrgCredentialMode],
       [OAUTH_SIGN_IN_MODES, usesOAuthSignIn],
+      [PROVIDER_HOSTED_MODES, isProviderHostedMode],
     ];
     for (const [list, pred] of lists) {
       expect(list).toEqual(ConnectorAuthMode.options.filter(pred));
@@ -546,7 +557,7 @@ describe("member connections (D-01, R1, R2)", () => {
     };
     expect(MemberConnector.parse(key)).toEqual(key);
     expect(MemberConnector.safeParse({ ...memberConnector, authMode: "org_secret" }).success).toBe(false);
-    // IN-02: the same column bound as the organization's (`connector_connections.account_label <= 200`).
+    // IN-02: the same column bound as the organization's (`connector_accounts.account_label <= 200`).
     expect(MemberConnector.safeParse({ ...memberConnector, accountLabel: "x".repeat(201) }).success).toBe(
       false,
     );
@@ -1495,6 +1506,14 @@ describe("the shared response schemas (07.26 plans 20, 28, 30)", () => {
       false,
     );
   });
+});
+
+it("classifies each connector transport exactly once", () => {
+  expect(CONNECTOR_TRANSPORTS).toEqual([...McpTransport.options, "http-api"]);
+  for (const t of CONNECTOR_TRANSPORTS) {
+    expect([isApiConnector(t), isSandboxedStdio(t), isRemoteMcp(t)].filter(Boolean)).toHaveLength(1);
+    expect(mcpWireTransport(t)).toBe(t === "sse" || t === "streamable-http" ? t : null);
+  }
 });
 
 describe("installed connector sign-in completion (ADR-0116)", () => {

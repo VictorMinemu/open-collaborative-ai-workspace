@@ -27,6 +27,8 @@ const a = {
   agentId: "",
   eventId: "",
   server: "",
+  /** 07.40: a shared team account on the connector, its audience Engineering and Platform. */
+  teamAccount: "",
   org: "",
   dept: "",
   team: "",
@@ -142,6 +144,22 @@ beforeAll(async () => {
     await ok(victor.request("POST", "/api/v1/work-projects", { name: "Atlas", parentId: a.dept }))
   ).id;
   await ok(victor.request("POST", `/api/v1/work-projects/${a.project}/teams`, { unitId: a.team }));
+  // 07.40 (ADR-0115 §1): a shared team account on A's connector whose audience names Engineering and Platform; its
+  // audience route matches `/audience/` and gets its organization-B case below.
+  a.teamAccount = (
+    await su.query(
+      `insert into app.connector_accounts (organization_id, server_id, custody, method, audience_kind, label, label_key, aad_form, status)
+         values ($1, $2, 'org', 'secret', 'units', 'Platform desk', 'platform desk', 4, 'connected') returning id`,
+      [a.org, a.server],
+    )
+  ).rows[0].id as string;
+  for (const unit of [a.dept, a.team]) {
+    await su.query(
+      `insert into app.connector_account_audiences (organization_id, account_id, kind, target_id, created_by)
+         select $1, $2, 'unit', $3, user_id from app.org_members where organization_id = $1 and role = 'admin' limit 1`,
+      [a.org, a.teamAccount, unit],
+    );
+  }
   const paired = await pairDevice(stack, victor, "Victor's Mac");
   a.deviceId = paired.deviceId;
   const connected = await connectWithProject(stack, victor, paired.token, {
@@ -206,6 +224,9 @@ async function snapshotOfA(): Promise<string> {
     grants: await rows(
       "select subject_kind, subject_id, revoked_at from app.work_session_grants where organization_id = $1 order by subject_id",
     ),
+    accountAudiences: await rows(
+      "select account_id, kind, target_id from app.connector_account_audiences where organization_id = $1 order by target_id",
+    ),
     audit: await rows("select count(*)::int as n from app.audit_events where organization_id = $1"),
   });
 }
@@ -223,6 +244,8 @@ const SECRETS = () => [
   a.agentId,
   a.eventId,
   a.server,
+  a.teamAccount,
+  "Platform desk",
 ];
 
 function expectNoLeak(key: string, r: Res): void {
@@ -261,6 +284,14 @@ const foreignTurn =
 
 const CASES: Record<string, Case> = {
   "GET /api/v1/mcp-servers/:id/audience/impact": notFound("GET", impactPath),
+  // 07.40: B's admin cannot narrow A's shared account, by A's unit or by B's own.
+  "DELETE /api/v1/connector-accounts/:accountId/audience/:kind/:targetId": async (key) => {
+    await notFound(
+      "DELETE",
+      () => `/api/v1/connector-accounts/${a.teamAccount}/audience/unit/${a.team}`,
+    )(key);
+    await notFound("DELETE", () => `/api/v1/connector-accounts/${a.teamAccount}/audience/unit/${bDept}`)(key);
+  },
   "POST /agent-channel/v1/work-projects/targets": foreignTurn(() => ({})),
   "POST /agent-channel/v1/work-projects/create": foreignTurn(() => ({
     name: "Atlas copy",

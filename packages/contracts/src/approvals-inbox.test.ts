@@ -5,6 +5,25 @@ const ID = "6f1c3b8e-2d4a-4b7c-9e1f-0a2b3c4d5e6f";
 const ID2 = "0190f8a4-1b2c-7d3e-8f40-5a6b7c8d9e0f";
 const now = "2026-12-10T09:00:00.000Z";
 
+it("exposes only the pending connection count and dates with an optional in-app pointer", () => {
+  const request = { id: ID, waitingCount: 1, openedAt: now, expiresAt: now };
+  const item = { type: "connection_request", request, pointer: null };
+  expect(InboxItem.parse(item)).toEqual(item);
+  for (const extra of [{ service: "Gmail" }, { name: "Lee" }, { key: "bad" }, { waitingCount: 0 }]) {
+    expect(InboxItem.safeParse({ ...item, request: { ...request, ...extra } }).success).toBe(false);
+  }
+  expect(
+    InboxItem.safeParse({
+      ...item,
+      pointer: {
+        conversationId: ID,
+        cardMessageId: ID2,
+        where: { kind: "dm", name: null },
+        route: "//outside",
+      },
+    }).success,
+  ).toBe(false);
+});
 const approval = {
   id: ID,
   kind: "tool.call",

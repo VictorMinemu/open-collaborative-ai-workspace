@@ -3,10 +3,11 @@ import type { Tx } from "@ocw/db";
 import type { QuestionCards } from "../../lib/chat-agent-bridge";
 import type { ApprovalService } from "../approval";
 import { type ConversationAccess, inboxAgentsOf, pointersFor } from "../chat";
+import type { AdvancedInboxSource } from "../connectors";
 
 /**
  * The viewer's approvals inbox (07.24, AGS2-01, AGS2-03; D-01, D-02, D-03, D-04, D-36): every pending request the viewer
- * may decide and every unanswered question asked of the viewer, from any agent and any conversation, in one list.
+ * may decide, every unanswered question asked of the viewer and any open connection request they can administer.
  * Aggregation only: who decides is each kind's own `canDecide` in the approval module and the question provider's own
  * "asked of the viewer" rule (both asked through public interfaces, never a SQL of this module's), where an item points
  * is the chat module's readable set (`pointersFor`), and every item is decided through the route its in-chat card already
@@ -24,6 +25,7 @@ const QUESTION_SCAN_LIMIT = 1000;
 
 export function createInboxService(deps: {
   approvals: Pick<ApprovalService, "pendingForViewer">;
+  advancedConnections: () => AdvancedInboxSource | null;
   access: Pick<ConversationAccess, "readableIds">;
   /** The question provider agent-channel registers (`core.chatAgent.questionCards`); none = no question items. */
   questions: () => Pick<QuestionCards, "pendingFor"> | null;
@@ -33,16 +35,18 @@ export function createInboxService(deps: {
       const approvals = await deps.approvals.pendingForViewer(tx, viewerUserId, { limit: INBOX_LIMIT });
       const questions =
         (await deps.questions()?.pendingFor(tx, viewerUserId, { limit: QUESTION_SCAN_LIMIT })) ?? [];
+      const advanced = await deps.advancedConnections()?.pendingFor(tx, viewerUserId);
       // One readable-set decision for every card at once (D-36).
       const pointers = await pointersFor(tx, deps.access, viewerUserId, [
         ...approvals.items.flatMap((p) => (p.cardMessageId ? [p.cardMessageId] : [])),
         ...questions.map((q) => q.cardMessageId),
+        ...(advanced?.cardMessageId ? [advanced.cardMessageId] : []),
       ]);
       const pointerOf = (cardMessageId: string | null): InboxPointer | null =>
         (cardMessageId && pointers.get(cardMessageId)) || null;
 
       const approvalItems: Ranked[] = approvals.items.map((p) => ({
-        expiresAt: p.summary.expiresAt,
+        rankAt: p.summary.expiresAt,
         id: p.summary.id,
         item: withoutWhere({
           type: "approval",
@@ -63,15 +67,26 @@ export function createInboxService(deps: {
         if (!pointer || !agent) return [];
         return [
           {
-            expiresAt: q.view.expiresAt,
+            rankAt: q.view.expiresAt,
             id: q.view.id,
             item: { type: "question" as const, question: q.view, agent, pointer },
           },
         ];
       });
 
-      // Expiring soonest first across both sources (UI-SPEC CD-2), at most INBOX_LIMIT; `total` stays the real count.
-      const all = [...approvalItems, ...questionItems].sort(byExpiry);
+      const all = [...approvalItems, ...questionItems];
+      if (advanced) {
+        const { id, waitingCount, openedAt, expiresAt, cardMessageId } = advanced;
+        const target = pointerOf(cardMessageId);
+        // Count and dates only. A chat title could itself name a requester or service.
+        const pointer = target ? { ...target, where: { kind: target.where.kind, name: null } } : null;
+        all.push({
+          id,
+          rankAt: openedAt,
+          item: { type: "connection_request", request: { id, waitingCount, openedAt, expiresAt }, pointer },
+        });
+      }
+      all.sort(byTime);
       const byConversation: Record<string, number> = {};
       for (const { item } of all) {
         // D-36: only a pointed item (a conversation the viewer reads) counts towards a marker.
@@ -82,7 +97,7 @@ export function createInboxService(deps: {
       }
       return {
         items: all.slice(0, INBOX_LIMIT).map((r) => r.item),
-        total: approvals.total + questionItems.length,
+        total: approvals.total + questionItems.length + (advanced ? 1 : 0),
         byConversation,
       };
     },
@@ -90,13 +105,13 @@ export function createInboxService(deps: {
 }
 
 interface Ranked {
-  expiresAt: string;
+  rankAt: string;
   id: string;
   item: InboxItem;
 }
 
-function byExpiry(a: Ranked, b: Ranked): number {
-  const t = Date.parse(a.expiresAt) - Date.parse(b.expiresAt);
+function byTime(a: Ranked, b: Ranked): number {
+  const t = Date.parse(a.rankAt) - Date.parse(b.rankAt);
   if (t !== 0) return t;
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }

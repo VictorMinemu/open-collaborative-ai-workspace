@@ -6,6 +6,7 @@ import {
   agentColorOf,
   BUILTIN_TOOLS,
   InboxList,
+  inboxItemId,
   isAgentCardRoute,
 } from "@ocw/contracts";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -60,8 +61,7 @@ const inbox = async (as: TestClient) =>
   InboxList.parse(await ok(as.request("GET", "/api/v1/approvals-inbox")));
 const pendingAsDecider = async (as: TestClient) =>
   ApprovalList.parse(await ok(as.request("GET", "/api/v1/approvals?role=decider&status=pending")));
-const ids = (list: InboxList) =>
-  list.items.map((i) => (i.type === "approval" ? i.approval.id : i.question.id));
+const ids = (list: InboxList) => list.items.map(inboxItemId);
 const approvalOf = (list: InboxList, id: string) => {
   const item = list.items.find((i) => i.type === "approval" && i.approval.id === id);
   if (item?.type !== "approval") throw new Error(`no approval item ${id}`);

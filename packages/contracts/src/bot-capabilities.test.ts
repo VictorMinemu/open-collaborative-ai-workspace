@@ -5,17 +5,21 @@ import {
   AgentChannelToolCallRequest,
   AgentMentionEvent,
   AgentTaskEvent,
+  API_DRAFT_FLAGS,
+  API_DRAFT_TOOL_DESCRIPTION,
   ASK_FLAGS,
   ASK_NOTICE_REMINDER_TOOL_NAMES,
   ASK_TOOL_DESCRIPTION,
   ATTACHMENT_READ_FLAGS,
   ATTACHMENT_READ_LIMITS,
+  activityForTool,
   BACKGROUND_TOOLS,
   BOOTSTRAP_TOOL_NAMES,
   BOT_CONVERSATION_LIMITS,
   BotCapabilities,
   BotCapabilityView,
   BotPolicy,
+  BotPolicyView,
   BROWSER_TOOL_NAMES,
   BUILTIN_TOOLS,
   BuiltinCapability,
@@ -25,6 +29,8 @@ import {
   CHAT_OPEN_FLAGS,
   CHAT_OPEN_TOOL_DESCRIPTION,
   CONFINED_TOOL_FLAGS,
+  CONNECT_FLAGS,
+  CONNECTIONS_FLAGS,
   CONNECTOR_FIND_FLAGS,
   CONVERSATION_OPEN_FLAGS,
   DANGEROUS_TOOL_NAMES,
@@ -79,6 +85,17 @@ import {
 } from "./index";
 import { MINI_APP_TOOL_NAMES } from "./mini-app-tools";
 
+it("offers a guarded drafting tool with untrusted results and a visible card action", () => {
+  expect(BUILTIN_TOOLS.apiDraft).toBe("ocw_api_draft");
+  expect(API_DRAFT_FLAGS).toEqual({ untrustedOutput: true, sideEffecting: true });
+  expect(API_DRAFT_TOOL_DESCRIPTION.length).toBeLessThanOrEqual(1024);
+  for (const word of ["request", "ocw_connect", "has_api", "index", "include", "host", "path", "card"])
+    expect(API_DRAFT_TOOL_DESCRIPTION).toContain(word);
+  expect(DANGEROUS_TOOL_NAMES).not.toContain("ocw_api_draft");
+  expect(isDangerousToolName("ocw_api_draft")).toBe(false);
+  expect(isDangerousToolName("ocw_api_draft", "sandbox")).toBe(false);
+  expect(activityForTool("ocw_api_draft")).toEqual({ verb: "posted_card", target: "a connection draft" });
+});
 const expectedReserve = new Set([
   ...MINI_APP_TOOL_NAMES,
   ...BACKGROUND_TOOLS,
@@ -204,6 +221,50 @@ describe("update requests", () => {
     expect(UpdateBotPolicyRequest.parse({}).searchProvider).toBeUndefined();
     expect(UpdateBotPolicyRequest.safeParse({ maxPersonalBotsPerUser: 21 }).success).toBe(false);
     expect(UpdateBotPolicyRequest.safeParse({ searchProvider: "brave" }).success).toBe(false);
+  });
+});
+
+describe("the public list switch (07.41-12, R-02, D-04)", () => {
+  it("members may add services from the public list by default", () => {
+    expect(DEFAULT_BOT_POLICY.memberRegistryInstalls).toBe(true);
+    expect(BotPolicy.parse({ ...DEFAULT_BOT_POLICY, updatedAt: null }).memberRegistryInstalls).toBe(true);
+  });
+
+  it("a policy update may carry only the switch, and only a boolean", () => {
+    expect(UpdateBotPolicyRequest.parse({ memberRegistryInstalls: false })).toEqual({
+      memberRegistryInstalls: false,
+    });
+    expect(UpdateBotPolicyRequest.parse({}).memberRegistryInstalls).toBeUndefined();
+    expect(UpdateBotPolicyRequest.safeParse({ memberRegistryInstalls: "off" }).success).toBe(false);
+  });
+
+  it("the view carries the list's state and last update only: no address, error code or count", () => {
+    const view = {
+      ...DEFAULT_BOT_POLICY,
+      updatedAt: null,
+      availableSearchProviders: ["duckduckgo"],
+      registryList: { state: "ok", lastOkAt: "2026-12-22T10:00:00.000Z" },
+    };
+    expect(BotPolicyView.parse(view).registryList).toEqual({
+      state: "ok",
+      lastOkAt: "2026-12-22T10:00:00.000Z",
+    });
+    for (const state of ["off", "never", "ok", "error"]) {
+      expect(BotPolicyView.safeParse({ ...view, registryList: { state, lastOkAt: null } }).success).toBe(
+        true,
+      );
+    }
+    expect(
+      BotPolicyView.safeParse({ ...view, registryList: { state: "busy", lastOkAt: null } }).success,
+    ).toBe(false);
+    for (const extra of [{ errorCode: "http_500" }, { servers: 12 }, { url: "https://registry.example" }]) {
+      expect(
+        BotPolicyView.safeParse({ ...view, registryList: { state: "error", lastOkAt: null, ...extra } })
+          .success,
+      ).toBe(false);
+    }
+    const { registryList: _r, ...withoutList } = view;
+    expect(BotPolicyView.safeParse(withoutList).success).toBe(false);
   });
 });
 
@@ -1142,10 +1203,10 @@ describe("the question, notice and reminder tools (07.24 D-10, D-19, D-31)", () 
   it("TURN_PLATFORM_RESERVE grows by 5 and the offered list never exceeds TURN_TOOLS_MAX", () => {
     expect(ASK_NOTICE_REMINDER_TOOL_NAMES).toHaveLength(5);
     // 36 since 07.26 (D-36): ocw_profile_propose, ocw_skill_read and ocw_connector_find keep their own slots; 37 since
-    // 07.27 (D-11): ocw_skill_draft keeps one more.
+    // 07.27 (D-11): ocw_skill_draft keeps one more. 64 since 07.44: API drafting takes one more.
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
-    expect(TURN_PLATFORM_RESERVE).toBe(61);
+    expect(TURN_PLATFORM_RESERVE).toBe(64);
     expect(TURN_CATALOG_TOOLS_MAX).toBeGreaterThan(0);
   });
 
@@ -1577,13 +1638,16 @@ describe("07.26 bootstrap tools and turn blocks (D-22, D-36, D-53)", () => {
 });
 
 describe("07.27 skill draft and turn skill blocks (D-11, D-22, D-25)", () => {
-  it("BOOTSTRAP_TOOL_NAMES has exactly ocw_profile_propose, ocw_skill_read, ocw_connector_find and ocw_skill_draft", () => {
+  it("BOOTSTRAP_TOOL_NAMES has exactly ocw_profile_propose, ocw_skill_read, ocw_connector_find and ocw_skill_draft, then the three connection tools", () => {
     expect(BUILTIN_TOOLS.skillDraft).toBe("ocw_skill_draft");
     expect([...BOOTSTRAP_TOOL_NAMES]).toEqual([
       "ocw_profile_propose",
       "ocw_skill_read",
       "ocw_connector_find",
       "ocw_skill_draft",
+      "ocw_connect",
+      "ocw_connections",
+      "ocw_api_draft",
     ]);
     const names = Object.values(BUILTIN_TOOLS) as string[];
     expect(names.filter((n) => n === "ocw_skill_draft")).toHaveLength(1);
@@ -1679,4 +1743,33 @@ it("OCW-009 (ADR-0112): a turn's ordinary tool calls match the sandbox and brows
   const c = await import("./index");
   expect(c.MAX_TOOL_CALLS_PER_TURN).toBe(c.SANDBOX_LIMITS.callsPerTurn);
   expect(c.MAX_TOOL_CALLS_PER_TURN).toBe(40);
+});
+
+describe("07.41 and 07.44 connect by talking: three reserved bootstrap slots (D-01, T-07.41-07-04)", () => {
+  it("BOOTSTRAP_TOOL_NAMES ends with the connection tools and reserves one more for drafting", () => {
+    expect(BUILTIN_TOOLS.connect).toBe("ocw_connect");
+    expect(BUILTIN_TOOLS.connections).toBe("ocw_connections");
+    expect(BOOTSTRAP_TOOL_NAMES.slice(-3)).toEqual(["ocw_connect", "ocw_connections", "ocw_api_draft"]);
+    expect(BOOTSTRAP_TOOL_NAMES).toHaveLength(7);
+    // 61 before 07.41, plus two for connect and one for API drafting.
+    expect(TURN_PLATFORM_RESERVE).toBe(61 + 2 + 1);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 64);
+    expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
+    const names = Object.values(BUILTIN_TOOLS) as string[];
+    for (const name of ["ocw_connect", "ocw_connections", "ocw_api_draft"]) {
+      expect(
+        names.filter((n) => n === name),
+        name,
+      ).toHaveLength(1);
+      expect(isDangerousToolName(name), name).toBe(false);
+      expect(isDangerousToolName(name, "sandbox"), name).toBe(false);
+      expect(isApprovableTool(name), name).toBe(false);
+      expect(ToolPattern.safeParse(name).success, name).toBe(false);
+    }
+  });
+
+  it("both tools post platform cards and answer closed codes: side-effecting, trusted output", () => {
+    expect(CONNECT_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: true });
+    expect(CONNECTIONS_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: true });
+  });
 });

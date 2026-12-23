@@ -1,4 +1,5 @@
 import {
+  ConnectorTransport,
   CreateMcpServerRequest,
   connectorOAuthUrls,
   IdParams,
@@ -112,7 +113,12 @@ export function registerMcpRoutes(app: App, core: Core, perms: PermissionService
     "/mcp-servers/:id",
     {
       ...manage,
-      schema: { tags, params: IdParams, body: UpdateMcpServerRequest, response: { 200: McpServer } },
+      schema: {
+        tags,
+        params: IdParams,
+        body: UpdateMcpServerRequest.safeExtend({ transport: ConnectorTransport.optional() }),
+        response: { 200: McpServer },
+      },
     },
     async (req) =>
       core.db.withTenant(tenant(req), (tx) => updateMcpServer(core, tx, req.params.id, req.body)),

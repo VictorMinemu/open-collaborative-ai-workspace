@@ -452,6 +452,7 @@ it("refuses every denylisted family for every method", () => {
     "devices/challenge",
     "devices/token",
     "connectors/oauth/callback",
+    "connectors/advanced/callback",
     "me/external-mcp/callback?code=x&state=y",
     "ocw-mcp",
     "mini-apps/viewer/abi-1",

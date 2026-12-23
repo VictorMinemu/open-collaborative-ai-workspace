@@ -63,6 +63,12 @@ import {
 } from "../../packages/contracts/src/bot-tasks";
 import { BrowserRefusal } from "../../packages/contracts/src/browser";
 import {
+  AgentChannelConnect,
+  AgentChannelConnections,
+  AgentChannelConnectionsResponse,
+  AgentChannelConnectResponse,
+} from "../../packages/contracts/src/connect";
+import {
   AgentChannelConnectorFind,
   AgentChannelConnectorFindResponse,
   CONNECTOR_FIND_SENTENCES,
@@ -393,6 +399,11 @@ export interface CardActionPayload extends MentionPayload {
     grant?: { tool: string; arguments: string; useBy: string };
     /** The decider's note (07.5-11), absent without one. */
     note?: string;
+    /**
+     * 07.41 (D-02 station 8): the asker finished a `connect` card's sign-in; the service and the account label the
+     * request named (null without one). The bot's original request continues in this turn.
+     */
+    connected?: { service: string; label: string | null };
   };
 }
 
@@ -842,6 +853,9 @@ const SKILL_DRAFT_KEYS: ReadonlySet<string> = new Set([
   "changelog",
 ]);
 const CONNECTOR_FIND_KEYS: ReadonlySet<string> = new Set(["query"]);
+/** 07.41-10 (D-01): the keys `ocw_connect` and `ocw_connections` take from the model (the plugin's closed schemas). */
+const CONNECT_KEYS: ReadonlySet<string> = new Set(["service", "account", "for", "language", "workspace"]);
+const CONNECTIONS_KEYS: ReadonlySet<string> = new Set(["action", "service", "account", "for", "language"]);
 
 /** A contracts schema, structurally (this file stays free of a direct `zod` dependency). */
 interface Parses<T> {
@@ -866,9 +880,12 @@ interface TurnTool {
     | "profileRequests"
     | "skillRequests"
     | "skillDraftRequests"
-    | "connectorFindRequests";
+    | "connectorFindRequests"
+    | "connectRequests"
+    | "connectionsRequests";
   done: (answer: Loose, sent: Record<string, unknown>) => string;
-  sentences: Readonly<Record<string, string>>;
+  /** The contracts' sentence per refusal code; `"api"` reads the in-band refusal's own `sentence` (07.41's tools). */
+  sentences: Readonly<Record<string, string>> | "api";
 }
 
 const BOTH_TURN_IDS = ["eventId", "agentId"] as const;
@@ -1019,6 +1036,28 @@ const TURN_TOOLS: Readonly<Record<string, TurnTool>> = {
       );
     },
     sentences: CONNECTOR_FIND_SENTENCES,
+  },
+  // 07.41-10 (D-01): connect by talking; the body takes `eventId` and `agentId` (07.41-01). The done line names the
+  // closed outcome and the service only; a refusal reads the API's own `sentence` (the server words it per language).
+  [BUILTIN_TOOLS.connect]: {
+    path: "/connect",
+    keys: CONNECT_KEYS,
+    turnIds: BOTH_TURN_IDS,
+    body: AgentChannelConnect,
+    answer: AgentChannelConnectResponse,
+    log: "connectRequests",
+    done: (a, sent) => `Connect: ${String(a.outcome)} ${String(a.service ?? sent.service)}`,
+    sentences: "api",
+  },
+  [BUILTIN_TOOLS.connections]: {
+    path: "/connections",
+    keys: CONNECTIONS_KEYS,
+    turnIds: BOTH_TURN_IDS,
+    body: AgentChannelConnections,
+    answer: AgentChannelConnectionsResponse,
+    log: "connectionsRequests",
+    done: (a, sent) => `Connections: ${String(a.outcome)} ${String(a.service ?? sent.service)}`,
+    sentences: "api",
   },
 };
 
@@ -2369,6 +2408,13 @@ export class FakeCellPlugin {
             await this.reply(a, lines.join("\n") + this.suffixes(a));
             return true;
           });
+        } else if (a.cardAction?.outcome === "approved" && a.cardAction.connected) {
+          // 07.41-10 (D-02 station 8): the asker finished connecting; the original request continues in this turn.
+          const { service, label } = a.cardAction.connected;
+          await this.answerWithDone(a, async () => {
+            await this.reply(a, `Connected ${service}${label ? ` (${label})` : ""}. Continuing.`);
+            return true;
+          });
         } else if (a.cardAction?.outcome === "denied" && this.opts.replyOnDenied) {
           const by = a.cardAction.decidedBy?.displayName ?? "an approver";
           const note = a.cardAction.note ? ` (“${a.cardAction.note}”)` : "";
@@ -3175,6 +3221,10 @@ export class FakeCellPlugin {
   readonly connectorFindRequests: TurnToolRequest[] = [];
   /** Every `POST /skills/draft` this cell made (07.27-20, `ocw_skill_draft`), its answer exactly as received. */
   readonly skillDraftRequests: TurnToolRequest[] = [];
+  /** Every `POST /connect` this cell made (07.41-10, `ocw_connect`), its answer exactly as received. */
+  readonly connectRequests: TurnToolRequest[] = [];
+  /** Every `POST /connections` this cell made (07.41-10, `ocw_connections`), its answer exactly as received. */
+  readonly connectionsRequests: TurnToolRequest[] = [];
   /** Every compaction result this cell posted (07.27-20, D-32): the compaction, the outcome and the status it got. */
   readonly compactionResults: Array<{
     compactionId: string;
@@ -3222,7 +3272,13 @@ export class FakeCellPlugin {
     });
     const answer = res.status === 200 ? tool.answer.safeParse(res.body) : { success: false as const };
     if (answer.success && answer.data.ok === true) return tool.done(answer.data, body.data);
-    const sentence = answer.success ? tool.sentences[String(answer.data.code)] : undefined;
+    const sentence = !answer.success
+      ? undefined
+      : tool.sentences === "api"
+        ? typeof answer.data.sentence === "string" && answer.data.sentence
+          ? answer.data.sentence
+          : undefined
+        : tool.sentences[String(answer.data.code)];
     if (sentence !== undefined) return sentence;
     const b = res.body;
     return `refused (${b?.code ?? b?.error?.code ?? res.status})`;

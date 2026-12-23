@@ -1,0 +1,103 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Fake Items",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "/rest"
+    },
+    {
+      "url": "http://other.example"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "headerKey": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "auth"
+      }
+    },
+    "schemas": {
+      "Item": {
+        "allOf": [
+          {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": ["name"]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "note": {
+                "type": "string"
+              },
+              "extra": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "security": [
+    {
+      "headerKey": []
+    }
+  ],
+  "paths": {
+    "/v1/items": {
+      "get": {
+        "operationId": "listItems",
+        "summary": "List items",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createItem",
+        "summary": "Create an item",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Item"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    }
+  }
+}

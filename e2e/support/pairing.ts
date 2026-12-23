@@ -17,6 +17,7 @@ import {
   pairByDeviceCode,
 } from "../../apps/local-runtime/src/pair.ts";
 import { CreateEnrollmentResponse, TypedEnrollmentCode } from "../../packages/contracts/src/device.ts";
+import { checksumOf } from "./headless-server";
 
 /** Only the signed-in synthetic owner can issue a one-use code. Keep it out of reports. */
 async function issueCode(issuer: APIRequestContext) {
@@ -127,7 +128,7 @@ export function protectedTerminal(apiUrl: string, machine: string) {
       output.push(line);
       if (line.startsWith("User code ")) code = line.slice("User code ".length);
       if (line.startsWith("Direct link ")) verification = line.slice("Direct link ".length);
-      if (line.startsWith("Key checksum ")) checksum = line.slice("Key checksum ".length);
+      if (line.startsWith("Key checksum ")) checksum = checksumOf(line);
       if (line.startsWith("Waiting for approval")) displayed = true;
     };
     const fetchFn: typeof fetch = async (url, init) => {

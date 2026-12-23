@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { TURN_PERSON_CONTEXT_BYTES, TurnPersonContext } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { insertConnectorAccount } from "../../testing-connectors";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
+import { storeSharedAccount } from "../connectors";
 import { createPermissionService } from "../organization";
 import { buildPersonContext } from "./person-context";
 
@@ -102,10 +104,12 @@ beforeAll(async () => {
   );
 
   const holded = await server("Holded", "per_member_oauth");
-  await s.su.query(
-    "insert into app.connector_connections (organization_id, user_id, server_id, status) values ($1, $2, $3, 'connected')",
-    [s.orgA, s.samId, holded],
-  );
+  await insertConnectorAccount(s.su, {
+    organization_id: s.orgA,
+    server_id: holded,
+    custody: "member",
+    owner_user_id: s.samId,
+  });
   for (let i = 1; i <= 35; i++) await server(`Tool ${String(i).padStart(2, "0")}`, "per_member_secret");
   await server("Aaa Org Drive", "org_oauth");
 
@@ -153,6 +157,73 @@ describe("person_context for Ana (D-04)", () => {
       }) as Promise<Res>,
     );
     expect((await contextAs(s.orgA, s.samId, novaId))?.currentProfile).toBe(profile);
+  });
+
+  it("07.40 (CC-04): lists only her own connected accounts, once per service; never a company, team or Mia's account", async () => {
+    const serverId = async (name: string) =>
+      (await q("select id from app.mcp_servers where name = $1", [name]))[0]!.id as string;
+    const drive = await serverId("Aaa Org Drive");
+    const holded = await serverId("Holded");
+    const tool01 = await serverId("Tool 01");
+    const tool02 = await serverId("Tool 02");
+    const tool03 = await serverId("Tool 03");
+    const seeded: string[] = [];
+    const own = async (userId: string, serverId: string, label: string, status = "connected") => {
+      const id = randomUUID();
+      // A member account that exists only in connector_accounts (written there directly, not mirrored).
+      await s.su.query(
+        `insert into app.connector_accounts (id, organization_id, server_id, custody, method, audience_kind,
+           owner_user_id, label, label_key, aad_form, status, created_by)
+         values ($1, $2, $3, 'member', 'secret', 'owner', $4, $5, lower($5), 1, $6, $4)`,
+        [id, s.orgA, serverId, userId, label, status],
+      );
+      seeded.push(id);
+    };
+    const { core: c } = s.stack.built;
+    const shared = (label: string, audience: Parameters<typeof storeSharedAccount>[2]["audience"]) =>
+      c.db.withTenant({ organizationId: s.orgA, userId: s.victorId }, (tx) =>
+        storeSharedAccount(tx, c, {
+          serverId: drive,
+          label,
+          audience,
+          method: "oauth",
+          bundle: {
+            kind: "oauth",
+            accessToken: `synthetic-${label}`,
+            expiresAt: null,
+            scopes: [],
+            issuer: "https://issuer.example.test",
+            clientId: "synthetic-client",
+            resource: "https://mcp.example.test/mcp",
+            tokenEndpoint: "https://issuer.example.test/token",
+            revocationEndpoint: null,
+            authMethod: "none",
+            accountLabel: null,
+          },
+          createdBy: s.victorId,
+        }),
+      );
+    try {
+      // The company account and a Platform-only account Ana may use: pooled, never "her" connected services.
+      seeded.push((await shared("info@", { kind: "company" })).id);
+      seeded.push((await shared("platform@", { kind: "units", unitIds: [unitIds.platform!] })).id);
+      // Mia's own accounts: on Holded (which Ana connected too) and on Tool 01.
+      await own(s.alexId, holded, "Mia Holded");
+      await own(s.alexId, tool01, "Mia Tool");
+      // Ana: a second own account on Holded, a connected own account on Tool 02, one needing reconnection on Tool 03.
+      await own(s.samId, holded, "Work");
+      await own(s.samId, tool02, "Mine");
+      await own(s.samId, tool03, "Stale", "needs_reconnect");
+
+      const ctx = await contextAs(s.orgA, s.samId, novaId);
+      expect(ctx!.connectorsConnected).toEqual(["Holded", "Tool 02"]);
+      expect(ctx!.connectorsAvailable).not.toContain("Tool 02");
+      // Mia sees her own, never Ana's.
+      const muse = (await q("select id from app.agents where name = 'Muse'"))[0]!.id as string;
+      expect((await contextAs(s.orgA, s.alexId, muse))!.connectorsConnected).toEqual(["Holded", "Tool 01"]);
+    } finally {
+      await s.su.query("delete from app.connector_accounts where id = any($1::uuid[])", [seeded]);
+    }
   });
 
   it("never contains an email, an id other than Nova's, or Mia's private data; ≤ 8 KiB with 120-character names", async () => {

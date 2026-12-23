@@ -17,6 +17,11 @@ import {
   type BrowserSignInLoadFrame,
   type CapabilitiesFrame,
   type CommandKind,
+  type ConnectorBridgeCapability,
+  type ConnectorBridgeGrant,
+  type ConnectorCallFrame,
+  ConnectorResultFrame,
+  ConnectorRevokeFrame,
   canonicalJson,
   DEVICE_LINK_MAX_COMMAND_FRAME_BYTES,
   type DiffResultFrame,
@@ -413,6 +418,23 @@ export type DeviceWorkspaceFactory = (
   current: () => boolean,
   send: (reply: WorkspaceMcpResultFrame | WorkspaceMcpRevokeFrame) => void,
 ) => DeviceWorkspaceRelay;
+/**
+ * 07.42-06 (ADR-0117 §1): the `ocw_connectors` bridge of one link, the workspace relay's sibling with its own lease. The
+ * part of it the hub drives; declared here because the `work-connectors` module imports this one.
+ */
+export interface DeviceConnectorsRelay {
+  grant(command: DeviceCommandRow): Promise<ConnectorBridgeGrant | undefined>;
+  dispatch(frame: ConnectorCallFrame, receivedAt: number): void | Promise<void>;
+  capabilities(value: ConnectorBridgeCapability | undefined): void;
+  retire(sessionId: string, notify?: boolean, promptId?: string): void;
+  close(): void;
+}
+export type DeviceConnectorsFactory = (
+  device: VerifiedDeviceSocket,
+  hello: HelloFrame,
+  current: () => boolean,
+  send: (frame: ConnectorResultFrame | ConnectorRevokeFrame) => void,
+) => DeviceConnectorsRelay;
 interface DeferredReplay {
   /** An older peer can report outstanding events without an explicit end. */
   through: number | undefined;
@@ -424,6 +446,7 @@ interface LocalLink {
   files?: SessionFileSocket;
   editor?: { pending: number };
   workspace?: DeviceWorkspaceRelay;
+  connectors?: DeviceConnectorsRelay;
   device: VerifiedDeviceSocket;
   socket: WebSocket;
   /** Only this socket may confirm its staged hello. Consumed before the first reconciliation await. */
@@ -674,6 +697,7 @@ export class DeviceHub {
   private browsers: DeviceBrowserHandler | null = null;
   private sessionTools: DeviceSessionToolHandler | null = null;
   private workspaceFactory: DeviceWorkspaceFactory | null = null;
+  private connectorsFactory: DeviceConnectorsFactory | null = null;
   private projects: DeviceProjectHandler | null = null;
   readonly offlineGraceMs: number;
   private readonly maxFrameBytes: number;
@@ -755,6 +779,15 @@ export class DeviceHub {
   workspaceOn(deviceId: string, socket: WebSocket) {
     const link = this.links.get(deviceId);
     return link?.socket === socket ? link.workspace : undefined;
+  }
+
+  /** 07.42-06 (ADR-0117): the connector bridge of every link opened from now on. */
+  setConnectorBridge(factory: DeviceConnectorsFactory) {
+    this.connectorsFactory = factory;
+  }
+  connectorsOn(deviceId: string, socket: WebSocket) {
+    const link = this.links.get(deviceId);
+    return link?.socket === socket ? link.connectors : undefined;
   }
 
   get sessionToolHandler(): DeviceSessionToolHandler | null {
@@ -1510,6 +1543,7 @@ export class DeviceHub {
       this.cancelDiffs(previous);
       previous.files?.close();
       previous.workspace?.close();
+      previous.connectors?.close();
       if (device.binding && previous.device.binding?.generation !== device.binding.generation)
         previous.socket.close(4403, "device identity replaced");
       else previous.socket.close(4409, "replaced by a newer connection");
@@ -1526,6 +1560,18 @@ export class DeviceHub {
             : WorkspaceMcpRevokeFrame.safeParse(frame);
         // The workspace relay has already locked and checked the device and
         // prompt. Queue the frame synchronously before that transaction exits.
+        if (parsed.success && current()) this.send(socket, parsed.data);
+      });
+    }
+    if (this.connectorsFactory) {
+      const current = () => this.isReadySocket(device.deviceId, socket);
+      link.connectors = this.connectorsFactory(device, hello, current, (frame) => {
+        if (!current()) return;
+        // The strict schemas refuse any extra key, so nothing but an answer or a revocation leaves here.
+        const parsed =
+          frame.type === "connector.result"
+            ? ConnectorResultFrame.safeParse(frame)
+            : ConnectorRevokeFrame.safeParse(frame);
         if (parsed.success && current()) this.send(socket, parsed.data);
       });
     }
@@ -1894,6 +1940,7 @@ export class DeviceHub {
     this.cancelDiffs(link);
     link.files?.close();
     link.workspace?.close();
+    link.connectors?.close();
     void link.stopListening().catch(() => {});
     if (link.phase === "parked") return;
     const disconnectedAt = new Date();
@@ -2461,6 +2508,7 @@ export class DeviceHub {
     for (const link of this.links.values()) {
       link.files?.close();
       link.workspace?.close();
+      link.connectors?.close();
       await link.stopListening().catch(() => {});
       link.socket.close(1012, "server restarting");
     }
@@ -2664,10 +2712,12 @@ export class DeviceHub {
           if (row.kind === "session.artifact.publish" && !guard?.artifact) continue;
           let mode: PermissionMode | undefined;
           const retire = () => {
-            if (!link.workspace || !row.workSessionId) return;
-            if (row.kind === "prompt" && typeof row.payload.promptId === "string")
-              link.workspace.retire(row.workSessionId, false, row.payload.promptId);
-            else if (row.kind === "session.start") link.workspace.retire(row.workSessionId, true);
+            if (!row.workSessionId) return;
+            for (const relay of [link.workspace, link.connectors]) {
+              if (row.kind === "prompt" && typeof row.payload.promptId === "string")
+                relay?.retire(row.workSessionId, false, row.payload.promptId);
+              else if (row.kind === "session.start") relay?.retire(row.workSessionId, true);
+            }
           };
           const sentPrompt = row.kind === "prompt" && row.status === "sent";
           let refusal: string | undefined;
@@ -2785,15 +2835,24 @@ export class DeviceHub {
             payload = command.data;
           }
           if (this.links.get(deviceId) !== link) break;
-          if (link.workspace && row.workSessionId) {
-            if ((row.kind === "interrupt" && !boundStop) || row.kind === "session.stop")
-              link.workspace.retire(row.workSessionId, true);
+          if ((link.workspace || link.connectors) && row.workSessionId) {
+            if ((row.kind === "interrupt" && !boundStop) || row.kind === "session.stop") {
+              link.workspace?.retire(row.workSessionId, true);
+              link.connectors?.retire(row.workSessionId, true);
+            }
             if (row.kind === "prompt" || row.kind === "session.start") {
               try {
-                const grant = await link.workspace.grant(row);
+                const workspaceMcp = await link.workspace?.grant(row);
                 if (this.links.get(deviceId) !== link) break;
-                if (grant) payload = { ...payload, workspaceMcp: grant };
+                if (workspaceMcp) payload = { ...payload, workspaceMcp };
+                // Absent when the device has no bridge, or when its tools could not be prepared: the prompt still goes.
+                // It throws only where the workspace grant does, on a lost link or changed capabilities.
+                const grant = await link.connectors?.grant(row);
+                if (this.links.get(deviceId) !== link) break;
+                if (grant) payload = { ...payload, connectors: grant };
               } catch {
+                // The first grant may be live already, for a command that will not be sent.
+                retire();
                 failed.push({ id: row.id, reason: "command_unavailable" });
                 continue;
               }
@@ -2937,8 +2996,10 @@ export class DeviceHub {
               device,
               socket,
               () => {
-                if (boundStop && row.status === "pending" && row.workSessionId)
+                if (boundStop && row.status === "pending" && row.workSessionId) {
                   link.workspace?.retire(row.workSessionId, true);
+                  link.connectors?.retire(row.workSessionId, true);
+                }
                 result = this.send(socket, command);
                 // Publish the grant before yielding after send. A local peer can answer while the
                 // socket authorization transaction is returning to its caller.

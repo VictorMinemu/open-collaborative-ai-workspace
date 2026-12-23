@@ -645,7 +645,7 @@ describe("mention → delivery → reply", () => {
     );
     expect(row.rows[0]).toMatchObject({ author_kind: "agent", author_id: agentId, thread_id: rootId });
     expect(row.rows[0].body).toBe(
-      `Asked by ${ADMIN.name} (${adminId}). Thread participants: Alex, ${ADMIN.name}. [turn tools: ocw_agent_card,ocw_ask,ocw_automation_propose,ocw_connector_find,ocw_file_send,ocw_memory_search,ocw_mission_propose,ocw_react,ocw_recall,ocw_search,ocw_skill_draft,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects] [memory: 0] [now: UTC] [skills: about-ocw]`,
+      `Asked by ${ADMIN.name} (${adminId}). Thread participants: Alex, ${ADMIN.name}. [turn tools: ocw_agent_card,ocw_api_draft,ocw_ask,ocw_automation_propose,ocw_connect,ocw_connections,ocw_connector_find,ocw_file_send,ocw_memory_search,ocw_mission_propose,ocw_react,ocw_recall,ocw_search,ocw_skill_draft,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects] [memory: 0] [now: UTC] [skills: about-ocw]`,
     );
 
     const audit = await su.query(

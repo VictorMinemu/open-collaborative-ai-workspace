@@ -5,6 +5,7 @@ import {
   isAgentCardRoute,
   type MemberAccountShare,
   type MemberConnector,
+  type MemberHostedAccount,
 } from "@ocw/contracts";
 import {
   CircleAlert,
@@ -71,6 +72,7 @@ import {
   useConnectors,
   useCreateShare,
   useDisconnect,
+  useRetryHostedTools,
   useRevokeShare,
   useSharePreview,
   useShares,
@@ -130,6 +132,37 @@ export function connectionsArrivalTargets(params: { get(name: string): string | 
 
 const sameConnector = (c: MemberConnector, ref: string) => c.serverId === ref || c.safeName === ref;
 
+type DisconnectTarget = (MemberConnector | MemberHostedAccount) & { accountIds: string[] };
+
+function RetryHostedTools({ account }: { account: MemberHostedAccount }) {
+  const retry = useRetryHostedTools(account.serverId, account.id);
+  return (
+    <div className="mt-2 grid justify-items-start gap-1">
+      <p role={retry.isError ? "alert" : "status"} className="text-muted-foreground text-xs">
+        {retry.isSuccess
+          ? "Tools loaded."
+          : retry.isError
+            ? "Tools still couldn't load. Try again later."
+            : "Your account is connected, but its tools couldn't load."}
+      </p>
+      {!retry.isSuccess ? (
+        <Button
+          type="button"
+          variant="link"
+          size="sm"
+          className="h-auto max-w-full whitespace-normal px-0 text-left max-lg:min-h-11"
+          data-testid={`connector-retry-tools-${account.id}`}
+          aria-label={`Retry loading tools for ${account.name} (${account.label})`}
+          disabled={retry.isPending}
+          onClick={() => retry.mutate()}
+        >
+          {retry.isPending ? "Loading tools…" : "Retry loading tools"}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * Settings › Connections (07.4-13; D-01, D-03, CONN-01, CONN-03; UI-SPEC § 2, R1, R2, R7, R8, R10). Every per-member
  * connector the member may connect, one row each in exactly one state of the spec's table; connecting goes through the
@@ -159,7 +192,7 @@ export function ConnectionsSettings() {
   const [keyDialog, setKeyDialog] = useState<{ connector: MemberConnector; mode: "add" | "replace" } | null>(
     null,
   );
-  const [toDisconnect, setToDisconnect] = useState<(MemberConnector & { accountIds: string[] }) | null>(null);
+  const [toDisconnect, setToDisconnect] = useState<DisconnectTarget | null>(null);
   const [highlightRef, setHighlightRef] = useState<string | null>(null);
   const [highlightShare, setHighlightShare] = useState<string | null>(null);
   const [share, setShare] = useState<PendingShare | null>(null);
@@ -243,20 +276,32 @@ export function ConnectionsSettings() {
     (a, b) => Number(a.usable === false) - Number(b.usable === false),
   );
   const oauth = q.data?.oauth ?? { oauthAvailable: false };
+  const hostedAccounts = q.data?.hostedAccounts ?? [];
   /**
    * Connecting is denied (Bots off, or a `connector.connect` deny rule; WINDOWS #196): the API lists only the member's
    * own connections, and each row offers Disconnect only, as the API always allows withdrawal.
    */
   const withdrawOnly = q.data?.canConnect === false;
-  const viewOf = (c: MemberConnector) =>
-    withdrawOnly ? withdrawalView(connectorView(c, oauth)) : connectorView(c, oauth);
+  const viewOf = (c: MemberConnector) => {
+    const view = connectorView(c, oauth);
+    if (withdrawOnly || c.api) {
+      const management = withdrawalView(view);
+      if (c.api && c.status !== "connected" && !withdrawOnly && view.status !== "unavailable")
+        management.meta = `Ask your agent to connect ${c.name} in chat.`;
+      return management;
+    }
+    return view;
+  };
   const activeShares = shares.data?.shares ?? [];
   const nameOf = (serverId: string | null) =>
-    connectors.find((c) => c.serverId === serverId)?.name ?? "the connector";
+    connectors.find((c) => c.serverId === serverId)?.name ??
+    hostedAccounts.find((a) => a.serverId === serverId)?.name ??
+    "the connector";
   const labelOf = (conversationId: string, apiName: string | null) =>
     conversationLabel(conversationId, apiName, dms.data?.dms);
 
   async function startConnect(c: MemberConnector) {
+    if (c.api) return;
     setOpening(c.serverId);
     rememberConnectReturn(c.serverId, returnRoute);
     try {
@@ -398,6 +443,16 @@ export function ConnectionsSettings() {
       closeShare();
       return;
     }
+    if (shareConnector?.api && !share.key && !account && shareConnector.status !== "connected") {
+      shareSettled.current = id;
+      setBanner({
+        kind: "notice",
+        tone: "info",
+        text: `Ask your agent to connect ${shareConnector.name} in chat before sharing it.`,
+      });
+      closeShare();
+      return;
+    }
     if (preview.isError) {
       shareSettled.current = id;
       setBanner({ kind: "notice", tone: "error", text: "That conversation isn't available to you." });
@@ -428,7 +483,10 @@ export function ConnectionsSettings() {
     existing,
     withdrawOnly,
   ]);
-  const dialogRequest = request && !existing && !preview.isError && !withdrawOnly ? request : null;
+  const dialogRequest =
+    request && (request.connected || !shareConnector?.api) && !existing && !preview.isError && !withdrawOnly
+      ? request
+      : null;
 
   async function confirmShare() {
     if (!dialogRequest) return;
@@ -460,7 +518,7 @@ export function ConnectionsSettings() {
   }
 
   function connectThenShare() {
-    if (!share || !shareConnector) return;
+    if (!share || !shareConnector || shareConnector.api) return;
     rememberPendingShare(share);
     setShare(null);
     if (shareConnector.authMode === "per_member_secret") {
@@ -493,7 +551,9 @@ export function ConnectionsSettings() {
     if (!toDisconnect) return;
     try {
       await disconnect.mutateAsync(toDisconnect);
-      toast.success(`${toDisconnect.name} disconnected`);
+      toast.success(
+        `${toDisconnect.name}${"label" in toDisconnect ? ` (${toDisconnect.label})` : ""} disconnected`,
+      );
       setToDisconnect(null);
     } catch (err) {
       toast.error(errorMessage(err));
@@ -543,7 +603,7 @@ export function ConnectionsSettings() {
         )}
       </div>
     );
-  } else if (connectors.length === 0) {
+  } else if (connectors.length === 0 && hostedAccounts.length === 0) {
     list = (
       <div
         className="flex flex-col items-center gap-3 rounded-2xl border border-dashed px-6 py-12 text-center"
@@ -579,6 +639,42 @@ export function ConnectionsSettings() {
         className="divide-y overflow-hidden rounded-xl border bg-card shadow-xs"
         data-testid="connections-list"
       >
+        {hostedAccounts.map((account) => (
+          <li key={account.id} className="flex min-w-0 items-center gap-3 px-4 py-3 sm:px-5">
+            <span
+              aria-hidden
+              className="grid size-9 shrink-0 place-items-center rounded-lg border bg-background text-muted-foreground"
+            >
+              <Plug className="size-4" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="wrap-anywhere font-semibold text-sm">{account.name}</div>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                <ConnectorPill
+                  serverId={account.id}
+                  view={{
+                    status: account.status,
+                    pill: account.status === "connected" ? "Connected" : "Needs reconnect",
+                  }}
+                />
+                <span className="wrap-anywhere text-muted-foreground text-xs">{account.label}</span>
+              </div>
+              {!withdrawOnly && account.status === "connected" && account.retryProbe ? (
+                <RetryHostedTools account={account} />
+              ) : null}
+            </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              className={TOUCH}
+              aria-label={`Disconnect ${account.name} (${account.label})`}
+              data-testid={`connector-disconnect-${account.id}`}
+              onClick={() => setToDisconnect({ ...account, accountIds: [account.id] })}
+            >
+              Disconnect
+            </Button>
+          </li>
+        ))}
         {connectors.map((c) => (
           <ConnectorRow
             key={c.serverId}
@@ -613,7 +709,15 @@ export function ConnectionsSettings() {
     <div className="mx-auto grid w-full max-w-3xl gap-10 px-4 py-6 sm:px-6 sm:py-8">
       {banner ? (
         <ReturnBanner
-          banner={banner}
+          banner={
+            banner.kind === "error" && connectors.some((c) => c.api && c.serverId === banner.serverId)
+              ? {
+                  kind: "notice",
+                  tone: "error",
+                  text: `Couldn't connect ${nameOf(banner.serverId)}. Ask your agent to reconnect it in chat.`,
+                }
+              : banner
+          }
           name={banner.kind === "notice" ? "" : nameOf(banner.serverId)}
           onDismiss={() => setBanner(null)}
           onRetry={() => {
@@ -805,7 +909,13 @@ function MissingService({ scrollOnArrival }: { scrollOnArrival: boolean }) {
 }
 
 /** Status pill (UI-SPEC § Color › Connection state): the text is always written out, colour only reinforces it. */
-export function ConnectorPill({ view, serverId }: { view: ConnectorView; serverId: string }) {
+export function ConnectorPill({
+  view,
+  serverId,
+}: {
+  view: Pick<ConnectorView, "status" | "pill">;
+  serverId: string;
+}) {
   const p = PILL[view.status];
   const Icon = p.icon;
   return (
@@ -1151,14 +1261,16 @@ function DisconnectDialog({
   onCancel,
   onConfirm,
 }: {
-  connector: MemberConnector | null;
+  connector: DisconnectTarget | null;
   shares: string[];
   pending: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
-  const key = c?.authMode === "per_member_secret";
+  const hosted = c && "label" in c;
+  const key = c && !hosted && c.authMode === "per_member_secret";
+  const remove = c && !hosted && c.usable === false;
   const sharedIn =
     shares.length === 0
       ? null
@@ -1177,19 +1289,23 @@ function DisconnectDialog({
                 <Unplug className="size-5" strokeWidth={1.75} aria-hidden />
               </span>
               <DialogTitle>
-                {c.usable === false
-                  ? `Remove your ${c.name} accounts?`
-                  : c.accountCount && c.accountCount > 1
-                    ? `Disconnect your default ${c.name} account?`
-                    : `Disconnect ${c.name}?`}
+                {hosted
+                  ? `Disconnect ${c.name} (${c.label})?`
+                  : remove
+                    ? `Remove your ${c.name} accounts?`
+                    : c.accountCount && c.accountCount > 1
+                      ? `Disconnect your default ${c.name} account?`
+                      : `Disconnect ${c.name}?`}
               </DialogTitle>
               <DialogDescription render={<div />} className="grid gap-2">
                 <p>
-                  {c.usable === false
-                    ? `You can't use ${c.accountCount === 1 ? "this account" : "these " + c.accountCount + " accounts"} now. Removing them is permanent, even if an admin restores your access.`
-                    : key
-                      ? `Bots can no longer act with your ${c.name} account. Your key is deleted from this workspace.`
-                      : `Bots can no longer act with your ${c.name} account. Your sign-in is revoked at ${c.name} and removed from this workspace.`}
+                  {hosted
+                    ? "This removes the account from your workspace. Bots and Work Zone will lose access through this connection."
+                    : remove
+                      ? `You can't use ${c.accountCount === 1 ? "this account" : "these " + c.accountCount + " accounts"} now. Removing them is permanent, even if an admin restores your access.`
+                      : key
+                        ? `Bots can no longer act with your ${c.name} account. Your key is deleted from this workspace.`
+                        : `Bots can no longer act with your ${c.name} account. Your sign-in is revoked at ${c.name} and removed from this workspace.`}
                 </p>
                 {sharedIn ? <p data-testid="connections-disconnect-shares">{sharedIn}</p> : null}
               </DialogDescription>
@@ -1212,7 +1328,7 @@ function DisconnectDialog({
                 data-testid="connections-disconnect-confirm"
               >
                 {pending ? <Spinner /> : null}
-                {c.usable === false ? "Remove" : "Disconnect"}
+                {remove ? "Remove" : "Disconnect"}
               </Button>
             </DialogFooter>
           </>

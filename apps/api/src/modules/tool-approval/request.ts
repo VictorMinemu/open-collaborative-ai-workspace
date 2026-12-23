@@ -11,6 +11,7 @@ import {
   agentTurns,
   approvalConsents,
   approvalRequests,
+  connectorAccounts,
   conversations,
   memberAccountShares,
   messages,
@@ -18,7 +19,7 @@ import {
   tenantOf,
   toolCallApprovals,
 } from "@ocw/db";
-import { and, count, desc, eq, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
 import { HttpError } from "../../lib/errors";
@@ -29,10 +30,18 @@ import {
   predictAdaptive,
   predictApproval,
 } from "../approval";
+import { accountInAudience } from "../connectors";
 import { loadPrincipalFacts } from "../organization";
 import { type AdaptiveReservation, prepareAdaptiveReservation } from "./adaptive-claims";
 import { adaptiveReviewForCall } from "./adaptive-review";
-import { type FrozenReview, freezeReview, lockPolicySnapshot, prepareReview, reviewMarker } from "./binding";
+import {
+  apiApprovalVersion,
+  type FrozenReview,
+  freezeReview,
+  lockPolicySnapshot,
+  prepareReview,
+  reviewMarker,
+} from "./binding";
 import { findConsent, mayUseFirstGrant } from "./consents";
 import { callAuthority, mayRemember, personalRuleFor } from "./eligibility";
 import type { FolderApprovalPort } from "./folder";
@@ -297,6 +306,11 @@ async function evaluateApproval(
     argumentsSha256,
     requesterDecides,
     botAccount,
+    apiVersion: await apiApprovalVersion(tx, {
+      sourceKind: c.source.kind,
+      sourceId: c.source.id,
+      tool: c.tool,
+    }),
   };
   const hash = actionHash(
     TOOL_CALL_KIND,
@@ -671,6 +685,74 @@ export async function sharedConnectorGrant(
     )
     .limit(1);
   return grant?.serverId ? { serverId: grant.serverId, tool: grant.tool } : null;
+}
+
+/**
+ * 07.40 review MD-01: the organization-held shared account (company, team or named people) that a live grant of this
+ * re-run is bound to, when the turn is delivered inside another person's decision transaction (the approver's lens
+ * reads no offers for the asker). Only the approver of that exact card, only an unconsumed grant inside its use window,
+ * and only an account whose audience still holds the asker (`accountInAudience`, the server's own audience included).
+ * The conversation rule still applies on top; the proxy re-resolves and consumes the grant as the requester.
+ */
+export async function sharedAccountGrant(
+  tx: Tx,
+  p: { agentId: string; userId: string; messageId: string; conversationId: string },
+): Promise<{
+  serverId: string;
+  tool: string;
+  account: { accountId: string; custody: "org"; audienceKind: "company" | "units" | "people" };
+} | null> {
+  const actor = tenantOf(tx).userId;
+  if (!actor || actor === p.userId) return null;
+  const [grant] = await tx
+    .select({
+      serverId: toolCallApprovals.sourceId,
+      tool: toolCallApprovals.tool,
+      accountId: connectorAccounts.id,
+      audienceKind: connectorAccounts.audienceKind,
+    })
+    .from(approvalRequests)
+    .innerJoin(toolCallApprovals, eq(toolCallApprovals.id, approvalRequests.resourceId))
+    .innerJoin(
+      connectorAccounts,
+      and(
+        eq(connectorAccounts.id, toolCallApprovals.connectionId),
+        eq(connectorAccounts.organizationId, toolCallApprovals.organizationId),
+      ),
+    )
+    .where(
+      and(
+        eq(approvalRequests.kind, TOOL_CALL_KIND),
+        eq(approvalRequests.mode, "grant"),
+        eq(approvalRequests.actionHash, toolCallApprovals.actionHash),
+        eq(approvalRequests.status, "approved"),
+        eq(approvalRequests.cardMessageId, p.messageId),
+        eq(approvalRequests.decidedBy, actor),
+        eq(approvalRequests.requestedByAgentId, p.agentId),
+        eq(approvalRequests.requestedForUserId, p.userId),
+        isNull(approvalRequests.consumedAt),
+        sql`${approvalRequests.decidedAt} + make_interval(secs => ${GRANT_USE_SECS}) > now()`,
+        sql`${approvalRequests.expiresAt} > now()`,
+        eq(toolCallApprovals.agentId, p.agentId),
+        eq(toolCallApprovals.requestedForUserId, p.userId),
+        eq(toolCallApprovals.conversationId, p.conversationId),
+        eq(toolCallApprovals.sourceKind, "mcp"),
+        eq(connectorAccounts.serverId, toolCallApprovals.sourceId),
+        eq(connectorAccounts.custody, "org"),
+        inArray(connectorAccounts.audienceKind, ["company", "units", "people"]),
+        ne(connectorAccounts.status, "pending"),
+      ),
+    )
+    .limit(1);
+  if (!grant?.serverId) return null;
+  if (!(await accountInAudience(tx, { accountId: grant.accountId, userId: p.userId }))) return null;
+  const audienceKind = grant.audienceKind;
+  if (audienceKind !== "company" && audienceKind !== "units" && audienceKind !== "people") return null;
+  return {
+    serverId: grant.serverId,
+    tool: grant.tool,
+    account: { accountId: grant.accountId, custody: "org", audienceKind },
+  };
 }
 
 /** A grant is staged only for this claim transaction. A failed final check cannot be retried on the prepared value. */

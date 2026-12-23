@@ -21,8 +21,7 @@ import {
   agentTurns,
   approvalRequests,
   cellPlugins,
-  connectorBotConnections,
-  connectorConnections,
+  connectorAccounts,
   conversationMembers,
   conversations,
   mcpServers,
@@ -33,7 +32,7 @@ import {
   unitMemberships,
   vaultItems,
 } from "@ocw/db";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, or } from "drizzle-orm";
 import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
 import type { ApprovalKind, ApprovalRow } from "../approval";
@@ -48,7 +47,7 @@ import {
   unitResource,
 } from "../organization";
 import { adaptiveMarker, adaptiveReviewState, lockAdaptiveReview } from "./adaptive-review";
-import { governed, lockReviewSources } from "./binding";
+import { apiApprovalVersion, governed, lockReviewSources } from "./binding";
 import { cardDisplayOf, composeToolCallCard } from "./card";
 import { remember, reusableScopes } from "./consents";
 import { type FolderApprovalPort, storedFolderAction } from "./folder";
@@ -88,7 +87,11 @@ import {
 
 export const TOOL_CALL_RESOURCE = "tool_call";
 
-/** Resolve the stable id again on each read. A deleted account must never be relabelled as the current default. */
+/**
+ * Resolve the stable id again on each read. A deleted account must never be relabelled as the current default. The
+ * label comes from `connector_accounts` (07.40-12, D-04): a person's own account only for its owner (here and by RLS),
+ * a shared account by id on the call's server. A bot's account is named by the source ("this bot's fixed account").
+ */
 async function boundAccount(
   tx: Tx,
   t: ToolCallRow,
@@ -98,10 +101,27 @@ async function boundAccount(
   if (!t.connectionId || !viewerId) return;
   if (!exact || viewerId !== t.requestedForUserId) return { other: true };
   const [account] = await tx
-    .select({ name: connectorConnections.label, isDefault: connectorConnections.isDefault })
-    .from(connectorConnections)
-    .where(and(eq(connectorConnections.id, t.connectionId), eq(connectorConnections.userId, viewerId)));
-  return account ?? { removed: true };
+    .select({
+      name: connectorAccounts.label,
+      isDefault: connectorAccounts.isDefault,
+      custody: connectorAccounts.custody,
+    })
+    .from(connectorAccounts)
+    .where(
+      and(
+        eq(connectorAccounts.id, t.connectionId),
+        t.sourceId ? eq(connectorAccounts.serverId, t.sourceId) : undefined,
+        or(
+          and(eq(connectorAccounts.custody, "member"), eq(connectorAccounts.ownerUserId, viewerId)),
+          eq(connectorAccounts.custody, "org"),
+          eq(connectorAccounts.custody, "bot"),
+        ),
+      ),
+    )
+    .limit(1);
+  if (!account) return { removed: true };
+  if (account.custody === "bot") return;
+  return { name: account.name, isDefault: account.custody === "member" && account.isDefault };
 }
 
 export type ToolCallRow = typeof toolCallApprovals.$inferSelect;
@@ -132,6 +152,7 @@ export function toolCallHashTuple(t: {
   requesterDecides: boolean;
   botAccount: boolean;
   consentBinding?: string | null;
+  apiVersion?: string | null;
   connectionId?: string | null;
 }): string[] {
   return [
@@ -153,14 +174,16 @@ export function toolCallHashTuple(t: {
         ]
       : []),
     ...(t.connectionId ? ["account:" + t.connectionId] : []),
+    ...(t.apiVersion ? ["api:" + t.apiVersion] : []),
   ];
 }
 
 /**
  * Whether a call runs with the bot's fixed account (07.26-16 D-46), read live in the caller's tenant transaction: an MCP
- * source on a per-member server with a `connector_bot_connections` row of this bot that is a credential (`connected`
- * or `needs_reconnect`), exactly as the connector proxy chooses it. Read from the tables, never through the connectors
- * module. The request and `hashInput` both derive the atom from it, so a change of account changes the hash.
+ * source on a per-member server with a bot-custody `connector_accounts` row of this bot that is a credential
+ * (`connected` or `needs_reconnect`, never a pending choice), exactly as the connector proxy chooses it (07.40-12). Read
+ * from the table, never through the connectors module. The request and `hashInput` both derive the atom from it, so a
+ * change of account changes the hash.
  */
 export async function botAccountInUse(
   tx: Tx,
@@ -169,13 +192,14 @@ export async function botAccountInUse(
   if (t.sourceKind !== "mcp" || !t.sourceId) return false;
   const [hit] = await tx
     .select({ authMode: mcpServers.authMode })
-    .from(connectorBotConnections)
-    .innerJoin(mcpServers, eq(mcpServers.id, connectorBotConnections.serverId))
+    .from(connectorAccounts)
+    .innerJoin(mcpServers, eq(mcpServers.id, connectorAccounts.serverId))
     .where(
       and(
-        eq(connectorBotConnections.agentId, t.agentId),
-        eq(connectorBotConnections.serverId, t.sourceId),
-        inArray(connectorBotConnections.status, ["connected", "needs_reconnect"]),
+        eq(connectorAccounts.custody, "bot"),
+        eq(connectorAccounts.agentId, t.agentId),
+        eq(connectorAccounts.serverId, t.sourceId),
+        inArray(connectorAccounts.status, ["connected", "needs_reconnect"]),
       ),
     )
     .limit(1);
@@ -417,6 +441,16 @@ export async function decidersOf(
     .map((f) => f.id)
     .sort();
 }
+
+/**
+ * 07.42-13 (ADR-0117 §4): who a rule names for a call that no bot turn made. `requesterId` stands where the rule says
+ * "requester", and for no rule at all.
+ */
+export const ruleDeciders = async (
+  tx: Tx,
+  requesterId: string,
+  rule: ResolvedApproval | null,
+): Promise<string[]> => decidersOf(tx, { requestedForUserId: requesterId }, rule, await ruleUnit(tx, rule));
 
 /** "Waiting for …" for the rule that applies now (only active members are named). */
 export async function waitingForOf(
@@ -732,6 +766,7 @@ export function createToolCallKind(deps: ToolCallKindDeps): ApprovalKind {
         ...t,
         argumentsSha256: sha256Hex(t.argumentsCanonical),
         botAccount: await botAccountInUse(tx, t),
+        apiVersion: await apiApprovalVersion(tx, t),
       });
     },
 

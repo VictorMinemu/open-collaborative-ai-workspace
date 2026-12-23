@@ -325,12 +325,18 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
           }
           case "event":
             await hub.onEvent(device, frame, socket);
-            if (frame.event.type === "prompt.completed")
+            if (frame.event.type === "prompt.completed") {
               hub.workspaceOn(device.deviceId, socket)?.retire(frame.sessionId, true, frame.event.promptId);
+              hub.connectorsOn(device.deviceId, socket)?.retire(frame.sessionId, true, frame.event.promptId);
+            }
             return;
           case "workspace.mcp.call":
             // Bounded off-chain calls let stop, revocation and capability loss interrupt a slow operation.
             hub.workspaceOn(device.deviceId, socket)?.dispatchWorkspaceMcp(frame, receivedAt);
+            return;
+          case "connector.call":
+            // Off-chain for the same reason, and because a call may wait minutes for a person's approval.
+            hub.connectorsOn(device.deviceId, socket)?.dispatch(frame, receivedAt);
             return;
           case "diff.result":
             return hub.onDiffResult(device, frame);
@@ -338,6 +344,7 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
             return hub.onTitleResult(device, frame);
           case "capabilities":
             hub.workspaceOn(device.deviceId, socket)?.capabilities(frame.workspaceMcp);
+            hub.connectorsOn(device.deviceId, socket)?.capabilities(frame.connectorBridge);
             return hub.onCapabilities(device, frame);
           case "runtime.maintenance":
             return hub.onRuntimeMaintenance(device, frame);

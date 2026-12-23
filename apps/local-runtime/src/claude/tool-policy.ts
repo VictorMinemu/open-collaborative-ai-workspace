@@ -253,7 +253,7 @@ export function folderToolDenyReason(
 
 /** Check the local project's declarations before every registration. A malformed
  * server file is not proof that the reserved alias is free. Never run a command here. */
-export function projectReservesWorkspace(cwd: string): boolean {
+export function projectReservesWorkspace(cwd: string, server: string = OCW_MCP_SERVER): boolean {
   for (const rel of [".mcp.json", ".claude/settings.json", ".claude/settings.local.json"]) {
     try {
       const path = join(cwd, rel);
@@ -265,7 +265,7 @@ export function projectReservesWorkspace(cwd: string): boolean {
       if (!("mcpServers" in data)) continue;
       const servers = data.mcpServers;
       if (!servers || typeof servers !== "object" || Array.isArray(servers)) return true;
-      if (Object.keys(servers).some((key) => key.normalize("NFKC").trim().toLowerCase() === OCW_MCP_SERVER))
+      if (Object.keys(servers).some((key) => key.normalize("NFKC").trim().toLowerCase() === server))
         return true;
     } catch {
       return true;

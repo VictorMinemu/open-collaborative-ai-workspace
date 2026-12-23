@@ -699,6 +699,15 @@ For an air-gapped install, or to keep search inside your network, set `OCW_MCP_R
 only the organization's catalog and OCW's reviewed directory. To use a mirror of the registry instead, point
 `OCW_MCP_REGISTRY_URL` at it (an `https://` URL; the API reads `<url>/v0.1/servers`).
 
+The install also keeps its own copy of that public list, so people can connect a service by asking their agent. The
+job workers refresh it every hour, through the same egress guard, fetching only what changed. The first copy starts as
+soon as a worker replica is up (see [Automations and job workers](#automations-and-job-workers)). The full list takes a
+few hourly runs, and search answers from what has arrived so far. `OCW_MCP_REGISTRY_URL` decides this copy too: unset
+means the public list above, `off` or empty turns off both the search and the copy, and a mirror URL is copied
+instead. There is nothing else to set. Members can add services from this list for themselves only, without an
+admin's approval. An admin can turn this off in Settings › Bot policy with "Members can add services from the public
+list" (on by default). Members then ask an admin instead. Admin deny rules and module access still apply either way.
+
 People can import what another assistant knows about them (an export file or pasted text). `OCW_IMPORT_MAX_BYTES`
 limits the upload size in bytes. When it is not set, the limit is the smallest of 64 MiB, four times
 `OCW_ATTACHMENT_MAX_BYTES` and 256 MiB, so it is 64 MiB with the default 25 MiB attachment limit. An explicit value
@@ -718,6 +727,39 @@ People can import skills from the Skills section in two ways:
 
 Each person can import 5 times a day. Imported skills become that person's own skills and are marked as outside content
 until someone reviews them.
+
+## Connecting a service from its API
+
+If the agent cannot find a matching connector, give it the service name and a public OpenAPI document or describe
+the API operations you need. Review the proposed host, paths, writes and audience on the card. Keep credentials
+out of chat and the API document. Paste a key only into the private field on the card. If the service uses OAuth,
+an administrator must register the company's app with the provider before sign-in can finish.
+
+The same Settings › Bot policy switch that controls new services from the public list also controls whether members
+can add an API connection. A connection does not grant tools to a bot. Enable the tools the bot needs in its
+capabilities. Work Zone checks the prompt author's access to the same accounts. Every API write requires approval.
+
+Each account keeps its reviewed version. When the API changes, ask the agent to prepare an edit, review the
+affected actions and select which accounts should move. A different host or sign-in method requires a new
+connection. The server accepts only the supported declarative operations and never runs code from the document.
+
+## Advanced connections (Composio)
+
+Some services require a registered application before people can sign in. IT can register the company's own
+application in **Settings → MCP servers**. For supported services without a company application, an admin can
+enable the company's free or paid Composio account once, in **Settings → Connections** or on the request card
+in their personal agent chat. Each person then signs in on Composio's page from the original request.
+
+The API tests the key before replacing any working key. It seals the key in the organization's secret store
+and sends it only to Composio. Bots and devices never receive it. Composio keeps the connected accounts and
+counts them against the company's plan. There is no token export. Moving away requires people to sign in again.
+Composio required customers to replace keys following its
+[May 2026 incident](https://composio.dev/blog/composio-may-2026-security-incident).
+
+Turning advanced connections off deletes the local key and leaves the accounts at Composio untouched.
+To remove the option for the entire installation, set `OCW_COMPOSIO_BASE_URL=off`. Other connection paths
+remain available. The default is `https://backend.composio.dev`. The API's outbound network policy must
+allow the provider and its session hosts. Never put the organization's key in this URL.
 
 ## Private chat, meeting sources and usage
 

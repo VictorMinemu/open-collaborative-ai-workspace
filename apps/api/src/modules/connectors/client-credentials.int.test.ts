@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { egressFor } from "../../lib/egress";
 import {
+  accountBundleOf,
   assertNoGlobalFetch,
   auditRows,
   CC_SECRET,
@@ -663,5 +664,70 @@ describe("Disconnect and tenant isolation (D-08)", () => {
     await fails(s.eve.request("DELETE", `/api/v1/connectors/${server.id}/org-connection`), 404);
     expect(await ccRequests()).toBe(before);
     expect(await orgConnectionRow(s, s.orgA, server.id)).toEqual(row);
+  });
+});
+
+// 07.40 review MD-02: Settings shows a server's oldest company-wide shared account as the organization connection when
+// no per-server (form 3) account exists; its Client credentials and Disconnect act on that same account, never on a
+// second company account that would tie every unlabeled call (`account_choice_required`).
+describe("the organization connection the page shows is the one its actions change (07.40 review MD-02)", () => {
+  const companyAccounts = async (serverId: string) =>
+    (
+      await s.su.query(
+        "select * from app.connector_accounts where server_id = $1 and custody = 'org' and audience_kind = 'company' order by created_at",
+        [serverId],
+      )
+    ).rows as Json[];
+
+  it("Client credentials re-seals the shown company account in place, and Disconnect removes it", async () => {
+    const server = await registerCcConnector(s);
+    const created = await ok(
+      s.victor.request("POST", `/api/v1/connectors/${server.id}/accounts`, {
+        label: "Ops",
+        audience: { kind: "company" },
+        clientCredentials: { clientId: PRE_REGISTERED_CC, clientSecret: CC_SECRET },
+      }),
+    );
+    const ops = (await companyAccounts(server.id))[0] as Json;
+    expect(ops).toMatchObject({ id: created.account.id, aad_form: 4, label: "Ops" });
+    expect((await dtoOf(server.id)).orgConnection).toMatchObject({ status: "connected" });
+
+    await ok(saveCc(s, s.victor, server.id));
+    const after = await companyAccounts(server.id);
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ id: ops.id, aad_form: 4, label: "Ops", secret_id: ops.secret_id });
+    expect(await accountBundleOf(s, after[0])).toMatchObject({
+      kind: "client_credentials",
+      clientId: PRE_REGISTERED_CC,
+    });
+
+    await ok(s.victor.request("DELETE", `/api/v1/connectors/${server.id}/org-connection`), 204);
+    expect(await companyAccounts(server.id)).toEqual([]);
+    expect((await dtoOf(server.id)).orgConnection).toBeNull();
+  });
+
+  // Security review (TOCTOU): Disconnect pins the account it read. When that account goes while the revocation is in
+  // flight, the next company account (now the one shown) is never deleted in its place.
+  it("a Disconnect whose account went meanwhile answers 404 and never deletes the next company account", async () => {
+    const server = await registerCcConnector(s);
+    const clientCredentials = { clientId: PRE_REGISTERED_CC, clientSecret: CC_SECRET };
+    for (const label of ["Ops", "Ops 2"])
+      await ok(
+        s.victor.request("POST", `/api/v1/connectors/${server.id}/accounts`, {
+          label,
+          audience: { kind: "company" },
+          clientCredentials,
+        }),
+      );
+    const [ops, next] = (await companyAccounts(server.id)) as [Json, Json];
+    expect([ops.label, next.label]).toEqual(["Ops", "Ops 2"]);
+    s.fake.setScenario({ slow_revoke_ms: 1_500 });
+    const disconnecting = s.victor.request("DELETE", `/api/v1/connectors/${server.id}/org-connection`);
+    await new Promise((r) => setTimeout(r, 300));
+    // "Ops" goes while its revocation is in flight; "Ops 2" becomes the account Settings shows.
+    await s.su.query("delete from app.connector_accounts where id = $1", [ops.id]);
+    await fails(disconnecting, 404, "not_connected");
+    s.fake.setScenario({});
+    expect((await companyAccounts(server.id)).map((a) => a.id)).toEqual([next.id]);
   });
 });

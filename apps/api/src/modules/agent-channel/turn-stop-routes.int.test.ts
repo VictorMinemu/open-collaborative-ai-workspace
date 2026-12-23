@@ -586,9 +586,24 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
     expected: UNKNOWN,
   },
   // 07.26-14: a stopped turn finds no connector (no registry query, no card).
+  "POST /connectors/api-draft": {
+    body: (t) => ({ ...turn(t), request: anyId(), source: { kind: "definition", definition: {} } }),
+    expected: UNKNOWN,
+  },
   "POST /connectors/find": {
     body: (t) => ({ ...turn(t), query: "holded" }),
     expected: { status: 200, code: "not_in_turn" },
+  },
+  // 07.41-02: a stopped turn connects nothing (no catalog read, no way-in preview, no request row, no card); its own
+  // closed code says why.
+  "POST /connect": {
+    body: (t) => ({ ...turn(t), service: "Notion" }),
+    expected: { status: 200, code: "turn_stopped" },
+  },
+  // 07.41-13: a stopped turn lists nothing and posts no confirm card; its own closed code says why.
+  "POST /connections": {
+    body: (t) => ({ ...turn(t), action: "list", service: "Notion" }),
+    expected: { status: 200, code: "turn_stopped" },
   },
 
   // ---------------------------------------------------------------- the sandbox

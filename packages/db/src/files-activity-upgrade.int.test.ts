@@ -2,13 +2,12 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { ConnectorAccountLabel, connectorLabelKey } from "@ocw/contracts";
-import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { expect, it } from "vitest";
 import { bootstrapRoles, MIGRATIONS_DIR, runMigrations } from "./migrate";
-import { POSTGRES_TEST_IMAGE } from "./testing";
+import { startEmptyTestDatabase } from "./testing";
 
 async function beforeAccounts(pool: pg.Pool) {
   const folders = readdirSync(MIGRATIONS_DIR).filter((name) => /^\d{14}_/.test(name));
@@ -30,14 +29,9 @@ async function beforeAccounts(pool: pg.Pool) {
 }
 
 it("upgrades real single-account rows and their shares, keeping labels usable and sealed bytes unchanged", async () => {
-  const container = await new PostgreSqlContainer(POSTGRES_TEST_IMAGE)
-    .withDatabase("ocw")
-    .withUsername("postgres")
-    .withPassword("postgres")
-    .start();
+  const container = await startEmptyTestDatabase();
   const passwords = { migrator: "files-migrator-test", app: "files-app-test", auth: "files-auth-test" };
-  const url = (name: string, pw: string) =>
-    "postgres://" + name + ":" + pw + "@" + container.getHost() + ":" + container.getPort() + "/ocw";
+  const url = (name: string, pw: string) => container.url(name, pw);
   const migratorUrl = url("ocw_migrator", passwords.migrator);
   const pool = new pg.Pool({ connectionString: migratorUrl, max: 1 });
   try {
@@ -114,17 +108,23 @@ it("upgrades real single-account rows and their shares, keeping labels usable an
         values($1,$2,$3,$4,$5,'SO-1','get_order','id','[{"pointer":"/status","label":"Status"}]',$6,60,$6)`,
         [org, message, chat, agent, server, user],
       );
-      rows.push({ ...fixture, account, secret, sealed, message });
+      rows.push({ ...fixture, user, account, secret, sealed, message });
     }
     await runMigrations({ migratorUrl, log: () => {} });
+    // The pre-migration seeds above run on the earlier schema; at head the account is read where every account lives now
+    // (07.40): a member-custody row of connector_accounts with the same id.
     for (const row of rows) {
       const [saved] = (
         await pool.query(
-          "select c.label,c.label_key,c.account_label,c.is_default,c.aad_form,c.secret_id,s.ciphertext,h.resource_id from app.connector_connections c join app.secrets s on s.id=c.secret_id join app.member_account_shares h on h.user_id=c.user_id and h.resource_kind='connector' where c.id=$1",
+          "select c.custody,c.audience_kind,c.method,c.owner_user_id,c.label,c.label_key,c.account_label,c.is_default,c.aad_form,c.secret_id,s.ciphertext,h.resource_id from app.connector_accounts c join app.secrets s on s.id=c.secret_id join app.member_account_shares h on h.user_id=c.owner_user_id and h.resource_kind='connector' where c.id=$1",
           [row.account],
         )
       ).rows;
       expect(saved).toEqual({
+        custody: "member",
+        audience_kind: "owner",
+        method: "secret",
+        owner_user_id: row.user,
         label: row.name,
         label_key: connectorLabelKey(row.name),
         account_label: row.source,

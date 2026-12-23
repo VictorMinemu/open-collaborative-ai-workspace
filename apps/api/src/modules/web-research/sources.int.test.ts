@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { createTenantDb, type TenantDb, type Tx } from "@ocw/db";
 import { startAllOrNone, startTestDatabase, type TestDatabase } from "@ocw/db/testing";
-import { RedisContainer, type StartedRedisContainer } from "@testcontainers/redis";
 import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { RedisBus } from "../../lib/redis";
+import { startTestRedis, type TestRedis } from "../../testing-redis";
 import { pageCacheGet, pageCacheSet, pageTtlFor } from "./reader/page-cache";
 import { readWebTargets } from "./reader/read";
 import { runWebSearch } from "./search";
@@ -21,13 +21,13 @@ const org = randomUUID(),
 const task: WebSearchScope = { kind: "task", key: randomUUID() };
 const article = { url: "https://www.example.org/guide", title: "Guide", provider: "wikipedia" as const };
 let server: TestDatabase;
-let redis: StartedRedisContainer;
+let redis: TestRedis;
 let fake: FakeWeb;
 let bus: RedisBus;
 let db: TenantDb;
 const tx = <T>(f: (t: Tx) => Promise<T>, organizationId = org) => db.withTenant({ organizationId }, f);
 beforeAll(async () => {
-  [server, redis] = await startAllOrNone([startTestDatabase(), new RedisContainer("redis:8").start()]);
+  [server, redis] = await startAllOrNone([startTestDatabase(), startTestRedis()]);
   const admin = new pg.Client({ connectionString: server.superuserUrl });
   await admin.connect();
   try {

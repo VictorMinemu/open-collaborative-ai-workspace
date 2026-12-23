@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isSessionPath, PEOPLE_PATH, projectTabOf } from "./work-zone-routes";
+import { connectReturnOf, isSessionPath, PEOPLE_PATH, projectTabOf } from "./work-zone-routes";
 
 /** R8: the Work Zone layout keeps a session open when its module turns off; the project pages are not sessions. */
 describe("isSessionPath", () => {
@@ -37,5 +37,25 @@ describe("projectTabOf", () => {
 describe("PEOPLE_PATH", () => {
   it("is the people view", () => {
     expect(PEOPLE_PATH).toBe("/work-zone/people");
+  });
+});
+
+/** 07.42-17 (T-07.42-17-01): the way back from a sign-in names a card by its id, and nothing else is ever looked for. */
+describe("connectReturnOf", () => {
+  const ID = "5e5e5e5e-5555-4555-8555-555555555555";
+  it("is the card's id", () => {
+    expect(connectReturnOf(`?connect=${ID}`)).toBe(ID);
+    expect(connectReturnOf(`?a=1&connect=${ID.toUpperCase()}`)).toBe(ID);
+  });
+  it("is nothing for any other value", () => {
+    for (const search of [
+      "",
+      "?connect=",
+      "?connect=x",
+      `?connect=${ID}%22]`,
+      `?connect=../${ID}`,
+      `?other=${ID}`,
+    ])
+      expect(connectReturnOf(search), search).toBeNull();
   });
 });

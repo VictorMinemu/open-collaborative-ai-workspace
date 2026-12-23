@@ -2,6 +2,10 @@ export { retainsTask, taskForMember, taskSource } from "./task-routes";
 
 import { handleKeyDecision } from "./key-use-return";
 
+// 07.42-14 (ADR-0117 §6): `ocw_connect` and `ocw_connections` for a Work Zone prompt, as its author.
+export { type ConnectAnswer, type ConnectInput, startConnect } from "./connect";
+export type { ConnectOrigin, WorkPromptOrigin } from "./connect-origin";
+export { type ConnectionsAnswer, type ConnectionsInput, startConnections } from "./connections";
 export { resumeKeyUse } from "./key-use-return";
 
 export type { PrivateTurnGuard } from "./private-guard";
@@ -68,6 +72,7 @@ import type { WebAccess } from "../web-research";
 import type { WorkSessionModule, WorkZoneProposalService } from "../work-session";
 import { finishActivity } from "./activity";
 import { registerActivityRoute } from "./activity-report";
+import { registerApiDraftRoutes } from "./api-draft";
 import { registerAttachmentRoutes } from "./attachments";
 import { cellOf, createCellAuth } from "./auth";
 import { registerAutomationProposalRoutes } from "./automation-proposals";
@@ -86,6 +91,11 @@ import { registerChainUserRoutes } from "./chain-routes";
 import { recordChainReply, registerChainCellRoutes } from "./chains";
 import { registerChatOpenRoute } from "./chats-open";
 import { registerCompactRoutes, registerConversationCompactRoutes } from "./compact";
+import { registerConnectRoutes } from "./connect";
+import { registerConnectCards } from "./connect-complete";
+import { registerConnectUserRoutes } from "./connect-routes";
+import { registerConnectCardView } from "./connect-view";
+import { registerConnectionsRoutes } from "./connections";
 import { registerConnectorCardRoutes, registerConnectorCards } from "./connector-cards";
 import { registerConnectorFindRoutes, registerConnectorFindUserRoutes } from "./connector-find";
 import { registerConnectorRoutes } from "./connectors";
@@ -388,6 +398,10 @@ export function createAgentChannelModule(
   // 07.26 (D-25, D-33, D-34): the `connector_offer` and `connector_setup` card views and jobs (07.26-14, -28).
   const connectorProposals = opts.connectorProposals ?? null;
   registerConnectorCards(core, { perms, proposals: connectorProposals });
+  // 07.41 (D-03): the `connect` card's per-viewer view (07.41-02).
+  registerConnectCardView(core, perms);
+  // 07.41 (D-02 station 8): a member sign-in started from a `connect` card answers that card (07.41-05).
+  registerConnectCards(core, perms);
   // 07.17.1.1.2-11 (PD-13): a background sandbox command a task waits on wakes it when sandboxd says it ended (inside
   // the event's organization transaction, after the consumer's cursor check; the browser module's pattern).
   opts.events?.onEvent("process", (tx, event) => onProcessEvent(tx, core, event));
@@ -933,11 +947,16 @@ export function createAgentChannelModule(
           // 07.27 (D-11, D-12): a bot drafts a skill as a card only its turn's human saves (07.27-10, -25).
           registerActivityRoute(scope, core);
           registerSkillDraftRoutes(scope, core, { skills: opts.skills });
+          registerApiDraftRoutes(scope, core);
           registerMiniAppToolRoutes(scope, { ctx: opts.miniApps, toolApproval: opts.toolApproval });
           // 07.27 (D-60): the cell reports how a `/compact` ended (07.27-18).
           registerCompactRoutes(scope, core);
           // 07.26 (D-25, D-26): a bot looks for a connector for what its turn's human wants to do (07.26-14).
           registerConnectorFindRoutes(scope, core, { perms });
+          // 07.41 (D-01, D-02): a bot connects a service for its turn's human by talking (`ocw_connect`, 07.41-02).
+          registerConnectRoutes(scope, core, { perms });
+          // 07.41 (D-01, D-03): who can use a connection; access changes as one confirm card (`ocw_connections`).
+          registerConnectionsRoutes(scope, core, { perms });
           // Reminders (07.24-31, D-16, D-19, D-31, D-34): a personal agent's reminders and scheduled tasks for its owner,
           // on a turn run for that owner; a notice reminder is created, anything that runs later is an automation.create
           // proposal the owner approves; list and cancel only that owner's items with this bot; ids-only audit.
@@ -1025,6 +1044,8 @@ export function createAgentChannelModule(
       // 07.26 (D-25, D-27, D-33): a person's own connector search and their actions on connector cards (07.26-14, -28).
       registerConnectorFindUserRoutes(app, core, { perms });
       registerConnectorCardRoutes(app, core, { perms, proposals: connectorProposals });
+      // 07.41 (D-02 station 7, R-03): the asker's taps on their own `connect` card (07.41-05).
+      registerConnectUserRoutes(app, core, { perms });
       // 07.27 (D-60, D-21, D-31): a person's `/compact` (07.27-18) and the skills a conversation's `/` menu offers
       // (07.27-30).
       registerConversationCompactRoutes(app, core, { perms });

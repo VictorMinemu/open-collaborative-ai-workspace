@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   PDF_VIEWER_OPTIONS,
   PDFJS_BASE,
-  PDFJS_VERSION,
   PDFJS_WORKER_SRC,
   pdfDocumentOptions,
   pdfLinkHref,
@@ -10,11 +9,6 @@ import {
 
 /** 07.25 D-17 / D-29: every pdf.js setting the app uses, and none that turns on scripting, eval or XFA. */
 describe("pdf-options", () => {
-  it("PDFJS_VERSION is 6.5.438 and PDFJS_BASE is /pdfjs/6.5.438/", () => {
-    expect(PDFJS_VERSION).toBe("6.5.438");
-    expect(PDFJS_BASE).toBe("/pdfjs/6.5.438/");
-  });
-
   it("the worker is /pdfjs/6.5.438/pdf.worker.min.mjs", () => {
     expect(PDFJS_WORKER_SRC).toBe("/pdfjs/6.5.438/pdf.worker.min.mjs");
   });

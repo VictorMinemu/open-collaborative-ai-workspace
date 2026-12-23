@@ -144,17 +144,17 @@ describe("Files and activity data boundaries", () => {
     await as(owner);
     const insert = (label: string, isDefault: boolean) =>
       app.query(
-        "insert into app.connector_connections(organization_id,user_id,server_id,label,label_key,is_default,status) values ($1,$2,$3,$4,lower($4),$5,'connected')",
+        "insert into app.connector_accounts(organization_id,owner_user_id,server_id,custody,method,audience_kind,aad_form,label,label_key,is_default,status) values ($1,$2,$3,'member','oauth','owner',2,$4,lower($4),$5,'connected')",
         [org, owner, server, label, isDefault],
       );
     await insert("Sales", true);
     await insert("Support", false);
-    await expect(insert("Other", true)).rejects.toThrow(/one_default/);
-    await expect(insert("sales", false)).rejects.toThrow(/server_label/);
+    await expect(insert("Other", true)).rejects.toThrow(/connector_accounts_member_default_uq/);
+    await expect(insert("sales", false)).rejects.toThrow(/connector_accounts_member_label_uq/);
     await as(admin);
     expect(
       (await app.query("select * from app.connector_connection_counts($1)", [server])).rows[0].connections,
     ).toBe(1);
-    expect((await app.query("select * from app.connector_connections")).rowCount).toBe(0);
+    expect((await app.query("select * from app.connector_accounts")).rowCount).toBe(0);
   });
 });

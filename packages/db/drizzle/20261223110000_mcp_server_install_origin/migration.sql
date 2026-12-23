@@ -1,0 +1,2 @@
+ALTER TABLE "app"."mcp_servers" ADD COLUMN "install_origin" text DEFAULT 'admin' NOT NULL;--> statement-breakpoint
+ALTER TABLE "app"."mcp_servers" ADD CONSTRAINT "mcp_servers_install_origin_ck" CHECK ("install_origin" in ('admin','member'));

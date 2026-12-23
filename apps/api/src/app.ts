@@ -88,7 +88,7 @@ import {
   storeImportedSignIns,
 } from "./modules/browser";
 import * as chatPublic from "./modules/chat";
-import { createConnectorsModule, onBotDeleted } from "./modules/connectors";
+import { createConnectorCallService, createConnectorsModule, onBotDeleted } from "./modules/connectors";
 import { bindPromptOrigin, createDeviceModule, type DeviceHub } from "./modules/device";
 import { createDictationModule } from "./modules/dictation";
 import { createDigestModule } from "./modules/digest";
@@ -126,6 +126,7 @@ import { createNotificationModule } from "./modules/notification";
 import {
   createDeviceWorkspace,
   createMcpAskAgent,
+  createMcpConnect,
   createMcpFiles,
   createMcpMemory,
   createMcpPost,
@@ -155,6 +156,7 @@ import { createTransfersModule } from "./modules/transfers";
 import { createRecordWrites, createWatchedModule } from "./modules/watched";
 import { createWebResearchModule } from "./modules/web-research";
 import { createWorkBrowserModule, type WorkBrowserModule } from "./modules/work-browser";
+import { createWorkConnectorsModule } from "./modules/work-connectors";
 import { createWorkMemoryModule } from "./modules/work-memory";
 import {
   activeSessionsByDevice,
@@ -236,6 +238,9 @@ export async function buildApp(
             redact: [
               "req.headers.cookie",
               "req.headers.authorization",
+              // 07.41-21: the connect card's sealed key (`POST /api/v1/connect/:requestId/secret`), wherever a body
+              // is ever logged.
+              "req.body.value",
               'req.headers["x-ocw-confirmation"]',
               'req.headers["x-ocw-import-receipt"]',
               'req.headers["x-ocw-import-selection"]',
@@ -679,7 +684,11 @@ export async function buildApp(
   // register their kinds on `approvals.service`.
   const approvals = createApprovalModule(core);
   // Phase 07.24 (D-01, D-02): the viewer-wide approvals inbox, read-only over the approval module's public interface.
-  const approvalsInbox = createApprovalsInboxModule(core, { approvals: approvals.service });
+  let advancedInbox: ReturnType<typeof createConnectorsModule>["advancedInbox"] | null = null;
+  const approvalsInbox = createApprovalsInboxModule(core, {
+    approvals: approvals.service,
+    advancedConnections: () => advancedInbox,
+  });
   // Phase 07.27 (D-21, D-22, D-36): the skill store, built once the approval module (where `skill.save` and
   // `skill.publish` register) and the artifact storage exist, and before the work-session module and the Agent Channel,
   // which both read skills through it.
@@ -732,6 +741,7 @@ export async function buildApp(
       post: createMcpPost(chat),
       ask_agent: createMcpAskAgent(chat),
       tasks: createMcpTasks(perms),
+      ...createMcpConnect({ perms }),
       search: createMcpSearch({
         memory,
         embeddings: createEmbeddingsClient(core.env),
@@ -741,6 +751,14 @@ export async function buildApp(
   });
   registerMcpHttp(app, core, perms, workspaceMcp);
   deviceModule.hub.setWorkspaceMcp(createDeviceWorkspace(core, workSession, workspaceMcp));
+  // Phase 07.42 (ADR-0117): a person's connected services inside their Work Zone sessions, over the same device links.
+  const workConnectors = createWorkConnectorsModule(core, {
+    sessions: workSession,
+    connectorCalls: createConnectorCallService(core),
+    approvals: approvals.service,
+    perms,
+  });
+  deviceModule.hub.setConnectorBridge(workConnectors.bridge);
   const browser = createBrowserModule(core, {
     mail: createSignInMail(core, perms),
     events: sandbox.events,
@@ -790,6 +808,7 @@ export async function buildApp(
   // Phase 07.4: members' own connector accounts; 07.26 (D-27): its proposals reach the Agent Channel's connector cards.
   const webResearch = createWebResearchModule(core);
   const connectors = createConnectorsModule(core, { approvals: approvals.service });
+  advancedInbox = connectors.advancedInbox;
   const growth = createMemoryGrowthModule(core, {
     reactions: chatPublic.ownerReactionSignals,
     perms,
@@ -917,6 +936,7 @@ export async function buildApp(
     // session's pool account; the work-session module answers whether a proxied session is live and on which account.
     createModelProxyModule(core, { sessions: workSession.proxyPort }),
     workBrowser.module, // Phase 07.13: the Work Zone browser (built above)
+    workConnectors, // Phase 07.42: a prompt's connector calls, per viewer (built above)
     approvals.module, // Phase 07.2: approvals inbox and decisions (MEM-06)
     approvalsInbox, // Phase 07.24: every pending decision of the viewer, in one list (AGS2-01)
     growth.module,

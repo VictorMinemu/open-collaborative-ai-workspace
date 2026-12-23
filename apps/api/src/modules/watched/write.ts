@@ -14,7 +14,7 @@ import {
 import { and, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { CanonicalHashError, canonicalHash } from "../../lib/canonical-json";
-import { credentialKeyOf, credentialStatusFor } from "../connectors";
+import { type AccountUse, orgAccountHolds, resolveAccount } from "../connectors";
 import { watchAuthority } from "./accounts";
 import { changedFields, conflictCard } from "./cards";
 import { type CallOutcome, callWith, type ReadOutcome, readRecord } from "./check";
@@ -66,6 +66,11 @@ export type CasRefusal =
 
 export type CasResult =
   | { kind: "written"; recordId: string }
+  /**
+   * 07.40 security review (audit integrity): the write was sent and accepted, but the account it was bound to no longer
+   * answers here, so nothing read afterwards was stored, noted or shown. Never a refusal: the write happened.
+   */
+  | { kind: "written_unverified"; recordId: string }
   | { kind: "conflict"; recordId: string }
   | { kind: "refused"; code: CasRefusal };
 
@@ -156,10 +161,24 @@ export interface CasIo {
   begin(expected: string, predicted: string): Promise<boolean>;
   /** Undoes `begin` after a write that did not happen. */
   abort(predicted: string): Promise<void>;
-  /** The record changed elsewhere: the Not saved card and the snapshot moved to `after` (`erp`: the ERP refused). */
-  conflict(after: Record<string, unknown>, afterHash: string, by: "snapshot" | "erp"): Promise<void>;
-  /** The write happened: the new snapshot and `last_written_hash`. */
-  written(after: Record<string, unknown>, afterHash: string, fieldCount: number): Promise<void>;
+  /**
+   * The record changed elsewhere: the Not saved card and the snapshot moved to `after` (`erp`: the ERP refused).
+   * `false`: the account the values were read with no longer answers here, so nothing was stored or posted.
+   */
+  conflict(
+    after: Record<string, unknown>,
+    afterHash: string,
+    by: "snapshot" | "erp",
+  ): Promise<boolean | undefined>;
+  /**
+   * The write happened: the new snapshot and `last_written_hash`. `false`: the account no longer answers here, so the
+   * values read with it were not stored (the write itself is audited).
+   */
+  written(
+    after: Record<string, unknown>,
+    afterHash: string,
+    fieldCount: number,
+  ): Promise<boolean | undefined>;
   /** The note-back's outcome (audited; never undoes the write). */
   noted(ok: boolean, code: string | null): Promise<void>;
 }
@@ -191,12 +210,29 @@ function hashOf(record: unknown, fields: readonly WatchedField[]) {
   return { fields: projection.fields, hash: canonicalHash(projection) };
 }
 
+export interface CasOptions {
+  botName: string;
+  personName: string;
+  expectedUpdatedAt: boolean;
+  /**
+   * 07.40 security review (TOCTOU): the organization account the write is bound to. Every read the compare-and-set
+   * relies on must have used exactly this account; any other is refused (never compared, never stored).
+   */
+  account?: string | null;
+}
+
+/** A read the compare-and-set may rely on: ok, and with the bound account when the write is bound to one. */
+const readWithBound = (r: ReadOutcome, account: string | null | undefined): ReadOutcome =>
+  r.ok && account && r.account?.accountId !== account
+    ? { ok: false, status: "error", code: "connector_unavailable" }
+    : r;
+
 /** The compare-and-set itself, over `io` (see the file comment for the order). */
 export async function runCompareAndSet(
   io: CasIo,
   w: CasRow,
   changes: RecordChanges,
-  opts: { botName: string; personName: string; expectedUpdatedAt: boolean },
+  opts: CasOptions,
 ): Promise<CasResult> {
   const plan = writePlan(w, changes);
   if (!plan.ok) return refused(plan.code);
@@ -222,11 +258,11 @@ async function leasedCompareAndSet(
   io: CasIo,
   w: CasRow,
   changes: RecordChanges,
-  opts: { botName: string; personName: string; expectedUpdatedAt: boolean },
+  opts: CasOptions,
   plan: Extract<WritePlan, { ok: true }>,
   expected: string,
 ): Promise<CasResult> {
-  const before = await io.read();
+  const before = readWithBound(await io.read(), opts.account);
   if (!before.ok) return readRefusal(before);
   let now: { fields: Record<string, unknown>; hash: string };
   let predicted: string;
@@ -239,7 +275,7 @@ async function leasedCompareAndSet(
   }
   // Changed elsewhere since the last check: never overwritten (AUTO-04).
   if (now.hash !== expected) {
-    await io.conflict(now.fields, now.hash, "snapshot");
+    if ((await io.conflict(now.fields, now.hash, "snapshot")) === false) return refused("connector_error");
     return { kind: "conflict", recordId: w.externalRef };
   }
   // A check moved the snapshot between our read and now: it reported a change, so this is a conflict too.
@@ -260,11 +296,12 @@ async function leasedCompareAndSet(
     await io.abort(predicted);
     if (!ERP_CONFLICT.test(wrote.result.content)) return refused("connector_error");
     // The ERP's own guard: it changed between our read and the write. Report the new values like any conflict.
-    const again = await io.read();
+    const again = readWithBound(await io.read(), opts.account);
     if (again.ok) {
       try {
         const latest = hashOf(again.record, w.fields);
-        await io.conflict(latest.fields, latest.hash, "erp");
+        if ((await io.conflict(latest.fields, latest.hash, "erp")) === false)
+          return refused("connector_error");
       } catch (err) {
         if (!(err instanceof CanonicalHashError)) throw err;
       }
@@ -273,7 +310,7 @@ async function leasedCompareAndSet(
   }
 
   // Written: the new snapshot from a fresh read (the expected values when that read fails).
-  const after = await io.read();
+  const after = readWithBound(await io.read(), opts.account);
   let stored: { fields: Record<string, unknown>; hash: string } = {
     fields: { ...now.fields, ...changes },
     hash: predicted,
@@ -285,7 +322,9 @@ async function leasedCompareAndSet(
       if (!(err instanceof CanonicalHashError)) throw err;
     }
   }
-  await io.written(stored.fields, stored.hash, plan.labels.length);
+  // The account no longer answers here: the write happened, but nothing read with it is stored and no note is sent.
+  if ((await io.written(stored.fields, stored.hash, plan.labels.length)) === false)
+    return { kind: "written_unverified", recordId: w.externalRef };
 
   if (w.noteTool) {
     const noted = await io.note(noteText(opts.botName, opts.personName, plan.labels));
@@ -296,6 +335,8 @@ async function leasedCompareAndSet(
 }
 
 // ---------------------------------------------------------------- the DB side
+
+const ORG_CUSTODY: ReadonlySet<"org"> = new Set(["org"]);
 
 const rowFields = (w: WatchedRow) => w.fields as unknown as WatchedField[];
 
@@ -333,9 +374,23 @@ async function prepareRecordWrite(
   if (tools) return { code: "tool_not_allowed" };
   // 07.14 (D-04, D-08): the organization's own account needs no member connection or share, only a usable
   // organization connection. Its refusal is never "connect your account": no member can fix it.
+  // 07.40 review MD-03 (D-04): the account the write-back resolves, as the proxy resolves it. 07.40 security review
+  // (TOCTOU): that account is returned so the approval and every call of the write are bound to it; a write already
+  // bound to one (`connectionId`) holds only while exactly that account still answers, never another.
   if (isOrgCredentialMode(server.authMode)) {
-    const key = credentialKeyOf(server, { organizationId: w.organizationId, userId: p.requesterUserId });
-    if ((await credentialStatusFor(tx, key)) !== "connected") return { code: "connector_error" };
+    const base = await watchAuthority(tx, server, p.requesterUserId, w.conversationId, null);
+    if (base.code) return base;
+    const resolved = await resolveAccount(tx, {
+      server,
+      userId: p.requesterUserId,
+      custodies: ORG_CUSTODY,
+      readers: { kind: "conversation", conversationId: w.conversationId },
+      surface: "watched_record",
+      ...(typeof p.connectionId === "string" ? { boundAccountId: p.connectionId } : {}),
+    });
+    if (!("account" in resolved) || resolved.account.status !== "connected")
+      return { code: "connector_error" };
+    return { code: null, connectionId: resolved.account.accountId };
   }
   // The linker must keep the account that provided the snapshot. Other writers use
   // their own account, chosen once and bound to the claim before any network work.
@@ -394,7 +449,7 @@ export async function compareAndSet(core: Core, deps: WriteDeps, p: CompareAndSe
     const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, w.mcpServerId)).limit(1);
     if (!server) return { ok: false as const, refused: "not_watched" as const };
     // Before any outside call: every rule again (a grant revoked or a share withdrawn since the route decided).
-    const { code } = await prepareRecordWrite(tx, {
+    const rules = await prepareRecordWrite(tx, {
       connectionId: p.connectionId,
       w,
       server,
@@ -402,7 +457,7 @@ export async function compareAndSet(core: Core, deps: WriteDeps, p: CompareAndSe
       agentId: p.agent.id,
       changes: p.changes,
     });
-    if (code) return { ok: false as const, refused: code };
+    if (rules.code) return { ok: false as const, refused: rules.code };
     const noteAllowed =
       w.noteTool !== null &&
       (await refuseTools(tx, {
@@ -420,10 +475,31 @@ export async function compareAndSet(core: Core, deps: WriteDeps, p: CompareAndSe
           .where(and(eq(mcpServerTools.serverId, server.id), inArray(mcpServerTools.name, named)))
       ).map((t) => [t.name, t.inputSchema]),
     );
-    return { ok: true as const, w, server, noteAllowed, schemas };
+    return { ok: true as const, w, server, noteAllowed, schemas, connectionId: rules.connectionId };
   });
   if (!loaded.ok) return refused(loaded.refused);
   const { w, server, noteAllowed, schemas } = loaded;
+  // 07.40 security review (TOCTOU): an organization-account write runs, reads and stores with the one account its
+  // rules resolved (the approved one when the route bound it); a per-member write keeps the requester's account.
+  const org = isOrgCredentialMode(server.authMode);
+  const connectionId = org ? loaded.connectionId : p.connectionId;
+  /** Whether the bound organization account still answers for `userId` here (always true for a per-member write). */
+  const holds = async (tx: Tx, userId: string) =>
+    !org ||
+    (connectionId !== null &&
+      (await orgAccountHolds(tx, {
+        server,
+        userId,
+        conversationId: w.conversationId,
+        accountId: connectionId,
+      })));
+  /** The linker (whose account the comparison reads used) still resolves to the bound account, in their own lens. */
+  const linkerHolds = async () =>
+    !org ||
+    w.checkAsUserId === p.requesterUserId ||
+    core.db.withTenant({ organizationId: p.organizationId, userId: w.checkAsUserId }, (tx) =>
+      holds(tx, w.checkAsUserId),
+    );
   const fields = rowFields(w);
   const audit = {
     conversationId: w.conversationId,
@@ -431,6 +507,8 @@ export async function compareAndSet(core: Core, deps: WriteDeps, p: CompareAndSe
     agentId: p.agent.id,
     ...(p.eventId ? { eventId: p.eventId } : {}),
   };
+  // 07.40 review MD-03 (D-04): the account the last write-back call used (its id, audience and surface), audited.
+  let used: AccountUse | undefined;
   const record = (tx: Tx, action: string, metadata: Record<string, unknown>, result?: "denied" | "error") =>
     core.audit.record(tx, {
       action,
@@ -441,19 +519,22 @@ export async function compareAndSet(core: Core, deps: WriteDeps, p: CompareAndSe
       resourceType: "watched_record",
       resourceId: w.id,
       ...(result ? { result } : {}),
-      metadata: { ...audit, ...metadata },
+      metadata: { ...audit, ...(used ?? {}), ...metadata },
     });
-  const call = (tool: string, args: Record<string, unknown>) =>
-    callWith(core, {
+  const call = async (tool: string, args: Record<string, unknown>) => {
+    const out = await callWith(core, {
       organizationId: p.organizationId,
       userId: p.requesterUserId,
-      connectionId: p.connectionId,
+      connectionId,
       conversationId: w.conversationId,
       server,
       tool,
       arguments: args,
       timeoutMs: CALL_TIMEOUT_MS,
     });
+    if (out.account) used = out.account;
+    return out;
+  };
   const fieldCount = Object.keys(p.changes).length;
   /** This write's lease, while held (its expiry doubles as the owner's token: `release` frees only its own). */
   let held: string | null = null;
@@ -541,8 +622,11 @@ export async function compareAndSet(core: Core, deps: WriteDeps, p: CompareAndSe
           .set({ lastWrittenHash: w.lastWrittenHash })
           .where(and(eq(watchedRecords.id, w.id), eq(watchedRecords.lastWrittenHash, predicted)));
       }),
-    conflict: (after, afterHash, by) =>
-      core.db.withTenant(ctx, async (tx) => {
+    conflict: async (after, afterHash, by) => {
+      const linker = await linkerHolds();
+      return core.db.withTenant(ctx, async (tx) => {
+        // 07.40 security review (TOCTOU): values read with an account that no longer answers here are never posted.
+        if (!linker || !(await holds(tx, p.requesterUserId))) return false;
         const [locked] = await tx
           .select()
           .from(watchedRecords)
@@ -629,9 +713,19 @@ export async function compareAndSet(core: Core, deps: WriteDeps, p: CompareAndSe
           })
           .where(eq(watchedRecords.id, w.id));
         await emitUpdated(core, tx, w);
-      }),
-    written: (after, afterHash, count) =>
-      core.db.withTenant(ctx, async (tx) => {
+        return true;
+      });
+    },
+    written: async (after, afterHash, count) => {
+      const linker = await linkerHolds();
+      return core.db.withTenant(ctx, async (tx) => {
+        // 07.40 security review (TOCTOU, audit integrity): the write happened and is audited as written (unverified),
+        // never as refused; nothing read with an account that no longer answers here is stored. `last_written_hash`
+        // from `begin` keeps the next check from reporting the bot's own write.
+        if (!linker || !(await holds(tx, p.requesterUserId))) {
+          await record(tx, "watched_record.written", { fieldCount: count, verified: false });
+          return false;
+        }
         const now = new Date().toISOString();
         const moved = await tx
           .update(watchedRecords)
@@ -658,7 +752,9 @@ export async function compareAndSet(core: Core, deps: WriteDeps, p: CompareAndSe
         }
         await record(tx, "watched_record.written", { fieldCount: count });
         await emitUpdated(core, tx, w);
-      }),
+        return true;
+      });
+    },
     noted: (ok, code) =>
       core.db.withTenant(ctx, (tx) =>
         ok
@@ -686,6 +782,8 @@ export async function compareAndSet(core: Core, deps: WriteDeps, p: CompareAndSe
       botName: p.agent.displayName,
       personName: p.requesterName,
       expectedUpdatedAt: takesExpectedUpdatedAt(schemas.get(w.writeTool ?? "")),
+      // The comparison reads (the linker's) must have used the account the write is bound to.
+      ...(org ? { account: connectionId } : {}),
     },
   );
   if (out.kind === "refused") {

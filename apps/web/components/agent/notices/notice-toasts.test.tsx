@@ -6,8 +6,10 @@ import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/lib/api";
 import { chatKeys } from "@/lib/chat-queries";
+import { showQuestion } from "@/lib/open-questions";
 import { queryKeys } from "@/lib/queries";
 import {
+  dismissAnswerable,
   NOTICE_BURST_TOAST_ID,
   type NoticeArrival,
   NoticeToasts,
@@ -262,6 +264,34 @@ afterEach(() => {
 });
 
 describe("onNoticeToastFrame (frames carry ids only, D-25)", () => {
+  it("an approval whose question is on this page needs no toast; any other one does (07.42-17)", async () => {
+    const waiting = (n: number) =>
+      notice(n, {
+        kind: "approval.waiting",
+        source: "system",
+        agentId: null,
+        title: "Your approval is needed",
+        body: null,
+        link: { kind: "approval", approvalId: id(100 + n) },
+      });
+    getMock.mockImplementation(
+      async (path: string) => waiting(Number.parseInt(path.slice(-12), 16)) as never,
+    );
+    const answered = showQuestion(id(101));
+    const c = ctx();
+    await onNoticeToastFrame(created(11, 1), c);
+    expect(toastMock).not.toHaveBeenCalled();
+    await onNoticeToastFrame(created(12, 2), c);
+    expect(toastMock).toHaveBeenCalledTimes(1);
+    // The question came after its toast.
+    dismissAnswerable(c.arrivals, id(102));
+    dismissAnswerable(c.arrivals, id(999));
+    expect(vi.mocked(toast.dismiss).mock.calls).toEqual([[`notice-toast-${id(2)}`]]);
+    answered();
+    await onNoticeToastFrame(created(13, 1), c);
+    expect(toastMock).toHaveBeenCalledTimes(2);
+  });
+
   it("reads a new notice by id under the person's session, then toasts it once with Open", async () => {
     const c = ctx();
     await onNoticeToastFrame(created(11, 1), c);

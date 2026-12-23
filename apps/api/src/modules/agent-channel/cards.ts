@@ -7,6 +7,8 @@ import {
   AgentChannelPostCard,
   AgentChannelPostCardResponse,
   cellTopic,
+  connectModelSentence,
+  connectText,
   isFlatKind,
   type ModelRef,
   type TurnOriginKind,
@@ -265,6 +267,18 @@ async function assertCellAgent(tx: Tx, agentId: string): Promise<void> {
 }
 
 /** `chat_unavailable` when the chat module is not part of this server (the bridge has no poster). */
+/**
+ * 07.41 review IN-07: what the turn that continues a `connect` card says, in the request's language (English when the
+ * caller did not say): the person connected the service (as the account, when it has a label), or only picked an
+ * account they already had. The service and the label only.
+ */
+function connectedSentence(connected: NonNullable<CardAction["connected"]>, name: string): string {
+  const language = connected.language ?? "en";
+  const vars = { name, service: connected.service, label: connected.label ?? "" };
+  if (connected.chose && connected.label) return connectText(language, "turn_chose_account", vars);
+  return connectText(language, connected.label ? "turn_connected_as" : "turn_connected", vars);
+}
+
 function chatUnavailable(err: unknown): never {
   if (err instanceof Error && err.message.includes("has not provided")) {
     throw new HttpError(503, "chat_unavailable", "Chat is not available on this server");
@@ -350,15 +364,20 @@ export async function emitCardAction(
     author: { kind: "user", id: turnUserId, displayName: authorName },
     // A decision note is human-authored text: quoted after the server sentence, never reworded (UI-SPEC R4). A sign-in
     // card's outcome is said in words (07.8-21): the host only.
+    // 07.41 (D-02 station 8): a finished connect is said in words too: the service and the account label only.
     body: opts.privateReturn
       ? "A reviewed web request is ready."
-      : !a.signIn && !a.decidedBy && a.turnUserId
-        ? "The action review is complete."
-        : a.signIn
-          ? a.signIn.status === "signed_in"
-            ? `${name} signed in to ${a.signIn.host}.`
-            : `${name} chose not to sign in to ${a.signIn.host}.`
-          : `${name} ${a.outcome} “${card.title}”${a.note ? `: “${a.note}”` : ""}`,
+      : a.apiDraft && card.kind === "connect"
+        ? `${connectModelSentence(a.apiDraft.language, "has_api")} (request: ${a.apiDraft.requestId})`
+        : a.connected && card.kind === "connect"
+          ? connectedSentence(a.connected, name)
+          : !a.signIn && !a.decidedBy && a.turnUserId
+            ? "The action review is complete."
+            : a.signIn
+              ? a.signIn.status === "signed_in"
+                ? `${name} signed in to ${a.signIn.host}.`
+                : `${name} chose not to sign in to ${a.signIn.host}.`
+              : `${name} ${a.outcome} “${card.title}”${a.note ? `: “${a.note}”` : ""}`,
     createdAt: new Date().toISOString(),
     delivery: flat ? "dm" : "thread",
   };
@@ -403,6 +422,10 @@ export async function emitCardAction(
         ...(a.note ? { note: a.note } : {}),
         ...(a.resultCode && a.outcome === "approved" ? { resultCode: a.resultCode.slice(0, 64) } : {}),
         ...(a.signIn && card.kind === "browser" ? { signIn: a.signIn } : {}),
+        // The service and the label only: the sentence's language and kind stay on this side.
+        ...(a.connected && card.kind === "connect"
+          ? { connected: { service: a.connected.service, label: a.connected.label } }
+          : {}),
       },
     };
     await core.realtime.appendEvent(

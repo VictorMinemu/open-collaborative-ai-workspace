@@ -387,6 +387,16 @@ describe("AI chats (06-10, D-07, P-10)", () => {
     expect(m.allowedTools).not.toContain("ocw_task_start");
   });
 
+  it("07.40 review LO-04: a tool whose fixed bot account needs reconnecting says so", () => {
+    const withheld = [{ tool: "tickets__whoami", reason: "needs_reconnect" }];
+    const m = mapMention(mention({ turn: { ...turn, withheld } } as never), BOT);
+    const block = m.contextBlocks.find((b) => b.type === "withheld_tools");
+    expect(block?.payload.withheld).toEqual([
+      "tickets__whoami — the account this bot always uses for it needs to be reconnected by whoever set it up",
+    ]);
+    expect(m.allowedTools).not.toContain("tickets__whoami");
+  });
+
   it("an invalid withheld list is dropped without dropping the turn (informational only)", () => {
     const parsed = AgentMentionEvent.parse({
       ...aiChat(),

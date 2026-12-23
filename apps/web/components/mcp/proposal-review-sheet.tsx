@@ -1,10 +1,12 @@
 "use client";
+
 import type { McpServerAudience } from "@ocw/contracts";
 import {
   CONNECTOR_PROPOSAL_LIMITS,
   type ConnectorAuthMode,
   type ConnectorProposalAdminView,
   isAllowedInjectionHeader,
+  isRemoteMcp,
   McpHeaderName,
   McpMemberHeaderPrefix,
   type McpServerList,
@@ -95,8 +97,7 @@ const NO_OAUTH: NonNullable<McpServerList["oauth"]> = {
 
 /** A remote URL is never the stdio sandbox: only Streamable HTTP and SSE. */
 const REMOTE_TRANSPORTS = TRANSPORTS.filter(
-  (t): t is (typeof TRANSPORTS)[number] & { value: "streamable-http" | "sse" } =>
-    t.value === "streamable-http" || t.value === "sse",
+  (t): t is (typeof TRANSPORTS)[number] & { value: "streamable-http" | "sse" } => isRemoteMcp(t.value),
 );
 
 // ---------------------------------------------------------------- the form

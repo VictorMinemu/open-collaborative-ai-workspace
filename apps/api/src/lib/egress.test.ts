@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { loadEnv } from "../config/env";
 import {
-  classifyAddress,
   createEgress,
   EgressRefusedError,
   egressFor,
@@ -61,23 +60,6 @@ const REFUSED = [
   "2002:a00:1::1",
 ];
 const PRIVATE = ["10.1.2.3", "172.20.0.1", "192.168.1.1", "100.64.0.1", "fc00::1"];
-const PUBLIC = ["8.8.8.8", "1.1.1.1", "2606:4700::1", "172.32.0.1", "100.128.0.1"];
-
-describe("classifyAddress", () => {
-  it.each(REFUSED)("%s is always refused", (address) => {
-    expect(classifyAddress(address)).toBe("refused");
-  });
-  it.each(PRIVATE)("%s is private", (address) => {
-    expect(classifyAddress(address)).toBe("private");
-  });
-  it.each(PUBLIC)("%s is public", (address) => {
-    expect(classifyAddress(address)).toBe("public");
-  });
-  it("anything that is not an IP is refused", () => {
-    expect(classifyAddress("example.com")).toBe("refused");
-    expect(classifyAddress("")).toBe("refused");
-  });
-});
 
 describe("egress: literal-IP URLs are classified before connecting", () => {
   const egress = createEgress({ platformHosts: [], lookup: noDns });

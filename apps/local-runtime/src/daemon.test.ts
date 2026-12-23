@@ -71,9 +71,10 @@ import { adapterCheckout, type CheckoutBinding, reserveCheckout } from "./checko
 import { ClaudeCodeRuntime } from "./claude/claude-runtime.js";
 import { ClaudeEventMapper } from "./claude/mapper.js";
 import { secretDenyReason } from "./claude/tool-policy.js";
-import { type AppServerProcess, CodexRuntime } from "./codex/codex-runtime.js";
+import { type AppServerProcess, CodexRuntime, codexShimFor } from "./codex/codex-runtime.js";
 import { CodexEventMapper } from "./codex/mapper.js";
 import { setBrowserOptIn, setFullAccessOptIn, setIsolatedServer, setRuntimeUpdatesLevel } from "./config.js";
+import { connectorControlCall } from "./connectors/mcp-shim.js";
 import { serviceControlAuthority } from "./control-secret.js";
 import {
   authenticatedControlRequest,
@@ -113,6 +114,8 @@ import {
 import type { SelfUpdateOptions } from "./maintenance/self-update-job.js";
 import type { ProtectedRelease } from "./maintenance/supervision.js";
 import { MODEL_PROXY_MIN_CLI } from "./model-proxy-cli.js";
+import { readConnectorShim } from "./ocw-mcp/shim-token.js";
+import { ScriptedAppServer } from "./ocw-mcp/testing-app-server.js";
 import type {
   AgentRuntime,
   EventSink,
@@ -145,12 +148,15 @@ class FakeRuntime implements AgentRuntime {
       ],
       supportsImages: this.supportsImages,
       supportsAccounts: this.supportsAccounts,
+      connectorBridge: () => this.bridgesConnectors,
       // Review clients WR-06: declared like the real Claude Code adapter.
       modelProxyMinCli: MODEL_PROXY_MIN_CLI["claude-code"],
     };
   }
   /** 06.1-03: whether this stub says it can take images (the daemon refuses image prompts otherwise). */
   supportsImages = false;
+  /** 07.42: whether this stub's version offers the connector bridge. */
+  bridgesConnectors = false;
   /** 07.13.1.1.4: whether this stub says it can steer; a test also sets `steer` to make it real. */
   supportsSteer = false;
   steer?: (sessionId: string, p: PromptPayload) => Promise<void>;
@@ -6624,6 +6630,319 @@ function fileCmd(
 function fileAck(id: string, timeoutMs = 5000) {
   return server.frame("ack", (f) => f.commandId === id, timeoutMs);
 }
+
+describe("07.42-07 the connector bridge over the Device Link (ADR-0117)", () => {
+  const TOOL = "linear_create_issue";
+  const grant = () => ({
+    version: 1 as const,
+    generation: randomUUID(),
+    digest: "a".repeat(64),
+    tools: [
+      {
+        name: TOOL,
+        title: "Linear · create_issue",
+        description: "",
+        inputSchema: { type: "object" },
+        readOnly: false,
+      },
+    ],
+  });
+  const unavailable = { status: "unavailable" };
+
+  /** A running session whose start carried a grant, as the API sends it to a device that announced the bridge. */
+  async function bridged() {
+    runtime.bridgesConnectors = true;
+    const projectLocalId = await addProject();
+    await daemon.start();
+    await server.frame("projects.sync");
+    const sessionId = randomUUID();
+    const deliver = async (kind: CommandFrame["kind"], payload: Record<string, unknown>) => {
+      const id = randomUUID();
+      server.send({ id, kind, sessionId, payload });
+      return fileAck(id);
+    };
+    const started = await deliver("session.start", {
+      projectLocalId,
+      permissionMode: "acceptEdits",
+      connectors: grant(),
+    });
+    expect(started).toMatchObject({ ok: true });
+    const connectors = runtime.started[0]?.connectors;
+    if (!connectors) throw new Error("no bridge handle");
+    const prompt = async (payload: Record<string, unknown> = {}) => {
+      const target = { promptId: randomUUID(), attemptId: randomUUID() };
+      const connectors = grant();
+      const ack = await deliver("prompt", {
+        promptId: target.promptId,
+        text: "run",
+        controlTarget: target,
+        connectors,
+        ...payload,
+      });
+      expect(ack).toMatchObject({ ok: true });
+      return { ...target, connectors };
+    };
+    const calls = () => server.allFrames.filter((f) => f.type === "connector.call");
+    return { sessionId, connectors, deliver, prompt, calls };
+  }
+
+  it("announces the runtimes that can serve it, and an empty list when none can", async () => {
+    runtime.bridgesConnectors = true;
+    await daemon.start();
+    const claude = { version: 1, runtimes: ["claude-code"] };
+    expect((await server.frame("hello")).connectorBridge).toEqual(claude);
+    expect((await server.frame("capabilities")).connectorBridge).toEqual(claude);
+    runtime.bridgesConnectors = false;
+    server.last.ws.close();
+    await server.waitFor(() => (server.connections.length > 1 ? true : undefined));
+    // Still announced: this daemon reads the frames and the scopes that came with them (R-05).
+    const none = { version: 1, runtimes: [] };
+    const again = <T>(read: () => T | undefined) => server.waitFor(read);
+    const second = await again(() => server.last.frames.find((f) => f.type === "hello"));
+    expect(second.type === "hello" && second.connectorBridge).toEqual(none);
+    const caps = await again(() => server.last.frames.find((f) => f.type === "capabilities"));
+    expect(caps.type === "capabilities" && caps.connectorBridge).toEqual(none);
+  });
+
+  it("runs a call only in the prompt that carried the grant, one frame out and one answer back", async () => {
+    const h = await bridged();
+    const start = h.connectors.snapshot();
+    expect(start?.tools.map((t) => t.name)).toEqual([TOOL]);
+    expect(await start?.invoke(TOOL, {})).toEqual(unavailable);
+    const { promptId, connectors } = await h.prompt();
+    const { generation } = connectors;
+    const snapshot = h.connectors.snapshot();
+    const pending = snapshot?.invoke(TOOL, { title: "Synthetic" });
+    const frame = await server.frame("connector.call");
+    expect(frame).toEqual({
+      type: "connector.call",
+      sessionId: h.sessionId,
+      promptId,
+      generation,
+      requestId: frame.requestId,
+      name: TOOL,
+      arguments: { title: "Synthetic" },
+    });
+    // The session's own folder is a host path: it never leaves, not even inside an argument.
+    expect(await snapshot?.invoke(TOOL, { note: `${project}/README.md` })).toEqual({ status: "invalid" });
+    const response = { status: "ok" as const, content: "Created", truncated: false, isError: false };
+    const { sessionId } = h;
+    server.push({
+      type: "connector.result",
+      sessionId,
+      promptId,
+      generation,
+      requestId: frame.requestId,
+      response,
+    });
+    expect(await pending).toEqual(response);
+    // Neither the arguments nor the answer reach the timeline.
+    expect(JSON.stringify(server.allFrames.filter((f) => f.type === "event"))).not.toMatch(
+      /Synthetic|Created/,
+    );
+    const waiting = snapshot?.invoke(TOOL, {});
+    await server.waitFor(() => (h.calls().length === 2 ? true : undefined));
+    server.push({ type: "connector.revoke", sessionId, generation });
+    expect(await waiting).toEqual({ status: "unknown" });
+    expect(h.connectors.snapshot()).toBeNull();
+    expect(h.calls()).toHaveLength(2);
+  });
+
+  it.each(["the same generation", "no grant", "another generation"])(
+    "a steer with %s: the turn's grant is decided before the runtime reads the text",
+    async (carries) => {
+      const h = await bridged();
+      const seen: unknown[] = [];
+      runtime.supportsSteer = true;
+      runtime.steer = async () => {
+        seen.push(h.connectors.snapshot());
+      };
+      const { promptId, attemptId, connectors } = await h.prompt();
+      const running = h.connectors.snapshot();
+      const steer = { delivery: "steer", controlTarget: { promptId, attemptId } };
+      if (carries === "the same generation") await h.prompt({ ...steer, connectors });
+      else await h.prompt({ ...steer, connectors: carries === "no grant" ? undefined : grant() });
+      expect(running).not.toBeNull();
+      expect(seen).toEqual([carries === "the same generation" ? running : null]);
+      if (carries !== "the same generation") expect(await running?.invoke(TOOL, {})).toEqual(unavailable);
+      expect(h.calls()).toHaveLength(0);
+    },
+  );
+
+  it("drops the grant on the turn's end and on a prompt without one", async () => {
+    const h = await bridged();
+    const { promptId } = await h.prompt();
+    const usage = { inputTokens: 0, outputTokens: 0 };
+    runtime.emit(h.sessionId, { type: "prompt.completed", promptId, usage });
+    expect(h.connectors.snapshot()).toBeNull();
+    const second = await h.prompt();
+    expect(h.connectors.snapshot()?.generation).toBe(second.connectors.generation);
+    runtime.emit(h.sessionId, { type: "prompt.completed", promptId: second.promptId, usage });
+    await h.prompt({ connectors: undefined });
+    expect(h.connectors.snapshot()).toBeNull();
+  });
+
+  it.each(["interrupt", "session.stop", "disconnect", "daemon stop", "lost support"])(
+    "retires the bridge on %s: a write in flight may have run",
+    async (cause) => {
+      const h = await bridged();
+      const { promptId, attemptId } = await h.prompt();
+      const snapshot = h.connectors.snapshot();
+      const waiting = snapshot?.invoke(TOOL, {});
+      await server.frame("connector.call");
+      if (cause === "interrupt") await h.deliver(cause, { controlTarget: { promptId, attemptId } });
+      else if (cause === "session.stop") await h.deliver(cause, {});
+      else if (cause === "disconnect") server.last.ws.close();
+      else if (cause === "daemon stop") await daemon.stop();
+      else {
+        runtime.bridgesConnectors = false;
+        // Any report re-checks the runtimes; here the owner's opt-in changes.
+        await setFullAccessOptIn(home, true);
+        expect(await controlRequest(socketPath(), { cmd: "reloadConfig" })).toMatchObject({ ok: true });
+      }
+      expect(await waiting).toEqual({ status: "unknown" });
+      expect(h.connectors.snapshot()).toBeNull();
+      expect(await snapshot?.invoke(TOOL, {})).toEqual(unavailable);
+      // Nothing is replayed: a private frame is never queued for the next connection.
+      if (cause === "disconnect") {
+        await server.waitFor(() => (server.connections.length > 1 ? true : undefined));
+        await server.waitFor(() => server.last.frames.find((f) => f.type === "capabilities"));
+      }
+      expect(h.calls()).toHaveLength(1);
+    },
+  );
+});
+
+describe("07.42-09 the connector bridge for Codex: the shim's control family (ADR-0117)", () => {
+  const TOOL = "crm__whoami";
+  const tools = [
+    {
+      name: TOOL,
+      title: "CRM · whoami",
+      description: "",
+      inputSchema: { type: "object" },
+      readOnly: true,
+    },
+  ];
+  const grant = (digest = "a".repeat(64)) => ({
+    version: 1 as const,
+    generation: randomUUID(),
+    digest,
+    tools,
+  });
+  const codexDaemon = async (version: string) => {
+    await daemon.stop();
+    const servers: ScriptedAppServer[] = [];
+    daemon = await Daemon.create({
+      home,
+      ...server.paired,
+      runtimes: [
+        new CodexRuntime({
+          codexPath: join(home, "synthetic-codex"),
+          detect: async () => ({ id: "codex", installed: true, loggedIn: true, version }),
+          browserShim: codexShimFor(home),
+          spawnAppServer: ({ args }) => {
+            const next = new ScriptedAppServer(args ?? []);
+            // The model catalog is read by a process of its own, without a session's arguments.
+            if (args?.length) servers.push(next);
+            return next;
+          },
+        }),
+      ],
+      env: { CODEX_HOME: join(home, "codex-default") },
+      logger: silentLogger,
+      controlSocket: socketPath(),
+    });
+    return servers;
+  };
+
+  it("lists and calls through the socket under the prompt's own grant, and ends with the session", async () => {
+    const servers = await codexDaemon("0.172.0");
+    const { localId: projectLocalId } = await daemon.registry.add(project);
+    // Left by a daemon that was killed.
+    const stale = join(home, "run", "connectors-mcp", randomUUID());
+    mkdirSync(stale, { recursive: true, mode: 0o700 });
+    writeFileSync(join(stale, `${randomUUID()}.cap`), `${"c".repeat(64)}\n`, { mode: 0o600 });
+    await daemon.start();
+    expect(existsSync(stale)).toBe(false);
+    const announced = { version: 1, runtimes: ["codex"] };
+    expect((await server.frame("hello")).connectorBridge).toEqual(announced);
+
+    const sessionId = randomUUID();
+    const deliver = async (kind: CommandFrame["kind"], payload: Record<string, unknown>) => {
+      const id = randomUUID();
+      server.send({ id, kind, sessionId, payload });
+      expect(await fileAck(id)).toEqual({ type: "ack", commandId: id, ok: true });
+    };
+    const prompt = async (connectors = grant()) => {
+      const target = { promptId: randomUUID(), attemptId: randomUUID() };
+      await deliver("prompt", { promptId: target.promptId, text: "run", controlTarget: target, connectors });
+      return { promptId: target.promptId, ...connectors };
+    };
+    const capability = async (args: readonly string[] | undefined) => {
+      const env = args?.find((x) => x.startsWith("mcp_servers.ocw_connectors.env=")) ?? "";
+      const pairs = [...env.matchAll(/(OCW_\w+)=("[^"]*")/g)].map(([, k, v]) => [k, JSON.parse(v ?? "")]);
+      return readConnectorShim(Object.fromEntries(pairs));
+    };
+    await deliver("session.start", {
+      projectLocalId,
+      runtime: "codex",
+      permissionMode: "default",
+      connectors: grant(),
+    });
+    const auth = await capability(servers[0]?.args);
+    const list = () => connectorControlCall(socketPath(), { ...auth, cmd: "connectorToolList" }, 3000);
+    const call = (args: Record<string, unknown> = {}) =>
+      connectorControlCall(
+        socketPath(),
+        { ...auth, cmd: "connectorToolCall", name: TOOL, arguments: args },
+        5000,
+      );
+    // The start's grant shows the tools and runs nothing.
+    expect(await list()).toMatchObject({ ok: true, result: tools });
+    expect(await call()).toMatchObject({ ok: true, result: { status: "unavailable" } });
+
+    const answers = async (turn: { promptId: string; generation: string }, args = {}) => {
+      const pending = call(args);
+      const frame = await server.frame("connector.call", (f) => f.generation === turn.generation);
+      expect(frame).toMatchObject({ sessionId, promptId: turn.promptId, name: TOOL, arguments: args });
+      const { requestId } = frame;
+      const response = { status: "ok" as const, content: "Ana", truncated: false, isError: false };
+      const lease = { sessionId, promptId: turn.promptId, generation: turn.generation };
+      server.push({ type: "connector.result", ...lease, requestId, response });
+      expect(await pending).toMatchObject({ ok: true, result: response });
+    };
+    const first = await prompt();
+    await answers(first, { note: "private-argument" });
+    servers[0]?.completeTurn();
+    const completed = (promptId: string) =>
+      server.frame("event", (f) => f.event.type === "prompt.completed" && f.event.promptId === promptId);
+    await completed(first.promptId);
+    // The next prompt's generation, through the same process and the same capability.
+    const second = await prompt();
+    await answers(second);
+    expect(servers).toHaveLength(1);
+    servers[0]?.completeTurn();
+    await completed(second.promptId);
+
+    // Another author, the same tools: the old capability is worth nothing, and Codex starts again.
+    await prompt(grant("b".repeat(64)));
+    await vi.waitFor(() => expect(servers).toHaveLength(2));
+    expect(await call()).toMatchObject({ ok: true, result: { status: "unavailable" } });
+    expect(server.allFrames.filter((f) => f.type === "connector.call")).toHaveLength(2);
+    expect(JSON.stringify(server.allFrames.filter((f) => f.type === "event"))).not.toContain("private-");
+    const dir = join(home, "run", "connectors-mcp", sessionId);
+    await vi.waitFor(() => expect(readdirSync(dir)).toHaveLength(1));
+    await daemon.stop();
+    expect(existsSync(dir)).toBe(false);
+  }, 20_000);
+
+  it("announces Codex only on a version that passes the gate", async () => {
+    await codexDaemon("0.171.0");
+    await daemon.start();
+    expect((await server.frame("hello")).connectorBridge).toEqual({ version: 1, runtimes: [] });
+  });
+});
 
 describe("07.17.1.1 session.file.read: one contained file streams to the server under the device JWT", () => {
   it("toRuntimeFileUrl keeps the server URL's path prefix and drops its query and hash", () => {

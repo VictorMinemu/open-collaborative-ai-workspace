@@ -152,6 +152,7 @@ interface Target {
   threadRootId: string | null;
   actor: MessageAuthor;
   recipients: Map<string, NotificationKind>;
+  connectionReady?: boolean;
   /** 07.17 (PD-14): the unit that reached each `team_mention` recipient (stored as `unit_id`, an id only). */
   unitOf?: ReadonlyMap<string, string>;
 }
@@ -191,13 +192,17 @@ async function deliver(tx: Tx, deps: NotificationDeps, t: Target): Promise<void>
       sql`(${t.conv.organizationId}::uuid, ${id}::uuid, ${t.recipients.get(id)}, ${t.conv.id}::uuid, ${t.messageId}::uuid, ${t.threadRootId}::uuid, ${t.actor.kind}, ${t.actor.id}::uuid, ${unitIdOf(id)}::uuid)`,
   );
   // One row per (user, message): a stronger reason upgrades the row and makes it unread again; a weaker or equal
-  // one changes nothing (and announces nothing). The unit follows the kind (only a `team_mention` names one).
+  // one changes nothing. When a connection becomes ready, reannounce a read card once.
+  // An unread DM or mention keeps its stronger reason. The waiter's transition guards replay.
+  const ready = t.connectionReady
+    ? sql`or (excluded.kind='card_updated' and app.notifications.read_at is not null)`
+    : sql``;
   const res = await tx.execute(sql`
     insert into app.notifications
       (organization_id, user_id, kind, conversation_id, message_id, thread_root_id, actor_kind, actor_id, unit_id)
     values ${sql.join(values, sql`, `)}
     on conflict (user_id, message_id) do update set kind = excluded.kind, unit_id = excluded.unit_id, read_at = null
-      where array_position(${RANK_ARRAY}, excluded.kind) > array_position(${RANK_ARRAY}, app.notifications.kind)
+      where array_position(${RANK_ARRAY}, excluded.kind) > array_position(${RANK_ARRAY}, app.notifications.kind) ${ready}
     returning id, user_id, kind, unit_id, created_at`);
   const rows = res.rows as Array<{
     id: string;
@@ -305,6 +310,7 @@ export async function notifyUsers(
     messageId: string;
     actor: { kind: "user" | "agent" | "system"; id: string | null };
     userIds: string[];
+    connectionReady?: boolean;
   },
 ): Promise<void> {
   const recipients = new Map<string, NotificationKind>();
@@ -336,6 +342,7 @@ export async function notifyUsers(
     body: row.body,
     threadRootId: row.threadId,
     actor: authorOf(dir, n.actor.kind, n.actor.id),
+    connectionReady: n.connectionReady === true,
     recipients,
   });
 }

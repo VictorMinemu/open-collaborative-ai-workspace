@@ -1,5 +1,5 @@
-import { AgentCardInput, isAgentCardRoute, isDirectKind } from "@ocw/contracts";
-import { agents, agentTurns, conversations, messages } from "@ocw/db";
+import { AgentCardInput, connectText, isAgentCardRoute, isDirectKind } from "@ocw/contracts";
+import { agents, agentTurns, conversations, messages, type Tx } from "@ocw/db";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { PostAgentMessageInput } from "../../lib/chat-agent-bridge";
@@ -13,6 +13,8 @@ export async function postConnectorTurnCard(
   organizationId: string,
   turn: AgentTurnRow,
   input: PostAgentMessageInput,
+  afterPosted?: (tx: Tx) => Promise<void>,
+  within?: Tx,
 ): Promise<boolean> {
   if (
     turn.privateKind ||
@@ -24,7 +26,7 @@ export async function postConnectorTurnCard(
     input.threadRootId !== turn.messageId
   )
     return false;
-  return core.db.withTenant({ organizationId, userId: turn.userId }, async (tx) => {
+  const write = async (tx: Tx) => {
     const [current] = await tx
       .select({ eventId: agentTurns.eventId })
       .from(agentTurns)
@@ -42,8 +44,11 @@ export async function postConnectorTurnCard(
       .for("share");
     if (!current) return false;
     await core.chatAgent.postAgentMessageIn(tx, input);
+    // Additional events must come after the message has claimed its stream sequence.
+    await afterPosted?.(tx);
     return true;
-  });
+  };
+  return within ? write(within) : core.db.withTenant({ organizationId, userId: turn.userId }, write);
 }
 
 /**
@@ -89,6 +94,13 @@ export function chatRouteOf(p: {
   }
 }
 
+/** The Work Zone route of a session's connect card. Ids only; null when either is not an id. */
+export function sessionRouteOf(workSessionId: string, requestId: string): string | null {
+  return UUID.test(workSessionId) && UUID.test(requestId)
+    ? `/work-zone/${workSessionId}?connect=${requestId}`
+    : null;
+}
+
 /** Settings › Connections for this connector, with the encoded way back when the whole route stays a card route. */
 export function connectTarget(serverId: string, chatRoute: string | null): string {
   const base = `/settings/connections?connector=${encodeURIComponent(serverId)}`;
@@ -103,8 +115,13 @@ export function connectCard(p: {
   botName: string;
   connectorName: string;
   target: string;
+  /** 07.41-15 review (K): a member's public-list install: its host and namespace, read with "not reviewed". */
+  unreviewed?: { host: string; publisher: string } | null;
 }): AgentCardInput {
   const reconnect = p.reason === "needs_reconnect";
+  const where = p.unreviewed
+    ? [{ label: "Where it connects", value: connectText("en", "registry_option_detail", p.unreviewed) }]
+    : [];
   return AgentCardInput.parse({
     kind: "generic",
     status: "info",
@@ -119,6 +136,7 @@ export function connectCard(p: {
             label: "How it works",
             value: `${p.botName} uses your account only when you ask. Results stay in your private chats unless you allow a conversation.`,
           },
+      ...where,
     ],
     actions: [{ kind: "open", label: reconnect ? "Reconnect" : "Connect", target: p.target }],
     summary: `${p.botName} needs your ${p.connectorName} account to do this. Connect it once in Settings, then ask again.`,
@@ -138,6 +156,7 @@ export async function postConnectCard(
     turn: AgentTurnRow;
     server: { id: string; name: string };
     reason: ConnectCardReason;
+    unreviewed?: { host: string; publisher: string } | null;
   },
 ): Promise<void> {
   const { turn } = p;
@@ -174,6 +193,7 @@ export async function postConnectCard(
       botName: facts.bot.name,
       connectorName: p.server.name,
       target: connectTarget(p.server.id, route),
+      unreviewed: p.unreviewed ?? null,
     });
     await postConnectorTurnCard(core, p.organizationId, turn, {
       agentId: turn.agentId,

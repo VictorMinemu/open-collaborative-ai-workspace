@@ -12,12 +12,13 @@ import {
 import type { TopicFrame } from "@ocw/realtime-client";
 import { useQueryClient } from "@tanstack/react-query";
 import { usePathname, useRouter } from "next/navigation";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { currentBackgroundViewer, useBackgroundViewer } from "@/lib/background-viewer";
 import { chatKeys, useChannels } from "@/lib/chat-queries";
 import { windowChatId } from "@/lib/chat-window";
 import { fetchNotice, isUnseen, noticeHref, useUpdateNotice } from "@/lib/notice-queries";
+import { isQuestionShown, onQuestionShown } from "@/lib/open-questions";
 import { focusedConversationOf, STALE_MS } from "@/lib/os-notifications";
 import { useMe } from "@/lib/queries";
 import { useTopic } from "@/lib/realtime";
@@ -28,7 +29,7 @@ import { noticesPath } from "../model";
  * is, once. One toast per arrival (title, for agent and reminder notices the body's first line, Open); three or more
  * within 5 s become one "{n} new notices"; nothing on the Notices page (the row arrives live there), for silent notices
  * (the daily summary gathers them), in a chat window (`?window=1`, one surface notifies) or over the conversation the
- * notice leads to. A notice back from its snooze (`notice.updated` with `returned`) is announced like a new one. Frames
+ * notice leads to, nor for an approval whose question this page already shows. A notice back from its snooze (`notice.updated` with `returned`) is announced like a new one. Frames
  * carry ids only (D-25): the toast reads the notice under the person's session before it shows a word.
  */
 
@@ -78,6 +79,15 @@ function conversationOf(n: Notice): string | null {
   return n.link?.kind === "conversation" || n.link?.kind === "message" ? n.link.conversationId : null;
 }
 
+/** The approval a notice asks for, if any. */
+const approvalOf = (n: Notice): string | null => (n.link?.kind === "approval" ? n.link.approvalId : null);
+
+/** The page now shows the question itself: its toast, if it came first, goes. */
+export function dismissAnswerable(arrivals: readonly NoticeArrival[], approvalId: string): void {
+  for (const { notice } of arrivals)
+    if (approvalOf(notice) === approvalId) toast.dismiss(toastIdOf(notice.id));
+}
+
 /**
  * What the newest of `notices` (the arrivals of the last moments, oldest first) shows: nothing, its own toast, or the
  * burst toast that replaces the singles of the arrivals within the last 5 s. A notice already seen, done or snoozed by
@@ -96,7 +106,12 @@ export function noticeToastPlan(i: {
   if (!latest || i.windowMode) return none;
   if (i.pathname === noticesPath || i.pathname.startsWith(`${noticesPath}/`)) return none;
   const focused = focusedConversationOf(i.pathname);
-  const toastable = (n: Notice) => isUnseen(n) && (focused === null || conversationOf(n) !== focused);
+  const onPage = (n: Notice) => {
+    const approvalId = approvalOf(n);
+    return approvalId !== null && isQuestionShown(approvalId);
+  };
+  const toastable = (n: Notice) =>
+    isUnseen(n) && (focused === null || conversationOf(n) !== focused) && !onPage(n);
   if (!toastable(latest.notice)) return none;
 
   const recent = i.notices.filter((a) => i.now - a.at <= NOTICE_BURST_WINDOW_MS && toastable(a.notice));
@@ -233,6 +248,7 @@ export function NoticeToasts(): null {
     [viewer],
   );
   const current = () => currentBackgroundViewer(qc) === viewer;
+  useEffect(() => onQuestionShown((approvalId) => dismissAnswerable(arrivals, approvalId)), [arrivals]);
 
   const open = (notice: Notice | null, href: string) => {
     if (!current()) return;

@@ -11,7 +11,9 @@ import {
   ApprovalMode,
   ApprovalRequestStatus,
   ApprovalRequestUpdatedEvent,
+  ApprovalView,
   KNOWN_APPROVAL_KINDS,
+  sentAsShown,
 } from "./approvals";
 import { EventTypes } from "./realtime";
 import { ApprovalStatus as WorkZoneApprovalStatus } from "./work-session";
@@ -119,7 +121,7 @@ describe("approval contract (MEM-06, D-05, D-08)", () => {
     for (const k of KNOWN_APPROVAL_KINDS) expect(ApprovalKindId.safeParse(k).success, k).toBe(true);
   });
 
-  it("KNOWN_APPROVAL_KINDS appends delegated changes after Mini app approvals", () => {
+  it("KNOWN_APPROVAL_KINDS appends Work Zone connector calls after delegated changes", () => {
     // Appended after the existing three (append-only, 07.26 D-06, D-28), then skill.save and skill.publish (appended,
     // 07.27 D-11, D-45).
     expect(KNOWN_APPROVAL_KINDS).toEqual([
@@ -137,6 +139,8 @@ describe("approval contract (MEM-06, D-05, D-08)", () => {
       "mini_app.recovery",
       "mini_app.public",
       "agent.delegate_change",
+      // Phase 07.42 (ADR-0117 §4).
+      "work_connector.call",
     ]);
     for (const kind of ["memory.profile", "connector.add", "skill.save", "skill.publish"]) {
       expect(ApprovalKindId.safeParse(kind).success, kind).toBe(true);
@@ -361,5 +365,45 @@ describe("Agent Cards for platform-owned approvals (D-08, UI-SPEC R4/R6)", () =>
     for (const bad of ["https://evil.example/memory", "//evil.example", "/memoryx", "/memory/../settings"]) {
       expect(isAgentCardRoute(bad), bad).toBe(false);
     }
+  });
+});
+
+it("a fields view names the call and its session by stable ids only (07.42-17)", () => {
+  const view = { type: "fields", title: "Claude Code wants to use CRM", fields: [] };
+  const id = "00000000-0000-4000-8000-000000000001";
+  const call = {
+    sessionId: id,
+    promptId: id,
+    callId: id,
+    runtime: "claude-code",
+    author: { id, name: "Ana Prieto" },
+  };
+  expect(ApprovalView.parse({ ...view, call })).toEqual({ ...view, call });
+  for (const key of Object.keys(call))
+    expect(ApprovalView.safeParse({ ...view, call: { ...call, [key]: undefined } }).success).toBe(false);
+  for (const wrong of [{ sessionId: "../x" }, { route: "/work-zone/x" }, { accountLabel: "soporte@" }])
+    expect(ApprovalView.safeParse({ ...view, call: { ...call, ...wrong } }).success).toBe(false);
+});
+
+describe("what a fields view says will be sent", () => {
+  const none = { hiddenCharacters: false, maskedSecret: false };
+  const sent = { from: 2, cut: false, notices: none, json: "{}" };
+  const view = { type: "fields", title: "x", fields: [{ label: "a", value: "b" }] } as const;
+
+  it("is optional, and all of it is there or none", () => {
+    expect(ApprovalView.parse(view)).toEqual(view);
+    expect(ApprovalView.parse({ ...view, sent })).toEqual({ ...view, sent });
+    for (const key of Object.keys(sent))
+      expect(ApprovalView.safeParse({ ...view, sent: { ...sent, [key]: undefined } }).success).toBe(false);
+    for (const from of [-1, 1.5, 13])
+      expect(ApprovalView.safeParse({ ...view, sent: { ...sent, from } }).success).toBe(false);
+  });
+
+  it("counts as shown whole only when the server says that nothing was changed for the screen", () => {
+    expect(sentAsShown(sent)).toBe(true);
+    expect(sentAsShown(undefined)).toBe(false);
+    expect(sentAsShown({ ...sent, cut: true })).toBe(false);
+    expect(sentAsShown({ ...sent, notices: { ...none, hiddenCharacters: true } })).toBe(false);
+    expect(sentAsShown({ ...sent, notices: { ...none, maskedSecret: true } })).toBe(false);
   });
 });

@@ -953,6 +953,11 @@ export const WORKSPACE_GENERIC_DENYLIST: readonly {
   },
   { match: "exact", path: "connectors/oauth/callback", reason: "Provider redirect, answered in a browser." },
   {
+    match: "exact",
+    path: "connectors/advanced/callback",
+    reason: "Advanced connection provider redirect, answered in a browser.",
+  },
+  {
     match: "prefix",
     path: "me/external-mcp/callback",
     reason: "Provider redirect for external MCP linking, answered in a browser.",

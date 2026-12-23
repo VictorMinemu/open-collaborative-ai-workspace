@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import pg from "pg";
 import { expect, it } from "vitest";
 import { bootstrapRoles, MIGRATIONS_DIR } from "./migrate";
-import { POSTGRES_TEST_IMAGE } from "./testing";
+import { startEmptyTestDatabase } from "./testing";
 
 it("upgrades a 07.28 store without rewriting legacy notes or enrolling the member", async () => {
   const folders = readdirSync(MIGRATIONS_DIR)
@@ -17,16 +16,12 @@ it("upgrades a 07.28 store without rewriting legacy notes or enrolling the membe
     JSON.parse(readFileSync(join(MIGRATIONS_DIR, name, "snapshot.json"), "utf8"));
   expect(folders[folders.indexOf(previous) + 1]).toBe(growth);
   expect(snapshot(growth).prevIds).toEqual([snapshot(previous).id]);
-  const pg18 = await new PostgreSqlContainer(POSTGRES_TEST_IMAGE)
-    .withDatabase("ocw")
-    .withUsername("postgres")
-    .withPassword("postgres")
-    .start();
-  const admin = new pg.Client({ connectionString: pg18.getConnectionUri() });
+  const pg18 = await startEmptyTestDatabase();
+  const admin = new pg.Client({ connectionString: pg18.superuserUrl });
   const credentials = { app: "test-app", auth: "test-auth", migrator: "test-migrator" };
   try {
     await admin.connect();
-    await bootstrapRoles(pg18.getConnectionUri(), credentials);
+    await bootstrapRoles(pg18.superuserUrl, credentials);
     await admin.query("set role ocw_migrator");
     const apply = async (name: string) => {
       const sql = readFileSync(join(MIGRATIONS_DIR, name, "migration.sql"), "utf8");

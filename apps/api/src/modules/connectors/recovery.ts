@@ -1,14 +1,6 @@
 import { isOrgCredentialMode, isPerMemberMode, recoveryName } from "@ocw/contracts";
-import {
-  connectorBotConnections as B,
-  type backgroundFailures,
-  connectorConnections as M,
-  connectorOrgConnections as O,
-  mcpServers as S,
-  type Tx,
-  tenantOf,
-} from "@ocw/db";
-import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { connectorAccounts as A, type backgroundFailures, mcpServers as S, type Tx, tenantOf } from "@ocw/db";
+import { and, asc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import {
   effectiveTools,
   findBot,
@@ -19,6 +11,8 @@ import {
   readCapabilities,
 } from "../bot-capabilities";
 import { agentResource, orgResource, type PermissionService } from "../organization";
+import { decideAccountManage } from "./account-rights";
+import { accountAudienceOf } from "./account-store";
 import { botAccountRights } from "./bot-accounts";
 
 type Failure = typeof backgroundFailures.$inferSelect;
@@ -46,48 +40,41 @@ export async function recoveryConnections(
     .where(and(inArray(S.id, ids), eq(S.orgEnabled, true)))
     .orderBy(asc(S.id));
   const registry = lock ? await servers.for("share") : await servers;
-  const memberRows = tx
+  // One read of the one account table (07.40 D-04, D-05): the failed accounts by their exact ids, plus the affected
+  // bots' own accounts (a bot account on the server supersedes a member's link). Member accounts other than the caller's
+  // are invisible (owner-only RLS), and each failure is matched below by id, custody, owner or bot.
+  const accountRows = tx
     .select({
-      server: M.serverId,
-      id: M.id,
-      status: M.status,
-      usable: sql<boolean>`${isNotNull(M.secretId)}`,
+      server: A.serverId,
+      id: A.id,
+      custody: A.custody,
+      ownerUserId: A.ownerUserId,
+      agentId: A.agentId,
+      audienceKind: A.audienceKind,
+      status: A.status,
+      usable: sql<boolean>`${isNotNull(A.secretId)}`,
     })
-    .from(M)
-    .where(and(eq(M.userId, userId), inArray(M.serverId, ids)))
-    .orderBy(asc(M.id));
-  const members = lock ? await memberRows.for("share") : await memberRows;
-  const sharedRows = tx
-    .select({
-      server: O.serverId,
-      id: O.id,
-      status: O.status,
-      usable: sql<boolean>`${isNotNull(O.secretId)}`,
-    })
-    .from(O)
-    .where(inArray(O.serverId, ids))
-    .orderBy(asc(O.id));
-  const org = lock ? await sharedRows.for("share") : await sharedRows;
-  const fixedRows = tx
-    .select({
-      server: B.serverId,
-      id: B.id,
-      status: B.status,
-      agentId: B.agentId,
-      usable: sql<boolean>`${isNotNull(B.secretId)}`,
-    })
-    .from(B)
+    .from(A)
     .where(
       and(
-        inArray(B.serverId, ids),
-        inArray(
-          B.agentId,
-          selected.map((f) => f.agentId),
+        inArray(A.serverId, ids),
+        or(
+          inArray(
+            A.id,
+            selected.flatMap((f) => (f.connectionId ? [f.connectionId] : [])),
+          ),
+          and(
+            eq(A.custody, "bot"),
+            inArray(
+              A.agentId,
+              selected.map((f) => f.agentId),
+            ),
+          ),
         ),
       ),
     )
-    .orderBy(asc(B.id));
-  const fixed = lock ? await fixedRows.for("share") : await fixedRows;
+    .orderBy(asc(A.id));
+  const accounts = lock ? await accountRows.for("share") : await accountRows;
   const canManage = (await perms.decide(tx, principal, "mcp.manage", orgResource())).allowed;
   const canConnect = (await perms.decide(tx, principal, "connector.connect", orgResource())).allowed;
   const catalog = await loadCatalog(tx);
@@ -131,15 +118,34 @@ export async function recoveryConnections(
         !effective.some((t) => t.effective && t.sourceKind === "mcp" && t.sourceId === server.id)
       )
         continue;
-      const botAccount = fixed.find(
-        (r) => r.agentId === agentId && r.server === server.id && r.status !== "pending",
+      const botAccount = accounts.find(
+        (r) =>
+          r.custody === "bot" && r.agentId === agentId && r.server === server.id && r.status !== "pending",
       );
+      // The failed account itself, by its exact id on this server: never a replacement or another account.
+      const failed = accounts.find((r) => r.id === f.connectionId && r.server === server.id);
       const personal = f.connectionKind === "member";
-      let row: (typeof members)[number] | (typeof fixed)[number] | undefined;
-      if (personal && canConnect && !botAccount && isPerMemberMode(server.authMode))
-        row = members.find((r) => r.server === server.id);
-      else if (f.connectionKind === "organization" && canManage && isOrgCredentialMode(server.authMode))
-        row = org.find((r) => r.server === server.id);
+      let row: (typeof accounts)[number] | undefined;
+      if (
+        personal &&
+        canConnect &&
+        !botAccount &&
+        isPerMemberMode(server.authMode) &&
+        failed?.custody === "member" &&
+        failed.ownerUserId === userId
+      )
+        row = failed;
+      else if (
+        f.connectionKind === "organization" &&
+        failed?.custody === "org" &&
+        (isOrgCredentialMode(server.authMode)
+          ? canManage
+          : // 07.40 review MD-05: a shared organization-held account on a per-member server is repaired by whoever may
+            // manage that account (its audience decided by the one rule), never by every admin of the mode.
+            isPerMemberMode(server.authMode) &&
+            (await decideAccountManage(tx, perms, principal, await accountAudienceOf(tx, failed))).allowed)
+      )
+        row = failed;
       else if (
         f.connectionKind === "bot" &&
         isPerMemberMode(server.authMode) &&

@@ -1,6 +1,14 @@
 "use client";
 
-import type { ApprovalSummary, InboxItem, InboxWhere } from "@ocw/contracts";
+import {
+  type ApprovalSummary,
+  advancedInboxMeta,
+  connectLanguage,
+  connectText,
+  type InboxItem,
+  type InboxWhere,
+} from "@ocw/contracts";
+
 import {
   ArrowUpRight,
   FolderPlus,
@@ -13,6 +21,7 @@ import {
   NotebookPen,
   Package,
   Plug,
+  PlugZap,
   Puzzle,
   SquareTerminal,
   TriangleAlert,
@@ -45,8 +54,12 @@ import {
   OUTCOME_WORDS,
 } from "./approval-item-decision";
 
+const language = () => connectLanguage(typeof navigator === "undefined" ? null : navigator.language);
+
 /** What a kind is called on an item, with its glyph (UI-SPEC § 3.2 "Kind"). Unknown kinds read "Request". */
 export function kindMeta(kind: string): { label: string; icon: LucideIcon } {
+  if (kind === "connection_request")
+    return { label: connectText(language(), "advanced_title"), icon: PlugZap };
   if (kind === "tool.call") return { label: "Action", icon: Hand };
   if (kind === "memory.write") return { label: "Memory", icon: NotebookPen };
   if (kind === "automation.create") return { label: "Automation", icon: Workflow };
@@ -56,7 +69,7 @@ export function kindMeta(kind: string): { label: string; icon: LucideIcon } {
   if (kind === "question") return { label: "Question", icon: MessageCircleQuestionMark };
   // 07.26 (D-61, UI-SPEC § 2.5, § 7.5).
   if (kind === "memory.profile") return { label: "Profile", icon: IdCard };
-  if (kind === "connector.add") return { label: "Connector", icon: Plug };
+  if (kind === "connector.add" || kind === "work_connector.call") return { label: "Connector", icon: Plug };
   // 07.27 (D-27, D-46, UI-SPEC § 6.4): a skill to save (its card) or to publish (its review sheet).
   if (kind === "skill.save" || kind === "skill.publish") return { label: "Skill", icon: Puzzle };
   if (kind.startsWith("hr.")) return { label: "HR", icon: Wallet };
@@ -105,6 +118,20 @@ const QUESTION_LIFETIME_MS = 7 * DAY;
 
 /** The facts every item shows, from either kind of entry. */
 function itemFacts(item: InboxItem) {
+  if (item.type === "connection_request") {
+    const request = item.request;
+    return {
+      id: request.id,
+      kind: item.type,
+      title: connectText(language(), "summary_turn_on"),
+      context: advancedInboxMeta(language(), request),
+      person: null,
+      agent: null,
+      createdAt: request.openedAt,
+      expiresAt: request.expiresAt,
+      chips: [],
+    };
+  }
   if (item.type === "question") {
     const q = item.question;
     return {
@@ -112,6 +139,7 @@ function itemFacts(item: InboxItem) {
       kind: "question",
       title: q.question,
       context: null,
+      person: null,
       agent: { id: item.agent.id, name: item.agent.name, color: item.agent.color },
       createdAt: new Date(new Date(q.expiresAt).getTime() - QUESTION_LIFETIME_MS).toISOString(),
       expiresAt: q.expiresAt,
@@ -128,6 +156,8 @@ function itemFacts(item: InboxItem) {
       ? `${a.subagent.name} requested ${h?.title ?? "an approval"}`
       : (h?.title ?? "Approval request"),
     context: h?.context ?? null,
+    // 07.42-17: a runtime asks for the person who wrote its prompt.
+    person: a.kind === "work_connector.call" ? a.requestedBy.displayName : null,
     agent:
       a.requestedBy.agentId && agentName ? { id: a.requestedBy.agentId, name: agentName, color: null } : null,
     createdAt: a.createdAt,
@@ -256,7 +286,10 @@ export function ApprovalItem({
   // other item, field or cached conversation) ever names or links one. A profile's Open is that message already (U-4),
   // and so is a skill to save (07.27, § 6.4).
   const goToMessage =
-    pointer && facts.kind !== "memory.profile" && facts.kind !== "skill.save" ? (
+    pointer &&
+    item.type !== "connection_request" &&
+    facts.kind !== "memory.profile" &&
+    facts.kind !== "skill.save" ? (
       <Link
         href={pointer.route}
         data-testid="approval-item-go"
@@ -291,6 +324,16 @@ export function ApprovalItem({
   const answerable = item.type === "question" && pointer !== null;
 
   let decisions: ReactNode = null;
+  if (item.type === "connection_request") {
+    decisions = (
+      <Link
+        href={pointer?.route ?? "/settings/connections#advanced"}
+        className={cn(buttonVariants({ variant: "outline", size: "sm" }), "max-lg:h-11 max-md:w-full")}
+      >
+        {connectText(language(), pointer ? "advanced_open" : "advanced_open_settings")}
+      </Link>
+    );
+  }
   if (item.type === "approval") {
     decisions =
       outcome === "changed" ? (
@@ -331,14 +374,14 @@ export function ApprovalItem({
               <span className="min-w-0 truncate font-medium text-foreground">{facts.agent.name}</span>
             </span>
           ) : (
-            <span className="font-medium text-foreground">System</span>
+            <span className="font-medium text-foreground">{facts.person ?? "System"}</span>
           )}
           <span aria-hidden>·</span>
           <span className="flex shrink-0 items-center gap-1">
             <KindIcon aria-hidden className="size-3" />
             {meta.label}
           </span>
-          {pointer ? (
+          {pointer && item.type !== "connection_request" ? (
             <span
               data-testid="approval-item-where"
               className="min-w-0 truncate max-md:basis-full max-md:order-last"

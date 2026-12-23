@@ -8,8 +8,8 @@ import { BACKGROUND_TOOLS } from "./agent-channel-protocol.js";
  * profile, the 07.17 open tool only on a fan-out automation's run turns, the 07.23 chat-open tool only on a personal
  * bot's turns for its owner, the 07.24 ask tool only on turns with a human and the notice and reminder tools only on a
  * personal bot's turns for its owner, the 07.26 profile tool only on a personal bot's turns for its owner and the skill
- * read and connector find tools where the API offers them, the 07.17.1.1.2 task tools only where the
- * bot may start or control its own long task, the 07.19 HR tools only to the organization's HR agent, so `GET /cell`
+ * read and connector find tools (and 07.41's connect and connections tools) where the API offers them, the 07.17.1.1.2
+ * task tools only where the bot may start or control its own long task, the 07.19 HR tools only to the organization's HR agent, so `GET /cell`
  * (the bot's tools in any conversation, for no human) never lists them, while OpenClaw can only run a tool the bot's
  * entry configures
  * (`alsoAllow`) and a turn may only narrow that list (`toolsAllow`).
@@ -121,12 +121,26 @@ export const CONNECTOR_FIND_TOOL_NAME = "ocw_connector_find";
  * `BUILTIN_TOOLS.skillDraft`, declared here without imports.
  */
 export const SKILL_DRAFT_TOOL_NAME = "ocw_skill_draft";
-/** 07.26 (D-36) and 07.27 (D-11): the four bootstrap tools, in the contracts' `BOOTSTRAP_TOOL_NAMES` order. */
+/**
+ * 07.41 (D-01, ADR-0115): `ocw_connect` and `ocw_connections`, offered on the turns of a bot that may connect a service
+ * for the turn's asker or show and change who uses it (tainted turns included: the route decides, R-05); never in
+ * `GET /cell`. Same values as contracts `BUILTIN_TOOLS.connect|connections`, declared here without imports.
+ */
+export const CONNECT_TOOL_NAME = "ocw_connect";
+export const CONNECTIONS_TOOL_NAME = "ocw_connections";
+/** 07.44 D-02. The cell mirrors the name, and the Agent Channel decides every draft. */
+export const API_DRAFT_TOOL_NAME = "ocw_api_draft";
+/**
+ * Bootstrap tools in the contracts' `BOOTSTRAP_TOOL_NAMES` order.
+ */
 export const BOOTSTRAP_TOOL_NAMES = [
   PROFILE_TOOL_NAME,
   SKILL_TOOL_NAME,
   CONNECTOR_FIND_TOOL_NAME,
   SKILL_DRAFT_TOOL_NAME,
+  CONNECT_TOOL_NAME,
+  CONNECTIONS_TOOL_NAME,
+  API_DRAFT_TOOL_NAME,
 ] as const;
 /**
  * 07.24 (D-18, D-19, D-31): `ocw_reminder_create|list|cancel`, offered by 07.24-31 only on a personal bot's turns run for

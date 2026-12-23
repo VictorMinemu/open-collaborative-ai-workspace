@@ -12,6 +12,7 @@ import {
   type OcwMcpResponse,
   OcwMcpScope,
   type OcwMcpTarget,
+  type PermissionMode,
   parseMcpResponse,
 } from "@ocw/contracts";
 import { type Tx, tenantOf, type workspaceMcpSources } from "@ocw/db";
@@ -25,6 +26,8 @@ export type DeviceSource = {
   workSessionId: string;
   deviceId: string;
   promptId: string;
+  /** The running prompt's mode. Part of the binding, so a call never outlives a change of it. */
+  permissionMode: PermissionMode;
   generation: string;
   agentId?: string;
   sponsorId?: string;

@@ -3,6 +3,7 @@ import {
   BUILTIN_TOOLS,
   canonicalJson,
   Id,
+  isApiConnector,
   isPerMemberMode,
   QuorumAmount,
   type QuorumGroup,
@@ -27,7 +28,7 @@ import { sha256Hex } from "../../lib/crypto";
 import { badRequest, HttpError } from "../../lib/errors";
 import { watchedForTurn } from "../../lib/watched-target";
 import { type ApprovalRow, activeApprovalTask, approvalParent, approvalSourceTurn } from "../approval";
-import { accountAudience } from "../connectors";
+import { accountAudience, apiToolFingerprint } from "../connectors";
 import { decidePermission, loadPrincipalFacts, loadRules, orgResource } from "../organization";
 import type { ToolCallRow } from "./kind";
 import { seatProgress } from "./obligations";
@@ -103,6 +104,27 @@ export function legacyGroup(rule: StoredPolicy): QuorumGroup | null {
     case "unit_leads":
       return { seats: 1, selectors: rule.scopePath.map((unitId) => ({ kind: "unit_lead", unitId })) };
   }
+}
+
+/** Recomputed at approval and consumption. Only API connectors add a tuple
+ * element, preserving pre-existing hashes for every other transport. */
+export async function apiApprovalVersion(
+  tx: Tx,
+  a: { sourceKind: string; sourceId: string | null; tool: string },
+) {
+  if (a.sourceKind !== "mcp" || !a.sourceId) return null;
+  const [server] = await tx
+    .select({ transport: mcpServers.transport, safeName: mcpServers.safeName })
+    .from(mcpServers)
+    .where(eq(mcpServers.id, a.sourceId));
+  if (!server || !isApiConnector(server.transport)) return null;
+  const prefix = server.safeName + "__";
+  if (!a.tool.startsWith(prefix)) throw invalid();
+  const version = await apiToolFingerprint(tx, {
+    serverId: a.sourceId,
+    toolName: a.tool.slice(prefix.length),
+  });
+  return version ? hash(version) : null;
 }
 
 interface Action {
@@ -239,6 +261,10 @@ async function sourceState(tx: Tx, a: Action, source: Turn, frozen?: FrozenRevie
       .where(and(eq(mcpServers.id, a.sourceId), eq(mcpServerTools.openclawName, a.tool)));
     if (!r?.s.orgEnabled || r.s.status !== "ready" || a.tool !== `${r.s.safeName}__${r.t.name}`)
       throw invalid();
+    const version = isApiConnector(r.s.transport)
+      ? await apiToolFingerprint(tx, { serverId: r.s.id, toolName: r.t.name })
+      : null;
+    if (isApiConnector(r.s.transport) && !version) throw invalid();
     connector = hash([
       r.s.id,
       r.s.updatedAt,
@@ -249,6 +275,7 @@ async function sourceState(tx: Tx, a: Action, source: Turn, frozen?: FrozenRevie
       r.t.inputSchema,
       r.t.destructive,
       r.t.readOnly,
+      ...(version ? [version.versionId, version.sha256, version.method, version.pathTemplate] : []),
     ]);
   }
   return { itemRevision, connector, browserState };

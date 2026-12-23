@@ -9,7 +9,7 @@ import {
   WorkSessionDetail,
 } from "@ocw/contracts";
 import { startAllOrNone, startTestDatabase, type TestDatabase } from "@ocw/db/testing";
-import { RedisContainer, type StartedRedisContainer } from "@testcontainers/redis";
+import type { StartedRedisContainer } from "@testcontainers/redis";
 import type pg from "pg";
 import { getContainerRuntimeClient } from "testcontainers";
 import { type BuiltApp, buildApp } from "./app";
@@ -18,13 +18,41 @@ import { createEnvFileSecretStore } from "./lib/secret-store";
 import type { BrowserBudgets, SandboxBudgets } from "./modules/agent-channel";
 import type { ConnectWorker } from "./modules/messaging";
 import type { CloneLookup } from "./modules/work-session";
+import { leaseTestRedis, newTestRedis, type TestRedis } from "./testing-redis";
 
 export const TEST_SETUP_TOKEN = "test-setup-token-0123456789";
 export const WEB_ORIGIN = "http://localhost:3999";
 
+/**
+ * Whether a fixture stack with the given options can safely reuse a pre-seeded PostgreSQL template database
+ * and its pre-signed `http://localhost:3999` / `http://localhost:4999` session cookies. Any override that
+ * changes auth signing, cookie security (`https://` URLs or non-test `NODE_ENV`), trusted origins, encryption
+ * keys, setup token or model provider must seed fresh instead.
+ */
+export function canUseFixtureTemplate(
+  opts: { env?: Record<string, string>; useListenerOrigin?: boolean } = {},
+): boolean {
+  if (opts.useListenerOrigin) return false;
+  const env = opts.env;
+  if (!env) return true;
+  if (
+    env.BETTER_AUTH_SECRET ||
+    env.OCW_ENCRYPTION_KEY ||
+    env.OCW_PUBLIC_API_URL ||
+    env.OCW_PUBLIC_WEB_URL ||
+    env.OCW_TRUSTED_ORIGINS ||
+    env.OCW_SETUP_TOKEN
+  ) {
+    return false;
+  }
+  if (env.NODE_ENV && env.NODE_ENV !== "test") return false;
+  if (env.OCW_MODEL_PROVIDER && env.OCW_MODEL_PROVIDER !== "mock") return false;
+  return true;
+}
+
 export interface TestStack {
   db: TestDatabase;
-  redis: StartedRedisContainer;
+  redis: TestRedis;
   env: Env;
   built: BuiltApp;
   baseUrl: string;
@@ -32,6 +60,8 @@ export interface TestStack {
 }
 
 export interface TestStackOptions {
+  /** Pre-created database (e.g. cloned from a pre-seeded fixture template); `stop()` stops it as usual. */
+  db?: TestDatabase;
   /** A real local runtime needs the issuer to equal the loopback origin before the API is built. */
   useListenerOrigin?: true;
   messagingWorker?: ConnectWorker;
@@ -130,12 +160,17 @@ async function startWithPorts<T extends { stop(): Promise<unknown> }>(
   }
 }
 
+/** The worker slot's shared Redis, emptied; a container of its own outside the integration run's global setup. */
+async function startTestRedis(): Promise<TestRedis> {
+  return (await leaseTestRedis()) ?? startWithPorts(newTestRedis, publishedRedisPort);
+}
+
 /** Real PostgreSQL 18 + Redis 8 (testcontainers) and the full API listening on a random port. */
 export async function startTestStack(opts: TestStackOptions = {}): Promise<TestStack> {
   // Both containers or neither (WINDOWS #213): a failed start stops the one that came up.
   const [db, redis] = await startAllOrNone([
-    startTestDatabase(startWithPorts),
-    startWithPorts(() => new RedisContainer("redis:8"), publishedRedisPort),
+    opts.db ? Promise.resolve(opts.db) : startTestDatabase(startWithPorts),
+    startTestRedis(),
   ]);
   const stopContainers = () => Promise.allSettled([db.stop(), redis.stop()]);
   try {
@@ -163,7 +198,7 @@ async function loopbackPort(): Promise<number> {
 
 async function buildStack(
   db: TestDatabase,
-  redis: StartedRedisContainer,
+  redis: TestRedis,
   opts: TestStackOptions,
   stopContainers: () => Promise<unknown>,
 ): Promise<TestStack> {
@@ -212,6 +247,8 @@ async function buildStack(
     baseUrl: `http://127.0.0.1:${port}`,
     async stop() {
       // The containers stop whatever the app's close does (WINDOWS #213); its failure is still reported.
+      // Close idle/lingering test HTTP keep-alive or SSE sockets so Fastify's server.close() never stalls 72 s.
+      built.app.server.closeAllConnections();
       try {
         await built.close();
       } finally {
@@ -227,7 +264,12 @@ export class TestClient {
   constructor(
     private readonly baseUrl: string,
     private readonly origin: string = WEB_ORIGIN,
-  ) {}
+    initialCookies?: readonly (readonly [string, string])[],
+  ) {
+    if (initialCookies) {
+      for (const [k, v] of initialCookies) this.cookies.set(k, v);
+    }
+  }
 
   get cookieHeader() {
     return [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; ");

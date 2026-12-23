@@ -9,6 +9,9 @@ import {
   CreateMemberAccountShareRequest,
   connectorOAuthUrls,
   IdParams,
+  isApiConnector,
+  isOrgCredentialMode,
+  isProviderHostedMode,
   McpServer,
   MemberAccountShare,
   MemberAccountShareList,
@@ -19,29 +22,41 @@ import {
   ReadersPreview,
   usesConnectorProxy,
 } from "@ocw/contracts";
-import { connectorConnections, mcpServers, mcpServerTools, type Tx, tenantOf } from "@ocw/db";
-import { asc, eq, inArray } from "drizzle-orm";
+import { connectorAccounts, mcpServers, mcpServerTools, type Tx, tenantOf } from "@ocw/db";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { FastifyBaseLogger, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, type AuthContext, authOf, type Core, tenant } from "../../core";
+import type { ConnectCards } from "../../lib/chat-agent-bridge";
 import { egressFor } from "../../lib/egress";
 import { conflict, HttpError, notFound } from "../../lib/errors";
 import { createConversationAccess } from "../chat";
 import { getMcpServer, mcpReadOptions, mcpServerUsable, setOAuthStatus, usableMcpServerSql } from "../mcp";
 import type { PermissionService } from "../organization";
 import { orgResource } from "../organization";
+import { pickAccount } from "./account-choice";
+import { accountCandidates } from "./account-store";
 import { registerAccountRoutes } from "./accounts";
-import { botSignInFailed, completeBotSignIn } from "./bot-accounts";
+import { advancedLimit } from "./advanced/key-routes";
+import { apiFlowCurrent, apiMemberTargetCurrent } from "./api-oauth";
+import { apiOAuthEgress } from "./api-oauth-egress";
+import { pinAccountVersion } from "./api-versions";
+import { type BotSignInCard, botSignInFailed, completeBotSignIn, connectBotFailureOf } from "./bot-accounts";
 import { clientMetadataDocument } from "./client-metadata";
+import { answerConnectCard as answerCard, connectFailureOf } from "./connect-api";
 import {
   accessTokenFor,
+  accountVersionOf,
   ConnectorTokenUnavailableError,
+  type CredentialKey,
   clientSecretFor,
   credentialKeyOf,
+  credentialReference,
   disconnect,
   oauthBundleOf,
   perMemberServer,
+  primaryOrgAccountKey,
   reconnectReasonOf,
   storeConnection,
 } from "./credentials";
@@ -67,7 +82,8 @@ import {
   type TokenBundle,
 } from "./oauth";
 import { completeOrgSignIn, orgSignInFailed } from "./org-routes";
-import { probeConnector } from "./probe";
+import { probeConnector, probeHostedAccount } from "./probe";
+import { providerState } from "./providers/registry";
 import { createShare, listShares, previewReaders, revokeShare, type SharesDeps } from "./shares";
 import { registerConnectorSheetRoutes } from "./sheet";
 
@@ -85,7 +101,11 @@ const CallbackQuery = z.object({
 });
 
 type ServerRow = typeof mcpServers.$inferSelect;
-type ConnectionRow = typeof connectorConnections.$inferSelect;
+/** What a member's own account shows on the listing (a stored member row or its `connector_accounts` twin). */
+type MemberAccountView = Pick<
+  typeof connectorAccounts.$inferSelect,
+  "connectedAt" | "lastUsedAt" | "scopes" | "accountLabel" | "lastError"
+> & { status: "connected" | "needs_reconnect" };
 
 function oauthStatusOf(core: Core, server: ServerRow): MemberConnector["oauthStatus"] {
   if (server.authMode !== "per_member_oauth") return null;
@@ -93,9 +113,11 @@ function oauthStatusOf(core: Core, server: ServerRow): MemberConnector["oauthSta
   return server.oauthStatus ?? "ready";
 }
 
-function memberConnectorOf(core: Core, server: ServerRow, row: ConnectionRow | null): MemberConnector {
+function memberConnectorOf(core: Core, server: ServerRow, row: MemberAccountView | null): MemberConnector {
   const key = server.authMode === "per_member_secret";
+  const api = isApiConnector(server.transport);
   return {
+    ...(api ? { api: true as const } : {}),
     serverId: server.id,
     name: server.name,
     safeName: server.safeName,
@@ -105,8 +127,8 @@ function memberConnectorOf(core: Core, server: ServerRow, row: ConnectionRow | n
     lastUsedAt: row?.lastUsedAt ? new Date(row.lastUsedAt).toISOString() : null,
     scopes: row?.status === "connected" ? row.scopes : [],
     oauthStatus: oauthStatusOf(core, server),
-    secretHeaderName: key ? (server.memberHeaderName ?? "Authorization") : null,
-    secretHeaderPrefix: key ? (server.memberHeaderPrefix ?? null) : null,
+    secretHeaderName: key && !api ? (server.memberHeaderName ?? "Authorization") : null,
+    secretHeaderPrefix: key && !api ? (server.memberHeaderPrefix ?? null) : null,
     accountLabel: !key && row?.status === "connected" ? (row.accountLabel ?? null) : null,
     reconnectReason: row?.status === "needs_reconnect" ? reconnectReasonOf(row.lastError) : null,
   };
@@ -114,10 +136,66 @@ function memberConnectorOf(core: Core, server: ServerRow, row: ConnectionRow | n
 
 const missing = () => notFound("Connector not found", "connector_not_found");
 
+/** Settings retries always resolve the current audience and pin the selected ID before opening a session. */
+async function retryHostedProbe(
+  core: Core,
+  actor: { organizationId: string; userId: string },
+  serverId: string,
+  ownerAccountId?: string,
+) {
+  const { organizationId, userId } = actor;
+  const ctx = { organizationId, userId };
+  const account = await core.db.withTenant(ctx, async (tx) => {
+    const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, serverId));
+    if (
+      !server?.orgEnabled ||
+      !isProviderHostedMode(server.authMode) ||
+      server.url !== core.env.composioBaseUrl ||
+      (ownerAccountId && (server.status !== "error" || (await providerState(tx, core)) !== "on"))
+    )
+      throw missing();
+    const candidates = await accountCandidates(tx, { serverId, userId, agentId: null });
+    const chosen = pickAccount({
+      candidates,
+      boundAccountId: ownerAccountId,
+      accountChoice: server.accountChoice,
+    });
+    if (ownerAccountId && (!("account" in chosen) || chosen.account.custody !== "member")) throw missing();
+    if (!("account" in chosen)) throw credentialError("not_connected", server);
+    if (chosen.account.status !== "connected") throw credentialError("needs_reconnect", server);
+    return chosen.account;
+  });
+  const { accountId, audienceKind } = account;
+  const result = await probeHostedAccount(core, {
+    ...ctx,
+    serverId,
+    accountId,
+    audience: { kind: audienceKind },
+  });
+  await core.db.withTenant(ctx, (tx) =>
+    core.audit.record(tx, {
+      action: "connector.probed",
+      resourceType: "mcp_server",
+      resourceId: serverId,
+      result: result.ok ? "success" : "error",
+      metadata: {
+        serverId,
+        accountId,
+        audience: audienceKind,
+        surface: "settings_probe",
+        ...(result.code ? { code: result.code } : {}),
+      },
+    }),
+  );
+  return result;
+}
+
 /** A per-member connector of the caller's organization in the expected mode: 404 when absent, 409 in another mode. */
 async function serverIn(tx: Tx, id: string, mode?: ServerRow["authMode"], lock = false): Promise<ServerRow> {
   const server = await perMemberServer(tx, id, lock);
   if (!server || (mode && !(await mcpServerUsable(tx, id, tenantOf(tx).userId ?? "")))) throw missing();
+  if (mode && isApiConnector(server.transport))
+    throw conflict("Use the API connection card", "api_connector_managed");
   if (mode && server.authMode !== mode) {
     throw conflict(
       mode === "per_member_secret"
@@ -149,7 +227,9 @@ async function recordConnectFailed(
     .catch(() => {});
 }
 
-type Redeemed = { ok: true; serverId: string; accountId: string } | { ok: false; code: ConnectorErrorCode };
+type Redeemed =
+  | { ok: true; serverId: string; accountId: string; accountVersion: string; providerLabel: string | null }
+  | { ok: false; code: ConnectorErrorCode };
 
 /**
  * Redeems a member's authorization code (07.4-10): the permission and server re-decision, the code exchange with the
@@ -170,6 +250,8 @@ async function redeemMemberCode(
     if (
       server?.authMode !== "per_member_oauth" ||
       server.url !== f.discovered.serverUrl ||
+      !(await apiFlowCurrent(tx, core, f, server)) ||
+      !(await apiMemberTargetCurrent(tx, f)) ||
       !(await mcpServerUsable(tx, f.serverId, f.userId)) ||
       !(await perms.decide(tx, { kind: "user", userId: f.userId }, "connector.connect", orgResource()))
         .allowed
@@ -180,7 +262,7 @@ async function redeemMemberCode(
   });
   if (!prepared) return { ok: false, code: "flow_expired" };
   const { d, client } = flowAuth(f, prepared.clientSecret);
-  const egress = egressFor(core.env);
+  const egress = f.apiVersionId ? apiOAuthEgress(core) : egressFor(core.env);
   let bundle: TokenBundle;
   try {
     bundle = await exchangeCode(egress, d, client, {
@@ -193,49 +275,60 @@ async function redeemMemberCode(
     return { ok: false, code: err instanceof ConnectorOAuthError ? err.code : "token_exchange_failed" };
   }
 
-  let stored: "gone" | { needsProbe: boolean; accountId: string };
+  type Stored = {
+    needsProbe: boolean;
+    accountId: string;
+    accountVersion: string;
+    providerLabel: string | null;
+  };
+  let stored: "gone" | Stored;
   try {
-    stored = await core.db.withTenant(
-      ctx,
-      async (tx): Promise<"gone" | { needsProbe: boolean; accountId: string }> => {
-        // Held until commit: a concurrent URL or mode change waits, or has already happened and is read here.
-        const server = await perMemberServer(tx, f.serverId, true);
-        if (
-          server?.authMode !== "per_member_oauth" ||
-          server.url !== f.discovered.serverUrl ||
-          !(await mcpServerUsable(tx, f.serverId, f.userId)) ||
-          !(await perms.decide(tx, { kind: "user", userId: f.userId }, "connector.connect", orgResource()))
-            .allowed
-        )
-          return "gone";
-        const row = await storeConnection(tx, core, {
-          userId: f.userId,
+    stored = await core.db.withTenant(ctx, async (tx): Promise<"gone" | Stored> => {
+      // Held until commit: a concurrent URL or mode change waits, or has already happened and is read here.
+      const server = await perMemberServer(tx, f.serverId, true);
+      if (
+        server?.authMode !== "per_member_oauth" ||
+        server.url !== f.discovered.serverUrl ||
+        !(await apiFlowCurrent(tx, core, f, server)) ||
+        !(await mcpServerUsable(tx, f.serverId, f.userId)) ||
+        !(await perms.decide(tx, { kind: "user", userId: f.userId }, "connector.connect", orgResource()))
+          .allowed ||
+        !(await apiMemberTargetCurrent(tx, f, true))
+      )
+        return "gone";
+      const row = await storeConnection(tx, core, {
+        userId: f.userId,
+        serverId: f.serverId,
+        bundle: oauthBundleOf(bundle),
+        ...(f.account ? { account: f.account } : {}),
+      });
+      if (f.apiVersionId) await pinAccountVersion(tx, { accountId: row.id, versionId: f.apiVersionId }, core);
+      if (server.oauthStatus === "needs_client" || server.oauthStatus === "error") {
+        await setOAuthStatus(tx, server.id, null);
+      }
+      await core.audit.record(tx, {
+        action: "connector.connected",
+        resourceType: "connector_connection",
+        resourceId: row.id,
+        metadata: {
           serverId: f.serverId,
-          bundle: oauthBundleOf(bundle),
-          ...(f.account ? { account: f.account } : {}),
-        });
-        if (server.oauthStatus === "needs_client" || server.oauthStatus === "error") {
-          await setOAuthStatus(tx, server.id, null);
-        }
-        await core.audit.record(tx, {
-          action: "connector.connected",
-          resourceType: "connector_connection",
-          resourceId: row.id,
-          metadata: {
-            serverId: f.serverId,
-            connectionId: row.id,
-            method: "oauth",
-            issuer: bundle.issuer,
-          },
-        });
-        const [tool] = await tx
-          .select({ name: mcpServerTools.name })
-          .from(mcpServerTools)
-          .where(eq(mcpServerTools.serverId, f.serverId))
-          .limit(1);
-        return { needsProbe: tool === undefined, accountId: row.id };
-      },
-    );
+          connectionId: row.id,
+          method: "oauth",
+          issuer: bundle.issuer,
+        },
+      });
+      const [tool] = await tx
+        .select({ name: mcpServerTools.name })
+        .from(mcpServerTools)
+        .where(eq(mcpServerTools.serverId, f.serverId))
+        .limit(1);
+      return {
+        needsProbe: !f.apiVersionId && tool === undefined,
+        accountId: row.id,
+        accountVersion: accountVersionOf(row),
+        providerLabel: row.accountLabel ?? null,
+      };
+    });
   } catch {
     // Nothing was stored: do not leave a live grant behind at the provider.
     await revokeToken(egress, bundle, prepared.clientSecret);
@@ -252,7 +345,13 @@ async function redeemMemberCode(
       url: f.discovered.serverUrl,
     });
   }
-  return { ok: true, serverId: f.serverId, accountId: stored.accountId };
+  return {
+    ok: true,
+    serverId: f.serverId,
+    accountId: stored.accountId,
+    accountVersion: stored.accountVersion,
+    providerLabel: stored.providerLabel,
+  };
 }
 
 /** ADR-0116: an installed sign-in whose record is gone. Fixed text, no redirect, nothing from the query. */
@@ -327,15 +426,60 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
           // Member modes only: an organization-account server is the organization's, never a member's (07.14).
           .where(inArray(mcpServers.authMode, [...PER_MEMBER_MODES]))
           .orderBy(asc(mcpServers.name), asc(mcpServers.createdAt));
-        const rows = await tx
-          .select()
-          .from(connectorConnections)
-          .where(eq(connectorConnections.userId, userId));
+        // The caller's own member-custody accounts (07.40 D-04): RLS and the restrictive owner policy hide every other
+        // member's, and the owner filter keeps this listing to the caller even for a lens that could read more.
+        const rows = (
+          await tx
+            .select({
+              account: connectorAccounts,
+              name: mcpServers.name,
+              mode: mcpServers.authMode,
+              inventory: mcpServers.status,
+              enabled: mcpServers.orgEnabled,
+              base: mcpServers.url,
+              usable: usableMcpServerSql(userId),
+            })
+            .from(connectorAccounts)
+            .innerJoin(mcpServers, eq(mcpServers.id, connectorAccounts.serverId))
+            .where(and(eq(connectorAccounts.custody, "member"), eq(connectorAccounts.ownerUserId, userId)))
+            .orderBy(asc(mcpServers.name), asc(connectorAccounts.label))
+        ).flatMap(({ account: r, name, mode, inventory, enabled, base, usable }) =>
+          r.status === "pending"
+            ? []
+            : [
+                {
+                  ...r,
+                  status: r.status,
+                  name,
+                  mode,
+                  retry:
+                    r.method === "provider" &&
+                    r.status === "connected" &&
+                    inventory === "error" &&
+                    enabled &&
+                    usable &&
+                    base === core.env.composioBaseUrl,
+                },
+              ],
+        );
+        const retryEnabled =
+          canConnect && rows.some((r) => r.retry) && (await providerState(tx, core)) === "on";
         const byServer = new Map(rows.filter((r) => r.isDefault).map((r) => [r.serverId, r]));
         const listed = servers.filter(
           ({ server, usable }) => (canConnect && usable) || byServer.has(server.id),
         );
         return {
+          // Hosted sign-ins are individual withdrawal targets, even after access narrows.
+          hostedAccounts: rows
+            .filter((r) => r.method === "provider" && isProviderHostedMode(r.mode))
+            .map(({ id, serverId, name, label, status, retry }) => ({
+              id,
+              serverId,
+              name,
+              label,
+              status,
+              ...(retry && retryEnabled ? { retryProbe: true as const } : {}),
+            })),
           connectors: listed.map(({ server: s, usable }) => ({
             ...memberConnectorOf(core, s, byServer.get(s.id) ?? null),
             usable: usable && canConnect,
@@ -460,8 +604,75 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
         f.principal === "organization"
           ? orgSignInFailed(core, req, reply, f, code)
           : f.principal === "bot"
-            ? botSignInFailed(core, req, reply, f, code)
-            : failed(code);
+            ? botSignInFailed(core, req, reply, f, code, botCard())
+            : f.connect && code === "issuer_mismatch"
+              ? connectFailed(code)
+              : failed(code);
+      /**
+       * 07.41-05 (D-02 station 8): a member sign-in started from a `connect` card answers that card and lands in its chat
+       * (`f.connect` only; every other flow keeps the redirects above and below). Run as the flow's own user, whose
+       * session the callback has checked first: a session mismatch never touches the card. The route comes back
+       * validated as an internal app route; anything else falls back to the flow's usual redirect. The one
+       * implementation the organization callbacks use too (`connect-api.ts`, 07.41 review IN-06).
+       */
+      const answerConnectCard = (act: (cards: ConnectCards, tx: Tx) => Promise<{ route: string | null }>) =>
+        answerCard(core, req, f, act);
+      /**
+       * 07.41-25 (gap A): a bot's fixed account sign-in started from a `connect` card answers that card the same way (the
+       * one `answerConnectCard`), as the flow's own user; undefined for every other bot sign-in (the bot's page).
+       */
+      const botCard = (): BotSignInCard | undefined => {
+        const connect = f.connect;
+        if (!connect) return undefined;
+        return {
+          fail: (code) =>
+            answerConnectCard((cards, tx) =>
+              cards.fail(tx, {
+                requestId: connect.requestId,
+                actionHash: connect.actionHash,
+                userId: f.userId,
+                code: connectBotFailureOf(code),
+              }),
+            ),
+          complete: (accountId, providerLabel, accountVersion) =>
+            answerConnectCard((cards, tx) =>
+              cards.complete(tx, {
+                requestId: connect.requestId,
+                actionHash: connect.actionHash,
+                userId: f.userId,
+                serverId: f.serverId,
+                accountId,
+                accountVersion,
+                providerLabel,
+              }),
+            ),
+        };
+      };
+      /** `failed`, then the card fails too (vendor cancel, service down, or no longer allowed) and the chat opens. */
+      const connectFailed = async (code: ConnectorErrorCode) => {
+        const connect = f.connect;
+        if (!connect) return failed(code);
+        req.log.info({ serverId: f.serverId, code }, "connector callback refused");
+        await core.db
+          .withTenant({ organizationId: f.organizationId, userId: f.userId }, (tx) =>
+            core.audit.record(tx, {
+              action: "connector.connect_failed",
+              resourceType: "mcp_server",
+              resourceId: f.serverId,
+              metadata: { serverId: f.serverId, code },
+            }),
+          )
+          .catch(() => {});
+        const location = await answerConnectCard((cards, tx) =>
+          cards.fail(tx, {
+            requestId: connect.requestId,
+            actionHash: connect.actionHash,
+            userId: f.userId,
+            code: connectFailureOf(code),
+          }),
+        );
+        return location ? reply.redirect(location, 302) : fail(code, f.serverId);
+      };
 
       // Account binding (T-07.4-10-01): only the user who started the flow, in the same organization, completes it.
       const session = await core.identity.authenticate(req.headers).catch(() => null);
@@ -476,9 +687,12 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
         return sharedFailed("issuer_mismatch");
       }
       if (f.principal === "organization") return completeOrgSignIn(core, perms, req, reply, f, session, q);
-      if (f.principal === "bot") return completeBotSignIn(core, perms, req, reply, f, session, q);
-      if (q.error) return failed(q.error === "access_denied" ? "access_denied" : "token_exchange_failed");
-      if (!q.code) return failed("token_exchange_failed");
+      if (f.principal === "bot") return completeBotSignIn(core, perms, req, reply, f, session, q, botCard());
+      // 07.41-05: a sign-in started from a `connect` card fails its card too (`connectFailed` = `failed` without it).
+      const memberFailed = f.connect ? connectFailed : failed;
+      if (q.error)
+        return memberFailed(q.error === "access_denied" ? "access_denied" : "token_exchange_failed");
+      if (!q.code) return memberFailed("token_exchange_failed");
 
       const redeemed = await redeemMemberCode(
         core,
@@ -492,7 +706,24 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
         },
         q.code,
       );
-      if (!redeemed.ok) return failed(redeemed.code);
+      if (!redeemed.ok) return memberFailed(redeemed.code);
+      // 07.41-05 (D-02 station 8): saved and probed, so the card becomes the receipt and the bot continues, in the chat.
+      const connect = f.connect;
+      if (connect) {
+        const saved = redeemed;
+        const location = await answerConnectCard((cards, tx) =>
+          cards.complete(tx, {
+            requestId: connect.requestId,
+            actionHash: connect.actionHash,
+            userId: f.userId,
+            serverId: f.serverId,
+            accountId: saved.accountId,
+            accountVersion: saved.accountVersion,
+            providerLabel: saved.providerLabel,
+          }),
+        );
+        if (location) return reply.redirect(location, 302);
+      }
       if (f.account)
         return reply.redirect(
           core.env.OCW_PUBLIC_WEB_URL.replace(/\/+$/u, "") +
@@ -678,8 +909,25 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
     },
   );
 
+  // An owner can retry a failed first inventory. Never expose the admin server DTO on this route.
+  app.post(
+    "/connectors/:id/accounts/:accountId/probe",
+    {
+      preHandler: [...member.preHandler],
+      config: { ...member.config, rateLimit: advancedLimit("advanced-retry") },
+      schema: { tags, params: IdParams.extend({ accountId: IdParams.shape.id }) },
+    },
+    async (req, reply) => {
+      const result = await retryHostedProbe(core, authOf(req), req.params.id, req.params.accountId);
+      if (!result.ok) throw new HttpError(502, "connector_unavailable", "Could not load tools. Try again.");
+      return reply.code(204).send();
+    },
+  );
+
   // Settings › MCP servers "Re-probe" of a proxied connector (UI-SPEC R6; 07.14 D-05): a member-mode connector with the
-  // admin's OWN connection only, an organization-account one with the organization's credential.
+  // admin's OWN connection only, an organization-account one with the organization connection Settings shows (07.40
+  // review MD-03: the per-server account, else the oldest company-wide shared account, as `primaryOrgAccountKey`
+  // resolves it), audited `connector.probed` with the account id, its audience and the surface.
   app.post(
     "/connectors/:id/probe",
     {
@@ -692,9 +940,21 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
       const server = await core.db.withTenant(tenant(req), async (tx) => {
         const [row] = await tx.select().from(mcpServers).where(eq(mcpServers.id, req.params.id)).limit(1);
         if (!row || !usesConnectorProxy(row.authMode)) throw missing();
+        if (isApiConnector(row.transport))
+          throw conflict("API tools come from the saved version", "api_connector_managed");
+        if (isProviderHostedMode(row.authMode) && !(await perms.can(req, tx, "connector.connect")))
+          throw missing();
         return row;
       });
-      const key = credentialKeyOf(server, auth);
+      if (isProviderHostedMode(server.authMode)) {
+        await retryHostedProbe(core, auth, server.id);
+        return core.db.withTenant(tenant(req), (tx) => getMcpServer(tx, server.id, mcpReadOptions(core)));
+      }
+      const primary = isOrgCredentialMode(server.authMode)
+        ? await core.db.withTenant(tenant(req), (tx) => primaryOrgAccountKey(tx, server.id, auth.userId))
+        : null;
+      if (isOrgCredentialMode(server.authMode) && !primary) throw credentialError("not_connected", server);
+      const key: CredentialKey = primary?.key ?? credentialKeyOf(server, auth);
       const token = await accessTokenFor(core, key).catch((err) => {
         if (err instanceof ConnectorTokenUnavailableError) {
           throw new HttpError(
@@ -706,12 +966,28 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
         throw err;
       });
       if (!token.ok) throw credentialError(token.reason, server);
-      await probeConnector(
+      const probed = await probeConnector(
         core,
         { organizationId: auth.organizationId, userId: auth.userId, serverId: server.id },
         token,
       );
-      return core.db.withTenant(tenant(req), (tx) => getMcpServer(tx, req.params.id, mcpReadOptions(core)));
+      return core.db.withTenant(tenant(req), async (tx) => {
+        const used = primary ? { id: primary.key.accountId } : await credentialReference(tx, key);
+        await core.audit.record(tx, {
+          action: "connector.probed",
+          resourceType: "mcp_server",
+          resourceId: server.id,
+          ...(probed.ok ? {} : { result: "error" as const }),
+          metadata: {
+            serverId: server.id,
+            accountId: used?.id ?? null,
+            audience: primary?.audience ?? "owner",
+            surface: "settings_probe",
+            ...(probed.code ? { code: probed.code } : {}),
+          },
+        });
+        return getMcpServer(tx, req.params.id, mcpReadOptions(core));
+      });
     },
   );
 

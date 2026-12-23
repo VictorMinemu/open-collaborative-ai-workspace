@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  isApiConnector,
   isOrgCredentialMode,
   isPerMemberMode,
   type McpServer,
@@ -110,6 +111,7 @@ type Arrival = {
 };
 
 const MODE_BADGE: Record<McpServer["authMode"], string | null> = {
+  provider_hosted: "Advanced connection (Composio)",
   org_secret: null,
   per_member_oauth: "Member sign-in",
   per_member_secret: "Member key",
@@ -532,7 +534,10 @@ function ServerCard({
       : server.status === "pending" && orgAccount
         ? ORG_PENDING
         : STATUS[server.status];
-  const transport = TRANSPORTS.find((t) => t.value === server.transport)?.label ?? server.transport;
+  const apiConnector = isApiConnector(server.transport);
+  const transport = apiConnector
+    ? "API"
+    : (TRANSPORTS.find((t) => t.value === server.transport)?.label ?? server.transport);
   const modeBadge = MODE_BADGE[server.authMode];
   const oauthBadge = server.oauthStatus ? OAUTH_BADGE[server.oauthStatus] : undefined;
   const preRegistered = server.oauthClients.find((c) => c.method === "pre_registered");
@@ -682,17 +687,19 @@ function ServerCard({
           ) : null}
         </div>
         <div className="flex w-full gap-1 sm:w-auto">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={reprobe}
-            disabled={probing || status.busy || (!proxied && !server.orgEnabled)}
-            data-testid="mcp-reprobe"
-            className={cn("flex-1 sm:flex-none", TOUCH)}
-            title={proxied || server.orgEnabled ? undefined : "Turn it on for bots first"}
-          >
-            <RefreshCw className={cn(probing && "animate-spin")} /> Re-probe
-          </Button>
+          {!apiConnector ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={reprobe}
+              disabled={probing || status.busy || (!proxied && !server.orgEnabled)}
+              data-testid="mcp-reprobe"
+              className={cn("flex-1 sm:flex-none", TOUCH)}
+              title={proxied || server.orgEnabled ? undefined : "Turn it on for bots first"}
+            >
+              <RefreshCw className={cn(probing && "animate-spin")} /> Re-probe
+            </Button>
+          ) : null}
           <Button
             variant="ghost"
             size="sm"
@@ -714,7 +721,7 @@ function ServerCard({
         </div>
       </div>
 
-      {orgAccount ? (
+      {!apiConnector && orgAccount ? (
         <OrgConnectionRow server={server} oauthAvailable={oauthAvailable} onEdit={onEdit} />
       ) : null}
 

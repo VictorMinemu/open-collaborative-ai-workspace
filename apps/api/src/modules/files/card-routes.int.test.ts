@@ -1,11 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { CardFile, CardListAnswer, type CardRoot, CardTextAnswer } from "@ocw/contracts";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { type ConnectorsStack, ok, startConnectorsStack } from "../../testing-connectors";
+import {
+  type ConnectorsStack,
+  ok,
+  PRE_REGISTERED_CC,
+  registerOrgConnector,
+  startConnectorsStack,
+} from "../../testing-connectors";
 import { seedSkill } from "../../testing-skills";
+import { type SharedAccountAudience, storeSharedAccount } from "../connectors";
 
 let s: ConnectorsStack;
-let agentId: string, automationId: string, serviceId: string, skillId: string;
+let agentId: string, automationId: string, serviceId: string, skillId: string, serviceTool: string;
 const secret = "FAKE-SECRET-0730";
 const list = (root: CardRoot, id = agentId) => `/api/v1/agents/${id}/files/cards?root=${root}`;
 const path = (root: CardRoot, id: string, text = false, agent = agentId) =>
@@ -60,6 +67,7 @@ beforeAll(async () => {
     [serviceId],
   );
   const tool = rows[0].safe_name + "__report";
+  serviceTool = tool;
   await s.su.query(
     "insert into app.mcp_server_tools(organization_id,server_id,name,openclaw_name,read_only) values ($1,$2,'report',$3,true)",
     [s.orgA, serviceId, tool],
@@ -99,6 +107,97 @@ it("the connector only exposes that viewer's account labels, grants and counts",
   expect(markdown).toContain("Work");
   expect(markdown).not.toContain("Not Sam");
 });
+it("an organization server's card names the shared account that would answer for this viewer (07.40 D-03, D-04)", async () => {
+  const server = await registerOrgConnector(s, { name: "Mailbox" });
+  const { rows } = await s.su.query(
+    "update app.mcp_servers set status='ready',personal_allowed=true,org_enabled=true where id=$1 returning safe_name",
+    [server.id],
+  );
+  const tool = rows[0].safe_name + "__inbox";
+  await s.su.query(
+    "insert into app.mcp_server_tools(organization_id,server_id,name,openclaw_name,read_only) values ($1,$2,'inbox',$3,true)",
+    [s.orgA, server.id, tool],
+  );
+  const soporte = (
+    await ok(
+      s.victor.request("POST", "/api/v1/units", { kind: "department", name: "Soporte", parentId: null }),
+    )
+  ).id;
+  await ok(s.victor.request("POST", `/api/v1/units/${soporte}/members`, { userId: s.samId }));
+  const { core } = s.stack.built;
+  const share = (label: string, audience: SharedAccountAudience) =>
+    core.db.withTenant({ organizationId: s.orgA, userId: s.victorId }, (tx) =>
+      storeSharedAccount(tx, core, {
+        serverId: server.id,
+        label,
+        audience,
+        method: "client_credentials",
+        bundle: {
+          kind: "client_credentials",
+          clientId: PRE_REGISTERED_CC,
+          clientSecret: secret,
+          tokenEndpoint: `${s.fakeBase}/mcp-oauth/token`,
+          issuer: `${s.fakeBase}/mcp-oauth`,
+          resource: `${s.fakeBase}/mcp-oauth/mcp`,
+          revocationEndpoint: null,
+          authMethod: "client_secret_post",
+          scopes: [],
+        },
+        createdBy: s.victorId,
+      }),
+    );
+  await share("info@", { kind: "company" });
+  await share("soporte@", { kind: "units", unitIds: [soporte] });
+  await ok(
+    s.sam.request("PATCH", "/api/v1/agents/" + agentId + "/capabilities", {
+      tools: [
+        { sourceKind: "mcp", sourceId: serviceId, tool: serviceTool },
+        { sourceKind: "mcp", sourceId: server.id, tool },
+      ],
+    }),
+  );
+  const alexAgent = (await ok(s.alex.request("POST", "/api/v1/agents/personal", {}))).agent.id;
+  await ok(
+    s.alex.request("PATCH", "/api/v1/agents/" + alexAgent + "/capabilities", {
+      tools: [{ sourceKind: "mcp", sourceId: server.id, tool }],
+    }),
+  );
+  // Sam is in Soporte: the team account is the most specific one, and the company label is not his answer.
+  expect(await entries("connector")).toContainEqual(
+    expect.objectContaining({ id: server.id, trailing: { kind: "status", value: "Connected" } }),
+  );
+  expect(await card("connector", server.id)).toMatchObject({
+    status: "Connected",
+    accounts: [{ label: "soporte@", isDefault: false }],
+    organizationAccount: true,
+  });
+  // Alex is not: the company account answers, never Soporte's, and Sam's own Ledger account never shows.
+  const alexCard = CardFile.parse(
+    await ok(
+      s.alex.request(
+        "GET",
+        "/api/v1/files/card?ref=" +
+          encodeURIComponent(JSON.stringify({ root: "connector", id: server.id, agentId: alexAgent })),
+      ),
+    ),
+  );
+  expect(alexCard).toMatchObject({
+    status: "Connected",
+    accounts: [{ label: "info@", isDefault: false }],
+    organizationAccount: true,
+  });
+  expect(JSON.stringify(alexCard)).not.toMatch(/soporte@|Work|FAKE-SECRET-0730/);
+  const alexList = CardListAnswer.parse(
+    await ok(s.alex.request("GET", list("connector", alexAgent))),
+  ).entries;
+  expect(alexList.map((e) => e.id)).toEqual([server.id]);
+  // Sam's own per-member account keeps today's card (own labels, never the shared ones).
+  expect(await card("connector", serviceId)).toMatchObject({
+    status: "Connected",
+    accounts: [{ label: "Work", isDefault: true }],
+    organizationAccount: false,
+  });
+});
 it("names the effective skill and renders sanitized Markdown without exposing credentials, URLs or HTML", async () => {
   expect(await entries("skill-card")).toContainEqual(
     expect.objectContaining({ id: skillId, title: "Sales" }),
@@ -129,5 +228,51 @@ it("uses a uniform miss across agents, members, administrators, tenants and inve
     }
     for (const url of [path(root, randomUUID()), path(root, id, true, randomUUID())])
       expect((await s.sam.request("GET", url)).status).toBe(404);
+  }
+});
+
+// 07.40 review MD-05: on a per-member service, a viewer without an own account sees the shared organization-held
+// account their calls use (here the company's key), never "Not connected" and never another member's own account.
+it("a per-member connector card shows the shared account a viewer without an own account uses", async () => {
+  const { core } = s.stack.built;
+  const teamKey = await core.db.withTenant({ organizationId: s.orgA, userId: s.victorId }, (tx) =>
+    storeSharedAccount(tx, core, {
+      serverId: serviceId,
+      label: "team-key",
+      audience: { kind: "company" },
+      method: "secret",
+      bundle: { kind: "secret", value: secret },
+      createdBy: s.victorId,
+    }),
+  );
+  try {
+    const alexAgent = (await ok(s.alex.request("POST", "/api/v1/agents/personal", {}))).agent.id;
+    await ok(
+      s.alex.request("PATCH", "/api/v1/agents/" + alexAgent + "/capabilities", {
+        tools: [{ sourceKind: "mcp", sourceId: serviceId, tool: serviceTool }],
+      }),
+    );
+    const alexCard = CardFile.parse(
+      await ok(
+        s.alex.request(
+          "GET",
+          "/api/v1/files/card?ref=" +
+            encodeURIComponent(JSON.stringify({ root: "connector", id: serviceId, agentId: alexAgent })),
+        ),
+      ),
+    );
+    expect(alexCard).toMatchObject({
+      status: "Connected",
+      accounts: [{ label: "team-key", isDefault: false }],
+      organizationAccount: true,
+    });
+    expect(JSON.stringify(alexCard)).not.toMatch(/Not Sam|Work/);
+    // Sam's own account still answers his card.
+    expect(await card("connector", serviceId)).toMatchObject({
+      accounts: [{ label: "Work", isDefault: true }],
+      organizationAccount: false,
+    });
+  } finally {
+    await s.su.query("delete from app.connector_accounts where id=$1", [teamKey.id]);
   }
 });

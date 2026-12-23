@@ -8,6 +8,7 @@ import {
   WS_AUTH_PROTOCOL_PREFIX,
   WS_PROTOCOL,
 } from "@ocw/contracts";
+import type { TestDatabase } from "@ocw/db/testing";
 import WebSocket from "ws";
 import { createFakeModelServer, type FakeModelRequest } from "../../../infra/fake-model/server.mjs";
 import { type BuiltApp, buildApp } from "./app";
@@ -73,13 +74,14 @@ export interface AiStack extends TestStack {
  * (the production shape: no test seed route).
  */
 export async function startAiStack(
-  opts: { env?: Record<string, string>; chatgptOverride?: boolean; fake?: FakeModel } = {},
+  opts: { db?: TestDatabase; env?: Record<string, string>; chatgptOverride?: boolean; fake?: FakeModel } = {},
 ): Promise<AiStack> {
   const fake = opts.fake ?? (await startFakeModel());
   const logs: string[] = [];
   let stack: TestStack;
   try {
     stack = await startTestStack({
+      ...(opts.db ? { db: opts.db } : {}),
       env: {
         LOG_LEVEL: "debug",
         OCW_MODEL_PROVIDER: "mock",
@@ -208,5 +210,12 @@ export async function startSecondInstance(
   );
   await built.app.listen({ host: "127.0.0.1", port: 0 });
   const { port } = built.app.server.address() as AddressInfo;
-  return { built, baseUrl: `http://127.0.0.1:${port}`, stop: () => built.close() };
+  return {
+    built,
+    baseUrl: `http://127.0.0.1:${port}`,
+    stop: () => {
+      built.app.server.closeAllConnections();
+      return built.close();
+    },
+  };
 }

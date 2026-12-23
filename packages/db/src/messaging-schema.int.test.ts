@@ -2,13 +2,12 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { expect, it } from "vitest";
 import { bootstrapRoles, MIGRATIONS_DIR, runMigrations } from "./migrate";
-import { POSTGRES_TEST_IMAGE } from "./testing";
+import { startEmptyTestDatabase } from "./testing";
 
 it("upgrades the predecessor, preserving preferences and enforcing the assignment notice shape and mute", async () => {
   const dirs = readdirSync(MIGRATIONS_DIR)
@@ -16,13 +15,9 @@ it("upgrades the predecessor, preserving preferences and enforcing the assignmen
     .sort();
   const target = "20261216073400_messaging";
   expect(dirs.filter((d) => d.endsWith("_messaging"))).toEqual([target]);
-  const db = await new PostgreSqlContainer(POSTGRES_TEST_IMAGE)
-    .withDatabase("ocw")
-    .withUsername("postgres")
-    .withPassword("postgres")
-    .start();
+  const db = await startEmptyTestDatabase();
   const passwords = { migrator: randomUUID(), auth: randomUUID(), app: randomUUID() };
-  const superuserUrl = db.getConnectionUri();
+  const superuserUrl = db.superuserUrl;
   const migratorUrl = new URL(superuserUrl);
   migratorUrl.username = "ocw_migrator";
   migratorUrl.password = passwords.migrator;

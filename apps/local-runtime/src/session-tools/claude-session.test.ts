@@ -251,7 +251,9 @@ describe("ClaudeCodeRuntime registers the in-process ocw_session server (07.13.1
     });
     await settle();
     const calls = q.methodCalls("setMcpServers") as Array<Record<string, unknown>>;
-    expect(calls).toHaveLength(before + 1);
+    // Taken out, then put in: the SDK keeps the first instance of a name it already has.
+    expect(Object.keys(calls.at(-2) ?? {})).not.toContain("ocw_session");
+    expect(calls).toHaveLength(before + 2);
     expect(q.log.lastIndexOf("setMcpServers:ocw_session")).toBeLessThan(q.log.indexOf("prompt:two"));
     const server = sdkServer(calls.at(-1), "ocw_session");
     if (!server) throw new Error("no ocw_session server");
@@ -493,13 +495,15 @@ describe("07.13.1.1.2 settle: Claude Code's in-process ocw_session (D-06, D-07, 
     });
     await settle();
     const calls = q.methodCalls("setMcpServers") as Array<Record<string, unknown>>;
-    expect(calls).toHaveLength(before + 1);
+    // Taken out, then put in: the SDK keeps the first instance of a name it already has.
+    expect(Object.keys(calls.at(-2) ?? {})).not.toContain("ocw_session");
+    expect(calls).toHaveLength(before + 2);
     expect(Object.keys(calls.at(-1) ?? {}).sort()).toEqual(["ocw_browser", "ocw_session"]);
     expect((await listedOf(sdkServer(calls.at(-1), "ocw_session"))).map((t) => t.name)).toEqual(["rename"]);
     // And back: a grant with settle again re-registers both tools before the next turn's message (p2 is running).
     h.relay.onPrompt(sid, "p3", SETTLE);
     await settle();
-    expect(q.methodCalls("setMcpServers")).toHaveLength(before + 1);
+    expect(q.methodCalls("setMcpServers")).toHaveLength(before + 2);
     q.emit({
       type: "result",
       subtype: "success",
@@ -513,7 +517,7 @@ describe("07.13.1.1.2 settle: Claude Code's in-process ocw_session (D-06, D-07, 
       q.log.indexOf("prompt:three"),
     );
     const again = q.methodCalls("setMcpServers") as Array<Record<string, unknown>>;
-    expect(again).toHaveLength(before + 2);
+    expect(again).toHaveLength(before + 4);
     expect((await listedOf(sdkServer(again.at(-1), "ocw_session"))).map((t) => t.name)).toEqual([
       "rename",
       "settle",

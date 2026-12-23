@@ -45,6 +45,7 @@ export const NoticeKind = z.enum([
   "meeting.due",
   "usage.budget",
   "work_session.follow",
+  "connections.advanced_requested",
 ]);
 export type NoticeKind = z.infer<typeof NoticeKind>;
 
@@ -130,6 +131,12 @@ export const NOTICE_KINDS = {
     digestible: true,
     label: "Agent opened a chat",
   },
+  "connections.advanced_requested": {
+    source: "system",
+    mutable: true,
+    digestible: true,
+    label: "Advanced connections",
+  },
   "digest.daily": { source: "system", mutable: false, digestible: false, label: "Daily summary" },
   "follow_up.due": { source: "follow_up", mutable: false, digestible: false, label: "Follow-ups" },
   // Phase 07.26 (UI-SPEC § 7.6, D-03, D-28).
@@ -212,6 +219,7 @@ export const NoticeLink = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("conversation"), conversationId: Id }),
   z.strictObject({ kind: z.literal("message"), conversationId: Id, messageId: Id }),
   ...RecoveryTarget.options,
+  z.strictObject({ kind: z.literal("advanced_connections") }),
   z.strictObject({ kind: z.literal("account_pool") }),
   z.strictObject({ kind: z.literal("connector_proposal"), proposalId: Id }),
   z.strictObject({ kind: z.literal("connector"), serverId: Id }),
@@ -565,6 +573,10 @@ const NOTICE_TITLES: Readonly<Record<ComposableNoticeKind, TitleSentence>> = {
   "system.agent_chat_opened": {
     uses: ["agent", "title"],
     compose: (p) => `${p.agent ?? "Your agent"} opened ${quoted(p.title, "a chat")}`,
+  },
+  "connections.advanced_requested": {
+    uses: ["person"],
+    compose: (p) => `${p.person ?? "Someone"} is waiting for advanced connections`,
   },
   "digest.daily": {
     uses: [],

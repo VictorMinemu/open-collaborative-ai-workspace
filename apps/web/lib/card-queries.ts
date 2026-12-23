@@ -99,7 +99,8 @@ function patchCachedCard(qc: QueryClient, messageId: string, patch: (card: Agent
 /**
  * 07.26 (D-34, UI-SPEC § 2.2 "Live", § 9): the card kinds whose body is a per-viewer view composed by the API (plan 07's
  * card view registry) and read only through `GET /cards/:id`; realtime events carry none of them. 07.27 (D-11, R11):
- * the `skill_draft` card's view (its asker's alone) joins them.
+ * the `skill_draft` card's view (its asker's alone) joins them. 07.41 (D-03, T-07.41-08-01): the `connect` card's view
+ * (the asker's widget, or the reader's line) joins them, so a realtime frame never carries it.
  */
 export const PER_VIEWER_CARD_KINDS = [
   "profile",
@@ -108,6 +109,7 @@ export const PER_VIEWER_CARD_KINDS = [
   "skill_draft",
   "mini_app",
   "mini_app_draft",
+  "connect",
 ] as const;
 type PerViewerKind = (typeof PER_VIEWER_CARD_KINDS)[number];
 
@@ -119,6 +121,7 @@ const VIEW_FIELD = {
   skill_draft: "skillDraft",
   mini_app: "miniApp",
   mini_app_draft: "miniAppDraft",
+  connect: "connect",
 } as const satisfies Record<PerViewerKind, keyof AgentCard>;
 
 const viewFieldOf = (kind: AgentCard["kind"]) =>
@@ -173,7 +176,9 @@ const at = (c: AgentCard) => Date.parse(c.updatedAt) || 0;
 export function useAgentCard(messageId: string, card: AgentCard): AgentCard {
   const qc = useQueryClient();
   const passive = isMiniAppCard(card.kind);
-  const known = card.viewerCan !== undefined;
+  // mergeMessage retains viewerCan on a live update. A connect card still needs the
+  // viewer's widget from the new version before it can replace the waiting state.
+  const known = card.viewerCan !== undefined && (card.kind !== "connect" || card.connect != null);
   const viewer = useQuery({
     queryKey: cardKeys.card(messageId),
     queryFn: ({ signal }) => api.get(`/api/v1/cards/${messageId}`, { schema: AgentCardSchema, signal }),

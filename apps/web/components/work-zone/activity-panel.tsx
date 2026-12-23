@@ -26,6 +26,14 @@ const promptState = {
   failed: "Failed",
   cancelled: "Cancelled",
 };
+const callState = {
+  awaiting_approval: "Pending",
+  running: "Working",
+  ok: "Completed",
+  refused: "Not done",
+  failed: "Failed",
+  unknown: "Outcome unknown",
+};
 const decision = { pending: "Pending", approved: "Approved", denied: "Denied", expired: "Expired" };
 
 /** Activity carries labels only, even for a participant who can read the full turn. */
@@ -55,6 +63,10 @@ function describeStep(
       };
     case "approval":
       return { action: "Approval", status: decision[item.approval?.status ?? "pending"] };
+    case "connector":
+      return { action: "Connector", status: callState[item.state] };
+    case "connect":
+      return { action: "Connection", status: "Updated" };
     case "error":
       return { action: "Session", status: "Failed" };
     case "system":

@@ -6,6 +6,7 @@ import { Id, IsoDateTime } from "./common";
 import { DELEGATE_KIND, DelegationReview } from "./delegation";
 import { MemoryProposalView } from "./memory";
 import { QuorumProgress } from "./quorum";
+import { RuntimeId } from "./session-events";
 import { ApprovalOrigin, ToolCallApprovalView } from "./tool-approvals";
 import { WorkZoneProposalView } from "./work-zone-proposals";
 
@@ -45,7 +46,8 @@ export type ApprovalKindId = z.infer<typeof ApprovalKindId>;
  * the agent's owner decides alone; registered by the memory module) and `connector.add` (D-28: a member's connector
  * proposal, approvers hold `mcp.manage`; registered by the connectors module). 07.27 (D-11, D-45): `skill.save` (the
  * asker's Save of a skill an agent drafted; registered by the skills module) and `skill.publish` (a publish or promote
- * review; deciders hold `skill.publish` on the target).
+ * review; deciders hold `skill.publish` on the target). 07.42 (ADR-0117 §4): `work_connector.call` (one connector call of
+ * a Work Zone prompt; the prompt's author or the people a tool rule names decide; registered by work-connectors).
  */
 export const MINI_APP_APPROVAL_KINDS = [
   "mini_app.publish",
@@ -60,6 +62,7 @@ export const ACTION_APPROVAL_KINDS = [
   "work_zone.start",
   DELEGATE_KIND,
   ...MINI_APP_APPROVAL_KINDS,
+  "work_connector.call",
 ] as const;
 export const KNOWN_APPROVAL_KINDS = [
   "memory.write",
@@ -73,6 +76,7 @@ export const KNOWN_APPROVAL_KINDS = [
   "work_project.update",
   ...MINI_APP_APPROVAL_KINDS,
   DELEGATE_KIND,
+  "work_connector.call",
 ] as const;
 export type KnownApprovalKind = (typeof KNOWN_APPROVAL_KINDS)[number];
 
@@ -191,6 +195,39 @@ export const ApprovalField = z.object({
 });
 export type ApprovalField = z.infer<typeof ApprovalField>;
 
+/**
+ * Phase 07.42 (`work_connector.call`): which fields of a generic view are what will be sent, set by the server alone. The
+ * labels of those come from whoever asks for the action, so a label never tells them from the server's own lines.
+ */
+export const ApprovalSent = z.object({
+  /** `fields` from this one on are sent; those before it are the server's. */
+  from: z.int().min(0).max(12),
+  /** A name or a value was shortened, or one was left out. `json` has all of it. */
+  cut: z.boolean(),
+  notices: z.object({ hiddenCharacters: z.boolean(), maskedSecret: z.boolean() }),
+  /** Everything that is sent, as pretty JSON: masked, with hidden characters shown. */
+  json: z.string().max(65_536),
+});
+export type ApprovalSent = z.infer<typeof ApprovalSent>;
+
+/** Whether the fields show all that is sent, exactly as it is. False without the server's word for it. */
+export const sentAsShown = (sent: ApprovalSent | undefined): boolean =>
+  !!sent && !sent.cut && !sent.notices.hiddenCharacters && !sent.notices.maskedSecret;
+
+/**
+ * Phase 07.42-17 (`work_connector.call`): the call of a Work Zone prompt a review is about, by stable ids, for a viewer who
+ * reads its session. The names of the service, the action and the account stay on that viewer's own route.
+ */
+export const ApprovalWorkCall = z.strictObject({
+  sessionId: Id,
+  promptId: Id,
+  callId: Id,
+  runtime: RuntimeId,
+  /** Who wrote the prompt. */
+  author: z.strictObject({ id: Id, name: z.string().max(200) }),
+});
+export type ApprovalWorkCall = z.infer<typeof ApprovalWorkCall>;
+
 /** What the approver is shown: a kind-specific view, or the generic title-and-fields view any later kind can use. */
 export const ApprovalView = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("adaptive"), review: AdaptiveReview }),
@@ -206,6 +243,10 @@ export const ApprovalView = z.discriminatedUnion("type", [
     type: z.literal("fields"),
     title: z.string().trim().min(1).max(200),
     fields: z.array(ApprovalField).max(12),
+    /** Only for a viewer who may decide it. Absent = this kind does not say which fields are sent. */
+    sent: ApprovalSent.optional(),
+    /** Only for a viewer who reads the session, before and after the decision. */
+    call: ApprovalWorkCall.optional(),
   }),
   // Phase 07.5: exactly the call a bot asks to run once, and a Work Zone session a bot proposes.
   ToolCallApprovalView,

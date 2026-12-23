@@ -1,5 +1,5 @@
-import { RedisContainer, type StartedRedisContainer } from "@testcontainers/redis";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { startTestRedis, type TestRedis } from "../testing-redis";
 import { RedisBus } from "./redis";
 
 /**
@@ -9,11 +9,11 @@ import { RedisBus } from "./redis";
  * never received another frame.
  */
 describe("RedisBus", () => {
-  let redis: StartedRedisContainer;
+  let redis: TestRedis;
   let bus: RedisBus;
 
   beforeAll(async () => {
-    redis = await new RedisContainer("redis:8").start();
+    redis = await startTestRedis();
     bus = await RedisBus.connect(redis.getConnectionUrl());
   }, 120_000);
 

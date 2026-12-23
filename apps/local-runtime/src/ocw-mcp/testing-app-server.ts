@@ -26,6 +26,8 @@ export class ScriptedAppServer extends EventEmitter implements AppServerProcess 
   rollouts: Set<string> | null = null;
   /** The id `thread/start` gives its thread. */
   startedThreadId = "thread-1";
+  /** What Codex reports right after a thread opens about the `ocw_connectors` shim it was launched with. */
+  connectorStatus: "ready" | "starting" = "ready";
 
   constructor(readonly args: readonly string[]) {
     super();
@@ -49,6 +51,11 @@ export class ScriptedAppServer extends EventEmitter implements AppServerProcess 
 
   notify(method: string, params: unknown): void {
     this.send({ method, params: params as Record<string, unknown> });
+  }
+
+  /** Codex 0.172.0 and 0.179.0 start a thread's MCP servers after it opened, and say here how that went. */
+  reportServer(name: string, status: "starting" | "ready" | "failed"): void {
+    this.notify("mcpServer/startupStatus/updated", { threadId: "thread-1", name, status, error: null });
   }
 
   request(method: string, params: unknown): Promise<Msg> {
@@ -92,7 +99,7 @@ export class ScriptedAppServer extends EventEmitter implements AppServerProcess 
             id: m.id,
             error: { code: -32600, message: `no rollout found for thread id ${resumed}` },
           });
-        return this.send({
+        this.send({
           id: m.id,
           result: {
             thread: { id: resumed ?? this.startedThreadId },
@@ -105,6 +112,9 @@ export class ScriptedAppServer extends EventEmitter implements AppServerProcess 
             sandbox: { type: "readOnly", networkAccess: false },
           },
         });
+        if (this.args.includes("mcp_servers.ocw_connectors.enabled=true"))
+          this.reportServer("ocw_connectors", this.connectorStatus);
+        return;
       }
       case "turn/start":
         this.rollouts?.add(String(m.params?.threadId));

@@ -40,9 +40,12 @@ import { privateSessionKey } from "./subagent-lane.js";
 import { currentPrivateEvent, inToolTurn } from "./turn-auth.js";
 // Only depends on the protocol, safe to read while work-session-tools.ts imports this module.
 import {
+  API_DRAFT_TOOL_NAME,
   ASK_TOOL,
   BOARD_TOOL_NAME,
   CHAT_OPEN_TOOL,
+  CONNECT_TOOL_NAME,
+  CONNECTIONS_TOOL_NAME,
   CONNECTOR_FIND_TOOL_NAME,
   CONTEXT_READ_TOOL_NAME,
   CONVERSATION_OPEN_TOOL,
@@ -262,6 +265,11 @@ const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
   // 07.27 (D-11): `/skills/draft` re-decides the turn, the tool on it, the asker, the scanner, 1 a turn and 10 a day,
   // claims the call and audits it; never `/tool-calls` (it would count twice).
   SKILL_DRAFT_TOOL_NAME,
+  API_DRAFT_TOOL_NAME,
+  // 07.41 (D-01): `/connect` and `/connections` re-decide the turn, the tool on it, the asker's rights, the audience,
+  // their own caps and taint, claim the call and audit it; never `/tool-calls` (it would count twice).
+  CONNECT_TOOL_NAME,
+  CONNECTIONS_TOOL_NAME,
   ...MINI_APP_TOOL_NAMES,
   "ocw_memory_save",
   "ocw_memory_write",
@@ -380,6 +388,12 @@ const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
   // 07.27 (D-11, D-12): a draft is a card only the turn's own person saves (never a write); the route allows it on a
   // tainted turn and flags the draft with outside content (sticky on the saved version). No target is named by the model.
   SKILL_DRAFT_TOOL_NAME,
+  API_DRAFT_TOOL_NAME,
+  // 07.41 (R-05): after outside content the routes still connect an account for the person alone and still list,
+  // revoke or disconnect (narrowing); they refuse widening shared access (`outside_content`). Audiences are resolved
+  // server-side from the stored turn, so the routes decide taint.
+  CONNECT_TOOL_NAME,
+  CONNECTIONS_TOOL_NAME,
   // 07.24 (D-19, D-31): the route decides outside content (notice reminders allowed, run-starting ones refused
   // `tainted`); it claims with `outsideContent`. The list and a cancel only narrow, so the route allows them.
   REMINDER_CREATE_TOOL,
@@ -460,6 +474,11 @@ const PROFILE_SKILL_FIND_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
   [SKILL_TOOL_NAME]: { untrustedOutput: false, sideEffecting: false },
   [CONNECTOR_FIND_TOOL_NAME]: { untrustedOutput: false, sideEffecting: true },
   [SKILL_DRAFT_TOOL_NAME]: { untrustedOutput: false, sideEffecting: true },
+  [API_DRAFT_TOOL_NAME]: { untrustedOutput: true, sideEffecting: true },
+  // Contracts `CONNECT_FLAGS` and `CONNECTIONS_FLAGS` (07.41 D-01): both may post a platform card; the answers are closed
+  // codes, labels and names, never outside content.
+  [CONNECT_TOOL_NAME]: { untrustedOutput: false, sideEffecting: true },
+  [CONNECTIONS_TOOL_NAME]: { untrustedOutput: false, sideEffecting: true },
 };
 /** 07.15: the read tool, counted on its own budget (`ActiveTurn.attachmentReads`). */
 const ATTACHMENT_READ_TOOL = "ocw_attachment_read";
@@ -942,7 +961,10 @@ export function createToolGuard(
     // 07.26 (D-22): nor is a skill read; the route caps it per turn (`SKILL_LIMITS.readsPerTurn`, 10). 07.27 (D-11):
     // nor is a skill draft; the route allows one per turn (and the tool refuses a second one locally).
     const separatelyCapped =
-      tool === CONTEXT_READ_TOOL_NAME || tool === SKILL_TOOL_NAME || tool === SKILL_DRAFT_TOOL_NAME;
+      tool === CONTEXT_READ_TOOL_NAME ||
+      tool === SKILL_TOOL_NAME ||
+      tool === SKILL_DRAFT_TOOL_NAME ||
+      tool === API_DRAFT_TOOL_NAME;
     // Search and research tools have their own per-turn, per-page and per-task budgets.
     const counted =
       !confined &&

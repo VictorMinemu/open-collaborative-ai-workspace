@@ -17,6 +17,7 @@ import { itemKey, loadApprovals } from "./inbox";
 
 type Call = ApprovalDetail & { view: ToolCallApprovalView };
 export type Review =
+  | { type: "connection_request"; path: string | null }
   | { type: "handoff"; path: string }
   | { type: "approval"; detail: Call; scopes: ApprovalScope[]; warnings: string[]; origin: string | null }
   | { type: "question"; question: QuestionView; agent: string; origin: string | null };
@@ -65,6 +66,10 @@ async function snapshot(access: Access, from: InboxItem): Promise<Snapshot> {
   valid(same(from, item));
   const pointer = item.pointer;
   const origin = pointer?.where.name ?? null;
+  if (item.type === "connection_request") {
+    valid(Date.parse(item.request.expiresAt) > Date.now(), "missing");
+    return { item, card: null, review: { type: "connection_request", path: pointer?.route ?? null } };
+  }
   if (item.type === "question") {
     valid(pointer, "denied");
     const card = await liveCard(access, pointer.cardMessageId);
@@ -163,7 +168,10 @@ async function confirm(access: Access, receipt: Receipt) {
 }
 export async function handoffReview(access: Access, shown: Review) {
   const fresh = await confirm(access, consume(access, shown));
-  valid(fresh.review.type === "handoff");
+  valid(
+    fresh.review.type === "handoff" ||
+      (fresh.review.type === "connection_request" && fresh.review.path !== null),
+  );
   return fresh.review.path;
 }
 

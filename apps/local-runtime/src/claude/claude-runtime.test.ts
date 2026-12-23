@@ -25,7 +25,10 @@ import type { ImageBlockParam, TextBlockParam } from "@anthropic-ai/sdk/resource
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
+  type BridgeTool,
+  type ConnectorCallFrame,
   isSecretBasename,
+  OCW_MCP_PROTOCOL,
   originOf,
   type PermissionMode,
   type RuntimeCatalog,
@@ -33,11 +36,14 @@ import {
   type SessionBrowserGrant,
   type SessionEvent,
   WORK_BROWSER_REFUSAL_TEXT,
+  type WorkspaceMcpCallFrame,
 } from "@ocw/contracts";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AsyncQueue } from "../async-queue.js";
 import { BrowserManager, type ChildFactoryOptions, type ManagedChild } from "../browser/manager.js";
+import { ConnectorBridgeRelay } from "../connectors/relay.js";
 import { silentLogger } from "../logger.js";
+import { WorkspaceMcpRelay } from "../ocw-mcp/relay.js";
 import { type AccountSignal, RuntimeError, type StartSessionOptions } from "../runtime.js";
 import { ClaudeCodeRuntime, childEnv, claudeImageInput, type QueryHandle } from "./claude-runtime.js";
 import { commandTouchesSecrets, isSecretPath, secretDenyReason, secretDenyRules } from "./tool-policy.js";
@@ -61,6 +67,8 @@ class FakeQuery implements QueryHandle {
   interrupts = 0;
   closed = false;
   constructor(readonly params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) {
+    for (const [name, server] of Object.entries(params.options.mcpServers ?? {}))
+      this.connected.set(name, server);
     void (async () => {
       for await (const m of params.prompt) {
         this.prompts.push(m);
@@ -113,7 +121,15 @@ class FakeQuery implements QueryHandle {
   }
   /** Reported by `mcpServerStatus()` (07.13 A-4). */
   mcpStatus: McpServerStatus[] = [];
+  /**
+   * The servers the CLI reaches. As in the pinned SDK (0.3.282, `Query.setMcpServers`): a name that is already there
+   * keeps its first instance, so a new instance arrives only after the name was left out once.
+   */
+  readonly connected = new Map<string, McpServerConfig>();
   setMcpServers(servers: Record<string, McpServerConfig>): Promise<unknown> {
+    for (const name of this.connected.keys()) if (!(name in servers)) this.connected.delete(name);
+    for (const [name, server] of Object.entries(servers))
+      if (!this.connected.has(name)) this.connected.set(name, server);
     this.calls.push({ method: "setMcpServers", arg: servers });
     this.log.push(`setMcpServers:${Object.keys(servers).join(",")}`);
     return Promise.resolve({ added: Object.keys(servers), removed: [], errors: {} });
@@ -2836,6 +2852,459 @@ const resultEcho = (uuids: string[], queued: number, more: Record<string, unknow
   user_message_uuids: uuids,
   queued_turn_count: queued,
   ...more,
+});
+
+describe("ClaudeCodeRuntime — a server of ours that changed reaches the CLI (07.42-07)", () => {
+  /** The `ocw` server of each prompt, called over the instance the CLI is really connected to. */
+  async function workspaceSetup() {
+    const base = setup({
+      allowFullAccess: () => true,
+      detect: () =>
+        Promise.resolve({ id: "claude-code", installed: true, version: "2.1.332", loggedIn: true }),
+    });
+    const calls: WorkspaceMcpCallFrame[] = [];
+    const relay = new WorkspaceMcpRelay({
+      send: (frame) => {
+        calls.push(frame);
+        return false;
+      },
+    });
+    const grant = (promptId: string | null) =>
+      relay.onPrompt("s1", promptId, {
+        version: 1,
+        protocol: OCW_MCP_PROTOCOL,
+        generation: randomUUID(),
+        scopes: ["identity:read"],
+      });
+    const callWhoami = async (q: FakeQuery) => {
+      const server = q.connected.get("ocw") as McpSdkServerConfigWithInstance | undefined;
+      if (!server) throw new Error("no ocw server");
+      const client = await mcpClient(server);
+      try {
+        await client.callTool({ name: "whoami", arguments: {} });
+      } finally {
+        await client.close();
+      }
+    };
+    grant(null);
+    const q = await base.start("default", { workspaceMcp: relay.forSession("s1") });
+    const turn = async (promptId: string, permissionMode?: PermissionMode) => {
+      grant(promptId);
+      await base.runtime.prompt("s1", {
+        promptId,
+        text: promptId,
+        ...(permissionMode ? { permissionMode } : {}),
+      });
+      relay.onTurnStarted("s1", promptId);
+      await settle();
+    };
+    return { ...base, q, calls, turn, callWhoami };
+  }
+
+  it("each prompt's workspace grant replaces the connected instance, and the call carries that prompt", async () => {
+    const h = await workspaceSetup();
+    for (const promptId of ["p1", "p2"]) {
+      await h.turn(promptId);
+      await h.callWhoami(h.q);
+      expect(h.calls.at(-1)?.promptId).toBe(promptId);
+      h.q.emit(result());
+      await settle();
+    }
+    expect(h.calls).toHaveLength(2);
+    await h.runtime.stopAll();
+  });
+
+  it("a relaunched process gets a live workspace server for the same turn", async () => {
+    const h = await workspaceSetup();
+    await h.runtime.configure("s1", { permissionMode: "fullAccess" });
+    const relaunched = h.queries.at(-1);
+    expect(relaunched).not.toBe(h.q);
+    // The author's cap is below Full access: this turn needs one more process.
+    await h.turn("p1", "default");
+    expect(h.queries).toHaveLength(3);
+    await h.callWhoami(h.queries.at(-1) as FakeQuery);
+    expect(h.calls.map((c) => c.promptId)).toEqual(["p1"]);
+    await h.runtime.stopAll();
+  });
+});
+
+describe("ClaudeCodeRuntime — the connector bridge (07.42-07, D-01, D-02, R-05)", () => {
+  const UNAVAILABLE = "Connector tools are unavailable.";
+  const tool = (name: string, readOnly = true): BridgeTool => ({
+    name,
+    title: name,
+    description: "",
+    inputSchema: { type: "object" },
+    readOnly,
+  });
+  const LINEAR = [tool("linear_list_issues"), tool("linear_create_issue", false)];
+  const GITHUB = [tool("github_list_pulls")];
+  const digestOf = (tools: BridgeTool[]) => (tools === LINEAR ? "a" : "b").repeat(64);
+
+  function connectorSetup(more: { version?: string; prepare?: (q: FakeQuery) => void } = {}) {
+    const base = setup({
+      detect: () =>
+        Promise.resolve({
+          id: "claude-code",
+          installed: true,
+          version: more.version ?? "2.1.332",
+          loggedIn: true,
+        }),
+      ...(more.prepare ? { prepare: more.prepare } : {}),
+    });
+    const calls: ConnectorCallFrame[] = [];
+    const relay = new ConnectorBridgeRelay({
+      send: (frame) => {
+        calls.push(frame);
+        queueMicrotask(() =>
+          relay.onServerFrame({
+            type: "connector.result",
+            sessionId: frame.sessionId,
+            promptId: frame.promptId,
+            generation: frame.generation,
+            requestId: frame.requestId,
+            response: { status: "ok", content: `answer to ${frame.name}`, truncated: false, isError: false },
+          }),
+        );
+        return true;
+      },
+    });
+    const grant = (promptId: string | null, tools: BridgeTool[] | null) =>
+      relay.onPrompt(
+        "s1",
+        promptId,
+        tools ? { version: 1, generation: randomUUID(), digest: digestOf(tools), tools } : undefined,
+      );
+    const start = (mode: PermissionMode = "default", options: Partial<StartSessionOptions> = {}) =>
+      base.start(mode, { connectors: relay.forSession("s1"), ...options });
+    /** The daemon's order: the grant, then the prompt, then `prompt.started` reaching the relay. */
+    const turn = async (promptId: string, tools: BridgeTool[] | null) => {
+      grant(promptId, tools);
+      await base.runtime.prompt("s1", { promptId, text: promptId });
+      relay.onTurnStarted("s1", promptId);
+      await settle();
+    };
+    const endTurn = async (q: FakeQuery, promptId: string) => {
+      relay.onTurnEnded("s1", promptId);
+      q.emit(result());
+      await settle();
+    };
+    /** What the CLI sees and calls now, over the instance it is connected to. */
+    const viaCli = async <T>(q: FakeQuery, use: (client: Client) => Promise<T>): Promise<T> => {
+      const server = q.connected.get("ocw_connectors") as McpSdkServerConfigWithInstance | undefined;
+      if (!server) throw new Error("no ocw_connectors server");
+      const client = await mcpClient(server);
+      try {
+        return await use(client);
+      } finally {
+        await client.close();
+      }
+    };
+    const listed = (q: FakeQuery) =>
+      viaCli(q, async (client) => (await client.listTools()).tools.map((t) => t.name));
+    const call = (q: FakeQuery, name: string) =>
+      viaCli(q, async (client) => {
+        const { content } = await client.callTool({ name, arguments: {} });
+        return (content as Array<{ text: string }>)[0]?.text;
+      });
+    return { ...base, relay, calls, grant, start, turn, endTurn, listed, call };
+  }
+  /** Ben's tools have Ana's names and shapes; only the digest differs, because the API puts the author in it. */
+  const BEN = LINEAR.map((t) => ({ ...t }));
+  const subagent = (q: FakeQuery, event: "SubagentStart" | "SubagentStop", agent_id: string) =>
+    (q.params.options.hooks?.[event]?.[0]?.hooks[0] as HookCallback | undefined)?.(
+      { hook_event_name: event, agent_id } as never,
+      undefined,
+      { signal: signal() },
+    );
+  const ask = (q: FakeQuery, name: string, source?: string) =>
+    q.params.options.canUseTool?.(name, { query: "canary-argument" }, {
+      signal: signal(),
+      ...(source ? { mcpServer: { name: "ocw_connectors", source } } : {}),
+    } as never);
+  const preToolUse = (q: FakeQuery, source: string, agent_id?: string) => {
+    const hook = q.params.options.hooks?.PreToolUse?.[0]?.hooks[0] as HookCallback;
+    return hook(
+      {
+        hook_event_name: "PreToolUse",
+        tool_name: "mcp__ocw_connectors__linear_list_issues",
+        tool_input: {},
+        mcp_server: { name: "ocw_connectors", source },
+        ...(agent_id ? { agent_id } : {}),
+      } as never,
+      undefined,
+      { signal: signal() },
+    );
+  };
+
+  it("the server of an earlier author's prompt never uses the next author's grant", async () => {
+    const h = connectorSetup();
+    h.grant(null, LINEAR);
+    const q = await h.start();
+    await h.turn("p1", LINEAR);
+    const old = await mcpClient(q.connected.get("ocw_connectors") as McpSdkServerConfigWithInstance);
+    const viaOld = async () => {
+      const { content } = await old.callTool({ name: "linear_create_issue", arguments: {} });
+      return (content as Array<{ text: string }>)[0]?.text;
+    };
+    expect(await viaOld()).toBe("answer to linear_create_issue");
+    await h.endTurn(q, "p1");
+    // The old generation is retired and there is no new grant.
+    expect(await viaOld()).toBe(UNAVAILABLE);
+    await h.turn("p2", BEN);
+    expect(await viaOld()).toBe(UNAVAILABLE);
+    expect(h.calls.map((c) => c.promptId)).toEqual(["p1"]);
+    await old.close();
+    expect(await h.call(q, "linear_create_issue")).toBe("answer to linear_create_issue");
+    expect(h.calls.map((c) => c.promptId)).toEqual(["p1", "p2"]);
+    await h.runtime.stopAll();
+  });
+
+  it("a prompt without a grant breaks the line between two prompts of the same author", async () => {
+    const h = connectorSetup();
+    h.grant(null, LINEAR);
+    const q = await h.start();
+    await h.turn("ana-1", LINEAR);
+    const first = q.connected.get("ocw_connectors") as McpSdkServerConfigWithInstance;
+    const old = await mcpClient(first);
+    const run = async () => {
+      const { content } = await old.callTool({ name: "linear_create_issue", arguments: {} });
+      return (content as Array<{ text: string }>)[0]?.text;
+    };
+    expect(await run()).toBe("answer to linear_create_issue");
+    await h.endTurn(q, "ana-1");
+
+    await h.turn("ben", null);
+    expect(q.connected.has("ocw_connectors")).toBe(false);
+    expect((await old.listTools()).tools).toEqual([]);
+    expect(await run()).toBe(UNAVAILABLE);
+    await subagent(q, "SubagentStart", "of-ben");
+    await h.endTurn(q, "ben");
+
+    await h.turn("ana-2", LINEAR);
+    // Neither the server of the first prompt nor what Ben's prompt left running meets Ana's next grant.
+    expect(await run()).toBe(UNAVAILABLE);
+    await expect(preToolUse(q, "sdk", "of-ben")).resolves.toMatchObject({
+      hookSpecificOutput: { permissionDecision: "deny" },
+    });
+    expect(await h.call(q, "linear_create_issue")).toBe("answer to linear_create_issue");
+    expect(h.calls.map((c) => c.promptId)).toEqual(["ana-1", "ana-2"]);
+    await old.close();
+    await h.runtime.stopAll();
+  });
+
+  it("a sub-agent uses connector tools only for the author whose prompt started it", async () => {
+    const h = connectorSetup();
+    h.grant(null, LINEAR);
+    const q = await h.start();
+    const denied = {
+      hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: UNAVAILABLE },
+    };
+    await h.turn("p1", LINEAR);
+    await subagent(q, "SubagentStart", "ana");
+    await expect(preToolUse(q, "sdk", "ana")).resolves.toEqual({});
+    // One whose start was not seen belongs to nobody.
+    await expect(preToolUse(q, "sdk", "unseen")).resolves.toMatchObject(denied);
+    await h.endTurn(q, "p1");
+    await h.turn("p2", BEN);
+    // The CLI routes by the server's name, so Ana's background agent reaches Ben's server: refused before that.
+    await expect(preToolUse(q, "sdk", "ana")).resolves.toMatchObject(denied);
+    await expect(
+      q.params.options.canUseTool?.("mcp__ocw_connectors__linear_list_issues", {}, {
+        signal: signal(),
+        agentID: "ana",
+        mcpServer: { name: "ocw_connectors", source: "sdk" },
+      } as never),
+    ).resolves.toEqual({ behavior: "deny", message: UNAVAILABLE });
+    await expect(preToolUse(q, "sdk")).resolves.toEqual({});
+    // Hers may have started this one: nothing says who did.
+    await subagent(q, "SubagentStart", "nested");
+    await expect(preToolUse(q, "sdk", "nested")).resolves.toMatchObject(denied);
+    await subagent(q, "SubagentStop", "nested");
+    await subagent(q, "SubagentStop", "ana");
+    await subagent(q, "SubagentStart", "ben");
+    await expect(preToolUse(q, "sdk", "ben")).resolves.toEqual({});
+    await h.runtime.stopAll();
+  });
+
+  it("offers the granted tools from the start, allows them without asking and runs a call in its turn", async () => {
+    const h = connectorSetup();
+    h.grant(null, LINEAR);
+    const q = await h.start();
+    expect(q.params.options.mcpServers).toHaveProperty("ocw_connectors");
+    expect(await h.listed(q)).toEqual(["linear_list_issues", "linear_create_issue"]);
+    await h.turn("p1", LINEAR);
+    await expect(ask(q, "mcp__ocw_connectors__linear_create_issue", "sdk")).resolves.toMatchObject({
+      behavior: "allow",
+    });
+    expect(await h.call(q, "linear_create_issue")).toBe("answer to linear_create_issue");
+    expect(h.calls.map((c) => c.promptId)).toEqual(["p1"]);
+    // A server of the same name from anywhere else, or with no provenance, is never ours.
+    for (const source of ["project", "plugin", undefined])
+      await expect(ask(q, "mcp__ocw_connectors__linear_create_issue", source)).resolves.toEqual({
+        behavior: "deny",
+        message: UNAVAILABLE,
+      });
+    await expect(preToolUse(q, "project")).resolves.toMatchObject({
+      hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: UNAVAILABLE },
+    });
+    await expect(preToolUse(q, "sdk")).resolves.toEqual({});
+    expect(h.events.some((e) => e.type === "approval.requested")).toBe(false);
+    await h.runtime.stopAll();
+  });
+
+  it("needs Claude Code 2.1.332 and at least one tool in the grant", async () => {
+    for (const version of ["2.1.331", "2.1.332", "2.2.0"]) {
+      const h = connectorSetup({ version });
+      expect(h.runtime.capabilities.connectorBridge?.(version)).toBe(version !== "2.1.331");
+      h.grant(null, LINEAR);
+      const q = await h.start();
+      expect("ocw_connectors" in (q.params.options.mcpServers ?? {})).toBe(version !== "2.1.331");
+      await h.runtime.stopAll();
+    }
+    const empty = connectorSetup();
+    expect(empty.runtime.capabilities.connectorBridge?.(null)).toBe(false);
+    empty.grant(null, []);
+    expect((await empty.start()).params.options.mcpServers).toBeUndefined();
+    await empty.runtime.stopAll();
+  });
+
+  it("the same tool set stays registered across prompts, and each call uses the prompt's own grant", async () => {
+    const h = connectorSetup();
+    h.grant(null, LINEAR);
+    const q = await h.start();
+    for (const promptId of ["p1", "p2"]) {
+      await h.turn(promptId, LINEAR);
+      expect(await h.call(q, "linear_list_issues")).toBe("answer to linear_list_issues");
+      await h.endTurn(q, promptId);
+      // Between turns nothing runs, and nothing is listed again for it.
+      expect(await h.call(q, "linear_list_issues")).toBe(UNAVAILABLE);
+    }
+    expect(h.calls.map((c) => c.promptId)).toEqual(["p1", "p2"]);
+    expect(new Set(h.calls.map((c) => c.generation)).size).toBe(2);
+    expect(q.methodCalls("setMcpServers")).toHaveLength(0);
+    await h.runtime.stopAll();
+  });
+
+  it("another tool set waits for the running turn, then replaces the server before the next message", async () => {
+    const h = connectorSetup();
+    h.grant(null, LINEAR);
+    const q = await h.start();
+    await h.turn("p1", LINEAR);
+    await h.turn("p2", GITHUB);
+    expect(q.methodCalls("setMcpServers")).toHaveLength(0);
+    expect(await h.call(q, "linear_list_issues")).toBe(UNAVAILABLE);
+    q.emit(result());
+    await settle();
+    h.relay.onTurnStarted("s1", "p2");
+    expect(q.log.lastIndexOf("setMcpServers:ocw_connectors")).toBeLessThan(q.log.indexOf("prompt:p2"));
+    expect(await h.listed(q)).toEqual(["github_list_pulls"]);
+    expect(await h.call(q, "github_list_pulls")).toBe("answer to github_list_pulls");
+    await h.endTurn(q, "p2");
+    // An author with no connector tools: they are gone before that turn's message.
+    await h.turn("p3", null);
+    expect(q.connected.has("ocw_connectors")).toBe(false);
+    expect(q.log.lastIndexOf("setMcpServers:")).toBeLessThan(q.log.indexOf("prompt:p3"));
+    await expect(ask(q, "mcp__ocw_connectors__github_list_pulls", "sdk")).resolves.toMatchObject({
+      behavior: "deny",
+    });
+    await h.runtime.stopAll();
+  });
+
+  it("a revoke ends the calls at once and never changes the list inside the turn", async () => {
+    const h = connectorSetup();
+    h.grant(null, LINEAR);
+    const q = await h.start();
+    await h.turn("p1", LINEAR);
+    h.relay.retire("s1");
+    await settle();
+    expect(q.methodCalls("setMcpServers")).toHaveLength(0);
+    expect(await h.call(q, "linear_create_issue")).toBe(UNAVAILABLE);
+    await expect(ask(q, "mcp__ocw_connectors__linear_create_issue", "sdk")).resolves.toMatchObject({
+      behavior: "deny",
+    });
+    await h.runtime.stopAll();
+  });
+
+  it("names a timeline row after the bridge only for a tool of its own grant", async () => {
+    const use = (id: string, name: string) =>
+      ({
+        type: "assistant",
+        parent_tool_use_id: null,
+        message: { id, role: "assistant", content: [{ type: "tool_use", id, name, input: { q: "canary" } }] },
+        session_id: "rt-1",
+        uuid: randomUUID(),
+      }) as unknown as SDKMessage;
+    const rowsOf = async (shadowed: boolean) => {
+      const h = connectorSetup({
+        prepare: (q) => {
+          if (shadowed)
+            q.mcpStatus = [
+              { name: "ocw_connectors", status: "connected", source: "project" } as McpServerStatus,
+            ];
+        },
+      });
+      h.grant(null, LINEAR);
+      const q = await h.start();
+      q.emit(init("default"));
+      await settle();
+      await h.turn("p1", LINEAR);
+      q.emit(use("t1", "mcp__ocw_connectors__linear_create_issue"));
+      // A repository's server called `ocw_connectors__x` reads like ours up to here.
+      q.emit(use("t2", "mcp__ocw_connectors__x__linear_create_issue"));
+      await settle();
+      await h.runtime.stopAll();
+      expect(JSON.stringify(h.events)).not.toContain("canary");
+      return h.events.flatMap((e) => (e.type === "tool.started" ? [[e.name, e.summary]] : []));
+    };
+    const foreign = ["Tool", "Tool"];
+    expect(await rowsOf(false)).toEqual([["mcp__ocw_connectors__linear_create_issue", "Connector"], foreign]);
+    expect(await rowsOf(true)).toEqual([foreign, foreign]);
+  });
+
+  it("a configured server of that name turns the bridge off for the session, and nothing else", async () => {
+    const h = connectorSetup({
+      prepare: (q) => {
+        q.mcpStatus = [{ name: "ocw_connectors", status: "connected", source: "plugin" } as McpServerStatus];
+      },
+    });
+    const workspace = new WorkspaceMcpRelay({ send: () => false });
+    workspace.onPrompt("s1", null, {
+      version: 1,
+      protocol: OCW_MCP_PROTOCOL,
+      generation: randomUUID(),
+      scopes: ["identity:read"],
+    });
+    h.grant(null, LINEAR);
+    const q = await h.start("default", { workspaceMcp: workspace.forSession("s1") });
+    expect([...q.connected.keys()].sort()).toEqual(["ocw", "ocw_connectors"]);
+    q.emit(init("default"));
+    await settle();
+    expect([...q.connected.keys()]).toEqual(["ocw"]);
+    await h.turn("p1", LINEAR);
+    expect([...q.connected.keys()]).toEqual(["ocw"]);
+    for (const source of ["plugin", "sdk"])
+      await expect(ask(q, "mcp__ocw_connectors__linear_list_issues", source)).resolves.toEqual({
+        behavior: "deny",
+        message: UNAVAILABLE,
+      });
+    await h.runtime.stopAll();
+  });
+
+  it("a project file that names the bridge withholds it from the first launch", async () => {
+    const h = connectorSetup();
+    writeFileSync(
+      join(h.cwd, ".mcp.json"),
+      JSON.stringify({ mcpServers: { OCW_Connectors: { command: "x" } } }),
+    );
+    h.grant(null, LINEAR);
+    const q = await h.start();
+    expect(q.params.options.mcpServers).toBeUndefined();
+    await expect(ask(q, "mcp__ocw_connectors__linear_list_issues", "sdk")).resolves.toMatchObject({
+      behavior: "deny",
+    });
+    await h.runtime.stopAll();
+  });
 });
 
 describe("ClaudeCodeRuntime — steer (07.13.1.1.4, D-05)", () => {

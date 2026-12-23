@@ -222,10 +222,11 @@ export async function probeMcpServer(
           signal: init?.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal,
         });
       const url = new URL(s.url);
-      const transport =
-        s.transport === "sse"
-          ? new SSEClientTransport(url, { requestInit: { headers }, fetch: guardedFetch })
-          : new StreamableHTTPClientTransport(url, { requestInit: { headers }, fetch: guardedFetch });
+      const transports = {
+        sse: SSEClientTransport,
+        "streamable-http": StreamableHTTPClientTransport,
+      } satisfies Record<CellMcpServer["transport"], unknown>;
+      const transport = new transports[s.transport](url, { requestInit: { headers }, fetch: guardedFetch });
       const client = new Client({ name: "ocw-cell-probe", version: "1.0.0" }, { capabilities: {} });
       close = async () => {
         if (transport instanceof StreamableHTTPClientTransport && transport.sessionId) {

@@ -24,6 +24,7 @@ export {
   setOAuthStatus,
   updateMcpServer,
 } from "./service";
+export { structuralInputSchema } from "./untrusted-schema";
 export {
   checkMcpUrl,
   isMemberProposableUrl,
@@ -58,4 +59,11 @@ export function createMcpModule(core: Core): ApiModule {
   };
 }
 
-export { audienceAtom, audienceInput, mcpServerUsable, serverAudience, usableMcpServerSql } from "./audience";
+export {
+  audienceAtom,
+  audienceInput,
+  mcpServerUsable,
+  serverAudience,
+  setServerAudience,
+  usableMcpServerSql,
+} from "./audience";

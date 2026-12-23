@@ -6,6 +6,7 @@ import {
   ATTACHMENT_DEFAULT_MAX_BYTES,
   type Attachment,
   BOT_WORK_ZONE_LIMITS,
+  CONNECTOR_BRIDGE_SERVER,
   type CommandOutput,
   canonicalJson,
   type DiffResultFrame,
@@ -412,6 +413,12 @@ const toolNames = new Set([
   "WebFetch",
   "Workspace",
 ]);
+/**
+ * 07.42-17 (ADR-0117 §3): the runtime's own row for a tool of the connector bridge, without service, tool or account. The
+ * web leaves such rows out: the API's `connector.call` is the call's row.
+ */
+const CONNECTOR_CATEGORY = "Connector";
+const isBridgeTool = (name: string) => name.startsWith(`mcp__${CONNECTOR_BRIDGE_SERVER}__`);
 function toolKey(id: string) {
   return /^tool_[\da-f]{32}$/.test(id)
     ? id
@@ -506,8 +513,12 @@ async function publicOutput(
   }
 }
 
-/** No protected inputs on a stream or on a historical timeline read. */
-export function sharedSessionEvent(event: SessionEvent): SessionEvent {
+/**
+ * No protected inputs on a stream or on a historical timeline read. `reported` = the event comes from a device now, and
+ * says whether the session's prompt holds a grant of the bridge: only then is a tool the bridge's. Without it the event
+ * was stored by this function before, and reads the same again.
+ */
+export function sharedSessionEvent(event: SessionEvent, reported?: { bridged: boolean }): SessionEvent {
   switch (event.type) {
     case "approval.requested":
       return {
@@ -521,7 +532,10 @@ export function sharedSessionEvent(event: SessionEvent): SessionEvent {
       return { ...event, summary: "Command started" };
     case "tool.started":
     case "tool.requested": {
-      const name = toolNames.has(event.name) ? event.name : "Tool";
+      const connector = reported
+        ? reported.bridged && isBridgeTool(event.name)
+        : event.name === CONNECTOR_CATEGORY;
+      const name = connector ? CONNECTOR_CATEGORY : toolNames.has(event.name) ? event.name : "Tool";
       return {
         type: event.type,
         toolUseId: toolKey(event.toolUseId),
@@ -6369,7 +6383,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       );
       await this.deps.realtime.appendEvent(tx, wsTopic(s.id), EventTypes.workSessionEvent, {
         at: new Date().toISOString(),
-        event: sharedSessionEvent(event),
+        event: sharedSessionEvent(event, { bridged: s.connectorGeneration !== null }),
       });
       if (this.deps.storage && event.type === "assistant.message" && event.text.includes("OCW-Results/")) {
         await enqueueResults(tx, this.deps, s, event.text, this.promptFileCeiling());

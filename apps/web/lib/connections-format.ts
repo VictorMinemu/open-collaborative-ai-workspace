@@ -181,6 +181,8 @@ const ERROR_SENTENCES: Record<string, (name: string) => string> = {
   flow_expired: () => "That sign-in took too long or was already used. Try again.",
   issuer_mismatch: () =>
     "The sign-in came back from an unexpected server, so OCW stopped it. Try again, and tell an admin if it happens again.",
+  account_label_taken: (n) => `You already have a ${n} account with that name. Choose another name.`,
+  not_allowed: (n) => `You no longer have permission to connect ${n}.`,
   token_exchange_failed: (n) => `${n} didn't finish the sign-in. Try again.`,
   discovery_failed: (n) => `Couldn't reach ${n}'s sign-in. Try again later, or tell an admin.`,
   https_required: () => "Signing in needs HTTPS on this workspace. Ask an admin to set it up.",

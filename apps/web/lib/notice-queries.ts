@@ -209,6 +209,8 @@ export function noticeHref(
       return notice.kind === "connector.proposed"
         ? `/settings/mcp-servers?tab=proposals&proposal=${encodeURIComponent(link.proposalId)}`
         : "/settings/connections?proposals=1";
+    case "advanced_connections":
+      return "/settings/connections#advanced";
     case "connector":
       return `/settings/connections?connector=${encodeURIComponent(link.serverId)}`;
     case "skill": {

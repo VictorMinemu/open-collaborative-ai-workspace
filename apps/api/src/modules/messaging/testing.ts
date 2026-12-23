@@ -2,14 +2,101 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { cellTopic, type DirectText } from "@ocw/contracts";
+import { startFixtureTemplateDatabase } from "@ocw/db/testing";
 import pg from "pg";
 import { afterAll, beforeAll } from "vitest";
 import { WebSocket } from "ws";
-import { startTestStack, type TestStackOptions } from "../../testing";
+import { canUseFixtureTemplate, startTestStack, TestClient, type TestStackOptions } from "../../testing";
 import { setupAdmin } from "../../testing-dictation";
 import { addMember } from "../../testing-hr";
 
+interface MessagingTemplateMeta {
+  authSecret: string;
+  encryptionKey: string;
+  org: string;
+  adminUserId: string;
+  memberUserId: string;
+  adminCookies: [string, string][];
+  memberCookies: [string, string][];
+}
+
 async function startMessaging(options: TestStackOptions) {
+  const canUseTemplate = canUseFixtureTemplate(options);
+  const templated = canUseTemplate
+    ? await startFixtureTemplateDatabase<MessagingTemplateMeta>("messaging", async (tplDb) => {
+        const seedStack = await startTestStack({
+          db: tplDb,
+          env: { OCW_MODEL_PROVIDER: "mock", LOG_LEVEL: "silent" },
+        });
+        try {
+          const admin = await setupAdmin(seedStack, {
+            name: "Test Manager",
+            email: "manager@example.test",
+            orgName: "Fixture",
+          });
+          const member = await addMember(seedStack, admin.client, "Test Reader");
+          return {
+            authSecret: seedStack.env.BETTER_AUTH_SECRET,
+            encryptionKey: seedStack.env.OCW_ENCRYPTION_KEY,
+            org: admin.organizationId,
+            adminUserId: admin.userId,
+            memberUserId: member.userId,
+            adminCookies: [...admin.client.cookies.entries()],
+            memberCookies: [...member.client.cookies.entries()],
+          };
+        } finally {
+          await seedStack.stop();
+        }
+      })
+    : undefined;
+
+  if (templated) {
+    const { db, meta } = templated;
+    let stack: Awaited<ReturnType<typeof startTestStack>>;
+    try {
+      stack = await startTestStack({
+        ...options,
+        db,
+        env: {
+          BETTER_AUTH_SECRET: meta.authSecret,
+          OCW_ENCRYPTION_KEY: meta.encryptionKey,
+          OCW_MODEL_PROVIDER: "mock",
+          OCW_MESSAGING_TARIFFS: JSON.stringify([testTariff]),
+          ...options.env,
+        },
+      });
+    } catch (error) {
+      await db.stop().catch(() => {});
+      throw error;
+    }
+    const su = new pg.Client({ connectionString: stack.db.superuserUrl });
+    try {
+      await su.connect();
+      const admin = {
+        client: new TestClient(stack.baseUrl, stack.env.OCW_PUBLIC_WEB_URL, meta.adminCookies),
+        organizationId: meta.org,
+        userId: meta.adminUserId,
+      };
+      const member = {
+        client: new TestClient(stack.baseUrl, stack.env.OCW_PUBLIC_WEB_URL, meta.memberCookies),
+        userId: meta.memberUserId,
+      };
+      const org = meta.org;
+      const grant = async (userId: string, permissions: string[], effect = "allow") => {
+        await su.query(
+          `insert into app.permission_rules (organization_id, subject_kind, subject_id, permission, effect)
+        select $1, 'user', $2, p, $4 from unnest($3::text[]) p`,
+          [org, userId, permissions.map((p) => `messaging.${p}`), effect],
+        );
+      };
+      return { stack, su, admin, member, org, grant, core: stack.built.core };
+    } catch (error) {
+      await su.end().catch(() => {});
+      await stack.stop();
+      throw error;
+    }
+  }
+
   const stack = await startTestStack({
     ...options,
     env: { OCW_MODEL_PROVIDER: "mock", OCW_MESSAGING_TARIFFS: JSON.stringify([testTariff]), ...options.env },
@@ -28,7 +115,7 @@ async function startMessaging(options: TestStackOptions) {
       await su.query(
         `insert into app.permission_rules (organization_id, subject_kind, subject_id, permission, effect)
         select $1, 'user', $2, p, $4 from unnest($3::text[]) p`,
-        [org, userId, permissions.map((p) => "messaging." + p), effect],
+        [org, userId, permissions.map((p) => `messaging.${p}`), effect],
       );
     };
     return { stack, su, admin, member, org, grant, core: stack.built.core };

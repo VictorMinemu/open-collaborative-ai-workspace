@@ -1,15 +1,18 @@
 import { randomUUID } from "node:crypto";
 import type { WorkSession, WorkspaceMcpStatus } from "@ocw/contracts";
 import {
+  BUILTIN_TOOLS,
   Id,
   OCW_MCP_TOOLS,
   OcwMcpName,
   OcwMcpScope,
+  WORKSPACE_ONLY_MCP_SCOPES,
   type WorkspaceMcpCapability,
   type WorkspaceMcpGrant,
   type WorkspaceMcpLease,
 } from "@ocw/contracts";
 import {
+  agentToolCalls,
   agentTurns,
   botTasks,
   botWorkSessions,
@@ -51,6 +54,35 @@ export async function mcpReaders(tx: Tx, perms: PermissionService, session: Sess
     admins.map((a) => a.id),
   );
   return [...new Set([...visible.map((x) => x.userId), ...extra])].sort();
+}
+
+/**
+ * The person whose request made the bot write `p`. `botWorkSessions.requesterUserId` is only who asked for the session,
+ * and anybody the bot answers can have it prompt that session again. The prompt's operation is the bot's own tool call,
+ * recorded by the API, and that call's turn has the person. Null without such a call, or once that turn was stopped.
+ */
+async function askerOf(tx: Tx, p: Prompt): Promise<{ userId: string; tainted: boolean } | null> {
+  if (!p.operationId || !p.authorAgentId) return null;
+  const [turn] = await tx
+    .select({ userId: agentTurns.userId, tainted: agentTurns.tainted, stopped: agentTurns.stoppedAt })
+    .from(agentToolCalls)
+    .innerJoin(
+      agentTurns,
+      and(
+        eq(agentTurns.eventId, agentToolCalls.eventId),
+        eq(agentTurns.agentId, agentToolCalls.agentId),
+        eq(agentTurns.userId, agentToolCalls.userId),
+      ),
+    )
+    .where(
+      and(
+        eq(agentToolCalls.id, p.operationId),
+        eq(agentToolCalls.agentId, p.authorAgentId),
+        eq(agentToolCalls.decision, "allowed"),
+        inArray(agentToolCalls.tool, [BUILTIN_TOOLS.workSessionStart, BUILTIN_TOOLS.workSessionPrompt]),
+      ),
+    );
+  return turn && !turn.stopped ? turn : null;
 }
 
 async function sponsor(tx: Tx, perms: PermissionService, s: SessionRow, p: Prompt) {
@@ -98,14 +130,19 @@ async function sponsor(tx: Tx, perms: PermissionService, s: SessionRow, p: Promp
   if (!profile || bot.profileId !== profile.id || profile.sponsorUserId !== p.authorUserId) return null;
   const layer = await botLayerForSession(tx, perms, s);
   if (!layer || layer.agentId !== bot.agentId) return null;
+  const asker = await askerOf(tx, p);
+  if (!asker) return null;
   return {
     layer,
-    tainted: row.tainted,
-    requesterId: bot.requesterUserId,
+    tainted: row.tainted || asker.tainted,
+    requesterId: asker.userId,
     agentId: bot.agentId,
     sponsorId: bot.sponsorUserId,
   };
 }
+
+/** 07.42: the connector bridge (`connector-principal.ts`) applies the same sponsor rule. */
+export { sponsor as promptSponsor };
 
 /** Neither the device owner nor the creator is assumed to be the person
  * executing the current prompt. Every use resolves under the same session lock. */
@@ -198,8 +235,12 @@ export async function resolveMcpPrincipal(
   const decider = await perms.usersDecider(tx, audience);
   const facts = await sessionFactsForUsers(tx, s, audience);
   if (facts.size !== audience.length) return null;
+  // ADR-0117 §6: only the words of the person in the turn connect or manage accounts, and never in plan mode.
+  const mayConnect =
+    !sponsored && p.permissionMode !== "plan" && participating.every((x) => !x.proposedByAgentId);
   const scopes: OcwMcpScope[] = [];
   for (const name of OcwMcpName.options) {
+    if (!mayConnect && WORKSPACE_ONLY_MCP_SCOPES.some((s) => s === OCW_MCP_TOOLS[name].scopes[0])) continue;
     const forTool = (id: string) => ({ ...facts.get(id)!, tool: `mcp__ocw__${name}` });
     if (
       decider.allowed(audience, "work_session.read", forTool).length !== audience.length ||
@@ -220,6 +261,7 @@ export async function resolveMcpPrincipal(
       workSessionId: s.id,
       deviceId: s.deviceId,
       promptId: p.id,
+      permissionMode: p.permissionMode,
       generation: lease.generation,
       tainted,
       ...(sponsored ? { agentId: sponsored.agentId, sponsorId: sponsored.sponsorId } : {}),

@@ -1,15 +1,19 @@
 import {
+  accountMethodForMode,
   BOT_ACCOUNT_SENTENCES,
   type BotAccountBlockedReason,
   type BotAccountModeRequest,
   BotConnectorSetup,
   BotConnectorTestResponse,
+  CONNECTOR_ACCOUNT_AAD_FORMS,
   type ConnectorAuthMode,
   type ConnectorErrorCode,
+  isApiConnector,
   isOrgCredentialMode,
   isPerMemberMode,
+  isRemoteMcp,
 } from "@ocw/contracts";
-import { connectorBotConnections, mcpServers, mcpServerTools, orgMembers, type Tx, tenantOf } from "@ocw/db";
+import { connectorAccounts, mcpServers, mcpServerTools, orgMembers, type Tx, tenantOf } from "@ocw/db";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { type AuthContext, authOf, type Core, tenant } from "../../core";
@@ -19,8 +23,16 @@ import { findBot, loadBotFacts } from "../bot-capabilities";
 import { mcpServerUsable, setOAuthStatus } from "../mcp";
 import { agentResource, orgResource, type PermissionService } from "../organization";
 import { connectorApprovalSettings } from "../tool-approval";
+import { clearAccounts } from "./account-store";
+import { apiFlowCurrent } from "./api-oauth";
+import { apiOAuthEgress } from "./api-oauth-egress";
+import { pinAccountVersion } from "./api-versions";
 import {
   accessTokenFor,
+  accountVersionOf,
+  asBotAccount,
+  BotAccountChangedError,
+  type BotAccountRow,
   ConnectorTokenUnavailableError,
   clientSecretFor,
   credentialKeyOf,
@@ -48,7 +60,8 @@ import { probeConnector } from "./probe";
  */
 
 type ServerRow = typeof mcpServers.$inferSelect;
-type BotConnectionRow = typeof connectorBotConnections.$inferSelect;
+/** A bot's fixed account (custody `bot` in `connector_accounts`), named as its callers name it. */
+type BotConnectionRow = BotAccountRow;
 
 /** What D-30 answers for a person and a bot (never throws: per-viewer views read it too). */
 export type BotAccountPermission = "allowed" | "forbidden" | "not_found";
@@ -64,18 +77,19 @@ export async function botConnectionFor(
   serverId: string,
 ): Promise<BotConnectionRow | null> {
   const [hit] = await tx
-    .select({ row: connectorBotConnections, authMode: mcpServers.authMode })
-    .from(connectorBotConnections)
-    .innerJoin(mcpServers, eq(mcpServers.id, connectorBotConnections.serverId))
+    .select({ row: connectorAccounts, authMode: mcpServers.authMode })
+    .from(connectorAccounts)
+    .innerJoin(mcpServers, eq(mcpServers.id, connectorAccounts.serverId))
     .where(
       and(
-        eq(connectorBotConnections.agentId, agentId),
-        eq(connectorBotConnections.serverId, serverId),
-        inArray(connectorBotConnections.status, ["connected", "needs_reconnect"]),
+        eq(connectorAccounts.custody, "bot"),
+        eq(connectorAccounts.agentId, agentId),
+        eq(connectorAccounts.serverId, serverId),
+        inArray(connectorAccounts.status, ["connected", "needs_reconnect"]),
       ),
     )
     .limit(1);
-  return hit && isPerMemberMode(hit.authMode) ? hit.row : null;
+  return hit && isPerMemberMode(hit.authMode) ? asBotAccount(hit.row) : null;
 }
 
 /**
@@ -156,14 +170,8 @@ export async function botAccountServer(
   mode?: Extract<ConnectorAuthMode, "per_member_oauth" | "per_member_secret">,
   lock = false,
 ): Promise<ServerRow> {
-  const [row] = await tx.select().from(mcpServers).where(eq(mcpServers.id, serverId)).limit(1);
-  const userId = tenantOf(tx).userId;
-  if (!row || !userId || !(await mcpServerUsable(tx, serverId, userId)))
-    throw notFound("Connector not found", "connector_not_found");
-  if (isOrgCredentialMode(row.authMode)) {
-    throw conflict(BOT_ACCOUNT_SENTENCES.org_credential_mode, "org_credential_mode");
-  }
-  if (!isPerMemberMode(row.authMode)) throw conflict(BOT_ACCOUNT_SENTENCES.not_per_member, "not_per_member");
+  const row = await managedBotAccountServer(tx, serverId);
+  if (isApiConnector(row.transport)) throw notFound("Connector not found", "connector_not_found");
   if (mode && row.authMode !== mode) {
     throw conflict(
       mode === "per_member_secret"
@@ -176,6 +184,37 @@ export async function botAccountServer(
   const locked = lock ? await perMemberServer(tx, serverId, true) : row;
   if (!locked) throw conflict(BOT_ACCOUNT_SENTENCES.not_per_member, "not_per_member");
   return locked;
+}
+
+// Disconnect also applies to API accounts. Setup and probing stay MCP-only.
+async function managedBotAccountServer(tx: Tx, serverId: string) {
+  const [row] = await tx.select().from(mcpServers).where(eq(mcpServers.id, serverId)).limit(1);
+  const userId = tenantOf(tx).userId;
+  if (!row || !userId || !(await mcpServerUsable(tx, serverId, userId)))
+    throw notFound("Connector not found", "connector_not_found");
+  if (isOrgCredentialMode(row.authMode)) {
+    throw conflict(BOT_ACCOUNT_SENTENCES.org_credential_mode, "org_credential_mode");
+  }
+  if (!isPerMemberMode(row.authMode)) throw conflict(BOT_ACCOUNT_SENTENCES.not_per_member, "not_per_member");
+  return row;
+}
+
+/**
+ * 07.41-25 (gap A): `botAccountServer`'s rule as a value for the connect path (it never throws): the server, usable by
+ * the transaction's user, in a per-member mode (`mode` when given), or null.
+ */
+export async function botAccountServerOrNull(
+  tx: Tx,
+  serverId: string,
+  mode?: Extract<ConnectorAuthMode, "per_member_oauth" | "per_member_secret">,
+  lock = false,
+): Promise<ServerRow | null> {
+  try {
+    return await botAccountServer(tx, serverId, mode, lock);
+  } catch (err) {
+    if (err instanceof HttpError) return null;
+    throw err;
+  }
 }
 
 /** Whether the server's catalog is still empty (the first connection probes it). */
@@ -306,6 +345,25 @@ export async function startBotOAuth(
 export type BotSignInError = ConnectorErrorCode | "bot_account_not_allowed";
 
 /**
+ * 07.41-25 (gap A): the chat `connect` card a bot sign-in started from (`flow.connect`), answered as the flow's own user
+ * (the callback builds it through the chat bridge; this file never imports the card). Each answers the browser's next
+ * stop (the card's chat), or null when the card could not be answered (then the bot's page, as before).
+ */
+export interface BotSignInCard {
+  fail(code: BotSignInError): Promise<string | null>;
+  /** `accountVersion`: the stored row's `accountVersionOf`, computed in the storing transaction (Undo names that one). */
+  complete(accountId: string, providerLabel: string | null, accountVersion: string): Promise<string | null>;
+}
+
+/** How a bot sign-in's failure reads on its `connect` card (as `connectFailureOf`, plus D-30's refusal). */
+export function connectBotFailureOf(code: BotSignInError): "vendor_cancel" | "service_down" | "not_allowed" {
+  if (code === "access_denied") return "vendor_cancel";
+  if (code === "flow_expired" || code === "bot_account_not_allowed" || code === "session_mismatch")
+    return "not_allowed";
+  return "service_down";
+}
+
+/**
  * A bot sign-in that failed at the callback: logged and audited by ids and a closed code (`principal: "bot"`), then the
  * browser lands on the bot's page with the code. Never a token, a code or provider text.
  */
@@ -315,6 +373,7 @@ export async function botSignInFailed(
   reply: FastifyReply,
   flow: FlowRecord,
   code: BotSignInError,
+  card?: BotSignInCard,
 ) {
   const agentId = flow.agentId ?? "";
   req.log.info({ serverId: flow.serverId, agentId, code, principal: "bot" }, "connector callback refused");
@@ -328,7 +387,13 @@ export async function botSignInFailed(
       }),
     )
     .catch(() => {});
-  return reply.redirect(botLandingUrl(core, agentId, { connector: flow.serverId, error: code }), 302);
+  // 07.41-25: a sign-in started from a `connect` card fails its card too and lands in its chat; a session mismatch never
+  // touches the card (as a member's).
+  const location = card && code !== "session_mismatch" ? await card.fail(code) : null;
+  return reply.redirect(
+    location ?? botLandingUrl(core, agentId, { connector: flow.serverId, error: code }),
+    302,
+  );
 }
 
 /**
@@ -349,8 +414,9 @@ export async function completeBotSignIn(
   flow: FlowRecord,
   session: Pick<AuthContext, "sessionId" | "clientKind">,
   q: { code?: string | undefined; error?: string | undefined },
+  card?: BotSignInCard,
 ) {
-  const failed = (code: BotSignInError) => botSignInFailed(core, req, reply, flow, code);
+  const failed = (code: BotSignInError) => botSignInFailed(core, req, reply, flow, code, card);
   const agentId = flow.agentId;
   if (!agentId) return failed("flow_expired");
   const ctx = {
@@ -372,6 +438,7 @@ export async function completeBotSignIn(
     if (
       server?.authMode !== "per_member_oauth" ||
       server.url !== flow.discovered.serverUrl ||
+      !(await apiFlowCurrent(tx, core, flow, server)) ||
       !(await mcpServerUsable(tx, flow.serverId, flow.userId))
     )
       return null;
@@ -381,7 +448,7 @@ export async function completeBotSignIn(
   });
   if (!prepared) return failed("flow_expired");
   const { d, client } = flowAuth(flow, prepared.clientSecret);
-  const egress = egressFor(core.env);
+  const egress = flow.apiVersionId ? apiOAuthEgress(core) : egressFor(core.env);
   let bundle: TokenBundle;
   try {
     bundle = await exchangeCode(egress, d, client, {
@@ -394,7 +461,12 @@ export async function completeBotSignIn(
     return failed(err instanceof ConnectorOAuthError ? err.code : "token_exchange_failed");
   }
 
-  let stored: "forbidden" | "gone" | "failed" | { needsProbe: boolean };
+  let stored:
+    | "forbidden"
+    | "gone"
+    | "changed"
+    | "failed"
+    | { needsProbe: boolean; accountId: string; accountVersion: string };
   try {
     stored = await core.db.withTenant(ctx, async (tx) => {
       if ((await mayNow(tx)) !== "allowed") return "forbidden" as const;
@@ -403,6 +475,7 @@ export async function completeBotSignIn(
       if (
         server?.authMode !== "per_member_oauth" ||
         server.url !== flow.discovered.serverUrl ||
+        !(await apiFlowCurrent(tx, core, flow, server)) ||
         !(await mcpServerUsable(tx, flow.serverId, flow.userId))
       ) {
         return "gone" as const;
@@ -413,15 +486,23 @@ export async function completeBotSignIn(
         bundle: oauthBundleOf(bundle),
         connectedBy: flow.userId,
         connectedAs: bundle.accountLabel,
+        // 07.41-25 security review: a sign-in started from a chat card never replaces an account set since.
+        ...(card ? { onlyNew: true } : {}),
       });
+      if (flow.apiVersionId)
+        await pinAccountVersion(tx, { accountId: row.id, versionId: flow.apiVersionId }, core);
       if (server.oauthStatus === "needs_client" || server.oauthStatus === "error") {
         await setOAuthStatus(tx, server.id, null);
       }
       await auditBotAccountConnected(core, tx, row);
-      return { needsProbe: await hasNoTools(tx, flow.serverId) };
+      return {
+        needsProbe: !flow.apiVersionId && (await hasNoTools(tx, flow.serverId)),
+        accountId: row.id,
+        accountVersion: accountVersionOf(row),
+      };
     });
-  } catch {
-    stored = "failed";
+  } catch (err) {
+    stored = err instanceof BotAccountChangedError ? "changed" : "failed";
   }
   if (typeof stored === "string") {
     // Nothing was stored: do not leave a live grant behind at the provider.
@@ -429,7 +510,7 @@ export async function completeBotSignIn(
     return failed(
       stored === "forbidden"
         ? "bot_account_not_allowed"
-        : stored === "gone"
+        : stored === "gone" || stored === "changed"
           ? "flow_expired"
           : "token_exchange_failed",
     );
@@ -441,7 +522,11 @@ export async function completeBotSignIn(
       url: flow.discovered.serverUrl,
     });
   }
-  return reply.redirect(botLandingUrl(core, agentId, { connector: flow.serverId }), 302);
+  // 07.41-25: saved and probed, so a `connect` card becomes the receipt and the bot continues, in the chat.
+  const location = card
+    ? await card.complete(stored.accountId, bundle.accountLabel ?? null, stored.accountVersion)
+    : null;
+  return reply.redirect(location ?? botLandingUrl(core, agentId, { connector: flow.serverId }), 302);
 }
 
 // ---------------------------------------------------------------- the guided sheet (07.26-30: D-30, D-32, D-45)
@@ -481,10 +566,16 @@ const isoOrNull = (value: string | null) => (value ? new Date(value).toISOString
 async function botRowOf(tx: Tx, agentId: string, serverId: string): Promise<BotConnectionRow | null> {
   const [row] = await tx
     .select()
-    .from(connectorBotConnections)
-    .where(and(eq(connectorBotConnections.agentId, agentId), eq(connectorBotConnections.serverId, serverId)))
+    .from(connectorAccounts)
+    .where(
+      and(
+        eq(connectorAccounts.custody, "bot"),
+        eq(connectorAccounts.agentId, agentId),
+        eq(connectorAccounts.serverId, serverId),
+      ),
+    )
     .limit(1);
-  return row ?? null;
+  return asBotAccount(row);
 }
 
 /**
@@ -504,7 +595,7 @@ export async function botAccountSetup(
   const rights = await botAccountRights(tx, perms, { userId: p.viewerId, agentId: p.agentId });
   if (!rights) throw notFound("Bot not found", "agent_not_found");
   const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, p.serverId)).limit(1);
-  if (!server || !(await mcpServerUsable(tx, p.serverId, p.viewerId)))
+  if (!server || isApiConnector(server.transport) || !(await mcpServerUsable(tx, p.serverId, p.viewerId)))
     throw notFound("Connector not found", "connector_not_found");
   const tools = await tx
     .select({ openclawName: mcpServerTools.openclawName })
@@ -573,31 +664,39 @@ export async function setBotAccountMode(
   assertMayConfigure(await mayConfigureBotAccount(tx, perms, { userId: p.userId, agentId: p.agentId }));
   const server = await botAccountServer(tx, p.serverId, undefined, true);
   if (p.mode === "fixed") {
+    // A choice holds no credential: the account's method is the one the server's mode takes, its name the default.
+    const method = accountMethodForMode(server.authMode);
+    if (method !== "oauth" && method !== "secret")
+      throw conflict(BOT_ACCOUNT_SENTENCES.not_per_member, "not_per_member");
     await tx
-      .insert(connectorBotConnections)
+      .insert(connectorAccounts)
       .values({
         organizationId: tenantOf(tx).organizationId,
-        agentId: p.agentId,
         serverId: server.id,
+        custody: "bot",
+        method,
+        audienceKind: "bot",
+        agentId: p.agentId,
+        label: "Bot account",
+        labelKey: "bot account",
+        aadForm: CONNECTOR_ACCOUNT_AAD_FORMS.bot,
         status: "pending",
-        connectedBy: p.userId,
+        createdBy: p.userId,
       })
       .onConflictDoNothing({
-        target: [
-          connectorBotConnections.organizationId,
-          connectorBotConnections.agentId,
-          connectorBotConnections.serverId,
-        ],
+        target: [connectorAccounts.organizationId, connectorAccounts.agentId, connectorAccounts.serverId],
+        where: sql`custody = 'bot'`,
       });
     return;
   }
   await tx
-    .delete(connectorBotConnections)
+    .delete(connectorAccounts)
     .where(
       and(
-        eq(connectorBotConnections.agentId, p.agentId),
-        eq(connectorBotConnections.serverId, server.id),
-        eq(connectorBotConnections.status, "pending"),
+        eq(connectorAccounts.custody, "bot"),
+        eq(connectorAccounts.agentId, p.agentId),
+        eq(connectorAccounts.serverId, server.id),
+        eq(connectorAccounts.status, "pending"),
       ),
     );
 }
@@ -611,19 +710,30 @@ export async function setBotAccountMode(
 export async function disconnectBotAccount(
   core: Core,
   perms: PermissionService,
-  p: { organizationId: string; userId: string; agentId: string; serverId: string },
+  p: {
+    organizationId: string;
+    userId: string;
+    agentId: string;
+    serverId: string;
+    /** 07.41-25 security review: only this version of the account (a chat card's Undo); another answers 404. */
+    expectedVersion?: string;
+  },
 ): Promise<{ revoked: boolean }> {
   await core.db.withTenant({ organizationId: p.organizationId, userId: p.userId }, async (tx) => {
     assertMayConfigure(await mayConfigureBotAccount(tx, perms, { userId: p.userId, agentId: p.agentId }));
-    await botAccountServer(tx, p.serverId);
+    await managedBotAccountServer(tx, p.serverId);
   });
-  const done = await disconnectBotConnection(core, {
-    organizationId: p.organizationId,
-    agentId: p.agentId,
-    serverId: p.serverId,
-    principal: "bot",
-    actingUserId: p.userId,
-  });
+  const done = await disconnectBotConnection(
+    core,
+    {
+      organizationId: p.organizationId,
+      agentId: p.agentId,
+      serverId: p.serverId,
+      principal: "bot",
+      actingUserId: p.userId,
+    },
+    p.expectedVersion !== undefined ? { expectedVersion: p.expectedVersion } : {},
+  );
   if (!done) throw notFound(BOT_ACCOUNT_SENTENCES.connection_not_found, "connection_not_found");
   return done;
 }
@@ -693,7 +803,7 @@ export async function testBotAccount(
   }
   if (!token.ok)
     return refused(token.reason === "needs_reconnect" ? "needs_reconnect" : "own_account_missing");
-  if (!server.url || token.url !== server.url || server.transport === "sandboxed-stdio") {
+  if (!server.url || token.url !== server.url || !isRemoteMcp(server.transport)) {
     return refused("needs_reconnect");
   }
   const seen = { answered: false };
@@ -722,22 +832,19 @@ export async function testBotAccount(
 
 /**
  * The agent delete route's hook (D-45; `createAgentModule`'s `connectors.onBotDeleted`), in its transaction: every fixed
- * account of the bot is deleted through `app.clear_connector_bot_connections(null, agentId)` (the caller's organization
- * only) and each returned sealed secret removed with it, so the rows and the secrets commit or roll back together; one
- * `connector.bot_account_disconnected { agentId, serverId }` per account. Tokens are destroyed locally, never revoked
- * (no egress inside a transaction, as `clearConnections`).
+ * account of the bot is deleted through `app.clear_connector_accounts(null, agentId, {bot})` (`clearAccounts`, the
+ * caller's organization only) and each returned sealed secret removed with it, so the accounts and the secrets commit or
+ * roll back together; one `connector.bot_account_disconnected { agentId, serverId }` per account. Tokens are destroyed
+ * locally, never revoked (no egress inside a transaction, as the registry's clearing).
  */
 export async function onBotDeleted(core: Core, tx: Tx, agentId: string): Promise<void> {
   const rows = await tx
-    .select({ id: connectorBotConnections.id, serverId: connectorBotConnections.serverId })
-    .from(connectorBotConnections)
-    .where(eq(connectorBotConnections.agentId, agentId))
+    .select({ id: connectorAccounts.id, serverId: connectorAccounts.serverId })
+    .from(connectorAccounts)
+    .where(and(eq(connectorAccounts.custody, "bot"), eq(connectorAccounts.agentId, agentId)))
     .for("update");
-  const res = await tx.execute(
-    sql`select secret_id from app.clear_connector_bot_connections(null::uuid, ${agentId}::uuid)`,
-  );
-  for (const r of res.rows as Array<{ secret_id: string | null }>) {
-    if (r.secret_id) await core.secrets.remove(tx, r.secret_id);
+  for (const secretId of await clearAccounts(tx, { serverId: null, agentId, custodies: ["bot"] })) {
+    await core.secrets.remove(tx, secretId);
   }
   for (const row of rows) {
     await core.audit.record(tx, {

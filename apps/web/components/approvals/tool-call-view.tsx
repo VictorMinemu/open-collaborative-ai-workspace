@@ -219,7 +219,7 @@ function minutesLeft(iso: string, now: number = Date.now()): string {
 
 // ---------------------------------------------------------------- pieces
 
-const SECTION_TITLE = "font-semibold text-muted-foreground text-xs uppercase tracking-wider";
+export const SECTION_TITLE = "font-semibold text-muted-foreground text-xs uppercase tracking-wider";
 
 function FactCell({
   icon: Icon,
@@ -261,7 +261,15 @@ function FactCell({
 }
 
 /** One row of a field list: label over value on phones, label left from 640 (UI-SPEC "Field list"). */
-function Field({ label, children, testId }: { label: ReactNode; children: ReactNode; testId?: string }) {
+export function Field({
+  label,
+  children,
+  testId,
+}: {
+  label: ReactNode;
+  children: ReactNode;
+  testId?: string;
+}) {
   return (
     <div data-testid={testId} className="grid min-w-0 gap-0.5 sm:grid-cols-[7.5rem_minmax(0,1fr)] sm:gap-x-3">
       <dt className="min-w-0 break-words pt-px text-muted-foreground text-xs leading-5">{label}</dt>
@@ -271,7 +279,7 @@ function Field({ label, children, testId }: { label: ReactNode; children: ReactN
 }
 
 /** A value with a line break or over 160 characters reads as a block; over 1,000 characters it clamps at 20 lines. */
-function PreviewValue({ value }: { value: string }) {
+export function PreviewValue({ value }: { value: string }) {
   const block = value.includes("\n") || value.length > 160;
   if (!block) return <UntrustedText text={value} data-testid="preview-value" />;
   return (
@@ -281,6 +289,36 @@ function PreviewValue({ value }: { value: string }) {
         clampLines={value.length > 1000 ? 20 : undefined}
         data-testid="preview-value"
       />
+    </div>
+  );
+}
+
+/** What of a request is not shown as it is. The words are the caller's where a screen has its reader's language. */
+export function RequestNotices({
+  notices,
+  words = {
+    hiddenCharacters: "Contains hidden characters, shown as ⟨U+…⟩.",
+    maskedSecret: "A value looks like a secret and is masked.",
+  },
+  testId = "request-notices",
+}: {
+  notices: { hiddenCharacters: boolean; maskedSecret: boolean };
+  words?: { hiddenCharacters: string; maskedSecret: string };
+  testId?: string;
+}) {
+  if (!notices.hiddenCharacters && !notices.maskedSecret) return null;
+  return (
+    <div className="grid gap-2" data-testid={testId}>
+      {notices.hiddenCharacters ? (
+        <Notice icon={TriangleAlert} tone="warning">
+          {words.hiddenCharacters}
+        </Notice>
+      ) : null}
+      {notices.maskedSecret ? (
+        <Notice icon={KeyRound} tone="neutral">
+          {words.maskedSecret}
+        </Notice>
+      ) : null}
     </div>
   );
 }
@@ -460,20 +498,7 @@ export function ToolCallView({
         </dl>
       </section>
 
-      {view.notices.hiddenCharacters || view.notices.maskedSecret ? (
-        <div className="grid gap-2" data-testid="tool-call-notices">
-          {view.notices.hiddenCharacters ? (
-            <Notice icon={TriangleAlert} tone="warning">
-              Contains hidden characters, shown as ⟨U+…⟩.
-            </Notice>
-          ) : null}
-          {view.notices.maskedSecret ? (
-            <Notice icon={KeyRound} tone="neutral">
-              A value looks like a secret and is masked.
-            </Notice>
-          ) : null}
-        </div>
-      ) : null}
+      <RequestNotices notices={view.notices} testId="tool-call-notices" />
 
       {browser ? (
         <div className="grid gap-2" data-testid="tool-call-browser-lines">

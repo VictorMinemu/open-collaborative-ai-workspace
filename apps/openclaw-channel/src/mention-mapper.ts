@@ -489,6 +489,9 @@ function withheldReason(w: TurnWithheld, askerName: string, conversation: Withhe
     // 07.19 code review WR-10: the organization's HR agent reads people's pay, so it never uses outside tools.
     case "hr_agent":
       return "the HR agent never uses outside tools, because it reads people's pay";
+    // 07.40 review LO-04: the bot's fixed connector account needs reconnecting; only whoever set it up can.
+    case "needs_reconnect":
+      return "the account this bot always uses for it needs to be reconnected by whoever set it up";
     default:
       return "not available in this conversation";
   }

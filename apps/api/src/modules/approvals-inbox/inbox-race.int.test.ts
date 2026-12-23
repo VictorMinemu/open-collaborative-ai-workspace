@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { InboxList } from "@ocw/contracts";
+import { InboxList, inboxItemId } from "@ocw/contracts";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
 import {
@@ -35,8 +35,7 @@ type Res = { status: number; body: Json | null };
 
 const inbox = async (as: TestClient) =>
   InboxList.parse(await ok(as.request("GET", "/api/v1/approvals-inbox")));
-const listed = async (as: TestClient) =>
-  (await inbox(as)).items.map((i) => (i.type === "approval" ? i.approval.id : i.question.id));
+const listed = async (as: TestClient) => (await inbox(as)).items.map(inboxItemId);
 const codeOf = (r: Res) => (r.body?.error as Json | undefined)?.code;
 
 /** The request's card and the hash its readers are shown (the inbox item's `approval.actionHash`). */

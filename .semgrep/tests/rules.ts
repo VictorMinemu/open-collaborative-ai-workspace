@@ -1,6 +1,17 @@
 // Semgrep rule fixtures for .semgrep/rules.yml (`node scripts/guard/run.mjs --rule-tests`). Never compiled, linted or
 // scanned by the main guard run: each `ruleid:` line must match on the next line, each `ok:` line must not.
 
+// ruleid: ocw.connection-provider-key
+const binding = `${org}:connection_provider:composio`;
+// ruleid: ocw.connection-provider-key
+sealComposioKey(tx, core, org, value, null);
+// ruleid: ocw.connection-provider-key
+revealComposioKey(core, ctx);
+// ok: ocw.connection-provider-key
+const kind = "connection_provider_key";
+// ok: ocw.connection-provider-key
+connectionProviderFor(core);
+
 // ruleid: ocw.permission-bypass-token
 const claudeMode = "bypassPermissions";
 // ruleid: ocw.permission-bypass-token
@@ -292,3 +303,31 @@ panel.postMessage(payload, { targetOrigin: "*" });
 window.parent.postMessage(hello, origin, [port]);
 // ok: ocw.mini-app-target
 port.postMessage(reply);
+
+// ruleid: ocw.raw-transport
+const wireCheck = server.transport === "sse";
+// ruleid: ocw.raw-transport
+const remote = "sandboxed-stdio" !== server.transport;
+// ruleid: ocw.raw-transport
+const apiMatch = server.transport == "http-api";
+// ruleid: ocw.raw-transport
+const nonStream = server.transport != "streamable-http";
+// ruleid: ocw.raw-transport
+const byWire = eq(servers.transport, "sse");
+// ruleid: ocw.raw-transport
+const exceptApi = ne(servers.transport, "http-api");
+// ruleid: ocw.raw-transport
+const someWire = ["streamable-http", "sse"].includes(server.transport);
+// ruleid: ocw.raw-transport
+const matching = inArray(servers.transport, ["http-api"]);
+// ruleid: ocw.raw-transport
+const excluding = notInArray(servers.transport, ["sandboxed-stdio"]);
+switch (server.transport) {
+  // ruleid: ocw.raw-transport
+  case "http-api":
+    break;
+}
+// ok: ocw.raw-transport
+const deviceSocket = device.transport === "socket";
+// ok: ocw.raw-transport
+const wire = mcpWireTransport(server.transport);

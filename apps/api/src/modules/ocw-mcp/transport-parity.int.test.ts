@@ -1,14 +1,22 @@
 import { randomUUID } from "node:crypto";
-import { type OcwMcpName, OcwMcpResponse, WorkspaceMcpResultFrame } from "@ocw/contracts";
+import {
+  ExternalMcpScope,
+  type OcwMcpName,
+  OcwMcpResponse,
+  OcwMcpScope,
+  WorkspaceMcpResultFrame,
+  workspaceCatalog,
+} from "@ocw/contracts";
 import { expect, it } from "vitest";
 import { buildApp } from "../../app";
 import { sdkWorkspace } from "../../testing-mcp-client";
 import { toolsFixture } from "../../testing-mcp-tools";
 import { ok } from "../../testing-tool-approvals";
+import { CLAUDE_BRIDGE } from "../../testing-work-connectors";
 import { mcpFixture } from "../../testing-workspace-mcp";
 
 const external = toolsFixture();
-const paired = mcpFixture(() => external().f);
+const paired = mcpFixture(() => external().f, { connectorBridge: CLAUDE_BRIDGE });
 it("runs the same member through a live Device Link and an explicitly linked client, including replay on a new process", async () => {
   const { f, grant, revoke, channel, taskId, noteId, scopeId } = external();
   const { owner, open, device } = paired();
@@ -26,9 +34,9 @@ it("runs the same member through a live Device Link and an explicitly linked cli
     return frame.response;
   };
   const same = async (name: OcwMcpName, args: Record<string, unknown>) => {
-    const reply = await local(name, args);
+    const [reply, externalReply] = await Promise.all([local(name, args), call(name, args)]);
     expect(reply.status).toBe("ok");
-    expect(await call(name, args)).toEqual(reply);
+    expect(externalReply).toEqual(reply);
     return reply;
   };
   const compare = async (name: OcwMcpName, base: Record<string, unknown>, key: string, expected: string) => {
@@ -39,7 +47,24 @@ it("runs the same member through a live Device Link and an explicitly linked cli
     return [a, b] as const;
   };
   try {
-    await same("whoami", {});
+    // The same tools for both, but for the two that only a session's own device has (ADR-0117 §6).
+    const member = { status: "ok", name: "whoami" };
+    expect(await local("whoami", {})).toEqual({
+      ...member,
+      result: { memberId: f.samId, operations: OcwMcpScope.options },
+    });
+    expect(await call("whoami", {})).toEqual({
+      ...member,
+      result: { memberId: f.samId, operations: ExternalMcpScope.options },
+    });
+    expect((await sdk.listTools()).tools).toEqual(workspaceCatalog(ExternalMcpScope.options));
+    const list = { action: "list", service: "Notion" };
+    expect(await local("connections", list)).toMatchObject({ status: "ok", result: { state: "done" } });
+    for (const [name, args] of [
+      ["connections", list],
+      ["connect", { service: "Notion" }],
+    ] as const)
+      expect(await call(name, args)).not.toMatchObject({ status: "ok" });
     const message = { conversationId: channel, body: "Transport comparison" };
     const [devicePost, externalPost] = await compare("post", message, "clientMessageId", "accepted");
     for (const [reply, kind] of [
@@ -66,6 +91,7 @@ it("runs the same member through a live Device Link and an explicitly linked cli
         await again.close();
       }
     } finally {
+      worker.app.server.closeAllConnections();
       await worker.close();
     }
     const saved = await f.su.query("select id from app.messages where client_message_id=$1", [

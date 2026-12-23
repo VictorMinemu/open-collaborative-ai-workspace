@@ -2,18 +2,18 @@
 gsd_state_version: 1.0
 milestone: v1.0
 status: executing
-stopped_at: Integrated 1,513 local summaries. The 552-case supervised startup check and private artifact delivery tests passed. See the delivery queue for the combined local run and platform checks.
-last_updated: "2026-12-18T00:33:50.707Z"
-state_head: 4cd8c086e1424fed89e8b11987537f70316bade8
+stopped_at: Conversational connectors complete (07.40–07.44), mobile review passed
+last_updated: "2026-12-23T00:32:53.534Z"
+state_head: e727e1433a0bf41f291d931875a533a137cd6efe
 progress:
   total_phases: 62
-  completed_phases: 9
-  total_plans: 1530
-  completed_plans: 846
-last_activity: 2026-12-18
-current_phase: 07.29
-current_phase_name: Memory that grows and learns
-last_activity_desc: Integrated the supervised Linux startup and desktop release checks. Extended the Work Zone artifact checks.
+  completed_phases: 15
+  total_plans: 1630
+  completed_plans: 1612
+last_activity: 2026-12-22
+current_phase: 07.44
+current_phase_name: connections-from-an-api
+last_activity_desc: API connections implemented. Local checks and browser journeys passed. The user confirmed mobile legibility in both themes.
 ---
 
 # Project State
@@ -23,7 +23,7 @@ last_activity_desc: Integrated the supervised Linux startup and desktop release 
 See: .planning/PROJECT.md (updated 2026-10-02)
 
 **Core value:** AI sessions are multiplayer — a private AI chat or coding session can be shared live with colleagues, the model knows who each participant is, and everything stays attributed and auditable.
-**Current focus:** Complete local regression checks, reconcile platform evidence and keep native mobile releases under review.
+**Current focus:** Conversational connectors (07.40–07.44) complete. The [mobile review](phases/07.44-connections-from-an-api-the-agent-drafts-a-declarative-conne/07.44-UAT.md) passed alongside 21 browser cases.
 
 ## Current Position
 
@@ -41,7 +41,7 @@ The [roadmap](ROADMAP.md) maps 39 requirements to 162 plans across phases 8–12
 
 **Velocity:**
 
-- Total plans completed: 846
+- Total plans completed: 1612
 - Average duration: — min
 - Total execution time: 0.0 hours
 
@@ -53,6 +53,11 @@ The [roadmap](ROADMAP.md) maps 39 requirements to 162 plans across phases 8–12
 | 07.14 | 14 | - | - |
 | 07.16 | 22 | - | - |
 | 07.17 | 19 | - | - |
+| 07.40 | 20 | - | - |
+| 07.41 | 25 | - | - |
+| 07.42 | 19 | - | - |
+| 07.43 | 15 | - | - |
+| 07.44 | 21 | - | - |
 
 **Recent Trend:**
 
@@ -171,6 +176,7 @@ Recent decisions affecting current work:
 - Phase 07.22 inserted after Phase 07.21: Work Zone for everyone and teams in view (K1-K4, K7, K8), owner 2026-12-08 (URGENT)
 - Phase 07.24 inserted after Phase 07.23: Approvals, notices and questions (A4, E3, B4, E1, E2): 46 plans in 10 waves, checker passed; stops for the owner's review after plan 45 (URGENT)
 - Phase 07.25 inserted after Phase 07.24: Files (C1–C7, C11, C12): 41 plans in 6 waves, checker passed; stops for the owner's review after plan 41 (URGENT)
+- Phase 07.40 inserted after Phase 07.39: Conversational connectors 07.40–07.44 (accounts with audiences, connect by talking, Work Zone bridge, advanced connections via the company's Composio, connections from an API); ADR-0115
 
 ## Deferred Items
 
@@ -182,6 +188,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-18T00:33:48.777Z
-Stopped at: Integrated 1,513 local summaries. The 552-case supervised startup check and private artifact delivery tests passed. See the delivery queue for the combined local run and platform checks.
+Last session: 2026-12-23T00:32:53.534Z
+Stopped at: Conversational connectors complete (07.40–07.44), mobile review passed
 Resume file: .planning/research/DELIVERY-QUEUE.md

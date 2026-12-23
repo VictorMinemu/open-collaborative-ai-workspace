@@ -1,4 +1,6 @@
+import { ExternalMcpScope } from "@ocw/contracts";
 import { expect, it } from "vitest";
+import { ownerPath } from "../../testing-external-mcp";
 import {
   afterCutoff,
   apiMetadata,
@@ -18,6 +20,7 @@ it("serves only resource-based discovery and a canonical challenge, never public
     resource: server.policy.resource,
     authorization_servers: [server.policy.issuer],
     bearer_methods_supported: ["header"],
+    scopes_supported: ExternalMcpScope.options,
   });
   const request = await fixtureRpc(f, null);
   expect(request.status).toBe(401);
@@ -56,4 +59,31 @@ it("a live, later-issued linked bearer negotiates with the installed stateless S
   } finally {
     await client.close();
   }
+});
+it("never gives a client a workspace-only scope: not by consent, by bearer or by an altered stored row", async () => {
+  const { f, server, read, consent, prepare } = setup();
+  const list = (token: string) =>
+    fixtureRpc(f, token, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+  const body = await prepare();
+  // Straight to the route: the shared consent helper already refuses to sign a body like this one.
+  const ask = (scopes: string[]) => f.sam.request("POST", `${ownerPath}/consent`, { ...body, scopes });
+  expect((await ask([...body.scopes, "connectors:connect"])).status).toBe(400);
+  expect((await ask(body.scopes)).status).toBe(403);
+  expect((await consent(body)).status).toBe(200);
+  const grant = (await read()).grants[0]!;
+  await afterCutoff(grant.issuedAt);
+  const issue = async (scope: string) => (await fixtureAuthorization(server, { scope })).access_token;
+  const token = await issue("identity:read");
+  expect((await list(token)).status).toBe(200);
+  expect((await list(await issue("identity:read connectors:connect"))).status).toBe(401);
+  const altered = "set scopes=array['identity:read','connectors:connect','connectors:manage']";
+  const consents = await f.su.query(`update app.mcp_user_consents ${altered} where link_id=$1`, [grant.id]);
+  const clients = await f.su.query(
+    `update app.mcp_client_policies ${altered} where organization_id=$1 and client_id=$2`,
+    [f.orgA, body.clientId],
+  );
+  expect([consents.rowCount, clients.rowCount]).toEqual([1, 1]);
+  const answer = await list(token);
+  expect(answer.status).not.toBe(200);
+  expect(await answer.text()).not.toContain("connect");
 });

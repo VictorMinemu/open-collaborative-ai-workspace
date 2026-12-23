@@ -1,4 +1,5 @@
 import {
+  accountMethodForMode,
   ClientCredentialsInput,
   ConnectorAuthFailure,
   ConnectStartResponse,
@@ -9,14 +10,27 @@ import {
   OAuthTestResponse,
   type OrgSignInError,
 } from "@ocw/contracts";
-import { mcpServers, type Tx } from "@ocw/db";
+import { mcpServers, mcpServerTools, type Tx } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { type App, type AuthContext, authOf, type Core, tenant } from "../../core";
 import { egressFor } from "../../lib/egress";
 import { badRequest, conflict, HttpError, notFound } from "../../lib/errors";
-import { checkMcpUrl, getMcpServer, mcpReadOptions, setAuthFailure, setOAuthStatus } from "../mcp";
+import {
+  checkMcpUrl,
+  getMcpServer,
+  mcpReadOptions,
+  mcpServerUsable,
+  setAuthFailure,
+  setOAuthStatus,
+} from "../mcp";
 import { orgResource, type PermissionService } from "../organization";
+import { decideAccountAudience } from "./account-rights";
+import { assertSharedLabelFree, createSharedAccountVersioned } from "./account-store";
+import { apiFlowCurrent } from "./api-oauth";
+import { apiOAuthEgress } from "./api-oauth-egress";
+import { pinAccountVersion } from "./api-versions";
+import { answerConnectCard, connectOrgFailureOf, lockMcpServer, widenServerAudience } from "./connect-api";
 import {
   ccBundleFrom,
   clientSecretFor,
@@ -27,7 +41,14 @@ import {
   storeOrgConnection,
 } from "./credentials";
 import { authFailureOf, type DiagnoseInput, diagnose } from "./diagnosis";
-import { type FlowRecord, flowAuth, serverClientsOf, settingsUrl, startOAuthFlow } from "./flow";
+import {
+  type FlowRecord,
+  type FlowShared,
+  flowAuth,
+  serverClientsOf,
+  settingsUrl,
+  startOAuthFlow,
+} from "./flow";
 import {
   type ClientCredentialsToken,
   ConnectorOAuthError,
@@ -302,53 +323,25 @@ async function saveClientCredentials(
     throw new HttpError(409, code, "The client-credentials check failed");
   };
 
-  const egress = egressFor(core.env);
-  const scopes = [...(server.oauthScopes ?? [])];
-  // The admin's Token URL meets the registry's URL policy before any request (trusted() and the guard follow).
-  if (body.tokenEndpoint !== undefined && !checkMcpUrl(body.tokenEndpoint).ok) {
-    return refused(new ConnectorOAuthError("token_exchange_failed", { step: "token_endpoint_untrusted" }));
-  }
-  let disc: TokenEndpointDiscovery;
-  let tokenEndpoint: string;
+  let granted: ClientCredentialsGrant;
   try {
-    if (!server.url) throw new ConnectorOAuthError("discovery_failed", { step: "discovery_failed" });
-    disc = await discoverTokenEndpoint(egress, server.url);
-    // Published metadata wins; without it the admin's Token URL is required (or the admin-entered one saved before).
-    const endpoint =
-      disc.tokenEndpoint ??
-      body.tokenEndpoint ??
-      (stored && stored.issuer === null ? stored.tokenEndpoint : undefined);
-    if (!endpoint) throw new ConnectorOAuthError("discovery_failed", { step: "discovery_failed" });
-    tokenEndpoint = endpoint;
-  } catch (err) {
-    return refused(err);
-  }
-  // A kept (stored) secret is write-only: it goes only to the issuer and token endpoint it was saved for. Another
-  // Token URL, or a server whose issuer or endpoint changed since, needs the secret typed again.
-  if (
-    body.clientSecret === undefined &&
-    (stored?.issuer !== disc.issuer || stored?.tokenEndpoint !== tokenEndpoint)
-  ) {
-    throw badRequest("Enter this client's secret again: its token endpoint changed", "secret_required");
-  }
-  let token: ClientCredentialsToken;
-  try {
-    token = await clientCredentialsGrant(egress, {
-      tokenEndpoint,
-      issuer: disc.issuer,
-      resource: disc.resource,
-      sameOrigin: disc.sameOrigin,
-      mcpOrigin: disc.mcpOrigin,
+    granted = await grantClientCredentials(core, server, {
       clientId: body.clientId,
       clientSecret,
-      scopes,
-      authMethods: disc.authMethods,
+      tokenEndpoint: body.tokenEndpoint,
+      savedTokenEndpoint: stored && stored.issuer === null ? stored.tokenEndpoint : undefined,
+      // A kept (stored) secret is write-only: it goes only to the issuer and token endpoint it was saved for.
+      pinned:
+        body.clientSecret === undefined && stored
+          ? { issuer: stored.issuer, tokenEndpoint: stored.tokenEndpoint }
+          : undefined,
     });
   } catch (err) {
+    // `secret_required` (a kept secret whose endpoint moved) is the admin's to fix, not a provider failure.
+    if (err instanceof HttpError) throw err;
     return refused(err);
   }
-
-  const bundle = ccBundleFrom(disc, { clientId: body.clientId, clientSecret, tokenEndpoint, scopes }, token);
+  const { bundle, token } = granted;
   const saved = await core.db.withTenant(ctx, async (tx) => {
     // The server row is held until commit: a concurrent mode switch or delete waits, or has already happened.
     const current = await orgAccountServer(tx, serverId, true);
@@ -388,11 +381,75 @@ async function saveClientCredentials(
   return core.db.withTenant(ctx, (tx) => getMcpServer(tx, serverId, mcpReadOptions(core)));
 }
 
+/** A client-credentials grant that succeeded: the bundle to seal and the token it holds (07.14 D-03, 07.40-13). */
+export interface ClientCredentialsGrant {
+  bundle: ReturnType<typeof ccBundleFrom>;
+  token: ClientCredentialsToken;
+}
+
+/**
+ * Discover → grant for one client of a proxied server (07.14 D-03, D-05, PD-07; reused by 07.40-13 for shared
+ * accounts). The token endpoint is the published one (RFC 9728 → RFC 8414, the issuer pinned), else the admin's Token
+ * URL, else `savedTokenEndpoint`; an admin's Token URL meets the registry's URL policy before any request, and the
+ * guard (`trusted()`, egress) follows. A `pinned` (kept, write-only) secret goes only to the issuer and endpoint it was
+ * saved for: anything else throws 400 `secret_required` with nothing sent. A refused discovery or grant throws the
+ * provider error (`authFailureOf` maps it); nothing is stored, audited or logged here, and nothing returned or thrown
+ * carries the secret or the token.
+ */
+export async function grantClientCredentials(
+  core: Core,
+  server: Pick<ServerRow, "url" | "oauthScopes">,
+  input: {
+    clientId: string;
+    clientSecret: string;
+    tokenEndpoint?: string | undefined;
+    savedTokenEndpoint?: string | undefined;
+    pinned?: { issuer: string | null; tokenEndpoint: string } | undefined;
+  },
+): Promise<ClientCredentialsGrant> {
+  const egress = egressFor(core.env);
+  const scopes = [...(server.oauthScopes ?? [])];
+  // The admin's Token URL meets the registry's URL policy before any request (trusted() and the guard follow).
+  if (input.tokenEndpoint !== undefined && !checkMcpUrl(input.tokenEndpoint).ok) {
+    throw new ConnectorOAuthError("token_exchange_failed", { step: "token_endpoint_untrusted" });
+  }
+  if (!server.url) throw new ConnectorOAuthError("discovery_failed", { step: "discovery_failed" });
+  const disc: TokenEndpointDiscovery = await discoverTokenEndpoint(egress, server.url);
+  // Published metadata wins; without it the admin's Token URL is required (or the admin-entered one saved before).
+  const tokenEndpoint = disc.tokenEndpoint ?? input.tokenEndpoint ?? input.savedTokenEndpoint;
+  if (!tokenEndpoint) throw new ConnectorOAuthError("discovery_failed", { step: "discovery_failed" });
+  // Another Token URL, or a server whose issuer or endpoint changed since, needs the secret typed again.
+  if (input.pinned && (input.pinned.issuer !== disc.issuer || input.pinned.tokenEndpoint !== tokenEndpoint)) {
+    throw badRequest("Enter this client's secret again: its token endpoint changed", "secret_required");
+  }
+  const token = await clientCredentialsGrant(egress, {
+    tokenEndpoint,
+    issuer: disc.issuer,
+    resource: disc.resource,
+    sameOrigin: disc.sameOrigin,
+    mcpOrigin: disc.mcpOrigin,
+    clientId: input.clientId,
+    clientSecret: input.clientSecret,
+    scopes,
+    authMethods: disc.authMethods,
+  });
+  const bundle = ccBundleFrom(
+    disc,
+    { clientId: input.clientId, clientSecret: input.clientSecret, tokenEndpoint, scopes },
+    token,
+  );
+  return { bundle, token };
+}
+
 /**
  * A failed organization sign-in: audited `connector.connect_failed` with `principal: organization` in the flow's
  * tenant, then the browser goes back to Settings › MCP servers with the closed code. A D-10 code is also recorded as
  * the server's `auth_failure` (D-10, D-15), while the server is still an organization-account one; `access_denied`,
- * `flow_expired` and `session_mismatch` never are (they say nothing about the provider's setup).
+ * `flow_expired` and `session_mismatch` never are (they say nothing about the provider's setup). A shared account's
+ * sign-in (07.40-15) never records it (the primary connection is another account) and lands on Settings › Connections,
+ * where it was started. 07.41-18: a shared sign-in started from a chat `connect` card (`flow.connect`, with
+ * `answerCard`) fails that card too (`connectOrgFailureOf`) and the browser goes back to the chat instead; a flow
+ * without `connect` redirects exactly as before.
  */
 export async function orgSignInFailed(
   core: Core,
@@ -400,6 +457,7 @@ export async function orgSignInFailed(
   reply: FastifyReply,
   flow: FlowRecord,
   code: OrgSignInError,
+  opts: { answerCard?: boolean } = {},
 ) {
   req.log.info({ serverId: flow.serverId, code, principal: "organization" }, "connector callback refused");
   const failure = ConnectorAuthFailure.safeParse(code);
@@ -411,12 +469,27 @@ export async function orgSignInFailed(
         resourceId: flow.serverId,
         metadata: { serverId: flow.serverId, code, principal: "organization" },
       });
-      if (failure.success && (await orgAccountServer(tx, flow.serverId))) {
+      if (!flow.shared && failure.success && (await orgAccountServer(tx, flow.serverId))) {
         await setAuthFailure(tx, flow.serverId, failure.data);
       }
     })
     .catch(() => {});
-  return reply.redirect(settingsUrl(core, "organization", { error: code, connector: flow.serverId }), 302);
+  const connect = opts.answerCard ? flow.connect : undefined;
+  const location = connect
+    ? await answerConnectCard(core, req, flow, (cards, tx) =>
+        cards.fail(tx, {
+          requestId: connect.requestId,
+          actionHash: connect.actionHash,
+          userId: flow.userId,
+          code: connectOrgFailureOf(code),
+        }),
+      )
+    : null;
+  if (location) return reply.redirect(location, 302);
+  return reply.redirect(
+    settingsUrl(core, flow.shared ? "member" : "organization", { error: code, connector: flow.serverId }),
+    302,
+  );
 }
 
 /**
@@ -428,7 +501,8 @@ export async function orgSignInFailed(
  * `connector.org_connected` in one tenant transaction that holds the server row, then lists the tools with the new
  * token and sends the admin back to Settings › MCP servers. A server that left `org_oauth`, or whose URL is no longer
  * the one the flow started on (CR-01), stores nothing (`flow_expired`); a grant that could not be stored is revoked at
- * its issuer.
+ * its issuer. A flow carrying `shared` (07.40-15) creates that shared account instead (`completeSharedSignIn`); a flow
+ * without it behaves exactly as before.
  */
 export async function completeOrgSignIn(
   core: Core,
@@ -439,6 +513,7 @@ export async function completeOrgSignIn(
   session: Pick<AuthContext, "sessionId" | "clientKind">,
   q: { code?: string | undefined; error?: string | undefined },
 ) {
+  if (flow.shared) return completeSharedSignIn(core, perms, req, reply, flow, flow.shared, session, q);
   const failed = (code: OrgSignInError) => orgSignInFailed(core, req, reply, flow, code);
   const ctx = {
     organizationId: flow.organizationId,
@@ -534,6 +609,210 @@ export async function completeOrgSignIn(
       connected: flow.serverId,
       ...(probe.ok ? {} : { probe: "failed" }),
     }),
+    302,
+  );
+}
+
+/**
+ * Whether the person who started a shared account's sign-in may still create it, decided again now in their tenant
+ * transaction (07.40-15, T-07.40-15-01): the server still takes sign-in accounts on the URL the flow started with, they
+ * may still use it (or manage MCP servers), `decideAccountAudience` still allows the audience, and the label is still
+ * free among the server's shared accounts. `denied` = their rights changed; `gone` = the server or the name did.
+ */
+async function sharedSignInHolds(
+  core: Core,
+  tx: Tx,
+  perms: PermissionService,
+  flow: FlowRecord,
+  shared: FlowShared,
+): Promise<"ok" | "denied" | "gone"> {
+  const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, flow.serverId)).limit(1);
+  if (
+    !server ||
+    accountMethodForMode(server.authMode) !== "oauth" ||
+    server.url !== flow.discovered.serverUrl ||
+    !(await apiFlowCurrent(tx, core, flow, server))
+  )
+    return "gone";
+  const user = { kind: "user" as const, userId: shared.createdBy };
+  if (
+    !(await mcpServerUsable(tx, server.id, shared.createdBy)) &&
+    !(await perms.decide(tx, user, "mcp.manage", orgResource())).allowed
+  )
+    return "denied";
+  const decision = await decideAccountAudience(tx, perms, user, shared.audience);
+  if (!decision.allowed || !["company", "units", "people"].includes(decision.audience.kind)) return "denied";
+  try {
+    await assertSharedLabelFree(tx, server.id, shared.label);
+  } catch (err) {
+    if (err instanceof HttpError) return "gone";
+    throw err;
+  }
+  return "ok";
+}
+
+/**
+ * The shared-account branch of the organization callback (07.40-15, D-02, D-06; CC-02, CC-06), after the callback's
+ * shared checks (the flow consumed first, the session's user and organization equal the flow's, RFC 9207 `iss`). The
+ * starter's rights are decided again before the code is redeemed (`sharedSignInHolds`: a lead who lost the unit gets
+ * `session_mismatch`, a server or name that changed `flow_expired`; nothing is redeemed or stored), then the code is
+ * redeemed against the flow's issuer, and in the sealing transaction the audience is decided once more and the account
+ * sealed for itself alone (`createSharedAccount`: AAD form 4, method oauth, the URL the flow checked, audited
+ * `connector.account_created`). A grant that could not be stored is revoked at its issuer. The organization's primary
+ * connection, `auth_failure` and `oauth_status` are never touched. The tools are listed with the new token only when the
+ * server has none yet. The browser lands on Settings › Connections; nothing returned carries a token or code.
+ * 07.41-18: a flow carrying `connect` (a chat card's tap, ADR-0074 stations 6-8) answers that card once the account is
+ * sealed (`connectCards().complete`, with the stored label for the mismatch check) or fails it on any refusal above,
+ * and the browser goes back to the chat; the rights were decided at the tap and are decided again here, as above.
+ */
+async function completeSharedSignIn(
+  core: Core,
+  perms: PermissionService,
+  req: FastifyRequest,
+  reply: FastifyReply,
+  flow: FlowRecord,
+  shared: FlowShared,
+  session: Pick<AuthContext, "sessionId" | "clientKind">,
+  q: { code?: string | undefined; error?: string | undefined },
+) {
+  const failed = (code: OrgSignInError) =>
+    orgSignInFailed(core, req, reply, flow, code, { answerCard: true });
+  const ctx = {
+    organizationId: flow.organizationId,
+    userId: shared.createdBy,
+    sessionId: session.sessionId,
+    clientKind: session.clientKind,
+  };
+  const prepared = await core.db
+    .withTenant(ctx, async (tx) => {
+      const holds = await sharedSignInHolds(core, tx, perms, flow, shared);
+      if (holds !== "ok") return holds;
+      return {
+        clientSecret: await clientSecretFor(
+          tx,
+          core,
+          flow.serverId,
+          flow.client.issuer,
+          flow.client.clientId,
+        ),
+      };
+    })
+    .catch(() => "denied" as const);
+  if (prepared === "denied") return failed("session_mismatch");
+  if (q.error) {
+    return failed(
+      q.error === "access_denied"
+        ? "access_denied"
+        : q.error === "invalid_scope"
+          ? "scope_rejected"
+          : "token_exchange_failed",
+    );
+  }
+  if (!q.code) return failed("token_exchange_failed");
+  if (prepared === "gone") return failed("flow_expired");
+  const { d, client } = flowAuth(flow, prepared.clientSecret);
+  const egress = flow.apiVersionId ? apiOAuthEgress(core) : egressFor(core.env);
+  let bundle: TokenBundle;
+  try {
+    bundle = await exchangeCode(egress, d, client, {
+      code: q.code,
+      codeVerifier: flow.verifier,
+      redirectUri: flow.redirectUri,
+      ...(flow.scope ? { scope: flow.scope } : {}),
+    });
+  } catch (err) {
+    return failed(authFailureOf(err));
+  }
+
+  let stored:
+    | { needsProbe: boolean; accountId: string; accountVersion: string; accountLabel: string | null }
+    | "denied"
+    | "gone"
+    | "failed";
+  try {
+    stored = await core.db.withTenant(ctx, async (tx) => {
+      // 07.41-18 review: a sign-in from a connect card holds the server row first, so the rights, the server's own
+      // audience and its widening are read and written under one lock (an admin's concurrent change is waited for).
+      if (flow.connect && !(await lockMcpServer(tx, flow.serverId))) return "gone";
+      // Decided again where it is sealed: a rule or membership that changed during the code exchange wins.
+      const holds = await sharedSignInHolds(core, tx, perms, flow, shared);
+      if (holds !== "ok") return holds;
+      // 07.41-18 review: the server opens (exactly as the card stated) only here, with the account in the same
+      // transaction, so a cancelled or failed sign-in never leaves it widened. A Settings sign-in never widens it.
+      if (
+        flow.connect &&
+        !(await widenServerAudience(core, tx, perms, {
+          serverId: flow.serverId,
+          askerId: shared.createdBy,
+          audience: shared.audience,
+          consented: shared.serverAudience ?? null,
+        }))
+      )
+        return "denied";
+      const { account, version } = await createSharedAccountVersioned(tx, core, {
+        serverId: flow.serverId,
+        label: shared.label,
+        audience: shared.audience,
+        method: "oauth",
+        bundle: oauthBundleOf(bundle),
+        createdBy: shared.createdBy,
+        checkedUrl: flow.discovered.serverUrl,
+      });
+      if (flow.apiVersionId)
+        await pinAccountVersion(tx, { accountId: account.id, versionId: flow.apiVersionId }, core);
+      const [tool] = await tx
+        .select({ name: mcpServerTools.name })
+        .from(mcpServerTools)
+        .where(eq(mcpServerTools.serverId, flow.serverId))
+        .limit(1);
+      return {
+        needsProbe: !flow.apiVersionId && !tool,
+        accountId: account.id,
+        accountVersion: version,
+        accountLabel: account.accountLabel,
+      };
+    });
+  } catch (err) {
+    // A server, URL or name that changed between the check and the seal (`createSharedAccount`'s 404 / 409).
+    stored = err instanceof HttpError ? "gone" : "failed";
+  }
+  if (typeof stored === "string") {
+    // Nothing was stored: do not leave a live grant behind at the provider.
+    await revokeToken(egress, bundle, prepared.clientSecret);
+    return failed(
+      stored === "denied" ? "session_mismatch" : stored === "gone" ? "flow_expired" : "token_exchange_failed",
+    );
+  }
+  // Like a first key: the catalog is filled from the first credential that works, never replaced by a shared one.
+  const probe = stored.needsProbe
+    ? await probeConnector(
+        core,
+        { organizationId: flow.organizationId, userId: shared.createdBy, serverId: flow.serverId },
+        {
+          headerName: "Authorization",
+          headerValue: `Bearer ${bundle.accessToken}`,
+          url: flow.discovered.serverUrl,
+        },
+      )
+    : { ok: true };
+  const connect = flow.connect;
+  const { accountId, accountVersion, accountLabel } = stored;
+  const location = connect
+    ? await answerConnectCard(core, req, flow, (cards, tx) =>
+        cards.complete(tx, {
+          requestId: connect.requestId,
+          actionHash: connect.actionHash,
+          userId: flow.userId,
+          serverId: flow.serverId,
+          accountId,
+          accountVersion,
+          providerLabel: accountLabel,
+        }),
+      )
+    : null;
+  if (location) return reply.redirect(location, 302);
+  return reply.redirect(
+    settingsUrl(core, "member", { connected: flow.serverId, ...(probe.ok ? {} : { probe: "failed" }) }),
     302,
   );
 }

@@ -55,7 +55,7 @@ import { BotTaskWakeReason, TaskProcessFact } from "./bot-tasks";
 import { BOT_WORK_ZONE_LIMITS, WorkSessionDecider } from "./bot-work-zone";
 import { ConversationKind, Mention, MessageBody } from "./chat";
 import { Id, IsoDateTime, MemberKind, PrincipalKind } from "./common";
-import { ConnectionStatus, jsonBytes } from "./connectors";
+import { ConnectionStatus, ConnectorSafeName, jsonBytes } from "./connectors";
 import { AgentVaultKey, VaultHandle } from "./keychain";
 import { FolderCallResult, localFolderCall } from "./local-folders";
 import { DeclaredSurface } from "./marketplace";
@@ -392,6 +392,16 @@ export const AgentCardActionEvent = AgentMentionEvent.omit({ type: true }).exten
       .object({
         status: z.enum(["signed_in", "skipped"]),
         host: BrowserHost,
+      })
+      .optional(),
+    /**
+     * Phase 07.41 (D-02 station 8): the asker finished connecting through a `connect` card; the turn is theirs and the
+     * bot continues the original request. The service and the account label only, never a URL, a key or a token.
+     */
+    connected: z
+      .object({
+        service: z.string().min(1).max(80),
+        label: z.string().min(1).max(60).nullable(),
       })
       .optional(),
   }),
@@ -1666,9 +1676,7 @@ export const AgentChannelApprovalRefusalDetails = z.object({
 });
 export type AgentChannelApprovalRefusalDetails = z.infer<typeof AgentChannelApprovalRefusalDetails>;
 
-/** An MCP server's immutable OpenClaw name: `m` + 8 hex characters (`apps/api/src/modules/mcp/names.ts`). */
-export const ConnectorSafeName = z.string().regex(/^m[0-9a-f]{8}$/, "invalid connector name");
-export type ConnectorSafeName = z.infer<typeof ConnectorSafeName>;
+export { ConnectorSafeName } from "./connectors";
 
 /** Byte bounds of the connector tools (T-07.4-01-04). */
 export const CONNECTOR_TOOL_LIMITS = {

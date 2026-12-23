@@ -306,7 +306,7 @@ describe("installed connector sign-in with a loopback release", () => {
     expect(created).toMatchObject({ status: "connected", serverId: accounts.id });
     const rows = (
       await s.su.query(
-        "select id, label from app.connector_connections where server_id = $1 and user_id = $2",
+        "select id, label from app.connector_accounts where server_id = $1 and custody = 'member' and owner_user_id = $2",
         [accounts.id, s.alexId],
       )
     ).rows;

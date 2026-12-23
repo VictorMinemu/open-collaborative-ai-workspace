@@ -1,5 +1,6 @@
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import {
+  type ConnectorBridgeCapability,
   DeviceAccessToken,
   DeviceExchangeChallenge,
   DeviceGrantBinding,
@@ -326,6 +327,8 @@ export class FakeDevice {
     sessions?: string[],
     opts: {
       workspaceMcp?: WorkspaceMcpCapability;
+      /** 07.42 (ADR-0117): the daemon runs the connector bridge (`hello.connectorBridge`); sent only when given. */
+      connectorBridge?: ConnectorBridgeCapability;
       codexLoggedIn?: boolean;
       /** The reported Claude Code version (default 2.1.287; null = installed, version unknown). */
       claudeVersion?: string | null;
@@ -406,6 +409,7 @@ export class FakeDevice {
       ...(opts.isolatedServer !== undefined ? { isolatedServer: opts.isolatedServer } : {}),
       ...(opts.accountPool !== undefined ? { accountPool: opts.accountPool } : {}),
       ...(opts.workspaceMcp ? { workspaceMcp: opts.workspaceMcp } : {}),
+      ...(opts.connectorBridge ? { connectorBridge: opts.connectorBridge } : {}),
       ...(opts.usageReceipts ? { usageReceipts: opts.usageReceipts } : {}),
       ...(opts.controlTargets !== false ? { controlTargets: 1 } : {}),
       ...(opts.modelProxy !== undefined ? { modelProxy: opts.modelProxy } : {}),

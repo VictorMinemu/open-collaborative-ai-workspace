@@ -217,6 +217,18 @@ export const CommandOutput = z
     );
   });
 export type CommandOutput = z.infer<typeof CommandOutput>;
+
+/** Phase 07.42: where a connector call of a prompt is. `awaiting_approval` and `running` are open, the rest is final. */
+export const WorkConnectorCallState = z.enum([
+  "awaiting_approval",
+  "running",
+  "ok",
+  "refused",
+  "failed",
+  "unknown",
+]);
+export type WorkConnectorCallState = z.infer<typeof WorkConnectorCallState>;
+
 const command = { commandId: Id, origin: RuntimeId.optional(), attemptId: Id.optional() };
 
 export const SessionEvent = z.discriminatedUnion("type", [
@@ -405,6 +417,19 @@ export const SessionEvent = z.discriminatedUnion("type", [
    * Old webs ignore it.
    */
   ev("session.owner_changed", { fromUserId: Id, toUserId: Id }),
+  /**
+   * Phase 07.42 (ADR-0117 §3): a connector call of the running prompt, again at every change of its state, and a connect
+   * card in the timeline. Written by the API only (`SERVER_ONLY_SESSION_EVENTS`); ids and a state only, so a new field
+   * is refused. Each reader fetches the service, the action and the account over their own route
+   * (`WorkConnectorCallView`). Old webs ignore them.
+   */
+  z.strictObject({
+    type: z.literal("connector.call"),
+    callId: Id,
+    state: WorkConnectorCallState,
+    approvalId: Id.optional(),
+  }),
+  z.strictObject({ type: z.literal("connector.card"), cardId: Id }),
   ev("runtime.thread_reset", { projectName: z.string().max(200), runtime: RuntimeId }),
   RuntimeRawEvent,
 ]);
@@ -444,4 +469,6 @@ export const SERVER_ONLY_SESSION_EVENTS: ReadonlySet<SessionEventType> = new Set
   "runtime.thread_reset",
   "account.switched",
   "session.owner_changed",
+  "connector.call",
+  "connector.card",
 ]);

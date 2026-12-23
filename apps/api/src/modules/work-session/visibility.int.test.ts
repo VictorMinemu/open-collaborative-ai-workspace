@@ -741,8 +741,36 @@ describe("the panel, who may change it, search and drafts (D-04, D-11, D-12, D-1
     const audience = encodeURIComponent(JSON.stringify({ kind: "everyone" }));
     const impact = `/api/v1/mcp-servers/${connector.id}/audience/impact?audience=${audience}`;
     expect(await ok(admin.request("GET", impact))).toEqual({ losing: 0 });
+    // 07.40 (ADR-0115 §1): a shared team account whose audience names the checkout's unit and its parent.
+    const account = (
+      await su.query(
+        `insert into app.connector_accounts (organization_id, server_id, custody, method, audience_kind, label, label_key, aad_form, status)
+           values ($1, $2, 'org', 'secret', 'units', 'Team desk', 'team desk', 4, 'connected') returning id`,
+        [orgId, connector.id],
+      )
+    ).rows[0].id as string;
+    for (const unit of [checkout.unitId, checkout.parentId]) {
+      await su.query(
+        "insert into app.connector_account_audiences (organization_id, account_id, kind, target_id, created_by) values ($1, $2, 'unit', $3, $4)",
+        [orgId, account, unit, adminId],
+      );
+    }
+    const targets = async () =>
+      (
+        await su.query(
+          "select target_id from app.connector_account_audiences where account_id = $1 order by target_id",
+          [account],
+        )
+      ).rows;
+    const targetsBefore = await targets();
+    expect(targetsBefore).toHaveLength(2);
     const cases: Record<string, () => Promise<unknown>> = {
       "GET /api/v1/mcp-servers/:id/audience/impact": () => fails(eve.request("GET", impact), 404),
+      "DELETE /api/v1/connector-accounts/:accountId/audience/:kind/:targetId": () =>
+        fails(
+          eve.request("DELETE", `/api/v1/connector-accounts/${account}/audience/unit/${checkout.unitId}`),
+          404,
+        ),
       "GET /api/v1/work-sessions/:id/visibility": () => fails(eve.request("GET", S), 404),
       "PUT /api/v1/work-sessions/:id/visibility": () => fails(eve.request("PUT", S, { kind: "owner" }), 404),
       "GET /api/v1/work-sessions/:id/visibility/people": () => fails(eve.request("GET", `${S}/people`), 404),
@@ -758,5 +786,6 @@ describe("the panel, who may change it, search and drafts (D-04, D-11, D-12, D-1
     const before = (await view(gus, s1)).kind;
     for (const run of Object.values(cases)) await run();
     expect((await view(gus, s1)).kind).toBe(before);
+    expect(await targets()).toEqual(targetsBefore);
   });
 });

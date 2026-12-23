@@ -281,12 +281,16 @@ export interface PairingPrompt {
   checksum: string;
 }
 
+/** The checksum alone: the line the CLI prints for a person ends with a note. Empty when it is not one. */
+export const checksumOf = (line: string) =>
+  /^Key checksum ([a-f0-9]{64})(?: \(optional extra check\))?$/.exec(line)?.[1] ?? "";
+
 /** A partial, redirected or mismatched prompt never supplies an approval URL. */
 export function parsePairingPrompt(stdout: string): PairingPrompt | null {
   const url =
     /^Direct link (https?:\/\/[^\s]+\/settings\/devices\?pair=([0-9A-Z]{4}-[0-9A-Z]{4}))\r?\n/m.exec(stdout);
   const code = /^User code ([0-9A-Z]{4}-[0-9A-Z]{4})\r?\n/m.exec(stdout)?.[1];
-  const checksum = /^Key checksum ([a-f0-9]{64})\r?\n/m.exec(stdout)?.[1];
+  const checksum = /^Key checksum ([a-f0-9]{64})(?: \(optional extra check\))?\r?\n/m.exec(stdout)?.[1];
   if (!url?.[1] || !checksum || !code || url[2] !== code) return null;
   try {
     const origin = fixtureOrigin(url[1].split("?")[0] ?? "");

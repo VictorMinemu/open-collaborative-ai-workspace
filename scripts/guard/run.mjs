@@ -14,6 +14,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { lint as lintCodeowners } from "./codeowners.mjs";
 import { checkFields, checkGraph, checkPythonManifests, collectGraph, collectPackages } from "./licenses.mjs";
+import { planSemgrepScan, saveSemgrepCache } from "./semgrep-cache.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const RULES = join(REPO, ".semgrep", "rules.yml");
@@ -32,6 +33,7 @@ const option = (name) => {
 };
 const only = option("--only");
 const root = resolve(option("--root") ?? REPO);
+const noCache = args.includes("--no-cache") || process.env.OCW_GUARD_NO_CACHE === "1";
 
 const ok = (cmd, cmdArgs) => spawnSync(cmd, cmdArgs, { stdio: "ignore", timeout: 20_000 }).status === 0;
 
@@ -66,6 +68,12 @@ function runSemgrep() {
   if (!runner) return [INSTALL_HINT];
   const targets = TARGETS.filter((t) => existsSync(join(root, t)));
   if (targets.length === 0) return [];
+  const plan = planSemgrepScan({ root, targets, version: SEMGREP_VERSION, rulesPath: RULES, noCache });
+  if (plan.mode === "skip") {
+    console.log(`semgrep: 0 scanned, ${plan.reusedCount} cached`);
+    return [];
+  }
+  const scanTargets = plan.mode === "files" ? plan.dirty : targets;
   const res = runner([
     "scan",
     "--config",
@@ -74,7 +82,7 @@ function runSemgrep() {
     "--json",
     "--quiet",
     ...SEMGREP_FLAGS,
-    ...targets,
+    ...scanTargets,
   ]);
   let report;
   try {
@@ -90,6 +98,12 @@ function runSemgrep() {
   if (res.status !== 0 && !(res.status === 1 && failures.length > 0)) {
     const errors = (report.errors ?? []).map((e) => e.message ?? e.type).join("\n");
     failures.push(`semgrep exited ${res.status}${errors ? `:\n${errors}` : ""}`);
+  }
+  if (failures.length === 0 && plan.files && plan.headerHash) {
+    saveSemgrepCache(root, plan.headerHash, plan.files);
+    if (plan.mode === "files") {
+      console.log(`semgrep: ${plan.dirty.length} scanned, ${plan.reusedCount} cached`);
+    }
   }
   return failures;
 }

@@ -138,3 +138,19 @@ describe("Activity", () => {
     expect(offline).toContain("Failed");
   });
 });
+
+it("a connector call and a connect card are steps with a state, never a name or a second row (07.42-17)", () => {
+  const callId = "c0000000-0000-4000-8000-000000000001";
+  const cardId = "d0000000-0000-4000-8000-000000000001";
+  const live = session([
+    { type: "prompt.started", promptId: "prompt" },
+    { type: "tool.started", toolUseId: "t", name: "Connector", summary: "private-argument" },
+    { type: "connector.call", callId, state: "awaiting_approval", approvalId: cardId },
+    { type: "connector.call", callId, state: "refused", approvalId: cardId },
+    { type: "tool.completed", toolUseId: "t", ok: false, summary: "private-result" },
+    { type: "connector.card", cardId },
+  ]);
+  const rows = activityRows(live).slice(1);
+  expect(rows.map((r) => `${r.action}: ${r.status}`)).toEqual(["Connector: Not done", "Connection: Updated"]);
+  expect(new Set(rows.map((r) => r.target)).size).toBe(1);
+});

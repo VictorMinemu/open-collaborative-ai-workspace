@@ -167,6 +167,11 @@ export const BotPolicy = z.object({
   tasks: BotTaskPolicyLimits,
   /** Quick 261113-id6: how long bot conversations are summarized. */
   conversations: BotConversationPolicy,
+  /**
+   * 07.41-12 (R-02): members may add services from the public list for themselves (default on). Off = a member asks
+   * an admin instead (the proposal route); the reviewed directory and the company's catalog are unaffected.
+   */
+  memberRegistryInstalls: z.boolean(),
   /** null = no policy saved yet (the defaults apply). */
   updatedAt: IsoDateTime.nullable(),
 });
@@ -179,6 +184,14 @@ export type BotPolicy = z.infer<typeof BotPolicy>;
 export const BotPolicyView = BotPolicy.extend({
   availableSearchProviders: z.array(SearchProvider),
   miniAppsAvailable: z.boolean().optional(),
+  /**
+   * 07.41-12 (D-04): the public list's copy on this installation, for the line next to the switch: `off` (air-gapped
+   * or not configured), `never` synced, `ok`, or the last sync failed (`error`). Never an address, error code or count.
+   */
+  registryList: z.strictObject({
+    state: z.enum(["off", "never", "ok", "error"]),
+    lastOkAt: IsoDateTime.nullable(),
+  }),
 });
 export type BotPolicyView = z.infer<typeof BotPolicyView>;
 
@@ -197,6 +210,7 @@ export const DEFAULT_BOT_POLICY: Omit<BotPolicy, "updatedAt"> = {
     maxRunning: BOT_TASK_LIMITS.maxRunningDefault,
   },
   conversations: { ...DEFAULT_BOT_CONVERSATIONS },
+  memberRegistryInstalls: true,
 };
 
 /**
@@ -437,6 +451,9 @@ export const TurnWithheldReason = z.enum([
   // platform or keeps what it read (web, keys, connectors, MCP and plugin tools, sandbox, browser, Work Zone, memory,
   // consults, automations, long tasks): its turns read people's pay.
   "hr_agent",
+  // 07.40 review LO-04 (additive): the bot's fixed account on this connector needs reconnecting by whoever set it up;
+  // it excludes every other account (07.26 D-31), so the tool is not offered until then (the call says the same).
+  "needs_reconnect",
 ]);
 export type TurnWithheldReason = z.infer<typeof TurnWithheldReason>;
 
@@ -942,6 +959,7 @@ export const BUILTIN_TOOLS = {
    * asker saves or discards (`skill.save`). Turn-scoped, never approvable.
    */
   skillDraft: "ocw_skill_draft",
+  apiDraft: "ocw_api_draft",
   appDraft: MINI_APP_TOOL_NAMES[0],
   appQuery: MINI_APP_TOOL_NAMES[1],
   appChange: MINI_APP_TOOL_NAMES[2],
@@ -953,6 +971,18 @@ export const BUILTIN_TOOLS = {
    * approvable.
    */
   connectorFind: "ocw_connector_find",
+  /**
+   * 07.41 D-01 (ADR-0115 §2): connects a service for the asker (or, with the rights, for a team or the company). The API
+   * runs a fixed pipeline and posts one platform `connect` card; the model sends closed words and reads closed codes,
+   * never a URL, a key or a token. `ocw_connector_find` stays offered to look up what exists. Turn-scoped, never
+   * approvable.
+   */
+  connect: "ocw_connect",
+  /**
+   * 07.41 D-01: who can use a service (`list`), and giving, removing or disconnecting access through a confirmation
+   * card. After outside content only narrowing actions run (R-05). Turn-scoped, never approvable.
+   */
+  connections: "ocw_connections",
   /**
    * 07.24 (D-16, D-19, D-31): a personal bot's reminders and scheduled tasks for its owner, through
    * `POST /reminders`, `/reminders/list` and `/reminders/cancel`, decided as the asker (personal bots, owner turns only,
@@ -1188,14 +1218,17 @@ export const ASK_NOTICE_REMINDER_TOOL_NAMES = [
 export type AskNoticeReminderToolName = (typeof ASK_NOTICE_REMINDER_TOOL_NAMES)[number];
 
 /**
- * 07.26 (D-36) + 07.27 (D-11): the profile, skill read, connector-find and skill draft tools, in this order. Each keeps
- * its own reserved slot in a turn (`TURN_PLATFORM_RESERVE`).
+ * 07.26 (D-36) + 07.27 (D-11) + 07.41 (D-01): the profile, skill read, connector-find, skill draft, connect and
+ * connections tools, then API drafting (07.44 D-02). Each keeps its own turn slot (`TURN_PLATFORM_RESERVE`).
  */
 export const BOOTSTRAP_TOOL_NAMES = [
   BUILTIN_TOOLS.profilePropose,
   BUILTIN_TOOLS.skillRead,
   BUILTIN_TOOLS.connectorFind,
   BUILTIN_TOOLS.skillDraft,
+  BUILTIN_TOOLS.connect,
+  BUILTIN_TOOLS.connections,
+  BUILTIN_TOOLS.apiDraft,
 ] as const;
 export type BootstrapToolName = (typeof BOOTSTRAP_TOOL_NAMES)[number];
 
@@ -1217,6 +1250,10 @@ export const PROFILE_PROPOSE_FLAGS: TurnToolFlags = { untrustedOutput: false, si
 export const SKILL_READ_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: false };
 /** 07.27 (D-11): drafting posts the `skill_draft` card the asker decides; the answer is the platform's own ids. */
 export const SKILL_DRAFT_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** 07.44 D-02: an operation index contains external text and staging posts a card. */
+export const API_DRAFT_FLAGS: TurnToolFlags = { untrustedOutput: true, sideEffecting: true };
+export const API_DRAFT_TOOL_DESCRIPTION =
+  "Use the request id from ocw_connect's has_api answer to draft a connection. For OpenAPI, request the index first, then include selected operation keys. The document supplies each host, path and method. Never write them in OpenAPI mode. For other documentation, supply a full declarative definition without secrets. To edit a connection, pass its connector handle and read current first. The person reviews and saves from a card. Never ask for a key in chat.";
 
 /** Only the dedicated Agent Channel routes can authorize these operations. */
 export const MINI_APP_TOOL_FLAGS: Readonly<Record<MiniAppToolName, TurnToolFlags>> = {
@@ -1229,6 +1266,16 @@ export const MINI_APP_TOOL_FLAGS: Readonly<Record<MiniAppToolName, TurnToolFlags
  * pattern-checked fields, never a registry publisher's free text.
  */
 export const CONNECTOR_FIND_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/**
+ * 07.41 (D-01): connecting posts a platform `connect` card and may install a catalog entry, so it is side-effecting; the
+ * answer is a closed code plus labels, never outside content.
+ */
+export const CONNECT_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/**
+ * 07.41 (D-01): `list` reads the platform's own account rows (labels and audience names); grant, revoke and disconnect
+ * post a confirmation card. Side-effecting as a whole; the answer is never outside content.
+ */
+export const CONNECTIONS_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /** 07.24 (D-19): creating a reminder or a task schedules something for the owner; the answer is the platform's ids. */
 export const REMINDER_CREATE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /**
@@ -1334,7 +1381,7 @@ export const TURN_PLATFORM_RESERVE =
   RESEARCH_TOOL_RESERVE +
   1 + // 07.38: ocw_delegate_bot, a proposal only
   1 + // 07.33 D-22: ocw_context_read
-  BOOTSTRAP_TOOL_NAMES.length; // 07.26 D-36 + 07.27 D-11: profile propose, skill read, connector find, skill draft
+  BOOTSTRAP_TOOL_NAMES.length; // Includes 07.44 D-02 API drafting.
 
 /** The most turn tools once the bot's MCP and plugin tools are added: the rest of `TURN_TOOLS_MAX` is reserved. */
 export const TURN_CATALOG_TOOLS_MAX = TURN_TOOLS_MAX - TURN_PLATFORM_RESERVE;

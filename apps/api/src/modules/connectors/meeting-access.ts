@@ -2,15 +2,11 @@ import {
   canonicalJson,
   isApprovableTool,
   isPerMemberMode,
+  isStreamableMcp,
   MeetingAccount,
   type MeetingSource,
 } from "@ocw/contracts";
-import {
-  connectorConnections as links,
-  mcpServers as servers,
-  type Tx,
-  mcpServerTools as tools,
-} from "@ocw/db";
+import { connectorAccounts as links, mcpServers as servers, type Tx, mcpServerTools as tools } from "@ocw/db";
 import { and, eq, inArray } from "drizzle-orm";
 import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
@@ -66,7 +62,10 @@ export async function meetingAccess(
     .where(
       and(
         eq(links.organizationId, organizationId),
-        eq(links.userId, userId),
+        // 07.40 D-04: the person's own member-custody accounts only. A shared (company, team, people) or bot account
+        // is never a meeting source, whatever account id a binding names.
+        eq(links.custody, "member"),
+        eq(links.ownerUserId, userId),
         usableMcpServerSql(userId),
         binding ? and(eq(servers.id, binding.serverId), eq(links.id, binding.account.slice(8))) : undefined,
       ),
@@ -109,7 +108,7 @@ export async function meetingAccess(
     if (binding && version !== binding.version) continue;
     const allowed = new Set<MeetingMethod>(),
       required = new Set<MeetingMethod>();
-    if (row.transport === "streamable-http" && row.ready === "ready") {
+    if (isStreamableMcp(row.transport) && row.ready === "ready") {
       for (const tool of candidates) {
         const name = meetingTool(tool.name);
         if (!name || !pinnedTool(tool, name) || !isApprovableTool(tool.openclawName)) continue;

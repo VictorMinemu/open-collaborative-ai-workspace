@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { insertConnectorAccount } from "../../testing-connectors";
 import {
   approvalRow,
   callFor,
@@ -17,6 +18,8 @@ import {
   TOOL,
 } from "../../testing-tool-approvals";
 import { bindSubagentApprovalTurn } from "../approval";
+import { type MemberConnectionTarget, storeConnection } from "../connectors/credentials";
+import { consentAccount } from "./eligibility";
 
 const SEND = `${SAFE}__send_email`;
 let f: Fixture;
@@ -86,18 +89,16 @@ describe("explicit duration", () => {
           "insert into app.secrets (id,organization_id,name,kind,ciphertext,iv,tag) values ($1,$2,'test','connector_credential','c','i','t')",
           [secret, f.orgA],
         );
-        await f.su.query(
-          "insert into app.connector_connections (id,organization_id,user_id,server_id,secret_id,status,label,label_key,is_default) values ($1,$2,$3,$4,$5,'connected',$6,$6,$7)",
-          [
-            id,
-            f.orgA,
-            first.userId,
-            f.notesId,
-            secret,
-            id === primary ? "primary" : "secondary",
-            id === primary,
-          ],
-        );
+        await insertConnectorAccount(f.su, {
+          id,
+          organization_id: f.orgA,
+          server_id: f.notesId,
+          custody: "member",
+          owner_user_id: first.userId,
+          secret_id: secret,
+          label: id === primary ? "primary" : "secondary",
+          is_default: id === primary,
+        });
       }
       const selection = { connectionId: secondary, defaultAccount: false };
       const approval = requiredId(await callFor(f, first, args, selection));
@@ -112,7 +113,7 @@ describe("explicit duration", () => {
       ).toMatchObject({ kind: "required" });
       const reconnect = (id: string) =>
         f.su.query(
-          "update app.connector_connections set connected_at=connected_at+interval '1 hour' where id=$1",
+          "update app.connector_accounts set connected_at=connected_at+interval '1 hour' where id=$1",
           [id],
         );
       await reconnect(primary);
@@ -123,6 +124,50 @@ describe("explicit duration", () => {
       await reconnect(secondary);
       expect(await callFor(f, await seedTurn(f), args, selection)).toMatchObject({ kind: "required" });
     } finally {
+      await f.su.query("update app.mcp_servers set auth_mode='org_secret' where id=$1", [f.notesId]);
+    }
+  });
+
+  // 07.40 review HI-01: a member account reconnected through the real sign-in store (same id, same sealed secret id,
+  // possibly another provider identity) is a new connection epoch; adding another account changes nothing.
+  it("a member account reconnected through the sign-in store ends its consent; another account's sign-in does not", async () => {
+    await offer();
+    await f.su.query("update app.mcp_servers set auth_mode='per_member_oauth' where id=$1", [f.notesId]);
+    const { core } = f.stack.built;
+    const store = (account: MemberConnectionTarget, value: string) =>
+      core.db.withTenant({ organizationId: f.orgA, userId: f.samId }, (tx) =>
+        storeConnection(tx, core, {
+          userId: f.samId,
+          serverId: f.notesId,
+          bundle: { kind: "secret", value },
+          account,
+        }),
+      );
+    try {
+      const work = await store({ mode: "new", label: "Work" }, "sam@acme.com");
+      const selection = { connectionId: work.id, defaultAccount: true };
+      const approval = requiredId(await callFor(f, await seedTurn(f), args, selection));
+      expect(await scopes(approval)).toEqual(["hour", "always"]);
+      expect((await decision(approval, "always")).status).toBe(200);
+      expect(await callFor(f, await seedTurn(f), args, selection)).toEqual({
+        kind: "grant",
+        approvalId: approval,
+      });
+      // The unchanged identity keeps its consent, also after Sam signs in a second account.
+      await store({ mode: "new", label: "Home" }, "sam@home.example");
+      expect(await callFor(f, await seedTurn(f), args, selection)).toMatchObject({
+        kind: "consent",
+        approvalId: approval,
+      });
+      // Sam reconnects "Work" as someone else: same row, same secret id, new credential.
+      const again = await store({ mode: "reconnect", connectionId: work.id }, "ceo@acme.com");
+      expect(again.id).toBe(work.id);
+      expect(again.secretId).toBe(work.secretId);
+      expect(await callFor(f, await seedTurn(f), args, selection)).toMatchObject({ kind: "required" });
+    } finally {
+      await f.su.query("delete from app.connector_accounts where custody='member' and owner_user_id=$1", [
+        f.samId,
+      ]);
       await f.su.query("update app.mcp_servers set auth_mode='org_secret' where id=$1", [f.notesId]);
     }
   });
@@ -354,5 +399,212 @@ describe("private defaults and parent lineage", () => {
     expect(rows[0].conversation_id).toBe(parent.conversationId);
     expect(rows[0].title).toBe("Draft reviewer · Run write_note on Notes");
     expect(requiredId(await callFor(f, parent, args))).not.toBe(req);
+  });
+});
+
+/**
+ * 07.40-12 (D-04, D-05, R-07; T-07.40-12-01/02): a consent is bound to the exact account a call uses, for every custody,
+ * read from `connector_accounts`. The identity tuple of an account connected before 07.40 is byte-identical (same id,
+ * secret id and connection epoch), so its consents keep their hashes.
+ */
+describe("consent binds to the exact account of any kind (07.40-12)", () => {
+  type Mode = "per_member_oauth" | "org_oauth" | "org_secret";
+  async function dropAccounts() {
+    await f.su.query("delete from app.connector_accounts where organization_id=$1 and server_id=$2", [
+      f.orgA,
+      f.notesId,
+    ]);
+  }
+  async function onMode(mode: Mode, run: () => Promise<void>) {
+    await dropAccounts();
+    await f.su.query("update app.mcp_servers set auth_mode=$2 where id=$1", [f.notesId, mode]);
+    try {
+      await run();
+    } finally {
+      await dropAccounts();
+      await f.su.query("update app.mcp_servers set auth_mode='org_secret' where id=$1", [f.notesId]);
+    }
+  }
+  async function newSecret() {
+    const id = randomUUID();
+    await f.su.query(
+      "insert into app.secrets (id,organization_id,name,kind,ciphertext,iv,tag) values ($1,$2,'test','connector_credential','c','i','t')",
+      [id, f.orgA],
+    );
+    return id;
+  }
+  /** A shared account sealed since 07.40 (form 4): the whole company, or the named people. */
+  async function sharedAccount(label: string, people?: string[]) {
+    const id = randomUUID();
+    await f.su.query(
+      `insert into app.connector_accounts (id,organization_id,server_id,custody,method,audience_kind,label,label_key,aad_form,status,secret_id,created_by)
+       values ($1,$2,$3,'org','oauth',$4,$5,lower($5),4,'connected',$6,$7)`,
+      [id, f.orgA, f.notesId, people ? "people" : "company", label, await newSecret(), f.victorId],
+    );
+    for (const userId of people ?? [])
+      await f.su.query(
+        "insert into app.connector_account_audiences (organization_id,account_id,kind,target_id,created_by) values ($1,$2,'user',$3,$4)",
+        [f.orgA, id, userId, f.victorId],
+      );
+    return id;
+  }
+  const on = (connectionId: string) => ({ connectionId, defaultAccount: false });
+
+  it("never applies a consent given for one shared account to another on the same server", async () => {
+    await offer();
+    await onMode("org_oauth", async () => {
+      const company = await sharedAccount("Company");
+      const soporte = await sharedAccount("Soporte", [f.samId]);
+      for (const [given, other] of [
+        [company, soporte],
+        [soporte, company],
+      ] as const) {
+        await clearRequests(f);
+        const approval = requiredId(await callFor(f, await seedTurn(f), args, on(given)));
+        expect(await scopes(approval)).toEqual(["hour", "always"]);
+        expect((await decision(approval, "hour")).status).toBe(200);
+        expect(await callFor(f, await seedTurn(f), args, on(given))).toEqual({
+          kind: "grant",
+          approvalId: approval,
+        });
+        expect(await callFor(f, await seedTurn(f), args, on(given))).toMatchObject({
+          kind: "consent",
+          approvalId: approval,
+        });
+        expect(await callFor(f, await seedTurn(f), args, on(other))).toMatchObject({ kind: "required" });
+      }
+      // A reconnect of the account (a new epoch) ends the consent; the other account is untouched.
+      await f.su.query(
+        "update app.connector_accounts set connected_at=connected_at+interval '1 hour' where id=$1",
+        [company],
+      );
+      expect(await callFor(f, await seedTurn(f), args, on(soporte))).toMatchObject({ kind: "consent" });
+      expect((await callFor(f, await seedTurn(f), args, on(company))).kind).not.toBe("consent");
+    });
+  });
+
+  it("refuses a bound account the asker may not use, or one of another server", async () => {
+    await offer();
+    await onMode("org_oauth", async () => {
+      const others = await sharedAccount("Others", [f.victorId]);
+      const approval = requiredId(await callFor(f, await seedTurn(f), args, on(others)));
+      expect(await scopes(approval)).toEqual([]);
+      const stranger = randomUUID();
+      const nowhere = requiredId(await callFor(f, await seedTurn(f), { text: "Elsewhere" }, on(stranger)));
+      expect(await scopes(nowhere)).toEqual([]);
+    });
+  });
+
+  it("describes the account pickAccount would choose when none is bound; a tie binds nothing", async () => {
+    await offer();
+    await onMode("org_oauth", async () => {
+      const company = await sharedAccount("Company");
+      const soporte = await sharedAccount("Soporte", [f.samId]);
+      const approval = requiredId(await callFor(f, await seedTurn(f), args));
+      expect(await scopes(approval)).toEqual(["hour", "always"]);
+      expect((await decision(approval, "hour")).status).toBe(200);
+      expect(await callFor(f, await seedTurn(f), args)).toEqual({ kind: "grant", approvalId: approval });
+      const reconnect = (id: string) =>
+        f.su.query(
+          "update app.connector_accounts set connected_at=connected_at+interval '1 hour' where id=$1",
+          [id],
+        );
+      // The most specific account (Soporte names Sam) is the one the consent was given for: a new epoch of the
+      // company account leaves it, a new epoch of Soporte ends it.
+      await reconnect(company);
+      expect(await callFor(f, await seedTurn(f), args)).toMatchObject({
+        kind: "consent",
+        approvalId: approval,
+      });
+      await reconnect(soporte);
+      expect((await callFor(f, await seedTurn(f), args)).kind).not.toBe("consent");
+      await sharedAccount("Ventas", [f.samId]);
+      expect((await callFor(f, await seedTurn(f), args)).kind).not.toBe("consent");
+      const tie = requiredId(await callFor(f, await seedTurn(f), { text: "Tie" }));
+      expect(await scopes(tie)).toEqual([]);
+    });
+  });
+
+  // The accounts are seeded in their pre-07.40 AAD forms (member 2, organization 3, bot 5) with the epoch they were
+  // connected at; the backfill from the earlier tables keeps id, secret id and epoch (proven by the upgrade tests).
+  it("keeps the identity of accounts connected before 07.40 byte-identical (member, organization, bot)", async () => {
+    const at = "2026-03-04 05:06:07.891234+00";
+    const legacy = async (id: string) => {
+      const { rows } = await f.su.query(
+        "select id, secret_id, connected_at from app.connector_accounts where id=$1",
+        [id],
+      );
+      const row = rows[0];
+      return [row.id, row.secret_id, new Date(row.connected_at).toISOString()];
+    };
+    const identity = (mode: Mode, connectionId: string | null) =>
+      f.stack.built.core.db.withTenant({ organizationId: f.orgA, userId: f.samId }, (tx) =>
+        consentAccount(tx, { agentId: f.keeperId, userId: f.samId, serverId: f.notesId, connectionId }, mode),
+      );
+
+    await onMode("per_member_oauth", async () => {
+      const member = randomUUID();
+      await insertConnectorAccount(f.su, {
+        id: member,
+        organization_id: f.orgA,
+        server_id: f.notesId,
+        custody: "member",
+        owner_user_id: f.samId,
+        aad_form: 2,
+        secret_id: await newSecret(),
+        label: "Work",
+        is_default: true,
+        connected_at: at,
+      });
+      const own = await legacy(member);
+      expect(own[2]).toBe("2026-03-04T05:06:07.891Z");
+      expect(await identity("per_member_oauth", null)).toEqual(own);
+      expect(await identity("per_member_oauth", member)).toEqual(own);
+      // A shared account never answers on a member-mode server.
+      await sharedAccount("Company");
+      expect(await identity("per_member_oauth", null)).toEqual(own);
+
+      const bot = randomUUID();
+      await insertConnectorAccount(f.su, {
+        id: bot,
+        organization_id: f.orgA,
+        server_id: f.notesId,
+        custody: "bot",
+        agent_id: f.keeperId,
+        aad_form: 5,
+        secret_id: await newSecret(),
+        connected_at: at,
+      });
+      const fixed = await legacy(bot);
+      expect(await identity("per_member_oauth", null)).toEqual(fixed);
+      expect(await identity("per_member_oauth", bot)).toEqual(fixed);
+      // An explicit member account while the bot's own account is in use: no binding (07.26-16).
+      expect(await identity("per_member_oauth", member)).toBeNull();
+    });
+
+    await onMode("org_oauth", async () => {
+      const org = randomUUID();
+      await insertConnectorAccount(f.su, {
+        id: org,
+        organization_id: f.orgA,
+        server_id: f.notesId,
+        custody: "org",
+        audience_kind: "company",
+        aad_form: 3,
+        method: "oauth",
+        secret_id: await newSecret(),
+        created_by: f.victorId,
+        connected_at: at,
+      });
+      const shared = await legacy(org);
+      expect(await identity("org_oauth", null)).toEqual(shared);
+      expect(await identity("org_oauth", org)).toEqual(shared);
+    });
+
+    // R-07: header servers keep the organization binding; an explicit account there binds nothing.
+    await onMode("org_secret", async () => {
+      expect(await identity("org_secret", null)).toEqual(["organization"]);
+      expect(await identity("org_secret", randomUUID())).toBeNull();
+    });
   });
 });

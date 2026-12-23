@@ -82,7 +82,10 @@ async function paused(id: string, run: () => Promise<string>, change: (commandId
     await change(commandId);
     held.resolve();
     const promptId = await pending;
-    await eventually(async () => (await receipt(commandId)).status !== "pending");
+    await eventually(async () => {
+      const r = await receipt(commandId);
+      return r.status !== "pending" && r.prompt_status === "failed";
+    });
     await deviceBarrier(core.device);
     expect(core.device.frames.some((f) => f.type === "command" && f.id === commandId)).toBe(false);
     expect(await receipt(commandId)).toMatchObject({
@@ -90,6 +93,7 @@ async function paused(id: string, run: () => Promise<string>, change: (commandId
       error: "access_revoked",
       sent_at: null,
       has_body: false,
+      prompt_status: "failed",
     });
     return promptId;
   } finally {

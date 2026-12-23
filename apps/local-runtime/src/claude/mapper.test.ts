@@ -718,6 +718,50 @@ describe("ClaudeEventMapper — the Work Zone browser tools (07.13-13)", () => {
   });
 });
 
+// 07.42-07 (D-01, T-07.42-07-03): a connector tool shows its minted name and a fixed label, never what crossed it.
+describe("ClaudeEventMapper — the connector bridge (07.42-07)", () => {
+  it("the synthetic fixture replays with redacted raw events and no argument or result text", () => {
+    const lines = loadFixture("claude-code-2.1.332.connectors-mcp.synthetic.sdk.jsonl").filter(
+      (l) => typeof l.type === "string",
+    );
+    expect(JSON.stringify(lines).match(/canary-/g)?.length).toBeGreaterThan(6);
+    const events = run(lines);
+    expect(JSON.stringify(events)).not.toContain("canary-");
+    expect(events.filter((e) => e.type === "runtime.raw")).toEqual([
+      { type: "runtime.raw", rawType: "workspace", data: { redacted: true } },
+      { type: "runtime.raw", rawType: "workspace", data: { redacted: true } },
+    ]);
+    expect(events.filter((e) => e.type === "tool.started" || e.type === "tool.completed")).toEqual([
+      {
+        type: "tool.started",
+        toolUseId: "toolu_synthetic_list",
+        name: "mcp__ocw_connectors__linear_list_issues",
+        summary: "Connector",
+      },
+      { type: "tool.completed", toolUseId: "toolu_synthetic_list", ok: true, summary: "Connector" },
+      {
+        type: "tool.started",
+        toolUseId: "toolu_synthetic_create",
+        name: "mcp__ocw_connectors__linear_create_issue",
+        summary: "Connector",
+      },
+      { type: "tool.completed", toolUseId: "toolu_synthetic_create", ok: false, summary: "Connector" },
+    ]);
+  });
+
+  it("a name the API could not have minted is not repeated", () => {
+    const name = "mcp__ocw_connectors__a tool with words";
+    const [started] = run([
+      sdk({
+        type: "assistant",
+        parent_tool_use_id: null,
+        message: { id: "m", role: "assistant", content: [{ type: "tool_use", id: "u", name, input: {} }] },
+      }),
+    ]);
+    expect(started).toMatchObject({ name: "mcp__ocw_connectors__unknown", summary: "Connector" });
+  });
+});
+
 describe("Claude command observations", () => {
   const lines = loadFixture("claude-code-2.1.336.steer-echo.synthetic.sdk.jsonl");
   const use = lines.find((line) => line.type === "assistant")!;

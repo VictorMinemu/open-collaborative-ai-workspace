@@ -10,6 +10,9 @@ import {
   ConnectorOAuthClientView,
   ConnectorOAuthStatus,
   ConnectorOAuthUrls,
+  ConnectorTransport,
+  isProviderHostedMode,
+  isSandboxedStdio,
   jsonBytes,
   McpServerAudience,
   OrgConnection,
@@ -106,7 +109,7 @@ export const McpServer = z.object({
   name: z.string(),
   /** Immutable OpenClaw server name `m` + 8 hex chars (Pitfall P-B2). */
   safeName: z.string(),
-  transport: McpTransport,
+  transport: ConnectorTransport,
   url: z.string().nullable(),
   sandboxServer: z.string().nullable(),
   /** Header NAMES only: a value is never returned. */
@@ -192,8 +195,14 @@ function checkConnectorAuth(
   ctx: z.RefinementCtx,
   memberHeaderRequired: boolean,
 ): void {
+  if (isProviderHostedMode(mode))
+    ctx.addIssue({
+      code: "custom",
+      path: ["authMode"],
+      message: "Advanced services are managed from Connections",
+    });
   const proxied = usesConnectorProxy(mode);
-  if (proxied && v.transport === "sandboxed-stdio") {
+  if (proxied && isSandboxedStdio(v.transport)) {
     ctx.addIssue({ code: "custom", path: ["authMode"], message: STDIO_MESSAGE });
   }
   if (!rendersInCell(mode) && v.headers !== undefined && v.headers.length > 0) {
@@ -296,7 +305,7 @@ export const UpdateMcpServerRequest = z
     clearConnections: z.boolean().optional(),
   })
   .superRefine((v, ctx) => {
-    if (v.authMode !== undefined) checkConnectorAuth(v.authMode, v, ctx, false);
+    if (v.authMode !== undefined) checkConnectorAuth(v.authMode, { ...v, transport: undefined }, ctx, false);
   });
 export type UpdateMcpServerRequest = z.infer<typeof UpdateMcpServerRequest>;
 

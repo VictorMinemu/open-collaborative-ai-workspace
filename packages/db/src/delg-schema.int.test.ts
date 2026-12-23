@@ -3,13 +3,12 @@ import { mkdtempSync, readdirSync, readFileSync, rmdirSync, symlinkSync, unlinkS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MODULE_CATALOG } from "@ocw/contracts";
-import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { expect, it } from "vitest";
 import { bootstrapRoles, MIGRATIONS_DIR, runMigrations } from "./migrate";
-import { POSTGRES_TEST_IMAGE } from "./testing";
+import { startEmptyTestDatabase } from "./testing";
 
 const migrations = readdirSync(MIGRATIONS_DIR)
   .filter((n) => /^\d{14}_/.test(n))
@@ -30,26 +29,20 @@ const catalog = async (db: pg.Pool) =>
   ).rows;
 
 it("upgrades the actual predecessor and matches a fresh install without inventing authority or authorship", async () => {
-  const container = await new PostgreSqlContainer(POSTGRES_TEST_IMAGE)
-    .withDatabase("upgrade")
-    .withUsername("postgres")
-    .withPassword("postgres")
-    .start();
+  const container = await startEmptyTestDatabase();
+  const freshDb = await container.createExtraDatabase("fresh");
   const passwords = {
     migrator: "local-migration-fixture",
     app: "local-app-fixture",
     auth: "local-auth-fixture",
   };
   const url = (db: string, user = "ocw_migrator", password = passwords.migrator) =>
-    `postgres://${user}:${password}@${container.getHost()}:${container.getPort()}/${db}`;
+    container.url(user, password, db === "upgrade" ? container.database : freshDb);
   const old = new pg.Pool({ connectionString: url("upgrade"), max: 1 });
   const fresh = new pg.Pool({ connectionString: url("fresh"), max: 1 });
-  const su = new pg.Client({ connectionString: url("upgrade", "postgres", "postgres") });
   const folder = mkdtempSync(join(tmpdir(), "ocw-delegation-upgrade-"));
   const links: string[] = [];
   try {
-    await su.connect();
-    await su.query("create database fresh");
     await bootstrapRoles(url("upgrade", "postgres", "postgres"), passwords);
     for (const n of previous) {
       const to = join(folder, n);
@@ -207,7 +200,6 @@ it("upgrades the actual predecessor and matches a fresh install without inventin
   } finally {
     for (const link of links) unlinkSync(link);
     rmdirSync(folder);
-    await su.end();
     await old.end();
     await fresh.end();
     await container.stop();

@@ -20,6 +20,19 @@ export interface TestDatabase {
   stop(): Promise<void>;
 }
 
+/** An empty, unmigrated database on the worker's shared PostgreSQL server (or a dedicated container). */
+export interface EmptyTestDatabase {
+  container?: StartedPostgreSqlContainer;
+  host: string;
+  port: number;
+  database: string;
+  superuserUrl: string;
+  url(user: string, password: string, db?: string): string;
+  /** Creates an additional empty database on the same server, dropped automatically on `stop()`. */
+  createExtraDatabase(prefix?: string): Promise<string>;
+  stop(): Promise<void>;
+}
+
 const PW = { migrator: "migrator-test-pw", app: "app-test-pw", auth: "auth-test-pw" };
 
 /** Anything a test starts that must be stopped (a started container, a test database, a stack). */
@@ -48,11 +61,16 @@ export async function startAllOrNone<const T extends readonly Stoppable[]>(
 
 /** Provided by the integration project's global setup: one migrated server per worker slot. */
 export const SHARED_SERVERS_KEY = "ocwTestPgServers";
+/** Provided for isolated integration runs so boot-spy tests never observe an extra lazy template seed. */
+export const DISABLE_FIXTURE_TEMPLATES_KEY = "ocwDisableFixtureTemplates";
 /** Set to 1 (in the process, or by a test before it starts its database) for a container per database. */
 export const DEDICATED_ENV = "OCW_TEST_PG_DEDICATED";
 const TEMPLATE_DB = "ocw_template";
 
-interface SharedServer {
+/** Settings for a server that only ever holds one run's throwaway data: no disk syncs, nothing to survive a crash. */
+const THROWAWAY = ["fsync=off", "synchronous_commit=off", "full_page_writes=off"];
+
+export interface SharedServer {
   host: string;
   port: number;
 }
@@ -63,9 +81,36 @@ interface SharedServers {
   servers: SharedServer[];
 }
 
-interface Lease {
+/** One started server of a shared set, held by this process alone until `release()` (safe to call twice). */
+export interface Lease {
   server: SharedServer;
+  index: number;
+  leasesDir: string;
   release(): void;
+}
+
+/** What a global setup provides for a set of started servers, and how it stops them. */
+export interface SharedSet {
+  env: string;
+  stop(): Promise<void>;
+}
+
+/** Makes started servers leasable, one process at a time each. */
+export function shareServers(
+  started: readonly (Stoppable & { getHost(): string; getPort(): number })[],
+): SharedSet {
+  const leases = mkdtempSync(join(tmpdir(), "ocw-test-leases-"));
+  const shared: SharedServers = {
+    leases,
+    servers: started.map((c) => ({ host: c.getHost(), port: c.getPort() })),
+  };
+  return {
+    env: JSON.stringify(shared),
+    stop: async () => {
+      await Promise.allSettled(started.map((c) => c.stop()));
+      rmSync(leases, { recursive: true, force: true });
+    },
+  };
 }
 
 /**
@@ -74,13 +119,14 @@ interface Lease {
  * (about 6 s, far more under load). Only one database uses a server at a time, so cluster-wide views such as
  * pg_stat_activity and pg_locks still show that file's connections alone.
  */
-export async function startSharedTestServers(count: number): Promise<{ env: string; stop(): Promise<void> }> {
+export async function startSharedTestServers(count: number): Promise<SharedSet> {
   const started = await startAllOrNone(
     Array.from({ length: count }, async () => {
       const container = await new PostgreSqlContainer(POSTGRES_TEST_IMAGE)
         .withDatabase(TEMPLATE_DB)
         .withUsername("postgres")
         .withPassword("postgres")
+        .withCommand(["postgres", ...THROWAWAY.flatMap((setting) => ["-c", setting])])
         .start();
       try {
         const host = container.getHost();
@@ -98,18 +144,7 @@ export async function startSharedTestServers(count: number): Promise<{ env: stri
       return container;
     }),
   );
-  const leases = mkdtempSync(join(tmpdir(), "ocw-pg-leases-"));
-  const shared: SharedServers = {
-    leases,
-    servers: started.map((c) => ({ host: c.getHost(), port: c.getPort() })),
-  };
-  return {
-    env: JSON.stringify(shared),
-    stop: async () => {
-      await Promise.allSettled(started.map((c) => c.stop()));
-      rmSync(leases, { recursive: true, force: true });
-    },
-  };
+  return shareServers(started);
 }
 
 function alive(pid: number): boolean {
@@ -149,15 +184,16 @@ function tryLease(dir: string, index: number): boolean {
 }
 
 /**
- * An exclusive lease on one of the integration run's shared servers, or undefined outside its global setup or when
- * every server is in use. One database per server at a time, so cluster-wide views (pg_stat_activity, pg_locks) and
- * role changes never see another file. Vitest's worker ids are only a hint: they are not unique across projects.
+ * An exclusive lease on one of the servers the integration run shares under `key`, or undefined outside its global
+ * setup, when every server is in use, or with OCW_TEST_PG_DEDICATED=1. One user per server at a time, so cluster-wide
+ * views (pg_stat_activity, pg_locks, Redis MONITOR) and role changes never see another file. Vitest's worker ids are
+ * only a hint: they are not unique across projects.
  */
-async function leaseSharedServer(): Promise<Lease | undefined> {
-  if (!process.env.VITEST_POOL_ID) return undefined;
+export async function leaseSharedServer(key: string): Promise<Lease | undefined> {
+  if (!process.env.VITEST_POOL_ID || process.env[DEDICATED_ENV] === "1") return undefined;
   // Provided by the integration project's global setup (scripts/vitest/integration-setup.ts).
   const { inject } = await import("vitest");
-  const raw = (inject as (key: string) => unknown)(SHARED_SERVERS_KEY);
+  const raw = (inject as (key: string) => unknown)(key);
   if (typeof raw !== "string" || !raw) return undefined;
   const { leases, servers } = JSON.parse(raw) as SharedServers;
   const first = Math.max(0, Number(process.env.VITEST_POOL_ID) - 1);
@@ -166,9 +202,15 @@ async function leaseSharedServer(): Promise<Lease | undefined> {
     const server = servers[index];
     if (server && tryLease(leases, index)) {
       const file = join(leases, `${index}.lock`);
+      let held = true;
       return {
         server,
+        index,
+        leasesDir: leases,
         release: () => {
+          // A second stop() must never free a lease another file has taken since.
+          if (!held) return;
+          held = false;
           try {
             unlinkSync(file);
           } catch {}
@@ -176,11 +218,11 @@ async function leaseSharedServer(): Promise<Lease | undefined> {
       };
     }
   }
-  console.warn(`${SHARED_SERVERS_KEY}: every shared server is in use; starting a container of its own`);
+  console.warn(`${key}: every shared server is in use; starting a container of its own`);
   return undefined;
 }
 
-async function cloneTestDatabase({ server, release }: Lease): Promise<TestDatabase> {
+async function cloneFromTemplate({ server, release }: Lease, templateDb: string): Promise<TestDatabase> {
   const name = `ocw_${randomBytes(6).toString("hex")}`;
   const url = (user: string, pw: string, db: string) =>
     `postgres://${user}:${pw}@${server.host}:${server.port}/${db}`;
@@ -196,7 +238,7 @@ async function cloneTestDatabase({ server, release }: Lease): Promise<TestDataba
   const drop = () => admin(`drop database if exists ${name} with (force)`);
   const superuserUrl = url("postgres", "postgres", name);
   try {
-    await admin(`create database ${name} template ${TEMPLATE_DB}`);
+    await admin(`create database ${name} template ${templateDb}`);
     // A clone keeps the template's objects but not its database-level grants: the bootstrap applies them again.
     await bootstrapRoles(superuserUrl, PW);
   } catch (err) {
@@ -219,6 +261,88 @@ async function cloneTestDatabase({ server, release }: Lease): Promise<TestDataba
   };
 }
 
+async function cloneTestDatabase(lease: Lease): Promise<TestDatabase> {
+  return cloneFromTemplate(lease, TEMPLATE_DB);
+}
+
+/**
+ * Seeds a named fixture template database once per shared PostgreSQL worker slot (on first use) and returns
+ * a fresh isolated clone of it along with the JSON-serializable metadata `seed()` returned.
+ * Returns `undefined` when no shared server can be leased (e.g. `OCW_TEST_PG_DEDICATED=1` or outside globalSetup),
+ * letting callers fall back to their standard uncached seed path.
+ */
+export async function startFixtureTemplateDatabase<M>(
+  templateKey: string,
+  seed: (db: TestDatabase) => Promise<M>,
+): Promise<{ db: TestDatabase; meta: M } | undefined> {
+  if (process.env.OCW_TEST_NO_FIXTURE_TEMPLATES === "1") return undefined;
+  try {
+    const { inject } = await import("vitest");
+    if ((inject as (key: string) => unknown)(DISABLE_FIXTURE_TEMPLATES_KEY) === "1") return undefined;
+  } catch {}
+  const lease = await leaseSharedServer(SHARED_SERVERS_KEY);
+  if (!lease) return undefined;
+  const safeKey = templateKey.replace(/[^a-z0-9_]/gi, "_").toLowerCase();
+  const tplDb = `ocw_tpl_${safeKey}`;
+  const metaFile = join(lease.leasesDir, `tpl-${lease.index}-${safeKey}.json`);
+  const { host, port } = lease.server;
+  const url = (user: string, pw: string, db: string) => `postgres://${user}:${pw}@${host}:${port}/${db}`;
+  const admin = async (sql: string) => {
+    const client = new pg.Client({ connectionString: url("postgres", "postgres", "postgres") });
+    await client.connect();
+    try {
+      await client.query(sql);
+    } finally {
+      await client.end();
+    }
+  };
+
+  let meta: M;
+  try {
+    let cached: string | undefined;
+    try {
+      cached = readFileSync(metaFile, "utf8");
+    } catch {}
+    if (cached !== undefined) {
+      meta = JSON.parse(cached) as M;
+    } else {
+      await admin(`drop database if exists ${tplDb} with (force)`);
+      await admin(`create database ${tplDb} template ${TEMPLATE_DB}`);
+      const superuserUrl = url("postgres", "postgres", tplDb);
+      await bootstrapRoles(superuserUrl, PW);
+      const tplHandle: TestDatabase = {
+        superuserUrl,
+        migratorUrl: url("ocw_migrator", PW.migrator, tplDb),
+        appUrl: url("ocw_app", PW.app, tplDb),
+        authUrl: url("ocw_auth", PW.auth, tplDb),
+        stop: async () => {},
+      };
+      try {
+        meta = await seed(tplHandle);
+      } catch (err) {
+        await admin(`drop database if exists ${tplDb} with (force)`).catch(() => {});
+        throw err;
+      }
+      // Terminate any lingering connections to the template DB before cloning from it.
+      await admin(
+        `select pg_terminate_backend(pid) from pg_stat_activity where datname = '${tplDb}' and pid <> pg_backend_pid()`,
+      );
+      const fd = openSync(metaFile, "wx");
+      try {
+        writeSync(fd, JSON.stringify(meta));
+      } finally {
+        closeSync(fd);
+      }
+    }
+  } catch (err) {
+    lease.release();
+    throw err;
+  }
+
+  const db = await cloneFromTemplate(lease, tplDb);
+  return { db, meta };
+}
+
 /**
  * Ephemeral PostgreSQL 18 with pgvector, roles bootstrapped and all migrations + post-migrate applied. In the
  * integration project it is a fresh clone of the worker's migrated template; pass `dedicated` (or a custom `start`)
@@ -228,7 +352,7 @@ export async function startTestDatabase(
   start?: (create: () => PostgreSqlContainer) => Promise<StartedPostgreSqlContainer>,
   { dedicated = false }: { dedicated?: boolean } = {},
 ): Promise<TestDatabase> {
-  const lease = dedicated || process.env[DEDICATED_ENV] === "1" ? undefined : await leaseSharedServer();
+  const lease = dedicated ? undefined : await leaseSharedServer(SHARED_SERVERS_KEY);
   if (lease) return cloneTestDatabase(lease);
   return startDedicatedDatabase(start ?? ((create) => create().start()));
 }
@@ -260,6 +384,94 @@ async function startDedicatedDatabase(
     migratorUrl,
     appUrl: url("ocw_app", PW.app),
     authUrl: url("ocw_auth", PW.auth),
+    stop: async () => {
+      await container.stop();
+    },
+  };
+}
+
+/**
+ * An empty (unmigrated) PostgreSQL 18 database with pgvector available on the worker slot's shared server,
+ * avoiding a dedicated Docker container for upgrade/migration tests. Falls back to a fresh container outside
+ * the integration project's global setup or when `OCW_TEST_PG_DEDICATED=1`.
+ */
+export async function startEmptyTestDatabase(): Promise<EmptyTestDatabase> {
+  const lease = await leaseSharedServer(SHARED_SERVERS_KEY);
+  if (lease) {
+    const { host, port } = lease.server;
+    const database = `ocw_empty_${randomBytes(6).toString("hex")}`;
+    const url = (user: string, pw: string, db = database) => `postgres://${user}:${pw}@${host}:${port}/${db}`;
+    const admin = async (sql: string) => {
+      const client = new pg.Client({ connectionString: url("postgres", "postgres", "postgres") });
+      await client.connect();
+      try {
+        await client.query(sql);
+      } finally {
+        await client.end();
+      }
+    };
+    const created = [database];
+    const dropAll = async () => {
+      for (const db of created.reverse()) {
+        await admin(`drop database if exists ${db} with (force)`).catch(() => {});
+      }
+    };
+    try {
+      await admin(`create database ${database}`);
+    } catch (err) {
+      await dropAll();
+      lease.release();
+      throw err;
+    }
+    return {
+      host,
+      port,
+      database,
+      superuserUrl: url("postgres", "postgres"),
+      url,
+      createExtraDatabase: async (prefix = "extra") => {
+        const extra = `ocw_${prefix.replace(/[^a-z0-9_]/gi, "")}_${randomBytes(6).toString("hex")}`;
+        await admin(`create database ${extra}`);
+        created.push(extra);
+        return extra;
+      },
+      stop: async () => {
+        try {
+          await dropAll();
+        } finally {
+          lease.release();
+        }
+      },
+    };
+  }
+
+  const database = "ocw";
+  const container = await new PostgreSqlContainer(POSTGRES_TEST_IMAGE)
+    .withDatabase(database)
+    .withUsername("postgres")
+    .withPassword("postgres")
+    .start();
+  const host = container.getHost();
+  const port = container.getPort();
+  const url = (user: string, pw: string, db = database) => `postgres://${user}:${pw}@${host}:${port}/${db}`;
+  return {
+    container,
+    host,
+    port,
+    database,
+    superuserUrl: url("postgres", "postgres"),
+    url,
+    createExtraDatabase: async (prefix = "extra") => {
+      const extra = `ocw_${prefix.replace(/[^a-z0-9_]/gi, "")}_${randomBytes(6).toString("hex")}`;
+      const client = new pg.Client({ connectionString: url("postgres", "postgres", "postgres") });
+      await client.connect();
+      try {
+        await client.query(`create database ${extra}`);
+      } finally {
+        await client.end();
+      }
+      return extra;
+    },
     stop: async () => {
       await container.stop();
     },

@@ -52,7 +52,8 @@ describe("private bot chat protocol", () => {
       );
   });
   it("decides the reserved read by attached ordinal, never a target id", () => {
-    expect(c.TURN_PLATFORM_RESERVE).toBe(61);
+    // 64 since 07.44: ocw_api_draft keeps one more slot.
+    expect(c.TURN_PLATFORM_RESERVE).toBe(64);
     expect(c.CONTEXT_READ_FLAGS).toEqual({ untrustedOutput: true, sideEffecting: false });
     expect(c.isApprovableTool(c.CONTEXT_READ_TOOL_NAME)).toBe(false);
     expect(c.offersContextRead({})).toBe(false);

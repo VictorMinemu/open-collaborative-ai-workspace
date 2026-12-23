@@ -30,6 +30,14 @@ export function sessionHref(id: string): string {
   return `/work-zone/${encodeURIComponent(id)}`;
 }
 
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+
+/** The connect card a sign-in comes back to (`?connect=<request id>`, 07.42-17). Anybody can write a link: an id or nothing. */
+export function connectReturnOf(search: string): string | null {
+  const id = new URLSearchParams(search).get("connect")?.toLowerCase() ?? "";
+  return UUID.test(id) ? id : null;
+}
+
 /** The project page's URL, with `?tab=settings` only for the Settings tab. */
 export function projectHref(unitId: string, tab: ProjectTab = "sessions"): string {
   return tab === "settings" ? `/work-zone/projects/${unitId}?tab=settings` : `/work-zone/projects/${unitId}`;

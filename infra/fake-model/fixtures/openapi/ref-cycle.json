@@ -1,0 +1,134 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Fake Items",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "/rest"
+    },
+    {
+      "url": "http://other.example"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "headerKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Api-Key"
+      },
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "basic": {
+        "type": "http",
+        "scheme": "basic"
+      }
+    },
+    "schemas": {
+      "Item": {
+        "$ref": "#/components/schemas/Item1"
+      },
+      "Item1": {
+        "$ref": "#/components/schemas/Item2"
+      },
+      "Item2": {
+        "$ref": "#/components/schemas/Item3"
+      },
+      "Item3": {
+        "$ref": "#/components/schemas/Item4"
+      },
+      "Item4": {
+        "$ref": "#/components/schemas/Item5"
+      },
+      "Item5": {
+        "$ref": "#/components/schemas/Item6"
+      },
+      "Item6": {
+        "$ref": "#/components/schemas/Item7"
+      },
+      "Item7": {
+        "$ref": "#/components/schemas/Item8"
+      },
+      "Item8": {
+        "$ref": "#/components/schemas/Item9"
+      },
+      "Item9": {
+        "$ref": "#/components/schemas/Item10"
+      },
+      "Item10": {
+        "$ref": "#/components/schemas/Item11"
+      },
+      "Item11": {
+        "$ref": "#/components/schemas/Item12"
+      },
+      "Item12": {
+        "$ref": "#/components/schemas/Item13"
+      },
+      "Item13": {
+        "$ref": "#/components/schemas/Item14"
+      },
+      "Item14": {
+        "$ref": "#/components/schemas/Item15"
+      },
+      "Item15": {
+        "$ref": "#/components/schemas/Item16"
+      },
+      "Item16": {
+        "$ref": "#/components/schemas/Item17"
+      },
+      "Item17": {
+        "$ref": "#/components/schemas/Item"
+      }
+    }
+  },
+  "security": [
+    {
+      "headerKey": []
+    }
+  ],
+  "paths": {
+    "/v1/items": {
+      "get": {
+        "operationId": "listItems",
+        "summary": "List items",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createItem",
+        "summary": "Create an item",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Item"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    }
+  }
+}

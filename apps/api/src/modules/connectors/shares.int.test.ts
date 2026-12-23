@@ -1,20 +1,29 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
+  completeHostedSignIn,
+  ensureAdvancedRequest,
+  FAKE_COMPOSIO_KEY,
+  saveComposioKey,
+  startAdvancedStack,
+} from "../../testing-advanced";
+import {
   assertNoGlobalFetch,
   auditRows,
   type ConnectorsStack,
   connectOAuth,
   fails,
+  insertConnectorAccount,
   type Json,
   join,
   ok,
+  PRE_REGISTERED_CC,
   registerConnector,
   registerOrgConnector,
-  startConnectorsStack,
 } from "../../testing-connectors";
 import { confirmedVault } from "../../testing-vault";
-import { activeShare } from "./index";
+import { ensureProviderServer } from "./advanced/servers";
+import { accountCandidates, activeShare, type SharedAccountAudience, storeSharedAccount } from "./index";
 
 /**
  * Member-account shares (07.4-10 Task 3; D-03, CONN-03): a member allows their own account (a connection or a personal
@@ -43,19 +52,21 @@ const isActive = (
     activeShare(tx, { userId, conversationId, resourceKind, resourceId }),
   );
 
+/** The member's own accounts on a server, read from the one account table (07.40). */
+const ownAccountRows = (serverId: string, userId: string) =>
+  s.su.query(
+    "select id from app.connector_accounts where server_id=$1 and custody='member' and owner_user_id=$2 order by connected_at, id",
+    [serverId, userId],
+  );
+
 beforeAll(async () => {
-  s = await startConnectorsStack();
+  s = await startAdvancedStack();
   const [, joId] = await join(s, "jo@example.test", "Jo Diaz");
   const [, kaiId] = await join(s, "kai@example.test", "Kai Moe");
   crm = await registerConnector(s);
   samOnly = await registerConnector(s);
   expect((await connectOAuth(s, s.victor, crm.id)).status).toBe(302);
-  connectionId = (
-    await s.su.query("select id from app.connector_connections where server_id=$1 and user_id=$2", [
-      crm.id,
-      s.victorId,
-    ])
-  ).rows[0].id;
+  connectionId = (await ownAccountRows(crm.id, s.victorId)).rows[0].id;
   expect((await connectOAuth(s, s.sam, samOnly.id)).status).toBe(302);
   const channel = await ok(
     s.victor.request("POST", "/api/v1/channels", { name: "ops", visibility: "private" }),
@@ -286,12 +297,7 @@ describe("allowing a member's account in one conversation", () => {
 describe("organization B (WINDOWS #169)", () => {
   it("every connector and share route has an org-B case, and org B never reaches org A's rows", async () => {
     expect((await connectOAuth(s, s.victor, crm.id)).status).toBe(302);
-    connectionId = (
-      await s.su.query("select id from app.connector_connections where server_id=$1 and user_id=$2", [
-        crm.id,
-        s.victorId,
-      ])
-    ).rows[0].id;
+    connectionId = (await ownAccountRows(crm.id, s.victorId)).rows[0].id;
     const aShare = await ok(
       s.victor.request("POST", "/api/v1/member-account-shares", {
         conversationId: ops,
@@ -300,10 +306,25 @@ describe("organization B (WINDOWS #169)", () => {
       }),
       201,
     );
+    const core = s.stack.built.core;
+    const actor = { organizationId: s.orgA, userId: s.victorId };
+    const { waiterId } = await core.db.withTenant(actor, (tx) =>
+      ensureAdvancedRequest(core, tx, { ...actor, toolkit: "gmail", connectRequestId: null }),
+    );
+    await ok(saveComposioKey(s, FAKE_COMPOSIO_KEY));
+    const hosted = await core.db.withTenant(actor, (tx) =>
+      ensureProviderServer(tx, core, { name: "Gmail", toolkit: "gmail", actorUserId: s.victorId }),
+    );
     const snapshot = async () =>
       JSON.stringify([
         (
-          await s.su.query("select * from app.connector_connections where organization_id = $1 order by id", [
+          await s.su.query(
+            "select provider, secret_id, status from app.connection_providers where organization_id=$1",
+            [s.orgA],
+          )
+        ).rows,
+        (
+          await s.su.query("select * from app.connector_accounts where organization_id = $1 order by id", [
             s.orgA,
           ])
         ).rows,
@@ -325,6 +346,45 @@ describe("organization B (WINDOWS #169)", () => {
     const cases: Record<string, () => Promise<void>> = {
       "GET /api/v1/connectors": async () => {
         expect((await ok(s.eve.request("GET", "/api/v1/connectors"))).connectors).toEqual([]);
+      },
+      "GET /api/v1/connectors/advanced": async () => {
+        expect(await ok(s.eve.request("GET", "/api/v1/connectors/advanced"))).toEqual({
+          state: "off",
+          waitingCount: 0,
+          services: [],
+        });
+      },
+      "PUT /api/v1/connectors/advanced/key": async () => {
+        await fails(saveComposioKey(s, "rejected-for-organization-b", s.eve), 422, "key_rejected");
+      },
+      "DELETE /api/v1/connectors/advanced": async () => {
+        await ok(s.eve.request("DELETE", "/api/v1/connectors/advanced"), 204);
+      },
+      "POST /api/v1/connectors/advanced/waiters/:p/cancel": async () => {
+        await fails(
+          s.eve.request("POST", `/api/v1/connectors/advanced/waiters/${waiterId}/cancel`, {
+            requestId: waiterId,
+          }),
+          404,
+        );
+      },
+      "POST /api/v1/connectors/:p/accounts/:p/probe": async () => {
+        await fails(
+          s.eve.request("POST", `/api/v1/connectors/${hosted}/accounts/${aShare.resourceId}/probe`),
+          404,
+        );
+      },
+      "POST /api/v1/connectors/:p/advanced/sign-in": async () => {
+        await fails(
+          s.eve.request("POST", `/api/v1/connectors/${hosted}/advanced/sign-in`, {}),
+          409,
+          "not_allowed",
+        );
+      },
+      "GET /api/v1/connectors/advanced/callback": async () => {
+        const flow = await ok(s.victor.request("POST", `/api/v1/connectors/${hosted}/advanced/sign-in`, {}));
+        const res = await completeHostedSignIn(s, flow.authorizeUrl, s.eve);
+        expect(res.location).toContain("error=session_mismatch");
       },
       "POST /api/v1/connectors/:p/connect": async () => {
         await fails(s.eve.request("POST", `/api/v1/connectors/${crm.id}/connect`), 404);
@@ -413,6 +473,11 @@ describe("organization B (WINDOWS #169)", () => {
         await res.body?.cancel();
         expect(res.headers.get("location")).toContain("error=session_mismatch");
       },
+      // 07.40-16: who can use another organization's server is never answered, not even as an empty list.
+      "GET /api/v1/connectors/:p/who": async () => {
+        await fails(s.eve.request("GET", `/api/v1/connectors/${orgDrive.id}/who`), 404);
+        await fails(s.eve.request("GET", `/api/v1/connectors/${crm.id}/who`), 404);
+      },
       "POST /api/v1/connectors/oauth/complete": async () => {
         // ADR-0116: org A's installed sign-in, asked by org B with a release: a 404, and the record is untouched.
         const flowId = randomUUID();
@@ -480,8 +545,12 @@ describe("organization B (WINDOWS #169)", () => {
     expect(registered).toEqual(Object.keys(cases).sort());
     for (const [k, mode] of s.stack.built.authz.routes) {
       if (!owned(k)) continue;
-      // The provider's redirect and the metadata document are public; the installed completion is the member's.
-      expect(mode, k).toBe(k.includes("/oauth/") && !k.endsWith("/oauth/complete") ? "public" : "user");
+      expect(mode, k).toBe(
+        (k.includes("/oauth/") && !k.endsWith("/oauth/complete")) ||
+          k === "GET /api/v1/connectors/advanced/callback"
+          ? "public"
+          : "user",
+      );
     }
     for (const run of Object.values(cases)) await run();
     expect(await snapshot()).toBe(before);
@@ -512,10 +581,13 @@ describe("a member-account share is only for a member's own account (07.14 PD-09
           ],
         );
         // The same stray row for every mode: only the server's mode decides whether it is Víctor's account.
-        await s.su.query(
-          "insert into app.connector_connections (organization_id, user_id, server_id, status) values ($1, $2, $3, 'connected')",
-          [s.orgA, s.victorId, id],
-        );
+        await insertConnectorAccount(s.su, {
+          organization_id: s.orgA,
+          server_id: id,
+          custody: "member",
+          owner_user_id: s.victorId,
+          method: mode === "per_member_secret" ? "secret" : "oauth",
+        });
       }
       const [[drive], [billing], [keys]] = servers;
       const shareOf = (resourceId: string) =>
@@ -535,12 +607,7 @@ describe("a member-account share is only for a member's own account (07.14 PD-09
          values ($1, $2, $3, 'connector', $4, 5)`,
         [s.orgA, s.victorId, ops, drive],
       );
-      const connectionId = (
-        await s.su.query("select id from app.connector_connections where server_id=$1 and user_id=$2", [
-          keys,
-          s.victorId,
-        ])
-      ).rows[0].id;
+      const connectionId = (await ownAccountRows(keys, s.victorId)).rows[0].id;
       const shared = await ok(shareOf(keys), 201);
       expect(shared).toMatchObject({
         resourceKind: "connector",
@@ -559,6 +626,82 @@ describe("a member-account share is only for a member's own account (07.14 PD-09
         servers.map(([id]) => id),
       ]);
       await s.su.query("delete from app.mcp_servers where id = any($1)", [servers.map(([id]) => id)]);
+    }
+  });
+});
+
+describe("a shared account is never a member's to share (07.40 D-04)", () => {
+  it("a company, team or named-people account the member can use is refused like the organization's account", async () => {
+    const server = await registerOrgConnector(s, { name: "Team Mail" });
+    const soporte = (
+      await ok(
+        s.victor.request("POST", "/api/v1/units", { kind: "department", name: "Soporte", parentId: null }),
+      )
+    ).id;
+    await ok(s.victor.request("POST", `/api/v1/units/${soporte}/members`, { userId: s.victorId }));
+    const { core } = s.stack.built;
+    const tenantOfVictor = { organizationId: s.orgA, userId: s.victorId };
+    const store = async (label: string, audience: SharedAccountAudience) =>
+      (
+        await core.db.withTenant(tenantOfVictor, (tx) =>
+          storeSharedAccount(tx, core, {
+            serverId: server.id,
+            label,
+            audience,
+            method: "client_credentials",
+            bundle: {
+              kind: "client_credentials",
+              clientId: PRE_REGISTERED_CC,
+              clientSecret: "FAKE-SHARED-SECRET",
+              tokenEndpoint: `${s.fakeBase}/mcp-oauth/token`,
+              issuer: `${s.fakeBase}/mcp-oauth`,
+              resource: `${s.fakeBase}/mcp-oauth/mcp`,
+              revocationEndpoint: null,
+              authMethod: "client_secret_post",
+              scopes: [],
+            },
+            createdBy: s.victorId,
+          }),
+        )
+      ).id;
+    const company = await store("info@", { kind: "company" });
+    const team = await store("soporte@", { kind: "units", unitIds: [soporte] });
+    const people = await store("victor@", { kind: "people", userIds: [s.victorId] });
+    // Every one of them is an account Víctor may use…
+    const usable = await core.db.withTenant(tenantOfVictor, (tx) =>
+      accountCandidates(tx, { serverId: server.id, userId: s.victorId, agentId: null }),
+    );
+    expect(usable.map((c) => c.accountId).sort()).toEqual([company, team, people].sort());
+    // …and none of them, nor the server's id, is his own account to allow in a conversation.
+    const shares = async () =>
+      ((await ok(s.victor.request("GET", "/api/v1/member-account-shares"))).shares as Json[]).map(
+        (x) => x.resourceId,
+      );
+    const before = await shares();
+    for (const resourceId of [company, team, people, server.id]) {
+      await fails(
+        s.victor.request("POST", "/api/v1/member-account-shares", {
+          conversationId: ops,
+          resourceKind: "connector",
+          resourceId,
+        }),
+        404,
+        "not_found",
+      );
+      expect(await isActive(s.victorId, ops, "connector", resourceId)).toBe(false);
+    }
+    expect(await shares()).toEqual(before);
+    // A forged share row of the team account is never listed as his.
+    await s.su.query(
+      `insert into app.member_account_shares (organization_id, user_id, conversation_id, resource_kind, resource_id,
+         readers_at_grant)
+       values ($1, $2, $3, 'connector', $4, 5)`,
+      [s.orgA, s.victorId, ops, team],
+    );
+    try {
+      expect(await shares()).not.toContain(team);
+    } finally {
+      await s.su.query("delete from app.member_account_shares where resource_id = $1", [team]);
     }
   });
 });

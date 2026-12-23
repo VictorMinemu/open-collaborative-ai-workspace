@@ -1,4 +1,10 @@
-import type { WorkPrompt, WorkSession } from "@ocw/contracts";
+import type {
+  WorkApproval,
+  WorkConnectorCallState,
+  WorkPrompt,
+  WorkSession,
+  WorkSessionEventRecord,
+} from "@ocw/contracts";
 import type { Item } from "./event-stream";
 import { isSteering } from "./prompt-state";
 import { formatDuration, type Turn, turnDuration } from "./turn-summary";
@@ -16,6 +22,88 @@ export { queuedPrompts, queuePositionLabel } from "./prompt-state";
 export type PromptItem = Extract<Item, { kind: "prompt" }>;
 export type ToolItem = Extract<Item, { kind: "tool" }>;
 export type ThinkingItem = Extract<Item, { kind: "thinking" }>;
+
+/** 07.42-17: a connector call as the events tell it: ids and a state. What it was is each viewer's own read. */
+export interface ConnectorCallPlace {
+  callId: string;
+  /** The prompt that leads its turn. Null when nothing loaded says so: then there is no way to read the call. */
+  promptId: string | null;
+  state: WorkConnectorCallState;
+  approvalId: string | null;
+  /** Since when it stands as it does. */
+  since: string;
+}
+
+/**
+ * Every connector call the events name, by its id, as it stands now. The events carry no prompt, so it is the turn's
+ * they sit in; when its start is not loaded, the one its end names, else the prompt that runs now.
+ */
+export function connectorCalls(
+  events: readonly WorkSessionEventRecord[],
+  prompts: readonly WorkPrompt[],
+): Map<string, ConnectorCallPlace> {
+  const calls = new Map<string, ConnectorCallPlace>();
+  let turn: string | null = null;
+  let homeless: ConnectorCallPlace[] = [];
+  const settle = (promptId: string | null) => {
+    for (const call of homeless) call.promptId = promptId;
+    homeless = [];
+  };
+  for (const { at, event } of events) {
+    if (event.type === "prompt.started") {
+      settle(null);
+      turn = event.promptId;
+    } else if (event.type === "prompt.completed") {
+      // A message that joined the turn ends on its own, and never leads it.
+      if (turn === null) settle(event.promptId);
+      if (turn === event.promptId) turn = null;
+    } else if (event.type === "connector.call") {
+      const known = calls.get(event.callId);
+      const call = known ?? {
+        callId: event.callId,
+        promptId: turn,
+        state: event.state,
+        approvalId: null,
+        since: at,
+      };
+      if (event.state !== call.state) call.since = at;
+      call.state = event.state;
+      call.approvalId = event.approvalId ?? call.approvalId;
+      if (known) continue;
+      calls.set(call.callId, call);
+      if (turn === null) homeless.push(call);
+    }
+  }
+  if (homeless.length > 0)
+    settle(prompts.findLast((p) => p.status === "running" && !p.steeredInto)?.id ?? null);
+  return calls;
+}
+
+export interface Waiting {
+  approval: WorkApproval | null;
+  call: (ConnectorCallPlace & { promptId: string }) | null;
+  /** Everything that waits, this one too. */
+  count: number;
+}
+
+/** What the banner asks: of the runtime's own approvals and the connector calls, the one that waits longest. */
+export function oldestWaiting(
+  approvals: readonly WorkApproval[],
+  calls: ReadonlyMap<string, ConnectorCallPlace>,
+): Waiting | null {
+  const pending = approvals.filter((a) => a.status === "pending");
+  const held = [...calls.values()].filter(
+    (c): c is ConnectorCallPlace & { promptId: string } =>
+      c.state === "awaiting_approval" && c.approvalId !== null && c.promptId !== null,
+  );
+  const [approval = null] = pending;
+  const [call = null] = held;
+  if (!approval && !call) return null;
+  const count = pending.length + held.length;
+  return call && (!approval || Date.parse(call.since) < Date.parse(approval.createdAt))
+    ? { approval: null, call, count }
+    : { approval, call: null, count };
+}
 
 /** Consecutive tools, thoughts and resolved approvals of one segment, behind one summary row. */
 export interface WorkGroup {
@@ -136,12 +224,15 @@ const ACCOUNT_SWITCH = "account-switch-line";
 
 /**
  * What stays visible below a done segment's fold: errors, pending approvals, account switches (07.18) and, review IN-06
- * (D-04: "assistant text between tool runs stays visible"), the agent's notes. Only work folds.
+ * (D-04: "assistant text between tool runs stays visible"), the agent's notes. 07.42-17: also a connect card, and a
+ * connector call a person was asked about or has to check. Only work folds.
  */
 const pinnedWhenDone = (i: Item) =>
   i.kind === "error" ||
   isPendingApproval(i) ||
   (i.kind === "system" && i.testId === ACCOUNT_SWITCH) ||
+  i.kind === "connect" ||
+  (i.kind === "connector" && (i.approvalId !== null || i.state === "unknown")) ||
   (i.kind === "assistant" && !i.streaming);
 
 const toolsOf = (items: readonly Item[]) => items.filter((i): i is ToolItem => i.kind === "tool");
@@ -280,10 +371,14 @@ export function buildTurnView(
     }
     // Review IN-09: the running segment's latest thought and tool, never folded work from before a join; a command
     // still running from before it (Codex joins at once, mid-command) stays live until it ends.
+    // 07.42-17: a connector call is newer than the tools before it, and has a row of its own.
+    const now = current.items.slice(
+      current.items.findLastIndex((i) => i.kind === "connector" || i.kind === "connect") + 1,
+    );
     live = {
       startedAt: turn.startedAt,
-      thought: thoughtsOf(current.items).at(-1) ?? null,
-      tool: toolsOf(current.items).at(-1) ?? toolsOf(turn.items).findLast((t) => !t.done) ?? null,
+      thought: thoughtsOf(now).at(-1) ?? null,
+      tool: toolsOf(now).at(-1) ?? toolsOf(turn.items).findLast((t) => !t.done) ?? null,
     };
   }
   // A receipt can arrive before the refreshed queue. It supersedes only its own waiting mark.

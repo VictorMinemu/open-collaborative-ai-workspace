@@ -2,13 +2,12 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:
 import { copyFileSync, mkdirSync, mkdtempDisposableSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { expect, it } from "vitest";
 import { bootstrapRoles, MIGRATIONS_DIR, runMigrations } from "./migrate";
-import { POSTGRES_TEST_IMAGE } from "./testing";
+import { startEmptyTestDatabase } from "./testing";
 
 it("upgrades existing keys, grants, mailbox and sign-ins without resealing or granting new rights", async () => {
   const migration = "20261216073500_keys";
@@ -19,8 +18,8 @@ it("upgrades existing keys, grants, mailbox and sign-ins without resealing or gr
     mkdirSync(dest);
     copyFileSync(join(MIGRATIONS_DIR, entry.name, "migration.sql"), join(dest, "migration.sql"));
   }
-  const container = await new PostgreSqlContainer(POSTGRES_TEST_IMAGE).start();
-  const url = new URL(container.getConnectionUri());
+  const container = await startEmptyTestDatabase();
+  const url = new URL(container.superuserUrl);
   const passwords = { migrator: randomUUID(), app: randomUUID(), auth: randomUUID() };
   const superUrl = url.href;
   url.username = "ocw_migrator";

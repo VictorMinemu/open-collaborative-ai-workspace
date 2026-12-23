@@ -16,9 +16,11 @@ import {
   ok,
   orgBundleOf,
   orgConnectionRow,
+  registerCcConnector,
   registerConnector,
   registerOrgConnector,
   resetConnectorRateLimits,
+  saveCc,
   startConnectorsStack,
 } from "../../testing-connectors";
 import { accessTokenFor } from "./index";
@@ -50,6 +52,27 @@ afterAll(async () => {
   await s?.stop();
 });
 
+/** The organization account's fixed shape (07.40, D-05): custody org, audience company, AAD form 3, no owner or bot. */
+const orgAccount = (method: "oauth" | "client_credentials") => ({
+  custody: "org",
+  audience_kind: "company",
+  method,
+  aad_form: 3,
+  owner_user_id: null,
+  agent_id: null,
+});
+
+/** How many accounts a server holds per custody, read from the account model (07.40, D-05). */
+const accountsOf = async (serverId: string): Promise<Record<string, number>> =>
+  Object.fromEntries(
+    (
+      await s.su.query(
+        "select custody, count(*)::int as n from app.connector_accounts where server_id = $1 group by custody",
+        [serverId],
+      )
+    ).rows.map((r: Json) => [r.custody, r.n]),
+  );
+
 describe("tracer: an admin connects the organization's account", () => {
   let server: Json;
 
@@ -78,25 +101,18 @@ describe("tracer: an admin connects the organization's account", () => {
   it("one organization row, connected by Víctor; its secret opens with the organization AAD only", async () => {
     const row = await orgConnectionRow(s, s.orgA, server.id);
     expect(row).toMatchObject({
+      ...orgAccount("oauth"),
       status: "connected",
-      method: "oauth",
       connected_by: s.victorId,
       issuer: `${s.fakeBase}/mcp-oauth`,
       last_error: null,
     });
     expect(row?.scopes.length).toBeGreaterThan(0);
     expect(row?.account_label).toMatch(/^sub_[A-Za-z0-9_-]+@fake-mcp\.test$/u);
-    const rows = await s.su.query(
-      "select count(*)::int as n from app.connector_org_connections where server_id = $1",
-      [server.id],
-    );
-    expect(rows.rows[0].n).toBe(1);
+    expect(await accountsOf(server.id)).toEqual({ org: 1 });
     expect((await orgBundleOf(s, s.orgA, server.id))?.accessToken).toMatch(/^fakeat_/u);
-    // Nobody holds it as a member: no member row, and Víctor's member AAD does not open it.
-    const member = await s.su.query("select 1 from app.connector_connections where server_id = $1", [
-      server.id,
-    ]);
-    expect(member.rowCount).toBe(0);
+    // Nobody holds it as a member: no member account (the count above has no member custody), and Víctor's member
+    // AAD does not open it.
     const { core } = s.stack.built;
     await expect(
       core.db.withTenant({ organizationId: s.orgA }, (tx) =>
@@ -165,12 +181,7 @@ describe("organization callback binding and failures", () => {
     const start = await ok(as.request("POST", `/api/v1/connectors/${id}/org-connection/connect`));
     return authorize(s, start.authorizeUrl);
   }
-  const orgRows = async (id = srv.id) =>
-    (
-      await s.su.query("select count(*)::int as n from app.connector_org_connections where server_id = $1", [
-        id,
-      ])
-    ).rows[0].n as number;
+  const orgRows = async (id = srv.id) => (await accountsOf(id)).org ?? 0;
   const dtoOf = async (id: string) => ok(s.victor.request("GET", `/api/v1/mcp-servers/${id}`));
   const setRole = (userId: string, role: string) =>
     s.su.query("update app.org_members set role = $1 where user_id = $2", [role, userId]);
@@ -381,6 +392,22 @@ describe("organization callback binding and failures", () => {
     }
     expect(await orgConnectionRow(s, s.orgA, probed.id)).toMatchObject({ status: "connected" });
     s.fake.setScenario({});
+  });
+
+  it("a client-credentials save lands as the one organization account: audience company, AAD form 3, method client_credentials", async () => {
+    const cc = await registerCcConnector(s);
+    expect(await accountsOf(cc.id)).toEqual({});
+    const saved = await saveCc(s, s.victor, cc.id);
+    expect(saved.status, JSON.stringify(saved.body)).toBeLessThan(300);
+    expect(await accountsOf(cc.id)).toEqual({ org: 1 });
+    expect(await orgConnectionRow(s, s.orgA, cc.id)).toMatchObject({
+      ...orgAccount("client_credentials"),
+      organization_id: s.orgA,
+      status: "connected",
+      created_by: s.victorId,
+      secret_id: expect.any(String),
+    });
+    expect((await orgBundleOf(s, s.orgA, cc.id))?.accessToken).toMatch(/^fakeat_/u);
   });
 
   it("GET /connectors (Settings › Connections) lists no organization-account server for any member", async () => {

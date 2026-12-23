@@ -1,6 +1,7 @@
 import {
   isOrgCredentialMode,
   isPerMemberMode,
+  mcpWireTransport,
   projectFields,
   rendersInCell,
   type WatchedCheckSource,
@@ -15,14 +16,18 @@ import { egressFor } from "../../lib/egress";
 import { ensureAgentDm } from "../chat";
 import {
   type AccessToken,
+  type AccountUse,
   accessTokenFor,
   ConnectorTokenUnavailableError,
+  type CredentialKey,
   callTool,
   credentialKeyOf,
   forceRefresh,
   type McpAuth,
   McpUpstreamError,
   markNeedsReconnect,
+  orgAccountHolds,
+  resolveAccount,
   touchCredential,
 } from "../connectors";
 import { orgSecretHeaders } from "../mcp";
@@ -61,9 +66,13 @@ const READ_TIMEOUT_MS = 30_000;
 /** Due watches handled per tick (the tick runs every five minutes). */
 const TICK_BATCH = 500;
 
-export type ReadOutcome =
+export type ReadOutcome = (
   | { ok: true; record: unknown }
-  | { ok: false; status: Extract<WatchedStatus, "not_connected" | "unreachable" | "error">; code: string };
+  | { ok: false; status: Extract<WatchedStatus, "not_connected" | "unreachable" | "error">; code: string }
+) & {
+  /** 07.40 review MD-03 (D-04): the account the read used (its id, audience and surface), for the audit rows. */
+  account?: AccountUse;
+};
 
 type ReadFailure = Extract<ReadOutcome, { ok: false }>;
 
@@ -74,9 +83,11 @@ const fail = (status: ReadFailure["status"], code: string): ReadFailure => ({
 });
 
 function targetOf(server: ServerRow) {
+  const wire = mcpWireTransport(server.transport);
+  if (!wire) return null;
   return {
     url: server.url ?? "",
-    transport: server.transport === "sse" ? ("sse" as const) : ("streamable-http" as const),
+    transport: wire,
   };
 }
 
@@ -106,22 +117,48 @@ export function parseResult(result: { content: string; truncated: boolean; isErr
 }
 
 /** A connector tool's raw answer (or why it could not be called). */
-export type CallOutcome =
+export type CallOutcome = (
   | { ok: true; result: { content: string; truncated: boolean; isError: boolean } }
-  | Extract<ReadOutcome, { ok: false }>;
+  | Extract<ReadOutcome, { ok: false }>
+) & { account?: AccountUse };
 
 type WatchAccess = {
   organizationId: string;
   userId: string;
   conversationId: string;
+  /**
+   * A per-member connector: the member's own account. An organization-account connector: the organization account the
+   * call is bound to (a write-back's approved account), or null to resolve it (a check), after which the call stays
+   * bound to the account it resolved.
+   */
   connectionId: string | null;
   server: ServerRow;
 };
 
-// A queued dispatch, credential refresh, retry or in-flight read can outlive the grant.
-async function checkAccess(core: Core, p: WatchAccess): Promise<ReadFailure | null> {
-  const access = await core.db.withTenant({ organizationId: p.organizationId, userId: p.userId }, (tx) =>
-    watchAuthority(tx, p.server, p.userId, p.conversationId, p.connectionId),
+/**
+ * A queued dispatch, credential refresh, retry or in-flight read can outlive the grant. For an organization-account
+ * connector, `orgAccount` (the account the call is bound to) must still be the account `userId` resolves to for the
+ * watch's readers (07.40 security review, TOCTOU): a team account the readers left no longer answers.
+ */
+async function checkAccess(
+  core: Core,
+  p: WatchAccess,
+  orgAccount: string | null = null,
+): Promise<ReadFailure | null> {
+  const org = isOrgCredentialMode(p.server.authMode);
+  const access = await core.db.withTenant(
+    { organizationId: p.organizationId, userId: p.userId },
+    async (tx) => {
+      const a = await watchAuthority(tx, p.server, p.userId, p.conversationId, org ? null : p.connectionId);
+      if (a.code || !org || orgAccount === null) return a;
+      const holds = await orgAccountHolds(tx, {
+        server: p.server,
+        userId: p.userId,
+        conversationId: p.conversationId,
+        accountId: orgAccount,
+      });
+      return holds ? a : ({ code: "connector_error" } as const);
+    },
   );
   if (access.code === "connector_error") return fail("error", "connector_unavailable");
   if (access.code)
@@ -149,10 +186,12 @@ export async function callWith(
   },
 ): Promise<CallOutcome> {
   const principal = { organizationId: p.organizationId, userId: p.userId };
-  const denied = await checkAccess(core, p);
+  const org = isOrgCredentialMode(p.server.authMode);
+  const denied = await checkAccess(core, p, org ? p.connectionId : null);
   if (denied) return denied;
   const call = { name: p.tool, arguments: p.arguments };
   const target = targetOf(p.server);
+  if (!target) return fail("error", "connector_error");
   const egress = egressFor(core.env);
   const run = (auth: McpAuth, redact: readonly string[]) =>
     callTool(egress, target, auth, call, { timeoutMs: p.timeoutMs ?? READ_TIMEOUT_MS, redact });
@@ -169,12 +208,38 @@ export async function callWith(
     }
   }
 
-  const org = isOrgCredentialMode(p.server.authMode);
   if (org && !p.server.orgEnabled) return fail("error", "connector_unavailable");
-  // The organization's key for the organization modes, `userId`'s own for the member modes; never the other one.
-  const key = credentialKeyOf(p.server, principal, { connectionId: p.connectionId });
-  const refusedCredential = (reason: string): ReadFailure =>
-    org ? fail("error", "connector_unavailable") : fail("not_connected", reason);
+  // 07.40 review MD-03 (D-04): an organization mode resolves the organization's account the way the proxy does (the
+  // candidates in `userId`'s audience, a team or named-people account only where every reader of the watch's
+  // conversation is in its audience, then `pickAccount`); a member mode keeps `userId`'s own bound account (the share
+  // rule, checked by `checkAccess`). Never another person's account.
+  let key: CredentialKey;
+  let account: AccountUse | undefined;
+  if (org) {
+    const resolved = await core.db.withTenant(principal, (tx) =>
+      resolveAccount(tx, {
+        server: p.server,
+        userId: p.userId,
+        custodies: ORG_CUSTODY,
+        readers: { kind: "conversation", conversationId: p.conversationId },
+        surface: "watched_record",
+        // 07.40 security review (TOCTOU): a write-back's approved account, exactly, or nothing.
+        ...(p.connectionId !== null ? { boundAccountId: p.connectionId } : {}),
+      }),
+    );
+    if (!("account" in resolved)) return fail("error", "connector_unavailable");
+    key = resolved.key;
+    account = resolved.use;
+  } else {
+    key = credentialKeyOf(p.server, principal, { connectionId: p.connectionId });
+    if (p.connectionId) account = { accountId: p.connectionId, audience: "owner", surface: "watched_record" };
+  }
+  // From here on the call is bound to the account it resolved: every re-check asks for that same account.
+  const bound = org && account ? account.accountId : null;
+  const refusedCredential = (reason: string): ReadFailure => ({
+    ...(org ? fail("error", "connector_unavailable") : fail("not_connected", reason)),
+    ...(account ? { account } : {}),
+  });
   const unauthorized = (err: unknown) => err instanceof McpUpstreamError && err.code === "unauthorized";
   const withToken = (t: Extract<AccessToken, { ok: true }>) =>
     run({ headerName: t.headerName, headerValue: t.headerValue }, t.secretParts);
@@ -185,7 +250,7 @@ export async function callWith(
     if (token.url !== target.url) return refusedCredential("needs_reconnect");
     let result: Awaited<ReturnType<typeof run>>;
     try {
-      const stale = await checkAccess(core, p);
+      const stale = await checkAccess(core, p, bound);
       if (stale) return stale;
       result = await withToken(token);
     } catch (err) {
@@ -194,7 +259,7 @@ export async function callWith(
       const fresh = await forceRefresh(core, key);
       if (!fresh.ok || fresh.url !== target.url) return refusedCredential("needs_reconnect");
       try {
-        const stale = await checkAccess(core, p);
+        const stale = await checkAccess(core, p, bound);
         if (stale) return stale;
         result = await withToken(fresh);
       } catch (retryErr) {
@@ -206,11 +271,13 @@ export async function callWith(
     await core.db.withTenant({ organizationId: p.organizationId, userId: p.userId }, (tx) =>
       touchCredential(tx, key),
     );
-    return { ok: true, result };
+    return { ok: true, result, ...(account ? { account } : {}) };
   } catch (err) {
-    return upstreamFailure(err);
+    return { ...upstreamFailure(err), ...(account ? { account } : {}) };
   }
 }
+
+const ORG_CUSTODY: ReadonlySet<"org"> = new Set(["org"]);
 
 /** Reads one record through a connector as `userId`: `callWith` on the read tool, its answer parsed as JSON. */
 export async function readWith(
@@ -233,7 +300,12 @@ export async function readWith(
     ...(p.timeoutMs !== undefined ? { timeoutMs: p.timeoutMs } : {}),
   });
   if (!called.ok) return called;
-  return (await checkAccess(core, p)) ?? parseResult(called.result);
+  // 07.40 security review (TOCTOU): an organization account is re-checked as the very account the read used.
+  const orgAccount = isOrgCredentialMode(p.server.authMode) ? (called.account?.accountId ?? null) : null;
+  if (isOrgCredentialMode(p.server.authMode) && orgAccount === null)
+    return fail("error", "connector_unavailable");
+  const read = (await checkAccess(core, p, orgAccount)) ?? parseResult(called.result);
+  return called.account ? { ...read, account: called.account } : read;
 }
 
 /** A watch's read: the share rule first for per-member connectors (Pitfall 8), then the connector. */
@@ -345,6 +417,8 @@ export async function checkWatchedRecord(
         cardMessageId: w.cardMessageId,
         source: p.source,
       };
+      // 07.40 review MD-03 (D-04): the account the read used, its audience and the surface.
+      const accountMeta = outcome.account ?? {};
 
       const failed = async (status: Extract<ReadOutcome, { ok: false }>["status"], code: string) => {
         await tx
@@ -360,7 +434,7 @@ export async function checkWatchedRecord(
             resourceId: w.id,
             userId: w.checkAsUserId,
             result: code === TOOL_NOT_ALLOWED ? "denied" : "error",
-            metadata: { ...auditMeta, status, code },
+            metadata: { ...auditMeta, ...accountMeta, status, code },
           });
         }
         // Only the linker can fix their own connection; a revoked share is their own choice (nothing to tell). The
@@ -391,6 +465,21 @@ export async function checkWatchedRecord(
           "not_connected",
           current.code === "member_account" ? "share_revoked" : "needs_reconnect",
         );
+      // 07.40 security review (TOCTOU): the organization account the read used must still be the one the watch's
+      // readers resolve to, here, before anything read with it is stored or posted.
+      if (
+        isOrgCredentialMode(server.authMode) &&
+        !(
+          outcome.account &&
+          (await orgAccountHolds(tx, {
+            server,
+            userId: w.checkAsUserId,
+            conversationId: w.conversationId,
+            accountId: outcome.account.accountId,
+          }))
+        )
+      )
+        return failed("error", "connector_unavailable");
 
       const fields = w.fields as unknown as WatchedField[];
       const projection = projectFields(outcome.record, fields);
@@ -492,7 +581,7 @@ export async function checkWatchedRecord(
         resourceType: "watched_record",
         resourceId: w.id,
         userId: w.checkAsUserId,
-        metadata: { ...auditMeta, fieldCount: changed.length },
+        metadata: { ...auditMeta, ...accountMeta, fieldCount: changed.length },
       });
       await emitUpdated(core, tx, w);
     },

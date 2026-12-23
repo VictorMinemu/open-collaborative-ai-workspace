@@ -9,7 +9,7 @@ import {
 import {
   agents,
   aiChatGrants,
-  connectorConnections,
+  connectorAccounts,
   conversationMembers,
   conversations,
   mcpServers,
@@ -172,15 +172,21 @@ async function ownResource(
   resourceId: string,
 ): Promise<{ name: string; connectionId?: string } | null> {
   if (kind === "connector") {
+    // 07.40 D-04: only an account in the member's own custody whose owner is the caller. A shared account (company,
+    // team, named people) or a bot's account is pooled or fixed, never a member's to share, whatever id is named.
     const [row] = await tx
-      .select({ name: mcpServers.name, authMode: mcpServers.authMode, id: connectorConnections.id })
+      .select({ name: mcpServers.name, authMode: mcpServers.authMode, id: connectorAccounts.id })
       .from(mcpServers)
       .innerJoin(
-        connectorConnections,
-        and(eq(connectorConnections.serverId, mcpServers.id), eq(connectorConnections.userId, userId)),
+        connectorAccounts,
+        and(
+          eq(connectorAccounts.serverId, mcpServers.id),
+          eq(connectorAccounts.custody, "member"),
+          eq(connectorAccounts.ownerUserId, userId),
+        ),
       )
       .where(
-        sql`(${connectorConnections.id}=${resourceId}::uuid or (${mcpServers.id}=${resourceId}::uuid and ${connectorConnections.isDefault}))`,
+        sql`(${connectorAccounts.id}=${resourceId}::uuid or (${mcpServers.id}=${resourceId}::uuid and ${connectorAccounts.isDefault}))`,
       )
       .limit(1);
     // 07.14 PD-09: only a member mode is a member's own account; an organization account is never theirs to share,

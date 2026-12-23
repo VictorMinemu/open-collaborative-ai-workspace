@@ -2,6 +2,22 @@ import { z } from "zod";
 import { ConnectorApprovalSetting } from "./approval-consent";
 import { Id, IsoDateTime } from "./common";
 
+/** An MCP server's immutable OpenClaw name: `m` + 8 hex characters (`apps/api/src/modules/mcp/names.ts`). */
+export const ConnectorSafeName = z.string().regex(/^m[0-9a-f]{8}$/, "invalid connector name");
+export type ConnectorSafeName = z.infer<typeof ConnectorSafeName>;
+
+/** The catalog can also hold API definitions. Only remote MCP transports have a wire protocol. */
+export const CONNECTOR_TRANSPORTS = ["streamable-http", "sse", "sandboxed-stdio", "http-api"] as const;
+export const ConnectorTransport = z.enum(CONNECTOR_TRANSPORTS);
+export type ConnectorTransport = z.infer<typeof ConnectorTransport>;
+export const isApiConnector = (value: unknown): value is "http-api" => value === "http-api";
+export const isSandboxedStdio = (value: unknown): value is "sandboxed-stdio" => value === "sandboxed-stdio";
+export const isRemoteMcp = (value: unknown): value is "sse" | "streamable-http" =>
+  value === "streamable-http" || value === "sse";
+export const isStreamableMcp = (v: unknown): v is "streamable-http" => v === "streamable-http";
+export const isSseMcp = (v: unknown): v is "sse" => v === "sse";
+export const mcpWireTransport = (value: unknown) => (isRemoteMcp(value) ? value : null);
+
 /**
  * Per-member connectors (Phase 07.4, D-01 … D-03; CONN-01 … CONN-03). A connector is an admin-registered MCP server
  * (`mcp.ts`) whose credential is either the organization's (`org_secret`, Phase 3.1) or each member's own account
@@ -26,6 +42,7 @@ export const ConnectorAuthMode = z.enum([
   "org_oauth",
   "org_client_credentials",
   "inventory_public",
+  "provider_hosted",
 ]);
 export type ConnectorAuthMode = z.infer<typeof ConnectorAuthMode>;
 
@@ -70,6 +87,10 @@ function modesWhere(pred: (mode: ConnectorAuthMode) => boolean): readonly Connec
 }
 
 /** The predicates as mode lists, in `ConnectorAuthMode` order, for SQL (`inArray(mcpServers.authMode, LIST)`). */
+export function isProviderHostedMode(mode: ConnectorAuthMode): boolean {
+  return mode === "provider_hosted";
+}
+export const PROVIDER_HOSTED_MODES = modesWhere(isProviderHostedMode);
 export const CELL_MODES: readonly ConnectorAuthMode[] = modesWhere(rendersInCell);
 export const CONNECTOR_PROXY_MODES: readonly ConnectorAuthMode[] = modesWhere(usesConnectorProxy);
 export const PER_MEMBER_MODES: readonly ConnectorAuthMode[] = modesWhere(isPerMemberMode);
@@ -271,6 +292,8 @@ export type ConnectorReconnectReason = z.infer<typeof ConnectorReconnectReason>;
 
 /** One per-member connector as the calling member sees it. Never a token or key: only the connection's state. */
 export const MemberConnector = z.object({
+  /** Credentials are added through a reviewed API definition. */
+  api: z.literal(true).optional(),
   usable: z.boolean().optional(),
   accountCount: z.number().int().min(0).max(5).optional(),
   defaultAccountId: Id.nullable().optional(),
@@ -294,9 +317,21 @@ export const MemberConnector = z.object({
 });
 export type MemberConnector = z.infer<typeof MemberConnector>;
 
+/** An owner's existing hosted sign-in, for display and withdrawal only. */
+export const MemberHostedAccount = z.strictObject({
+  id: Id,
+  serverId: Id,
+  name: z.string(),
+  label: z.string().min(1).max(60),
+  status: z.enum(["connected", "needs_reconnect"]),
+  retryProbe: z.literal(true).optional(),
+});
+export type MemberHostedAccount = z.infer<typeof MemberHostedAccount>;
+
 /** `GET /api/v1/connectors`. */
 export const MemberConnectorList = z.object({
   connectors: z.array(MemberConnector),
+  hostedAccounts: z.array(MemberHostedAccount).optional(),
   oauth: ConnectorOAuthUrls,
   /**
    * 07.4-14 (WINDOWS #196): false when the caller may not connect (`connector.connect` denied, e.g. Bots off). The list
@@ -1155,6 +1190,7 @@ export const ConnectorSheet = z.strictObject({
     enabled: z.boolean(),
     host: z.string().nullable(),
     mode: ConnectorAuthMode,
+    api: z.literal(true).optional(),
     status: z.enum(["pending", "probing", "ready", "error"]),
     checkedAt: IsoDateTime.nullable(),
     lastError: z.string().optional(),

@@ -1,8 +1,8 @@
 "use client";
-
 import {
   authFailureFix,
   type ClientCredentialsInput,
+  isRemoteMcp,
   type McpTransport,
   type OAuthTestMode,
   type OAuthTestRequest,
@@ -54,7 +54,7 @@ export function oauthTestRequest(v: AuthTestValues, pageOrigin: string): OAuthTe
     authMode: v.mode,
     ...(v.serverId ? { serverId: v.serverId } : {}),
     ...(url ? { url } : {}),
-    ...(v.transport === "streamable-http" || v.transport === "sse" ? { transport: v.transport } : {}),
+    ...(isRemoteMcp(v.transport) ? { transport: v.transport } : {}),
     pageOrigin,
   };
   if (usesOAuthSignIn(v.mode)) {
