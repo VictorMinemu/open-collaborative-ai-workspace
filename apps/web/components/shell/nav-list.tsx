@@ -1,6 +1,7 @@
 "use client";
 
 import type { MeResponse } from "@ocw/contracts";
+import { ChevronDown, Ellipsis } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
@@ -17,6 +18,7 @@ import { useAgentNeedsYou } from "@/lib/inbox-queries";
 import { usePermissionCheck } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 import { agentNavName, agentUnreadLabel, isActive, isVisible, NAV_ITEMS, type NavItem } from "./nav";
+import { useShellPrefs } from "./shell-context";
 
 /** The count of a nav item that declares a badge (07.2-13, 07.5, 07.23): live, `Badge brand`, hidden at 0. */
 export function useNavCount(item: NavItem): number {
@@ -50,7 +52,7 @@ export const countedName = (item: NavItem, n: number) =>
 const linkName = (item: NavItem, count: number, waiting: number) =>
   item.dot === "agentNeedsYou" ? agentNavName(item.label, count, waiting) : countedName(item, count);
 
-type NavLinkProps = { item: NavItem; collapsed: boolean; onNavigate?: () => void };
+type NavLinkProps = { folded?: boolean; item: NavItem; collapsed: boolean; onNavigate?: () => void };
 
 function NavLink(props: NavLinkProps) {
   return props.item.badge || props.item.dot ? (
@@ -82,6 +84,7 @@ function WaitingNavLink(props: NavLinkProps & { count: number }) {
  * right, so there the dot moves to its bottom right rather than hide under the count.
  */
 export function NavLinkView({
+  folded,
   item,
   collapsed,
   onNavigate,
@@ -94,6 +97,8 @@ export function NavLinkView({
 }) {
   const pathname = usePathname();
   const active = isActive(item, pathname);
+  // Keep subscriptions mounted so new work surfaces immediately, even with Tools folded.
+  if (folded && !active && count === 0 && waiting === 0) return null;
   const Icon = item.icon;
   const link = (
     <Link
@@ -105,28 +110,26 @@ export function NavLinkView({
       }
       onClick={onNavigate}
       className={cn(
-        "group relative flex h-9 items-center gap-3 rounded-lg px-2.5 font-medium max-lg:h-11 text-[13.5px] outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/40",
+        "group relative flex min-h-9 min-w-0 items-center gap-3 rounded-lg px-2.5 font-medium max-lg:h-11 text-[13.5px] outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/40",
         active
-          ? "bg-sidebar-accent text-sidebar-accent-foreground"
+          ? "bg-brand-soft font-semibold text-brand-soft-foreground ring-1 ring-sidebar-primary/10 ring-inset"
           : "text-sidebar-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground",
+        !item.primary && !item.secondary && "lg:min-h-8",
+        !item.primary && !item.secondary && !active && "font-normal text-[13px]",
+        onNavigate && "gap-1.5 px-1.5 text-[12.5px]",
         collapsed && "justify-center px-0",
       )}
     >
-      {active ? (
-        <span
-          aria-hidden
-          className="absolute top-2 bottom-2 -left-2 w-[3px] rounded-r-full bg-sidebar-primary"
-        />
-      ) : null}
       <span className="relative flex shrink-0">
         <Icon
           className={cn(
             "size-[18px] shrink-0 transition-colors",
+            onNavigate && "size-4",
             active
-              ? "text-sidebar-primary"
+              ? "text-brand-soft-foreground"
               : "text-muted-foreground group-hover:text-sidebar-accent-foreground",
           )}
-          strokeWidth={1.9}
+          strokeWidth={active ? 2.25 : 1.85}
         />
         {waiting > 0 ? (
           <span
@@ -139,7 +142,9 @@ export function NavLinkView({
           />
         ) : null}
       </span>
-      {collapsed ? null : <span className="truncate">{item.label}</span>}
+      {collapsed ? null : (
+        <span className={onNavigate ? "min-w-0 [overflow-wrap:anywhere]" : "truncate"}>{item.label}</span>
+      )}
       {count > 0 ? (
         <Badge
           variant="brand"
@@ -150,6 +155,8 @@ export function NavLinkView({
             collapsed
               ? "absolute top-0.5 right-0.5 h-4 min-w-4 px-1 text-[10px]"
               : "ml-auto h-5 min-w-5 px-1.5",
+            onNavigate && "h-[18px] min-w-[18px] px-1 text-[10px]",
+            active && "bg-primary text-primary-foreground",
           )}
         >
           {countLabel(count)}
@@ -187,11 +194,57 @@ export function NavList({
       (!i.anyOf || i.anyOf.some(can)) &&
       isVisible(i, me),
   );
+  const folded = useShellPrefs((s) => s.toolsCollapsed);
+  const toggle = useShellPrefs((s) => s.toggleTools);
+  const tools = items.filter((item) => !item.primary && !item.secondary);
+  const link = (item: NavItem, hideIdle = false) => (
+    <NavLink key={item.id} item={item} folded={hideIdle} collapsed={collapsed} onNavigate={onNavigate} />
+  );
+  const trigger = (
+    <button
+      type="button"
+      data-testid="workspace-tools"
+      aria-label="Tools"
+      aria-expanded={!folded}
+      onClick={toggle}
+      className={cn(
+        "col-span-full mt-1.5 flex min-h-8 items-center gap-1.5 rounded-lg px-2.5 font-medium text-muted-foreground text-xs outline-none hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/40 max-lg:min-h-11",
+        collapsed && "justify-center px-0",
+        onNavigate && "mt-0 px-1.5",
+      )}
+    >
+      {collapsed ? (
+        <Ellipsis aria-hidden className="size-[18px]" />
+      ) : (
+        <>
+          Tools{" "}
+          <ChevronDown
+            aria-hidden
+            className={cn(
+              "size-3.5 transition-transform motion-reduce:transition-none",
+              folded && "-rotate-90",
+            )}
+          />
+        </>
+      )}
+    </button>
+  );
   return (
-    <nav aria-label={secondary ? "Secondary" : "Main"} className="grid gap-0.5">
-      {items.map((item) => (
-        <NavLink key={item.id} item={item} collapsed={collapsed} onNavigate={onNavigate} />
-      ))}
+    <nav
+      aria-label={secondary ? "Secondary" : "Main"}
+      className={cn("grid grid-cols-1 gap-0.5", onNavigate && !secondary && "grid-cols-2 gap-x-1")}
+    >
+      {items.filter((item) => item.primary || item.secondary).map((item) => link(item))}
+      {tools.length > 1 ? (
+        collapsed ? (
+          <Tooltip content={folded ? "Show tools" : "Hide tools"} side="right">
+            {trigger}
+          </Tooltip>
+        ) : (
+          trigger
+        )
+      ) : null}
+      {tools.map((item) => link(item, folded && tools.length > 1))}
     </nav>
   );
 }

@@ -160,31 +160,48 @@ export function typingStopTargets(
 }
 
 /**
- * Fixed-height line under the message list so the layout never jumps. With `stop`, "{Agent} is typing… · Stop" for
+ * Shared chats reserve the typing line. A private chat uses its composer inset and only shows the fallback. With `stop`, "{Agent} is typing… · Stop" for
  * each agent the viewer may stop (§ 8); a turn this browser stopped leaves the line at once.
  */
 export function TypingIndicator({
   typers,
   inThreadHint,
+  privateChat,
   stop,
 }: {
   typers: readonly Typer[];
   inThreadHint?: boolean;
+  privateChat?: {
+    inset: string;
+    live: readonly { agentId: string; eventId: string }[];
+  };
   stop?: TypingStop;
 }) {
   const stops = useTurnStops();
   const shown = typers.filter((t) => !turnEnded(stops, t.eventId));
-  const label = typingLabel(shown, inThreadHint);
+  // Earlier servers have no event id. Only then match by agent in this private conversation.
+  const fallback = privateChat
+    ? shown.filter(
+        (t) =>
+          t.kind !== "agent" ||
+          !privateChat.live.some((row) => (t.eventId ? row.eventId === t.eventId : row.agentId === t.id)),
+      )
+    : shown;
+  const label = typingLabel(fallback, inThreadHint);
   const targets = stop ? typingStopTargets(shown, stops, stop, Date.now()) : [];
   return (
     <div
       data-testid="typing-indicator"
       aria-live="polite"
-      className={`flex min-h-6 shrink-0 items-center gap-2 px-4 text-muted-foreground text-xs sm:px-5 ${targets.length ? "max-lg:min-h-11" : ""}`}
+      className={cn(
+        "flex min-h-6 shrink-0 items-center gap-2 text-muted-foreground text-xs",
+        privateChat ? [privateChat.inset, "pb-2 empty:min-h-0 empty:pb-0"] : "px-4 sm:px-5",
+        targets.length > 0 && "max-lg:min-h-11",
+      )}
     >
       {label ? (
         <>
-          <TypingDots className={shown.some((t) => t.kind === "agent") ? "text-primary" : ""} />
+          <TypingDots className={fallback.some((t) => t.kind === "agent") ? "text-primary" : ""} />
           <span className="min-w-0 truncate">
             <span className="font-medium text-foreground/80">{label}</span>…
           </span>

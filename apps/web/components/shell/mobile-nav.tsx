@@ -50,16 +50,21 @@ export function MobileTopBar({
         <SheetTrigger
           data-testid="mobile-nav-trigger"
           aria-label="Open navigation"
-          className="inline-flex size-10 items-center justify-center rounded-lg text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40"
+          className="inline-flex size-11 items-center justify-center rounded-lg text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40"
         >
           <Menu className="size-5" />
         </SheetTrigger>
-        <SheetContent side="left" showClose={false} className="bg-sidebar p-0" data-mobile-nav="">
+        <SheetContent
+          side="left"
+          showClose={false}
+          className="max-w-[92vw] bg-sidebar p-0"
+          data-mobile-nav=""
+        >
           <SheetTitle className="sr-only">Navigation</SheetTitle>
           <RailContent me={me} onNavigate={close}>
             <div
               ref={onSlot}
-              className="flex min-h-0 flex-1 flex-col border-sidebar-border border-t empty:hidden"
+              className="flex flex-auto shrink-0 flex-col border-sidebar-border border-t bg-background/60 empty:hidden"
             />
           </RailContent>
         </SheetContent>
@@ -83,7 +88,7 @@ export function MobileTopBar({
         data-testid="open-search"
         aria-label="Search"
         onClick={() => palette.open()}
-        className="inline-flex size-10 items-center justify-center rounded-lg text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40"
+        className="inline-flex size-11 items-center justify-center rounded-lg text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40"
       >
         <Search className="size-5" />
       </button>

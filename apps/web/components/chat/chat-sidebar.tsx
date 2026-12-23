@@ -347,17 +347,15 @@ export function DirectMessagesSection({ activeId, onNew }: { activeId: string | 
   const list = withoutPersonalAgentDms(withoutBotDms(dms.data?.dms ?? [], useModule("bots") !== "off"));
   return (
     <section aria-labelledby="dm-heading" className="mt-5" data-testid="dm-section">
-      <div className="flex h-8 items-center justify-between gap-2 px-2">
-        <h3
-          id="dm-heading"
-          className="truncate font-semibold text-[11.5px] text-muted-foreground uppercase tracking-wider"
-        >
+      <div className="flex h-8 items-center justify-between gap-2 px-2 max-md:h-11">
+        <h3 id="dm-heading" className="truncate font-semibold text-muted-foreground text-xs">
           Direct messages
         </h3>
         <Tooltip content="New message">
           <Button
             variant="ghost"
             size="icon-xs"
+            className="max-md:size-11"
             aria-label="New message"
             data-testid="new-dm"
             onClick={onNew}
@@ -443,6 +441,7 @@ export function ChatSidebar() {
             <Button
               variant="ghost"
               size="icon-xs"
+              className="max-md:size-11"
               aria-label="Create channel"
               data-testid="create-channel"
               onClick={() => setCreating({ unitId: null })}

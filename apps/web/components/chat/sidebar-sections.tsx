@@ -207,6 +207,7 @@ export function SidebarSections({
             className="grid grid-cols-1 gap-px"
           >
             <SidebarSectionHeader
+              touch
               id={headingId}
               title={s.title}
               expanded={!isCollapsed}

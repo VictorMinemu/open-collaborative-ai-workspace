@@ -1745,6 +1745,33 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC § 2.1, �
     previousLabel: null,
   });
 
+  it("shows one localized status for a saved connection choice without implying sign-in", () => {
+    const html = render(
+      connectCard({
+        viewerIsAsker: true,
+        requestId: "01a11635-d6e7-7c87-9f17-b6b1dc048b06",
+        state: "done",
+        service: "Plaud",
+        language: "es",
+        expiresAt: "2099-12-22T10:00:00.000Z",
+        actionHash: "c".repeat(64),
+        widget: "choice",
+        question: "who_for",
+        options: [],
+        selectedIds: [],
+        multi: false,
+        searchable: null,
+        total: 0,
+        commit: null,
+      }),
+      "Plaud",
+      { me: ANA, author: NOVA },
+    );
+    expect(html).not.toContain('data-testid="agent-card-status"');
+    expect(html).toContain('data-testid="agent-card-workspace"');
+    expect(textOf(html, "connect-state-line")).toContain("Opción elegida para Plaud");
+  });
+
   it("a connect card with its view renders ConnectCard with its pill, kind word and hidden lead in the view's language; without it the generic card", () => {
     const html = render(connectCard(connectView()), "Inicia sesión con Notion para conectarlo.", {
       me: ANA,

@@ -6,6 +6,7 @@ import { Bell, BellRing, Clock, Hourglass, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { TaskBackground } from "@/components/agent/background/task-background";
+import { CARD_ACTIONS } from "@/components/chat/agent-card-styles";
 import { ResearchBody } from "@/components/research/research-body";
 import { TransferDialog } from "@/components/sharing/transfer-dialog";
 import { Button } from "@/components/ui/button";
@@ -16,6 +17,8 @@ import { OFFLINE_SENTENCE } from "@/lib/skills-model";
 import { stopTaskMutation } from "@/lib/task-queries";
 import { taskElapsedText } from "@/lib/task-time";
 import type { TransferMode } from "@/lib/transfer-queries";
+import { cn } from "@/lib/utils";
+import { TaskShareMenu } from "./task-share-menu";
 
 /**
  * The live card of a bot's long task (07.17.1.1.2-10; D-05, PD-11, PD-12, PD-20). The server composes it from the
@@ -77,7 +80,7 @@ function useNow(live: boolean): number {
 const fieldOf = (card: Pick<AgentCard, "fields">, label: string): string | null =>
   card.fields.find((f) => f.label === label)?.value?.trim() || null;
 
-/** The turn meter: "Turn 7 of 40" over a bar, one progressbar with its ARIA values. */
+/** The turn meter: "Turn 7 of 40" beside a short bar, one progressbar with its ARIA values. */
 function TurnMeter({ task }: { task: AgentCardTaskLink }) {
   const used = Math.min(Math.max(task.turnsUsed, 0), task.maxTurns);
   const text = `Turn ${used} of ${task.maxTurns}`;
@@ -91,10 +94,13 @@ function TurnMeter({ task }: { task: AgentCardTaskLink }) {
       aria-valuemax={task.maxTurns}
       aria-valuenow={used}
       aria-valuetext={text}
-      className="grid min-w-0 flex-1 gap-1.5"
+      className="flex items-center gap-2"
     >
-      <span className="font-medium text-[13px] text-foreground tabular-nums leading-5">{text}</span>
-      <span aria-hidden className="block h-1.5 w-full overflow-hidden rounded-full bg-muted dark:bg-white/10">
+      <span className="tabular-nums">{text}</span>
+      <span
+        aria-hidden
+        className="block h-1 w-14 @max-[21rem]:hidden overflow-hidden rounded-full bg-muted dark:bg-white/10"
+      >
         <span
           className="block h-full rounded-full bg-primary transition-[width] duration-500 motion-reduce:transition-none dark:bg-blue-300"
           style={{ width: `${percent}%` }}
@@ -119,13 +125,10 @@ function TaskBody({ card, task }: { card: AgentCard; task: AgentCardTaskLink }) 
   const next = active ? fieldOf(card, TASK_CARD_FIELD_LABELS.next) : null;
   return (
     <div data-testid="task-body" className="grid min-w-0 gap-3 px-3.5 pb-3.5">
-      <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start sm:gap-4">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-foreground leading-5">
         <TurnMeter task={task} />
         {elapsed ? (
-          <p
-            data-testid="task-elapsed"
-            className="flex shrink-0 items-center gap-1.5 text-[13px] text-foreground tabular-nums leading-5"
-          >
+          <p data-testid="task-elapsed" className="flex items-center gap-1.5 tabular-nums">
             <Clock aria-hidden className="size-3.5 shrink-0" />
             <span>{elapsed}</span>
           </p>
@@ -144,9 +147,7 @@ function TaskBody({ card, task }: { card: AgentCard; task: AgentCardTaskLink }) 
         <dl className="grid min-w-0 grid-cols-1 gap-x-4 gap-y-2 @[26rem]:grid-cols-2">
           {progress ? (
             <div className="min-w-0">
-              <dt className="font-medium text-[11.5px] text-foreground uppercase tracking-wider">
-                {TASK_CARD_FIELD_LABELS.progress}
-              </dt>
+              <dt className="font-medium text-xs text-foreground">{TASK_CARD_FIELD_LABELS.progress}</dt>
               <dd
                 data-testid="task-progress"
                 className="mt-0.5 whitespace-pre-wrap break-words text-[13.5px] text-foreground leading-5"
@@ -157,9 +158,7 @@ function TaskBody({ card, task }: { card: AgentCard; task: AgentCardTaskLink }) 
           ) : null}
           {next ? (
             <div className="min-w-0">
-              <dt className="font-medium text-[11.5px] text-foreground uppercase tracking-wider">
-                {TASK_CARD_FIELD_LABELS.next}
-              </dt>
+              <dt className="font-medium text-xs text-foreground">{TASK_CARD_FIELD_LABELS.next}</dt>
               <dd
                 data-testid="task-next"
                 className="mt-0.5 whitespace-pre-wrap break-words text-[13.5px] text-foreground leading-5"
@@ -197,7 +196,7 @@ export function TaskStopButton({
       disabled={pending}
       focusableWhenDisabled={research && pending}
       onClick={onStop}
-      className="max-lg:h-11 max-sm:w-full"
+      className="max-lg:h-11"
     >
       {pending ? <Spinner className="size-3.5" /> : <Square aria-hidden className="size-3.5" />}
       {research && pending ? "Stopping…" : "Stop"}
@@ -321,10 +320,7 @@ export function TaskCard({
         />
       ) : null}
       {showStop || showFollow || shareable ? (
-        <div
-          data-testid="agent-card-actions"
-          className="flex flex-wrap items-center gap-2 border-t bg-muted/35 px-3.5 py-2.5 dark:bg-white/[0.02]"
-        >
+        <div data-testid="agent-card-actions" className={cn(CARD_ACTIONS, "gap-1 py-1.5 pr-2")}>
           {showStop ? (
             <StopTask
               taskId={task.taskId}
@@ -333,58 +329,23 @@ export function TaskCard({
               onStopChange={onStopChange}
             />
           ) : null}
-          {shareable ? (
-            <>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="max-lg:h-11 max-sm:w-full"
-                onClick={() => setTransfer("invite")}
-              >
-                Invite a colleague
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="max-lg:h-11 max-sm:w-full"
-                onClick={() => setTransfer("handoff")}
-              >
-                Hand off to a team bot
-              </Button>
-            </>
-          ) : null}
-          {shareable ? (
-            <>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="max-lg:h-11 max-sm:w-full"
-                onClick={() => setTransfer("invite")}
-              >
-                Invite a colleague
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="max-lg:h-11 max-sm:w-full"
-                onClick={() => setTransfer("handoff")}
-              >
-                Hand off to a team bot
-              </Button>
-            </>
-          ) : null}
-          {showFollow ? (
-            <Button
-              size="sm"
-              variant={following ? "secondary" : "ghost"}
-              aria-pressed={following}
-              data-testid="agent-card-follow"
-              onClick={toggleFollow}
-              className="max-lg:h-11 max-sm:w-full"
-            >
-              {following ? <BellRing /> : <Bell />}
-              {following ? "Following" : followAction.label}
-            </Button>
+          {showFollow || shareable ? (
+            <div className="ml-auto flex flex-wrap items-center gap-1 text-muted-foreground">
+              {shareable ? <TaskShareMenu onChoose={setTransfer} /> : null}
+              {showFollow ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-pressed={following}
+                  data-testid="agent-card-follow"
+                  onClick={toggleFollow}
+                  className="max-lg:h-11 max-lg:min-w-11"
+                >
+                  {following ? <BellRing /> : <Bell />}
+                  <span className="@max-[19rem]:sr-only">{following ? "Following" : followAction.label}</span>
+                </Button>
+              ) : null}
+            </div>
           ) : null}
         </div>
       ) : null}

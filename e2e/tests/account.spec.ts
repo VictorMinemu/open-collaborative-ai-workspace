@@ -141,6 +141,16 @@ test("profile: edit name, emoji avatar and status; visible across the app", asyn
   const groups = await nav.getByRole("group").allTextContents();
   expect(groups[0]).toContain("Account");
   if (groups.length > 1) expect(groups[1]).toContain("Workspace");
+  const filter = page.getByRole("searchbox", { name: "Filter settings" });
+  await filter.fill("  SECURity ");
+  await expect(nav.getByRole("link")).toHaveCount(1);
+  await expect(nav.getByTestId("settings-nav-security")).toBeVisible();
+  await filter.fill("no such setting");
+  await expect(page.getByText("No matching settings", { exact: true })).toBeVisible();
+  await filter.press("Escape");
+  await expect(filter).toBeFocused();
+  await expect(filter).toHaveValue("");
+  await expect(nav.getByTestId("settings-nav-profile")).toHaveAttribute("aria-current", "page");
   if (mobile) {
     await shots(page, "settings-drawer", project);
     await page.keyboard.press("Escape");

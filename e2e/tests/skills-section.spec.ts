@@ -495,7 +495,7 @@ test.afterAll(async ({}, info) => {
 
 // ---------------------------------------------------------------- journeys
 
-test("nav: Skills sits right after Agent in the rail and in the phone drawer, and opens /skills", async ({
+test("nav: Skills leads Tools in the rail and in the phone drawer, and opens /skills", async ({
   browser,
 }, info) => {
   test.setTimeout(120_000);
@@ -505,7 +505,14 @@ test("nav: Skills sits right after Agent in the rail and in the phone drawer, an
     const nav = await mainNav(page, mobile);
     const order = await navOrder(nav);
     expect(order, "the nav lists Agent").toContain("nav-agent");
-    expect(order[order.indexOf("nav-agent") + 1], "Skills right after Agent").toBe("nav-skills");
+    const tools = nav.getByTestId("workspace-tools");
+    expect(
+      order.filter((id) => !["nav-chat", "nav-agent", "nav-work-zone", "nav-mini-apps"].includes(id))[0],
+    ).toBe("nav-skills");
+    await tools.click();
+    await expect(nav.getByTestId("nav-skills")).toHaveCount(0);
+    await expect(nav.getByTestId("nav-agent")).toBeVisible();
+    await tools.click();
     await expect(nav.getByTestId("nav-skills")).toHaveAttribute("href", "/skills");
     await reviewScreen(page, "0727-nav-skills", {
       touch: mobile ? '[data-mobile-nav] nav[aria-label="Main"]' : false,

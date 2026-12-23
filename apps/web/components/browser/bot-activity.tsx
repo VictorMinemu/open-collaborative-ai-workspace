@@ -1,7 +1,7 @@
 "use client";
 
 import type { ActivityStep, BotTurnActivity, Message } from "@ocw/contracts";
-import { ChevronRight, Wrench } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { ElapsedTimer, elapsedWords } from "@/components/agent/elapsed-timer";
 import { TurnStopButton } from "@/components/agent/turn-stop-button";
@@ -100,9 +100,9 @@ export function BotActivity({
         aria-expanded={open}
         aria-controls={listId}
         onClick={() => setOpen((v) => !v)}
-        className="flex w-fit max-w-full items-center gap-2 rounded-md py-0.5 text-left text-[13.5px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:min-h-11 max-lg:min-w-11"
+        className="flex w-fit max-w-full items-center gap-1 rounded-md py-0.5 text-left text-[12.5px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:min-h-11 max-lg:min-w-11"
       >
-        {running ? <Spinner className="size-3.5" /> : <Wrench aria-hidden className="size-3.5 shrink-0" />}
+        {running ? <Spinner className="size-3.5" /> : null}
         <span className="min-w-0">{activityLabel(activity)}</span>
         <ChevronRight
           aria-hidden
@@ -222,7 +222,9 @@ export function BotActivityLive({
   step,
   startedAt,
   stop,
+  authorVisible = false,
 }: {
+  authorVisible?: boolean;
   bot: string;
   phrase: string;
   step: number;
@@ -231,15 +233,16 @@ export function BotActivityLive({
 }) {
   const label = liveLabel(bot, phrase, startedAt ? 0 : step);
   const spoken = useAnnouncement(label, phrase);
+  const visibleLabel = authorVisible ? phrase.charAt(0).toUpperCase() + phrase.slice(1) : label;
   return (
     <div
       data-testid="bot-activity"
       data-state="running"
       className="flex min-w-0 items-center gap-2 py-1 text-[13.5px] text-muted-foreground"
     >
-      <Spinner className="size-3.5 shrink-0" />
-      <span data-testid="bot-activity-live" aria-hidden className="min-w-0 break-words">
-        {label}
+      <Spinner className="size-3.5 shrink-0 text-primary" />
+      <span data-testid="bot-activity-live" aria-hidden className="min-w-0 [overflow-wrap:anywhere]">
+        {visibleLabel}
       </span>
       {startedAt ? <ElapsedTimer startedAt={startedAt} /> : null}
       <span className="sr-only" aria-live="polite" data-testid="bot-activity-announce">

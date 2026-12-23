@@ -138,7 +138,7 @@ export function ModelPickerList({
                   >
                     <span
                       aria-hidden
-                      className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-[#10a37f] font-bold text-[9px] text-white tracking-tight"
+                      className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-emerald-700 font-bold text-[9px] text-white tracking-tight"
                     >
                       GPT
                     </span>

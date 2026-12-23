@@ -13,18 +13,17 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { useSheetSurface } from "@/components/work-zone/control-surface";
-import { shortAgo } from "@/components/work-zone/session-sidebar";
 import { useLongPress } from "@/hooks/use-long-press";
 import { groupAiChats } from "@/lib/ai-chat-groups";
 import { useAiChats, useSharedAiChats } from "@/lib/ai-chat-queries";
 import { errorMessage } from "@/lib/api";
 import { type BotDm, isBotDm, useDms } from "@/lib/chat-queries";
 import { withoutBotDms, withoutPersonalAgentDms } from "@/lib/modules";
-import { cn, formatDate } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import { ConversationBadge } from "../conversation-badge";
 import { PrincipalAvatar } from "../principal-avatar";
 import { useMinuteClock } from "./all-view";
-import { ConversationAvatar, ConversationRow } from "./conversation-row";
+import { ConversationAvatar, ConversationRow, ConversationTime } from "./conversation-row";
 
 /**
  * `/chat/ai` (CHAT-02, AICHAT-04): the member's AI chats home. "New chat", the member's private AI chats grouped
@@ -271,27 +270,19 @@ function AiChatRow({ chat, now }: { chat: AiChatSummary; now: number }) {
       ) : (
         <Link
           href={`/chat/ai/${chat.id}`}
-          className="flex min-w-0 flex-1 select-none items-center gap-3 rounded-lg px-3 py-2.5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 [-webkit-touch-callout:none]"
+          className="flex min-w-0 flex-1 select-none items-center gap-3 rounded-xl px-3 py-3 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 [-webkit-touch-callout:none]"
           {...press}
         >
           {icon}
-          <span className="grid min-w-0 flex-1 gap-0.5">
-            <span className="flex min-w-0 items-center gap-2">
-              <span
-                data-testid="ai-chat-row-title"
-                className="min-w-0 truncate font-medium text-[14.5px] text-foreground/90"
-              >
-                {chat.title}
-              </span>
-              <time
-                dateTime={chat.lastActivityAt}
-                title={formatDate(chat.lastActivityAt)}
-                className="ml-auto shrink-0 pl-2 text-[12px] text-muted-foreground tabular-nums"
-              >
-                {shortAgo(chat.lastActivityAt, now)}
-              </time>
+          <span className="grid min-w-0 flex-1 gap-1">
+            <span
+              data-testid="ai-chat-row-title"
+              className="min-w-0 truncate font-medium text-[14.5px] text-foreground/90"
+            >
+              {chat.title}
             </span>
             <span className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-muted-foreground">
+              <ConversationTime at={chat.lastActivityAt} now={now} />
               {chat.lastModelLabel ? (
                 <span
                   data-testid="ai-chat-row-model"
@@ -317,7 +308,7 @@ function AiChatRow({ chat, now }: { chat: AiChatSummary; now: number }) {
             data-testid="ai-chat-row-menu-button"
             className={cn(
               buttonVariants({ variant: "ghost", size: "icon-sm" }),
-              "mr-1.5 shrink-0 text-muted-foreground sm:opacity-0 sm:focus-visible:opacity-100 sm:group-hover/row:opacity-100 data-popup-open:opacity-100",
+              "mr-1.5 shrink-0 text-muted-foreground max-lg:size-11 lg:opacity-0 lg:focus-visible:opacity-100 lg:group-hover/row:opacity-100 data-popup-open:opacity-100",
               editing && "hidden",
             )}
           >
@@ -367,7 +358,7 @@ function SharedWithMe({
             >
               <Link
                 href={`/chat/ai/${c.id}`}
-                className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-3 py-2.5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+                className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-3 py-3 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
               >
                 <span className="relative shrink-0">
                   <PrincipalAvatar
@@ -381,25 +372,17 @@ function SharedWithMe({
                     <Sparkles aria-hidden className="size-2.5" />
                   </span>
                 </span>
-                <span className="grid min-w-0 flex-1 gap-0.5">
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span
-                      className={cn(
-                        "min-w-0 truncate font-medium text-[14.5px] text-foreground/90",
-                        unread > 0 && "font-semibold text-foreground",
-                      )}
-                    >
-                      {c.title}
-                    </span>
-                    <time
-                      dateTime={c.lastActivityAt}
-                      title={formatDate(c.lastActivityAt)}
-                      className="ml-auto shrink-0 pl-2 text-[12px] text-muted-foreground tabular-nums"
-                    >
-                      {shortAgo(c.lastActivityAt, now)}
-                    </time>
+                <span className="grid min-w-0 flex-1 gap-1">
+                  <span
+                    className={cn(
+                      "min-w-0 truncate font-medium text-[14.5px] text-foreground/90",
+                      unread > 0 && "font-semibold text-foreground",
+                    )}
+                  >
+                    {c.title}
                   </span>
                   <span className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-muted-foreground">
+                    <ConversationTime at={c.lastActivityAt} now={now} />
                     <span data-testid="ai-chat-shared-owner" className="min-w-0 truncate">
                       {owner ? `${owner.displayName}'s chat` : "Shared chat"}
                       {c.access === "view" ? " · Can view" : ""}

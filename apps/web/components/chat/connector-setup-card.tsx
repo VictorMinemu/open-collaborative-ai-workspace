@@ -3,6 +3,7 @@
 import type { AgentCard, AgentCardConnectorSetup, AgentCardStatus } from "@ocw/contracts";
 import { ArrowRight, Globe, Settings2 } from "lucide-react";
 import { useState } from "react";
+import { CARD_ACTIONS } from "@/components/chat/agent-card-styles";
 import { ConnectorSetupSheet } from "@/components/connectors/connector-setup-sheet";
 import { Button } from "@/components/ui/button";
 
@@ -13,9 +14,6 @@ import { Button } from "@/components/ui/button";
  * someone who lost the right to configure the bot gets the reason instead of the button, and the sheet's routes decide
  * again on every act (U-16).
  */
-
-/** The card frame's footer (agent-card.tsx `FOOTER`), copied so the body owns its action. */
-const FOOTER = "flex flex-wrap items-center gap-2 border-t bg-muted/35 px-3.5 py-2.5 dark:bg-white/[0.02]";
 
 /** The frame's pill: the bot's setup for this server (UI-SPEC § 6.7). */
 export function connectorSetupPillOf(view: Pick<AgentCardConnectorSetup, "state">): {
@@ -65,7 +63,7 @@ export function ConnectorSetupCard({
         )}
       </div>
       {view.canSetUp ? (
-        <div data-testid="agent-card-actions" className={FOOTER}>
+        <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
           <Button
             size="sm"
             variant="outline"

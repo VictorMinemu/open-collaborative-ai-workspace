@@ -145,6 +145,7 @@ test("Víctor opens Bots › Automations, creates “Weekly sales report”, run
     if (w === "1440") await captureReview(page, `automations-empty-${w}`);
 
     // ---- the editor: name, Scout, instructions, every week on Friday at 17:00 in Madrid, three next runs, #sales
+    await expect(page.getByRole("button", { name: "New automation", exact: true })).toHaveCount(1);
     await page.getByTestId("new-automation-empty").click();
     await expect(page).toHaveURL(/\?new=1/);
     const sheet = editor(page);

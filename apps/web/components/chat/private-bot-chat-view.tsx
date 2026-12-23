@@ -637,7 +637,8 @@ export function DirectChatBody({
 
   const canDrop = canAttach && filesConfig.data?.enabled === true;
   // § 8: in a private chat only the person who started the turn stops it here (the server decides again).
-  const liveRows = detached ? [] : live;
+  // Only a rendered activity row can replace typing or take over its Stop button.
+  const liveRows = detached || messages.isPending || messages.isError || win.loading || win.error ? [] : live;
   const liveStop = stopInHeader ? undefined : (row: LiveActivityRow) => canStopTurn(row, { meId: me.id });
   const typingStop = stopInHeader
     ? undefined
@@ -654,7 +655,7 @@ export function DirectChatBody({
     openPins: () => setPinsOpen(true),
     typers,
   };
-  const gutter = GUTTER[variant];
+  const inset = cn(agentId && "mx-auto w-full max-w-3xl", GUTTER[variant]);
   const composerCommands: ComposerCommands | undefined = commands
     ? {
         ...(commands.onImport ? { onImport: commands.onImport } : {}),
@@ -762,14 +763,17 @@ export function DirectChatBody({
               {detached ? <JumpToLatest newCount={win.newCount} onJump={jumpToLatest} /> : null}
             </div>
 
-            <TypingIndicator typers={typers} {...(typingStop ? { stop: typingStop } : {})} />
+            <TypingIndicator
+              typers={typers}
+              {...(agentId ? { privateChat: { inset, live: liveRows } } : {})}
+              {...(typingStop ? { stop: typingStop } : {})}
+            />
             <div
               ref={trayRef}
               data-chat-tray=""
               className={cn(
                 "min-w-0 shrink-0 pb-[max(env(safe-area-inset-bottom),12px)] max-h-[var(--chat-tray,none)] [overflow-y:var(--chat-overflow,visible)]",
-                agentId && "mx-auto w-full max-w-3xl",
-                gutter,
+                inset,
               )}
             >
               {inactiveLine ? (

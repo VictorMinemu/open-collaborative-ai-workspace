@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   Bell,
   BellOff,
+  ChevronsUpDown,
   LogOut,
   Monitor,
   Moon,
@@ -84,12 +85,12 @@ export function UserMenu({
           ) : null}
         </span>
         {compact || collapsed ? null : (
-          <span className="min-w-0 flex-1">
-            <span className="block truncate font-medium text-[13px] text-sidebar-accent-foreground">
+          <>
+            <span className="min-w-0 flex-1 truncate font-medium text-[13.5px] text-sidebar-accent-foreground">
               {user.name}
             </span>
-            <span className="block truncate text-muted-foreground text-xs">{user.email}</span>
-          </span>
+            <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+          </>
         )}
       </DropdownMenuTrigger>
       <DropdownMenuContent

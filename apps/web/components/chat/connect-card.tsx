@@ -313,7 +313,11 @@ function StateLine({ view, shown }: { view: Asker; shown: ConnectState }) {
             ? "choice_saved"
             : "summary_receipt";
   return (
-    <p data-testid="connect-state-line" className={cn(HINT, "text-[13px] leading-5")}>
+    <p
+      role={key === "choice_saved" ? "status" : undefined}
+      data-testid="connect-state-line"
+      className={cn(HINT, "text-[13px] leading-5")}
+    >
       {copyNodes(language, key, { service: view.service })}
     </p>
   );

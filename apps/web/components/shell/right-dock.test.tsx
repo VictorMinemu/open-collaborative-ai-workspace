@@ -286,6 +286,23 @@ describe("pin, close and remember (§ 7.5)", () => {
     expect(useShellPrefs.getState().dock.width).toBe(512);
   });
 
+  it("keeps narrow and wide navigation preferences independent", () => {
+    const previous = useShellPrefs.getState();
+    try {
+      useShellPrefs.setState({ railCollapsed: false, narrowRailExpanded: false });
+      previous.toggleRail(true);
+      expect(useShellPrefs.getState()).toMatchObject({ narrowRailExpanded: true, railCollapsed: false });
+      previous.toggleRail(false);
+      expect(useShellPrefs.getState()).toMatchObject({ narrowRailExpanded: true, railCollapsed: true });
+      expect(mergeShellPrefs({ narrowRailExpanded: true }, previous).narrowRailExpanded).toBe(true);
+      expect(mergeShellPrefs({ narrowRailExpanded: "yes" }, previous).narrowRailExpanded).toBe(
+        previous.narrowRailExpanded,
+      );
+    } finally {
+      useShellPrefs.setState(previous);
+    }
+  });
+
   it("a reload restores the item and the width; corrupt values fall back", () => {
     const current = useShellPrefs.getState();
     const restored = mergeShellPrefs(

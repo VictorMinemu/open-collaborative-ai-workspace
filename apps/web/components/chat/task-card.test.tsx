@@ -70,14 +70,16 @@ function render(card: AgentCard): string {
 
 const stopButton = (html: string) => /<button\b[^>]*data-testid="task-stop"[^>]*>/.exec(html)?.[0] ?? null;
 
-it("offers two transfer actions only on a task marked for this viewer", () => {
-  const html = render(taskCard({ viewerCan: ["follow", "transfer"] }));
-  expect(html).toContain("Invite a colleague");
-  expect(html).toContain("Hand off to a team bot");
-  expect(render(taskCard())).not.toContain("Invite a colleague");
-  expect(render(taskCard({ viewerCan: ["transfer"] }, { status: "stopped" }))).not.toContain(
-    "Hand off to a team bot",
-  );
+it("offers a single share menu only on an eligible task for this viewer", () => {
+  const html = render(taskCard({ viewerCan: ["stop", "follow", "transfer"] }));
+  for (const id of ["task-stop", "task-share", "agent-card-follow"]) {
+    expect(html.split(`data-testid="${id}"`)).toHaveLength(2);
+  }
+  expect(html).not.toContain("Invite a colleague");
+  expect(html).not.toContain("Hand off to a team bot");
+  expect(render(taskCard())).not.toContain("task-share");
+  expect(render(taskCard({ viewerCan: ["transfer"] }, { status: "stopped" }))).not.toContain("task-share");
+  expect(render(taskCard({ viewerCan: ["transfer"] }, { status: "done" }))).toContain("task-share");
 });
 
 describe("Stop on the task card (tracer, PD-12)", () => {

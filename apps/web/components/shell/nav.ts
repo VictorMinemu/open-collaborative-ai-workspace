@@ -27,6 +27,8 @@ export interface NavItem {
   icon: LucideIcon;
   /** Pinned to the bottom group of the rail (e.g. Settings). */
   secondary?: boolean;
+  /** Keep the main workspace destinations above the collapsible Tools group. */
+  primary?: boolean;
   /** Shown only to callers holding this organization-scope permission (decided by the API). */
   permission?: Permission;
   anyOf?: readonly Permission[];
@@ -59,11 +61,12 @@ const hasOrMayHaveAgent = (me: MeResponse) =>
   !me.personalAgents || me.personalAgents.max > 0 || me.personalAgents.count > 0;
 
 export const NAV_ITEMS: readonly NavItem[] = [
-  { id: "chat", label: "Chat", href: "/chat", icon: MessagesSquare, also: ["/share/ai"] },
+  { id: "chat", primary: true, label: "Chat", href: "/chat", icon: MessagesSquare, also: ["/share/ai"] },
   // Phase 07.23 (D-01): the member's personal agents and their chats, right after Chat; no permission (the API decides
   // what each route answers), hidden by `visible` only.
   {
     id: "agent",
+    primary: true,
     label: "Agent",
     href: "/agent",
     icon: BotMessageSquare,
@@ -71,7 +74,23 @@ export const NAV_ITEMS: readonly NavItem[] = [
     dot: "agentNeedsYou",
     visible: hasOrMayHaveAgent,
   },
-  // Phase 07.27 (D-15, D-19; UI-SPEC R1, U-1): Skills right after Agent, no badge (offers arrive as notices). The
+  {
+    id: "work-zone",
+    primary: true,
+    label: "Work Zone",
+    href: "/work-zone",
+    icon: SquareTerminal,
+    permission: "work_session.read",
+  },
+  {
+    id: "mini-apps",
+    primary: true,
+    label: "Mini apps",
+    href: "/mini-apps",
+    icon: LayoutGrid,
+    permission: "mini_app.use",
+  },
+  // Skills leads Tools, with no badge (offers arrive as notices). The
   // Skills module deny removes `skill.use` at organization scope, so the entry hides with the module (MeResponse has no
   // module field; the permission is the established gate).
   { id: "skills", label: "Skills", href: "/skills", icon: Puzzle, permission: "skill.use" },
@@ -84,7 +103,6 @@ export const NAV_ITEMS: readonly NavItem[] = [
     icon: MessageSquareLock,
     anyOf: ["messaging.assign", "messaging.read"],
   },
-  { id: "mini-apps", label: "Mini apps", href: "/mini-apps", icon: LayoutGrid, permission: "mini_app.use" },
   { id: "bots", label: "Bots", href: "/bots", icon: Bot, permission: "bot.read" },
   {
     id: "memory",
@@ -93,13 +111,6 @@ export const NAV_ITEMS: readonly NavItem[] = [
     icon: NotebookText,
     permission: "memory.read",
     badge: "pendingMemoryProposals",
-  },
-  {
-    id: "work-zone",
-    label: "Work Zone",
-    href: "/work-zone",
-    icon: SquareTerminal,
-    permission: "work_session.read",
   },
   {
     id: "approvals",

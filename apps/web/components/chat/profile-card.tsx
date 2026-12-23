@@ -15,6 +15,7 @@ import Link from "next/link";
 import { type ReactNode, type Ref, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
+import { CARD_ACTIONS } from "@/components/chat/agent-card-styles";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { isApiError } from "@/lib/api";
@@ -44,8 +45,6 @@ const OFFLINE_TEXT = "You're offline. Try again when you're back online.";
 const SAVE_FAILED = "Couldn't save your profile. Try again.";
 const NOT_NOW_FAILED = "Couldn't save that. Try again.";
 
-/** The footer's class string, copied from the Agent Card frame (agent-card.tsx `FOOTER`, not exported). */
-const FOOTER = "flex flex-wrap items-center gap-2 border-t bg-muted/35 px-3.5 py-2.5 dark:bg-white/[0.02]";
 /** The editor's blocking tones (text-file-editor.tsx `BLOCKING`). */
 const BLOCKING =
   "border-red-200 bg-red-50 text-red-800 dark:border-red-400/25 dark:bg-red-400/10 dark:text-red-300";
@@ -220,7 +219,7 @@ export function ProfileCardView(props: ProfileCardViewProps) {
   let footer: ReactNode = null;
   if (already) {
     footer = (
-      <div className={FOOTER}>
+      <div className={CARD_ACTIONS}>
         <div
           ref={decidedRef}
           tabIndex={-1}
@@ -234,7 +233,7 @@ export function ProfileCardView(props: ProfileCardViewProps) {
   } else if (shown === "saved") {
     const by = isOwner ? "you" : (view.decided?.by ?? ownerName);
     footer = (
-      <div className={FOOTER}>
+      <div className={CARD_ACTIONS}>
         <div
           ref={decidedRef}
           tabIndex={-1}
@@ -271,7 +270,7 @@ export function ProfileCardView(props: ProfileCardViewProps) {
     );
   } else if (shown === "not-saved" || shown === "expired") {
     footer = (
-      <div className={FOOTER}>
+      <div className={CARD_ACTIONS}>
         <div
           ref={decidedRef}
           tabIndex={-1}
@@ -287,7 +286,7 @@ export function ProfileCardView(props: ProfileCardViewProps) {
   } else if (isOwner) {
     // DOM order Save, Edit, Not now (the phone's stack); from @[26rem] Edit sits at the start, Not now + Save at the end.
     footer = (
-      <div data-testid="profile-card-actions" className={FOOTER}>
+      <div data-testid="profile-card-actions" className={CARD_ACTIONS}>
         {shown === "stale" ? null : (
           <Button
             size="sm"

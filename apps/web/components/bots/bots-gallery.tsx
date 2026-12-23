@@ -116,11 +116,7 @@ export function BotsGallery() {
               title="Create your first bot"
               description="Bots are teammates with their own identity and permissions. Add them to channels and mention them like anyone else."
             >
-              {canCreate ? (
-                <Button onClick={() => setCreating(true)} data-testid="new-bot-empty">
-                  <Plus /> New bot
-                </Button>
-              ) : (
+              {canCreate ? null : (
                 <p className="text-muted-foreground text-sm">
                   Ask a workspace admin or your team lead to create one.
                 </p>
@@ -138,18 +134,6 @@ export function BotsGallery() {
                 onAddToChannel={() => setChannelFor(a)}
               />
             ))}
-            {canCreate ? (
-              <button
-                type="button"
-                onClick={() => setCreating(true)}
-                className="flex min-h-16 items-center justify-center gap-2 rounded-2xl sm:min-h-[172px] sm:flex-col border border-dashed text-muted-foreground text-sm outline-none transition-colors hover:border-primary/40 hover:bg-brand-soft/30 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
-              >
-                <span className="flex size-9 items-center justify-center rounded-xl border bg-card shadow-xs">
-                  <Plus className="size-4" />
-                </span>
-                New bot
-              </button>
-            ) : null}
           </Grid>
         )}
         {agents.isError ? null : (

@@ -36,11 +36,8 @@ export function AiChatsSection() {
 
   return (
     <section aria-labelledby="ai-chats-heading" className="mb-4" data-testid="sidebar-ai-chats">
-      <div className="flex h-8 items-center justify-between gap-2 px-2">
-        <h3
-          id="ai-chats-heading"
-          className="truncate font-semibold text-[11.5px] text-muted-foreground uppercase tracking-wider"
-        >
+      <div className="flex h-8 items-center justify-between gap-2 px-2 max-md:h-11">
+        <h3 id="ai-chats-heading" className="truncate font-semibold text-muted-foreground text-xs">
           AI chats
         </h3>
         <Tooltip content="New chat">
@@ -48,7 +45,7 @@ export function AiChatsSection() {
             href="/chat/ai/new"
             aria-label="New chat"
             data-testid="sidebar-ai-new-chat"
-            className={buttonVariants({ variant: "ghost", size: "icon-xs" })}
+            className={buttonVariants({ variant: "ghost", size: "icon-xs", className: "max-md:size-11" })}
           >
             <SquarePen />
           </Link>

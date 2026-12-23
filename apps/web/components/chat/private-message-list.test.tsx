@@ -2,6 +2,7 @@ import type { Message } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
+import type { LiveActivityRow } from "@/components/browser/bot-activity";
 import { MessageList, type PendingMessage } from "./message-list";
 
 vi.mock("next/navigation", () => ({
@@ -34,13 +35,20 @@ function message(id: string, displayName: string, kind: "agent" | "user", body: 
 }
 const prompt = message(me.id, me.name, "user", "Which orders need a follow-up?", 1);
 const answer = message("agent", "Nova", "agent", "Two orders are still waiting for delivery dates.", 2);
-function render(messages: Message[], privateAgent: boolean, pending: PendingMessage[] = []) {
+function render(
+  messages: Message[],
+  privateAgent: boolean,
+  pending: PendingMessage[] = [],
+  live: LiveActivityRow[] = [],
+) {
   return renderToStaticMarkup(
     <QueryClientProvider client={new QueryClient()}>
       <MessageList
         privateAgent={privateAgent}
         messages={messages}
         pending={pending}
+        live={live}
+        showThreadSummary={!privateAgent}
         me={me}
         typers={[]}
         onRetry={() => {}}
@@ -87,4 +95,26 @@ it("places one touch menu with the private agent author and respects a custom av
   expect(out).toContain("🦉");
   expect(out.match(/data-testid="touch-message-actions"/g)).toHaveLength(1);
   expect(out.indexOf("touch-message-actions")).toBeLessThan(out.indexOf("Two orders"));
+});
+
+it("groups live work with the same private agent but keeps the next speaker explicit", () => {
+  const row = {
+    eventId: "event",
+    conversationId: "chat",
+    threadRootId: null,
+    requesterUserId: me.id,
+    agentId: "agent",
+    name: "Nova",
+    avatarUrl: null,
+    phrase: "using the connector list",
+    step: 1,
+    startedAt: Date.parse(createdAt) + 1000,
+  };
+  const out = render([prompt, { ...answer, replyCount: 1 }], true, [], [row]);
+  expect(out).not.toContain("message-author-live");
+  expect(out).toContain("Using the connector list");
+  expect(out).toContain("Nova is using the connector list");
+  expect(render([prompt], true, [], [row])).toContain("message-author-live");
+  expect(render([answer], false, [], [row])).toContain("message-author-live");
+  expect(render([answer], true, [], [{ ...row, agentId: "another" }])).toContain("message-author-live");
 });

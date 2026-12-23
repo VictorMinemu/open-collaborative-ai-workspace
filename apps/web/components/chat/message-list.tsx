@@ -904,8 +904,10 @@ function LiveActivityRowView({
   row,
   canStop,
   steered,
+  continuation,
 }: {
   row: LiveActivityRow;
+  continuation: boolean;
   privateAgent: boolean;
   canStop: boolean;
   steered?: ReactNode;
@@ -929,7 +931,9 @@ function LiveActivityRowView({
       )}
       <div className={cn("min-w-0 flex-1", privateAgent && "@[30rem]/thread:pl-10")}>
         {privateAgent ? (
-          <AgentAuthor name={row.name} avatarUrl={row.avatarUrl} id={row.agentId} live />
+          continuation ? null : (
+            <AgentAuthor name={row.name} avatarUrl={row.avatarUrl} id={row.agentId} live />
+          )
         ) : (
           <div className="flex items-baseline gap-1.5">
             <span
@@ -948,6 +952,7 @@ function LiveActivityRowView({
           </div>
         )}
         <BotActivityLive
+          authorVisible={privateAgent}
           startedAt={row.startedAt}
           bot={row.name}
           phrase={row.phrase}
@@ -1299,14 +1304,23 @@ export function MessageList({
         taskHref={taskHrefOf(m)}
       />,
     );
-    // A message with a thread breaks the group so the next one shows its author again.
-    prev = { key: m.replyCount > 0 ? `${key}:thread` : key, at, day };
+    // A thread separates authors except in the flat private agent transcript.
+    prev = {
+      key: m.replyCount > 0 && !(privateAgent && !showThreadSummary) ? `${key}:thread` : key,
+      at,
+      day,
+    };
   }
   useHiddenAnchor(hiddenAnchor ? (anchorId ?? null) : null, neighbour, onAnchorHidden);
   for (const row of live) {
     rows.push(
       <LiveActivityRowView
         key={`live-${row.eventId}`}
+        continuation={
+          privateAgent &&
+          prev?.key === `agent:${row.agentId}` &&
+          Math.abs(row.startedAt - prev.at) < GROUP_WINDOW_MS
+        }
         row={row}
         privateAgent={privateAgent}
         steered={steeredByTurn.get(row.eventId)}

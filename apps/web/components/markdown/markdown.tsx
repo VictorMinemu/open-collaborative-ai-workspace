@@ -331,7 +331,7 @@ const chatComponents: Components = {
   inlineCode: ({ node: _node, className, children }: Props) => (
     <code
       className={cn(
-        "rounded-[5px] border bg-muted/70 px-1 py-px font-mono text-[0.86em] text-rose-600 dark:bg-white/5 dark:text-rose-300",
+        "rounded-[5px] bg-foreground/[0.055] px-1.5 py-0.5 font-mono text-[0.86em] text-foreground/90 [overflow-wrap:anywhere] dark:bg-white/10",
         className,
       )}
     >

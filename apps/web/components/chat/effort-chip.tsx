@@ -1,7 +1,7 @@
 "use client";
 
 import { BotEffort } from "@ocw/contracts";
-import { ChevronDown } from "lucide-react";
+import { Brain, ChevronDown } from "lucide-react";
 import { useState } from "react";
 import {
   ControlChip,
@@ -39,13 +39,17 @@ export function EffortChip({ view, save, saving, dock }: SettingControlProps) {
           disabled={saving}
           data-testid="chat-effort-chip"
           aria-label={`How much to think: ${effortValue(view)}`}
-          className="shrink-0 max-lg:h-11 @max-[19rem]/controls:gap-1 @max-[19rem]/controls:px-1"
+          title={`How much to think: ${effortValue(view)}`}
+          className="shrink-0 justify-center max-lg:h-11 @max-[19rem]/controls:gap-1 @max-[19rem]/controls:px-1"
         >
-          <span>
-            <span className={dock ? "hidden @min-[26rem]:inline" : undefined}>Thinking: </span>
+          <Brain aria-hidden className="hidden size-4 @max-[12rem]/controls:block" />
+          <span className="@max-[12rem]/controls:hidden">
+            <span className={dock ? "hidden @min-[26rem]:inline" : "@max-[19rem]/controls:hidden"}>
+              Thinking:{" "}
+            </span>
             {effortValue(view)}
           </span>
-          <ChevronDown aria-hidden className="size-3" />
+          <ChevronDown aria-hidden className="size-3 @max-[12rem]/controls:hidden" />
         </ControlChip>
       }
     >

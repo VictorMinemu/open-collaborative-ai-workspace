@@ -36,10 +36,13 @@ test("the drawer opened before /chat's redirect stays open; a navigation from it
   await page.goto("/chat");
   await expect(page.getByTestId("app-shell")).toBeVisible();
 
+  await page.setViewportSize({ width: 320, height: 568 });
   const trigger = page.getByTestId("mobile-nav-trigger");
   const drawer = page.getByRole("dialog", { name: "Navigation" });
   await trigger.click();
   await expect(drawer).toBeVisible();
+  await expect(drawer.getByTestId("nav-settings")).toBeInViewport();
+  await expect(drawer.getByTestId("user-menu")).toBeInViewport();
   await expect(page).toHaveURL(/\/chat$/);
 
   // The channel list arrives and /chat redirects to #general behind the open drawer.

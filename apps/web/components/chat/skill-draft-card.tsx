@@ -20,6 +20,7 @@ import {
 import Link from "next/link";
 import { type ReactNode, type Ref, useId, useState } from "react";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
+import { CARD_ACTIONS } from "@/components/chat/agent-card-styles";
 import { Markdown } from "@/components/markdown/markdown";
 import { findingLine } from "@/components/skills/findings-list";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -43,8 +44,6 @@ import { cn } from "@/lib/utils";
 /** How long "Already decided" replaces the footer before the card shows the server's state (07.24 mechanism). */
 export const SKILL_CARD_ALREADY_MS = 3_000;
 
-/** The footer's class string, copied from the Agent Card frame (agent-card.tsx `FOOTER`, not exported). */
-const FOOTER = "flex flex-wrap items-center gap-2 border-t bg-muted/35 px-3.5 py-2.5 dark:bg-white/[0.02]";
 const BLOCKING =
   "border-red-200 bg-red-50 text-red-800 dark:border-red-400/25 dark:bg-red-400/10 dark:text-red-300";
 const WARNING =
@@ -192,7 +191,7 @@ export function SkillDraftCard(props: SkillDraftCardProps) {
   let footer: ReactNode = null;
   if (already) {
     footer = (
-      <div className={FOOTER}>
+      <div className={CARD_ACTIONS}>
         <div
           ref={decidedRef}
           tabIndex={-1}
@@ -206,7 +205,7 @@ export function SkillDraftCard(props: SkillDraftCardProps) {
   } else if (shown === "saved") {
     const by = isAsker ? "you" : (view.decided?.by ?? askerName);
     footer = (
-      <div className={FOOTER}>
+      <div className={CARD_ACTIONS}>
         <div
           ref={decidedRef}
           tabIndex={-1}
@@ -243,7 +242,7 @@ export function SkillDraftCard(props: SkillDraftCardProps) {
     );
   } else if (shown === "discarded" || shown === "expired") {
     footer = (
-      <div className={FOOTER}>
+      <div className={CARD_ACTIONS}>
         <div
           ref={decidedRef}
           tabIndex={-1}
@@ -259,7 +258,7 @@ export function SkillDraftCard(props: SkillDraftCardProps) {
   } else if (isAsker) {
     // DOM order Save, Edit, Discard (the phone's stack); from @[26rem] Edit sits at the start, Discard + Save at the end.
     footer = (
-      <div data-testid="skill-card-actions" className={FOOTER}>
+      <div data-testid="skill-card-actions" className={CARD_ACTIONS}>
         {shown === "stale" ? null : (
           <Button
             size="sm"

@@ -3,6 +3,7 @@ import type { AgentCardResearch, ResearchDepth } from "@ocw/contracts";
 import { ArrowRight } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { CARD_ACTIONS } from "@/components/chat/agent-card-styles";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { BudgetMeters } from "./budget-meters";
@@ -100,10 +101,7 @@ export function ResearchBody({ research, agentName, reportHref }: Props) {
         )}
       </div>
       {report && (
-        <div
-          className="flex flex-wrap items-center gap-2 border-t bg-muted/35 px-3.5 py-2.5 dark:bg-white/[0.02]"
-          data-testid="agent-card-actions"
-        >
+        <div className={CARD_ACTIONS} data-testid="agent-card-actions">
           {reportHref && (
             <Link
               className={cn(buttonVariants({ variant: "outline", size: "sm" }), "max-lg:h-11 max-sm:w-full")}

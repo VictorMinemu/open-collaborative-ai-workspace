@@ -113,7 +113,7 @@ export function AllView() {
                   title={i.c.name}
                   meta={
                     i.c.unit ? (
-                      <span className="hidden shrink-0 truncate rounded-[4px] bg-muted px-1.5 py-px text-[11px] text-muted-foreground sm:inline">
+                      <span className="hidden max-w-[40%] shrink-0 truncate rounded-[4px] bg-muted px-1.5 py-px text-[11px] text-muted-foreground sm:inline">
                         {i.c.unit.name}
                       </span>
                     ) : null

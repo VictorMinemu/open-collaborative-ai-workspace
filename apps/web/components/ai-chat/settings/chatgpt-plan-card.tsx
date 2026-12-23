@@ -57,7 +57,7 @@ export function ChatgptMark({ className }: { className?: string }) {
     <span
       aria-hidden
       className={cn(
-        "flex size-10 shrink-0 items-center justify-center rounded-xl bg-[#10a37f] font-bold text-[11px] text-white tracking-tight shadow-xs",
+        "flex size-10 shrink-0 items-center justify-center rounded-xl bg-emerald-700 font-bold text-[11px] text-white tracking-tight shadow-xs",
         className,
       )}
     >

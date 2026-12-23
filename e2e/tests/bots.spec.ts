@@ -121,6 +121,7 @@ test("models → one-click bot → ready via the cell → add to channel", async
 
     const card = page.getByTestId("bot-card").filter({ hasText: name }).first();
     await expect(card).toBeVisible();
+    await expect(page.getByRole("button", { name: "New bot", exact: true })).toHaveCount(1);
     const username = (await card.getAttribute("data-username")) ?? "";
     expect(username.startsWith(name.toLowerCase())).toBe(true);
     // Before any cell is connected it stays provisioning (unless an old cell is still connected).
