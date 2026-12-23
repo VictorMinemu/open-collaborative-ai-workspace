@@ -48,7 +48,7 @@ import { ADMIN } from "./env";
  * employed 2020-01-01 … 2030-12-31 so the 07.19 spec's 2031 pay runs never include them (PD-29). Fictional names only.
  * - Clock (D-02, D-34): a day left open two working days ago is seeded as the person's own tap (superuser, the
  *   isolated or CI database only). The person finds the clock just above their name (desktop rail) or at the top of
- *   the menu sheet (phone) with "You didn't clock out on …" and Fix it; Clock in → Pause with the "Break type" (three
+ *   the menu sheet (phone) with "You didn't clock out on …" and Fix it; Clock in → Pause opens the break menu (three
  *   types) Meal → On break → Resume; a second tab of the same person shows Working; the collapsed rail shows the dot
  *   and the time.
  * - Corrections (D-21): the manager's Time tab shows the open day as "Missing out"; the person follows Fix it, adds the
@@ -145,7 +145,7 @@ async function openClock(page: Page): Promise<Locator> {
 }
 
 /**
- * The clock's checks. The touch targets are its two buttons; the "Fix it" link sits inside the banner's sentence, an
+ * The clock's checks. The touch targets are the action and details buttons; the "Fix it" link sits inside the banner's sentence, an
  * inline link WCAG 2.5.8 exempts from the target size.
  */
 async function clockChecks(page: Page, clock: Locator, name: string): Promise<void> {
@@ -235,12 +235,16 @@ test("a person clocks in above their name, takes a meal break, and their other t
   await expect(clock.getByTestId("hr-clock-primary")).toHaveText("Pause", { timeout: 15_000 });
   await expect(clock).toContainText("Working");
   await expect(clock.getByRole("timer", { name: "Worked today" })).toBeVisible();
-  await expect(clock.getByTestId("hr-clock-out")).toHaveText("Clock out");
-  const breakType = clock.getByLabel("Break type", { exact: true });
-  await expect(breakType).toBeVisible({ timeout: 15_000 });
-  await expect(breakType.locator("option"), "the organization's three break types").toHaveCount(3);
-  await breakType.selectOption("Meal");
+  const details = clock.getByTestId("hr-clock-details");
+  await expect(page.getByTestId("hr-clock-out")).toBeHidden();
+  await details.click();
+  await expect(page.getByTestId("hr-clock-out")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("hr-clock-out")).toBeHidden();
   await clock.getByTestId("hr-clock-primary").click();
+  const breakType = page.getByRole("group", { name: "Start a break" });
+  await expect(breakType.getByRole("menuitem"), "the organization's three break types").toHaveCount(3);
+  await breakType.getByRole("menuitem", { name: "Meal", exact: true }).click();
   await expect(clock.getByTestId("hr-clock-primary")).toHaveText("Resume", { timeout: 15_000 });
   await expect(clock).toContainText("On break");
   await clock.getByTestId("hr-clock-primary").click();

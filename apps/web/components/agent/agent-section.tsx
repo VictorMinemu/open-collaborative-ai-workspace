@@ -28,7 +28,6 @@ import { openAskMyAgent, parseContextParam } from "@/lib/open-context";
 import { AgentChatHeader } from "./agent-chat-header";
 import { AgentChatList } from "./agent-chat-list";
 import { AgentHome, AgentLoadError, AgentUnavailable, SectionSkeleton } from "./agent-empty-state";
-import { AgentListHeader } from "./agent-list-header";
 import { ApprovalsPage } from "./approvals/approvals-page";
 import { FollowUpsPage } from "./background/follow-ups-page";
 import { MissionsPage } from "./background/missions-page";
@@ -237,7 +236,6 @@ function AgentWorkspace({
           : "flex min-w-0 flex-1 flex-col"
       }
     >
-      <AgentListHeader agent={agent} />
       <AgentChatList agent={agent} activeChatId={openChatId} />
     </div>
   );

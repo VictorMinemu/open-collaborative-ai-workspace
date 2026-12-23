@@ -20,6 +20,7 @@ const nav = vi.hoisted(() => ({ pathname: "/agent" }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
   usePathname: () => nav.pathname,
+  useParams: () => ({}),
   useSearchParams: () => new URLSearchParams(),
 }));
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -35,7 +36,15 @@ vi.mock("@/lib/api", async (importOriginal) => {
 
 const AGENT = "0b5f0d8e-6c1e-4d6b-9a52-0d6f1c1d2e3f";
 const id = (n: number) => `7a1e2b3c-4d5e-4f60-8a71-92b3c4d5e6${n.toString(16).padStart(2, "0")}`;
-const agent = { id: AGENT, name: "Nova", color: "emerald" as const, status: "ready" as const };
+const agent = {
+  id: AGENT,
+  name: "Nova",
+  avatarUrl: null,
+  unreadChats: 0,
+  dmId: null,
+  color: "emerald" as const,
+  status: "ready" as const,
+};
 
 /** Local noon on 9 December 2026: "today" and "older" never cross a midnight whatever the runner's zone. */
 const NOW = new Date(2026, 11, 9, 12, 0).getTime();
@@ -165,12 +174,10 @@ describe("AgentChatList: groups (UI-SPEC § 4.1, § 4.2)", () => {
     expect(out.indexOf('data-testid="agent-new-chat"')).toBeLessThan(out.indexOf('data-group="pinned"'));
   });
 
-  it("reserves the New chat row for taps only after it replaces the loading placeholder", () => {
+  it("keeps New chat clear of toasts even while the chat history loads", () => {
     const clearance = vi.spyOn(toastLayout, "useToastClearance");
     try {
-      expect(render(null)).not.toContain('data-testid="agent-new-chat"');
-      expect(clearance).not.toHaveBeenCalled();
-      expect(html()).toContain('data-testid="agent-new-chat"');
+      expect(render(null)).toContain('data-testid="agent-new-chat"');
       expect(clearance).toHaveBeenCalledExactlyOnceWith(expect.anything(), "top");
     } finally {
       clearance.mockRestore();
@@ -234,7 +241,7 @@ describe("AgentChatList: the Approvals row (07.24 D-01, UI-SPEC § 1)", () => {
   it("keeps the row while the chats load or fail", () => {
     const loading = render(null);
     expect(loading).toContain('data-testid="agent-entry-approvals"');
-    // Above the list's row skeletons (the New chat skeleton above the scroller stays first).
+    // Above the list's row skeletons.
     expect(loading.indexOf('data-testid="agent-entry-approvals"')).toBeLessThan(
       loading.indexOf('class="grid gap-px pt-2"'),
     );

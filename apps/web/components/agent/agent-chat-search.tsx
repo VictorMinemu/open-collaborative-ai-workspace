@@ -22,7 +22,7 @@ import { agentChatPath, chatTitle } from "./model";
 /**
  * Search in one agent's chat list (07.23 D-05, U-4; UI-SPEC § 4.5): titles and message content of the viewer's chats
  * with that agent, archived ones on request. The toggle lives in the band (`AgentListHeader`) and the input in the list
- * column (`AgentChatList`), two siblings, so the state is one small external store shared by both: which agent's list
+ * column (`AgentChatList`). Both use one small external store for which agent's list
  * is searching, the typed query, the settled (debounced) query and Include archived. Search belongs to one agent:
  * switching agent shows the other list as it is, with search closed.
  */
@@ -152,7 +152,7 @@ export function isSearchShortcut(e: {
 }
 
 /**
- * The key handler of the list column's parts: `/` opens (or focuses) search. Keys from a portal (a menu opened from the
+ * The list column's key handler: `/` opens (or focuses) search. Keys from a portal (a menu opened from the
  * column) bubble through React but are not in the column, so they are left alone.
  */
 export function onSearchShortcut(agentId: string) {
@@ -216,7 +216,7 @@ export function highlightRuns(snippet: string, ranges: readonly SnippetRange[]):
 // ---------------------------------------------------------------- controls
 
 /**
- * The search row that replaces New chat (UI-SPEC § 4.5): the input (16 px below 1024, × to clear), the Include
+ * The search row below the header (UI-SPEC § 4.5): the input (16 px below 1024, × to clear), the Include
  * archived switch and the polite count. Escape clears a non-empty query, then closes (`onClose`, which returns focus to
  * the toggle).
  */

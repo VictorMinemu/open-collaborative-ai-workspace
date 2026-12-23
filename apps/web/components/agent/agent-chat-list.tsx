@@ -1,17 +1,13 @@
 "use client";
 
 import type { AgentChatSummary, PersonalAgent } from "@ocw/contracts";
-import { SquarePen } from "lucide-react";
-import Link from "next/link";
 import { type FocusEvent, type RefObject, useId, useLayoutEffect, useMemo, useRef } from "react";
 import { useMinuteClock } from "@/components/chat/views/all-view";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
-import { useToastClearance } from "@/hooks/use-toast-clearance";
 import { useAgentChatRows } from "@/lib/agent-queries";
 import { type AiChatGroupKey, groupAiChats } from "@/lib/ai-chat-groups";
-import { cn } from "@/lib/utils";
 import { AgentChatRow } from "./agent-chat-row";
 import {
   AgentChatSearch,
@@ -20,9 +16,10 @@ import {
   onSearchShortcut,
   useAgentSearch,
 } from "./agent-chat-search";
+import { AgentListHeader } from "./agent-list-header";
 import { FixedEntries, useAgentFixedEntries } from "./fixed-entries";
 import { useListReturn } from "./list-return";
-import { newAgentChatPath, newestFirst, splitPinned } from "./model";
+import { newestFirst, splitPinned } from "./model";
 
 /** One group of the list: Pinned, then the date groups, then Archived while search browses the archive. */
 export interface AgentChatSection {
@@ -50,27 +47,6 @@ export function agentChatSections(
     : groups;
 }
 
-// The interview acknowledgement can remain visible on return to the list.
-// Measure the real link when it mounts, including after a loading or search row.
-function NewChatLink({ agentId }: { agentId: string }) {
-  const link = useRef<HTMLAnchorElement>(null);
-  useToastClearance(link, "top");
-  return (
-    <Link
-      ref={link}
-      href={newAgentChatPath(agentId)}
-      data-testid="agent-new-chat"
-      className={cn(
-        buttonVariants(),
-        "mx-3 mt-3 h-9 justify-center gap-2 rounded-lg bg-foreground text-background shadow-sm hover:bg-foreground/90 max-lg:h-11",
-      )}
-    >
-      <SquarePen />
-      New chat
-    </Link>
-  );
-}
-
 /**
  * The chat list of one agent (UI-SPEC § 4.1-4.3, § 4.6; D-05, D-11): New chat, the fixed entries (07.24 D-01: Approvals
  * first, above the list's loading, error and empty states, hidden only while search is open), Pinned, the date groups, then Load more while the API has older chats. The rows of all groups live in one
@@ -78,7 +54,7 @@ function NewChatLink({ agentId }: { agentId: string }) {
  * `aria-current="page"`. Live updates come from the section's `useAgentChatsLive` (`agent_chat.updated` refetches the
  * pages), and the focused row keeps focus when it moves group. The row menu is plan 28.
  *
- * Search (UI-SPEC § 4.5, U-4): while open, the search row replaces New chat; a settled query replaces the groups with
+ * Search (UI-SPEC § 4.5, U-4): the search row opens below the persistent header; a settled query replaces the groups with
  * the results; an empty query with Include archived on adds a final Archived group with every archived chat (the way to
  * browse the archive). `/` with focus in the column opens search.
  */
@@ -86,7 +62,7 @@ export function AgentChatList({
   agent,
   activeChatId,
 }: {
-  agent: Pick<PersonalAgent, "id" | "name" | "color" | "status">;
+  agent: PersonalAgent;
   activeChatId: string | null;
 }) {
   const { query, pinned, chats } = useAgentChatRows(agent.id);
@@ -101,7 +77,6 @@ export function AgentChatList({
     const rows = archivedSection(archived.pinned, archived.chats);
     return rows ? [...live, rows] : live;
   }, [pinned, chats, now, browseArchive, archived.pinned, archived.chats]);
-  const canStart = agent.status !== "disabled";
   const baseId = useId();
   const navRef = useRef<HTMLElement>(null);
   const keepFocus = useKeepRowFocus(navRef);
@@ -121,15 +96,8 @@ export function AgentChatList({
       data-testid="agent-chat-list"
       onKeyDown={onSearchShortcut(agent.id)}
     >
-      {search.open ? (
-        <AgentChatSearch agent={agent} onClose={closeAgentSearch} />
-      ) : canStart ? (
-        query.isPending ? (
-          <Skeleton className="mx-3 mt-3 h-9 max-lg:h-11" />
-        ) : (
-          <NewChatLink agentId={agent.id} />
-        )
-      ) : null}
+      <AgentListHeader agent={agent} />
+      {search.open ? <AgentChatSearch agent={agent} onClose={closeAgentSearch} /> : null}
 
       <div
         ref={origin.scroller}

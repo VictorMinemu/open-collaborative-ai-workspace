@@ -2,34 +2,26 @@
 
 import type { AgentChatSummary, PersonalAgent, PersonalAgentsResponse } from "@ocw/contracts";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { CheckCheck, Search } from "lucide-react";
+import { CheckCheck, Plus, Search } from "lucide-react";
+import Link from "next/link";
 import { useParams } from "next/navigation";
+import { useRef } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
+import { useToastClearance } from "@/hooks/use-toast-clearance";
 import { agentKeys, useAgentChatRows, usePersonalAgents, useReadAllAgentChats } from "@/lib/agent-queries";
-import {
-  agentSearch,
-  onSearchShortcut,
-  registerAgentSearchToggle,
-  useAgentSearch,
-} from "./agent-chat-search";
+import { agentSearch, registerAgentSearchToggle, useAgentSearch } from "./agent-chat-search";
 import { AgentSwitcher } from "./agent-switcher";
-import { resolveAgentRoute } from "./model";
+import { newAgentChatPath, resolveAgentRoute } from "./model";
 
-/**
- * The list half of the Agent band (UI-SPEC § 1.1, § 4.1 row 1, U-1): the agent switcher, then (`ml-auto`) Search chats
- * and Mark all as read. While the agent loads, the band shows the switcher's skeleton. `/` with focus in the band opens
- * search, as it does from the list below it.
- */
+/** The list header stays mounted above both the chat history and search results. */
 export function AgentListHeader({ agent }: { agent: PersonalAgent | null }) {
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: `/` from the column's own controls (rows, buttons) opens search; the container itself does nothing
     <div
       data-testid="agent-list-header"
       className="flex min-h-14 shrink-0 items-center gap-2 border-b px-2 pt-[env(safe-area-inset-top)] max-lg:gap-1"
-      onKeyDown={agent ? onSearchShortcut(agent.id) : undefined}
     >
       {agent ? (
         <BandControls agent={agent} />
@@ -78,20 +70,6 @@ function BandControls({ agent }: { agent: PersonalAgent }) {
         <span className="shrink-0 text-[12px] text-muted-foreground max-sm:sr-only">Turned off</span>
       ) : null}
       <div className="ml-auto flex shrink-0 items-center gap-1">
-        <Tooltip content="Search chats">
-          <Button
-            ref={registerAgentSearchToggle}
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Search chats"
-            aria-expanded={search.open}
-            data-testid="agent-search-toggle"
-            onClick={() => (search.open ? agentSearch.close() : agentSearch.open(agent.id))}
-            className="max-lg:size-11"
-          >
-            <Search />
-          </Button>
-        </Tooltip>
         {unread ? (
           <Tooltip content="Mark all chats as read">
             <Button
@@ -108,8 +86,41 @@ function BandControls({ agent }: { agent: PersonalAgent }) {
             </Button>
           </Tooltip>
         ) : null}
+        <Tooltip content="Search chats">
+          <Button
+            ref={registerAgentSearchToggle}
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Search chats"
+            aria-expanded={search.open}
+            data-testid="agent-search-toggle"
+            onClick={() => (search.open ? agentSearch.close() : agentSearch.open(agent.id))}
+            className="max-lg:size-11"
+          >
+            <Search />
+          </Button>
+        </Tooltip>
+        {current.status !== "disabled" ? <NewChatLink agentId={agent.id} /> : null}
       </div>
     </>
+  );
+}
+
+function NewChatLink({ agentId }: { agentId: string }) {
+  const link = useRef<HTMLAnchorElement>(null);
+  useToastClearance(link, "top");
+  return (
+    <Tooltip content="New chat" side="bottom">
+      <Link
+        ref={link}
+        href={newAgentChatPath(agentId)}
+        aria-label="New chat"
+        data-testid="agent-new-chat"
+        className="glass-primary inline-flex size-9 shrink-0 items-center justify-center rounded-full text-primary-foreground outline-offset-2 transition-[scale,filter] duration-150 ease-out hover:brightness-110 focus-visible:outline-2 focus-visible:outline-primary active:scale-[0.96] motion-reduce:transition-none motion-reduce:active:scale-100 max-lg:size-11"
+      >
+        <Plus aria-hidden className="size-7 max-lg:size-8" strokeWidth={2.25} />
+      </Link>
+    </Tooltip>
   );
 }
 
