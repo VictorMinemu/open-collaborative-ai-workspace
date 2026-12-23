@@ -235,6 +235,20 @@
   }
 }
 
+/* A translucent brand surface with a bright upper rim and reflected light at the base. */
+@utility glass-primary {
+  background-color: color-mix(in oklch, var(--primary) 92%, transparent);
+  background-image:
+    radial-gradient(ellipse 80% 55% at 45% 0%, rgb(255 255 255 / 38%), transparent),
+    radial-gradient(ellipse 70% 42% at 60% 105%, rgb(255 255 255 / 32%), transparent);
+  backdrop-filter: blur(12px) saturate(150%);
+  box-shadow:
+    inset 0 1px 1px rgb(255 255 255 / 65%),
+    inset 0 -1px 2px rgb(255 255 255 / 24%),
+    inset 0 0 0 1px rgb(255 255 255 / 16%),
+    0 2px 6px color-mix(in oklch, var(--primary) 24%, transparent);
+}
+
 @utility scrollbar-thin {
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;

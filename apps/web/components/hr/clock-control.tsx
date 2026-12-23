@@ -7,22 +7,26 @@ import {
   type HrClockView,
   type MeResponse,
 } from "@ocw/contracts";
+import { Ellipsis, Pause, Play, Square } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useModule } from "@/components/shell/module-gate";
 import { Button } from "@/components/ui/button";
-import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Popover, PopoverClose, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { errorMessage } from "@/lib/api";
 import { useClockTap, useHrClock, useHrClockLive } from "@/lib/hr-clock-queries";
 import { cn } from "@/lib/utils";
 
-/**
- * 07.20-04 (D-02, D-20, PD-25, PD-26, PD-30): the clock above the user name. Old-school friendly: the state in words
- * and colour (green Working, amber On break, grey Not working), one big state-aware primary button (Clock in → Pause →
- * Resume) and a red Clock out, every action labelled. The server's view is the only truth; the timer is a display-only
- * tick added to the server's totals, never reported back. Anyone without an available clock sees nothing at all.
- */
+/** The server owns clock state. The local tick only advances the displayed totals. */
 
 export type ClockPlacement = "rail" | "collapsed" | "sheet";
 type Available = Extract<HrClockView, { available: true }>;
@@ -35,26 +39,21 @@ export interface ClockControlViewProps {
   elapsedSeconds: number;
   /** The zone the times are shown in (the device's). */
   timeZone?: string;
-  /** The break type chosen in the select (null = the first). */
-  breakType: string | null;
   /** The last state change, read once by screen readers. */
   announcement: string;
-  onTap: (action: HrClockAction) => void;
-  onBreakType: (type: string) => void;
+  onTap: (action: HrClockAction, breakType?: string) => void;
 }
 
-const STATUS: Record<HrClockStatus, { label: string; pill: string; dot: string }> = {
+const STATUS: Record<HrClockStatus, { label: string; dot: string }> = {
   working: {
     label: "Working",
-    pill: "bg-emerald-100 text-emerald-900 dark:bg-emerald-500/15 dark:text-emerald-200",
     dot: "bg-emerald-500",
   },
   on_break: {
     label: "On break",
-    pill: "bg-amber-100 text-amber-900 dark:bg-amber-500/15 dark:text-amber-200",
     dot: "bg-amber-500",
   },
-  off: { label: "Not working", pill: "bg-muted text-muted-foreground", dot: "bg-muted-foreground/60" },
+  off: { label: "Not working", dot: "bg-muted-foreground/60" },
 };
 
 const PRIMARY: Record<HrClockStatus, { action: HrClockAction; label: string }> = {
@@ -133,99 +132,142 @@ function CollapsedClock(props: ClockControlViewProps & { view: Available }) {
       </PopoverTrigger>
       <PopoverContent side="right" align="end" className="w-64 p-3">
         <PopoverTitle className="sr-only">Time clock</PopoverTitle>
-        <ClockPanel {...props} placement="rail" />
+        <ClockPanel {...props} />
       </PopoverContent>
     </Popover>
   );
 }
 
-function ClockPanel(props: ClockControlViewProps & { view: Available }) {
-  const { view, placement, pending, elapsedSeconds, timeZone, onTap, onBreakType, announcement } = props;
-  const selectId = useId();
-  const s = STATUS[view.status];
-  const primary = PRIMARY[view.status];
-  const { worked, breaks } = liveTotals(view, elapsedSeconds);
-  const big = placement === "sheet";
-  const inAt = view.day.firstIn ? clockTime(view.day.firstIn, timeZone) : "--:--";
-  const outAt = view.status === "off" && view.day.lastOut ? clockTime(view.day.lastOut, timeZone) : "--:--";
-  const chooseType = view.status === "working" && view.breakTypes.length >= 2;
-  const breakType = props.breakType ?? view.breakTypes[0] ?? "";
+type PanelProps = ClockControlViewProps & { view: Available };
 
-  return (
-    <section
-      aria-label="Time clock"
-      data-testid="hr-clock"
-      className={cn(
-        "grid gap-2 rounded-lg border border-sidebar-border bg-background/60 p-2.5",
-        big && "gap-3 p-3",
-      )}
+function ClockAction({ view, pending, onTap }: PanelProps) {
+  const primary = PRIMARY[view.status];
+  const chooseType = view.status === "working" && view.breakTypes.length > 1;
+  const Icon = view.status === "working" ? Pause : Play;
+  const button = (
+    <Button
+      variant={view.status === "working" ? "outline" : "secondary"}
+      size="sm"
+      data-testid="hr-clock-primary"
+      disabled={pending}
+      onClick={chooseType ? undefined : () => onTap(primary.action)}
+      className="gap-1 rounded-lg px-2 text-xs shadow-none max-lg:h-11 has-[>svg]:px-2"
     >
-      <div className="flex items-center justify-between gap-2">
-        <span
-          className={cn(
-            "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 font-medium text-xs",
-            s.pill,
-            big && "text-sm",
-          )}
-        >
-          <span className={cn("size-2 rounded-full", s.dot)} aria-hidden />
-          {s.label}
-        </span>
-        <span
-          role="timer"
-          aria-label="Worked today"
-          className={cn("font-mono font-semibold text-base tabular-nums", big && "text-xl")}
-        >
-          {hms(worked)}
-        </span>
-      </div>
-      <p className={cn("text-muted-foreground text-xs tabular-nums", big && "text-sm")}>
-        {`In ${inAt} · Breaks ${hm(breaks)} · Out ${outAt}`}
-      </p>
-      {chooseType ? (
-        <div className="grid gap-1">
-          <label htmlFor={selectId} className="font-medium text-xs">
-            Break type
-          </label>
-          <select
-            id={selectId}
-            value={breakType}
-            disabled={pending}
-            onChange={(e) => onBreakType(e.target.value)}
-            className={cn(
-              "h-9 rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/25",
-              big && "h-11 text-base",
-            )}
-          >
-            {view.breakTypes.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
-        </div>
-      ) : null}
-      <div className="grid gap-1.5">
-        <Button
-          data-testid="hr-clock-primary"
+      {view.status !== "off" ? <Icon aria-hidden className="size-3.5 fill-current" /> : null}
+      {primary.label}
+    </Button>
+  );
+  if (!chooseType) return button;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={button} disabled={pending} />
+      <DropdownMenuContent
+        side="top"
+        align="end"
+        className="max-h-[var(--available-height)] w-44 min-w-0 max-w-[var(--available-width)] overflow-y-auto"
+      >
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Start a break</DropdownMenuLabel>
+          {view.breakTypes.map((type) => (
+            <DropdownMenuItem
+              key={type}
+              disabled={pending}
+              className="min-h-9 max-lg:min-h-11 [overflow-wrap:anywhere]"
+              onClick={() => onTap("break_start", type)}
+            >
+              {type}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function ClockDetails({ view, elapsedSeconds, timeZone, pending, onTap }: PanelProps) {
+  const { firstIn, lastOut } = view.day;
+  const { breaks } = liveTotals(view, elapsedSeconds);
+  return (
+    <div className="grid gap-2">
+      <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-[13px] tabular-nums">
+        {firstIn ? (
+          <>
+            <dt className="text-muted-foreground">Clocked in</dt>
+            <dd>{clockTime(firstIn, timeZone)}</dd>
+          </>
+        ) : null}
+        <dt className="text-muted-foreground">Breaks</dt>
+        <dd>{hm(breaks)}</dd>
+        {view.status === "off" && lastOut ? (
+          <>
+            <dt className="text-muted-foreground">Clocked out</dt>
+            <dd>{clockTime(lastOut, timeZone)}</dd>
+          </>
+        ) : null}
+      </dl>
+      {view.status !== "off" ? (
+        <PopoverClose
+          render={<Button variant="ghost" size="sm" />}
+          data-testid="hr-clock-out"
           disabled={pending}
-          onClick={() => onTap(primary.action)}
-          className={cn("w-full text-sm", big ? "h-12 text-base" : "h-10")}
+          onClick={() => onTap("clock_out")}
+          className="justify-start bg-destructive/5 text-destructive hover:bg-destructive/10 max-lg:h-11"
         >
-          {primary.label}
-        </Button>
-        {view.status === "off" ? null : (
-          <Button
-            data-testid="hr-clock-out"
-            variant="destructive"
-            disabled={pending}
-            onClick={() => onTap("clock_out")}
-            className={cn("w-full text-sm", big ? "h-12 text-base" : "h-10")}
-          >
-            Clock out
-          </Button>
+          <Square aria-hidden className="size-3.5" />
+          Clock out
+        </PopoverClose>
+      ) : null}
+    </div>
+  );
+}
+
+function ClockPanel(props: PanelProps) {
+  const { view, placement, elapsedSeconds, announcement } = props;
+  const s = STATUS[view.status];
+  const { worked } = liveTotals(view, elapsedSeconds);
+  const showDetails = view.status !== "off" || !!view.day.firstIn || !!view.day.lastOut;
+  const collapsed = placement === "collapsed";
+  return (
+    <section aria-label="Time clock" data-testid="hr-clock" className="grid gap-1.5">
+      <div
+        className={cn(
+          "flex min-h-12 items-center gap-1",
+          !collapsed && "rounded-xl bg-sidebar-accent/60 py-1 pl-2.5 pr-1",
+          !showDetails && "pr-2",
         )}
+      >
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", s.dot)} />
+            {s.label}
+          </div>
+          <span
+            role="timer"
+            aria-label="Worked today"
+            className="block font-semibold text-sm tabular-nums leading-5"
+          >
+            {hms(worked)}
+          </span>
+        </div>
+        <ClockAction {...props} />
+        {showDetails && !collapsed ? (
+          <Popover>
+            <PopoverTrigger
+              render={<Button variant="ghost" size="icon-sm" />}
+              aria-label={view.status === "off" ? "Time details" : "Time details and clock out"}
+              data-testid="hr-clock-details"
+              className="text-muted-foreground hover:text-foreground max-lg:size-11"
+            >
+              <Ellipsis aria-hidden />
+            </PopoverTrigger>
+            <PopoverContent side="top" align="end" className="grid w-52 gap-2 p-3">
+              <PopoverTitle className="font-medium text-sm">Today</PopoverTitle>
+              <ClockDetails {...props} />
+            </PopoverContent>
+          </Popover>
+        ) : null}
       </div>
+      {collapsed && showDetails ? <ClockDetails {...props} /> : null}
       {view.unclosed ? (
         <p className="rounded-md bg-amber-100 px-2 py-1.5 text-amber-950 text-xs dark:bg-amber-500/15 dark:text-amber-100">
           {`You didn't clock out on ${dayLabel(view.unclosed.date)} — `}
@@ -278,7 +320,6 @@ export function ClockControl({ me, placement }: { me: MeResponse; placement: Clo
   const q = useHrClock(enabled);
   useHrClockLive(enabled ? me.user.id : null);
   const tap = useClockTap();
-  const [breakType, setBreakType] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const view = q.data;
   const running = !!view?.available && view.status !== "off";
@@ -292,10 +333,8 @@ export function ClockControl({ me, placement }: { me: MeResponse; placement: Clo
       placement={placement}
       pending={tap.isPending}
       elapsedSeconds={elapsedSeconds}
-      breakType={breakType}
       announcement={announcement}
-      onBreakType={setBreakType}
-      onTap={(action) =>
+      onTap={(action, breakType) =>
         tap.mutate(
           {
             action,

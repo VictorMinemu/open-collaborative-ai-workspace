@@ -3,11 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ClockControlView, type ClockControlViewProps, type ClockPlacement } from "./clock-control";
 
-/**
- * 07.20-04 (D-02, PD-25, PD-26, PD-30): the clock control is a pure view of `GET /hr/clock`. Old-school friendly:
- * a status pill in words and colour, one big state-aware primary button, a red Clock out, labelled controls only.
- * The browser only displays the server's totals plus a display-only tick (D-20).
- */
+/** The clock displays the server's totals plus a display-only tick (D-20). */
 
 type Available = Extract<HrClockView, { available: true }>;
 
@@ -48,10 +44,8 @@ const render = (
       pending={opts.pending ?? false}
       elapsedSeconds={opts.elapsedSeconds ?? 0}
       timeZone="UTC"
-      breakType={opts.breakType ?? null}
       announcement={opts.announcement ?? ""}
       onTap={noop}
-      onBreakType={noop}
     />,
   );
 
@@ -68,47 +62,46 @@ const buttons = (markup: string) =>
   [...markup.matchAll(/<button([^>]*)>(.*?)<\/button>/g)].map((m) => [m[1] ?? "", text(m[2] ?? "")] as const);
 
 describe("ClockControlView", () => {
-  it("off: a Not working pill, a big Clock in, the empty times line and no Clock out", () => {
+  it("offers Clock in without blank times or a menu before the first shift", () => {
     const m = render(base, { placement: "sheet" });
-    const t = text(m);
-    expect(t).toContain("Not working");
-    expect(t).toContain("In --:-- · Breaks 0:00 · Out --:--");
-    expect(t).not.toContain("Clock out");
-    const [primary] = buttons(m);
-    expect(primary?.[1]).toBe("Clock in");
-    expect(primary?.[0]).toContain("h-12");
-    const rail = buttons(render(base))[0];
-    expect(rail?.[0]).toContain("h-10");
+    expect(text(m)).toContain("Not working");
+    expect(text(m)).not.toContain("--:--");
+    expect(buttons(m).map(([, label]) => label)).toEqual(["Clock in"]);
+    expect(buttons(m)[0]?.[0]).toContain("max-lg:h-11");
   });
 
-  it("working since 09:02: a Working pill, a timer, Pause, a red Clock out and the times line; one type, no select", () => {
+  it("keeps a quiet worked timer and moves shift details and clock-out behind More", () => {
     const m = render(working);
-    const t = text(m);
-    expect(t).toContain("Working");
+    expect(text(m)).toContain("Working");
     expect(m).toMatch(/role="timer"/);
     expect(m).not.toMatch(/role="timer"[^>]*aria-live|aria-live[^>]*role="timer"/);
-    expect(t).toContain("4:12:00");
-    expect(buttons(m).map(([, label]) => label)).toEqual(["Pause", "Clock out"]);
-    expect(buttons(m)[1]?.[0]).toMatch(/destructive|red/);
-    expect(t).toContain("In 09:02 · Breaks 0:30 · Out --:--");
-    expect(m).not.toContain("Break type");
+    expect(text(m)).toContain("4:12:00");
+    expect(text(m)).not.toMatch(/Clock out|In 09:02|Breaks/);
+    expect(buttons(m)[0]?.[1]).toBe("Pause");
+    expect(buttons(m)[0]?.[0]).not.toContain("aria-haspopup");
+    expect(buttons(m)[1]?.[0]).toContain('aria-label="Time details and clock out"');
   });
 
-  it("with Break, Meal and Personal a labelled Break type select appears", () => {
+  it("offers break types only when Pause is opened", () => {
     const m = render({ ...working, breakTypes: ["Break", "Meal", "Personal"] });
-    expect(text(m)).toContain("Break type");
-    expect(m).toMatch(/<label[^>]*for="([^"]+)"[^>]*>Break type<\/label>/);
-    const id = /<label[^>]*for="([^"]+)"/.exec(m)?.[1];
-    expect(m).toContain(`<select id="${id}"`);
-    for (const t of ["Break", "Meal", "Personal"]) expect(m).toContain(`>${t}</option>`);
+    expect(m).not.toContain("<select");
+    expect(buttons(m)[0]?.[1]).toBe("Pause");
+    expect(buttons(m)[0]?.[0]).toContain('aria-haspopup="menu"');
   });
 
-  it("on break: On break and Resume; every action button has visible text", () => {
-    const m = render({ ...working, status: "on_break", since: "2026-12-07T12:00:00.000Z" });
+  it("keeps Resume direct and the worked total steady during a break", () => {
+    const m = render({ ...working, status: "on_break" }, { elapsedSeconds: 65 });
     expect(text(m)).toContain("On break");
-    const all = buttons(m);
-    expect(all.map(([, label]) => label)).toEqual(["Resume", "Clock out"]);
-    for (const [, label] of all) expect(label.length).toBeGreaterThan(2);
+    expect(text(m)).toContain("4:12:00");
+    expect(buttons(m)[0]?.[1]).toBe("Resume");
+    expect(buttons(m)[0]?.[0]).not.toContain("aria-haspopup");
+  });
+
+  it("retains today's details after clocking out", () => {
+    const m = render({ ...base, day: { ...working.day, lastOut: "2026-12-07T14:00:00Z" } });
+    expect(buttons(m)[0]?.[1]).toBe("Clock in");
+    expect(buttons(m)[1]?.[0]).toContain('aria-label="Time details"');
+    expect(text(m)).toContain("4:12:00");
   });
 
   it("an unclosed day shows the Fix it banner linking to that day", () => {
@@ -142,12 +135,12 @@ describe("ClockControlView", () => {
     const m = render(working, { announcement: "Clocked in at 09:02" });
     expect(m).toMatch(/aria-live="polite"[^>]*>Clocked in at 09:02</);
   });
-  it("a pending tap disables both buttons and keeps their labels", () => {
+  it("prevents a second punch while a tap is pending", () => {
     for (const placement of ["rail", "sheet"] as const) {
-      const all = buttons(render(working, { pending: true, placement }));
-      expect(all.map(([, label]) => label)).toEqual(["Pause", "Clock out"]);
-      for (const [attrs] of all) expect(attrs).toMatch(/\sdisabled(=""|\s|$)/);
+      for (const view of [base, working, { ...working, breakTypes: ["Break", "Meal"] }]) {
+        expect(buttons(render(view, { pending: true, placement }))[0]?.[0]).toMatch(/\sdisabled(=""|\s|$)/);
+        expect(buttons(render(view, { placement }))[0]?.[0]).not.toMatch(/\sdisabled(=""|\s|$)/);
+      }
     }
-    for (const [attrs] of buttons(render(working))) expect(attrs).not.toMatch(/\sdisabled(=""|\s|$)/);
   });
 });

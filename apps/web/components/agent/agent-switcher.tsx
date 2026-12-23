@@ -193,11 +193,11 @@ export function AgentSwitcher({
         // Restoring menu focus can leave the top of the enlarged button clipped.
         event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
       }}
-      className="flex h-9 min-w-0 max-w-[13rem] scroll-my-1 items-center gap-2 rounded-md px-2 text-left motion-reduce:transition-none max-lg:h-11 max-lg:min-h-11 outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40 data-popup-open:bg-accent"
+      className="@container/switcher flex h-9 min-w-0 max-w-[13rem] flex-1 scroll-my-1 items-center gap-1.5 rounded-md px-1.5 text-left motion-reduce:transition-none max-lg:h-11 max-lg:min-h-11 outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40 data-popup-open:bg-accent"
     >
-      <AgentMark agent={current} ring="ring-sidebar" />
+      <AgentMark agent={current} ring="ring-sidebar" className="@max-[7.25rem]/switcher:hidden" />
       <span
-        className="min-w-0 truncate font-semibold text-[16px] tracking-tight leading-5 max-lg:line-clamp-2 max-lg:whitespace-normal max-lg:[overflow-wrap:anywhere]"
+        className="line-clamp-2 min-w-0 font-semibold text-[16px] tracking-tight leading-5 [overflow-wrap:anywhere] lg:leading-[1.125rem] @max-[9rem]/switcher:text-sm"
         data-testid="agent-name"
       >
         {current.name}
@@ -407,12 +407,14 @@ function AgentOptionContent({ option, ring }: { option: SwitcherOption; ring: st
 function AgentMark({
   agent,
   ring,
+  className,
 }: {
   agent: Pick<SwitcherAgent, "id" | "name" | "avatarUrl" | "color">;
   ring: string;
+  className?: string;
 }) {
   return (
-    <span className="relative inline-flex shrink-0" aria-hidden>
+    <span className={cn("relative inline-flex shrink-0", className)} aria-hidden>
       <PrivateAgentAvatar
         name={agent.name}
         avatarUrl={agent.avatarUrl}

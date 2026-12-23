@@ -32,7 +32,7 @@ vi.mock("next/navigation", () => ({
 
 /**
  * Search in the chat list (07.23 D-05, U-4; UI-SPEC § 4.5): the toggle or `/` opens the input and the Include archived
- * switch in place of New chat; a non-empty query replaces the groups with Chats and Messages; an empty query with
+ * switch below the header; a non-empty query replaces the groups with Chats and Messages; an empty query with
  * Include archived on adds the Archived group. Rendered to static markup from a seeded query cache and the search
  * store, as the web project's component tests do (no DOM): key handling is tested through its pure deciders.
  */
@@ -127,13 +127,14 @@ beforeEach(() => {
 });
 
 describe("opening search (UI-SPEC § 4.5, § Interaction)", () => {
-  it("adds the Search chats toggle to the band before Mark all as read, collapsed while search is closed", () => {
+  it("keeps Search and New chat together at the end of the header even with unread chats", () => {
     const out = render(<AgentListHeader agent={agent} />, { active: [chat(1, { unread: true })] });
     const toggle = tagOf(out, "agent-search-toggle");
     expect(toggle).toContain('aria-label="Search chats"');
     expect(toggle).toContain('aria-expanded="false"');
     expect(toggle).toContain("max-lg:size-11");
-    expect(out.indexOf("agent-search-toggle")).toBeLessThan(out.indexOf("agent-mark-all-read"));
+    expect(out.indexOf("agent-mark-all-read")).toBeLessThan(out.indexOf("agent-search-toggle"));
+    expect(out.indexOf("agent-search-toggle")).toBeLessThan(out.indexOf("agent-new-chat"));
   });
 
   it("marks the toggle expanded while search is open for this agent only", () => {
@@ -147,10 +148,11 @@ describe("opening search (UI-SPEC § 4.5, § Interaction)", () => {
     );
   });
 
-  it("replaces New chat with the input and the Include archived switch", () => {
+  it("keeps New chat above the input and the Include archived switch", () => {
     agentSearch.open(AGENT);
     const out = list({ active: [chat(1)] });
-    expect(out).not.toContain('data-testid="agent-new-chat"');
+    expect(out.match(/data-testid="agent-new-chat"/g)).toHaveLength(1);
+    expect(out.indexOf("agent-new-chat")).toBeLessThan(out.indexOf("agent-search-input"));
     const input = tagOf(out, "agent-search-input");
     expect(input).toContain('aria-label="Search chats"');
     expect(input).toContain('maxLength="200"');
@@ -160,6 +162,20 @@ describe("opening search (UI-SPEC § 4.5, § Interaction)", () => {
     expect(out).toContain("Include archived");
     // With an empty query the groups stay.
     expect(groupsOf(out)).toEqual(["today"]);
+  });
+
+  it("links to a new chat with this agent during a settled search", () => {
+    searching("acme");
+    const link = tagOf(list({ active: [chat(1)] }), "agent-new-chat");
+    expect(link).toContain('aria-label="New chat"');
+    expect(link).toContain(`href="/agent/${AGENT}/new"`);
+  });
+
+  it("keeps search available without offering new chats for a disabled agent", () => {
+    agentSearch.open(AGENT);
+    const out = render(<AgentListHeader agent={{ ...agent, status: "disabled" }} />);
+    expect(out).toContain("agent-search-toggle");
+    expect(out).not.toContain("agent-new-chat");
   });
 
   it("keeps New chat while search is closed", () => {
@@ -411,7 +427,7 @@ describe("Escape and × (UI-SPEC § 4.5 Close)", () => {
     expect(searchEscape("")).toBe("close");
   });
 
-  it("× clears the query at once and keeps search open; close restores New chat", () => {
+  it("× clears the query at once and keeps search open; closing leaves New chat available", () => {
     searching("acme");
     agentSearch.clear();
     expect(agentSearch.get()).toMatchObject({ open: true, q: "", debounced: "" });
