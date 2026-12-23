@@ -4,6 +4,7 @@ import {
   ConnectorAccountCreateAnswer,
   ConnectorAccountCreateRequest,
   ConnectorAccountPatch,
+  ConnectorAccountReconnect,
   ConnectorAccountRemoved,
   ConnectorAccountResult,
   Id,
@@ -357,7 +358,12 @@ export function registerAccountRoutes(app: App, core: Core, perms: PermissionSer
           await probeKey(core, userId, result.server, req.body.secret);
         return { account: result.account };
       }
-      return startOAuthFlow(core, req, { server: result.server, principal: "member", account });
+      return startOAuthFlow(core, req, {
+        server: result.server,
+        principal: "member",
+        account,
+        loopback: req.body.loopback,
+      });
     },
   );
   app.patch(
@@ -422,7 +428,7 @@ export function registerAccountRoutes(app: App, core: Core, perms: PermissionSer
       schema: {
         tags,
         params,
-        body: z.strictObject({ secret: z.string().min(1).max(8192).optional() }),
+        body: ConnectorAccountReconnect,
         response: { 200: ConnectorAccountCreateAnswer },
       },
     },
@@ -447,7 +453,12 @@ export function registerAccountRoutes(app: App, core: Core, perms: PermissionSer
           await probeKey(core, userId, result.server, req.body.secret);
         return { account: result.account };
       }
-      return startOAuthFlow(core, req, { server: result.server, principal: "member", account });
+      return startOAuthFlow(core, req, {
+        server: result.server,
+        principal: "member",
+        account,
+        loopback: req.body?.loopback,
+      });
     },
   );
 }

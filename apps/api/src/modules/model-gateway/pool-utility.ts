@@ -5,11 +5,13 @@ import type { Core } from "../../core";
 import { type EgressPolicy, egressFor } from "../../lib/egress";
 import {
   getPoolAccount,
+  listPoolAccounts,
   markLimited,
   markNeedsSignIn,
   PoolCredentialUnavailableError,
   selectAccount,
   serverChatgptAccessToken,
+  servesConsumer,
 } from "../account-pool";
 import { type AccountVerdict, classifyUpstream, OPENAI_UPSTREAM } from "../model-proxy";
 import { type PlanModel, parsePlanCatalog } from "./chatgpt-plan/catalog";
@@ -45,7 +47,16 @@ const GENERATION_POLICY: EgressPolicy = {
   requireHttps: true,
   stream: { headersTimeoutMs: 60_000, idleTimeoutMs: 60_000 },
 };
-const CATALOG_POLICY: EgressPolicy = { requireHttps: true, timeoutMs: 10_000, maxBytes: 262_144 };
+/**
+ * The largest catalog read. The real ChatGPT plan catalog carries each model's instructions and is about 950 KB
+ * (2026-12-21); a smaller cap refused every read and no pool title was ever made.
+ */
+export const POOL_CATALOG_MAX_BYTES = 8 * 1024 * 1024;
+const CATALOG_POLICY: EgressPolicy = {
+  requireHttps: true,
+  timeoutMs: 10_000,
+  maxBytes: POOL_CATALOG_MAX_BYTES,
+};
 const CATALOG_TTL_SECONDS = 3_600;
 const ERROR_BODY_MAX_BYTES = 65_536;
 const catalogKey = (accountId: string) => `ocw:ai:pool-catalog:${accountId}`;
@@ -122,6 +133,16 @@ async function errorJson(res: Response): Promise<unknown> {
 
 const isAccountVerdict = (v: { kind: string }): v is AccountVerdict =>
   v.kind === "limited" || v.kind === "auth_failed";
+
+/**
+ * Whether the organization in `tx` has a ChatGPT pool account that serves utility calls, cooling aside (ADR-0115: what
+ * memory growth offers as a choice and records in its consent policy; a temporary plan limit never revokes consent).
+ * A read in the caller's transaction: never a selection, a token or a network call.
+ */
+export async function poolUtilityAvailable(tx: Tx): Promise<boolean> {
+  const rows = await listPoolAccounts(tx, "chatgpt");
+  return rows.some((r) => servesConsumer(r, { deviceId: null, consumer: "utility", scope: "all" }));
+}
 
 /**
  * The pool model of one utility call for `organizationId`, or why there is none. Runs outside any transaction (the

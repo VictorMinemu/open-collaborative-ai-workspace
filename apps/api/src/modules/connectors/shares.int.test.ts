@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   completeHostedSignIn,
@@ -478,6 +478,28 @@ describe("organization B (WINDOWS #169)", () => {
         await fails(s.eve.request("GET", `/api/v1/connectors/${orgDrive.id}/who`), 404);
         await fails(s.eve.request("GET", `/api/v1/connectors/${crm.id}/who`), 404);
       },
+      "POST /api/v1/connectors/oauth/complete": async () => {
+        // ADR-0116: org A's installed sign-in, asked by org B with a release: a 404, and the record is untouched.
+        const flowId = randomUUID();
+        const key = `ocw:conn:oauth:installed:${flowId}`;
+        const pending = JSON.stringify({
+          status: "pending",
+          userId: s.victorId,
+          organizationId: s.orgA,
+          sessionId: randomUUID(),
+          serverId: crm.id,
+        });
+        await s.stack.built.core.bus.pub.set(key, pending, { expiration: { type: "EX", value: 60 } });
+        await fails(
+          s.eve.request("POST", "/api/v1/connectors/oauth/complete", {
+            flowId,
+            release: randomBytes(32).toString("base64url"),
+          }),
+          404,
+        );
+        expect(await s.stack.built.core.bus.pub.get(key)).toBe(pending);
+        await s.stack.built.core.bus.pub.del(key);
+      },
       "GET /api/v1/connectors/oauth/client-metadata.json": async () => {
         // Instance-wide and public; this stack is plain http, so there is none.
         expect((await s.eve.request("GET", "/api/v1/connectors/oauth/client-metadata.json")).status).toBe(
@@ -524,7 +546,10 @@ describe("organization B (WINDOWS #169)", () => {
     for (const [k, mode] of s.stack.built.authz.routes) {
       if (!owned(k)) continue;
       expect(mode, k).toBe(
-        k.includes("/oauth/") || k === "GET /api/v1/connectors/advanced/callback" ? "public" : "user",
+        (k.includes("/oauth/") && !k.endsWith("/oauth/complete")) ||
+          k === "GET /api/v1/connectors/advanced/callback"
+          ? "public"
+          : "user",
       );
     }
     for (const run of Object.values(cases)) await run();

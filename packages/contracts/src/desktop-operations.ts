@@ -93,7 +93,7 @@ import {
   MemberConnectorList,
 } from "./connectors";
 import { DeviceGrantList, DeviceList, ProjectList } from "./device";
-import { DictationSettings, MyDictation } from "./dictation";
+import { DICTATION_AUDIO_TYPES, DICTATION_MAX_BYTES, DictationSettings, MyDictation } from "./dictation";
 import {
   FileLocator,
   FilePreviewRequest,
@@ -175,10 +175,17 @@ import {
   PrivateStop,
   PrivateTurn,
 } from "./incognito";
+import {
+  KEY_IMPORT_LIMITS,
+  KEY_IMPORT_RECEIPT,
+  KEY_IMPORT_SELECTION,
+  KeyImportSelection,
+} from "./key-import";
 import { PrivateHostsSettings, VaultItemList } from "./keychain";
 import { FolderList, FolderReduction, FolderView } from "./local-folders";
 import { CellPluginList } from "./marketplace";
 import { McpServerList } from "./mcp";
+import { AudioSegmentClaim, AudioSegmentOptions, MEETING_AUDIO } from "./meetings";
 import {
   MemoryFile,
   MemoryFileList,
@@ -241,6 +248,7 @@ import {
   PersonalExportStatus,
 } from "./personal-export";
 import { PersonalUsage, PersonalUsageQuery } from "./personal-usage";
+import { PrivateActionProof } from "./private-action";
 import { QuestionAnswerRequest, QuestionAnswerResponse } from "./questions";
 import {
   AgentChannelSandboxWriteResponse,
@@ -297,7 +305,9 @@ import {
   SkillReviewView,
   SkillUsageView,
   SkillVersionView,
+  StartWorkingUploadRequest,
   WorkingCopyView,
+  WorkingUploadView,
 } from "./skill-store";
 import { SkillPath } from "./skills";
 import { ToolApprovalAccess, ToolApprovalHistory, ToolApprovalPolicyPage } from "./tool-approvals";
@@ -389,6 +399,21 @@ interface Operation {
   reply: z.ZodType;
   body?: z.ZodType;
   query?: z.ZodType;
+  /** ADR-0116: an untyped member route. It carries none of the flags above. */
+  generic?: true;
+  /** ADR-0116: one of the fixed raw-body member uploads. Only main's byte transfer sends it. */
+  raw?: RawUpload;
+}
+export type WorkspaceOperation = Operation;
+
+/** A raw-body member upload: its exact content types, the API's own body limit and any extra headers. */
+export interface RawUpload {
+  readonly types: readonly string[];
+  readonly maxBytes: number;
+  /** Requires and forwards a one-use private-action proof. */
+  readonly confirmation?: true;
+  /** The only extra request headers main forwards, each with its own value schema. */
+  readonly headers?: Readonly<Record<string, z.ZodType<string>>>;
 }
 const member = (reply: z.ZodType, body?: z.ZodType, query?: z.ZodType): Operation => ({
   scope: "member",
@@ -420,7 +445,8 @@ const seq = z
   .regex(/^[1-9][0-9]{0,15}$/)
   .optional();
 const messages = z
-  .strictObject({ limit: z.literal("50"), around: Id.optional(), before: seq, after: seq })
+  // 50 is a transcript page; 1 is the newest-message probe of the agent chat menu.
+  .strictObject({ limit: z.enum(["1", "50"]), around: Id.optional(), before: seq, after: seq })
   .refine((q) => [q.around, q.before, q.after].filter(Boolean).length <= 1);
 const ids = z.string().refine((s) => {
   const parts = s.split(",");
@@ -664,6 +690,8 @@ const operations = new Map<string, Operation>([
     { ...member(SkillFileContentView), textDownload: "skill" },
   ],
   ["GET skills/:id/working", member(WorkingCopyView)],
+  // ADR-0116: the presigned PUT becomes a main-held upload ticket, like the other object uploads.
+  ["POST skills/:id/working/upload", member(WorkingUploadView, StartWorkingUploadRequest)],
   ["GET skills/builtin/:name", member(BuiltinSkillView)],
   ["GET tool-approval-policies", member(ToolApprovalPolicyPage, undefined, scope)],
   ["GET tool-approval-policies/access", member(ToolApprovalAccess)],
@@ -892,6 +920,200 @@ const operations = new Map<string, Operation>([
 // Private local selections. The caller cannot supply a viewer URL.
 const viewerInfo = member(MiniAppOrigin.nullable());
 const viewerOpen = member(MiniAppOrigin.nullable(), z.strictObject({ correlation: z.uuidv4() }));
+
+/**
+ * ADR-0116: API routes the installed workspace never reaches through the generic member operation, relative to
+ * `/api/v1/`. Typed public and join operations above stay typed. A `prefix` entry covers the path itself and
+ * everything below it; an `exact` entry only the path. apps/api/src/installed-pass-through.int.test.ts proves over
+ * the live route registry of a stack with every optional route family on (external MCP, the mini-app viewer and
+ * public origins) that every public, cell, device and MCP route and every provider callback is covered, and that no
+ * entry is stale.
+ */
+export const WORKSPACE_GENERIC_DENYLIST: readonly {
+  readonly match: "prefix" | "exact";
+  readonly path: string;
+  readonly reason: string;
+}[] = Object.freeze([
+  { match: "prefix", path: "runtime", reason: "Local Runtime downloads and device-token routes." },
+  { match: "prefix", path: "model-proxy", reason: "Device-token model proxy for Work Zone runtimes." },
+  { match: "prefix", path: "devices/enroll", reason: "Public device enrollment with a one-use code." },
+  { match: "prefix", path: "devices/enrollments", reason: "Device enrollment codes stay in the web UI." },
+  {
+    match: "prefix",
+    path: "devices/pairings",
+    reason: "Device-code pairing (public and approval) stays on the web.",
+  },
+  { match: "prefix", path: "devices/challenge", reason: "Public device proof challenge." },
+  { match: "prefix", path: "devices/rotate", reason: "Device-token key rotation." },
+  { match: "prefix", path: "devices/token", reason: "Device-token issuance." },
+  {
+    match: "prefix",
+    path: "devices/legacy-upgrade",
+    reason: "A v0.6.8 device binds its own key with its token (ADR-0110).",
+  },
+  { match: "exact", path: "connectors/oauth/callback", reason: "Provider redirect, answered in a browser." },
+  {
+    match: "exact",
+    path: "connectors/advanced/callback",
+    reason: "Advanced connection provider redirect, answered in a browser.",
+  },
+  {
+    match: "prefix",
+    path: "me/external-mcp/callback",
+    reason: "Provider redirect for external MCP linking, answered in a browser.",
+  },
+  {
+    match: "exact",
+    path: "ocw-mcp",
+    reason: "External MCP resource, bearer-authenticated (OCW_MCP_EXTERNAL).",
+  },
+  {
+    match: "prefix",
+    path: "mini-apps/viewer",
+    reason: "Public mini-app viewer document on its own origin (OCW_APP_VIEWER_ORIGIN).",
+  },
+  { match: "exact", path: "connectors/oauth/client-metadata.json", reason: "Public OAuth client metadata." },
+  {
+    match: "exact",
+    path: "files/preview",
+    reason: "Cookie-less preview frame fetch with a capability token.",
+  },
+  { match: "prefix", path: "hooks", reason: "Public signed webhooks from other apps." },
+  { match: "exact", path: "native-notices/retire", reason: "Public one-use notice retirement after logout." },
+  { match: "exact", path: "me", reason: "The installation identity check is a fixed auth request." },
+  {
+    match: "prefix",
+    path: "setup",
+    reason: "Setup status and first setup are fixed auth and join requests.",
+  },
+  { match: "prefix", path: "auth", reason: "Fixed installation auth requests only." },
+  { match: "prefix", path: "password-reset", reason: "Public password reset requests stay fixed." },
+  { match: "prefix", path: "work-prompt-origins", reason: "Only main creates prompt-origin challenges." },
+]);
+
+const genericMember: Operation = Object.freeze({ scope: "member", generic: true, reply: z.unknown() });
+
+const upload = (types: readonly string[], maxBytes: number) => ({ types, maxBytes });
+const meetingCap = Math.min(DICTATION_MAX_BYTES, MEETING_AUDIO.header + 2 * MEETING_AUDIO.partFrames);
+const durationQuery = z.strictObject({ durationMs: z.string().regex(/^[1-9][0-9]{0,8}$/) });
+const importHeaders = {
+  [KEY_IMPORT_RECEIPT]: z.uuid(),
+  [KEY_IMPORT_SELECTION]: z
+    .string()
+    .max(4096)
+    .refine((value) => KeyImportSelection.safeParse(value.split(",")).success),
+};
+type RawMatch = (pathname: string, query: Record<string, string>) => boolean;
+const rawUpload = (match: RawMatch, raw: RawUpload) => ({
+  match,
+  op: Object.freeze({ ...genericMember, raw: Object.freeze(raw) }) as Operation,
+});
+/** The fixed raw-body member uploads (ADR-0116, amending D-A3). Anything else with a raw body stays typed. */
+const rawUploads = [
+  rawUpload(
+    (p, q) => p === "me/dictation" && durationQuery.safeParse(q).success,
+    upload(DICTATION_AUDIO_TYPES, DICTATION_MAX_BYTES),
+  ),
+  rawUpload(
+    (p, q) => {
+      const [me, meetings, audio, id, segments, part, requestKey, ...rest] = p.split("/");
+      return (
+        me === "me" &&
+        meetings === "meetings" &&
+        audio === "audio" &&
+        segments === "segments" &&
+        !rest.length &&
+        AudioSegmentClaim.safeParse({ id, part, requestKey }).success &&
+        AudioSegmentOptions.safeParse(q).success
+      );
+    },
+    upload(["audio/wav"], meetingCap),
+  ),
+  rawUpload(
+    (p, q) => p === "keychain/import/preview" && !Object.keys(q).length,
+    upload(["application/octet-stream"], KEY_IMPORT_LIMITS.inputBytes),
+  ),
+  rawUpload((p, q) => p === "keychain/import/confirm" && !Object.keys(q).length, {
+    ...upload(["application/octet-stream"], KEY_IMPORT_LIMITS.inputBytes),
+    confirmation: true,
+    headers: importHeaders,
+  }),
+];
+
+const UUID_SEGMENT = (part: string) => Id.safeParse(part).success;
+const shape = (template: string) => template.split("/");
+/** Templates whose special handling (primary, admission, transfer, text download) must never be bypassed. */
+const typedOnly = [
+  ...new Set(
+    [...operations]
+      .filter(([, op]) => op.primary || op.admission || op.transfer || op.textDownload)
+      .map(([key]) => key.slice(key.indexOf(" ") + 1)),
+  ),
+].map(shape);
+const typedOnlyPrefixes = ["me/exports", "me/incognito", "work-artifacts"];
+const matchesShape = (segments: string[], template: string[]) =>
+  segments.length === template.length &&
+  template.every((part, i) => part === ":id" || part === ":period" || part === segments[i]);
+
+function canonicalQuery(query: string | undefined, max: number): Record<string, string> | null {
+  if (query === undefined) return {};
+  const params = new URLSearchParams(query);
+  if (
+    params.size > max ||
+    (params.toString() !== query &&
+      Array.from(params, ([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&") !== query)
+  )
+    return null;
+  for (const key of params.keys()) if (params.getAll(key).length !== 1) return null;
+  return Object.fromEntries(params);
+}
+
+function denied(pathname: string) {
+  return WORKSPACE_GENERIC_DENYLIST.some(({ match, path }) =>
+    match === "exact" ? pathname === path : pathname === path || pathname.startsWith(`${path}/`),
+  );
+}
+
+/** ADR-0116: the generic member fallback. Called only after no typed operation matched. */
+function genericOperation(method: string, pathname: string, query: string | undefined): Operation | null {
+  if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method)) return null;
+  const params = canonicalQuery(query, 32);
+  if (!params) return null;
+  const decoded: string[] = [];
+  for (const part of pathname.split("/")) {
+    if (!/^[A-Za-z0-9._~%:@-]+$/.test(part)) return null;
+    let value: string;
+    try {
+      value = decodeURIComponent(part);
+    } catch {
+      return null;
+    }
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this refuses.
+    if (value === "." || value === ".." || /[/\\\u0000-\u001f\u007f]/.test(value)) return null;
+    decoded.push(value);
+  }
+  const lower = decoded.map((part) => part.toLowerCase());
+  const plain = lower.join("/");
+  if (denied(plain)) return null;
+  if (typedOnlyPrefixes.some((prefix) => plain === prefix || plain.startsWith(`${prefix}/`))) return null;
+  if (lower[0] === "skills" && lower[2] === "versions" && lower[4] === "files") return null;
+  // A signed storage URL never reaches the renderer: any spelling of the working-copy upload is typed only.
+  if (lower[0] === "skills" && lower[2] === "working" && lower[3] === "upload") return null;
+  if (typedOnly.some((template) => matchesShape(lower, template))) return null;
+  const template = decoded
+    .map((part) => {
+      if (UUID_SEGMENT(part)) return ":id";
+      if (lower[0] === "hr" && Period.safeParse(part).success) return ":period";
+      return part;
+    })
+    .join("/");
+  // A typed entry for this method and shape exists, but the request failed it.
+  if (operations.has(`${method} ${template}`) || operations.has(`${method} ${template.toLowerCase()}`))
+    return null;
+  const raw = method === "POST" ? rawUploads.find((upload) => upload.match(pathname, params)) : undefined;
+  return raw?.op ?? genericMember;
+}
+
 export function workspaceOperation(method: string, path: string): Operation | null {
   if (path === "/workspace/viewer")
     return method === "GET" ? viewerInfo : method === "POST" ? viewerOpen : null;
@@ -900,43 +1122,71 @@ export function workspaceOperation(method: string, path: string): Operation | nu
   const [pathname, query, ...tail] = path.slice(8).split("?");
   if (!pathname || tail.length || query === "") return null;
   const template = operationTemplate(pathname);
+  // A skill version file path that fails its own grammar never falls back (genericOperation refuses that family).
+  if (!template) return genericOperation(method, pathname, query);
   if (
-    !template ||
-    ((template === "work-sessions/:id/follow" ||
+    (template === "work-sessions/:id/follow" ||
       template === "work-sessions/:id/transcript" ||
       template === "work-sessions/:id/files/lookup") &&
-      pathname !== pathname.toLowerCase())
+    pathname !== pathname.toLowerCase()
   )
     return null;
   const operation = operations.get(`${method} ${template}`);
-  if (!operation || (operation.primary && pathname !== pathname.toLowerCase())) return null;
+  if (!operation) return genericOperation(method, pathname, query);
+  if (operation.primary && pathname !== pathname.toLowerCase()) return null;
   if (!operation.query) return query === undefined ? operation : null;
-  const params = new URLSearchParams(query);
-  if (
-    params.size > 12 ||
-    (params.toString() !== (query ?? "") &&
-      Array.from(params, ([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&") !== (query ?? ""))
-  )
-    return null;
-  for (const key of params.keys()) if (params.getAll(key).length !== 1) return null;
-  if (!operation.query.safeParse(Object.fromEntries(params)).success) return null;
-  if (method === "GET" && template === "me/notices/:id" && params.has("workAlert"))
+  const params = canonicalQuery(query, 12);
+  if (!params || !operation.query.safeParse(params).success) return null;
+  if (method === "GET" && template === "me/notices/:id" && "workAlert" in params)
     return member(WorkAlertNotice, undefined, NoticeReadQuery);
   return operation;
 }
+
+/** True when a typed operation exists for this method and path shape, whatever its query (coverage guards). */
+export function typedWorkspaceRoute(method: string, path: string): boolean {
+  if (!path.startsWith("/api/v1/")) return false;
+  const template = operationTemplate(path.slice(8).split("?")[0] ?? "");
+  return !!template && operations.has(`${method} ${template}`);
+}
+
+const jsonBody = (input: { contentType?: string; body?: unknown }) =>
+  input.contentType === "application/json";
 
 export const WorkspaceOperationRequest = z
   .strictObject({
     method: z.enum(["GET", "POST", "PATCH", "PUT", "DELETE"]),
     path: z.string().max(2048),
-    contentType: z.enum(["application/json", "application/octet-stream"]).optional(),
+    contentType: z.string().max(128).optional(),
     body: z.unknown().optional(),
     viewer: WorkspaceViewer.optional(),
+    /** A one-use private-action proof, sent as the confirmation header of a member request. */
+    confirmation: PrivateActionProof.shape.proof.optional(),
   })
   .refine((input) => {
     const op = workspaceOperation(input.method, input.path);
     if (!op || (op.scope === "member") !== !!input.viewer) return false;
+    if (input.confirmation !== undefined && (op.scope !== "member" || op.transfer)) return false;
     const empty = !("contentType" in input || "body" in input);
+    if (op.raw) {
+      const bytes = input.body;
+      return (
+        !empty &&
+        op.raw.types.includes(input.contentType ?? "") &&
+        bytes instanceof Uint8Array &&
+        bytes.byteLength > 0 &&
+        bytes.byteLength <= op.raw.maxBytes &&
+        (input.confirmation === undefined || !!op.raw.confirmation)
+      );
+    }
+    if (op.generic) {
+      if (empty) return true;
+      if (!jsonBody(input) || !("body" in input)) return false;
+      return (
+        input.body === null ||
+        (!(input.body instanceof Uint8Array) &&
+          ["object", "string", "number", "boolean"].includes(typeof input.body))
+      );
+    }
     if (!op.body) return empty;
     if (empty && op.reply === WorkSessionFollow) return true;
     if (op.reply === WorkLaunchOpen) {

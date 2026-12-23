@@ -208,7 +208,8 @@ describe("installed workspace API", () => {
     };
     Object.assign(config.getRuntimeConfig().workspace!, { viewer });
     const session = `/api/v1/work-sessions/${crypto.randomUUID()}`;
-    const operation = await api.get(`${session}/unavailable`).catch((err: unknown) => err);
+    // ADR-0116: only denylisted or malformed paths are unavailable now.
+    const operation = await api.post("/api/v1/devices/pairings/lookup").catch((err: unknown) => err);
     expect(operation).toMatchObject(unsupported);
     expect(errorMessage(operation)).toBe("This action isn't available in the desktop app.");
     expect(retryInstalledQuery(0, operation)).toBe(false);
@@ -246,5 +247,115 @@ describe("installed workspace API", () => {
     });
     expect(request).toHaveBeenCalledOnce();
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("installed generic member requests (ADR-0116)", () => {
+  const viewer = {
+    userId: crypto.randomUUID(),
+    sessionId: crypto.randomUUID(),
+    organizationId: crypto.randomUUID(),
+  };
+  function installed() {
+    const request = vi.fn<WorkspaceBridge["request"]>();
+    const workspace: WorkspaceBridge = { request, socket: vi.fn(), subscribe: vi.fn(), viewer };
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    vi.spyOn(config, "getRuntimeConfig").mockReturnValue({
+      apiUrl: "ocw-app://workspace",
+      wsUrl: "ocw-app://workspace/ws",
+      workspace,
+    });
+    return { request, fetch };
+  }
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  it("sends an untyped member write as one bridge request with the viewer", async () => {
+    const { request, fetch } = installed();
+    const body = { name: "Docs", url: "https://mcp.example.test" };
+    request.mockResolvedValueOnce({ status: 201, data: { id: "x" } });
+    await expect(api.post("/api/v1/mcp-servers", { body })).resolves.toEqual({ id: "x" });
+    expect(request).toHaveBeenCalledExactlyOnceWith({
+      method: "POST",
+      path: "/api/v1/mcp-servers",
+      viewer,
+      contentType: "application/json",
+      body,
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("still refuses denylisted paths without calling the bridge", async () => {
+    const { request } = installed();
+    for (const path of ["/api/v1/devices/enrollments", "/api/v1/runtime/version", "/api/v1/hooks/x"])
+      await expect(api.post(path, { body: {} })).rejects.toMatchObject({
+        status: 405,
+        code: "unsupported_workspace_operation",
+      });
+    expect(request).not.toHaveBeenCalled();
+  });
+  it("turns a forwarded error into the same ApiRequestError as the web", async () => {
+    const { request } = installed();
+    request.mockResolvedValueOnce({
+      status: 403,
+      data: { error: { code: "forbidden", message: "You can't change this server." } },
+    });
+    await expect(api.patch(`/api/v1/mcp-servers/${crypto.randomUUID()}`, { body: {} })).rejects.toMatchObject(
+      {
+        status: 403,
+        code: "forbidden",
+        message: "You can't change this server.",
+      },
+    );
+  });
+  it("resolves a 204 to null", async () => {
+    const { request } = installed();
+    request.mockResolvedValueOnce({ status: 204, data: null });
+    await expect(api.del(`/api/v1/mcp-servers/${crypto.randomUUID()}`)).resolves.toBeNull();
+  });
+  it("sends a fixed raw upload through the byte transfer with its exact type, never as JSON", async () => {
+    const { request, fetch } = installed();
+    const path = "/api/v1/me/dictation?durationMs=1200";
+    request
+      .mockResolvedValueOnce({ status: 200, data: null })
+      .mockResolvedValueOnce({ status: 200, data: null })
+      .mockResolvedValueOnce({ status: 200, data: { text: "Hola" } });
+    const audio = new Blob([new Uint8Array([1, 2, 3])], { type: "audio/webm;codecs=opus" });
+    await expect(api.postRaw(path, { body: audio, contentType: audio.type })).resolves.toEqual({
+      text: "Hola",
+    });
+    const steps = request.mock.calls.map(([input]) => input);
+    expect(steps.every((step) => step.path === "/workspace/transfer" && "viewer" in step)).toBe(true);
+    const [open, write, finish] = steps.map((step) => (step as { body: Record<string, unknown> }).body);
+    expect(open).toMatchObject({ op: "open", method: "POST", path, size: 3, contentType: "audio/webm" });
+    expect(write).toMatchObject({ op: "write", bytes: "AQID", id: open?.id });
+    expect(finish).toEqual({ op: "finish", id: open?.id });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("forwards a raw upload's API error and refuses raw bodies on other routes", async () => {
+    const { request } = installed();
+    request
+      .mockResolvedValueOnce({ status: 200, data: null })
+      .mockResolvedValueOnce({ status: 200, data: null })
+      .mockResolvedValueOnce({
+        status: 429,
+        data: { error: { code: "dictation_cap", message: "Limit reached." } },
+      });
+    await expect(
+      api.postRaw("/api/v1/me/dictation?durationMs=5", {
+        body: new Blob([new Uint8Array([1])]),
+        contentType: "audio/wav",
+      }),
+    ).rejects.toMatchObject({ status: 429, code: "dictation_cap", message: "Limit reached." });
+    request.mockClear();
+    for (const [path, contentType] of [
+      ["/api/v1/mcp-servers", "application/octet-stream"],
+      ["/api/v1/me/dictation?durationMs=5", "video/webm"],
+    ] as const)
+      await expect(
+        api.postRaw(path, { body: new Blob([new Uint8Array([1])]), contentType }),
+      ).rejects.toBeInstanceOf(ApiRequestError);
+    expect(request).not.toHaveBeenCalled();
   });
 });

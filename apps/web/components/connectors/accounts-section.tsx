@@ -6,6 +6,7 @@ import {
   ConnectorAccountLabel,
   ConnectorAccountRemoved,
   ConnectorAccountResult,
+  type ConnectorLoopback,
   type ConnectorSheet,
 } from "@ocw/contracts";
 import { ExternalLink, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
@@ -31,7 +32,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
 import { api, isApiError } from "@/lib/api";
+import { getRuntimeConfig } from "@/lib/config";
+import { connectorErrorSentence } from "@/lib/connections-format";
+import { useInstalledConnectorSignIn } from "@/lib/connector-installed-signin";
 import { connectorUrl, useRefreshSheet } from "@/lib/connector-sheet-queries";
 import { useDesktop } from "@/lib/desktop";
 
@@ -42,6 +47,22 @@ export function nextDefault<T extends { id: string; createdAt: string }>(
   return rows
     .filter((a) => a.id !== removed)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))[0];
+}
+
+/**
+ * The add / reconnect body: a new account's name, a key, and for an installed sign-in main's loopback (ADR-0116).
+ */
+export function accountRequestBody(o: {
+  add: boolean;
+  label: string;
+  secret?: string;
+  loopback?: ConnectorLoopback;
+}) {
+  return {
+    ...(o.add ? { label: o.label } : {}),
+    ...(o.secret !== undefined ? { secret: o.secret } : {}),
+    ...(o.loopback ? { loopback: o.loopback } : {}),
+  };
 }
 
 type Action = { kind: "add" } | { kind: "rename" | "remove" | "reconnect"; account: ConnectorAccount };
@@ -66,6 +87,14 @@ function AccountDialog({
   const needsKey =
     server.mode === "per_member_secret" && (action.kind === "add" || action.kind === "reconnect");
   const refresh = useRefreshSheet();
+  // ADR-0116: in the installed app the provider's page opens in the system browser and this dialog waits for it.
+  const signIn = useInstalledConnectorSignIn((end) => {
+    if (end.kind === "connected") {
+      toast.success("Connected «" + label.trim() + "».");
+      void refresh().then(close);
+    } else setError(connectorErrorSentence(end.code, server.name).text);
+  });
+  const waiting = signIn.state.kind === "waiting";
   const next = account?.isDefault ? nextDefault(accounts, account.id) : null;
   const remove = action.kind === "remove";
   const button = remove ? "Remove" : action.kind === "rename" ? "Rename" : needsKey ? "Connect" : "Continue";
@@ -80,7 +109,7 @@ function AccountDialog({
           : "Connect " + server.name;
   async function save(e: FormEvent) {
     e.preventDefault();
-    if (pending) return;
+    if (pending || waiting) return;
     const value = label.trim();
     if (needsName && !ConnectorAccountLabel.safeParse(value).success) {
       setError(
@@ -103,10 +132,26 @@ function AccountDialog({
         await api.patch(url, { body: { label: value }, schema: ConnectorAccountResult });
         toast.success("Renamed to «" + value + "».");
       } else {
-        const result = await api.post(url + (account ? "/reconnect" : ""), {
-          body: { ...(!account ? { label: value } : {}), ...(needsKey ? { secret } : {}) },
-          schema: ConnectorAccountCreateAnswer,
-        });
+        const post = (loopback?: ConnectorLoopback) =>
+          api.post(url + (account ? "/reconnect" : ""), {
+            body: accountRequestBody({
+              add: !account,
+              label: value,
+              ...(needsKey ? { secret } : {}),
+              ...(loopback ? { loopback } : {}),
+            }),
+            schema: ConnectorAccountCreateAnswer,
+          });
+        if (!needsKey) {
+          // A sign-in: in the installed app the system browser signs in and this dialog waits for main's loopback.
+          await signIn.start(async (loopback) => {
+            const started = await post(loopback);
+            if (!("authorizeUrl" in started)) throw new Error("Expected a sign-in");
+            return started;
+          });
+          return;
+        }
+        const result = await post();
         if ("authorizeUrl" in result) {
           window.location.assign(result.authorizeUrl);
           return;
@@ -153,8 +198,17 @@ function AccountDialog({
                     : "Continue to " + server.name + " to sign in again."}
             </DialogDescription>
           </DialogHeader>
-          {needsName || needsKey || error ? (
+          {needsName || needsKey || error || waiting ? (
             <DialogBody className="grid gap-3">
+              {waiting ? (
+                <p
+                  role="status"
+                  className="flex items-center gap-2 text-muted-foreground text-sm"
+                  data-testid="account-waiting"
+                >
+                  <Spinner /> Waiting for your browser…
+                </p>
+              ) : null}
               {needsName ? (
                 <label htmlFor={nameId} className="grid gap-1.5 font-medium text-sm">
                   Name
@@ -163,6 +217,7 @@ function AccountDialog({
                     className="max-lg:h-11 max-lg:text-base"
                     maxLength={60}
                     value={label}
+                    disabled={waiting}
                     onChange={(e) => setLabel(e.target.value)}
                     placeholder={server.name + " personal"}
                     autoComplete="off"
@@ -195,7 +250,8 @@ function AccountDialog({
               className="max-lg:h-11"
               variant="outline"
               disabled={pending}
-              onClick={close}
+              onClick={waiting ? signIn.cancel : close}
+              data-testid="account-dialog-cancel"
             >
               Cancel
             </Button>
@@ -203,7 +259,7 @@ function AccountDialog({
               type="submit"
               className="max-lg:h-11"
               variant={remove ? "destructive" : "default"}
-              disabled={pending}
+              disabled={pending || waiting}
             >
               {pending ? "Working…" : button}
             </Button>
@@ -219,7 +275,9 @@ export function AccountsSection({ sheet }: { sheet: ConnectorSheet }) {
   const [action, setAction] = useState<Action | null>(null);
   const [saving, setSaving] = useState(false);
   const refresh = useRefreshSheet();
-  const desktop = useDesktop() !== null && server.mode === "per_member_oauth";
+  // The installed workspace signs in from the dialog (ADR-0116); only a plain desktop window hands off to the browser.
+  const desktop =
+    useDesktop() !== null && !getRuntimeConfig().workspace && server.mode === "per_member_oauth";
   const atCap = accounts.length >= CONNECTOR_ACCOUNTS_MAX;
   const desktopHref = "/connectors/" + server.id + "#accounts";
   async function choose(account: ConnectorAccount) {

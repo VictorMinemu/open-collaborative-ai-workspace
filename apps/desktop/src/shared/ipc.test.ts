@@ -705,6 +705,48 @@ it("the quick preload has just three frozen calls and rejects bad arguments loca
   }
 });
 
+it("the main window's workspace bridge forwards connector loopback commands and answers null on refusal", async () => {
+  const invoke = vi.fn();
+  const expose = vi.fn();
+  vi.doMock("electron", () => ({
+    contextBridge: { exposeInMainWorld: expose },
+    ipcRenderer: { invoke, on: vi.fn(), removeListener: vi.fn() },
+  }));
+  try {
+    for (const argv of [[], ["--ocw-main-window"]]) {
+      expose.mockClear();
+      vi.resetModules();
+      vi.stubGlobal(
+        "process",
+        Object.assign(Object.create(process), { isMainFrame: true, argv: [...process.argv, ...argv] }),
+      );
+      vi.stubGlobal("location", { href: "ocw-app://workspace/login" });
+      await import("../preload/workspace");
+      const bridge = expose.mock.calls.find(([name]) => name === "ocwWorkspace")?.[1] as {
+        connectorLoopback?: (c: unknown) => Promise<unknown>;
+      };
+      if (!argv.length) {
+        expect(bridge.connectorLoopback).toBeUndefined();
+        continue;
+      }
+      invoke.mockResolvedValueOnce({ port: 50000, flowToken: "t".repeat(43) });
+      await expect(bridge.connectorLoopback?.({ op: "prepare" })).resolves.toEqual({
+        port: 50000,
+        flowToken: "t".repeat(43),
+      });
+      expect(invoke).toHaveBeenLastCalledWith("workspace:connector-loopback", { op: "prepare" });
+      invoke.mockRejectedValueOnce(new Error("No handler registered"));
+      await expect(bridge.connectorLoopback?.({ op: "prepare" })).resolves.toBeNull();
+      const calls = invoke.mock.calls.length;
+      await expect(bridge.connectorLoopback?.({ op: "x".repeat(300) })).resolves.toBeNull();
+      expect(invoke.mock.calls.length).toBe(calls);
+    }
+  } finally {
+    vi.unstubAllGlobals();
+    vi.doUnmock("electron");
+  }
+});
+
 describe("scoped folder APIs (ADR-0072)", () => {
   it("issues only the two typed consent requests in the main top frame and rejects paths in either direction", async () => {
     const { folderBridge } = await import("../preload/folders");

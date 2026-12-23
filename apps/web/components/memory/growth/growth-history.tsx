@@ -6,7 +6,7 @@ import { type RefObject, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { type GrowthKey, useGrowthHistory, useGrowthRun } from "@/lib/memory-growth-queries";
 import { memoryHref } from "@/lib/memory-tree";
-import { growthReasonText, growthStateText, RecentRun } from "./growth-status";
+import { growthModelLine, growthReasonText, growthStateText, RecentRun } from "./growth-status";
 import { GrowthSuggestions } from "./growth-suggestions";
 
 const purposeText: Record<GrowthPurpose, string> = {
@@ -49,9 +49,7 @@ export function ReviewDetail({ run, onNavigate }: { run: GrowthRunDetail; onNavi
   return (
     <div className="grid min-w-0 gap-3 px-3 pb-3 text-sm">
       {!!run.model && run.calls > 0 && (
-        <p className="text-muted-foreground text-xs [overflow-wrap:anywhere]">
-          {run.model.modelId} · {run.model.backend === "org_key" ? "Metered" : "Mock"} · {run.model.provider}
-        </p>
+        <p className="text-muted-foreground text-xs [overflow-wrap:anywhere]">{growthModelLine(run.model)}</p>
       )}
       {!!run.steps.length && (
         <ul className="grid gap-1 text-xs">

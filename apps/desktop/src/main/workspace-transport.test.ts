@@ -22,11 +22,22 @@ import { requestDesktopEditor } from "./control-client";
 import { LOCAL_RUNTIME_SENTENCES, LocalRuntimeUnavailable } from "./runtime-unavailable";
 import {
   createWorkspaceTransport,
+  GENERIC_TIMEOUT_MS,
   type WorkspaceEditorSource,
   type WorkspacePromptSource,
 } from "./workspace-transport";
 
 vi.mock("./control-client", () => ({ requestDesktopEditor: vi.fn() }));
+
+/** ADR-0116: an untyped member shape is at most a generic member request, never one with the typed checks. */
+function unavailable<T extends { method: string; path: string }>(calls: T[]): T[] {
+  return calls.filter((call) => {
+    const op = workspaceOperation(call.method, call.path);
+    if (!op?.generic) return true;
+    expect(op.primary ?? op.admission ?? op.transfer ?? op.textDownload ?? op.raw, call.path).toBeUndefined();
+    return false;
+  });
+}
 
 const recordSocket = vi.hoisted(() => vi.fn());
 vi.mock("electron", () => ({
@@ -156,7 +167,7 @@ it("packaged history and transcript accept only bounded GETs from the current wo
     send.mockResolvedValueOnce(Response.json(profile));
     expect((await request(me)).status).toBe(200);
     send.mockClear();
-    for (const bad of [
+    for (const bad of unavailable([
       { ...call, body: {} },
       { ...call, headers: { Cookie: "invalid" } },
       { ...call, viewer: undefined },
@@ -179,7 +190,7 @@ it("packaged history and transcript accept only bounded GETs from the current wo
         transcript.replace("transcript", "%74ranscript"),
         `https://unrelated.invalid${path}`,
       ].map((path) => ({ ...call, path })),
-    ])
+    ]))
       expect((await request(bad)).status).toBe(400);
     expect((await request({ ...call, viewer: { ...viewer, sessionId: randomUUID() } })).status).toBe(403);
     expect((await request(call, { ...event, senderFrame: frame() })).status).toBe(403);
@@ -247,7 +258,7 @@ it("packaged Follow and Unfollow are bound to one session", async () => {
     send.mockResolvedValueOnce(Response.json(profile));
     expect((await request(me)).status).toBe(200);
     send.mockClear();
-    for (const wrong of [
+    for (const wrong of unavailable([
       { ...call, viewer: undefined },
       { ...call, body: {} },
       { ...call, contentType: "application/json", body: { userId: viewer.userId } },
@@ -262,7 +273,7 @@ it("packaged Follow and Unfollow are bound to one session", async () => {
         path.replace(sessionId, `${sessionId}/${randomUUID()}`),
         path.replace("follow", "%66ollow"),
       ].map((path) => ({ ...call, path })),
-    ])
+    ]))
       expect((await request(wrong)).status).toBe(400);
     expect((await request({ ...call, viewer: { ...viewer, organizationId: randomUUID() } })).status).toBe(
       403,
@@ -878,7 +889,7 @@ describe("installed workspace operations", () => {
       { sessionId: randomUUID() },
     ])
       expect((await request({ ...call, viewer: { ...viewer, ...patch } })).status).toBe(403);
-    for (const input of [
+    for (const input of unavailable([
       { ...call, viewer: undefined },
       { ...call, method: "DELETE" },
       { ...call, path: `${call.path}?redirect=x` },
@@ -889,7 +900,7 @@ describe("installed workspace operations", () => {
       { ...call, path: `/api/v1/work-projects/${randomUUID()}/other` },
       { ...call, headers: { cookie: "x" } },
       { ...call, path: "/api/v1/setup/status" },
-    ])
+    ]))
       expect((await request(input)).status).toBe(400);
     expect(send).toHaveBeenCalledOnce();
     send.mockResolvedValueOnce(Response.json({ sessions: [], token: randomUUID() }));
@@ -1724,6 +1735,51 @@ describe("installed resource transfers", () => {
     expect(Array.from(new Uint8Array(await new Response(init.body).arrayBuffer()))).toEqual([1, 2, 3]);
     expect((await peer.request(cmd(id, { op: "finish" }))).status).not.toBe(200);
   });
+  it("keeps a skill working-copy upload URL in main and sends only the declared size, type and bytes", async () => {
+    const peer = await owner(),
+      skillId = randomUUID(),
+      id = randomUUID();
+    const path = `/api/v1/skills/${skillId}/working/upload`;
+    const body = {
+      path: "assets/logo.bin",
+      bytes: 3,
+      contentType: "application/octet-stream",
+      sha256: "a".repeat(64),
+    };
+    const call = { method: "POST", path, viewer, contentType: "application/json", body };
+    peer.send.mockResolvedValueOnce(
+      Response.json({
+        uploadUrl: signed,
+        headers: { "content-type": "application/octet-stream" },
+        expiresAt: expiresAt(),
+      }),
+    );
+    const issued = await peer.request(call);
+    expect(issued.status).toBe(200);
+    const ticket = (issued.data as { uploadUrl: string }).uploadUrl;
+    expect(ticket).toMatch(/^https:\/\/object\.invalid\/[a-f0-9-]+$/);
+    expect(JSON.stringify(issued.data)).not.toContain(signed);
+    const start = { op: "open", method: "PUT", path: ticket, size: 3 };
+    expect((await peer.request(cmd(randomUUID(), { ...start, size: 4 }))).status).toBe(403);
+    expect((await peer.request(cmd(id, start))).status).toBe(200);
+    expect((await peer.request(cmd(id, { op: "write", bytes: "AQID" }))).status).toBe(200);
+    peer.send.mockResolvedValueOnce(new Response(null, { status: 200 }));
+    expect((await peer.request(cmd(id, { op: "finish" }))).status).toBe(200);
+    const [url, init] = peer.send.mock.calls[1]!;
+    expect(url).toBe(signed);
+    expect(init).toMatchObject({ method: "PUT", credentials: "omit", redirect: "error" });
+    expect(new Headers(init.headers).get("content-type")).toBe("application/octet-stream");
+    // Bytes already stored: nothing to send, the answer passes through unchanged.
+    const stored = { uploadUrl: null, headers: {}, expiresAt: null };
+    peer.send.mockResolvedValueOnce(Response.json(stored));
+    expect(await peer.request(call)).toEqual({ status: 200, data: stored });
+    // A signature for other headers is refused rather than handed over.
+    peer.send.mockResolvedValueOnce(
+      Response.json({ uploadUrl: signed, headers: { "x-amz-acl": "public-read" }, expiresAt: expiresAt() }),
+    );
+    expect((await peer.request(call)).status).not.toBe(200);
+  });
+
   // OCW-004, OCW-013, OCW-014: the `proxy` profile serves the bucket on the workspace's own origin
   // (OCW_S3_PUBLIC_URL = OCW_PUBLIC_API_URL), so a presigned object URL shares the API's origin.
   const sameOrigin = (path: string) =>
@@ -1899,6 +1955,125 @@ describe("installed resource transfers", () => {
     ]) {
       expect((await peer.request(cmd(randomUUID(), step))).status).toBeGreaterThanOrEqual(400);
     }
+    expect(peer.send).not.toHaveBeenCalled();
+  });
+  it("sends a fixed raw upload once with its exact type, proof and headers, and forwards the API's answer", async () => {
+    const proof = "C".repeat(43);
+    const receipt = randomUUID();
+    const selection = [randomUUID(), randomUUID()].join(",");
+    for (const [path, contentType, extra] of [
+      ["/api/v1/me/dictation?durationMs=1500", "audio/webm", {}],
+      [`/api/v1/me/meetings/audio/${randomUUID()}/segments/2/${randomUUID()}`, "audio/wav", {}],
+      ["/api/v1/keychain/import/preview", "application/octet-stream", {}],
+      [
+        "/api/v1/keychain/import/confirm",
+        "application/octet-stream",
+        {
+          confirmation: proof,
+          headers: { "x-ocw-import-receipt": receipt, "x-ocw-import-selection": selection },
+        },
+      ],
+    ] as const) {
+      const peer = await owner(),
+        id = randomUUID();
+      const start = { op: "open", method: "POST", path, size: 3, contentType, ...extra };
+      expect((await peer.request(cmd(id, start))).status, path).toBe(200);
+      expect((await peer.request(cmd(id, { op: "write", bytes: "AQID" }))).status).toBe(200);
+      peer.send.mockResolvedValueOnce(Response.json({ text: "hello" }));
+      expect(await peer.request(cmd(id, { op: "finish" }))).toEqual({ status: 200, data: { text: "hello" } });
+      expect(peer.send).toHaveBeenCalledOnce();
+      const [url, init] = peer.send.mock.calls[0]!;
+      expect(url).toBe(base + path);
+      expect(init).toMatchObject({ method: "POST", credentials: "include", redirect: "error" });
+      const headers = new Headers(init.headers);
+      expect(headers.get("content-type")).toBe(contentType);
+      expect(headers.get("x-ocw-viewer")).toBe(workspaceViewerKey(viewer));
+      expect(headers.get("x-ocw-confirmation")).toBe("confirmation" in extra ? proof : null);
+      expect(headers.get("x-ocw-import-receipt")).toBe("headers" in extra ? receipt : null);
+      // The bytes went once, and the main-held copy is wiped after the request.
+      expect(Array.from(new Uint8Array(init.body as Uint8Array))).toEqual([0, 0, 0]);
+      expect((await peer.request(cmd(id, { op: "read" }))).status).not.toBe(200);
+    }
+  });
+  it("wipes a raw upload's bytes in main on every exit: cancel, a refused write, expiry and close", async () => {
+    const made: Buffer[] = [];
+    const from = Buffer.from.bind(Buffer) as (...args: unknown[]) => Buffer;
+    const spy = vi.spyOn(Buffer, "from").mockImplementation(((...args: unknown[]) => {
+      const out = from(...args);
+      if (args[1] === "base64") made.push(out);
+      return out;
+    }) as typeof Buffer.from);
+    const path = "/api/v1/me/dictation?durationMs=1500";
+    const start = { op: "open", method: "POST", path, size: 6, contentType: "audio/webm" };
+    const wiped = () => made.length > 0 && made.every((b) => b.every((x) => x === 0));
+    try {
+      for (const exit of ["cancel", "refused", "expired", "closed"] as const) {
+        made.length = 0;
+        if (exit === "expired") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          const peer = await owner(),
+            id = randomUUID();
+          expect((await peer.request(cmd(id, start))).status).toBe(200);
+          expect((await peer.request(cmd(id, { op: "write", bytes: "AQID" }))).status).toBe(200);
+          expect(wiped()).toBe(false);
+          if (exit === "cancel") await peer.request(cmd(id, { op: "cancel" }));
+          // Too many bytes for the declared size: refused, and the stream ends.
+          if (exit === "refused")
+            expect((await peer.request(cmd(id, { op: "write", bytes: "AQIDBAU=" }))).status).toBe(413);
+          if (exit === "expired") await vi.advanceTimersByTimeAsync(5 * 60_000 + 1);
+          if (exit === "closed") peer.transport.close();
+          expect(wiped(), exit).toBe(true);
+          expect(peer.send).not.toHaveBeenCalled();
+        } finally {
+          if (exit === "expired") vi.useRealTimers();
+        }
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it("forwards a raw upload's standard error and refuses every other shape before any request", async () => {
+    const peer = await owner(),
+      id = randomUUID();
+    const path = "/api/v1/me/dictation?durationMs=900";
+    const start = { op: "open", method: "POST", path, size: 3, contentType: "audio/webm" };
+    expect((await peer.request(cmd(id, start))).status).toBe(200);
+    expect((await peer.request(cmd(id, { op: "write", bytes: "AQID" }))).status).toBe(200);
+    peer.send.mockResolvedValueOnce(
+      Response.json(
+        { error: { code: "dictation_cap", message: "Limit reached.", extra: 1 } },
+        { status: 429 },
+      ),
+    );
+    expect(await peer.request(cmd(id, { op: "finish" }))).toEqual({
+      status: 429,
+      data: { error: { code: "dictation_cap", message: "Limit reached." } },
+    });
+    peer.send.mockClear();
+    const preview = "/api/v1/keychain/import/preview";
+    for (const step of [
+      { ...start, contentType: "audio/webm;codecs=opus" },
+      { ...start, contentType: "video/webm" },
+      { ...start, contentType: undefined },
+      { ...start, size: 0 },
+      { ...start, size: 10 * 1024 * 1024 + 1 },
+      { ...start, method: "PUT" },
+      { ...start, body: {} },
+      { ...start, confirmation: "C".repeat(43) },
+      { ...start, headers: { "x-ocw-import-receipt": randomUUID() } },
+      { ...start, path: "/api/v1/me/dictation" },
+      { ...start, path: preview, contentType: "application/octet-stream", size: 2 * 1024 * 1024 + 1 },
+      { ...start, path: preview, contentType: "application/octet-stream", headers: { "x-ocw-other": "1" } },
+      {
+        ...start,
+        path: "/api/v1/keychain/import/confirm",
+        contentType: "application/octet-stream",
+        headers: { "x-ocw-import-receipt": "not-an-id" },
+      },
+      { ...start, path: "/api/v1/mcp-servers", contentType: "application/octet-stream" },
+      { op: "open", method: "GET", path: "/api/v1/connectors", contentType: "application/json" },
+    ])
+      expect((await peer.request(cmd(randomUUID(), step))).status, JSON.stringify(step)).toBe(400);
     expect(peer.send).not.toHaveBeenCalled();
   });
 });
@@ -2686,7 +2861,7 @@ describe("primary Work Zone requests and private host consent", () => {
     const { request, send, transport } = fixture();
     send.mockResolvedValueOnce(Response.json(profile));
     await request(me);
-    for (const invalid of [
+    for (const invalid of unavailable([
       get(`${inbox}/by-operation/not-a-uuid`),
       get(`${inbox}/by-operation%2F${operationId}`),
       get(`${status}%2Fdecision`),
@@ -2697,7 +2872,7 @@ describe("primary Work Zone requests and private host consent", () => {
       json("DELETE", status, { expectedRevision: 0 }),
       json("POST", grants, { ...permission, expectedRevision: 0, expiresAt: receipt.expiresAt }),
       json("DELETE", `${grants}/${grant.id}`, { expectedRevision: 1 }),
-    ])
+    ]))
       expect((await request(invalid)).status).toBe(400);
     expect(send).toHaveBeenCalledOnce();
     for (const [call, http, data] of calls) {
@@ -2849,7 +3024,7 @@ it("admits scoped file search and exact validation only on the checked primary w
     send.mockClear();
     expect(await detached.request(childEvent, call)).toEqual({ status: 403, data: null });
     detached.close();
-    for (const wrong of [
+    for (const wrong of unavailable([
       { ...call, viewer: undefined },
       { ...call, contentType: undefined },
       { ...call, headers: { "x-ocw-viewer": "other" } },
@@ -2876,7 +3051,7 @@ it("admits scoped file search and exact validation only on the checked primary w
         { path: "docs/other.md" },
         { prefix: "../bad" },
       ].map((extra) => ({ ...call, body: { ...body, ...extra } })),
-    ])
+    ]))
       expect(await request(wrong)).toEqual({ status: 400, data: null });
     for (const key of ["userId", "sessionId", "organizationId"])
       expect(await request({ ...call, viewer: { ...viewer, [key]: randomUUID() } })).toEqual({
@@ -4238,5 +4413,236 @@ describe("installed personal archive", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("generic member operations (ADR-0116)", () => {
+  const viewer = {
+    userId: profile.user.id,
+    organizationId: profile.organization.id,
+    sessionId: profile.sessionId,
+  };
+  const path = "/api/v1/mcp-servers";
+  const post = { method: "POST", path, viewer, contentType: "application/json", body: { name: "Docs" } };
+  async function signedIn() {
+    const harness = fixture();
+    harness.send.mockResolvedValueOnce(Response.json(profile));
+    expect((await harness.request(me)).status).toBe(200);
+    harness.send.mockClear();
+    return harness;
+  }
+
+  it("forwards one exact request bound to the viewer and returns the API's JSON without a schema", async () => {
+    const { request, send } = await signedIn();
+    const data = { id: randomUUID(), anything: ["kept", 1, null] };
+    send.mockResolvedValueOnce(Response.json(data, { status: 201 }));
+    expect(await request(post)).toEqual({ status: 201, data });
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      base + path,
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify(post.body),
+        credentials: "include",
+        redirect: "error",
+        cache: "no-store",
+        referrerPolicy: "no-referrer",
+      }),
+    );
+    const headers = new Headers(send.mock.calls[0]![1].headers);
+    expect(headers.get("x-ocw-workspace")).toBe("installed");
+    expect(headers.get("x-ocw-client")).toBe("desktop");
+    expect(headers.get("x-ocw-viewer")).toBe(workspaceViewerKey(viewer));
+    expect(headers.get("content-type")).toBe("application/json");
+    expect(headers.has("origin")).toBe(false);
+    expect(headers.has("x-ocw-confirmation")).toBe(false);
+    for (const status of [200, 202]) {
+      send.mockResolvedValueOnce(Response.json([1, 2], { status }));
+      expect(await request(post)).toEqual({ status, data: [1, 2] });
+    }
+    send.mockResolvedValueOnce(new Response(null, { status: 200 }));
+    expect(await request({ method: "GET", path: "/api/v1/me/sessions", viewer })).toEqual({
+      status: 200,
+      data: null,
+    });
+  });
+
+  it("answers 204 without reading a body", async () => {
+    const { request, send } = await signedIn();
+    const cancel = vi.fn(async () => {});
+    const body = { cancel } as unknown as ReadableStream;
+    send.mockResolvedValueOnce({
+      status: 204,
+      ok: true,
+      redirected: false,
+      url: `${base}${path}/${randomUUID()}`.replace(/.*/, ""),
+      headers: new Headers(),
+      body,
+    } as unknown as Response);
+    expect(await request({ method: "DELETE", path: `${path}/${randomUUID()}`, viewer })).toEqual({
+      status: 204,
+      data: null,
+    });
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("forwards the API's standard error fields and nothing else", async () => {
+    const { request, send } = await signedIn();
+    const denialId = randomUUID();
+    send.mockResolvedValueOnce(
+      Response.json(
+        {
+          error: { code: "forbidden", message: "Not allowed.", details: { id: 1 }, denialId, secret: "x" },
+          more: 1,
+        },
+        { status: 403 },
+      ),
+    );
+    expect(await request(post)).toEqual({
+      status: 403,
+      data: { error: { code: "forbidden", message: "Not allowed.", details: { id: 1 }, denialId } },
+    });
+    send.mockResolvedValueOnce(
+      Response.json({ error: { code: "x", message: "y", denialId: 5 } }, { status: 409 }),
+    );
+    expect(await request(post)).toEqual({ status: 409, data: { error: { code: "x", message: "y" } } });
+    send.mockResolvedValueOnce(
+      new Response("<html>", { status: 500, headers: { "content-type": "text/html" } }),
+    );
+    expect(await request(post)).toEqual({ status: 500, data: null });
+    send.mockResolvedValueOnce(Response.json({ message: "loose" }, { status: 400 }));
+    expect(await request(post)).toEqual({ status: 400, data: null });
+    send.mockResolvedValueOnce(
+      Response.json({ error: { code: "big", message: "x".repeat(20_000) } }, { status: 422 }),
+    );
+    expect(await request(post)).toEqual({ status: 422, data: null });
+    // Typed ordinary member reads forward errors too.
+    send.mockResolvedValueOnce(
+      Response.json({ error: { code: "not_found", message: "Gone." } }, { status: 404 }),
+    );
+    expect(await request({ method: "GET", path: "/api/v1/connectors", viewer })).toEqual({
+      status: 404,
+      data: { error: { code: "not_found", message: "Gone." } },
+    });
+    // A redirect or another response URL is never forwarded.
+    for (const changes of [{ redirected: true }, { url: `${base}/api/v1/other` }]) {
+      const res = Response.json({ ok: true });
+      Object.defineProperties(
+        res,
+        Object.fromEntries(Object.entries(changes).map(([k, value]) => [k, { value }])),
+      );
+      send.mockResolvedValueOnce(res);
+      expect(await request(post)).toEqual({ status: 502, data: null });
+    }
+  });
+
+  it("keeps primary operations on null error bodies", async () => {
+    const { request, send } = await signedIn();
+    const target = `/api/v1/work-sessions/${randomUUID()}`;
+    send.mockResolvedValueOnce(
+      Response.json({ error: { code: "forbidden", message: "No." } }, { status: 403 }),
+    );
+    const reply = await request({
+      method: "PATCH",
+      path: target,
+      viewer,
+      contentType: "application/json",
+      body: { title: "Name" },
+    });
+    expect(reply.data).toBeNull();
+  });
+
+  it("gives generic calls the API's own route budget, keeps 15 s for typed calls, and still cancels on lease end", async () => {
+    const { request, send, transport } = await signedIn();
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      // A slow member route (meeting minutes: a 30 s transcript read, then a 60 s model call) must not be cut at 15 s.
+      send.mockResolvedValueOnce(Response.json({ ok: true }));
+      expect((await request({ ...post, path: "/api/v1/me/meetings/minutes" })).status).toBe(200);
+      expect(timeout).toHaveBeenLastCalledWith(GENERIC_TIMEOUT_MS);
+      expect(GENERIC_TIMEOUT_MS).toBeGreaterThanOrEqual(120_000);
+      send.mockResolvedValueOnce(Response.json(profile));
+      expect((await request(me)).status).toBe(200);
+      expect(timeout).toHaveBeenLastCalledWith(15000);
+      // A pending generic call ends with the lease.
+      const started = Promise.withResolvers<AbortSignal>();
+      send.mockImplementationOnce((_url: string, init: RequestInit) => {
+        started.resolve(init.signal!);
+        // Like fetch, the call rejects once its signal aborts.
+        return new Promise<Response>((_resolve, reject) =>
+          init.signal!.addEventListener("abort", () => reject(init.signal!.reason)),
+        );
+      });
+      const pending = request(post);
+      const signal = await started.promise;
+      transport.navigate();
+      expect(signal.aborted).toBe(true);
+      expect((await pending).status).not.toBe(200);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("bounds generic bodies and replies at 2 MiB", async () => {
+    const { request, send } = await signedIn();
+    const big = { text: "x".repeat(2 * 1024 * 1024) };
+    expect(await request({ ...post, body: big })).toEqual({ status: 400, data: null });
+    expect(send).not.toHaveBeenCalled();
+    const near = { text: "x".repeat(1024 * 1024) };
+    send.mockResolvedValueOnce(Response.json({ ok: true }));
+    expect((await request({ ...post, body: near })).status).toBe(200);
+    send.mockResolvedValueOnce(Response.json({ text: "y".repeat(2 * 1024 * 1024) }));
+    expect(await request(post)).toEqual({ status: 502, data: null });
+  });
+
+  it("refuses denylisted, malformed, normalized and foreign-viewer paths without a fetch", async () => {
+    const { request, send } = await signedIn();
+    for (const bad of [
+      { ...post, path: "/api/v1/devices/pairings/approve" },
+      { ...post, path: "/api/v1/runtime/version" },
+      { ...post, path: "/api/v1/hooks/abc" },
+      { ...post, path: `${path}/../me` },
+      { ...post, path: `${path}/%2e%2e/me` },
+      { ...post, path: `${path}/a%5cb` },
+      { ...post, path: `${path}//x` },
+      { ...post, path: `${path}?a=1&a=2` },
+      { ...post, contentType: "application/octet-stream", body: new Uint8Array(3) },
+      { ...post, viewer: undefined },
+      { ...post, headers: { cookie: "x" } },
+    ])
+      expect((await request(bad)).status, bad.path).toBe(400);
+    expect((await request({ ...post, viewer: { ...viewer, userId: randomUUID() } })).status).toBe(403);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("fetches every grammar-valid path exactly as given", async () => {
+    const { request, send } = await signedIn();
+    for (const target of [`${path}/a:b@c`, `${path}/caf%C3%A9`, `${path}/a%7e`, `${path}/x~y.z`]) {
+      send.mockClear();
+      send.mockResolvedValueOnce(Response.json({ ok: true }));
+      expect((await request({ ...post, path: target })).status, target).toBe(200);
+      expect(send).toHaveBeenCalledExactlyOnceWith(base + target, expect.anything());
+    }
+  });
+
+  it("sends the one-use confirmation only when given", async () => {
+    const { request, send } = await signedIn();
+    const proof = "B".repeat(43);
+    send.mockResolvedValueOnce(Response.json({ ok: true }));
+    expect((await request({ ...post, confirmation: proof })).status).toBe(200);
+    expect(new Headers(send.mock.calls[0]![1].headers).get("x-ocw-confirmation")).toBe(proof);
+    expect((await request({ ...post, confirmation: "short" })).status).toBe(400);
+  });
+
+  it("never sends a raw upload as an ordinary request", async () => {
+    const { request, send } = await signedIn();
+    const call = {
+      method: "POST",
+      path: "/api/v1/me/dictation?durationMs=1000",
+      viewer,
+      contentType: "audio/webm",
+      body: new Uint8Array(32),
+    };
+    expect((await request(call)).status).toBe(400);
+    expect(send).not.toHaveBeenCalled();
   });
 });

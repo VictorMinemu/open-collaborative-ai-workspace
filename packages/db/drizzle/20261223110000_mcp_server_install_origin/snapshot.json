@@ -32956,6 +32956,32 @@
       "table": "memory_growth_steps"
     },
     {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "pool_account_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "memory_growth_steps"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "pool_model_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "memory_growth_steps"
+    },
+    {
       "type": "timestamp with time zone",
       "typeSchema": null,
       "notNull": true,
@@ -110891,7 +110917,7 @@
       "table": "ai_usage_daily"
     },
     {
-      "value": "(\"kind\" in ('chat','title') and \"generation_id\" is not null and \"conversation_id\" is not null)\n        or (\"kind\" in ('memory_review','skill_evaluation') and \"subject_id\" is not null and \"generation_id\" is null and \"conversation_id\" is null and \"backend\" in ('org_key','mock'))\n        or (\"kind\" in ('digest','session_summary','invocation') and \"subject_id\" is not null and \"generation_id\" is null)\n        or (\"kind\" = 'work_zone' and \"subject_id\" is not null and \"work_session_id\" is not null and \"generation_id\" is null and \"conversation_id\" is null)\n        or (\"kind\" = 'agent_turn' and \"subject_id\" is not null and \"generation_id\" is null and \"conversation_id\" is not null)\n        or (\"kind\" = 'agent_chat_title' and \"subject_id\" is not null and \"generation_id\" is null)",
+      "value": "(\"kind\" in ('chat','title') and \"generation_id\" is not null and \"conversation_id\" is not null)\n        or (\"kind\" in ('memory_review','skill_evaluation') and \"subject_id\" is not null and \"generation_id\" is null and \"conversation_id\" is null and (\"backend\" in ('org_key','mock') or (\"backend\" = 'pool_chatgpt' and \"pool_account_id\" is not null)))\n        or (\"kind\" in ('digest','session_summary','invocation') and \"subject_id\" is not null and \"generation_id\" is null)\n        or (\"kind\" = 'work_zone' and \"subject_id\" is not null and \"work_session_id\" is not null and \"generation_id\" is null and \"conversation_id\" is null)\n        or (\"kind\" = 'agent_turn' and \"subject_id\" is not null and \"generation_id\" is null and \"conversation_id\" is not null)\n        or (\"kind\" = 'agent_chat_title' and \"subject_id\" is not null and \"generation_id\" is null)",
       "name": "ai_usage_records_kind_check",
       "entityType": "checks",
       "schema": "app",
@@ -114412,14 +114438,14 @@
       "table": "memory_growth_runs"
     },
     {
-      "value": "\"model\" is null or coalesce(jsonb_typeof(\"model\")='object' and \"model\"->>'backend' in ('org_key','mock') and char_length(\"model\"->>'provider') between 1 and 64 and char_length(\"model\"->>'modelId') between 1 and 256 and octet_length(\"model\"::text)<=1024 and (\"model\" - 'backend' - 'provider' - 'modelId')='{}'::jsonb,false)",
+      "value": "\"model\" is null or coalesce(jsonb_typeof(\"model\")='object' and \"model\"->>'backend' in ('org_key','mock','pool') and char_length(\"model\"->>'provider') between 1 and 64 and char_length(\"model\"->>'modelId') between 1 and 256 and octet_length(\"model\"::text)<=1024 and (\"model\" - 'backend' - 'provider' - 'modelId')='{}'::jsonb,false)",
       "name": "growth_settings_model_ck",
       "entityType": "checks",
       "schema": "app",
       "table": "memory_growth_settings"
     },
     {
-      "value": "\"revision\">0 and char_length(\"time_zone\") between 1 and 100 and (not \"enabled\" or\n  (\"model\" is not null and \"enrolled_at\" is not null and \"next_run\" is not null and\n  (\"model\"->>'backend'='mock' or \"allow_metered\") and (not \"completions\" or \"skills\")\n  and (\"memory\" or \"style\" or \"patterns\" or \"skills\" or \"shared_scope_id\" is not null)))",
+      "value": "\"revision\">0 and char_length(\"time_zone\") between 1 and 100 and (not \"enabled\" or\n  (\"model\" is not null and \"enrolled_at\" is not null and \"next_run\" is not null and\n  (\"model\"->>'backend' in ('mock','pool') or \"allow_metered\") and (not \"completions\" or \"skills\")\n  and (\"memory\" or \"style\" or \"patterns\" or \"skills\" or \"shared_scope_id\" is not null)))",
       "name": "growth_settings_consent_ck",
       "entityType": "checks",
       "schema": "app",
@@ -114433,8 +114459,15 @@
       "table": "memory_growth_settings"
     },
     {
-      "value": "\"purpose\" in ('private','style','shared','completion','baseline','candidate') and \"state\" in ('reserved','dispatching','accounted','completed','incomplete','refused') and coalesce(jsonb_typeof(\"model\")='object' and \"model\"->>'backend' in ('org_key','mock') and char_length(\"model\"->>'provider') between 1 and 64 and char_length(\"model\"->>'modelId') between 1 and 256 and octet_length(\"model\"::text)<=1024 and (\"model\" - 'backend' - 'provider' - 'modelId')='{}'::jsonb,false) and (\"usage\" is null or (jsonb_typeof(\"usage\")='object' and octet_length(\"usage\"::text)<=512 and (\"usage\"-'inputTokens'-'outputTokens'-'estimated'-'cachedInputTokens'-'reasoningTokens')='{}'::jsonb))",
+      "value": "\"purpose\" in ('private','style','shared','completion','baseline','candidate') and \"state\" in ('reserved','dispatching','accounted','completed','incomplete','refused') and coalesce(jsonb_typeof(\"model\")='object' and \"model\"->>'backend' in ('org_key','mock','pool') and char_length(\"model\"->>'provider') between 1 and 64 and char_length(\"model\"->>'modelId') between 1 and 256 and octet_length(\"model\"::text)<=1024 and (\"model\" - 'backend' - 'provider' - 'modelId')='{}'::jsonb,false) and (\"usage\" is null or (jsonb_typeof(\"usage\")='object' and octet_length(\"usage\"::text)<=512 and (\"usage\"-'inputTokens'-'outputTokens'-'estimated'-'cachedInputTokens'-'reasoningTokens')='{}'::jsonb))",
       "name": "growth_step_shape_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "memory_growth_steps"
+    },
+    {
+      "value": "(\"pool_account_id\" is null) = (\"pool_model_id\" is null) and (\"pool_account_id\" is null or (\"model\"->>'backend'='pool' and \"usage\" is not null and char_length(\"pool_model_id\") between 1 and 256)) and (\"model\"->>'backend'<>'pool' or \"usage\" is null or \"pool_account_id\" is not null)",
+      "name": "growth_step_pool_ck",
       "entityType": "checks",
       "schema": "app",
       "table": "memory_growth_steps"
@@ -116029,7 +116062,7 @@
       "table": "skill_growth_evaluations"
     },
     {
-      "value": "\"example_revision\">=0 and cardinality(\"example_ids\")<=8 and coalesce(jsonb_typeof(\"model\")='object' and \"model\"->>'backend' in ('org_key','mock') and char_length(\"model\"->>'provider') between 1 and 64 and char_length(\"model\"->>'modelId') between 1 and 256 and octet_length(\"model\"::text)<=1024 and (\"model\" - 'backend' - 'provider' - 'modelId')='{}'::jsonb,false) and jsonb_typeof(\"scores\")='object' and octet_length(\"scores\"::text)<=8192 and (\"scores\"->>'status' in ('incomplete','no_examples','stale') or (\"scores\"->>'status'='complete' and \"baseline_step_id\" is not null and \"candidate_step_id\" is not null and \"baseline_step_id\"<>\"candidate_step_id\"))",
+      "value": "\"example_revision\">=0 and cardinality(\"example_ids\")<=8 and coalesce(jsonb_typeof(\"model\")='object' and \"model\"->>'backend' in ('org_key','mock','pool') and char_length(\"model\"->>'provider') between 1 and 64 and char_length(\"model\"->>'modelId') between 1 and 256 and octet_length(\"model\"::text)<=1024 and (\"model\" - 'backend' - 'provider' - 'modelId')='{}'::jsonb,false) and jsonb_typeof(\"scores\")='object' and octet_length(\"scores\"::text)<=8192 and (\"scores\"->>'status' in ('incomplete','no_examples','stale') or (\"scores\"->>'status'='complete' and \"baseline_step_id\" is not null and \"candidate_step_id\" is not null and \"baseline_step_id\"<>\"candidate_step_id\"))",
       "name": "growth_eval_shape_ck",
       "entityType": "checks",
       "schema": "app",

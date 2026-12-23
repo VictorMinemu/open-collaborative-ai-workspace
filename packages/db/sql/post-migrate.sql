@@ -3740,6 +3740,9 @@ BEGIN
         IS DISTINCT FROM ROW(OLD.id,OLD.organization_id,OLD.owner_user_id,OLD.agent_id,OLD.run_id,OLD.day,OLD.purpose,
             OLD.model,OLD.source_digest,OLD.created_at)
     OR (OLD.usage IS NOT NULL AND OLD.usage IS DISTINCT FROM NEW.usage)
+    -- ADR-0115: the pool account and model a pool step ran on are written once, with its measurement.
+    OR (OLD.usage IS NOT NULL AND ROW(OLD.pool_account_id,OLD.pool_model_id)
+        IS DISTINCT FROM ROW(NEW.pool_account_id,NEW.pool_model_id))
     OR NOT (NEW.state=OLD.state OR (OLD.state='reserved' AND NEW.state IN ('dispatching','refused','incomplete'))
       OR (OLD.state='dispatching' AND NEW.state IN ('accounted','incomplete'))
       OR (OLD.state='accounted' AND NEW.state IN ('completed','refused','incomplete'))

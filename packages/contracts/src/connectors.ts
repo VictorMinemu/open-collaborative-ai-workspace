@@ -341,9 +341,64 @@ export const MemberConnectorList = z.object({
 });
 export type MemberConnectorList = z.infer<typeof MemberConnectorList>;
 
-/** `POST /api/v1/connectors/:id/connect`: only where to send the browser; the flow state stays server-side. */
-export const ConnectStartResponse = z.object({ authorizeUrl: z.string() });
+/** A one-shot desktop loopback token (32 random bytes, base64url) and the release the API mints for it. */
+const LoopbackToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
+
+/**
+ * ADR-0116: where the installed desktop app listens for the end of a connector sign-in, on 127.0.0.1 only. The API
+ * sends the consenting browser there with a one-time release; a browser on another machine reaches its own loopback
+ * (nothing listens, or a listener for another token refuses), so the release never leaves the starting machine.
+ */
+export const ConnectorLoopback = z.strictObject({
+  port: z.number().int().min(1024).max(65535),
+  flowToken: LoopbackToken,
+});
+export type ConnectorLoopback = z.infer<typeof ConnectorLoopback>;
+
+/** `POST /api/v1/connectors/:id/connect` body: empty, or the installed client's loopback. */
+export const ConnectStartRequest = z.strictObject({ loopback: ConnectorLoopback.optional() });
+export type ConnectStartRequest = z.infer<typeof ConnectStartRequest>;
+
+/**
+ * `POST /api/v1/connectors/:id/connect`: only where to send the browser; the flow state stays server-side. A start
+ * from the installed desktop client with a loopback (ADR-0116) also gets `flowId`: the client opens the system
+ * browser, waits for the release on its loopback and redeems it with `POST /connectors/oauth/complete`.
+ */
+export const ConnectStartResponse = z.object({ authorizeUrl: z.string(), flowId: Id.optional() });
 export type ConnectStartResponse = z.infer<typeof ConnectStartResponse>;
+
+/**
+ * `POST /api/v1/connectors/oauth/complete`: redeem an installed sign-in. Only the session that started it, and only
+ * with the release its own loopback received.
+ */
+export const ConnectorOAuthCompleteRequest = z.strictObject({ flowId: Id, release: LoopbackToken });
+export type ConnectorOAuthCompleteRequest = z.infer<typeof ConnectorOAuthCompleteRequest>;
+
+/** The installed sign-in's end: connected (one use), or failed with the closed code. */
+export const ConnectorOAuthCompletion = z.discriminatedUnion("status", [
+  z.strictObject({
+    status: z.literal("connected"),
+    serverId: Id,
+    accountId: Id,
+    connectionId: Id.optional(),
+  }),
+  z.strictObject({ status: z.literal("failed"), code: ConnectorErrorCode }),
+]);
+export type ConnectorOAuthCompletion = z.infer<typeof ConnectorOAuthCompletion>;
+
+/** The installed workspace bridge's loopback calls (Electron main owns the listener). */
+export const ConnectorLoopbackCommand = z.discriminatedUnion("op", [
+  z.strictObject({ op: z.literal("prepare") }),
+  z.strictObject({ op: z.literal("await"), flowToken: LoopbackToken }),
+  z.strictObject({ op: z.literal("cancel"), flowToken: LoopbackToken }),
+]);
+export type ConnectorLoopbackCommand = z.infer<typeof ConnectorLoopbackCommand>;
+/** What `await` resolves to: the release the API sent to this machine's loopback, or why there is none. */
+export const ConnectorLoopbackResult = z.discriminatedUnion("ok", [
+  z.strictObject({ ok: z.literal(true), release: LoopbackToken }),
+  z.strictObject({ ok: z.literal(false), reason: z.enum(["timeout", "cancelled"]) }),
+]);
+export type ConnectorLoopbackResult = z.infer<typeof ConnectorLoopbackResult>;
 
 /** `PUT /api/v1/connectors/:id/secret`: the member's key for a `per_member_secret` connector. Write-only. */
 export const ConnectSecretRequest = z.object({ value: z.string().min(1).max(8192) });
@@ -1079,14 +1134,21 @@ export const ConnectorAccountRemoved = z.strictObject({ defaultAccountId: Id.nul
 export const ConnectorAccountCreate = z.strictObject({
   label: ConnectorAccountLabel,
   secret: ConnectSecretRequest.shape.value.optional(),
+  loopback: ConnectorLoopback.optional(),
 });
 export type ConnectorAccountCreate = z.infer<typeof ConnectorAccountCreate>;
+/** `POST /api/v1/connectors/:id/accounts/:accountId/reconnect`: a replacement key, or a sign-in (with a loopback). */
+export const ConnectorAccountReconnect = z.strictObject({
+  secret: z.string().min(1).max(8192).optional(),
+  loopback: ConnectorLoopback.optional(),
+});
+export type ConnectorAccountReconnect = z.infer<typeof ConnectorAccountReconnect>;
 export const ConnectorAccountPatch = z
   .strictObject({ label: ConnectorAccountLabel.optional(), isDefault: z.literal(true).optional() })
   .refine((p) => p.label !== undefined || p.isDefault === true);
 export const ConnectorAccountCreateAnswer = z.union([
   z.strictObject({ account: ConnectorAccount }),
-  z.strictObject({ authorizeUrl: z.string().max(16384) }),
+  z.strictObject({ authorizeUrl: z.string().max(16384), flowId: Id.optional() }),
 ]);
 export type ConnectorAccountCreateAnswer = z.infer<typeof ConnectorAccountCreateAnswer>;
 export const CONNECTOR_ACCOUNT_REFUSAL_CODES = [

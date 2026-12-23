@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import {
   CONNECT_SIGN_IN_WAIT_MS,
   ConnectorAccountAudienceChange,
   ConnectorAccountLabel,
-  type ConnectorErrorCode,
+  ConnectorErrorCode,
+  ConnectorLoopback,
   connectorOAuthUrls,
   isApiConnector,
   isOrgCredentialMode,
@@ -15,6 +17,7 @@ import { z } from "zod";
 import { authOf, type Core, tenant } from "../../core";
 import { egressFor } from "../../lib/egress";
 import { HttpError } from "../../lib/errors";
+import { installedMemberRequest } from "../identity";
 import { oauthClientsOf, setAuthFailure, setOAuthStatus } from "../mcp";
 import { apiHostFindings } from "./api-host";
 import type { ApiDiscoveredAuth } from "./api-oauth";
@@ -41,6 +44,12 @@ export const CONNECTOR_CLIENT_NAME = "Open Collaborative AI Workspace";
  */
 export const CONNECT_FLOW_TTL_S = CONNECT_SIGN_IN_WAIT_MS / 1000;
 export const connectFlowKey = (state: string) => `ocw:conn:oauth:${state}`;
+/**
+ * ADR-0116: an installed member sign-in's completion record, keyed by the flow id only the starting desktop session
+ * knows. `pending` until the browser's callback, then `ready` (the code) or `failed`, each with the sha256 of the
+ * one-time release the callback sent to the starting machine's loopback. Only that release redeems it.
+ */
+export const installedFlowKey = (flowId: string) => `ocw:conn:oauth:installed:${flowId}`;
 /** `buildAuthorization` states are 32 random bytes, base64url: anything else is never looked up. */
 export const STATE_RE = /^[A-Za-z0-9_-]{43}$/u;
 
@@ -121,6 +130,15 @@ export const FlowRecord = z
     agentId: z.string().optional(),
     shared: FlowShared.optional(),
     connect: FlowConnect.optional(),
+    /**
+     * ADR-0116: `installed` when a member started from the installed desktop client with a loopback. The browser's
+     * callback then parks the outcome under `flowId` and sends the browser to `loopback` with a one-time release;
+     * `sessionId` (the starting session) redeems it with that release.
+     */
+    completion: z.enum(["browser", "installed"]).default("browser"),
+    flowId: z.uuid().optional(),
+    sessionId: z.string().optional(),
+    loopback: ConnectorLoopback.optional(),
     verifier: z.string(),
     redirectUri: z.string(),
     scope: z.string().nullable(),
@@ -162,6 +180,16 @@ export const FlowRecord = z
       message:
         "a connect request is completed only by a member, a shared account's or a bot account's sign-in",
     },
+  )
+  .refine(
+    (r) =>
+      r.completion === "installed"
+        ? r.principal === "member" &&
+          r.flowId !== undefined &&
+          r.sessionId !== undefined &&
+          r.loopback !== undefined
+        : r.flowId === undefined && r.sessionId === undefined && r.loopback === undefined,
+    { message: "an installed completion names its member flow, session and loopback, and only then" },
   );
 export type FlowRecord = z.infer<typeof FlowRecord>;
 
@@ -293,6 +321,7 @@ export async function startOAuthFlow(
     | {
         server: ServerRow;
         principal: Exclude<FlowPrincipal, "bot">;
+        loopback?: ConnectorLoopback | undefined;
         account?: FlowRecord["account"];
         /** 07.40-15: an `organization` sign-in that creates this shared account instead of the primary connection. */
         shared?: FlowShared;
@@ -310,7 +339,7 @@ export async function startOAuthFlow(
         connect?: FlowConnect;
       }
   ),
-): Promise<{ authorizeUrl: string }> {
+): Promise<{ authorizeUrl: string; flowId?: string }> {
   const { server, principal } = p;
   const auth = authOf(req);
   const oauthUrls = connectorOAuthUrls(core.env.OCW_PUBLIC_API_URL);
@@ -447,6 +476,13 @@ export async function startOAuthFlow(
       err instanceof ConnectorOAuthError ? err : new ConnectorOAuthError("discovery_failed"),
     );
   }
+  // ADR-0116: only a member's own sign-in from the installed client (exact origin, marker and viewer, checked by
+  // `installedMemberRequest` after the app hooks bound the viewer to the cookie owner) AND with a loopback completes
+  // there. A web-origin start never does, whatever headers or body it sends; organization and bot sign-ins keep the
+  // browser completion.
+  const loopback =
+    p.principal === "member" && p.loopback && installedMemberRequest(req, auth) ? p.loopback : undefined;
+  const flowId = loopback ? randomUUID() : undefined;
   const flow: FlowRecord = {
     organizationId: auth.organizationId,
     userId: auth.userId,
@@ -460,6 +496,8 @@ export async function startOAuthFlow(
     p.connect
       ? { connect: FlowConnect.parse(p.connect) }
       : {}),
+    completion: flowId ? "installed" : "browser",
+    ...(flowId && loopback ? { flowId, sessionId: auth.sessionId, loopback } : {}),
     verifier: started.codeVerifier,
     redirectUri: oauthUrls.redirectUri,
     scope: scope ?? null,
@@ -472,8 +510,38 @@ export async function startOAuthFlow(
       metadata: d.metadata as unknown as Record<string, unknown>,
     },
   };
+  if (flowId) {
+    const pending: InstalledFlowState = {
+      status: "pending",
+      userId: auth.userId,
+      organizationId: auth.organizationId,
+      sessionId: auth.sessionId,
+      serverId: server.id,
+    };
+    await core.bus.pub.set(installedFlowKey(flowId), JSON.stringify(pending), {
+      expiration: { type: "EX", value: CONNECT_FLOW_TTL_S },
+    });
+  }
   await core.bus.pub.set(connectFlowKey(started.state), JSON.stringify(flow), {
     expiration: { type: "EX", value: CONNECT_FLOW_TTL_S },
   });
-  return { authorizeUrl: started.authorizationUrl };
+  return flowId
+    ? { authorizeUrl: started.authorizationUrl, flowId }
+    : { authorizeUrl: started.authorizationUrl };
 }
+
+/** The completion record of an installed sign-in (ADR-0116): whose it is, and where the browser left it. */
+const owner = {
+  userId: z.string(),
+  organizationId: z.string(),
+  sessionId: z.string(),
+  serverId: z.string(),
+};
+/** sha256 (hex) of the one-time release; the release itself is never stored. */
+const releaseHash = z.string().regex(/^[0-9a-f]{64}$/u);
+export const InstalledFlowState = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("pending"), ...owner }),
+  z.object({ status: z.literal("ready"), ...owner, releaseHash, flow: FlowRecord, code: z.string() }),
+  z.object({ status: z.literal("failed"), ...owner, releaseHash, code: ConnectorErrorCode }),
+]);
+export type InstalledFlowState = z.infer<typeof InstalledFlowState>;

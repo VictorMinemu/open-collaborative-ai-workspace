@@ -1,8 +1,8 @@
 import {
+  GrowthModel,
   type GrowthRunSummary,
   type GrowthSettingsUpdate,
   MemoryGrowthSettings,
-  ModelRef,
 } from "@ocw/contracts";
 import { memoryGrowthRuns, memoryGrowthSettings, memoryGrowthSteps, type Tx, tenantOf } from "@ocw/db";
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
@@ -68,7 +68,7 @@ export async function readSettings(
       ? await growthReason(tx, policy, stored)
       : (stored?.reason ?? null);
   const enabled = pref.enabled && !reason;
-  const model = ModelRef.safeParse(pref.model);
+  const model = GrowthModel.safeParse(pref.model);
   const shared = policy.teams.some((t) => t.scopeId === pref.sharedScopeId);
   return MemoryGrowthSettings.parse({
     agentName: policy.bot.name,
@@ -137,6 +137,7 @@ export async function saveSettings(
     if (reason) throw forbidden("This review is unavailable.");
   }
   const model = next.model;
+  // Never a member's own plan (the subscription pool is its own explicit choice, ADR-0115).
   if (model?.backend === "chatgpt_plan") throw forbidden();
   if (
     !clear &&

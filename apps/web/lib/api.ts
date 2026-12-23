@@ -2,12 +2,14 @@ import {
   ApiError,
   INSTALLED_WORKSPACE_ORIGIN,
   WorkspaceAuthRequest,
+  type WorkspaceReply,
   WorkspaceRequest,
   type WorkspaceViewer,
   workspaceOperation,
 } from "@ocw/contracts";
 import { getRuntimeConfig } from "./config";
 import { trackWorkWrite, workDenialMessage } from "./work-session-rights";
+import { workspaceUpload } from "./workspace-transfer";
 
 /** Anything with a Zod-style `parse` (every schema exported by @ocw/contracts). */
 export interface Schema<T> {
@@ -76,6 +78,10 @@ interface RequestOptions<T> {
 interface Outgoing {
   body?: BodyInit;
   contentType?: string;
+  /** Installed private actions only: the one-use proof main sends as the confirmation header. */
+  confirmation?: string;
+  /** Installed raw uploads only: the operation's fixed extra headers, checked again in main. */
+  headers?: Record<string, string>;
 }
 
 interface RawRequestOptions<T> {
@@ -104,6 +110,28 @@ export function retryInstalledQuery(failureCount: number, error: unknown): boole
   return failureCount < 3;
 }
 
+const unsupportedWorkspaceOperation = () =>
+  new ApiRequestError(
+    405,
+    "unsupported_workspace_operation",
+    "This action isn't available in the desktop app.",
+  );
+
+/** ADR-0116: a fixed raw member upload goes through main's byte transfer with one of its exact types. */
+function workspaceRaw(method: string, path: string, outgoing: Outgoing, signal: AbortSignal | undefined) {
+  const raw = method === "POST" ? workspaceOperation(method, path)?.raw : undefined;
+  if (!raw || !(outgoing.body instanceof Blob)) throw unsupportedWorkspaceOperation();
+  // The API reads only the type itself (codec parameters aside).
+  const type = (outgoing.contentType ?? "").split(";", 1)[0]!.trim().toLowerCase();
+  if (!raw.types.includes(type) || !outgoing.body.size || outgoing.body.size > raw.maxBytes)
+    throw invalidWorkspaceRequest();
+  return workspaceUpload(path, outgoing.body, type, {
+    signal,
+    ...(outgoing.confirmation !== undefined ? { confirmation: outgoing.confirmation } : {}),
+    ...(outgoing.headers ? { headers: outgoing.headers } : {}),
+  });
+}
+
 function prepareWorkspaceRequest(
   method: string,
   path: string,
@@ -113,21 +141,19 @@ function prepareWorkspaceRequest(
   const op = workspaceOperation(method, path);
   if (
     (outgoing.body !== undefined && typeof outgoing.body !== "string") ||
+    outgoing.headers !== undefined ||
     (!op &&
       !WorkspaceAuthRequest.options.some(
         ({ shape }) => shape.method.value === method && shape.path.value === path,
       ))
   )
-    throw new ApiRequestError(
-      405,
-      "unsupported_workspace_operation",
-      "This action isn't available in the desktop app.",
-    );
+    throw unsupportedWorkspaceOperation();
   try {
     return WorkspaceRequest.parse({
       method,
       path,
       ...(op?.scope === "member" ? { viewer } : {}),
+      ...(outgoing.confirmation !== undefined ? { confirmation: outgoing.confirmation } : {}),
       ...(outgoing.body === undefined
         ? {}
         : { contentType: outgoing.contentType, body: JSON.parse(outgoing.body) }),
@@ -161,7 +187,7 @@ async function request<T>(method: string, path: string, opts: RequestOptions<T> 
 }
 
 /** One call: the same errors and parsing for JSON bodies and raw ones (`api.postRaw`). */
-async function send<T>(
+export async function send<T>(
   method: string,
   path: string,
   outgoing: Outgoing,
@@ -173,10 +199,20 @@ async function send<T>(
   if (workspace) {
     signal?.throwIfAborted();
     if (apiUrl !== INSTALLED_WORKSPACE_ORIGIN) throw invalidWorkspaceRequest();
-    const input = prepareWorkspaceRequest(method, path, outgoing, workspace.viewer);
-    const reply = await transport(() => workspace.request(input));
+    let reply: WorkspaceReply;
+    if (outgoing.body instanceof Blob) {
+      const upload = workspaceRaw(method, path, outgoing, signal);
+      reply = await transport(() => upload);
+    } else {
+      const input = prepareWorkspaceRequest(method, path, outgoing, workspace.viewer);
+      reply = await transport(() => workspace.request(input));
+    }
     signal?.throwIfAborted();
-    res = Response.json(reply.data, { status: reply.status });
+    // A 204 carries no body (ADR-0116 forwards it as such).
+    res =
+      reply.status === 204
+        ? new Response(null, { status: 204 })
+        : Response.json(reply.data, { status: reply.status });
   } else {
     res = await transport(() =>
       fetch(`${apiUrl}${path}`, {

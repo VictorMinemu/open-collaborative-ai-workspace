@@ -6,6 +6,8 @@ export const WorkspaceChannels = {
   socket: "workspace:socket",
   event: "workspace:event",
   route: "workspace:route",
+  /** ADR-0116: main's one-shot loopback for an installed connector sign-in. */
+  connectorLoopback: "workspace:connector-loopback",
 } as const;
 
 export const Channels = {

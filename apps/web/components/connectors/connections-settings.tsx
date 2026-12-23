@@ -50,6 +50,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { useIsDesktop } from "@/hooks/use-media-query";
 import { api, errorMessage, isApiError } from "@/lib/api";
 import { useDms } from "@/lib/chat-queries";
+import { getRuntimeConfig } from "@/lib/config";
 import {
   type ConnectorDisplayStatus,
   type ConnectorView,
@@ -59,6 +60,7 @@ import {
   conversationLabel,
   withdrawalView,
 } from "@/lib/connections-format";
+import { useInstalledConnectorSignIn } from "@/lib/connector-installed-signin";
 import {
   type PendingShare,
   rememberConnectReturn,
@@ -181,6 +183,9 @@ export function ConnectionsSettings() {
   const revokeShare = useRevokeShare();
   const wide = useIsDesktop();
   const desktopApp = useDesktop();
+  // ADR-0116: the installed workspace finishes the sign-in itself (the system browser, then the API's completion),
+  // so it never needs the browser hand-off of a plain desktop window.
+  const installedApp = !!getRuntimeConfig().workspace;
   const canManageServers = useCan("mcp.manage");
   const [banner, setBanner] = useState<Banner | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
@@ -193,6 +198,18 @@ export function ConnectionsSettings() {
   const [share, setShare] = useState<PendingShare | null>(null);
   const [autoConnect, setAutoConnect] = useState<string | null>(null);
   const [toProposals, setToProposals] = useState(false);
+  // The installed sign-in's end shows the same banners a browser return shows.
+  const signIn = useInstalledConnectorSignIn((end) => {
+    if (end.kind === "connected") {
+      setBanner({ kind: "success", serverId: end.serverId, back: takeConnectReturn(end.serverId) });
+      const pending = takePendingShare();
+      if (pending) setShare(pending);
+    } else {
+      setBanner({ kind: "error", code: end.code, serverId: end.subject ?? null });
+      takePendingShare();
+    }
+  });
+  const waitingFor = signIn.state.kind === "waiting" ? (signIn.state.subject ?? null) : null;
   /** A chat route to come back to (`?return=`), only when it is an internal app route (T-07.4-13-04). */
   const returnParam = params.get("return");
   const returnRoute = returnParam && isAgentCardRoute(returnParam) ? returnParam : null;
@@ -288,8 +305,16 @@ export function ConnectionsSettings() {
     setOpening(c.serverId);
     rememberConnectReturn(c.serverId, returnRoute);
     try {
-      const { authorizeUrl } = await connect.mutateAsync(c.serverId);
-      window.location.assign(authorizeUrl);
+      // The installed app sends main's loopback with the start and waits for the release; elsewhere the page goes
+      // to the provider.
+      const how = await signIn.start(
+        (loopback) => connect.mutateAsync({ serverId: c.serverId, loopback }),
+        c.serverId,
+      );
+      if (how === "installed") {
+        setOpening(null);
+        setBanner(null);
+      }
     } catch (err) {
       setOpening(null);
       setBanner({ kind: "error", code: isApiError(err) ? err.code : "unknown", serverId: c.serverId });
@@ -656,8 +681,10 @@ export function ConnectionsSettings() {
             connector={c}
             view={viewOf(c)}
             wide={wide}
-            desktopApp={desktopApp !== null}
+            desktopApp={desktopApp !== null && !installedApp}
             opening={opening === c.serverId}
+            waiting={waitingFor === c.serverId}
+            onCancel={() => signIn.cancel()}
             highlighted={highlighted === c.serverId}
             onPrimary={() => {
               const v = viewOf(c);
@@ -917,6 +944,8 @@ function ConnectorRow({
   wide,
   desktopApp,
   opening,
+  waiting = false,
+  onCancel,
   highlighted,
   onPrimary,
   onReplace,
@@ -927,6 +956,9 @@ function ConnectorRow({
   wide: boolean;
   desktopApp: boolean;
   opening: boolean;
+  /** ADR-0116: an installed sign-in for this row is open in the system browser. */
+  waiting?: boolean;
+  onCancel?: () => void;
   highlighted: boolean;
   onPrimary: () => void;
   onReplace: () => void;
@@ -988,7 +1020,30 @@ function ConnectorRow({
   // browser (Pitfall 7). The link opens this page there, which starts the flow once (`?connect=`).
   const handOff = desktopApp && view.primary?.kind === "connect" && !view.primary.disabled;
   let primary: ReactNode = null;
-  if (view.primary && handOff) {
+  if (waiting) {
+    primary = (
+      <div
+        className={cn("flex items-center gap-2", !wide && "w-full")}
+        data-testid={`connector-waiting-${c.serverId}`}
+      >
+        <span
+          role="status"
+          className="inline-flex min-w-0 flex-1 items-center gap-2 text-muted-foreground text-sm"
+        >
+          <Spinner /> Waiting for your browser…
+        </span>
+        <Button
+          variant="outline"
+          size={wide ? "sm" : "default"}
+          onClick={onCancel}
+          data-testid={`connector-cancel-${c.serverId}`}
+          className={cn(!wide && "h-11")}
+        >
+          Cancel
+        </Button>
+      </div>
+    );
+  } else if (view.primary && handOff) {
     primary = (
       <a
         href={`${window.location.origin}/settings/connections?connect=${c.serverId}`}

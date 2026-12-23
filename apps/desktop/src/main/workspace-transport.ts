@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   AccessTokenClaims,
+  ApiError,
   AssignPreview,
   AssignWorkSessionResult,
   AudiencePeople,
@@ -31,6 +32,7 @@ import {
   PERSONAL_EXPORT_LIMITS,
   PersonalExportRequest,
   PostArtifactResultResponse,
+  PRIVATE_CONFIRMATION_HEADER,
   PROMPT_ORIGIN_HEADER,
   PROMPT_ORIGIN_ROUTE,
   PROMPT_ORIGIN_TTL_MS,
@@ -243,6 +245,71 @@ async function readJson(res: Response, active: () => boolean, limit = maxReply):
   }
 }
 
+/** ADR-0116: the same bounds as a member reply. Equal to the API's global body limit. */
+const genericBytes = 2 * 1024 * 1024;
+/**
+ * ADR-0116: a generic member call waits as long as the API's own longest member-route budget (dictation's engine
+ * budget is 120 s; meeting minutes read the transcript for up to 30 s, then run a 60 s model call). The web client has
+ * no cap at all; main keeps one so a stuck socket still ends, and the lease still cancels it at once. The reviewed
+ * typed operations keep their 15 s.
+ */
+export const GENERIC_TIMEOUT_MS = 120_000;
+const errorBytes = 16 * 1024;
+
+/** A generic member reply: no schema, an empty body is null, anything else must be bounded JSON. */
+async function readGeneric(res: Response, active: () => boolean): Promise<unknown> {
+  if (!res.body || res.headers.get("content-length") === "0") {
+    void res.body?.cancel().catch(() => {});
+    return null;
+  }
+  const reader = res.body.getReader();
+  const bytes = new Uint8Array(genericBytes);
+  let size = 0;
+  try {
+    while (active()) {
+      const chunk = await reader.read();
+      if (!active()) break;
+      if (chunk.done) {
+        if (!size) return null;
+        if (!/^application\/json(?:\s*;|$)/i.test(res.headers.get("content-type") ?? ""))
+          throw new Error("Invalid reply");
+        return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size)));
+      }
+      if (size + chunk.value.length > genericBytes) break;
+      bytes.set(chunk.value, size);
+      size += chunk.value.length;
+    }
+    throw new Error("Reply refused");
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+}
+
+/** Only the standard error fields of the member's own request cross IPC, the same ones the web shows. */
+async function forwardedError(res: Response, active: () => boolean): Promise<WorkspaceReply> {
+  try {
+    const raw = await readJson(res, active, errorBytes);
+    const parsed = ApiError.safeParse(raw);
+    if (!active()) return denied(403);
+    if (!parsed.success) return denied(res.status);
+    const { code, message, details } = parsed.data.error;
+    const denialId = (raw as { error: { denialId?: unknown } }).error.denialId;
+    return {
+      status: res.status,
+      data: {
+        error: {
+          code,
+          message,
+          ...(details !== undefined ? { details } : {}),
+          ...(typeof denialId === "string" ? { denialId } : {}),
+        },
+      },
+    };
+  } catch {
+    return active() ? denied(res.status) : denied(403);
+  }
+}
+
 // Only the primary lease stores operation bindings. The task, quotation,
 // audience and card fields never go into this cache or into diagnostics.
 interface LaunchBinding {
@@ -441,9 +508,11 @@ async function exchange(
   bounded?: { signal: AbortSignal; offline?(): void },
   confirmed?: { challengeId: string; signal: AbortSignal },
 ): Promise<WorkspaceReply> {
+  const operation = workspaceOperation(call.method, call.path);
+  const generic = !!operation?.generic;
   const signal = AbortSignal.any([
     lease.cancel.signal,
-    AbortSignal.timeout(bounded ? 5000 : 15000),
+    AbortSignal.timeout(bounded ? 5000 : generic ? GENERIC_TIMEOUT_MS : 15000),
     ...(bounded ? [bounded.signal] : []),
     ...(confirmed ? [confirmed.signal] : []),
   ]);
@@ -452,10 +521,17 @@ async function exchange(
   lease.pending.add(permit);
   try {
     if (!active()) return denied(403);
-    const operation = workspaceOperation(call.method, call.path);
+    // A generic path must reach exactly the pinned API origin with the exact path and query, unnormalized.
+    if (generic) {
+      const target = URL.canParse(permit.url) ? new URL(permit.url) : null;
+      if (operation?.raw || target?.origin !== api || target.pathname + target.search !== call.path)
+        return denied(400);
+    }
     const body = "body" in call && call.body !== undefined ? JSON.stringify(call.body) : undefined;
-    const limit =
-      operation?.body === PersonalExportRequest
+    const confirmation = "confirmation" in call ? call.confirmation : undefined;
+    const limit = generic
+      ? genericBytes
+      : operation?.body === PersonalExportRequest
         ? PERSONAL_EXPORT_LIMITS.items * 80 + 1024
         : operation?.reply === WorkLaunchReview
           ? 262144
@@ -478,6 +554,7 @@ async function exchange(
           "x-ocw-client": "desktop",
           ...(confirmed ? { [PROMPT_ORIGIN_HEADER]: confirmed.challengeId } : {}),
           ...("viewer" in call && call.viewer ? { "x-ocw-viewer": workspaceViewerKey(call.viewer) } : {}),
+          ...(confirmation !== undefined ? { [PRIVATE_CONFIRMATION_HEADER]: confirmation } : {}),
           ...(body !== undefined ? { "content-type": "application/json" } : {}),
         },
         ...(body !== undefined ? { body } : {}),
@@ -502,6 +579,21 @@ async function exchange(
       call.path.includes("/prompts")
     )
       return await promptConflict(res, active);
+    const exact = !res.redirected && (!res.url || res.url === permit.url);
+    // ADR-0116: ordinary member requests answer with the API's own error. Primary and transfer ones keep null.
+    if (
+      active() &&
+      exact &&
+      res.status >= 400 &&
+      operation?.scope === "member" &&
+      !operation.primary &&
+      !operation.transfer
+    )
+      return await forwardedError(res, active);
+    if (generic && active() && exact && res.status === 204) {
+      void res.body?.cancel().catch(() => {});
+      return { status: 204, data: null };
+    }
     if (
       !active() ||
       res.redirected ||
@@ -521,6 +613,10 @@ async function exchange(
     ) {
       void res.body?.cancel().catch(() => {});
       return denied(502);
+    }
+    if (generic) {
+      const data = await readGeneric(res, active);
+      return active() ? { status: res.status, data } : denied(403);
     }
     const cap =
       operation?.reply === WorkSessionFileLookupResult
@@ -1580,7 +1676,11 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
         const data = await options.approveViewer(correlation, valid);
         return valid() ? { status: 200, data } : denied(403);
       }
-      if (call.method === "POST" && /^\/api\/v1\/mini-apps\/[^/]+\/(mounts|renew|rpc|close)$/.test(call.path))
+      if (
+        !op?.generic &&
+        call.method === "POST" &&
+        /^\/api\/v1\/mini-apps\/[^/]+\/(mounts|renew|rpc|close)$/.test(call.path)
+      )
         return mountAction(lease, api, call, valid);
       if (!lease.transfers)
         lease.transfers = workspaceTransfers(
@@ -1591,6 +1691,7 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
             objects: networkSession,
             chooseSave: options.chooseSave,
             readJson,
+            forwardError: forwardedError,
           },
           viewer,
         );
@@ -1604,7 +1705,8 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
         return valid() ? output : denied(403);
       }
     }
-    if (op?.transfer) return denied(400);
+    // Byte transfers and raw uploads only run through the transfer steps above.
+    if (op?.transfer || op?.raw) return denied(400);
     let proof: ReturnType<WorkspacePromptSource> = null;
     if (viewer && call.method === "POST" && PromptOriginTarget.safeParse(call.path).success) {
       if (attachment || !checked) return denied(403);
@@ -1686,7 +1788,8 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
         return denied(403);
       return { status: 200, data: grant };
     }
-    if (viewer && lease.transfers) {
+    // A generic reply is the API's own JSON. It never becomes a main-held link or upload grant.
+    if (viewer && lease.transfers && !op?.generic) {
       try {
         return lease.transfers.project(call.path, "body" in call ? call.body : undefined, res);
       } catch {

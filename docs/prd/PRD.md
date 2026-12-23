@@ -2686,7 +2686,9 @@ A private conversation must never automatically become shared memory.
 - A person may enroll a personal agent in a daily review of their own eligible writing. Show the payer,
   precise model, cost controls, schedule and maximum calls before consent. Require an explicit choice for
   metered use. Keep memory, style, team, pattern, skill and completed Work Zone review choices separate.
-  Allow pause and clearing from the same screen.
+  Allow pause and clearing from the same screen. The organization's ChatGPT subscription pool is an
+  explicit, unmetered choice that names the paying subscription instead of a model: the pool picks a small
+  model per call and each call records it ([ADR-0115](../adr/0115-memory-growth-on-the-subscription-pool.md)).
 - Limit automatic changes to authorized personal notes, bounded additions, corrections and retirements,
   and a weekly journal. Show changes and provide revision recovery. Team proposals need permission for every
   reader and a human decision on the exact change. A private source cannot become a team proposal.

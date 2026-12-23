@@ -82,4 +82,3 @@ verification:
   guardrail_verdict: accepted
 files_changed: [apps/api/src/modules/chat/transfer-source.ts, apps/api/src/modules/ai-chat/transfer-source.ts, apps/api/src/modules/transfers/delg-transfer-revision.int.test.ts]
 follow_up: "bot_tasks xmin (task source) still churns with task progress: same class, untouched"
-

@@ -37,6 +37,12 @@ if (process.isMainFrame === true) {
       };
     },
   };
+  // ADR-0116: only the main window opens a connector sign-in's loopback (main refuses every other window too).
+  if (process.argv.includes("--ocw-main-window"))
+    bridge.connectorLoopback = async (command) => {
+      if (!fits(command, 256)) return null;
+      return ipcRenderer.invoke(WorkspaceChannels.connectorLoopback, command).catch(() => null);
+    };
   contextBridge.exposeInMainWorld("ocwWorkspace", Object.freeze(bridge));
   // No destination or private reference appears on the command line. The
   // immutable proof entry does not install the ordinary window router.
