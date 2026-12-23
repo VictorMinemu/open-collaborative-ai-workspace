@@ -4,11 +4,15 @@ import type { SharedFileRef } from "@ocw/contracts";
 import { createContext, useContext } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import { DEFAULT_DOCK_PREFS, type DockPrefs, parseDockPrefs } from "@/lib/right-dock";
 
 interface ShellPrefs {
   railCollapsed: boolean;
-  toggleRail: () => void;
+  narrowRailExpanded: boolean;
+  toolsCollapsed: boolean;
+  toggleTools: () => void;
+  toggleRail: (narrow?: boolean) => void;
   /** The right dock (07.23 D-06, UI-SPEC § 7.5): its item, width and collapse, per browser. */
   dock: DockPrefs;
   /** Replaces the dock prefs; returning the same object changes nothing. */
@@ -27,10 +31,15 @@ function viewportWidth(): number {
 export function mergeShellPrefs(persisted: unknown, current: ShellPrefs): ShellPrefs {
   const stored =
     typeof persisted === "object" && persisted !== null && !Array.isArray(persisted) ? persisted : {};
-  const { railCollapsed, dock } = stored as { railCollapsed?: unknown; dock?: unknown };
+  const { railCollapsed, narrowRailExpanded, toolsCollapsed, dock } = stored as Partial<
+    Record<keyof ShellPrefs, unknown>
+  >;
   return {
     ...current,
+    toolsCollapsed: typeof toolsCollapsed === "boolean" ? toolsCollapsed : current.toolsCollapsed,
     railCollapsed: typeof railCollapsed === "boolean" ? railCollapsed : current.railCollapsed,
+    narrowRailExpanded:
+      typeof narrowRailExpanded === "boolean" ? narrowRailExpanded : current.narrowRailExpanded,
     dock: parseDockPrefs(dock, viewportWidth()),
   };
 }
@@ -46,7 +55,13 @@ export const useShellPrefs = create<ShellPrefs>()(
   persist(
     (set) => ({
       railCollapsed: false,
-      toggleRail: () => set((s) => ({ railCollapsed: !s.railCollapsed })),
+      narrowRailExpanded: false,
+      toolsCollapsed: false,
+      toggleTools: () => set((s) => ({ toolsCollapsed: !s.toolsCollapsed })),
+      toggleRail: (narrow = false) =>
+        set((s) =>
+          narrow ? { narrowRailExpanded: !s.narrowRailExpanded } : { railCollapsed: !s.railCollapsed },
+        ),
       dock: { ...DEFAULT_DOCK_PREFS },
       setDock: (next) =>
         set((s) => {
@@ -60,12 +75,22 @@ export const useShellPrefs = create<ShellPrefs>()(
       // A Shared pointer belongs only to this open viewer.
       partialize: (s) => ({
         railCollapsed: s.railCollapsed,
+        narrowRailExpanded: s.narrowRailExpanded,
+        toolsCollapsed: s.toolsCollapsed,
         dock: s.dock.item?.kind === "shared" ? { ...s.dock, item: null } : s.dock,
       }),
       merge: mergeShellPrefs,
     },
   ),
 );
+
+/** Keep a narrow window's choice independent of the full desktop layout. */
+export function useRailLayout() {
+  const narrow = useMediaQuery("(max-width: 1023px)");
+  const collapsed = useShellPrefs((s) => (narrow ? !s.narrowRailExpanded : s.railCollapsed));
+  const toggleRail = useShellPrefs((s) => s.toggleRail);
+  return { collapsed, toggle: () => toggleRail(narrow) };
+}
 
 export interface ShellContextValue {
   isDesktop: boolean;

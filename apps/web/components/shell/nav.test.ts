@@ -27,10 +27,15 @@ vi.mock("@/lib/approval-queries", async (importOriginal) => ({
 vi.mock("@/lib/agent-queries", () => ({ useAgentUnreadChats: () => 0 }));
 vi.mock("@/lib/inbox-queries", () => ({ useAgentNeedsYou: () => 0 }));
 
-/** The primary navigation (07.22 D-13): Teams is one tap away for every member, directly after Chat. */
+/** The main destinations keep their order across the rail and drawer. */
 describe("NAV_ITEMS", () => {
-  it("keeps Chat first, then Agent (07.23 D-01), Skills (07.27 U-1), then Teams for every member", () => {
-    expect(NAV_ITEMS.map((i) => i.id).slice(0, 4)).toEqual(["chat", "agent", "skills", "teams"]);
+  it("prioritizes the four workspace destinations and keeps Teams for every member", () => {
+    expect(NAV_ITEMS.filter((i) => i.primary).map((i) => i.id)).toEqual([
+      "chat",
+      "agent",
+      "work-zone",
+      "mini-apps",
+    ]);
     const teams = NAV_ITEMS.find((i) => i.id === "teams");
     expect(teams).toMatchObject({ id: "teams", label: "Teams", href: "/teams" });
     expect(teams?.permission).toBeUndefined();
@@ -44,6 +49,23 @@ describe("NAV_ITEMS", () => {
     expect(isActive(teams, "/teams/abc")).toBe(true);
     expect(isActive(teams, "/teamsx")).toBe(false);
     expect(activeItem("/teams/abc")?.id).toBe("teams");
+  });
+
+  it("keeps the current page and live counts reachable when Tools is folded", () => {
+    const view = (id: string, count: number) =>
+      renderToStaticMarkup(
+        createElement(NavLinkView, {
+          item: NAV_ITEMS.find((i) => i.id === id)!,
+          collapsed: false,
+          folded: true,
+          count,
+          waiting: 0,
+        }),
+      );
+    expect(view("memory", 0)).toBe("");
+    expect(view("memory", 2)).toContain("nav-memory-count");
+    expect(view("approvals", 3)).toContain("nav-approvals-count");
+    expect(view("chat", 0)).toContain('aria-current="page"');
   });
 
   it("has unique ids (they are the nav-<id> test ids)", () => {
@@ -180,14 +202,14 @@ describe("the Agent entry › waiting for you", () => {
   });
 });
 
-/** 07.27 (D-10, D-15, D-19; UI-SPEC R1, U-1): Skills right after Agent, hidden when the Skills module is off. */
+/** 07.27 (D-10, D-15, D-19; UI-SPEC R1, U-1): Skills first under Tools, hidden when the Skills module is off. */
 describe("the Skills entry", () => {
   const me = { personalAgents: undefined } as MeResponse;
   const rendered = () => renderToStaticMarkup(createElement(NavList, { me }));
 
-  it("Skills sits right after Agent and hides when the module is off", () => {
+  it("Skills leads Tools and hides when the module is off", () => {
     const ids = NAV_ITEMS.map((i) => i.id);
-    expect(ids[ids.indexOf("agent") + 1]).toBe("skills");
+    expect(ids[ids.indexOf("mini-apps") + 1]).toBe("skills");
     const skills = NAV_ITEMS.find((i) => i.id === "skills");
     expect(skills).toMatchObject({ id: "skills", label: "Skills", href: "/skills", permission: "skill.use" });
     expect(skills?.icon).toBe(Puzzle);

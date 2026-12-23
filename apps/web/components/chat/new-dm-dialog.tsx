@@ -175,52 +175,45 @@ function Picker({ initial, onDone }: { initial?: DmParticipant[] | undefined; on
     const on = picked.includes(keyOf(p));
     const reason = blockedReason(p);
     return (
-      <li key={keyOf(p)}>
-        <button
-          type="button"
-          role="option"
-          aria-selected={on}
-          aria-disabled={reason ? true : undefined}
-          title={reason ?? undefined}
-          data-testid="new-dm-option"
-          data-kind={p.kind}
-          data-name={p.name}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => toggle(p)}
+      <button
+        key={keyOf(p)}
+        type="button"
+        role="option"
+        aria-selected={on}
+        aria-disabled={reason ? true : undefined}
+        title={reason ?? undefined}
+        data-testid="new-dm-option"
+        data-kind={p.kind}
+        data-name={p.name}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => toggle(p)}
+        className={cn(
+          "flex w-full items-center gap-3 rounded-lg px-2 py-1.5 text-left outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/30",
+          reason ? "cursor-not-allowed opacity-50" : "hover:bg-accent",
+          on && "bg-accent/70",
+        )}
+      >
+        <PrincipalAvatar kind={p.kind} name={p.name} avatarUrl={p.avatarUrl} seed={p.id} className="size-8" />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-1.5">
+            <span className="truncate font-medium text-sm">{p.name}</span>
+            {p.kind === "agent" ? <BotBadge /> : null}
+            {p.personal ? <span className="shrink-0 text-muted-foreground text-xs">· yours</span> : null}
+          </span>
+          <span className="block truncate text-muted-foreground text-xs">
+            {reason && !on ? reason : `@${p.handle}`}
+          </span>
+        </span>
+        <span
+          aria-hidden
           className={cn(
-            "flex w-full items-center gap-3 rounded-lg px-2 py-1.5 text-left outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/30",
-            reason ? "cursor-not-allowed opacity-50" : "hover:bg-accent",
-            on && "bg-accent/70",
+            "flex size-5 shrink-0 items-center justify-center rounded-full border",
+            on ? "border-primary bg-primary text-primary-foreground" : "border-border",
           )}
         >
-          <PrincipalAvatar
-            kind={p.kind}
-            name={p.name}
-            avatarUrl={p.avatarUrl}
-            seed={p.id}
-            className="size-8"
-          />
-          <span className="min-w-0 flex-1">
-            <span className="flex items-center gap-1.5">
-              <span className="truncate font-medium text-sm">{p.name}</span>
-              {p.kind === "agent" ? <BotBadge /> : null}
-              {p.personal ? <span className="shrink-0 text-muted-foreground text-xs">· yours</span> : null}
-            </span>
-            <span className="block truncate text-muted-foreground text-xs">
-              {reason && !on ? reason : `@${p.handle}`}
-            </span>
-          </span>
-          <span
-            aria-hidden
-            className={cn(
-              "flex size-5 shrink-0 items-center justify-center rounded-full border",
-              on ? "border-primary bg-primary text-primary-foreground" : "border-border",
-            )}
-          >
-            {on ? <Check className="size-3" strokeWidth={3} /> : null}
-          </span>
-        </button>
-      </li>
+          {on ? <Check className="size-3" strokeWidth={3} /> : null}
+        </span>
+      </button>
     );
   };
 
@@ -312,22 +305,21 @@ function Picker({ initial, onDone }: { initial?: DmParticipant[] | undefined; on
           <p className="px-4 py-8 text-center text-muted-foreground text-sm">Nobody matches “{q}”.</p>
         ) : (
           <>
-            {people.length > 0 ? (
-              <section className="mb-3 last:mb-0">
-                <h3 className="px-4 pb-1 font-medium text-[11px] text-muted-foreground uppercase tracking-wider">
-                  People
-                </h3>
-                <ul className="px-2">{people.map(row)}</ul>
-              </section>
-            ) : null}
-            {bots.length > 0 ? (
-              <section className="mb-3 last:mb-0">
-                <h3 className="px-4 pb-1 font-medium text-[11px] text-muted-foreground uppercase tracking-wider">
-                  Bots
-                </h3>
-                <ul className="px-2">{bots.map(row)}</ul>
-              </section>
-            ) : null}
+            {(
+              [
+                ["People", people],
+                ["Bots", bots],
+              ] as const
+            ).map(([label, options]) =>
+              options.length > 0 ? (
+                <div key={label} role="group" aria-label={label} className="mb-3 px-2 last:mb-0">
+                  <div aria-hidden className="px-2 pb-1 font-medium text-xs text-muted-foreground">
+                    {label}
+                  </div>
+                  {options.map(row)}
+                </div>
+              ) : null,
+            )}
           </>
         )}
       </div>

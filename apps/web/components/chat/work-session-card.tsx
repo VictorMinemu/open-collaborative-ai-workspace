@@ -13,6 +13,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { CARD_ACTIONS } from "@/components/chat/agent-card-styles";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { FullAccessBadge } from "@/components/work-zone/full-access-badge";
@@ -182,10 +183,7 @@ export function WorkSessionCard({ messageId, card }: { messageId: string; card: 
           ) : null}
         </dl>
       </div>
-      <div
-        data-testid="agent-card-actions"
-        className="flex flex-wrap items-center gap-2 border-t bg-muted/35 px-3.5 py-2.5 dark:bg-white/[0.02]"
-      >
+      <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
         <Link
           href={`/work-zone/${encodeURIComponent(facts.workSessionId)}`}
           data-testid="agent-card-open"

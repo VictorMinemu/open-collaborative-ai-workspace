@@ -6,6 +6,7 @@ import { ArrowRight, Bell, BellRing, CheckCircle2, CircleAlert } from "lucide-re
 import Link from "next/link";
 import { useState } from "react";
 import { toast } from "sonner";
+import { CARD_ACTIONS } from "@/components/chat/agent-card-styles";
 import { HrProblemDialog, type HrProblemRow } from "@/components/hr/problem-dialog";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -173,7 +174,7 @@ export function HrRowList({
   const funding = rows.filter((r) => r.kind !== "payout");
   const payouts = rows.filter((r) => r.kind === "payout");
   const Heading = headingLevel;
-  const heading = "font-semibold text-[11.5px] text-foreground uppercase tracking-wider";
+  const heading = "font-medium text-xs text-foreground";
   return (
     <>
       {funding.length > 0 ? (
@@ -267,10 +268,7 @@ export function HrCard({
         <HrRowList rows={hr.rows} canMark={hr.canMark} actions={actions} idPrefix={`hr-${messageId}`} />
       </div>
       {openTarget || showFollow ? (
-        <div
-          data-testid="agent-card-actions"
-          className="flex flex-wrap items-center gap-2 border-t bg-muted/35 px-3.5 py-2.5 dark:bg-white/[0.02]"
-        >
+        <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
           {openTarget ? (
             <Link
               href={openTarget}

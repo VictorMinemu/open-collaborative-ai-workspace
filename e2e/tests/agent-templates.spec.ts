@@ -230,6 +230,7 @@ test("templates: a lead's template becomes a member's own agent; updates fork; c
   // ---- the lead writes the template in the editor and publishes v1
   const l = await openAs(browser, LEAD, project);
   await openBots(l.page);
+  await expect(l.page.getByRole("button", { name: "New template", exact: true })).toHaveCount(1);
   await l.page.getByTestId("template-new").click();
   const editor = l.page.getByTestId("template-editor");
   await expect(editor).toBeVisible();

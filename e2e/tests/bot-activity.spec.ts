@@ -264,7 +264,7 @@ test("while the turn runs Sam sees the live label; the reply replaces it with th
     async (pending) => {
       await expect.poll(pending).toBe(true);
       await expect(live).toHaveCount(1, { timeout: 20_000 });
-      await expect(label).toHaveText(first);
+      await expect(label).toHaveText("Writing reports/late.csv");
       await expect(live.getByTestId("message-author-live")).toHaveText(BOT);
       const announcement = live.getByTestId("bot-activity-announce");
       await expect(announcement).toHaveAttribute("aria-live", "polite");
@@ -283,7 +283,7 @@ test("while the turn runs Sam sees the live label; the reply replaces it with th
     },
   );
   expect(wrote).toContain("wrote reports/late.csv");
-  await expect(label).toHaveText("Scout is working");
+  await expect(label).toHaveText("Working");
 
   const executed = await broker.duringTool(
     target,
@@ -291,12 +291,12 @@ test("while the turn runs Sam sees the live label; the reply replaces it with th
     () => cell.sandbox(m, "ocw_sandbox_exec", { argv: ["python", "fetch.py", "--since", "2026-10-01"] }),
     async (pending) => {
       await expect.poll(pending).toBe(true);
-      await expect(label).toHaveText("Scout is running python fetch.py --since 2026-10-01");
+      await expect(label).toHaveText("Running python fetch.py --since 2026-10-01");
       await expect(timer).toBeVisible();
     },
   );
   expect(executed).toContain("exit 127");
-  await expect(label).toHaveText("Scout is working");
+  await expect(label).toHaveText("Working");
 
   const replyText = `Still 3 late ${widthOf(project)}.`;
   await replyAndFinish(cell, m, replyText);

@@ -104,11 +104,12 @@ export function AutomationsPage() {
   const canManage = list.data?.canManage ?? false;
   const rows = useMemo(() => sortRows(list.data?.automations ?? [], scope), [list.data, scope]);
 
+  const empty = list.isSuccess && rows.length === 0 && scope !== "all";
   const newButton = (className?: string) =>
     canCreate ? (
       <Button
         size="sm"
-        data-testid="new-automation"
+        data-testid={empty ? "new-automation-empty" : "new-automation"}
         aria-disabled={atCap || undefined}
         aria-describedby={atCap ? "automations-usage" : undefined}
         className={cn("aria-disabled:cursor-not-allowed aria-disabled:opacity-50", className)}
@@ -124,12 +125,12 @@ export function AutomationsPage() {
         title="Bots"
         description="Teammates with their own identity. Message them privately or mention them in any channel."
         icon={<Bot />}
-        actions={newButton("max-sm:hidden")}
+        actions={empty ? null : newButton("max-sm:hidden")}
       />
       <BotsSectionNav active="automations" />
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto grid max-w-5xl gap-4 px-4 py-4 sm:gap-6 sm:px-6 sm:py-6">
-          {canCreate ? <div className="sm:hidden">{newButton("h-11 w-full")}</div> : null}
+          {canCreate && !empty ? <div className="sm:hidden">{newButton("h-11 w-full")}</div> : null}
           {canManage || usage ? (
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
               {canManage ? (
@@ -196,15 +197,7 @@ export function AutomationsPage() {
                 }
                 className="py-12"
               >
-                {canCreate ? (
-                  <Button
-                    data-testid="new-automation-empty"
-                    className="max-md:h-11"
-                    onClick={() => go({ new: "1" })}
-                  >
-                    <Plus /> New automation
-                  </Button>
-                ) : null}
+                {newButton("max-lg:h-11")}
               </EmptyState>
             )
           ) : (

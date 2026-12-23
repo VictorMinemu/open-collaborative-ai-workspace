@@ -100,6 +100,7 @@ import {
 import { HostChip } from "@/components/browser/host-chip";
 import type { LiveBot } from "@/components/browser/live-store";
 import { SignInCardBody, SignInPill, signInStatusOf } from "@/components/browser/sign-in-card-body";
+import { CARD_ACTIONS, CARD_STATUS } from "@/components/chat/agent-card-styles";
 import { ResearchQuestion } from "@/components/research/research-body";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -252,26 +253,12 @@ export function StatusPill({
       aria-label={`Status: ${word}`}
       data-testid="agent-card-status"
       data-status={status}
-      className={cn(
-        "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2.5 font-medium text-xs",
-        "fade-in-0 zoom-in-95 animate-in duration-300 motion-reduce:animate-none",
-        s.tone,
-      )}
+      className={cn(CARD_STATUS, s.tone)}
     >
       {waiting ? (
         <Hourglass aria-hidden className="size-3.5" />
       ) : (
-        <span aria-hidden className="relative inline-flex size-1.5">
-          {status === "running" ? (
-            <span
-              className={cn(
-                "absolute inset-0 animate-ping rounded-full opacity-60 motion-reduce:hidden",
-                s.dot,
-              )}
-            />
-          ) : null}
-          <span className={cn("relative inline-flex size-1.5 rounded-full", s.dot)} />
-        </span>
+        <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", s.dot)} />
       )}
       {word}
     </span>
@@ -432,11 +419,7 @@ function ApprovalStatusPill({ status }: { status: ApprovalRequestStatus }) {
       aria-label={`Status: ${s.label}`}
       data-testid="agent-card-status"
       data-status={status}
-      className={cn(
-        "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2.5 font-medium text-xs",
-        "fade-in-0 zoom-in-95 animate-in duration-300 motion-reduce:animate-none",
-        s.tone,
-      )}
+      className={cn(CARD_STATUS, s.tone)}
     >
       {Icon ? (
         <Icon className="size-3.5 shrink-0" aria-hidden />
@@ -468,7 +451,7 @@ export function WorkspaceBadge({
         variant="outline"
         data-testid="agent-card-workspace"
         aria-describedby={id}
-        className="normal-case tracking-normal"
+        className="h-auto border-transparent bg-transparent px-0 py-0 font-normal text-muted-foreground normal-case tracking-normal"
       >
         <ShieldCheck aria-hidden />
         {connectText(language, "workspace_badge")}
@@ -822,10 +805,7 @@ function LinkedFooter({
   const showOpen = !!openTarget && mayOpen;
   if (!showOpen && !decider && !waiting && !card.decision) return null;
   return (
-    <div
-      data-testid="agent-card-actions"
-      className="flex flex-wrap items-center gap-2 border-t bg-muted/35 px-3.5 py-2.5 dark:bg-white/[0.02]"
-    >
+    <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
       {showOpen && openTarget ? (
         <Link
           href={openTarget}
@@ -965,11 +945,7 @@ function PillView({ p, status }: { p: ReturnType<typeof pillOf>; status: Approva
       aria-label={`Status: ${p.label}`}
       data-testid="agent-card-status"
       data-status={status}
-      className={cn(
-        "inline-flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 font-medium text-xs",
-        "fade-in-0 zoom-in-95 animate-in duration-300 motion-reduce:animate-none",
-        p.tone,
-      )}
+      className={cn(CARD_STATUS, p.tone)}
     >
       {Icon ? (
         <Icon className="size-3.5 shrink-0" aria-hidden />
@@ -992,11 +968,7 @@ function PillView({ p, status }: { p: ReturnType<typeof pillOf>; status: Approva
 /** A section label inside the card (ACTION, WHAT {BOT} WILL SEND): the kind row's style, a level-4 heading. */
 function SectionLabel({ children }: { children: ReactNode }) {
   return (
-    <p
-      role="heading"
-      aria-level={4}
-      className="font-medium text-[11.5px] text-muted-foreground uppercase tracking-wider"
-    >
+    <p role="heading" aria-level={4} className="font-medium text-xs text-muted-foreground">
       {children}
     </p>
   );
@@ -1395,8 +1367,6 @@ function DecidedBlock({
   );
 }
 
-const FOOTER = "flex flex-wrap items-center gap-2 border-t bg-muted/35 px-3.5 py-2.5 dark:bg-white/[0.02]";
-
 /** Focus moves to the decided block once the server took a decision made in this card (UI-SPEC Focus management). */
 export function useFocusAfterDecision(decided: boolean) {
   const ref = useRef<HTMLDivElement>(null);
@@ -1618,7 +1588,7 @@ function ToolCallCard({
         ) : null}
       </div>
       {showOpen || decider || card.decision ? (
-        <div data-testid="agent-card-actions" className={FOOTER}>
+        <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
           {progress && showOpen ? (
             <PrivateQuorumReview
               pointer={link}
@@ -1895,7 +1865,7 @@ function WorkZoneProposalCard({
         ) : null}
       </div>
       {showButtons || readonly || card.decision || link.status === "failed" ? (
-        <div data-testid="agent-card-actions" className={FOOTER}>
+        <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
           {showButtons && openTarget ? (
             <Link
               href={openTarget}
@@ -2140,7 +2110,7 @@ function AutomationProposalCard({
         ) : null}
       </div>
       {showButtons || readonly || card.decision || link.status === "failed" || resultRoute ? (
-        <div data-testid="agent-card-actions" className={FOOTER}>
+        <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
           {showButtons && openTarget ? (
             <Link
               href={openTarget}
@@ -2422,18 +2392,10 @@ function OrdinaryAgentCard({
               : "grid gap-2.5 px-3.5 pt-3 pb-3.5"
         }
       >
-        <div
-          className={cn(
-            "flex min-w-0 items-center justify-between gap-2",
-            // The sign-in pill is long ("Sign-in needed"), and so are a proposal's ("Created with changes") and a
-            // question's ("Waiting for you", 07.24-40), a profile's or a connector setup's ("Each person's account",
-            // 07.26-32): on a narrow card it drops under the kind and badge instead of covering the badge.
-            (signIn || linkedKind === "automation" || question || own || research) && "flex-wrap gap-y-1.5",
-          )}
-        >
+        <div className="flex min-w-0 items-center justify-between gap-2 flex-wrap gap-y-1.5">
           <span
             className={cn(
-              "flex min-w-0 items-center gap-1.5 font-medium text-[11.5px] text-muted-foreground uppercase tracking-wider",
+              "flex min-w-0 items-center gap-1.5 font-medium text-xs text-muted-foreground",
               // A linked card's badge wraps under the kind on narrow cards instead of hiding it.
               badge && "flex-wrap gap-y-1",
             )}
@@ -2454,7 +2416,9 @@ function OrdinaryAgentCard({
             ) : null}
           </span>
           {/* Keyed by status: a change re-mounts the pill only, which fades it in (nothing else moves). */}
-          {signIn ? (
+          {connect?.viewerIsAsker &&
+          connect.widget === "choice" &&
+          connect.state === "done" ? null : signIn ? (
             <SignInPillNow key={signIn.status} link={signIn} />
           ) : link && linkedKind ? (
             <LinkedApprovalPillNow key={link.status} link={link} />
@@ -2622,10 +2586,7 @@ function OrdinaryAgentCard({
       ) : connect ? (
         <ConnectCard messageId={messageId} card={card} view={connect} now={connectNow} />
       ) : hasActions || card.decision ? (
-        <div
-          data-testid="agent-card-actions"
-          className="flex flex-wrap items-center gap-2 border-t bg-muted/35 px-3.5 py-2.5 dark:bg-white/[0.02]"
-        >
+        <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
           {openTarget ? (
             <Link
               href={openTarget}

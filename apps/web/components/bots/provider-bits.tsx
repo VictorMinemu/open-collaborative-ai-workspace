@@ -13,7 +13,7 @@ const MARKS: Record<string, { className: string; text: string }> = {
   openai: { className: "bg-foreground text-background", text: "O" },
   openrouter: { className: "bg-indigo-500 text-white", text: "R" },
   "openai-compatible": { className: "bg-muted text-muted-foreground", text: "" },
-  "openai-codex": { className: "bg-[#10a37f] text-white text-[11px] tracking-tight", text: "GPT" },
+  "openai-codex": { className: "bg-emerald-700 text-white text-[11px] tracking-tight", text: "GPT" },
 };
 
 /**

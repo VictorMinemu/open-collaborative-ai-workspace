@@ -6,9 +6,7 @@ import { cn } from "@/lib/utils";
 
 /**
  * The collapsible section header shared by the chat and Work Zone sidebars (Phase 07.10, UI-SPEC § 2, R8, PD-10): a
- * toggle with a chevron that turns when expanded, the uppercase title, a count pill of what a collapsed section hides,
- * and an optional trailing action ("+"). The markup is the chat header's, unchanged: the optional props add nothing to
- * it when absent, so the chat sidebar renders byte for byte as before.
+ * toggle with a chevron, the title, a count of hidden items and an optional trailing action.
  */
 export function SidebarSectionHeader({
   id,
@@ -63,13 +61,11 @@ export function SidebarSectionHeader({
         <ChevronRight
           aria-hidden
           className={cn(
-            "size-3.5 shrink-0 text-muted-foreground/70 transition-transform",
+            "size-3.5 shrink-0 text-muted-foreground motion-safe:transition-transform",
             expanded && "rotate-90",
           )}
         />
-        <span className="truncate font-semibold text-[11.5px] text-muted-foreground uppercase tracking-wider">
-          {title}
-        </span>
+        <span className="truncate font-semibold text-muted-foreground text-xs">{title}</span>
         {showCount ? (
           <span
             data-testid="section-count"

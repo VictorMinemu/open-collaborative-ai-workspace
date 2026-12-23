@@ -18,19 +18,28 @@ export function EmptyState({
   className?: string;
 }) {
   return (
-    <div className={cn("flex flex-1 flex-col items-center justify-center px-6 py-16 text-center", className)}>
-      <div className="relative mb-5">
-        <div aria-hidden className="absolute inset-0 -z-10 scale-150 rounded-full bg-primary/10 blur-2xl" />
-        <div className="flex size-14 items-center justify-center rounded-2xl border bg-card shadow-sm">
-          <Icon className="size-6 text-primary" strokeWidth={1.75} />
-        </div>
+    <div
+      className={cn(
+        "flex min-w-0 flex-1 flex-col items-center justify-center px-5 py-10 text-center sm:py-16",
+        className,
+      )}
+    >
+      <div
+        aria-hidden
+        className="mb-4 flex size-12 items-center justify-center rounded-2xl bg-brand-soft/70 text-brand-soft-foreground"
+      >
+        <Icon className="size-[22px]" strokeWidth={1.75} />
       </div>
-      <h2 className="font-semibold text-lg tracking-tight">{title}</h2>
+      <h2 className="max-w-sm text-balance font-semibold text-lg tracking-tight [overflow-wrap:anywhere]">
+        {title}
+      </h2>
       {description ? (
-        <p className="mt-1.5 max-w-sm text-balance text-muted-foreground text-sm">{description}</p>
+        <p className="mt-1.5 max-w-sm text-pretty text-muted-foreground text-sm leading-relaxed [overflow-wrap:anywhere]">
+          {description}
+        </p>
       ) : null}
       {children ? (
-        <div className="mt-6 flex flex-wrap items-center justify-center gap-2">{children}</div>
+        <div className="mt-5 flex max-w-full flex-wrap items-center justify-center gap-2">{children}</div>
       ) : null}
     </div>
   );

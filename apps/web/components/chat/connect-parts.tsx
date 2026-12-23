@@ -92,9 +92,7 @@ export function audienceNames(language: ConnectLanguage, line: ConnectAudienceLi
 
 export const HINT = "break-words text-muted-foreground text-xs leading-4";
 export const BODY = "break-words text-[13px] leading-5";
-/** The card frame's footer band (agent-card.tsx `FOOTER`), owned by the widget that commits from it. */
-export const FOOTER =
-  "flex flex-wrap items-center gap-2 border-t bg-muted/35 px-3.5 py-2.5 dark:bg-white/[0.02]";
+export { CARD_ACTIONS as FOOTER } from "@/components/chat/agent-card-styles";
 /** The footer's button row: right-aligned inline, stacked full width with the primary on top at 390. */
 export const FOOTER_ROW =
   "flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2 max-sm:flex-col-reverse max-sm:items-stretch";

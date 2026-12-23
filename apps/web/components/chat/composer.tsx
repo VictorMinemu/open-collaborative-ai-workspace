@@ -19,6 +19,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -525,6 +526,7 @@ export function Composer({
   commands?: ComposerCommands;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
+  const hintId = useId();
   const [value, setValue] = useState("");
   const growth = useGrowthInput(
     `${senderId ?? ""}/${conversationId ?? ""}`,
@@ -915,7 +917,7 @@ export function Composer({
             disabled={disabled}
             placeholder={placeholder}
             aria-label={placeholder}
-            aria-describedby={errorId}
+            aria-describedby={errorId ?? (privateAgent && mode && !quick ? hintId : undefined)}
             // The mention pattern (UI-SPEC § 3): the field keeps the focus and names the open menu and its active row.
             {...slashFieldAria(slashOpen ? slashRowKey(slashMatches[slashActive]) : null)}
             {...growth.fields}
@@ -952,7 +954,7 @@ export function Composer({
             <div
               className={cn(
                 "mr-auto flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-1",
-                privateAgent ? "@container/controls -ml-1" : "max-sm:basis-full",
+                privateAgent ? "@container/controls -ml-1 flex-nowrap" : "max-sm:basis-full",
               )}
               data-testid="chat-controls"
             >
@@ -1009,10 +1011,13 @@ export function Composer({
               title="Runs after the current answer · Enter"
               onClick={send}
               disabled={!canSend}
-              className="h-8 shrink-0 gap-1.5 rounded-lg px-2.5 disabled:bg-muted disabled:text-muted-foreground max-lg:h-11"
+              className={cn(
+                "h-8 shrink-0 gap-1.5 rounded-lg px-2.5 disabled:bg-muted disabled:text-muted-foreground max-lg:h-11",
+                privateAgent && !quick && "rounded-full @max-[23rem]:size-11 @max-[23rem]:px-0",
+              )}
             >
               <ListPlus className="size-4" />
-              Queue
+              <span className={privateAgent && !quick ? "@max-[23rem]:sr-only" : undefined}>Queue</span>
             </Button>
           ) : (
             <button
@@ -1044,12 +1049,13 @@ export function Composer({
       </div>
       {mode ? (
         <p
+          id={hintId}
           data-testid="composer-hint"
           data-mode={mode}
           className={cn(
             "mt-1.5 px-1 text-[11px] text-muted-foreground",
             !quick && "hidden md:block",
-            privateAgent && !quick && mode === "send" && "sr-only",
+            privateAgent && !quick && (mode === "send" || !canSend) && "sr-only",
           )}
         >
           {composerHint(

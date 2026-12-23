@@ -1,7 +1,7 @@
 "use client";
 
 import { type KeyboardEvent, type PointerEvent, useCallback, useEffect, useRef, useState } from "react";
-import { useShellPrefs } from "@/components/shell/shell-context";
+import { useRailLayout } from "@/components/shell/shell-context";
 import { cn } from "@/lib/utils";
 import { LiveActivityLine } from "./live-activity-line";
 import { LiveFrame } from "./live-frame";
@@ -32,7 +32,7 @@ function railWidth(): number {
 }
 
 function useViewport(): Viewport | null {
-  const collapsed = useShellPrefs((s) => s.railCollapsed);
+  const { collapsed } = useRailLayout();
   const [vp, setVp] = useState<Viewport | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a rail toggle changes the left inset (measured again)
   useEffect(() => {

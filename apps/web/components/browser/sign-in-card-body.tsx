@@ -16,6 +16,7 @@ import Link from "next/link";
 import { type MouseEvent, type ReactNode, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
+import { CARD_ACTIONS } from "@/components/chat/agent-card-styles";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { errorMessage, isApiError } from "@/lib/api";
@@ -153,8 +154,6 @@ function Line({ testId, icon: Icon, children }: { testId: string; icon: LucideIc
     </p>
   );
 }
-
-const FOOTER = "flex flex-wrap items-center gap-2 border-t bg-muted/35 px-3.5 py-2.5 dark:bg-white/[0.02]";
 
 export function SignInCardBody({
   messageId,
@@ -309,7 +308,7 @@ export function SignInCardBody({
       {status === "waiting" && maySignIn ? (
         <div
           data-testid="agent-card-actions"
-          className={cn(FOOTER, "@max-[26rem]:flex-col-reverse @max-[26rem]:items-stretch")}
+          className={cn(CARD_ACTIONS, "@max-[26rem]:flex-col-reverse @max-[26rem]:items-stretch")}
         >
           <Button
             variant="ghost"
@@ -335,13 +334,13 @@ export function SignInCardBody({
           </Button>
         </div>
       ) : status === "waiting" ? (
-        <div data-testid="agent-card-actions" className={FOOTER}>
+        <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
           <p data-testid="signin-only" className="min-w-0 text-muted-foreground text-xs leading-4">
             Only {link.requesterName ?? "the person the bot asked"} can sign in here.
           </p>
         </div>
       ) : status === "signing_in" && maySignIn ? (
-        <div data-testid="agent-card-actions" className={FOOTER}>
+        <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
           <Button
             size="sm"
             variant="outline"
@@ -355,7 +354,7 @@ export function SignInCardBody({
           </Button>
         </div>
       ) : status === "signed_in" && decidedAt ? (
-        <div data-testid="agent-card-actions" className={FOOTER}>
+        <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
           <p
             data-testid="agent-card-decision"
             data-outcome="approved"

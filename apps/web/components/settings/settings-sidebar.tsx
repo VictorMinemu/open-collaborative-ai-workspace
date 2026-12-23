@@ -1,9 +1,13 @@
 "use client";
 
 import type { Permission } from "@ocw/contracts";
+import { Search, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useRef, useState } from "react";
 import { SectionSidebar, sectionItemClass } from "@/components/shell/section-sidebar";
+import { useShell } from "@/components/shell/shell-context";
+import { Input } from "@/components/ui/input";
 import { canManageAny, useApprovalPolicyAccess } from "@/lib/approval-policy-queries";
 import { useConnectors, useShares } from "@/lib/connector-queries";
 import { useKeychain } from "@/lib/keychain-queries";
@@ -44,14 +48,82 @@ export function useSettingsSections() {
 export function SettingsSidebar() {
   const pathname = usePathname();
   const { account, workspace } = useSettingsSections();
+  return <SettingsNavigation key={pathname} pathname={pathname} account={account} workspace={workspace} />;
+}
+
+function SettingsNavigation({
+  account,
+  workspace,
+  pathname,
+}: {
+  account: readonly SettingsSection[];
+  workspace: readonly SettingsSection[];
+  pathname: string;
+}) {
+  const [filter, setFilter] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const { isDesktop } = useShell();
+  const query = filter.trim().toLowerCase();
+  const matches = (section: SettingsSection) => section.label.toLowerCase().includes(query);
+  const personal = account.filter(matches);
+  const shared = workspace.filter(matches);
+  const total = personal.length + shared.length;
+  const clear = () => {
+    setFilter("");
+    input.current?.focus();
+  };
   return (
-    <SectionSidebar title="Settings">
-      <nav aria-label="Settings" className="grid gap-4">
-        <NavGroup label="Account" sections={account} pathname={pathname} />
-        {workspace.length > 0 ? (
-          <NavGroup label="Workspace" sections={workspace} pathname={pathname} />
-        ) : null}
+    <SectionSidebar
+      title="Settings"
+      toolbar={
+        <div className="relative mx-3 mb-3 shrink-0 md:mt-1">
+          <Search
+            aria-hidden
+            className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            ref={input}
+            type="search"
+            aria-label="Filter settings"
+            placeholder="Filter settings"
+            className="rounded-lg pr-10 pl-8 text-[13px] placeholder:text-muted-foreground max-lg:h-11 max-md:text-base [&::-webkit-search-cancel-button]:hidden"
+            value={filter}
+            onFocus={(event) => {
+              if (!isDesktop) event.currentTarget.scrollIntoView({ block: "start" });
+            }}
+            onChange={(event) => setFilter(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && filter && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                event.stopPropagation();
+                clear();
+              }
+            }}
+          />
+          {filter ? (
+            <button
+              type="button"
+              aria-label="Clear filter"
+              className="absolute top-1/2 right-0 flex size-9 -translate-y-1/2 items-center justify-center rounded-lg text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-lg:size-11"
+              onClick={clear}
+            >
+              <X className="size-4" />
+            </button>
+          ) : null}
+        </div>
+      }
+    >
+      <nav aria-label="Settings" className="grid grid-cols-1 gap-5">
+        {personal.length > 0 ? <NavGroup label="Account" sections={personal} pathname={pathname} /> : null}
+        {shared.length > 0 ? <NavGroup label="Workspace" sections={shared} pathname={pathname} /> : null}
       </nav>
+      <p role="status" className={total ? "sr-only" : "px-2 py-4 text-center text-muted-foreground text-sm"}>
+        {total === 0
+          ? "No matching settings"
+          : query
+            ? `${total} ${total === 1 ? "result" : "results"}`
+            : null}
+      </p>
     </SectionSidebar>
   );
 }
@@ -65,13 +137,11 @@ function NavGroup({
   sections: readonly SettingsSection[];
   pathname: string;
 }) {
+  const { isDesktop } = useShell();
   const id = `settings-group-${label.toLowerCase()}`;
   return (
-    <div role="group" aria-labelledby={id} className="grid gap-0.5">
-      <div
-        id={id}
-        className="px-2.5 pb-1 font-medium text-[11px] text-muted-foreground uppercase tracking-wider"
-      >
+    <div role="group" aria-labelledby={id} className="grid grid-cols-1 gap-0.5">
+      <div id={id} className="px-2.5 pb-1 font-semibold text-muted-foreground text-xs">
         {label}
       </div>
       {sections.map((s) => {
@@ -80,16 +150,21 @@ function NavGroup({
         return (
           <Link
             key={s.id}
+            ref={active && isDesktop ? revealActiveSection : undefined}
             href={s.href}
             data-testid={`settings-nav-${s.id}`}
             aria-current={active ? "page" : undefined}
             className={sectionItemClass(active)}
           >
-            <Icon className="size-4 text-muted-foreground" />
+            <Icon className="size-4 shrink-0" aria-hidden />
             {s.label}
           </Link>
         );
       })}
     </div>
   );
+}
+
+function revealActiveSection(link: HTMLAnchorElement | null) {
+  link?.scrollIntoView({ block: "nearest" });
 }

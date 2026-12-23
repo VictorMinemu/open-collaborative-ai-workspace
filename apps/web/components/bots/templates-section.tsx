@@ -187,7 +187,9 @@ export function TemplatesSection({ onStarted }: { onStarted: (agent: Agent) => v
             Templates
           </h2>
           <p className="mt-0.5 text-muted-foreground text-sm">
-            Start your own agent from a template your team keeps up to date.
+            {list.length === 0 && templates.isSuccess
+              ? "Publish a template so teammates can start their own agent."
+              : "Start your own agent from a template your team keeps up to date."}
           </p>
         </div>
         {manageable.length > 0 ? (
@@ -220,17 +222,7 @@ export function TemplatesSection({ onStarted }: { onStarted: (agent: Agent) => v
         </div>
       ) : templates.isError ? (
         <ServerUnreachable onRetry={() => templates.refetch()} retrying={templates.isFetching} />
-      ) : list.length === 0 ? (
-        <div className="mt-3 rounded-2xl border border-dashed px-6 py-12 text-center">
-          <p className="font-semibold text-sm">No templates yet</p>
-          <p className="mt-1 text-muted-foreground text-sm">
-            Publish one so people in your units can start their own agent in two clicks.
-          </p>
-          <Button onClick={() => setEditing("new")} variant="outline" className="mt-4 max-md:h-11">
-            <Plus /> New template
-          </Button>
-        </div>
-      ) : (
+      ) : list.length === 0 ? null : (
         <div className="mt-3 grid gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-3 2xl:grid-cols-4">
           {list.map((t) => (
             <TemplateCard

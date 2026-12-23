@@ -314,6 +314,31 @@ describe("Stop outside the Agent section (Task 2, § 8)", () => {
     render(<TypingIndicator typers={typers} inThreadHint {...(stop ? { stop } : {})} />, stops);
   const stopButtons = (html: string) => html.match(/<button\b[^>]*data-testid="turn-stop"[^>]*>/g) ?? [];
 
+  it("uses the private composer column and replaces typing only for the matching live turn", () => {
+    const privateLine = (who: Typer, live: { agentId: string; eventId: string }[]) =>
+      render(
+        <TypingIndicator typers={[who]} privateChat={{ live, inset: "mx-auto w-full max-w-3xl px-3" }} />,
+      );
+    const fallback = privateLine(tara, []);
+    expect(fallback).toContain("Tara is typing");
+    expect(fallback).toContain("mx-auto w-full max-w-3xl px-3");
+    expect(fallback).not.toContain("sm:px-5");
+    const live = [{ agentId: TARA, eventId: E1 }];
+    expect(privateLine(tara, live)).not.toContain("is typing");
+    expect(privateLine({ ...tara, eventId: null }, live)).not.toContain("is typing");
+    expect(privateLine({ ...tara, eventId: E2 }, live)).toContain("Tara is typing");
+    expect(privateLine({ ...tara, kind: "user" }, live)).toContain("Tara is typing");
+    expect(privateLine(typer({ eventId: null }), live)).toContain("Nova is typing");
+  });
+
+  it("names the agent in live announcements while the private row already shows its author", () => {
+    const out = render(
+      <BotActivityLive bot="Tara" phrase="using the connector list" step={1} authorVisible />,
+    );
+    expect(out).toMatch(/data-testid="bot-activity-live"[^>]*>Using the connector list/);
+    expect(out).toMatch(/data-testid="bot-activity-announce"[^>]*>Tara is using the connector list/);
+  });
+
   it("the starter sees Tara is typing… · Stop", () => {
     const html = line([tara], stopFor({ meId: ME }));
     expect(html).toContain('data-testid="typing-indicator"');

@@ -614,7 +614,7 @@ function ServerCard({
   return (
     <article
       className={cn(
-        "min-w-0 rounded-xl border bg-card",
+        "@container/server min-w-0 rounded-xl border bg-card",
         server.status === "error" && "border-destructive/30",
       )}
       data-testid="mcp-server"
@@ -623,7 +623,7 @@ function ServerCard({
       data-status={server.status}
     >
       <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1 px-4 py-3">
-        <div className="grid min-w-0 flex-1 gap-1.5 max-sm:basis-full">
+        <div className="grid min-w-0 flex-1 gap-1.5 @max-[26rem]/server:basis-full">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <h3 className="min-w-0 font-semibold text-[15px] tracking-tight [overflow-wrap:anywhere]">
               {server.name}
@@ -767,12 +767,12 @@ function ServerCard({
         </p>
       ) : null}
 
-      <div className="grid grid-cols-1 gap-x-5 border-t px-4 py-1 sm:grid-cols-3 sm:py-2">
+      <div className="grid grid-cols-1 gap-x-5 border-t border-border/70 px-4 py-1 @min-[28rem]/server:grid-cols-2 @min-[44rem]/server:grid-cols-3 @min-[44rem]/server:py-2">
         {FLAGS.map((f) => (
           // biome-ignore lint/a11y/noLabelWithoutControl: the Switch renders the control inside the label
           <label
             key={f.key}
-            className="flex min-w-0 cursor-pointer items-center justify-between gap-2 py-1 max-md:min-h-11"
+            className="flex min-w-0 cursor-pointer items-center justify-between gap-2 py-1 max-lg:min-h-11 @min-[28rem]/server:last:col-span-full @min-[44rem]/server:last:col-auto"
             title={f.hint}
           >
             <span className="min-w-0">

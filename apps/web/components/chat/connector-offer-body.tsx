@@ -15,6 +15,7 @@ import {
 import Link from "next/link";
 import { useId, useState } from "react";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
+import { CARD_ACTIONS } from "@/components/chat/agent-card-styles";
 import { safeUrl } from "@/components/markdown/safe-url";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -43,9 +44,6 @@ export const AUTH_WORDS: Readonly<Record<ConnectorOfferCandidate["auth"], string
 
 /** D-25: at most 5 candidates of one source are shown (catalog, directory, registry, keys). */
 const PER_GROUP = 5;
-
-/** The card frame's footer (agent-card.tsx `FOOTER`), copied so the body owns its own actions. */
-const FOOTER = "flex flex-wrap items-center gap-2 border-t bg-muted/35 px-3.5 py-2.5 dark:bg-white/[0.02]";
 
 /** One action of the card: full width below 640, 44 px below 1024. */
 const ACTION = "max-sm:w-full max-lg:h-11";
@@ -494,7 +492,7 @@ export function ConnectorOfferBody({
         {message}
       </div>
       {action ? (
-        <div data-testid="agent-card-actions" className={FOOTER}>
+        <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
           <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2 max-sm:flex-col-reverse max-sm:items-stretch">
             {action}
           </div>

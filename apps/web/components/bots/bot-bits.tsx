@@ -54,7 +54,7 @@ const STATUS: Record<AgentStatus, { label: string; dot: string; text: string; ri
   provisioning: {
     label: "Provisioning",
     dot: "bg-warning animate-pulse",
-    text: "text-warning",
+    text: "text-amber-800 dark:text-amber-300",
     ring: "bg-warning/10 border-warning/25",
   },
   // 07.23-33: the label uses the green text tone (the fill measured 2.7:1 on its own tint in light mode).

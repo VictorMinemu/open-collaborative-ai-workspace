@@ -4,9 +4,21 @@ import type { ChannelSummary, DmSummary } from "@ocw/contracts";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { shortAgo } from "@/components/work-zone/session-sidebar";
-import { cn } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import { ChannelIcon } from "../channel-icon";
 import { GroupAvatars, PrincipalAvatar } from "../principal-avatar";
+
+export function ConversationTime({ at, now }: { at: string; now: number }) {
+  return (
+    <time
+      dateTime={at}
+      title={formatDate(at)}
+      className="shrink-0 text-[11px] text-muted-foreground tabular-nums"
+    >
+      {shortAgo(at, now)}
+    </time>
+  );
+}
 
 /** A conversation in a list view (All, AI Chats): avatar, name, one-line preview, time, unread dot. */
 export function ConversationRow({
@@ -39,10 +51,10 @@ export function ConversationRow({
       data-testid={testId}
       data-conversation-id={conversationId}
       data-unread={unread || undefined}
-      className="group/row flex items-center gap-3 rounded-lg px-3 py-2.5 outline-none transition-colors hover:bg-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/40"
+      className="group/row flex items-center gap-3 rounded-xl px-3 py-3 outline-none transition-colors hover:bg-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/40"
     >
       <span className="flex size-9 shrink-0 items-center justify-center">{avatar}</span>
-      <span className="grid min-w-0 flex-1 gap-0.5">
+      <span className="grid min-w-0 flex-1 gap-1">
         <span className="flex min-w-0 items-center gap-1.5">
           <span
             className={cn(
@@ -53,16 +65,15 @@ export function ConversationRow({
             {title}
           </span>
           {meta}
-          <span
-            className={cn(
-              "ml-auto shrink-0 pl-2 text-[12px] tabular-nums",
-              unread ? "font-medium text-primary" : "text-muted-foreground",
-            )}
-          >
-            {at ? shortAgo(at, now) : ""}
-          </span>
+          {unread ? (
+            <>
+              <span className="sr-only">(unread)</span>
+              <span aria-hidden className="ml-auto size-2 shrink-0 rounded-full bg-primary" />
+            </>
+          ) : null}
         </span>
-        <span className="flex min-w-0 items-center gap-2">
+        <span className="flex min-w-0 items-baseline gap-2">
+          {at ? <ConversationTime at={at} now={now} /> : null}
           <span
             data-testid="conversation-preview"
             className={cn(
@@ -72,12 +83,6 @@ export function ConversationRow({
           >
             {preview ?? <span className="italic">No messages yet</span>}
           </span>
-          {unread ? (
-            <>
-              <span className="sr-only">(unread)</span>
-              <span aria-hidden className="size-2 shrink-0 rounded-full bg-primary" />
-            </>
-          ) : null}
         </span>
       </span>
     </Link>

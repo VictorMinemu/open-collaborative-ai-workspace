@@ -85,6 +85,8 @@ export function UsageBreakdown({ groups }: { groups: readonly UsageGroup[] }) {
       <div
         role="region"
         aria-labelledby="usage-groups"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: the wide table needs keyboard scrolling on small screens.
+        tabIndex={0}
         className="scrollbar-thin overflow-x-auto rounded-md border outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <table className="w-full min-w-[42rem] text-left text-sm tabular-nums">
