@@ -135,7 +135,7 @@ import {
   taskPolicyFor,
 } from "./capabilities";
 import { loadAllGrants, loadCatalog, loadGrants } from "./catalog";
-import { connectedReads } from "./connected-reads";
+import { connectedReads, type TaskContinuation } from "./connected-reads";
 import { delegationOffer } from "./delegation-offer";
 import { HR_AGENT_TOOLS, isOrganizationHrAgent } from "./hr-lock";
 import { stickyMemberData } from "./member-data";
@@ -677,6 +677,7 @@ export async function computeTurn(
      * live control) is neither offered nor listed as withheld; the sandbox family is decided exactly as for any turn.
      */
     unattended?: boolean;
+    taskContinuation?: TaskContinuation;
     /** Phase 07.6 (D-02): the turn starts tainted, so it is never offered `ocw_automation_propose`. */
     tainted?: boolean;
     /** Phase 07.6-14: the turn is in the thread of a card this bot watches with an update tool. */
@@ -712,6 +713,7 @@ export async function computeTurn(
   });
 
   const catalog = await loadCatalog(tx);
+  const longTasks = taskPolicyFor({ scope: row.scope, caps, policy }).enabled;
   const grants = await loadGrants(tx, row.id);
   let offers: Awaited<ReturnType<typeof turnAccountOffers>> | undefined;
   const loadOffers = async () =>
@@ -721,11 +723,12 @@ export async function computeTurn(
     row.ownerUserId === p.humanUserId &&
     p.conversationKind === "dm" &&
     p.conversationId &&
-    !p.unattended &&
+    (!p.unattended || (longTasks && p.taskContinuation)) &&
     !(await isOrganizationHrAgent(tx, row.id)) &&
     (await perms.decide(tx, { kind: "user", userId: p.humanUserId }, "bot.configure", resource)).allowed
   ) {
-    grants.push(...(await connectedReads(tx, row, p.humanUserId, catalog, grants, loadOffers)));
+    const wake = p.taskContinuation && { ...p.taskContinuation, conversationId: p.conversationId };
+    grants.push(...(await connectedReads(tx, row, p.humanUserId, catalog, grants, loadOffers, wake)));
   }
   // Decide the human side only for tools that pass every other check (the tool layer, one per tool).
   const candidates = effectiveTools({
@@ -1023,7 +1026,7 @@ export async function computeTurn(
     sandboxOffered,
     defaultModelRef: `${row.modelProvider}/${row.modelId}`,
     imageModel: modelAcceptsImages(row.modelProvider, row.modelId),
-    longTasks: taskPolicyFor({ scope: row.scope, caps, policy }).enabled,
+    longTasks,
     longTaskStarts: policy.tasks.maxRunning > 0,
     personalOwner: row.scope === "personal" && row.ownerUserId !== null && row.ownerUserId === p.humanUserId,
     ...assembled,
@@ -1102,7 +1105,14 @@ export async function currentTurnTools(
 export async function currentTurn(
   tx: Tx,
   perms: PermissionService,
-  p: { agentId: string; humanUserId: string; conversationKind: string; conversationId?: string | null },
+  p: {
+    agentId: string;
+    humanUserId: string;
+    conversationKind: string;
+    conversationId?: string | null;
+    unattended?: boolean;
+    taskContinuation?: TaskContinuation;
+  },
   env: SearchEnv,
   audience?: TurnAudience | null,
 ): Promise<CurrentTurnTools> {
@@ -1512,6 +1522,15 @@ export async function turnPolicy(
       board,
       sandbox: core.env.OCW_SANDBOX_URL !== null,
       unattended: p.unattended === true,
+      // A task can continue a person's request without anyone watching a browser.
+      ...(p.unattended &&
+      !p.chain &&
+      (p.origin?.kind === "task" || p.origin?.kind === "work_session") &&
+      p.task?.offer === "control" &&
+      p.task.taskId &&
+      !p.task.task?.research
+        ? { taskContinuation: { taskId: p.task.taskId, eventId: p.eventId } }
+        : {}),
       tainted: taintedAtStart,
       recordUpdate,
     },
