@@ -3241,7 +3241,7 @@ Plans:
 **Requirements**: CC-40, CC-41, CC-42, CC-43
 **Depends on:** Phase 07.43
 **Design:** docs/adr/0115-conversational-connectors.md
-**Plans:** 21/21 plans executed
+**Plans:** 21/21 plans complete
 
 Plans:
 

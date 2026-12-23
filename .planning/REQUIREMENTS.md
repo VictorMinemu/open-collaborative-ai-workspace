@@ -789,10 +789,10 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 - [x] **CC-32** A member's need triggers one deduplicated turn-on request to every admin (agent chat, approvals inbox, notice); saving the key turns all waiting cards into sign-in.
 - [x] **CC-33** Cards and settings disclose that accounts are kept by Composio and count against the company's plan; the company's own app remains available.
 - [x] **CC-34** Registered-app-only services route to advanced connections when the company has no own app; self-hosted without Composio still works.
-- [ ] **CC-40** Declarative API connector schema (pinned https host, auth, tools with JSON Schema and read-only flag), never code.
-- [ ] **CC-41** The agent drafts it from docs or OpenAPI; a deterministic scan refuses secrets and unsafe hosts; the person saves it by pasting a key.
-- [ ] **CC-42** The hub runs it through egress as a normal connector with audiences, approvals (writes ask by default), taint and audit.
-- [ ] **CC-43** Versions by sha256, accounts pin a version, offered in Work Zone.
+- [x] **CC-40** Declarative API connector schema (pinned https host, auth, tools with JSON Schema and read-only flag), never code.
+- [x] **CC-41** The agent drafts it from docs or OpenAPI; a deterministic scan refuses secrets and unsafe hosts; the person saves it by pasting a key.
+- [x] **CC-42** The hub runs it through egress as a normal connector with audiences, approvals (writes ask by default), taint and audit.
+- [x] **CC-43** Versions by sha256, accounts pin a version, offered in Work Zone.
 
 ### Operations backlog (from the 2026-10-08 research, not yet scheduled)
 
@@ -1359,10 +1359,10 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | CC-32 | Phase 07.43 | Complete | ADR-0115 |
 | CC-33 | Phase 07.43 | Complete | ADR-0115 |
 | CC-34 | Phase 07.43 | Complete | ADR-0115 |
-| CC-40 | Phase 07.44 | Pending | ADR-0115 |
-| CC-41 | Phase 07.44 | Pending | ADR-0115 |
-| CC-42 | Phase 07.44 | Pending | ADR-0115 |
-| CC-43 | Phase 07.44 | Pending | ADR-0115 |
+| CC-40 | Phase 07.44 | Complete | ADR-0115 |
+| CC-41 | Phase 07.44 | Complete | ADR-0115 |
+| CC-42 | Phase 07.44 | Complete | ADR-0115 |
+| CC-43 | Phase 07.44 | Complete | ADR-0115 |
 | ART-01 | Phase 12 | Pending | No artifact pipeline |
 | ART-02 | Phase 12 | Pending | No artifact pipeline |
 | ART-03 | Phase 12 | Pending | No artifact policy |
